@@ -28,6 +28,3 @@ rust-guests = []
 serde_json.workspace = true
 serde-reflection.workspace = true
 heck.workspace = true
-
-[build-dependencies]
-roxmltree.workspace = true

@@ -27,7 +27,6 @@ tasks:
       ISOPLANE_SQLITE_DIRECTORY: '{{.SQLITE}}'
     sources:
       - '{{.SOURCE_REF}}'
-      - '{{.ROOT_DIR}}/tools/BuildProtocol/WasmMemory.props'
       - '{{.ROOT_DIR}}/Isoplane.Runtime.slnf'
       - '{{.ROOT_DIR}}/Isoplane.slnx'
       - '{{.ROOT_DIR}}/taskfiles/managed.yml'

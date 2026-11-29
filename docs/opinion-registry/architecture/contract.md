@@ -20,7 +20,7 @@ The host interface is always generated. For any other table, a hand-kept copy wi
 
 ## One constant, one home
 
-Follow the [configuration guidance](../../../AGENTS.md#environment--configuration): expose a value when there is an operational need to vary it, and keep fixed policy or protocol facts as constants. Give each shared concept one definition in its owning crate. Equal literals do not by themselves establish a shared concept; unrelated policies may need to change independently.
+Follow the [configuration guidance](../../../AGENTS.md#environment--configuration): expose a value when there is an operational need to vary it, and keep fixed policy or protocol facts as constants. Give each shared concept one definition in its owning crate. Use WebAssembly’s standard page size and wasm32 address space directly in each consumer. Equal literals do not by themselves establish a shared concept; unrelated policies may need to change independently.
 
 **Not this:** A contract memory ceiling repeated by hand across languages, a new configuration knob with no operational use, or coupling unrelated timeouts because their defaults currently match.
 
