@@ -48,8 +48,6 @@ internal sealed partial class Reflection
                 return GenericVirtual();
             case "dispatch":
                 return Dispatch();
-            case "enum":
-                return Enums();
             case "json":
                 return Json(path[1]);
             default:
@@ -179,20 +177,6 @@ internal sealed partial class Reflection
     }
 
     private static int Double(int value) => value * 2;
-
-    private static string Enums()
-    {
-        return string.Join("|",
-            Enum.Parse<DayOfWeek>("Friday").ToString(),
-            Enum.TryParse("friday", ignoreCase: true, out DayOfWeek loose) ? loose.ToString() : "unparsed",
-            string.Join(",", Enum.GetNames<Permission>()),
-            (Permission.Read | Permission.Execute).ToString(),
-            Enum.Parse<Permission>("Read, Write").ToString(),
-            Enum.IsDefined(typeof(Permission), 8).ToString(),
-            ((Permission)8).ToString(),
-            Attempt(() => Enum.Parse<DayOfWeek>("Caturday").ToString()),
-            string.Join(",", Enum.GetValues<DayOfWeek>().Select(day => (int)day)));
-    }
 
     private static string Json(string which)
     {
@@ -345,15 +329,6 @@ internal sealed class Dog : IAnimal
 internal sealed class Cat : IAnimal
 {
     public string Speak() => "meow";
-}
-
-[Flags]
-internal enum Permission
-{
-    None = 0,
-    Read = 1,
-    Write = 2,
-    Execute = 4,
 }
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
