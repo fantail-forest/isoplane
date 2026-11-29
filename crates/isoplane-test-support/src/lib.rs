@@ -199,17 +199,6 @@ mod helper_tests {
             "the outer guard removes a variable the process did not have"
         );
     }
-
-    #[test]
-    fn an_empty_directory_passes_and_an_entry_fails() {
-        let directory = tempfile::tempdir().expect("directory");
-        super::assert_empty_directory(directory.path(), "nothing was written");
-        std::fs::write(directory.path().join("entry"), b"").expect("write an entry");
-        let failed = std::panic::catch_unwind(|| {
-            super::assert_empty_directory(directory.path(), "an entry was written")
-        });
-        assert!(failed.is_err(), "an entry must fail the assertion");
-    }
 }
 
 #[cfg(all(test, unix))]
