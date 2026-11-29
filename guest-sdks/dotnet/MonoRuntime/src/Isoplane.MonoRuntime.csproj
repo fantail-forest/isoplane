@@ -16,7 +16,7 @@
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <WasmBuildOnlyAfterPublish>true</WasmBuildOnlyAfterPublish>
     <EventSourceSupport>true</EventSourceSupport>
-    <IsoplaneRouter>Isoplane.MonoRuntime.PackageRouter</IsoplaneRouter>
+    <DefineConstants Condition="'$(IsoplaneLocalDebug)' == 'true'">$(DefineConstants);ISOPLANE_LOCAL_DEBUG</DefineConstants>
   </PropertyGroup>
 
   <!-- The runtime's own assemblies need only blittable marshalling, so the
@@ -69,5 +69,4 @@
   <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
   <Import Project="../../Isoplane.Guest.targets" />
   <Import Project="../../AspNetCore/buildTransitive/Isoplane.AspNetCore.Framework.targets" />
-  <Import Project="../../Build/Isoplane.Exports.targets" />
 </Project>

@@ -39,7 +39,7 @@ tasks:
       - '{{.ROOT_DIR}}/guest-sdks/dotnet/AspNetCore/**/*.cs'
       - '{{.ROOT_DIR}}/guest-sdks/dotnet/{Isoplane.Sdk.csproj,Isoplane.Guest.props,Isoplane.Guest.targets}'
       - '{{.ROOT_DIR}}/guest-sdks/dotnet/AspNetCore/{Isoplane.AspNetCore.csproj,buildTransitive/Isoplane.AspNetCore.Framework.targets}'
-      - '{{.ROOT_DIR}}/guest-sdks/dotnet/Build/Isoplane.{Mono*,NativeExports,Exports}.targets'
+      - '{{.ROOT_DIR}}/guest-sdks/dotnet/Build/Isoplane.{Mono*,NativeExports}.targets'
       - '{{.ROOT_DIR}}/guest-sdks/dotnet/Build/Isoplane.Mono.props'
       - '{{.ROOT_DIR}}/guest-sdks/dotnet/native/*'
       - '{{.ROOT_DIR}}/guest-sdks/dotnet/Conformance/**/*'
