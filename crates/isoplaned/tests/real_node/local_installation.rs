@@ -175,6 +175,7 @@ async fn first_activation_that_cannot_commit_restores_the_previous_hosts_and_ver
     let refused = common::get(running.address, "candidate.example", "/first").await;
     std::fs::rename(saved, selected).unwrap();
     assert_eq!(refused.status, 500);
+    assert_eq!(refused.body, "deployment activation failed");
     assert_eq!(selection_bytes(&config, "quotes"), previous);
     assert_eq!(
         common::get(running.address, "candidate.example", "/")

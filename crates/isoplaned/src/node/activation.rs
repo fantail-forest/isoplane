@@ -249,15 +249,16 @@ impl Node {
                     set_draining(&cells, old, false);
                 }
             }).context("candidate is no longer staged")?;
-            match &result {
+            match result {
                 Ok(()) => {
-                    tracing::info!(%app, %version, "first activation succeeded; selected deployment")
+                    tracing::info!(%app, %version, "first activation succeeded; selected deployment");
+                    Ok(())
                 }
                 Err(error) => {
-                    tracing::error!(%app, %version, %error, "rollout failed; restored previous routes")
+                    tracing::error!(%app, %version, error = %format_args!("{error:#}"), "rollout failed; restored previous routes");
+                    Err(anyhow::anyhow!("deployment activation failed"))
                 }
             }
-            result
         });
         let route = self.register(installed, Some(first)).await?;
         let draining = self.routes.stage(route, &hosts, |previous| {

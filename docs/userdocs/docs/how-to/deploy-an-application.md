@@ -197,17 +197,12 @@ on disk. Before restarting, ensure every app listed in `host.toml` has a
 selection matching its manifest. You can deploy a pending bundle offline.
 
 A live deploy applies the named app’s manifest, settings and hostnames. The
-running daemon keeps its startup engine configuration. Raising
-`[engine].max_instances` or `[engine].total_tables` in `host.toml` takes effect
-at restart. The table pool defaults to `max_instances`, and changing the
-effective table count invalidates prepared templates. To resize, have every
-configured app’s bundle and settings ready, stop the daemon, change the limits,
-redeploy the apps with the updated config, then start the daemon.
+running daemon keeps its startup engine configuration, including
+`[engine].max_instances` and `[engine].total_tables`.
 
 Each preparation captures the application's initialization state. Prepared
 artifacts are specific to the engine, runtime and machine capabilities used to
-create them. After a host upgrade, redeploy bundles if startup reports an
-incompatible artifact. The daemon refuses incompatible state before serving.
+create them. The daemon checks compatibility before serving.
 
 Application logs appear on the daemon's standard output and error streams. Use
 your service manager or log collector to retain them. With the supplied systemd
