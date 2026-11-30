@@ -1,8 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Largest addressable wasm32 linear memory.
-pub const WASM32_MEMORY_MAX_BYTES: u64 =
-    include!(concat!(env!("OUT_DIR"), "/wasm32_memory_max_bytes.rs"));
+pub const WASM32_MEMORY_MAX_BYTES: u64 = 1 << 32;
 
 /// A positive, page-aligned wasm32 memory ceiling in bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

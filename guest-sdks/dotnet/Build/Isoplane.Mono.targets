@@ -35,7 +35,8 @@
   </PropertyGroup>
   <ItemGroup>
     <LinkerArg Include="-nostartfiles" />
-    <LinkerArg Include="-Wl,--skip-wit-component,--no-entry,--export=__stack_pointer,--max-memory=$(IsoplaneMemoryMaxBytes)" />
+    <!-- The shared module serves every application limit; the host bounds each instance. -->
+    <LinkerArg Include="-Wl,--skip-wit-component,--no-entry,--export=__stack_pointer,--max-memory=4294967296" />
     <LinkerArg Include="@(IsoplaneWrappedSymbol->'-Wl,--wrap=%(Identity)')" />
   </ItemGroup>
   <Target Name="IsoplaneMonoPaths">

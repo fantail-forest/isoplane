@@ -1,4 +1,4 @@
-<Project TreatAsLocalProperty="IsoplaneMemoryMaxBytes">
+<Project>
   <PropertyGroup>
     <RestorePackagesPath Condition="'$(RestorePackagesPath)' == ''">$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '../../../..', '.build', 'wasm32', 'runtime', 'nuget'))</RestorePackagesPath>
     <IsoplaneSqliteDirectory Condition="'$(IsoplaneSqliteDirectory)' == '' AND '$(ISOPLANE_SQLITE_DIRECTORY)' != ''">$([MSBuild]::EnsureTrailingSlash('$(ISOPLANE_SQLITE_DIRECTORY)'))</IsoplaneSqliteDirectory>
@@ -8,7 +8,6 @@
   <Import Project="../../Build/Isoplane.SourceReferences.props" />
 
   <Import Project="../../Isoplane.Guest.props" />
-  <Import Project="../../../../tools/BuildProtocol/WasmMemory.props" />
 
   <PropertyGroup>
     <AssemblyName>Isoplane.MonoRuntime</AssemblyName>
@@ -17,8 +16,6 @@
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <WasmBuildOnlyAfterPublish>true</WasmBuildOnlyAfterPublish>
     <EventSourceSupport>true</EventSourceSupport>
-    <!-- The shared module serves every application limit; the host bounds each instance. -->
-    <IsoplaneMemoryMaxBytes>$(Wasm32MemoryMaxBytes)</IsoplaneMemoryMaxBytes>
     <IsoplaneRouter>Isoplane.MonoRuntime.PackageRouter</IsoplaneRouter>
   </PropertyGroup>
 

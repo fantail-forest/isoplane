@@ -4,9 +4,6 @@
     <_IsoplaneSdkDirectory>$(MSBuildThisFileDirectory)</_IsoplaneSdkDirectory>
     <_IsoplaneCheckoutFeed>$([MSBuild]::NormalizeDirectory('$(_IsoplaneSdkDirectory)', '..', '..', '.build', 'wasm32', 'runtime', 'feed'))</_IsoplaneCheckoutFeed>
     <IsoplaneGuestRuntimeFeed Condition="'$(IsoplaneGuestRuntimeFeed)' == '' AND Exists('$(_IsoplaneCheckoutFeed)Isoplane.GuestRuntime.props')">$(_IsoplaneCheckoutFeed)</IsoplaneGuestRuntimeFeed>
-  </PropertyGroup>
-  <PropertyGroup>
-    <IsoplaneMemoryMaxBytes Condition="'$(IsoplaneMemoryMaxBytes)' == ''">134217728</IsoplaneMemoryMaxBytes>
     <_IsoplaneGuestRuntimeFeedDirectory>$([MSBuild]::EnsureTrailingSlash('$(IsoplaneGuestRuntimeFeed)'))</_IsoplaneGuestRuntimeFeedDirectory>
   </PropertyGroup>
   <Import Project="$(_IsoplaneGuestRuntimeFeedDirectory)Isoplane.GuestRuntime.props" Condition="Exists('$(_IsoplaneGuestRuntimeFeedDirectory)Isoplane.GuestRuntime.props')" />

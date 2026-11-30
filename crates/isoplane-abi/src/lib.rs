@@ -34,4 +34,4 @@ pub const ABI_REV: u32 = 11;
 pub const PAGE_SIZE: usize = 4096;
 
 /// The WASM linear-memory page size.
-pub const WASM_PAGE_SIZE: usize = include!(concat!(env!("OUT_DIR"), "/wasm_page_bytes.rs"));
+pub const WASM_PAGE_SIZE: usize = 64 * 1024;
