@@ -29,6 +29,7 @@ def execute(arguments, records):
         project = directory / 'app'
         prepared_project(arguments.application, project)
         env = os.environ.copy()
+        env['ISOPLANE_TELEMETRY_OPTOUT'] = '1'
         env['APPDATA'] = str(directory / 'user-secrets')
         env['PATH'] = str(arguments.cli.resolve().parent) + os.pathsep + env['PATH']
         env['DOTNET_ROOT'] = str(arguments.dotnet.resolve().parent)

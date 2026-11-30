@@ -18,7 +18,7 @@ runTests({
     version: process.env.ISOPLANE_TEST_VSCODE_VERSION || 'stable',
     extensionDevelopmentPath: path.resolve(__dirname, '..'),
     extensionTestsPath: path.resolve(__dirname, 'index.js'),
-    extensionTestsEnv: { ISOPLANE_TEST_SUITE: suite, ISOPLANE_TEST_RESULT: result },
+    extensionTestsEnv: { ISOPLANE_TEST_SUITE: suite, ISOPLANE_TEST_RESULT: result, ISOPLANE_TELEMETRY_OPTOUT: '1' },
     launchArgs: ['--no-sandbox', '--disable-gpu', '--disable-workspace-trust', '--skip-welcome',
         '--user-data-dir=' + path.join(profile, 'user-data'), '--extensions-dir=' + path.join(profile, 'extensions')]
 }).then(() => {
