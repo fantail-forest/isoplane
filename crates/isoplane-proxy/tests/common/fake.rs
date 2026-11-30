@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use async_trait::async_trait;
@@ -7,11 +6,9 @@ use isoplane_abi::host::{
     CodeTier, Dispatcher, HttpBody, HttpExchange, HttpResponseBody, HttpUpload,
     ResponseDisposition, RouteTarget,
 };
-use parking_lot::Mutex;
 
 pub struct FakeCell {
     http_dispatches: AtomicU64,
-    breaker_tripped: Mutex<HashMap<String, bool>>,
 }
 
 impl Default for FakeCell {
@@ -24,21 +21,11 @@ impl FakeCell {
     pub fn new() -> Self {
         FakeCell {
             http_dispatches: AtomicU64::new(0),
-            breaker_tripped: Mutex::new(HashMap::new()),
         }
     }
 
     pub fn http_dispatches(&self) -> u64 {
         self.http_dispatches.load(Relaxed)
-    }
-    pub fn trip_breaker(&self, route: &str) {
-        self.breaker_tripped.lock().insert(route.to_string(), true);
-    }
-    pub fn reset_breaker(&self, route: &str) {
-        self.breaker_tripped.lock().insert(route.to_string(), false);
-    }
-    pub fn breaker_is_tripped(&self, route: &str) -> bool {
-        *self.breaker_tripped.lock().get(route).unwrap_or(&false)
     }
 }
 
@@ -53,13 +40,6 @@ impl Dispatcher for FakeCell {
         let mut uploaded = Vec::new();
         while let Some(chunk) = upload.body.read().await? {
             uploaded.extend(chunk);
-        }
-        if self.breaker_is_tripped(&format!("{}:{}", target.app, req.path)) {
-            return Ok(complete(
-                503,
-                vec![("retry-after".into(), "5".into())],
-                Vec::new(),
-            ));
         }
         self.http_dispatches.fetch_add(1, Relaxed);
         let body = serde_json::json!({

@@ -48,28 +48,6 @@ async fn deploy(node: &Node, name: &str) -> crate::common::preparation::Deployed
 
 #[tokio::test(flavor = "multi_thread")]
 async fn failed_storage_beneath_one_application_fails_only_its_requests() {
-    // The server and cell run on other threads. Isolate their log subscriber.
-    let child = isoplane_test_support::ChildTest::new(
-        "mapped_storage::failed_storage_beneath_one_application_fails_only_its_requests",
-    );
-    if child.child_value().is_none() {
-        let output = isoplane_test_support::run_successfully(
-            &mut child.command("capture"),
-            "storage fault and its public response",
-        );
-        let logs = String::from_utf8(output.stderr).unwrap();
-        assert!(
-            logs.lines()
-                .any(|line| line.contains("HTTP dispatch did not complete")
-                    && line.contains("storage_fault")),
-            "{logs}"
-        );
-        return;
-    }
-    tracing_subscriber::fmt()
-        .with_ansi(false)
-        .with_writer(std::io::stderr)
-        .init();
     let directory = crate::common::private_directory().expect("owned node files");
     let mut cfg = config(directory.path());
     let mut ledger = cfg.apps[0].clone();

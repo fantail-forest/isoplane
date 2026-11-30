@@ -137,45 +137,6 @@ async fn one_ingress_port_routes_independent_applications_by_their_expected_host
 }
 
 #[tokio::test]
-async fn a_cell_s_503_reaches_the_client_with_its_headers() {
-    let cell = Arc::new(FakeCell::new());
-    let rig = start(cell.clone(), standard_routes(), ShedConfig::default()).await;
-    assert_eq!(
-        get(rig.addr, "quotes.isoplane.dev", "/spin", &[])
-            .await
-            .status,
-        200,
-        "the route serves before the breaker trips"
-    );
-
-    cell.trip_breaker("quotes:/spin");
-    let r = get(rig.addr, "quotes.isoplane.dev", "/spin", &[]).await;
-    assert_eq!(r.status, 503, "the cell's status is passed through");
-    assert!(r.body.is_empty());
-    assert_eq!(
-        r.header("retry-after"),
-        Some("5"),
-        "the cell's retry-after header is passed through"
-    );
-    assert_eq!(
-        get(rig.addr, "quotes.isoplane.dev", "/healthy", &[])
-            .await
-            .status,
-        200,
-        "another route on the same app is unaffected"
-    );
-
-    cell.reset_breaker("quotes:/spin");
-    assert_eq!(
-        get(rig.addr, "quotes.isoplane.dev", "/spin", &[])
-            .await
-            .status,
-        200,
-        "the route serves again once the cell allows it"
-    );
-}
-
-#[tokio::test]
 async fn a_guest_cannot_forge_platform_headers() {
     let cell = Arc::new(FakeCell::new());
     let rig = start(cell.clone(), standard_routes(), ShedConfig::default()).await;

@@ -480,6 +480,7 @@ async fn exercise_streaming_replacement(full: bool) {
         if full {
             let refused = persistent.request(request("/new")).await;
             assert_eq!(refused.status(), 503);
+            assert_eq!(refused.headers()[hyper::header::RETRY_AFTER], "1");
             assert!(refused.into_body().collect().await.unwrap().to_bytes().is_empty());
             assert_eq!(artifact(&config, "quotes"), old_artifact);
         } else {

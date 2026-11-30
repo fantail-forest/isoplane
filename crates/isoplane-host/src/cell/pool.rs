@@ -409,7 +409,7 @@ pub(super) mod cell_tests {
         );
         drop(entered);
         cell.shutdown();
-        let records = events.completed(1);
+        let records = events.completed(2);
         assert_eq!(
             records.len(),
             2,
