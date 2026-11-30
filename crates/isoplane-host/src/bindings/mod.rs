@@ -22,9 +22,7 @@ pub(crate) use native_io::IdleTimers;
 pub use observability::GUEST_LOG_TARGET;
 pub use preparation::{PreparationIo, PreparationIoConfig};
 pub use runtime::{CellRuntime, Services, WakeSink};
-pub use runtime_configuration::{
-    RuntimeConfiguration, RuntimeConfigurationError, RuntimeConfigurations,
-};
+pub use runtime_configuration::{RuntimeConfiguration, RuntimeConfigurationError};
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -369,16 +367,7 @@ impl HostBindings for CellBindings {
 
                 Ok(out.len() as i64)
             }
-            "runtime_config_get" => {
-                let configuration = self
-                    .rt()
-                    .map(|rt| {
-                        rt.runtime_configuration
-                            .get(&self.ctx.tenant, &self.ctx.module)
-                    })
-                    .unwrap_or_default();
-                Ok(configuration.fill(out))
-            }
+            "runtime_config_get" => Ok(self.ctx.configuration.read().fill(out)),
             other => {
                 tracing::error!(import = other, "fill import with no route");
                 self.ctx.latch_trap(TrapCode::Protocol);

@@ -90,7 +90,7 @@ internal static class CliCommandLine
         });
         Act(daemon, actions?.Daemon);
         root.Add(daemon);
-        var deploy = new Command("deploy", "Prepare a bundle on this machine and select it for the next daemon start. Requires isoplaned on PATH.");
+        var deploy = new Command("deploy", "Deploy a bundle on this machine and activate it on the running host. Requires isoplaned on PATH.");
         Flag(deploy, "--local", "Deploy on this machine; required.");
         Value(deploy, "--config", "Host configuration file.").Required = true;
         Value(deploy, "--app", "Application name from the host configuration.").Required = true;

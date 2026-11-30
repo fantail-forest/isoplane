@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::deploy::PreparedReceipt;
 
-const MAX_SELECTION_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_SELECTION_BYTES: usize = 1024 * 1024;
 
 /// A local installation could not be read, selected or reclaimed.
 #[derive(Debug, thiserror::Error)]
@@ -134,7 +134,8 @@ struct Selection {
 pub struct InstalledApplication {
     /// Preparation reference selected for the application.
     pub receipt: PreparedReceipt,
-    _lease: PreparationOwner,
+    lease: PreparationOwner,
+    store: Option<InstalledApplications>,
 }
 
 impl InstalledApplication {
@@ -142,16 +143,46 @@ impl InstalledApplication {
     pub(crate) fn new(receipt: PreparedReceipt, lease: PreparationOwner) -> Self {
         Self {
             receipt,
-            _lease: lease,
+            lease,
+            store: None,
         }
     }
 
-    pub(crate) fn into_parts(self) -> (PreparedReceipt, std::sync::Arc<PreparationOwner>) {
-        (self.receipt, std::sync::Arc::new(self._lease))
+    pub(crate) fn into_parts(self) -> (PreparedReceipt, ExecutionLease) {
+        let lease = ExecutionLease {
+            _owner: self.lease,
+            _cleanup: self.store.map(|store| RetiredArtifact {
+                key: String::from(self.receipt.artifact_key.clone()),
+                store,
+            }),
+        };
+        (self.receipt, lease)
+    }
+}
+
+/// The activator keeps the recovery directory pinned through the last execution,
+/// including terminal cleanup that outlives its HTTP transport.
+pub(crate) struct ExecutionLease {
+    // Fields drop in order: the collector may claim this artifact only after the owner releases it.
+    _owner: PreparationOwner,
+    _cleanup: Option<RetiredArtifact>,
+}
+
+struct RetiredArtifact {
+    key: String,
+    store: InstalledApplications,
+}
+
+impl Drop for RetiredArtifact {
+    fn drop(&mut self) {
+        if let Err(error) = self.store.collect_retired(Some(&self.key)) {
+            tracing::warn!(%error, "could not reclaim drained artifact");
+        }
     }
 }
 
 /// One current selection per application; retired artifacts have no historical records.
+#[derive(Clone)]
 pub struct InstalledApplications {
     root: PathBuf,
     selected: PathBuf,
@@ -224,21 +255,72 @@ impl InstalledApplications {
                 if selection.owner != owner || selection.receipt.manifest.name != *app {
                     return Err(InstallError::Identity((*app).to_owned()));
                 }
-                let directory = self.artifact(&selection.receipt);
-                let lease = PreparationOwner::try_acquire(&directory)
-                    .map_err(|e| io("pinning installed artifact", &directory, e))?
-                    .ok_or_else(|| InstallError::Busy(directory.display().to_string()))?;
-                Ok(InstalledApplication {
-                    receipt: selection.receipt,
-                    _lease: lease,
-                })
+                self.pin(selection.receipt)
             })
             .collect()
+    }
+
+    pub(crate) fn candidate(
+        &self,
+        receipt: PreparedReceipt,
+    ) -> Result<InstalledApplication, InstallError> {
+        let _transaction = self.transaction()?;
+        self.pin(receipt)
+    }
+
+    fn pin(&self, receipt: PreparedReceipt) -> Result<InstalledApplication, InstallError> {
+        let directory = self.artifact(&receipt);
+        let lease = PreparationOwner::try_acquire(&directory)
+            .map_err(|e| io("pinning installed artifact", &directory, e))?
+            .ok_or_else(|| InstallError::Busy(directory.display().to_string()))?;
+        Ok(InstalledApplication {
+            receipt,
+            lease,
+            store: Some(self.clone()),
+        })
     }
 
     fn artifact(&self, receipt: &PreparedReceipt) -> PathBuf {
         self.registry
             .join(String::from(receipt.artifact_key.clone()))
+    }
+
+    pub(crate) fn confirm_selection(
+        &self,
+        owner: &str,
+        receipt: &PreparedReceipt,
+    ) -> Result<(), InstallError> {
+        let _transaction = self.transaction()?;
+        let app = &receipt.manifest.name;
+        let current = self.read(&self.path(app))?;
+        if current.owner != owner
+            || current.receipt.version != receipt.version
+            || current.receipt.manifest.name != *app
+            || current.receipt.artifact_key != receipt.artifact_key
+        {
+            return Err(InstallError::Identity(app.clone()));
+        }
+        self.flush_selections()
+    }
+
+    pub(crate) fn selection_bytes(
+        &self,
+        owner: &str,
+        receipt: &PreparedReceipt,
+    ) -> Result<Vec<u8>, InstallError> {
+        let path = self.path(&receipt.manifest.name);
+        let selection = Selection {
+            owner: owner.to_owned(),
+            receipt: receipt.clone(),
+        };
+        let bytes = serde_json::to_vec(&selection).map_err(|source| InstallError::Record {
+            path: path.clone(),
+            source,
+        })?;
+        if bytes.len() > MAX_SELECTION_BYTES {
+            return Err(InstallError::TooLarge(path));
+        }
+        Ok(bytes)
     }
 
     /// Atomically selects a publication while its producer still owns its backing files.
@@ -250,7 +332,11 @@ impl InstalledApplications {
         self.select_receipt(owner, &prepared.receipt)
     }
 
-    fn select_receipt(&self, owner: &str, receipt: &PreparedReceipt) -> Result<(), InstallError> {
+    pub(crate) fn select_receipt(
+        &self,
+        owner: &str,
+        receipt: &PreparedReceipt,
+    ) -> Result<(), InstallError> {
         let _transaction = self.transaction()?;
         let app = &receipt.manifest.name;
         if owner.trim().is_empty() || app.trim().is_empty() {
@@ -264,17 +350,7 @@ impl InstalledApplications {
             Ok(_) | Err(InstallError::Protection(private_files::PrivateFileError::Missing(_))) => {}
             Err(error) => return Err(error),
         }
-        let selection = Selection {
-            owner: owner.to_owned(),
-            receipt: receipt.clone(),
-        };
-        let bytes = serde_json::to_vec(&selection).map_err(|source| InstallError::Record {
-            path: path.clone(),
-            source,
-        })?;
-        if bytes.len() > MAX_SELECTION_BYTES {
-            return Err(InstallError::TooLarge(path));
-        }
+        let bytes = self.selection_bytes(owner, receipt)?;
         let mut temporary = tempfile::NamedTempFile::new_in(&self.selected)
             .map_err(|e| io("creating selection", &path, e))?;
         temporary
@@ -329,10 +405,27 @@ impl InstalledApplications {
             .map_err(|e| io("flushing selections", &self.selected, e))
     }
 
+    fn flush_selections(&self) -> Result<(), InstallError> {
+        File::open(&self.selected)
+            .and_then(|directory| directory.sync_all())
+            .map_err(|e| {
+                io(
+                    "flushing selected deployments before reclamation",
+                    &self.selected,
+                    e,
+                )
+            })
+    }
+
     /// Removes only unselected app artifacts whose producer and execution leases have ended.
     /// Shared runtime baselines and the uninitialized compiler cache remain reusable.
     pub fn collect(&self) -> Result<(), InstallError> {
+        self.collect_retired(None)
+    }
+
+    fn collect_retired(&self, artifact: Option<&str>) -> Result<(), InstallError> {
         let _transaction = self.transaction()?;
+        self.flush_selections()?;
         let mut selected = HashSet::new();
         for entry in std::fs::read_dir(&self.selected)
             .map_err(|e| io("reading selections", &self.selected, e))?
@@ -351,13 +444,19 @@ impl InstalledApplications {
                 selected.insert(String::from(selection.receipt.artifact_key));
             }
         }
+        if artifact.is_some_and(|key| selected.contains(key)) {
+            return Ok(());
+        }
         for entry in std::fs::read_dir(&self.registry)
             .map_err(|e| io("reading artifacts", &self.registry, e))?
         {
             let entry = entry.map_err(|e| io("reading artifact", &self.registry, e))?;
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue };
-            if !name.starts_with("artifact-") || selected.contains(name) {
+            if artifact.is_some_and(|only| only != name)
+                || !name.starts_with("artifact-")
+                || selected.contains(name)
+            {
                 continue;
             }
             let directory = entry.path();

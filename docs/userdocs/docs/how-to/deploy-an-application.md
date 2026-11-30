@@ -73,8 +73,7 @@ name = "my-api"
 
 Use the runtime directory from your installation if it differs from the example.
 Add another `[[apps]]` block and manifest for each additional application. Host
-names must not overlap between applications. All configured applications need a
-successful deployment before the daemon starts.
+names must not overlap between applications. Deploy each configured app before the first daemon start.
 
 Application limits use the [numeric resource defaults](../concepts/resource-limits.md).
 The daemon validates application memory limits against its engine capacity.
@@ -86,10 +85,8 @@ isoplane deploy --local --config host.toml --app my-api --bundle application.tar
 isoplane daemon --config host.toml
 ```
 
-A successful deployment selects the prepared application for the next daemon
-start. It does not change a daemon already serving traffic. Stop and restart that
-daemon to activate a new selection. Redeploy an older bundle to return to its code;
-the host does not keep an application version history.
+When the daemon is stopped, deployment selects the version it will serve on startup.
+Once it is running, use the same deploy command to activate a version immediately.
 
 For an installation without the managed CLI, the equivalent host commands are:
 
@@ -116,7 +113,8 @@ Store application configuration in a flat JSON object whose keys use .NET's
 colon-delimited names, for example `{"ConnectionStrings:Main":"..."}`. Keep the file
 owned by the daemon user with mode `0600`, outside the application bundle.
 
-Add a reference to `host.toml`:
+Add one `[[application_settings]]` entry per settings file. Match `application` to
+the name in the corresponding `[apps.manifest]`. Paths are relative to `host.toml`:
 
 ```toml
 [[application_settings]]
@@ -124,6 +122,19 @@ application = "my-api"
 configuration_file = "my-api.settings.json"
 # Optional: permit this app to connect to a specific private IP and port.
 # allowed_destinations = ["127.0.0.1:5432"]
+```
+
+For example, to host billing alongside `my-api`, append both entries:
+
+```toml
+[[apps]]
+hosts = ["billing.example.com"]
+[apps.manifest]
+name = "billing"
+
+[[application_settings]]
+application = "billing"
+configuration_file = "billing.settings.json"
 ```
 
 Private and internal network destinations are blocked by default. Use
@@ -134,16 +145,30 @@ require redeployment along with configuration changes.
 Preparation captures these settings in an owner-only file bound to the exact
 application, version and prepared artifact. Settings encryption belongs to the
 operator's settings store; the host does not provide it. Editing the source file does not change a running application or a
-previously prepared selection. Redeploy the bundle to capture new values, then
-restart the daemon. Keep the host's state directory private: it contains settings snapshots and
+previously prepared selection. Redeploy the affected bundle to capture and activate new values. Keep the host's state directory private: it contains settings snapshots and
 initialized application memory, which can include secrets.
 
-## Replace an application
+## Add or update an application while serving traffic
 
-Build and copy the new bundle, then repeat the deploy command. A failed
-preparation leaves the selected application and running traffic unchanged. After
-a successful preparation, restart the daemon. Restart ends its active requests
-and sessions; it does not migrate them to the replacement.
+To add billing, save its entries in `host.toml`, then run
+`isoplaned deploy --config host.toml --app billing --bundle billing.tar`.
+For an update, run the same command with the replacement bundle. The CLI prepares
+the bundle while the daemon continues serving and contacts the daemon through a
+Unix socket in its private state directory. A preparation failure or a hostname
+conflict leaves the previous version serving.
+
+Once the command reports success with `restart_required: false`, new billing
+requests use the new version, including requests on existing keep-alive
+connections. A session that makes several requests can therefore reach both versions.
+A request already routed to the previous version can finish there,
+including its streaming response. If any such requests remain at cutover,
+`draining` names their version. Deployment adds no drain timeout. Normal request
+limits and cancellation still apply. Instances of both versions count toward
+billing’s instance limit while they overlap. The other apps keep serving their current
+versions. To roll back, deploy the older bundle again.
+
+A live deploy applies only the named app’s manifest, settings and hostnames.
+Changes to daemon-wide settings such as listener addresses require a restart.
 
 Each preparation captures the application's initialization state. Prepared
 artifacts are specific to the engine, runtime and machine capabilities used to

@@ -23,7 +23,7 @@ The commands of the `isoplane` CLI, with the arguments and options of each. They
 | [`isoplane skills`](cli/skills.md) :since[next] | Give a coding agent the isoplane skill for a project. |
 | [`isoplane bundle`](cli/bundle.md) :since[next] | Build a managed application archive. |
 | [`isoplane daemon`](cli/daemon.md) :since[next] | Run the local multi-application host in the foreground. Requires isoplaned on PATH. |
-| [`isoplane deploy`](cli/deploy.md) :since[next] | Prepare a bundle on this machine and select it for the next daemon start. Requires isoplaned on PATH. |
+| [`isoplane deploy`](cli/deploy.md) :since[next] | Deploy a bundle on this machine and activate it on the running host. Requires isoplaned on PATH. |
 | [`isoplane telemetry`](cli/telemetry.md) | Manage anonymous usage data. ISOPLANE_TELEMETRY_OPTOUT=1 or DO_NOT_TRACK=1 also disables it; ISOPLANE_TELEMETRY_DEBUG=1 prints events without sending them. |
 | [`isoplane completions`](cli/completions.md) | Print a shell completion script. See the installation guide for shell setup. |
 

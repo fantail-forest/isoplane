@@ -1770,7 +1770,6 @@ mod timer_tests {
             crate::fakes::instance_ctx(InstanceId(7), isoplane_abi::config::Limits::default());
         context.limits = limits;
         context.rt = Some(Arc::new(crate::bindings::CellRuntime {
-            runtime_configuration: Default::default(),
             services: Arc::new(crate::cell::Services {
                 egress,
                 fetcher: Arc::new(crate::fakes::FakeFetcher::default()),

@@ -170,7 +170,7 @@ impl Proxy {
         };
         self.metrics.note_tier(target.tier);
 
-        let response = self.dispatch_http(req, target).await;
-        response.map(|body| crate::response::hold_until_body_end(body, permit))
+        let response = self.dispatch_http(req, &target).await;
+        response.map(|body| crate::response::hold_until_body_end(body, (permit, target)))
     }
 }

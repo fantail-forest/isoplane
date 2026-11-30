@@ -1,6 +1,6 @@
 mod admin;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -54,13 +54,10 @@ pub struct NodeCells {
     /// The shared runtimes application packages are prepared on.
     runtimes: Option<crate::runtimes::Runtimes>,
     cells: Vec<Arc<Cell>>,
-    /// Applications admitted by the operator configuration.
-    configured_applications: HashSet<String>,
+    owner: String,
     /// Exact deployments registered in this process.
     modules: RwLock<HashSet<ModuleId>>,
-    registration: tokio::sync::Mutex<()>,
-    /// app -> tenant.
-    tenants: Arc<RwLock<HashMap<String, String>>>,
+    registration: parking_lot::Mutex<()>,
     /// Controlled local artifact preparation and restoration for this host.
     pub deployer: Arc<crate::deploy::Deployer>,
 }
@@ -104,8 +101,6 @@ impl NodeCells {
             cfg, trust,
         )?)?);
 
-        let tenants: Arc<RwLock<HashMap<String, String>>> = Arc::new(RwLock::new(HashMap::new()));
-
         let mut cells = Vec::with_capacity(1);
         {
             let name = &cfg.host.name;
@@ -142,13 +137,6 @@ impl NodeCells {
             }
             None => None,
         };
-        let configured_applications = cfg.apps.iter().map(|a| a.manifest.name.clone()).collect();
-        for a in &cfg.apps {
-            tenants
-                .write()
-                .insert(a.manifest.name.clone(), cfg.owner.clone());
-        }
-
         let deployer = Arc::new(crate::deploy::Deployer::open(&paths.registry)?);
         tracing::info!(
             registry = %paths.registry.display(),
@@ -161,10 +149,9 @@ impl NodeCells {
             preparation: cfg.preparation.clone(),
             runtimes,
             cells,
-            configured_applications,
+            owner: cfg.owner.clone(),
             modules: RwLock::new(HashSet::new()),
-            registration: tokio::sync::Mutex::new(()),
-            tenants,
+            registration: parking_lot::Mutex::new(()),
             deployer,
         });
         Ok(me)
@@ -172,14 +159,6 @@ impl NodeCells {
 
     pub fn cells(&self) -> &[Arc<Cell>] {
         &self.cells
-    }
-
-    fn ensure_configured(&self, app: &str) -> anyhow::Result<()> {
-        anyhow::ensure!(
-            self.configured_applications.contains(app),
-            "application `{app}` is not configured on this host"
-        );
-        Ok(())
     }
 
     fn cell_for(&self, app: &str, version: &str) -> anyhow::Result<Arc<Cell>> {
@@ -192,6 +171,15 @@ impl NodeCells {
             .first()
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("host execution pool is absent"))
+    }
+
+    pub(crate) fn retire(&self, module: &ModuleId) {
+        let _registration = self.registration.lock();
+        if self.modules.write().remove(module) {
+            for cell in &self.cells {
+                cell.retire_module(module);
+            }
+        }
     }
 
     /// Restore a locally selected application without compilation or initialization.
@@ -229,7 +217,7 @@ impl NodeCells {
         installed: crate::installed::InstalledApplication,
     ) -> anyhow::Result<ModuleId> {
         let (receipt, lease) = installed.into_parts();
-        self.ensure_configured(&receipt.manifest.name)?;
+        anyhow::ensure!(owner == self.owner, "deployment belongs to another owner");
         let template = self.deployer.restore_prepared(&self.engine, &receipt)?;
         self.install_prepared_on_cell(
             ModuleId::new(&receipt.manifest.name, &receipt.version),
@@ -249,16 +237,13 @@ impl NodeCells {
         manifest: isoplane_abi::config::AppManifest,
         template: isoplane_engine::Template,
         receipt: crate::deploy::PreparedReceipt,
-        lease: Arc<isoplane_prepare::PreparationOwner>,
+        lease: crate::installed::ExecutionLease,
     ) -> anyhow::Result<ModuleId> {
-        let _registration = self.registration.lock().await;
+        let settings = self.deployer.runtime_settings(tenant, &receipt).await?;
+        let _registration = self.registration.lock();
         anyhow::ensure!(
-            !self
-                .modules
-                .read()
-                .iter()
-                .any(|registered| registered.app == module.app),
-            "application `{}` is already registered; deployment `{}` requires a host restart",
+            !self.modules.read().contains(&module),
+            "application `{}` already has deployment `{}`",
             module.app,
             module.version
         );
@@ -266,12 +251,6 @@ impl NodeCells {
             !tenant.trim().is_empty() && manifest.name == module.app,
             "module registration requires the established application and owner"
         );
-        if let Some(owner) = self.tenants.read().get(&module.app) {
-            anyhow::ensure!(
-                owner == tenant,
-                "module registration cannot change application ownership"
-            );
-        }
         let cell = self
             .cells
             .first()
@@ -280,7 +259,6 @@ impl NodeCells {
             receipt.manifest.name == module.app && receipt.version == module.version,
             "prepared settings receipt does not match the registered application version"
         );
-        let settings = self.deployer.runtime_settings(tenant, &receipt).await?;
         let deployer = self.deployer.clone();
         let engine = self.engine.clone();
         let activator = EngineActivator::reloading(
@@ -299,9 +277,6 @@ impl NodeCells {
             settings.allowed_destinations.into(),
         )?;
         cell.set_runtime_configuration(tenant, &module, settings.configuration)?;
-        self.tenants
-            .write()
-            .insert(module.app.clone(), tenant.to_owned());
         self.modules.write().insert(module.clone());
         tracing::info!(app = %module.app, version = %module.version, cell = %cell.cfg.name, "prepared module registered");
         Ok(module)

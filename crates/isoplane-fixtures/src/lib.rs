@@ -250,12 +250,16 @@ pub struct ProbeFile {
     pub bytes: Vec<u8>,
 }
 
+/// The portable bundle for a managed probe built by Task.
+pub fn managed_probe_bundle(name: &str) -> PathBuf {
+    repo_root()
+        .join(".build/clr-anycpu/probes")
+        .join(format!("{name}.tar"))
+}
+
 /// Reads the guest-visible files from a prepared managed probe package.
 pub fn managed_probe(name: &str) -> Vec<ProbeFile> {
-    let path = repo_root()
-        .join(".build/clr-anycpu/probes")
-        .join(format!("{name}.tar"));
-    let bytes = read(&path);
+    let bytes = read(&managed_probe_bundle(name));
     let mut archive = tar::Archive::new(bytes.as_slice());
     archive
         .entries()

@@ -19,7 +19,7 @@ pub struct Args {
 pub enum Command {
     /// Serve configured applications in the foreground.
     Serve(ServeArgs),
-    /// Prepare a portable bundle and select it for the next daemon start.
+    /// Deploy a portable bundle, activating it immediately on a running host.
     Deploy(DeployArgs),
 }
 
@@ -49,7 +49,7 @@ pub struct ServeArgs {
     pub shutdown_on_stdin_close: bool,
 }
 
-/// Offline local bundle deployment options.
+/// Local bundle deployment options.
 #[derive(clap::Args, Debug)]
 pub struct DeployArgs {
     /// Host configuration file.

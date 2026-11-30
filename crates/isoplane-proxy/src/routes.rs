@@ -8,7 +8,7 @@ use parking_lot::RwLock;
 /// Resolves a request using host-owned application identity.
 pub trait RouteResolver: Send + Sync + 'static {
     /// Returns the application selected for this request, or no route.
-    fn resolve(&self, host: &str, path: &str) -> Option<RouteTarget>;
+    fn resolve(&self, host: &str, path: &str) -> Option<Arc<PublishedRoute>>;
     /// Changes whenever the route selection changes.
     fn generation(&self) -> u64;
 }
@@ -63,14 +63,55 @@ pub fn configured_host(value: &str) -> Result<String, RouteError> {
     Ok(normalized)
 }
 
+/// A route and the registration retained by every request admitted to it.
+pub struct PublishedRoute {
+    target: RouteTarget,
+    _registration: Option<Box<dyn Send + Sync>>,
+    previous: std::sync::Weak<PublishedRoute>,
+}
+
+impl PublishedRoute {
+    /// Previous selection while requests still hold it.
+    pub fn draining(&self) -> Option<String> {
+        self.previous.upgrade().map(|route| route.version.clone())
+    }
+
+    /// Pins the execution registration until the last routed exchange ends.
+    pub fn registered(target: RouteTarget, registration: impl Send + Sync + 'static) -> Self {
+        Self {
+            target,
+            _registration: Some(Box::new(registration)),
+            previous: Default::default(),
+        }
+    }
+}
+
+impl From<RouteTarget> for PublishedRoute {
+    fn from(target: RouteTarget) -> Self {
+        Self {
+            target,
+            _registration: None,
+            previous: Default::default(),
+        }
+    }
+}
+
+impl std::ops::Deref for PublishedRoute {
+    type Target = RouteTarget;
+    fn deref(&self) -> &RouteTarget {
+        &self.target
+    }
+}
+
 #[derive(Clone, Default)]
 struct Table {
-    hosts: HashMap<String, RouteTarget>,
+    hosts: HashMap<String, Arc<PublishedRoute>>,
 }
 
 /// An immutable routing snapshot replaced atomically when an application is installed.
 #[derive(Default)]
 pub struct LocalRouteTable {
+    writer: parking_lot::Mutex<()>,
     table: RwLock<Arc<Table>>,
     generation: AtomicU64,
 }
@@ -81,21 +122,40 @@ impl LocalRouteTable {
         Self::default()
     }
 
+    /// Releases the listener's registrations after admission has stopped.
+    pub fn clear(&self) {
+        let _writer = self.writer.lock();
+        let previous = std::mem::take(&mut *self.table.write());
+        drop(previous);
+        self.generation.fetch_add(1, Ordering::Release);
+    }
+
     /// Installs one complete application route selection, replacing its previous selection.
     pub fn insert(&self, target: RouteTarget, hosts: &[String]) -> Result<(), RouteError> {
+        self.publish(target.into(), hosts, || Ok(())).map(|_| ())
+    }
+
+    /// Validates the replacement before committing it. Readers keep using the
+    /// previous snapshot while the publisher makes the selection durable.
+    pub fn publish<E: From<RouteError>>(
+        &self,
+        mut target: PublishedRoute,
+        hosts: &[String],
+        commit: impl FnOnce() -> Result<(), E>,
+    ) -> Result<Option<String>, E> {
         if target.app.trim().is_empty()
             || target.tenant.trim().is_empty()
             || target.version.trim().is_empty()
             || hosts.is_empty()
         {
-            return Err(RouteError::Identity);
+            return Err(RouteError::Identity.into());
         }
         let hosts: Vec<_> = hosts
             .iter()
             .map(|host| configured_host(host))
             .collect::<Result<_, _>>()?;
-        let mut guard = self.table.write();
-        let mut table = (**guard).clone();
+        let _writer = self.writer.lock();
+        let mut table = (**self.table.read()).clone();
         for host in &hosts {
             if let Some(other) = table
                 .hosts
@@ -106,21 +166,31 @@ impl LocalRouteTable {
                     host: host.clone(),
                     first: other.app.clone(),
                     second: target.app.clone(),
-                });
+                }
+                .into());
             }
         }
+        target.previous = table
+            .hosts
+            .values()
+            .find(|old| old.app == target.app)
+            .map(Arc::downgrade)
+            .unwrap_or_default();
+        let target = Arc::new(target);
         table.hosts.retain(|_, old| old.app != target.app);
         for host in hosts {
             table.hosts.insert(host, target.clone());
         }
-        *guard = Arc::new(table);
+        commit()?;
+        let previous = std::mem::replace(&mut *self.table.write(), Arc::new(table));
+        drop(previous);
         self.generation.fetch_add(1, Ordering::Release);
-        Ok(())
+        Ok(target.draining())
     }
 }
 
 impl RouteResolver for LocalRouteTable {
-    fn resolve(&self, host: &str, _path: &str) -> Option<RouteTarget> {
+    fn resolve(&self, host: &str, _path: &str) -> Option<Arc<PublishedRoute>> {
         self.table.read().hosts.get(&hostname(host)?).cloned()
     }
     fn generation(&self) -> u64 {
@@ -129,7 +199,7 @@ impl RouteResolver for LocalRouteTable {
 }
 
 impl<T: RouteResolver + ?Sized> RouteResolver for Arc<T> {
-    fn resolve(&self, host: &str, path: &str) -> Option<RouteTarget> {
+    fn resolve(&self, host: &str, path: &str) -> Option<Arc<PublishedRoute>> {
         (**self).resolve(host, path)
     }
     fn generation(&self) -> u64 {

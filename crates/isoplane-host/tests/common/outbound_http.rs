@@ -133,7 +133,6 @@ impl Rig {
     pub fn new(services: Arc<Services>, tenant: &str, instance: InstanceId) -> Self {
         let wake = Arc::new(Wake::default());
         let runtime = Arc::new(CellRuntime {
-            runtime_configuration: Default::default(),
             services,
             futures: Arc::new(FutureTable::new(256 * 1024)),
             metrics: Arc::new(Metrics::new()),

@@ -16,7 +16,7 @@ impl Proxy {
     pub(crate) async fn dispatch_http(
         self: &Arc<Self>,
         req: Request<Incoming>,
-        target: RouteTarget,
+        target: &RouteTarget,
     ) -> Response<Body> {
         let (mut parts, body) = req.into_parts();
         let can_have_body = !body.is_end_stream();
@@ -40,7 +40,7 @@ impl Proxy {
         match self
             .dispatcher
             .dispatch_http_upload(
-                &target,
+                target,
                 HttpUpload {
                     request: hreq,
                     body: Box::new(UploadBody(body)),

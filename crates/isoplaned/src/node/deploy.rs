@@ -9,15 +9,17 @@ pub struct LocalDeployment {
     pub app: String,
     /// Unique deployment identity; not a retained version-history entry.
     pub deployment: String,
-    /// A running daemon retains its current applications until restarted.
+    /// True when the selection will take effect on the next daemon start.
     pub restart_required: bool,
+    /// Previous version still serving admitted exchanges at cutover.
+    pub draining: Option<String>,
     /// Actual initialization observations from the producer.
     pub initialization: isoplane_prepare::Initialized,
     /// Measured local preparation stages.
     pub stages: Vec<super::DeployStage>,
 }
 
-/// Prepares a portable bundle locally and selects it without contacting a serving daemon.
+/// Prepares a local bundle and activates it immediately if the host is serving.
 pub async fn deploy(
     cfg: NodeConfig,
     app: &str,
@@ -67,14 +69,27 @@ pub async fn deploy(
             !cancellation.is_cancelled(),
             "application `{app}` deployment cancelled before selection"
         );
-        store.select(&owner, &prepared)?;
+        let (restart_required, draining) = match store.daemon() {
+            Ok(_offline) => {
+                store.select(&owner, &prepared)?;
+                (true, None)
+            }
+            Err(crate::installed::InstallError::Busy(_)) => {
+                // The producer lock excludes startup and competing collectors throughout handoff.
+                store.selection_bytes(&owner, &prepared.receipt)?;
+                drop(prepared.lease);
+                let draining = super::activation::activate(&cfg, app, prepared.receipt).await?;
+                (false, draining)
+            }
+            Err(error) => return Err(error.into()),
+        };
         let initialization = prepared.initialized;
         let stages = prepared.stages;
-        drop(prepared.lease);
         Ok(LocalDeployment {
             app: app.to_owned(),
             deployment: version,
-            restart_required: true,
+            restart_required,
+            draining,
             initialization,
             stages,
         })

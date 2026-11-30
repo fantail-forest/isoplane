@@ -6,7 +6,7 @@ mdx:
 
 # isoplane deploy :since[next]
 
-Prepare a bundle on this machine and select it for the next daemon start. Requires isoplaned on PATH.
+Deploy a bundle on this machine and activate it on the running host. Requires isoplaned on PATH.
 
 ```bash
 isoplane deploy [options]
