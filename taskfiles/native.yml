@@ -16,6 +16,7 @@ tasks:
     run: once
     deps: [':initialize']
     env:
+      ISOPLANE_RELEASE_ARTIFACT: isoplane-native
       CARGO_TARGET_DIR: '{{.NATIVE_TARGET}}'
       CARGO_BUILD_BUILD_DIR: '{{.NATIVE_TARGET}}'
     cmds:

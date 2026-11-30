@@ -1,6 +1,12 @@
 // On Linux, preparation loads a published runtime baseline's native code.
 #![cfg_attr(not(target_os = "linux"), forbid(unsafe_code))]
 
+#[cfg(feature = "test-util")]
+const _: () = assert!(
+    option_env!("ISOPLANE_RELEASE_ARTIFACT").is_none(),
+    "isoplane-prepare/test-util cannot be shipped in a release artifact"
+);
+
 mod initialize;
 mod instrument;
 mod network;

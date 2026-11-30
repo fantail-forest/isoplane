@@ -1,3 +1,9 @@
+#[cfg(feature = "test-util")]
+const _: () = assert!(
+    option_env!("ISOPLANE_RELEASE_ARTIFACT").is_none(),
+    "isoplane-engine/test-util cannot be shipped in a release artifact"
+);
+
 use std::sync::Arc;
 
 use wasmtime::Linker;

@@ -19,7 +19,7 @@ thiserror.workspace = true
 
 anyhow.workspace = true
 isoplane-engine.workspace = true
-isoplane-host.workspace = true
+isoplane-host = { workspace = true, features = ["local-debug"] }
 isoplane-prepare.workspace = true
 isoplane-proxy.workspace = true
 isoplane-hibernate.workspace = true

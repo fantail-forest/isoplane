@@ -12,6 +12,7 @@ tasks:
     deps: [':initialize']
     # The directory node:package is given as BINARIES, whatever the caller's environment selects.
     env:
+      ISOPLANE_RELEASE_ARTIFACT: isoplaned
       CARGO_TARGET_DIR: '{{.NATIVE_TARGET}}'
       CARGO_BUILD_BUILD_DIR: '{{.NATIVE_TARGET}}'
     cmds:

@@ -1,3 +1,17 @@
+#[cfg(feature = "test-util")]
+const _: () = assert!(
+    option_env!("ISOPLANE_RELEASE_ARTIFACT").is_none(),
+    "isoplane-host/test-util cannot be shipped in a release artifact"
+);
+
+#[cfg(feature = "local-debug")]
+const _: () = if let Some(artifact) = option_env!("ISOPLANE_RELEASE_ARTIFACT") {
+    assert!(
+        !matches!(artifact.as_bytes(), b"isoplaned"),
+        "isoplane-host/local-debug cannot be shipped in isoplaned"
+    );
+};
+
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -7,6 +21,7 @@ mod background;
 pub mod bindings;
 pub mod breaker;
 pub mod cell;
+#[cfg(feature = "local-debug")]
 pub mod debug;
 pub mod dispatcher;
 pub mod disposition;

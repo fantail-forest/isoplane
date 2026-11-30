@@ -1,3 +1,9 @@
+#[cfg(feature = "test-util")]
+const _: () = assert!(
+    option_env!("ISOPLANE_RELEASE_ARTIFACT").is_none(),
+    "isoplaned/test-util cannot be shipped in a release artifact"
+);
+
 pub mod admin;
 pub mod cli;
 pub mod config;
