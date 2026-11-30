@@ -114,8 +114,7 @@ impl Activator for EngineActivator {
         &self,
         bindings: Box<dyn HostBindings>,
     ) -> anyhow::Result<Box<dyn InstanceOps + Send>> {
-        let inst: Instance = self.engine.activate(&*self.current()?, bindings)?;
-        Ok(Box::new(inst))
+        Ok(Box::new(self.activate_raw(bindings)?))
     }
 }
 

@@ -373,6 +373,7 @@ impl Cell {
     /// Registers a local debug guest with no idle pooling or capture, so each
     /// dispatch activates a new guest. The caller must use the local debug wall
     /// backstop for its cell.
+    #[cfg(feature = "local-debug")]
     pub fn register_debug_module(
         self: &Arc<Self>,
         tenant: &str,
