@@ -129,7 +129,7 @@ in_mono_runtime! {
 
 in_mono_runtime! {
     #[tokio::test]
-    async fn the_default_application_builder_is_refused_by_what_it_assumes_of_the_process(runtime: GuestRuntime) {
+    async fn the_default_application_builder_starts_and_stops_a_hosted_service(runtime: GuestRuntime) {
         let answer = answer(runtime, 350, "/hosting/host-defaults").await;
         assert!(
             answer.starts_with("started,running,stopped"),
