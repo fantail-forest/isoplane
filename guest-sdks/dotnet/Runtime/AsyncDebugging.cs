@@ -3,7 +3,7 @@ using System.Threading.Tasks;
 
 namespace Isoplane.Runtime;
 
-/// <summary>Enables guest-owned async state tracking for generated local debugger entrypoints.</summary>
+/// <summary>Enables guest-owned async state tracking for local debugger entry points.</summary>
 public static class AsyncDebugging
 {
     /// <summary>Enables await tracking and exposes its guest-owned state during one slice of a local debug build.</summary>

@@ -132,7 +132,7 @@ static void boot(void)
 #endif
     void *assembly = mono_wasm_assembly_load(ISOPLANE_MONO_ASSEMBLY);
     if (!assembly) fail("Managed IL app assembly missing");
-    klass = mono_wasm_assembly_find_class(assembly, "", "IsoplaneGeneratedExports");
+    klass = mono_wasm_assembly_find_class(assembly, "Isoplane.MonoRuntime", "RuntimeExports");
     if (!klass) fail("Managed IL entry class missing");
 }
 

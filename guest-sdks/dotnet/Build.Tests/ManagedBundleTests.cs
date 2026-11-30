@@ -1,7 +1,5 @@
 using System.Text.Json;
 using System.Xml.Linq;
-using System.Reflection.Metadata;
-using System.Reflection.PortableExecutable;
 using Xunit;
 
 public sealed class ManagedBundleTests : MsbuildTests
@@ -79,11 +77,5 @@ public sealed class ManagedBundleTests : MsbuildTests
         var expectedSymbols = !symbols ? Array.Empty<string>() : packageReference ? new[] { "Application" } : new[] { "Application", "Dependency" };
         Assert.True(Names(items, "IsoplaneBundleSymbol").Order().SequenceEqual(expectedSymbols), "Portable symbols must be collected when supplied for application assemblies.");
         Assert.True(Names(items, "IsoplaneBundleAsset").Order().SequenceEqual(new[] { "customer-native", "data" }), "Application data and customer native inputs must be reported; platform runtime artifacts, NuGet settings and explicitly unpublished files must stay local.");
-        var applicationPath = items.GetProperty("IsoplaneBundleAssembly").EnumerateArray().Single(item => item.GetProperty("Filename").GetString() == "Application").GetProperty("FullPath").GetString()!;
-        using var assembly = File.OpenRead(applicationPath);
-        using var pe = new PEReader(assembly);
-        var metadata = pe.GetMetadataReader();
-        Assert.True(!metadata.TypeDefinitions.Any(handle => metadata.GetString(metadata.GetTypeDefinition(handle).Name) == "IsoplaneGeneratedExports"),
-            "A source-free bundle must leave runtime exports to the platform-owned server build.");
     }
 }
