@@ -1,15 +1,14 @@
+use std::num::NonZeroU32;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::BodyExt;
 use hyper::body::Incoming;
 use hyper::header::{HeaderValue, RETRY_AFTER};
-use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
-use hyper_util::rt::TokioIo;
 use isoplane_abi::host::Dispatcher;
 use tokio::net::TcpListener;
 use tracing::Instrument;
@@ -20,6 +19,17 @@ use crate::routes::RouteResolver;
 use crate::shed::{AdmissionControl, Admit, ShedConfig};
 
 pub type Body = UnsyncBoxBody<Bytes, anyhow::Error>;
+
+/// Default maximum wait for the next frame of an application upload.
+pub const fn default_body_idle_secs() -> NonZeroU32 {
+    NonZeroU32::new(30).expect("30 is positive")
+}
+
+#[derive(Clone)]
+pub(crate) struct UploadDeadline {
+    pub(crate) idle: Duration,
+    pub(crate) expired: tokio_util::sync::CancellationToken,
+}
 
 pub struct Proxy {
     pub routes: Arc<dyn RouteResolver>,
@@ -71,47 +81,32 @@ impl Proxy {
     }
 
     /// Serves until explicitly shut down; cancellation also stops accepted transports.
-    pub async fn serve(self: Arc<Self>, listener: TcpListener) -> anyhow::Result<()> {
+    pub async fn serve(
+        self: Arc<Self>,
+        listener: TcpListener,
+        limits: crate::listener::ListenerLimits,
+        body_idle_secs: NonZeroU32,
+    ) -> anyhow::Result<()> {
         let _http_stop = self.shutdown.clone().drop_guard();
         let local = listener.local_addr()?;
         tracing::info!(addr = %local, "proxy listening (plaintext)");
-        loop {
-            let accepted = tokio::select! {
-                biased;
-                () = self.shutdown.cancelled() => break,
-                accepted = listener.accept() => accepted,
-            };
-            let (stream, _peer) = match accepted {
-                Ok(v) => v,
-                Err(e) => {
-                    tracing::warn!(error = %e, "accept failed");
-                    continue;
-                }
-            };
-            self.transports.spawn(self.clone().serve_connection(stream));
-        }
-        drop(listener);
+        let proxy = self.clone();
+        crate::listener::serve_http(
+            listener,
+            limits,
+            self.shutdown.clone(),
+            self.transports.clone(),
+            move |mut request, expired| {
+                request.extensions_mut().insert(UploadDeadline {
+                    idle: Duration::from_secs(body_idle_secs.get().into()),
+                    expired,
+                });
+                proxy.clone().handle(request)
+            },
+        )
+        .await;
         self.wait_for_shutdown().await;
         Ok(())
-    }
-
-    async fn serve_connection<S>(self: Arc<Self>, stream: S)
-    where
-        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
-    {
-        let shutdown = self.shutdown.clone();
-        let io = TokioIo::new(stream);
-        let svc = service_fn(move |request| self.clone().handle(request));
-        let connection = hyper::server::conn::http1::Builder::new()
-            .serve_connection(io, svc)
-            .with_upgrades();
-        tokio::select! {
-            biased;
-            () = shutdown.cancelled() => {},
-            result = connection => if let Err(error) = result {
-                tracing::debug!(error = %error, "connection closed");
-            },
-        }
     }
 
     pub async fn handle(

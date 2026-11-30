@@ -144,7 +144,11 @@ impl Node {
         let control = tokio::net::UnixListener::from_std(control)?;
         drop(self.startup.lock().take());
         tokio::try_join!(
-            self.proxy.clone().serve(listener),
+            self.proxy.clone().serve(
+                listener,
+                self.cfg.proxy.limits,
+                self.cfg.proxy.body_idle_secs
+            ),
             self.clone().serve_activations(control)
         )?;
         Ok(())

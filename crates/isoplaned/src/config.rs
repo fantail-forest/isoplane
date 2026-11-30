@@ -180,6 +180,12 @@ fn default_node_name() -> String {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProxyListen {
+    /// Maximum wait for the next upload frame while an application reads the request body.
+    #[serde(default = "isoplane_proxy::server::default_body_idle_secs")]
+    pub body_idle_secs: std::num::NonZeroU32,
+    /// Concurrent sockets and HTTP transport deadlines for this listener.
+    #[serde(default)]
+    pub limits: isoplane_proxy::listener::ListenerLimits,
     pub listen: SocketAddr,
     #[serde(default = "default_max_in_flight")]
     pub max_in_flight: usize,
@@ -197,6 +203,8 @@ fn default_max_queued() -> usize {
 impl Default for ProxyListen {
     fn default() -> Self {
         ProxyListen {
+            body_idle_secs: isoplane_proxy::server::default_body_idle_secs(),
+            limits: Default::default(),
             listen: SocketAddr::from(([127, 0, 0, 1], DEFAULT_PROXY_PORT)),
             max_in_flight: default_max_in_flight(),
             max_queued: default_max_queued(),
@@ -207,12 +215,16 @@ impl Default for ProxyListen {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AdminListen {
+    /// Concurrent sockets and HTTP transport deadlines for this listener.
+    #[serde(default)]
+    pub limits: isoplane_proxy::listener::ListenerLimits,
     pub listen: SocketAddr,
 }
 
 impl Default for AdminListen {
     fn default() -> Self {
         AdminListen {
+            limits: Default::default(),
             listen: SocketAddr::from(([127, 0, 0, 1], DEFAULT_ADMIN_PORT)),
         }
     }

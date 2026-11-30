@@ -51,6 +51,15 @@ data_dir = "state"
 # Put a TLS reverse proxy in front of this listener for public HTTPS.
 listen = "127.0.0.1:8080"
 
+# Optional wait for the next body frame while an application reads an upload.
+# body_idle_secs = 30
+
+# Optional public HTTP transport limits, shown with their defaults.
+# [proxy.limits]
+# max_connections = 64
+# header_timeout_secs = 15
+# write_idle_secs = 30
+
 [preparation]
 # The directory containing inventory.json and the installed SDK runtimes.
 runtimes = "/opt/isoplane/current/runtimes"
@@ -80,6 +89,15 @@ name = "my-api"
 Use the runtime directory from your installation if it differs from the example.
 Add another `[[apps]]` block and manifest for each additional application. Host
 names must not overlap between applications.
+
+The diagnostics listener has its own socket budget. Set `[admin.limits]` to
+override its connection, header, or write limit. Size both connection budgets
+together and leave room under the daemon’s open-file limit for outbound sockets,
+templates, and other files. At capacity, new connections wait in the operating
+system’s listen backlog. The header deadline includes idle time between
+requests. The upload deadline applies while an application waits for the next
+body frame. Diagnostics endpoints do not consume uploads. The write deadline
+applies while the socket cannot accept more response data.
 
 Application limits use the [numeric resource defaults](../concepts/resource-limits.md).
 The daemon validates application memory limits against its engine capacity.
