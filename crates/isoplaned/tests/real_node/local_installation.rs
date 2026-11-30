@@ -135,6 +135,39 @@ fn occupied_listeners_preserve_removed_applications(config: &NodeConfig, app: &s
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_replacement_with_a_full_engine_preserves_the_idle_version() {
+    let directory = common::private_directory().unwrap();
+    let mut config = config(directory.path());
+    config.engine.max_instances = 2;
+    deploy_bundle(&config, "ledger", &isoplane_fixtures::mono_package("beta")).await;
+    deploy_bundle(&config, "quotes", &isoplane_fixtures::mono_package("alpha")).await;
+    let previous = selection_bytes(&config, "quotes");
+    let running = Serving::start(config.clone()).await;
+    let result = isoplaned::node::deploy::deploy(
+        config.clone(),
+        "quotes",
+        &isoplane_fixtures::mono_package("beta"),
+        &tokio_util::sync::CancellationToken::new(),
+    )
+    .await;
+    let error = format!(
+        "{:#}",
+        result
+            .err()
+            .expect("the two installed versions occupy both slots")
+    );
+    assert!(error.contains("spare engine slot"), "{error}");
+    assert_eq!(selection_bytes(&config, "quotes"), previous);
+    assert_eq!(
+        common::get(running.address, "quotes.isoplane.dev", "/one")
+            .await
+            .body,
+        "alpha:/one"
+    );
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_live_replacement_survives_restart_and_failed_preparation_preserves_live_state() {
     let directory = common::private_directory().unwrap();
     let mut config = config(directory.path());
@@ -246,12 +279,9 @@ async fn a_live_replacement_survives_restart_and_failed_preparation_preserves_li
     )
     .await
     .err()
-    .expect("an unreadable selection must not replace the current deployment");
+    .expect("an oversized selection must not replace the active version");
     assert!(
-        matches!(
-            error.downcast_ref::<isoplaned::installed::InstallError>(),
-            Some(isoplaned::installed::InstallError::TooLarge(_))
-        ),
+        format!("{error:#}").contains("installed application record exceeds one MiB"),
         "{error:#}"
     );
     assert_eq!(selection_bytes(&config, "quotes"), before);

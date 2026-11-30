@@ -172,6 +172,13 @@ serving, then contacts the daemon through a Unix socket in its private state
 directory. A preparation failure or a hostname
 conflict leaves the previous version serving.
 
+The running daemon maps the new template before switching traffic. Budget a spare
+engine instance slot for live deployment, even when the old version is idle.
+If the engine pool is full, the deployment fails and the current version keeps
+serving. Increase `[engine].max_instances` in `host.toml` and restart the daemon
+for more capacity. For a replacement, you can also stop the daemon, deploy the
+bundle offline, and start it again.
+
 Once the command reports success with `restart_required: false`, new billing
 requests use the new version, including requests on existing keep-alive
 connections. A session that makes several requests can therefore reach both versions.

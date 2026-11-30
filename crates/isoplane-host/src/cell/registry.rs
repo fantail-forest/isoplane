@@ -616,6 +616,7 @@ mod tests {
     #[test]
     fn an_instance_keeps_its_versions_settings_after_retirement() {
         use crate::bindings::RuntimeConfiguration;
+        use isoplane_engine::{HostBindings, ImportCall};
         let cell = cell(crate::fakes::cell_config("settings"));
         let activate = |version: &str, settings: &[u8]| {
             let module = ModuleId::new("app", version);
@@ -640,13 +641,19 @@ mod tests {
         let new = activate("v2", second);
         cell.retire_module(&ModuleId::new("app", "v1"));
         for (slot, expected) in [(old, first.as_slice()), (new, second.as_slice())] {
-            let mut actual = Vec::new();
-            slot.ctx
-                .configuration
-                .read()
-                .write_json(&mut actual)
+            let mut actual = [0; 64];
+            let size = crate::bindings::CellBindings::new(slot.ctx.clone())
+                .call_fill(
+                    ImportCall {
+                        import: "runtime_config_get",
+                        payload: &[],
+                        scalars: [0; 3],
+                    },
+                    &mut actual,
+                )
                 .unwrap();
-            assert_eq!(actual, expected);
+            assert_eq!(size, expected.len() as i64);
+            assert_eq!(&actual[..expected.len()], expected);
         }
         cell.shutdown();
     }

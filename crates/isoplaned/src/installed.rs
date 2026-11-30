@@ -152,6 +152,7 @@ impl InstalledApplication {
         let lease = ExecutionLease {
             _owner: self.lease,
             _cleanup: self.store.map(|store| RetiredArtifact {
+                app: self.receipt.manifest.name.clone(),
                 key: String::from(self.receipt.artifact_key.clone()),
                 store,
             }),
@@ -169,13 +170,14 @@ pub(crate) struct ExecutionLease {
 }
 
 struct RetiredArtifact {
+    app: String,
     key: String,
     store: InstalledApplications,
 }
 
 impl Drop for RetiredArtifact {
     fn drop(&mut self) {
-        if let Err(error) = self.store.collect_retired(Some(&self.key)) {
+        if let Err(error) = self.store.collect_retired(&self.app, &self.key) {
             tracing::warn!(%error, "could not reclaim drained artifact");
         }
     }
@@ -303,7 +305,7 @@ impl InstalledApplications {
         self.flush_selections()
     }
 
-    pub(crate) fn selection_bytes(
+    fn selection_bytes(
         &self,
         owner: &str,
         receipt: &PreparedReceipt,
@@ -420,10 +422,6 @@ impl InstalledApplications {
     /// Removes only unselected app artifacts whose producer and execution leases have ended.
     /// Shared runtime baselines and the uninitialized compiler cache remain reusable.
     pub fn collect(&self) -> Result<(), InstallError> {
-        self.collect_retired(None)
-    }
-
-    fn collect_retired(&self, artifact: Option<&str>) -> Result<(), InstallError> {
         let _transaction = self.transaction()?;
         self.flush_selections()?;
         let mut selected = HashSet::new();
@@ -444,37 +442,63 @@ impl InstalledApplications {
                 selected.insert(String::from(selection.receipt.artifact_key));
             }
         }
-        if artifact.is_some_and(|key| selected.contains(key)) {
-            return Ok(());
-        }
         for entry in std::fs::read_dir(&self.registry)
             .map_err(|e| io("reading artifacts", &self.registry, e))?
         {
             let entry = entry.map_err(|e| io("reading artifact", &self.registry, e))?;
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue };
-            if artifact.is_some_and(|only| only != name)
-                || !name.starts_with("artifact-")
-                || selected.contains(name)
-            {
+            if !name.starts_with("artifact-") || selected.contains(name) {
                 continue;
             }
-            let directory = entry.path();
-            let lease =
-                match PreparationOwner::try_acquire(&directory) {
-                    Ok(lease) => lease,
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                        // Allocation and marker creation share this transaction, so no live producer
-                        // can still be creating this marker; a crash abandoned the directory first.
-                        Some(PreparationOwner::create(&directory).map_err(|error| {
-                            io("claiming abandoned publication", &directory, error)
-                        })?)
-                    }
-                    Err(error) => return Err(io("claiming retired artifact", &directory, error)),
-                };
-            let Some(_lease) = lease else { continue };
-            std::fs::remove_dir_all(&directory)
-                .map_err(|e| io("removing retired artifact", &directory, e))?;
+            self.remove_if_unowned(&entry.path())?;
+        }
+        Ok(())
+    }
+
+    fn collect_retired(&self, app: &str, key: &str) -> Result<(), InstallError> {
+        let _transaction = self.transaction()?;
+        match self.read(&self.path(app)) {
+            Ok(selection) => {
+                if selection.receipt.manifest.name != app {
+                    return Err(InstallError::Identity(app.to_owned()));
+                }
+                if String::from(selection.receipt.artifact_key) == key {
+                    return Ok(());
+                }
+            }
+            Err(InstallError::Protection(private_files::PrivateFileError::Missing(_))) => {}
+            Err(error) => return Err(error),
+        }
+        if key.starts_with("artifact-") {
+            self.flush_selections()?;
+            self.remove_if_unowned(&self.registry.join(key))?;
+        }
+        Ok(())
+    }
+
+    fn remove_if_unowned(&self, directory: &Path) -> Result<(), InstallError> {
+        let lease = match PreparationOwner::try_acquire(directory) {
+            Ok(lease) => lease,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if !directory
+                    .try_exists()
+                    .map_err(|e| io("checking retired artifact", directory, e))?
+                {
+                    return Ok(());
+                }
+                // Allocation and marker creation share this transaction. A directory
+                // without a marker was abandoned before the producer claimed it.
+                Some(
+                    PreparationOwner::create(directory)
+                        .map_err(|error| io("claiming abandoned publication", directory, error))?,
+                )
+            }
+            Err(error) => return Err(io("claiming retired artifact", directory, error)),
+        };
+        if let Some(_lease) = lease {
+            std::fs::remove_dir_all(directory)
+                .map_err(|e| io("removing retired artifact", directory, e))?;
         }
         Ok(())
     }
@@ -547,8 +571,9 @@ mod tests {
             third_path.is_dir(),
             "selection survives without a running daemon"
         );
-        drop(running);
-        store.collect().unwrap();
+        let (_, execution) = running.into_iter().next().unwrap().into_parts();
+        private_files::write_new(&store.path("unrelated"), b"{").unwrap();
+        drop(execution);
         assert!(!old_path.exists(), "retirement follows the last live owner");
         assert_eq!(
             store.load("owner", &["one"]).unwrap()[0].receipt.version,

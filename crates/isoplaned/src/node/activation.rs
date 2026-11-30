@@ -219,7 +219,13 @@ impl Node {
             return Ok(route.draining());
         }
         let installed = store.candidate(receipt.clone())?;
-        let route = self.register(installed).await?;
+        let route = self.register(installed).await.map_err(|error| {
+            if error.is::<isoplane_engine::PoolConcurrencyLimitError>() {
+                error.context("live activation needs a spare engine slot; increase [engine].max_instances and restart the daemon, or deploy a replacement while the daemon is stopped")
+            } else {
+                error
+            }
+        })?;
         let mut durability = None;
         let draining = self.routes.publish(route, &hosts, || {
             match store.select_receipt(&owner, &receipt) {

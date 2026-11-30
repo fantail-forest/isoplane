@@ -76,7 +76,6 @@ pub async fn deploy(
             }
             Err(crate::installed::InstallError::Busy(_)) => {
                 // The producer lock excludes startup and competing collectors throughout handoff.
-                store.selection_bytes(&owner, &prepared.receipt)?;
                 drop(prepared.lease);
                 let draining = super::activation::activate(&cfg, app, prepared.receipt).await?;
                 (false, draining)

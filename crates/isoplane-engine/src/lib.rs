@@ -50,6 +50,7 @@ pub use meter::try_occupancy_nanos;
 pub use pal::platform_files::{PlatformFile, PlatformFiles, PlatformFilesError};
 pub use snapshot::InstanceImage;
 pub use template::{ModuleHash, Template, TemplateStorageFailed};
+pub use wasmtime::PoolConcurrencyLimitError;
 
 use state::StoreState;
 
