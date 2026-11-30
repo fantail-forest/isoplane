@@ -103,16 +103,18 @@ impl std::ops::Deref for PublishedRoute {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct Table {
     hosts: HashMap<String, Arc<PublishedRoute>>,
+    // Hostnames held for rollback until the first instance activates.
+    previous: HashMap<String, Vec<(String, Arc<PublishedRoute>)>>,
 }
 
-/// An immutable routing snapshot replaced atomically when an application is installed.
+/// Host routing updated atomically when an application is installed or rolled back.
 #[derive(Default)]
 pub struct LocalRouteTable {
     writer: parking_lot::Mutex<()>,
-    table: RwLock<Arc<Table>>,
+    table: RwLock<Table>,
     generation: AtomicU64,
 }
 
@@ -139,9 +141,29 @@ impl LocalRouteTable {
     /// previous snapshot while the publisher makes the selection durable.
     pub fn publish<E: From<RouteError>>(
         &self,
-        mut target: PublishedRoute,
+        target: PublishedRoute,
         hosts: &[String],
         commit: impl FnOnce() -> Result<(), E>,
+    ) -> Result<Option<String>, E> {
+        self.replace(target, hosts, false, |_| commit())
+    }
+
+    /// Routes new requests to a candidate while retaining its predecessor for rollback.
+    pub fn stage<E: From<RouteError>>(
+        &self,
+        target: PublishedRoute,
+        hosts: &[String],
+        drain: impl FnOnce(Option<&PublishedRoute>) -> Result<(), E>,
+    ) -> Result<Option<String>, E> {
+        self.replace(target, hosts, true, drain)
+    }
+
+    fn replace<E: From<RouteError>>(
+        &self,
+        mut target: PublishedRoute,
+        hosts: &[String],
+        pending: bool,
+        prepare: impl FnOnce(Option<&PublishedRoute>) -> Result<(), E>,
     ) -> Result<Option<String>, E> {
         if target.app.trim().is_empty()
             || target.tenant.trim().is_empty()
@@ -155,11 +177,19 @@ impl LocalRouteTable {
             .map(|host| configured_host(host))
             .collect::<Result<_, _>>()?;
         let _writer = self.writer.lock();
-        let mut table = (**self.table.read()).clone();
+        let table = self.table.read();
         for host in &hosts {
             if let Some(other) = table
                 .hosts
                 .get(host)
+                .or_else(|| {
+                    table
+                        .previous
+                        .values()
+                        .flatten()
+                        .find(|(name, _)| name == host)
+                        .map(|(_, route)| route)
+                })
                 .filter(|other| other.app != target.app)
             {
                 return Err(RouteError::DuplicateHost {
@@ -170,22 +200,74 @@ impl LocalRouteTable {
                 .into());
             }
         }
-        target.previous = table
+        let current = table.hosts.values().find(|route| route.app == target.app);
+        prepare(current.map(Arc::as_ref))?;
+        drop(table);
+        let mut table = self.table.write();
+        let old: Vec<_> = table
             .hosts
-            .values()
-            .find(|old| old.app == target.app)
-            .map(Arc::downgrade)
+            .extract_if(|_, route| route.app == target.app)
+            .collect();
+        let draining = old.first().and_then(|(_, route)| {
+            (Arc::strong_count(route) > old.len()).then(|| route.version.clone())
+        });
+        target.previous = old
+            .first()
+            .map(|(_, route)| Arc::downgrade(route))
             .unwrap_or_default();
+        if pending {
+            table.previous.entry(target.app.clone()).or_insert(old);
+        } else {
+            table.previous.remove(&target.app);
+        }
         let target = Arc::new(target);
-        table.hosts.retain(|_, old| old.app != target.app);
         for host in hosts {
             table.hosts.insert(host, target.clone());
         }
-        commit()?;
-        let previous = std::mem::replace(&mut *self.table.write(), Arc::new(table));
-        drop(previous);
         self.generation.fetch_add(1, Ordering::Release);
-        Ok(target.draining())
+        Ok(draining)
+    }
+
+    /// Confirms a staged version or restores its predecessor, including its exact hostnames.
+    /// A superseded candidate cannot select itself or roll back a newer deployment.
+    pub fn finish<E>(
+        &self,
+        app: &str,
+        version: &str,
+        commit: impl FnOnce() -> Result<(), E>,
+        resume: impl FnOnce(&PublishedRoute),
+    ) -> Option<Result<(), E>> {
+        let _writer = self.writer.lock();
+        let table = self.table.read();
+        if !table.previous.contains_key(app)
+            || !table
+                .hosts
+                .values()
+                .any(|route| route.app == app && route.version == version)
+        {
+            return None;
+        }
+        drop(table);
+        let result = commit();
+        let mut table = self.table.write();
+        let previous = table
+            .previous
+            .remove(app)
+            .expect("staged under writer lock");
+        if result.is_err() {
+            if let Some((_, old)) = previous.first() {
+                resume(old);
+            }
+            table.hosts.retain(|_, route| route.app != app);
+            table.hosts.extend(previous);
+            self.generation.fetch_add(1, Ordering::Release);
+        }
+        Some(result)
+    }
+
+    /// Whether this application's first activation is still pending.
+    pub fn is_pending(&self, app: &str) -> bool {
+        self.table.read().previous.contains_key(app)
     }
 }
 
@@ -248,6 +330,39 @@ mod tests {
                 "invalid or unknown host {host} must not route"
             );
         }
+    }
+
+    #[test]
+    fn failed_first_activation_restores_the_last_selected_routes() {
+        let table = LocalRouteTable::new();
+        table
+            .insert(target("app", "old"), &["old.example".into()])
+            .unwrap();
+        for candidate in ["first", "second"] {
+            table
+                .stage(
+                    target("app", candidate).into(),
+                    &["new.example".into()],
+                    |_| Ok::<_, RouteError>(()),
+                )
+                .unwrap();
+        }
+        assert!(table
+            .insert(target("other", "v1"), &["old.example".into()])
+            .is_err());
+        assert!(table
+            .finish("app", "first", || Ok::<_, ()>(()), |_| {})
+            .is_none());
+        let result = table.finish(
+            "app",
+            "second",
+            || Err("activation failed"),
+            |old| assert_eq!(old.version, "old"),
+        );
+        assert_eq!(result, Some(Err("activation failed")));
+        assert_eq!(table.resolve("old.example", "/").unwrap().version, "old");
+        assert!(table.resolve("new.example", "/").is_none());
+        assert!(!table.is_pending("app"));
     }
 
     #[test]

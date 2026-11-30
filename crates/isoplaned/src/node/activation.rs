@@ -24,7 +24,7 @@ struct Activation {
     receipt: PreparedReceipt,
 }
 
-type Reply = Result<Option<String>, String>;
+type Reply = Result<(bool, Option<String>), String>;
 
 // Linux resolves the socket under the protected state directory without including
 // the operator's installation path in sockaddr_un's short filename field.
@@ -81,7 +81,7 @@ pub(super) async fn activate(
     cfg: &NodeConfig,
     app: &str,
     receipt: PreparedReceipt,
-) -> anyhow::Result<Option<String>> {
+) -> anyhow::Result<(bool, Option<String>)> {
     let hosts = cfg
         .apps
         .iter()
@@ -136,10 +136,11 @@ impl Node {
     pub(super) async fn register(
         &self,
         installed: InstalledApplication,
+        first: Option<isoplane_host::activator::FirstActivation>,
     ) -> anyhow::Result<PublishedRoute> {
         let module = self
             .execution
-            .restore_application(&self.cfg.owner, installed)
+            .restore_for_activation(&self.cfg.owner, installed, first)
             .await?;
         let target = RouteTarget {
             tenant: self.cfg.owner.clone(),
@@ -189,7 +190,7 @@ impl Node {
         }
     }
 
-    async fn activate(&self, activation: Activation) -> anyhow::Result<Option<String>> {
+    async fn activate(&self, activation: Activation) -> anyhow::Result<(bool, Option<String>)> {
         let Activation {
             owner,
             hosts,
@@ -215,37 +216,63 @@ impl Node {
             .filter(|route| route.app == receipt.manifest.name && route.version == receipt.version)
         {
             // The producer retries the same immutable publication if its acknowledgement was lost.
-            store.confirm_selection(&owner, &receipt)?;
-            return Ok(route.draining());
+            let pending = self.routes.is_pending(&route.app);
+            if !pending {
+                store.confirm_selection(&owner, &receipt)?;
+            }
+            return Ok((pending, route.draining()));
         }
         let installed = store.candidate(receipt.clone())?;
-        let route = self.register(installed).await.map_err(|error| {
-            if error.is::<isoplane_engine::PoolConcurrencyLimitError>() {
-                error.context(concat!(
-                    "live activation needs spare engine capacity. To replace an app, stop the daemon, ",
-                    "deploy the replacement offline, then start the daemon. To resize the pool, stop ",
-                    "the daemon, raise the exhausted limit in [engine], and redeploy every configured ",
-                    "app with the new settings before starting the daemon"
-                ))
-            } else {
-                error
-            }
-        })?;
-        let mut durability = None;
-        let draining = self.routes.publish(route, &hosts, || {
-            match store.select_receipt(&owner, &receipt) {
-                Ok(()) => {}
-                Err(error @ crate::installed::InstallError::Durability { .. }) => {
-                    durability = Some(error)
+        let select = store.prepare_selection(&owner, &receipt)?;
+        let routes = Arc::downgrade(&self.routes);
+        let execution = Arc::downgrade(&self.execution);
+        let app = receipt.manifest.name.clone();
+        let version = receipt.version.clone();
+        let first = Box::new(move |failure: Option<&anyhow::Error>| {
+            let routes = routes
+                .upgrade()
+                .context("daemon stopped during activation")?;
+            let result = routes.finish(&app, &version, || {
+                if let Some(error) = failure {
+                    anyhow::bail!("first activation failed: {error:#}");
                 }
-                Err(error) => return Err(error.into()),
+                match select() {
+                    Err(error @ crate::installed::InstallError::Durability { .. }) => {
+                        // Rename succeeded. Keep the running and visible on-disk selections aligned.
+                        tracing::error!(%app, %version, %error, "could not confirm selection durability");
+                    }
+                    result => result?,
+                }
+                Ok(())
+            }, |old| {
+                if let Some(cells) = execution.upgrade() {
+                    set_draining(&cells, old, false);
+                }
+            }).context("candidate is no longer staged")?;
+            match &result {
+                Ok(()) => {
+                    tracing::info!(%app, %version, "first activation succeeded; selected deployment")
+                }
+                Err(error) => {
+                    tracing::error!(%app, %version, %error, "rollout failed; restored previous routes")
+                }
+            }
+            result
+        });
+        let route = self.register(installed, Some(first)).await?;
+        let draining = self.routes.stage(route, &hosts, |previous| {
+            if let Some(old) = previous {
+                set_draining(&self.execution, old, true);
             }
             Ok::<_, anyhow::Error>(())
         })?;
-        tracing::info!(app = %receipt.manifest.name, version = %receipt.version, ?draining, "activated deployment");
-        if let Some(error) = durability {
-            return Err(error.into());
-        }
-        Ok(draining)
+        Ok((true, draining))
+    }
+}
+
+fn set_draining(cells: &NodeCells, route: &PublishedRoute, draining: bool) {
+    let module = isoplane_host::ModuleId::new(&route.app, &route.version);
+    for cell in cells.cells() {
+        cell.set_draining(&module, draining);
     }
 }

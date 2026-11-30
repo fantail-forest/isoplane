@@ -339,24 +339,40 @@ impl InstalledApplications {
         owner: &str,
         receipt: &PreparedReceipt,
     ) -> Result<(), InstallError> {
+        self.prepare_selection(owner, receipt)?()
+    }
+
+    /// Encode and validate once at deployment. Publish these same bytes only after
+    /// the candidate activates; until then the previous selection stays durable.
+    pub(crate) fn prepare_selection(
+        &self,
+        owner: &str,
+        receipt: &PreparedReceipt,
+    ) -> Result<impl FnOnce() -> Result<(), InstallError> + Send + use<>, InstallError> {
+        let bytes = self.selection_bytes(owner, receipt)?;
+        let owner = owner.to_owned();
+        let app = receipt.manifest.name.clone();
+        let store = self.clone();
+        Ok(move || store.select_bytes(&owner, &app, &bytes))
+    }
+
+    fn select_bytes(&self, owner: &str, app: &str, bytes: &[u8]) -> Result<(), InstallError> {
         let _transaction = self.transaction()?;
-        let app = &receipt.manifest.name;
         if owner.trim().is_empty() || app.trim().is_empty() {
-            return Err(InstallError::Identity(app.clone()));
+            return Err(InstallError::Identity(app.to_owned()));
         }
         let path = self.path(app);
         match self.read(&path) {
-            Ok(old) if old.owner != owner || old.receipt.manifest.name != *app => {
-                return Err(InstallError::Identity(app.clone()));
+            Ok(old) if old.owner != owner || old.receipt.manifest.name != app => {
+                return Err(InstallError::Identity(app.to_owned()));
             }
             Ok(_) | Err(InstallError::Protection(private_files::PrivateFileError::Missing(_))) => {}
             Err(error) => return Err(error),
         }
-        let bytes = self.selection_bytes(owner, receipt)?;
         let mut temporary = tempfile::NamedTempFile::new_in(&self.selected)
             .map_err(|e| io("creating selection", &path, e))?;
         temporary
-            .write_all(&bytes)
+            .write_all(bytes)
             .map_err(|e| io("writing selection", &path, e))?;
         temporary
             .as_file()
@@ -368,7 +384,7 @@ impl InstalledApplications {
         File::open(&self.selected)
             .and_then(|directory| directory.sync_all())
             .map_err(|source| InstallError::Durability {
-                app: app.clone(),
+                app: app.to_owned(),
                 source,
             })
     }

@@ -156,6 +156,10 @@ impl InstancePool {
         self.drain_idle()
     }
 
+    pub(crate) fn resume(&self) {
+        self.retired.store(false, Ordering::Release);
+    }
+
     /// Warm instances waiting for a dispatch.
     pub fn idle(&self) -> usize {
         self.warm.lock().slots.len()

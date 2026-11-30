@@ -19,7 +19,7 @@ pub struct Args {
 pub enum Command {
     /// Serve configured applications in the foreground.
     Serve(ServeArgs),
-    /// Deploy a portable bundle, activating it immediately on a running host.
+    /// Deploy a portable bundle. On a running host, the first activation selects it.
     Deploy(DeployArgs),
 }
 

@@ -18,11 +18,22 @@ pub struct ReloadedTemplateDiffers {
 /// Loads a module's template again from controlled local compiler output.
 pub type TemplateReload = Box<dyn Fn() -> crate::Result<Template> + Send + Sync>;
 
+/// Called once before a live candidate serves its first dispatch. Pool exhaustion
+/// leaves the callback pending for the next ordinary activation attempt.
+pub type FirstActivation = Box<dyn FnOnce(Option<&anyhow::Error>) -> anyhow::Result<()> + Send>;
+
+enum FirstAttempt {
+    Pending(FirstActivation),
+    Ready,
+    Failed,
+}
+
 pub struct EngineActivator {
     engine: Arc<IsoplaneEngine>,
     template: parking_lot::RwLock<Arc<Template>>,
     module: ModuleId,
     reload: Option<TemplateReload>,
+    first: Option<parking_lot::Mutex<FirstAttempt>>,
 }
 
 impl EngineActivator {
@@ -32,6 +43,7 @@ impl EngineActivator {
             template: parking_lot::RwLock::new(Arc::new(template)),
             module,
             reload: None,
+            first: None,
         }
     }
 
@@ -48,6 +60,12 @@ impl EngineActivator {
             reload: Some(reload),
             ..Self::new(engine, template, module)
         }
+    }
+
+    /// Defers live candidate activation until a dispatch acquires an instance.
+    pub fn on_first_activation(mut self, callback: FirstActivation) -> Self {
+        self.first = Some(parking_lot::Mutex::new(FirstAttempt::Pending(callback)));
+        self
     }
 
     pub(crate) fn activate_raw(&self, bindings: Box<dyn HostBindings>) -> crate::Result<Instance> {
@@ -86,6 +104,9 @@ impl Activator for EngineActivator {
         &self,
         memory_limit_bytes: isoplane_abi::config::GuestMemoryBytes,
     ) -> crate::Result<Option<Box<dyn isoplane_engine::DormantInstance>>> {
+        if self.first.is_some() {
+            return Ok(None);
+        }
         self.engine
             .map_activation(&*self.current()?, memory_limit_bytes)
     }
@@ -114,7 +135,33 @@ impl Activator for EngineActivator {
         &self,
         bindings: Box<dyn HostBindings>,
     ) -> anyhow::Result<Box<dyn InstanceOps + Send>> {
-        Ok(Box::new(self.activate_raw(bindings)?))
+        let Some(first) = &self.first else {
+            return Ok(Box::new(self.activate_raw(bindings)?));
+        };
+        let mut state = first.lock();
+        match *state {
+            FirstAttempt::Ready => {
+                drop(state);
+                return Ok(Box::new(self.activate_raw(bindings)?));
+            }
+            FirstAttempt::Failed => anyhow::bail!("deployment failed its first activation"),
+            FirstAttempt::Pending(_) => {}
+        }
+        let instance = self.activate_raw(bindings);
+        if instance
+            .as_ref()
+            .is_err_and(|e| e.is::<isoplane_engine::PoolConcurrencyLimitError>())
+        {
+            return Ok(Box::new(instance?));
+        }
+        let FirstAttempt::Pending(callback) = std::mem::replace(&mut *state, FirstAttempt::Failed)
+        else {
+            unreachable!()
+        };
+        callback(instance.as_ref().err())?;
+        let instance = instance?;
+        *state = FirstAttempt::Ready;
+        Ok(Box::new(instance))
     }
 }
 
@@ -253,7 +300,11 @@ mod tests {
             ModuleId::new("reloaded", "v1"),
             Box::new(move || other.load_template(&guest(2))),
         );
-        let refused = match activator.activate_raw(Box::new(Unused)) {
+        let activator = activator.on_first_activation(Box::new(|failure| {
+            assert!(failure.unwrap().is::<ReloadedTemplateDiffers>());
+            Ok(())
+        }));
+        let refused = match activator.activate(Box::new(Unused)) {
             Ok(_) => panic!("a reload must not swap in another module's template"),
             Err(error) => error,
         };
@@ -261,5 +312,6 @@ mod tests {
             refused.is::<ReloadedTemplateDiffers>(),
             "the refusal must name the mismatched reload: {refused:#}"
         );
+        assert!(activator.activate(Box::new(Unused)).is_err());
     }
 }

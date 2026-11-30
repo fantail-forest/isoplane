@@ -2,10 +2,10 @@
 title: Deploy to your own host
 ---
 
-A deployment makes an already-built bundle the selected version of one app on
-this host. `isoplaned deploy` initializes the app, captures its template, and
-records that selection in the host’s state directory. You can run it with the
-daemon stopped or running.
+`isoplaned deploy` initializes one app from an already-built bundle and captures
+its template. With the daemon stopped, it selects the template for the next
+startup. With the daemon running, new requests try the candidate, and its first
+successful instance activation makes it the selected version on disk.
 
 - [Set up a new host](#set-up-a-new-host) with the daemon stopped. Deploy the apps you want to serve, then start the daemon.
 - [Add or update an app on a running host](#add-or-update-an-app-on-a-running-host). The same deploy command activates the app for new requests while the other apps keep serving.
@@ -172,33 +172,37 @@ serving, then contacts the daemon through a Unix socket in its private state
 directory. A preparation failure or a hostname
 conflict leaves the previous version serving.
 
-The daemon maps the new template before switching traffic. Even if the old app is
-idle, the pool needs room for another instance and its memory and tables. If a
-limit is reached, the current version keeps serving. To replace it with the
-existing capacity, stop the daemon, deploy just that app offline, then start the
-daemon. This interrupts all apps on the host.
+A live deploy returns `activation_pending: true` when the daemon accepts the
+candidate. Send a request to the app to exercise activation. You can check
+`x-isoplane-version` on a successful response against the deploy result’s
+`deployment` value. The daemon also logs when it selects the version.
 
-To increase capacity for future live deployments, check which limit the error
-names. In `host.toml`, `[engine].max_instances` sizes the instance and memory
-pools. The table pool defaults to the same count. If you set
-`[engine].total_tables` explicitly, increase that setting for a table shortage.
-Changing the effective table count makes existing prepared templates incompatible.
-Before resizing, have the bundles and settings for every configured app ready.
-Stop the daemon, change the limits, and run `isoplaned deploy` for each app
-using the updated config. Start the daemon after every deployment succeeds.
+New requests, including those on existing connections, go to the candidate.
+Requests already routed to the previous version can finish, including streaming
+responses. Idle old instances release their slots immediately. Busy instances
+release theirs as they drain. When requests still hold the previous route at
+cutover, `draining` names that version. Deployment adds no drain timeout.
 
-Once the command reports success with `restart_required: false`, new billing
-requests use the new version, including requests on existing keep-alive
-connections. A session that makes several requests can therefore reach both versions.
-A request already routed to the previous version can finish there,
-including its streaming response. If any such requests remain at cutover,
-`draining` names their version. Deployment adds no drain timeout. Normal request
-limits and cancellation still apply. Instances of both versions count toward
-billing’s instance limit while they overlap. The other apps keep serving their current
-versions. To roll back, deploy the older bundle again.
+Both versions share the app’s instance allowance and the daemon’s engine pool.
+If capacity is exhausted, a request can receive HTTP 503. The rollout stays
+pending and later requests can activate the candidate as capacity becomes
+available. If the first activation fails for a critical reason, the daemon logs
+the error and restores the previous routes for subsequent requests. For a new
+app, it removes the failed route. An application-level HTTP error after the
+instance activates does not trigger rollback. To roll back a selected version,
+deploy the older bundle again.
 
-A live deploy applies only the named app’s manifest, settings and hostnames.
-Changes to daemon-wide settings such as listener addresses require a restart.
+If the daemon stops before the first activation, the last selected version stays
+on disk. Before restarting, ensure every app listed in `host.toml` has a
+selection matching its manifest. You can deploy a pending bundle offline.
+
+A live deploy applies the named app’s manifest, settings and hostnames. The
+running daemon keeps its startup engine configuration. Raising
+`[engine].max_instances` or `[engine].total_tables` in `host.toml` takes effect
+at restart. The table pool defaults to `max_instances`, and changing the
+effective table count invalidates prepared templates. To resize, have every
+configured app’s bundle and settings ready, stop the daemon, change the limits,
+redeploy the apps with the updated config, then start the daemon.
 
 Each preparation captures the application's initialization state. Prepared
 artifacts are specific to the engine, runtime and machine capabilities used to

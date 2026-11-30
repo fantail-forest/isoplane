@@ -348,6 +348,31 @@ impl Cell {
         Ok(())
     }
 
+    /// Draining versions discard idle and returning guests while admitted work finishes.
+    /// Rollback enables ordinary warm reuse for subsequent dispatches.
+    pub fn set_draining(&self, module: &ModuleId, draining: bool) {
+        if let Some(entry) = self.modules.read().get(module) {
+            if draining {
+                entry.pool.retire();
+                let discarded: Vec<_> = self
+                    .residents
+                    .lock()
+                    .values()
+                    .filter(|r| r.module == *module)
+                    .filter_map(|r| {
+                        r.slot.retire();
+                        (r.slot.state() == LifecycleTier::Discarded).then(|| r.slot.clone())
+                    })
+                    .collect();
+                for slot in discarded {
+                    self.forget(&slot);
+                }
+            } else {
+                entry.pool.resume();
+            }
+        }
+    }
+
     /// Removes a deployment from admission and discards its idle instances.
     /// Work already accepted by the cell owns its module entry until completion.
     pub fn retire_module(&self, module: &ModuleId) {

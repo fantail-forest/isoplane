@@ -45,7 +45,7 @@ impl Cell {
                     &job.responder,
                     DispatchResult {
                         status,
-                        body: if e.is::<crate::admission::InstanceLimitReached>() {
+                        body: if crate::admission::instance_capacity_exhausted(&e) {
                             b"instance_capacity_unavailable".to_vec()
                         } else if status == 503 {
                             b"snapshot_capacity_unavailable".to_vec()

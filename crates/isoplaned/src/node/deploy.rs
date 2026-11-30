@@ -2,7 +2,7 @@ use crate::config::NodeConfig;
 use std::io::Read;
 use std::path::Path;
 
-/// The durable selection made by a completed local deployment.
+/// The result of offline selection or live rollout staging.
 #[derive(serde::Serialize)]
 pub struct LocalDeployment {
     /// Selected application.
@@ -11,6 +11,8 @@ pub struct LocalDeployment {
     pub deployment: String,
     /// True when the selection will take effect on the next daemon start.
     pub restart_required: bool,
+    /// Live rollout accepted; its first successful activation commits the selection.
+    pub activation_pending: bool,
     /// Previous version still serving admitted exchanges at cutover.
     pub draining: Option<String>,
     /// Actual initialization observations from the producer.
@@ -19,7 +21,7 @@ pub struct LocalDeployment {
     pub stages: Vec<super::DeployStage>,
 }
 
-/// Prepares a local bundle and activates it immediately if the host is serving.
+/// Prepares a local bundle and stages it for request-driven activation on a running host.
 pub async fn deploy(
     cfg: NodeConfig,
     app: &str,
@@ -69,16 +71,17 @@ pub async fn deploy(
             !cancellation.is_cancelled(),
             "application `{app}` deployment cancelled before selection"
         );
-        let (restart_required, draining) = match store.daemon() {
+        let (restart_required, activation_pending, draining) = match store.daemon() {
             Ok(_offline) => {
                 store.select(&owner, &prepared)?;
-                (true, None)
+                (true, false, None)
             }
             Err(crate::installed::InstallError::Busy(_)) => {
                 // The producer lock excludes startup and competing collectors throughout handoff.
                 drop(prepared.lease);
-                let draining = super::activation::activate(&cfg, app, prepared.receipt).await?;
-                (false, draining)
+                let (pending, draining) =
+                    super::activation::activate(&cfg, app, prepared.receipt).await?;
+                (false, pending, draining)
             }
             Err(error) => return Err(error.into()),
         };
@@ -88,6 +91,7 @@ pub async fn deploy(
             app: app.to_owned(),
             deployment: version,
             restart_required,
+            activation_pending,
             draining,
             initialization,
             stages,

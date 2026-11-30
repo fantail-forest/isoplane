@@ -188,6 +188,15 @@ impl NodeCells {
         tenant: &str,
         installed: crate::installed::InstalledApplication,
     ) -> anyhow::Result<ModuleId> {
+        self.restore_for_activation(tenant, installed, None).await
+    }
+
+    pub(crate) async fn restore_for_activation(
+        &self,
+        tenant: &str,
+        installed: crate::installed::InstalledApplication,
+        first: Option<isoplane_host::activator::FirstActivation>,
+    ) -> anyhow::Result<ModuleId> {
         let receipt = &installed.receipt;
         self.preparation.as_ref().ok_or_else(|| {
             anyhow::anyhow!("restoration requires installed runtime configuration")
@@ -207,7 +216,7 @@ impl NodeCells {
             "installed deployment {} was prepared on SDK {sdk_version}'s runtime, which this node does not install",
             receipt.version
         );
-        self.install_application(tenant, installed).await
+        self.install(tenant, installed, first).await
     }
 
     /// Loads a newly prepared publication, retaining its backing lease in the activator.
@@ -216,29 +225,21 @@ impl NodeCells {
         owner: &str,
         installed: crate::installed::InstalledApplication,
     ) -> anyhow::Result<ModuleId> {
+        self.install(owner, installed, None).await
+    }
+
+    async fn install(
+        &self,
+        owner: &str,
+        installed: crate::installed::InstalledApplication,
+        first: Option<isoplane_host::activator::FirstActivation>,
+    ) -> anyhow::Result<ModuleId> {
         let (receipt, lease) = installed.into_parts();
         anyhow::ensure!(owner == self.owner, "deployment belongs to another owner");
         let template = self.deployer.restore_prepared(&self.engine, &receipt)?;
-        self.install_prepared_on_cell(
-            ModuleId::new(&receipt.manifest.name, &receipt.version),
-            owner,
-            receipt.manifest.clone(),
-            template,
-            receipt,
-            lease,
-        )
-        .await
-    }
-
-    async fn install_prepared_on_cell(
-        &self,
-        module: ModuleId,
-        tenant: &str,
-        manifest: isoplane_abi::config::AppManifest,
-        template: isoplane_engine::Template,
-        receipt: crate::deploy::PreparedReceipt,
-        lease: crate::installed::ExecutionLease,
-    ) -> anyhow::Result<ModuleId> {
+        let module = ModuleId::new(&receipt.manifest.name, &receipt.version);
+        let manifest = receipt.manifest.clone();
+        let tenant = owner;
         let settings = self.deployer.runtime_settings(tenant, &receipt).await?;
         let _registration = self.registration.lock();
         anyhow::ensure!(
@@ -270,6 +271,10 @@ impl NodeCells {
                 deployer.restore_prepared(&engine, &receipt)
             }),
         );
+        let activator = match first {
+            Some(callback) => activator.on_first_activation(callback),
+            None => activator,
+        };
         cell.register_module_with_exceptions(
             tenant,
             Arc::new(activator),
