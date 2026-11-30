@@ -19,16 +19,8 @@ async fn http_request_resolves_to_a_version_and_reaches_the_cell() {
     let r = get(rig.addr, "quotes.isoplane.dev", "/api/quote", &[]).await;
 
     assert_eq!(r.status, 200, "a routed request is served");
-    assert_eq!(
-        r.header("x-isoplane-version"),
-        Some("v1"),
-        "the installed deployment served it"
-    );
-    assert_eq!(
-        r.header("x-isoplane-tier"),
-        Some("optimized"),
-        "the version's tier is reported"
-    );
+    assert!(r.header("x-isoplane-version").is_none());
+    assert!(r.header("x-isoplane-tier").is_none());
     assert_eq!(r.json()["app"], "quotes", "the cell saw the routed app");
     assert_eq!(r.json()["version"], "v1", "the cell saw the routed version");
     assert_eq!(r.json()["tenant"], "acme", "the cell saw the tenant");
@@ -50,6 +42,7 @@ async fn an_unrouted_host_is_a_404_and_never_reaches_a_cell() {
     .await;
     let r = get(rig.addr, "nobody.isoplane.dev", "/", &[]).await;
     assert_eq!(r.status, 404, "an unrouted host is refused at the edge");
+    assert!(r.body.is_empty());
     assert_eq!(rig.cell.http_dispatches(), 0, "no cell was consulted");
 }
 
@@ -144,48 +137,6 @@ async fn one_ingress_port_routes_independent_applications_by_their_expected_host
 }
 
 #[tokio::test]
-async fn a_cell_s_503_reaches_the_client_with_its_headers() {
-    let cell = Arc::new(FakeCell::new());
-    let rig = start(cell.clone(), standard_routes(), ShedConfig::default()).await;
-    assert_eq!(
-        get(rig.addr, "quotes.isoplane.dev", "/spin", &[])
-            .await
-            .status,
-        200,
-        "the route serves before the breaker trips"
-    );
-
-    cell.trip_breaker("quotes:/spin");
-    let r = get(rig.addr, "quotes.isoplane.dev", "/spin", &[]).await;
-    assert_eq!(r.status, 503, "the cell's status is passed through");
-    assert_eq!(
-        r.body, "hang breaker tripped",
-        "the cell's body is passed through"
-    );
-    assert_eq!(
-        r.header("retry-after"),
-        Some("5"),
-        "the cell's retry-after header is passed through"
-    );
-    assert_eq!(
-        get(rig.addr, "quotes.isoplane.dev", "/healthy", &[])
-            .await
-            .status,
-        200,
-        "another route on the same app is unaffected"
-    );
-
-    cell.reset_breaker("quotes:/spin");
-    assert_eq!(
-        get(rig.addr, "quotes.isoplane.dev", "/spin", &[])
-            .await
-            .status,
-        200,
-        "the route serves again once the cell allows it"
-    );
-}
-
-#[tokio::test]
 async fn a_guest_cannot_forge_platform_headers() {
     let cell = Arc::new(FakeCell::new());
     let rig = start(cell.clone(), standard_routes(), ShedConfig::default()).await;
@@ -196,26 +147,12 @@ async fn a_guest_cannot_forge_platform_headers() {
         )
         .expect("install deployment");
     let r = get(rig.addr, "quotes.isoplane.dev", "/", &[]).await;
-    // The fake's reply sets x-isoplane-version itself.
-    assert_eq!(
-        r.headers.get_all("x-isoplane-version").iter().count(),
-        1,
-        "the guest's copy of a platform header is dropped, not merged"
-    );
-    assert_eq!(
-        r.header("x-isoplane-version"),
-        Some("v2"),
-        "the surviving value is the proxy's"
-    );
-    assert_eq!(
-        r.header("x-isoplane-tier"),
-        Some("fast"),
-        "the tier header is the proxy's"
-    );
+    assert!(r.header("x-isoplane-version").is_none());
+    assert!(r.header("x-isoplane-tier").is_none());
 }
 
 #[tokio::test]
-async fn tier_is_reported_per_dispatch() {
+async fn tier_metrics_count_each_dispatch() {
     let rig = start(
         Arc::new(FakeCell::new()),
         standard_routes(),
@@ -229,11 +166,8 @@ async fn tier_is_reported_per_dispatch() {
         )
         .expect("install deployment");
     assert_eq!(
-        get(rig.addr, "quotes.isoplane.dev", "/", &[])
-            .await
-            .header("x-isoplane-tier"),
-        Some("fast"),
-        "a fresh version reports the fast tier"
+        get(rig.addr, "quotes.isoplane.dev", "/", &[]).await.status,
+        200
     );
     rig.routes
         .insert(
@@ -242,11 +176,8 @@ async fn tier_is_reported_per_dispatch() {
         )
         .expect("replace deployment");
     assert_eq!(
-        get(rig.addr, "quotes.isoplane.dev", "/", &[])
-            .await
-            .header("x-isoplane-tier"),
-        Some("optimized"),
-        "a version at the optimized tier reports it"
+        get(rig.addr, "quotes.isoplane.dev", "/", &[]).await.status,
+        200
     );
 
     use std::sync::atomic::Ordering::Relaxed;

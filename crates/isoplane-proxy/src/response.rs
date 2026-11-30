@@ -4,22 +4,19 @@ use std::task::{Context, Poll};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, StreamBody};
 use hyper::body::{Body as HttpBodyTrait, Frame, SizeHint};
-use hyper::header::{HeaderName, HeaderValue, CONTENT_LENGTH, CONTENT_TYPE};
+use hyper::header::{HeaderName, HeaderValue, CONTENT_LENGTH};
 use hyper::{Method, Response, StatusCode};
 use isoplane_abi::host::{HttpExchange, HttpResponseBody, ResponseDisposition};
 
 use crate::headers::strip_connection_headers;
 use crate::server::Body;
 
-pub(crate) fn text(
+pub(crate) fn host_response(
     status: StatusCode,
-    body: &str,
     headers: &[(HeaderName, HeaderValue)],
 ) -> Response<Body> {
-    let mut resp = Response::new(full(body.as_bytes().to_vec()));
+    let mut resp = Response::new(full(Vec::new()));
     *resp.status_mut() = status;
-    resp.headers_mut()
-        .insert(CONTENT_TYPE, HeaderValue::from_static("text/plain"));
     for (k, v) in headers {
         resp.headers_mut().insert(k.clone(), v.clone());
     }
@@ -39,7 +36,10 @@ pub(crate) fn streaming(body: Box<dyn HttpResponseBody>) -> Body {
         match body.read().await {
             Ok(Some(bytes)) => Some((Ok(Frame::data(Bytes::from(bytes))), Some(body))),
             Ok(None) => None,
-            Err(error) => Some((Err(error), None)),
+            Err(error) => {
+                tracing::warn!(error = %format_args!("{error:#}"), "HTTP response stream failed");
+                Some((Err(anyhow::anyhow!("response stream failed")), None))
+            }
         }
     });
     GuardedBody {
@@ -101,14 +101,10 @@ impl<G: Unpin> HttpBodyTrait for GuardedBody<G> {
     }
 }
 
-pub(crate) async fn guest_stream_response(
-    method: &Method,
-    reply: HttpExchange,
-    platform_headers: &[(&'static str, String)],
-) -> Response<Body> {
-    let response = match guest_head(reply.status, &reply.headers, platform_headers) {
+pub(crate) async fn guest_stream_response(method: &Method, reply: HttpExchange) -> Response<Body> {
+    let response = match guest_head(reply.status, &reply.headers) {
         Ok(response) => response,
-        Err(rejection) => return rejection.into_response(),
+        Err(()) => return host_response(StatusCode::BAD_GATEWAY, &[]),
     };
     if permits_body(method, response.status()) {
         return response.map(|()| streaming(reply.body));
@@ -117,11 +113,7 @@ pub(crate) async fn guest_stream_response(
         Ok(()) => response.map(|()| full(vec![])),
         Err(error) => {
             tracing::warn!(%error, "bodyless guest response did not complete successfully");
-            text(
-                StatusCode::BAD_GATEWAY,
-                "guest response failed before completion",
-                &[],
-            )
+            host_response(StatusCode::BAD_GATEWAY, &[])
         }
     }
 }
@@ -135,26 +127,7 @@ fn permits_body(method: &Method, status: StatusCode) -> bool {
         )
 }
 
-enum GuestHeadRejection {
-    InterimResponse,
-    InvalidHttp,
-}
-
-impl GuestHeadRejection {
-    fn into_response(self) -> Response<Body> {
-        let message = match self {
-            Self::InterimResponse => "guest reply was not a final HTTP response",
-            Self::InvalidHttp => "guest reply was not valid HTTP",
-        };
-        text(StatusCode::BAD_GATEWAY, message, &[])
-    }
-}
-
-fn guest_head(
-    status: u16,
-    guest_headers: &[(String, String)],
-    platform_headers: &[(&'static str, String)],
-) -> Result<Response<()>, GuestHeadRejection> {
+fn guest_head(status: u16, guest_headers: &[(String, String)]) -> Result<Response<()>, ()> {
     let mut b = Response::builder().status(status);
     for (k, v) in guest_headers {
         if k.to_ascii_lowercase().starts_with("x-isoplane-") {
@@ -165,9 +138,6 @@ fn guest_head(
     if let Some(headers) = b.headers_mut() {
         strip_connection_headers(headers);
     }
-    for (k, v) in platform_headers {
-        b = b.header(*k, v);
-    }
     match b.body(()) {
         Ok(mut resp) => {
             if resp.status().is_informational() {
@@ -175,7 +145,7 @@ fn guest_head(
                     status,
                     "guest reply cannot be an interim response or protocol upgrade"
                 );
-                return Err(GuestHeadRejection::InterimResponse);
+                return Err(());
             }
             // The guest has no authority over wire framing. HEAD and 304 may omit
             // length metadata, since we cannot verify a corresponding GET response.
@@ -184,7 +154,7 @@ fn guest_head(
         }
         Err(e) => {
             tracing::warn!(error = %e, "guest reply carried a status or header HTTP cannot express");
-            Err(GuestHeadRejection::InvalidHttp)
+            Err(())
         }
     }
 }
@@ -195,7 +165,6 @@ mod tests {
         method: &Method,
         status: u16,
         headers: &[(String, String)],
-        platform: &[(&'static str, String)],
         body: Vec<u8>,
     ) -> Response<Body> {
         guest_stream_response(
@@ -205,7 +174,6 @@ mod tests {
                 headers: headers.to_vec(),
                 body: Box::new(CompleteBody(Some(body))),
             },
-            platform,
         )
         .await
     }
@@ -268,7 +236,7 @@ mod tests {
                 acknowledged,
             }),
         };
-        let mut response = Box::pin(guest_stream_response(&Method::CONNECT, reply, &[]));
+        let mut response = Box::pin(guest_stream_response(&Method::CONNECT, reply));
         assert!(
             futures::poll!(&mut response).is_pending(),
             "the proxy cannot finish CONNECT before the host acknowledges terminal cleanup"
@@ -303,7 +271,6 @@ mod tests {
             &Method::GET,
             200,
             &[("not a header".into(), "x".into())],
-            &[],
             b"body".to_vec(),
         )
         .await;
@@ -316,7 +283,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_guest_status_http_cannot_carry_is_a_502() {
-        let resp = guest_response(&Method::GET, 9999, &[], &[], Vec::new()).await;
+        let resp = guest_response(&Method::GET, 9999, &[], Vec::new()).await;
         assert_eq!(
             resp.status(),
             StatusCode::BAD_GATEWAY,
@@ -325,30 +292,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn guest_platform_headers_are_dropped_and_the_proxy_s_own_kept() {
+    async fn reserved_platform_headers_are_dropped() {
         let resp = guest_response(
             &Method::GET,
             200,
             &[("X-Isoplane-Version".into(), "forged".into())],
-            &[("x-isoplane-version", "v2".into())],
             Vec::new(),
         )
         .await;
-        let values: Vec<_> = resp
-            .headers()
-            .get_all("x-isoplane-version")
-            .iter()
-            .collect();
-        assert_eq!(
-            values,
-            vec![&HeaderValue::from_static("v2")],
-            "only the platform's value survives in its own namespace"
-        );
+        assert!(!resp.headers().contains_key("x-isoplane-version"));
     }
     #[tokio::test]
     async fn a_guest_cannot_use_a_final_reply_to_send_an_interim_response_or_upgrade() {
         for status in [100, 101, 103] {
-            let response = guest_response(&Method::GET, status, &[], &[], Vec::new()).await;
+            let response = guest_response(&Method::GET, status, &[], Vec::new()).await;
             assert_eq!(
                 response.status(),
                 StatusCode::BAD_GATEWAY,

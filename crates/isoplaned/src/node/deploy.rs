@@ -2,22 +2,26 @@ use crate::config::NodeConfig;
 use std::io::Read;
 use std::path::Path;
 
-/// The durable selection made by a completed local deployment.
+/// The result of offline selection or live rollout staging.
 #[derive(serde::Serialize)]
 pub struct LocalDeployment {
     /// Selected application.
     pub app: String,
     /// Unique deployment identity; not a retained version-history entry.
     pub deployment: String,
-    /// A running daemon retains its current applications until restarted.
+    /// True when the selection will take effect on the next daemon start.
     pub restart_required: bool,
+    /// Live rollout accepted; its first successful activation commits the selection.
+    pub activation_pending: bool,
+    /// Previous version still serving admitted exchanges at cutover.
+    pub draining: Option<String>,
     /// Actual initialization observations from the producer.
     pub initialization: isoplane_prepare::Initialized,
     /// Measured local preparation stages.
     pub stages: Vec<super::DeployStage>,
 }
 
-/// Prepares a portable bundle locally and selects it without contacting a serving daemon.
+/// Prepares a local bundle and stages it for request-driven activation on a running host.
 pub async fn deploy(
     cfg: NodeConfig,
     app: &str,
@@ -67,14 +71,28 @@ pub async fn deploy(
             !cancellation.is_cancelled(),
             "application `{app}` deployment cancelled before selection"
         );
-        store.select(&owner, &prepared)?;
+        let (restart_required, activation_pending, draining) = match store.daemon() {
+            Ok(_offline) => {
+                store.select(&owner, &prepared)?;
+                (true, false, None)
+            }
+            Err(crate::installed::InstallError::Busy(_)) => {
+                // The producer lock excludes startup and competing collectors throughout handoff.
+                drop(prepared.lease);
+                let (pending, draining) =
+                    super::activation::activate(&cfg, app, prepared.receipt).await?;
+                (false, pending, draining)
+            }
+            Err(error) => return Err(error.into()),
+        };
         let initialization = prepared.initialized;
         let stages = prepared.stages;
-        drop(prepared.lease);
         Ok(LocalDeployment {
             app: app.to_owned(),
             deployment: version,
-            restart_required: true,
+            restart_required,
+            activation_pending,
+            draining,
             initialization,
             stages,
         })

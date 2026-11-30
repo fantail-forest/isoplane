@@ -65,12 +65,8 @@ async fn failed_storage_beneath_one_application_fails_only_its_requests() {
     );
     mapped_backing::truncate(&failed);
     let response = get(rig.proxy, "quotes.isoplane.dev", "/").await;
-    assert!(
-        response.status.is_server_error() && response.body.starts_with("storage_fault"),
-        "a request whose template storage failed must fail as a storage fault: {} {}",
-        response.status,
-        response.body
-    );
+    assert_eq!(response.status, 500);
+    assert!(response.body.is_empty());
     assert_eq!(
         get(rig.proxy, "ledger.isoplane.dev", "/").await.body,
         "ledger",
@@ -100,13 +96,9 @@ async fn an_application_serves_again_once_its_failed_storage_reads_back() {
         "the activator pins its recovery pathname even without a selected record"
     );
     mapped_backing::truncate(&failed);
-    assert!(
-        get(rig.proxy, "quotes.isoplane.dev", "/")
-            .await
-            .body
-            .starts_with("storage_fault"),
-        "the read of failed storage must fail its request"
-    );
+    let refused = get(rig.proxy, "quotes.isoplane.dev", "/").await;
+    assert_eq!(refused.status, 500);
+    assert!(refused.body.is_empty());
     mapped_backing::restore(&failed, &original);
     assert_eq!(
         get(rig.proxy, "quotes.isoplane.dev", "/").await.body,

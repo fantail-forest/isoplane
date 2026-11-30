@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::deploy::PreparedReceipt;
 
-const MAX_SELECTION_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_SELECTION_BYTES: usize = 1024 * 1024;
 
 /// A local installation could not be read, selected or reclaimed.
 #[derive(Debug, thiserror::Error)]
@@ -134,7 +134,8 @@ struct Selection {
 pub struct InstalledApplication {
     /// Preparation reference selected for the application.
     pub receipt: PreparedReceipt,
-    _lease: PreparationOwner,
+    lease: PreparationOwner,
+    store: Option<InstalledApplications>,
 }
 
 impl InstalledApplication {
@@ -142,16 +143,48 @@ impl InstalledApplication {
     pub(crate) fn new(receipt: PreparedReceipt, lease: PreparationOwner) -> Self {
         Self {
             receipt,
-            _lease: lease,
+            lease,
+            store: None,
         }
     }
 
-    pub(crate) fn into_parts(self) -> (PreparedReceipt, std::sync::Arc<PreparationOwner>) {
-        (self.receipt, std::sync::Arc::new(self._lease))
+    pub(crate) fn into_parts(self) -> (PreparedReceipt, ExecutionLease) {
+        let lease = ExecutionLease {
+            _owner: self.lease,
+            _cleanup: self.store.map(|store| RetiredArtifact {
+                app: self.receipt.manifest.name.clone(),
+                key: String::from(self.receipt.artifact_key.clone()),
+                store,
+            }),
+        };
+        (self.receipt, lease)
+    }
+}
+
+/// The activator keeps the recovery directory pinned through the last execution,
+/// including terminal cleanup that outlives its HTTP transport.
+pub(crate) struct ExecutionLease {
+    // Fields drop in order: the collector may claim this artifact only after the owner releases it.
+    _owner: PreparationOwner,
+    _cleanup: Option<RetiredArtifact>,
+}
+
+struct RetiredArtifact {
+    app: String,
+    key: String,
+    store: InstalledApplications,
+}
+
+impl Drop for RetiredArtifact {
+    fn drop(&mut self) {
+        if let Err(error) = self.store.collect_retired(&self.app, &self.key) {
+            tracing::warn!(%error, "could not reclaim drained artifact");
+        }
     }
 }
 
 /// One current selection per application; retired artifacts have no historical records.
+#[derive(Clone)]
 pub struct InstalledApplications {
     root: PathBuf,
     selected: PathBuf,
@@ -224,16 +257,29 @@ impl InstalledApplications {
                 if selection.owner != owner || selection.receipt.manifest.name != *app {
                     return Err(InstallError::Identity((*app).to_owned()));
                 }
-                let directory = self.artifact(&selection.receipt);
-                let lease = PreparationOwner::try_acquire(&directory)
-                    .map_err(|e| io("pinning installed artifact", &directory, e))?
-                    .ok_or_else(|| InstallError::Busy(directory.display().to_string()))?;
-                Ok(InstalledApplication {
-                    receipt: selection.receipt,
-                    _lease: lease,
-                })
+                self.pin(selection.receipt)
             })
             .collect()
+    }
+
+    pub(crate) fn candidate(
+        &self,
+        receipt: PreparedReceipt,
+    ) -> Result<InstalledApplication, InstallError> {
+        let _transaction = self.transaction()?;
+        self.pin(receipt)
+    }
+
+    fn pin(&self, receipt: PreparedReceipt) -> Result<InstalledApplication, InstallError> {
+        let directory = self.artifact(&receipt);
+        let lease = PreparationOwner::try_acquire(&directory)
+            .map_err(|e| io("pinning installed artifact", &directory, e))?
+            .ok_or_else(|| InstallError::Busy(directory.display().to_string()))?;
+        Ok(InstalledApplication {
+            receipt,
+            lease,
+            store: Some(self.clone()),
+        })
     }
 
     fn artifact(&self, receipt: &PreparedReceipt) -> PathBuf {
@@ -241,29 +287,30 @@ impl InstalledApplications {
             .join(String::from(receipt.artifact_key.clone()))
     }
 
-    /// Atomically selects a publication while its producer still owns its backing files.
-    pub fn select(
+    pub(crate) fn confirm_selection(
         &self,
         owner: &str,
-        prepared: &crate::deploy::PreparedInstallation,
+        receipt: &PreparedReceipt,
     ) -> Result<(), InstallError> {
-        self.select_receipt(owner, &prepared.receipt)
-    }
-
-    fn select_receipt(&self, owner: &str, receipt: &PreparedReceipt) -> Result<(), InstallError> {
         let _transaction = self.transaction()?;
         let app = &receipt.manifest.name;
-        if owner.trim().is_empty() || app.trim().is_empty() {
+        let current = self.read(&self.path(app))?;
+        if current.owner != owner
+            || current.receipt.version != receipt.version
+            || current.receipt.manifest.name != *app
+            || current.receipt.artifact_key != receipt.artifact_key
+        {
             return Err(InstallError::Identity(app.clone()));
         }
-        let path = self.path(app);
-        match self.read(&path) {
-            Ok(old) if old.owner != owner || old.receipt.manifest.name != *app => {
-                return Err(InstallError::Identity(app.clone()));
-            }
-            Ok(_) | Err(InstallError::Protection(private_files::PrivateFileError::Missing(_))) => {}
-            Err(error) => return Err(error),
-        }
+        self.flush_selections()
+    }
+
+    fn selection_bytes(
+        &self,
+        owner: &str,
+        receipt: &PreparedReceipt,
+    ) -> Result<Vec<u8>, InstallError> {
+        let path = self.path(&receipt.manifest.name);
         let selection = Selection {
             owner: owner.to_owned(),
             receipt: receipt.clone(),
@@ -275,10 +322,57 @@ impl InstalledApplications {
         if bytes.len() > MAX_SELECTION_BYTES {
             return Err(InstallError::TooLarge(path));
         }
+        Ok(bytes)
+    }
+
+    /// Atomically selects a publication while its producer still owns its backing files.
+    pub fn select(
+        &self,
+        owner: &str,
+        prepared: &crate::deploy::PreparedInstallation,
+    ) -> Result<(), InstallError> {
+        self.select_receipt(owner, &prepared.receipt)
+    }
+
+    pub(crate) fn select_receipt(
+        &self,
+        owner: &str,
+        receipt: &PreparedReceipt,
+    ) -> Result<(), InstallError> {
+        self.prepare_selection(owner, receipt)?()
+    }
+
+    /// Encode and validate once at deployment. Publish these same bytes only after
+    /// the candidate activates; until then the previous selection stays durable.
+    pub(crate) fn prepare_selection(
+        &self,
+        owner: &str,
+        receipt: &PreparedReceipt,
+    ) -> Result<impl FnOnce() -> Result<(), InstallError> + Send + use<>, InstallError> {
+        let bytes = self.selection_bytes(owner, receipt)?;
+        let owner = owner.to_owned();
+        let app = receipt.manifest.name.clone();
+        let store = self.clone();
+        Ok(move || store.select_bytes(&owner, &app, &bytes))
+    }
+
+    fn select_bytes(&self, owner: &str, app: &str, bytes: &[u8]) -> Result<(), InstallError> {
+        let _transaction = self.transaction()?;
+        if owner.trim().is_empty() || app.trim().is_empty() {
+            return Err(InstallError::Identity(app.to_owned()));
+        }
+        let path = self.path(app);
+        match self.read(&path) {
+            Ok(old) if old.owner != owner || old.receipt.manifest.name != app => {
+                return Err(InstallError::Identity(app.to_owned()));
+            }
+            Ok(_) | Err(InstallError::Protection(private_files::PrivateFileError::Missing(_))) => {}
+            Err(error) => return Err(error),
+        }
         let mut temporary = tempfile::NamedTempFile::new_in(&self.selected)
             .map_err(|e| io("creating selection", &path, e))?;
         temporary
-            .write_all(&bytes)
+            .write_all(bytes)
             .map_err(|e| io("writing selection", &path, e))?;
         temporary
             .as_file()
@@ -290,7 +384,7 @@ impl InstalledApplications {
         File::open(&self.selected)
             .and_then(|directory| directory.sync_all())
             .map_err(|source| InstallError::Durability {
-                app: app.clone(),
+                app: app.to_owned(),
                 source,
             })
     }
@@ -329,10 +423,23 @@ impl InstalledApplications {
             .map_err(|e| io("flushing selections", &self.selected, e))
     }
 
+    fn flush_selections(&self) -> Result<(), InstallError> {
+        File::open(&self.selected)
+            .and_then(|directory| directory.sync_all())
+            .map_err(|e| {
+                io(
+                    "flushing selected deployments before reclamation",
+                    &self.selected,
+                    e,
+                )
+            })
+    }
+
     /// Removes only unselected app artifacts whose producer and execution leases have ended.
     /// Shared runtime baselines and the uninitialized compiler cache remain reusable.
     pub fn collect(&self) -> Result<(), InstallError> {
         let _transaction = self.transaction()?;
+        self.flush_selections()?;
         let mut selected = HashSet::new();
         for entry in std::fs::read_dir(&self.selected)
             .map_err(|e| io("reading selections", &self.selected, e))?
@@ -360,22 +467,54 @@ impl InstalledApplications {
             if !name.starts_with("artifact-") || selected.contains(name) {
                 continue;
             }
-            let directory = entry.path();
-            let lease =
-                match PreparationOwner::try_acquire(&directory) {
-                    Ok(lease) => lease,
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                        // Allocation and marker creation share this transaction, so no live producer
-                        // can still be creating this marker; a crash abandoned the directory first.
-                        Some(PreparationOwner::create(&directory).map_err(|error| {
-                            io("claiming abandoned publication", &directory, error)
-                        })?)
-                    }
-                    Err(error) => return Err(io("claiming retired artifact", &directory, error)),
-                };
-            let Some(_lease) = lease else { continue };
-            std::fs::remove_dir_all(&directory)
-                .map_err(|e| io("removing retired artifact", &directory, e))?;
+            self.remove_if_unowned(&entry.path())?;
+        }
+        Ok(())
+    }
+
+    fn collect_retired(&self, app: &str, key: &str) -> Result<(), InstallError> {
+        let _transaction = self.transaction()?;
+        match self.read(&self.path(app)) {
+            Ok(selection) => {
+                if selection.receipt.manifest.name != app {
+                    return Err(InstallError::Identity(app.to_owned()));
+                }
+                if String::from(selection.receipt.artifact_key) == key {
+                    return Ok(());
+                }
+            }
+            Err(InstallError::Protection(private_files::PrivateFileError::Missing(_))) => {}
+            Err(error) => return Err(error),
+        }
+        if key.starts_with("artifact-") {
+            self.flush_selections()?;
+            self.remove_if_unowned(&self.registry.join(key))?;
+        }
+        Ok(())
+    }
+
+    fn remove_if_unowned(&self, directory: &Path) -> Result<(), InstallError> {
+        let lease = match PreparationOwner::try_acquire(directory) {
+            Ok(lease) => lease,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if !directory
+                    .try_exists()
+                    .map_err(|e| io("checking retired artifact", directory, e))?
+                {
+                    return Ok(());
+                }
+                // Allocation and marker creation share this transaction. A directory
+                // without a marker was abandoned before the producer claimed it.
+                Some(
+                    PreparationOwner::create(directory)
+                        .map_err(|error| io("claiming abandoned publication", directory, error))?,
+                )
+            }
+            Err(error) => return Err(io("claiming retired artifact", directory, error)),
+        };
+        if let Some(_lease) = lease {
+            std::fs::remove_dir_all(directory)
+                .map_err(|e| io("removing retired artifact", directory, e))?;
         }
         Ok(())
     }
@@ -448,8 +587,9 @@ mod tests {
             third_path.is_dir(),
             "selection survives without a running daemon"
         );
-        drop(running);
-        store.collect().unwrap();
+        let (_, execution) = running.into_iter().next().unwrap().into_parts();
+        private_files::write_new(&store.path("unrelated"), b"{").unwrap();
+        drop(execution);
         assert!(!old_path.exists(), "retirement follows the last live owner");
         assert_eq!(
             store.load("owner", &["one"]).unwrap()[0].receipt.version,

@@ -19,7 +19,7 @@ pub struct Args {
 pub enum Command {
     /// Serve configured applications in the foreground.
     Serve(ServeArgs),
-    /// Prepare a portable bundle and select it for the next daemon start.
+    /// Deploy a portable bundle. On a running host, the first activation selects it.
     Deploy(DeployArgs),
 }
 
@@ -44,12 +44,9 @@ pub struct ServeArgs {
     /// Full lifecycle-trace endpoint; flag overrides environment, then file.
     #[arg(long, env = "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")]
     pub otlp_traces_endpoint: Option<crate::logs::OtlpEndpoint>,
-    /// Stop when the owning CLI closes standard input.
-    #[arg(long, hide = true)]
-    pub shutdown_on_stdin_close: bool,
 }
 
-/// Offline local bundle deployment options.
+/// Local bundle deployment options.
 #[derive(clap::Args, Debug)]
 pub struct DeployArgs {
     /// Host configuration file.

@@ -8,6 +8,7 @@ pub(super) struct ApplicationKey {
 }
 
 pub(super) struct ModuleEntry {
+    pub(super) configuration: Arc<parking_lot::RwLock<crate::bindings::RuntimeConfiguration>>,
     pub(super) instances: Arc<crate::admission::ApplicationInstances>,
     /// Instances that have had dispatches in progress, which a new dispatch
     /// may join; pruned as they are found to have none. Background work takes
@@ -343,10 +344,56 @@ impl Cell {
         if entry.tenant != tenant {
             return Err(RuntimeConfigurationError::WrongTenant);
         }
-        self.rt
-            .runtime_configuration
-            .set(tenant, module, configuration);
+        *entry.configuration.write() = configuration;
         Ok(())
+    }
+
+    /// Draining versions discard idle and returning guests while admitted work finishes.
+    /// Rollback enables ordinary warm reuse for subsequent dispatches.
+    pub fn set_draining(&self, module: &ModuleId, draining: bool) {
+        if let Some(entry) = self.modules.read().get(module) {
+            if draining {
+                entry.pool.retire();
+                let discarded: Vec<_> = self
+                    .residents
+                    .lock()
+                    .values()
+                    .filter(|r| r.module == *module)
+                    .filter_map(|r| {
+                        r.slot.retire();
+                        (r.slot.state() == LifecycleTier::Discarded).then(|| r.slot.clone())
+                    })
+                    .collect();
+                for slot in discarded {
+                    self.forget(&slot);
+                }
+            } else {
+                entry.pool.resume();
+            }
+        }
+    }
+
+    /// Removes a deployment from admission and discards its idle instances.
+    /// Work already accepted by the cell owns its module entry until completion.
+    pub fn retire_module(&self, module: &ModuleId) {
+        let entry = self.modules.write().remove(module);
+        if let Some(entry) = entry {
+            entry.pool.retire();
+            let residents: Vec<_> = self
+                .residents
+                .lock()
+                .values()
+                .filter(|resident| resident.module == *module)
+                .map(|resident| resident.slot.clone())
+                .collect();
+            for slot in residents {
+                // Reclamation may have claimed an idle slot when retirement drained its pool.
+                let _execution = slot.lock_execution();
+                if slot.state() == LifecycleTier::Discarded {
+                    self.forget(&slot);
+                }
+            }
+        }
     }
 
     pub fn register_module(
@@ -422,6 +469,7 @@ impl Cell {
             }
         };
         let entry = ModuleEntry {
+            configuration: Default::default(),
             instances,
             shared: Mutex::new(Vec::new()),
             tenant: tenant.to_string(),
@@ -471,6 +519,7 @@ impl Cell {
             entry.meters.clone(),
             Some(self.rt.clone()),
         );
+        context.configuration = entry.configuration.clone();
         context.endpoint_exceptions = entry.endpoint_exceptions.clone();
         context.configure_resources(self.cfg.guest_resources);
         Arc::new(context)
@@ -588,6 +637,51 @@ mod tests {
     use super::*;
     use crate::cell::pool::cell_tests::{cell, http, manifest};
     use crate::fakes::{FakeActivator, FakeBehaviour};
+
+    #[test]
+    fn an_instance_keeps_its_versions_settings_after_retirement() {
+        use crate::bindings::RuntimeConfiguration;
+        use isoplane_engine::{HostBindings, ImportCall};
+        let cell = cell(crate::fakes::cell_config("settings"));
+        let activate = |version: &str, settings: &[u8]| {
+            let module = ModuleId::new("app", version);
+            cell.register_module(
+                "owner",
+                Arc::new(FakeActivator::named(module.clone(), FakeBehaviour::done())),
+                manifest("app"),
+            )
+            .unwrap();
+            cell.set_runtime_configuration(
+                "owner",
+                &module,
+                RuntimeConfiguration::from_json(settings).unwrap(),
+            )
+            .unwrap();
+            let entry = cell.modules.read()[&module].clone();
+            cell.acquire_handler(&entry, None).unwrap().0
+        };
+        let first = br#"{"key":"first"}"#;
+        let second = br#"{"key":"second"}"#;
+        let old = activate("v1", first);
+        let new = activate("v2", second);
+        cell.retire_module(&ModuleId::new("app", "v1"));
+        for (slot, expected) in [(old, first.as_slice()), (new, second.as_slice())] {
+            let mut actual = [0; 64];
+            let size = crate::bindings::CellBindings::new(slot.ctx.clone())
+                .call_fill(
+                    ImportCall {
+                        import: "runtime_config_get",
+                        payload: &[],
+                        scalars: [0; 3],
+                    },
+                    &mut actual,
+                )
+                .unwrap();
+            assert_eq!(size, expected.len() as i64);
+            assert_eq!(&actual[..expected.len()], expected);
+        }
+        cell.shutdown();
+    }
 
     #[test]
     fn replacing_a_registered_module_discards_its_previous_idle_guests() {

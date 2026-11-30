@@ -243,7 +243,6 @@ impl Cell {
         let futures = Arc::new(FutureTable::new(cfg.buffered_future_bytes));
 
         let rt = Arc::new(CellRuntime {
-            runtime_configuration: Default::default(),
             services,
             futures,
             metrics: metrics.clone(),

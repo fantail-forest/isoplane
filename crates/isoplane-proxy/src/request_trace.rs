@@ -27,7 +27,8 @@ impl RequestTrace {
         let id = RequestId(rand::random());
         Self {
             span: tracing::info_span!(parent: None, "request", request_id = %id,
-                status = tracing::field::Empty, outcome = tracing::field::Empty),
+                app = tracing::field::Empty, version = tracing::field::Empty, tier = tracing::field::Empty,
+                refusal = tracing::field::Empty, status = tracing::field::Empty, outcome = tracing::field::Empty),
             finished: false,
             head_request: request.method() == Method::HEAD,
         }

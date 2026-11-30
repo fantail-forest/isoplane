@@ -74,6 +74,7 @@ pub struct InstanceCtx {
     pub allowlist: Option<Vec<String>>,
     /// Exact peers an operator lets this application reach where the node's policy refuses.
     pub endpoint_exceptions: Arc<[std::net::SocketAddr]>,
+    pub(crate) configuration: Arc<parking_lot::RwLock<super::RuntimeConfiguration>>,
     pub meters: Arc<Meters>,
     /// `None` in tests that exercise the slot machinery without a cell.
     pub rt: Option<Arc<CellRuntime>>,
@@ -220,6 +221,7 @@ impl InstanceCtx {
             limits: tenancy.limits,
             guest_resources: GuestResourceLimits::default(),
             allowlist: tenancy.allowlist,
+            configuration: Default::default(),
             endpoint_exceptions: Arc::new([]),
             meters,
             rt,

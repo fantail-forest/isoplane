@@ -353,6 +353,7 @@ mod queue_tests {
             pool: InstancePool::new(activator.clone(), 1),
             activator,
             meters: Arc::new(crate::meters::Meters::new()),
+            configuration: Default::default(),
             endpoint_exceptions: Arc::new([]),
         });
         let completion = super::super::DispatchCompletion::new(

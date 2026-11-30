@@ -1,10 +1,7 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use isoplane_abi::imports::MAX_RUNTIME_CONFIGURATION_BYTES;
-use parking_lot::RwLock;
-
-use crate::ModuleId;
 
 /// Validated UTF-8 JSON configuration. Values may be captured in prepared artifacts.
 #[derive(Clone)]
@@ -60,26 +57,6 @@ impl Default for RuntimeConfiguration {
     }
 }
 
-/// Per-cell configuration storage; guest identity comes from its instance context.
-#[derive(Default)]
-pub struct RuntimeConfigurations(RwLock<HashMap<(String, ModuleId), RuntimeConfiguration>>);
-
-impl RuntimeConfigurations {
-    pub(crate) fn set(&self, tenant: &str, module: &ModuleId, configuration: RuntimeConfiguration) {
-        self.0
-            .write()
-            .insert((tenant.to_owned(), module.clone()), configuration);
-    }
-
-    pub(super) fn get(&self, tenant: &str, module: &ModuleId) -> RuntimeConfiguration {
-        self.0
-            .read()
-            .get(&(tenant.to_owned(), module.clone()))
-            .cloned()
-            .unwrap_or_default()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -132,36 +109,5 @@ mod tests {
             "a short buffer must still report the full length"
         );
         assert_eq!(&out, &bytes[..3], "only the available prefix may be copied");
-    }
-
-    #[test]
-    fn configuration_is_isolated_by_tenant_application_and_version() {
-        let configurations = RuntimeConfigurations::default();
-        let module = ModuleId::new("app", "v1");
-        configurations.set(
-            "tenant",
-            &module,
-            RuntimeConfiguration::from_json(br#"{"key":"secret"}"#).expect("valid map"),
-        );
-        for (tenant, candidate) in [
-            ("other", module.clone()),
-            ("tenant", ModuleId::new("other", "v1")),
-            ("tenant", ModuleId::new("app", "v2")),
-        ] {
-            let mut out = [0; 2];
-            assert_eq!(
-                configurations.get(tenant, &candidate).fill(&mut out),
-                2,
-                "another owner or version must receive only the empty default"
-            );
-            assert_eq!(
-                &out, b"{}",
-                "configuration must not cross module ownership boundaries"
-            );
-        }
-        assert!(
-            configurations.get("tenant", &module).fill(&mut []) > 2,
-            "the matching owner must receive its configured map"
-        );
     }
 }

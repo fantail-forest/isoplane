@@ -135,7 +135,62 @@ fn occupied_listeners_preserve_removed_applications(config: &NodeConfig, app: &s
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn two_portable_apps_redeploy_on_restart_and_failed_preparation_preserves_live_state() {
+async fn live_replacement_reuses_the_idle_versions_slot_in_a_full_engine() {
+    let directory = common::private_directory().unwrap();
+    let mut config = config(directory.path());
+    config.engine.max_instances = 2;
+    deploy_bundle(&config, "ledger", &isoplane_fixtures::mono_package("beta")).await;
+    deploy_bundle(&config, "quotes", &isoplane_fixtures::mono_package("alpha")).await;
+    let previous = selection_bytes(&config, "quotes");
+    let running = Serving::start(config.clone()).await;
+    let updated = deploy_bundle(&config, "quotes", &isoplane_fixtures::mono_package("beta")).await;
+    assert!(updated.activation_pending);
+    assert_eq!(selection_bytes(&config, "quotes"), previous);
+    let response = common::get(running.address, "quotes.isoplane.dev", "/two").await;
+    assert_eq!(response.status, 200);
+    assert_ne!(selection_bytes(&config, "quotes"), previous);
+    running.stop().await;
+    let restarted = Serving::start(config).await;
+    let response = common::get(restarted.address, "quotes.isoplane.dev", "/two").await;
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&response.body).unwrap()["Path"],
+        "/two"
+    );
+    restarted.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn first_activation_that_cannot_commit_restores_the_previous_hosts_and_version() {
+    let directory = common::private_directory().unwrap();
+    let mut config = config(directory.path());
+    config.apps.truncate(1);
+    deploy_bundle(&config, "quotes", &isoplane_fixtures::mono_package("alpha")).await;
+    let previous = selection_bytes(&config, "quotes");
+    let running = Serving::start(config.clone()).await;
+    config.apps[0].hosts = vec!["candidate.example".into()];
+    deploy_bundle(&config, "quotes", &isoplane_fixtures::mono_package("beta")).await;
+    let selected = config.data_dir.join("selected");
+    let saved = config.data_dir.join("saved");
+    std::fs::rename(&selected, &saved).unwrap();
+    let refused = common::get(running.address, "candidate.example", "/first").await;
+    std::fs::rename(saved, selected).unwrap();
+    assert_eq!(refused.status, 500);
+    assert!(refused.body.is_empty());
+    assert_eq!(selection_bytes(&config, "quotes"), previous);
+    assert_eq!(
+        common::get(running.address, "candidate.example", "/")
+            .await
+            .status,
+        404
+    );
+    let fallback = common::get(running.address, "quotes.isoplane.dev", "/again").await;
+    assert_eq!(fallback.status, 200);
+    assert_eq!(fallback.body, "alpha:/again");
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_live_replacement_survives_restart_and_failed_preparation_preserves_live_state() {
     let directory = common::private_directory().unwrap();
     let mut config = config(directory.path());
     let source = directory.path().join("quotes.json");
@@ -246,12 +301,9 @@ async fn two_portable_apps_redeploy_on_restart_and_failed_preparation_preserves_
     )
     .await
     .err()
-    .expect("an unreadable selection must not replace the current deployment");
+    .expect("an oversized selection must not replace the active version");
     assert!(
-        matches!(
-            error.downcast_ref::<isoplaned::installed::InstallError>(),
-            Some(isoplaned::installed::InstallError::TooLarge(_))
-        ),
+        format!("{error:#}").contains("installed application record exceeds one MiB"),
         "{error:#}"
     );
     assert_eq!(selection_bytes(&config, "quotes"), before);
@@ -262,7 +314,29 @@ async fn two_portable_apps_redeploy_on_restart_and_failed_preparation_preserves_
             .body,
         "alpha:/still-current"
     );
-    isoplaned::node::deploy::deploy(
+    let mut conflicting = config.clone();
+    conflicting.apps.retain(|app| app.manifest.name == "quotes");
+    conflicting.apps[0].hosts = vec!["ledger.example".into()];
+    assert!(
+        isoplaned::node::deploy::deploy(
+            conflicting,
+            "quotes",
+            &isoplane_fixtures::mono_package("beta"),
+            &cancellation,
+        )
+        .await
+        .is_err(),
+        "an app cannot claim a live sibling's host"
+    );
+    assert_eq!(selection_bytes(&config, "quotes"), before);
+    assert_eq!(
+        common::get(running.address, "quotes.isoplane.dev", "/original")
+            .await
+            .body,
+        "alpha:/original"
+    );
+
+    let result = isoplaned::node::deploy::deploy(
         config.clone(),
         "quotes",
         &isoplane_fixtures::mono_package("beta"),
@@ -270,16 +344,13 @@ async fn two_portable_apps_redeploy_on_restart_and_failed_preparation_preserves_
     )
     .await
     .unwrap();
-    assert!(
-        original.is_dir(),
-        "old active recovery backing must survive offline selection"
-    );
+    assert!(!result.restart_required);
     assert_eq!(selection_bytes(&config, "ledger"), ledger);
+    let live = common::get(running.address, "quotes.isoplane.dev", "/live").await;
+    assert_eq!(live.status, 200);
     assert_eq!(
-        common::get(running.address, "quotes.isoplane.dev", "/old")
-            .await
-            .body,
-        "alpha:/old"
+        serde_json::from_str::<serde_json::Value>(&live.body).unwrap()["Path"],
+        "/live"
     );
     std::fs::remove_file(&source).unwrap();
     running.stop().await;
@@ -301,4 +372,165 @@ async fn two_portable_apps_redeploy_on_restart_and_failed_preparation_preserves_
         "/unchanged"
     );
     restarted.stop().await;
+}
+
+#[derive(serde::Deserialize)]
+struct Deployment {
+    deployment: String,
+    restart_required: bool,
+    activation_pending: bool,
+    draining: Option<String>,
+}
+
+async fn deploy_bundle(config: &NodeConfig, app: &str, bundle: &std::path::Path) -> Deployment {
+    let path = config.data_dir.join("host.toml");
+    std::fs::write(&path, toml::to_string(config).unwrap()).unwrap();
+    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_isoplaned"))
+        .args(["deploy", "--config"])
+        .arg(path)
+        .args(["--app", app, "--bundle"])
+        .arg(bundle)
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn deploy_adds_an_app_and_drains_its_open_stream_across_a_live_update() {
+    exercise_streaming_replacement(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn busy_engine_returns_capacity_until_the_old_stream_finishes() {
+    exercise_streaming_replacement(true).await;
+}
+
+async fn exercise_streaming_replacement(full: bool) {
+    use http_body_util::BodyExt;
+    use tokio::io::AsyncWriteExt;
+
+    let directory = common::private_directory().unwrap();
+    let mut config = config(directory.path());
+    if full {
+        config.engine.max_instances = 2;
+    }
+    let quotes = config.apps.remove(0);
+    let alpha = isoplane_fixtures::mono_package("alpha");
+    deploy_bundle(&config, "ledger", &alpha).await;
+    let running = Serving::start(config.clone()).await;
+    assert_eq!(
+        common::get(running.address, "quotes.isoplane.dev", "/")
+            .await
+            .status,
+        404
+    );
+
+    let gate = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    config.apps.push(quotes);
+    config
+        .application_settings
+        .push(isoplaned::settings::ApplicationSettings {
+            application: "quotes".into(),
+            configuration_file: None,
+            // TcpClient uses a dual-stack socket for the IPv4 gate.
+            allowed_destinations: vec![
+                SocketAddr::new(
+                    std::net::Ipv4Addr::LOCALHOST.to_ipv6_mapped().into(),
+                    gate.local_addr().unwrap().port(),
+                ),
+                gate.local_addr().unwrap(),
+            ],
+        });
+    let probe = isoplane_fixtures::managed_probe_bundle("isoplane_guest_aspnet");
+    let first = deploy_bundle(&config, "quotes", &probe).await;
+    assert!(!first.restart_required);
+    assert_eq!(first.draining, None);
+
+    let mut persistent = common::HttpConnection::connect(running.address).await;
+    let request = |path: &'static str| {
+        hyper::Request::builder()
+            .uri(path)
+            .header("Host", "quotes.isoplane.dev")
+            .body(http_body_util::Full::new(bytes::Bytes::new()))
+            .unwrap()
+    };
+    let previous = persistent.request(request("/")).await;
+    assert_eq!(previous.status(), 200);
+    assert_eq!(
+        previous.into_body().collect().await.unwrap().to_bytes(),
+        "Isoplane ASP.NET"
+    );
+    let old_artifact = artifact(&config, "quotes");
+    tokio::time::timeout(std::time::Duration::from_secs(180), async {
+        let mut client = super::streaming::first_chunk(running.address, &gate).await;
+        assert_eq!(client.response.status(), 200);
+        let (mut peer, _) = tokio::select! {
+            result = gate.accept() => result.unwrap(),
+            frame = client.response.body_mut().frame() => panic!("old stream ended before its gate: {frame:?}"),
+        };
+        let updated = deploy_bundle(&config, "quotes", &alpha).await;
+        assert!(!updated.restart_required);
+        assert_eq!(updated.draining.as_ref(), Some(&first.deployment));
+        if full {
+            let refused = persistent.request(request("/new")).await;
+            assert_eq!(refused.status(), 503);
+            assert_eq!(refused.headers()[hyper::header::RETRY_AFTER], "1");
+            assert!(refused.into_body().collect().await.unwrap().to_bytes().is_empty());
+            assert_eq!(artifact(&config, "quotes"), old_artifact);
+        } else {
+            let next = persistent.request(request("/new")).await;
+            assert_eq!(next.into_body().collect().await.unwrap().to_bytes(), "alpha:/new");
+        }
+        let sibling = common::get(running.address, "ledger.example", "/still").await;
+        assert_eq!(sibling.body, "alpha:/still");
+        assert_eq!(sibling.status, 200);
+        assert!(
+            old_artifact.is_dir(),
+            "the old stream retains its recovery files"
+        );
+        peer.write_all(&[1]).await.unwrap();
+        assert_eq!(
+            client
+                .response
+                .body_mut()
+                .collect()
+                .await
+                .unwrap()
+                .to_bytes(),
+            "B"
+        );
+        if full {
+            // The guest can finish writing its body before terminal cleanup returns the slot.
+            loop {
+                let next = persistent.request(request("/new")).await;
+                let status = next.status();
+                let body = next.into_body().collect().await.unwrap().to_bytes();
+                if status == 200 {
+                    assert_eq!(body, "alpha:/new");
+                    break;
+                }
+                assert_eq!(status, 503);
+                assert!(body.is_empty());
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        }
+    })
+    .await
+    .expect("a deploy must acknowledge cutover before the old stream ends");
+    assert!(
+        tokio::task::spawn_blocking(move || isoplane_test_support::wait_for(
+            || !old_artifact.exists(),
+            std::time::Duration::from_secs(10)
+        ))
+        .await
+        .unwrap(),
+        "drain completion must reclaim the old backing without another deploy"
+    );
+    running.stop().await;
 }

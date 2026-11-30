@@ -86,7 +86,7 @@ task fixtures:dotnet                               # managed probes -> .build/cl
 task daemon -- serve --config isoplaned.toml            # Run a node
 task daemon -- serve --config isoplaned.toml --check    # Validate a config without running
 isoplane bundle --project <directory> --output application.tar
-isoplane deploy --local --config host.toml --app <name> --bundle application.tar
+isoplaned deploy --config host.toml --app <name> --bundle application.tar
 
 cd docs/userdocs && pnpm run start                 # Serve customer docs
 

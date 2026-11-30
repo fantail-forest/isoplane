@@ -255,7 +255,6 @@ mod tests {
         let mut context =
             crate::fakes::instance_ctx(InstanceId(83), isoplane_abi::config::Limits::default());
         context.rt = Some(Arc::new(CellRuntime {
-            runtime_configuration: Default::default(),
             services: Arc::new(Services {
                 egress: policy,
                 fetcher: Arc::new(FakeFetcher::default()),

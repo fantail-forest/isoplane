@@ -392,7 +392,7 @@ pub(super) mod cell_tests {
         let upload = RequestBodyScope::new(None, true);
         let refused = run(2, Some(upload.clone()));
         assert_eq!(
-            refused.status, 409,
+            refused.status, 503,
             "the held slice must exercise slot entry refusal"
         );
         assert!(
@@ -409,7 +409,7 @@ pub(super) mod cell_tests {
         );
         drop(entered);
         cell.shutdown();
-        let records = events.completed(1);
+        let records = events.completed(2);
         assert_eq!(
             records.len(),
             2,
@@ -418,7 +418,7 @@ pub(super) mod cell_tests {
         assert!(
             records
                 .iter()
-                .any(|event| event["outcome"] == "entry_refused"),
+                .any(|event| event["outcome"] == "entry_refused" && event["status"] == 503),
             "the handled terminal refusal must be present in the canonical events"
         );
     }

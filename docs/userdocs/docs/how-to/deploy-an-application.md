@@ -2,9 +2,13 @@
 title: Deploy to your own host
 ---
 
-Build a portable application bundle in CI or on your development machine, copy
-it to your host, and prepare it there. One daemon serves multiple applications on
-a shared HTTP port. Each application has its own configured Host names.
+`isoplaned deploy` initializes one app from an already-built bundle and captures
+its template. With the daemon stopped, it selects the template for the next
+startup. With the daemon running, new requests try the candidate, and its first
+successful instance activation makes it the selected version on disk.
+
+- [Set up a new host](#set-up-a-new-host) with the daemon stopped. Deploy the apps you want to serve, then start the daemon.
+- [Add or update an app on a running host](#add-or-update-an-app-on-a-running-host). The same deploy command activates the app for new requests while the other apps keep serving.
 
 ## Build the bundle
 
@@ -19,7 +23,9 @@ stay on the development machine. Keep secrets out of files included in the bundl
 Copy the archive to the host using your own deployment pipeline. Preparation on
 the host does not invoke a project build or require the source files.
 
-## Configure the host
+## Set up a new host
+
+### Install and configure the daemon {#configure-the-host}
 
 `isoplaned` runs on Linux only. It starts instances from prepared templates
 using memory-management facilities that only Linux provides, so it is not built
@@ -28,8 +34,8 @@ three; see [Install](install.md).
 
 Install the `isoplaned` binary and the matching SDK runtime files. The node archive
 contains the binary, a `runtimes` directory, license notices, checksums, and an optional systemd
-service installer. The CLI commands below require `isoplaned` on PATH and must run
-as the same operating-system user that owns the host's state.
+service installer. Run the host commands below as the operating-system user that
+owns the host's state, with `isoplaned` on PATH.
 
 Create `host.toml`:
 
@@ -73,28 +79,26 @@ name = "my-api"
 
 Use the runtime directory from your installation if it differs from the example.
 Add another `[[apps]]` block and manifest for each additional application. Host
-names must not overlap between applications. All configured applications need a
-successful deployment before the daemon starts.
+names must not overlap between applications.
 
 Application limits use the [numeric resource defaults](../concepts/resource-limits.md).
 The daemon validates application memory limits against its engine capacity.
 
-## Prepare and start
+### Deploy the initial apps, then start serving
 
-```bash
-isoplane deploy --local --config host.toml --app my-api --bundle application.tar
-isoplane daemon --config host.toml
-```
-
-A successful deployment selects the prepared application for the next daemon
-start. It does not change a daemon already serving traffic. Stop and restart that
-daemon to activate a new selection. Redeploy an older bundle to return to its code;
-the host does not keep an application version history.
-
-For an installation without the managed CLI, the equivalent host commands are:
+Leave the daemon stopped. Run the following command on the host for `my-api`.
+If the app needs [settings](#supply-application-settings), configure them before
+deploying so initialization can use them.
 
 ```bash
 isoplaned deploy --config host.toml --app my-api --bundle application.tar
+```
+
+Repeat the deploy command for each app in `host.toml`, using its name and bundle.
+At startup the daemon loads the selected version of every listed app. Once each
+has a selection, start the listener:
+
+```bash
 isoplaned serve --config host.toml
 ```
 
@@ -116,7 +120,8 @@ Store application configuration in a flat JSON object whose keys use .NET's
 colon-delimited names, for example `{"ConnectionStrings:Main":"..."}`. Keep the file
 owned by the daemon user with mode `0600`, outside the application bundle.
 
-Add a reference to `host.toml`:
+Add one `[[application_settings]]` entry per settings file. Match `application` to
+the name in the corresponding `[apps.manifest]`. Paths are relative to `host.toml`:
 
 ```toml
 [[application_settings]]
@@ -134,21 +139,69 @@ require redeployment along with configuration changes.
 Preparation captures these settings in an owner-only file bound to the exact
 application, version and prepared artifact. Settings encryption belongs to the
 operator's settings store; the host does not provide it. Editing the source file does not change a running application or a
-previously prepared selection. Redeploy the bundle to capture new values, then
-restart the daemon. Keep the host's state directory private: it contains settings snapshots and
+previously prepared selection. Redeploy the affected bundle to capture and activate new values. Keep the host's state directory private: it contains settings snapshots and
 initialized application memory, which can include secrets.
 
-## Replace an application
+## Add or update an app on a running host
 
-Build and copy the new bundle, then repeat the deploy command. A failed
-preparation leaves the selected application and running traffic unchanged. After
-a successful preparation, restart the daemon. Restart ends its active requests
-and sessions; it does not migrate them to the replacement.
+Leave the daemon running. To add billing alongside `my-api`, copy its bundle to
+the host as `billing.tar` and append the following entries to the daemon’s
+`host.toml`. This example uses a separate `billing.settings.json` file.
+
+```toml
+[[apps]]
+hosts = ["billing.example.com"]
+[apps.manifest]
+name = "billing"
+
+[[application_settings]]
+application = "billing"
+configuration_file = "billing.settings.json"
+```
+
+Deploy billing, then send a request to its new hostname:
+
+```bash
+isoplaned deploy --config host.toml --app billing --bundle billing.tar
+curl -H 'Host: billing.example.com' http://127.0.0.1:8080/
+```
+
+To update billing later, copy the replacement bundle and repeat the deploy
+command. `isoplaned deploy` prepares the bundle while the daemon continues
+serving, then contacts the daemon through a Unix socket in its private state
+directory. A preparation failure or a hostname
+conflict leaves the previous version serving.
+
+A live deploy returns `activation_pending: true` when the daemon accepts the
+candidate. Send a request to the app to exercise activation. Check the daemon log for
+the selected version and compare it with the deploy result’s `deployment` value.
+
+New requests, including those on existing connections, go to the candidate.
+Requests already routed to the previous version can finish, including streaming
+responses. Idle old instances release their slots immediately. Busy instances
+release theirs as they drain. When requests still hold the previous route at
+cutover, `draining` names that version. Deployment adds no drain timeout.
+
+Both versions share the app’s instance allowance and the daemon’s engine pool.
+If capacity is exhausted, a request can receive HTTP 503. The rollout stays
+pending and later requests can activate the candidate as capacity becomes
+available. If the first activation fails for a critical reason, the daemon logs
+the error and restores the previous routes for subsequent requests. For a new
+app, it removes the failed route. An application-level HTTP error after the
+instance activates does not trigger rollback. To roll back a selected version,
+deploy the older bundle again.
+
+If the daemon stops before the first activation, the last selected version stays
+on disk. Before restarting, ensure every app listed in `host.toml` has a
+selection matching its manifest. You can deploy a pending bundle offline.
+
+A live deploy applies the named app’s manifest, settings and hostnames. The
+running daemon keeps its startup engine configuration, including
+`[engine].max_instances` and `[engine].total_tables`.
 
 Each preparation captures the application's initialization state. Prepared
 artifacts are specific to the engine, runtime and machine capabilities used to
-create them. After a host upgrade, redeploy bundles if startup reports an
-incompatible artifact. The daemon refuses incompatible state before serving.
+create them. The daemon checks compatibility before serving.
 
 Application logs appear on the daemon's standard output and error streams. Use
 your service manager or log collector to retain them. With the supplied systemd

@@ -15,11 +15,10 @@ def configure(source, send, response):
 
 
 def exercise(source, send, response, until):
-    global request_index, EXPECTED_RESPONSE
+    global request_index
     fatal = request_index >= 2
     filtered = request_index % 2 == 1
     request_index += 1
-    EXPECTED_RESPONSE = b'guest_panic: guest returned trapped(Panic)' if fatal else b''
     stopped = until(stop_event)
     assert stopped['body']['reason'] == 'breakpoint', 'the uncaught filter must skip the caught exception'
     thread = stopped['body']['threadId']

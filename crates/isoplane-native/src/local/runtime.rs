@@ -363,7 +363,7 @@ impl LocalApp {
             version: prepared.version,
             tier: isoplane_abi::host::CodeTier::Fast,
         };
-        let routes = Arc::new(AppRoute(target.clone()));
+        let routes = Arc::new(AppRoute(Arc::new(target.into())));
         let proxy = isoplane_proxy::Proxy::new(routes, cell.clone(), metrics, cfg);
         let app = Arc::new(Self {
             cell,
@@ -375,9 +375,13 @@ impl LocalApp {
     }
 }
 
-struct AppRoute(RouteTarget);
+struct AppRoute(Arc<isoplane_proxy::routes::PublishedRoute>);
 impl isoplane_proxy::RouteResolver for AppRoute {
-    fn resolve(&self, _host: &str, _path: &str) -> Option<RouteTarget> {
+    fn resolve(
+        &self,
+        _host: &str,
+        _path: &str,
+    ) -> Option<Arc<isoplane_proxy::routes::PublishedRoute>> {
         Some(self.0.clone())
     }
     fn generation(&self) -> u64 {

@@ -327,7 +327,7 @@ impl DispatchCompletion {
         let exhausted = error
             .downcast_ref::<isoplane_hibernate::snapshot::SnapshotError>()
             .is_some_and(isoplane_hibernate::snapshot::SnapshotError::is_capacity_exhausted);
-        let instance_limit = error.is::<crate::admission::InstanceLimitReached>();
+        let instance_limit = crate::admission::instance_capacity_exhausted(error);
         let status = if exhausted || instance_limit {
             503
         } else {

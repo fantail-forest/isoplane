@@ -9,14 +9,14 @@ use isoplane_abi::host::{HttpBody, HttpUpload, RouteTarget};
 
 use crate::headers::strip_connection_headers;
 use crate::request::parse_query;
-use crate::response::{guest_stream_response, text};
+use crate::response::{guest_stream_response, host_response};
 use crate::server::{Body, Proxy};
 
 impl Proxy {
     pub(crate) async fn dispatch_http(
         self: &Arc<Self>,
         req: Request<Incoming>,
-        target: RouteTarget,
+        target: &RouteTarget,
     ) -> Response<Body> {
         let (mut parts, body) = req.into_parts();
         let can_have_body = !body.is_end_stream();
@@ -40,7 +40,7 @@ impl Proxy {
         match self
             .dispatcher
             .dispatch_http_upload(
-                &target,
+                target,
                 HttpUpload {
                     request: hreq,
                     body: Box::new(UploadBody(body)),
@@ -49,30 +49,13 @@ impl Proxy {
             )
             .await
         {
-            Ok(reply) => {
-                guest_stream_response(
-                    &parts.method,
-                    reply,
-                    &[
-                        ("x-isoplane-tier", tier_str(target.tier).to_string()),
-                        ("x-isoplane-version", target.version.clone()),
-                    ],
-                )
-                .await
-            }
+            Ok(reply) => guest_stream_response(&parts.method, reply).await,
             Err(e) => {
                 self.metrics.requests_failed.fetch_add(1, Relaxed);
-                tracing::warn!(error = %e, app = %target.app, "dispatch failed");
-                text(StatusCode::BAD_GATEWAY, "dispatch failed", &[])
+                tracing::warn!(error = %format_args!("{e:#}"), app = %target.app, "dispatch failed");
+                host_response(StatusCode::BAD_GATEWAY, &[])
             }
         }
-    }
-}
-
-fn tier_str(t: isoplane_abi::host::CodeTier) -> &'static str {
-    match t {
-        isoplane_abi::host::CodeTier::Fast => "fast",
-        isoplane_abi::host::CodeTier::Optimized => "optimized",
     }
 }
 

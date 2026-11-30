@@ -1,8 +1,9 @@
+mod activation;
 pub mod deploy;
 
 use crate::admin::NodeAdmin;
 use crate::config::NodeConfig;
-use isoplane_abi::host::{CodeTier, RouteTarget};
+
 use isoplane_proxy::{LocalRouteTable, Proxy, ProxyMetrics, ShedConfig};
 use std::sync::Arc;
 
@@ -31,6 +32,9 @@ pub struct Node {
     pub(crate) reclamation: Arc<crate::reclamation::Coordinator>,
     /// The sandbox execution pool.
     pub execution: Arc<crate::execution::NodeCells>,
+    retirements: tokio_util::task::TaskTracker,
+    startup: parking_lot::Mutex<Option<std::fs::File>>,
+    control: parking_lot::Mutex<Option<std::os::unix::net::UnixListener>>,
     _daemon: std::fs::File,
 }
 
@@ -47,7 +51,9 @@ impl Node {
     ) -> anyhow::Result<Arc<Self>> {
         cfg.validate()?;
         let store = crate::installed::InstalledApplications::open(&cfg.data_dir)?;
+        let startup = store.deployment()?;
         let daemon = store.daemon()?;
+        let control = activation::listen(&cfg.data_dir)?;
         let trust = cfg.trust_bundle()?;
         let cells = crate::execution::NodeCells::build_with_destinations(
             &cfg,
@@ -77,6 +83,9 @@ impl Node {
             background: tokio_util::sync::CancellationToken::new(),
             reclamation,
             execution: cells,
+            retirements: tokio_util::task::TaskTracker::new(),
+            startup: parking_lot::Mutex::new(Some(startup)),
+            control: parking_lot::Mutex::new(Some(control)),
             _daemon: daemon,
         });
         if let Some(cell) = node.execution.cells().first() {
@@ -92,7 +101,11 @@ impl Node {
     /// Restores every selected application and pins its recovery files before publishing routes.
     pub async fn restore_installed(&self) -> anyhow::Result<()> {
         let store = crate::installed::InstalledApplications::open(&self.cfg.data_dir)?;
-        let _startup = store.deployment()?;
+        let _startup = self
+            .startup
+            .lock()
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("startup selection has already been consumed"))?;
         let apps: Vec<_> = self
             .cfg
             .apps
@@ -108,19 +121,11 @@ impl Node {
                 "application `{}` policy changed; redeploy its bundle before restart",
                 app.manifest.name
             );
-            let target = RouteTarget {
-                app: app.manifest.name.clone(),
-                tenant: self.cfg.owner.clone(),
-                version: selected.receipt.version.clone(),
-                tier: CodeTier::Optimized,
-            };
-            self.execution
-                .restore_application(&self.cfg.owner, selected)
-                .await?;
-            routes.push((target, &app.hosts));
+            routes.push((self.register(selected, None).await?, &app.hosts));
         }
-        for (target, hosts) in routes {
-            self.routes.insert(target, hosts)?;
+        for (route, hosts) in routes {
+            self.routes
+                .publish(route, hosts, || Ok::<_, isoplane_proxy::RouteError>(()))?;
         }
         store.retain_configured(&self.cfg.owner, &apps)?;
         if let Err(error) = store.collect() {
@@ -131,7 +136,18 @@ impl Node {
 
     /// Serves every application from this process and listener.
     pub async fn serve(self: Arc<Self>, listener: tokio::net::TcpListener) -> anyhow::Result<()> {
-        self.proxy.clone().serve(listener).await
+        let control = self
+            .control
+            .lock()
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("node is already serving"))?;
+        let control = tokio::net::UnixListener::from_std(control)?;
+        drop(self.startup.lock().take());
+        tokio::try_join!(
+            self.proxy.clone().serve(listener),
+            self.clone().serve_activations(control)
+        )?;
+        Ok(())
     }
     /// Stops admission and cancels active transports.
     pub fn shutdown(&self) {
@@ -141,6 +157,9 @@ impl Node {
     /// Joins owned transport cleanup.
     pub async fn wait_for_shutdown(&self) -> anyhow::Result<()> {
         self.proxy.wait_for_shutdown().await;
+        self.routes.clear();
+        self.retirements.close();
+        self.retirements.wait().await;
         Ok(())
     }
 }

@@ -138,7 +138,6 @@ impl Reactor {
         ));
         let wake = Arc::new(Wake(tokio::sync::Notify::new()));
         let runtime = Arc::new(CellRuntime {
-            runtime_configuration: Default::default(),
             services: Arc::new(Services::new(egress)),
             futures: futures.clone(),
             metrics: Arc::new(Metrics::new()),

@@ -12,8 +12,8 @@ use tokio::net::TcpListener;
 
 use super::common;
 
-struct Client {
-    response: Response<Incoming>,
+pub(super) struct Client {
+    pub(super) response: Response<Incoming>,
     _connection: common::HttpConnection,
 }
 
@@ -35,8 +35,8 @@ async fn start() -> (common::Rig, TcpListener) {
     (rig, gate)
 }
 
-async fn first_chunk(rig: &common::Rig, gate: &TcpListener) -> Client {
-    let mut connection = common::HttpConnection::connect(rig.proxy).await;
+pub(super) async fn first_chunk(address: std::net::SocketAddr, gate: &TcpListener) -> Client {
+    let mut connection = common::HttpConnection::connect(address).await;
     let request = Request::builder()
         .uri(format!(
             "/stream?port={}",
@@ -74,7 +74,7 @@ async fn first_chunk(rig: &common::Rig, gate: &TcpListener) -> Client {
 async fn a_managed_response_delivers_a_chunk_before_its_awaited_gate_is_released() {
     let (rig, gate) = start().await;
     tokio::time::timeout(Duration::from_secs(30), async {
-        let mut client = first_chunk(&rig, &gate).await;
+        let mut client = first_chunk(rig.proxy, &gate).await;
         let (mut peer, _) = gate
             .accept()
             .await
@@ -104,7 +104,7 @@ async fn a_managed_response_delivers_a_chunk_before_its_awaited_gate_is_released
 async fn a_trap_after_response_headers_aborts_the_body_instead_of_reporting_clean_eof() {
     let (rig, gate) = start().await;
     tokio::time::timeout(Duration::from_secs(30), async {
-        let mut client = first_chunk(&rig, &gate).await;
+        let mut client = first_chunk(rig.proxy, &gate).await;
         let (mut peer, _) = gate.accept().await.expect("the guest must reach its gate");
         peer.write_all(&[0])
             .await
@@ -123,7 +123,7 @@ async fn a_trap_after_response_headers_aborts_the_body_instead_of_reporting_clea
 async fn dropping_a_streaming_client_releases_guest_io_and_dispatch_futures() {
     let (rig, gate) = start().await;
     tokio::time::timeout(Duration::from_secs(30), async {
-        let client = first_chunk(&rig, &gate).await;
+        let client = first_chunk(rig.proxy, &gate).await;
         let (mut peer, _) = gate.accept().await.expect("the guest must await the gate");
         drop(client);
         let mut byte = [0];
@@ -153,7 +153,7 @@ async fn dropping_a_streaming_client_releases_guest_io_and_dispatch_futures() {
 async fn an_open_response_keeps_proxy_admission_until_body_completion() {
     let (rig, gate) = start().await;
     tokio::time::timeout(Duration::from_secs(30), async {
-        let mut client = first_chunk(&rig, &gate).await;
+        let mut client = first_chunk(rig.proxy, &gate).await;
         let denied = common::get(rig.proxy, "quotes.isoplane.dev", "/echo").await;
         assert_eq!(
             denied.status,
@@ -184,7 +184,7 @@ async fn an_open_response_keeps_proxy_admission_until_body_completion() {
 async fn an_open_http_response_cannot_be_captured_while_waiting_on_guest_io() {
     let (rig, gate) = start().await;
     tokio::time::timeout(Duration::from_secs(30), async {
-        let mut client = first_chunk(&rig, &gate).await;
+        let mut client = first_chunk(rig.proxy, &gate).await;
         let (mut peer, _) = gate.accept().await.expect("the guest must await the gate");
         let cell = rig.node.execution.as_ref().cells()[0].clone();
         let instance = *cell

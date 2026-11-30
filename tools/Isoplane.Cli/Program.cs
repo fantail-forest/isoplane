@@ -64,8 +64,6 @@ CliActions Actions() => new()
         Console.WriteLine(options.Output);
         return 0;
     }),
-    Daemon = parsed => CommandCancellation.RunUntilStoppedAsync(token => HostCommands.RunAsync(parsed, token), telemetry),
-    Deploy = parsed => CommandCancellation.RunAsync(token => HostCommands.RunAsync(parsed, token)),
     TelemetryStatus = _ => Task.FromResult(TelemetryCommands.Status(TelemetryHost.OfRunningCli(), Console.Out)),
     TelemetryEnable = _ => Task.FromResult(TelemetryCommands.Enable(TelemetryHost.OfRunningCli(), Console.Out)),
     TelemetryDisable = _ => Task.FromResult(TelemetryCommands.Disable(TelemetryHost.OfRunningCli(), Console.Out)),
