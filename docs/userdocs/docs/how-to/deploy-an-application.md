@@ -2,9 +2,13 @@
 title: Deploy to your own host
 ---
 
-Build a portable application bundle in CI or on your development machine, copy
-it to your host, and prepare it there. One daemon serves multiple applications on
-a shared HTTP port. Each application has its own configured Host names.
+A deployment makes an already-built bundle the selected version of one app on
+this host. `isoplaned deploy` initializes the app, captures its template, and
+records that selection in the host’s state directory. You can run it with the
+daemon stopped or running.
+
+- [Set up a new host](#set-up-a-new-host) with the daemon stopped. Deploy the apps you want to serve, then start the daemon.
+- [Add or update an app on a running host](#add-or-update-an-app-on-a-running-host). The same deploy command activates the app for new requests while the other apps keep serving.
 
 ## Build the bundle
 
@@ -19,7 +23,9 @@ stay on the development machine. Keep secrets out of files included in the bundl
 Copy the archive to the host using your own deployment pipeline. Preparation on
 the host does not invoke a project build or require the source files.
 
-## Configure the host
+## Set up a new host
+
+### Install and configure the daemon
 
 `isoplaned` runs on Linux only. It starts instances from prepared templates
 using memory-management facilities that only Linux provides, so it is not built
@@ -73,27 +79,31 @@ name = "my-api"
 
 Use the runtime directory from your installation if it differs from the example.
 Add another `[[apps]]` block and manifest for each additional application. Host
-names must not overlap between applications. Deploy each configured app before the first daemon start.
+names must not overlap between applications.
 
 Application limits use the [numeric resource defaults](../concepts/resource-limits.md).
 The daemon validates application memory limits against its engine capacity.
 
-## Prepare and start
+### Deploy the initial apps, then start serving
 
-```bash
-isoplane deploy --local --config host.toml --app my-api --bundle application.tar
-isoplane daemon --config host.toml
-```
-
-When the daemon is stopped, deployment selects the version it will serve on startup.
-Once it is running, use the same deploy command to activate a version immediately.
-
-For an installation without the managed CLI, the equivalent host commands are:
+Leave the daemon stopped. Run the following command on the host for `my-api`.
+If the app needs [settings](#supply-application-settings), configure them before
+deploying so initialization can use them.
 
 ```bash
 isoplaned deploy --config host.toml --app my-api --bundle application.tar
+```
+
+Repeat the deploy command for each app in `host.toml`, using its name and bundle.
+At startup the daemon loads the selected version of every listed app. Once each
+has a selection, start the listener:
+
+```bash
 isoplaned serve --config host.toml
 ```
+
+With the managed CLI, the equivalent commands are `isoplane deploy --local` with
+the same arguments and `isoplane daemon --config host.toml`.
 
 Check routing directly:
 
@@ -124,7 +134,22 @@ configuration_file = "my-api.settings.json"
 # allowed_destinations = ["127.0.0.1:5432"]
 ```
 
-For example, to host billing alongside `my-api`, append both entries:
+Private and internal network destinations are blocked by default. Use
+`allowed_destinations` for exact IP-and-port exceptions, such as an operator-run
+database. These exceptions apply during preparation and execution, and changes
+require redeployment along with configuration changes.
+
+Preparation captures these settings in an owner-only file bound to the exact
+application, version and prepared artifact. Settings encryption belongs to the
+operator's settings store; the host does not provide it. Editing the source file does not change a running application or a
+previously prepared selection. Redeploy the affected bundle to capture and activate new values. Keep the host's state directory private: it contains settings snapshots and
+initialized application memory, which can include secrets.
+
+## Add or update an app on a running host
+
+Leave the daemon running. To add billing alongside `my-api`, copy its bundle to
+the host as `billing.tar` and append the following entries to the daemon’s
+`host.toml`. This example uses a separate `billing.settings.json` file.
 
 ```toml
 [[apps]]
@@ -137,22 +162,15 @@ application = "billing"
 configuration_file = "billing.settings.json"
 ```
 
-Private and internal network destinations are blocked by default. Use
-`allowed_destinations` for exact IP-and-port exceptions, such as an operator-run
-database. These exceptions apply during preparation and execution, and changes
-require redeployment along with configuration changes.
+Deploy billing, then send a request to its new hostname:
 
-Preparation captures these settings in an owner-only file bound to the exact
-application, version and prepared artifact. Settings encryption belongs to the
-operator's settings store; the host does not provide it. Editing the source file does not change a running application or a
-previously prepared selection. Redeploy the affected bundle to capture and activate new values. Keep the host's state directory private: it contains settings snapshots and
-initialized application memory, which can include secrets.
+```bash
+isoplaned deploy --config host.toml --app billing --bundle billing.tar
+curl -H 'Host: billing.example.com' http://127.0.0.1:8080/
+```
 
-## Add or update an application while serving traffic
-
-To add billing, save its entries in `host.toml`, then run
-`isoplaned deploy --config host.toml --app billing --bundle billing.tar`.
-For an update, run the same command with the replacement bundle. The CLI prepares
+To update billing later, copy the replacement bundle and repeat the deploy
+command. The CLI prepares
 the bundle while the daemon continues serving and contacts the daemon through a
 Unix socket in its private state directory. A preparation failure or a hostname
 conflict leaves the previous version serving.
