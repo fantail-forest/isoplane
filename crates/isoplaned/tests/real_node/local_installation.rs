@@ -147,7 +147,7 @@ async fn live_replacement_reuses_the_idle_versions_slot_in_a_full_engine() {
     assert!(updated.activation_pending);
     assert_eq!(selection_bytes(&config, "quotes"), previous);
     let response = common::get(running.address, "quotes.isoplane.dev", "/two").await;
-    assert_eq!(response.headers["x-isoplane-version"], updated.deployment);
+    assert_eq!(response.status, 200);
     assert_ne!(selection_bytes(&config, "quotes"), previous);
     running.stop().await;
     let restarted = Serving::start(config).await;
@@ -164,7 +164,7 @@ async fn first_activation_that_cannot_commit_restores_the_previous_hosts_and_ver
     let directory = common::private_directory().unwrap();
     let mut config = config(directory.path());
     config.apps.truncate(1);
-    let old = deploy_bundle(&config, "quotes", &isoplane_fixtures::mono_package("alpha")).await;
+    deploy_bundle(&config, "quotes", &isoplane_fixtures::mono_package("alpha")).await;
     let previous = selection_bytes(&config, "quotes");
     let running = Serving::start(config.clone()).await;
     config.apps[0].hosts = vec!["candidate.example".into()];
@@ -175,7 +175,7 @@ async fn first_activation_that_cannot_commit_restores_the_previous_hosts_and_ver
     let refused = common::get(running.address, "candidate.example", "/first").await;
     std::fs::rename(saved, selected).unwrap();
     assert_eq!(refused.status, 500);
-    assert_eq!(refused.body, "deployment activation failed");
+    assert!(refused.body.is_empty());
     assert_eq!(selection_bytes(&config, "quotes"), previous);
     assert_eq!(
         common::get(running.address, "candidate.example", "/")
@@ -184,7 +184,7 @@ async fn first_activation_that_cannot_commit_restores_the_previous_hosts_and_ver
         404
     );
     let fallback = common::get(running.address, "quotes.isoplane.dev", "/again").await;
-    assert_eq!(fallback.headers["x-isoplane-version"], old.deployment);
+    assert_eq!(fallback.status, 200);
     assert_eq!(fallback.body, "alpha:/again");
     running.stop().await;
 }
@@ -347,7 +347,7 @@ async fn a_live_replacement_survives_restart_and_failed_preparation_preserves_li
     assert!(!result.restart_required);
     assert_eq!(selection_bytes(&config, "ledger"), ledger);
     let live = common::get(running.address, "quotes.isoplane.dev", "/live").await;
-    assert_eq!(live.headers["x-isoplane-version"], result.deployment);
+    assert_eq!(live.status, 200);
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&live.body).unwrap()["Path"],
         "/live"
@@ -422,7 +422,7 @@ async fn exercise_streaming_replacement(full: bool) {
     }
     let quotes = config.apps.remove(0);
     let alpha = isoplane_fixtures::mono_package("alpha");
-    let ledger = deploy_bundle(&config, "ledger", &alpha).await;
+    deploy_bundle(&config, "ledger", &alpha).await;
     let running = Serving::start(config.clone()).await;
     assert_eq!(
         common::get(running.address, "quotes.isoplane.dev", "/")
@@ -461,7 +461,7 @@ async fn exercise_streaming_replacement(full: bool) {
             .unwrap()
     };
     let previous = persistent.request(request("/")).await;
-    assert_eq!(previous.headers()["x-isoplane-version"], first.deployment);
+    assert_eq!(previous.status(), 200);
     assert_eq!(
         previous.into_body().collect().await.unwrap().to_bytes(),
         "Isoplane ASP.NET"
@@ -469,10 +469,7 @@ async fn exercise_streaming_replacement(full: bool) {
     let old_artifact = artifact(&config, "quotes");
     tokio::time::timeout(std::time::Duration::from_secs(180), async {
         let mut client = super::streaming::first_chunk(running.address, &gate).await;
-        assert_eq!(
-            client.response.headers()["x-isoplane-version"],
-            first.deployment
-        );
+        assert_eq!(client.response.status(), 200);
         let (mut peer, _) = tokio::select! {
             result = gate.accept() => result.unwrap(),
             frame = client.response.body_mut().frame() => panic!("old stream ended before its gate: {frame:?}"),
@@ -483,16 +480,15 @@ async fn exercise_streaming_replacement(full: bool) {
         if full {
             let refused = persistent.request(request("/new")).await;
             assert_eq!(refused.status(), 503);
-            assert_eq!(refused.into_body().collect().await.unwrap().to_bytes(), "instance_capacity_unavailable");
+            assert!(refused.into_body().collect().await.unwrap().to_bytes().is_empty());
             assert_eq!(artifact(&config, "quotes"), old_artifact);
         } else {
-        let next = persistent.request(request("/new")).await;
-        assert_eq!(next.headers()["x-isoplane-version"], updated.deployment);
-        assert_eq!(next.into_body().collect().await.unwrap().to_bytes(), "alpha:/new");
+            let next = persistent.request(request("/new")).await;
+            assert_eq!(next.into_body().collect().await.unwrap().to_bytes(), "alpha:/new");
         }
         let sibling = common::get(running.address, "ledger.example", "/still").await;
         assert_eq!(sibling.body, "alpha:/still");
-        assert_eq!(sibling.headers["x-isoplane-version"], ledger.deployment);
+        assert_eq!(sibling.status, 200);
         assert!(
             old_artifact.is_dir(),
             "the old stream retains its recovery files"
@@ -512,7 +508,6 @@ async fn exercise_streaming_replacement(full: bool) {
             // The guest can finish writing its body before terminal cleanup returns the slot.
             loop {
                 let next = persistent.request(request("/new")).await;
-                assert_eq!(next.headers()["x-isoplane-version"], updated.deployment);
                 let status = next.status();
                 let body = next.into_body().collect().await.unwrap().to_bytes();
                 if status == 200 {
@@ -520,7 +515,7 @@ async fn exercise_streaming_replacement(full: bool) {
                     break;
                 }
                 assert_eq!(status, 503);
-                assert_eq!(body, "instance_capacity_unavailable");
+                assert!(body.is_empty());
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             }
         }

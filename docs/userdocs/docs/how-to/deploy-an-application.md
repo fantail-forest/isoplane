@@ -173,9 +173,8 @@ directory. A preparation failure or a hostname
 conflict leaves the previous version serving.
 
 A live deploy returns `activation_pending: true` when the daemon accepts the
-candidate. Send a request to the app to exercise activation. You can check
-`x-isoplane-version` on a successful response against the deploy result’s
-`deployment` value. The daemon also logs when it selects the version.
+candidate. Send a request to the app to exercise activation. Check the daemon log for
+the selected version and compare it with the deploy result’s `deployment` value.
 
 New requests, including those on existing connections, go to the candidate.
 Requests already routed to the previous version can finish, including streaming

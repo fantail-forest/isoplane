@@ -48,6 +48,28 @@ async fn deploy(node: &Node, name: &str) -> crate::common::preparation::Deployed
 
 #[tokio::test(flavor = "multi_thread")]
 async fn failed_storage_beneath_one_application_fails_only_its_requests() {
+    // The server and cell run on other threads. Isolate their log subscriber.
+    let child = isoplane_test_support::ChildTest::new(
+        "mapped_storage::failed_storage_beneath_one_application_fails_only_its_requests",
+    );
+    if child.child_value().is_none() {
+        let output = isoplane_test_support::run_successfully(
+            &mut child.command("capture"),
+            "storage fault and its public response",
+        );
+        let logs = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            logs.lines()
+                .any(|line| line.contains("HTTP dispatch did not complete")
+                    && line.contains("storage_fault")),
+            "{logs}"
+        );
+        return;
+    }
+    tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(std::io::stderr)
+        .init();
     let directory = crate::common::private_directory().expect("owned node files");
     let mut cfg = config(directory.path());
     let mut ledger = cfg.apps[0].clone();
@@ -65,12 +87,8 @@ async fn failed_storage_beneath_one_application_fails_only_its_requests() {
     );
     mapped_backing::truncate(&failed);
     let response = get(rig.proxy, "quotes.isoplane.dev", "/").await;
-    assert!(
-        response.status.is_server_error() && response.body.starts_with("storage_fault"),
-        "a request whose template storage failed must fail as a storage fault: {} {}",
-        response.status,
-        response.body
-    );
+    assert_eq!(response.status, 500);
+    assert!(response.body.is_empty());
     assert_eq!(
         get(rig.proxy, "ledger.isoplane.dev", "/").await.body,
         "ledger",
@@ -100,13 +118,9 @@ async fn an_application_serves_again_once_its_failed_storage_reads_back() {
         "the activator pins its recovery pathname even without a selected record"
     );
     mapped_backing::truncate(&failed);
-    assert!(
-        get(rig.proxy, "quotes.isoplane.dev", "/")
-            .await
-            .body
-            .starts_with("storage_fault"),
-        "the read of failed storage must fail its request"
-    );
+    let refused = get(rig.proxy, "quotes.isoplane.dev", "/").await;
+    assert_eq!(refused.status, 500);
+    assert!(refused.body.is_empty());
     mapped_backing::restore(&failed, &original);
     assert_eq!(
         get(rig.proxy, "quotes.isoplane.dev", "/").await.body,

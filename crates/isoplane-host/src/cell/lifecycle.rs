@@ -50,7 +50,7 @@ impl Cell {
                         } else if status == 503 {
                             b"snapshot_capacity_unavailable".to_vec()
                         } else {
-                            e.to_string().into_bytes()
+                            format!("{e:#}").into_bytes()
                         },
                         ..DispatchResult::shed(did)
                     },

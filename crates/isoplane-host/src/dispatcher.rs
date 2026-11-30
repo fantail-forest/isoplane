@@ -38,7 +38,19 @@ impl Cell {
                 )
                 .await;
             match result {
-                Ok(result) => {
+                Ok(mut result) => {
+                    // Only a completed guest dispatch owns its response body. A guest may
+                    // intentionally return any HTTP status, including a 5xx.
+                    if result.completion != isoplane_engine::Completion::Done {
+                        tracing::warn!(dispatch_id, app = %module.app, version = %module.version,
+                            status = result.status, reason = ?result.trap,
+                            detail = %String::from_utf8_lossy(&result.body),
+                            "HTTP dispatch did not complete");
+                        result.body.clear();
+                        result
+                            .headers
+                            .retain(|(name, _)| name.eq_ignore_ascii_case("retry-after"));
+                    }
                     if output.has_started() {
                         if let Some(error) = result.trap {
                             output.fail(error);

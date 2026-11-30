@@ -15,7 +15,7 @@ use tokio::net::TcpListener;
 use tracing::Instrument;
 
 use crate::metrics::ProxyMetrics;
-use crate::response::text;
+use crate::response::host_response;
 use crate::routes::RouteResolver;
 use crate::shed::{AdmissionControl, Admit, ShedConfig};
 
@@ -120,12 +120,9 @@ impl Proxy {
     ) -> Result<Response<Body>, hyper::Error> {
         let trace = crate::request_trace::RequestTrace::new(&req);
         if self.shutdown.is_cancelled() {
+            trace.span().record("refusal", "shutting_down");
             return Ok(trace
-                .response(text(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "proxy is stopping",
-                    &[],
-                ))
+                .response(host_response(StatusCode::SERVICE_UNAVAILABLE, &[]))
                 .map(BodyExt::boxed_unsync));
         }
         let measurement = ResponseMeasurement {
@@ -156,18 +153,23 @@ impl Proxy {
         let permit = match self.admission.admit().await {
             Admit::Granted { _permit } => _permit,
             Admit::Shed => {
-                return text(
+                tracing::Span::current().record("refusal", "overloaded");
+                return host_response(
                     StatusCode::SERVICE_UNAVAILABLE,
-                    "overloaded",
                     &[(RETRY_AFTER, HeaderValue::from_static("1"))],
-                )
+                );
             }
         };
 
         let Some(target) = self.routes.resolve(host, &path) else {
+            tracing::Span::current().record("refusal", "no_route");
             self.metrics.requests_404.fetch_add(1, Relaxed);
-            return text(StatusCode::NOT_FOUND, "no route", &[]);
+            return host_response(StatusCode::NOT_FOUND, &[]);
         };
+        let span = tracing::Span::current();
+        span.record("app", &target.app);
+        span.record("version", &target.version);
+        span.record("tier", tracing::field::debug(target.tier));
         self.metrics.note_tier(target.tier);
 
         let response = self.dispatch_http(req, &target).await;

@@ -58,7 +58,7 @@ impl Dispatcher for FakeCell {
             return Ok(complete(
                 503,
                 vec![("retry-after".into(), "5".into())],
-                b"hang breaker tripped".to_vec(),
+                Vec::new(),
             ));
         }
         self.http_dispatches.fetch_add(1, Relaxed);
