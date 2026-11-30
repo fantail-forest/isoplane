@@ -15,7 +15,7 @@ def exercise(source, send, response, until):
     assert event['reason'] == 'breakpoint', 'the referenced library must bind its source breakpoint'
     frames = response(send('stackTrace', {'threadId': event['threadId']}))['body']['stackFrames']
     names = [frame['name'] for frame in frames]
-    machinery = ('Isoplane.MonoRuntime.', 'Isoplane.Abi.', 'Isoplane.Runtime.', 'IsoplaneGeneratedExports')
+    machinery = ('Isoplane.MonoRuntime.', 'Isoplane.Abi.', 'Isoplane.Runtime.')
     assert not [name for name in names if name.startswith(machinery)], f'runtime machinery frames must not appear in the stack: {names}'
     handler = next((index for index, name in enumerate(names) if name.endswith('.Application.Library')), None)
     assert handler is not None, f'the stack must retain the customer caller of a referenced library: {names}'

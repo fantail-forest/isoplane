@@ -2,9 +2,11 @@ using System.Diagnostics.CodeAnalysis;
 using Isoplane.Runtime;
 using Guest = Isoplane.Abi.Exports<Isoplane.MonoRuntime.PackageRouter>;
 
-internal static class IsoplaneGeneratedExports
+namespace Isoplane.MonoRuntime;
+
+internal static class RuntimeExports
 {
-    [DynamicDependency(DynamicallyAccessedMemberTypes.PublicMethods, typeof(IsoplaneGeneratedExports))]
+    [DynamicDependency(DynamicallyAccessedMemberTypes.PublicMethods, typeof(RuntimeExports))]
     public static void Main() { }
 
     public static int Alloc(int size, int align)
