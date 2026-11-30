@@ -79,28 +79,6 @@ internal static class CliCommandLine
         Flag(bundle, "--no-build", "Bundle existing build outputs without compiling or restoring.");
         Act(bundle, actions?.Bundle);
         root.Add(bundle);
-        var daemon = new Command("daemon", "Run the local multi-application host in the foreground. Requires isoplaned on PATH.");
-        Value(daemon, "--config", "Host configuration file.").Required = true;
-        Flag(daemon, "--check", "Validate the host configuration without serving traffic.");
-        Flag(daemon, "--print-config", "Print effective host configuration without application secrets.");
-        daemon.Validators.Add(result =>
-        {
-            if (result.GetValue<bool>("--check") && result.GetValue<bool>("--print-config"))
-                result.AddError("Choose either --check or --print-config.");
-        });
-        Act(daemon, actions?.Daemon);
-        root.Add(daemon);
-        var deploy = new Command("deploy", "Deploy a bundle on this machine and activate it on the running host. Requires isoplaned on PATH.");
-        Flag(deploy, "--local", "Deploy on this machine; required.");
-        Value(deploy, "--config", "Host configuration file.").Required = true;
-        Value(deploy, "--app", "Application name from the host configuration.").Required = true;
-        Value(deploy, "--bundle", "Portable application archive created by isoplane bundle.").Required = true;
-        deploy.Validators.Add(result =>
-        {
-            if (!result.GetValue<bool>("--local")) result.AddError("Local deployment requires --local.");
-        });
-        Act(deploy, actions?.Deploy);
-        root.Add(deploy);
         var status = new Command("status", "Show telemetry status.");
         Act(status, actions?.TelemetryStatus);
         var enable = new Command("enable", "Enable anonymous usage data.");
@@ -172,8 +150,6 @@ internal sealed record CliActions
     internal required Func<ParseResult, Task<int>> AgentMcp { get; init; }
     internal required Func<ParseResult, Task<int>> SkillsInstall { get; init; }
     internal required Func<ParseResult, Task<int>> Bundle { get; init; }
-    internal required Func<ParseResult, Task<int>> Daemon { get; init; }
-    internal required Func<ParseResult, Task<int>> Deploy { get; init; }
     internal required Func<ParseResult, Task<int>> TelemetryStatus { get; init; }
     internal required Func<ParseResult, Task<int>> TelemetryEnable { get; init; }
     internal required Func<ParseResult, Task<int>> TelemetryDisable { get; init; }

@@ -102,7 +102,7 @@ async fn run() -> anyhow::Result<()> {
                 )
             })
             .await??;
-            let result = run_node(cfg, args.shutdown_on_stdin_close).await;
+            let result = run_node(cfg).await;
             let export = tokio::task::spawn_blocking(move || logging.shutdown()).await?;
             if let Err(error) = export {
                 eprintln!("telemetry shutdown failed: {error}");
@@ -120,28 +120,7 @@ async fn termination() -> std::io::Result<()> {
     tokio::select! { result = tokio::signal::ctrl_c() => result, _ = terminate.recv() => Ok(()) }
 }
 
-async fn stop(stdin: bool) -> std::io::Result<()> {
-    if !stdin {
-        return termination().await;
-    }
-    let (closed, receive) = tokio::sync::oneshot::channel();
-    std::thread::spawn(move || {
-        use std::io::Read;
-        let result = std::io::copy(
-            &mut std::io::stdin().lock().take(u64::MAX),
-            &mut std::io::sink(),
-        )
-        .map(|_| ());
-        // A signal may have already shut down the receiver.
-        drop(closed.send(result));
-    });
-    tokio::select! {
-        result = termination() => result,
-        result = receive => result.map_err(std::io::Error::other)?,
-    }
-}
-
-async fn run_node(cfg: NodeConfig, stdin: bool) -> anyhow::Result<()> {
+async fn run_node(cfg: NodeConfig) -> anyhow::Result<()> {
     raise_and_log_open_file_limit();
     let proxy = tokio::net::TcpListener::bind(cfg.proxy.listen)
         .await
@@ -153,7 +132,7 @@ async fn run_node(cfg: NodeConfig, stdin: bool) -> anyhow::Result<()> {
     let result = async {
         node.restore_installed().await?;
         tracing::info!(node = %node.cfg.node, proxy = %node.cfg.proxy.listen, apps = node.cfg.apps.len(), "local host serving");
-        serve_node(node.clone(), proxy, diagnostics, stop(stdin)).await
+        serve_node(node.clone(), proxy, diagnostics, termination()).await
     }.await;
     node.shutdown();
     node.wait_for_shutdown().await?;

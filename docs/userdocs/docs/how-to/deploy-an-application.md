@@ -34,8 +34,8 @@ three; see [Install](install.md).
 
 Install the `isoplaned` binary and the matching SDK runtime files. The node archive
 contains the binary, a `runtimes` directory, license notices, checksums, and an optional systemd
-service installer. The CLI commands below require `isoplaned` on PATH and must run
-as the same operating-system user that owns the host's state.
+service installer. Run the host commands below as the operating-system user that
+owns the host's state, with `isoplaned` on PATH.
 
 Create `host.toml`:
 
@@ -102,9 +102,6 @@ has a selection, start the listener:
 isoplaned serve --config host.toml
 ```
 
-With the managed CLI, the equivalent commands are `isoplane deploy --local` with
-the same arguments and `isoplane daemon --config host.toml`.
-
 Check routing directly:
 
 ```bash
@@ -170,9 +167,9 @@ curl -H 'Host: billing.example.com' http://127.0.0.1:8080/
 ```
 
 To update billing later, copy the replacement bundle and repeat the deploy
-command. The CLI prepares
-the bundle while the daemon continues serving and contacts the daemon through a
-Unix socket in its private state directory. A preparation failure or a hostname
+command. `isoplaned deploy` prepares the bundle while the daemon continues
+serving, then contacts the daemon through a Unix socket in its private state
+directory. A preparation failure or a hostname
 conflict leaves the previous version serving.
 
 Once the command reports success with `restart_required: false`, new billing

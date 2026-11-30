@@ -44,9 +44,6 @@ pub struct ServeArgs {
     /// Full lifecycle-trace endpoint; flag overrides environment, then file.
     #[arg(long, env = "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")]
     pub otlp_traces_endpoint: Option<crate::logs::OtlpEndpoint>,
-    /// Stop when the owning CLI closes standard input.
-    #[arg(long, hide = true)]
-    pub shutdown_on_stdin_close: bool,
 }
 
 /// Local bundle deployment options.
