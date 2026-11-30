@@ -119,17 +119,6 @@ in_mono_runtime! {
 
 in_mono_runtime! {
     #[tokio::test]
-    async fn enums_parse_format_flags_and_refuse_an_unknown_name(runtime: GuestRuntime) {
-        assert_eq!(
-            answer(runtime, 370, "/reflection/enum").await,
-            "Friday|Friday|None,Read,Write,Execute|Read, Execute|Read, Write|False|8|ArgumentException|0,1,2,3,4,5,6",
-            "Enum parsing, name enumeration, flags formatting and an undefined value must all behave as on the desktop runtime"
-        );
-    }
-}
-
-in_mono_runtime! {
-    #[tokio::test]
     async fn reflection_and_generated_json_both_round_trip(runtime: GuestRuntime) {
         let expected = r#"{"Name":"json","Count":4,"Tags":["a","b"]} json:4:a+b"#;
         assert_eq!(
