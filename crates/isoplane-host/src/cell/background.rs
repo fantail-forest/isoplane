@@ -108,7 +108,7 @@ impl Cell {
                     self.fail_instance(
                         slot,
                         TerminalReason::EntryRefused,
-                        409,
+                        503,
                         "background_entry_refused",
                     );
                     return;

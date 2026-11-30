@@ -216,13 +216,12 @@ impl Cell {
             let mut guard = match slot.enter() {
                 Ok(g) => g,
                 Err(_) => {
-                    job.completion.select(TerminalReason::EntryRefused, 409);
+                    job.completion.select(TerminalReason::EntryRefused, 503);
                     let _completion = job.completion.settlement();
                     self.respond(
                         slot,
                         did,
                         DispatchResult {
-                            status: 409,
                             body: b"instance busy".to_vec(),
                             ..DispatchResult::shed(did)
                         },
@@ -369,7 +368,7 @@ impl Cell {
                     self.fail_instance(
                         &slot,
                         TerminalReason::EntryRefused,
-                        409,
+                        503,
                         "instance_unavailable",
                     );
                     return true;

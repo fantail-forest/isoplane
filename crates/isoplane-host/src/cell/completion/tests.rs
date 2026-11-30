@@ -1177,7 +1177,7 @@ fn a_discarded_wake_ends_its_owned_dispatch() {
         .recv_timeout(Duration::from_secs(10))
         .expect("refused wake answer");
     assert_eq!(
-        result.status, 409,
+        result.status, 503,
         "terminal entry refusal must answer the parked requester"
     );
     assert!(
