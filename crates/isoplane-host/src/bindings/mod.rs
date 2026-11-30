@@ -37,11 +37,15 @@ use crate::futures::INVALID_FUTURE;
 /// One per instance, moved into the engine at activation.
 pub struct CellBindings {
     ctx: Arc<InstanceCtx>,
+    native_owner: u64,
 }
 
 impl CellBindings {
     pub fn new(ctx: Arc<InstanceCtx>) -> Self {
-        Self { ctx }
+        Self {
+            ctx,
+            native_owner: 0,
+        }
     }
     pub fn boxed(ctx: Arc<InstanceCtx>) -> Box<dyn HostBindings> {
         Box::new(Self::new(ctx))
@@ -56,7 +60,19 @@ impl CellBindings {
     /// refuses the one operation, and the guest is told its cap in its
     /// dispatch record so it can queue before asking.
     pub(super) fn alloc(&self, import: &'static str, rearmable: bool) -> Option<u64> {
-        self.alloc_for(self.ctx.dispatch_id(), import, rearmable)
+        self.alloc_for(self.native_dispatch()?.id(), import, rearmable)
+    }
+
+    fn work_cancelled(&self, owner: &dispatch::DispatchState) -> bool {
+        owner.cancellation().observed() || self.ctx.current().cancellation().observed()
+    }
+
+    fn native_dispatch(&self) -> Option<Arc<dispatch::DispatchState>> {
+        match self.native_owner {
+            0 => Some(self.ctx.current()),
+            crate::futures::INSTANCE_WORK => Some(self.ctx.background_io.clone()),
+            owner => self.ctx.dispatch(owner),
+        }
     }
 
     fn alloc_for(&self, dispatch: u64, import: &'static str, rearmable: bool) -> Option<u64> {
@@ -90,8 +106,8 @@ impl CellBindings {
 
     /// An import's future, or [`INVALID_FUTURE`] when the cap refuses it: the
     /// guest sees that one operation fail and nothing else.
-    fn alloc_or_refuse(&self, import: &'static str) -> u64 {
-        if let Some(id) = self.alloc(import, false) {
+    fn alloc_or_refuse(&self, dispatch: u64, import: &'static str) -> u64 {
+        if let Some(id) = self.alloc_for(dispatch, import, false) {
             return id;
         }
         #[cfg(any(test, feature = "test-util"))]
@@ -102,7 +118,7 @@ impl CellBindings {
         }
         tracing::warn!(
             tenant = %self.ctx.tenant, instance = %self.ctx.instance,
-            dispatch = self.ctx.dispatch_id(), import,
+            dispatch, import,
             "pending-futures cap refused an operation"
         );
         INVALID_FUTURE
@@ -213,7 +229,10 @@ impl HostBindings for CellBindings {
             | isoplane_abi::native_io::Request::TrySend { .. }
             | isoplane_abi::native_io::Request::Subscribe(_) => true,
         };
-        if self.ctx.is_cancelled() && starts_work {
+        let owner = self.native_dispatch().ok_or_else(|| {
+            isoplane_abi::native_io::Error::Denied("native I/O dispatch has ended".into())
+        })?;
+        if starts_work && self.work_cancelled(&owner) {
             return Err(isoplane_abi::native_io::Error::Denied(
                 "dispatch is cancelled".into(),
             ));
@@ -239,7 +258,20 @@ impl HostBindings for CellBindings {
         if def.name == "dispatch_ready" {
             return self.dispatch_ready(call.scalars[0]);
         }
-        let id = self.alloc_or_refuse(def.name);
+        let owner = match def.name {
+            "req_body_read" => self.ctx.dispatch(call.scalars[1]),
+            "resp_write" => self
+                .ctx
+                .responses
+                .lock()
+                .get(call.scalars[0] as u32)
+                .and_then(|response| self.ctx.dispatch(response.dispatch)),
+            _ => Some(self.ctx.current()),
+        };
+        let Some(owner) = owner else {
+            return INVALID_FUTURE;
+        };
+        let id = self.alloc_or_refuse(owner.id(), def.name);
         if id == INVALID_FUTURE {
             return INVALID_FUTURE;
         }
@@ -247,7 +279,7 @@ impl HostBindings for CellBindings {
         // In the grace window every import answers `Cancelled` through its
         // future, so an over-budget dispatch cannot spend the window issuing
         // work the host will not do.
-        if self.ctx.is_cancelled() {
+        if self.work_cancelled(&owner) {
             return self.settle_now(id, ResultRecord::Err(FutureError::Cancelled));
         }
 
@@ -277,7 +309,7 @@ impl HostBindings for CellBindings {
                     .unwrap_or_else(tokio::time::Instant::now)
                     + std::time::Duration::from_millis(call.scalars[0]);
                 let rt2 = rt.clone();
-                let task = self.ctx.spawn(&rt.reactor, async move {
+                let task = self.ctx.spawn(&owner, &rt.reactor, async move {
                     tokio::time::sleep_until(deadline).await;
                     CellBindings::settle(&rt2, id, ResultRecord::Ok(Vec::new()));
                 });
@@ -289,8 +321,8 @@ impl HostBindings for CellBindings {
             "http_fetch" => self.http_fetch(rt, id, call.payload),
             #[cfg(feature = "rust-guests")]
             "http_body_read" => self.http_body_read(rt, id, call.scalars),
-            "req_body_read" => self.req_body_read(rt, id, call.scalars),
-            "resp_write" => self.resp_write(rt, id, call.payload, call.scalars),
+            "req_body_read" => self.req_body_read(rt, id, call.scalars, &owner),
+            "resp_write" => self.resp_write(rt, id, call.payload, call.scalars, &owner),
 
             other => {
                 tracing::error!(import = other, "future-class import with no route");
@@ -326,6 +358,10 @@ impl HostBindings for CellBindings {
             #[cfg(feature = "rust-guests")]
             "trace_span_end" => self.trace_span_end(call.scalars),
 
+            "native_io_dispatch" => {
+                self.native_owner = call.scalars[0];
+                0
+            }
             "clock_now_coarse" => ctx.slice_clock_ms() as i64,
 
             "future_cancel" => {
@@ -335,8 +371,8 @@ impl HostBindings for CellBindings {
                 }
                 0
             }
-            "req_body_can_have_body" => self.req_body_can_have_body(),
-            "resp_new" => self.resp_new(call.payload),
+            "req_body_can_have_body" => self.req_body_can_have_body(call.scalars[0]),
+            "resp_new" => self.resp_new(call.payload, call.scalars[0]),
             "resp_finish" => self.resp_finish(call.scalars),
 
             other => {
@@ -378,6 +414,7 @@ impl HostBindings for CellBindings {
 
     /// Snapshots native timer time and cancellation as the engine enters the guest.
     fn begin_slice(&mut self) {
+        self.native_owner = 0;
         let now = match self.rt() {
             Some(runtime) => {
                 let _reactor = runtime.reactor.enter();
@@ -423,6 +460,48 @@ mod tests {
     use crate::InstanceId;
 
     use isoplane_abi::imports::IMPORTS;
+
+    pub(super) struct Woken(pub(super) parking_lot::Mutex<Vec<InstanceId>>);
+
+    impl crate::bindings::WakeSink for Woken {
+        fn signal(&self, owner: InstanceId) {
+            self.0.lock().push(owner);
+        }
+    }
+
+    pub(super) fn reactor_bindings() -> (Arc<crate::bindings::InstanceCtx>, Arc<Woken>) {
+        let egress = Arc::new(
+            crate::egress::HostEgressPolicy::system(
+                crate::egress::ConnectionLimits::uniform(1).expect("connection limits"),
+            )
+            .expect("egress policy"),
+        );
+        reactor_bindings_with(egress, isoplane_abi::config::Limits::default())
+    }
+
+    /// A reactor-backed context in dispatch 1, under `limits` and reaching
+    /// what `egress` allows.
+    pub(super) fn reactor_bindings_with(
+        egress: Arc<crate::egress::HostEgressPolicy>,
+        limits: isoplane_abi::config::Limits,
+    ) -> (Arc<crate::bindings::InstanceCtx>, Arc<Woken>) {
+        let woken = Arc::new(Woken(parking_lot::Mutex::new(Vec::new())));
+        let mut context =
+            crate::fakes::instance_ctx(InstanceId(7), isoplane_abi::config::Limits::default());
+        context.limits = limits;
+        context.rt = Some(Arc::new(crate::bindings::CellRuntime {
+            services: Arc::new(crate::cell::Services {
+                egress,
+                fetcher: Arc::new(crate::fakes::FakeFetcher::default()),
+            }),
+            futures: Arc::new(crate::futures::FutureTable::new(1 << 20)),
+            metrics: Arc::new(crate::metrics::Metrics::new()),
+            wake: woken.clone(),
+            reactor: tokio::runtime::Handle::current(),
+        }));
+        context.begin_dispatch(0, 1);
+        (Arc::new(context), woken)
+    }
 
     pub(super) fn ctx() -> Arc<InstanceCtx> {
         Arc::new(crate::fakes::instance_ctx(

@@ -17,7 +17,7 @@ public sealed class HostingTests
     {
         var builder = IsoplaneHosting.CreateBuilder(typeof(HostingTests).Assembly.GetName().Name!, new Microsoft.Extensions.Configuration.Memory.MemoryConfigurationSource());
         builder.Logging.ClearProviders();
-        builder.Services.AddSingleton<Func<ResponseTransport>>(() => new RecordingResponseTransport());
+        builder.Services.AddSingleton<Func<ulong, ResponseTransport>>(_ => new RecordingResponseTransport());
         return builder;
     }
     private static DispatchRecord Dispatch(string path = "/") => new()
@@ -207,7 +207,10 @@ public sealed class HostingTests
     [Fact]
     public async Task a_host_cancellation_wake_reaches_aspnet_and_disposes_the_scope()
     {
-        var dispatch = Isoplane.Runtime.GuestDispatch.Begin(new DispatchRecord { DispatchId = 1, CancelFuture = 42 });
+        var record = Dispatch();
+        record.DispatchId = 1;
+        record.CancelFuture = 42;
+        var dispatch = Isoplane.Runtime.GuestDispatch.Begin(record);
         var scope = new Scope();
         var builder = Builder();
         builder.Services.AddScoped(_ => scope);
@@ -223,7 +226,7 @@ public sealed class HostingTests
         });
         try
         {
-            var error = await Record.ExceptionAsync(() => app.HandleAsync(Request()));
+            var error = await Record.ExceptionAsync(() => app.HandleAsync(Isoplane.Request.FromDispatch(record)));
             Assert.True(error is OperationCanceledException, "host cancellation must end the request");
             Assert.True(scope.Disposed, "host cancellation must dispose the request scope");
         }
@@ -233,7 +236,10 @@ public sealed class HostingTests
     [Fact]
     public async Task a_handler_that_returns_after_host_cancellation_completes_its_response()
     {
-        var dispatch = Isoplane.Runtime.GuestDispatch.Begin(new DispatchRecord { DispatchId = 1, CancelFuture = 42 });
+        var record = Dispatch();
+        record.DispatchId = 1;
+        record.CancelFuture = 42;
+        var dispatch = Isoplane.Runtime.GuestDispatch.Begin(record);
         var starting = false;
         var builder = Builder();
         await using var app = builder.Build();
@@ -248,7 +254,7 @@ public sealed class HostingTests
         });
         try
         {
-            var response = await app.HandleAsync(Request());
+            var response = await app.HandleAsync(Isoplane.Request.FromDispatch(record));
             Assert.True(response.Status == 202 && starting,
                 "a handler that returns after its requester left completes as usual, running its OnStarting callbacks");
         }
@@ -405,7 +411,7 @@ public sealed class HostingTests
         var builder = Builder();
         builder.Services.AddSingleton<IHostedService>(new Service(events));
         builder.Services.AddScoped(_ => { var scope = new Scope(); scopes.Add(scope); return scope; });
-        builder.Services.AddSingleton<Func<ResponseTransport>>(() => { transports++; return new RecordingResponseTransport(); });
+        builder.Services.AddSingleton<Func<ulong, ResponseTransport>>(_ => { transports++; return new RecordingResponseTransport(); });
         await using var app = builder.Build();
         app.Use(async (context, next) =>
         {

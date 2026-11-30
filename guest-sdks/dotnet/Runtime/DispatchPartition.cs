@@ -1,4 +1,5 @@
 using System;
+using Isoplane.Abi;
 using System.Runtime.CompilerServices;
 using System.Threading;
 
@@ -6,12 +7,24 @@ namespace Isoplane.Runtime;
 
 /// <summary>
 /// The runtime's thread-pool queue, partitioned by dispatch. Work queued under
-/// a dispatch's execution context waits for a slice of that dispatch, so a
-/// slice runs only its own dispatch's code and the host futures that code
-/// starts belong to it.
+/// a dispatch's execution context waits for a slice of that dispatch. An
+/// inline continuation retains its execution context across slices.
 /// </summary>
 internal static class DispatchPartition
 {
+    // Native socket and timer calls originate below the SDK. Notify the host
+    // when .NET installs or restores a continuation's execution context.
+    private static readonly AsyncLocal<long> NativeOwner = new(change =>
+    {
+        if (OperatingSystem.IsWasi())
+        {
+            long id = change.CurrentValue;
+            H.NativeIoDispatch(id == 0 || GuestDispatch.InProgressOnInstance((ulong)id) ? id : unchecked((long)FutureTable.InstanceLane));
+        }
+    });
+
+    internal static ulong Owner => (ulong)NativeOwner.Value;
+
     /// <summary>Opens a partition for a dispatch that has begun.</summary>
     internal static void Open(ulong dispatch)
     {
@@ -48,19 +61,20 @@ internal static class DispatchPartition
     /// </summary>
     internal static Marked Mark(ulong dispatch)
     {
-        if (!OperatingSystem.IsWasi()) return default;
-        var local = Local(null);
-        local.Value = (long)dispatch;
-        return new Marked(local);
+        var previous = NativeOwner.Value;
+        if (OperatingSystem.IsWasi()) Local(null).Value = (long)dispatch;
+        NativeOwner.Value = (long)dispatch;
+        return new Marked(previous);
     }
 
     internal readonly struct Marked : IDisposable
     {
-        private readonly AsyncLocal<long>? _local;
-        internal Marked(AsyncLocal<long> local) => _local = local;
+        private readonly long _previous;
+        internal Marked(long previous) => _previous = previous;
         public void Dispose()
         {
-            if (_local is not null) _local.Value = 0;
+            NativeOwner.Value = _previous;
+            if (OperatingSystem.IsWasi()) Local(null).Value = _previous;
         }
     }
 

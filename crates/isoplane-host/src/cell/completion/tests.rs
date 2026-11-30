@@ -3,6 +3,7 @@ use crate::cell::pool::cell_tests::{app, cell, http, manifest};
 use crate::fakes::*;
 use crate::test_events::Events;
 use isoplane_test_support::wait_for;
+use isoplane_test_support::WAT_DISPATCH_ID;
 
 #[test]
 fn exhausted_dispatch_tokens_cannot_alias_an_earlier_owner() {
@@ -594,7 +595,8 @@ fn real_completion_cell(
 
 fn real_completion_wasm(imports: &str, data: &str, body: &str) -> Vec<u8> {
     wat::parse_str(format!(
-        r#"(module {imports} (memory (export "memory") 2 2) {data}
+        r#"(module {imports} {WAT_DISPATCH_ID}
+        (memory (export "memory") 2 2) {data}
             (func (export "isoplane_alloc") (param i32 i32) (result i32) i32.const 4096)
             (func (export "isoplane_handle") (param i32 i32) (result i64) {body})
             (func (export "isoplane_wake") (param i64 i32 i32) (result i64) unreachable))"#
@@ -719,10 +721,10 @@ async fn ended_real_guest_response(transport_failure: bool) {
     .expect("response contract");
     let encoded = isoplane_test_support::wat_bytes(&head);
     let wasm = real_completion_wasm(
-            r#"(import "isoplane" "resp_new" (func $response (param i32 i32) (result i32)))
+            r#"(import "isoplane" "resp_new" (func $response (param i32 i32 i64) (result i32)))
             (import "isoplane" "clock_deadline_in" (func $timer (param i64) (result i64)))"#,
             &format!(r#"(data (i32.const 1024) "{encoded}")"#),
-            &format!("(drop (call $response (i32.const 1024) (i32.const {}))) (drop (call $timer (i64.const 600000))) i64.const 1", head.len()));
+            &format!("(drop (call $response (i32.const 1024) (i32.const {}) (call $dispatch_id (local.get 0)))) (drop (call $timer (i64.const 600000))) i64.const 1", head.len()));
     let events = Events::new("real-response");
     let (cell, module) =
         real_completion_cell(&events, wasm, CellConfig::default().slice_wall_ms_cap);

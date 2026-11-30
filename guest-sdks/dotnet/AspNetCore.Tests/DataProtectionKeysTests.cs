@@ -20,7 +20,7 @@ public sealed class DataProtectionKeysTests
         var settings = secrets.Select((secret, index) => KeyValuePair.Create($"DataProtection:Keys:{index}", (string?)secret));
         var builder = IsoplaneHosting.CreateBuilder("App", new MemoryConfigurationSource { InitialData = settings });
         builder.Logging.ClearProviders();
-        builder.Services.AddSingleton<Func<ResponseTransport>>(() => new RecordingResponseTransport());
+        builder.Services.AddSingleton<Func<ulong, ResponseTransport>>(_ => new RecordingResponseTransport());
         configure(builder);
         var application = builder.Build();
         await application.StartAsync();

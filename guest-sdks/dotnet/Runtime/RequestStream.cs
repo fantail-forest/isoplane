@@ -6,7 +6,7 @@ using Isoplane.Abi;
 
 namespace Isoplane.Runtime;
 
-internal sealed class RequestStream(bool canHaveBody) : Stream
+internal sealed class RequestStream(ulong owner, bool canHaveBody) : Stream
 {
     private ReadOnlyMemory<byte> remaining;
     private bool eof = !canHaveBody;
@@ -52,7 +52,7 @@ internal sealed class RequestStream(bool canHaveBody) : Stream
         try
         {
             int length = buffer.Length;
-            pending ??= FutureTable.Start(() => H.ReqBodyRead(length));
+            pending ??= FutureTable.Start(owner, () => H.ReqBodyRead(length, (long)owner));
             ResultRecord result = await pending.Completion.WaitAsync(cancellationToken);
             pending = null;
             if (result.Kind != ResultKind.Ok) throw new IOException($"The request body could not be read: the host reported {result.Err}.");

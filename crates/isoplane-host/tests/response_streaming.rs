@@ -3,6 +3,7 @@
 
 mod common;
 
+use isoplane_test_support::WAT_DISPATCH_ID;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -27,7 +28,7 @@ impl isoplane_abi::host::HttpBody for NoUpload {
 async fn response(after_finish: &str) -> (Arc<Cell>, HttpExchange) {
     response_program(
         &format!(
-            "(call $finish (call $start (i32.const 1024) (i32.const {{head_len}}))) {after_finish}"
+            "(call $finish (call $start (i32.const 1024) (i32.const {{head_len}}) (call $dispatch_id (local.get 0)))) {after_finish}"
         ),
         "unreachable",
     )
@@ -59,9 +60,10 @@ async fn response_program_with(
     let handle = handle.replace("{head_len}", &head.len().to_string());
     let wasm = wat::parse_str(format!(
         r#"(module
-        (import "isoplane" "resp_new" (func $start (param i32 i32) (result i32)))
+        (import "isoplane" "resp_new" (func $start (param i32 i32 i64) (result i32)))
         (import "isoplane" "resp_finish" (func $finish (param i32)))
         (import "isoplane" "clock_deadline_in" (func $timer (param i64) (result i64)))
+        {WAT_DISPATCH_ID}
         (memory (export "memory") 2 2)
         (global $timer_id (mut i64) (i64.const 0))
         (data (i32.const 1024) "{encoded}")
@@ -119,7 +121,7 @@ async fn response_program_with(
 async fn finishing_a_response_hands_pending_work_to_background() {
     tokio::time::timeout(Duration::from_secs(10), async {
         let (cell, mut response) = response_program(
-            "(call $finish (call $start (i32.const 1024) (i32.const {head_len}))) (drop (call $timer (i64.const 0))) (i64.const 1)",
+            "(call $finish (call $start (i32.const 1024) (i32.const {head_len}) (call $dispatch_id (local.get 0)))) (drop (call $timer (i64.const 0))) (i64.const 1)",
             "(i64.const 0)",
         ).await;
         let mut body = vec![];
@@ -169,7 +171,7 @@ async fn a_trap_after_finish_in_the_same_hot_slice_cannot_publish_successful_eof
 async fn suppressing_a_response_body_keeps_leftover_work_running() {
     tokio::time::timeout(Duration::from_secs(10), async {
         let (cell, response) = response_program(
-            "(drop (call $start (i32.const 1024) (i32.const {head_len})))
+            "(drop (call $start (i32.const 1024) (i32.const {head_len}) (call $dispatch_id (local.get 0))))
              (global.set $timer_id (call $timer (i64.const 600000))) (i64.const 1)",
             "(if (i64.ne (local.get $id) (global.get $timer_id)) (then unreachable))
              (i64.const 0)",
@@ -213,7 +215,7 @@ async fn a_nonreturning_background_callback_is_killed_after_its_request_complete
             ..isoplane_harness::fakes::cell_config("background-hard-stop")
         };
         let (cell, mut response) = response_program_with(config,
-            "(call $finish (call $start (i32.const 1024) (i32.const {head_len}))) (drop (call $timer (i64.const 0))) (i64.const 1)",
+            "(call $finish (call $start (i32.const 1024) (i32.const {head_len}) (call $dispatch_id (local.get 0)))) (drop (call $timer (i64.const 0))) (i64.const 1)",
             "(loop $spin (br $spin)) (i64.const 0)",
         ).await;
         let mut body = Vec::new();

@@ -44,7 +44,9 @@ public static class Handler
         {
             await gate.WaitAsync().ConfigureAwait(false);
             Console.WriteLine("resumed after the gate opened");
-            return Response.Text("resumed");
+            var stream = Response.Stream(200, [new("x-route", req.Path)]);
+            await stream.WriteAsync("resumed"u8.ToArray());
+            return stream.Complete();
         }
         if (req.Path == "/gate/open")
         {

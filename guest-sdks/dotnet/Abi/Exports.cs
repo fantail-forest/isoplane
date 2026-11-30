@@ -266,7 +266,7 @@ public static unsafe class Exports<TRouter>
 
         Response resp = root.Result;
 
-        int handle = resp.Finish();
+        int handle = resp.Finish(dispatch.Id);
 
         Log(1, "done: status=" + resp.Status.ToString());
 

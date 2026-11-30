@@ -40,6 +40,11 @@ internal sealed class GuestDispatch
     /// <summary>The dispatch the current slice runs, or none outside a dispatch.</summary>
     internal static GuestDispatch? Current { get; private set; }
 
+    internal static bool InProgressOnInstance(ulong id) => InProgress.ContainsKey(id);
+
+    internal static CancellationToken CancellationFor(ulong id) =>
+        InProgress.TryGetValue(id, out var dispatch) ? dispatch.Aborted : CancellationToken.None;
+
     /// <summary>Cancelled when the host cancels the dispatch.</summary>
     internal CancellationToken Aborted => _cancellation?.Token ?? CancellationToken.None;
 

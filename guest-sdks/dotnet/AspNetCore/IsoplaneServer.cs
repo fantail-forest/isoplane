@@ -8,11 +8,11 @@ namespace Isoplane.AspNetCore;
 
 internal sealed class IsoplaneServer : IServer
 {
-    private readonly Func<ResponseTransport> createTransport;
+    private readonly Func<ulong, ResponseTransport> createTransport;
     private readonly IServiceProvider services;
     private Func<IFeatureCollection, RequestLifetime, Task>? dispatch;
 
-    public IsoplaneServer(Func<ResponseTransport> createTransport, IServiceProvider services, IHostApplicationLifetime lifetime, ApplicationStartup? startup = null)
+    public IsoplaneServer(Func<ulong, ResponseTransport> createTransport, IServiceProvider services, IHostApplicationLifetime lifetime, ApplicationStartup? startup = null)
     {
         this.createTransport = createTransport;
         this.services = services;
@@ -63,7 +63,7 @@ internal sealed class IsoplaneServer : IServer
         return Task.CompletedTask;
     }
 
-    internal Task<Response> SendAsync(Request request) => SendAsync(request, createTransport());
+    internal Task<Response> SendAsync(Request request) => SendAsync(request, createTransport(request.DispatchId));
 
     internal async Task<Response> SendAsync(Request request, ResponseTransport transport)
     {
@@ -72,7 +72,7 @@ internal sealed class IsoplaneServer : IServer
     }
 
     internal Task<Response> SendAsync(RequestHead request, Stream input, bool canHaveBody) =>
-        SendAsync(request, input, canHaveBody, createTransport());
+        SendAsync(request, input, canHaveBody, createTransport(request.DispatchId));
 
     private async Task<Response> SendAsync(RequestHead request, Stream input, bool canHaveBody, ResponseTransport transport)
     {

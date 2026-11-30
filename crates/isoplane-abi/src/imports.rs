@@ -146,6 +146,9 @@ pub const IMPORTS: &[ImportDef] = &[
              byte length for a zero-length sizing probe; available during preparation and activation") }
     },
 
+    ImportDef { buf: BufSpec::None, managed: true, ..imp!("native_io_dispatch", Core, Sig { params: &[I64], results: &[] },
+        "sets the logical dispatch for native I/O in this slice; zero restores slice ownership and the instance-work ID charges background work") },
+
     ImportDef { buf: BufSpec::None, managed: true, ..imp!("dispatch_ready", Core, future(&[I64]),
         "a host future owned by another dispatch in progress on the instance, completed once the current slice \
          ends, so a slice that made that dispatch's work ready can have it run in a slice of its own; 0 when no \
@@ -185,14 +188,14 @@ pub const IMPORTS: &[ImportDef] = &[
         "releases this instance's future and aborts its host operation; unknown, completed, or foreign-instance ids have no effect") },
 
     // ---- inbound request --------------------------------------------------
-    ImportDef { buf: BufSpec::None, managed: true, ..imp!("req_body_read", Http, future(&[I32]),
-        "reads at most max bytes from this dispatch's upload; max is positive, empty bytes mean EOF") },
-    ImportDef { buf: BufSpec::None, managed: true, ..imp!("req_body_can_have_body", Http, Sig { params: &[], results: &[I32] },
-        "whether HTTP framing permits content for this dispatch, including unknown-length uploads") },
+    ImportDef { buf: BufSpec::None, managed: true, ..imp!("req_body_read", Http, future(&[I32, I64]),
+        "reads at most max bytes from the named dispatch's upload; max is positive, empty bytes mean EOF") },
+    ImportDef { buf: BufSpec::None, managed: true, ..imp!("req_body_can_have_body", Http, Sig { params: &[I64], results: &[I32] },
+        "whether HTTP framing permits content for the named dispatch, including unknown-length uploads") },
 
     // ---- inbound response -------------------------------------------------
-    ImportDef { managed: true, ..imp!("resp_new", Response, BUF_TO_I32,
-        "opens a response from a `ResponseHead` and returns its handle") },
+    ImportDef { managed: true, ..imp!("resp_new", Response, Sig { params: &[I32, I32, I64], results: &[I32] },
+        "opens the named dispatch's response from a `ResponseHead` and returns its handle") },
     ImportDef { buf: BufSpec::In(1), managed: true, ..imp!("resp_write", Response, future(&[I32, I32, I32]),
         "appends a streamed chunk to an open response") },
     ImportDef { buf: BufSpec::None, managed: true, ..imp!("resp_finish", Response, Sig { params: &[I32], results: &[] },

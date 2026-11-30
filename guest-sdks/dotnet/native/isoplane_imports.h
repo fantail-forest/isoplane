@@ -12,6 +12,8 @@ __attribute__((import_module("isoplane"), import_name("abort")))
 extern void isoplane_abort(const void *ptr, int32_t len);
 __attribute__((import_module("isoplane"), import_name("runtime_config_get")))
 extern int32_t isoplane_runtime_config_get(void *ptr, int32_t len);
+__attribute__((import_module("isoplane"), import_name("native_io_dispatch")))
+extern void isoplane_native_io_dispatch(int64_t a0);
 __attribute__((import_module("isoplane"), import_name("dispatch_ready")))
 extern int64_t isoplane_dispatch_ready(int64_t a0);
 __attribute__((import_module("isoplane"), import_name("log_emit")))
@@ -23,11 +25,11 @@ extern void isoplane_entropy_fill(void *ptr, int32_t len);
 __attribute__((import_module("isoplane"), import_name("future_cancel")))
 extern void isoplane_future_cancel(int64_t a0);
 __attribute__((import_module("isoplane"), import_name("req_body_read")))
-extern int64_t isoplane_req_body_read(int32_t a0);
+extern int64_t isoplane_req_body_read(int32_t a0, int64_t a1);
 __attribute__((import_module("isoplane"), import_name("req_body_can_have_body")))
-extern int32_t isoplane_req_body_can_have_body(void);
+extern int32_t isoplane_req_body_can_have_body(int64_t a0);
 __attribute__((import_module("isoplane"), import_name("resp_new")))
-extern int32_t isoplane_resp_new(const void *ptr, int32_t len);
+extern int32_t isoplane_resp_new(const void *ptr, int32_t len, int64_t a2);
 __attribute__((import_module("isoplane"), import_name("resp_write")))
 extern int64_t isoplane_resp_write(int32_t a0, const void *ptr, int32_t len);
 __attribute__((import_module("isoplane"), import_name("resp_finish")))

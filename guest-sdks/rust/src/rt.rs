@@ -248,6 +248,10 @@ pub(crate) fn run(dispatch: u64) -> PollStatus {
     with(|rt| rt.status(dispatch))
 }
 
+pub(crate) fn current_dispatch() -> u64 {
+    with(|rt| rt.current_dispatch)
+}
+
 /// Schedule concurrent work within the active dispatch.
 /// Completing the response cancels host futures; callers must await any
 /// required task results before completing.

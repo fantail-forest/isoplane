@@ -307,7 +307,7 @@ public static class IsoplaneHosting
         return builder.ConfigureServices(services =>
         {
             if (startup is not null) services.AddSingleton(startup);
-            services.TryAddSingleton<Func<ResponseTransport>>(_ => () => new HostResponseTransport());
+            services.TryAddSingleton<Func<ulong, ResponseTransport>>(_ => owner => new HostResponseTransport(owner));
             services.RemoveAll<IServer>();
             services.AddSingleton<IServer, IsoplaneServer>();
             services.RemoveAll<IHostLifetime>();

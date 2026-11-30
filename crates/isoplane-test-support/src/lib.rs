@@ -45,6 +45,20 @@ pub fn wat_bytes(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("\\{byte:02x}")).collect()
 }
 
+/// WAT fixture helper reading the leading postcard dispatch ID from a dispatch or wake record.
+pub const WAT_DISPATCH_ID: &str = r#"
+(func $dispatch_id (param $ptr i32) (result i64)
+    (local $id i64) (local $shift i64) (local $byte i32)
+    (loop $next
+        (local.set $byte (i32.load8_u (local.get $ptr)))
+        (local.set $id (i64.or (local.get $id)
+            (i64.shl (i64.extend_i32_u (i32.and (local.get $byte) (i32.const 127))) (local.get $shift))))
+        (local.set $ptr (i32.add (local.get $ptr) (i32.const 1)))
+        (local.set $shift (i64.add (local.get $shift) (i64.const 7)))
+        (br_if $next (i32.and (local.get $byte) (i32.const 128))))
+    (local.get $id))
+"#;
+
 /// The bytes `text` spells in hex, two digits each. Fails the test on
 /// anything else.
 pub fn hex_bytes(text: &str) -> Vec<u8> {

@@ -118,7 +118,7 @@ public sealed class StreamingTests
     {
         var builder = IsoplaneHosting.CreateBuilder(typeof(StreamingTests).Assembly.GetName().Name!, new Microsoft.Extensions.Configuration.Memory.MemoryConfigurationSource());
         builder.Logging.ClearProviders();
-        builder.Services.AddSingleton<Func<ResponseTransport>>(() => transport);
+        builder.Services.AddSingleton<Func<ulong, ResponseTransport>>(_ => transport);
         return builder;
     }
 

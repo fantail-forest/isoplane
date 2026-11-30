@@ -1741,47 +1741,7 @@ mod timer_tests {
         }
     }
 
-    struct Woken(Mutex<Vec<InstanceId>>);
-
-    impl crate::bindings::WakeSink for Woken {
-        fn signal(&self, owner: InstanceId) {
-            self.0.lock().push(owner);
-        }
-    }
-
-    fn reactor_bindings() -> (Arc<crate::bindings::InstanceCtx>, Arc<Woken>) {
-        let egress = Arc::new(
-            crate::egress::HostEgressPolicy::system(
-                crate::egress::ConnectionLimits::uniform(1).expect("connection limits"),
-            )
-            .expect("egress policy"),
-        );
-        reactor_bindings_with(egress, isoplane_abi::config::Limits::default())
-    }
-
-    /// A reactor-backed context in dispatch 1, under `limits` and reaching
-    /// what `egress` allows.
-    fn reactor_bindings_with(
-        egress: Arc<crate::egress::HostEgressPolicy>,
-        limits: isoplane_abi::config::Limits,
-    ) -> (Arc<crate::bindings::InstanceCtx>, Arc<Woken>) {
-        let woken = Arc::new(Woken(Mutex::new(Vec::new())));
-        let mut context =
-            crate::fakes::instance_ctx(InstanceId(7), isoplane_abi::config::Limits::default());
-        context.limits = limits;
-        context.rt = Some(Arc::new(crate::bindings::CellRuntime {
-            services: Arc::new(crate::cell::Services {
-                egress,
-                fetcher: Arc::new(crate::fakes::FakeFetcher::default()),
-            }),
-            futures: Arc::new(FutureTable::new(1 << 20)),
-            metrics: Arc::new(crate::metrics::Metrics::new()),
-            wake: woken.clone(),
-            reactor: tokio::runtime::Handle::current(),
-        }));
-        context.begin_dispatch(0, 1);
-        (Arc::new(context), woken)
-    }
+    use super::super::tests::{reactor_bindings, reactor_bindings_with};
 
     fn capped(pending_futures_per_dispatch: u32) -> isoplane_abi::config::Limits {
         isoplane_abi::config::Limits {
@@ -2119,13 +2079,72 @@ mod timer_tests {
         );
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn native_wakes_follow_the_execution_context_installed_within_a_slice() {
+        use super::super::tests::call;
+        use isoplane_engine::HostBindings;
+        let (context, _) = reactor_bindings();
+        context.begin_dispatch(1, 2);
+        let mut bindings = CellBindings::new(context.clone());
+        bindings.begin_slice();
+        bindings.call_sync(call("native_io_dispatch", &[], [1, 0, 0]));
+        bindings
+            .native_io(Request::Timer(DurationNanos(10_000_000)))
+            .expect("live owner");
+        tokio::time::advance(std::time::Duration::from_millis(20)).await;
+        tokio::task::yield_now().await;
+        let ready = context
+            .rt
+            .as_ref()
+            .expect("reactor")
+            .futures
+            .take_ready(context.instance)
+            .expect("the timer completed");
+        assert_eq!(ready.dispatch, 1);
+        context.end_dispatch(1);
+        assert!(matches!(
+            bindings.native_io(Request::Timer(DurationNanos(1))),
+            Err(Error::Denied(_))
+        ));
+        bindings.call_sync(call(
+            "native_io_dispatch",
+            &[],
+            [crate::futures::INSTANCE_WORK, 0, 0],
+        ));
+        bindings
+            .native_io(Request::Timer(DurationNanos(10_000_000)))
+            .expect("detached work between background slices");
+        assert_eq!(
+            context
+                .rt
+                .as_ref()
+                .expect("reactor")
+                .futures
+                .pending_of_dispatch(
+                    context.instance,
+                    crate::futures::INSTANCE_WORK,
+                    isoplane_abi::native_io::canonical::POLL_IMPORT
+                )
+                .len(),
+            1
+        );
+        bindings.begin_slice();
+        assert!(bindings.native_io(Request::Timer(DurationNanos(1))).is_ok());
+    }
+
     #[test]
     fn cancellation_refuses_new_deadlines_but_allows_polling_and_disposal() {
         use isoplane_engine::HostBindings;
         let context = super::super::tests::ctx();
         let mut bindings = CellBindings::new(context.clone());
+        context.start_dispatch(0, 2);
         context.start_dispatch(1, 1).request_cancellation();
         bindings.begin_slice();
+        bindings.call_sync(super::super::tests::call(
+            "native_io_dispatch",
+            &[],
+            [2, 0, 0],
+        ));
         assert!(
             matches!(
                 bindings.native_io(Request::Timer(DurationNanos(1))),

@@ -26,9 +26,9 @@ public sealed class ResponseStream
     private bool writing;
     private bool complete;
 
-    internal ResponseStream(ushort status, IReadOnlyList<KeyValuePair<string, string>> headers)
+    internal ResponseStream(ulong owner, ushort status, IReadOnlyList<KeyValuePair<string, string>> headers)
     {
-        handle = new ResponseHandle(status, headers, Array.Empty<byte>(), streaming: true);
+        handle = new ResponseHandle(owner, status, headers, Array.Empty<byte>(), streaming: true);
         response = new Response(status, headers, this);
     }
 

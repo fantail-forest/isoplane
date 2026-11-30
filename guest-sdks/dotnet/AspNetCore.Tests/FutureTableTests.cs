@@ -10,7 +10,9 @@ public sealed class FutureTableTests
     public async Task Refused_future_allocation_fails_without_registering_an_unresolvable_wait()
     {
         int before = FutureTable.Count;
-        await Assert.ThrowsAsync<IOException>(() => FutureTable.Start(() => 0).Completion);
+        FutureTable.Open(105, 1);
+        try { await Assert.ThrowsAsync<IOException>(() => FutureTable.Start(105, () => 0).Completion); }
+        finally { FutureTable.Close(105); }
         Assert.Equal(before, FutureTable.Count);
     }
 
@@ -25,7 +27,7 @@ public sealed class FutureTableTests
             for (long id = 101; id <= 105; id++)
             {
                 long future = id;
-                operations.Add(FutureTable.Start(() => { started.Add(future); return future; }));
+                operations.Add(FutureTable.Start(dispatch.Id, () => { started.Add(future); return future; }));
             }
             Assert.Equal(new[] { 101L, 102L }, started);
             Assert.True(FutureTable.Owned(7) == 2, "the cap holds two; the three not started are queued");
@@ -52,9 +54,9 @@ public sealed class FutureTableTests
         var dispatch = GuestDispatch.Begin(new DispatchRecord { DispatchId = 8, PendingFuturesLimit = 1 });
         try
         {
-            var first = FutureTable.Start(() => 201);
+            var first = FutureTable.Start(dispatch.Id, () => 201);
             bool startedSecond = false;
-            var second = FutureTable.Start(() => { startedSecond = true; return 202; });
+            var second = FutureTable.Start(dispatch.Id, () => { startedSecond = true; return 202; });
             second.Cancel();
             var cancelled = await second.Completion;
             Assert.True(cancelled.Kind == ResultKind.Err && cancelled.Err == FutureError.Cancelled, "cancellation settles the wait");
@@ -70,18 +72,37 @@ public sealed class FutureTableTests
     {
         var started = new List<long>();
         var dispatch = GuestDispatch.Begin(new DispatchRecord { DispatchId = 9, PendingFuturesLimit = 1 });
-        FutureTable.Start(() => { started.Add(301); return 301; });
-        FutureTable.Start(() => { started.Add(302); return 302; });
+        FutureTable.Start(dispatch.Id, () => { started.Add(301); return 301; });
+        FutureTable.Start(dispatch.Id, () => { started.Add(302); return 302; });
         dispatch.End();
         Assert.Equal(new[] { 301L }, started);
         Assert.True(FutureTable.Owned(FutureTable.InstanceLane) == 1, "the instance inherits the pending operation");
 
         FutureTable.Open(FutureTable.InstanceLane, 2);
-        FutureTable.Start(() => { started.Add(303); return 303; });
+        FutureTable.Start(FutureTable.InstanceLane, () => { started.Add(303); return 303; });
         Assert.Equal(new[] { 301L, 302L }, started);
         Assert.True(FutureTable.Complete(301, Ok(1)) && FutureTable.Complete(302, Ok(2)) && FutureTable.Complete(303, Ok(3)),
             "the handed-over operations complete under the instance's cap");
         Assert.Equal(new[] { 301L, 302L, 303L }, started);
+    }
+
+    [Fact]
+    public void Restoring_an_execution_context_restores_its_request_owner()
+    {
+        using var first = DispatchPartition.Mark(71);
+        var saved = ExecutionContext.Capture()!;
+        using var second = DispatchPartition.Mark(72);
+        ExecutionContext.Run(saved, _ => Assert.Equal(71UL, DispatchPartition.Owner), null);
+        Assert.Equal(72UL, DispatchPartition.Owner);
+    }
+
+    [Fact]
+    public async Task A_closed_request_cannot_start_another_host_operation()
+    {
+        FutureTable.Open(106, 1);
+        FutureTable.Close(106);
+        var operation = FutureTable.Start(106, () => throw new InvalidOperationException("closed owner reached the host"));
+        Assert.Equal(FutureError.Cancelled, (await operation.Completion).Err);
     }
 
     private static ResultRecord Ok(byte value) => new() { Kind = ResultKind.Ok, Ok = [value] };

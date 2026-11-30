@@ -34,7 +34,8 @@ impl CellBindings {
         let exceptions = self.ctx.endpoint_exceptions.clone();
         let tenant = self.ctx.tenant.clone();
         let rt2 = rt.clone();
-        let task = self.ctx.spawn(&rt.reactor, async move {
+        let dispatch = self.ctx.current();
+        let task = self.ctx.spawn(&dispatch, &rt.reactor, async move {
             let svc = rt2.services.clone();
             let denied = |deny: crate::egress::DenyReason| {
                 tracing::warn!(tenant = %tenant, reason = %deny, "egress denied");
@@ -91,7 +92,8 @@ impl CellBindings {
         };
         let resource = operation.handle();
         let rt2 = rt.clone();
-        let task = self.ctx.spawn(&rt.reactor, async move {
+        let dispatch = self.ctx.current();
+        let task = self.ctx.spawn(&dispatch, &rt.reactor, async move {
             // Postcard encodes the byte length as a varint and EOF as one byte.
             const OVERHEAD_BYTES: usize = (usize::BITS as usize).div_ceil(7) + 1;
             let requested = if max == 0 {

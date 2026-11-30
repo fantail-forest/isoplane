@@ -220,6 +220,7 @@ mod tests {
     use super::runtime_inventory;
     use super::*;
     use isoplane_host::memory_pressure::{MemoryBytes, MemoryPressureError, MemorySample};
+    use isoplane_test_support::WAT_DISPATCH_ID;
 
     struct Pressure;
     impl MemoryPressureSource for Pressure {
@@ -410,8 +411,9 @@ mod tests {
         let pending = isoplane_abi::status::PollStatus::Pending.encode();
         let wasm = wat::parse_str(format!(r#"(module
             (import "isoplane" "clock_deadline_in" (func $timer (param i64) (result i64)))
-            (import "isoplane" "resp_new" (func $response (param i32 i32) (result i32)))
-            (memory (export "memory") 2 2)
+            (import "isoplane" "resp_new" (func $response (param i32 i32 i64) (result i32)))
+            {WAT_DISPATCH_ID}
+        (memory (export "memory") 2 2)
             (global $phase (export "phase") (mut i32) (i32.const 0))
             (data (i32.const 1024) "{escaped}")
             (func (export "isoplane_alloc") (param i32 i32) (result i32) (i32.const 16384))
@@ -423,7 +425,7 @@ mod tests {
             (func (export "isoplane_wake") (param i64 i32 i32) (result i64)
                 (if (i32.ne (global.get $phase) (i32.const 1)) (then unreachable))
                 (if (i32.ne (i32.load (i32.const 8192)) (i32.const 123456)) (then unreachable))
-                (i64.shl (i64.extend_i32_u (call $response (i32.const 1024) (i32.const {}))) (i64.const 32))))"#, response.len()))
+                (i64.shl (i64.extend_i32_u (call $response (i32.const 1024) (i32.const {}) (call $dispatch_id (local.get 1)))) (i64.const 32))))"#, response.len()))
             .expect("assemble the returned-stack continuation fixture");
         cells
             .install_prepared(&node.cfg, &version, &manifest, &wasm)

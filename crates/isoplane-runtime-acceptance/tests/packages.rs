@@ -1073,6 +1073,11 @@ async fn a_request_that_unblocks_another_on_its_instance_leaves_it_to_resume_in_
         (200, b"resumed".as_slice(), opened.instance),
         "step 3: the waiting request must resume on the same instance: {resumed:?}"
     );
+    assert!(resumed
+        .headers
+        .iter()
+        .any(|(name, value)| name == "x-route" && value == "/gate/wait"));
+    assert!(!opened.headers.iter().any(|(name, _)| name == "x-route"));
     let resumed_in: Vec<u64> = cell
         .slot(opened.instance)
         .expect("step 4: the instance stays resident")
