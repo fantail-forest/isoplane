@@ -150,7 +150,6 @@ public sealed class DebugProtocolLibraryTests
             start.ArgumentList.Add(typeof(CliPaths).Assembly.Location);
             start.ArgumentList.Add("debug-adapter");
             start.Environment["ISOPLANE_HOME"] = home;
-            start.Environment["ISOPLANE_TELEMETRY_OPTOUT"] = "1";
             using var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start the debug adapter.");
             process.StandardInput.Close();
             var output = process.StandardOutput.ReadToEndAsync();

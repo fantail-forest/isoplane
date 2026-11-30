@@ -9,6 +9,9 @@ target-dir = ".run-cargo-through-task"
 git-fetch-with-cli = true
 
 [env]
+# Integration tests launch the packaged CLI, including through dotnet test.
+ISOPLANE_TELEMETRY_OPTOUT = { value = "1", force = true }
+
 # Managed guests have substantial private memories. Bound libtest concurrency
 # even on hosts reporting hundreds of CPUs; an explicit environment overrides it.
 RUST_TEST_THREADS = "4"

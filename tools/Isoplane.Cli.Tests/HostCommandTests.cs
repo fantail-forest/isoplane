@@ -77,7 +77,6 @@ public sealed class HostCommandTests
             };
             start.Environment["PATH"] = directory.Path + Path.PathSeparator + start.Environment["PATH"];
             start.Environment["ISOPLANE_HOME"] = Path.Combine(directory.Path, "home");
-            start.Environment["ISOPLANE_TELEMETRY_OPTOUT"] = "1";
             start.ArgumentList.Add(typeof(CliPaths).Assembly.Location);
             foreach (var argument in arguments) start.ArgumentList.Add(argument);
             return Process.Start(start) ?? throw new InvalidOperationException("Could not start the CLI.");

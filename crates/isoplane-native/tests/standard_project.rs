@@ -95,8 +95,7 @@ fn a_template_project_carries_the_skill_install_writes_for_its_packages() {
         run_successfully(
             Command::new(isoplane_fixtures::managed_cli())
                 .args(["skills", "install", "--dot-agents", "--project"])
-                .arg(solution.join(application))
-                .env("ISOPLANE_TELEMETRY_OPTOUT", "1"),
+                .arg(solution.join(application)),
             &format!("install the skill for {template}'s packages"),
         );
         assert_same_files(

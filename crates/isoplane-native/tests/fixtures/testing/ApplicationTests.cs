@@ -8,6 +8,8 @@ public sealed class ApplicationTests
     /// <summary>The handler fixture's launch profile caps one dispatch at this many pending operations.</summary>
     private const int PendingFuturesPerDispatch = 4;
 
+    static ApplicationTests() => Environment.SetEnvironmentVariable("ISOPLANE_TELEMETRY_OPTOUT", "1");
+
     [Theory]
     [InlineData("Debug")]
     public async Task the_application_runs_inside_the_installed_sandbox_and_releases_its_listener(string configuration)
