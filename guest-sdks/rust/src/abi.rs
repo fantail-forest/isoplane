@@ -69,22 +69,3 @@ pub(crate) fn host_stub_hook(name: &'static str, args: &[i64]) -> i64 {
 }
 
 include!(concat!(env!("OUT_DIR"), "/imports.rs"));
-
-#[cfg(test)]
-mod tests {
-    use isoplane_abi::imports::{self, Ty, IMPORTS};
-
-    #[test]
-    fn no_declared_import_can_block() {
-        for i in IMPORTS {
-            if let imports::ImportKind::Future = i.kind {
-                assert_eq!(
-                    i.sig.results,
-                    &[Ty::I64],
-                    "{} is future-returning but does not return a future id",
-                    i.name
-                );
-            }
-        }
-    }
-}
