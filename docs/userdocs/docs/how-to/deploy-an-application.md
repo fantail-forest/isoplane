@@ -25,7 +25,7 @@ the host does not invoke a project build or require the source files.
 
 ## Set up a new host
 
-### Install and configure the daemon
+### Install and configure the daemon {#configure-the-host}
 
 `isoplaned` runs on Linux only. It starts instances from prepared templates
 using memory-management facilities that only Linux provides, so it is not built
