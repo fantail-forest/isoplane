@@ -156,7 +156,7 @@ async fn live_replacement_with_a_full_engine_preserves_the_idle_version() {
             .err()
             .expect("the two installed versions occupy both slots")
     );
-    assert!(error.contains("spare engine slot"), "{error}");
+    assert!(error.contains("deploy the replacement offline"), "{error}");
     assert_eq!(selection_bytes(&config, "quotes"), previous);
     assert_eq!(
         common::get(running.address, "quotes.isoplane.dev", "/one")
@@ -165,6 +165,14 @@ async fn live_replacement_with_a_full_engine_preserves_the_idle_version() {
         "alpha:/one"
     );
     running.stop().await;
+    deploy_bundle(&config, "quotes", &isoplane_fixtures::mono_package("beta")).await;
+    let restarted = Serving::start(config).await;
+    let response = common::get(restarted.address, "quotes.isoplane.dev", "/two").await;
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&response.body).unwrap()["Path"],
+        "/two"
+    );
+    restarted.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -172,12 +172,20 @@ serving, then contacts the daemon through a Unix socket in its private state
 directory. A preparation failure or a hostname
 conflict leaves the previous version serving.
 
-The running daemon maps the new template before switching traffic. Budget a spare
-engine instance slot for live deployment, even when the old version is idle.
-If the engine pool is full, the deployment fails and the current version keeps
-serving. Increase `[engine].max_instances` in `host.toml` and restart the daemon
-for more capacity. For a replacement, you can also stop the daemon, deploy the
-bundle offline, and start it again.
+The daemon maps the new template before switching traffic. Even if the old app is
+idle, the pool needs room for another instance and its memory and tables. If a
+limit is reached, the current version keeps serving. To replace it with the
+existing capacity, stop the daemon, deploy just that app offline, then start the
+daemon. This interrupts all apps on the host.
+
+To increase capacity for future live deployments, check which limit the error
+names. In `host.toml`, `[engine].max_instances` sizes the instance and memory
+pools. The table pool defaults to the same count. If you set
+`[engine].total_tables` explicitly, increase that setting for a table shortage.
+Changing the effective table count makes existing prepared templates incompatible.
+Before resizing, have the bundles and settings for every configured app ready.
+Stop the daemon, change the limits, and run `isoplaned deploy` for each app
+using the updated config. Start the daemon after every deployment succeeds.
 
 Once the command reports success with `restart_required: false`, new billing
 requests use the new version, including requests on existing keep-alive

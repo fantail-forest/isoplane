@@ -221,7 +221,12 @@ impl Node {
         let installed = store.candidate(receipt.clone())?;
         let route = self.register(installed).await.map_err(|error| {
             if error.is::<isoplane_engine::PoolConcurrencyLimitError>() {
-                error.context("live activation needs a spare engine slot; increase [engine].max_instances and restart the daemon, or deploy a replacement while the daemon is stopped")
+                error.context(concat!(
+                    "live activation needs spare engine capacity. To replace an app, stop the daemon, ",
+                    "deploy the replacement offline, then start the daemon. To resize the pool, stop ",
+                    "the daemon, raise the exhausted limit in [engine], and redeploy every configured ",
+                    "app with the new settings before starting the daemon"
+                ))
             } else {
                 error
             }
