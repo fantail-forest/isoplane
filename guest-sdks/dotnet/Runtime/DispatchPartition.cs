@@ -23,7 +23,16 @@ internal static class DispatchPartition
         }
     });
 
-    internal static ulong Owner => (ulong)NativeOwner.Value;
+    // A no-flow work item has no captured context. The WASI thread pool runs
+    // it in its owner's slice, and background slices have no current request.
+    internal static ulong Owner
+    {
+        get
+        {
+            var captured = (ulong)NativeOwner.Value;
+            return captured != 0 ? captured : GuestDispatch.Current?.Id ?? 0;
+        }
+    }
 
     /// <summary>Opens a partition for a dispatch that has begun.</summary>
     internal static void Open(ulong dispatch)

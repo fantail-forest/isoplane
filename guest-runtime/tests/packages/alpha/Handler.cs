@@ -14,6 +14,7 @@ public static class Handler
     private static bool libraryLoadedDuringInitialization;
     private static Timer? heartbeat;
     private static int beats;
+    private static Action? onHeartbeat;
     private static readonly SemaphoreSlim gate = new(0);
     private static byte[] initializedRandomness = Array.Empty<byte>();
 
@@ -52,6 +53,30 @@ public static class Handler
         {
             gate.Release();
             return Response.Text("opened");
+        }
+        if (req.Path is "/stream/no-flow" or "/stream/heartbeat")
+        {
+            ResponseStream Start() => Response.Stream(201, [new("x-route", req.Path)]);
+            Task<ResponseStream> started;
+            if (req.Path == "/stream/no-flow")
+            {
+                using (ExecutionContext.SuppressFlow())
+                    started = Task.Run(Start);
+            }
+            else
+            {
+                var ready = new TaskCompletionSource<ResponseStream>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var context = ExecutionContext.Capture()!;
+                onHeartbeat = () => ExecutionContext.Run(context, _ =>
+                {
+                    try { ready.SetResult(Start()); }
+                    catch (Exception error) { ready.SetException(error); }
+                }, null);
+                started = ready.Task;
+            }
+            var writer = await started;
+            await writer.WriteAsync("ready"u8.ToArray());
+            return writer.Complete();
         }
         if (req.Path == "/load-library")
         {
@@ -98,6 +123,7 @@ public static class Handler
     {
         beats++;
         Console.WriteLine("heartbeat");
+        Interlocked.Exchange(ref onHeartbeat, null)?.Invoke();
     }
 
     private static async Task PollAsync() => await Task.Delay(TimeSpan.FromSeconds(45));

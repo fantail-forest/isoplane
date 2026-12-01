@@ -1096,6 +1096,40 @@ async fn a_request_that_unblocks_another_on_its_instance_leaves_it_to_resume_in_
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn streaming_responses_use_the_captured_or_scheduled_request_owner() {
+    let module = isoplane_host::ModuleId::new("alpha", "v1");
+    let cell = serving_cell(
+        &alpha_initialized_by("StartHeartbeatAsync"),
+        &module,
+        300_000,
+    );
+    for path in ["/stream/no-flow", "/stream/heartbeat"] {
+        let response = cell
+            .dispatch(
+                &module,
+                isoplane_host::cell::Target::Handler { route: path.into() },
+                alpha_request(&cell, &module, path),
+                std::time::Duration::from_secs(60),
+            )
+            .await
+            .expect("the request must finish");
+        assert_eq!(
+            (response.status, response.body.as_slice()),
+            (201, b"ready".as_slice()),
+            "{path}"
+        );
+        assert!(
+            response
+                .headers
+                .iter()
+                .any(|(name, value)| name == "x-route" && value == path),
+            "{path}"
+        );
+    }
+    cell.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn idle_timers_run_by_default_without_counting_http_requests_and_stop_after_inactivity() {
     let module = isoplane_host::ModuleId::new("alpha", "v1");
     let cell = serving_cell(&alpha_initialized_by("StartHeartbeatAsync"), &module, 1_000);
