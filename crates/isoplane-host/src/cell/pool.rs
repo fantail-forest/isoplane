@@ -61,7 +61,7 @@ impl Cell {
                 };
                 let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match job {
                     Job::Dispatch(j) => cell.run_dispatch(*j),
-                    Job::Wake(w) => cell.run_wake(w.slot),
+                    Job::Wake(w) => cell.run_reserved_wake(w),
                 }));
                 let holding = IN_FLIGHT.replace(None).and_then(|owner| owner.upgrade());
                 if ran.is_err() {

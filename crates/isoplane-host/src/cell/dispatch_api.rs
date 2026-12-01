@@ -416,7 +416,7 @@ mod tests {
         let Job::Wake(wake) = cell.queue.pop(0).expect("queued completion") else {
             panic!("expected wake");
         };
-        cell.run_wake(wake.slot);
+        cell.run_reserved_wake(wake);
         cell.queue.job_done(0);
         let Poll::Ready(result) = request.as_mut().poll(&mut context) else {
             panic!("completed request must answer");
