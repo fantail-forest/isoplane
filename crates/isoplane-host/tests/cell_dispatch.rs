@@ -184,9 +184,8 @@ fn the_breaker_fails_a_repeat_offender_fast_without_entering_the_guest() {
         .unwrap();
 
     let mut killed_occupancy = Vec::new();
-    for i in 0..3 {
+    for _ in 0..3 {
         let mut rec = http(&r.cell, &module, "/hang");
-        rec.dispatch_id = i;
         rec.occupancy_budget_ms = 10;
         let out = r
             .cell
@@ -299,7 +298,7 @@ fn many_dispatches_share_one_channel_and_stay_matchable() {
         )
         .expect("the slow dispatch is submitted");
 
-    for i in 0..FAST {
+    for i in 1..=FAST {
         let mut rec = http(&r.cell, &fast_mod, "/fast");
         rec.dispatch_id = i;
         r.cell
@@ -342,7 +341,7 @@ fn many_dispatches_share_one_channel_and_stay_matchable() {
 
     let unique: std::collections::HashSet<u64> = ids.iter().copied().collect();
     assert_eq!(unique.len(), ids.len(), "a dispatch_id came back twice");
-    let mut expected: std::collections::HashSet<u64> = (0..FAST).collect();
+    let mut expected: std::collections::HashSet<u64> = (1..=FAST).collect();
     expected.insert(SLOW_ID);
     assert_eq!(
         unique, expected,
@@ -375,7 +374,8 @@ fn a_shed_submission_says_so_rather_than_going_quiet() {
 
     let (tx, rx) = std::sync::mpsc::sync_channel::<isoplane_host::DispatchResult>(128);
     let mut rec = http(&r.cell, &module, "/spin");
-    rec.dispatch_id = 0;
+    const HELD: u64 = 1;
+    rec.dispatch_id = HELD;
     rec.occupancy_budget_ms = 50;
     r.cell
         .submit_with(
@@ -391,8 +391,8 @@ fn a_shed_submission_says_so_rather_than_going_quiet() {
         .recv_timeout(Duration::from_secs(10))
         .expect("worker reached the explicit hold");
 
-    const QUEUED: u64 = 1;
-    for i in 1..64u64 {
+    const QUEUED: u64 = HELD + 1;
+    for i in QUEUED..=64 {
         let mut rec = http(&r.cell, &module, "/spin");
         rec.dispatch_id = i;
         rec.occupancy_budget_ms = 50;
@@ -413,7 +413,7 @@ fn a_shed_submission_says_so_rather_than_going_quiet() {
         shed.iter()
             .map(|result| result.dispatch_id)
             .collect::<Vec<_>>(),
-        (QUEUED + 1..64).collect::<Vec<_>>(),
+        (QUEUED + 1..=64).collect::<Vec<_>>(),
         "one Hot and one queued; everything else must be answered at admission"
     );
     for result in &shed {
@@ -431,7 +431,7 @@ fn a_shed_submission_says_so_rather_than_going_quiet() {
     );
 
     drop(release);
-    let mut accepted: Vec<_> = (0..=QUEUED)
+    let mut accepted: Vec<_> = (HELD..=QUEUED)
         .map(|_| {
             let result = rx
                 .recv_timeout(Duration::from_secs(10))
@@ -442,7 +442,7 @@ fn a_shed_submission_says_so_rather_than_going_quiet() {
     accepted.sort_unstable();
     assert_eq!(
         accepted,
-        [(0, 200), (QUEUED, 200)],
+        [(HELD, 200), (QUEUED, 200)],
         "the held and the queued dispatch must each run"
     );
     r.cell.shutdown();

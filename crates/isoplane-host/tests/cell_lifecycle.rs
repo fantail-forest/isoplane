@@ -67,9 +67,8 @@ fn a_reused_instance_keeps_its_residue() {
         .unwrap();
 
     let mut observed = Vec::new();
-    for i in 0..25 {
-        let mut rec = http(&r.cell, &module, "/probe");
-        rec.dispatch_id = i;
+    for _ in 0..25 {
+        let rec = http(&r.cell, &module, "/probe");
         let out = r
             .cell
             .dispatch_blocking(
@@ -112,9 +111,8 @@ fn clones_of_one_template_never_share_entropy() {
         .register_module("acme", act.clone(), manifest("rng"))
         .unwrap();
 
-    for i in 0..50 {
-        let mut rec = http(&r.cell, &module, "/rng");
-        rec.dispatch_id = i;
+    for _ in 0..50 {
+        let rec = http(&r.cell, &module, "/rng");
         r.cell
             .dispatch_blocking(
                 &module,

@@ -22,7 +22,14 @@ runs:
         source tools.env
         cat tools.env >> "$GITHUB_ENV"
         curl --fail --location --retry 3 https://taskfile.dev/install.sh -o "$RUNNER_TEMP/install-task.sh"
-        sh "$RUNNER_TEMP/install-task.sh" -b "$RUNNER_TEMP/isoplane-tools" "v$GO_TASK_VERSION"
+        # The installer downloads the binary and checksum separately without retries.
+        for attempt in 1 2 3; do
+          if sh "$RUNNER_TEMP/install-task.sh" -d -b "$RUNNER_TEMP/isoplane-tools" "v$GO_TASK_VERSION"; then
+            break
+          fi
+          if [[ $attempt == 3 ]]; then exit 1; fi
+          sleep $((5 * attempt))
+        done
         echo "$RUNNER_TEMP/isoplane-tools" >> "$GITHUB_PATH"
         {
           echo CARGO_INCREMENTAL=0
