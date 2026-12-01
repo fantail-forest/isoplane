@@ -261,8 +261,8 @@ impl ResponseTransport {
         }
     }
 
-    pub(crate) fn prepare(self: &Arc<Self>, bytes: Vec<u8>) -> PendingWrite {
-        PendingWrite::new(self.clone(), bytes)
+    pub(crate) fn prepare(self: &Arc<Self>, bytes: impl Into<bytes::Bytes>) -> PendingWrite {
+        PendingWrite::new(self.clone(), bytes.into(), &mut self.state.lock())
     }
 
     pub(crate) fn record_buffers(&self, dispatch_id: u64) {
@@ -335,17 +335,14 @@ impl ResponseTransport {
 
 pub(crate) struct PendingWrite {
     transport: Arc<ResponseTransport>,
-    bytes: Vec<u8>,
+    bytes: bytes::Bytes,
     ticket: u64,
     completed: bool,
 }
 impl PendingWrite {
-    fn new(transport: Arc<ResponseTransport>, bytes: Vec<u8>) -> Self {
-        {
-            let mut state = transport.state.lock();
-            state.pending_bytes += bytes.len();
-            state.pending_peak_bytes = state.pending_peak_bytes.max(state.pending_bytes);
-        }
+    fn new(transport: Arc<ResponseTransport>, bytes: bytes::Bytes, state: &mut State) -> Self {
+        state.pending_bytes += bytes.len();
+        state.pending_peak_bytes = state.pending_peak_bytes.max(state.pending_bytes);
         let ticket = transport.next_write.fetch_add(1, Ordering::Relaxed);
         Self {
             transport,
@@ -466,6 +463,44 @@ mod tests {
             })
             .expect("the fixture response must start");
         stream
+    }
+
+    #[tokio::test]
+    async fn concurrent_streams_charge_initial_and_pending_payloads_to_the_same_instance() {
+        use crate::response::ResponseTable;
+
+        let first = stream(8);
+        let second = stream(8);
+        let mut table = ResponseTable::new(
+            1,
+            (std::mem::size_of::<crate::response::Response>() + 4) as u64,
+        );
+        let handle = table
+            .create(
+                1,
+                ResponseHead {
+                    status: 200,
+                    headers: vec![],
+                    body: vec![1; 3],
+                    streaming: true,
+                },
+            )
+            .unwrap();
+        let initial = first.prepare(table.take_body(handle).unwrap());
+        assert!(table.copy_stream_payload(&[2; 2]).is_none());
+        let next = second.prepare(table.copy_stream_payload(&[3]).unwrap());
+        assert_eq!(initial.send().await, Ok(3));
+        let cancelled = first.prepare(table.copy_stream_payload(&[4; 3]).unwrap());
+        assert!(table.copy_stream_payload(&[5]).is_none());
+        drop(cancelled);
+        assert_eq!(next.send().await, Ok(1));
+        assert_eq!(
+            second
+                .prepare(table.copy_stream_payload(&[6; 4]).unwrap())
+                .send()
+                .await,
+            Ok(4)
+        );
     }
 
     #[tokio::test]

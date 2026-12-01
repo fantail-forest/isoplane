@@ -22,6 +22,7 @@ pub(super) struct WakeItem {
 }
 
 pub(crate) struct HttpDispatch {
+    pub(crate) dispatch_permit: Box<dyn Send + Sync>,
     pub(crate) response: Arc<crate::response_transport::ResponseTransport>,
     pub(crate) upload: Option<Arc<crate::bindings::request_body::RequestBodyScope>>,
 }

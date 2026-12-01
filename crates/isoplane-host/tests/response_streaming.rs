@@ -38,6 +38,7 @@ async fn response(after_finish: &str) -> (Arc<Cell>, HttpExchange) {
 async fn response_program(handle: &str, wake: &str) -> (Arc<Cell>, HttpExchange) {
     response_program_with(
         isoplane_harness::fakes::cell_config("response-boundary"),
+        Box::new(()),
         handle,
         wake,
     )
@@ -46,6 +47,7 @@ async fn response_program(handle: &str, wake: &str) -> (Arc<Cell>, HttpExchange)
 
 async fn response_program_with(
     config: CellConfig,
+    dispatch_permit: Box<dyn Send + Sync>,
     handle: &str,
     wake: &str,
 ) -> (Arc<Cell>, HttpExchange) {
@@ -101,6 +103,7 @@ async fn response_program_with(
         .dispatch_http_upload(
             &target,
             HttpUpload {
+                dispatch_permit,
                 request: HttpRequest {
                     method: "GET".into(),
                     url: "http://app.example/".into(),
@@ -115,6 +118,32 @@ async fn response_program_with(
         .await
         .expect("response headers");
     (cell, exchange)
+}
+
+#[tokio::test]
+async fn dispatch_admission_follows_guest_completion_with_an_unread_response() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let (permit, mut released) = tokio::sync::oneshot::channel::<()>();
+        let (cell, mut response) = response_program_with(
+            isoplane_harness::fakes::cell_config("admission"),
+            Box::new(permit),
+            "(drop (call $start (i32.const 1024) (i32.const {head_len}) (call $dispatch_id (local.get 0))))
+             (global.set $timer_id (call $timer (i64.const 600000))) (i64.const 1)",
+            "(i64.const 0)",
+        ).await;
+        assert!(matches!(released.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)));
+        let instance = cell.resident_ids()[0];
+        let slot = cell.slot(instance).unwrap();
+        let timer = loop {
+            let timers = cell.futures().pending_of_dispatch(instance, slot.ctx.dispatch_id(), "clock_deadline_in");
+            if let Some(id) = timers.first() { break *id; }
+            tokio::task::yield_now().await;
+        };
+        cell.complete_future(timer, isoplane_abi::result::ResultRecord::Ok(vec![]));
+        released.await.expect_err("dispatch completion must drop the admission permit");
+        assert_eq!(response.body.read().await.unwrap(), Some(b"A".to_vec()));
+        cell.shutdown();
+    }).await.expect("dispatch should complete while the body is unread");
 }
 
 #[tokio::test]
@@ -214,7 +243,7 @@ async fn a_nonreturning_background_callback_is_killed_after_its_request_complete
             slice_wall_ms_cap: 50,
             ..isoplane_harness::fakes::cell_config("background-hard-stop")
         };
-        let (cell, mut response) = response_program_with(config,
+        let (cell, mut response) = response_program_with(config, Box::new(()),
             "(call $finish (call $start (i32.const 1024) (i32.const {head_len}) (call $dispatch_id (local.get 0)))) (drop (call $timer (i64.const 0))) (i64.const 1)",
             "(loop $spin (br $spin)) (i64.const 0)",
         ).await;

@@ -57,10 +57,37 @@ impl Default for HttpTimeouts {
     }
 }
 
+/// Hyper may finish polling a body before its last frame is written.
+#[derive(Clone, Default)]
+pub(crate) struct PendingFlush(Arc<parking_lot::Mutex<Vec<crate::shed::Permits>>>);
+
+pub(crate) struct Delivery {
+    pending: Option<PendingFlush>,
+    permit: Option<crate::shed::Permits>,
+}
+
+impl Delivery {
+    pub(crate) fn new(pending: Option<PendingFlush>, permit: crate::shed::Permits) -> Self {
+        Self {
+            pending,
+            permit: Some(permit),
+        }
+    }
+}
+
+impl Drop for Delivery {
+    fn drop(&mut self) {
+        if let (Some(pending), Some(permit)) = (&self.pending, self.permit.take()) {
+            pending.0.lock().push(permit);
+        }
+    }
+}
+
 // Hyper takes ownership of the transport on upgrade.
 struct Admitted<S> {
     stream: S,
     _slot: OwnedSemaphorePermit,
+    pending: PendingFlush,
 }
 
 impl<S: AsyncRead + Unpin> AsyncRead for Admitted<S> {
@@ -94,7 +121,11 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Admitted<S> {
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.stream).poll_flush(cx)
+        let result = Pin::new(&mut self.stream).poll_flush(cx);
+        if result.is_ready() {
+            self.pending.0.lock().clear();
+        }
+        result
     }
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.stream).poll_shutdown(cx)
@@ -131,6 +162,7 @@ pub async fn serve_http<F, Fut, B, E>(
             Admitted {
                 stream,
                 _slot: slot,
+                pending: PendingFlush::default(),
             }
         };
         let transport = tokio::select! {
@@ -166,7 +198,7 @@ pub async fn retry_accept<T, Fut: Future<Output = io::Result<T>>>(
 }
 
 async fn serve_connection<S, F, Fut, B, E>(
-    stream: S,
+    stream: Admitted<S>,
     limits: ListenerLimits,
     shutdown: CancellationToken,
     handle: F,
@@ -178,13 +210,17 @@ async fn serve_connection<S, F, Fut, B, E>(
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     E: Into<Box<dyn std::error::Error + Send + Sync>> + 'static,
 {
+    let pending = stream.pending.clone();
     let mut writer = TimeoutWriter::new(stream);
     writer.set_timeout(Some(Duration::from_secs(
         limits.timeouts.write_idle_secs.get().into(),
     )));
     let expired = CancellationToken::new();
     let close = expired.clone();
-    let service = hyper::service::service_fn(move |request| handle(request, close.clone()));
+    let service = hyper::service::service_fn(move |mut request: Request<Incoming>| {
+        request.extensions_mut().insert(pending.clone());
+        handle(request, close.clone())
+    });
     let connection = http1::Builder::new()
         .timer(TokioTimer::new())
         .header_read_timeout(Duration::from_secs(

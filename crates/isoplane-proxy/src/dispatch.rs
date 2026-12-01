@@ -17,6 +17,7 @@ impl Proxy {
         self: &Arc<Self>,
         req: Request<Incoming>,
         target: &RouteTarget,
+        permit: crate::shed::Permits,
     ) -> Response<Body> {
         let (mut parts, body) = req.into_parts();
         let can_have_body = !body.is_end_stream();
@@ -42,6 +43,7 @@ impl Proxy {
             .dispatch_http_upload(
                 target,
                 HttpUpload {
+                    dispatch_permit: Box::new(permit),
                     request: hreq,
                     body: Box::new(UploadBody {
                         body,

@@ -40,9 +40,14 @@ impl HttpResponseBody for PendingBody {
 impl Dispatcher for BlockedResponse {
     async fn dispatch_http_upload(
         &self,
-        _: &RouteTarget,
-        _: HttpUpload,
+        target: &RouteTarget,
+        upload: HttpUpload,
     ) -> anyhow::Result<HttpExchange> {
+        if target.app == "news" {
+            return super::common::fake::FakeCell::new()
+                .dispatch_http_upload(target, upload)
+                .await;
+        }
         Ok(HttpExchange {
             status: 200,
             headers: vec![],

@@ -150,17 +150,11 @@ async fn dropping_a_streaming_client_releases_guest_io_and_dispatch_futures() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_open_response_keeps_proxy_admission_until_body_completion() {
+async fn a_parked_application_queues_within_its_budget_after_routing() {
     let (rig, gate) = start().await;
     tokio::time::timeout(Duration::from_secs(30), async {
-        let mut clients = Vec::new();
-        for _ in 0..2 {
-            clients.push(first_chunk(rig.proxy, &gate).await);
-        }
-        // The two open bodies hold both permits. One extra request can queue.
-        // Admission precedes routing. An unknown host returns 404 as soon as
-        // it gets a permit, independently of guest instance availability.
-        let probe = || common::get(rig.proxy, "unrouted.invalid", "/");
+        let mut client = first_chunk(rig.proxy, &gate).await;
+        let probe = || common::get(rig.proxy, "quotes.isoplane.dev", "/");
         let mut first = Box::pin(probe());
         let mut second = Box::pin(probe());
         let (denied, queued) = tokio::select! {
@@ -168,24 +162,19 @@ async fn an_open_response_keeps_proxy_admission_until_body_completion() {
             denied = &mut second => (denied, first),
         };
         assert_eq!(denied.status, StatusCode::SERVICE_UNAVAILABLE);
-        for _ in &clients {
-            let (mut peer, _) = gate.accept().await.expect("the guest must await the gate");
-            peer.write_all(&[1]).await.expect("release response");
-        }
-        for client in &mut clients {
-            client
-                .response
-                .body_mut()
-                .collect()
-                .await
-                .expect("response completion");
-        }
-        assert_eq!(queued.await.status, StatusCode::NOT_FOUND);
         assert_eq!(
-            probe().await.status,
-            StatusCode::NOT_FOUND,
-            "body EOF must release proxy admission"
+            common::get(rig.proxy, "unrouted.invalid", "/").await.status,
+            StatusCode::NOT_FOUND
         );
+        let (mut peer, _) = gate.accept().await.expect("the guest must await the gate");
+        peer.write_all(&[1]).await.expect("release response");
+        client
+            .response
+            .body_mut()
+            .collect()
+            .await
+            .expect("response completion");
+        assert_eq!(queued.await.status, StatusCode::OK);
     })
     .await
     .expect("stream admission must settle after release");

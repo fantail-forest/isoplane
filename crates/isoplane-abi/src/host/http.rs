@@ -46,6 +46,8 @@ pub struct HttpExchange {
 
 /// Request metadata and an owned upload, kept outside the serialized guest record.
 pub struct HttpUpload {
+    /// Admission owned by the dispatcher until guest execution settles, including cancellation.
+    pub dispatch_permit: Box<dyn Send + Sync>,
     /// The request line and headers the guest receives in its dispatch record.
     pub request: HttpRequest,
     /// The request body, which the guest reads through `req_body_read`.

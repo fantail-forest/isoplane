@@ -162,6 +162,7 @@ async fn an_early_response_releases_the_unread_upload_at_dispatch_settlement() {
                 tier: CodeTier::Fast,
             },
             HttpUpload {
+                dispatch_permit: Box::new(()),
                 request: HttpRequest {
                     method: "POST".into(),
                     url: "http://upload.test/".into(),
@@ -235,6 +236,7 @@ async fn a_metadata_only_guest_distinguishes_unknown_length_empty_uploads_from_b
                     tier: CodeTier::Fast,
                 },
                 HttpUpload {
+                    dispatch_permit: Box::new(()),
                     request: HttpRequest {
                         method: "POST".into(),
                         url: "http://upload.test/".into(),

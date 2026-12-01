@@ -115,6 +115,7 @@ struct State {
     reactor_polls: usize,
     donation: Option<std::sync::Weak<crate::background::Background>>,
     responded: bool,
+    dispatch_permit: Option<Box<dyn Send + Sync>>,
     breaker_probe: Option<crate::breaker::BreakerProbe>,
     io_kind: Option<std::io::ErrorKind>,
     os_error: Option<i32>,
@@ -175,12 +176,17 @@ impl DispatchCompletion {
                 reactor_polls: 0,
                 donation: None,
                 responded: false,
+                dispatch_permit: None,
                 breaker_probe: None,
                 io_kind: None,
                 os_error: None,
                 guest_trap_code: None,
             }),
         }))
+    }
+
+    pub(super) fn hold_dispatch_permit(&self, permit: Box<dyn Send + Sync>) {
+        self.state.lock().dispatch_permit = Some(permit);
     }
 
     pub(super) fn hold_breaker_probe(&self, probe: Option<crate::breaker::BreakerProbe>) {
@@ -426,6 +432,7 @@ impl DispatchCompletion {
             return;
         };
         state.emitted = true;
+        state.dispatch_permit.take();
         let usage = state.usage;
         let instance = state.instance.map(|id| id.0);
         let acquired = state.acquired;
