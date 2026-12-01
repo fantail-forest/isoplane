@@ -296,23 +296,42 @@ impl Cell {
     }
 
     /// Runs one guest slice, then returns remaining work to the queue.
-    pub(super) fn run_wake(self: &Arc<Self>, slot: Arc<Slot>) {
-        let _execution = slot.lock_execution();
+    pub(super) fn run_reserved_wake(self: &Arc<Self>, wake: crate::slot::WakeReservation) {
+        let slot = wake.slot.clone();
+        let queue = self.queue.clone();
+        let Some(_execution) = slot.claim_wake(move || queue.push_reserved(wake)) else {
+            return;
+        };
+        self.visit_wake(&slot);
+    }
+
+    #[cfg(test)]
+    pub(super) fn run_queued_wake(self: &Arc<Self>, slot: &Slot) {
+        assert_eq!(self.queue.depth(), 1, "expected one queued notification");
+        let Job::Wake(wake) = self.queue.pop(0).expect("queued notification") else {
+            panic!("expected wake");
+        };
+        assert_eq!(wake.slot.id, slot.id);
+        self.run_reserved_wake(wake);
+        self.queue.job_done(0);
+    }
+
+    fn visit_wake(self: &Arc<Self>, slot: &Arc<Slot>) {
         if self
             .first_active(slot.id, |active| active.completion.entry.clone())
-            .is_some_and(|entry| self.kill_after_grace(&slot, &entry))
+            .is_some_and(|entry| self.kill_after_grace(slot, &entry))
         {
             return;
         }
-        let request_ready = self.has_starts(slot.id) || self.has_runnable(&slot);
+        let request_ready = self.has_starts(slot.id) || self.has_runnable(slot);
         let background_first = !request_ready || !slot.ctx.background.last_was_background();
-        if !(background_first && self.run_background(&slot)) {
+        if !(background_first && self.run_background(slot)) {
             slot.ctx.background.ran_background(false);
-            if !self.begin_joined(&slot) {
-                self.run_woken(&slot);
+            if !self.begin_joined(slot) {
+                self.run_woken(slot);
             }
         }
-        self.schedule_remaining(&slot);
+        self.schedule_remaining(slot);
     }
 
     /// Begins one dispatch that joined while another slice held the instance.
@@ -1214,7 +1233,7 @@ mod tests {
         let Job::Wake(wake) = cell.queue.pop(0).expect("the departure wakes the instance") else {
             panic!("wake expected")
         };
-        cell.run_wake(wake.slot);
+        cell.run_reserved_wake(wake);
         (slot, response)
     }
 
@@ -1380,16 +1399,6 @@ mod tests {
         );
     }
 
-    /// Runs the one wake queued for `slot`.
-    fn run_the_queued_wake(cell: &Arc<Cell>, slot: &Arc<Slot>) {
-        assert_eq!(cell.queue.depth(), 1, "the queued starts share one wake");
-        let Job::Wake(wake) = cell.queue.pop(0).expect("a wake is queued") else {
-            panic!("wake expected")
-        };
-        assert_eq!(wake.slot.id, slot.id, "the wake is the instance's");
-        cell.run_wake(wake.slot);
-    }
-
     /// Asserts that nothing of an ended instance remains in the cell or its
     /// pool.
     fn assert_instance_fully_released(cell: &Arc<Cell>, module: &ModuleId, slot: &Arc<Slot>) {
@@ -1460,7 +1469,7 @@ mod tests {
             "the refused park is counted once"
         );
         assert_instance_fully_released(&cell, &module, &slot);
-        run_the_queued_wake(&cell, &slot);
+        cell.run_queued_wake(&slot);
         assert_instance_fully_released(&cell, &module, &slot);
         cell.shutdown();
         let mut outcomes: Vec<_> = events
@@ -1520,7 +1529,7 @@ mod tests {
                 (did, response)
             })
         };
-        run_the_queued_wake(&cell, &slot);
+        cell.run_queued_wake(&slot);
         for (did, response) in &answers {
             assert_refused_for_a_discarded_instance(response, *did);
         }
@@ -1794,7 +1803,7 @@ mod tests {
         }
         assert!(!slot.has_memory_for_join());
         drop(execution);
-        cell.run_wake(slot.clone());
+        cell.run_queued_wake(&slot);
         assert_eq!(
             cell.active_dispatch_ids(slot.id),
             vec![1],
@@ -1829,13 +1838,11 @@ mod tests {
         cell.shutdown();
     }
 
-    #[test]
-    fn a_wake_visit_runs_one_slice_and_requeues_remaining_completions() {
-        let storage = tempfile::tempdir().expect("snapshot directory");
-        let cell = Cell::build(
+    fn cell_before_starting_worker(name: &str, storage: &tempfile::TempDir) -> Arc<Cell> {
+        Cell::build(
             CellConfig {
                 exec_threads: 1,
-                ..crate::fakes::cell_config("bounded-wake")
+                ..crate::fakes::cell_config(name)
             },
             crate::cell::pool::cell_tests::services(),
             Arc::new(
@@ -1843,7 +1850,73 @@ mod tests {
                     .expect("snapshot storage"),
             ),
         )
-        .expect("cell without worker threads");
+        .expect("cell without worker threads")
+    }
+
+    #[test]
+    fn a_worker_serves_another_request_while_a_reserved_wake_waits_for_its_instance() {
+        // Drive the owning worker on this thread so the one queue lane deterministically
+        // gives its worker the contended wake before the unrelated request.
+        let storage = tempfile::tempdir().expect("snapshot directory");
+        let cell = cell_before_starting_worker("wake-handoff", &storage);
+        let module = app(
+            &cell,
+            "two-completions",
+            FakeBehaviour::program([
+                Step::Park {
+                    imports: vec![("clock_deadline_in", 60_000); 2],
+                },
+                Step::Park { imports: vec![] },
+                Step::Done {
+                    status: 201,
+                    body: vec![],
+                },
+            ]),
+        );
+        let (start, answer, owner) = job(&cell, &module, 1, None);
+        cell.run_dispatch(start);
+        let slot = cell
+            .slot(owner.instance().expect("instance acquired"))
+            .expect("parked");
+        let futures = cell
+            .rt
+            .futures
+            .pending_of_dispatch(slot.id, 1, "clock_deadline_in");
+        let [first, second] = futures[..] else {
+            panic!("two pending operations expected")
+        };
+        cell.complete_future(first, isoplane_abi::result::ResultRecord::Ok(vec![]));
+        assert_eq!(cell.queue.depth(), 1);
+        let execution = slot.lock_execution();
+        let other = app(&cell, "unrelated", FakeBehaviour::done());
+        let (unrelated, response, _) = job(&cell, &other, 2, None);
+        assert!(cell.queue.push_dispatch(Box::new(unrelated)).is_ok());
+        cell.start_exec_pool().expect("start the queue worker");
+        assert_eq!(
+            response
+                .recv_timeout(Duration::from_secs(10))
+                .expect("unrelated request completes while the instance is busy")
+                .status,
+            200
+        );
+        cell.complete_future(second, isoplane_abi::result::ResultRecord::Ok(vec![]));
+        assert_eq!(cell.queue.depth(), 0, "the owner retains one deferred wake");
+        drop(execution);
+        assert_eq!(
+            answer
+                .recv_timeout(Duration::from_secs(10))
+                .expect("both pending completions are served after handoff")
+                .status,
+            201
+        );
+        assert_eq!(owner.usage().slices, 3);
+        cell.shutdown();
+    }
+
+    #[test]
+    fn a_wake_visit_runs_one_slice_and_requeues_remaining_completions() {
+        let storage = tempfile::tempdir().expect("snapshot directory");
+        let cell = cell_before_starting_worker("bounded-wake", &storage);
         let module = app(
             &cell,
             "bounded-wake",
@@ -1880,15 +1953,18 @@ mod tests {
             .futures
             .pending_of_dispatch(slot.id, 1, "clock_deadline_in");
         assert_eq!(futures.len(), 2);
+        let execution = slot.lock_execution();
         for future in futures {
             cell.rt
                 .settle_future(future, isoplane_abi::result::ResultRecord::Ok(vec![]));
         }
+        assert_eq!(cell.queue.depth(), 0, "notifications wait with the owner");
+        drop(execution);
         assert_eq!(cell.queue.depth(), 1);
         let Job::Wake(wake) = cell.queue.pop(0).expect("first wake") else {
             panic!("wake expected")
         };
-        cell.run_wake(wake.slot);
+        cell.run_reserved_wake(wake);
         assert_eq!(
             owner.usage().slices,
             2,
@@ -1902,7 +1978,7 @@ mod tests {
         let Job::Wake(wake) = cell.queue.pop(0).expect("second wake") else {
             panic!("wake expected")
         };
-        cell.run_wake(wake.slot);
+        cell.run_reserved_wake(wake);
         assert_eq!(owner.usage().slices, 3);
         assert_eq!(
             response.try_recv().expect("completed response").body,
@@ -1997,7 +2073,7 @@ mod tests {
             assert!(cell.start_grace(slot.id, 2, tokio::time::Instant::now()));
             slot.ctx.background.requested.store(true, Ordering::Release);
         }
-        cell.run_wake(slot.clone());
+        cell.queue_wake(slot.clone());
         assert_eq!(
             ignoring
                 .recv_timeout(Duration::from_secs(10))

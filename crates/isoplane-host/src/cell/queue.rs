@@ -13,7 +13,7 @@ use crate::ModuleId;
 pub(super) enum Job {
     Dispatch(Box<DispatchJob>),
     /// A host future completed for this instance; deliver it.
-    Wake(WakeItem),
+    Wake(crate::slot::WakeReservation),
 }
 
 /// A queued wake.
@@ -99,8 +99,7 @@ struct QueuedDispatch {
 }
 
 struct QueuedWake {
-    item: WakeItem,
-    _reservation: crate::slot::WakeReservation,
+    reservation: crate::slot::WakeReservation,
     _waiting: tracing::Span,
 }
 
@@ -195,7 +194,7 @@ impl WorkQueue {
     }
 
     /// A wake is never shed, so it is placed regardless of the lane's depth.
-    pub(super) fn push_wake(&self, item: WakeItem) {
+    pub(super) fn push_wake(self: &Arc<Self>, item: WakeItem) {
         let ctx = &item.slot.ctx;
         if ctx.background.requested.load(Ordering::Acquire)
             || ctx
@@ -208,6 +207,13 @@ impl WorkQueue {
         let Some(reservation) = item.slot.reserve_wake() else {
             return;
         };
+        let queue = self.clone();
+        item.slot
+            .enqueue_when_idle(move || queue.push_reserved(reservation));
+    }
+
+    pub(super) fn push_reserved(&self, reservation: crate::slot::WakeReservation) {
+        let slot = &reservation.slot;
         let lane = &self.lanes[self.pick()];
         let mut g = lane.inner.lock();
         if g.closed {
@@ -215,15 +221,14 @@ impl WorkQueue {
         }
         let waiting = tracing::info_span!(
             "wake_queue",
-            tenant = %item.slot.ctx.tenant,
-            app = %item.slot.ctx.module.app,
-            version = %item.slot.ctx.module.version,
-            instance = %item.slot.id,
-            dispatch_id = item.slot.ctx.dispatch_id(),
+            tenant = %slot.ctx.tenant,
+            app = %slot.ctx.module.app,
+            version = %slot.ctx.module.version,
+            instance = %slot.id,
+            dispatch_id = slot.ctx.dispatch_id(),
         );
         g.wakes.push_back(QueuedWake {
-            item,
-            _reservation: reservation,
+            reservation,
             _waiting: waiting,
         });
         lane.load.fetch_add(1, Ordering::Relaxed);
@@ -242,7 +247,7 @@ impl WorkQueue {
             if !g.last_was_wake || g.dispatches.is_empty() {
                 if let Some(wake) = g.wakes.pop_front() {
                     g.last_was_wake = true;
-                    return Some(Job::Wake(wake.item));
+                    return Some(Job::Wake(wake.reservation));
                 }
             }
             if let Some(dispatch) = g.dispatches.pop_front() {
@@ -471,7 +476,7 @@ mod queue_tests {
 
     #[test]
     fn a_wake_is_never_shed() {
-        let q = WorkQueue::new(1, 1);
+        let q = Arc::new(WorkQueue::new(1, 1));
         assert!(q.push_dispatch(job()).is_ok(), "the one slot");
         assert!(q.push_dispatch(job()).is_err(), "the lane is full");
         let slot = a_slot();
@@ -536,7 +541,7 @@ mod queue_tests {
 
     #[test]
     fn repeated_wakes_coalesce_into_one_queued_notification() {
-        let q = WorkQueue::new(8, 4);
+        let q = Arc::new(WorkQueue::new(8, 4));
         let slot = a_slot();
         for _ in 0..400 {
             q.push_wake(wake_of(&slot));
@@ -556,7 +561,7 @@ mod queue_tests {
     #[test]
     fn continued_wakes_requeue_behind_a_waiting_dispatch_without_losing_notifications() {
         let slot = a_slot();
-        let q = WorkQueue::new(8, 1);
+        let q = Arc::new(WorkQueue::new(8, 1));
         assert!(q.push_dispatch(job()).is_ok());
         q.push_wake(wake_of(&slot));
         assert!(matches!(q.pop(0), Some(Job::Wake(_))));
@@ -575,7 +580,7 @@ mod queue_tests {
     #[test]
     fn a_wake_is_popped_before_a_dispatch() {
         let slot = a_slot();
-        let q = WorkQueue::new(8, 1);
+        let q = Arc::new(WorkQueue::new(8, 1));
         assert!(q.push_dispatch(job()).is_ok(), "the dispatch");
         q.push_wake(wake_of(&slot));
         assert!(

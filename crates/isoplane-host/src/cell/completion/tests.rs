@@ -277,7 +277,7 @@ fn completion_events_keep_queue_and_park_wall_separate_from_hot_occupancy() {
             .next()
             .expect("owned timer");
         cell.complete_future(future, isoplane_abi::result::ResultRecord::Ok(vec![]));
-        cell.run_wake(slot.clone());
+        cell.run_queued_wake(&slot);
         if end == 400 {
             assert!(
                 events.records().is_empty(),
@@ -366,7 +366,7 @@ fn a_parked_dispatch_completes_once_as_a_guest_trap_only_when_it_trapped() {
         }
         let future = cell.futures().live_guest_future_ids()[0];
         cell.complete_future(future, isoplane_abi::result::ResultRecord::Ok(vec![]));
-        cell.run_wake(slot);
+        cell.run_queued_wake(&slot);
         let result = response
             .recv_timeout(Duration::from_secs(10))
             .expect("final response");
@@ -1174,7 +1174,8 @@ fn a_discarded_wake_ends_its_owned_dispatch() {
         .first_active(slot.id, |dispatch| dispatch.completion.usage().occupancy_ns)
         .expect("active owner usage");
     slot.discard();
-    cell.run_wake(slot.clone());
+    cell.queue_wake(slot.clone());
+    cell.run_queued_wake(&slot);
     let result = response
         .recv_timeout(Duration::from_secs(10))
         .expect("refused wake answer");
@@ -1195,7 +1196,8 @@ fn a_discarded_wake_ends_its_owned_dispatch() {
         0,
         "terminal refusal must release owned timers"
     );
-    cell.run_wake(slot);
+    cell.queue_wake(slot.clone());
+    cell.run_queued_wake(&slot);
     let records = events.completed(1);
     assert_eq!(
         records.len(),

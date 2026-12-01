@@ -108,11 +108,38 @@ struct SlotInner {
     in_call: bool,
 }
 
-pub(crate) struct WakeReservation(Arc<Slot>);
+pub(crate) struct WakeReservation {
+    pub(crate) slot: Arc<Slot>,
+}
+
+type DeferredWake = Box<dyn FnOnce() + Send>;
+
+#[derive(Default)]
+struct Execution {
+    owned: bool,
+    deferred_wake: Option<DeferredWake>,
+}
+
+pub(crate) struct ExecutionGuard<'a>(&'a Slot);
+
+impl Drop for ExecutionGuard<'_> {
+    fn drop(&mut self) {
+        let slot = self.0;
+        let wake = {
+            let mut state = slot.execution.lock();
+            state.owned = false;
+            state.deferred_wake.take()
+        };
+        slot.execution_available.notify_one();
+        if let Some(enqueue) = wake {
+            enqueue();
+        }
+    }
+}
 
 impl Drop for WakeReservation {
     fn drop(&mut self) {
-        self.0.wake_queued.store(false, Ordering::Release);
+        self.slot.wake_queued.store(false, Ordering::Release);
     }
 }
 
@@ -120,7 +147,8 @@ pub struct Slot {
     pub id: InstanceId,
     pub ctx: Arc<InstanceCtx>,
     inner: Mutex<SlotInner>,
-    execution: Mutex<()>,
+    execution: Mutex<Execution>,
+    execution_available: parking_lot::Condvar,
     wake_queued: std::sync::atomic::AtomicBool,
 
     /// Lock-free mirror of `inner.state`, written in the same critical
@@ -149,7 +177,8 @@ impl Slot {
                 dormant: None,
                 in_call: false,
             }),
-            execution: Mutex::new(()),
+            execution: Mutex::default(),
+            execution_available: parking_lot::Condvar::new(),
             wake_queued: std::sync::atomic::AtomicBool::new(false),
 
             state_hint: AtomicU8::new(tier_as_u8(LifecycleTier::Parked)),
@@ -166,7 +195,7 @@ impl Slot {
         self.wake_queued
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .ok()
-            .map(|_| WakeReservation(self.clone()))
+            .map(|_| WakeReservation { slot: self.clone() })
     }
 
     fn publish(&self, g: &SlotInner) {
@@ -180,13 +209,47 @@ impl Slot {
 
     /// Serializes a dispatch slice with its settlement and pool release, so
     /// a queued wake cannot enter between a guest return and its release.
-    pub(crate) fn lock_execution(&self) -> parking_lot::MutexGuard<'_, ()> {
-        self.execution.lock()
+    pub(crate) fn lock_execution(&self) -> ExecutionGuard<'_> {
+        let mut state = self.execution.lock();
+        self.execution_available
+            .wait_while(&mut state, |state| state.owned);
+        state.owned = true;
+        ExecutionGuard(self)
     }
 
     /// Acquires idle lifecycle ownership without waiting for a running dispatch.
-    pub(crate) fn try_lock_execution(&self) -> Option<parking_lot::MutexGuard<'_, ()>> {
-        self.execution.try_lock()
+    pub(crate) fn try_lock_execution(&self) -> Option<ExecutionGuard<'_>> {
+        let mut state = self.execution.lock();
+        if state.owned {
+            return None;
+        }
+        state.owned = true;
+        Some(ExecutionGuard(self))
+    }
+
+    /// Holds the reserved notification off the worker lanes until the owner releases the slot.
+    pub(crate) fn enqueue_when_idle(&self, enqueue: impl FnOnce() + Send + 'static) {
+        let mut state = self.execution.lock();
+        if state.owned {
+            state.deferred_wake = Some(Box::new(enqueue));
+        } else {
+            drop(state);
+            enqueue();
+        }
+    }
+
+    /// Couples a failed acquisition to the owner's unlock so neither can miss the handoff.
+    pub(crate) fn claim_wake(
+        &self,
+        enqueue: impl FnOnce() + Send + 'static,
+    ) -> Option<ExecutionGuard<'_>> {
+        let mut state = self.execution.lock();
+        if state.owned {
+            state.deferred_wake = Some(Box::new(enqueue));
+            return None;
+        }
+        state.owned = true;
+        Some(ExecutionGuard(self))
     }
 
     /// Take exclusive ownership of this slot's instance for a guest call.
