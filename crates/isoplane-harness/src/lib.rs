@@ -395,16 +395,19 @@ impl ReturnedGuest {
 
     /// Dispatches `request` on a fresh Store restored from the last return.
     pub fn start_request(&mut self, request: HttpRequest) -> DispatchOutcome {
+        let dispatch_id = self.context.dispatch_id().max(1);
+        let now_ms = self.context.slice_clock_ms();
+        self.context.begin_bodyless_http_slice(now_ms, dispatch_id);
         self.dispatch_budget = budget(&self.context);
         let mut instance = self.activate();
         let outcome = instance.dispatch(
             &DispatchRecord {
-                dispatch_id: self.context.dispatch_id(),
+                dispatch_id,
                 kind: DispatchKind::Http(request),
                 cancel_future: 0,
                 occupancy_budget_ms: self.context.limits.occupancy_ms_per_dispatch,
                 pending_futures_limit: self.context.limits.pending_futures_per_dispatch,
-                now_ms: self.context.slice_clock_ms(),
+                now_ms,
             },
             self.dispatch_budget,
         );

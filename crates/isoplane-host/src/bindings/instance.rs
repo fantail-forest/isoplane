@@ -276,6 +276,14 @@ impl InstanceCtx {
         state
     }
 
+    /// Enters a bodyless HTTP request in a harness that selects slices directly.
+    #[cfg(feature = "test-util")]
+    pub fn begin_bodyless_http_slice(&self, now_ms: u64, dispatch: u64) {
+        self.begin_slice(now_ms, dispatch);
+        *self.current().request_body.lock() =
+            Some(super::request_body::RequestBodyScope::new(None, false));
+    }
+
     /// Starts a new dispatch and makes it current.
     #[cfg(any(test, feature = "test-util"))]
     pub fn begin_dispatch(&self, now_ms: u64, dispatch: u64) {
