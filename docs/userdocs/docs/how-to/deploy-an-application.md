@@ -47,20 +47,21 @@ owner = "local"
 # The host creates this directory with owner-only access.
 data_dir = "state"
 
+# Optional host-wide capacity settings, shown with their defaults.
+# [engine]
+# max_instances = 10000
+# [host]
+# requests_per_instance = 8
+
 [proxy]
 # Put a TLS reverse proxy in front of this listener for public HTTPS.
 listen = "127.0.0.1:8080"
-
-# Optional request admission limits across all applications.
-# max_in_flight = 32
-# max_queued = 16
 
 # Optional wait for the next body frame while an application reads an upload.
 # body_idle_secs = 30
 
 # Optional public HTTP transport limits, shown with their defaults.
 # [proxy.limits]
-# max_connections = 64
 # header_timeout_secs = 15
 # write_idle_secs = 30
 
@@ -94,14 +95,22 @@ Use the runtime directory from your installation if it differs from the example.
 Add another `[[apps]]` block and manifest for each additional application. Host
 names must not overlap between applications.
 
-The diagnostics listener has its own socket budget. Set `[admin.limits]` to
-override its connection, header, or write limit. Size both connection budgets
-together and leave room under the daemon’s open-file limit for outbound sockets,
-templates, and other files. At capacity, new connections wait in the operating
-system’s listen backlog. Each HTTP/1 socket can carry one active request at a time.
-For the proxy to return HTTP 503 with `Retry-After` when its request queue fills,
-set `proxy.limits.max_connections` above `proxy.max_in_flight + proxy.max_queued`.
-Allow additional sockets for idle keep-alives and clients still sending headers.
+The public listener derives its in-flight request budget by multiplying
+`engine.max_instances` by `host.requests_per_instance`. This host-wide budget
+also covers applications deployed while the daemon is running. Each application
+still has its own live instance limit. The listener allows half the in-flight
+budget (rounded down) to wait for admission and twice the in-flight budget in
+open sockets. This leaves room for idle connections and for returning HTTP 503
+when the request queue fills. Once all sockets are occupied, new connections
+wait in the operating system’s listen backlog.
+
+The daemon sets aside the diagnostics socket budget (`admin.limits.max_connections`,
+default 64), then allows public sockets to use up to half the remaining descriptor
+limit. It reduces the three public budgets together when descriptors are scarce.
+Run `isoplaned serve --config host.toml --print-config` to see the calculation
+at the hard open-file limit. The startup log reports the effective budgets after
+the daemon attempts to raise its soft limit.
+
 The header deadline includes idle time between
 requests. The upload deadline applies while an application waits for the next
 body frame. Diagnostics endpoints do not consume uploads. The write deadline

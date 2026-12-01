@@ -934,7 +934,10 @@ pub(super) mod cell_tests {
     #[test]
     fn a_dispatch_joins_only_an_instance_with_nothing_waiting_for_its_thread() {
         let events = Events::new("join-rule");
-        let cell = cell(crate::fakes::cell_config("join-rule"));
+        let cell = cell(CellConfig {
+            requests_per_instance: std::num::NonZeroU16::new(2).unwrap(),
+            ..crate::fakes::cell_config("join-rule")
+        });
         let module = app(
             &cell,
             events.app(),
@@ -1005,6 +1008,13 @@ pub(super) mod cell_tests {
             panic!("an instance with nothing waiting for its thread must take a dispatch")
         };
         assert_eq!(joined.id, slot.id, "the parked instance takes the dispatch");
+        assert!(
+            matches!(
+                cell.join_shared(&entry, true),
+                registry::Join::Unavailable { held: false }
+            ),
+            "one parked request and one reservation fill the configured two slots"
+        );
         // As a dispatch that joined while a slice ran: it starts from the wake.
         let (start, answer) = job(3);
         cell.starts.upsert(slot.id, |starts| {

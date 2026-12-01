@@ -26,8 +26,8 @@ async fn start() -> (common::Rig, TcpListener) {
         common::preparation::Guest::from("isoplane_guest_aspnet"),
         Some(Arc::new(crate::owned_endpoint::OwnedEndpoint(endpoint))),
         |cfg| {
-            cfg.proxy.max_in_flight = 1;
-            cfg.proxy.max_queued = 0;
+            cfg.engine.max_instances = 2;
+            cfg.host.requests_per_instance = std::num::NonZeroU16::MIN;
             cfg.response_queue_bytes = 1;
         },
     )
@@ -153,21 +153,32 @@ async fn dropping_a_streaming_client_releases_guest_io_and_dispatch_futures() {
 async fn an_open_response_keeps_proxy_admission_until_body_completion() {
     let (rig, gate) = start().await;
     tokio::time::timeout(Duration::from_secs(30), async {
-        let mut client = first_chunk(rig.proxy, &gate).await;
-        let denied = common::get(rig.proxy, "quotes.isoplane.dev", "/echo").await;
-        assert_eq!(
-            denied.status,
-            StatusCode::SERVICE_UNAVAILABLE,
-            "an open response must retain its only proxy admission permit"
-        );
-        let (mut peer, _) = gate.accept().await.expect("the guest must await the gate");
-        peer.write_all(&[1]).await.expect("release response");
-        client
-            .response
-            .body_mut()
-            .collect()
-            .await
-            .expect("response completion");
+        let mut clients = Vec::new();
+        for _ in 0..2 {
+            clients.push(first_chunk(rig.proxy, &gate).await);
+        }
+        // The two open bodies hold both permits. One extra request can queue.
+        let echo = || common::get(rig.proxy, "quotes.isoplane.dev", "/echo");
+        let mut first = Box::pin(echo());
+        let mut second = Box::pin(echo());
+        let (denied, queued) = tokio::select! {
+            denied = &mut first => (denied, second),
+            denied = &mut second => (denied, first),
+        };
+        assert_eq!(denied.status, StatusCode::SERVICE_UNAVAILABLE);
+        for _ in &clients {
+            let (mut peer, _) = gate.accept().await.expect("the guest must await the gate");
+            peer.write_all(&[1]).await.expect("release response");
+        }
+        for client in &mut clients {
+            client
+                .response
+                .body_mut()
+                .collect()
+                .await
+                .expect("response completion");
+        }
+        assert_ne!(queued.await.status, StatusCode::SERVICE_UNAVAILABLE);
         let admitted = common::get(rig.proxy, "quotes.isoplane.dev", "/echo").await;
         assert_ne!(
             admitted.status,

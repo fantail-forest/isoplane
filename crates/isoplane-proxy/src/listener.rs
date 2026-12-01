@@ -1,6 +1,6 @@
 use std::future::Future;
 use std::io;
-use std::num::{NonZeroU16, NonZeroU32};
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -23,7 +23,16 @@ use tokio_util::task::TaskTracker;
 #[serde(default, deny_unknown_fields)]
 pub struct ListenerLimits {
     /// Sockets admitted simultaneously, including upgraded connections.
-    pub max_connections: NonZeroU16,
+    pub max_connections: NonZeroUsize,
+    /// Transport deadlines for this listener.
+    #[serde(flatten)]
+    pub timeouts: HttpTimeouts,
+}
+
+/// Header and write deadlines for an inbound HTTP connection.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HttpTimeouts {
     /// Time to receive a complete request head, including idle keep-alive time.
     pub header_timeout_secs: NonZeroU32,
     /// Maximum time a pending transport write may stall.
@@ -33,7 +42,15 @@ pub struct ListenerLimits {
 impl Default for ListenerLimits {
     fn default() -> Self {
         Self {
-            max_connections: NonZeroU16::new(64).expect("64 is positive"),
+            max_connections: NonZeroUsize::new(64).expect("64 is positive"),
+            timeouts: HttpTimeouts::default(),
+        }
+    }
+}
+
+impl Default for HttpTimeouts {
+    fn default() -> Self {
+        Self {
             header_timeout_secs: NonZeroU32::new(15).expect("15 is positive"),
             write_idle_secs: NonZeroU32::new(30).expect("30 is positive"),
         }
@@ -100,7 +117,9 @@ pub async fn serve_http<F, Fut, B, E>(
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     E: Into<Box<dyn std::error::Error + Send + Sync>> + 'static,
 {
-    let slots = Arc::new(Semaphore::new(usize::from(limits.max_connections.get())));
+    let slots = Arc::new(Semaphore::new(
+        limits.max_connections.get().min(Semaphore::MAX_PERMITS),
+    ));
     loop {
         let accepting = async {
             let slot = slots
@@ -161,14 +180,16 @@ async fn serve_connection<S, F, Fut, B, E>(
 {
     let mut writer = TimeoutWriter::new(stream);
     writer.set_timeout(Some(Duration::from_secs(
-        limits.write_idle_secs.get().into(),
+        limits.timeouts.write_idle_secs.get().into(),
     )));
     let expired = CancellationToken::new();
     let close = expired.clone();
     let service = hyper::service::service_fn(move |request| handle(request, close.clone()));
     let connection = http1::Builder::new()
         .timer(TokioTimer::new())
-        .header_read_timeout(Duration::from_secs(limits.header_timeout_secs.get().into()))
+        .header_read_timeout(Duration::from_secs(
+            limits.timeouts.header_timeout_secs.get().into(),
+        ))
         .serve_connection(TokioIo::new(Box::pin(writer)), service)
         .with_upgrades();
     tokio::select! {

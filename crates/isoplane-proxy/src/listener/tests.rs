@@ -31,7 +31,7 @@ async fn a_partial_header_expires_even_when_the_peer_makes_progress() {
     tokio::pin!(serving);
     peer.write_all(b"GET /").await.unwrap();
     assert!(futures::poll!(&mut serving).is_pending());
-    let deadline = Duration::from_secs(limits.header_timeout_secs.get().into());
+    let deadline = Duration::from_secs(limits.timeouts.header_timeout_secs.get().into());
     tokio::time::advance(deadline / 2).await;
     peer.write_all(b" HTTP/1.1\r\n").await.unwrap();
     assert!(futures::poll!(&mut serving).is_pending());
@@ -56,7 +56,7 @@ async fn a_stalled_response_write_closes_the_transport() {
     assert_eq!(&head, b"HTTP/1.1 200");
     assert!(futures::poll!(&mut serving).is_pending());
     tokio::time::advance(Duration::from_secs(
-        u64::from(limits.write_idle_secs.get()) + 1,
+        u64::from(limits.timeouts.write_idle_secs.get()) + 1,
     ))
     .await;
     assert!(futures::poll!(&mut serving).is_ready());
@@ -69,7 +69,7 @@ async fn a_full_listener_waits_for_a_socket_to_close_before_admitting_another() 
     let connections = TaskTracker::new();
     let stop = CancellationToken::new();
     let limits = ListenerLimits {
-        max_connections: NonZeroU16::MIN,
+        max_connections: NonZeroUsize::MIN,
         ..Default::default()
     };
     let first = TcpStream::connect(address).await.unwrap();
@@ -107,7 +107,7 @@ async fn an_idle_keep_alive_connection_expires_after_its_response() {
     let count = peer.read(&mut response).await.unwrap();
     assert!(response[..count].ends_with(b"healthy"));
     tokio::time::advance(Duration::from_secs(
-        u64::from(limits.header_timeout_secs.get()) + 1,
+        u64::from(limits.timeouts.header_timeout_secs.get()) + 1,
     ))
     .await;
     assert!(futures::poll!(&mut serving).is_ready());
