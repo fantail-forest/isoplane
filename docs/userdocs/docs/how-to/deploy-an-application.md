@@ -95,18 +95,25 @@ Use the runtime directory from your installation if it differs from the example.
 Add another `[[apps]]` block and manifest for each additional application. Host
 names must not overlap between applications.
 
-The public listener derives its in-flight request budget by multiplying
-`engine.max_instances` by `host.requests_per_instance`. This host-wide budget
-also covers applications deployed while the daemon is running. Each application
-still has its own live instance limit. The listener allows half the in-flight
-budget (rounded down) to wait for admission and twice the in-flight budget in
-open sockets. This leaves room for idle connections and for returning HTTP 503
-when the request queue fills. Once all sockets are occupied, new connections
-wait in the operating system’s listen backlog.
+The public listener derives the node’s dispatch budget by multiplying
+`engine.max_instances` by `host.requests_per_instance`. Across all applications,
+up to half that many requests (rounded down) can queue for dispatch. The listener
+allows twice the dispatch budget in open sockets and the same number of response
+deliveries. A dispatch slot becomes available when guest work finishes. A delivery
+slot stays occupied until the final socket flush or connection close.
+
+Each application, including one deployed while the daemon is running, can use up
+to half of each node-wide dispatch, queue, and delivery budget (rounded up).
+This applies even when the node serves a single application. Its live instance
+limit also applies. A full dispatch budget sends the request to the queue. If
+either applicable queue is full, or delivery capacity is exhausted when the
+request is admitted, the proxy returns HTTP 503 with `Retry-After`. An application
+can therefore receive a 503 while the node still has spare capacity. When all
+sockets are occupied, new connections wait in the operating system’s listen backlog.
 
 The daemon sets aside the diagnostics socket budget (`admin.limits.max_connections`,
 default 64), then allows public sockets to use up to half the remaining descriptor
-limit. It reduces the three public budgets together when descriptors are scarce.
+limit. It reduces the public budgets together when descriptors are scarce.
 Run `isoplaned serve --config host.toml --print-config` to see the calculation
 at the hard open-file limit. The startup log reports the effective budgets after
 the daemon attempts to raise its soft limit.

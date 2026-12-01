@@ -102,19 +102,18 @@ impl CellBindings {
         owner: &super::dispatch::DispatchState,
     ) -> u64 {
         let handle = scalars[0] as u32;
-        let stream = {
-            let responses = self.ctx.responses.lock();
-            responses
-                .get(handle)
-                .filter(|response| response.head.streaming && !response.finished)
-                .and_then(|_| owner.transport.lock().clone())
-        };
+        let mut responses = self.ctx.responses.lock();
+        let stream = responses
+            .get(handle)
+            .filter(|response| response.head.streaming && !response.finished)
+            .and_then(|_| owner.transport.lock().clone());
         if let Some(stream) = stream {
-            let write =
-                match stream.prepare_guest_write(payload, self.ctx.limits.instance_memory_max) {
-                    Ok(write) => write,
-                    Err(error) => return self.settle_now(id, ResultRecord::Err(error)),
-                };
+            let payload = responses.copy_stream_payload(payload);
+            drop(responses);
+            let Some(bytes) = payload else {
+                return self.settle_now(id, ResultRecord::Err(FutureError::BufferLimit));
+            };
+            let write = stream.prepare(bytes);
             let rt2 = rt.clone();
             let task = self.ctx.spawn(owner, &rt.reactor, async move {
                 let result = write.send().await.map(|count| count as u32);
@@ -123,13 +122,14 @@ impl CellBindings {
             rt.futures.attach_task(id, task.abort_handle());
             return id;
         }
-        let res = match self.ctx.responses.lock().write(handle, payload) {
+        let res = match responses.write(handle, payload) {
             Ok(n) => super::ok_bytes(&(n as u32)),
             Err(crate::response::ResponseError::BufferLimit) => {
                 ResultRecord::Err(FutureError::BufferLimit)
             }
             Err(error) => ResultRecord::Err(FutureError::Io(format!("resp_write: {error}"))),
         };
+        drop(responses);
         self.settle_now(id, res)
     }
 

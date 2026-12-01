@@ -1,5 +1,9 @@
 use std::collections::HashMap;
 use std::mem::size_of;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::Arc;
+
+use bytes::Bytes;
 
 use isoplane_abi::dispatch::ResponseHead;
 use serde::de::{DeserializeSeed, Error, SeqAccess, Visitor};
@@ -34,6 +38,23 @@ impl Response {
     }
 }
 
+struct PendingPayload {
+    body: Vec<u8>,
+    pending_bytes: Arc<AtomicUsize>,
+}
+
+impl AsRef<[u8]> for PendingPayload {
+    fn as_ref(&self) -> &[u8] {
+        &self.body
+    }
+}
+
+impl Drop for PendingPayload {
+    fn drop(&mut self) {
+        self.pending_bytes.fetch_sub(self.body.capacity(), Relaxed);
+    }
+}
+
 /// Bounds host response buffers independently of the guest's linear memory.
 /// The byte ceiling is the application's effective instance-memory limit.
 pub struct ResponseTable {
@@ -42,6 +63,7 @@ pub struct ResponseTable {
     max_count: usize,
     max_bytes: usize,
     retained_bytes: usize,
+    pending_bytes: Arc<AtomicUsize>,
 }
 
 impl ResponseTable {
@@ -53,6 +75,7 @@ impl ResponseTable {
             max_count,
             max_bytes: usize::try_from(max_bytes).unwrap_or(usize::MAX),
             retained_bytes: 0,
+            pending_bytes: Arc::default(),
         }
     }
 
@@ -60,7 +83,7 @@ impl ResponseTable {
     /// then decodes only a head whose metadata and body fit the remaining budget.
     pub(crate) fn decode_head(&self, payload: &[u8]) -> Result<ResponseHead, ResponseError> {
         self.check_count()?;
-        let remaining_bytes = self.max_bytes.saturating_sub(self.retained_bytes);
+        let remaining_bytes = self.available_bytes();
         let mut exceeded = false;
         let mut deserializer = postcard::Deserializer::from_bytes(payload);
         let result = HeadAllocationSeed {
@@ -122,8 +145,12 @@ impl ResponseTable {
         Ok(())
     }
 
+    fn available_bytes(&self) -> usize {
+        self.max_bytes - self.retained_bytes - self.pending_bytes.load(Relaxed)
+    }
+
     fn check_bytes(&self, additional_bytes: usize) -> Result<(), ResponseError> {
-        if additional_bytes > self.max_bytes.saturating_sub(self.retained_bytes) {
+        if additional_bytes > self.available_bytes() {
             return Err(ResponseError::BufferLimit);
         }
         Ok(())
@@ -157,6 +184,7 @@ impl ResponseTable {
             return Err(ResponseError::AlreadyFinished);
         }
         self.check_bytes(chunk.len())?;
+        let available_bytes = self.available_bytes();
         let response = self
             .open
             .get_mut(&handle)
@@ -167,7 +195,6 @@ impl ResponseTable {
             .body
             .try_reserve_exact(chunk.len())
             .map_err(|_| ResponseError::BufferLimit)?;
-        let available_bytes = self.max_bytes - self.retained_bytes;
         if response.head.body.capacity() - previous_bytes > available_bytes {
             response.head.body = std::mem::take(&mut response.head.body)
                 .into_boxed_slice()
@@ -204,11 +231,23 @@ impl ResponseTable {
     }
 
     /// Transfers an initial body into the bounded streaming transport.
-    pub(crate) fn take_body(&mut self, handle: u32) -> Option<Vec<u8>> {
+    pub(crate) fn take_body(&mut self, handle: u32) -> Option<Bytes> {
         let response = self.open.get_mut(&handle)?;
         let body = std::mem::take(&mut response.head.body);
         self.retained_bytes -= body.capacity();
-        Some(body)
+        Some(self.charge_payload(body))
+    }
+
+    pub(crate) fn copy_stream_payload(&mut self, payload: &[u8]) -> Option<Bytes> {
+        (payload.len() <= self.available_bytes()).then(|| self.charge_payload(payload.to_vec()))
+    }
+
+    fn charge_payload(&mut self, body: Vec<u8>) -> Bytes {
+        self.pending_bytes.fetch_add(body.capacity(), Relaxed);
+        Bytes::from_owner(PendingPayload {
+            body,
+            pending_bytes: self.pending_bytes.clone(),
+        })
     }
 
     /// A finished streaming response of `dispatch`.

@@ -73,14 +73,65 @@ async fn a_stalled_response_write_closes_the_transport() {
     assert!(futures::poll!(&mut serving).is_ready());
 }
 
+#[path = "../../tests/common/fake.rs"]
+mod fake;
+
+async fn probe(proxy: Arc<crate::Proxy>) -> hyper::StatusCode {
+    use http_body_util::BodyExt;
+    let (peer, stream) = duplex(4096);
+    let server = serve_connection(
+        admitted(stream),
+        ListenerLimits::default(),
+        CancellationToken::new(),
+        |request, _| proxy.clone().handle(request),
+    );
+    let client = async {
+        let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(peer))
+            .await
+            .unwrap();
+        let request = Request::builder()
+            .uri("/")
+            .header("host", "test")
+            .header("connection", "close")
+            .body(Full::new(Bytes::new()))
+            .unwrap();
+        let exchange = async {
+            let response = sender.send_request(request).await.unwrap();
+            let status = response.status();
+            response.into_body().collect().await.unwrap();
+            status
+        };
+        let (status, closed) = tokio::join!(exchange, connection);
+        closed.unwrap();
+        status
+    };
+    tokio::join!(server, client).1
+}
+
 #[tokio::test]
 async fn a_delivery_slot_is_released_on_flush_while_the_connection_stays_open() {
-    let admission = crate::AdmissionControl::new(
+    use isoplane_abi::host::{CodeTier, RouteTarget};
+    let routes = crate::LocalRouteTable::new();
+    routes
+        .insert(
+            RouteTarget {
+                app: "app".into(),
+                version: "v1".into(),
+                tenant: "tenant".into(),
+                tier: CodeTier::Fast,
+            },
+            &["test".into()],
+        )
+        .unwrap();
+    let dispatcher = Arc::new(fake::FakeCell::new());
+    let proxy = crate::Proxy::new(
+        Arc::new(routes),
+        dispatcher.clone(),
+        Arc::new(crate::ProxyMetrics::new()),
         crate::ShedConfig {
             max_in_flight: 1,
             max_queued: 0,
         },
-        Arc::new(crate::ProxyMetrics::new()),
     );
     let (mut peer, stream) = duplex(64);
     peer.write_all(b"GET / HTTP/1.1\r\nHost: test\r\n\r\n")
@@ -90,38 +141,30 @@ async fn a_delivery_slot_is_released_on_flush_while_the_connection_stays_open() 
         admitted(stream),
         ListenerLimits::default(),
         CancellationToken::new(),
-        |mut req, _| {
-            let admission = &admission;
-            async move {
-                let slots = admission.admit("app").await.unwrap();
-                let body = crate::response::hold_until_body_end(
-                    crate::response::full(vec![1; 256]),
-                    Delivery::new(req.extensions_mut().remove(), slots.delivery),
-                );
-                Ok::<_, Infallible>(Response::new(body))
-            }
-        },
+        |request, _| proxy.clone().handle(request),
     );
     tokio::pin!(serving);
     assert!(futures::poll!(&mut serving).is_pending());
-    assert!(
-        admission.admit("app").await.is_none(),
-        "the transport still owns the final frame"
+    assert_eq!(dispatcher.http_dispatches(), 1);
+    assert_eq!(
+        probe(proxy.clone()).await,
+        hyper::StatusCode::SERVICE_UNAVAILABLE
     );
+
     let mut received = Vec::new();
-    while !received.ends_with(&[1; 256]) {
-        let mut bytes = [0; 64];
-        let n = futures::FutureExt::now_or_never(peer.read(&mut bytes))
-            .expect("polling the server must write the next response bytes")
-            .unwrap();
-        assert_ne!(n, 0);
-        received.extend_from_slice(&bytes[..n]);
+    let mut bytes = [0; 64];
+    while let Some(read) = futures::FutureExt::now_or_never(peer.read(&mut bytes)) {
+        let count = read.unwrap();
+        assert_ne!(count, 0, "the first connection should stay open");
+        received.extend_from_slice(&bytes[..count]);
         assert!(futures::poll!(&mut serving).is_pending());
     }
+    assert!(received.starts_with(b"HTTP/1.1 200"));
     assert!(
-        admission.admit("app").await.is_some(),
-        "a flushed keep-alive response releases delivery"
+        received.ends_with(b"}"),
+        "the complete JSON payload was delivered"
     );
+    assert_eq!(probe(proxy.clone()).await, hyper::StatusCode::OK);
 }
 
 #[tokio::test]

@@ -26,7 +26,7 @@ libc = { workspace = true }
 hyper = { workspace = true, optional = true }
 hyper-util = { workspace = true, optional = true }
 http-body-util = { workspace = true, optional = true }
-bytes = { workspace = true, optional = true }
+bytes.workspace = true
 rand = { workspace = true }
 rand_chacha.workspace = true
 scc = { workspace = true }
@@ -44,7 +44,6 @@ rust-guests = [
     "dep:hyper",
     "dep:hyper-util",
     "dep:http-body-util",
-    "dep:bytes",
     "dep:url",
 ]
 
