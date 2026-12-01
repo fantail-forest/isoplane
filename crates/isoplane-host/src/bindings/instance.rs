@@ -70,6 +70,7 @@ pub struct InstanceCtx {
     pub module: ModuleId,
     pub tenant: String,
     pub limits: Limits,
+    pub(crate) requests_per_instance: std::num::NonZeroU16,
     pub(super) guest_resources: GuestResourceLimits,
     pub allowlist: Option<Vec<String>>,
     /// Exact peers an operator lets this application reach where the node's policy refuses.
@@ -219,6 +220,7 @@ impl InstanceCtx {
             module: tenancy.module,
             tenant: tenancy.tenant,
             limits: tenancy.limits,
+            requests_per_instance: crate::DEFAULT_REQUESTS_PER_INSTANCE,
             guest_resources: GuestResourceLimits::default(),
             allowlist: tenancy.allowlist,
             configuration: Default::default(),

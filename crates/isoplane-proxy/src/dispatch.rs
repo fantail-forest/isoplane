@@ -43,7 +43,10 @@ impl Proxy {
                 target,
                 HttpUpload {
                     request: hreq,
-                    body: Box::new(UploadBody(body)),
+                    body: Box::new(UploadBody {
+                        body,
+                        deadline: parts.extensions.remove(),
+                    }),
                     can_have_body,
                 },
             )
@@ -63,16 +66,30 @@ impl Proxy {
 #[error("request body read failed: {0}")]
 struct UploadReadError(hyper::Error);
 
-struct UploadBody(Incoming);
+struct UploadBody {
+    body: Incoming,
+    deadline: Option<crate::server::UploadDeadline>,
+}
 
 #[async_trait::async_trait]
 impl HttpBody for UploadBody {
     fn remaining_bytes(&self) -> Option<u64> {
-        self.0.size_hint().exact()
+        self.body.size_hint().exact()
     }
 
     async fn read(&mut self) -> anyhow::Result<Option<Vec<u8>>> {
-        while let Some(frame) = self.0.frame().await {
+        loop {
+            let frame = self.body.frame();
+            let next = if let Some(deadline) = &self.deadline {
+                tokio::time::timeout(deadline.idle, frame)
+                    .await
+                    .inspect_err(|_| {
+                        deadline.expired.cancel();
+                    })?
+            } else {
+                frame.await
+            };
+            let Some(frame) = next else { return Ok(None) };
             let frame = frame.map_err(UploadReadError)?;
             if let Ok(bytes) = frame.into_data() {
                 if !bytes.is_empty() {
@@ -80,6 +97,5 @@ impl HttpBody for UploadBody {
                 }
             }
         }
-        Ok(None)
     }
 }

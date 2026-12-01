@@ -153,6 +153,7 @@ impl Default for Owned {
             entry_limit: retained_entry_limit(
                 crate::bindings::GuestResourceLimits::default().native_handles,
                 isoplane_abi::config::Limits::default().pending_futures_per_dispatch,
+                crate::DEFAULT_REQUESTS_PER_INSTANCE,
             ),
             retained_entries: 0,
             buffered_bytes: 0,
@@ -163,9 +164,13 @@ impl Default for Owned {
     }
 }
 
-pub(crate) fn retained_entry_limit(native_handles: usize, pending_per_request: u32) -> u32 {
+pub(crate) fn retained_entry_limit(
+    native_handles: usize,
+    pending_per_request: u32,
+    requests: std::num::NonZeroU16,
+) -> u32 {
     native_handles
-        .saturating_add(crate::DISPATCHES_PER_INSTANCE.saturating_mul(pending_per_request as usize))
+        .saturating_add(usize::from(requests.get()).saturating_mul(pending_per_request as usize))
         .min(u32::MAX as usize) as u32
 }
 

@@ -167,7 +167,7 @@ impl Node {
             let (mut stream, _) = tokio::select! {
                 biased;
                 () = self.background.cancelled() => return Ok(()),
-                accepted = listener.accept() => accepted?,
+                accepted = isoplane_proxy::listener::retry_accept("deployment", || listener.accept()) => accepted,
             };
             let request = tokio::select! {
                 () = self.background.cancelled() => return Ok(()),

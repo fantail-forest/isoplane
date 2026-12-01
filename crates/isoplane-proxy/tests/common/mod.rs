@@ -39,7 +39,11 @@ pub async fn start_with_dispatcher(
         .expect("route setup");
     let addr = listener.local_addr().expect("route setup");
     let proxy = Proxy::new(routes.clone(), dispatcher, metrics.clone(), cfg);
-    let server = tokio::spawn(proxy.clone().serve(listener));
+    let server = tokio::spawn(proxy.clone().serve(
+        listener,
+        Default::default(),
+        isoplane_proxy::server::default_body_idle_secs(),
+    ));
     Rig {
         addr,
         proxy,

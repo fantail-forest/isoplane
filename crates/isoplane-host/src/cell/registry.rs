@@ -1,5 +1,4 @@
 use super::*;
-use crate::DISPATCHES_PER_INSTANCE;
 
 #[derive(Hash, PartialEq, Eq)]
 pub(super) struct ApplicationKey {
@@ -184,7 +183,7 @@ impl Cell {
                     .filter(|dispatch| dispatch.dispatch_id != crate::futures::INSTANCE_WORK)
                     .count()
                     + active.joining
-                    < DISPATCHES_PER_INSTANCE;
+                    < usize::from(self.cfg.requests_per_instance.get());
                 held |= room && active.held;
                 let join =
                     room && !active.held && (!behind || allow_queued) && slot.has_memory_for_join();
@@ -521,6 +520,7 @@ impl Cell {
         );
         context.configuration = entry.configuration.clone();
         context.endpoint_exceptions = entry.endpoint_exceptions.clone();
+        context.requests_per_instance = self.cfg.requests_per_instance;
         context.configure_resources(self.cfg.guest_resources);
         Arc::new(context)
     }
