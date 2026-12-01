@@ -12,6 +12,7 @@ impl Cell {
         &self,
         target: &RouteTarget,
         req: HttpRequest,
+        dispatch_permit: Box<dyn Send + Sync>,
         upload: std::sync::Arc<crate::bindings::request_body::RequestBodyScope>,
     ) -> anyhow::Result<HttpExchange> {
         let module = self.module_for(target)?;
@@ -32,6 +33,7 @@ impl Cell {
                     Target::Handler { route },
                     record,
                     Some(crate::cell::HttpDispatch {
+                        dispatch_permit,
                         response: stream,
                         upload: Some(upload),
                     }),
@@ -127,6 +129,7 @@ impl Dispatcher for Cell {
         };
         let source =
             crate::bindings::request_body::RequestBodyScope::new(body, upload.can_have_body);
-        self.run_http_exchange(target, upload.request, source).await
+        self.run_http_exchange(target, upload.request, upload.dispatch_permit, source)
+            .await
     }
 }

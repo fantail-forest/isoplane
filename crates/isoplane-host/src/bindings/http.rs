@@ -110,7 +110,11 @@ impl CellBindings {
                 .and_then(|_| owner.transport.lock().clone())
         };
         if let Some(stream) = stream {
-            let write = stream.prepare(payload.to_vec());
+            let write =
+                match stream.prepare_guest_write(payload, self.ctx.limits.instance_memory_max) {
+                    Ok(write) => write,
+                    Err(error) => return self.settle_now(id, ResultRecord::Err(error)),
+                };
             let rt2 = rt.clone();
             let task = self.ctx.spawn(owner, &rt.reactor, async move {
                 let result = write.send().await.map(|count| count as u32);

@@ -262,7 +262,24 @@ impl ResponseTransport {
     }
 
     pub(crate) fn prepare(self: &Arc<Self>, bytes: Vec<u8>) -> PendingWrite {
-        PendingWrite::new(self.clone(), bytes)
+        PendingWrite::new(self.clone(), bytes, &mut self.state.lock())
+    }
+
+    pub(crate) fn prepare_guest_write(
+        self: &Arc<Self>,
+        payload: &[u8],
+        max_pending_bytes: u64,
+    ) -> Result<PendingWrite, FutureError> {
+        let mut state = self.state.lock();
+        let limit = usize::try_from(max_pending_bytes).unwrap_or(usize::MAX);
+        if payload.len() > limit.saturating_sub(state.pending_bytes) {
+            return Err(FutureError::BufferLimit);
+        }
+        Ok(PendingWrite::new(
+            self.clone(),
+            payload.to_vec(),
+            &mut state,
+        ))
     }
 
     pub(crate) fn record_buffers(&self, dispatch_id: u64) {
@@ -340,12 +357,9 @@ pub(crate) struct PendingWrite {
     completed: bool,
 }
 impl PendingWrite {
-    fn new(transport: Arc<ResponseTransport>, bytes: Vec<u8>) -> Self {
-        {
-            let mut state = transport.state.lock();
-            state.pending_bytes += bytes.len();
-            state.pending_peak_bytes = state.pending_peak_bytes.max(state.pending_bytes);
-        }
+    fn new(transport: Arc<ResponseTransport>, bytes: Vec<u8>, state: &mut State) -> Self {
+        state.pending_bytes += bytes.len();
+        state.pending_peak_bytes = state.pending_peak_bytes.max(state.pending_bytes);
         let ticket = transport.next_write.fetch_add(1, Ordering::Relaxed);
         Self {
             transport,
@@ -466,6 +480,23 @@ mod tests {
             })
             .expect("the fixture response must start");
         stream
+    }
+
+    #[tokio::test]
+    async fn streamed_writes_reuse_the_pending_byte_budget_after_acknowledgement() {
+        let stream = stream(8);
+        let initial = stream.prepare(vec![1; 3]);
+        assert!(matches!(
+            stream.prepare_guest_write(&[2; 2], 4),
+            Err(FutureError::BufferLimit)
+        ));
+        let next = stream.prepare_guest_write(&[3], 4).unwrap();
+        assert_eq!(initial.send().await, Ok(3));
+        assert_eq!(next.send().await, Ok(1));
+        assert_eq!(
+            stream.prepare_guest_write(&[4; 4], 4).unwrap().send().await,
+            Ok(4)
+        );
     }
 
     #[tokio::test]

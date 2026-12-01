@@ -378,9 +378,13 @@ async fn proxy_shutdown_drops_a_blocked_response_body_before_returning() {
         polled: CancellationToken::new(),
         dropped: CancellationToken::new(),
     });
+    let routes = standard_routes();
+    let mut news = quotes_target("v1", CodeTier::Fast);
+    news.app = "news".into();
+    routes.insert(news, &["news.example".into()]).unwrap();
     let mut rig = start_with_dispatcher(
         cell,
-        standard_routes(),
+        routes,
         ShedConfig {
             max_in_flight: 1,
             max_queued: 0,
@@ -411,7 +415,7 @@ async fn proxy_shutdown_drops_a_blocked_response_body_before_returning() {
     .expect("overload refusal must not wait for the first response body");
     assert_eq!(
         refused.status, 503,
-        "a streaming response retains its admission slot"
+        "an undelivered response retains its application delivery slot"
     );
     assert_eq!(refused.header("retry-after"), Some("1"));
     assert_eq!(
@@ -429,8 +433,15 @@ async fn proxy_shutdown_drops_a_blocked_response_body_before_returning() {
                 .dispatches_tier_optimized
                 .load(std::sync::atomic::Ordering::Relaxed),
         1,
-        "the refused request never reaches route selection"
+        "the refused request never reaches dispatch"
     );
+    let other = tokio::time::timeout(
+        Duration::from_secs(10),
+        get(rig.addr, "news.example", "/", &[]),
+    )
+    .await
+    .expect("a completed producer with pending delivery must leave dispatch available");
+    assert_eq!(other.status, 200);
     rig.shutdown().await;
     assert!(
         dispatcher.dropped.is_cancelled(),

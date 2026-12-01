@@ -353,6 +353,7 @@ async fn managed_request_failures_leave_other_requests_and_instance_state_intact
                             tier: CodeTier::Fast,
                         },
                         HttpUpload {
+                            dispatch_permit: Box::new(()),
                             request: request(path),
                             body: Box::new(EmptyUpload),
                             can_have_body: false,
@@ -789,6 +790,7 @@ async fn upload(
         .dispatch_http_upload(
             &target,
             HttpUpload {
+                dispatch_permit: Box::new(()),
                 request,
                 body,
                 can_have_body: true,

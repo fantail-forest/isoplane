@@ -153,6 +153,7 @@ impl Cell {
             rec,
             timeout,
             stream.map(|response| super::HttpDispatch {
+                dispatch_permit: Box::new(()),
                 response,
                 upload: None,
             }),
@@ -212,11 +213,14 @@ impl Cell {
         responder: Responder,
     ) -> crate::Result<()> {
         let http = resources.map(|DispatchResources::Http(http)| http);
+        let completion = self.completion_owner(module, &rec)?;
         let (stream, upload) = match http {
-            Some(http) => (Some(http.response), http.upload),
+            Some(http) => {
+                completion.hold_dispatch_permit(http.dispatch_permit);
+                (Some(http.response), http.upload)
+            }
             None => (None, None),
         };
-        let completion = self.completion_owner(module, &rec)?;
         let route = target.route();
         let now = crate::now_ms();
         let key = BreakerKey {

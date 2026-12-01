@@ -1,17 +1,19 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::collections::HashMap;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Instant;
 
+use parking_lot::Mutex;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::metrics::ProxyMetrics;
 
+/// Node-wide request budgets. Each application can use half of each budget, rounded up.
 #[derive(Debug, Clone, Copy)]
 pub struct ShedConfig {
+    /// Concurrent guest dispatches. Up to twice this many responses may be delivering.
     pub max_in_flight: usize,
-    /// Requests that may wait for an in-flight permit at once. While that many
-    /// are waiting, the proxy answers the next arrival 503. Waiting has no
-    /// timeout: a queued request stays pending until a permit frees.
+    /// Requests waiting for dispatch admission. A full queue sheds new waiters.
     pub max_queued: usize,
 }
 
@@ -24,75 +26,114 @@ impl Default for ShedConfig {
     }
 }
 
-pub enum Admit {
-    /// Held for the dispatch; dropping it frees the slot.
-    Granted { _permit: OwnedSemaphorePermit },
-    /// Refused at the edge: answer 503 with `Retry-After`.
-    Shed,
+struct Budget {
+    dispatch: Arc<Semaphore>,
+    queue: Semaphore,
+    delivery: Arc<Semaphore>,
 }
 
+impl Budget {
+    fn new(dispatch: usize, queue: usize, delivery: usize) -> Self {
+        Self {
+            dispatch: Arc::new(Semaphore::new(dispatch)),
+            queue: Semaphore::new(queue),
+            delivery: Arc::new(Semaphore::new(delivery)),
+        }
+    }
+}
+
+/// Joint node and application admission for routed requests.
 pub struct AdmissionControl {
-    sem: Arc<Semaphore>,
-    queued: AtomicUsize,
+    node: Budget,
+    apps: Mutex<HashMap<String, Arc<Budget>>>,
     cfg: ShedConfig,
     metrics: Arc<ProxyMetrics>,
 }
 
-struct QueueReservation<'a>(&'a AtomicUsize);
+pub(crate) struct Admission {
+    pub(crate) dispatch: Permits,
+    pub(crate) delivery: Permits,
+}
 
-impl Drop for QueueReservation<'_> {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::AcqRel);
-    }
+pub(crate) struct Permits {
+    _app: OwnedSemaphorePermit,
+    _node: OwnedSemaphorePermit,
+    _budget: Arc<Budget>,
 }
 
 impl AdmissionControl {
+    /// Creates the dispatch and delivery budgets used by one proxy.
     pub fn new(cfg: ShedConfig, metrics: Arc<ProxyMetrics>) -> Self {
-        AdmissionControl {
-            sem: Arc::new(Semaphore::new(cfg.max_in_flight)),
-            queued: AtomicUsize::new(0),
+        // Allow a draining response alongside each active dispatch.
+        let deliveries = cfg
+            .max_in_flight
+            .saturating_mul(2)
+            .min(Semaphore::MAX_PERMITS);
+        Self {
+            node: Budget::new(cfg.max_in_flight, cfg.max_queued, deliveries),
+            apps: Mutex::new(HashMap::new()),
             cfg,
             metrics,
         }
     }
 
-    #[cfg(test)]
-    fn in_flight(&self) -> usize {
-        self.cfg.max_in_flight - self.sem.available_permits()
-    }
-
-    #[cfg(test)]
-    fn queued(&self) -> usize {
-        self.queued.load(Ordering::Relaxed)
-    }
-
-    pub async fn admit(&self) -> Admit {
-        if let Ok(p) = self.sem.clone().try_acquire_owned() {
-            return Admit::Granted { _permit: p };
+    fn application(&self, app: &str) -> Arc<Budget> {
+        let mut apps = self.apps.lock();
+        if let Some(budget) = apps.get(app) {
+            return budget.clone();
         }
-        // Reserve the queue slot before awaiting, so the depth check counts
-        // waiters rather than lagging behind them.
-        let depth = self.queued.fetch_add(1, Ordering::AcqRel) + 1;
-        let reservation = QueueReservation(&self.queued);
-        if depth > self.cfg.max_queued {
+        if apps.len() == apps.capacity() {
+            apps.retain(|_, entry| Arc::strong_count(entry) > 1);
+        }
+        let budget = Arc::new(Budget::new(
+            self.cfg.max_in_flight.div_ceil(2),
+            self.cfg.max_queued.div_ceil(2),
+            self.cfg.max_in_flight,
+        ));
+        apps.insert(app.to_owned(), budget.clone());
+        budget
+    }
+
+    async fn reserve(&self, app: &str) -> Option<Admission> {
+        let budget = self.application(app);
+        let fast = || {
+            Some((
+                budget.dispatch.clone().try_acquire_owned().ok()?,
+                self.node.dispatch.clone().try_acquire_owned().ok()?,
+            ))
+        };
+        let (app_dispatch, node_dispatch) = match fast() {
+            Some(slots) => slots,
+            None => {
+                let _app_queue = budget.queue.try_acquire().ok()?;
+                let _node_queue = self.node.queue.try_acquire().ok()?;
+                let started = Instant::now();
+                let app = budget.dispatch.clone().acquire_owned().await.ok()?;
+                let node = self.node.dispatch.clone().acquire_owned().await.ok()?;
+                self.metrics.admission_wait.record(started.elapsed());
+                (app, node)
+            }
+        };
+        Some(Admission {
+            delivery: Permits {
+                _app: budget.delivery.clone().try_acquire_owned().ok()?,
+                _node: self.node.delivery.clone().try_acquire_owned().ok()?,
+                _budget: budget.clone(),
+            },
+            dispatch: Permits {
+                _app: app_dispatch,
+                _node: node_dispatch,
+                _budget: budget,
+            },
+        })
+    }
+
+    pub(crate) async fn admit(&self, app: &str) -> Option<Admission> {
+        let admission = self.reserve(app).await;
+        if admission.is_none() {
             self.metrics.requests_shed.fetch_add(1, Ordering::Relaxed);
-            return Admit::Shed;
         }
-        let t0 = Instant::now();
-        let acquired = self.sem.clone().acquire_owned().await;
-        drop(reservation);
-        match acquired {
-            Ok(permit) => {
-                self.metrics.admission_wait.record(t0.elapsed());
-                Admit::Granted { _permit: permit }
-            }
-            // Nothing closes the semaphore; if it were closed, refusing is
-            // the only answer that does not overcommit the cells.
-            Err(_) => {
-                self.metrics.requests_shed.fetch_add(1, Ordering::Relaxed);
-                Admit::Shed
-            }
-        }
+        admission
     }
 }
 
@@ -101,150 +142,28 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn grants_up_to_the_in_flight_cap_without_queueing() {
+    async fn application_waiters_leave_room_for_another_application_and_cancel_cleanly() {
         let ac = AdmissionControl::new(
             ShedConfig {
-                max_in_flight: 3,
-                max_queued: 1,
-            },
-            Arc::new(ProxyMetrics::new()),
-        );
-        let mut held = Vec::new();
-        for _ in 0..3 {
-            match ac.admit().await {
-                Admit::Granted { _permit } => held.push(_permit),
-                Admit::Shed => panic!("a request within the in-flight cap must be granted"),
-            }
-        }
-        assert_eq!(ac.queued(), 0, "nothing queued while slots were free");
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn sheds_once_the_queue_is_deeper_than_configured() {
-        let metrics = Arc::new(ProxyMetrics::new());
-        let ac = Arc::new(AdmissionControl::new(
-            ShedConfig {
-                max_in_flight: 1,
+                max_in_flight: 2,
                 max_queued: 2,
             },
-            metrics.clone(),
-        ));
-
-        let held = match ac.admit().await {
-            Admit::Granted { _permit } => _permit,
-            Admit::Shed => panic!("the first admit must be granted"),
-        };
-
-        let waiters: Vec<_> = (0..2)
-            .map(|_| {
-                let ac = ac.clone();
-                tokio::spawn(async move { matches!(ac.admit().await, Admit::Granted { .. }) })
-            })
-            .collect();
-
-        while ac.queued() < 2 {
-            tokio::task::yield_now().await;
-        }
-
-        assert!(
-            matches!(ac.admit().await, Admit::Shed),
-            "a caller beyond the queue depth is refused at the edge"
-        );
-        assert_eq!(
-            metrics.requests_shed.load(Ordering::Relaxed),
-            1,
-            "the shed is counted"
-        );
-
-        drop(held);
-        for w in waiters {
-            assert!(
-                w.await.expect("waiter task"),
-                "a queued caller is granted once the slot frees"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn cancelling_a_queued_waiter_releases_admission_for_its_replacement() {
-        let metrics = Arc::new(ProxyMetrics::new());
-        let ac = AdmissionControl::new(
-            ShedConfig {
-                max_in_flight: 1,
-                max_queued: 1,
-            },
-            metrics.clone(),
-        );
-        let held = ac.admit().await;
-        assert!(
-            matches!(&held, Admit::Granted { .. }),
-            "the first caller must hold the only in-flight slot"
-        );
-        let mut abandoned = Box::pin(ac.admit());
-        assert!(
-            futures::poll!(&mut abandoned).is_pending(),
-            "the held permit must block the queued caller"
-        );
-        assert_eq!(
-            ac.queued(),
-            1,
-            "the blocked caller must own one queue reservation"
-        );
-        drop(abandoned);
-        assert_eq!(
-            ac.queued(),
-            0,
-            "canceling a blocked caller must release its queue reservation"
-        );
-        assert_eq!(
-            ac.in_flight(),
-            1,
-            "canceling a waiter must not release another caller's permit"
-        );
-        let mut replacement = Box::pin(ac.admit());
-        assert!(
-            futures::poll!(&mut replacement).is_pending(),
-            "a replacement must queue rather than be shed by abandoned ownership"
-        );
-        drop(held);
-        assert!(
-            matches!(
-                futures::poll!(&mut replacement),
-                std::task::Poll::Ready(Admit::Granted { .. })
-            ),
-            "the replacement must acquire the released permit"
-        );
-        assert_eq!(
-            ac.queued(),
-            0,
-            "a granted caller must release its queue reservation once"
-        );
-        assert_eq!(
-            metrics.requests_shed.load(Ordering::Relaxed),
-            0,
-            "canceled waiters must not cause false overload shedding"
-        );
-    }
-
-    #[tokio::test]
-    async fn releasing_a_permit_lets_the_queue_drain() {
-        let ac = Arc::new(AdmissionControl::new(
-            ShedConfig {
-                max_in_flight: 1,
-                max_queued: 8,
-            },
             Arc::new(ProxyMetrics::new()),
-        ));
-        let p = match ac.admit().await {
-            Admit::Granted { _permit } => _permit,
-            Admit::Shed => panic!("the first admit must be granted"),
-        };
-        assert_eq!(ac.in_flight(), 1, "the permit is counted in flight");
-        drop(p);
-        assert_eq!(ac.in_flight(), 0, "dropping the permit frees the slot");
-        assert!(
-            matches!(ac.admit().await, Admit::Granted { .. }),
-            "the freed slot is granted again"
         );
+        let first = ac.admit("a").await.unwrap();
+        let mut queued = Box::pin(ac.admit("a"));
+        assert!(futures::poll!(&mut queued).is_pending());
+        assert!(ac.admit("a").await.is_none());
+        let second = ac.admit("b").await.unwrap();
+        let mut other = Box::pin(ac.admit("c"));
+        assert!(futures::poll!(&mut other).is_pending());
+        assert!(ac.admit("d").await.is_none());
+        drop(queued);
+        let mut replacement = Box::pin(ac.admit("a"));
+        assert!(futures::poll!(&mut replacement).is_pending());
+        drop(second);
+        let _third = other.await.unwrap();
+        drop(first);
+        assert!(replacement.await.is_some());
     }
 }

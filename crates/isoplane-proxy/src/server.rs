@@ -16,7 +16,7 @@ use tracing::Instrument;
 use crate::metrics::ProxyMetrics;
 use crate::response::host_response;
 use crate::routes::RouteResolver;
-use crate::shed::{AdmissionControl, Admit, ShedConfig};
+use crate::shed::{AdmissionControl, ShedConfig};
 
 pub type Body = UnsyncBoxBody<Bytes, anyhow::Error>;
 
@@ -135,28 +135,13 @@ impl Proxy {
             .map(|body| crate::response::hold_until_body_end(body.boxed_unsync(), measurement)))
     }
 
-    async fn route_and_dispatch(self: &Arc<Self>, req: Request<Incoming>) -> Response<Body> {
+    async fn route_and_dispatch(self: &Arc<Self>, mut req: Request<Incoming>) -> Response<Body> {
         let host = match req.headers().get(hyper::header::HOST) {
             Some(host) => host.to_str().ok(),
             None => req.uri().host(),
         }
         .unwrap_or_default();
-        let path = req.uri().path().to_string();
-
-        // Before route resolution: an overloaded node should spend as little
-        // as possible on a request it is about to refuse.
-        let permit = match self.admission.admit().await {
-            Admit::Granted { _permit } => _permit,
-            Admit::Shed => {
-                tracing::Span::current().record("refusal", "overloaded");
-                return host_response(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    &[(RETRY_AFTER, HeaderValue::from_static("1"))],
-                );
-            }
-        };
-
-        let Some(target) = self.routes.resolve(host, &path) else {
+        let Some(target) = self.routes.resolve(host, req.uri().path()) else {
             tracing::Span::current().record("refusal", "no_route");
             self.metrics.requests_404.fetch_add(1, Relaxed);
             return host_response(StatusCode::NOT_FOUND, &[]);
@@ -165,9 +150,18 @@ impl Proxy {
         span.record("app", &target.app);
         span.record("version", &target.version);
         span.record("tier", tracing::field::debug(target.tier));
+        let Some(admission) = self.admission.admit(&target.app).await else {
+            span.record("refusal", "overloaded");
+            return host_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                &[(RETRY_AFTER, HeaderValue::from_static("1"))],
+            );
+        };
         self.metrics.note_tier(target.tier);
 
-        let response = self.dispatch_http(req, &target).await;
-        response.map(|body| crate::response::hold_until_body_end(body, (permit, target)))
+        let delivery =
+            crate::listener::Delivery::new(req.extensions_mut().remove(), admission.delivery);
+        let response = self.dispatch_http(req, &target, admission.dispatch).await;
+        response.map(|body| crate::response::hold_until_body_end(body, (delivery, target)))
     }
 }
