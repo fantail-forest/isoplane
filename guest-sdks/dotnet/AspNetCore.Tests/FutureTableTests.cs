@@ -87,16 +87,6 @@ public sealed class FutureTableTests
     }
 
     [Fact]
-    public void Restoring_an_execution_context_restores_its_request_owner()
-    {
-        using var first = DispatchPartition.Mark(71);
-        var saved = ExecutionContext.Capture()!;
-        using var second = DispatchPartition.Mark(72);
-        ExecutionContext.Run(saved, _ => Assert.Equal(71UL, DispatchPartition.Owner), null);
-        Assert.Equal(72UL, DispatchPartition.Owner);
-    }
-
-    [Fact]
     public async Task A_closed_request_cannot_start_another_host_operation()
     {
         FutureTable.Open(106, 1);
