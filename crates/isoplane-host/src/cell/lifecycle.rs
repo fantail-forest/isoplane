@@ -306,9 +306,14 @@ impl Cell {
     }
 
     #[cfg(test)]
-    pub(super) fn run_wake(self: &Arc<Self>, slot: Arc<Slot>) {
-        let _execution = slot.lock_execution();
-        self.visit_wake(&slot);
+    pub(super) fn run_queued_wake(self: &Arc<Self>, slot: &Slot) {
+        assert_eq!(self.queue.depth(), 1, "expected one queued notification");
+        let Job::Wake(wake) = self.queue.pop(0).expect("queued notification") else {
+            panic!("expected wake");
+        };
+        assert_eq!(wake.slot.id, slot.id);
+        self.run_reserved_wake(wake);
+        self.queue.job_done(0);
     }
 
     fn visit_wake(self: &Arc<Self>, slot: &Arc<Slot>) {
@@ -1394,16 +1399,6 @@ mod tests {
         );
     }
 
-    /// Runs the one wake queued for `slot`.
-    fn run_the_queued_wake(cell: &Arc<Cell>, slot: &Arc<Slot>) {
-        assert_eq!(cell.queue.depth(), 1, "the queued starts share one wake");
-        let Job::Wake(wake) = cell.queue.pop(0).expect("a wake is queued") else {
-            panic!("wake expected")
-        };
-        assert_eq!(wake.slot.id, slot.id, "the wake is the instance's");
-        cell.run_reserved_wake(wake);
-    }
-
     /// Asserts that nothing of an ended instance remains in the cell or its
     /// pool.
     fn assert_instance_fully_released(cell: &Arc<Cell>, module: &ModuleId, slot: &Arc<Slot>) {
@@ -1474,7 +1469,7 @@ mod tests {
             "the refused park is counted once"
         );
         assert_instance_fully_released(&cell, &module, &slot);
-        run_the_queued_wake(&cell, &slot);
+        cell.run_queued_wake(&slot);
         assert_instance_fully_released(&cell, &module, &slot);
         cell.shutdown();
         let mut outcomes: Vec<_> = events
@@ -1534,7 +1529,7 @@ mod tests {
                 (did, response)
             })
         };
-        run_the_queued_wake(&cell, &slot);
+        cell.run_queued_wake(&slot);
         for (did, response) in &answers {
             assert_refused_for_a_discarded_instance(response, *did);
         }
@@ -1808,7 +1803,7 @@ mod tests {
         }
         assert!(!slot.has_memory_for_join());
         drop(execution);
-        cell.run_wake(slot.clone());
+        cell.run_queued_wake(&slot);
         assert_eq!(
             cell.active_dispatch_ids(slot.id),
             vec![1],
@@ -2078,7 +2073,7 @@ mod tests {
             assert!(cell.start_grace(slot.id, 2, tokio::time::Instant::now()));
             slot.ctx.background.requested.store(true, Ordering::Release);
         }
-        cell.run_wake(slot.clone());
+        cell.queue_wake(slot.clone());
         assert_eq!(
             ignoring
                 .recv_timeout(Duration::from_secs(10))

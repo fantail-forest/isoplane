@@ -573,15 +573,23 @@ pub(super) mod cell_tests {
             "capture must not complete a parked dispatch"
         );
         clock.store(900, Ordering::Relaxed);
-        cell.futures()
-            .complete(future, isoplane_abi::result::ResultRecord::Ok(vec![]));
+        let execution = slot.lock_execution();
+        let start = std::sync::Barrier::new(4);
         std::thread::scope(|scope| {
-            for _ in 0..4 {
-                let cell = cell.clone();
-                let slot = slot.clone();
-                scope.spawn(move || cell.run_wake(slot));
+            scope.spawn(|| {
+                start.wait();
+                cell.complete_future(future, isoplane_abi::result::ResultRecord::Ok(vec![]));
+            });
+            for _ in 0..3 {
+                scope.spawn(|| {
+                    start.wait();
+                    cell.rt.wake.signal(slot.id);
+                });
             }
         });
+        assert_eq!(cell.queue.depth(), 0, "the busy owner holds the wake");
+        drop(execution);
+        cell.run_queued_wake(&slot);
         let result = response
             .recv_timeout(Duration::from_secs(10))
             .expect("the restored dispatch must answer");
@@ -630,9 +638,8 @@ pub(super) mod cell_tests {
         });
         let (slot, response, future) = hibernated_dispatch(&cell, events.app());
         slot.ctx.snapshot.lock().take();
-        cell.futures()
-            .complete(future, isoplane_abi::result::ResultRecord::Ok(vec![]));
-        cell.run_wake(slot.clone());
+        cell.complete_future(future, isoplane_abi::result::ResultRecord::Ok(vec![]));
+        cell.run_queued_wake(&slot);
         let result = response
             .recv_timeout(Duration::from_secs(10))
             .expect("a failed restoration must answer its caller");
@@ -1020,7 +1027,7 @@ pub(super) mod cell_tests {
         cell.starts.upsert(slot.id, |starts| {
             starts.push_back((Instant::now() - Duration::from_millis(5), start))
         });
-        cell.run_wake(joined);
+        cell.queue_wake(joined);
         let joined = answer
             .recv_timeout(Duration::from_secs(10))
             .expect("the joined dispatch must be answered");
