@@ -5,9 +5,7 @@ use bytes::Bytes;
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
-use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
-use hyper_util::rt::TokioIo;
 use tokio::net::TcpListener;
 
 use crate::node::Node;
@@ -46,45 +44,21 @@ pub async fn serve_until(
     let _stop = shutdown.clone().drop_guard();
     let local = listener.local_addr()?;
     tracing::info!(addr = %local, "admin/metrics listening");
-    let result = loop {
-        let accepted = tokio::select! {
-            biased;
-            () = shutdown.cancelled() => break Ok(()),
-            accepted = listener.accept() => accepted,
-        };
-        let (stream, _) = match accepted {
-            Ok(accepted) => accepted,
-            Err(error) => break Err(error.into()),
-        };
-        connections.spawn(serve_connection(node.clone(), stream, shutdown.clone()));
-    };
-    drop(listener);
-    shutdown.cancel();
+    let limits = node.cfg.admin.limits;
+    isoplane_proxy::listener::serve_http(
+        listener,
+        limits,
+        shutdown.clone(),
+        connections.clone(),
+        move |request, _| {
+            let node = node.clone();
+            async move { Ok::<_, Infallible>(handle(node, request).await) }
+        },
+    )
+    .await;
     connections.close();
     connections.wait().await;
-    result
-}
-
-async fn serve_connection<S>(
-    node: Arc<Node>,
-    stream: S,
-    shutdown: tokio_util::sync::CancellationToken,
-) where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
-{
-    let io = TokioIo::new(stream);
-    let svc = service_fn(move |request| {
-        let node = node.clone();
-        async move { Ok::<_, Infallible>(handle(node, request).await) }
-    });
-    let connection = hyper::server::conn::http1::Builder::new().serve_connection(io, svc);
-    tokio::select! {
-        biased;
-        () = shutdown.cancelled() => {},
-        result = connection => if let Err(error) = result {
-            tracing::debug!(error = %error, "admin connection closed");
-        },
-    }
+    Ok(())
 }
 
 async fn handle(node: Arc<Node>, request: Request<Incoming>) -> Response<AdminBody> {

@@ -83,6 +83,7 @@ impl CellBindings {
             crate::futures::retained_entry_limit(
                 self.ctx.guest_resources.native_handles,
                 self.ctx.limits.pending_futures_per_dispatch,
+                self.ctx.requests_per_instance,
             ),
         );
         let allocated = if rearmable {

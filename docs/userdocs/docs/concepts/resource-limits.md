@@ -31,9 +31,10 @@ To see how your application behaves under smaller limits, see
 
 ## Instances and requests
 
-Each application can have at most 16 instances active, and each instance can
+By default, each application can have at most 16 instances active, and each instance can
 process up to eight requests at once, allowing for up to 128 requests to be
-processed concurrently per application at any given time. A request goes to an
+processed concurrently per application. The operator can adjust the application’s
+`instances_per_application` and the host’s `requests_per_instance`. A request goes to an
 instance with a free slot, and we start another instance when none has one. An
 instance that is finishing cancelled requests, or draining after a new build,
 still counts. A streaming response holds its slot until the body is complete.

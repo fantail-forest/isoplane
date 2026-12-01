@@ -129,4 +129,5 @@ pub fn mono_ns() -> Option<u64> {
 }
 
 /// Maximum simultaneous request dispatches sharing one instance.
-pub(crate) const DISPATCHES_PER_INSTANCE: usize = 8;
+pub(crate) const DEFAULT_REQUESTS_PER_INSTANCE: std::num::NonZeroU16 =
+    std::num::NonZeroU16::new(8).expect("8 is positive");

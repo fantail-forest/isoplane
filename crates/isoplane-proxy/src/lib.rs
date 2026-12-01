@@ -2,6 +2,7 @@
 
 mod dispatch;
 mod headers;
+pub mod listener;
 pub mod metrics;
 mod request;
 pub mod request_trace;

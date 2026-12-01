@@ -56,6 +56,8 @@ use wake::CellWake;
 pub struct CellConfig {
     #[serde(skip)]
     pub name: String,
+    /// Maximum concurrent HTTP request dispatches sharing one guest instance.
+    pub requests_per_instance: std::num::NonZeroU16,
     /// The bound on concurrently Hot dispatches.
     pub exec_threads: usize,
     /// Async workers serving guest I/O and wake sources.
@@ -94,6 +96,7 @@ impl Default for CellConfig {
         let threads = crate::threads::ThreadAllocation::production();
         Self {
             name: "cell-0".into(),
+            requests_per_instance: crate::DEFAULT_REQUESTS_PER_INSTANCE,
             exec_threads: threads.execution,
             reactor_threads: threads.reactor,
             queue_depth_per_worker: 64,

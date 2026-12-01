@@ -82,12 +82,14 @@ async fn run() -> anyhow::Result<()> {
                 cfg.otlp_traces_endpoint = Some(endpoint);
             }
             cfg.validate()?;
-            if args.print_config {
-                println!("{}", toml::to_string_pretty(&cfg)?);
-                return Ok(());
-            }
-            if args.check {
-                println!("ok: static host configuration");
+            if args.print_config || args.check {
+                let capacity = cfg.ingress_capacity(getrlimit(Resource::Nofile).maximum)?;
+                if args.print_config {
+                    println!("# Public HTTP capacity at the hard open-file limit: {capacity}");
+                    println!("{}", toml::to_string_pretty(&cfg)?);
+                } else {
+                    println!("ok: static host configuration");
+                }
                 return Ok(());
             }
             let logging_cfg = cfg.clone();
@@ -122,6 +124,7 @@ async fn termination() -> std::io::Result<()> {
 
 async fn run_node(cfg: NodeConfig) -> anyhow::Result<()> {
     raise_and_log_open_file_limit();
+    cfg.ingress_capacity(getrlimit(Resource::Nofile).current)?;
     let proxy = tokio::net::TcpListener::bind(cfg.proxy.listen)
         .await
         .with_context(|| format!("binding application listener {}", cfg.proxy.listen))?;

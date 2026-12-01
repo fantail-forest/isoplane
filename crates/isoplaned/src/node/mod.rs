@@ -4,7 +4,7 @@ pub mod deploy;
 use crate::admin::NodeAdmin;
 use crate::config::NodeConfig;
 
-use isoplane_proxy::{LocalRouteTable, Proxy, ProxyMetrics, ShedConfig};
+use isoplane_proxy::{LocalRouteTable, Proxy, ProxyMetrics};
 use std::sync::Arc;
 
 /// One measured preparation stage.
@@ -33,6 +33,7 @@ pub struct Node {
     /// The sandbox execution pool.
     pub execution: Arc<crate::execution::NodeCells>,
     retirements: tokio_util::task::TaskTracker,
+    ingress: crate::config::IngressCapacity,
     startup: parking_lot::Mutex<Option<std::fs::File>>,
     control: parking_lot::Mutex<Option<std::os::unix::net::UnixListener>>,
     _daemon: std::fs::File,
@@ -50,6 +51,9 @@ impl Node {
         destinations: Arc<dyn isoplane_host::egress::DestinationPolicy>,
     ) -> anyhow::Result<Arc<Self>> {
         cfg.validate()?;
+        let ingress = cfg.ingress_capacity(
+            rustix::process::getrlimit(rustix::process::Resource::Nofile).current,
+        )?;
         let store = crate::installed::InstalledApplications::open(&cfg.data_dir)?;
         let startup = store.deployment()?;
         let daemon = store.daemon()?;
@@ -67,15 +71,13 @@ impl Node {
             routes.clone(),
             cells.clone(),
             metrics.clone(),
-            ShedConfig {
-                max_in_flight: cfg.proxy.max_in_flight,
-                max_queued: cfg.proxy.max_queued,
-            },
+            ingress.requests,
         );
         let admin = Arc::new(crate::execution::CellMetrics::new(cells.clone()));
         let reclamation = crate::reclamation::Coordinator::new(&cells, cfg.host.hibernate);
         let node = Arc::new(Self {
             cfg,
+            ingress,
             routes,
             proxy,
             admin,
@@ -143,8 +145,13 @@ impl Node {
             .ok_or_else(|| anyhow::anyhow!("node is already serving"))?;
         let control = tokio::net::UnixListener::from_std(control)?;
         drop(self.startup.lock().take());
+        tracing::info!(capacity = %self.ingress, "public HTTP admission");
         tokio::try_join!(
-            self.proxy.clone().serve(listener),
+            self.proxy.clone().serve(
+                listener,
+                self.ingress.listener,
+                self.cfg.proxy.body_idle_secs
+            ),
             self.clone().serve_activations(control)
         )?;
         Ok(())

@@ -62,7 +62,11 @@ impl PreparationIo {
         };
         runtime.futures.set_entry_limit(
             config.owner.instance(),
-            crate::futures::retained_entry_limit(config.native_handles, config.pending_futures),
+            crate::futures::retained_entry_limit(
+                config.native_handles,
+                config.pending_futures,
+                crate::DEFAULT_REQUESTS_PER_INSTANCE,
+            ),
         );
         Self {
             resources: Mutex::new(Resources::new(ResourceLimits {

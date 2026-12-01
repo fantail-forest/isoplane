@@ -456,3 +456,30 @@ async fn proxy_shutdown_drops_a_blocked_response_body_before_returning() {
         );
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn an_upload_that_stops_sending_releases_the_connection() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    let mut rig = start(
+        Arc::new(FakeCell::new()),
+        standard_routes(),
+        ShedConfig::default(),
+    )
+    .await;
+    let mut client = TcpStream::connect(rig.addr).await.unwrap();
+    client.write_all(b"POST / HTTP/1.1\r\nHost: quotes.isoplane.dev\r\nContent-Length: 10\r\nExpect: 100-continue\r\n\r\n").await.unwrap();
+    let mut accepted = [0; b"HTTP/1.1 100 Continue\r\n\r\n".len()];
+    client.read_exact(&mut accepted).await.unwrap();
+    assert_eq!(&accepted, b"HTTP/1.1 100 Continue\r\n\r\n");
+    let body_idle_secs = isoplane_proxy::server::default_body_idle_secs();
+    tokio::time::advance(Duration::from_secs(u64::from(body_idle_secs.get()) + 1)).await;
+    let mut response = Vec::new();
+    tokio::time::timeout(Duration::from_secs(1), client.read_to_end(&mut response))
+        .await
+        .expect("stalled upload must close")
+        .unwrap();
+    assert_eq!(rig.cell.http_dispatches(), 0);
+    rig.shutdown().await;
+}
