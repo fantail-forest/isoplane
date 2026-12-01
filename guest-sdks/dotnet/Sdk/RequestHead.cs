@@ -87,9 +87,12 @@ public class RequestHead
     /// </remarks>
     public CancellationToken Aborted { get; }
 
+    internal ulong DispatchId { get; }
+
     internal RequestHead(DispatchRecord record)
     {
-        Aborted = Isoplane.Runtime.GuestDispatch.Current?.Aborted ?? CancellationToken.None;
+        DispatchId = record.DispatchId;
+        Aborted = Isoplane.Runtime.GuestDispatch.CancellationFor(record.DispatchId);
         Method = record.Method;
         Url = record.Url;
         Path = record.Path;

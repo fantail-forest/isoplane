@@ -1,3 +1,4 @@
+use isoplane_test_support::WAT_DISPATCH_ID;
 mod common;
 
 use std::mem::size_of;
@@ -142,15 +143,16 @@ fn repeating_a_small_response_write_cannot_exceed_the_effective_application_buff
     let (cell, module) = rig(
         &format!(
             r#"(module
-        (import "isoplane" "resp_new" (func $new (param i32 i32) (result i32)))
+        (import "isoplane" "resp_new" (func $new (param i32 i32 i64) (result i32)))
         (import "isoplane" "resp_write" (func $write (param i32 i32 i32) (result i64)))
         (import "isoplane" "resp_finish" (func $finish (param i32)))
+        {WAT_DISPATCH_ID}
         (memory (export "memory") 1 1)
         (data (i32.const 1024) "{encoded}")
         (func (export "isoplane_alloc") (param i32 i32) (result i32) (i32.const 4096))
         (func (export "isoplane_handle") (param i32 i32) (result i64)
             (local $response i32) (local $n i32)
-            (local.set $response (call $new (i32.const 1024) (i32.const {head_len})))
+            (local.set $response (call $new (i32.const 1024) (i32.const {head_len}) (call $dispatch_id (local.get 0))))
             (loop $again
                 (drop (call $write (local.get $response) (i32.const 8192) (i32.const 4096)))
                 (local.set $n (i32.add (local.get $n) (i32.const 1)))
@@ -186,14 +188,15 @@ fn repeated_response_heads_exhaust_the_configured_handle_count() {
     let (cell, module) = rig(
         &format!(
             r#"(module
-        (import "isoplane" "resp_new" (func $new (param i32 i32) (result i32)))
+        (import "isoplane" "resp_new" (func $new (param i32 i32 i64) (result i32)))
+        {WAT_DISPATCH_ID}
         (memory (export "memory") 1 1)
         (data (i32.const 1024) "{encoded}")
         (func (export "isoplane_alloc") (param i32 i32) (result i32) (i32.const 4096))
         (func (export "isoplane_handle") (param i32 i32) (result i64)
-            (drop (call $new (i32.const 1024) (i32.const {head_len})))
-            (drop (call $new (i32.const 1024) (i32.const {head_len})))
-            (drop (call $new (i32.const 1024) (i32.const {head_len})))
+            (drop (call $new (i32.const 1024) (i32.const {head_len}) (call $dispatch_id (local.get 0))))
+            (drop (call $new (i32.const 1024) (i32.const {head_len}) (call $dispatch_id (local.get 0))))
+            (drop (call $new (i32.const 1024) (i32.const {head_len}) (call $dispatch_id (local.get 0))))
             (i64.const 0))
         (func (export "isoplane_wake") (param i64 i32 i32) (result i64) (i64.const 0)))"#,
             head_len = head.len()

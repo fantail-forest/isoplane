@@ -1,3 +1,4 @@
+use isoplane_test_support::WAT_DISPATCH_ID;
 use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
@@ -357,14 +358,15 @@ fn guest_module(body: &str, message: Option<&str>) -> Vec<u8> {
         )
     });
     wat::parse_str(format!(r#"(module
-        (import "isoplane" "resp_new" (func $response (param i32 i32) (result i32)))
+        (import "isoplane" "resp_new" (func $response (param i32 i32 i64) (result i32)))
         {log}
+        {WAT_DISPATCH_ID}
         (memory (export "memory") 2 2)
         (data (i32.const 4096) "{escaped}")
         (func (export "isoplane_alloc") (param i32 i32) (result i32) (i32.const 16384))
         (func (export "isoplane_handle") (param i32 i32) (result i64)
             {emit}
-            (i64.shl (i64.extend_i32_u (call $response (i32.const 4096) (i32.const {}))) (i64.const 32)))
+            (i64.shl (i64.extend_i32_u (call $response (i32.const 4096) (i32.const {}) (call $dispatch_id (local.get 0)))) (i64.const 32)))
         (func (export "isoplane_wake") (param i64 i32 i32) (result i64) (i64.const 0)))"#, bytes.len())).unwrap()
 }
 

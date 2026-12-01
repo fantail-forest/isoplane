@@ -50,6 +50,19 @@ fn define(l: &mut Linker<StoreState>, def: &'static ImportDef) -> Result<()> {
         ([I64], [I64]) => {
             wrap!(|c, a: i64| -> i64 { Ok(invoke(&mut c, def, &[a as u64])? as i64) })
         }
+        ([I64], [I32]) => {
+            wrap!(|c, dispatch: i64| -> i32 { Ok(invoke(&mut c, def, &[dispatch as u64])? as i32) })
+        }
+        ([I32, I64], [I64]) => wrap!(|c, size: i32, dispatch: i64| -> i64 {
+            Ok(invoke(&mut c, def, &[size as u32 as u64, dispatch as u64])? as i64)
+        }),
+        ([I32, I32, I64], [I32]) => wrap!(|c, ptr: i32, len: i32, dispatch: i64| -> i32 {
+            Ok(invoke(
+                &mut c,
+                def,
+                &[ptr as u32 as u64, len as u32 as u64, dispatch as u64],
+            )? as i32)
+        }),
         ([I32, I32], []) => wrap!(|c, a: i32, b: i32| -> () {
             invoke(&mut c, def, &[a as u32 as u64, b as u32 as u64]).map(|_| ())
         }),

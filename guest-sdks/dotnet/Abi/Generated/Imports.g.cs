@@ -22,6 +22,10 @@ internal static unsafe partial class H
     internal static extern int RuntimeConfigGet(byte* ptr, int len);
 
     [WasmImportLinkage]
+    [DllImport("isoplane", EntryPoint = "native_io_dispatch")]
+    internal static extern void NativeIoDispatch(long a0);
+
+    [WasmImportLinkage]
     [DllImport("isoplane", EntryPoint = "dispatch_ready")]
     internal static extern long DispatchReady(long a0);
 
@@ -35,15 +39,15 @@ internal static unsafe partial class H
 
     [WasmImportLinkage]
     [DllImport("isoplane", EntryPoint = "req_body_read")]
-    internal static extern long ReqBodyRead(int a0);
+    internal static extern long ReqBodyRead(int a0, long a1);
 
     [WasmImportLinkage]
     [DllImport("isoplane", EntryPoint = "req_body_can_have_body")]
-    internal static extern int ReqBodyCanHaveBody();
+    internal static extern int ReqBodyCanHaveBody(long a0);
 
     [WasmImportLinkage]
     [DllImport("isoplane", EntryPoint = "resp_new")]
-    internal static extern int RespNew(byte* ptr, int len);
+    internal static extern int RespNew(byte* ptr, int len, long a2);
 
     [WasmImportLinkage]
     [DllImport("isoplane", EntryPoint = "resp_write")]

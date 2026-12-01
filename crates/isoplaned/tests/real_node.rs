@@ -1,3 +1,4 @@
+use isoplane_test_support::WAT_DISPATCH_ID;
 mod common;
 #[path = "real_node/egress.rs"]
 mod egress;
@@ -23,9 +24,10 @@ fn guest_with_functions(head: &ResponseHead, functions: &str, before_response: &
     let src = format!(
         r#"
 (module
-  (import "isoplane" "resp_new" (func $resp_new (param i32 i32) (result i32)))
+  (import "isoplane" "resp_new" (func $resp_new (param i32 i32 i64) (result i32)))
   {functions}
-  (memory (export "memory") 2 2)
+  {WAT_DISPATCH_ID}
+        (memory (export "memory") 2 2)
   (data (i32.const 4096) "{escaped}")
   (global $bump (export "g_bump") (mut i32) (i32.const 16384))
 
@@ -43,7 +45,7 @@ fn guest_with_functions(head: &ResponseHead, functions: &str, before_response: &
   (func (export "isoplane_handle") (param $ptr i32) (param $len i32) (result i64)
     {before_response}
     (i64.shl
-      (i64.extend_i32_u (call $resp_new (i32.const 4096) (i32.const {len})))
+      (i64.extend_i32_u (call $resp_new (i32.const 4096) (i32.const {len}) (call $dispatch_id (local.get 0))))
       (i64.const 32)))
 
   (func (export "isoplane_wake") (param $future i64) (param $ptr i32) (param $len i32) (result i64)

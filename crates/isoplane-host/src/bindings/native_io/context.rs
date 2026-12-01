@@ -49,6 +49,7 @@ pub(crate) trait Context {
 
 impl Context for CellBindings {
     fn runtime(&self) -> Option<Runtime> {
+        let owner = self.native_dispatch()?;
         self.rt().map(|runtime| Runtime {
             egress: runtime.services.egress.clone(),
             futures: runtime.futures.clone(),
@@ -56,7 +57,7 @@ impl Context for CellBindings {
             metrics: runtime.metrics.clone(),
             wake: runtime.wake.clone(),
             reactor: runtime.reactor.clone(),
-            usage: self.ctx.reactor_usage(),
+            usage: self.ctx.reactor_usage_for(&owner),
         })
     }
     fn tenant(&self) -> &str {

@@ -1073,6 +1073,11 @@ async fn a_request_that_unblocks_another_on_its_instance_leaves_it_to_resume_in_
         (200, b"resumed".as_slice(), opened.instance),
         "step 3: the waiting request must resume on the same instance: {resumed:?}"
     );
+    assert!(resumed
+        .headers
+        .iter()
+        .any(|(name, value)| name == "x-route" && value == "/gate/wait"));
+    assert!(!opened.headers.iter().any(|(name, _)| name == "x-route"));
     let resumed_in: Vec<u64> = cell
         .slot(opened.instance)
         .expect("step 4: the instance stays resident")
@@ -1087,6 +1092,40 @@ async fn a_request_that_unblocks_another_on_its_instance_leaves_it_to_resume_in_
         vec![resumed.dispatch_id],
         "step 4: the waiting request's continuation must run in its own dispatch's slice, not the one that opened the gate"
     );
+    cell.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn streaming_responses_use_the_captured_or_scheduled_request_owner() {
+    let module = isoplane_host::ModuleId::new("alpha", "v1");
+    let cell = serving_cell(
+        &alpha_initialized_by("StartHeartbeatAsync"),
+        &module,
+        300_000,
+    );
+    for path in ["/stream/no-flow", "/stream/heartbeat"] {
+        let response = cell
+            .dispatch(
+                &module,
+                isoplane_host::cell::Target::Handler { route: path.into() },
+                alpha_request(&cell, &module, path),
+                std::time::Duration::from_secs(60),
+            )
+            .await
+            .expect("the request must finish");
+        assert_eq!(
+            (response.status, response.body.as_slice()),
+            (201, b"ready".as_slice()),
+            "{path}"
+        );
+        assert!(
+            response
+                .headers
+                .iter()
+                .any(|(name, value)| name == "x-route" && value == path),
+            "{path}"
+        );
+    }
     cell.shutdown();
 }
 

@@ -47,8 +47,7 @@ fn sequential_dispatches_are_counted_and_pay_for_one_activation() {
     r.cell.register_module("acme", act, manifest("m")).unwrap();
     let mut acquired = Vec::new();
     for i in 0..5 {
-        let mut rec = http(&r.cell, &module, "/");
-        rec.dispatch_id = i;
+        let rec = http(&r.cell, &module, "/");
         let result = r
             .cell
             .dispatch_blocking(&module, Target::Handler { route: "/".into() }, rec, T)

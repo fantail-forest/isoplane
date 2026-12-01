@@ -39,8 +39,8 @@ public sealed class Response
     internal Response(ushort status, IReadOnlyList<KeyValuePair<string, string>> headers, ResponseStream stream)
         : this(status, Array.Empty<byte>(), headers) => this.stream = stream;
 
-    internal int Finish() => stream is null
-        ? new ResponseHandle(Status, Headers, Body, streaming: false).Finish()
+    internal int Finish(ulong owner) => stream is null
+        ? new ResponseHandle(owner, Status, Headers, Body, streaming: false).Finish()
         : stream.Finish();
 
     /// <summary>
@@ -82,7 +82,7 @@ public sealed class Response
     /// }
     /// </code>
     /// </example>
-    public static ResponseStream Stream(ushort status, IReadOnlyList<KeyValuePair<string, string>> headers) => new(status, headers);
+    public static ResponseStream Stream(ushort status, IReadOnlyList<KeyValuePair<string, string>> headers) => new(DispatchPartition.Owner, status, headers);
 
     internal ushort Status { get; }
     internal byte[] Body { get; }

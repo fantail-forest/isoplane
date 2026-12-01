@@ -82,7 +82,13 @@ impl Response {
             Inner::Handle(h) => h,
             Inner::Head(head) => {
                 let buf = postcard::to_allocvec(&head).expect("postcard encode");
-                unsafe { abi::resp_new(buf.as_ptr() as i32, buf.len() as i32) as u32 }
+                unsafe {
+                    abi::resp_new(
+                        buf.as_ptr() as i32,
+                        buf.len() as i32,
+                        crate::rt::current_dispatch() as i64,
+                    ) as u32
+                }
             }
         }
     }
@@ -102,7 +108,13 @@ impl ResponseStream {
             streaming: true,
         };
         let buf = postcard::to_allocvec(&head).expect("postcard encode");
-        let handle = unsafe { abi::resp_new(buf.as_ptr() as i32, buf.len() as i32) as u32 };
+        let handle = unsafe {
+            abi::resp_new(
+                buf.as_ptr() as i32,
+                buf.len() as i32,
+                crate::rt::current_dispatch() as i64,
+            ) as u32
+        };
         ResponseStream { handle }
     }
     pub fn handle(&self) -> u32 {

@@ -84,12 +84,13 @@ pub struct InstanceCtx {
     pub(super) clock_ms: AtomicU64,
     /// The dispatches in progress on this instance.
     dispatches: Mutex<HashMap<u64, Arc<DispatchState>>>,
-    /// The dispatch the current or most recent slice runs; the imports a
-    /// slice calls act on it.
+    /// The dispatch the current or most recent slice runs.
     current: Mutex<Arc<DispatchState>>,
     /// Current outside any dispatch: during initialization and host-initiated
     /// slices such as the pre-capture GC hint.
     no_dispatch: Arc<DispatchState>,
+    /// Native work retains the instance allowance between scheduled background slices.
+    pub(super) background_io: Arc<DispatchState>,
 
     /// A trap the vtable owes the guest but cannot raise from an import call
     /// that returns an `i64`; the cell converts it after the slice returns.
@@ -212,7 +213,11 @@ impl InstanceCtx {
     ) -> Self {
         let no_dispatch = DispatchState::new(0);
         let background = Arc::new(crate::background::Background::new(instance, rt.as_deref()));
+        let background_io = DispatchState::new(crate::futures::INSTANCE_WORK);
+        let observer: Arc<dyn crate::reactor_accounting::Observer> = background.clone();
+        background_io.reactor_attribution.set(Some(&observer));
         Self {
+            background_io,
             background,
             admission: Mutex::new(None),
             snapshot: Mutex::new(None),
@@ -248,8 +253,7 @@ impl InstanceCtx {
         }
     }
 
-    /// Freezes the coarse clock for one slice of `dispatch`, which the slice's
-    /// imports then act on; a slice of a dispatch the instance has not seen
+    /// Freezes the coarse clock for one slice of `dispatch`. A slice of a dispatch the instance has not seen
     /// begins it, and dispatch 0 is outside any dispatch. Monotonic per
     /// instance, so a host clock stepping backwards is not visible inside the
     /// sandbox.
@@ -272,6 +276,14 @@ impl InstanceCtx {
         dispatches.insert(dispatch, state.clone());
         self.dispatch_generation.fetch_add(1, Ordering::AcqRel);
         state
+    }
+
+    /// Enters a bodyless HTTP request in a harness that selects slices directly.
+    #[cfg(feature = "test-util")]
+    pub fn begin_bodyless_http_slice(&self, now_ms: u64, dispatch: u64) {
+        self.begin_slice(now_ms, dispatch);
+        *self.current().request_body.lock() =
+            Some(super::request_body::RequestBodyScope::new(None, false));
     }
 
     /// Starts a new dispatch and makes it current.
@@ -326,25 +338,23 @@ impl InstanceCtx {
         self.current.lock().clone()
     }
 
-    pub(crate) fn reactor_usage(&self) -> crate::reactor_accounting::TaskUsage {
+    pub(super) fn reactor_usage_for(
+        &self,
+        owner: &DispatchState,
+    ) -> crate::reactor_accounting::TaskUsage {
         crate::reactor_accounting::TaskUsage::new(
             self.meters.clone(),
-            self.current().reactor_attribution.clone(),
+            owner.reactor_attribution.clone(),
         )
     }
 
-    pub(crate) fn spawn(
+    pub(super) fn spawn(
         &self,
+        owner: &DispatchState,
         reactor: &tokio::runtime::Handle,
         future: impl std::future::Future<Output = ()> + Send + 'static,
     ) -> tokio::task::JoinHandle<()> {
-        reactor.spawn(self.reactor_usage().measure(future))
-    }
-
-    /// Whether the current dispatch is cancelled as the guest sees it: as it
-    /// stood when the guest's current slice began.
-    pub fn is_cancelled(&self) -> bool {
-        self.current().cancellation().observed()
+        reactor.spawn(self.reactor_usage_for(owner).measure(future))
     }
 
     pub(crate) fn dispatch_generation(&self) -> DispatchGeneration {

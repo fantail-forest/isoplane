@@ -65,15 +65,18 @@ internal static class FutureTable
     }
 
     /// <summary>
-    /// Starts a host operation for the current dispatch: now if the dispatch has
+    /// Starts a host operation for its owning dispatch: now if the dispatch has
     /// room for it, otherwise once an earlier one completes. <paramref name="import"/>
     /// calls the import and returns its future id.
     /// </summary>
-    internal static HostOperation Start(Func<long> import)
+    internal static HostOperation Start(ulong id, Func<long> import)
     {
-        ulong id = GuestDispatch.Current?.Id ?? InstanceLane;
-        var lane = LaneOf(id);
         var operation = new HostOperation(import, id);
+        if (!Lanes.TryGetValue(id, out var lane))
+        {
+            operation.Settle(new ResultRecord { Kind = ResultKind.Err, Err = FutureError.Cancelled });
+            return operation;
+        }
         lane.Waiting.Enqueue(operation);
         Admit(lane);
         return operation;
@@ -113,17 +116,6 @@ internal static class FutureTable
 
     /// <summary>The operations the host holds for a dispatch.</summary>
     internal static int Owned(ulong dispatch) => Lanes.TryGetValue(dispatch, out var lane) ? lane.Pending : 0;
-
-    private static Lane LaneOf(ulong id)
-    {
-        if (Lanes.TryGetValue(id, out var lane)) return lane;
-        // Work outside any dispatch before one has run: nothing has told the
-        // instance its cap, and nothing has handed it work either, so the
-        // host's own refusal is the only gate.
-        lane = new Lane(int.MaxValue);
-        Lanes[id] = lane;
-        return lane;
-    }
 
     /// <summary>Starts waiting operations, in order, while the lane has room.</summary>
     private static void Admit(Lane lane)

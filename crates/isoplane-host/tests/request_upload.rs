@@ -1,3 +1,4 @@
+use isoplane_test_support::WAT_DISPATCH_ID;
 mod common;
 
 use isoplane_abi::dispatch::HttpRequest;
@@ -45,11 +46,12 @@ fn request_body_reads_reject_zero_and_negative_sizes_through_the_real_import() {
             .collect();
         let wasm = wat::parse_str(format!(
             r#"(module
-          (import "isoplane" "req_body_read" (func $read (param i32) (result i64)))
-          (memory (export "memory") 2 2)
+          (import "isoplane" "req_body_read" (func $read (param i32 i64) (result i64)))
+          {WAT_DISPATCH_ID}
+        (memory (export "memory") 2 2)
           (func (export "isoplane_alloc") (param i32 i32) (result i32) (i32.const 4096))
           (func (export "isoplane_handle") (param i32 i32) (result i64)
-            (drop (call $read (i32.const {max_bytes}))) (i64.const 1))
+            (drop (call $read (i32.const {max_bytes}) (call $dispatch_id (local.get 0)))) (i64.const 1))
           (func (export "isoplane_wake") (param i64) (param $ptr i32) (param i32) (result i64)
             {checks}
             (i64.const 0))
@@ -113,13 +115,14 @@ fn response_cell(imports: &str, before_response: &str) -> Arc<isoplane_host::Cel
     let encoded = isoplane_test_support::wat_bytes(&head);
     let wasm = wat::parse_str(format!(r#"(module
         {imports}
-        (import "isoplane" "resp_new" (func $response (param i32 i32) (result i32)))
+        (import "isoplane" "resp_new" (func $response (param i32 i32 i64) (result i32)))
+        {WAT_DISPATCH_ID}
         (memory (export "memory") 2 2)
         (data (i32.const 1024) "{encoded}")
         (func (export "isoplane_alloc") (param i32 i32) (result i32) (i32.const 4096))
         (func (export "isoplane_handle") (param $ptr i32) (param $len i32) (result i64)
             {before_response}
-            (i64.shl (i64.extend_i32_u (call $response (i32.const 1024) (i32.const {}))) (i64.const 32)))
+            (i64.shl (i64.extend_i32_u (call $response (i32.const 1024) (i32.const {}) (call $dispatch_id (local.get 0)))) (i64.const 32)))
         (func (export "isoplane_wake") (param i64 i32 i32) (result i64) unreachable)
     )"#, head.len())).expect("early response fixture");
     let engine = Arc::new(
@@ -217,9 +220,9 @@ async fn a_metadata_only_guest_distinguishes_unknown_length_empty_uploads_from_b
     use isoplane_abi::host::{CodeTier, Dispatcher, HttpUpload, RouteTarget};
     for can_have_body in [true, false] {
         let cell = response_cell(
-            r#"(import "isoplane" "req_body_can_have_body" (func $has_body (result i32)))"#,
+            r#"(import "isoplane" "req_body_can_have_body" (func $has_body (param i64) (result i32)))"#,
             &format!(
-                "(if (i32.ne (call $has_body) (i32.const {})) (then unreachable))",
+                "(if (i32.ne (call $has_body (call $dispatch_id (local.get 0))) (i32.const {})) (then unreachable))",
                 u8::from(can_have_body)
             ),
         );

@@ -172,14 +172,24 @@ pub struct FakeInstance {
 impl FakeInstance {
     /// One slice, bracketed by the binding hooks the engine calls around every
     /// entry, so what the guest observes is fixed for it as the engine fixes it.
-    fn slice(&mut self, budget: OccupancyBudget, rec: Option<&DispatchRecord>) -> DispatchOutcome {
+    fn slice(
+        &mut self,
+        budget: OccupancyBudget,
+        dispatch: u64,
+        rec: Option<&DispatchRecord>,
+    ) -> DispatchOutcome {
         self.bindings.begin_slice();
-        let outcome = self.run(budget, rec);
+        let outcome = self.run(budget, dispatch, rec);
         self.bindings.end_slice();
         outcome
     }
 
-    fn run(&mut self, budget: OccupancyBudget, rec: Option<&DispatchRecord>) -> DispatchOutcome {
+    fn run(
+        &mut self,
+        budget: OccupancyBudget,
+        dispatch: u64,
+        rec: Option<&DispatchRecord>,
+    ) -> DispatchOutcome {
         self.stack_empty = false;
         let interval = OccupancyInterval::start();
         let wall = std::time::Instant::now();
@@ -219,7 +229,7 @@ impl FakeInstance {
                     },
                     streaming: self.behaviour.response_streaming,
                 };
-                let h = self.respond(head);
+                let h = self.respond(dispatch, head);
                 PollStatus::Done { response: h }
             }
             Step::Park { imports } => {
@@ -303,24 +313,30 @@ impl FakeInstance {
                         scalars: [scalar, 0, 0],
                     });
                 }
-                let h = self.respond(isoplane_abi::dispatch::ResponseHead {
-                    status: 200,
-                    headers: vec![],
-                    body: b"responded".to_vec(),
-                    streaming: false,
-                });
+                let h = self.respond(
+                    dispatch,
+                    isoplane_abi::dispatch::ResponseHead {
+                        status: 200,
+                        headers: vec![],
+                        body: b"responded".to_vec(),
+                        streaming: false,
+                    },
+                );
                 PollStatus::Done { response: h }
             }
             Step::EchoRecord => {
                 let body = rec
                     .map(|r| postcard::to_allocvec(r).unwrap_or_default())
                     .unwrap_or_default();
-                let h = self.respond(isoplane_abi::dispatch::ResponseHead {
-                    status: 200,
-                    headers: vec![],
-                    body,
-                    streaming: false,
-                });
+                let h = self.respond(
+                    dispatch,
+                    isoplane_abi::dispatch::ResponseHead {
+                        status: 200,
+                        headers: vec![],
+                        body,
+                        streaming: false,
+                    },
+                );
                 PollStatus::Done { response: h }
             }
             Step::Hold { entered, release } => {
@@ -336,12 +352,15 @@ impl FakeInstance {
                         panic!("test did not release held worker")
                     }
                 }
-                let response = self.respond(isoplane_abi::dispatch::ResponseHead {
-                    status: 200,
-                    headers: vec![],
-                    body: vec![],
-                    streaming: false,
-                });
+                let response = self.respond(
+                    dispatch,
+                    isoplane_abi::dispatch::ResponseHead {
+                        status: 200,
+                        headers: vec![],
+                        body: vec![],
+                        streaming: false,
+                    },
+                );
                 PollStatus::Done { response }
             }
             Step::HardKill | Step::BudgetExit { .. } => {
@@ -422,12 +441,12 @@ impl FakeInstance {
     }
 
     /// `resp_new` then `resp_finish` through the vtable, returning the handle.
-    fn respond(&mut self, head: isoplane_abi::dispatch::ResponseHead) -> u32 {
+    fn respond(&mut self, dispatch: u64, head: isoplane_abi::dispatch::ResponseHead) -> u32 {
         let payload = enc(&head);
         let h = self.bindings.call_sync(ImportCall {
             import: "resp_new",
             payload: &payload,
-            scalars: [0; 3],
+            scalars: [dispatch, 0, 0],
         });
         self.bindings.call_sync(ImportCall {
             import: "resp_finish",
@@ -458,11 +477,11 @@ fn fake_payload_for(name: &'static str) -> Vec<u8> {
 
 impl InstanceOps for FakeInstance {
     fn dispatch(&mut self, rec: &DispatchRecord, budget: OccupancyBudget) -> DispatchOutcome {
-        self.slice(budget, Some(rec))
+        self.slice(budget, rec.dispatch_id, Some(rec))
     }
     fn wake(
         &mut self,
-        _dispatch: u64,
+        dispatch: u64,
         future: u64,
         res: &ResultRecord,
         budget: OccupancyBudget,
@@ -471,7 +490,7 @@ impl InstanceOps for FakeInstance {
             future,
             result: res.clone(),
         });
-        self.slice(budget, None)
+        self.slice(budget, dispatch, None)
     }
     fn gc_hint(&mut self, _pressure: u8) -> DispatchOutcome {
         // Zeroes the upper half, enough for the delta size to respond.

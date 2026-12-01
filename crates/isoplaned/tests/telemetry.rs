@@ -1,3 +1,4 @@
+use isoplane_test_support::WAT_DISPATCH_ID;
 #[path = "common/runtime_inventory.rs"]
 mod runtime_inventory;
 
@@ -84,15 +85,16 @@ async fn an_actual_http_guest_completion_crosses_the_otlp_boundary() {
     .unwrap();
     let encoded = isoplane_test_support::wat_bytes(&head);
     let guest = wat::parse_str(format!(r#"(module
-        (import "isoplane" "resp_new" (func $response (param i32 i32) (result i32)))
+        (import "isoplane" "resp_new" (func $response (param i32 i32 i64) (result i32)))
         (import "isoplane" "clock_deadline_in" (func $timer (param i64) (result i64)))
+        {WAT_DISPATCH_ID}
         (memory (export "memory") 2 2)
         (data (i32.const 1024) "{encoded}")
         (func (export "isoplane_alloc") (param i32 i32) (result i32) (i32.const 4096))
         (func (export "isoplane_handle") (param i32 i32) (result i64)
             (drop (call $timer (i64.const 0))) (i64.const 1))
         (func (export "isoplane_wake") (param i64 i32 i32) (result i64)
-            (i64.shl (i64.extend_i32_u (call $response (i32.const 1024) (i32.const {}))) (i64.const 32)))
+            (i64.shl (i64.extend_i32_u (call $response (i32.const 1024) (i32.const {}) (call $dispatch_id (local.get 1)))) (i64.const 32)))
         )"#, head.len())).unwrap();
     let manifest: AppManifest = toml::from_str("name = 'quotes'").unwrap();
     node.deploy_locally("quotes", "v1", "acme", manifest, &guest)

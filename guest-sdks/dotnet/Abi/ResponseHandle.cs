@@ -9,16 +9,18 @@ namespace Isoplane.Abi;
 internal sealed class ResponseHandle
 {
     private readonly int handle;
+    private readonly ulong owner;
     private bool finished;
 
-    internal ResponseHandle(ushort status, IReadOnlyList<KeyValuePair<string, string>> headers, byte[] body, bool streaming)
+    internal ResponseHandle(ulong owner, ushort status, IReadOnlyList<KeyValuePair<string, string>> headers, byte[] body, bool streaming)
     {
+        this.owner = owner;
         var writer = new PostcardWriter(body.Length + 64);
         ResponseHead.Encode(writer, status, headers, body, streaming);
         unsafe
         {
             fixed (byte* pointer = writer.Span)
-                handle = H.RespNew(pointer, writer.Span.Length);
+                handle = H.RespNew(pointer, writer.Span.Length, (long)owner);
         }
         if (handle <= 0) throw new InvalidOperationException("The host refused response creation; the dispatch may already have published response headers.");
     }
@@ -27,7 +29,7 @@ internal sealed class ResponseHandle
     {
         if (finished) throw new InvalidOperationException("The host response is already finished.");
         int response = handle;
-        var result = await FutureTable.Start(() =>
+        var result = await FutureTable.Start(owner, () =>
         {
             unsafe
             {

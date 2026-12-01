@@ -7,11 +7,11 @@ internal abstract class ResponseTransport
     internal abstract Response Complete();
 }
 
-internal sealed class HostResponseTransport : ResponseTransport
+internal sealed class HostResponseTransport(ulong owner) : ResponseTransport
 {
     private ResponseStream? stream;
     internal override void Start(ushort status, IReadOnlyList<KeyValuePair<string, string>> headers) =>
-        stream = Response.Stream(status, headers);
+        stream = new ResponseStream(owner, status, headers);
     internal override ValueTask WriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken) =>
         (stream ?? throw new InvalidOperationException("The response headers have not started.")).WriteAsync(bytes, cancellationToken);
     internal override Response Complete() =>

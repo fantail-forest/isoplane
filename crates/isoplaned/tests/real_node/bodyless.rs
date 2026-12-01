@@ -1,3 +1,4 @@
+use isoplane_test_support::WAT_DISPATCH_ID;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -18,13 +19,14 @@ fn guest(status: u16, after_headers: &str) -> Vec<u8> {
     let encoded = isoplane_test_support::wat_bytes(&head);
     wat::parse_str(format!(
         r#"(module
-        (import "isoplane" "resp_new" (func $response (param i32 i32) (result i32)))
+        (import "isoplane" "resp_new" (func $response (param i32 i32 i64) (result i32)))
         (import "isoplane" "clock_deadline_in" (func $timer (param i64) (result i64)))
+        {WAT_DISPATCH_ID}
         (memory (export "memory") 2 2)
         (data (i32.const 1024) "{encoded}")
         (func (export "isoplane_alloc") (param i32 i32) (result i32) (i32.const 4096))
         (func (export "isoplane_handle") (param i32 i32) (result i64)
-            (drop (call $response (i32.const 1024) (i32.const {})))
+            (drop (call $response (i32.const 1024) (i32.const {}) (call $dispatch_id (local.get 0))))
             {after_headers})
         (func (export "isoplane_wake") (param i64 i32 i32) (result i64) (i64.const 0))
     )"#,

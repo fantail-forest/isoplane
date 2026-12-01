@@ -1,4 +1,5 @@
 use crate::common::preparation::LocalDeployment;
+use isoplane_test_support::WAT_DISPATCH_ID;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -38,8 +39,9 @@ fn fetching_guest(destination: SocketAddr) -> Vec<u8> {
     wat::parse_str(format!(
         r#"(module
           (import "isoplane" "http_fetch" (func $fetch (param i32 i32) (result i64)))
-          (import "isoplane" "resp_new" (func $response (param i32 i32) (result i32)))
-          (memory (export "memory") 2 2)
+          (import "isoplane" "resp_new" (func $response (param i32 i32 i64) (result i32)))
+          {WAT_DISPATCH_ID}
+        (memory (export "memory") 2 2)
           (data (i32.const 1024) "{}")
           (data (i32.const 2048) "{}")
           (data (i32.const 3072) "{}")
@@ -57,8 +59,8 @@ fn fetching_guest(destination: SocketAddr) -> Vec<u8> {
           (func (export "isoplane_wake") (param i64) (param $wake i32) (param i32) (result i64)
             (i64.shl (i64.extend_i32_u
               (if (result i32) (i32.eq (i32.load8_u (call $result (local.get $wake))) (i32.const {ok_tag}))
-                (then (call $response (i32.const 2048) (i32.const {})))
-                (else (call $response (i32.const 3072) (i32.const {})))))
+                (then (call $response (i32.const 2048) (i32.const {}) (call $dispatch_id (local.get 1))))
+                (else (call $response (i32.const 3072) (i32.const {}) (call $dispatch_id (local.get 1))))))
               (i64.const 32))))"#,
         isoplane_test_support::wat_bytes(&request),
         isoplane_test_support::wat_bytes(&success),

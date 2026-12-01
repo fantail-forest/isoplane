@@ -158,9 +158,11 @@ async fn an_open_response_keeps_proxy_admission_until_body_completion() {
             clients.push(first_chunk(rig.proxy, &gate).await);
         }
         // The two open bodies hold both permits. One extra request can queue.
-        let echo = || common::get(rig.proxy, "quotes.isoplane.dev", "/echo");
-        let mut first = Box::pin(echo());
-        let mut second = Box::pin(echo());
+        // Admission precedes routing. An unknown host returns 404 as soon as
+        // it gets a permit, independently of guest instance availability.
+        let probe = || common::get(rig.proxy, "unrouted.invalid", "/");
+        let mut first = Box::pin(probe());
+        let mut second = Box::pin(probe());
         let (denied, queued) = tokio::select! {
             denied = &mut first => (denied, second),
             denied = &mut second => (denied, first),
@@ -178,11 +180,10 @@ async fn an_open_response_keeps_proxy_admission_until_body_completion() {
                 .await
                 .expect("response completion");
         }
-        assert_ne!(queued.await.status, StatusCode::SERVICE_UNAVAILABLE);
-        let admitted = common::get(rig.proxy, "quotes.isoplane.dev", "/echo").await;
-        assert_ne!(
-            admitted.status,
-            StatusCode::SERVICE_UNAVAILABLE,
+        assert_eq!(queued.await.status, StatusCode::NOT_FOUND);
+        assert_eq!(
+            probe().await.status,
+            StatusCode::NOT_FOUND,
             "body EOF must release proxy admission"
         );
     })
