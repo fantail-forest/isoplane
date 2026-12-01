@@ -51,6 +51,10 @@ data_dir = "state"
 # Put a TLS reverse proxy in front of this listener for public HTTPS.
 listen = "127.0.0.1:8080"
 
+# Optional request admission limits across all applications.
+# max_in_flight = 32
+# max_queued = 16
+
 # Optional wait for the next body frame while an application reads an upload.
 # body_idle_secs = 30
 
@@ -94,7 +98,11 @@ The diagnostics listener has its own socket budget. Set `[admin.limits]` to
 override its connection, header, or write limit. Size both connection budgets
 together and leave room under the daemon’s open-file limit for outbound sockets,
 templates, and other files. At capacity, new connections wait in the operating
-system’s listen backlog. The header deadline includes idle time between
+system’s listen backlog. Each HTTP/1 socket can carry one active request at a time.
+For the proxy to return HTTP 503 with `Retry-After` when its request queue fills,
+set `proxy.limits.max_connections` above `proxy.max_in_flight + proxy.max_queued`.
+Allow additional sockets for idle keep-alives and clients still sending headers.
+The header deadline includes idle time between
 requests. The upload deadline applies while an application waits for the next
 body frame. Diagnostics endpoints do not consume uploads. The write deadline
 applies while the socket cannot accept more response data.

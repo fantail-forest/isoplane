@@ -108,7 +108,7 @@ pub async fn serve_http<F, Fut, B, E>(
                 .acquire_owned()
                 .await
                 .expect("this listener owns the semaphore and never closes it");
-            let (stream, _) = retry_accept(|| listener.accept()).await;
+            let (stream, _) = retry_accept("HTTP", || listener.accept()).await;
             Admitted {
                 stream,
                 _slot: slot,
@@ -128,7 +128,9 @@ pub async fn serve_http<F, Fut, B, E>(
     }
 }
 
-async fn retry_accept<T, Fut: Future<Output = io::Result<T>>>(
+/// Retries failed accepts with bounded backoff. Dropping the future cancels the wait.
+pub async fn retry_accept<T, Fut: Future<Output = io::Result<T>>>(
+    listener: &'static str,
     mut accept: impl FnMut() -> Fut,
 ) -> T {
     let mut delay = Duration::from_millis(100);
@@ -136,7 +138,7 @@ async fn retry_accept<T, Fut: Future<Output = io::Result<T>>>(
         match accept().await {
             Ok(connection) => return connection,
             Err(error) => {
-                tracing::warn!(%error, ?delay, "HTTP accept failed; retrying");
+                tracing::warn!(listener, %error, ?delay, "accept failed; retrying");
                 tokio::time::sleep(delay).await;
                 delay = (delay * 2).min(Duration::from_secs(5));
             }

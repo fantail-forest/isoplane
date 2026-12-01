@@ -194,10 +194,10 @@ pub struct ProxyListen {
 }
 
 fn default_max_in_flight() -> usize {
-    256
+    32
 }
 fn default_max_queued() -> usize {
-    1024
+    16
 }
 
 impl Default for ProxyListen {

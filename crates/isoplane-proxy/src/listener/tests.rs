@@ -17,7 +17,7 @@ async fn reply(
 #[tokio::test(start_paused = true)]
 async fn an_accept_failure_backs_off_then_admits_the_next_connection() {
     let mut attempts = [Err(io::Error::other("accept failed")), Ok(42)].into_iter();
-    let accepting = retry_accept(|| std::future::ready(attempts.next().unwrap()));
+    let accepting = retry_accept("test", || std::future::ready(attempts.next().unwrap()));
     tokio::pin!(accepting);
     assert!(futures::poll!(&mut accepting).is_pending());
     assert_eq!(accepting.await, 42);
