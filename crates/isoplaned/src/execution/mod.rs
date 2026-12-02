@@ -64,8 +64,6 @@ pub struct NodeCells {
 
 /// What a real node keeps on disk.
 pub struct NodeStoragePaths {
-    /// Local pressure snapshot reservations.
-    pub snapshots: std::path::PathBuf,
     /// The private artifact store populated by this host's compiler.
     pub registry: std::path::PathBuf,
     /// Compiled templates, one `.meta` and `.cwasm` pair per
@@ -77,7 +75,6 @@ pub struct NodeStoragePaths {
 impl NodeStoragePaths {
     pub fn under(root: &Path) -> Self {
         NodeStoragePaths {
-            snapshots: root.join("snapshots"),
             registry: root.join("registry"),
             artifacts: root.join("artifacts"),
         }
@@ -108,7 +105,7 @@ impl NodeCells {
             #[cfg(feature = "rust-guests")]
             let services = services.with_inline_response_bytes(cfg.network.inline_response_bytes);
             let services = Arc::new(services);
-            cells.push(Cell::with_snapshot_storage(
+            cells.push(Cell::new(
                 CellConfig {
                     name: name.clone(),
 
@@ -116,9 +113,6 @@ impl NodeCells {
                     ..cfg.host.clone()
                 },
                 services,
-                Arc::new(isoplane_hibernate::snapshot::LocalSnapshotStorage::new(
-                    &paths.snapshots,
-                )?),
             )?);
         }
 

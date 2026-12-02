@@ -97,6 +97,18 @@ pub fn render(node: &str, proxy: &ProxyMetrics, snap: NodeSnapshot) -> String {
     let node_labels = [("node", node)];
     let mut families = vec![
         family(
+            "isoplane_activation_paused",
+            "New residency paused after safe memory eviction was exhausted",
+            proto::MetricType::GAUGE,
+            vec![gauge(&node_labels, f64::from(snap.activation_paused))],
+        ),
+        family(
+            "isoplane_memory_refusals_total",
+            "Requests refused by memory admission",
+            proto::MetricType::COUNTER,
+            vec![counter(&node_labels, snap.memory_refusals as f64)],
+        ),
+        family(
             "isoplane_dispatches_total",
             "Dispatches handled, by code tier",
             proto::MetricType::COUNTER,
@@ -267,6 +279,8 @@ mod tests {
     fn snap() -> NodeSnapshot {
         NodeSnapshot {
             dispatches_total: 12,
+            activation_paused: true,
+            memory_refusals: 9,
             occupancy_ms_total: 4.25,
             activation: Latency {
                 p50_us: 700,
@@ -310,6 +324,8 @@ mod tests {
         proxy.request_latency.record_us(3);
         let text = render("n1", &proxy, snapshot);
         for sample in [
+            "isoplane_activation_paused{node=\"n1\"} 1",
+            "isoplane_memory_refusals_total{node=\"n1\"} 9",
             "isoplane_activation_us_sum{node=\"n1\"} 5900",
             "isoplane_activation_us_count{node=\"n1\"} 4",
             "isoplane_wake_us_sum{node=\"n1\"} 57000",

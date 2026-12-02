@@ -4,6 +4,7 @@ impl Cell {
     /// The books for a guest that trapped or was killed inside the pre-capture
     /// gc hint, on the sweeper's thread with no dispatch to answer. No overage
     /// is claimed: the hint runs on a cap, not a budget the tenant bought.
+    #[cfg(any(test, feature = "test-util"))]
     pub(super) fn record_offpath_kill(
         &self,
         slot: &Arc<Slot>,

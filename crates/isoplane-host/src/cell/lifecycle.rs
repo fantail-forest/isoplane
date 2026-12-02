@@ -39,6 +39,9 @@ impl Cell {
                     self.start_shared(&slot, &entry, job);
                     return;
                 }
+                if e.is::<crate::admission::MemoryCapacityUnavailable>() {
+                    self.metrics.memory_refusals.fetch_add(1, Ordering::Relaxed);
+                }
                 let status = job.completion.acquisition_failed(&e);
                 job.completion.finish();
                 job.completion.answer(
@@ -48,7 +51,7 @@ impl Cell {
                         body: if crate::admission::instance_capacity_exhausted(&e) {
                             b"instance_capacity_unavailable".to_vec()
                         } else if status == 503 {
-                            b"snapshot_capacity_unavailable".to_vec()
+                            b"memory_capacity_unavailable".to_vec()
                         } else {
                             format!("{e:#}").into_bytes()
                         },
@@ -1422,14 +1425,15 @@ mod tests {
         let events = crate::test_events::Events::new("discarded-with-joins");
         let cell = cell(CellConfig {
             exec_threads: 0,
+            instances_per_application: 1,
             ..crate::fakes::cell_config("discarded-with-joins")
         });
         let (step, entered, release) = hold();
         let module = ModuleId::new(events.app(), "v1");
         // One instance at most, so the second join queues behind the first
         // rather than activating an instance of its own.
-        let mut manifest = manifest("discarded-with-joins");
-        manifest.resource_limits.instances_per_application = Some(1);
+        let manifest = manifest("discarded-with-joins");
+
         cell.register_module(
             "acme",
             Arc::new(FakeActivator::named(
@@ -1483,6 +1487,60 @@ mod tests {
             ["instance_discarded", "instance_discarded", "success"],
             "each dispatch completes exactly once"
         );
+    }
+
+    #[test]
+    fn pressure_returns_unstarted_joins_in_order_only_when_the_queue_can_hold_them() {
+        let cell = cell(CellConfig {
+            exec_threads: 0,
+            instances_per_application: 1,
+            queue_depth_per_worker: 2,
+            ..crate::fakes::cell_config("reclaim-starts")
+        });
+        let (step, entered, release) = hold();
+        let module = app(&cell, "reclaim-starts", FakeBehaviour::program([step]));
+        let (running, slot, first) = hold_the_last_slice(&cell, &module, 1, &entered);
+        let joined = [2, 3].map(|id| {
+            let (job, answer, _) = job(&cell, &module, id, None);
+            cell.run_dispatch(job);
+            answer
+        });
+        assert!(cell.reclamation_candidates().is_empty());
+        drop(release);
+        running.join().expect("the first request finishes");
+        assert_eq!(first.try_recv().unwrap().status, 200);
+        let candidate = cell
+            .reclamation_candidates()
+            .pop()
+            .expect("two unstarted joins");
+        let (extra, _, _) = job(&cell, &module, 4, None);
+        assert!(cell.queue.push_dispatch(Box::new(extra)).is_ok());
+        assert!(!cell.reclaim_candidate(candidate).unwrap());
+        assert_eq!(cell.starts.with(&slot.id, VecDeque::len), Some(2));
+        // Hold the queued wake while taking the extra dispatch out of the queue.
+        let wake = match cell.queue.pop(0) {
+            Some(Job::Wake(wake)) => Some(wake),
+            Some(Job::Dispatch(_)) => None,
+            None => panic!("expected work"),
+        };
+        if wake.is_some() {
+            assert!(matches!(cell.queue.pop(0), Some(Job::Dispatch(_))));
+        }
+        assert!(cell.reclaim_candidate(candidate).unwrap());
+        assert_eq!(slot.state(), LifecycleTier::Discarded);
+        drop(wake);
+        for (id, answer) in [2, 3].into_iter().zip(joined) {
+            let queued = loop {
+                match cell.queue.pop(0).unwrap() {
+                    Job::Dispatch(job) => break job,
+                    Job::Wake(wake) => cell.run_reserved_wake(wake),
+                }
+            };
+            assert_eq!(queued.rec.dispatch_id, id);
+            cell.run_dispatch(*queued);
+            assert_eq!(answer.try_recv().unwrap().status, 200);
+        }
+        cell.shutdown();
     }
 
     #[test]
@@ -1654,11 +1712,12 @@ mod tests {
         for limit in [1, 2] {
             let cell = cell(CellConfig {
                 exec_threads: 0,
+                instances_per_application: limit,
                 ..crate::fakes::cell_config("join-fallback")
             });
             let module = ModuleId::new("join-fallback", "v1");
-            let mut manifest = manifest("join-fallback");
-            manifest.resource_limits.instances_per_application = Some(limit);
+            let manifest = manifest("join-fallback");
+
             cell.register_module(
                 "tenant",
                 Arc::new(FakeActivator::named(

@@ -3,7 +3,6 @@
 fn main() {
     let limits = isoplane_abi::config::Limits::default();
     println!("| Resource | Local default |\n| --- | --- |");
-    println!("| Live instances | {} |", limits.instances_per_application);
     println!(
         "| Soft memory per instance | {} MiB ({} bytes) |",
         limits.instance_memory_max / (1 << 20),

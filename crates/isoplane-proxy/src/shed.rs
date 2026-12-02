@@ -8,7 +8,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::metrics::ProxyMetrics;
 
-/// Node-wide request budgets. Each application can use half of each budget, rounded up.
+/// Node-wide request budgets. Shared hosts allow each application half of each budget, rounded up.
 #[derive(Debug, Clone, Copy)]
 pub struct ShedConfig {
     /// Concurrent guest dispatches. Up to twice this many responses may be delivering.
@@ -42,10 +42,64 @@ impl Budget {
     }
 }
 
+struct ApplicationBudget {
+    dispatch: Arc<ApplicationLimit>,
+    queue: Arc<ApplicationLimit>,
+    delivery: Arc<ApplicationLimit>,
+}
+
+struct ApplicationLimit {
+    capacity: Semaphore,
+    borrowed: Mutex<usize>,
+}
+
+impl ApplicationLimit {
+    fn new(capacity: usize) -> Arc<Self> {
+        Arc::new(Self {
+            capacity: Semaphore::new(capacity),
+            borrowed: Mutex::new(0),
+        })
+    }
+
+    fn try_acquire(self: &Arc<Self>, can_borrow: bool) -> Option<ApplicationPermit> {
+        let mut borrowed = self.borrowed.lock();
+        if let Ok(permit) = self.capacity.try_acquire() {
+            permit.forget();
+        } else if can_borrow {
+            *borrowed += 1;
+        } else {
+            return None;
+        }
+        Some(ApplicationPermit(self.clone()))
+    }
+
+    async fn acquire(self: &Arc<Self>, can_borrow: bool) -> Option<ApplicationPermit> {
+        if can_borrow {
+            return self.try_acquire(true);
+        }
+        self.capacity.acquire().await.ok()?.forget();
+        Some(ApplicationPermit(self.clone()))
+    }
+}
+
+struct ApplicationPermit(Arc<ApplicationLimit>);
+
+impl Drop for ApplicationPermit {
+    fn drop(&mut self) {
+        // Any completion repays the outstanding loan before another request can spend it.
+        let mut borrowed = self.0.borrowed.lock();
+        if *borrowed > 0 {
+            *borrowed -= 1;
+        } else {
+            self.0.capacity.add_permits(1);
+        }
+    }
+}
+
 /// Joint node and application admission for routed requests.
 pub struct AdmissionControl {
     node: Budget,
-    apps: Mutex<HashMap<String, Arc<Budget>>>,
+    apps: Mutex<HashMap<String, Arc<ApplicationBudget>>>,
     cfg: ShedConfig,
     metrics: Arc<ProxyMetrics>,
 }
@@ -56,9 +110,9 @@ pub(crate) struct Admission {
 }
 
 pub(crate) struct Permits {
-    _app: OwnedSemaphorePermit,
+    _app: ApplicationPermit,
     _node: OwnedSemaphorePermit,
-    _budget: Arc<Budget>,
+    _budget: Arc<ApplicationBudget>,
 }
 
 impl AdmissionControl {
@@ -77,7 +131,7 @@ impl AdmissionControl {
         }
     }
 
-    fn application(&self, app: &str) -> Arc<Budget> {
+    fn application(&self, app: &str) -> Arc<ApplicationBudget> {
         let mut apps = self.apps.lock();
         if let Some(budget) = apps.get(app) {
             return budget.clone();
@@ -85,30 +139,30 @@ impl AdmissionControl {
         if apps.len() == apps.capacity() {
             apps.retain(|_, entry| Arc::strong_count(entry) > 1);
         }
-        let budget = Arc::new(Budget::new(
-            self.cfg.max_in_flight.div_ceil(2),
-            self.cfg.max_queued.div_ceil(2),
-            self.cfg.max_in_flight,
-        ));
+        let budget = Arc::new(ApplicationBudget {
+            dispatch: ApplicationLimit::new(self.cfg.max_in_flight.div_ceil(2)),
+            queue: ApplicationLimit::new(self.cfg.max_queued.div_ceil(2)),
+            delivery: ApplicationLimit::new(self.cfg.max_in_flight),
+        });
         apps.insert(app.to_owned(), budget.clone());
         budget
     }
 
-    async fn reserve(&self, app: &str) -> Option<Admission> {
+    async fn reserve(&self, app: &str, sole_application: bool) -> Option<Admission> {
         let budget = self.application(app);
         let fast = || {
             Some((
-                budget.dispatch.clone().try_acquire_owned().ok()?,
+                budget.dispatch.try_acquire(sole_application)?,
                 self.node.dispatch.clone().try_acquire_owned().ok()?,
             ))
         };
         let (app_dispatch, node_dispatch) = match fast() {
             Some(slots) => slots,
             None => {
-                let _app_queue = budget.queue.try_acquire().ok()?;
+                let _app_queue = budget.queue.try_acquire(sole_application)?;
                 let _node_queue = self.node.queue.try_acquire().ok()?;
                 let started = Instant::now();
-                let app = budget.dispatch.clone().acquire_owned().await.ok()?;
+                let app = budget.dispatch.acquire(sole_application).await?;
                 let node = self.node.dispatch.clone().acquire_owned().await.ok()?;
                 self.metrics.admission_wait.record(started.elapsed());
                 (app, node)
@@ -116,7 +170,7 @@ impl AdmissionControl {
         };
         Some(Admission {
             delivery: Permits {
-                _app: budget.delivery.clone().try_acquire_owned().ok()?,
+                _app: budget.delivery.try_acquire(sole_application)?,
                 _node: self.node.delivery.clone().try_acquire_owned().ok()?,
                 _budget: budget.clone(),
             },
@@ -128,8 +182,8 @@ impl AdmissionControl {
         })
     }
 
-    pub(crate) async fn admit(&self, app: &str) -> Option<Admission> {
-        let admission = self.reserve(app).await;
+    pub(crate) async fn admit(&self, app: &str, sole_application: bool) -> Option<Admission> {
+        let admission = self.reserve(app, sole_application).await;
         if admission.is_none() {
             self.metrics.requests_shed.fetch_add(1, Ordering::Relaxed);
         }
@@ -142,6 +196,51 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn a_single_application_can_borrow_all_dispatch_permits_until_a_peer_arrives() {
+        let ac = AdmissionControl::new(
+            ShedConfig {
+                max_in_flight: 2,
+                max_queued: 0,
+            },
+            Arc::new(ProxyMetrics::new()),
+        );
+        for borrowed_finishes_first in [false, true] {
+            let first = ac.admit("a", true).await.unwrap();
+            let borrowed = ac.admit("a", true).await.unwrap();
+            assert!(ac.admit("a", true).await.is_none());
+            let remaining = if borrowed_finishes_first {
+                drop(borrowed);
+                first
+            } else {
+                drop(first);
+                borrowed
+            };
+            assert!(ac.admit("a", false).await.is_none());
+            let _second_application = ac.admit("b", false).await.unwrap();
+            drop(remaining);
+        }
+    }
+
+    #[tokio::test]
+    async fn draining_deliveries_above_the_shared_allowance_repay_their_loan_on_any_flush() {
+        let ac = AdmissionControl::new(
+            ShedConfig {
+                max_in_flight: 1,
+                max_queued: 0,
+            },
+            Arc::new(ProxyMetrics::new()),
+        );
+        let first = ac.admit("a", true).await.unwrap();
+        drop(first.dispatch);
+        let second = ac.admit("a", true).await.unwrap();
+        drop(second.dispatch);
+        drop(first.delivery);
+        assert!(ac.admit("a", false).await.is_none());
+        let _peer = ac.admit("b", false).await.unwrap();
+        drop(second.delivery);
+    }
+
+    #[tokio::test]
     async fn application_waiters_leave_room_for_another_application_and_cancel_cleanly() {
         let ac = AdmissionControl::new(
             ShedConfig {
@@ -150,16 +249,16 @@ mod tests {
             },
             Arc::new(ProxyMetrics::new()),
         );
-        let first = ac.admit("a").await.unwrap();
-        let mut queued = Box::pin(ac.admit("a"));
+        let first = ac.admit("a", false).await.unwrap();
+        let mut queued = Box::pin(ac.admit("a", false));
         assert!(futures::poll!(&mut queued).is_pending());
-        assert!(ac.admit("a").await.is_none());
-        let second = ac.admit("b").await.unwrap();
-        let mut other = Box::pin(ac.admit("c"));
+        assert!(ac.admit("a", false).await.is_none());
+        let second = ac.admit("b", false).await.unwrap();
+        let mut other = Box::pin(ac.admit("c", false));
         assert!(futures::poll!(&mut other).is_pending());
-        assert!(ac.admit("d").await.is_none());
+        assert!(ac.admit("d", false).await.is_none());
         drop(queued);
-        let mut replacement = Box::pin(ac.admit("a"));
+        let mut replacement = Box::pin(ac.admit("a", false));
         assert!(futures::poll!(&mut replacement).is_pending());
         drop(second);
         let _third = other.await.unwrap();

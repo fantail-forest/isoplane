@@ -7,10 +7,6 @@ pub struct HibernateConfig {
     pub reclaim_below_percent: u8,
     /// Stop reclaiming when available memory reaches this percentage.
     pub recover_above_percent: u8,
-    /// Minimum returned-stack idle interval before handler capture.
-    pub handler_after_ms: u64,
-    /// Captured delta size above which the host emits an operator warning.
-    pub delta_advisory_bytes: u64,
 }
 
 impl Default for HibernateConfig {
@@ -18,8 +14,6 @@ impl Default for HibernateConfig {
         Self {
             reclaim_below_percent: 10,
             recover_above_percent: 15,
-            handler_after_ms: 1_000,
-            delta_advisory_bytes: 8 << 20,
         }
     }
 }

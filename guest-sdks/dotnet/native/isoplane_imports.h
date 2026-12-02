@@ -14,6 +14,8 @@ __attribute__((import_module("isoplane"), import_name("runtime_config_get")))
 extern int32_t isoplane_runtime_config_get(void *ptr, int32_t len);
 __attribute__((import_module("isoplane"), import_name("native_io_dispatch")))
 extern void isoplane_native_io_dispatch(int64_t a0);
+__attribute__((import_module("isoplane"), import_name("worker_handoff")))
+extern int32_t isoplane_worker_handoff(void);
 __attribute__((import_module("isoplane"), import_name("dispatch_ready")))
 extern int64_t isoplane_dispatch_ready(int64_t a0);
 __attribute__((import_module("isoplane"), import_name("log_emit")))

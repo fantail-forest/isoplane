@@ -42,6 +42,8 @@ Create `host.toml`:
 ```toml
 # One explicit local namespace owns all applications on this host.
 owner = "local"
+# Maximum distinct applications accepted in this configuration.
+# max_applications = 10000
 
 # Relative paths resolve beside this configuration file.
 # The host creates this directory with owner-only access.
@@ -51,6 +53,7 @@ data_dir = "state"
 # [engine]
 # max_instances = 10000
 # [host]
+# instances_per_application = 16
 # requests_per_instance = 8
 
 [proxy]
@@ -84,7 +87,6 @@ name = "my-api"
 
 # Optional per-application overrides; omitted fields use the defaults.
 # [apps.manifest.resource_limits]
-# instances_per_application = 16
 # occupancy_ms_per_dispatch = 300000
 # instance_open_connections = 32
 # pending_futures_per_dispatch = 4096
@@ -102,10 +104,11 @@ allows twice the dispatch budget in open sockets and the same number of response
 deliveries. A dispatch slot becomes available when guest work finishes. A delivery
 slot stays occupied until the final socket flush or connection close.
 
-Each application, including one deployed while the daemon is running, can use up
-to half of each node-wide dispatch, queue, and delivery budget (rounded up).
-This applies even when the node serves a single application. Its live instance
-limit also applies. A full dispatch budget sends the request to the queue. If
+A sole routed application can use the full dispatch, queue, and delivery budgets.
+Once a second application is routed, new admissions use a per-application allowance
+of half of each node budget (rounded up). Requests admitted before the second
+application arrived keep their permits until completion. The live instance limit
+still applies. A full dispatch budget sends the request to the queue. If
 either applicable queue is full, or delivery capacity is exhausted when the
 request is admitted, the proxy returns HTTP 503 with `Retry-After`. An application
 can therefore receive a 503 while the node still has spare capacity. When all

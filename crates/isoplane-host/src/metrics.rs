@@ -88,6 +88,8 @@ impl Default for Histogram {
 pub struct Metrics {
     pub dispatches: AtomicU64,
     pub traps: AtomicU64,
+    /// Requests refused while activation is paused for memory pressure.
+    pub memory_refusals: AtomicU64,
 
     pub breaker_rejections: AtomicU64,
     /// Lifecycle transitions slots refused. A refusal is a host path acting

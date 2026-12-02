@@ -184,6 +184,7 @@ impl InstanceCtx {
     }
 
     /// Whether any dispatch in progress is still reading its request body.
+    #[cfg(any(test, feature = "test-util"))]
     pub(crate) fn has_active_request_body(&self) -> bool {
         self.dispatches.lock().values().any(|dispatch| {
             dispatch
@@ -195,6 +196,7 @@ impl InstanceCtx {
     }
 
     /// Whether any dispatch in progress has started streaming its response.
+    #[cfg(any(test, feature = "test-util"))]
     pub(crate) fn has_open_transport(&self) -> bool {
         self.dispatches.lock().values().any(|dispatch| {
             dispatch

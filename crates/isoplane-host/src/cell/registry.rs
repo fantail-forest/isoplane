@@ -75,6 +75,10 @@ impl ActiveDispatches {
         self.dispatches
     }
 
+    pub(super) fn only_waiting(&self, count: usize) -> bool {
+        self.dispatches.is_empty() && self.joining == count
+    }
+
     fn count(&self) -> usize {
         self.dispatches.len() + self.joining
     }
@@ -534,9 +538,8 @@ impl Cell {
         let (slot, src) = entry.pool.acquire_reserved(
             idle,
             |id| {
-                let limit = crate::admission::InstanceLimit(
-                    entry.manifest.effective_limits().instances_per_application,
-                );
+                self.admit_residency()?;
+                let limit = crate::admission::InstanceLimit(self.cfg.instances_per_application);
                 let admission = entry.instances.reserve(limit).or_else(|error| {
                     if limit.0 > 0 && self.discard_idle_sibling(entry) {
                         entry.instances.reserve(limit)
@@ -546,21 +549,13 @@ impl Cell {
                 })?;
                 let ctx = self.make_ctx(entry, id);
                 *ctx.admission.lock() = Some(admission);
-                let maximum = entry.activator.snapshot_size_bound(
-                    isoplane_abi::config::memory_ceiling_bytes(ctx.limits.instance_memory_max),
-                )?;
-                let reservation = tracing::info_span!(
-                    "snapshot_reservation",
-                    maximum_bytes = maximum
-                )
-                .in_scope(|| {
-                    self.reserve_snapshot(isoplane_hibernate::snapshot::SnapshotBytes(maximum))
-                })?;
-                *ctx.snapshot.lock() = Some(reservation);
                 Ok(ctx)
             },
             |slot| self.forget(slot),
-            |slot| self.wake(slot, entry),
+            |slot| {
+                self.admit_residency()?;
+                self.wake(slot, entry)
+            },
         )?;
         self.index.lock().insert(slot.id, Arc::downgrade(&slot));
         let mut residents = self.residents.lock();
@@ -735,11 +730,13 @@ mod tests {
 
     #[test]
     fn application_admission_counts_versions_and_releases_discarded_instances() {
-        let cell = cell(crate::fakes::cell_config("app-cap"));
+        let cell = cell(CellConfig {
+            instances_per_application: 2,
+            ..crate::fakes::cell_config("app-cap")
+        });
         let register = |tenant: &str, app: &str, version: &str| {
             let module = ModuleId::new(app, version);
-            let mut manifest = manifest(app);
-            manifest.resource_limits.instances_per_application = Some(2);
+            let manifest = manifest(app);
             cell.register_module(
                 tenant,
                 Arc::new(FakeActivator::named(module.clone(), FakeBehaviour::done())),
@@ -784,11 +781,13 @@ mod tests {
 
     #[test]
     fn a_live_version_can_replace_an_idle_sibling_at_the_application_cap() {
-        let cell = cell(crate::fakes::cell_config("split-cap"));
+        let cell = cell(CellConfig {
+            instances_per_application: 1,
+            ..crate::fakes::cell_config("split-cap")
+        });
         let register = |version| {
             let module = ModuleId::new("app", version);
-            let mut limits = manifest("app");
-            limits.resource_limits.instances_per_application = Some(1);
+            let limits = manifest("app");
             cell.register_module(
                 "tenant",
                 Arc::new(FakeActivator::named(module.clone(), FakeBehaviour::done())),
@@ -821,10 +820,12 @@ mod tests {
 
     #[test]
     fn a_request_at_the_application_instance_cap_receives_service_unavailable() {
-        let cell = cell(crate::fakes::cell_config("app-refusal"));
+        let cell = cell(CellConfig {
+            instances_per_application: 0,
+            ..crate::fakes::cell_config("app-refusal")
+        });
         let module = ModuleId::new("app", "v1");
-        let mut manifest = manifest("app");
-        manifest.resource_limits.instances_per_application = Some(0);
+        let manifest = manifest("app");
         cell.register_module(
             "tenant",
             Arc::new(FakeActivator::named(module.clone(), FakeBehaviour::done())),

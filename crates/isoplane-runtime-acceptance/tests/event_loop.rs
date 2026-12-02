@@ -224,6 +224,26 @@ in_mono_runtime! {
     }
 }
 
+in_mono_runtime! {
+    #[tokio::test]
+    async fn a_worker_handoff_defers_ready_task_continuations(runtime: GuestRuntime) {
+        for route in ["/loop/completed-await/captured", "/loop/completed-await/pool"] {
+            let reactor = isoplane_harness::Reactor::new(isoplane_host::InstanceId::alloc());
+            reactor.context.begin_slice(1, 1);
+            let mut guest = guest(&reactor, runtime);
+            let context = reactor.context.clone();
+            let parked = isoplane_host::cell::with_requested_handoff(
+                move || context.logs().iter().any(|entry| entry.fields.contains("await checkpoint")),
+                || guest.start(route),
+            );
+            assert_eq!(parked.completion, Completion::Parked);
+            assert!(!reactor.context.logs().iter().any(|entry| entry.fields.contains("completed continuation ran")));
+            let (answer, _) = guest.finish_counting(&reactor, 16).await;
+            assert_eq!(answer, "deferred 42");
+        }
+    }
+}
+
 /// How many wakes `path` needs to finish after its first slice parks.
 async fn wakes_to_finish(runtime: GuestRuntime, path: &str, answer: &str) -> usize {
     let reactor = isoplane_harness::Reactor::new(isoplane_host::InstanceId::alloc());

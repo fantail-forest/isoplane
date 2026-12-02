@@ -12,7 +12,7 @@ use isoplane_harness::fakes::FakeFetcher;
 use isoplane_hibernate::snapshot::{
     LocalSnapshotStorage, SnapshotBytes, SnapshotError, SnapshotReservation, SnapshotStorage,
 };
-use isoplane_host::cell::{Cell, CellConfig, DispatchResult, ReclaimKind, Services, Target};
+use isoplane_host::cell::{Cell, CellConfig, DispatchResult, Services, Target};
 use isoplane_host::egress::{
     ConnectAttempt, ConnectionError, ConnectionFactory, ConnectionOwner, DenyReason,
     DestinationPolicy, HostEgressPolicy, LocalConnections,
@@ -186,10 +186,6 @@ impl Rig {
                 exec_threads: 1,
                 max_idle_per_module: 1,
                 slice_wall_ms_cap: 60_000,
-                hibernate: isoplane_host::hibernate_policy::HibernateConfig {
-                    handler_after_ms: 0,
-                    ..Default::default()
-                },
                 ..isoplane_harness::fakes::cell_config("local-snapshot")
             },
             Arc::new(Services {
@@ -257,21 +253,14 @@ impl Rig {
             .expect("probe dispatch must be queued")
     }
 
-    fn reclaim(&self, instance: InstanceId, kind: ReclaimKind) {
+    fn capture(&self, instance: InstanceId) {
         wait_until(
-            || {
-                self.cell
-                    .reclamation_candidates(isoplane_host::now_ms())
-                    .into_iter()
-                    .find(|candidate| candidate.instance == instance && candidate.kind == kind)
-                    .is_some_and(|candidate| {
-                        self.cell
-                            .reclaim_candidate(candidate)
-                            .expect("real capture must succeed")
-                    })
-            },
-            "the returned guest must become reclaimable",
+            || self.cell.instance_state(instance) == Some(LifecycleTier::Parked),
+            "the guest must return on an empty stack",
         );
+        self.cell
+            .force_hibernate(instance)
+            .expect("capture the parked guest");
         assert_eq!(
             self.cell.instance_state(instance),
             Some(LifecycleTier::Hibernated),
@@ -325,7 +314,7 @@ fn growing_to_the_memory_ceiling_preserves_the_final_page_through_local_reclamat
         Completion::Done,
         "guest must grow to its ceiling"
     );
-    rig.reclaim(first.instance, ReclaimKind::Idle);
+    rig.capture(first.instance);
     let second = rig
         .submit("/")
         .recv_timeout(DEADLINE)
@@ -355,7 +344,7 @@ fn growing_to_the_memory_ceiling_preserves_the_final_page_through_local_reclamat
     );
     assert!(
         rig.counts.reserved_bytes.load(Ordering::SeqCst) > 2 * isoplane_abi::WASM_PAGE_SIZE as u64,
-        "admission must reserve maximum memory plus snapshot metadata"
+        "capture must reserve maximum memory plus snapshot metadata"
     );
     rig.discard_idle_guest();
     assert_eq!(
@@ -442,7 +431,7 @@ fn managed_stream_snapshot(runtime: GuestRuntime) {
         1,
         "pending read must retain its real socket's open permit"
     );
-    rig.reclaim(instance, ReclaimKind::Active);
+    rig.capture(instance);
     assert_eq!(
         rig.cell.futures().live_guest_future_ids(),
         read_futures,

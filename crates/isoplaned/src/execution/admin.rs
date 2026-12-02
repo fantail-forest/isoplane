@@ -88,6 +88,15 @@ impl crate::admin::NodeAdmin for CellMetrics {
                 count: wake_count,
                 sum_us: wake_sum_us as f64,
             },
+            activation_paused: cells.iter().any(|cell| cell.activation_paused()),
+            memory_refusals: cells
+                .iter()
+                .map(|cell| {
+                    cell.metrics_raw()
+                        .memory_refusals
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                })
+                .sum(),
             instances_hot: m.hot,
             instances_parked: m.parked,
             instances_hibernated: m.hibernated,

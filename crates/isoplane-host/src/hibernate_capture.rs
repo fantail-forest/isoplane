@@ -3,6 +3,7 @@ use std::sync::Arc;
 use isoplane_engine::Completion;
 
 use crate::pool::Activator;
+#[cfg(any(test, feature = "test-util"))]
 use crate::slot::Slot;
 
 /// The GC-hint pressure value that means "about to snapshot".
@@ -57,6 +58,7 @@ pub struct CaptureEnv<'a> {
 
 /// Captures into the slot's own reservation while its original context keeps
 /// every live future, so the snapshot is usable only with that context.
+#[cfg(any(test, feature = "test-util"))]
 pub(crate) fn capture_in_context(
     slot: &Arc<Slot>,
     env: CaptureEnv<'_>,
@@ -85,6 +87,7 @@ pub(crate) fn capture_in_context(
 /// Everything before the memory is read: eligibility, the gc hint for an
 /// active dispatch, and globals and tables. `finish` reads the memory; a
 /// capture that read failed storage destroys the instance.
+#[cfg(any(test, feature = "test-util"))]
 fn capture_with<T>(
     slot: &Arc<Slot>,
     env: &CaptureEnv<'_>,

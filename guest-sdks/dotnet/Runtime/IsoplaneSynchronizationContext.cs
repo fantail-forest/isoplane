@@ -80,7 +80,7 @@ internal sealed class IsoplaneSynchronizationContext : SynchronizationContext
     {
         for (int remaining = 64; remaining > 0 && _queue.Count > 0; remaining--)
         {
-            if (_queue.Peek().YieldedInSlice == _slice) return;
+            if (_queue.Peek().YieldedInSlice == _slice || ManagedWork.HandoffRequested()) return;
             Work w = _queue.Dequeue();
             w.Callback(w.State);
         }

@@ -33,8 +33,8 @@ To see how your application behaves under smaller limits, see
 
 By default, each application can have at most 16 instances active, and each instance can
 process up to eight requests at once, allowing for up to 128 requests to be
-processed concurrently per application. The operator can adjust the application’s
-`instances_per_application` and the host’s `requests_per_instance`. A request goes to an
+processed concurrently per application. The operator can adjust `host.instances_per_application` and
+`host.requests_per_instance` for every application on the host. A request goes to an
 instance with a free slot, and we start another instance when none has one. An
 instance that is finishing cancelled requests, or draining after a new build,
 still counts. A streaming response holds its slot until the body is complete.
@@ -42,7 +42,24 @@ still counts. A streaming response holds its slot until the body is complete.
 When every instance is full and the application is at its instance limit, the
 request is refused with `503` and `Retry-After: 1` rather than queued.
 
+Execution workers are shared across runnable applications. A sole runnable application
+can occupy every worker. When applications compete, the scheduler gives the next worker
+to one with the fewest workers and rotates ties. Under sustained contention the host
+can ask a busy instance to yield at its next supported task await, including an await on
+a completed task. The host adds jitter to the request. Code that runs continuously
+without reaching a checkpoint remains subject to the slice backstop.
+
 ## Memory {#memory}
+
+Under node memory pressure the host evicts warm handlers with no assigned requests first.
+It can then move unstarted requests back to their application's queue and evict their handler.
+A request already running or waiting on I/O keeps its instance. If eviction cannot free enough
+memory, requests requiring a fresh instance receive `503`. Resident handlers continue to
+serve eligible requests. The host resumes activation when available memory reaches its
+recovery watermark. Ordinary handlers need no snapshot disk reservation.
+
+Operators can alert on a sustained value of 1 for `isoplane_activation_paused`.
+The increase in `isoplane_memory_refusals_total` counts affected requests.
 
 Memory limits are applied per instance, measured as the total linear memory
 allocated by that instance. An application whose initialization attempts to

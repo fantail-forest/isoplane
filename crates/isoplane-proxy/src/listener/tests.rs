@@ -112,17 +112,19 @@ async fn probe(proxy: Arc<crate::Proxy>) -> hyper::StatusCode {
 async fn a_delivery_slot_is_released_on_flush_while_the_connection_stays_open() {
     use isoplane_abi::host::{CodeTier, RouteTarget};
     let routes = crate::LocalRouteTable::new();
-    routes
-        .insert(
-            RouteTarget {
-                app: "app".into(),
-                version: "v1".into(),
-                tenant: "tenant".into(),
-                tier: CodeTier::Fast,
-            },
-            &["test".into()],
-        )
-        .unwrap();
+    for (app, host) in [("app", "test"), ("peer", "peer.example")] {
+        routes
+            .insert(
+                RouteTarget {
+                    app: app.into(),
+                    version: "v1".into(),
+                    tenant: "tenant".into(),
+                    tier: CodeTier::Fast,
+                },
+                &[host.into()],
+            )
+            .unwrap();
+    }
     let dispatcher = Arc::new(fake::FakeCell::new());
     let proxy = crate::Proxy::new(
         Arc::new(routes),

@@ -1,92 +1,11 @@
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use isoplane_host::cell::{ReclaimCandidate, ReclaimKind};
 use isoplane_host::memory_pressure::{MemoryPressureSource, SystemMemoryPressure};
 
-#[derive(Debug, Clone)]
-struct Candidate {
-    cell: String,
-    instance: ReclaimCandidate,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct Cursor {
-    last_used_ms: u64,
-    cell: String,
-    instance: isoplane_host::InstanceId,
-}
-
-impl Candidate {
-    fn cursor(&self) -> Cursor {
-        Cursor {
-            last_used_ms: self.instance.last_used_ms,
-            cell: self.cell.clone(),
-            instance: self.instance.instance,
-        }
-    }
-}
-
-/// Where the coordinator finds and reclaims instances: the node's cells.
-#[async_trait::async_trait]
-trait Instances: Send + Sync {
-    /// The least recently used candidate of `kind` ordered after `after`.
-    fn candidate(
-        &self,
-        kind: ReclaimKind,
-        now_ms: u64,
-        after: Option<&Cursor>,
-    ) -> Option<Candidate>;
-    async fn reclaim(&self, candidate: Candidate) -> anyhow::Result<bool>;
-}
-
-struct Local(Weak<crate::execution::NodeCells>);
-
-#[async_trait::async_trait]
-impl Instances for Local {
-    fn candidate(
-        &self,
-        kind: ReclaimKind,
-        now_ms: u64,
-        after: Option<&Cursor>,
-    ) -> Option<Candidate> {
-        let cells = self.0.upgrade()?;
-        cells
-            .cells()
-            .iter()
-            .flat_map(|cell| {
-                cell.reclamation_candidates(now_ms)
-                    .into_iter()
-                    .filter(move |candidate| candidate.kind == kind)
-                    .map(move |instance| Candidate {
-                        cell: cell.cfg.name.clone(),
-                        instance,
-                    })
-            })
-            .filter(|candidate| after.is_none_or(|cursor| candidate.cursor() > *cursor))
-            .min_by_key(Candidate::cursor)
-    }
-
-    async fn reclaim(&self, candidate: Candidate) -> anyhow::Result<bool> {
-        let Some(cells) = self.0.upgrade() else {
-            return Ok(false);
-        };
-        let Some(cell) = cells
-            .cells()
-            .iter()
-            .find(|cell| cell.cfg.name == candidate.cell)
-            .cloned()
-        else {
-            return Ok(false);
-        };
-        tokio::task::spawn_blocking(move || cell.reclaim_candidate(candidate.instance)).await?
-    }
-}
-
-/// One ordering authority for every cell a node owns.
+/// Reclaims across cells using a single host memory sample and admission policy.
 pub(crate) struct Coordinator {
-    instances: Arc<dyn Instances>,
-    round: tokio::sync::Mutex<()>,
+    cells: Weak<crate::execution::NodeCells>,
     pressure: Arc<dyn MemoryPressureSource>,
     policy: isoplane_host::hibernate_policy::HibernateConfig,
     reclaiming: std::sync::atomic::AtomicBool,
@@ -100,24 +19,12 @@ impl Coordinator {
         for cell in cells.cells() {
             cell.set_node_coordinated_reclamation();
         }
-        let coordinator = Arc::new(Self {
-            instances: Arc::new(Local(Arc::downgrade(cells))),
-            round: tokio::sync::Mutex::new(()),
+        Arc::new(Self {
+            cells: Arc::downgrade(cells),
             pressure: Arc::new(SystemMemoryPressure),
             policy,
-            reclaiming: std::sync::atomic::AtomicBool::new(false),
-        });
-        for cell in cells.cells() {
-            let weak = Arc::downgrade(&coordinator);
-            let runtime = cell.reactor().clone();
-            cell.set_storage_reclaimer(Arc::new(move || {
-                let Some(coordinator) = weak.upgrade() else {
-                    return Ok(false);
-                };
-                runtime.block_on(coordinator.reclaim_storage())
-            }));
-        }
-        coordinator
+            reclaiming: Default::default(),
+        })
     }
 
     pub(crate) fn start(
@@ -152,62 +59,43 @@ impl Coordinator {
     #[tracing::instrument(name = "node_memory_reclamation", skip_all)]
     async fn reclaim_memory(&self) -> anyhow::Result<()> {
         use std::sync::atomic::Ordering;
-        let now_ms = isoplane_host::now_ms();
-        let mut idle = None;
-        let mut active = None;
+        let Some(cells) = self.cells.upgrade() else {
+            return Ok(());
+        };
+        let mut candidates = None;
         loop {
-            let _round = self.round.lock().await;
             let sample = self.pressure.sample()?;
             let reclaim = self
                 .policy
                 .pressure_requested(sample, self.reclaiming.load(Ordering::Relaxed));
             self.reclaiming.store(reclaim, Ordering::Relaxed);
             if !reclaim {
+                for cell in cells.cells() {
+                    cell.set_activation_paused(false);
+                }
                 return Ok(());
             }
-            // Completed work goes before unfinished work, each oldest first.
-            let candidate = match self
-                .instances
-                .candidate(ReclaimKind::Idle, now_ms, idle.as_ref())
-            {
-                Some(candidate) => {
-                    idle = Some(candidate.cursor());
-                    candidate
+            let remaining = candidates.get_or_insert_with(|| {
+                let mut all: Vec<_> = cells
+                    .cells()
+                    .iter()
+                    .flat_map(|cell| {
+                        cell.reclamation_candidates()
+                            .into_iter()
+                            .map(move |candidate| (cell.clone(), candidate))
+                    })
+                    .collect();
+                all.sort_by_key(|(_, c)| (c.kind, c.last_used_ms, c.instance));
+                all.into_iter()
+            });
+            let Some((cell, candidate)) = remaining.next() else {
+                for cell in cells.cells() {
+                    cell.set_activation_paused(true);
                 }
-                None => match self
-                    .instances
-                    .candidate(ReclaimKind::Active, now_ms, active.as_ref())
-                {
-                    Some(candidate) => {
-                        active = Some(candidate.cursor());
-                        candidate
-                    }
-                    None => return Ok(()),
-                },
+                return Ok(());
             };
-            if let Err(error) = self.instances.reclaim(candidate).await {
-                tracing::warn!(%error, "node reclamation candidate refused; continuing with later candidates");
-            }
+            tokio::task::spawn_blocking(move || cell.reclaim_candidate(candidate)).await??;
         }
-    }
-
-    #[tracing::instrument(name = "node_storage_reclamation", skip_all)]
-    pub(crate) async fn reclaim_storage(&self) -> anyhow::Result<bool> {
-        let _round = self.round.lock().await;
-        let now_ms = isoplane_host::now_ms();
-        let mut after = None;
-        while let Some(candidate) =
-            self.instances
-                .candidate(ReclaimKind::HibernatedIdle, now_ms, after.as_ref())
-        {
-            after = Some(candidate.cursor());
-            match self.instances.reclaim(candidate).await {
-                Ok(true) => return Ok(true),
-                Ok(false) => {}
-                Err(error) => tracing::warn!(%error, "node snapshot eviction candidate refused"),
-            }
-        }
-        Ok(false)
     }
 }
 
@@ -222,145 +110,8 @@ mod tests {
     use isoplane_host::memory_pressure::{MemoryBytes, MemoryPressureError, MemorySample};
     use isoplane_test_support::WAT_DISPATCH_ID;
 
-    struct Pressure;
-    impl MemoryPressureSource for Pressure {
-        fn sample(&self) -> Result<MemorySample, MemoryPressureError> {
-            Ok(MemorySample {
-                available: MemoryBytes(0),
-                total: MemoryBytes(100),
-            })
-        }
-    }
-
-    struct TestInstances {
-        candidates: parking_lot::Mutex<Vec<Candidate>>,
-        attempts: parking_lot::Mutex<Vec<u64>>,
-        refused: Option<u64>,
-    }
-
-    #[async_trait::async_trait]
-    impl Instances for TestInstances {
-        fn candidate(
-            &self,
-            kind: ReclaimKind,
-            _now_ms: u64,
-            after: Option<&Cursor>,
-        ) -> Option<Candidate> {
-            self.candidates
-                .lock()
-                .iter()
-                .filter(|candidate| candidate.instance.kind == kind)
-                .filter(|candidate| after.is_none_or(|cursor| candidate.cursor() > *cursor))
-                .min_by_key(|candidate| candidate.cursor())
-                .cloned()
-        }
-
-        async fn reclaim(&self, candidate: Candidate) -> anyhow::Result<bool> {
-            let id = candidate.instance.instance.0;
-            self.attempts.lock().push(id);
-            anyhow::ensure!(self.refused != Some(id), "candidate cannot be captured");
-            let mut candidates = self.candidates.lock();
-            let before = candidates.len();
-            candidates.retain(|current| current.instance.instance != candidate.instance.instance);
-            Ok(candidates.len() < before)
-        }
-    }
-
-    fn candidate(id: u64, last_used_ms: u64, kind: ReclaimKind) -> Candidate {
-        Candidate {
-            cell: "cell".into(),
-            instance: ReclaimCandidate {
-                instance: isoplane_host::InstanceId(id),
-                last_used_ms,
-                parks: 0,
-                kind,
-            },
-        }
-    }
-
-    fn coordinator(
-        candidates: Vec<Candidate>,
-        refused: Option<u64>,
-    ) -> (Coordinator, Arc<TestInstances>) {
-        let instances = Arc::new(TestInstances {
-            candidates: parking_lot::Mutex::new(candidates),
-            attempts: Default::default(),
-            refused,
-        });
-        let coordinator = Coordinator {
-            instances: instances.clone(),
-            round: tokio::sync::Mutex::new(()),
-            pressure: Arc::new(Pressure),
-            policy: Default::default(),
-            reclaiming: Default::default(),
-        };
-        (coordinator, instances)
-    }
-
     #[tokio::test]
-    async fn idle_candidates_precede_older_unfinished_work() {
-        let (coordinator, instances) = coordinator(
-            vec![
-                candidate(1, 1, ReclaimKind::Active),
-                candidate(2, 20, ReclaimKind::Idle),
-                candidate(3, 10, ReclaimKind::Idle),
-            ],
-            None,
-        );
-        coordinator
-            .reclaim_memory()
-            .await
-            .expect("reclaim under pressure");
-        assert_eq!(
-            *instances.attempts.lock(),
-            vec![3, 2, 1],
-            "node-wide LRU must drain completed work before unfinished work"
-        );
-    }
-
-    #[tokio::test]
-    async fn an_oldest_capture_refusal_does_not_starve_later_eligible_candidates() {
-        let (coordinator, instances) = coordinator(
-            vec![
-                candidate(1, 1, ReclaimKind::Idle),
-                candidate(2, 2, ReclaimKind::Idle),
-                candidate(3, 0, ReclaimKind::Active),
-            ],
-            Some(1),
-        );
-        coordinator
-            .reclaim_memory()
-            .await
-            .expect("continue after capture refusal");
-        assert_eq!(*instances.attempts.lock(), vec![1, 2, 3], "a refused oldest candidate must be attempted once while later idle candidates retain priority");
-    }
-
-    #[tokio::test]
-    async fn storage_reclamation_discards_only_the_oldest_idle_snapshot() {
-        let (coordinator, instances) = coordinator(
-            vec![
-                candidate(1, 1, ReclaimKind::Active),
-                candidate(2, 20, ReclaimKind::HibernatedIdle),
-                candidate(3, 10, ReclaimKind::HibernatedIdle),
-            ],
-            None,
-        );
-        assert!(
-            coordinator
-                .reclaim_storage()
-                .await
-                .expect("reclaim snapshot capacity"),
-            "an idle snapshot must release capacity for admission"
-        );
-        assert_eq!(
-            *instances.attempts.lock(),
-            vec![3],
-            "storage admission may discard only the oldest completed snapshot"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_real_http_request_wakes_after_pressure_driven_snapshot_capture() {
+    async fn memory_pressure_pauses_activation_while_a_started_http_request_can_resume() {
         use isoplane_abi::result::ResultRecord;
         use isoplane_host::LifecycleTier;
 
@@ -395,7 +146,6 @@ mod tests {
         config.engine.max_instances = 2;
         config.engine.memory_limit_mib = 16;
         config.engine.guard_mib = 16;
-        config.host.hibernate.handler_after_ms = 0;
         let node = crate::Node::build(config).expect("assemble a real node");
         // This test drives reclamation itself, under a pressure it controls.
         node.background.cancel();
@@ -445,8 +195,7 @@ mod tests {
         let cell = cells.cells().first().expect("one real cell").clone();
         let pressure = Arc::new(ControlledPressure(std::sync::atomic::AtomicU64::new(100)));
         let coordinator = Coordinator {
-            instances: Arc::new(Local(Arc::downgrade(&cells))),
-            round: tokio::sync::Mutex::new(()),
+            cells: Arc::downgrade(&cells),
             pressure: pressure.clone(),
             policy: node.cfg.host.hibernate,
             reclaiming: Default::default(),
@@ -469,13 +218,12 @@ mod tests {
         });
         let (instance, future) = tokio::time::timeout(Duration::from_secs(60), async {
             loop {
-                let candidate = cell
-                    .reclamation_candidates(isoplane_host::now_ms())
-                    .into_iter()
-                    .find(|candidate| candidate.kind == ReclaimKind::Active);
                 let futures = cell.futures().live_guest_future_ids();
-                if let (Some(candidate), [future]) = (candidate, futures.as_slice()) {
-                    break (candidate.instance, *future);
+                if let ([instance], [future]) = (cell.resident_ids().as_slice(), futures.as_slice())
+                {
+                    if cell.instance_state(*instance) == Some(LifecycleTier::Parked) {
+                        break (*instance, *future);
+                    }
                 }
                 tokio::task::yield_now().await;
             }
@@ -492,22 +240,12 @@ mod tests {
             "healthy memory must retain the waiting guest's resident Store"
         );
         pressure.0.store(0, std::sync::atomic::Ordering::SeqCst);
-        tokio::time::timeout(Duration::from_secs(60), async {
-            while cell.instance_state(instance) != Some(LifecycleTier::Hibernated) {
-                coordinator
-                    .reclaim_memory()
-                    .await
-                    .expect("pressure policy must capture the real candidate");
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("pressure must release the waiting guest Store");
-        assert_eq!(
-            cell.futures().live_guest_future_ids(),
-            vec![future],
-            "automatic pressure capture must preserve the pending host wake source"
-        );
+        coordinator
+            .reclaim_memory()
+            .await
+            .expect("sample exhausted memory");
+        assert!(cell.activation_paused());
+        assert_eq!(cell.instance_state(instance), Some(LifecycleTier::Parked));
         cell.complete_future(future, ResultRecord::Ok(vec![]));
         let response = tokio::time::timeout(Duration::from_secs(60), request)
             .await
@@ -523,11 +261,12 @@ mod tests {
             b"resumed",
             "pressure restoration must preserve the guest's modified memory and global state"
         );
-        assert_eq!(
-            cell.metrics_raw().hibernation_wake_us.count(),
-            1,
-            "the HTTP continuation must actually restore a reserved snapshot"
-        );
+        pressure.0.store(100, std::sync::atomic::Ordering::SeqCst);
+        coordinator
+            .reclaim_memory()
+            .await
+            .expect("sample recovered memory");
+        assert!(!cell.activation_paused());
         node.shutdown();
         serving
             .await

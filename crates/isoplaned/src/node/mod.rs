@@ -65,7 +65,9 @@ impl Node {
             destinations,
             &trust,
         )?;
-        let routes = Arc::new(LocalRouteTable::new());
+        let routes = Arc::new(LocalRouteTable::with_application_limit(
+            cfg.max_applications,
+        ));
         let metrics = Arc::new(ProxyMetrics::new());
         let proxy = Proxy::new(
             routes.clone(),

@@ -75,6 +75,7 @@ impl RequestBodyScope {
         self.state.lock().take();
     }
 
+    #[cfg(any(test, feature = "test-util"))]
     pub(crate) fn is_active(&self) -> bool {
         self.state
             .lock()

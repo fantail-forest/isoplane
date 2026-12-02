@@ -52,7 +52,6 @@ mod tests {
     fn defaults_and_numeric_overrides_define_the_application_budgets() {
         let defaults: AppManifest = serde_json::from_str(r#"{"name":"app"}"#).unwrap();
         let limits = defaults.effective_limits();
-        assert_eq!(limits.instances_per_application, 16);
         assert_eq!(limits.instance_memory_max, 512 << 20);
         assert_eq!(limits.occupancy_ms_per_dispatch, 300_000);
         assert_eq!(limits.pending_futures_per_dispatch, 4096);
@@ -62,14 +61,13 @@ mod tests {
         let configured: AppManifest = serde_json::from_str(
             r#"{
             "name":"bounded", "guest_memory_bytes":67108864,
-            "resource_limits": {"instances_per_application":0,
+            "resource_limits": {
                 "occupancy_ms_per_dispatch":17,"pending_futures_per_dispatch":3,
                 "instance_open_connections":4,"package_bytes":1024}
         }"#,
         )
         .unwrap();
         let limits = configured.effective_limits();
-        assert_eq!(limits.instances_per_application, 0);
         assert_eq!(limits.instance_memory_max, 64 << 20);
         assert_eq!(limits.occupancy_ms_per_dispatch, 17);
         assert_eq!(limits.pending_futures_per_dispatch, 3);

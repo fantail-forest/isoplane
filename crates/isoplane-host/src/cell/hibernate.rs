@@ -46,6 +46,7 @@ impl Cell {
         }
     }
 
+    #[cfg(any(test, feature = "test-util"))]
     pub(super) fn capture_env<'a>(
         &'a self,
         entry: &'a Arc<ModuleEntry>,
@@ -61,6 +62,7 @@ impl Cell {
     }
 
     /// The capture sequence, then the store write.
+    #[cfg(any(test, feature = "test-util"))]
     pub(super) fn hibernate_now(
         self: &Arc<Self>,
         slot: &Arc<Slot>,
@@ -96,6 +98,7 @@ impl Cell {
         }
     }
 
+    #[cfg(any(test, feature = "test-util"))]
     fn capture_owned(
         self: &Arc<Self>,
         slot: &Arc<Slot>,
@@ -145,12 +148,6 @@ impl Cell {
             app = %entry.activator.module().app, version = %entry.activator.module().version,
             instance = slot.id.0, previous = "parked", current = "hibernated",
             cause = "capture", snapshot_bytes = bytes);
-        if bytes > self.cfg.hibernate.delta_advisory_bytes {
-            tracing::warn!(
-                tenant = %entry.tenant, instance = %slot.id, delta_bytes = bytes,
-                "delta above the advisory threshold"
-            );
-        }
         Ok(bytes)
     }
 
@@ -244,6 +241,30 @@ impl Cell {
             .cloned()
             .ok_or_else(|| hibernate_policy::CaptureRefused::Failed("no such module".into()))?;
         let _execution = slot.lock_execution();
+        let mut reservation = slot.ctx.snapshot.lock();
+        if reservation.is_none() {
+            let maximum = entry
+                .activator
+                .snapshot_size_bound(isoplane_abi::config::memory_ceiling_bytes(
+                    slot.ctx.limits.instance_memory_max,
+                ))
+                .map_err(|err| hibernate_policy::CaptureRefused::Failed(err.to_string()))?;
+            *reservation = Some(
+                match &self.snapshots {
+                    Some(storage) => {
+                        storage.reserve(isoplane_hibernate::snapshot::SnapshotBytes(maximum))
+                    }
+                    None => {
+                        use isoplane_hibernate::snapshot::{LocalSnapshotStorage, SnapshotStorage};
+                        LocalSnapshotStorage::new(std::env::temp_dir()).and_then(|store| {
+                            store.reserve(isoplane_hibernate::snapshot::SnapshotBytes(maximum))
+                        })
+                    }
+                }
+                .map_err(|e| hibernate_policy::CaptureRefused::SnapshotWrite(e.to_string()))?,
+            );
+        }
+        drop(reservation);
         self.hibernate_now(&slot, &entry)
     }
 

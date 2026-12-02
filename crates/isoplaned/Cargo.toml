@@ -56,7 +56,6 @@ isoplane-proxy = { workspace = true }
 
 isoplane-control   = { workspace = true }
 isoplane-host      = { workspace = true }
-isoplane-hibernate = { workspace = true }
 isoplane-prepare   = { workspace = true }
 tempfile       = { workspace = true }
 isoplane-engine    = { workspace = true }

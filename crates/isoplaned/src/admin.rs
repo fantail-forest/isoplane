@@ -39,6 +39,10 @@ pub struct NodeSnapshot {
     pub instances_hot: u64,
     pub instances_parked: u64,
     pub instances_hibernated: u64,
+    /// Memory pressure has exhausted safe eviction candidates.
+    pub activation_paused: bool,
+    /// Requests refused because they required another resident instance.
+    pub memory_refusals: u64,
     /// Measured capture distribution, without inventing individual samples.
     pub dirty_set: SnapshotSizes,
     /// Total bytes written by completed local captures.

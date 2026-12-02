@@ -34,11 +34,12 @@ pub(super) enum TerminalReason {
     RequestCancelled,
     TransportFailure,
     AcquisitionFailed,
-    SnapshotCapacityUnavailable,
+    MemoryCapacityUnavailable,
     InstanceCapacityUnavailable,
     EntryRefused,
     QueueUnavailable,
     RestoreFailed,
+    #[cfg(any(test, feature = "test-util"))]
     CaptureFailed,
     HostPanic,
     OccupancyClockUnavailable,
@@ -62,11 +63,12 @@ impl TerminalReason {
             Self::RequestCancelled => "request_cancelled",
             Self::TransportFailure => "transport_failure",
             Self::AcquisitionFailed => "acquisition_failed",
-            Self::SnapshotCapacityUnavailable => "snapshot_capacity_unavailable",
+            Self::MemoryCapacityUnavailable => "memory_capacity_unavailable",
             Self::InstanceCapacityUnavailable => "instance_capacity_unavailable",
             Self::EntryRefused => "entry_refused",
             Self::QueueUnavailable => "queue_unavailable",
             Self::RestoreFailed => "restore_failed",
+            #[cfg(any(test, feature = "test-util"))]
             Self::CaptureFailed => "capture_failed",
             Self::HostPanic => "host_panic",
             Self::OccupancyClockUnavailable => "occupancy_clock_unavailable",
@@ -191,6 +193,10 @@ impl DispatchCompletion {
 
     pub(super) fn hold_breaker_probe(&self, probe: Option<crate::breaker::BreakerProbe>) {
         self.state.lock().breaker_probe = probe;
+    }
+
+    pub(super) fn arrival_order(&self) -> u64 {
+        self.token.0
     }
 
     pub(super) fn admitted(&self) {
@@ -330,9 +336,7 @@ impl DispatchCompletion {
 
     pub(super) fn acquisition_failed(&self, error: &anyhow::Error) -> u16 {
         let mut state = self.state.lock();
-        let exhausted = error
-            .downcast_ref::<isoplane_hibernate::snapshot::SnapshotError>()
-            .is_some_and(isoplane_hibernate::snapshot::SnapshotError::is_capacity_exhausted);
+        let exhausted = error.is::<crate::admission::MemoryCapacityUnavailable>();
         let instance_limit = crate::admission::instance_capacity_exhausted(error);
         let status = if exhausted || instance_limit {
             503
@@ -343,7 +347,7 @@ impl DispatchCompletion {
             if instance_limit {
                 TerminalReason::InstanceCapacityUnavailable
             } else if exhausted {
-                TerminalReason::SnapshotCapacityUnavailable
+                TerminalReason::MemoryCapacityUnavailable
             } else {
                 TerminalReason::AcquisitionFailed
             },
@@ -440,16 +444,19 @@ impl DispatchCompletion {
         let io_kind = state.io_kind.map(|kind| format!("{kind:?}"));
         let os_error = state.os_error;
         let guest_trap_code = state.guest_trap_code.map(|code| format!("{code:?}"));
+        let classify_trap = || match usage.trap_kind {
+            Some(kind) => (
+                Some(kind.tenant_code()),
+                kind != isoplane_engine::TrapKind::Other,
+            ),
+            None if state.guest_trap_code.is_some() => (Some("host_import_trap"), true),
+            None => (Some("unclassified_guest_trap"), false),
+        };
         let (error_kind, error_classification_complete) = match reason {
             TerminalReason::Success => (None, true),
-            TerminalReason::GuestTrap | TerminalReason::CaptureFailed => match usage.trap_kind {
-                Some(kind) => (
-                    Some(kind.tenant_code()),
-                    kind != isoplane_engine::TrapKind::Other,
-                ),
-                None if state.guest_trap_code.is_some() => (Some("host_import_trap"), true),
-                None => (Some("unclassified_guest_trap"), false),
-            },
+            TerminalReason::GuestTrap => classify_trap(),
+            #[cfg(any(test, feature = "test-util"))]
+            TerminalReason::CaptureFailed => classify_trap(),
             TerminalReason::AcquisitionFailed | TerminalReason::RestoreFailed => {
                 if state.io_kind.is_some() {
                     (Some("host_io"), true)
@@ -459,7 +466,7 @@ impl DispatchCompletion {
             }
             TerminalReason::OccupancyLimit
             | TerminalReason::InstanceCapacityUnavailable
-            | TerminalReason::SnapshotCapacityUnavailable
+            | TerminalReason::MemoryCapacityUnavailable
             | TerminalReason::WallLimit
             | TerminalReason::RequestCancelled
             | TerminalReason::RequestFailed

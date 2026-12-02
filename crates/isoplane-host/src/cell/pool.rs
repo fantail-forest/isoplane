@@ -52,6 +52,7 @@ impl Cell {
     /// The completion owner outlives unwinding, including acquisition faults
     /// before an instance exists.
     pub(super) fn exec_loop(me: Weak<Self>, queue: Arc<WorkQueue>, worker: usize) {
+        queue.attach_worker(worker);
         while let Some(job) = queue.pop(worker) {
             let cell = me.upgrade();
             if let Some(cell) = &cell {
@@ -85,7 +86,7 @@ impl Cell {
         }
     }
 
-    fn cancel_queued_dispatch(job: DispatchJob) {
+    pub(super) fn cancel_queued_dispatch(job: DispatchJob) {
         job.completion.select(TerminalReason::CellStopped, 503);
         job.completion.finish();
         job.completion.answer(

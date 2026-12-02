@@ -42,7 +42,7 @@ impl Write for LogBytes {
 }
 
 #[test]
-fn exhausted_snapshot_capacity_refuses_admission_before_guest_activation() {
+fn ordinary_handlers_activate_even_when_snapshot_storage_is_full() {
     let output = LogBytes::default();
     let writer = output.clone();
     let subscriber = tracing_subscriber::fmt()
@@ -81,31 +81,16 @@ fn exhausted_snapshot_capacity_refuses_admission_before_guest_activation() {
         pending_futures_limit: 64,
         now_ms: 0,
     };
-    let refused = cell
+    let result = cell
         .dispatch_blocking(
             &module,
             Target::Handler { route: "/".into() },
             record,
             Duration::from_secs(10),
         )
-        .expect("reservation refusal must answer the caller");
-    assert_eq!(
-        refused.status, 503,
-        "exhausted snapshot capacity must produce retryable admission refusal"
-    );
-    assert_eq!(
-        refused.body, b"snapshot_capacity_unavailable",
-        "capacity refusal must carry its stable admission diagnostic"
-    );
-    assert_eq!(
-        activator.activation_count(),
-        0,
-        "the guest must not activate without reserved snapshot capacity"
-    );
-    assert!(
-        cell.resident_ids().is_empty(),
-        "failed reservation must not create a resident instance"
-    );
+        .expect("handler answers without snapshot capacity");
+    assert_eq!(result.status, 200);
+    assert_eq!(activator.activation_count(), 1);
     cell.shutdown();
 
     let bytes = output.0.lock().expect("test log lock").clone();
@@ -117,17 +102,6 @@ fn exhausted_snapshot_capacity_refuses_admission_before_guest_activation() {
         })
         .filter(|record| record["fields"]["event"] == "dispatch_completed")
         .collect();
-    assert_eq!(
-        records.len(),
-        1,
-        "one refused admission must emit one terminal completion"
-    );
-    assert_eq!(
-        records[0]["fields"]["outcome"], "snapshot_capacity_unavailable",
-        "the completion must name snapshot admission exhaustion"
-    );
-    assert_eq!(
-        records[0]["fields"]["status"], 503,
-        "the completion status must match the refused caller's response"
-    );
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["fields"]["outcome"], "success");
 }
