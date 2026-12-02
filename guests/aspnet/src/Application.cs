@@ -1,4 +1,6 @@
+using System.Xml.Linq;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
 using Isoplane.AspNetCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -16,6 +18,24 @@ public static class Application
         var builder = IsoplaneHosting.CreateBuilder(args);
         builder.Services.AddScoped<RequestScope>();
         builder.Services.AddHostedService<StartupService>();
+        string? keyStoreRead = null;
+        string? keyStoreAtStart = null;
+        if (builder.Configuration["KeyStoreProbe"] is not null)
+        {
+            var keys = new List<XElement>();
+            builder.Services.AddDataProtection().UseKeysFrom(
+                (_, _) =>
+                {
+                    keyStoreRead = builder.Configuration["KeyStoreProbe"];
+                    return Task.FromResult<IReadOnlyCollection<XElement>>(keys);
+                },
+                (_, element, _, _) => { keys.Add(element); return Task.CompletedTask; });
+            Isoplane.Instance.Starting += () =>
+            {
+                keyStoreAtStart = keyStoreRead;
+                return Task.CompletedTask;
+            };
+        }
         var app = builder.Build();
         app.Use(async (context, next) =>
         {
@@ -47,6 +67,11 @@ public static class Application
             });
             context.Response.StatusCode = 201;
             await context.Request.Body.CopyToAsync(context.Response.Body);
+        });
+        app.MapGet("/key-store", (HttpContext context) =>
+        {
+            context.Response.Headers["X-Key-Store"] = keyStoreAtStart;
+            return Task.CompletedTask;
         });
         app.MapGet("/request-id", async context =>
         {

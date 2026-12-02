@@ -6,7 +6,7 @@ mdx:
 
 # DataProtectionDbContextKeys class
 
-Keeps ASP.NET Core Data Protection keys in an Entity Framework Core database, loading the shared key ring during initialization and capturing it in the prepared template.
+Keeps ASP.NET Core Data Protection keys in an Entity Framework Core database, loading the shared key ring during initialization and again as each instance starts.
 
 ```csharp
 public static class DataProtectionDbContextKeys

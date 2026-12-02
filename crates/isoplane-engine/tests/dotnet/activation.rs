@@ -37,18 +37,17 @@ fn cloned_instances(runtime: GuestRuntime) -> Vec<(Instance, Recorder)> {
     clone_twice(activation(runtime), prepared_activation(runtime))
 }
 
-/// Two activations of the ASP.NET fixture's template, captured after the
-/// warm-up requests its initialization makes.
-fn cloned_aspnet_instances(runtime: GuestRuntime) -> Vec<(Instance, Recorder)> {
-    let fixture = fixture("isoplane_guest_aspnet", runtime);
-    let (mut original, _) = fixture.activate_with_entropy(0x21);
+/// Initializes the ASP.NET fixture through its warmup requests before capture.
+fn initialized_aspnet(fixture: &Fixture, settings: Option<Vec<u8>>) -> Instance {
+    let (mut original, recorder) = fixture.activate_with_entropy(0x21);
+    *recorder.runtime_configuration.lock() = settings;
     let initialized = original.run_initialize(budget());
     assert_eq!(
         initialized.completion,
         Completion::Done,
         "the ASP.NET fixture must initialize"
     );
-    clone_twice(fixture, original)
+    original
 }
 
 fn clone_twice(fixture: &Fixture, mut original: Instance) -> Vec<(Instance, Recorder)> {
@@ -70,10 +69,14 @@ fn clone_twice(fixture: &Fixture, mut original: Instance) -> Vec<(Instance, Reco
         .collect()
 }
 
-/// The identifier ASP.NET gave a request, which the fixture echoes in a
-/// header. The host acknowledges each write of an ASP.NET response.
-fn request_identifier(instance: &mut Instance, recorder: &Recorder) -> String {
-    let mut outcome = Request::get("/request-id").dispatch(instance);
+/// Reads a fixture response header, acknowledging each write of the ASP.NET response.
+fn response_header(
+    instance: &mut Instance,
+    recorder: &Recorder,
+    path: &str,
+    header: &str,
+) -> String {
+    let mut outcome = Request::get(path).dispatch(instance);
     for _ in 0..8 {
         if outcome.completion != Completion::Parked {
             break;
@@ -86,19 +89,19 @@ fn request_identifier(instance: &mut Instance, recorder: &Recorder) -> String {
     assert_eq!(
         outcome.completion,
         Completion::Done,
-        "the ASP.NET fixture must answer /request-id: {outcome:?}"
+        "the ASP.NET fixture must answer {path}: {outcome:?}"
     );
     let response = recorder
         .responses
         .lock()
         .pop()
-        .expect("the ASP.NET fixture must respond to /request-id");
+        .expect("the ASP.NET fixture must respond");
     response
         .headers
         .into_iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case("x-request-id"))
+        .find(|(name, _)| name.eq_ignore_ascii_case(header))
         .map(|(_, value)| value)
-        .expect("the fixture must echo the request identifier")
+        .expect("the fixture must set the requested header")
 }
 
 /// One draw from each of two activations of one template.
@@ -156,14 +159,24 @@ in_mono_runtime! {
     }
 
     fn aspnet_request_identifiers_differ_between_activations(runtime: GuestRuntime) {
-        let identifiers: Vec<_> = cloned_aspnet_instances(runtime)
+        let fixture = fixture("isoplane_guest_aspnet", runtime);
+        let original = initialized_aspnet(fixture, None);
+        let identifiers: Vec<_> = clone_twice(fixture, original)
             .into_iter()
-            .map(|(mut instance, recorder)| request_identifier(&mut instance, &recorder))
+            .map(|(mut instance, recorder)| response_header(&mut instance, &recorder, "/request-id", "x-request-id"))
             .collect();
         assert_ne!(
             identifiers[0], identifiers[1],
             "two activations of one template must not number their requests alike"
         );
+    }
+
+    fn aspnet_key_stores_reload_with_instance_settings_before_starting_callbacks(runtime: GuestRuntime) {
+        let fixture = fixture("isoplane_guest_aspnet", runtime);
+        let original = initialized_aspnet(fixture, Some(br#"{"KeyStoreProbe":"preparation"}"#.to_vec()));
+        let (mut instance, recorder) = fixture.restore_from(original, 0x31);
+        *recorder.runtime_configuration.lock() = Some(br#"{"KeyStoreProbe":"activation"}"#.to_vec());
+        assert_eq!(response_header(&mut instance, &recorder, "/key-store", "x-key-store"), "activation");
     }
 
     fn a_generator_given_a_fixed_seed_keeps_its_sequence_in_every_activation(runtime: GuestRuntime) {

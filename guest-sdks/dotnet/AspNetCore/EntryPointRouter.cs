@@ -25,7 +25,12 @@ internal sealed class EntryPointRouter : IStreamingHttpRouter
     {
         Start();
         Template.Starting += () => Started();
-        Template.Completing += async () => await (await Started()).LoadDataProtectionKeysAsync();
+        Template.Completing += async () =>
+        {
+            var server = await Started();
+            await server.LoadDataProtectionKeysAsync();
+            Instance.Preparing += server.ReloadDataProtectionKeysAsync;
+        };
     }
 
     // Separate from Boot because initialization is process-wide and keeps its subscribers:
