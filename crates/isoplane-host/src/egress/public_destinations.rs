@@ -45,7 +45,7 @@ impl DestinationPolicy for PublicDestinations {
         if self.allows(address.ip()) {
             Ok(())
         } else {
-            Err(DenyReason::PrivateAddress(address.ip()))
+            Err(DenyReason::AddressDeniedByPolicy(address.ip()))
         }
     }
 }

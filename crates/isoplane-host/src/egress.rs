@@ -74,8 +74,8 @@ pub enum DenyReason {
     /// The fetch URL does not parse, or carries credentials.
     #[cfg(feature = "rust-guests")]
     Malformed(String),
-    /// The resolved address is in a range the platform never dials.
-    PrivateAddress(IpAddr),
+    /// The destination policy refused this address for the requested operation.
+    AddressDeniedByPolicy(IpAddr),
     /// An allowlist is configured and this host is not on it.
     NotAllowlisted(String),
     /// The instance already holds its limit of open connections.
@@ -98,7 +98,7 @@ impl std::fmt::Display for DenyReason {
             DenyReason::Scheme(s) => write!(f, "scheme `{s}` is not http(s)"),
             #[cfg(feature = "rust-guests")]
             DenyReason::Malformed(s) => write!(f, "malformed url: {s}"),
-            DenyReason::PrivateAddress(ip) => {
+            DenyReason::AddressDeniedByPolicy(ip) => {
                 write!(f, "target {ip} is denied by the node egress policy")
             }
             DenyReason::NotAllowlisted(h) => {
@@ -514,12 +514,12 @@ mod tests {
             let policy = policy(Fixed(vec![peer])).with_connections(Arc::new(UnexpectedDial));
             assert!(
                 matches!(policy.resolve_name("service.example", Reach::default()).await,
-                Err(EgressError::Denied(DenyReason::PrivateAddress(address))) if address == ip),
+                Err(EgressError::Denied(DenyReason::AddressDeniedByPolicy(address))) if address == ip),
                 "{peer}"
             );
             assert!(
                 matches!(policy.connect(&owner, peer).await,
-                Err(ConnectionError::Denied(DenyReason::PrivateAddress(address))) if address == ip),
+                Err(ConnectionError::Denied(DenyReason::AddressDeniedByPolicy(address))) if address == ip),
                 "{peer}"
             );
         }
@@ -542,7 +542,10 @@ mod tests {
                 .await
                 .expect_err("a private address must be refused");
             assert!(
-                matches!(err, EgressError::Denied(DenyReason::PrivateAddress(_))),
+                matches!(
+                    err,
+                    EgressError::Denied(DenyReason::AddressDeniedByPolicy(_))
+                ),
                 "{ip:?} was not denied: {err}"
             );
         }
@@ -565,7 +568,10 @@ mod tests {
                 .await
                 .expect_err("a private v6 address must be refused");
             assert!(
-                matches!(err, EgressError::Denied(DenyReason::PrivateAddress(_))),
+                matches!(
+                    err,
+                    EgressError::Denied(DenyReason::AddressDeniedByPolicy(_))
+                ),
                 "{lit} allowed: {err}"
             );
         }
@@ -611,7 +617,7 @@ mod tests {
             .await
             .expect_err("an answer with a private address must be refused");
         assert!(
-            matches!(err, EgressError::Denied(DenyReason::PrivateAddress(ip)) if ip == IpAddr::V4(Ipv4Addr::new(192, 168, 0, 5))),
+            matches!(err, EgressError::Denied(DenyReason::AddressDeniedByPolicy(ip)) if ip == IpAddr::V4(Ipv4Addr::new(192, 168, 0, 5))),
             "the answer is refused outright, not narrowed to the public address"
         );
     }
@@ -741,7 +747,7 @@ mod tests {
         assert!(
             matches!(
                 policy.check_socket(destination, only(&["127.0.0.1".to_owned()])),
-                Err(DenyReason::PrivateAddress(_))
+                Err(DenyReason::AddressDeniedByPolicy(_))
             ),
             "an equivalent numeric allowlist must not bypass the private destination policy"
         );

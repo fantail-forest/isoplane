@@ -259,7 +259,9 @@ mod tests {
             if address == self.0 {
                 Ok(())
             } else {
-                Err(crate::egress::DenyReason::PrivateAddress(address.ip()))
+                Err(crate::egress::DenyReason::AddressDeniedByPolicy(
+                    address.ip(),
+                ))
             }
         }
     }

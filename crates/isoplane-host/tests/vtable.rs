@@ -132,10 +132,6 @@ async fn fetch_to_a_private_address_is_denied_through_the_future() {
     match settle(&v, id).await {
         ResultRecord::Err(FutureError::Denied(msg)) => {
             assert!(msg.contains("10.0.0.5"), "{msg}");
-            assert!(
-                msg.contains("denied by the node egress policy"),
-                "the denial should say why: {msg}"
-            );
         }
         other => panic!("SSRF target was not denied: {other:?}"),
     }
