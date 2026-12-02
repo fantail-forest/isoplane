@@ -56,7 +56,9 @@ to be safe to repeat.
 
 Initialization must also close every connection and stream it opens, because
 an open connection cannot be saved in the template. The engine refuses to
-save a template while a connection is open.
+save a template while a connection is open. During preparation, .NET makes a full
+handshake for each new outbound TLS connection. Once an instance starts, it can
+resume TLS sessions established by that instance.
 
 Because the template is identical in every instance, anything that has to
 differ between instances, such as an instance identifier or a nonce, has to

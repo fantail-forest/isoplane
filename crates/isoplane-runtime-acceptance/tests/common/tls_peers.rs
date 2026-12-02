@@ -41,6 +41,7 @@ pub enum PeerEvent {
     /// The handshake completed with this negotiated ALPN protocol and
     /// whether the guest presented a certificate.
     Handshake {
+        resumed: bool,
         alpn: Option<Vec<u8>>,
         client_certificate: Option<String>,
     },
@@ -54,6 +55,7 @@ pub struct TlsPeer {
     behaviour: Behaviour,
     client_auth: bool,
     alpn: Vec<Vec<u8>>,
+    protocols: Vec<&'static rustls::SupportedProtocolVersion>,
 }
 
 impl TlsPeer {
@@ -71,12 +73,22 @@ impl TlsPeer {
             behaviour,
             client_auth: false,
             alpn: Vec::new(),
+            protocols: rustls::DEFAULT_VERSIONS.to_vec(),
         }
     }
 
     /// Requires a client certificate issued by the material's root.
     pub fn requiring_client_certificate(mut self) -> Self {
         self.client_auth = true;
+        self
+    }
+
+    /// Negotiates only this TLS protocol version.
+    pub fn with_protocol_version(
+        mut self,
+        protocol: &'static rustls::SupportedProtocolVersion,
+    ) -> Self {
+        self.protocols = vec![protocol];
         self
     }
 
@@ -109,7 +121,7 @@ impl TlsPeer {
 
     fn acceptor(self) -> TlsAcceptor {
         let (certificates, key) = self.chain;
-        let builder = rustls::ServerConfig::builder();
+        let builder = rustls::ServerConfig::builder_with_protocol_versions(&self.protocols);
         let builder = if self.client_auth {
             let mut roots = RootCertStore::empty();
             roots
@@ -176,6 +188,10 @@ async fn serve(
             .and_then(|chain| chain.first())
             .map(|certificate| format!("{} bytes", certificate.len()));
         let _reported = events.send(PeerEvent::Handshake {
+            resumed: connection
+                .handshake_kind()
+                .expect("the TLS handshake has completed")
+                == rustls::HandshakeKind::Resumed,
             alpn: connection.alpn_protocol().map(<[u8]>::to_vec),
             client_certificate,
         });
