@@ -152,7 +152,7 @@ impl Proxy {
         span.record("tier", tracing::field::debug(target.tier));
         let Some(admission) = self
             .admission
-            .admit(&target.app, self.routes.application_count() == 1)
+            .admit(&target.app, || self.routes.application_count() == 1)
             .await
         else {
             span.record("refusal", "overloaded");

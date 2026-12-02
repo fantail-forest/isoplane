@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use isoplane_abi::host::RouteTarget;
@@ -110,7 +110,6 @@ impl std::ops::Deref for PublishedRoute {
 
 #[derive(Default)]
 struct Table {
-    applications: usize,
     hosts: HashMap<String, Arc<PublishedRoute>>,
     // Hostnames held for rollback until the first instance activates.
     previous: HashMap<String, Vec<(String, Arc<PublishedRoute>)>>,
@@ -119,6 +118,7 @@ struct Table {
 /// Host routing updated atomically when an application is installed or rolled back.
 #[derive(Default)]
 pub struct LocalRouteTable {
+    applications: AtomicUsize,
     max_applications: Option<usize>,
     writer: parking_lot::Mutex<()>,
     table: RwLock<Table>,
@@ -143,6 +143,7 @@ impl LocalRouteTable {
     pub fn clear(&self) {
         let _writer = self.writer.lock();
         let previous = std::mem::take(&mut *self.table.write());
+        self.applications.store(0, Ordering::Release);
         drop(previous);
         self.generation.fetch_add(1, Ordering::Release);
     }
@@ -218,14 +219,13 @@ impl LocalRouteTable {
         let current = table.hosts.values().find(|route| route.app == target.app);
         let is_new = current.is_none();
         if let Some(limit) = self.max_applications {
-            if is_new && table.applications >= limit {
+            if is_new && self.application_count() >= limit {
                 return Err(RouteError::ApplicationLimit { limit }.into());
             }
         }
         prepare(current.map(Arc::as_ref))?;
         drop(table);
         let mut table = self.table.write();
-        table.applications += usize::from(is_new);
         let old: Vec<_> = table
             .hosts
             .extract_if(|_, route| route.app == target.app)
@@ -247,6 +247,9 @@ impl LocalRouteTable {
             table.hosts.insert(host, target.clone());
         }
         self.generation.fetch_add(1, Ordering::Release);
+        if is_new {
+            self.applications.fetch_add(1, Ordering::Release);
+        }
         Ok(draining)
     }
 
@@ -280,7 +283,7 @@ impl LocalRouteTable {
             if let Some((_, old)) = previous.first() {
                 resume(old);
             } else {
-                table.applications -= 1;
+                self.applications.fetch_sub(1, Ordering::Release);
             }
             table.hosts.retain(|_, route| route.app != app);
             table.hosts.extend(previous);
@@ -300,7 +303,7 @@ impl RouteResolver for LocalRouteTable {
         self.table.read().hosts.get(&hostname(host)?).cloned()
     }
     fn application_count(&self) -> usize {
-        self.table.read().applications
+        self.applications.load(Ordering::Acquire)
     }
     fn generation(&self) -> u64 {
         self.generation.load(Ordering::Acquire)

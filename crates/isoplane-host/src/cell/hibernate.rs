@@ -219,9 +219,8 @@ impl Cell {
         Ok(())
     }
 
-    /// Captures now, bypassing the idle trajectory's timing and none of its
-    /// eligibility rules. Blocks on the cell's reactor for the delta write,
-    /// so it is called from a blocking task, never a reactor thread.
+    /// Exercises explicit capture of an eligible instance for lifecycle tests.
+    /// Call from a blocking task because the delta write uses the cell's reactor.
     #[cfg(any(test, feature = "test-util"))]
     pub fn force_hibernate(
         self: &Arc<Self>,

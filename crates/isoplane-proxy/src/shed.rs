@@ -148,21 +148,21 @@ impl AdmissionControl {
         budget
     }
 
-    async fn reserve(&self, app: &str, sole_application: bool) -> Option<Admission> {
+    async fn reserve(&self, app: &str, sole_application: impl Fn() -> bool) -> Option<Admission> {
         let budget = self.application(app);
         let fast = || {
             Some((
-                budget.dispatch.try_acquire(sole_application)?,
+                budget.dispatch.try_acquire(sole_application())?,
                 self.node.dispatch.clone().try_acquire_owned().ok()?,
             ))
         };
         let (app_dispatch, node_dispatch) = match fast() {
             Some(slots) => slots,
             None => {
-                let _app_queue = budget.queue.try_acquire(sole_application)?;
+                let _app_queue = budget.queue.try_acquire(sole_application())?;
                 let _node_queue = self.node.queue.try_acquire().ok()?;
                 let started = Instant::now();
-                let app = budget.dispatch.acquire(sole_application).await?;
+                let app = budget.dispatch.acquire(sole_application()).await?;
                 let node = self.node.dispatch.clone().acquire_owned().await.ok()?;
                 self.metrics.admission_wait.record(started.elapsed());
                 (app, node)
@@ -170,7 +170,7 @@ impl AdmissionControl {
         };
         Some(Admission {
             delivery: Permits {
-                _app: budget.delivery.try_acquire(sole_application)?,
+                _app: budget.delivery.try_acquire(sole_application())?,
                 _node: self.node.delivery.clone().try_acquire_owned().ok()?,
                 _budget: budget.clone(),
             },
@@ -182,7 +182,11 @@ impl AdmissionControl {
         })
     }
 
-    pub(crate) async fn admit(&self, app: &str, sole_application: bool) -> Option<Admission> {
+    pub(crate) async fn admit(
+        &self,
+        app: &str,
+        sole_application: impl Fn() -> bool,
+    ) -> Option<Admission> {
         let admission = self.reserve(app, sole_application).await;
         if admission.is_none() {
             self.metrics.requests_shed.fetch_add(1, Ordering::Relaxed);
@@ -205,9 +209,9 @@ mod tests {
             Arc::new(ProxyMetrics::new()),
         );
         for borrowed_finishes_first in [false, true] {
-            let first = ac.admit("a", true).await.unwrap();
-            let borrowed = ac.admit("a", true).await.unwrap();
-            assert!(ac.admit("a", true).await.is_none());
+            let first = ac.admit("a", || true).await.unwrap();
+            let borrowed = ac.admit("a", || true).await.unwrap();
+            assert!(ac.admit("a", || true).await.is_none());
             let remaining = if borrowed_finishes_first {
                 drop(borrowed);
                 first
@@ -215,10 +219,30 @@ mod tests {
                 drop(first);
                 borrowed
             };
-            assert!(ac.admit("a", false).await.is_none());
-            let _second_application = ac.admit("b", false).await.unwrap();
+            assert!(ac.admit("a", || false).await.is_none());
+            let _second_application = ac.admit("b", || false).await.unwrap();
             drop(remaining);
         }
+    }
+
+    #[tokio::test]
+    async fn a_queued_request_rechecks_borrowing_before_claiming_delivery() {
+        let ac = AdmissionControl::new(
+            ShedConfig {
+                max_in_flight: 1,
+                max_queued: 1,
+            },
+            Arc::new(ProxyMetrics::new()),
+        );
+        let sole = std::cell::Cell::new(true);
+        let first = ac.admit("a", || sole.get()).await.unwrap();
+        let mut queued = Box::pin(ac.admit("a", || sole.get()));
+        assert!(futures::poll!(&mut queued).is_pending());
+        sole.set(false);
+        drop(first.dispatch);
+        assert!(queued.await.is_none());
+        let _peer = ac.admit("b", || false).await.unwrap();
+        drop(first.delivery);
     }
 
     #[tokio::test]
@@ -230,13 +254,13 @@ mod tests {
             },
             Arc::new(ProxyMetrics::new()),
         );
-        let first = ac.admit("a", true).await.unwrap();
+        let first = ac.admit("a", || true).await.unwrap();
         drop(first.dispatch);
-        let second = ac.admit("a", true).await.unwrap();
+        let second = ac.admit("a", || true).await.unwrap();
         drop(second.dispatch);
         drop(first.delivery);
-        assert!(ac.admit("a", false).await.is_none());
-        let _peer = ac.admit("b", false).await.unwrap();
+        assert!(ac.admit("a", || false).await.is_none());
+        let _peer = ac.admit("b", || false).await.unwrap();
         drop(second.delivery);
     }
 
@@ -249,16 +273,16 @@ mod tests {
             },
             Arc::new(ProxyMetrics::new()),
         );
-        let first = ac.admit("a", false).await.unwrap();
-        let mut queued = Box::pin(ac.admit("a", false));
+        let first = ac.admit("a", || false).await.unwrap();
+        let mut queued = Box::pin(ac.admit("a", || false));
         assert!(futures::poll!(&mut queued).is_pending());
-        assert!(ac.admit("a", false).await.is_none());
-        let second = ac.admit("b", false).await.unwrap();
-        let mut other = Box::pin(ac.admit("c", false));
+        assert!(ac.admit("a", || false).await.is_none());
+        let second = ac.admit("b", || false).await.unwrap();
+        let mut other = Box::pin(ac.admit("c", || false));
         assert!(futures::poll!(&mut other).is_pending());
-        assert!(ac.admit("d", false).await.is_none());
+        assert!(ac.admit("d", || false).await.is_none());
         drop(queued);
-        let mut replacement = Box::pin(ac.admit("a", false));
+        let mut replacement = Box::pin(ac.admit("a", || false));
         assert!(futures::poll!(&mut replacement).is_pending());
         drop(second);
         let _third = other.await.unwrap();

@@ -154,6 +154,8 @@ async fn a_parked_application_queues_within_its_budget_after_routing() {
     let (rig, gate) = start().await;
     tokio::time::timeout(Duration::from_secs(30), async {
         let mut client = first_chunk(rig.proxy, &gate).await;
+        let (mut peer, _) = gate.accept().await.expect("first stream parked");
+        let _second_client = first_chunk(rig.proxy, &gate).await;
         let probe = || common::get(rig.proxy, "quotes.isoplane.dev", "/");
         let mut first = Box::pin(probe());
         let mut second = Box::pin(probe());
@@ -166,7 +168,6 @@ async fn a_parked_application_queues_within_its_budget_after_routing() {
             common::get(rig.proxy, "unrouted.invalid", "/").await.status,
             StatusCode::NOT_FOUND
         );
-        let (mut peer, _) = gate.accept().await.expect("the guest must await the gate");
         peer.write_all(&[1]).await.expect("release response");
         client
             .response
@@ -182,7 +183,7 @@ async fn a_parked_application_queues_within_its_budget_after_routing() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_open_http_response_cannot_be_captured_while_waiting_on_guest_io() {
+async fn an_open_http_response_is_ineligible_for_eviction_while_waiting_on_guest_io() {
     let (rig, gate) = start().await;
     tokio::time::timeout(Duration::from_secs(30), async {
         let mut client = first_chunk(rig.proxy, &gate).await;
@@ -192,26 +193,24 @@ async fn an_open_http_response_cannot_be_captured_while_waiting_on_guest_io() {
             .resident_ids()
             .first()
             .expect("the streaming guest must remain resident");
-        let result = tokio::task::spawn_blocking(move || cell.force_hibernate(instance))
-            .await
-            .expect("capture attempt must return");
-        assert!(
-            matches!(
-                result,
-                Err(isoplane_host::hibernate_policy::CaptureRefused::OpenResponse)
-            ),
-            "an open HTTP transport must explicitly veto capture"
-        );
+        let slot = cell.slot(instance).expect("streaming slot");
+        while slot.state() != LifecycleTier::Parked || slot.parks() == 0 {
+            tokio::task::yield_now().await;
+        }
+        assert!(cell
+            .reclamation_candidates()
+            .iter()
+            .all(|candidate| candidate.instance != instance));
         peer.write_all(&[1]).await.expect("release response");
         client
             .response
             .body_mut()
             .collect()
             .await
-            .expect("a refused capture must leave the stream usable");
+            .expect("the protected stream must remain usable");
     })
     .await
-    .expect("capture refusal must not interrupt response progress");
+    .expect("the protected stream must make progress");
     rig.shutdown().await;
 }
 
