@@ -502,7 +502,7 @@ async fn check_guest_timer_after_clock_advances(runtime: GuestRuntime) {
         .await
         .expect("the later dispatch must register its timer before clock advancement");
     tokio::time::timeout(Duration::from_secs(60), async {
-        while !slot.is_capture_eligible() {
+        while slot.state() != isoplane_host::LifecycleTier::Parked {
             tokio::task::yield_now().await;
         }
     })

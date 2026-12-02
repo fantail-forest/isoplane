@@ -65,7 +65,6 @@ impl Default for GuestResourceLimits {
 pub struct InstanceCtx {
     pub(crate) background: Arc<crate::background::Background>,
     pub(crate) admission: Mutex<Option<crate::admission::InstanceReservation>>,
-    pub(crate) snapshot: Mutex<Option<Box<dyn isoplane_hibernate::snapshot::SnapshotReservation>>>,
     pub instance: InstanceId,
     pub module: ModuleId,
     pub tenant: String,
@@ -86,8 +85,7 @@ pub struct InstanceCtx {
     dispatches: Mutex<HashMap<u64, Arc<DispatchState>>>,
     /// The dispatch the current or most recent slice runs.
     current: Mutex<Arc<DispatchState>>,
-    /// Current outside any dispatch: during initialization and host-initiated
-    /// slices such as the pre-capture GC hint.
+    /// Current during initialization and between dispatches.
     no_dispatch: Arc<DispatchState>,
     /// Native work retains the instance allowance between scheduled background slices.
     pub(super) background_io: Arc<DispatchState>,
@@ -145,13 +143,6 @@ impl InstanceCtx {
         self.native_io.lock().slice_start()
     }
 
-    #[cfg(test)]
-    pub(crate) fn timers(self: &Arc<Self>) -> usize {
-        self.native_io
-            .lock()
-            .timers(&super::CellBindings::new(self.clone()))
-    }
-
     /// The timers an idle instance is woken for, when its template opted in.
     pub(crate) fn idle_timers(&self) -> Option<super::native_io::IdleTimers> {
         self.native_io.lock().idle_timers()
@@ -183,30 +174,6 @@ impl InstanceCtx {
         self.http.is_active()
     }
 
-    /// Whether any dispatch in progress is still reading its request body.
-    #[cfg(any(test, feature = "test-util"))]
-    pub(crate) fn has_active_request_body(&self) -> bool {
-        self.dispatches.lock().values().any(|dispatch| {
-            dispatch
-                .request_body
-                .lock()
-                .as_ref()
-                .is_some_and(|body| body.is_active())
-        })
-    }
-
-    /// Whether any dispatch in progress has started streaming its response.
-    #[cfg(any(test, feature = "test-util"))]
-    pub(crate) fn has_open_transport(&self) -> bool {
-        self.dispatches.lock().values().any(|dispatch| {
-            dispatch
-                .transport
-                .lock()
-                .as_ref()
-                .is_some_and(|stream| stream.has_started())
-        })
-    }
-
     pub fn new(
         instance: InstanceId,
         tenancy: Tenancy,
@@ -222,7 +189,6 @@ impl InstanceCtx {
             background_io,
             background,
             admission: Mutex::new(None),
-            snapshot: Mutex::new(None),
             instance,
             module: tenancy.module,
             tenant: tenancy.tenant,

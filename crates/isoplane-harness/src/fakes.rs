@@ -13,7 +13,7 @@ use isoplane_abi::status::{PollStatus, TrapCode};
 use isoplane_abi::PAGE_SIZE;
 use isoplane_engine::budget::{TrapInfo, TrapKind};
 use isoplane_engine::{
-    Completion, DispatchOutcome, HostBindings, ImportCall, InstanceImage, InstanceOps, ModuleHash,
+    Completion, DispatchOutcome, HostBindings, ImportCall, InstanceImage, InstanceOps,
     OccupancyBudget,
 };
 
@@ -542,7 +542,6 @@ impl InstanceOps for FakeInstance {
 /// diff means something.
 pub struct FakeActivator {
     module: ModuleId,
-    hash: ModuleHash,
     template: Arc<Vec<u8>>,
     behaviour: FakeBehaviour,
     pub activations: AtomicU64,
@@ -572,10 +571,8 @@ impl FakeActivator {
         let image: Vec<u8> = (0..bytes)
             .map(|i| ((i / PAGE_SIZE) as u8).wrapping_mul(31))
             .collect();
-        let hash = ModuleHash::of(&image);
         Self {
             module,
-            hash,
             template: Arc::new(image),
             behaviour: FakeBehaviour {
                 memory_bytes: bytes,
@@ -599,24 +596,9 @@ impl Activator for FakeActivator {
     fn module(&self) -> &ModuleId {
         &self.module
     }
-    fn module_hash(&self) -> ModuleHash {
-        self.hash
-    }
-    fn abi_rev(&self) -> u32 {
-        isoplane_abi::ABI_REV
-    }
-    fn template_image(&self) -> Arc<isoplane_engine::MemoryImage> {
-        Arc::new(isoplane_engine::MemoryImage::from_dense(&self.template))
-    }
     fn warm_page_cache(&self) -> anyhow::Result<()> {
         self.warmed.fetch_add(1, Ordering::Relaxed);
         Ok(())
-    }
-    fn snapshot_size_bound(&self, _max_memory_bytes: u64) -> anyhow::Result<u64> {
-        isoplane_hibernate::local::size_bound(isoplane_hibernate::local::SnapshotShape {
-            max_memory_bytes: self.behaviour.memory_bytes as u64,
-            mutable_globals: 0,
-        })
     }
     fn activate(
         &self,

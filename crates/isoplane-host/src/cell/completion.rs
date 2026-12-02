@@ -38,9 +38,6 @@ pub(super) enum TerminalReason {
     InstanceCapacityUnavailable,
     EntryRefused,
     QueueUnavailable,
-    RestoreFailed,
-    #[cfg(any(test, feature = "test-util"))]
-    CaptureFailed,
     HostPanic,
     OccupancyClockUnavailable,
     CellStopped,
@@ -67,9 +64,6 @@ impl TerminalReason {
             Self::InstanceCapacityUnavailable => "instance_capacity_unavailable",
             Self::EntryRefused => "entry_refused",
             Self::QueueUnavailable => "queue_unavailable",
-            Self::RestoreFailed => "restore_failed",
-            #[cfg(any(test, feature = "test-util"))]
-            Self::CaptureFailed => "capture_failed",
             Self::HostPanic => "host_panic",
             Self::OccupancyClockUnavailable => "occupancy_clock_unavailable",
             Self::CellStopped => "cell_stopped",
@@ -95,11 +89,6 @@ pub(super) struct Usage {
     overage_ns: u64,
     limit: Option<isoplane_engine::ExecutionLimit>,
     grace_end: Option<isoplane_engine::GraceEnd>,
-    capture_hint_occupancy_ns: u64,
-    capture_hint_wall_ns: u64,
-    capture_hints: u32,
-    hint_incomplete: bool,
-    hint_running: bool,
     trap_kind: Option<isoplane_engine::TrapKind>,
 }
 
@@ -455,9 +444,7 @@ impl DispatchCompletion {
         let (error_kind, error_classification_complete) = match reason {
             TerminalReason::Success => (None, true),
             TerminalReason::GuestTrap => classify_trap(),
-            #[cfg(any(test, feature = "test-util"))]
-            TerminalReason::CaptureFailed => classify_trap(),
-            TerminalReason::AcquisitionFailed | TerminalReason::RestoreFailed => {
+            TerminalReason::AcquisitionFailed => {
                 if state.io_kind.is_some() {
                     (Some("host_io"), true)
                 } else {
@@ -505,12 +492,6 @@ impl DispatchCompletion {
             slice_wall_max_ns = usage.slice_wall_max_ns,
             thread_wait_ns = usage.thread_wait_ns,
             slice_wall_complete = !usage.in_slice,
-            capture_hint_occupancy_ns = usage.capture_hint_occupancy_ns,
-            capture_hint_wall_ns = usage.capture_hint_wall_ns,
-            capture_hint_complete = !usage.hint_incomplete && !usage.hint_running,
-            capture_hints = usage.capture_hints,
-            total_guest_occupancy_ns = usage.occupancy_ns.saturating_add(usage.capture_hint_occupancy_ns),
-            total_guest_occupancy_complete = !usage.incomplete && !usage.in_slice && !usage.hint_incomplete && !usage.hint_running,
             total_wall_ns, total_wall_complete = total_wall_ns.is_some(),
             slices = usage.slices, occupancy_budget_ns = self.budget.budget_ns(),
             slice_wall_cap_ns = u64::from(self.budget.slice_wall_ms_cap) * 1_000_000,
@@ -548,29 +529,6 @@ impl crate::reactor_accounting::Observer for DispatchCompletion {
         drop(state);
         if finish {
             self.finish();
-        }
-    }
-}
-
-impl crate::hibernate_policy::CaptureObserver for DispatchCompletion {
-    fn begin_hint(&self) {
-        let mut state = self.state.lock();
-        state.usage.hint_running = true;
-        state.usage.capture_hints = state.usage.capture_hints.saturating_add(1);
-    }
-
-    fn end_hint(&self, outcome: &DispatchOutcome) {
-        let mut state = self.state.lock();
-        let usage = &mut state.usage;
-        usage.hint_running = false;
-        usage.capture_hint_occupancy_ns = usage
-            .capture_hint_occupancy_ns
-            .saturating_add(outcome.occupancy_ns);
-        usage.capture_hint_wall_ns = usage.capture_hint_wall_ns.saturating_add(outcome.wall_ns);
-        usage.hint_incomplete |=
-            outcome.occupancy_measurement == isoplane_engine::OccupancyMeasurement::Incomplete;
-        if outcome.trap.is_some() {
-            usage.trap_kind = outcome.trap.as_ref().map(|trap| trap.kind);
         }
     }
 }

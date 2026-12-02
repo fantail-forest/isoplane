@@ -7,14 +7,14 @@ use isoplane_host::memory_pressure::{MemoryPressureSource, SystemMemoryPressure}
 pub(crate) struct Coordinator {
     cells: Weak<crate::execution::NodeCells>,
     pressure: Arc<dyn MemoryPressureSource>,
-    policy: isoplane_host::hibernate_policy::HibernateConfig,
+    policy: isoplane_host::memory_pressure::ReclamationConfig,
     reclaiming: std::sync::atomic::AtomicBool,
 }
 
 impl Coordinator {
     pub(crate) fn new(
         cells: &Arc<crate::execution::NodeCells>,
-        policy: isoplane_host::hibernate_policy::HibernateConfig,
+        policy: isoplane_host::memory_pressure::ReclamationConfig,
     ) -> Arc<Self> {
         for cell in cells.cells() {
             cell.set_node_coordinated_reclamation();
@@ -63,6 +63,7 @@ impl Coordinator {
             return Ok(());
         };
         let mut candidates = None;
+        let mut checked_prefetch = false;
         loop {
             let sample = self.pressure.sample()?;
             let reclaim = self
@@ -74,6 +75,21 @@ impl Coordinator {
                     cell.set_activation_paused(false);
                 }
                 return Ok(());
+            }
+            if !checked_prefetch {
+                checked_prefetch = true;
+                let cells = cells.clone();
+                let freed = tokio::task::spawn_blocking(move || {
+                    let mut freed = false;
+                    for cell in cells.cells() {
+                        freed |= cell.release_prefetched_mappings();
+                    }
+                    freed
+                })
+                .await?;
+                if freed {
+                    continue;
+                }
             }
             let remaining = candidates.get_or_insert_with(|| {
                 let mut all: Vec<_> = cells
@@ -180,7 +196,7 @@ mod tests {
         cells
             .install_prepared(&node.cfg, &version, &manifest, &wasm)
             .await
-            .expect("register the real guest for local snapshot capture");
+            .expect("register the real guest for memory reclamation");
         node.routes
             .insert(
                 isoplane_abi::host::RouteTarget {
@@ -197,7 +213,7 @@ mod tests {
         let coordinator = Coordinator {
             cells: Arc::downgrade(&cells),
             pressure: pressure.clone(),
-            policy: node.cfg.host.hibernate,
+            policy: node.cfg.host.reclamation,
             reclaiming: Default::default(),
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")

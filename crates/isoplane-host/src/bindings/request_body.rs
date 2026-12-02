@@ -75,8 +75,8 @@ impl RequestBodyScope {
         self.state.lock().take();
     }
 
-    #[cfg(any(test, feature = "test-util"))]
-    pub(crate) fn is_active(&self) -> bool {
+    #[cfg(test)]
+    fn is_active(&self) -> bool {
         self.state
             .lock()
             .as_ref()
@@ -224,10 +224,7 @@ mod tests {
                 "read size must not discard frame bytes or confuse an empty data frame with EOF"
             );
         }
-        assert!(
-            !scope.is_active(),
-            "EOF must release the client transport from capture-visible state"
-        );
+        assert!(!scope.is_active(), "EOF must release the client transport");
         assert!(
             scope.can_have_body().expect("live HTTP request"),
             "body-presence metadata must remain stable after consumption"
@@ -306,7 +303,7 @@ mod tests {
         );
         assert!(
             scope.is_active(),
-            "a pending read must remain visible to capture"
+            "the upload must stay active while a read is pending"
         );
         assert!(
             matches!(scope.begin_read(), Err(FutureError::Denied(_))),
@@ -324,7 +321,7 @@ mod tests {
         );
         assert!(
             !scope.is_active(),
-            "late completion must not reinsert capture-visible state"
+            "late completion must leave the upload closed"
         );
     }
 
@@ -385,7 +382,7 @@ mod tests {
         );
         assert!(
             !source.is_active(),
-            "a failed upload cannot remain an invisible capture veto"
+            "a failed upload must release the transport"
         );
         assert!(
             matches!(source.begin_read(), Err(FutureError::Cancelled)),

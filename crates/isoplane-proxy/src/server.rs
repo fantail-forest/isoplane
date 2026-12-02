@@ -150,11 +150,7 @@ impl Proxy {
         span.record("app", &target.app);
         span.record("version", &target.version);
         span.record("tier", tracing::field::debug(target.tier));
-        let Some(admission) = self
-            .admission
-            .admit(&target.app, || self.routes.application_count() == 1)
-            .await
-        else {
+        let Some(admission) = self.admission.admit(&target.app).await else {
             span.record("refusal", "overloaded");
             return host_response(
                 StatusCode::SERVICE_UNAVAILABLE,

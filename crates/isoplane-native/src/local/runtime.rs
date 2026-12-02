@@ -370,9 +370,6 @@ impl isoplane_proxy::RouteResolver for AppRoute {
     ) -> Option<Arc<isoplane_proxy::routes::PublishedRoute>> {
         Some(self.0.clone())
     }
-    fn application_count(&self) -> usize {
-        1
-    }
     fn generation(&self) -> u64 {
         1
     }

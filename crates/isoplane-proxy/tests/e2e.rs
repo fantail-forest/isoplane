@@ -407,34 +407,6 @@ async fn proxy_shutdown_drops_a_blocked_response_body_before_returning() {
     tokio::time::timeout(Duration::from_secs(10), dispatcher.polled.cancelled())
         .await
         .expect("the response body must actually be pending before shutdown");
-    let refused = tokio::time::timeout(
-        Duration::from_secs(10),
-        get(rig.addr, "quotes.isoplane.dev", "/second", &[]),
-    )
-    .await
-    .expect("overload refusal must not wait for the first response body");
-    assert_eq!(
-        refused.status, 503,
-        "an undelivered response retains its application delivery slot"
-    );
-    assert_eq!(refused.header("retry-after"), Some("1"));
-    assert_eq!(
-        rig.metrics
-            .requests_shed
-            .load(std::sync::atomic::Ordering::Relaxed),
-        1
-    );
-    assert_eq!(
-        rig.metrics
-            .dispatches_tier_fast
-            .load(std::sync::atomic::Ordering::Relaxed)
-            + rig
-                .metrics
-                .dispatches_tier_optimized
-                .load(std::sync::atomic::Ordering::Relaxed),
-        1,
-        "the refused request never reaches dispatch"
-    );
     let other = tokio::time::timeout(
         Duration::from_secs(10),
         get(rig.addr, "news.example", "/", &[]),

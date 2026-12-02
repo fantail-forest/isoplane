@@ -1,11 +1,5 @@
 use super::*;
 
-#[derive(Hash, PartialEq, Eq)]
-pub(super) struct ApplicationKey {
-    tenant: String,
-    app: String,
-}
-
 pub(super) struct ModuleEntry {
     pub(super) configuration: Arc<parking_lot::RwLock<crate::bindings::RuntimeConfiguration>>,
     pub(super) instances: Arc<crate::admission::ApplicationInstances>,
@@ -420,7 +414,7 @@ impl Cell {
         self.register_execution(tenant, activator, manifest, None, exceptions)
     }
 
-    /// Registers a local debug guest with no idle pooling or capture, so each
+    /// Registers a local debug guest with no idle pooling, so each
     /// dispatch activates a new guest. The caller must use the local debug wall
     /// backstop for its cell.
     #[cfg(feature = "local-debug")]
@@ -458,11 +452,10 @@ impl Cell {
         let module = activator.module().clone();
         let instances = {
             let mut applications = self.applications.lock();
-            applications.retain(|_, instances| instances.strong_count() > 0);
-            let key = ApplicationKey {
-                tenant: tenant.to_owned(),
-                app: module.app.clone(),
-            };
+            if applications.len() == applications.capacity() {
+                applications.retain(|_, instances| instances.strong_count() > 0);
+            }
+            let key = module.app.clone();
             if let Some(instances) = applications.get(&key).and_then(Weak::upgrade) {
                 instances
             } else {
@@ -478,21 +471,22 @@ impl Cell {
             tenant: tenant.to_string(),
             debug_occupancy_ms,
             manifest,
-            pool: InstancePool::new(
+            pool: InstancePool::with_cache(
                 activator.clone(),
                 if debug_occupancy_ms.is_some() {
                     0
                 } else {
                     self.cfg.max_idle_per_module
                 },
+                self.activation_cache.clone(),
             ),
             activator,
             meters: Arc::new(Meters::for_tenant(self.metrics.tenant_accounting(tenant))),
             endpoint_exceptions,
         };
-        entry
-            .pool
-            .map_activation(entry.manifest.memory_max_bytes().try_into()?)?;
+        if !self.activation_paused() {
+            entry.pool.map_activation(entry.manifest.memory_limit())?;
+        }
         let replaced = self.modules.write().insert(module, Arc::new(entry));
         if let Some(replaced) = replaced {
             replaced.pool.retire();
@@ -552,10 +546,7 @@ impl Cell {
                 Ok(ctx)
             },
             |slot| self.forget(slot),
-            |slot| {
-                self.admit_residency()?;
-                self.wake(slot, entry)
-            },
+            || self.reclaim_idle_engine_slot(),
         )?;
         self.index.lock().insert(slot.id, Arc::downgrade(&slot));
         let mut residents = self.residents.lock();
@@ -594,10 +585,7 @@ impl Cell {
                     continue;
                 }
                 if let Some(idle) = sibling.pool.take_idle(slot.id, |slot| {
-                    matches!(
-                        slot.state(),
-                        LifecycleTier::Parked | LifecycleTier::Hibernated
-                    )
+                    matches!(slot.state(), LifecycleTier::Parked)
                 }) {
                     self.rt.futures.release_instance(slot.id);
                     self.forget(&slot);
@@ -680,17 +668,12 @@ mod tests {
 
     #[test]
     fn replacing_a_registered_module_discards_its_previous_idle_guests() {
-        let snapshots = tempfile::tempdir().expect("snapshot directory");
         let cell = Cell::build(
             CellConfig {
                 exec_threads: 1,
                 ..crate::fakes::cell_config("replacement")
             },
             crate::cell::pool::cell_tests::services(),
-            Arc::new(
-                isoplane_hibernate::snapshot::LocalSnapshotStorage::new(snapshots.path())
-                    .expect("snapshot storage"),
-            ),
         )
         .expect("cell without workers");
         let register = |tenant: &str, app: &str| {
@@ -749,7 +732,7 @@ mod tests {
         let old = register("tenant", "app", "v1");
         let (first, _) = cell.acquire_handler(&old, None).expect("first activation");
         let (second, _) = cell.acquire_handler(&old, None).expect("second activation");
-        let new = register("tenant", "app", "v2");
+        let new = register("second-deployer", "app", "v2");
         let failure = cell
             .acquire_handler(&new, None)
             .err()

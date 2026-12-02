@@ -262,16 +262,6 @@ pub fn cell(
     (cell, response)
 }
 
-pub async fn capture(
-    cell: &Arc<isoplane_host::cell::Cell>,
-    instance: InstanceId,
-) -> Result<u64, isoplane_host::hibernate_policy::CaptureRefused> {
-    let cell = cell.clone();
-    tokio::task::spawn_blocking(move || cell.force_hibernate(instance))
-        .await
-        .expect("capture must not panic")
-}
-
 pub async fn completed(
     response: std::sync::mpsc::Receiver<isoplane_host::cell::DispatchResult>,
 ) -> isoplane_host::cell::DispatchResult {

@@ -104,14 +104,14 @@ allows twice the dispatch budget in open sockets and the same number of response
 deliveries. A dispatch slot becomes available when guest work finishes. A delivery
 slot stays occupied until the final socket flush or connection close.
 
-A sole routed application can use the full dispatch, queue, and delivery budgets.
-Once a second application is routed, new admissions use a per-application allowance
-of half of each node budget (rounded up). Requests admitted before the second
-application arrived keep their permits until completion. The live instance limit
-still applies. A full dispatch budget sends the request to the queue. If
-either applicable queue is full, or delivery capacity is exhausted when the
-request is admitted, the proxy returns HTTP 503 with `Retry-After`. An application
-can therefore receive a 503 while the node still has spare capacity. When all
+Every application can use available capacity. When the dispatch budget fills,
+waiting applications with fewer in-flight requests get the next slot. A full
+queue can give a newcomer a place by shedding the newest request from an
+application using a larger share. Requests already dispatched keep their slot
+until completion, including while parked on I/O. When every dispatch slot is occupied,
+a new request waits at ingress before it becomes eligible for worker scheduling.
+Slow clients can occupy every delivery slot even while workers are available. At the queue or delivery limit,
+a refused request receives HTTP 503 with `Retry-After`. When all
 sockets are occupied, new connections wait in the operating system’s listen backlog.
 
 The daemon sets aside the diagnostics socket budget (`admin.limits.max_connections`,

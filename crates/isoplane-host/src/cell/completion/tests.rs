@@ -67,7 +67,6 @@ struct PanicsOnDispatch {
 
 #[derive(Clone, Copy)]
 enum FaultPoint {
-    Hint,
     EndClock,
     StartClock,
     AcquireIo,
@@ -116,7 +115,7 @@ impl isoplane_engine::InstanceOps for PanicsOnDispatch {
         panic!("a host assertion fired underneath a wake");
     }
     fn gc_hint(&mut self, _p: u8) -> isoplane_engine::DispatchOutcome {
-        unreachable!("this fixture never reaches the hibernation path")
+        unreachable!("dispatch tests do not run the preparation GC hint")
     }
     fn is_parked(&self) -> bool {
         self.first
@@ -147,28 +146,12 @@ impl isoplane_engine::InstanceOps for PanicsOnDispatch {
 
 struct PanicActivator {
     module: ModuleId,
-    template: Arc<Vec<u8>>,
     fault: FaultPoint,
 }
 
 impl Activator for PanicActivator {
     fn module(&self) -> &ModuleId {
         &self.module
-    }
-    fn module_hash(&self) -> isoplane_engine::ModuleHash {
-        isoplane_engine::ModuleHash::of(&self.template)
-    }
-    fn abi_rev(&self) -> u32 {
-        isoplane_abi::ABI_REV
-    }
-    fn template_image(&self) -> Arc<isoplane_engine::MemoryImage> {
-        Arc::new(isoplane_engine::MemoryImage::from_dense(&self.template))
-    }
-    fn snapshot_size_bound(&self, _max_memory_bytes: u64) -> anyhow::Result<u64> {
-        isoplane_hibernate::local::size_bound(isoplane_hibernate::local::SnapshotShape {
-            max_memory_bytes: self.template.len() as u64,
-            mutable_globals: 0,
-        })
     }
     fn activate(
         &self,
@@ -188,16 +171,9 @@ impl Activator for PanicActivator {
             FaultPoint::AcquireError => anyhow::bail!("controlled activation refusal"),
             FaultPoint::AcquirePanic => panic!("controlled activation panic"),
             FaultPoint::Dispatch => None,
-            FaultPoint::Wake | FaultPoint::Hint => {
+            FaultPoint::Wake => {
                 let mut behaviour = FakeBehaviour::program([Step::Park {
-                    imports: vec![(
-                        "clock_deadline_in",
-                        if matches!(self.fault, FaultPoint::Hint) {
-                            600_000
-                        } else {
-                            0
-                        },
-                    )],
+                    imports: vec![("clock_deadline_in", 0)],
                 }]);
                 behaviour.slice_occupancy = Some(Duration::from_nanos(11));
                 Some(FakeActivator::new(behaviour).activate(_b)?)
@@ -214,7 +190,6 @@ impl Activator for PanicActivator {
 pub(in crate::cell) fn panic_activator(module: ModuleId) -> Arc<dyn Activator> {
     Arc::new(PanicActivator {
         module,
-        template: Arc::new(vec![0; isoplane_abi::PAGE_SIZE]),
         fault: FaultPoint::Dispatch,
     })
 }
@@ -452,7 +427,6 @@ fn recorded_fault(
         "acme",
         Arc::new(PanicActivator {
             module: module.clone(),
-            template: Arc::new(vec![0; isoplane_abi::PAGE_SIZE]),
             fault,
         }),
         manifest("recorded-fault"),
@@ -748,18 +722,6 @@ async fn ended_real_guest_response(transport_failure: bool) {
         events.records().is_empty(),
         "response headers must not complete a streaming dispatch"
     );
-    let id = cell.resident_ids()[0];
-    assert!(
-        matches!(
-            cell.force_hibernate(id),
-            Err(hibernate_policy::CaptureRefused::OpenResponse)
-        ),
-        "an open requester must exercise ordinary nonterminal capture refusal"
-    );
-    assert!(
-        events.records().is_empty(),
-        "ordinary capture refusal must not finalize the dispatch"
-    );
     if transport_failure {
         stream.fail("controlled transport failure".into());
     }
@@ -794,145 +756,6 @@ async fn ended_real_guest_response(transport_failure: bool) {
         cell.futures().live_futures(),
         0,
         "request cancellation must remove the unused timer wake"
-    );
-}
-
-#[test]
-fn a_real_trapping_capture_hint_completes_its_active_dispatch() {
-    let events = Events::new("real-capture-hint");
-    let wasm = real_completion_wasm(
-        r#"(import "isoplane" "clock_deadline_in" (func $timer (param i64) (result i64)))"#,
-        r#"(func (export "isoplane_gc_hint") (param i32) unreachable)"#,
-        "(drop (call $timer (i64.const 600000))) i64.const 1",
-    );
-    let (cell, module) =
-        real_completion_cell(&events, wasm, CellConfig::default().slice_wall_ms_cap);
-    let response = cell
-        .submit(&module, Target::Handler { route: "/".into() }, http(201))
-        .expect("accepted dispatch");
-    assert!(
-        wait_for(|| !cell.resident_ids().is_empty(), Duration::from_secs(10)),
-        "the real guest must acquire a slot"
-    );
-    let id = cell.resident_ids()[0];
-    let result = cell.force_hibernate(id);
-    assert!(
-        matches!(
-            result,
-            Err(hibernate_policy::CaptureRefused::GcHintDidNotComplete(
-                Completion::Trapped
-            ))
-        ),
-        "the real capture hint must exercise the terminal trap path"
-    );
-    assert_eq!(
-        response
-            .recv_timeout(Duration::from_secs(10))
-            .expect("capture failure must answer")
-            .status,
-        500,
-        "a trapping hint cannot leave the requester parked"
-    );
-    cell.shutdown();
-    let records = events.completed(1);
-    assert_eq!(
-        records.len(),
-        1,
-        "a hint trap must finalize the original owner exactly once"
-    );
-    let event = &records[0];
-    assert_eq!(
-        event["outcome"], "capture_failed",
-        "capture failure is a terminal dispatch outcome"
-    );
-    assert_eq!(
-        event["error_kind"], "guest_panic",
-        "the canonical failure must retain the real engine's typed trap kind"
-    );
-    assert_eq!(
-        event["capture_hints"], 1,
-        "the report must include the guest work attempted by capture"
-    );
-    assert_eq!(
-        event["capture_hint_complete"], true,
-        "a returned trapping hint still has a complete occupancy measurement"
-    );
-    assert_eq!(
-        event["occupancy_ns"].as_u64(),
-        Some(cell.meters(&module).expect("meters").occupancy_ns()),
-        "hint diagnostics must not silently alter purchased dispatch occupancy accounting"
-    );
-    assert_eq!(
-        cell.futures().live_futures(),
-        0,
-        "capture failure must release the abandoned timer"
-    );
-}
-
-#[test]
-fn a_panicking_capture_hint_marks_its_usage_incomplete_and_releases_the_dispatch() {
-    let events = Events::new("hint-panic");
-    let cell = cell(CellConfig {
-        exec_threads: 1,
-        ..crate::fakes::cell_config("hint-panic")
-    });
-    let module = ModuleId::new(events.app(), "v1");
-    cell.register_module(
-        "acme",
-        Arc::new(PanicActivator {
-            module: module.clone(),
-            template: Arc::new(vec![0; isoplane_abi::PAGE_SIZE]),
-            fault: FaultPoint::Hint,
-        }),
-        manifest("hint-panic"),
-    )
-    .expect("register hint fault");
-    let response = cell
-        .submit(&module, Target::Handler { route: "/".into() }, http(202))
-        .expect("accepted");
-    assert!(
-        wait_for(|| !cell.resident_ids().is_empty(), Duration::from_secs(10)),
-        "the hint owner must become resident"
-    );
-    assert!(
-        cell.force_hibernate(cell.resident_ids()[0]).is_err(),
-        "the hint panic must fail capture without escaping containment"
-    );
-    assert!(
-        response
-            .recv_timeout(Duration::from_secs(10))
-            .expect("panic response")
-            .occupancy_ns
-            >= 11,
-        "a failed hint retains prior slice usage"
-    );
-    cell.shutdown();
-    let records = events.completed(1);
-    assert_eq!(
-        records.len(),
-        1,
-        "the capture boundary must complete the original dispatch once"
-    );
-    assert_eq!(
-        records[0]["outcome"], "host_panic",
-        "the canonical reason must distinguish caught host unwinding"
-    );
-    assert_eq!(
-        records[0]["capture_hint_complete"], false,
-        "an interrupted hint cannot report a complete zero measurement"
-    );
-    assert_eq!(
-        records[0]["occupancy_complete"], true,
-        "the separate dispatch slice was completely measured"
-    );
-    assert_eq!(
-        records[0]["total_guest_occupancy_complete"], false,
-        "diagnostic guest occupancy must expose the interrupted hint"
-    );
-    assert_eq!(
-        cell.futures().live_futures(),
-        0,
-        "the failed capture must end all owned timer work"
     );
 }
 

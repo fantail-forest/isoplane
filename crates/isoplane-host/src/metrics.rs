@@ -98,14 +98,9 @@ pub struct Metrics {
     pub refused_transitions: AtomicU64,
 
     pub parked: AtomicU64,
-    pub hibernated: AtomicU64,
     pub hot: AtomicU64,
 
-    /// Cumulative bytes written to local snapshot reservations.
-    pub delta_bytes: AtomicU64,
     pub activation_us: Histogram,
-    pub hibernation_wake_us: Histogram,
-    pub dirty_pages: Histogram,
 
     by_tenant: Mutex<BTreeMap<String, Arc<TenantMetrics>>>,
 
@@ -202,15 +197,9 @@ impl Metrics {
             breaker_rejections: l(&self.breaker_rejections),
             refused_transitions: l(&self.refused_transitions),
             parked: l(&self.parked),
-            hibernated: l(&self.hibernated),
             hot: l(&self.hot),
-            delta_bytes: l(&self.delta_bytes),
             activation_p50_us: self.activation_us.p50(),
             activation_p99_us: self.activation_us.p99(),
-            hibernation_wake_p50_us: self.hibernation_wake_us.p50(),
-            hibernation_wake_p99_us: self.hibernation_wake_us.p99(),
-            dirty_pages_p50: self.dirty_pages.p50(),
-            dirty_pages_p99: self.dirty_pages.p99(),
             tenant_occupancy_ns: self
                 .by_tenant
                 .lock()
@@ -256,15 +245,9 @@ pub struct MetricsSnapshot {
     pub breaker_rejections: u64,
     pub refused_transitions: u64,
     pub parked: u64,
-    pub hibernated: u64,
     pub hot: u64,
-    pub delta_bytes: u64,
     pub activation_p50_us: u64,
     pub activation_p99_us: u64,
-    pub hibernation_wake_p50_us: u64,
-    pub hibernation_wake_p99_us: u64,
-    pub dirty_pages_p50: u64,
-    pub dirty_pages_p99: u64,
     /// Each tenant's measured slice and reactor occupancy, including work
     /// after a dispatch ends.
     pub tenant_occupancy_ns: BTreeMap<String, u64>,

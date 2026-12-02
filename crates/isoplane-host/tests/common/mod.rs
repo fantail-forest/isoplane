@@ -22,7 +22,7 @@ impl Resolver for Fixed {
 /// A cell with a controlled fetcher and an egress resolver fixed to `addr`.
 #[allow(
     dead_code,
-    reason = "Suites supplying snapshot storage use services_resolving directly"
+    reason = "Integration test binaries share helpers and use different entry points"
 )]
 pub fn rig_resolving(cfg: CellConfig, addr: &str) -> (Arc<Cell>, Arc<FakeFetcher>) {
     isoplane_harness::logging::LogCapture::global();

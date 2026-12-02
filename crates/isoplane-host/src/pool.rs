@@ -1,7 +1,8 @@
-use std::sync::atomic::Ordering;
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use isoplane_engine::{InstanceOps, ModuleHash};
+use isoplane_engine::InstanceOps;
 use parking_lot::Mutex;
 
 use crate::bindings::InstanceCtx;
@@ -21,12 +22,6 @@ pub trait Activator: Send + Sync + 'static {
         Ok(None)
     }
     fn module(&self) -> &ModuleId;
-    fn module_hash(&self) -> ModuleHash;
-    fn abi_rev(&self) -> u32;
-    /// Maximum encoded local snapshot bytes under the effective memory limit.
-    fn snapshot_size_bound(&self, max_memory_bytes: u64) -> anyhow::Result<u64>;
-    /// The baseline hibernation diffs against.
-    fn template_image(&self) -> Arc<isoplane_engine::MemoryImage>;
     /// Brings the template's working set into the page cache, so instances
     /// activated from it fault in memory rather than storage. An activator
     /// with no template files has nothing to warm.
@@ -44,8 +39,6 @@ pub trait Activator: Send + Sync + 'static {
 pub enum AcquireSource {
     /// A parked handler eligible for reuse.
     WarmParked,
-    /// An instance woken from its hibernation delta with retained state.
-    HibernationWake,
     /// A cold activation from the template.
     Activated,
     /// An instance already running other dispatches, joined.
@@ -56,10 +49,28 @@ impl AcquireSource {
     pub fn label(self) -> &'static str {
         match self {
             AcquireSource::WarmParked => "warm",
-            AcquireSource::HibernationWake => "hibernation_wake",
             AcquireSource::Activated => "activated",
             AcquireSource::Shared => "shared",
         }
+    }
+}
+
+/// Unused first-activation mappings can be surrendered to an application that needs an engine slot.
+#[derive(Default)]
+pub(crate) struct ActivationCache {
+    next_pool: AtomicU64,
+    mappings: Mutex<BTreeMap<u64, Box<dyn isoplane_engine::DormantInstance>>>,
+}
+
+impl ActivationCache {
+    pub(crate) fn release_all(&self) -> bool {
+        let mappings = std::mem::take(&mut *self.mappings.lock());
+        !mappings.is_empty()
+    }
+
+    fn release_oldest(&self) -> bool {
+        let mapping = self.mappings.lock().pop_first();
+        mapping.is_some()
     }
 }
 
@@ -68,7 +79,8 @@ pub struct InstancePool {
     activator: Arc<dyn Activator>,
     warm: Mutex<IdleList>,
     max_idle: usize,
-    mapped: Mutex<Option<Box<dyn isoplane_engine::DormantInstance>>>,
+    cache: Arc<ActivationCache>,
+    pool_id: u64,
     /// Set once the module is retired; instances released afterwards are
     /// discarded instead of pooled.
     retired: std::sync::atomic::AtomicBool,
@@ -88,7 +100,6 @@ pub(crate) struct IdleClaim<'a> {
     list: &'a Mutex<IdleList>,
     slot: Arc<Slot>,
     generation: Arc<()>,
-    retry_last: bool,
 }
 
 impl IdleClaim<'_> {
@@ -108,8 +119,6 @@ impl Drop for IdleClaim<'_> {
         {
             drop(list);
             self.slot.discard();
-        } else if self.retry_last {
-            list.slots.insert(0, self.slot.clone());
         } else {
             list.slots.push(self.slot.clone());
         }
@@ -118,11 +127,20 @@ impl Drop for IdleClaim<'_> {
 
 impl InstancePool {
     pub fn new(activator: Arc<dyn Activator>, max_idle: usize) -> Self {
+        Self::with_cache(activator, max_idle, Arc::default())
+    }
+
+    pub(crate) fn with_cache(
+        activator: Arc<dyn Activator>,
+        max_idle: usize,
+        cache: Arc<ActivationCache>,
+    ) -> Self {
         Self {
+            pool_id: cache.next_pool.fetch_add(1, Ordering::Relaxed),
+            cache,
             activator,
             warm: Mutex::new(IdleList::default()),
             max_idle,
-            mapped: Mutex::new(None),
             retired: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -131,7 +149,14 @@ impl InstancePool {
         &self,
         memory_limit_bytes: isoplane_abi::config::GuestMemoryBytes,
     ) -> anyhow::Result<()> {
-        *self.mapped.lock() = self.activator.map_activation(memory_limit_bytes)?;
+        match self.activator.map_activation(memory_limit_bytes) {
+            Ok(Some(mapping)) => {
+                self.cache.mappings.lock().insert(self.pool_id, mapping);
+            }
+            Ok(None) => {}
+            Err(error) if error.is::<isoplane_engine::PoolConcurrencyLimitError>() => {}
+            Err(error) => return Err(error),
+        }
         Ok(())
     }
 
@@ -139,7 +164,7 @@ impl InstancePool {
         &self,
         bindings: Box<dyn isoplane_engine::HostBindings>,
     ) -> anyhow::Result<Box<dyn InstanceOps + Send>> {
-        let mapped = self.mapped.lock().take();
+        let mapped = self.cache.mappings.lock().remove(&self.pool_id);
         match mapped {
             Some(mapped) => mapped.activate(bindings),
             None => self.activator.activate(bindings),
@@ -152,7 +177,8 @@ impl InstancePool {
         // Set before draining takes each list lock, and read under that lock by
         // `release`, so an instance released concurrently is drained or refused.
         self.retired.store(true, Ordering::Release);
-        self.mapped.lock().take();
+        let mapping = self.cache.mappings.lock().remove(&self.pool_id);
+        drop(mapping);
         self.drain_idle()
     }
 
@@ -176,7 +202,6 @@ impl InstancePool {
             list,
             slot,
             generation: entries.generation.clone(),
-            retry_last: false,
         })
     }
 
@@ -206,99 +231,46 @@ impl InstancePool {
     where
         F: FnOnce(InstanceId) -> Arc<InstanceCtx>,
     {
-        self.acquire_with_cleanup(make_ctx, |_| {})
-    }
-
-    /// Calls `discard` synchronously for failed candidates so their owner can
-    /// remove registry entries before replacement activation, including when it fails.
-    #[cfg(test)]
-    fn acquire_with_cleanup<F, D>(
-        &self,
-        make_ctx: F,
-        mut discard: D,
-    ) -> anyhow::Result<(Arc<Slot>, AcquireSource)>
-    where
-        F: FnOnce(InstanceId) -> Arc<InstanceCtx>,
-        D: FnMut(&Arc<Slot>),
-    {
-        self.acquire_reserved(
-            None,
-            |id| Ok(make_ctx(id)),
-            &mut discard,
-            |_| anyhow::bail!("this pool acquisition has no snapshot restoration provider"),
-        )
+        self.acquire_reserved(None, |id| Ok(make_ctx(id)), |_| {}, || false)
     }
 
     /// Reuses a warm instance, trying `first`, one already taken from the
     /// pool, before the others, or activates one.
-    pub(crate) fn acquire_reserved<F, D, R>(
+    pub(crate) fn acquire_reserved<F, D>(
         &self,
         mut first: Option<Arc<Slot>>,
         make_ctx: F,
         mut discard: D,
-        mut restore: R,
+        reclaim_idle: impl FnOnce() -> bool,
     ) -> anyhow::Result<(Arc<Slot>, AcquireSource)>
     where
         F: FnOnce(InstanceId) -> anyhow::Result<Arc<InstanceCtx>>,
         D: FnMut(&Arc<Slot>),
-        R: FnMut(&Arc<Slot>) -> anyhow::Result<()>,
     {
         let candidates = self.warm.lock().slots.len() + usize::from(first.is_some());
-        let mut restore_error = None;
-        let mut unavailable = Vec::new();
         for _ in 0..candidates {
             let candidate = first.take().or_else(|| self.pop_idle());
             let Some(slot) = candidate else { break };
-            let source = {
-                let _execution = slot.lock_execution();
-                match slot.state() {
-                    crate::LifecycleTier::Discarded => {
-                        discard(&slot);
-                        continue;
-                    }
-                    crate::LifecycleTier::Hibernated => {
-                        if let Err(error) = restore(&slot) {
-                            if error.is::<isoplane_hibernate::WakeFallback>() {
-                                tracing::warn!(instance = %slot.id, tenant = %slot.ctx.tenant,
-                                    %error, "snapshot unusable; discarding instance before replacement");
-                                slot.discard();
-                                discard(&slot);
-                                continue;
-                            }
-                            let mut warm = self.warm.lock();
-                            if self.retired.load(Ordering::Acquire) {
-                                drop(warm);
-                                slot.discard();
-                                discard(&slot);
-                            } else {
-                                warm.claimed += 1;
-                                unavailable.push(IdleClaim {
-                                    list: &self.warm,
-                                    slot: slot.clone(),
-                                    generation: warm.generation.clone(),
-                                    retry_last: true,
-                                });
-                            }
-                            tracing::warn!(instance = %slot.id, tenant = %slot.ctx.tenant,
-                                %error, "snapshot temporarily unavailable; trying other capacity");
-                            restore_error = Some(error);
-                            continue;
-                        }
-                        AcquireSource::HibernationWake
-                    }
-                    crate::LifecycleTier::Parked => AcquireSource::WarmParked,
-                    crate::LifecycleTier::Hot => AcquireSource::WarmParked,
-                }
-            };
-            return Ok((slot, source));
+            let execution = slot.lock_execution();
+            if slot.state() == crate::LifecycleTier::Discarded {
+                discard(&slot);
+                continue;
+            }
+            drop(execution);
+            return Ok((slot, AcquireSource::WarmParked));
         }
         let id = InstanceId::alloc();
-        let ctx = match make_ctx(id) {
-            Ok(ctx) => ctx,
-            Err(error) => return Err(restore_error.unwrap_or(error)),
+        let ctx = make_ctx(id)?;
+        let activate = || self.activate(crate::bindings::CellBindings::boxed(ctx.clone()));
+        let inst = match activate() {
+            Err(error)
+                if error.is::<isoplane_engine::PoolConcurrencyLimitError>()
+                    && (self.cache.release_oldest() || reclaim_idle()) =>
+            {
+                activate()?
+            }
+            result => result?,
         };
-        let bindings = crate::bindings::CellBindings::boxed(ctx.clone());
-        let inst = self.activate(bindings)?;
         Ok((Arc::new(Slot::new(id, ctx, inst)), AcquireSource::Activated))
     }
 
@@ -339,6 +311,13 @@ impl InstancePool {
             slot.discard();
         }
         slots.len()
+    }
+}
+
+impl Drop for InstancePool {
+    fn drop(&mut self) {
+        let mapping = self.cache.mappings.lock().remove(&self.pool_id);
+        drop(mapping);
     }
 }
 

@@ -106,6 +106,22 @@ impl Cell {
 
     /// Reclaims one candidate if it still has the requested ownership and lifecycle state.
     pub fn reclaim_candidate(self: &Arc<Self>, candidate: ReclaimCandidate) -> crate::Result<bool> {
+        Ok(self.evict_candidate(candidate, "memory_pressure"))
+    }
+
+    /// Releases speculative first-activation mappings before pressure evicts a resident handler.
+    pub fn release_prefetched_mappings(&self) -> bool {
+        self.activation_cache.release_all()
+    }
+
+    pub(super) fn reclaim_idle_engine_slot(&self) -> bool {
+        self.reclamation_candidates()
+            .into_iter()
+            .take_while(|candidate| candidate.kind == ReclaimKind::Idle)
+            .any(|candidate| self.evict_candidate(candidate, "engine_capacity"))
+    }
+
+    fn evict_candidate(&self, candidate: ReclaimCandidate, cause: &'static str) -> bool {
         let ReclaimCandidate {
             instance: id,
             kind,
@@ -118,24 +134,24 @@ impl Cell {
             .get(&id)
             .map(|resident| (resident.slot.clone(), resident.module.clone()))
         else {
-            return Ok(false);
+            return false;
         };
         let Some(entry) = self.modules.read().get(&module).cloned() else {
-            return Ok(false);
+            return false;
         };
         let Some(_execution) = slot.try_lock_execution() else {
-            return Ok(false);
+            return false;
         };
         let shared = entry.shared.lock();
         if slot.parks() != parks || slot.state() != LifecycleTier::Parked {
-            return Ok(false);
+            return false;
         }
         let claim;
         let returning = match kind {
             ReclaimKind::Idle => {
                 claim = entry.pool.claim_idle(id);
                 if self.active.contains_key(&id) || claim.is_none() {
-                    return Ok(false);
+                    return false;
                 }
                 None
             }
@@ -147,10 +163,10 @@ impl Cell {
                         .with(&id, |book| book.only_waiting(count))
                         .unwrap_or(false)
                 {
-                    return Ok(false);
+                    return false;
                 }
                 let Some(places) = self.queue.reserve_returns(count) else {
-                    return Ok(false);
+                    return false;
                 };
                 self.active.remove(&id);
                 Some((places, self.starts.remove(&id).unwrap_or_default()))
@@ -161,11 +177,11 @@ impl Cell {
         self.forget(&slot);
         tracing::info!(target: "isoplane_host::cell::transition",
             event = "instance_transition", tenant = %entry.tenant, app = %module.app,
-            version = %module.version, instance = id.0, previous = "parked", current = "discarded", cause = "memory_pressure");
+            version = %module.version, instance = id.0, previous = "parked", current = "discarded", cause);
         if let Some((places, jobs)) = returning {
             places.publish(jobs);
         }
-        Ok(true)
+        true
     }
 
     pub(super) fn sweep_handler_pressure(self: &Arc<Self>) {
@@ -173,6 +189,7 @@ impl Cell {
             return;
         }
         let mut candidates = None;
+        let mut checked_prefetch = false;
         loop {
             let sample = match self.memory_pressure.read().sample() {
                 Ok(sample) => sample,
@@ -183,12 +200,18 @@ impl Cell {
             };
             let reclaim = self
                 .cfg
-                .hibernate
+                .reclamation
                 .pressure_requested(sample, self.reclaiming.load(Ordering::Relaxed));
             self.reclaiming.store(reclaim, Ordering::Relaxed);
             if !reclaim {
                 self.set_activation_paused(false);
                 return;
+            }
+            if !checked_prefetch {
+                checked_prefetch = true;
+                if self.release_prefetched_mappings() {
+                    continue;
+                }
             }
             let remaining =
                 candidates.get_or_insert_with(|| self.reclamation_candidates().into_iter());

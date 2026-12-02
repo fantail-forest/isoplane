@@ -76,7 +76,7 @@ impl Node {
             ingress.requests,
         );
         let admin = Arc::new(crate::execution::CellMetrics::new(cells.clone()));
-        let reclamation = crate::reclamation::Coordinator::new(&cells, cfg.host.hibernate);
+        let reclamation = crate::reclamation::Coordinator::new(&cells, cfg.host.reclamation);
         let node = Arc::new(Self {
             cfg,
             ingress,

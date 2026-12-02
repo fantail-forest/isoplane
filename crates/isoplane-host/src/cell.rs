@@ -18,9 +18,7 @@ use crate::bindings::{CellRuntime, InstanceCtx, WakeSink};
 use crate::breaker::{BreakerConfig, BreakerKey, HangBreaker};
 use crate::disposition::{decide, evict, warm, DispatchEnd};
 use crate::futures::FutureTable;
-#[cfg(any(test, feature = "test-util"))]
-use crate::hibernate_policy;
-use crate::hibernate_policy::HibernateConfig;
+use crate::memory_pressure::ReclamationConfig;
 use crate::meters::Meters;
 use crate::metrics::{Metrics, MetricsSnapshot};
 use crate::pool::{AcquireSource, Activator, InstancePool};
@@ -30,10 +28,10 @@ use crate::slot::{EnterError, LifecycleTier, Slot, TransitionError};
 mod background;
 mod completion;
 mod dispatch_api;
-mod hibernate;
 mod lifecycle;
 mod pool;
 mod queue;
+mod sweep;
 #[cfg(feature = "test-util")]
 pub use queue::with_requested_handoff;
 pub(crate) use queue::{handoff_requested, HttpDispatch};
@@ -87,7 +85,8 @@ pub struct CellConfig {
     pub cancellation_grace_ms: u64,
     /// Host resources retained on behalf of each guest instance.
     pub guest_resources: crate::bindings::GuestResourceLimits,
-    pub hibernate: HibernateConfig,
+    /// Host memory pressure thresholds.
+    pub reclamation: ReclamationConfig,
     pub breaker: BreakerConfig,
     pub sweep_interval_ms: u64,
     /// Idle time after the last active HTTP request finishes before an instance
@@ -111,7 +110,7 @@ impl Default for CellConfig {
             slice_wall_ms_cap: 30_000,
             cancellation_grace_ms: 5_000,
             guest_resources: Default::default(),
-            hibernate: HibernateConfig::default(),
+            reclamation: ReclamationConfig::default(),
             breaker: BreakerConfig::default(),
             sweep_interval_ms: 250,
             background_idle_limit_ms: 5 * 60 * 1000,
@@ -132,7 +131,7 @@ impl CellConfig {
 
     /// Validates settings for a cell driven by its own execution workers.
     pub fn validate(&self) -> crate::Result<()> {
-        self.hibernate.validate()?;
+        self.reclamation.validate()?;
         anyhow::ensure!(self.exec_threads > 0, "exec_threads must be positive");
         anyhow::ensure!(self.reactor_threads > 0, "reactor_threads must be positive");
         anyhow::ensure!(
@@ -175,16 +174,14 @@ pub struct Cell {
     queue: Arc<WorkQueue>,
     index: Arc<Mutex<HashMap<InstanceId, Weak<Slot>>>>,
     modules: RwLock<HashMap<ModuleId, Arc<ModuleEntry>>>,
-    applications:
-        Mutex<HashMap<registry::ApplicationKey, Weak<crate::admission::ApplicationInstances>>>,
+    activation_cache: Arc<crate::pool::ActivationCache>,
+    applications: Mutex<HashMap<String, Weak<crate::admission::ApplicationInstances>>>,
     residents: Mutex<HashMap<InstanceId, Resident>>,
     active: ShardedMap<InstanceId, registry::ActiveDispatches>,
     /// Dispatches that joined an instance while a slice ran, with when they
     /// began waiting for its thread.
     starts: ShardedMap<InstanceId, VecDeque<(Instant, DispatchJob)>>,
     completion_clock: RwLock<completion::CompletionClock>,
-    #[cfg(any(test, feature = "test-util"))]
-    snapshots: Option<Arc<dyn isoplane_hibernate::snapshot::SnapshotStorage>>,
     memory_pressure: RwLock<Arc<dyn crate::memory_pressure::MemoryPressureSource>>,
     reclaiming: AtomicBool,
     /// When the sweeper last re-warmed the templates in use.
@@ -203,49 +200,17 @@ pub struct Cell {
 impl Cell {
     /// Starts the cell reactor and execution workers.
     pub fn new(cfg: CellConfig, services: Arc<Services>) -> crate::Result<Arc<Self>> {
-        Self::start(Self::initialize(
-            cfg,
-            services,
-            #[cfg(any(test, feature = "test-util"))]
-            None,
-        )?)
-    }
+        let cell = Self::build(cfg, services)?;
 
-    fn start(cell: Arc<Self>) -> crate::Result<Arc<Self>> {
         cell.start_exec_pool()?;
         cell.start_idle_sweeper()?;
         Ok(cell)
     }
 
-    /// Starts a cell with a backing store for explicit capture tests.
-    #[cfg(any(test, feature = "test-util"))]
-    pub fn with_snapshot_storage(
-        cfg: CellConfig,
-        services: Arc<Services>,
-        snapshots: Arc<dyn isoplane_hibernate::snapshot::SnapshotStorage>,
-    ) -> crate::Result<Arc<Self>> {
-        Self::start(Self::initialize(cfg, services, Some(snapshots))?)
-    }
-
-    #[cfg(test)]
-    fn build(
-        cfg: CellConfig,
-        services: Arc<Services>,
-        snapshots: Arc<dyn isoplane_hibernate::snapshot::SnapshotStorage>,
-    ) -> crate::Result<Arc<Self>> {
-        Self::initialize(cfg, services, Some(snapshots))
-    }
-
-    fn initialize(
-        cfg: CellConfig,
-        services: Arc<Services>,
-        #[cfg(any(test, feature = "test-util"))] snapshots: Option<
-            Arc<dyn isoplane_hibernate::snapshot::SnapshotStorage>,
-        >,
-    ) -> crate::Result<Arc<Self>> {
+    fn build(cfg: CellConfig, services: Arc<Services>) -> crate::Result<Arc<Self>> {
         #[cfg(test)]
         crate::test_events::install();
-        cfg.hibernate.validate()?;
+        cfg.reclamation.validate()?;
         anyhow::ensure!(
             cfg.response_queue_bytes > 0,
             "response_queue_bytes must be positive"
@@ -284,12 +249,11 @@ impl Cell {
             queue,
             index,
             modules: RwLock::new(HashMap::new()),
+            activation_cache: Arc::default(),
             applications: Mutex::new(HashMap::new()),
             residents: Mutex::new(HashMap::new()),
             active: ShardedMap::new(ACTIVE_SHARDS),
             starts: ShardedMap::new(ACTIVE_SHARDS),
-            #[cfg(any(test, feature = "test-util"))]
-            snapshots,
             memory_pressure: RwLock::new(Arc::new(crate::memory_pressure::SystemMemoryPressure)),
             reclaiming: AtomicBool::new(false),
             templates_warmed_ms: AtomicU64::new(0),
@@ -327,20 +291,15 @@ impl Cell {
     }
 
     fn refresh_gauges(&self) {
-        let (mut parked, mut hib, mut hot) = (0u64, 0u64, 0u64);
+        let (mut parked, mut hot) = (0u64, 0u64);
         for r in self.residents.lock().values() {
             match r.slot.state() {
                 LifecycleTier::Hot => hot += 1,
                 LifecycleTier::Parked => parked += 1,
-                LifecycleTier::Hibernated => hib += 1,
                 LifecycleTier::Discarded => {}
             }
         }
-        for m in self.modules.read().values() {
-            parked += m.pool.idle() as u64;
-        }
         self.metrics.parked.store(parked, Ordering::Relaxed);
-        self.metrics.hibernated.store(hib, Ordering::Relaxed);
         self.metrics.hot.store(hot, Ordering::Relaxed);
     }
 

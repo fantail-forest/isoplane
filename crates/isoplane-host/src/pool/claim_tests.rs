@@ -90,27 +90,6 @@ fn claims_reserve_idle_capacity_until_they_are_returned() {
 }
 
 #[test]
-fn a_claim_returns_a_hibernated_entry_to_the_idle_list() {
-    let disposition = warm();
-    let pool = pool();
-    let slot = acquire(&pool);
-    pool.release(slot.clone(), disposition).expect("release");
-    let claim = pool.claim_idle(slot.id).expect("idle slot");
-    claim.slot().hibernate().expect("idle capture boundary");
-    drop(claim);
-    assert_eq!(
-        slot.state(),
-        LifecycleTier::Hibernated,
-        "claim return must not park a hibernated guest"
-    );
-    assert_eq!(
-        pool.idle(),
-        1,
-        "claim return must put the entry back on the idle list"
-    );
-}
-
-#[test]
 fn a_discarded_claim_leaves_pool_accounting_once() {
     let pool = pool();
     let slot = acquire(&pool);

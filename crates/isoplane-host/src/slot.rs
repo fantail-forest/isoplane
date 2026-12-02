@@ -16,8 +16,7 @@ fn tier_as_u8(t: LifecycleTier) -> u8 {
     match t {
         LifecycleTier::Hot => 0,
         LifecycleTier::Parked => 1,
-        LifecycleTier::Hibernated => 2,
-        LifecycleTier::Discarded => 3,
+        LifecycleTier::Discarded => 2,
     }
 }
 
@@ -25,7 +24,6 @@ fn tier_from_u8(v: u8) -> LifecycleTier {
     match v {
         0 => LifecycleTier::Hot,
         1 => LifecycleTier::Parked,
-        2 => LifecycleTier::Hibernated,
         _ => LifecycleTier::Discarded,
     }
 }
@@ -34,7 +32,7 @@ fn tier_from_u8(v: u8) -> LifecycleTier {
 pub enum EnterError {
     /// A previous call into this instance has not returned.
     Busy,
-    /// Hibernated or discarded: there is no memory here to call into. A
+    /// Discarded: there is no memory here to call into. A
     /// killed or trapped instance is discarded, because its memory may be
     /// mid-collection or mid-frame and wasmtime would still answer a call on
     /// the killed store.
@@ -76,16 +74,13 @@ impl Drop for CallGuard<'_> {
             Some(_) if std::thread::panicking() => {
                 g.state = LifecycleTier::Discarded;
                 g.resident = None;
-                self.slot.ctx.snapshot.lock().take();
             }
             // Discarded under this call by another owner, such as a stopping
             // cell: nothing leaves Discarded, so the instance is dropped.
             Some(_) if g.state == LifecycleTier::Discarded => {}
             Some(i) => {
                 g.resident = Some(i);
-                // Back to the tier it came from, so a host-initiated call such
-                // as the pre-capture gc hint leaves no trace.
-                g.state = g.resume_state;
+                g.state = LifecycleTier::Parked;
             }
             None => {
                 g.resident = None;
@@ -98,13 +93,8 @@ impl Drop for CallGuard<'_> {
 
 struct SlotInner {
     state: LifecycleTier,
-    /// The tier to return to when the current call returns. Entering makes an
-    /// instance momentarily Hot, including for the pre-capture gc hint, which
-    /// would otherwise leave the slot Hot and fail the capture's own check.
-    resume_state: LifecycleTier,
     /// The resident instance between calls; a call guard temporarily owns it.
     resident: Option<Box<dyn InstanceOps + Send>>,
-    dormant: Option<Box<dyn isoplane_engine::DormantInstance>>,
     in_call: bool,
 }
 
@@ -172,9 +162,7 @@ impl Slot {
             ctx,
             inner: Mutex::new(SlotInner {
                 state: LifecycleTier::Parked,
-                resume_state: LifecycleTier::Parked,
                 resident: Some(inst),
-                dormant: None,
                 in_call: false,
             }),
             execution: Mutex::default(),
@@ -263,7 +251,6 @@ impl Slot {
         };
         g.in_call = true;
 
-        g.resume_state = g.state;
         g.state = LifecycleTier::Hot;
         self.publish(&g);
         drop(g);
@@ -277,7 +264,7 @@ impl Slot {
         tier_from_u8(self.state_hint.load(Ordering::Relaxed))
     }
 
-    /// Most recent request arrival, retained while the instance is hibernated.
+    /// Most recent request arrival.
     pub fn last_used_ms(&self) -> u64 {
         self.last_used_ms.load(Ordering::Relaxed)
     }
@@ -301,12 +288,6 @@ impl Slot {
         self.parks.load(Ordering::Relaxed)
     }
 
-    /// Capture is eligible only when Parked.
-    pub fn is_capture_eligible(&self) -> bool {
-        let g = self.inner.lock();
-        !g.in_call && g.state == LifecycleTier::Parked && g.resident.is_some()
-    }
-
     /// Records demand from requests without treating other dispatches as demand.
     pub(crate) fn record_dispatch(&self, record: &isoplane_abi::DispatchRecord) {
         match record.kind {
@@ -326,10 +307,8 @@ impl Slot {
         }
     }
 
-    /// Records an empty-stack boundary on a resident instance. Refused, with
-    /// the slot unchanged, for an instance that holds no memory: a hibernated
-    /// one returns through [`Slot::rehydrate`] and a discarded one never does.
-    /// Refused too while a call is in flight, whose [`CallGuard`] owns the
+    /// Records an empty-stack boundary on a resident instance.
+    /// Refused while a call is in flight, whose [`CallGuard`] owns the
     /// instance until it drops and returns the slot to its tier itself.
     pub fn park(&self) -> Result<(), TransitionError> {
         let mut g = self.inner.lock();
@@ -342,52 +321,12 @@ impl Slot {
         Ok(())
     }
 
-    /// Releases guest pages after saving a local snapshot, retaining mappings
-    /// when supported. Refused, with the slot unchanged, unless the instance
-    /// is Parked with no call in flight.
-    pub fn hibernate(&self) -> Result<(), TransitionError> {
-        let mut g = self.inner.lock();
-        if !g.state.is_resident() || g.in_call {
-            return Err(self.refused(g.state, LifecycleTier::Hibernated));
-        }
-        g.dormant = g.resident.take().and_then(|instance| instance.evict());
-        g.state = LifecycleTier::Hibernated;
-        self.publish(&g);
-        Ok(())
-    }
-
-    pub(crate) fn take_dormant(&self) -> Option<Box<dyn isoplane_engine::DormantInstance>> {
-        let mut g = self.inner.lock();
-        if g.state == LifecycleTier::Hibernated {
-            g.dormant.take()
-        } else {
-            None
-        }
-    }
-
-    /// Installs the caller's restored instance and returns the slot to
-    /// Parked. Refused, dropping `inst` and leaving the slot unchanged, unless
-    /// the slot is Hibernated.
-    pub fn rehydrate(&self, inst: Box<dyn InstanceOps + Send>) -> Result<(), TransitionError> {
-        let mut g = self.inner.lock();
-        if g.state != LifecycleTier::Hibernated {
-            return Err(self.refused(g.state, LifecycleTier::Parked));
-        }
-        g.resident = Some(inst);
-        g.state = LifecycleTier::Parked;
-        g.dormant = None;
-        self.publish(&g);
-        Ok(())
-    }
-
     /// Ends the instance and releases what the host holds for it. Every tier
     /// may be discarded and discarding again changes nothing, so this is the
     /// one transition that is never refused.
     pub fn discard(&self) {
         let mut g = self.inner.lock();
         g.resident = None;
-        g.dormant = None;
-        self.ctx.snapshot.lock().take();
         self.ctx.release_native_resources();
         self.ctx.release_futures();
         self.ctx.admission.lock().take();
@@ -458,109 +397,6 @@ mod tests {
         );
     }
 
-    fn prepared_native_instance() -> (
-        isoplane_engine::IsoplaneEngine,
-        isoplane_engine::Template,
-        Arc<InstanceCtx>,
-        isoplane_engine::Instance,
-    ) {
-        let prepared = isoplane_abi::native_io::PreparedResources {
-            ready_pollables: vec![isoplane_abi::native_io::ResourceHandle(4)],
-            pending_timers: Vec::new(),
-
-            network: Some(isoplane_abi::native_io::ResourceHandle(3)),
-            next_handle: 5,
-        };
-        let network = isoplane_abi::native_io::canonical::DEFINITIONS
-            .iter()
-            .find(|definition| {
-                matches!(
-                    definition.action,
-                    isoplane_abi::native_io::canonical::Action::Network
-                )
-            })
-            .expect("the native contract defines the network operation")
-            .id
-            .0;
-        let wasm = wat::parse_str(format!(r#"(module
-          (import "isoplane" "socket_call" (func $socket (param i32 i32 i32) (result i64)))
-          (memory (export "memory") 1 64)
-          (func (export "isoplane_gc_hint") (param i32)
-            (i64.store (i32.const 64) (call $socket (i32.const {network}) (i32.const 0) (i32.const 0)))
-            (if (i64.ne (i64.load (i32.const 64)) (i64.const 3)) (then unreachable)))
-          (func (export "isoplane_alloc") (param i32 i32) (result i32) (i32.const 2048))
-          (func (export "isoplane_handle") (param i32 i32) (result i64) (i64.const 0))
-          (func (export "isoplane_initialize") (result i64) (i64.const 0))
-          (func (export "isoplane_wake") (param i64 i32 i32) (result i64) (i64.const 0)))"#)).unwrap();
-        let engine = isoplane_engine::IsoplaneEngine::new(isoplane_engine::EngineConfig {
-            max_instances: 4,
-            max_memory_bytes: 4 << 20,
-            guard_size_bytes: 2 << 20,
-            ..Default::default()
-        })
-        .unwrap();
-        let source = engine.load_layer_source(&wasm).unwrap();
-        let mut initializing = engine
-            .activate(
-                &source,
-                crate::bindings::CellBindings::boxed(ctx_for(InstanceId(2))),
-            )
-            .unwrap();
-        assert_eq!(
-            initializing
-                .run_initialize(isoplane_engine::OccupancyBudget::default())
-                .completion,
-            isoplane_engine::Completion::Done,
-            "the initializer must complete before its capture"
-        );
-        let identity = isoplane_engine::prepared::PreparedIdentity {
-            input_hash: [1; 32],
-            runtime_profile: [2; 32],
-            initialization_hash: [3; 32],
-        };
-        let captured = engine
-            .prepare_initialized_template(&source, &mut initializing, identity, prepared)
-            .expect("a completed initializer is capturable with the resources it retains");
-        drop(initializing);
-        let template = engine
-            .load_prepared_product_in(&captured, &std::env::temp_dir())
-            .unwrap();
-        let ctx = ctx_for(InstanceId(1));
-        let instance = engine
-            .activate(&template, crate::bindings::CellBindings::boxed(ctx.clone()))
-            .unwrap();
-        (engine, template, ctx, instance)
-    }
-
-    #[test]
-    fn replacing_a_store_preserves_retained_native_resources_and_allocation_progress() {
-        let (engine, template, ctx, instance) = prepared_native_instance();
-        let slot = Slot::new(ctx.instance, ctx.clone(), Box::new(instance));
-        let retained = pollable(&slot);
-        assert_eq!(
-            retained.0, 5,
-            "a slot must allocate after the handles its template retains"
-        );
-        let replacement = engine
-            .activate(&template, crate::bindings::CellBindings::boxed(ctx.clone()))
-            .expect("a hibernation wake must bind the already-owned native state");
-        use isoplane_engine::HostBindings;
-        let mut bindings = crate::bindings::CellBindings::new(ctx);
-        assert!(
-            matches!(
-                bindings.native_io(isoplane_abi::native_io::Request::Ready(retained)),
-                Ok(isoplane_abi::native_io::Response::Ready(true))
-            ),
-            "replacing a Store must preserve the retained pollable"
-        );
-        assert_eq!(
-            pollable(&slot).0,
-            retained.0 + 1,
-            "a replacement Store must not rewind native handle allocation"
-        );
-        drop(replacement);
-    }
-
     #[test]
     fn discarding_a_slot_releases_native_resources_even_while_its_context_is_retained() {
         let pool = pool();
@@ -576,40 +412,9 @@ mod tests {
         let (slot, _) = pool.acquire(ctx_for).expect("acquire");
         match tier {
             LifecycleTier::Parked | LifecycleTier::Hot => {}
-            LifecycleTier::Hibernated => slot.hibernate().expect("a parked slot hibernates"),
             LifecycleTier::Discarded => slot.discard(),
         }
         slot
-    }
-
-    fn fresh_instance(slot: &Slot) -> Box<dyn InstanceOps + Send> {
-        use crate::pool::Activator;
-        FakeActivator::new(FakeBehaviour::default())
-            .activate(crate::bindings::CellBindings::boxed(slot.ctx.clone()))
-            .expect("the fake activates")
-    }
-
-    #[test]
-    fn only_a_hibernated_instance_is_restored() {
-        let pool = pool();
-        let parked = slot_in(&pool, LifecycleTier::Parked);
-        assert_eq!(
-            parked.rehydrate(fresh_instance(&parked)),
-            Err(TransitionError {
-                instance: parked.id,
-                from: LifecycleTier::Parked,
-                to: LifecycleTier::Parked,
-            }),
-            "a resident instance has nothing to restore"
-        );
-
-        let hibernated = slot_in(&pool, LifecycleTier::Hibernated);
-        assert_eq!(hibernated.rehydrate(fresh_instance(&hibernated)), Ok(()));
-        assert_eq!(hibernated.state(), LifecycleTier::Parked);
-        assert!(
-            hibernated.enter().is_ok(),
-            "a restored instance can be called into"
-        );
     }
 
     #[test]
@@ -661,41 +466,12 @@ mod tests {
             "a discarded instance cannot be parked"
         );
         assert_eq!(discarded.parks(), 0, "a refused park is not a boundary");
-        assert_eq!(
-            discarded.rehydrate(fresh_instance(&discarded)),
-            Err(TransitionError {
-                instance: discarded.id,
-                from: LifecycleTier::Discarded,
-                to: LifecycleTier::Parked,
-            }),
-            "a discarded instance cannot be restored"
-        );
         assert!(
             matches!(
                 discarded.enter().err(),
                 Some(EnterError::NotResident(LifecycleTier::Discarded))
             ),
-            "a refused restore must not leave an instance to call into"
-        );
-
-        let hibernated = slot_in(&pool, LifecycleTier::Hibernated);
-        assert_eq!(
-            hibernated.park(),
-            Err(TransitionError {
-                instance: hibernated.id,
-                from: LifecycleTier::Hibernated,
-                to: LifecycleTier::Parked,
-            }),
-            "parking cannot stand in for restoring a hibernated instance"
-        );
-        assert_eq!(
-            hibernated.hibernate(),
-            Err(TransitionError {
-                instance: hibernated.id,
-                from: LifecycleTier::Hibernated,
-                to: LifecycleTier::Hibernated,
-            }),
-            "a hibernated instance has nothing left to capture"
+            "a discarded slot cannot be entered"
         );
     }
 
@@ -713,19 +489,9 @@ mod tests {
             })
         };
         assert_eq!(
-            slot.hibernate(),
-            refused(LifecycleTier::Hibernated),
-            "a hibernation refused under the call names the tier the instance is in"
-        );
-        assert_eq!(
             slot.park(),
             refused(LifecycleTier::Parked),
             "a park refused under the call names the tier the instance is in"
-        );
-        assert_eq!(
-            slot.rehydrate(fresh_instance(&slot)),
-            refused(LifecycleTier::Parked),
-            "a restore refused under the call names the tier the instance is in"
         );
         drop(guard);
         assert_eq!(
@@ -757,44 +523,6 @@ mod tests {
         assert!(
             slot.enter().is_ok(),
             "the instance is available again once the slice returns"
-        );
-    }
-
-    #[test]
-    fn a_hibernated_slot_has_nothing_to_call_into() {
-        let p = pool();
-        let (slot, _) = p.acquire(ctx_for).expect("acquire");
-        slot.hibernate().expect("hibernate");
-        assert_eq!(
-            slot.enter().err(),
-            Some(EnterError::NotResident(LifecycleTier::Hibernated)),
-            "a hibernated slot has no memory to call into"
-        );
-    }
-
-    #[test]
-    fn capture_is_refused_unless_parked() {
-        let p = pool();
-        let (slot, _) = p.acquire(ctx_for).expect("acquire");
-        let guard = slot.enter().expect("enter");
-        assert!(
-            !slot.is_capture_eligible(),
-            "a slot with a call in flight is not capturable"
-        );
-        assert_eq!(
-            slot.hibernate(),
-            Err(TransitionError {
-                instance: slot.id,
-                from: LifecycleTier::Hot,
-                to: LifecycleTier::Hibernated,
-            }),
-            "hibernating a Hot slot is refused"
-        );
-        drop(guard);
-        assert!(slot.is_capture_eligible(), "a parked slot is capturable");
-        assert!(
-            slot.hibernate().is_ok(),
-            "hibernating a parked slot succeeds"
         );
     }
 }

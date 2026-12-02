@@ -59,15 +59,15 @@ impl Default for HttpTimeouts {
 
 /// Hyper may finish polling a body before its last frame is written.
 #[derive(Clone, Default)]
-pub(crate) struct PendingFlush(Arc<parking_lot::Mutex<Vec<crate::shed::Permits>>>);
+pub(crate) struct PendingFlush(Arc<parking_lot::Mutex<Vec<OwnedSemaphorePermit>>>);
 
 pub(crate) struct Delivery {
     pending: Option<PendingFlush>,
-    permit: Option<crate::shed::Permits>,
+    permit: Option<OwnedSemaphorePermit>,
 }
 
 impl Delivery {
-    pub(crate) fn new(pending: Option<PendingFlush>, permit: crate::shed::Permits) -> Self {
+    pub(crate) fn new(pending: Option<PendingFlush>, permit: OwnedSemaphorePermit) -> Self {
         Self {
             pending,
             permit: Some(permit),

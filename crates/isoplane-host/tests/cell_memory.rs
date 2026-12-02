@@ -4,7 +4,7 @@ use std::time::Duration;
 use isoplane_abi::config::GuestMemoryBytes;
 use isoplane_engine::{Completion, EngineConfig, IsoplaneEngine};
 use isoplane_host::cell::Target;
-use isoplane_host::{CellConfig, EngineActivator, ModuleId};
+use isoplane_host::{EngineActivator, ModuleId};
 use isoplane_test_support::wait_for;
 
 mod common;
@@ -49,23 +49,10 @@ fn dispatch_growth(
                 .map(|template| EngineActivator::new(engine, template, module.clone()))
                 .expect("small initial memory fits the engine"),
         );
-        // macOS network mounts can require writing every reserved byte eagerly.
-        #[cfg(target_os = "macos")]
-        let snapshots = tempfile::tempdir_in("/tmp").expect("create native snapshot storage");
-        #[cfg(not(target_os = "macos"))]
-        let snapshots = tempfile::tempdir().expect("create snapshot storage");
-        let (services, _) = common::services_resolving("93.184.216.34:80");
-        let cell = isoplane_host::cell::Cell::with_snapshot_storage(
-            CellConfig {
-                ..isoplane_harness::fakes::cell_config("memory-budget")
-            },
-            services,
-            Arc::new(
-                isoplane_hibernate::snapshot::LocalSnapshotStorage::new(snapshots.path())
-                    .expect("open snapshot storage"),
-            ),
-        )
-        .expect("a cell starts");
+        let (cell, _) = common::rig_resolving(
+            isoplane_harness::fakes::cell_config("memory-budget"),
+            "93.184.216.34:80",
+        );
         let mut manifest = common::manifest("memory-budget");
         manifest.guest_memory_bytes = memory_override
             .map(|bytes| GuestMemoryBytes::new(bytes).expect("override is a valid memory size"));
@@ -107,9 +94,6 @@ fn dispatch_growth(
         }
         cell.shutdown();
         drop(cell);
-        snapshots
-            .close()
-            .expect("remove the test's snapshot storage");
     }
 }
 

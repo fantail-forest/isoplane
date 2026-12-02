@@ -147,7 +147,20 @@ async fn a_delivery_slot_is_released_on_flush_while_the_connection_stays_open() 
     );
     tokio::pin!(serving);
     assert!(futures::poll!(&mut serving).is_pending());
-    assert_eq!(dispatcher.http_dispatches(), 1);
+    let (mut slow_peer, slow_stream) = duplex(64);
+    slow_peer
+        .write_all(b"GET / HTTP/1.1\r\nHost: test\r\n\r\n")
+        .await
+        .unwrap();
+    let second = serve_connection(
+        admitted(slow_stream),
+        ListenerLimits::default(),
+        CancellationToken::new(),
+        |request, _| proxy.clone().handle(request),
+    );
+    tokio::pin!(second);
+    assert!(futures::poll!(&mut second).is_pending());
+    assert_eq!(dispatcher.http_dispatches(), 2);
     assert_eq!(
         probe(proxy.clone()).await,
         hyper::StatusCode::SERVICE_UNAVAILABLE

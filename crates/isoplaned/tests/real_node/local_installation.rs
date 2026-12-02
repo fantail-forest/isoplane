@@ -419,6 +419,7 @@ async fn exercise_streaming_replacement(full: bool) {
     let mut config = config(directory.path());
     if full {
         config.engine.max_instances = 2;
+        config.host.requests_per_instance = std::num::NonZeroU16::new(2).unwrap();
     }
     let quotes = config.apps.remove(0);
     let alpha = isoplane_fixtures::mono_package("alpha");
@@ -474,6 +475,15 @@ async fn exercise_streaming_replacement(full: bool) {
             result = gate.accept() => result.unwrap(),
             frame = client.response.body_mut().frame() => panic!("old stream ended before its gate: {frame:?}"),
         };
+        // Three parked requests require both engine slots while leaving a fourth HTTP permit.
+        let mut streams = Vec::new();
+        if full {
+            for _ in 0..2 {
+                let client = super::streaming::first_chunk(running.address, &gate).await;
+                let (peer, _) = gate.accept().await.unwrap();
+                streams.push((client, peer));
+            }
+        }
         let updated = deploy_bundle(&config, "quotes", &alpha).await;
         assert!(!updated.restart_required);
         assert_eq!(updated.draining.as_ref(), Some(&first.deployment));
@@ -487,13 +497,19 @@ async fn exercise_streaming_replacement(full: bool) {
             let next = persistent.request(request("/new")).await;
             assert_eq!(next.into_body().collect().await.unwrap().to_bytes(), "alpha:/new");
         }
-        let sibling = common::get(running.address, "ledger.example", "/still").await;
-        assert_eq!(sibling.body, "alpha:/still");
-        assert_eq!(sibling.status, 200);
+        if !full {
+            let sibling = common::get(running.address, "ledger.example", "/still").await;
+            assert_eq!(sibling.body, "alpha:/still");
+            assert_eq!(sibling.status, 200);
+        }
         assert!(
             old_artifact.is_dir(),
             "the old stream retains its recovery files"
         );
+        for (mut client, mut peer) in streams {
+            peer.write_all(&[1]).await.unwrap();
+            assert_eq!(client.response.body_mut().collect().await.unwrap().to_bytes(), "B");
+        }
         peer.write_all(&[1]).await.unwrap();
         assert_eq!(
             client
