@@ -7,13 +7,11 @@ import {OnlyOn, PlatformToggle} from '@site/src/components/Platform';
 <PlatformToggle />
 
 ASP.NET Core Data Protection encrypts authentication cookies and antiforgery
-tokens with keys chosen by the application. A key created during Isoplane
-initialization is captured and shared by instances of that template. Fresh
-initialization may create a different key, while reusing a prepared template
-reuses the captured key. Replacing keys can sign users out. This guide keeps
-keys across preparations through application settings or a database.
-[Initialization state snapshots](../concepts/dotnet-runtime-differences.md#initialization)
-explains why.
+tokens with keys chosen by the application. By default, instances share any key
+created during preparation, and a fresh preparation can generate a different
+key. Losing the key can sign users out. To keep keys across builds, derive
+them from application settings during preparation or use an external store
+that each instance reads at startup.
 
 ## From a secret in the application's settings
 
