@@ -7,7 +7,7 @@ use hyper::body::Incoming;
 use hyper::{Request, Response};
 use hyper_util::rt::TokioIo;
 
-use isoplane_abi::calls::FetchRequest;
+use crate::bindings::OutboundRequest;
 use isoplane_abi::host::PinnedTarget;
 use isoplane_abi::result::{BodyChunk, FutureError};
 
@@ -69,7 +69,7 @@ impl Fetcher for PinnedHttpFetcher {
         &self,
         attempt: ConnectAttempt,
         target: PinnedTarget,
-        req: FetchRequest,
+        req: OutboundRequest,
     ) -> Result<OutboundResponse, FutureError> {
         let parsed = crate::egress::parse_url(&target.url)
             .map_err(|e| FutureError::Denied(e.to_string()))?;
@@ -88,7 +88,7 @@ impl Fetcher for PinnedHttpFetcher {
             builder = builder.header(k.as_str(), v.as_str());
         }
         let request = builder
-            .body(Full::new(Bytes::from(req.body)))
+            .body(Full::new(req.body))
             .map_err(|e| FutureError::Denied(format!("bad request: {e}")))?;
 
         let (resp, connection) = self.send(attempt, target.addr, request).await?;
@@ -239,11 +239,11 @@ mod tests {
                     url: url.clone(),
                     addr: "8.8.8.8:443".parse().expect("public endpoint"),
                 },
-                FetchRequest {
+                OutboundRequest {
                     method: "GET".into(),
                     url,
                     headers: vec![],
-                    body: vec![],
+                    body: Bytes::new(),
                 },
             )
             .await;
@@ -302,11 +302,11 @@ mod tests {
                         url: url.clone(),
                         addr: address,
                     },
-                    FetchRequest {
+                    OutboundRequest {
                         method: "GET".into(),
                         url,
                         headers: vec![],
-                        body: vec![],
+                        body: Bytes::new(),
                     },
                 )
                 .await?;
@@ -411,11 +411,11 @@ mod tests {
                     url: url.clone(),
                     addr: address,
                 },
-                FetchRequest {
+                OutboundRequest {
                     method: "POST".into(),
                     url,
                     headers: vec![],
-                    body: b"payload".to_vec(),
+                    body: Bytes::from_static(b"payload"),
                 },
             )
             .await
@@ -494,11 +494,11 @@ mod tests {
                         url: url.clone(),
                         addr: address,
                     },
-                    FetchRequest {
+                    OutboundRequest {
                         method: "GET".into(),
                         url,
                         headers: vec![],
-                        body: vec![],
+                        body: Bytes::new(),
                     },
                 )
                 .await

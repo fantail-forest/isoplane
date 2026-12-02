@@ -82,7 +82,8 @@ async fn interpreted_activation_awaits_its_timer_before_dispatch_and_does_not_re
             cell.slot(response.instance).map(|slot| slot.ctx.logs())
         );
         assert_eq!(
-            response.body, b"1",
+            response.body.as_ref(),
+            b"1",
             "the request must observe exactly one completed activation after its timer"
         );
         assert_eq!(

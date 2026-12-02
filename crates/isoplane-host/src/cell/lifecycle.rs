@@ -51,7 +51,8 @@ impl Cell {
                             b"snapshot_capacity_unavailable".to_vec()
                         } else {
                             format!("{e:#}").into_bytes()
-                        },
+                        }
+                        .into(),
                         ..DispatchResult::shed(did)
                     },
                 );
@@ -222,7 +223,7 @@ impl Cell {
                         slot,
                         did,
                         DispatchResult {
-                            body: b"instance busy".to_vec(),
+                            body: bytes::Bytes::from_static(b"instance busy"),
                             ..DispatchResult::shed(did)
                         },
                     );
@@ -584,31 +585,38 @@ impl Cell {
                     PollStatus::Done { response } if response != 0 => Some(response),
                     _ => closed_response,
                 };
-                let response = match response_handle {
-                    Some(response) => {
-                        let mut t = slot.ctx.responses.lock();
-                        match t.get(response) {
-                            Some(r) if r.head.streaming && !r.finished => Some(r.clone()),
-                            _ => t.take(response),
-                        }
-                    }
-                    _ => None,
-                };
-                let streaming_open = response
-                    .as_ref()
-                    .is_some_and(|r| r.head.streaming && !r.finished);
-
-                let (status, headers, body) = match &response {
-                    Some(r) => (r.head.status, r.head.headers.clone(), r.body()),
-                    None => (204, vec![], Vec::new()),
-                };
-                let result = owner.result(slot.id, status, headers, body, completion, None);
                 let streams = slot
                     .ctx
                     .dispatch(did)
                     .is_some_and(|dispatch| dispatch.transport.lock().is_some());
-                if !streaming_open || !streams {
-                    self.respond(slot, did, result);
+                let mut responses = slot.ctx.responses.lock();
+                let streaming_open = response_handle
+                    .and_then(|h| responses.get(h))
+                    .is_some_and(|r| r.head.streaming && !r.finished);
+                let reply = (!streaming_open || !streams).then(|| {
+                    response_handle
+                        .and_then(|handle| {
+                            if streaming_open {
+                                let response = responses.get(handle)?;
+                                return Some((
+                                    response.head.status,
+                                    response.head.headers.clone(),
+                                    response.body().into(),
+                                ));
+                            }
+                            let body = responses.take_body(handle)?;
+                            let response = responses.take(handle)?;
+                            Some((response.head.status, response.head.headers, body))
+                        })
+                        .unwrap_or((204, vec![], bytes::Bytes::new()))
+                });
+                drop(responses);
+                if let Some((status, headers, body)) = reply {
+                    self.respond(
+                        slot,
+                        did,
+                        owner.result(slot.id, status, headers, body, completion, None),
+                    );
                 }
 
                 match decide(completion, streaming_open) {
@@ -1393,7 +1401,7 @@ mod tests {
             .try_recv()
             .unwrap_or_else(|_| panic!("dispatch {did} must be answered"));
         assert_eq!(
-            (refused.status, refused.body.as_slice()),
+            (refused.status, refused.body.as_ref()),
             (503, b"instance_discarded".as_slice()),
             "dispatch {did} is refused for the instance it could not start on"
         );
@@ -1981,7 +1989,11 @@ mod tests {
         cell.run_reserved_wake(wake);
         assert_eq!(owner.usage().slices, 3);
         assert_eq!(
-            response.try_recv().expect("completed response").body,
+            response
+                .try_recv()
+                .expect("completed response")
+                .body
+                .as_ref(),
             b"done"
         );
         cell.shutdown();

@@ -598,7 +598,8 @@ pub(super) mod cell_tests {
             "the pending continuation must resume rather than restart"
         );
         assert_eq!(
-            result.body, b"restored",
+            result.body.as_ref(),
+            b"restored",
             "restoration must deliver the captured continuation's result"
         );
         assert_eq!(

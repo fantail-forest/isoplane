@@ -1,5 +1,6 @@
 use isoplane_abi::imports::{
-    ImportDef, ImportKind, Ty, HOST_MODULE, IMPORTS, MAX_OUT_BUFFER_BYTES,
+    ImportDef, ImportKind, Ty, HOST_MODULE, IMPORTS, MAX_ABORT_MESSAGE_BYTES, MAX_IN_BUFFER_BYTES,
+    MAX_OUT_BUFFER_BYTES,
 };
 use wasmtime::error::Context;
 use wasmtime::{bail, Caller, Engine, Linker, Result};
@@ -146,9 +147,14 @@ fn invoke(c: &mut Caller<'_, StoreState>, def: &'static ImportDef, raw: &[u64]) 
             return Ok(0);
         }
         "abort" => {
-            let bytes = read_guest(c, raw[0] as usize, raw[1] as usize).unwrap_or_default();
-            let message = String::from_utf8_lossy(&bytes).into_owned();
-            c.data_mut().abort_msg = Some(message.clone());
+            let bytes = c
+                .data()
+                .memory
+                .and_then(|mem| guest_slice(mem.data(&*c), raw[0] as usize, raw[1] as usize).ok())
+                .unwrap_or_default();
+            let message =
+                String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_ABORT_MESSAGE_BYTES)])
+                    .into_owned();
             return Err(GuestAbort { message }.into());
         }
         _ => {}
@@ -156,135 +162,99 @@ fn invoke(c: &mut Caller<'_, StoreState>, def: &'static ImportDef, raw: &[u64]) 
 
     let scalars = layout::scalars_of(def, raw);
 
-    // `HostBindings` methods take `&mut self`, and both the bindings and the
-    // scratch buffer live in the store data, so both are moved out for the
-    // call.
-    let mut scratch = std::mem::take(&mut c.data_mut().scratch);
-    scratch.clear();
-
-    let result = call_binding(c, def, raw, scalars, &mut scratch);
-
-    scratch.clear();
-    c.data_mut().scratch = scratch;
-    result
-}
-
-fn call_binding(
-    c: &mut Caller<'_, StoreState>,
-    def: &'static ImportDef,
-    raw: &[u64],
-    scalars: [u64; 3],
-    scratch: &mut Vec<u8>,
-) -> Result<u64> {
     use isoplane_abi::imports::BufSpec;
-
-    if let BufSpec::In(i) = def.buf {
-        let i = i as usize;
-        let (ptr, len) = (raw[i] as usize, raw[i + 1] as usize);
-        let bytes = read_guest(c, ptr, len)?;
-        *scratch = bytes;
-    }
-    // The second parameter of an out-buffer is a capacity. The host may
-    // report a larger value than fits (`runtime_config_get` answers a
-    // zero-length probe with the configuration's full size), so the return
-    // value is never treated as a byte count to copy.
-    if let BufSpec::Out(i) = def.buf {
-        let cap = raw[i as usize + 1] as usize;
-        if cap > MAX_OUT_BUFFER_BYTES {
-            bail!(
-                "`{}` out-buffer of {cap} bytes exceeds the {MAX_OUT_BUFFER_BYTES} byte cap",
-                def.name
-            );
+    match def.buf {
+        BufSpec::None => call_value(c.data_mut(), def, scalars, &[]),
+        BufSpec::In(i) => {
+            let i = usize::from(i);
+            let (ptr, len) = (raw[i] as usize, raw[i + 1] as usize);
+            // Response bindings admit retained copies against the instance byte budget.
+            // Borrowing their input lets large writes use that budget directly.
+            if !matches!(def.name, "resp_new" | "resp_write") && len > MAX_IN_BUFFER_BYTES {
+                bail!(
+                    "`{}` in-buffer of {len} bytes exceeds the {MAX_IN_BUFFER_BYTES} byte cap",
+                    def.name
+                );
+            }
+            let mem = c.data().memory.context("instance has no `memory` export")?;
+            let (data, state) = mem.data_and_store_mut(c);
+            call_value(state, def, scalars, guest_slice(data, ptr, len)?)
         }
-        scratch.clear();
-        scratch.resize(cap, 0);
-    }
-
-    let mut bindings = c
-        .data_mut()
-        .bindings
-        .take()
-        .context("import called reentrantly: the binding vtable is already in use")?;
-
-    let call = ImportCall {
-        import: def.name,
-        payload: scratch.as_slice(),
-        scalars,
-    };
-    let ret = if layout::is_out(def) {
-        bindings
-            .call_fill(
+        BufSpec::Out(i) => {
+            let i = usize::from(i);
+            let (ptr, cap) = (raw[i] as usize, raw[i + 1] as usize);
+            if cap > MAX_OUT_BUFFER_BYTES {
+                bail!(
+                    "`{}` out-buffer of {cap} bytes exceeds the {MAX_OUT_BUFFER_BYTES} byte cap",
+                    def.name
+                );
+            }
+            let mem = c.data().memory.context("instance has no `memory` export")?;
+            let (data, state) = mem.data_and_store_mut(c);
+            let bindings = state
+                .bindings
+                .as_mut()
+                .context("instance has no import bindings")?;
+            state.scratch.clear();
+            state.scratch.resize(cap, 0);
+            let ret = bindings.call_fill(
                 ImportCall {
                     import: def.name,
                     payload: &[],
                     scalars,
                 },
-                scratch.as_mut_slice(),
-            )
-            .map(|value| value as u64)
-    } else {
-        match def.kind {
-            ImportKind::Future => bindings.call_future(call),
-            ImportKind::Sync => bindings.call_sync(call).map(|value| value as u64),
+                &mut state.scratch,
+            )? as u64;
+            if def.name == "entropy_fill" && ret != cap as u64 {
+                bail!(
+                    "the host failed to fill an entropy draw (reported {} of {cap} bytes)",
+                    ret as i64
+                );
+            }
+            let end = ptr
+                .checked_add(cap)
+                .context("out-buffer address overflow")?;
+            data.get_mut(ptr..end)
+                .with_context(|| format!("out-buffer [{ptr}, {end}) is outside linear memory"))?
+                .copy_from_slice(&state.scratch);
+            Ok(ret)
         }
-    };
-
-    // Future-returning imports resample the binding's clock. Cell bindings
-    // keep that value frozen until the next slice; synchronous imports do
-    // not resample it.
-    if matches!(def.kind, ImportKind::Future) {
-        let now = bindings.slice_clock_ms();
-        let d = c.data_mut();
-        d.clock_ms = d.clock_ms.max(now);
     }
-
-    c.data_mut().bindings = Some(bindings);
-    let ret = ret?;
-
-    if def.name == "entropy_fill" && ret != scratch.len() as u64 {
-        bail!(
-            "the host failed to fill an entropy draw (reported {} of {} bytes)",
-            ret as i64,
-            scratch.len()
-        );
-    }
-
-    if let BufSpec::Out(i) = def.buf {
-        let ptr = raw[i as usize] as usize;
-        write_guest(c, ptr, scratch.as_slice())?;
-    }
-
-    Ok(ret)
 }
 
-pub(crate) fn read_guest(
-    c: &mut Caller<'_, StoreState>,
-    ptr: usize,
-    len: usize,
-) -> Result<Vec<u8>> {
-    let mem = c.data().memory.context("instance has no `memory` export")?;
+fn call_value(
+    state: &mut StoreState,
+    def: &ImportDef,
+    scalars: [u64; 3],
+    payload: &[u8],
+) -> Result<u64> {
+    let bindings = state
+        .bindings
+        .as_mut()
+        .context("instance has no import bindings")?;
+    let call = ImportCall {
+        import: def.name,
+        scalars,
+        payload,
+    };
+    match def.kind {
+        ImportKind::Future => {
+            let result = bindings.call_future(call);
+            state.clock_ms = state.clock_ms.max(bindings.slice_clock_ms());
+            Ok(result?)
+        }
+        ImportKind::Sync => Ok(bindings.call_sync(call)? as u64),
+    }
+}
+
+fn guest_slice(data: &[u8], ptr: usize, len: usize) -> Result<&[u8]> {
     let end = ptr
         .checked_add(len)
         .context("import buffer address overflow")?;
-    let data = mem.data(&*c);
-    let slice = data.get(ptr..end).with_context(|| {
+    data.get(ptr..end).with_context(|| {
         format!(
             "import buffer [{ptr}, {end}) is outside a {} byte linear memory",
             data.len()
         )
-    })?;
-    Ok(slice.to_vec())
-}
-
-fn write_guest(c: &mut Caller<'_, StoreState>, ptr: usize, bytes: &[u8]) -> Result<()> {
-    let mem = c.data().memory.context("instance has no `memory` export")?;
-    let end = ptr
-        .checked_add(bytes.len())
-        .context("import buffer address overflow")?;
-    let data = mem.data_mut(&mut *c);
-    let dst = data
-        .get_mut(ptr..end)
-        .with_context(|| format!("out-buffer [{ptr}, {end}) is outside linear memory"))?;
-    dst.copy_from_slice(bytes);
-    Ok(())
+    })
 }

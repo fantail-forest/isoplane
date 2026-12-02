@@ -503,7 +503,8 @@ fn async_dispatch_completes_while_the_blocking_pool_is_occupied() {
         .expect("blocking worker must exit");
     let result = result.expect("dispatch must finish without a blocking worker");
     assert_eq!(
-        result.body, b"resumed",
+        result.body.as_ref(),
+        b"resumed",
         "a parked dispatch must resume through the async completion channel"
     );
     assert_eq!(

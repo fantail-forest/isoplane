@@ -519,7 +519,8 @@ fn storage_pressure_cannot_evict_an_active_dispatch_snapshot() {
         "exhausted reservations must refuse new activation rather than steal an active snapshot"
     );
     assert_eq!(
-        refused.body, b"snapshot_capacity_unavailable",
+        refused.body.as_ref(),
+        b"snapshot_capacity_unavailable",
         "capacity refusal must identify the retryable admission failure"
     );
     assert_eq!(

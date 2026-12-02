@@ -185,7 +185,12 @@ impl Activator for PanicActivator {
             FaultPoint::EndClock | FaultPoint::StartClock => {
                 Some(FakeActivator::new(FakeBehaviour::done()).activate(_b)?)
             }
-            FaultPoint::AcquireError => anyhow::bail!("controlled activation refusal"),
+            FaultPoint::AcquireError => {
+                return Err(crate::ReloadedTemplateDiffers {
+                    module: self.module.clone(),
+                }
+                .into())
+            }
             FaultPoint::AcquirePanic => panic!("controlled activation panic"),
             FaultPoint::Dispatch => None,
             FaultPoint::Wake | FaultPoint::Hint => {
@@ -497,6 +502,9 @@ fn an_acquisition_error_emits_one_attributed_completion_without_an_instance() {
         records[0]["outcome"], "acquisition_failed",
         "activation failure must remain distinct from a guest trap"
     );
+    assert_eq!(records[0]["acquisition_operation"], "activate_instance");
+    assert_eq!(records[0]["error_kind"], "reloaded_template_differs");
+    assert_eq!(records[0]["error_classification_complete"], true);
     assert_eq!(
         records[0]["tenant"], "acme",
         "identity must survive failure before slot acquisition"

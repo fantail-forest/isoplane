@@ -3,6 +3,7 @@ mod common;
 
 use bytes::Bytes;
 use common::{deadline, services, Rig, Server};
+use futures::FutureExt;
 use hyper::body::Frame;
 use isoplane_abi::result::{BodyChunk, FutureError, ResultRecord};
 use isoplane_host::InstanceId;
@@ -13,12 +14,23 @@ async fn an_unread_response_holds_its_connection_permit_until_eof() {
         let mut server = Server::start().await;
         let svc = services(server.address);
         let mut rig = Rig::new(svc.clone(), "tenant", InstanceId(1));
+        // One GET (method and URL) fits, two exceed this instance's allowance.
+        *rig.ctx.responses.lock() = isoplane_host::response::ResponseTable::new(4, 32);
         let fetch = rig.fetch();
         let exchange = server
             .requests
             .recv()
             .await
             .expect("the fetch must reach HTTP");
+        let pending = rig.fetch();
+        assert!(
+            matches!(
+                rig.result::<isoplane_abi::result::FetchResponse>(pending)
+                    .now_or_never(),
+                Some(Err(FutureError::BufferLimit))
+            ),
+            "the bodyless request must remain charged until its send completes"
+        );
         exchange
             .headers
             .send(())

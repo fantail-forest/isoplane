@@ -36,6 +36,12 @@ pub struct HttpRequest {
     pub headers: Vec<(String, String)>,
 }
 
+/// Maximum number of header pairs a guest may supply for one HTTP message.
+pub const MAX_GUEST_HEADERS: usize = 128;
+
+/// Maximum combined length of guest-supplied HTTP header names and values.
+pub const MAX_GUEST_HEADER_BYTES: usize = 64 << 10;
+
 /// The response head a guest hands back via `resp_new`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResponseHead {

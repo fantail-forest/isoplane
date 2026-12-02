@@ -32,6 +32,9 @@ pub trait ResponseBody: Send + 'static {
     async fn read(&mut self, max_len: usize) -> Result<BodyChunk, FutureError>;
 }
 
+/// Decoded outbound request whose body retains its instance byte charge.
+pub type OutboundRequest = isoplane_abi::calls::FetchRequest<bytes::Bytes>;
+
 /// Sends an outbound request and transfers ownership of its response body.
 #[async_trait::async_trait]
 pub trait Fetcher: Send + Sync + 'static {
@@ -43,7 +46,7 @@ pub trait Fetcher: Send + Sync + 'static {
         &self,
         attempt: crate::egress::ConnectAttempt,
         target: isoplane_abi::host::PinnedTarget,
-        req: isoplane_abi::calls::FetchRequest,
+        req: OutboundRequest,
     ) -> Result<OutboundResponse, FutureError>;
 }
 

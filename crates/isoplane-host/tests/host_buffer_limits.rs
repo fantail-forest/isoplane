@@ -172,6 +172,25 @@ fn repeating_a_small_response_write_cannot_exceed_the_effective_application_buff
     );
     let accepted_bytes = ((65536 - size_of::<isoplane_host::response::Response>()) / 4096) * 4096;
     assert_eq!(result.body.len(), accepted_bytes, "the same 4KiB guest buffer cannot create 96KiB of retained host body under a 64KiB allowance");
+    let slot = cell.slot(result.instance).expect("the producing instance");
+    let mut responses = slot.ctx.responses.lock();
+    let next_response = || ResponseHead {
+        status: 200,
+        headers: vec![],
+        body: vec![0; 4096],
+        streaming: false,
+    };
+    assert_eq!(
+        responses.create(2, next_response()),
+        Err(isoplane_host::response::ResponseError::BufferLimit),
+        "the requester still holds the first body"
+    );
+    drop(result);
+    let handle = responses
+        .create(2, next_response())
+        .expect("dropping the result returns capacity to its producer");
+    responses.take(handle).unwrap();
+    drop(responses);
     cell.shutdown();
 }
 

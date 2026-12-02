@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 
-use isoplane_abi::dispatch::ResponseHead;
+use isoplane_abi::dispatch::{ResponseHead, MAX_GUEST_HEADERS, MAX_GUEST_HEADER_BYTES};
 use serde::de::{DeserializeSeed, Error, SeqAccess, Visitor};
 
 /// A response retained until its dispatch completes or its requester takes it.
@@ -40,18 +40,29 @@ impl Response {
 
 struct PendingPayload {
     body: Vec<u8>,
+    _charge: ByteCharge,
+}
+
+pub(crate) struct ByteCharge {
+    charged_bytes: usize,
     pending_bytes: Arc<AtomicUsize>,
+}
+
+impl Drop for ByteCharge {
+    fn drop(&mut self) {
+        self.pending_bytes.fetch_sub(self.charged_bytes, Relaxed);
+    }
+}
+
+#[cfg(feature = "rust-guests")]
+pub(crate) struct PendingFetch {
+    pub(crate) request: super::bindings::OutboundRequest,
+    pub(crate) metadata: ByteCharge,
 }
 
 impl AsRef<[u8]> for PendingPayload {
     fn as_ref(&self) -> &[u8] {
         &self.body
-    }
-}
-
-impl Drop for PendingPayload {
-    fn drop(&mut self) {
-        self.pending_bytes.fetch_sub(self.body.capacity(), Relaxed);
     }
 }
 
@@ -230,7 +241,7 @@ impl ResponseTable {
         Some(response)
     }
 
-    /// Transfers an initial body into the bounded streaming transport.
+    /// Transfers a retained body to its requester with its byte charge.
     pub(crate) fn take_body(&mut self, handle: u32) -> Option<Bytes> {
         let response = self.open.get_mut(&handle)?;
         let body = std::mem::take(&mut response.head.body);
@@ -243,10 +254,41 @@ impl ResponseTable {
     }
 
     fn charge_payload(&mut self, body: Vec<u8>) -> Bytes {
-        self.pending_bytes.fetch_add(body.capacity(), Relaxed);
         Bytes::from_owner(PendingPayload {
+            _charge: self.charge_bytes(body.capacity()),
             body,
+        })
+    }
+
+    fn charge_bytes(&mut self, charged_bytes: usize) -> ByteCharge {
+        self.pending_bytes.fetch_add(charged_bytes, Relaxed);
+        ByteCharge {
+            charged_bytes,
             pending_bytes: self.pending_bytes.clone(),
+        }
+    }
+
+    #[cfg(feature = "rust-guests")]
+    pub(crate) fn retain_fetch(
+        &mut self,
+        req: isoplane_abi::calls::FetchRequest,
+    ) -> Option<PendingFetch> {
+        let metadata_bytes = req.method.capacity()
+            + req.url.capacity()
+            + req.headers.capacity() * size_of::<(String, String)>()
+            + req
+                .headers
+                .iter()
+                .map(|(name, value)| name.capacity() + value.capacity())
+                .sum::<usize>();
+        (req.body.capacity() + metadata_bytes <= self.available_bytes()).then(|| PendingFetch {
+            metadata: self.charge_bytes(metadata_bytes),
+            request: super::bindings::OutboundRequest {
+                method: req.method,
+                url: req.url,
+                headers: req.headers,
+                body: self.charge_payload(req.body),
+            },
         })
     }
 
@@ -397,9 +439,19 @@ impl<'de> Visitor<'de> for HeaderAllocationSeed<'_> {
         formatter.write_str("response header pairs")
     }
     fn visit_seq<A: SeqAccess<'de>>(mut self, mut sequence: A) -> Result<Self::Value, A::Error> {
+        let mut text_bytes_left = MAX_GUEST_HEADER_BYTES;
         let mut bytes = 0usize;
         let mut count = 0usize;
         while let Some((name, value)) = sequence.next_element::<(&str, &str)>()? {
+            let Some(left) = text_bytes_left
+                .checked_sub(name.len())
+                .and_then(|n| n.checked_sub(value.len()))
+                .filter(|_| count < MAX_GUEST_HEADERS)
+            else {
+                *self.exceeded = true;
+                return Err(Error::custom("response headers exceed the HTTP limits"));
+            };
+            text_bytes_left = left;
             let next_bytes = bytes
                 .checked_add(size_of::<(String, String)>())
                 .and_then(|bytes| bytes.checked_add(name.len()))
@@ -445,6 +497,24 @@ mod tests {
             body: b"head".to_vec(),
             streaming,
         }
+    }
+
+    #[cfg(feature = "rust-guests")]
+    #[test]
+    fn pending_fetches_hold_byte_capacity_until_the_transport_drops_the_body() {
+        let mut table = ResponseTable::new(4, 4);
+        let request = || isoplane_abi::calls::FetchRequest {
+            method: String::new(),
+            url: String::new(),
+            headers: vec![],
+            body: vec![1; 4],
+        };
+        let accepted = table.retain_fetch(request()).unwrap();
+        let body = accepted.request.body.clone();
+        drop(accepted);
+        assert!(table.retain_fetch(request()).is_none());
+        drop(body);
+        assert!(table.retain_fetch(request()).is_some());
     }
 
     #[test]
@@ -547,6 +617,21 @@ mod tests {
             Err(ResponseError::BufferLimit),
             "even empty headers retain pair metadata"
         );
+    }
+
+    #[test]
+    fn response_header_limits_apply_even_with_a_large_instance_budget() {
+        let table = ResponseTable::new(1, u64::MAX);
+        let mut head = head(false);
+        head.headers = vec![(String::new(), String::new()); MAX_GUEST_HEADERS];
+        head.headers[0].1 = "a".repeat(MAX_GUEST_HEADER_BYTES);
+        let decode = |head: &ResponseHead| table.decode_head(&postcard::to_allocvec(head).unwrap());
+        assert_eq!(decode(&head).unwrap(), head);
+        head.headers.push((String::new(), String::new()));
+        assert_eq!(decode(&head), Err(ResponseError::BufferLimit));
+        head.headers.pop();
+        head.headers[0].0.push('x');
+        assert_eq!(decode(&head), Err(ResponseError::BufferLimit));
     }
 
     #[test]

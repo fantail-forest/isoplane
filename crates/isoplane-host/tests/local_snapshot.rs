@@ -485,7 +485,8 @@ fn managed_stream_snapshot(runtime: GuestRuntime) {
         "managed stream must complete through the restored continuation"
     );
     assert_eq!(
-        result.body, b"transferred",
+        result.body.as_ref(),
+        b"transferred",
         "managed async continuation must finish after local snapshot restoration"
     );
     let mut echoed = [0; 4];

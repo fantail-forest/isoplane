@@ -94,7 +94,8 @@ fn exhausted_snapshot_capacity_refuses_admission_before_guest_activation() {
         "exhausted snapshot capacity must produce retryable admission refusal"
     );
     assert_eq!(
-        refused.body, b"snapshot_capacity_unavailable",
+        refused.body.as_ref(),
+        b"snapshot_capacity_unavailable",
         "capacity refusal must carry its stable admission diagnostic"
     );
     assert_eq!(

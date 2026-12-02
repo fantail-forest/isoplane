@@ -61,6 +61,12 @@ account for native memory use, so it's possible that applications with heavy
 usage of native code (e.g. outbound TLS connections) may exceed the memory
 limit.
 
+The host gives each instance a separate response-buffer allowance equal to its
+memory limit. A buffered response body uses this allowance until the host
+finishes reading it for delivery or the client disconnects. Slow readers can
+therefore leave less room for the instance's next response. Each response may
+contain up to 128 header pairs with a combined 64 KiB of header names and values.
+
 :::tip
 Read and write large bodies as streams, so they never sit in memory.
 [Handle uploads and generated files](../how-to/handle-uploads-and-generated-files.md)

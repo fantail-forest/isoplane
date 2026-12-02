@@ -28,12 +28,12 @@ impl DestinationPolicy for ExactPeer {
         }
     }
 }
-fn request() -> isoplane_abi::calls::FetchRequest {
-    isoplane_abi::calls::FetchRequest {
+fn request() -> isoplane_host::bindings::OutboundRequest {
+    isoplane_host::bindings::OutboundRequest {
         method: "GET".into(),
         url: "http://owned.test/".into(),
         headers: vec![],
-        body: vec![],
+        body: Default::default(),
     }
 }
 fn target(address: SocketAddr) -> isoplane_abi::host::PinnedTarget {
