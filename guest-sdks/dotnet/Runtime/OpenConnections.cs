@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http;
-using System.Net.Security;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 
@@ -24,7 +23,6 @@ internal static class OpenConnections
     {
         if (_recording || !OperatingSystem.IsWasi()) return;
         _recording = true;
-        SetTlsPreparation(null!, true);
         RecordSockets(null!);
         RecordHandlers(null!, true);
         RecordLookups(null!);
@@ -37,7 +35,6 @@ internal static class OpenConnections
         if (!_recording) return open;
         _recording = false;
         RecordHandlers(null!, false);
-        SetTlsPreparation(null!, false);
         foreach ((Socket socket, StackTrace origin) in TakeSockets(null!))
         {
             string description = $"a {socket.ProtocolType} socket {(Remote(socket) is { } remote ? $"connected to {remote}" : "that is not connected")}";
@@ -72,9 +69,6 @@ internal static class OpenConnections
         }
         return frames[..plumbing];
     }
-
-    [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "set_IsoplaneTemplatePreparing")]
-    private static extern void SetTlsPreparation(SslStream stream, bool preparing);
 
     [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "RecordIsoplaneSocketOrigins")]
     private static extern void RecordSockets(Socket socket);
