@@ -26,6 +26,7 @@ internal static class ActivationProbe
         await Task.Yield();
         _initializations++;
         _preparedSetting = RuntimeConfiguration.ReadValues()["probe"];
+        _ = Guid.NewGuid();
         _ = Random.Shared.Next();
         _ = ActivityTraceId.CreateRandom();
         _ = Unseeded.Next();
@@ -54,6 +55,8 @@ internal static class ActivationProbe
     {
         switch (request.Path)
         {
+            case "/guid":
+                return Task.FromResult(Response.Bytes(Guid.NewGuid().ToByteArray(), "application/octet-stream"));
             case "/draw":
                 return Task.FromResult(Response.Text(_seeded.Next().ToString("X8")));
             case "/shared-draw":
