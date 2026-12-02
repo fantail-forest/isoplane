@@ -190,6 +190,7 @@ public static unsafe class Exports<TRouter>
     {
         try
         {
+            TlsSessions.SetPreparingTemplate(true);
             OpenConnections.Record();
             Boot();
             var warm = new PostcardWriter(64);
@@ -297,6 +298,7 @@ public static unsafe class Exports<TRouter>
         // The host refuses the capture and reports warnings with its reason.
         foreach (string connection in OpenConnections.Take())
             Log(3, "initialization left open " + connection);
+        TlsSessions.SetPreparingTemplate(false);
         RuntimeTimers.MarkInitialized();
         CollectorTarget.Aim();
         return PollStatus.Done(0);

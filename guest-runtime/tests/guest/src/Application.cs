@@ -10,10 +10,14 @@ public static class Application
 
     /// <summary>Constructs the behaviour families during initialization, so the template carries them.</summary>
     [TemplateInitializer]
-    public static Task InitializeAsync()
+    public static async Task InitializeAsync()
     {
         handler = new AcceptanceHandler();
-        return Task.CompletedTask;
+        if (RuntimeConfiguration.ReadValues().TryGetValue("TlsWarmupPort", out string? port))
+        {
+            await Tls.EchoAsync("127.0.0.1", port, "01");
+            await Tls.EchoAsync("127.0.0.1", port, "02");
+        }
     }
 
     /// <summary>Serves the runtime behaviour probes.</summary>

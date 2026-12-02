@@ -40,9 +40,7 @@ internal sealed class Tls
             }
             case "echo":
             {
-                using var client = await ConnectAsync(path[1], path[2]).ConfigureAwait(false);
-                using var tls = await AuthenticateAsync(client, Trust.Root, LeafHost).ConfigureAwait(false);
-                return await RoundTripAsync(tls, Convert.FromHexString(path[3])).ConfigureAwait(false);
+                return await EchoAsync(path[1], path[2], path[3]).ConfigureAwait(false);
             }
             case "two":
             {
@@ -300,6 +298,13 @@ internal sealed class Tls
         OnlineLeafBrief,
         /// <summary>No revocation check; a download limit below the size of the material's intermediates.</summary>
         Limit,
+    }
+
+    internal static async Task<string> EchoAsync(string address, string port, string hex)
+    {
+        using var client = await ConnectAsync(address, port).ConfigureAwait(false);
+        using var tls = await AuthenticateAsync(client, Trust.Root, LeafHost).ConfigureAwait(false);
+        return await RoundTripAsync(tls, Convert.FromHexString(hex)).ConfigureAwait(false);
     }
 
     private static async Task<Socket> ConnectAsync(string host, string port)
