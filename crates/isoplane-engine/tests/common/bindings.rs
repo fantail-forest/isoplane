@@ -73,6 +73,7 @@ impl HostBindings for TestBindings {
     fn call_future(&mut self, call: ImportCall<'_>) -> u64 {
         self.note(&call);
         if call.import == "dispatch_ready" && call.scalars[0] == u64::MAX {
+            self.rec.ready_slices.lock().push_back((u64::MAX, 0));
             return 0;
         }
         let id = self.next_future;

@@ -184,6 +184,32 @@ in_mono_runtime! {
         );
     }
 
+    fn prepared_background_work_waits_for_startup_and_runs_afterwards(runtime: GuestRuntime) {
+        let (mut instance, recorder) = cloned_instances(runtime).remove(0);
+        let ready = isoplane_abi::result::ResultRecord::Ok(Vec::new());
+        let background = u64::MAX;
+        let wake = instance.wake(background, 0, &ready, budget());
+        assert_eq!(wake.completion, Completion::Done);
+
+        let first = Request::get("/prepared-work").dispatch(&mut instance);
+        assert_eq!(first.completion, Completion::Parked, "the starting callback yields");
+        let wake = instance.wake(background, 0, &ready, budget());
+        assert_eq!(wake.completion, Completion::Done);
+        let (future, result) = recorder
+            .take_ready(1)
+            .expect("the starting callback requested a slice");
+        let response = instance.wake(1, future, &result, budget());
+        assert_eq!(response.completion, Completion::Done, "{response:?}");
+        assert_eq!(recorder.responses.lock().pop().expect("first response").body, b"waiting");
+
+        let (future, result) = recorder
+            .take_ready(background)
+            .expect("activation must release prepared work");
+        let wake = instance.wake(background, future, &result, budget());
+        assert_eq!(wake.completion, Completion::Done);
+        assert_eq!(request(&mut instance, &recorder, "/prepared-work"), b"after-start");
+    }
+
     fn the_hook_fires_once_per_activation_and_not_on_a_later_dispatch(runtime: GuestRuntime) {
         let (mut instance, recorder) = cloned_instances(runtime).remove(0);
         assert_eq!(

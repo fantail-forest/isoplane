@@ -26,6 +26,7 @@ internal sealed class GuestDispatch
     /// <summary>A slice of this dispatch has been asked for and has not begun.</summary>
     private bool _sliceRequested;
     private static bool _backgroundSliceRequested;
+    private static bool _backgroundDeferred;
 
     private GuestDispatch(DispatchRecord record)
     {
@@ -80,6 +81,13 @@ internal sealed class GuestDispatch
             SynchronizationContext.SetSynchronizationContext(IsoplaneSynchronizationContext.Instance);
     }
 
+    /// <summary>Defers instance work until the request running the startup callbacks has finished them.</summary>
+    internal static bool DeferBackgroundUntilStarted()
+    {
+        _backgroundDeferred = !Instance.HasStarted;
+        return _backgroundDeferred;
+    }
+
     private void Enter()
     {
         Current = this;
@@ -116,7 +124,8 @@ internal sealed class GuestDispatch
             dispatch._sliceRequested = true;
             H.DispatchReady((long)dispatch.Id);
         }
-        if (!_backgroundSliceRequested && (IsoplaneSynchronizationContext.Instance.HasWork || DispatchPartition.HasWaiting(0)))
+        if (Instance.HasStarted && !_backgroundSliceRequested &&
+            (_backgroundDeferred || IsoplaneSynchronizationContext.Instance.HasWork || DispatchPartition.HasWaiting(0)))
         {
             _backgroundSliceRequested = true;
             H.DispatchReady(-1);
