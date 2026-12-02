@@ -136,7 +136,7 @@ mod tests {
         let cells = NodeCells::build_with_destinations(
             &config,
             &super::super::NodeStoragePaths::under(directory.path()),
-            Arc::new(isoplane_host::egress::PublicDestinations),
+            Arc::new(isoplane_host::egress::PublicDestinations::default()),
             &config.trust_bundle().expect("the bundled roots must load"),
         )
         .expect("node accounting");

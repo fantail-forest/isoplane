@@ -32,6 +32,9 @@ pub struct NodeConfig {
     /// Host execution, queue, lifecycle and per-instance resource budgets.
     #[serde(default)]
     pub host: isoplane_host::CellConfig,
+    /// Node-wide public destination policy for initialization and execution.
+    #[serde(default)]
+    pub egress: isoplane_host::egress::PublicDestinations,
     /// Per-instance outbound connection limits and response byte budgets.
     #[serde(default)]
     pub network: isoplane_runtime::network::NetworkLimits,

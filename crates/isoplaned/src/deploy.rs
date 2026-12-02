@@ -366,7 +366,7 @@ impl Deployer {
                 &receipt,
                 &context.runtime_configuration,
                 match &context.network.destinations {
-                    isoplane_prepare::InitializationDestinations::Public { exceptions } => {
+                    isoplane_prepare::InitializationDestinations::Public { exceptions, .. } => {
                         exceptions.clone()
                     }
                     isoplane_prepare::InitializationDestinations::LocalDevelopment => {

@@ -85,6 +85,7 @@ fn network() -> InitializationNetwork {
         tenant: "returned-guest-test".into(),
         allowlist: None,
         destinations: isoplane_prepare::InitializationDestinations::Public {
+            baseline: Default::default(),
             exceptions: Vec::new(),
         },
         limits: Default::default(),

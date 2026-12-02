@@ -1615,6 +1615,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "ipnet",
  "isoplane-abi",
  "isoplane-engine",
  "isoplane-fixtures",
@@ -1627,6 +1628,7 @@ dependencies = [
  "postcard",
  "rand 0.9.5",
  "rand_chacha",
+ "rune-ip",
  "scc",
  "serde",
  "serde_json",
@@ -2827,6 +2829,12 @@ dependencies = [
  "untrusted",
  "windows-sys 0.52.0",
 ]
+
+[[package]]
+name = "rune-ip"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "75c4e30e33280668100e092d1f12220c3ff9c2b0e0e755e06a505c6558a254fd"
 
 [[package]]
 name = "rustc-demangle"
