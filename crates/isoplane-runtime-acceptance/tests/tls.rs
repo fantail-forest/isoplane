@@ -128,6 +128,7 @@ async fn each_instance_starts_its_own_tls_session_cache() {
             tenant: "tls-session-test".into(),
             allowlist: None,
             destinations: InitializationDestinations::Public {
+                baseline: Default::default(),
                 exceptions: vec![peer],
             },
             limits: Default::default(),
