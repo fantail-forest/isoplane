@@ -112,7 +112,31 @@ fn assert_activations_draw_apart(runtime: GuestRuntime, path: &str, generator: &
     );
 }
 
+fn guid_bytes(draw: &[u8]) -> Option<[u8; 16]> {
+    let mut bytes = <[u8; 16]>::try_from(draw).ok()?;
+    // Guid.ToByteArray uses little-endian order for the version field.
+    bytes[7] = (bytes[7] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Some(bytes)
+}
+
 in_mono_runtime! {
+    fn each_clone_draws_its_guids_from_its_own_host(runtime: GuestRuntime) {
+        let mut identifiers = std::collections::BTreeSet::new();
+        for (mut instance, recorder) in cloned_instances(runtime) {
+            for _ in 0..2 {
+                let before = recorder.entropy_draws.lock().len();
+                let guid = request(&mut instance, &recorder, "/guid");
+                let draws = recorder.entropy_draws.lock();
+                assert!(
+                    draws[before..].iter().filter_map(|draw| guid_bytes(draw)).any(|bytes| bytes == guid.as_slice()),
+                    "Guid.NewGuid must use a fresh 16-byte draw from this instance's host"
+                );
+                assert!(identifiers.insert(guid), "GUIDs must be distinct across requests and clones");
+            }
+        }
+    }
+
     fn the_runtimes_shared_generator_is_reseeded_in_each_activation(runtime: GuestRuntime) {
         assert_activations_draw_apart(runtime, "/shared-draw", "Random.Shared");
     }
