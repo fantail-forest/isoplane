@@ -110,7 +110,7 @@ impl Coordinator {
                 }
                 return Ok(());
             };
-            tokio::task::spawn_blocking(move || cell.reclaim_candidate(candidate)).await??;
+            tokio::task::spawn_blocking(move || cell.reclaim_candidate(candidate)).await?;
         }
     }
 }

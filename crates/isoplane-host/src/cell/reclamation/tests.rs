@@ -155,9 +155,7 @@ fn activity_in_the_millisecond_a_candidate_was_listed_still_invalidates_it() {
     let stale = candidate(&cell, slot.id);
     slot.park().expect("park");
     assert!(
-        !cell
-            .reclaim_candidate(stale)
-            .expect("stale candidate refusal"),
+        !cell.reclaim_candidate(stale),
         "activity must invalidate a candidate even when the clock reads the same"
     );
     assert_eq!(slot.state(), LifecycleTier::Parked);
@@ -170,9 +168,7 @@ fn a_candidate_observed_before_recent_activity_cannot_reclaim_the_slot() {
     let stale = candidate(&cell, slot.id);
     slot.park().expect("park");
     assert!(
-        !cell
-            .reclaim_candidate(stale)
-            .expect("stale candidate refusal"),
+        !cell.reclaim_candidate(stale),
         "new activity must invalidate a previously observed LRU candidate"
     );
     assert_eq!(
@@ -181,8 +177,7 @@ fn a_candidate_observed_before_recent_activity_cannot_reclaim_the_slot() {
         "a stale candidate must leave resident memory available"
     );
     assert!(
-        cell.reclaim_candidate(candidate(&cell, slot.id))
-            .expect("current candidate eviction"),
+        cell.reclaim_candidate(candidate(&cell, slot.id)),
         "the current candidate must still be reclaimable"
     );
 }
@@ -347,12 +342,8 @@ fn background_boundaries_invalidate_eviction_without_refreshing_request_recency(
     slot.record_dispatch(&timer);
     slot.park().expect("park");
     assert_eq!(slot.last_used_ms(), 10);
-    assert!(!cell
-        .reclaim_candidate(stale)
-        .expect("stale eviction must be refused"));
+    assert!(!cell.reclaim_candidate(stale));
     assert_eq!(cell.reclamation_candidates()[0].instance, slot.id);
-    assert!(cell
-        .reclaim_candidate(candidate(&cell, slot.id))
-        .expect("a fresh eviction remains eligible"));
+    assert!(cell.reclaim_candidate(candidate(&cell, slot.id)));
     cell.shutdown();
 }

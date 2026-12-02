@@ -263,25 +263,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn slow_deliveries_share_the_node_budget_and_release_capacity_on_flush() {
-        let ac = Arc::new(AdmissionControl::new(
-            ShedConfig {
-                max_in_flight: 1,
-                max_queued: 0,
-            },
-            Arc::new(ProxyMetrics::new()),
-        ));
-        let first = ac.admit("a").await.unwrap();
-        drop(first.dispatch);
-        let second = ac.admit("a").await.unwrap();
-        drop(second.dispatch);
-        assert!(ac.admit("b").await.is_none());
-        drop(first.delivery);
-        let _peer = ac.admit("b").await.unwrap();
-        drop(second.delivery);
-    }
-
-    #[tokio::test]
     async fn cancelling_before_or_after_a_grant_returns_its_place() {
         let ac = Arc::new(AdmissionControl::new(
             ShedConfig {

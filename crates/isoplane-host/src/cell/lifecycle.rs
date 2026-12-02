@@ -1458,7 +1458,7 @@ mod tests {
             .expect("two unstarted joins");
         let (extra, _, _) = job(&cell, &module, 4, None);
         assert!(cell.queue.push_dispatch(Box::new(extra)).is_ok());
-        assert!(!cell.reclaim_candidate(candidate).unwrap());
+        assert!(!cell.reclaim_candidate(candidate));
         assert_eq!(cell.starts.with(&slot.id, VecDeque::len), Some(2));
         // Hold the queued wake while taking the extra dispatch out of the queue.
         let wake = match cell.queue.pop(0) {
@@ -1469,7 +1469,7 @@ mod tests {
         if wake.is_some() {
             assert!(matches!(cell.queue.pop(0), Some(Job::Dispatch(_))));
         }
-        assert!(cell.reclaim_candidate(candidate).unwrap());
+        assert!(cell.reclaim_candidate(candidate));
         assert_eq!(slot.state(), LifecycleTier::Discarded);
         drop(wake);
         for (id, answer) in [2, 3].into_iter().zip(joined) {

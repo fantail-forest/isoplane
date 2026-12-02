@@ -157,9 +157,7 @@ async fn an_actual_http_guest_completion_crosses_the_otlp_boundary() {
                 || cell
                     .reclamation_candidates()
                     .into_iter()
-                    .any(|candidate| cell
-                        .reclaim_candidate(candidate)
-                        .expect("evict idle handler")),
+                    .any(|candidate| cell.reclaim_candidate(candidate)),
                 std::time::Duration::from_secs(10),
             ),
             "completed HTTP handler must become eligible for eviction"

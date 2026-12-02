@@ -105,8 +105,8 @@ impl Cell {
     }
 
     /// Reclaims one candidate if it still has the requested ownership and lifecycle state.
-    pub fn reclaim_candidate(self: &Arc<Self>, candidate: ReclaimCandidate) -> crate::Result<bool> {
-        Ok(self.evict_candidate(candidate, "memory_pressure"))
+    pub fn reclaim_candidate(&self, candidate: ReclaimCandidate) -> bool {
+        self.evict_candidate(candidate, "memory_pressure")
     }
 
     /// Releases speculative first-activation mappings before pressure evicts a resident handler.
@@ -184,7 +184,7 @@ impl Cell {
         true
     }
 
-    pub(super) fn sweep_handler_pressure(self: &Arc<Self>) {
+    pub(super) fn sweep_handler_pressure(&self) {
         if self.node_coordinated_reclamation.load(Ordering::Acquire) {
             return;
         }
@@ -219,9 +219,7 @@ impl Cell {
                 self.set_activation_paused(true);
                 return;
             };
-            if let Err(error) = self.reclaim_candidate(candidate) {
-                tracing::warn!(cell = %self.cfg.name, %error, "reclamation failed");
-            }
+            self.reclaim_candidate(candidate);
         }
     }
 }
