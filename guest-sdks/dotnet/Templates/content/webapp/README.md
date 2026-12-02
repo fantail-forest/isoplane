@@ -79,9 +79,9 @@ dotnet test
   are already warm in every instance.
 - **Data Protection keys are kept in the database.** They protect the
   antiforgery token in each form and the cookie that carries a message across a
-  redirect. Fresh initialization may create a different captured key, so old
-  forms may be refused; reusing a template retains its captured key.
-  `UseKeysFromDbContext` in `Program.cs` loads a shared key ring during initialization.
+  redirect. `UseKeysFromDbContext` in `Program.cs` loads the database's key ring
+  during preparation and again as each instance starts. Keep old unrevoked keys
+  in the database while their forms and cookies remain valid.
   ASP.NET Core's own `PersistKeysToDbContext` does not work in the sandbox.
   `UseKeysFromDbContext` comes from the
   `Isoplane.AspNetCore.DataProtection.EntityFrameworkCore` package. Isoplane

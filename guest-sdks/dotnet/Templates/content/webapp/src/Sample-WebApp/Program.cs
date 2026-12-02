@@ -38,11 +38,10 @@ builder.Services.AddAppDatabase(builder.Configuration);
 // back: here the antiforgery token in every form, and the cookie that carries
 // a message across a redirect (TempData). Sign-in cookies use it too.
 //
-// A key created during initialization is captured in the template. Fresh
-// initialization may create a different key; reusing a template retains its
-// captured key. Replacing the key refuses old forms and signs visitors out.
-// Initialization loads a shared key ring from the database and can create a
-// key if none is usable. A reused template retains its captured ring.
+// Initialization loads the shared keys from the database and can create a key
+// if none is usable. Each instance reloads the keys and their revocations
+// before its first request. Keep older unrevoked keys while their cookies
+// and forms are still valid.
 //
 // This is Isoplane's counterpart of PersistKeysToDbContext, which cannot be
 // used here: it reads the database synchronously, and a sandboxed application
@@ -96,7 +95,7 @@ Template.Initializing += async () =>
         await scope.ServiceProvider.GetRequiredService<AppDbContext>().Database.MigrateAsync();
     }
 
-    // The keys are read from the database once, when initialization finishes.
+    // During preparation the keys normally load when initialization finishes.
     // The page warmed below renders a form, whose antiforgery token needs them
     // sooner, so load them now. Their table exists: the migration above made it.
     await app.LoadDataProtectionKeysAsync();

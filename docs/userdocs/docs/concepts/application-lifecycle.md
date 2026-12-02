@@ -132,6 +132,12 @@ Instance.Starting += () =>
 - Reseeds what Isoplane cannot: a `Random` constructed with a seed, even when
   that seed was itself random, and a generator that is not a `System.Random`,
   such as one inside a library.
+- Reloads shared state that may have changed since preparation. For example, in
+  `Instance.Starting` or an `[InstanceStart]` method, await a read of your
+  application's protection keys and revocations. Keep earlier unrevoked keys
+  available to read data they protected. If revocations must reach running
+  instances within a deadline, check freshness when using the keys. A
+  [background timer](#between-requests) can be delayed.
 
 **What can go wrong**
 

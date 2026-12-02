@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.DataProtection.AuthenticatedEncryption;
 using Microsoft.AspNetCore.DataProtection.AuthenticatedEncryption.ConfigurationModel;
 using Microsoft.AspNetCore.DataProtection.KeyManagement;
+using Microsoft.AspNetCore.DataProtection.KeyManagement.Internal;
 using Microsoft.AspNetCore.DataProtection.Repositories;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -66,26 +67,25 @@ public static class DataProtectionKeys
 
     /// <summary>
     /// Keeps the keys in a store the application reaches asynchronously, such as its database.
-    /// The keys are loaded during initialization, and a new one is created and stored if none
-    /// is usable. Instances use the keys captured in their template.
+    /// Initialization loads the keys and creates a key if needed. Each instance reads the store again as it starts.
     /// </summary>
     /// <param name="builder">What <c>AddDataProtection</c> returned.</param>
-    /// <param name="load">Returns every key element the store holds. It is given a service scope of its own.</param>
+    /// <param name="load">Returns all key and revocation elements in the store. Each read has its own service scope.</param>
     /// <param name="store">Adds one key element, with the name Data Protection gives it, to the store. It shares <paramref name="load"/>'s scope.</param>
     /// <returns><paramref name="builder"/>.</returns>
     /// <remarks>
     /// Loading happens after every <c>Template.Initializing</c> callback has finished, so a
     /// callback that creates the store's tables runs first. A callback that itself protects or
     /// unprotects data, for instance by warming up a page with a form, awaits
-    /// <see cref="LoadDataProtectionKeysAsync"/> before it does. Each prepared template keeps its
-    /// captured keys, even after they expire. Preparing a new template may load newer keys;
-    /// reusing a template reloads none.
+    /// <see cref="LoadDataProtectionKeysAsync"/> before it does. Instances reload keys and revocations before their first
+    /// request. Later store changes reach newly started instances.
     /// </remarks>
     public static IDataProtectionBuilder UseKeysFrom(
         this IDataProtectionBuilder builder,
         Func<IServiceProvider, CancellationToken, Task<IReadOnlyCollection<XElement>>> load,
         Func<IServiceProvider, XElement, string, CancellationToken, Task> store)
     {
+        StoredKeyRing.Register(builder.Services);
         builder.Services.RemoveAll<LoadedKeyStore>();
         builder.Services.AddSingleton(services => new LoadedKeyStore(services, load, store));
         builder.Services.AddOptions<KeyManagementOptions>().Configure<LoadedKeyStore>((options, keys) =>
@@ -194,10 +194,9 @@ internal sealed class LoadedKeyStore(
 
     // Data Protection's own margin: a key this close to expiring is replaced before it does.
     private static readonly TimeSpan Renewal = TimeSpan.FromDays(2);
-    private readonly List<(XElement Element, string Name)> added = [];
+    private List<(XElement Element, string Name)>? added;
     private List<XElement>? elements;
     private Task? loading;
-    private bool loaded;
 
     public IReadOnlyCollection<XElement> GetAllElements() =>
         (elements ?? throw new InvalidOperationException(
@@ -206,24 +205,57 @@ internal sealed class LoadedKeyStore(
 
     public void StoreElement(XElement element, string friendlyName)
     {
-        if (elements is null || loaded)
-            throw new InvalidOperationException("Data Protection keys are created only while the key store loads, during initialization.");
+        if (elements is null || added is null)
+            throw new InvalidOperationException("Data Protection keys are created only while the key store loads during preparation.");
         elements.Add(new XElement(element));
         added.Add((new XElement(element), friendlyName));
     }
 
-    internal Task LoadAsync() => loading ??= LoadOnceAsync();
+    internal Task LoadAsync() => loading ??= LoadForPreparationAsync();
 
-    private async Task LoadOnceAsync()
+    internal async Task ReloadAsync()
+    {
+        var ring = services.GetRequiredService<StoredKeyRing>();
+        elements = null;
+        ring.Reset();
+        await using var scope = services.CreateAsyncScope();
+        elements = [.. await load(scope.ServiceProvider, CancellationToken.None)];
+        ring.GetCurrentKeyRing();
+    }
+
+    private async Task LoadForPreparationAsync()
     {
         await using var scope = services.CreateAsyncScope();
         elements = [.. await load(scope.ServiceProvider, CancellationToken.None)];
         var manager = services.GetRequiredService<IKeyManager>();
         var now = DateTimeOffset.UtcNow;
+        added = [];
         if (!manager.GetAllKeys().Any(key => !key.IsRevoked && key.ActivationDate <= now && key.ExpirationDate > now + Renewal))
             manager.CreateNewKey(now, now + services.GetRequiredService<IOptions<KeyManagementOptions>>().Value.NewKeyLifetime);
         foreach (var (element, name) in added)
             await store(scope.ServiceProvider, element, name, CancellationToken.None);
-        loaded = true;
+        added = null;
+    }
+}
+
+/// <summary>Gives protectors created during warmup a fresh framework key-ring cache after the store reloads.</summary>
+internal sealed class StoredKeyRing(Func<IKeyRingProvider> create) : IKeyRingProvider
+{
+    private IKeyRingProvider? current;
+
+    public IKeyRing GetCurrentKeyRing() => (current ??= create()).GetCurrentKeyRing();
+
+    internal void Reset() => current = null;
+
+    internal static void Register(IServiceCollection services)
+    {
+        if (services.Any(service => service.ServiceType == typeof(StoredKeyRing))) return;
+        var original = services.Last(service => !service.IsKeyedService && service.ServiceType == typeof(IKeyRingProvider));
+        if (original.ImplementationInstance is not null)
+            throw new InvalidOperationException("UseKeysFrom needs a key-ring provider registered by type or factory so each instance can start with a fresh cache.");
+        var factory = original.ImplementationFactory ?? (provider => ActivatorUtilities.CreateInstance(provider, original.ImplementationType!));
+        services.Remove(original);
+        services.AddSingleton(provider => new StoredKeyRing(() => (IKeyRingProvider)factory(provider)));
+        services.AddSingleton<IKeyRingProvider>(services => services.GetRequiredService<StoredKeyRing>());
     }
 }

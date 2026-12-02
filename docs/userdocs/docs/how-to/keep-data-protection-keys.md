@@ -46,7 +46,8 @@ dotnet user-secrets set "DataProtection:Keys:0" ([Convert]::ToBase64String($key)
 
 To rotate, put the new key at `Keys:0` and the old one at `Keys:1`. The first
 protects, all of them unprotect. Remove the old one once nothing it protected
-is in use.
+is in use. Configured keys are derived during preparation, so use a template
+prepared with the updated settings.
 
 ## From the application's database
 
@@ -86,12 +87,17 @@ Template.Initializing += async () =>
 The [`isoplane-webapp`](../reference/project-templates.md#isoplane-webapp)
 template is set up this way. For another store,
 [`UseKeysFrom`](../reference/sdk/Isoplane.AspNetCore/Isoplane.AspNetCore/DataProtectionKeys/UseKeysFrom.md)
-takes two async functions that read and add keys. A prepared template retains
-the key ring loaded during initialization, even after keys expire. When
-initialization loads the store, it creates and persists a new key if no
-unrevoked active key remains valid beyond the renewal window. The new key uses
-the configured key lifetime. Reusing a prepared template neither reloads nor
-renews its key ring.
+takes two async functions that read and add keys. Return all stored key and
+revocation elements from the read function. Initialization creates and persists
+a key with the configured lifetime if no unrevoked active key remains valid
+beyond the renewal window.
+
+Each new instance reads the store before `Instance.Starting` and uses the
+updated ring even for protectors created during warmup. An unavailable store
+or an unusable ring fails the instance's start. Keep old unrevoked keys in
+the store while their cookies or tokens remain valid. Running instances keep
+the ring they loaded. If a revocation must take effect for those instances,
+retire them or use an application-level check before accepting protected data.
 
 :::note
 ASP.NET Core's own stores, such as `PersistKeysToDbContext`, read keys

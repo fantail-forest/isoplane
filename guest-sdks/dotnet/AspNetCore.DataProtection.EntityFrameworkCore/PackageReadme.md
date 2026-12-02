@@ -1,9 +1,8 @@
 # Isoplane.AspNetCore.DataProtection.EntityFrameworkCore
 
 Keep the ASP.NET Core Data Protection keys of an Isoplane application in its
-Entity Framework Core database. Initialization loads a shared key ring, and
-its prepared template retains those keys. Fresh initialization may otherwise
-create a different key; reusing a template retains its captured key. Keep old
+Entity Framework Core database. Initialization loads a shared key ring. Each instance reads
+the current keys and revocations from that database before its first request. Keep old
 keys while data protected with them must remain readable.
 
 ASP.NET Core's `PersistKeysToDbContext` does not work in Isoplane's sandbox: it

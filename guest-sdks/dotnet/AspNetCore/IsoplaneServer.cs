@@ -27,6 +27,8 @@ internal sealed class IsoplaneServer : IServer
     /// <summary>Loads the application's Data Protection keys if it keeps them in a store and has not loaded them itself.</summary>
     internal Task LoadDataProtectionKeysAsync() => services.GetService<LoadedKeyStore>()?.LoadAsync() ?? Task.CompletedTask;
 
+    internal Task ReloadDataProtectionKeysAsync() => services.GetService<LoadedKeyStore>()?.ReloadAsync() ?? Task.CompletedTask;
+
     public IFeatureCollection Features { get; } = new FeatureCollection();
 
     public Task StartAsync<TContext>(IHttpApplication<TContext> application, CancellationToken cancellationToken)
