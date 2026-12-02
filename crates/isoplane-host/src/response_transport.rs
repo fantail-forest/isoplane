@@ -19,6 +19,7 @@ pub(crate) struct StartedHead {
 #[derive(Default)]
 struct State {
     head: Option<StartedHead>,
+    buffered_body: bytes::Bytes,
     chunks: VecDeque<Vec<u8>>,
     queued_bytes: usize,
     remaining_bytes: Option<u64>,
@@ -107,6 +108,7 @@ impl ResponseTransport {
         let mut state = self.state.lock();
         let notify_owner = !state.settled;
         state.disposition = Some(disposition);
+        state.buffered_body = bytes::Bytes::new();
         state.chunks.clear();
         state.queued_bytes = 0;
         if let Some(task) = state.initial_write.take() {
@@ -145,6 +147,35 @@ impl ResponseTransport {
     }
 
     pub(crate) fn start(&self, head: &ResponseHead) -> Result<(), FutureError> {
+        self.publish(
+            StartedHead {
+                status: head.status,
+                headers: head.headers.clone(),
+            },
+            (!head.streaming).then_some(head.body.len() as u64),
+            None,
+        )
+    }
+
+    pub(crate) fn start_buffered(
+        &self,
+        status: u16,
+        headers: Vec<(String, String)>,
+        body: bytes::Bytes,
+    ) -> Result<(), FutureError> {
+        self.publish(
+            StartedHead { status, headers },
+            Some(body.len() as u64),
+            Some(body),
+        )
+    }
+
+    fn publish(
+        &self,
+        head: StartedHead,
+        remaining: Option<u64>,
+        body: Option<bytes::Bytes>,
+    ) -> Result<(), FutureError> {
         let mut state = self.state.lock();
         if state.cancelled {
             return Err(FutureError::Cancelled);
@@ -152,11 +183,12 @@ impl ResponseTransport {
         if state.head.is_some() || state.finished {
             return Err(FutureError::Denied("a response has already started".into()));
         }
-        state.head = Some(StartedHead {
-            status: head.status,
-            headers: head.headers.clone(),
-        });
-        state.remaining_bytes = (!head.streaming).then_some(head.body.len() as u64);
+        state.head = Some(head);
+        state.remaining_bytes = remaining;
+        if let Some(body) = body {
+            state.buffered_body = body;
+            state.finished = true;
+        }
         drop(state);
         self.readable.notify_waiters();
         Ok(())
@@ -220,6 +252,7 @@ impl ResponseTransport {
         if let Some(task) = state.initial_write.take() {
             task.abort();
         }
+        state.buffered_body = bytes::Bytes::new();
         state.chunks.clear();
         state.queued_bytes = 0;
         drop(state);
@@ -413,6 +446,15 @@ impl HttpBody for StreamingBody {
             changed.as_mut().enable();
             {
                 let mut state = self.transport.state.lock();
+                if !state.buffered_body.is_empty() {
+                    let count = self.transport.queue_bytes.min(state.buffered_body.len());
+                    let chunk = state.buffered_body.split_to(count);
+                    state.remaining_bytes = Some(state.buffered_body.len() as u64);
+                    if state.buffered_body.is_empty() {
+                        state.buffered_body = bytes::Bytes::new();
+                    }
+                    return Ok(Some(chunk.into()));
+                }
                 if let Some(bytes) = state.chunks.pop_front() {
                     state.queued_bytes -= bytes.len();
                     if let Some(remaining) = &mut state.remaining_bytes {
@@ -463,6 +505,32 @@ mod tests {
             })
             .expect("the fixture response must start");
         stream
+    }
+
+    #[tokio::test]
+    async fn buffered_delivery_holds_capacity_until_the_last_read_or_disconnect() {
+        use crate::response::ResponseTable;
+        let mut table = ResponseTable::new(1, 4);
+        for drain in [false, true] {
+            let transport = ResponseTransport::new(2);
+            let body = table.copy_stream_payload(b"abcd").unwrap();
+            transport.start_buffered(200, vec![], body).unwrap();
+            let mut exchange = transport.exchange().await.unwrap();
+            assert_eq!(
+                exchange.body.read().await.unwrap().as_deref(),
+                Some(&b"ab"[..])
+            );
+            assert!(table.copy_stream_payload(b"x").is_none());
+            if drain {
+                assert_eq!(
+                    exchange.body.read().await.unwrap().as_deref(),
+                    Some(&b"cd"[..])
+                );
+                assert!(table.copy_stream_payload(b"abcd").is_some());
+            }
+            drop(exchange);
+            assert!(table.copy_stream_payload(b"abcd").is_some());
+        }
     }
 
     #[tokio::test]

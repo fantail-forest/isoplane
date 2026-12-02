@@ -32,7 +32,12 @@ pub struct InitializationNetwork {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum InitializationDestinations {
     /// The node's public egress, with exact operator-approved exceptions.
-    Public { exceptions: Vec<SocketAddr> },
+    Public {
+        /// Node-wide rules applied outside the approved endpoints.
+        baseline: PublicDestinations,
+        /// Exact operator-approved endpoints for this application.
+        exceptions: Vec<SocketAddr>,
+    },
     /// A local development session, which restricts no destination.
     LocalDevelopment,
 }
@@ -40,9 +45,12 @@ pub enum InitializationDestinations {
 impl InitializationDestinations {
     fn policy(&self) -> Arc<dyn DestinationPolicy> {
         match self {
-            Self::Public { exceptions } => Arc::new(AdditionalDestinations {
+            Self::Public {
+                baseline,
+                exceptions,
+            } => Arc::new(AdditionalDestinations {
                 endpoints: exceptions.clone(),
-                baseline: Arc::new(PublicDestinations),
+                baseline: Arc::new(baseline.clone()),
             }),
             Self::LocalDevelopment => Arc::new(LocalDevelopmentDestinations),
         }

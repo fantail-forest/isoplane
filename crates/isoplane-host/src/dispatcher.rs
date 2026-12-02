@@ -46,9 +46,8 @@ impl Cell {
                     if result.completion != isoplane_engine::Completion::Done {
                         tracing::warn!(dispatch_id, app = %module.app, version = %module.version,
                             status = result.status, reason = ?result.trap,
-                            detail = %String::from_utf8_lossy(&result.body),
                             "HTTP dispatch did not complete");
-                        result.body.clear();
+                        result.body = bytes::Bytes::new();
                         result
                             .headers
                             .retain(|(name, _)| name.eq_ignore_ascii_case("retry-after"));
@@ -60,22 +59,10 @@ impl Cell {
                             output.finish();
                         }
                     } else {
-                        let mut head = isoplane_abi::ResponseHead {
-                            status: result.status,
-                            headers: result.headers,
-                            body: result.body,
-                            streaming: false,
-                        };
-                        match output.start(&head) {
-                            Ok(()) => {
-                                match output.prepare(std::mem::take(&mut head.body)).send().await {
-                                    Ok(_) => output.finish(),
-                                    Err(error) => {
-                                        output.fail(format!("buffered response: {error:?}"))
-                                    }
-                                }
-                            }
-                            Err(error) => output.fail(format!("response start: {error:?}")),
+                        if let Err(error) =
+                            output.start_buffered(result.status, result.headers, result.body)
+                        {
+                            output.fail(format!("buffered response: {error:?}"));
                         }
                     }
                 }

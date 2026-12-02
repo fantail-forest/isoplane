@@ -304,23 +304,22 @@ impl Dispatcher for NodeCells {
 }
 
 pub(crate) fn initialization_network(
-    tenant: &str,
+    cfg: &crate::config::NodeConfig,
     manifest: &isoplane_abi::config::AppManifest,
     allowed_destinations: Vec<std::net::SocketAddr>,
-    limits: isoplane_runtime::network::NetworkLimits,
-    host: &isoplane_host::CellConfig,
 ) -> isoplane_prepare::InitializationNetwork {
     isoplane_prepare::InitializationNetwork {
-        tenant: tenant.to_owned(),
+        tenant: cfg.owner.clone(),
         allowlist: manifest.bindings.fetch_allowlist.clone(),
         destinations: isoplane_prepare::InitializationDestinations::Public {
+            baseline: cfg.egress.clone(),
             exceptions: allowed_destinations,
         },
-        limits,
-        native_handles: host.guest_resources.native_handles,
+        limits: cfg.network,
+        native_handles: cfg.host.guest_resources.native_handles,
         open_connections: manifest.effective_limits().instance_open_connections,
         pending_futures: manifest.effective_limits().pending_futures_per_dispatch,
-        buffered_bytes: host.buffered_future_bytes,
+        buffered_bytes: cfg.host.buffered_future_bytes,
     }
 }
 

@@ -133,7 +133,8 @@ async fn check_work_after_the_response(runtime: GuestRuntime, operation: &str) {
     let (cell, module) = cleanup_cell(runtime, work.clone(), operation);
     let armed = dispatch_request(&cell, &module, operation);
     assert_eq!(
-        armed.body, b"armed",
+        armed.body.as_ref(),
+        b"armed",
         "the client is answered while the guest's operation is still pending"
     );
     wait_until_idle(&cell, &module).await;
@@ -168,7 +169,8 @@ async fn check_work_after_the_response(runtime: GuestRuntime, operation: &str) {
         "work left after the response must not cost its instance"
     );
     assert_eq!(
-        observed.body, b"2:1",
+        observed.body.as_ref(),
+        b"2:1",
         "the left-behind work must have run to completion on the instance"
     );
     assert_eq!(
@@ -267,7 +269,8 @@ async fn a_guest_cancelled_request_fails_without_discarding_its_instance() {
     let after = dispatch_at_idle(&cell, &module, "/observe").await;
     assert_eq!(after.instance, before.instance);
     assert_eq!(
-        after.body, b"3:1",
+        after.body.as_ref(),
+        b"3:1",
         "cancellation must run finally and preserve instance state"
     );
     assert_eq!(cell.metrics().cancellation_grace_kills, 0);
@@ -330,12 +333,12 @@ async fn managed_request_failures_leave_other_requests_and_instance_state_intact
                 .expect("the waiting request task must not panic");
             assert_eq!(success.instance, failure.instance);
             assert_eq!(success.status, 200);
-            assert_eq!(success.body, b"released");
+            assert_eq!(success.body.as_ref(), b"released");
             wait_until_idle(&cell, &module).await;
             let next = dispatch_at_idle(&cell, &module, "/observe").await;
             assert_eq!(next.instance, failure.instance);
             assert_eq!(
-                next.body,
+                next.body.as_ref(),
                 if path == "/cleanup/cancel" {
                     b"3:1"
                 } else {
@@ -423,7 +426,8 @@ async fn a_timer_left_pending_keeps_its_instance() {
     );
     let long = dispatch_at_idle(&cell, &module, "/timer").await;
     assert_eq!(
-        long.body, b"armed",
+        long.body.as_ref(),
+        b"armed",
         "step 1: the guest must leave a timer pending"
     );
     tokio::time::timeout(Duration::from_secs(10), async {
@@ -446,7 +450,7 @@ async fn a_timer_left_pending_keeps_its_instance() {
     wait_until_idle(&cell, &module).await;
     let waiting = dispatch_at_idle(&cell, &module, "/observe").await;
     assert_eq!(
-        (waiting.instance, waiting.body.as_slice()),
+        (waiting.instance, waiting.body.as_ref()),
         (long.instance, &b"2:0"[..]),
         "step 2: the instance must be kept, its timer not yet due"
     );
@@ -519,7 +523,7 @@ async fn check_guest_timer_after_clock_advances(runtime: GuestRuntime) {
         result.status, 200,
         "the dispatch's own timer must complete: {result:?}"
     );
-    assert_eq!(result.body, b"2:0", "no other callback may run");
+    assert_eq!(result.body.as_ref(), b"2:0", "no other callback may run");
     wait_until_idle(&cell, &module).await;
     assert_eq!(
         cell.metrics().dispatches,
@@ -528,7 +532,8 @@ async fn check_guest_timer_after_clock_advances(runtime: GuestRuntime) {
     );
     let observed = dispatch_at_idle(&cell, &module, "/observe").await;
     assert_eq!(
-        observed.body, b"3:0",
+        observed.body.as_ref(),
+        b"3:0",
         "a delayed continuation must not run after the second response was formed"
     );
     cell.shutdown();
@@ -543,7 +548,8 @@ async fn check_dormant_promise(runtime: GuestRuntime) {
     let (cell, module) = cleanup_cell(runtime, Arc::new(PendingWork::default()), "/timer");
     let armed = dispatch_at_idle(&cell, &module, "/promise-arm").await;
     assert_eq!(
-        armed.body, b"armed",
+        armed.body.as_ref(),
+        b"armed",
         "the first dispatch must register a dormant managed continuation"
     );
     assert_eq!(
@@ -557,7 +563,8 @@ async fn check_dormant_promise(runtime: GuestRuntime) {
         "the later dispatch must signal the retained promise in the same guest"
     );
     assert_eq!(
-        signalled.body, b"signalled",
+        signalled.body.as_ref(),
+        b"signalled",
         "the later dispatch must complete the managed promise"
     );
     let callback = tokio::time::timeout(Duration::from_secs(10), async {
@@ -639,7 +646,8 @@ async fn check_idle_socket_reuse(runtime: GuestRuntime) {
     let (cell, module) = cleanup_cell(runtime, Arc::new(PendingWork::default()), "/timer");
     let retained = dispatch_at_idle(&cell, &module, "/idle-socket").await;
     assert_eq!(
-        retained.body, b"retained",
+        retained.body.as_ref(),
+        b"retained",
         "the fixture must retain an owned native socket"
     );
     assert_eq!(
@@ -653,7 +661,8 @@ async fn check_idle_socket_reuse(runtime: GuestRuntime) {
         "an idle native handle must not force eviction"
     );
     assert_eq!(
-        observed.body, b"2:True",
+        observed.body.as_ref(),
+        b"2:True",
         "the reused guest must retain its socket and configuration"
     );
     cell.shutdown();

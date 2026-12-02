@@ -636,7 +636,7 @@ impl isoplane_host::bindings::Fetcher for FakeFetcher {
         &self,
         _attempt: isoplane_host::egress::ConnectAttempt,
         target: PinnedTarget,
-        _req: FetchRequest,
+        _req: isoplane_host::bindings::OutboundRequest,
     ) -> Result<isoplane_host::bindings::OutboundResponse, FutureError> {
         self.connected_to.lock().push(target.addr);
         Ok(isoplane_host::bindings::OutboundResponse {

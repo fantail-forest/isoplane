@@ -231,7 +231,7 @@ fn exhausted_memory_refuses_cold_activation_until_recovery() {
     cell.sweep_handler_pressure();
     let refused = completed(&cell, &module, 1);
     assert_eq!(refused.status, 503);
-    assert_eq!(refused.body, b"memory_capacity_unavailable");
+    assert_eq!(refused.body.as_ref(), b"memory_capacity_unavailable");
     cell.sweep_handler_pressure();
     assert_eq!(completed(&cell, &module, 2).status, 200);
 }

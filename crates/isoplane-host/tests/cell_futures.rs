@@ -120,7 +120,7 @@ fn the_pending_futures_cap_refuses_the_extra_operation_and_keeps_the_instance_se
             again.instance,
             again.completion,
             again.status,
-            again.body.as_slice()
+            again.body.as_ref()
         ),
         (instance, Completion::Done, 200, b"still serving".as_slice()),
         "the instance the cap refused on still serves its next dispatch"
@@ -200,7 +200,7 @@ fn response_completion_hands_work_to_background_without_holding_the_request_open
     };
     let first = send();
     assert_eq!(
-        (first.status, first.body.as_slice()),
+        (first.status, first.body.as_ref()),
         (200, b"responded".as_slice())
     );
     assert!(
@@ -238,7 +238,7 @@ fn response_completion_hands_work_to_background_without_holding_the_request_open
     );
     let second = send();
     assert_eq!(
-        (second.instance, second.status, second.body.as_slice()),
+        (second.instance, second.status, second.body.as_ref()),
         (first.instance, 200, b"warm".as_slice())
     );
     r.cell.shutdown();
@@ -271,7 +271,8 @@ fn entering_grace_wakes_the_dispatch_cancellation_future() {
         )
         .expect("the cancellation wake must resume the parked guest");
     assert_eq!(
-        result.body, b"cancelled",
+        result.body.as_ref(),
+        b"cancelled",
         "entering grace must preserve and complete the dispatch cancellation future"
     );
 }

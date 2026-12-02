@@ -1,3 +1,4 @@
+use anyhow::Context as _;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -9,6 +10,11 @@ use crate::bindings::InstanceCtx;
 use crate::disposition::{Disposition, DispositionKind};
 use crate::slot::{Slot, TransitionError};
 use crate::{InstanceId, ModuleId};
+
+/// Host operation that failed while acquiring an instance, safe to record in telemetry.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(crate) struct AcquisitionOperation(pub(crate) &'static str);
 
 /// What the cell needs from a compiled, pre-initialized module. A produced
 /// instance is `Send` because a parked instance is woken onto whichever pool
@@ -267,10 +273,11 @@ impl InstancePool {
                 if error.is::<isoplane_engine::PoolConcurrencyLimitError>()
                     && (self.cache.release_oldest() || reclaim_idle()) =>
             {
-                activate()?
+                activate()
             }
-            result => result?,
-        };
+            result => result,
+        }
+        .context(AcquisitionOperation("activate_instance"))?;
         Ok((Arc::new(Slot::new(id, ctx, inst)), AcquireSource::Activated))
     }
 

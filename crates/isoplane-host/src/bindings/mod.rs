@@ -16,7 +16,7 @@ mod runtime_configuration;
 mod trace_spans;
 
 #[cfg(feature = "rust-guests")]
-pub use http_scope::{Fetcher, OutboundBody, OutboundResponse, ResponseBody};
+pub use http_scope::{Fetcher, OutboundBody, OutboundRequest, OutboundResponse, ResponseBody};
 pub use instance::{GuestResourceLimits, InstanceCtx, Tenancy};
 pub(crate) use native_io::IdleTimers;
 pub use observability::GUEST_LOG_TARGET;

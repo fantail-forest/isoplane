@@ -25,7 +25,8 @@ pub struct DispatchResult {
     pub dispatch_id: u64,
     pub status: u16,
     pub headers: Vec<(String, String)>,
-    pub body: Vec<u8>,
+    /// Buffered response bytes remain charged while any requester holds them.
+    pub body: bytes::Bytes,
     pub completion: Completion,
     /// Occupancy measured when this response is assembled.
     /// The final dispatch completion event also includes remaining reactor work.
@@ -46,7 +47,7 @@ impl DispatchResult {
             dispatch_id,
             status: 503,
             headers: vec![("retry-after".into(), "1".into())],
-            body: b"cell shed load".to_vec(),
+            body: bytes::Bytes::from_static(b"cell shed load"),
             completion: Completion::Trapped,
             occupancy_ns: 0,
             wall_ns: 0,
@@ -65,7 +66,7 @@ impl DispatchResult {
             dispatch_id,
             status: 503,
             headers: vec![],
-            body: reason.as_bytes().to_vec(),
+            body: bytes::Bytes::from_static(reason.as_bytes()),
             completion: Completion::Trapped,
             occupancy_ns: 0,
             wall_ns: 0,

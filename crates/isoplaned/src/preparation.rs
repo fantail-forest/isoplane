@@ -76,11 +76,9 @@ pub(crate) async fn prepare(
     let deployer = crate::deploy::Deployer::open(&paths.registry)?;
     let context = crate::deploy::PreparationContext {
         network: crate::execution::initialization_network(
-            &cfg.owner,
+            cfg,
             manifest,
             settings.allowed_destinations,
-            cfg.network,
-            &cfg.host,
         ),
         runtime_configuration: settings.configuration,
         engine: &engine,

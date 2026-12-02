@@ -34,6 +34,7 @@ fn request() -> Initialization {
         tenant: "async-initialization-test".into(),
         allowlist: None,
         destinations: isoplane_prepare::InitializationDestinations::Public {
+            baseline: Default::default(),
             exceptions: Vec::new(),
         },
         limits: Default::default(),
@@ -245,6 +246,7 @@ fn an_allowed_initialization_connection_finishes_and_closes_before_capture() {
     let mut request = request();
     request.network.as_mut().unwrap().destinations =
         isoplane_prepare::InitializationDestinations::Public {
+            baseline: Default::default(),
             exceptions: vec![destination],
         };
     let wasm = asynchronous_guest(
