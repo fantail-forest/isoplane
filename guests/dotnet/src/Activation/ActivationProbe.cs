@@ -19,6 +19,7 @@ internal static class ActivationProbe
     private static int _activations;
     private static int _initializations;
     private static string _preparedSetting = "";
+    private static string _preparedWork = "waiting";
 
     [TemplateInitializer]
     public static async Task InitializeAsync()
@@ -32,6 +33,13 @@ internal static class ActivationProbe
         _ = Unseeded.Next();
         _ = UnseededDerived.Next();
         _ = FixedSeed.Next();
+        _ = ObserveStartupAsync();
+    }
+
+    private static async Task ObserveStartupAsync()
+    {
+        await Task.Yield();
+        _preparedWork = Instance.HasStarted ? "after-start" : "before-start";
     }
 
     [InstanceStart]
@@ -71,6 +79,8 @@ internal static class ActivationProbe
                 return Task.FromResult(Response.Text(FixedSeed.Next().ToString("X8")));
             case "/prepared-setting":
                 return Task.FromResult(Response.Text(_preparedSetting));
+            case "/prepared-work":
+                return Task.FromResult(Response.Text(_preparedWork));
             case "/initializations":
                 return Task.FromResult(Response.Text(_initializations.ToString()));
             case "/activations":

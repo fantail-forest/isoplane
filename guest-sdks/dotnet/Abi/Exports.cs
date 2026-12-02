@@ -110,6 +110,9 @@ public static unsafe class Exports<TRouter>
 
             TraceDispatch(d);
 
+            if (d.Kind == DispatchKind.Background && GuestDispatch.DeferBackgroundUntilStarted())
+                return PollStatus.Done(0);
+
             var dispatch = GuestDispatch.Begin(d);
 
             // Before any timer can run, so those initialization left count
@@ -168,7 +171,8 @@ public static unsafe class Exports<TRouter>
                 // Instance work has its own slices after its originating request ends.
                 GuestDispatch.EnterFinished();
                 FutureTable.Complete(future, wake.Result);
-                ManagedWork.Drain();
+                if (!GuestDispatch.DeferBackgroundUntilStarted())
+                    ManagedWork.Drain();
                 GuestDispatch.RequestSlices();
                 return PollStatus.Done(0);
             }

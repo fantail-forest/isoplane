@@ -121,7 +121,9 @@ Instance.Starting += () =>
   SQLite's `random()` and `randomblob()`. Cryptographic randomness needs no
   reseeding: every call draws fresh bytes.
 - Awaits the `Starting` callbacks one at a time, in the order they subscribed.
-  An exception from one fails the request the instance was started for.
+  Background work saved in the template waits until these callbacks finish. A callback
+  can still await its own I/O or timer. An exception from one fails the request
+  the instance was started for.
 
 **Your application**
 

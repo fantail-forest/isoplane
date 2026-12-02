@@ -12,12 +12,9 @@ fn request(instance: &mut Instance, recorder: &Recorder, path: &str) -> Vec<u8> 
         .answer(instance, recorder)
 }
 
-/// Two activations of one template: the capture is taken after
-/// pre-initialisation and before any dispatch, as the template is, so the
-/// generator the probe seeded at boot is in both copies.
-fn cloned_instances(runtime: GuestRuntime) -> Vec<(Instance, Recorder)> {
-    let fixture = activation(runtime);
-    let (mut original, recorder) = fixture.activate_with_entropy(0x21);
+/// Returns the probe after initialization and before it receives its first dispatch.
+fn prepared_activation(runtime: GuestRuntime) -> Instance {
+    let (mut original, recorder) = activation(runtime).activate_with_entropy(0x21);
     *recorder.runtime_configuration.lock() = Some(br#"{"probe":"captured"}"#.to_vec());
     let initialized = original.run_initialize(budget());
     assert_eq!(
@@ -29,7 +26,15 @@ fn cloned_instances(runtime: GuestRuntime) -> Vec<(Instance, Recorder)> {
         !recorder.entropy_draws.lock().is_empty(),
         "the probe must seed its generator during pre-initialisation, so the template holds it"
     );
-    clone_twice(fixture, original)
+    original
+}
+
+fn cloned_instance(runtime: GuestRuntime) -> (Instance, Recorder) {
+    activation(runtime).restore_from(prepared_activation(runtime), 0x31)
+}
+
+fn cloned_instances(runtime: GuestRuntime) -> Vec<(Instance, Recorder)> {
+    clone_twice(activation(runtime), prepared_activation(runtime))
 }
 
 /// Two activations of the ASP.NET fixture's template, captured after the
@@ -208,8 +213,34 @@ in_mono_runtime! {
         );
     }
 
+    fn prepared_background_work_waits_for_startup_and_runs_afterwards(runtime: GuestRuntime) {
+        let (mut instance, recorder) = cloned_instance(runtime);
+        let ready = isoplane_abi::result::ResultRecord::Ok(Vec::new());
+        let background = u64::MAX;
+        let wake = instance.wake(background, 0, &ready, budget());
+        assert_eq!(wake.completion, Completion::Done);
+
+        let first = Request::get("/prepared-work").dispatch(&mut instance);
+        assert_eq!(first.completion, Completion::Parked, "the starting callback yields");
+        let wake = instance.wake(background, 0, &ready, budget());
+        assert_eq!(wake.completion, Completion::Done);
+        let (future, result) = recorder
+            .take_ready(1)
+            .expect("the starting callback requested a slice");
+        let response = instance.wake(1, future, &result, budget());
+        assert_eq!(response.completion, Completion::Done, "{response:?}");
+        assert_eq!(recorder.responses.lock().pop().expect("first response").body, b"waiting");
+
+        let (future, result) = recorder
+            .take_ready(background)
+            .expect("activation must release prepared work");
+        let wake = instance.wake(background, future, &result, budget());
+        assert_eq!(wake.completion, Completion::Done);
+        assert_eq!(request(&mut instance, &recorder, "/prepared-work"), b"after-start");
+    }
+
     fn the_hook_fires_once_per_activation_and_not_on_a_later_dispatch(runtime: GuestRuntime) {
-        let (mut instance, recorder) = cloned_instances(runtime).remove(0);
+        let (mut instance, recorder) = cloned_instance(runtime);
         assert_eq!(
             request(&mut instance, &recorder, "/activations"),
             b"1",
