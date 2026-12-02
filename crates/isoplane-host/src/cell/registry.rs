@@ -565,10 +565,7 @@ impl Cell {
                 Ok(ctx)
             },
             |slot| self.forget(slot),
-            |slot| {
-                self.wake(slot, entry)
-                    .context(crate::pool::AcquisitionOperation("restore_snapshot"))
-            },
+            |slot| self.wake(slot, entry),
         )?;
         self.index.lock().insert(slot.id, Arc::downgrade(&slot));
         let mut residents = self.residents.lock();

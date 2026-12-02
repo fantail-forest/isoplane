@@ -118,6 +118,7 @@ struct State {
     dispatch_permit: Option<Box<dyn Send + Sync>>,
     breaker_probe: Option<crate::breaker::BreakerProbe>,
     acquisition_operation: Option<&'static str>,
+    acquisition_error_kind: Option<&'static str>,
     io_kind: Option<std::io::ErrorKind>,
     os_error: Option<i32>,
     guest_trap_code: Option<TrapCode>,
@@ -180,6 +181,7 @@ impl DispatchCompletion {
                 dispatch_permit: None,
                 breaker_probe: None,
                 acquisition_operation: None,
+                acquisition_error_kind: None,
                 io_kind: None,
                 os_error: None,
                 guest_trap_code: None,
@@ -335,6 +337,22 @@ impl DispatchCompletion {
         state.acquisition_operation = error
             .downcast_ref::<crate::pool::AcquisitionOperation>()
             .map(|operation| operation.0);
+        state.acquisition_error_kind = if error.is::<crate::ReloadedTemplateDiffers>() {
+            Some("reloaded_template_differs")
+        } else {
+            error
+                .downcast_ref::<isoplane_hibernate::snapshot::SnapshotError>()
+                .map(|error| {
+                    use isoplane_hibernate::snapshot::SnapshotError;
+                    match error {
+                        SnapshotError::Io { .. } => "host_io",
+                        SnapshotError::Unreserved { .. } => "snapshot_unreserved",
+                        SnapshotError::TooLarge { .. } => "snapshot_too_large",
+                        SnapshotError::Empty => "snapshot_empty",
+                        SnapshotError::BeyondSnapshot { .. } => "snapshot_read_out_of_bounds",
+                    }
+                })
+        };
         let exhausted = error
             .downcast_ref::<isoplane_hibernate::snapshot::SnapshotError>()
             .is_some_and(isoplane_hibernate::snapshot::SnapshotError::is_capacity_exhausted);
@@ -459,6 +477,8 @@ impl DispatchCompletion {
             TerminalReason::AcquisitionFailed | TerminalReason::RestoreFailed => {
                 if state.io_kind.is_some() {
                     (Some("host_io"), true)
+                } else if let Some(kind) = state.acquisition_error_kind {
+                    (Some(kind), true)
                 } else {
                     (Some("unclassified_host_error"), false)
                 }

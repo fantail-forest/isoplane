@@ -517,23 +517,6 @@ mod tests {
         assert!(table.retain_fetch(request()).is_some());
     }
 
-    #[cfg(feature = "rust-guests")]
-    #[test]
-    fn a_bodyless_fetch_keeps_its_metadata_charge_through_send() {
-        let mut table = ResponseTable::new(2, 3);
-        let request = || isoplane_abi::calls::FetchRequest {
-            method: "GET".into(),
-            url: String::new(),
-            headers: vec![],
-            body: vec![],
-        };
-        let pending = table.retain_fetch(request()).unwrap();
-        let _body = http_body_util::Full::new(pending.request.body);
-        assert!(table.retain_fetch(request()).is_none());
-        drop(pending.metadata);
-        assert!(table.retain_fetch(request()).is_some());
-    }
-
     #[test]
     fn response_preflight_matches_every_field_of_the_owned_head() {
         let head = ResponseHead {

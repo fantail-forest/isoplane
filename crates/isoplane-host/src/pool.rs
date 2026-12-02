@@ -264,9 +264,11 @@ impl InstancePool {
                     }
                     crate::LifecycleTier::Hibernated => {
                         if let Err(error) = restore(&slot) {
-                            if error.is::<isoplane_hibernate::WakeFallback>() {
+                            if let Some(fallback) =
+                                error.downcast_ref::<isoplane_hibernate::WakeFallback>()
+                            {
                                 tracing::warn!(instance = %slot.id, tenant = %slot.ctx.tenant,
-                                    %error, "snapshot unusable; discarding instance before replacement");
+                                    reason = fallback.reason(), "snapshot unusable; discarding instance before replacement");
                                 slot.discard();
                                 discard(&slot);
                                 continue;
@@ -287,7 +289,8 @@ impl InstancePool {
                             }
                             tracing::warn!(instance = %slot.id, tenant = %slot.ctx.tenant,
                                 %error, "snapshot temporarily unavailable; trying other capacity");
-                            restore_error = Some(error);
+                            restore_error =
+                                Some(error.context(AcquisitionOperation("restore_snapshot")));
                             continue;
                         }
                         AcquireSource::HibernationWake
