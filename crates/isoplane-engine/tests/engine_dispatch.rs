@@ -120,7 +120,7 @@ fn a_future_returning_import_resamples_the_binding_clock() {
 }
 
 #[test]
-fn guest_buffers_are_copied_out_and_out_buffers_are_copied_in() {
+fn bindings_receive_guest_input_and_return_output_to_guest_memory() {
     let e = test_engine();
     let imports = format!(
         "{}\n{}",
@@ -155,7 +155,7 @@ fn guest_buffers_are_copied_out_and_out_buffers_are_copied_in() {
     let calls = rec.calls.lock().clone();
     assert!(
         calls.contains(&"http_fetch(12 bytes)".to_string()),
-        "the guest's 12 bytes were copied out before the call: {calls:?}"
+        "the binding received the guest's 12 bytes: {calls:?}"
     );
     assert!(
         calls.contains(&"entropy_fill(0 bytes)".to_string()),
@@ -239,4 +239,57 @@ fn assert_entropy_failure(reported_bytes: Option<i64>) {
         &[0u8; 4],
         "guest execution must not continue after an unsuccessful entropy draw"
     );
+}
+
+#[test]
+fn an_oversized_input_is_refused_before_accessing_guest_memory() {
+    let engine = test_engine();
+    let length = isoplane_abi::imports::MAX_IN_BUFFER_BYTES + 1;
+    let wasm = guest(
+        4,
+        &import("http_fetch", "(param i32 i32)", "(result i64)"),
+        "",
+        &format!("(drop (call $http_fetch (i32.const 0) (i32.const {length}))) (i64.const 0)"),
+        DONE,
+    );
+    let template = engine.load_template(&wasm).expect("template");
+    let mut instance = activate(&engine, &template);
+    let out = instance.dispatch(&http_dispatch(1), OccupancyBudget::default());
+    let trap = out.trap.expect("oversized input must trap");
+    assert!(trap.message.contains("byte cap"), "{trap:?}");
+}
+
+#[test]
+fn response_writes_can_use_an_instance_budget_larger_than_the_general_import_limit() {
+    let len = isoplane_abi::imports::MAX_IN_BUFFER_BYTES + 1;
+    let pages = (len + 8192).div_ceil(isoplane_abi::WASM_PAGE_SIZE);
+    let engine = isoplane_engine::IsoplaneEngine::new(isoplane_engine::EngineConfig {
+        pooling: false,
+        max_memory_bytes: (pages * isoplane_abi::WASM_PAGE_SIZE) as u64,
+        ..small_engine_config()
+    })
+    .unwrap();
+    let head = isoplane_abi::ResponseHead {
+        status: 200,
+        headers: vec![],
+        body: vec![],
+        streaming: true,
+    };
+    let encoded = postcard::to_allocvec(&head).unwrap();
+    let imports = format!(
+        "{}\n{}",
+        import("resp_new", "(param i32 i32 i64)", "(result i32)"),
+        import("resp_write", "(param i32 i32 i32)", "(result i64)")
+    );
+    let wasm = guest(pages as u32, &imports, "",
+        &format!("(drop (call $resp_write (call $resp_new (i32.const 0) (i32.const {}) (i64.const 1)) (i32.const 8192) (i32.const {len}))) (i64.const 0)", encoded.len()), DONE);
+    let template = engine.load_template(&wasm).unwrap();
+    let rec = Recorder::default();
+    let mut instance = engine
+        .activate(&template, Box::new(TestBindings::new(rec.clone())))
+        .unwrap();
+    instance.memory()[..encoded.len()].copy_from_slice(&encoded);
+    let result = instance.dispatch(&http_dispatch(1), OccupancyBudget::default());
+    assert_eq!(result.completion, Completion::Done, "{:?}", result.trap);
+    assert_eq!(rec.responses.lock()[0].body.len(), len);
 }

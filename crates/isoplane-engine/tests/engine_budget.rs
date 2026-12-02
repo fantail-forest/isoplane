@@ -277,3 +277,28 @@ fn the_wall_clock_backstop_trips_independently_of_occupancy_measurement() {
         trap.message
     );
 }
+
+#[test]
+fn an_abort_keeps_only_the_bounded_diagnostic_prefix() {
+    let engine = test_engine();
+    let cap = isoplane_abi::imports::MAX_ABORT_MESSAGE_BYTES;
+    let wasm = guest(
+        4,
+        &import("abort", "(param i32 i32)", ""),
+        "",
+        &format!(
+            "(call $abort (i32.const 8192) (i32.const {})) (i64.const 0)",
+            cap + 4
+        ),
+        DONE,
+    );
+    let template = engine.load_template(&wasm).expect("template");
+    let mut instance = activate(&engine, &template);
+    instance.memory()[8192..8192 + cap].fill(b'x');
+    instance.memory()[8192 + cap..8192 + cap + 4].copy_from_slice(b"TAIL");
+    let outcome = instance.dispatch(&http_dispatch(1), OccupancyBudget::default());
+    let trap = outcome.trap.expect("abort traps");
+    assert_eq!(trap.kind, TrapKind::GuestPanic);
+    assert!(trap.message.contains(&"x".repeat(cap)));
+    assert!(!trap.message.contains("TAIL"));
+}

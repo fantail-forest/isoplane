@@ -4,8 +4,7 @@ pub struct ImportCall<'a> {
     /// A name from [`isoplane_abi::imports::IMPORTS`]; the linker defines nothing
     /// else.
     pub import: &'static str,
-    /// The postcard-encoded argument payload, already copied out of guest
-    /// memory. Empty for imports that take only scalars.
+    /// The guest input borrowed for this call. Empty for imports that take only scalars.
     pub payload: &'a [u8],
     /// Non-buffer scalar arguments in declaration order.
     pub scalars: [u64; 3],

@@ -294,7 +294,7 @@ impl DispatchCompletion {
         instance: InstanceId,
         status: u16,
         headers: Vec<(String, String)>,
-        body: Vec<u8>,
+        body: impl Into<bytes::Bytes>,
         completion: Completion,
         trap: Option<String>,
     ) -> DispatchResult {
@@ -303,7 +303,7 @@ impl DispatchCompletion {
             dispatch_id: self.dispatch_id,
             status,
             headers,
-            body,
+            body: body.into(),
             completion,
             occupancy_ns: state.usage.occupancy_ns,
             wall_ns: state.usage.slice_wall_ns,

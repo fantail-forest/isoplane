@@ -14,6 +14,9 @@ impl CellBindings {
                 ResultRecord::Err(FutureError::Denied("malformed fetch request".into())),
             );
         };
+        let Some(req) = self.ctx.responses.lock().retain_fetch(req) else {
+            return self.settle_now(id, ResultRecord::Err(FutureError::BufferLimit));
+        };
         let owner =
             match crate::egress::ConnectionOwner::new(self.ctx.tenant.clone(), self.ctx.instance) {
                 Ok(owner) => owner

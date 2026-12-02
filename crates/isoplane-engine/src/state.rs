@@ -140,9 +140,7 @@ impl ResourceLimiter for Limits {
 }
 
 pub(crate) struct StoreState {
-    /// `Option` so the engine can move the box out for the duration of an
-    /// import call: `HostBindings` methods take `&mut self` while the payload
-    /// borrows the scratch buffer in this same struct.
+    /// Detached when an evicted store retains only its mappings.
     pub bindings: Option<Bindings>,
     pub init_pal_calls: std::collections::BTreeMap<&'static str, u32>,
     pub memory: Option<Memory>,
@@ -164,7 +162,6 @@ pub(crate) struct StoreState {
     pub unsafe_to_trap: bool,
     /// The import that violated capability policy.
     pub violation: Option<&'static str>,
-    pub abort_msg: Option<String>,
     pub limits: Limits,
     /// Reused across import calls so the copy-out path does not allocate.
     pub scratch: Vec<u8>,
@@ -209,7 +206,6 @@ impl StoreState {
             #[cfg(feature = "rust-guests")]
             unsafe_to_trap: false,
             violation: None,
-            abort_msg: None,
             limits,
             scratch: Vec::new(),
             platform_files: cfg.platform_files.clone(),
@@ -251,7 +247,6 @@ impl StoreState {
             self.unsafe_to_trap = false;
         }
         self.violation = None;
-        self.abort_msg = None;
         self.limits.oom = false;
     }
 

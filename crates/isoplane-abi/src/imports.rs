@@ -33,6 +33,12 @@ pub enum BufSpec {
     Out(u8),
 }
 
+/// Maximum payload for input-buffer imports without their own response byte budget.
+pub const MAX_IN_BUFFER_BYTES: usize = 16 << 20;
+
+/// Maximum guest bytes read for an abort diagnostic.
+pub const MAX_ABORT_MESSAGE_BYTES: usize = 4096;
+
 /// The most an out-buffer import may ask the host to produce in one call.
 /// Resource limits cap the guest's own memory; this caps what the guest can make
 /// the host allocate on its behalf.

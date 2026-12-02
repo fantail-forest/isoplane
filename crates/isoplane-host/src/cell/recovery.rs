@@ -89,7 +89,7 @@ impl Cell {
             &job.responder,
             DispatchResult {
                 status: 503,
-                body: b"instance_discarded".to_vec(),
+                body: bytes::Bytes::from_static(b"instance_discarded"),
                 ..DispatchResult::shed(job.rec.dispatch_id)
             },
         );

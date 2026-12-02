@@ -840,7 +840,7 @@ mod tests {
             )
             .expect("bounded admission response");
         assert_eq!(response.status, 503);
-        assert_eq!(response.body, b"instance_capacity_unavailable");
+        assert_eq!(response.body.as_ref(), b"instance_capacity_unavailable");
         assert!(cell.resident_ids().is_empty());
         cell.shutdown();
     }

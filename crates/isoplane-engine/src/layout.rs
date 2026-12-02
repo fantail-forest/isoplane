@@ -28,10 +28,6 @@ pub(crate) fn ptr_index(def: &ImportDef) -> Option<usize> {
     }
 }
 
-pub(crate) fn is_out(def: &ImportDef) -> bool {
-    matches!(def.buf, BufSpec::Out(_))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

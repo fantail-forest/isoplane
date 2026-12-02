@@ -1057,7 +1057,7 @@ async fn a_request_that_unblocks_another_on_its_instance_leaves_it_to_resume_in_
         .await
         .expect("step 2: the opening request must be answered");
     assert_eq!(
-        (opened.status, opened.body.as_slice(), opened.acquired),
+        (opened.status, opened.body.as_ref(), opened.acquired),
         (200, b"opened".as_slice(), "shared"),
         "step 2: the opening request must join the waiting request's instance: {opened:?}"
     );
@@ -1069,7 +1069,7 @@ async fn a_request_that_unblocks_another_on_its_instance_leaves_it_to_resume_in_
     .expect("the receiving task")
     .expect("step 3: the waiting request must finish once the gate opens");
     assert_eq!(
-        (resumed.status, resumed.body.as_slice(), resumed.instance),
+        (resumed.status, resumed.body.as_ref(), resumed.instance),
         (200, b"resumed".as_slice(), opened.instance),
         "step 3: the waiting request must resume on the same instance: {resumed:?}"
     );
@@ -1114,7 +1114,7 @@ async fn streaming_responses_use_the_captured_or_scheduled_request_owner() {
             .await
             .expect("the request must finish");
         assert_eq!(
-            (response.status, response.body.as_slice()),
+            (response.status, response.body.as_ref()),
             (201, b"ready".as_slice()),
             "{path}"
         );
