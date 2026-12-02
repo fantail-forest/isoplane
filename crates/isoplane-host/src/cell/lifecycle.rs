@@ -585,33 +585,38 @@ impl Cell {
                     PollStatus::Done { response } if response != 0 => Some(response),
                     _ => closed_response,
                 };
-                let mut responses = slot.ctx.responses.lock();
-                let streaming_open = response_handle
-                    .and_then(|h| responses.get(h))
-                    .is_some_and(|r| r.head.streaming && !r.finished);
-                let (status, headers, body) = response_handle
-                    .and_then(|handle| {
-                        if streaming_open {
-                            let response = responses.get(handle)?;
-                            return Some((
-                                response.head.status,
-                                response.head.headers.clone(),
-                                response.body().into(),
-                            ));
-                        }
-                        let body = responses.take_body(handle)?;
-                        let response = responses.take(handle)?;
-                        Some((response.head.status, response.head.headers, body))
-                    })
-                    .unwrap_or((204, vec![], bytes::Bytes::new()));
-                drop(responses);
-                let result = owner.result(slot.id, status, headers, body, completion, None);
                 let streams = slot
                     .ctx
                     .dispatch(did)
                     .is_some_and(|dispatch| dispatch.transport.lock().is_some());
-                if !streaming_open || !streams {
-                    self.respond(slot, did, result);
+                let mut responses = slot.ctx.responses.lock();
+                let streaming_open = response_handle
+                    .and_then(|h| responses.get(h))
+                    .is_some_and(|r| r.head.streaming && !r.finished);
+                let reply = (!streaming_open || !streams).then(|| {
+                    response_handle
+                        .and_then(|handle| {
+                            if streaming_open {
+                                let response = responses.get(handle)?;
+                                return Some((
+                                    response.head.status,
+                                    response.head.headers.clone(),
+                                    response.body().into(),
+                                ));
+                            }
+                            let body = responses.take_body(handle)?;
+                            let response = responses.take(handle)?;
+                            Some((response.head.status, response.head.headers, body))
+                        })
+                        .unwrap_or((204, vec![], bytes::Bytes::new()))
+                });
+                drop(responses);
+                if let Some((status, headers, body)) = reply {
+                    self.respond(
+                        slot,
+                        did,
+                        owner.result(slot.id, status, headers, body, completion, None),
+                    );
                 }
 
                 match decide(completion, streaming_open) {

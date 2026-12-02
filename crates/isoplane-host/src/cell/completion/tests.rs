@@ -497,6 +497,7 @@ fn an_acquisition_error_emits_one_attributed_completion_without_an_instance() {
         records[0]["outcome"], "acquisition_failed",
         "activation failure must remain distinct from a guest trap"
     );
+    assert_eq!(records[0]["acquisition_operation"], "activate_instance");
     assert_eq!(
         records[0]["tenant"], "acme",
         "identity must survive failure before slot acquisition"

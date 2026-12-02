@@ -14,7 +14,7 @@ impl CellBindings {
                 ResultRecord::Err(FutureError::Denied("malformed fetch request".into())),
             );
         };
-        let Some(req) = self.ctx.responses.lock().retain_fetch(req) else {
+        let Some(pending) = self.ctx.responses.lock().retain_fetch(req) else {
             return self.settle_now(id, ResultRecord::Err(FutureError::BufferLimit));
         };
         let owner =
@@ -39,6 +39,10 @@ impl CellBindings {
         let rt2 = rt.clone();
         let dispatch = self.ctx.current();
         let task = self.ctx.spawn(&dispatch, &rt.reactor, async move {
+            let crate::response::PendingFetch {
+                request: req,
+                metadata,
+            } = pending;
             let svc = rt2.services.clone();
             let denied = |deny: crate::egress::DenyReason| {
                 tracing::warn!(tenant = %tenant, reason = %deny, "egress denied");
@@ -78,6 +82,7 @@ impl CellBindings {
                     ResultRecord::Err(FutureError::Io(error.to_string()))
                 }
             };
+            drop(metadata);
             CellBindings::settle(&rt2, id, res);
         });
         scope.attach_task(handle, task.abort_handle());

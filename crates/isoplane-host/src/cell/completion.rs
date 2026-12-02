@@ -117,6 +117,7 @@ struct State {
     responded: bool,
     dispatch_permit: Option<Box<dyn Send + Sync>>,
     breaker_probe: Option<crate::breaker::BreakerProbe>,
+    acquisition_operation: Option<&'static str>,
     io_kind: Option<std::io::ErrorKind>,
     os_error: Option<i32>,
     guest_trap_code: Option<TrapCode>,
@@ -178,6 +179,7 @@ impl DispatchCompletion {
                 responded: false,
                 dispatch_permit: None,
                 breaker_probe: None,
+                acquisition_operation: None,
                 io_kind: None,
                 os_error: None,
                 guest_trap_code: None,
@@ -330,6 +332,9 @@ impl DispatchCompletion {
 
     pub(super) fn acquisition_failed(&self, error: &anyhow::Error) -> u16 {
         let mut state = self.state.lock();
+        state.acquisition_operation = error
+            .downcast_ref::<crate::pool::AcquisitionOperation>()
+            .map(|operation| operation.0);
         let exhausted = error
             .downcast_ref::<isoplane_hibernate::snapshot::SnapshotError>()
             .is_some_and(isoplane_hibernate::snapshot::SnapshotError::is_capacity_exhausted);
@@ -437,6 +442,7 @@ impl DispatchCompletion {
         let instance = state.instance.map(|id| id.0);
         let acquired = state.acquired;
         let activated_for_hold = state.activated_for_hold;
+        let acquisition_operation = state.acquisition_operation;
         let io_kind = state.io_kind.map(|kind| format!("{kind:?}"));
         let os_error = state.os_error;
         let guest_trap_code = state.guest_trap_code.map(|code| format!("{code:?}"));
@@ -489,7 +495,7 @@ impl DispatchCompletion {
             app = %self.module.app, version = %self.module.version,
             dispatch_token = self.token.0, dispatch_id = self.dispatch_id, dispatch_kind = self.kind,
             instance, acquired, activated_for_hold, outcome = reason.label(), status,
-            error_kind, error_classification_complete, io_kind, os_error, guest_trap_code,
+            error_kind, error_classification_complete, acquisition_operation, io_kind, os_error, guest_trap_code,
             occupancy_scope = "dispatch_slices_and_reactor_polls", activation_occupancy_included = false,
             slice_occupancy_ns = usage.occupancy_ns.saturating_sub(usage.reactor_occupancy_ns),
             reactor_occupancy_ns = usage.reactor_occupancy_ns,

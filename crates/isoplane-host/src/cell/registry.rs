@@ -1,4 +1,5 @@
 use super::*;
+use anyhow::Context as _;
 
 #[derive(Hash, PartialEq, Eq)]
 pub(super) struct ApplicationKey {
@@ -546,21 +547,28 @@ impl Cell {
                 })?;
                 let ctx = self.make_ctx(entry, id);
                 *ctx.admission.lock() = Some(admission);
-                let maximum = entry.activator.snapshot_size_bound(
-                    isoplane_abi::config::memory_ceiling_bytes(ctx.limits.instance_memory_max),
-                )?;
-                let reservation = tracing::info_span!(
-                    "snapshot_reservation",
-                    maximum_bytes = maximum
-                )
-                .in_scope(|| {
-                    self.reserve_snapshot(isoplane_hibernate::snapshot::SnapshotBytes(maximum))
-                })?;
+                let maximum = entry
+                    .activator
+                    .snapshot_size_bound(isoplane_abi::config::memory_ceiling_bytes(
+                        ctx.limits.instance_memory_max,
+                    ))
+                    .context(crate::pool::AcquisitionOperation("size_snapshot"))?;
+                let reservation =
+                    tracing::info_span!("snapshot_reservation", maximum_bytes = maximum)
+                        .in_scope(|| {
+                            self.reserve_snapshot(isoplane_hibernate::snapshot::SnapshotBytes(
+                                maximum,
+                            ))
+                        })
+                        .context(crate::pool::AcquisitionOperation("reserve_snapshot"))?;
                 *ctx.snapshot.lock() = Some(reservation);
                 Ok(ctx)
             },
             |slot| self.forget(slot),
-            |slot| self.wake(slot, entry),
+            |slot| {
+                self.wake(slot, entry)
+                    .context(crate::pool::AcquisitionOperation("restore_snapshot"))
+            },
         )?;
         self.index.lock().insert(slot.id, Arc::downgrade(&slot));
         let mut residents = self.residents.lock();

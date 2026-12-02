@@ -40,14 +40,24 @@ impl Response {
 
 struct PendingPayload {
     body: Vec<u8>,
+    _charge: ByteCharge,
+}
+
+pub(crate) struct ByteCharge {
     charged_bytes: usize,
     pending_bytes: Arc<AtomicUsize>,
 }
 
-impl Drop for PendingPayload {
+impl Drop for ByteCharge {
     fn drop(&mut self) {
         self.pending_bytes.fetch_sub(self.charged_bytes, Relaxed);
     }
+}
+
+#[cfg(feature = "rust-guests")]
+pub(crate) struct PendingFetch {
+    pub(crate) request: super::bindings::OutboundRequest,
+    pub(crate) metadata: ByteCharge,
 }
 
 impl AsRef<[u8]> for PendingPayload {
@@ -236,28 +246,33 @@ impl ResponseTable {
         let response = self.open.get_mut(&handle)?;
         let body = std::mem::take(&mut response.head.body);
         self.retained_bytes -= body.capacity();
-        Some(self.charge_payload(body, 0))
+        Some(self.charge_payload(body))
     }
 
     pub(crate) fn copy_stream_payload(&mut self, payload: &[u8]) -> Option<Bytes> {
-        (payload.len() <= self.available_bytes()).then(|| self.charge_payload(payload.to_vec(), 0))
+        (payload.len() <= self.available_bytes()).then(|| self.charge_payload(payload.to_vec()))
     }
 
-    fn charge_payload(&mut self, body: Vec<u8>, metadata_bytes: usize) -> Bytes {
-        let charged_bytes = body.capacity() + metadata_bytes;
-        self.pending_bytes.fetch_add(charged_bytes, Relaxed);
+    fn charge_payload(&mut self, body: Vec<u8>) -> Bytes {
         Bytes::from_owner(PendingPayload {
+            _charge: self.charge_bytes(body.capacity()),
             body,
+        })
+    }
+
+    fn charge_bytes(&mut self, charged_bytes: usize) -> ByteCharge {
+        self.pending_bytes.fetch_add(charged_bytes, Relaxed);
+        ByteCharge {
             charged_bytes,
             pending_bytes: self.pending_bytes.clone(),
-        })
+        }
     }
 
     #[cfg(feature = "rust-guests")]
     pub(crate) fn retain_fetch(
         &mut self,
         req: isoplane_abi::calls::FetchRequest,
-    ) -> Option<super::bindings::OutboundRequest> {
+    ) -> Option<PendingFetch> {
         let metadata_bytes = req.method.capacity()
             + req.url.capacity()
             + req.headers.capacity() * size_of::<(String, String)>()
@@ -266,13 +281,14 @@ impl ResponseTable {
                 .iter()
                 .map(|(name, value)| name.capacity() + value.capacity())
                 .sum::<usize>();
-        (req.body.capacity() + metadata_bytes <= self.available_bytes()).then(|| {
-            super::bindings::OutboundRequest {
+        (req.body.capacity() + metadata_bytes <= self.available_bytes()).then(|| PendingFetch {
+            metadata: self.charge_bytes(metadata_bytes),
+            request: super::bindings::OutboundRequest {
                 method: req.method,
                 url: req.url,
                 headers: req.headers,
-                body: self.charge_payload(req.body, metadata_bytes),
-            }
+                body: self.charge_payload(req.body),
+            },
         })
     }
 
@@ -494,10 +510,27 @@ mod tests {
             body: vec![1; 4],
         };
         let accepted = table.retain_fetch(request()).unwrap();
-        let body = accepted.body.clone();
+        let body = accepted.request.body.clone();
         drop(accepted);
         assert!(table.retain_fetch(request()).is_none());
         drop(body);
+        assert!(table.retain_fetch(request()).is_some());
+    }
+
+    #[cfg(feature = "rust-guests")]
+    #[test]
+    fn a_bodyless_fetch_keeps_its_metadata_charge_through_send() {
+        let mut table = ResponseTable::new(2, 3);
+        let request = || isoplane_abi::calls::FetchRequest {
+            method: "GET".into(),
+            url: String::new(),
+            headers: vec![],
+            body: vec![],
+        };
+        let pending = table.retain_fetch(request()).unwrap();
+        let _body = http_body_util::Full::new(pending.request.body);
+        assert!(table.retain_fetch(request()).is_none());
+        drop(pending.metadata);
         assert!(table.retain_fetch(request()).is_some());
     }
 

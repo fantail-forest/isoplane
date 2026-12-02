@@ -172,27 +172,25 @@ fn repeating_a_small_response_write_cannot_exceed_the_effective_application_buff
     );
     let accepted_bytes = ((65536 - size_of::<isoplane_host::response::Response>()) / 4096) * 4096;
     assert_eq!(result.body.len(), accepted_bytes, "the same 4KiB guest buffer cannot create 96KiB of retained host body under a 64KiB allowance");
-    let reuse_instance = || {
-        assert!(
-            wait_for(
-                || cell.idle_instances(&module) == Some(1),
-                Duration::from_secs(10)
-            ),
-            "the previous dispatch must return its instance to the pool"
-        );
-        dispatch(&cell, &module)
+    let slot = cell.slot(result.instance).expect("the producing instance");
+    let mut responses = slot.ctx.responses.lock();
+    let next_response = || ResponseHead {
+        status: 200,
+        headers: vec![],
+        body: vec![0; 4096],
+        streaming: false,
     };
-    let next = reuse_instance();
-    assert_eq!(next.instance, result.instance);
     assert_eq!(
-        next.body.len(),
-        0,
+        responses.create(2, next_response()),
+        Err(isoplane_host::response::ResponseError::BufferLimit),
         "the requester still holds the first body"
     );
     drop(result);
-    let released = reuse_instance();
-    assert_eq!(released.instance, next.instance);
-    assert_eq!(released.body.len(), accepted_bytes);
+    let handle = responses
+        .create(2, next_response())
+        .expect("dropping the result returns capacity to its producer");
+    responses.take(handle).unwrap();
+    drop(responses);
     cell.shutdown();
 }
 
