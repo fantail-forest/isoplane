@@ -183,7 +183,7 @@ fn run_stage(
     // collection, which a hibernation capture runs, rewrites template pages
     // into that instance's delta.
     let collected = instance.run_gc_hint(
-        isoplane_host::hibernate_capture::GC_HINT_SNAPSHOT,
+        isoplane_abi::exports::GC_HINT_SNAPSHOT,
         initialization_budget(request, usage.occupancy_ns, start.elapsed())?,
     );
     usage.occupancy_ns = usage.occupancy_ns.saturating_add(collected.occupancy_ns);

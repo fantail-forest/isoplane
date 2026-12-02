@@ -99,35 +99,25 @@ in_mono_runtime! {
 in_mono_runtime! {
     #[tokio::test]
     async fn a_parked_read_survives_a_hibernation_delta_round_trip(runtime: GuestRuntime) {
-        let echo = peer(Peer::Echo).await;
-        let reactor = reactor_for_peers(25, vec![echo]);
+        let (peer, gate) = gated_peer().await;
+        let reactor = reactor_for_peers(25, vec![peer]);
+        let owner = reactor.context.instance;
         reactor.context.begin_slice(1, 1);
         let mut guest = guest(&reactor, runtime);
-        let mut outcome = guest.start(&format!(
-            "/sockets/echo/{}/{}/77697370",
-            echo.ip(),
-            echo.port()
-        ));
-        let mut wakes = 0;
-        while outcome.completion == Completion::Parked {
-            wakes += 1;
-            assert!(
-                wakes <= 8,
-                "the echo must finish within a few wakes: {outcome:?}"
-            );
-            outcome = guest.wake_through_delta(&reactor).await;
-        }
-        assert_eq!(
-            outcome.completion,
-            Completion::Done,
-            "{outcome:?}; logs: {:?}",
-            reactor.context.logs()
-        );
-        assert_eq!(
-            reactor.response_text(1),
-            "77697370",
-            "the bytes must reach the read that was parked across the hibernation"
-        );
+        let connecting = guest.start(&format!("/sockets/half/{}/{}", peer.ip(), peer.port()));
+        assert_eq!(connecting.completion, Completion::Parked);
+        let reading = guest.wake(&reactor).await;
+        assert_eq!(reading.completion, Completion::Parked);
+        let read_wait = reactor.futures.live_guest_future_ids();
+        assert_eq!(read_wait.len(), 1, "the peer is holding back the read");
+        let restored = guest.poll_through_delta().await;
+        assert_eq!(restored.completion, Completion::Parked);
+        assert_eq!(reactor.futures.live_guest_future_ids(), read_wait);
+        assert_eq!(reactor.runtime().services.egress.instance_connections(owner), 1);
+        gate.notify_one();
+        assert_eq!(guest.finish(&reactor, 8).await, "70696E67");
+        assert!(reactor.futures.live_guest_future_ids().is_empty());
+        released(&reactor).await;
     }
 }
 

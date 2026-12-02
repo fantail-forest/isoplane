@@ -22,12 +22,10 @@ isoplane-engine.workspace = true
 isoplane-host = { workspace = true, features = ["local-debug"] }
 isoplane-prepare.workspace = true
 isoplane-proxy.workspace = true
-isoplane-hibernate.workspace = true
 isoplane-trust.workspace = true
 parking_lot.workspace = true
 blake3.workspace = true
 sha2.workspace = true
-tempfile.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 hyper.workspace = true
@@ -61,6 +59,7 @@ windows-sys.workspace = true
 win32job.workspace = true
 
 [dev-dependencies]
+tempfile.workspace = true
 csbindgen.workspace = true
 isoplane-native = { path = ".", features = ["rust-guests"] }
 isoplane-engine = { workspace = true, features = ["test-util"] }

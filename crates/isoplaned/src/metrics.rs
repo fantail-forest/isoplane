@@ -97,6 +97,18 @@ pub fn render(node: &str, proxy: &ProxyMetrics, snap: NodeSnapshot) -> String {
     let node_labels = [("node", node)];
     let mut families = vec![
         family(
+            "isoplane_activation_paused",
+            "New residency paused after safe memory eviction was exhausted",
+            proto::MetricType::GAUGE,
+            vec![gauge(&node_labels, f64::from(snap.activation_paused))],
+        ),
+        family(
+            "isoplane_memory_refusals_total",
+            "Requests refused by memory admission",
+            proto::MetricType::COUNTER,
+            vec![counter(&node_labels, snap.memory_refusals as f64)],
+        ),
+        family(
             "isoplane_dispatches_total",
             "Dispatches handled, by code tier",
             proto::MetricType::COUNTER,
@@ -129,12 +141,6 @@ pub fn render(node: &str, proxy: &ProxyMetrics, snap: NodeSnapshot) -> String {
             "Cold activation from a local template",
             snap.activation,
         ),
-        latency_family(
-            node,
-            "isoplane_wake_us",
-            "Hibernation wake from the instance's local snapshot reservation",
-            snap.wake,
-        ),
         family(
             "isoplane_instances",
             "Instances by lifecycle state",
@@ -142,28 +148,10 @@ pub fn render(node: &str, proxy: &ProxyMetrics, snap: NodeSnapshot) -> String {
             [
                 ("hot", snap.instances_hot),
                 ("parked", snap.instances_parked),
-                ("hibernated", snap.instances_hibernated),
             ]
             .into_iter()
             .map(|(tier, value)| gauge(&[("node", node), ("tier", tier)], value as f64))
             .collect(),
-        ),
-        summary_family(
-            node,
-            "isoplane_dirty_set_bytes",
-            "Dirty bytes per completed local capture",
-            snap.dirty_set.count,
-            snap.dirty_set.sum_bytes,
-            vec![
-                quantile(0.5, snap.dirty_set.p50_bytes as f64),
-                quantile(0.99, snap.dirty_set.p99_bytes as f64),
-            ],
-        ),
-        family(
-            "isoplane_snapshot_written_bytes_total",
-            "Bytes written by completed local snapshot captures",
-            proto::MetricType::COUNTER,
-            vec![counter(&node_labels, snap.snapshot_written_bytes as f64)],
         ),
         family(
             "isoplane_traps_total",
@@ -267,6 +255,8 @@ mod tests {
     fn snap() -> NodeSnapshot {
         NodeSnapshot {
             dispatches_total: 12,
+            activation_paused: true,
+            memory_refusals: 9,
             occupancy_ms_total: 4.25,
             activation: Latency {
                 p50_us: 700,
@@ -274,22 +264,8 @@ mod tests {
                 count: 4,
                 sum_us: 5900.0,
             },
-            wake: Latency {
-                p50_us: 9000,
-                p99_us: 40000,
-                count: 3,
-                sum_us: 57000.0,
-            },
             instances_hot: 1,
             instances_parked: 3,
-            instances_hibernated: 7,
-            dirty_set: crate::admin::SnapshotSizes {
-                p50_bytes: 900 * 1024,
-                p99_bytes: 3 << 20,
-                count: 3,
-                sum_bytes: (100 * 1024 + 900 * 1024 + (3 << 20)) as f64,
-            },
-            snapshot_written_bytes: 5 << 20,
             traps_total: 1,
             breaker_rejections: 0,
             refused_transitions: 0,
@@ -297,41 +273,25 @@ mod tests {
     }
 
     #[test]
-    fn summaries_and_capture_totals_come_from_the_observations() {
-        let mut snapshot = snap();
-        snapshot.dirty_set = crate::admin::SnapshotSizes {
-            p50_bytes: u64::MAX,
-            p99_bytes: u64::MAX,
-            count: 2,
-            sum_bytes: u128::from(u64::MAX) as f64 * 2.0,
-        };
+    fn summaries_and_totals_come_from_the_observations() {
+        let snapshot = snap();
         let proxy = ProxyMetrics::new();
         proxy.request_latency.record_us(1);
         proxy.request_latency.record_us(3);
         let text = render("n1", &proxy, snapshot);
         for sample in [
+            "isoplane_activation_paused{node=\"n1\"} 1",
+            "isoplane_memory_refusals_total{node=\"n1\"} 9",
             "isoplane_activation_us_sum{node=\"n1\"} 5900",
             "isoplane_activation_us_count{node=\"n1\"} 4",
-            "isoplane_wake_us_sum{node=\"n1\"} 57000",
-            "isoplane_wake_us_count{node=\"n1\"} 3",
             "isoplane_proxy_request_latency_us_sum{node=\"n1\"} 4",
             "isoplane_proxy_request_latency_us_count{node=\"n1\"} 2",
-            "isoplane_dirty_set_bytes_count{node=\"n1\"} 2",
-            "isoplane_snapshot_written_bytes_total{node=\"n1\"} 5242880",
         ] {
             assert!(
                 text.lines().any(|line| line == sample),
                 "missing {sample}: {text}"
             );
         }
-        assert!(
-            text.lines().any(|line| line
-                == format!(
-                    "isoplane_dirty_set_bytes_sum{{node=\"n1\"}} {}",
-                    u128::from(u64::MAX) as f64 * 2.0
-                )),
-            "dirty-set sums do not overflow: {text}"
-        );
     }
 
     #[test]
@@ -344,10 +304,7 @@ mod tests {
             "isoplane_dispatches_total",
             "isoplane_occupancy_ms_total",
             "isoplane_activation_us",
-            "isoplane_wake_us",
             "isoplane_instances",
-            "isoplane_dirty_set_bytes",
-            "isoplane_snapshot_written_bytes_total",
             "isoplane_trap_rate",
         ] {
             assert!(out.contains(series), "missing {series} from /metrics");
@@ -364,8 +321,6 @@ mod tests {
         for sample in [
             "isoplane_activation_us{node=\"n1\",quantile=\"0.5\"} 700",
             "isoplane_activation_us{node=\"n1\",quantile=\"0.99\"} 4000",
-            "isoplane_wake_us{node=\"n1\",quantile=\"0.5\"} 9000",
-            "isoplane_wake_us{node=\"n1\",quantile=\"0.99\"} 40000",
         ] {
             assert!(
                 out.lines().any(|line| line == sample),

@@ -2,6 +2,9 @@ pub const ALLOC: &str = "isoplane_alloc";
 pub const HANDLE: &str = "isoplane_handle";
 pub const WAKE: &str = "isoplane_wake";
 pub const GC_HINT: &str = "isoplane_gc_hint";
+
+/// Pressure passed to the GC hint before capturing a prepared template.
+pub const GC_HINT_SNAPSHOT: u8 = 255;
 pub const INITIALIZE: &str = "isoplane_initialize";
 /// Initialize only the guest's runtime, before any application code or data
 /// loads, so that state can be captured once as a baseline common to every

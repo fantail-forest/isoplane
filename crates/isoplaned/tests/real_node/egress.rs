@@ -206,14 +206,14 @@ async fn a_managed_network_stream_exchanges_partial_payloads_through_a_real_node
             .accept()
             .await
             .expect("the managed connect must reach its checked peer");
-        stage = "first hibernation";
-        hibernate_pending_stream(&cell).await;
+        stage = "first partial read";
+        let parks = parked_stream(&cell, 0).await;
         server
             .write_all(b"pi")
             .await
             .expect("the first partial payload must reach the guest");
-        stage = "partial-read hibernation";
-        hibernate_pending_stream(&cell).await;
+        stage = "second partial read";
+        parked_stream(&cell, parks).await;
         server
             .write_all(b"ng")
             .await
@@ -264,33 +264,24 @@ async fn a_managed_network_stream_exchanges_partial_payloads_through_a_real_node
     rig.shutdown().await;
 }
 
-async fn hibernate_pending_stream(cell: &Arc<isoplane_host::Cell>) {
-    use isoplane_abi::config::LifecycleTier;
-    let owner = tokio::time::timeout(std::time::Duration::from_secs(60), async {
-        loop {
-            let owners = cell.resident_ids();
-            if let [owner] = owners.as_slice() {
-                if cell.instance_state(*owner) == Some(LifecycleTier::Parked)
+async fn parked_stream(cell: &isoplane_host::Cell, previous_parks: u64) -> u64 {
+    loop {
+        if let [owner] = cell.resident_ids().as_slice() {
+            if let Some(slot) = cell.slot(*owner) {
+                let parks = slot.parks();
+                if parks > previous_parks
+                    && slot.state() == isoplane_abi::config::LifecycleTier::Parked
                     && !cell.futures().has_ready(*owner)
                     && cell.futures().pending_total(*owner) == 2
                 {
-                    match tokio::task::block_in_place(|| cell.force_hibernate(*owner)) {
-                        Ok(_) => break *owner,
-                        Err(isoplane_host::hibernate_policy::CaptureRefused::NotParked) => {}
-                        Err(error) => {
-                            panic!("the node must capture its pending native stream: {error:?}")
-                        }
-                    }
+                    assert!(cell
+                        .reclamation_candidates()
+                        .iter()
+                        .all(|candidate| candidate.instance != *owner));
+                    return parks;
                 }
             }
-            tokio::task::yield_now().await;
         }
-    })
-    .await
-    .expect("the managed stream must park with its I/O and cancellation waits");
-    assert_eq!(
-        cell.instance_state(owner),
-        Some(LifecycleTier::Hibernated),
-        "the native connection and partial managed read must survive actual hibernation"
-    );
+        tokio::task::yield_now().await;
+    }
 }

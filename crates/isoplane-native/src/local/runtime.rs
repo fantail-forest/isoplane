@@ -2,7 +2,6 @@ mod baseline;
 
 pub use baseline::Baselines;
 
-use std::path::Path;
 use std::sync::Arc;
 
 use isoplane_abi::config::AppManifest;
@@ -283,7 +282,6 @@ pub struct LocalApp {
     pub cell: Arc<Cell>,
     /// Routes local HTTP through the shared request pipeline.
     pub proxy: Arc<isoplane_proxy::Proxy>,
-    _scratch: tempfile::TempDir,
     debug: Option<Arc<isoplane_host::debug::DebugActivator>>,
 }
 
@@ -299,17 +297,15 @@ impl LocalApp {
     /// Registers ordinary prepared code with local state.
     pub async fn start(
         prepared: Prepared,
-        data: &Path,
         configuration: isoplane_host::bindings::RuntimeConfiguration,
     ) -> Result<Arc<Self>, super::Error> {
-        Self::start_with(prepared, data, configuration)
+        Self::start_with(prepared, configuration)
             .await
             .map_err(super::Error::Startup)
     }
 
     async fn start_with(
         prepared: Prepared,
-        data: &Path,
         configuration: isoplane_host::bindings::RuntimeConfiguration,
     ) -> anyhow::Result<Arc<Self>> {
         let network = isoplane_runtime::network::NetworkLimits::default();
@@ -324,8 +320,6 @@ impl LocalApp {
             isoplane_host::egress::LocalDevelopmentDestinations,
         ));
         let egress = Arc::new(egress);
-        std::fs::create_dir_all(data)?;
-        let scratch = tempfile::tempdir_in(data)?;
         let metrics = Arc::new(isoplane_proxy::ProxyMetrics::new());
         let cfg = isoplane_proxy::ShedConfig::default();
         let services = Arc::new(isoplane_host::cell::Services::new(egress.clone()));
@@ -336,10 +330,7 @@ impl LocalApp {
         if matches!(prepared.activator, PreparedActivator::Debug(_)) {
             config.slice_wall_ms_cap = isoplane_host::debug::DEBUG_BUDGET_MS;
         }
-        let snapshots = Arc::new(isoplane_hibernate::snapshot::LocalSnapshotStorage::new(
-            scratch.path().join("snapshots"),
-        )?);
-        let cell = Cell::with_snapshot_storage(config, services, snapshots)?;
+        let cell = Cell::new(config, services)?;
         let debug = match &prepared.activator {
             PreparedActivator::Debug(activator) => Some(activator.clone()),
             PreparedActivator::Ordinary(_) => None,
@@ -365,12 +356,7 @@ impl LocalApp {
         };
         let routes = Arc::new(AppRoute(Arc::new(target.into())));
         let proxy = isoplane_proxy::Proxy::new(routes, cell.clone(), metrics, cfg);
-        let app = Arc::new(Self {
-            cell,
-            proxy,
-            _scratch: scratch,
-            debug,
-        });
+        let app = Arc::new(Self { cell, proxy, debug });
         Ok(app)
     }
 }

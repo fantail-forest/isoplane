@@ -1,4 +1,5 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use isoplane_abi::dispatch::DispatchRecord;
@@ -59,38 +60,148 @@ pub(super) struct DispatchJob {
     pub(super) completion: Arc<super::DispatchCompletion>,
 }
 
-/// Two lanes per worker, alternating when both contain work. Only new
-/// dispatches are shed; repeated wake notifications coalesce per instance.
+/// Runnable applications share a bounded dispatch backlog. Wake reservations
+/// remain coalesced per instance and never consume dispatch capacity.
 pub(super) struct WorkQueue {
-    lanes: Box<[Lane]>,
-    /// The dispatch depth of one lane.
-    cap: usize,
-}
-
-/// `load` sits on its own cache line so that sampling two lanes' loads never
-/// pulls in a line a third lane's push is writing.
-#[repr(align(128))]
-struct Lane {
-    inner: Mutex<QueueInner>,
-    cv: Condvar,
-    /// Everything queued in this lane, of either kind, plus the job its
-    /// worker has taken and not yet finished. Read without the lock by the
-    /// placer, so a stale read costs a worse choice rather than a wrong one.
-    load: AtomicUsize,
-    /// Signalled each time a worker starts waiting on `cv`.
+    state: Mutex<Scheduler>,
+    available: Condvar,
+    capacity: usize,
+    handoffs: Vec<Arc<AtomicU64>>,
     #[cfg(test)]
     waiter_arrived: Condvar,
 }
 
 #[derive(Default)]
-struct QueueInner {
-    wakes: std::collections::VecDeque<QueuedWake>,
-    dispatches: std::collections::VecDeque<QueuedDispatch>,
-    closed: bool,
+struct Application {
+    wakes: VecDeque<QueuedWake>,
+    dispatches: VecDeque<QueuedDispatch>,
+    running: usize,
     last_was_wake: bool,
-    /// Workers waiting on the lane's `cv`.
+    ticket: u64,
+}
+
+impl Application {
+    fn runnable(&self) -> bool {
+        !(self.wakes.is_empty() && self.dispatches.is_empty())
+    }
+
+    fn take(&mut self) -> Option<Job> {
+        if !self.last_was_wake || self.dispatches.is_empty() {
+            if let Some(wake) = self.wakes.pop_front() {
+                self.last_was_wake = true;
+                return Some(Job::Wake(wake.reservation));
+            }
+        }
+        self.last_was_wake = false;
+        self.dispatches
+            .pop_front()
+            .map(|queued| Job::Dispatch(queued.job))
+    }
+}
+
+struct Turn {
+    app: Arc<str>,
+    started_ns: u64,
+}
+
+struct Scheduler {
+    apps: HashMap<Arc<str>, Application>,
+    ready: BTreeMap<(usize, u64), Arc<str>>,
+    next_ticket: u64,
+    occupied: usize,
+    turns: Vec<Option<Turn>>,
+    queued: usize,
+    returning: usize,
+    closed: bool,
+    handoff: Option<usize>,
     #[cfg(test)]
     waiting: usize,
+}
+
+impl Scheduler {
+    fn queue_for(&mut self, app: &str) -> &mut Application {
+        let name = self
+            .apps
+            .get_key_value(app)
+            .map(|(name, _)| name.clone())
+            .unwrap_or_else(|| Arc::from(app));
+        let queue = self.apps.entry(name.clone()).or_default();
+        if !queue.runnable() {
+            queue.ticket = self.next_ticket;
+            self.next_ticket += 1;
+            self.ready.insert((queue.running, queue.ticket), name);
+        }
+        queue
+    }
+
+    fn lend_queue_slot(&mut self, newcomer: &str) -> Option<Box<DispatchJob>> {
+        let (held, running) = self
+            .apps
+            .get(newcomer)
+            .map_or((0, 0), |a| (a.dispatches.len(), a.running));
+        let app = self
+            .ready
+            .values()
+            .filter(|name| name.as_ref() != newcomer)
+            .max_by_key(|name| (self.apps[*name].dispatches.len(), self.apps[*name].running))?
+            .clone();
+        let queue = self.apps.get_mut(&app)?;
+        if queue.dispatches.len() <= held
+            || (queue.dispatches.len() == held + 1 && queue.running <= running)
+        {
+            return None;
+        }
+        let displaced = queue.dispatches.pop_back()?;
+        if !queue.runnable() {
+            self.ready.remove(&(queue.running, queue.ticket));
+            if queue.running == 0 {
+                self.apps.remove(&app);
+            }
+        }
+        self.queued -= 1;
+        Some(displaced.job)
+    }
+}
+
+thread_local! {
+    static OBSERVED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static HANDOFF: std::cell::RefCell<Option<Arc<AtomicU64>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(feature = "test-util")]
+thread_local! {
+    static TEST_HANDOFF: std::cell::RefCell<Option<Box<dyn Fn() -> bool>>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) fn handoff_requested() -> bool {
+    #[cfg(feature = "test-util")]
+    if TEST_HANDOFF.with_borrow(|probe| probe.as_ref().is_some_and(|probe| probe())) {
+        return true;
+    }
+    if OBSERVED.get() {
+        return true;
+    }
+    let requested = HANDOFF.with_borrow(|signal| {
+        let deadline = signal
+            .as_ref()
+            .map_or(0, |signal| signal.load(Ordering::Relaxed));
+        deadline != 0 && crate::mono_ns().is_some_and(|now| now >= deadline)
+    });
+    OBSERVED.set(requested);
+    requested
+}
+
+/// Supplies a contention signal during a synchronous guest entry.
+#[cfg(feature = "test-util")]
+pub fn with_requested_handoff<R>(probe: impl Fn() -> bool + 'static, run: impl FnOnce() -> R) -> R {
+    struct Restore(Option<Box<dyn Fn() -> bool>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TEST_HANDOFF.set(self.0.take());
+        }
+    }
+    let _restore = Restore(TEST_HANDOFF.replace(Some(Box::new(probe))));
+    run()
 }
 
 struct QueuedDispatch {
@@ -103,94 +214,193 @@ struct QueuedWake {
     _waiting: tracing::Span,
 }
 
-/// A per-thread xorshift. It runs on every dispatch, so it needs to be cheap
-/// and unbiased rather than good.
-fn lane_rand(n: usize) -> usize {
-    use std::cell::Cell as StdCell;
-    thread_local! {
-        static STATE: StdCell<u64> = const { StdCell::new(0) };
-    }
-    STATE.with(|s| {
-        let mut x = s.get();
-        if x == 0 {
-            // The cell's address differs per thread, so no two workers walk
-            // the same sequence.
-            x = s as *const _ as u64 | 1;
+pub(super) struct ReturnedStarts<'a> {
+    queue: &'a WorkQueue,
+    remaining: usize,
+}
+
+impl ReturnedStarts<'_> {
+    pub(super) fn publish(mut self, jobs: VecDeque<(std::time::Instant, DispatchJob)>) {
+        let mut state = self.queue.state.lock();
+        if state.closed {
+            drop(state);
+            for (_, job) in jobs {
+                super::Cell::cancel_queued_dispatch(job);
+            }
+            return;
         }
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        s.set(x);
-        (x % n as u64) as usize
-    })
+        for (_, job) in jobs {
+            let waiting = job
+                .completion
+                .in_scope(|| tracing::info_span!("dispatch_queue"));
+            let dispatches = &mut state.queue_for(&job.module.app).dispatches;
+            let index = dispatches
+                .iter()
+                .position(|other| {
+                    other.job.completion.arrival_order() > job.completion.arrival_order()
+                })
+                .unwrap_or(dispatches.len());
+            dispatches.insert(
+                index,
+                QueuedDispatch {
+                    job: Box::new(job),
+                    _waiting: waiting,
+                },
+            );
+            self.remaining -= 1;
+            state.returning -= 1;
+            state.queued += 1;
+        }
+        self.queue.update_handoff(&mut state);
+        drop(state);
+        self.queue.available.notify_all();
+    }
+}
+
+impl Drop for ReturnedStarts<'_> {
+    fn drop(&mut self) {
+        if self.remaining != 0 {
+            self.queue.state.lock().returning -= self.remaining;
+        }
+    }
 }
 
 impl WorkQueue {
-    pub(super) fn new(depth_per_lane: usize, workers: usize) -> Self {
+    pub(super) fn new(depth_per_worker: usize, workers: usize) -> Self {
+        let workers = workers.max(1);
         Self {
-            lanes: (0..workers.max(1))
-                .map(|_| Lane {
-                    inner: Mutex::new(QueueInner::default()),
-                    cv: Condvar::new(),
-                    load: AtomicUsize::new(0),
-                    #[cfg(test)]
-                    waiter_arrived: Condvar::new(),
-                })
-                .collect(),
-            cap: depth_per_lane.max(1),
+            capacity: depth_per_worker.max(1).saturating_mul(workers),
+            available: Condvar::new(),
+            handoffs: (0..workers).map(|_| Arc::default()).collect(),
+            state: Mutex::new(Scheduler {
+                apps: HashMap::new(),
+                ready: BTreeMap::new(),
+                next_ticket: 0,
+                occupied: 0,
+                turns: (0..workers).map(|_| None).collect(),
+                queued: 0,
+                returning: 0,
+                closed: false,
+                handoff: None,
+                #[cfg(test)]
+                waiting: 0,
+            }),
+            #[cfg(test)]
+            waiter_arrived: Condvar::new(),
         }
     }
 
-    /// Power of two choices: the less loaded of two lanes drawn at random.
-    #[inline]
-    fn pick(&self) -> usize {
-        let n = self.lanes.len();
-        if n <= 1 {
-            return 0;
-        }
-        let a = lane_rand(n);
-        let b = lane_rand(n);
-        if self.lanes[a].load.load(Ordering::Relaxed) <= self.lanes[b].load.load(Ordering::Relaxed)
-        {
-            a
+    pub(super) fn attach_worker(&self, worker: usize) {
+        HANDOFF.with_borrow_mut(|local| *local = Some(self.handoffs[worker].clone()));
+    }
+
+    fn update_handoff(&self, state: &mut Scheduler) {
+        let candidate = if state.apps.len() < 2 || state.occupied < state.turns.len() {
+            None
         } else {
-            b
+            state.ready.first_key_value().and_then(|(_, waiting)| {
+                state
+                    .turns
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(worker, turn)| {
+                        let turn = turn.as_ref()?;
+                        (turn.app != *waiting
+                            && state.apps[&turn.app].running > state.apps[waiting].running)
+                            .then_some((turn.started_ns, worker))
+                    })
+                    .min()
+                    .map(|(_, worker)| worker)
+            })
+        };
+        if state.handoff == candidate {
+            return;
+        }
+        if let Some(previous) = state.handoff.take() {
+            self.handoffs[previous].store(0, Ordering::Relaxed);
+        }
+        if let Some(worker) = candidate {
+            if let (Some(now), Some(turn)) = (crate::mono_ns(), &state.turns[worker]) {
+                // Jitter from the onset of contention as well as the turn start:
+                // a late arrival must not make the guest's next poll a precise timestamp.
+                let earliest = now.max(turn.started_ns.saturating_add(8_000_000));
+                let jitter_ns = rand::random_range(1_000_000..=8_000_000);
+                self.handoffs[worker].store(earliest.saturating_add(jitter_ns), Ordering::Relaxed);
+                state.handoff = Some(worker);
+            }
         }
     }
 
-    /// Releases the load a push added, once the job has run rather than when
-    /// it was taken, so a worker inside a long dispatch still reads as busy.
-    #[inline]
     pub(super) fn job_done(&self, worker: usize) {
-        let lane = &self.lanes[worker % self.lanes.len()];
-        // Saturating, so a decrement without its push cannot wrap the lane
-        // into looking infinitely loaded.
-        let _ = lane
-            .load
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
-                Some(v.saturating_sub(1))
-            });
+        OBSERVED.set(false);
+        let mut state = self.state.lock();
+        self.finish_turn(&mut state, worker);
+        self.update_handoff(&mut state);
     }
 
-    /// `Err` hands the job back, which is the shed.
+    fn finish_turn(&self, state: &mut Scheduler, worker: usize) {
+        if let Some(turn) = state.turns[worker].take() {
+            state.occupied -= 1;
+            if let Some(queue) = state.apps.get_mut(&turn.app) {
+                if queue.runnable() {
+                    state.ready.remove(&(queue.running, queue.ticket));
+                    queue.ticket = state.next_ticket;
+                    state.next_ticket += 1;
+                    state
+                        .ready
+                        .insert((queue.running - 1, queue.ticket), turn.app.clone());
+                }
+                queue.running -= 1;
+                if !queue.runnable() && queue.running == 0 {
+                    state.apps.remove(&turn.app);
+                }
+            }
+        }
+    }
+
+    /// Returns the unstarted dispatch to shed, including displaced borrowed capacity.
     pub(super) fn push_dispatch(&self, j: Box<DispatchJob>) -> Result<(), Box<DispatchJob>> {
-        let lane = &self.lanes[self.pick()];
-        let mut g = lane.inner.lock();
-        if g.closed || g.dispatches.len() >= self.cap {
+        let mut state = self.state.lock();
+        if state.closed {
             return Err(j);
         }
+        let displaced = if state.queued + state.returning >= self.capacity {
+            let Some(displaced) = state.lend_queue_slot(&j.module.app) else {
+                return Err(j);
+            };
+            Some(displaced)
+        } else {
+            None
+        };
         let waiting = j
             .completion
             .in_scope(|| tracing::info_span!("dispatch_queue"));
         j.completion.admitted();
-        g.dispatches.push_back(QueuedDispatch {
-            job: j,
-            _waiting: waiting,
-        });
-        lane.load.fetch_add(1, Ordering::Relaxed);
-        drop(g);
-        lane.cv.notify_one();
-        Ok(())
+        state
+            .queue_for(&j.module.app)
+            .dispatches
+            .push_back(QueuedDispatch {
+                job: j,
+                _waiting: waiting,
+            });
+        state.queued += 1;
+        self.update_handoff(&mut state);
+        drop(state);
+        self.available.notify_one();
+        displaced.map_or(Ok(()), Err)
+    }
+
+    /// Holds room for every unstarted join before its instance is evicted.
+    pub(super) fn reserve_returns(&self, count: usize) -> Option<ReturnedStarts<'_>> {
+        let mut state = self.state.lock();
+        if state.closed || self.capacity.saturating_sub(state.queued + state.returning) < count {
+            return None;
+        }
+        state.returning += count;
+        Some(ReturnedStarts {
+            queue: self,
+            remaining: count,
+        })
     }
 
     /// A wake is never shed, so it is placed regardless of the lane's depth.
@@ -214,9 +424,8 @@ impl WorkQueue {
 
     pub(super) fn push_reserved(&self, reservation: crate::slot::WakeReservation) {
         let slot = &reservation.slot;
-        let lane = &self.lanes[self.pick()];
-        let mut g = lane.inner.lock();
-        if g.closed {
+        let mut state = self.state.lock();
+        if state.closed {
             return;
         }
         let waiting = tracing::info_span!(
@@ -227,84 +436,84 @@ impl WorkQueue {
             instance = %slot.id,
             dispatch_id = slot.ctx.dispatch_id(),
         );
-        g.wakes.push_back(QueuedWake {
-            reservation,
-            _waiting: waiting,
-        });
-        lane.load.fetch_add(1, Ordering::Relaxed);
-        drop(g);
-        lane.cv.notify_one();
+        state
+            .queue_for(&slot.ctx.module.app)
+            .wakes
+            .push_back(QueuedWake {
+                reservation,
+                _waiting: waiting,
+            });
+        self.update_handoff(&mut state);
+        drop(state);
+        self.available.notify_one();
     }
 
-    /// The next job for `worker`, from its own lane only: a stealing scan
-    /// would put every idle worker back on every other worker's lock. Wakes
-    /// alternate with dispatches. `None` once the queue is closed and the
-    /// lane drained.
     pub(super) fn pop(&self, worker: usize) -> Option<Job> {
-        let lane = &self.lanes[worker % self.lanes.len()];
-        let mut g = lane.inner.lock();
+        OBSERVED.set(false);
+        let mut state = self.state.lock();
+        self.finish_turn(&mut state, worker);
         loop {
-            if !g.last_was_wake || g.dispatches.is_empty() {
-                if let Some(wake) = g.wakes.pop_front() {
-                    g.last_was_wake = true;
-                    return Some(Job::Wake(wake.reservation));
+            if let Some((_, name)) = state.ready.pop_first() {
+                let scheduler = &mut *state;
+                let queue = scheduler.apps.get_mut(&name)?;
+                let job = queue.take()?;
+                queue.running += 1;
+                if queue.runnable() {
+                    queue.ticket = scheduler.next_ticket;
+                    scheduler.next_ticket += 1;
+                    scheduler
+                        .ready
+                        .insert((queue.running, queue.ticket), name.clone());
                 }
+                state.queued -= usize::from(matches!(job, Job::Dispatch(_)));
+                state.occupied += 1;
+                state.turns[worker] = Some(Turn {
+                    app: name,
+                    started_ns: crate::mono_ns().unwrap_or_default(),
+                });
+                self.update_handoff(&mut state);
+                return Some(job);
             }
-            if let Some(dispatch) = g.dispatches.pop_front() {
-                g.last_was_wake = false;
-                return Some(Job::Dispatch(dispatch.job));
-            }
-            if g.closed {
+            if state.closed {
                 return None;
             }
             #[cfg(test)]
             {
-                g.waiting += 1;
-                lane.waiter_arrived.notify_all();
+                state.waiting += 1;
+                self.waiter_arrived.notify_all();
             }
-            lane.cv.wait(&mut g);
+            self.available.wait(&mut state);
             #[cfg(test)]
             {
-                g.waiting -= 1;
+                state.waiting -= 1;
             }
         }
     }
 
-    /// Stops admission. `closed` and the lane are written under one lock, so
-    /// a dispatch admitted before the close is still popped and served, and
-    /// one arriving after it is handed back as a shed.
     pub(super) fn close(&self) {
-        for lane in self.lanes.iter() {
-            lane.inner.lock().closed = true;
-            lane.cv.notify_all();
-        }
+        self.state.lock().closed = true;
+        self.available.notify_all();
     }
 
-    /// Called only after closure and worker joins; a cell without workers still owns its queue.
     pub(super) fn drain_stopped(&self) -> Vec<DispatchJob> {
-        self.lanes
-            .iter()
-            .flat_map(|lane| {
-                let mut queue = lane.inner.lock();
-                queue.wakes.clear();
-                lane.load.store(0, Ordering::Relaxed);
-                queue
-                    .dispatches
-                    .drain(..)
-                    .map(|queued| *queued.job)
-                    .collect::<Vec<_>>()
-            })
+        let mut state = self.state.lock();
+        state.ready.clear();
+        state.queued = 0;
+        state
+            .apps
+            .drain()
+            .flat_map(|(_, mut queue)| std::mem::take(&mut queue.dispatches))
+            .map(|queued| *queued.job)
             .collect()
     }
 
     #[cfg(test)]
     pub(super) fn depth(&self) -> usize {
-        self.lanes
-            .iter()
-            .map(|l| {
-                let g = l.inner.lock();
-                g.wakes.len() + g.dispatches.len()
-            })
+        self.state
+            .lock()
+            .apps
+            .values()
+            .map(|a| a.wakes.len() + a.dispatches.len())
             .sum()
     }
 }
@@ -372,7 +581,7 @@ mod queue_tests {
         Box::new(DispatchJob {
             stream: None,
             upload: None,
-            module: ModuleId::new("t", "v1"),
+            module: ModuleId::new("test", "v1"),
             target: Target::Handler { route: "/".into() }.into(),
             rec,
             responder: responder.into(),
@@ -417,36 +626,13 @@ mod queue_tests {
         h.join().expect("thread panicked")
     }
 
-    /// Returns once a worker is waiting on every lane's `cv`. The count
-    /// changes under the lane's lock, which the wait releases, and
-    /// parking_lot's condition variable does not wake spuriously, so a worker
-    /// counted here leaves its wait only through a notification.
-    fn await_a_waiting_worker_on_every_lane(q: &WorkQueue, within: Duration) {
+    fn await_waiters(q: &WorkQueue, within: Duration) {
         let deadline = Instant::now() + within;
-        for (w, lane) in q.lanes.iter().enumerate() {
-            let mut g = lane.inner.lock();
-            while g.waiting == 0 {
-                let waited = lane.waiter_arrived.wait_until(&mut g, deadline);
-                assert!(
-                    g.waiting > 0 || !waited.timed_out(),
-                    "no worker reached lane {w}'s wait within {within:?}"
-                );
-            }
+        let mut state = q.state.lock();
+        while state.waiting < state.turns.len() {
+            let waited = q.waiter_arrived.wait_until(&mut state, deadline);
+            assert!(state.waiting == state.turns.len() || !waited.timed_out());
         }
-    }
-
-    #[test]
-    fn every_worker_has_a_lane_of_the_configured_depth() {
-        let q = WorkQueue::new(128, 8);
-        assert_eq!(q.lanes.len(), 8, "one lane per worker");
-        assert_eq!(q.cap, 128, "a lane holds the configured depth, undivided");
-
-        let q = WorkQueue::new(4, 64);
-        assert_eq!(q.lanes.len(), 64, "one lane per worker");
-        assert_eq!(
-            q.cap, 4,
-            "64 workers must not turn a depth of 4 into a depth of 1"
-        );
     }
 
     #[test]
@@ -488,55 +674,44 @@ mod queue_tests {
         q.close();
     }
 
-    /// Checked statistically: with one loaded lane and the rest idle, a
-    /// placer that reads load lands on the loaded one only when both samples
-    /// drew it, and a blind one lands there one time in N.
     #[test]
-    fn power_of_two_avoids_the_loaded_lane() {
-        let q = WorkQueue::new(4096, 8);
-        q.lanes[3].load.store(1_000, Ordering::Relaxed);
-
-        let mut hit_deep = 0;
-        const N: usize = 20_000;
-        for _ in 0..N {
-            if q.pick() == 3 {
-                hit_deep += 1;
-            }
-        }
-        // Blind: about N/8. Both samples on lane 3: about N/64.
-        assert!(
-            hit_deep < N / 20,
-            "the loaded lane was chosen {hit_deep} times in {N}; the placer is not reading load"
-        );
-        let seen: std::collections::HashSet<usize> = (0..2_000).map(|_| q.pick()).collect();
-        assert!(
-            seen.len() >= 6,
-            "the sampler must reach most lanes, saw {}",
-            seen.len()
-        );
+    fn a_newcomer_borrows_a_full_queue_slot_and_receives_the_next_worker() {
+        let q = WorkQueue::new(1, 1);
+        assert!(q.push_dispatch(job()).is_ok());
+        let _running = q.pop(0).unwrap();
+        assert!(q.push_dispatch(job()).is_ok());
+        let mut newcomer = job();
+        newcomer.module.app = "new".into();
+        let displaced = q.push_dispatch(newcomer).expect_err("a borrowed slot");
+        assert_ne!(displaced.module.app, "new");
+        q.job_done(0);
+        let Some(Job::Dispatch(next)) = q.pop(0) else {
+            panic!("missing request");
+        };
+        assert_eq!(next.module.app, "new");
     }
 
     #[test]
-    fn a_lane_keeps_counting_the_job_its_worker_is_still_running() {
-        let q = WorkQueue::new(8, 1);
-        assert!(q.push_dispatch(job()).is_ok(), "one job");
-        let load = || q.lanes[0].load.load(Ordering::Relaxed);
-        assert_eq!(load(), 1, "a queued dispatch is load");
-
-        let taken = q.pop(0).expect("the job");
-        assert_eq!(
-            load(),
-            1,
-            "the worker is inside the guest with this job; a placer that reads zero here sends \
-             it another"
-        );
-        drop(taken);
-        q.job_done(0);
-        assert_eq!(
-            load(),
-            0,
-            "the load is released when the job finishes, not when it is taken"
-        );
+    fn a_sole_application_uses_every_worker_and_only_a_waiting_peer_requests_a_handoff() {
+        let q = WorkQueue::new(4, 4);
+        for worker in 0..4 {
+            assert!(q.push_dispatch(job()).is_ok());
+            assert!(matches!(q.pop(worker), Some(Job::Dispatch(_))));
+        }
+        assert!(q.push_dispatch(job()).is_ok());
+        assert!(q.state.lock().handoff.is_none());
+        let mut newcomer = job();
+        newcomer.module.app = "peer".into();
+        assert!(q.push_dispatch(newcomer).is_ok());
+        let worker = q.state.lock().handoff.expect("a contended worker");
+        assert_ne!(q.handoffs[worker].load(Ordering::Relaxed), 0);
+        q.job_done(worker);
+        assert_eq!(q.handoffs[worker].load(Ordering::Relaxed), 0);
+        let Some(Job::Dispatch(next)) = q.pop(worker) else {
+            panic!("missing peer")
+        };
+        assert_eq!(next.module.app, "peer");
+        assert!(q.state.lock().handoff.is_none());
     }
 
     #[test]
@@ -546,16 +721,7 @@ mod queue_tests {
         for _ in 0..400 {
             q.push_wake(wake_of(&slot));
         }
-        let loads: Vec<usize> = q
-            .lanes
-            .iter()
-            .map(|l| l.load.load(Ordering::Relaxed))
-            .collect();
-        assert_eq!(
-            loads.iter().sum::<usize>(),
-            1,
-            "one instance needs one notification and the lanes report {loads:?}"
-        );
+        assert_eq!(q.depth(), 1);
     }
 
     #[test]
@@ -603,7 +769,7 @@ mod queue_tests {
                 std::thread::spawn(move || q.pop(w))
             })
             .collect();
-        await_a_waiting_worker_on_every_lane(&q, Duration::from_secs(10));
+        await_waiters(&q, Duration::from_secs(10));
         q.close();
         for (w, h) in hs.into_iter().enumerate() {
             assert!(

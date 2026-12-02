@@ -16,7 +16,6 @@ serde = { workspace = true }
 tracing = { workspace = true }
 isoplane-abi = { workspace = true, features = ["host"] }
 isoplane-engine = { workspace = true }
-isoplane-hibernate = { workspace = true }
 async-trait = { workspace = true }
 tokio = { workspace = true }
 parking_lot = { workspace = true }

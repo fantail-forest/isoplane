@@ -1601,6 +1601,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.20",
  "tracing",
+ "wat",
 ]
 
 [[package]]
@@ -1620,7 +1621,6 @@ dependencies = [
  "isoplane-engine",
  "isoplane-fixtures",
  "isoplane-harness",
- "isoplane-hibernate",
  "isoplane-host",
  "isoplane-test-support",
  "libc",
@@ -1658,7 +1658,6 @@ dependencies = [
  "isoplane-cache",
  "isoplane-engine",
  "isoplane-fixtures",
- "isoplane-hibernate",
  "isoplane-host",
  "isoplane-native",
  "isoplane-prepare",
@@ -1835,7 +1834,6 @@ dependencies = [
  "isoplane-engine",
  "isoplane-fixtures",
  "isoplane-harness",
- "isoplane-hibernate",
  "isoplane-host",
  "isoplane-prepare",
  "isoplane-proxy",

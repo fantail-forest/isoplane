@@ -39,6 +39,9 @@ impl Cell {
                     self.start_shared(&slot, &entry, job);
                     return;
                 }
+                if e.is::<crate::admission::MemoryCapacityUnavailable>() {
+                    self.metrics.memory_refusals.fetch_add(1, Ordering::Relaxed);
+                }
                 let status = job.completion.acquisition_failed(&e);
                 job.completion.finish();
                 job.completion.answer(
@@ -48,7 +51,7 @@ impl Cell {
                         body: if crate::admission::instance_capacity_exhausted(&e) {
                             b"instance_capacity_unavailable".to_vec()
                         } else if status == 503 {
-                            b"snapshot_capacity_unavailable".to_vec()
+                            b"memory_capacity_unavailable".to_vec()
                         } else {
                             format!("{e:#}").into_bytes()
                         }
@@ -103,7 +106,7 @@ impl Cell {
     ) {
         let did = job.rec.dispatch_id;
         let joined = src == AcquireSource::Shared;
-        if joined && !self.ready_to_join(slot, entry) {
+        if joined && !slot.state().is_resident() {
             self.refuse_joined_start(slot.id, job);
             self.refuse_queued_starts(slot.id);
             return;
@@ -259,25 +262,10 @@ impl Cell {
         }
     }
 
-    /// Whether a joined instance can begin another dispatch: it is resident,
-    /// or restored from hibernation now.
-    fn ready_to_join(self: &Arc<Self>, slot: &Arc<Slot>, entry: &Arc<ModuleEntry>) -> bool {
-        match slot.state() {
-            LifecycleTier::Discarded => false,
-            LifecycleTier::Hibernated => self.restore_for_wake(slot, entry),
-            LifecycleTier::Hot | LifecycleTier::Parked => true,
-        }
-    }
-
     /// The metrics for how a dispatch got its instance.
     fn note_acquired(&self, src: AcquireSource, took: Duration) {
         match src {
             AcquireSource::WarmParked => {}
-            AcquireSource::HibernationWake => {
-                self.metrics
-                    .hibernation_wake_us
-                    .record(took.as_micros() as u64);
-            }
             AcquireSource::Activated => {
                 self.metrics.activation_us.record(took.as_micros() as u64);
                 #[cfg(any(test, feature = "test-util"))]
@@ -373,9 +361,6 @@ impl Cell {
                 return true;
             }
         }
-        if slot.state() == LifecycleTier::Hibernated && !self.restore_for_wake(&slot, &entry) {
-            return true;
-        }
 
         loop {
             // The instance is entered before the result is taken out, so a
@@ -408,45 +393,6 @@ impl Cell {
             IN_FLIGHT.replace(Some(Arc::downgrade(&owner)));
             return owner.in_scope(|| self.run_woken_slice(&slot, &entry, guard, ready, &owner));
         }
-    }
-
-    /// Restores a hibernated instance before its next slice; false if it
-    /// could not be restored, in which case every dispatch on it has failed.
-    pub(super) fn restore_for_wake(
-        self: &Arc<Self>,
-        slot: &Arc<Slot>,
-        entry: &Arc<ModuleEntry>,
-    ) -> bool {
-        let started = Instant::now();
-        if let Err(error) = self.wake(slot, entry) {
-            let message = format!(
-                "instance {} could not restore its pending dispatches: {error}",
-                slot.id
-            );
-            for dispatch in self.active_dispatch_ids(slot.id) {
-                let Some(owner) =
-                    self.with_active(slot.id, dispatch, |active| active.completion.clone())
-                else {
-                    continue;
-                };
-                owner.select(TerminalReason::RestoreFailed, 500);
-                let result = owner.result(
-                    slot.id,
-                    500,
-                    vec![],
-                    message.as_bytes().to_vec(),
-                    Completion::Trapped,
-                    Some(message.clone()),
-                );
-                self.respond(slot, dispatch, result);
-            }
-            self.fail_instance(slot, TerminalReason::RestoreFailed, 500, "restore_failed");
-            return false;
-        }
-        self.metrics
-            .hibernation_wake_us
-            .record(started.elapsed().as_micros() as u64);
-        true
     }
 
     /// Delivers one ready result in a slice of its dispatch. Returns true when
@@ -1430,14 +1376,15 @@ mod tests {
         let events = crate::test_events::Events::new("discarded-with-joins");
         let cell = cell(CellConfig {
             exec_threads: 0,
+            instances_per_application: 1,
             ..crate::fakes::cell_config("discarded-with-joins")
         });
         let (step, entered, release) = hold();
         let module = ModuleId::new(events.app(), "v1");
         // One instance at most, so the second join queues behind the first
         // rather than activating an instance of its own.
-        let mut manifest = manifest("discarded-with-joins");
-        manifest.resource_limits.instances_per_application = Some(1);
+        let manifest = manifest("discarded-with-joins");
+
         cell.register_module(
             "acme",
             Arc::new(FakeActivator::named(
@@ -1491,6 +1438,60 @@ mod tests {
             ["instance_discarded", "instance_discarded", "success"],
             "each dispatch completes exactly once"
         );
+    }
+
+    #[test]
+    fn pressure_returns_unstarted_joins_in_order_only_when_the_queue_can_hold_them() {
+        let cell = cell(CellConfig {
+            exec_threads: 0,
+            instances_per_application: 1,
+            queue_depth_per_worker: 2,
+            ..crate::fakes::cell_config("reclaim-starts")
+        });
+        let (step, entered, release) = hold();
+        let module = app(&cell, "reclaim-starts", FakeBehaviour::program([step]));
+        let (running, slot, first) = hold_the_last_slice(&cell, &module, 1, &entered);
+        let joined = [2, 3].map(|id| {
+            let (job, answer, _) = job(&cell, &module, id, None);
+            cell.run_dispatch(job);
+            answer
+        });
+        assert!(cell.reclamation_candidates().is_empty());
+        drop(release);
+        running.join().expect("the first request finishes");
+        assert_eq!(first.try_recv().unwrap().status, 200);
+        let candidate = cell
+            .reclamation_candidates()
+            .pop()
+            .expect("two unstarted joins");
+        let (extra, _, _) = job(&cell, &module, 4, None);
+        assert!(cell.queue.push_dispatch(Box::new(extra)).is_ok());
+        assert!(!cell.reclaim_candidate(candidate));
+        assert_eq!(cell.starts.with(&slot.id, VecDeque::len), Some(2));
+        // Hold the queued wake while taking the extra dispatch out of the queue.
+        let wake = match cell.queue.pop(0) {
+            Some(Job::Wake(wake)) => Some(wake),
+            Some(Job::Dispatch(_)) => None,
+            None => panic!("expected work"),
+        };
+        if wake.is_some() {
+            assert!(matches!(cell.queue.pop(0), Some(Job::Dispatch(_))));
+        }
+        assert!(cell.reclaim_candidate(candidate));
+        assert_eq!(slot.state(), LifecycleTier::Discarded);
+        drop(wake);
+        for (id, answer) in [2, 3].into_iter().zip(joined) {
+            let queued = loop {
+                match cell.queue.pop(0).unwrap() {
+                    Job::Dispatch(job) => break job,
+                    Job::Wake(wake) => cell.run_reserved_wake(wake),
+                }
+            };
+            assert_eq!(queued.rec.dispatch_id, id);
+            cell.run_dispatch(*queued);
+            assert_eq!(answer.try_recv().unwrap().status, 200);
+        }
+        cell.shutdown();
     }
 
     #[test]
@@ -1662,11 +1663,12 @@ mod tests {
         for limit in [1, 2] {
             let cell = cell(CellConfig {
                 exec_threads: 0,
+                instances_per_application: limit,
                 ..crate::fakes::cell_config("join-fallback")
             });
             let module = ModuleId::new("join-fallback", "v1");
-            let mut manifest = manifest("join-fallback");
-            manifest.resource_limits.instances_per_application = Some(limit);
+            let manifest = manifest("join-fallback");
+
             cell.register_module(
                 "tenant",
                 Arc::new(FakeActivator::named(
@@ -1731,17 +1733,12 @@ mod tests {
 
     #[test]
     fn a_queued_join_rechecks_memory_before_starting() {
-        let storage = tempfile::tempdir().expect("snapshot directory");
         let cell = Cell::build(
             CellConfig {
                 exec_threads: 1,
                 ..crate::fakes::cell_config("join-recheck")
             },
             crate::cell::pool::cell_tests::services(),
-            Arc::new(
-                isoplane_hibernate::snapshot::LocalSnapshotStorage::new(storage.path())
-                    .expect("snapshot storage"),
-            ),
         )
         .expect("cell without workers");
         let wasm = wat::parse_str(
@@ -1846,17 +1843,13 @@ mod tests {
         cell.shutdown();
     }
 
-    fn cell_before_starting_worker(name: &str, storage: &tempfile::TempDir) -> Arc<Cell> {
+    fn cell_before_starting_worker(name: &str) -> Arc<Cell> {
         Cell::build(
             CellConfig {
                 exec_threads: 1,
                 ..crate::fakes::cell_config(name)
             },
             crate::cell::pool::cell_tests::services(),
-            Arc::new(
-                isoplane_hibernate::snapshot::LocalSnapshotStorage::new(storage.path())
-                    .expect("snapshot storage"),
-            ),
         )
         .expect("cell without worker threads")
     }
@@ -1865,8 +1858,7 @@ mod tests {
     fn a_worker_serves_another_request_while_a_reserved_wake_waits_for_its_instance() {
         // Drive the owning worker on this thread so the one queue lane deterministically
         // gives its worker the contended wake before the unrelated request.
-        let storage = tempfile::tempdir().expect("snapshot directory");
-        let cell = cell_before_starting_worker("wake-handoff", &storage);
+        let cell = cell_before_starting_worker("wake-handoff");
         let module = app(
             &cell,
             "two-completions",
@@ -1923,8 +1915,7 @@ mod tests {
 
     #[test]
     fn a_wake_visit_runs_one_slice_and_requeues_remaining_completions() {
-        let storage = tempfile::tempdir().expect("snapshot directory");
-        let cell = cell_before_starting_worker("bounded-wake", &storage);
+        let cell = cell_before_starting_worker("bounded-wake");
         let module = app(
             &cell,
             "bounded-wake",

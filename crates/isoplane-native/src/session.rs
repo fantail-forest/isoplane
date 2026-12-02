@@ -398,13 +398,12 @@ impl Session {
 
 struct PendingApp {
     prepared: Prepared,
-    directory: PathBuf,
     configuration: isoplane_host::bindings::RuntimeConfiguration,
 }
 
 impl PendingApp {
     async fn start(self) -> anyhow::Result<Arc<LocalApp>> {
-        Ok(LocalApp::start(self.prepared, &self.directory, self.configuration).await?)
+        Ok(LocalApp::start(self.prepared, self.configuration).await?)
     }
 }
 
@@ -423,7 +422,6 @@ async fn prepare(
     if let Some(endpoint) = options.debug_endpoint {
         crate::local::debug::require_loopback_endpoint(endpoint)?;
     }
-    let directory = inputs.state_directory.clone();
     let subscriber = tracing::dispatcher::get_default(Clone::clone);
     let prepared = tokio::task::spawn_blocking(move || {
         tracing::dispatcher::with_default(&subscriber, || {
@@ -437,7 +435,6 @@ async fn prepare(
     .await??;
     Ok(PendingApp {
         prepared,
-        directory,
         configuration,
     })
 }

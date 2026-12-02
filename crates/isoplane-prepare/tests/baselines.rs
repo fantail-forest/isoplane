@@ -428,8 +428,8 @@ async fn each_initializer_stage_collects_the_guests_garbage_before_its_capture()
     );
     assert_eq!(
         word(&layer, 304),
-        u32::from(isoplane_host::hibernate_capture::GC_HINT_SNAPSHOT),
-        "a template capture must ask for the collection a hibernation capture does"
+        u32::from(isoplane_abi::exports::GC_HINT_SNAPSHOT),
+        "preparation must request snapshot pressure from the guest collector"
     );
 }
 

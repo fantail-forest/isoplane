@@ -14,6 +14,10 @@ pub(crate) struct InstanceLimitReached {
     limit: u32,
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("node memory pressure has paused activation")]
+pub(crate) struct MemoryCapacityUnavailable;
+
 pub(crate) struct InstanceReservation {
     application: Arc<ApplicationInstances>,
 }

@@ -24,7 +24,7 @@ impl Cell {
         if self.has_starts(slot.id) || self.has_runnable(slot) {
             self.queue_wake(slot.clone());
         }
-        if !self.background_ready(slot) || slot.state() == LifecycleTier::Hibernated {
+        if !self.background_ready(slot) {
             return;
         }
         match slot.ctx.background.allowance() {

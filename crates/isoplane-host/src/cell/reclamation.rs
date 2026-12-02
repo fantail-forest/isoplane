@@ -10,10 +10,10 @@ mod tests;
 pub enum ReclaimKind {
     /// Completed dispatch with resident memory retained for reuse.
     Idle,
-    /// Unfinished dispatch parked at a returned-stack boundary.
-    Active,
-    /// Completed dispatch whose cached snapshot can be discarded.
-    HibernatedIdle,
+    /// Only unstarted requests hold this instance, newest first.
+    Queued {
+        first_request: std::cmp::Reverse<u64>,
+    },
 }
 
 /// A candidate that must be revalidated by its owning cell before reclamation.
@@ -32,70 +32,26 @@ pub struct ReclaimCandidate {
 }
 
 impl Cell {
-    /// Connects admission to the node's global idle-snapshot eviction coordinator.
-    /// The callback runs on a blocking caller without cell locks held.
-    pub fn set_storage_reclaimer(
-        &self,
-        reclaimer: Arc<dyn Fn() -> crate::Result<bool> + Send + Sync>,
-    ) {
-        *self.storage_reclaimer.write() = Some(reclaimer);
+    /// Stops new residency while exhausted; resident handlers and active wakes can run.
+    pub fn set_activation_paused(&self, paused: bool) {
+        if self.activation_paused.swap(paused, Ordering::Relaxed) != paused {
+            tracing::info!(cell = %self.cfg.name, activation_paused = paused, "memory admission changed");
+        }
     }
 
-    pub(super) fn reserve_snapshot(
-        self: &Arc<Self>,
-        bytes: isoplane_hibernate::snapshot::SnapshotBytes,
-    ) -> Result<
-        Box<dyn isoplane_hibernate::snapshot::SnapshotReservation>,
-        isoplane_hibernate::snapshot::SnapshotError,
-    > {
-        let mut failure = match self.snapshots.reserve(bytes) {
-            Ok(reservation) => return Ok(reservation),
-            Err(error) => error,
-        };
-        if !failure.is_capacity_exhausted() {
-            return Err(failure);
+    /// Whether safe eviction has exhausted its candidates under memory pressure.
+    pub fn activation_paused(&self) -> bool {
+        self.activation_paused.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn admit_residency(
+        &self,
+    ) -> Result<(), crate::admission::MemoryCapacityUnavailable> {
+        if self.activation_paused() {
+            Err(crate::admission::MemoryCapacityUnavailable)
+        } else {
+            Ok(())
         }
-        if self.node_coordinated_reclamation.load(Ordering::Acquire) {
-            let reclaimer = self.storage_reclaimer.read().clone();
-            if let Some(reclaimer) = reclaimer {
-                loop {
-                    match reclaimer() {
-                        Ok(true) => {}
-                        Ok(false) => break,
-                        Err(error) => {
-                            tracing::warn!(cell = %self.cfg.name, %error, "snapshot capacity reclamation failed");
-                            break;
-                        }
-                    }
-                    match self.snapshots.reserve(bytes) {
-                        Ok(reservation) => return Ok(reservation),
-                        Err(error) if error.is_capacity_exhausted() => failure = error,
-                        Err(error) => return Err(error),
-                    }
-                }
-            }
-            return Err(failure);
-        }
-        for candidate in self
-            .reclamation_candidates(crate::now_ms())
-            .into_iter()
-            .filter(|candidate| candidate.kind == ReclaimKind::HibernatedIdle)
-        {
-            match self.reclaim_candidate(candidate) {
-                Ok(true) => {}
-                Ok(false) => continue,
-                Err(error) => {
-                    tracing::warn!(instance = %candidate.instance, %error, "idle snapshot eviction failed");
-                    continue;
-                }
-            }
-            match self.snapshots.reserve(bytes) {
-                Ok(reservation) => return Ok(reservation),
-                Err(error) if error.is_capacity_exhausted() => failure = error,
-                Err(error) => return Err(error),
-            }
-        }
-        Err(failure)
     }
 
     /// Gives the node coordinator exclusive ownership of ordinary-handler reclamation.
@@ -105,27 +61,36 @@ impl Cell {
     }
 
     /// Lists candidates without taking ownership; concurrent activity can invalidate them.
-    pub fn reclamation_candidates(&self, now_ms: u64) -> Vec<ReclaimCandidate> {
+    pub fn reclamation_candidates(&self) -> Vec<ReclaimCandidate> {
         let mut candidates: Vec<_> = self
             .residents
             .lock()
             .values()
             .filter_map(|resident| {
                 let slot = &resident.slot;
-                let active = self.active.contains_key(&slot.id);
-                let kind = match (slot.state(), active) {
-                    (LifecycleTier::Parked, false) => ReclaimKind::Idle,
-                    (LifecycleTier::Parked, true) => ReclaimKind::Active,
-                    (LifecycleTier::Hibernated, false) => ReclaimKind::HibernatedIdle,
-                    (LifecycleTier::Hot | LifecycleTier::Discarded, _)
-                    | (LifecycleTier::Hibernated, true) => return None,
-                };
-                let last_used_ms = slot.last_used_ms();
-                if kind != ReclaimKind::HibernatedIdle
-                    && now_ms.saturating_sub(last_used_ms) < self.cfg.hibernate.handler_after_ms
-                {
+                if slot.state() != LifecycleTier::Parked {
                     return None;
                 }
+                let last_used_ms = slot.last_used_ms();
+                let kind = match self
+                    .active
+                    .with(&slot.id, |book| book.iter().next().is_none())
+                {
+                    None => ReclaimKind::Idle,
+                    Some(true) => ReclaimKind::Queued {
+                        first_request: std::cmp::Reverse(
+                            self.starts
+                                .with(&slot.id, |starts| {
+                                    starts
+                                        .iter()
+                                        .map(|(_, job)| job.completion.arrival_order())
+                                        .min()
+                                })
+                                .flatten()?,
+                        ),
+                    },
+                    _ => return None,
+                };
                 Some(ReclaimCandidate {
                     instance: slot.id,
                     last_used_ms,
@@ -140,8 +105,23 @@ impl Cell {
     }
 
     /// Reclaims one candidate if it still has the requested ownership and lifecycle state.
-    /// Disk I/O is synchronous; call from an execution or blocking thread.
-    pub fn reclaim_candidate(self: &Arc<Self>, candidate: ReclaimCandidate) -> crate::Result<bool> {
+    pub fn reclaim_candidate(&self, candidate: ReclaimCandidate) -> bool {
+        self.evict_candidate(candidate, "memory_pressure")
+    }
+
+    /// Releases speculative first-activation mappings before pressure evicts a resident handler.
+    pub fn release_prefetched_mappings(&self) -> bool {
+        self.activation_cache.release_all()
+    }
+
+    pub(super) fn reclaim_idle_engine_slot(&self) -> bool {
+        self.reclamation_candidates()
+            .into_iter()
+            .take_while(|candidate| candidate.kind == ReclaimKind::Idle)
+            .any(|candidate| self.evict_candidate(candidate, "engine_capacity"))
+    }
+
+    fn evict_candidate(&self, candidate: ReclaimCandidate, cause: &'static str) -> bool {
         let ReclaimCandidate {
             instance: id,
             kind,
@@ -154,63 +134,63 @@ impl Cell {
             .get(&id)
             .map(|resident| (resident.slot.clone(), resident.module.clone()))
         else {
-            return Ok(false);
+            return false;
         };
         let Some(entry) = self.modules.read().get(&module).cloned() else {
-            return Ok(false);
+            return false;
         };
         let Some(_execution) = slot.try_lock_execution() else {
-            return Ok(false);
+            return false;
         };
-        let idle_claim = if kind == ReclaimKind::Active {
-            None
-        } else {
-            let Some(claim) = entry.pool.claim_idle(id) else {
-                return Ok(false);
-            };
-            Some(claim)
-        };
-        if slot.parks() != parks {
-            return Ok(false);
+        let shared = entry.shared.lock();
+        if slot.parks() != parks || slot.state() != LifecycleTier::Parked {
+            return false;
         }
-        if self.active.contains_key(&id) != (kind == ReclaimKind::Active) {
-            return Ok(false);
-        }
-        let expected = if kind == ReclaimKind::HibernatedIdle {
-            LifecycleTier::Hibernated
-        } else {
-            LifecycleTier::Parked
-        };
-        if slot.state() != expected {
-            return Ok(false);
-        }
-        match kind {
-            ReclaimKind::HibernatedIdle => {
-                slot.discard();
-                self.forget(&slot);
-                tracing::info!(target: "isoplane_host::cell::transition",
-                    event = "instance_transition", tenant = %entry.tenant,
-                    app = %module.app, version = %module.version,
-                    instance = slot.id.0, previous = "hibernated", current = "discarded",
-                    cause = "storage_pressure");
+        let claim;
+        let returning = match kind {
+            ReclaimKind::Idle => {
+                claim = entry.pool.claim_idle(id);
+                if self.active.contains_key(&id) || claim.is_none() {
+                    return false;
+                }
+                None
             }
-            ReclaimKind::Idle | ReclaimKind::Active => {
-                self.hibernate_now(&slot, &entry)
-                    .map_err(|error| anyhow::anyhow!("instance {id} capture refused: {error:?}"))?;
+            ReclaimKind::Queued { .. } => {
+                let count = self.starts.with(&id, VecDeque::len).unwrap_or_default();
+                if count == 0
+                    || !self
+                        .active
+                        .with(&id, |book| book.only_waiting(count))
+                        .unwrap_or(false)
+                {
+                    return false;
+                }
+                let Some(places) = self.queue.reserve_returns(count) else {
+                    return false;
+                };
+                self.active.remove(&id);
+                Some((places, self.starts.remove(&id).unwrap_or_default()))
             }
+        };
+        drop(shared);
+        slot.discard();
+        self.forget(&slot);
+        tracing::info!(target: "isoplane_host::cell::transition",
+            event = "instance_transition", tenant = %entry.tenant, app = %module.app,
+            version = %module.version, instance = id.0, previous = "parked", current = "discarded", cause);
+        if let Some((places, jobs)) = returning {
+            places.publish(jobs);
         }
-        drop(idle_claim);
-        Ok(true)
+        true
     }
 
-    pub(super) fn sweep_handler_pressure(self: &Arc<Self>) {
+    pub(super) fn sweep_handler_pressure(&self) {
         if self.node_coordinated_reclamation.load(Ordering::Acquire) {
             return;
         }
-        for candidate in self.reclamation_candidates(crate::now_ms()) {
-            if candidate.kind == ReclaimKind::HibernatedIdle {
-                continue;
-            }
+        let mut candidates = None;
+        let mut checked_prefetch = false;
+        loop {
             let sample = match self.memory_pressure.read().sample() {
                 Ok(sample) => sample,
                 Err(error) => {
@@ -220,15 +200,26 @@ impl Cell {
             };
             let reclaim = self
                 .cfg
-                .hibernate
+                .reclamation
                 .pressure_requested(sample, self.reclaiming.load(Ordering::Relaxed));
             self.reclaiming.store(reclaim, Ordering::Relaxed);
             if !reclaim {
+                self.set_activation_paused(false);
                 return;
             }
-            if let Err(error) = self.reclaim_candidate(candidate) {
-                tracing::debug!(instance = %candidate.instance, %error, "pressure capture refused");
+            if !checked_prefetch {
+                checked_prefetch = true;
+                if self.release_prefetched_mappings() {
+                    continue;
+                }
             }
+            let remaining =
+                candidates.get_or_insert_with(|| self.reclamation_candidates().into_iter());
+            let Some(candidate) = remaining.next() else {
+                self.set_activation_paused(true);
+                return;
+            };
+            self.reclaim_candidate(candidate);
         }
     }
 }

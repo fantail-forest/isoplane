@@ -359,6 +359,7 @@ impl HostBindings for CellBindings {
             #[cfg(feature = "rust-guests")]
             "trace_span_end" => self.trace_span_end(call.scalars),
 
+            "worker_handoff" => i64::from(crate::cell::handoff_requested()),
             "native_io_dispatch" => {
                 self.native_owner = call.scalars[0];
                 0

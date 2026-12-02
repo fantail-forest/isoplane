@@ -36,8 +36,6 @@ pub mod fakes;
 #[cfg(feature = "rust-guests")]
 pub mod fetcher;
 pub mod futures;
-pub mod hibernate_capture;
-pub mod hibernate_policy;
 pub mod memory_pressure;
 pub mod meters;
 pub mod metrics;
@@ -67,9 +65,7 @@ pub use slot::{CallGuard, LifecycleTier};
 
 pub type Result<T> = anyhow::Result<T>;
 
-/// A deployed module version. Templates are per version, so this is also the
-/// identity a hibernation delta is bound to and the key the hang breaker
-/// cools per.
+/// A deployed module version identifying its template and hang breaker.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ModuleId {
     pub app: String,

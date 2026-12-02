@@ -27,9 +27,7 @@ impl CellMetrics {
                     a.breaker_rejections += s.breaker_rejections;
                     a.refused_transitions += s.refused_transitions;
                     a.parked += s.parked;
-                    a.hibernated += s.hibernated;
                     a.hot += s.hot;
-                    a.delta_bytes += s.delta_bytes;
                     for (tenant, occupancy_ns) in s.tenant_occupancy_ns {
                         *a.tenant_occupancy_ns.entry(tenant).or_default() += occupancy_ns;
                     }
@@ -37,12 +35,6 @@ impl CellMetrics {
                     // cell.
                     a.activation_p50_us = a.activation_p50_us.max(s.activation_p50_us);
                     a.activation_p99_us = a.activation_p99_us.max(s.activation_p99_us);
-                    a.hibernation_wake_p50_us =
-                        a.hibernation_wake_p50_us.max(s.hibernation_wake_p50_us);
-                    a.hibernation_wake_p99_us =
-                        a.hibernation_wake_p99_us.max(s.hibernation_wake_p99_us);
-                    a.dirty_pages_p50 = a.dirty_pages_p50.max(s.dirty_pages_p50);
-                    a.dirty_pages_p99 = a.dirty_pages_p99.max(s.dirty_pages_p99);
                     a
                 }
             });
@@ -65,14 +57,6 @@ impl crate::admin::NodeAdmin for CellMetrics {
             .iter()
             .map(|cell| cell.metrics_raw().activation_us.sum())
             .sum::<u128>();
-        let wake_count = cells
-            .iter()
-            .map(|cell| cell.metrics_raw().hibernation_wake_us.count())
-            .sum();
-        let wake_sum_us = cells
-            .iter()
-            .map(|cell| cell.metrics_raw().hibernation_wake_us.sum())
-            .sum::<u128>();
         crate::admin::NodeSnapshot {
             dispatches_total: m.dispatches,
             occupancy_ms_total: m.tenant_occupancy_ns.values().sum::<u64>() as f64 / 1e6,
@@ -82,29 +66,17 @@ impl crate::admin::NodeAdmin for CellMetrics {
                 count: activation_count,
                 sum_us: activation_sum_us as f64,
             },
-            wake: crate::admin::Latency {
-                p50_us: m.hibernation_wake_p50_us,
-                p99_us: m.hibernation_wake_p99_us,
-                count: wake_count,
-                sum_us: wake_sum_us as f64,
-            },
+            activation_paused: cells.iter().any(|cell| cell.activation_paused()),
+            memory_refusals: cells
+                .iter()
+                .map(|cell| {
+                    cell.metrics_raw()
+                        .memory_refusals
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                })
+                .sum(),
             instances_hot: m.hot,
             instances_parked: m.parked,
-            instances_hibernated: m.hibernated,
-            dirty_set: crate::admin::SnapshotSizes {
-                p50_bytes: m.dirty_pages_p50 * isoplane_abi::PAGE_SIZE as u64,
-                p99_bytes: m.dirty_pages_p99 * isoplane_abi::PAGE_SIZE as u64,
-                count: cells
-                    .iter()
-                    .map(|cell| cell.metrics_raw().dirty_pages.count())
-                    .sum(),
-                sum_bytes: cells
-                    .iter()
-                    .map(|cell| cell.metrics_raw().dirty_pages.sum())
-                    .sum::<u128>() as f64
-                    * isoplane_abi::PAGE_SIZE as f64,
-            },
-            snapshot_written_bytes: m.delta_bytes,
             traps_total: m.traps,
             breaker_rejections: m.breaker_rejections,
             refused_transitions: m.refused_transitions,

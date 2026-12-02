@@ -26,6 +26,9 @@ pub enum RouteError {
         first: String,
         second: String,
     },
+    /// Publishing a new application would exceed the host limit.
+    #[error("host application limit {limit} reached")]
+    ApplicationLimit { limit: usize },
     /// Routing requires explicit application and owner attribution.
     #[error("a route requires nonempty application, owner and deployment identities and at least one host")]
     Identity,
@@ -105,6 +108,7 @@ impl std::ops::Deref for PublishedRoute {
 
 #[derive(Default)]
 struct Table {
+    applications: usize,
     hosts: HashMap<String, Arc<PublishedRoute>>,
     // Hostnames held for rollback until the first instance activates.
     previous: HashMap<String, Vec<(String, Arc<PublishedRoute>)>>,
@@ -113,6 +117,7 @@ struct Table {
 /// Host routing updated atomically when an application is installed or rolled back.
 #[derive(Default)]
 pub struct LocalRouteTable {
+    max_applications: Option<usize>,
     writer: parking_lot::Mutex<()>,
     table: RwLock<Table>,
     generation: AtomicU64,
@@ -122,6 +127,14 @@ impl LocalRouteTable {
     /// Creates an empty table with no fallback application.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Creates the daemon's route table with a shared limit across live deployments.
+    pub fn with_application_limit(max_applications: usize) -> Self {
+        Self {
+            max_applications: Some(max_applications),
+            ..Self::default()
+        }
     }
 
     /// Releases the listener's registrations after admission has stopped.
@@ -201,6 +214,12 @@ impl LocalRouteTable {
             }
         }
         let current = table.hosts.values().find(|route| route.app == target.app);
+        let is_new = current.is_none();
+        if let Some(limit) = self.max_applications {
+            if is_new && table.applications >= limit {
+                return Err(RouteError::ApplicationLimit { limit }.into());
+            }
+        }
         prepare(current.map(Arc::as_ref))?;
         drop(table);
         let mut table = self.table.write();
@@ -225,6 +244,9 @@ impl LocalRouteTable {
             table.hosts.insert(host, target.clone());
         }
         self.generation.fetch_add(1, Ordering::Release);
+        if is_new {
+            table.applications += 1;
+        }
         Ok(draining)
     }
 
@@ -257,6 +279,8 @@ impl LocalRouteTable {
         if result.is_err() {
             if let Some((_, old)) = previous.first() {
                 resume(old);
+            } else {
+                table.applications -= 1;
             }
             table.hosts.retain(|_, route| route.app != app);
             table.hosts.extend(previous);
@@ -301,6 +325,26 @@ mod tests {
             version: version.into(),
             tier: CodeTier::Fast,
         }
+    }
+
+    #[test]
+    fn staged_applications_count_once_until_their_last_route_is_rolled_back() {
+        let table = LocalRouteTable::with_application_limit(1);
+        let hosts = vec!["a.example".into(), "other.example".into()];
+        table
+            .stage(target("a", "1").into(), &hosts, |_| Ok::<_, RouteError>(()))
+            .unwrap();
+        assert_eq!(
+            table.insert(target("b", "1"), &["b.example".into()]),
+            Err(RouteError::ApplicationLimit { limit: 1 })
+        );
+        table
+            .stage(target("a", "2").into(), &hosts, |_| Ok::<_, RouteError>(()))
+            .unwrap();
+        assert_eq!(table.finish("a", "2", || Err(()), |_| {}), Some(Err(())));
+        table
+            .insert(target("b", "1"), &["b.example".into()])
+            .unwrap();
     }
 
     #[test]

@@ -26,6 +26,10 @@ internal static unsafe partial class H
     internal static extern void NativeIoDispatch(long a0);
 
     [WasmImportLinkage]
+    [DllImport("isoplane", EntryPoint = "worker_handoff")]
+    internal static extern int WorkerHandoff();
+
+    [WasmImportLinkage]
     [DllImport("isoplane", EntryPoint = "dispatch_ready")]
     internal static extern long DispatchReady(long a0);
 

@@ -6,7 +6,7 @@ use tokio::net::TcpStream;
 const NANOS_PER_SEC: u64 = 1_000_000_000;
 
 /// The host's kernel probes a healthy idle connection without waking the
-/// guest, so a parked or hibernated instance occupies no worker while the
+/// guest, so a parked instance occupies no worker while the
 /// host sends one probe per idle period on each such connection. The floor
 /// bounds that rate.
 const MIN_IDLE_SECS: u64 = 10;

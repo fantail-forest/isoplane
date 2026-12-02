@@ -76,7 +76,7 @@ async fn a_stalled_response_write_closes_the_transport() {
 #[path = "../../tests/common/fake.rs"]
 mod fake;
 
-async fn probe(proxy: Arc<crate::Proxy>) -> hyper::StatusCode {
+async fn probe_peer(proxy: Arc<crate::Proxy>) -> hyper::StatusCode {
     use http_body_util::BodyExt;
     let (peer, stream) = duplex(4096);
     let server = serve_connection(
@@ -91,7 +91,7 @@ async fn probe(proxy: Arc<crate::Proxy>) -> hyper::StatusCode {
             .unwrap();
         let request = Request::builder()
             .uri("/")
-            .header("host", "test")
+            .header("host", "peer.example")
             .header("connection", "close")
             .body(Full::new(Bytes::new()))
             .unwrap();
@@ -112,17 +112,19 @@ async fn probe(proxy: Arc<crate::Proxy>) -> hyper::StatusCode {
 async fn a_delivery_slot_is_released_on_flush_while_the_connection_stays_open() {
     use isoplane_abi::host::{CodeTier, RouteTarget};
     let routes = crate::LocalRouteTable::new();
-    routes
-        .insert(
-            RouteTarget {
-                app: "app".into(),
-                version: "v1".into(),
-                tenant: "tenant".into(),
-                tier: CodeTier::Fast,
-            },
-            &["test".into()],
-        )
-        .unwrap();
+    for (app, host) in [("app", "test"), ("peer", "peer.example")] {
+        routes
+            .insert(
+                RouteTarget {
+                    app: app.into(),
+                    version: "v1".into(),
+                    tenant: "tenant".into(),
+                    tier: CodeTier::Fast,
+                },
+                &[host.into()],
+            )
+            .unwrap();
+    }
     let dispatcher = Arc::new(fake::FakeCell::new());
     let proxy = crate::Proxy::new(
         Arc::new(routes),
@@ -145,9 +147,22 @@ async fn a_delivery_slot_is_released_on_flush_while_the_connection_stays_open() 
     );
     tokio::pin!(serving);
     assert!(futures::poll!(&mut serving).is_pending());
-    assert_eq!(dispatcher.http_dispatches(), 1);
+    let (mut slow_peer, slow_stream) = duplex(64);
+    slow_peer
+        .write_all(b"GET / HTTP/1.1\r\nHost: test\r\n\r\n")
+        .await
+        .unwrap();
+    let second = serve_connection(
+        admitted(slow_stream),
+        ListenerLimits::default(),
+        CancellationToken::new(),
+        |request, _| proxy.clone().handle(request),
+    );
+    tokio::pin!(second);
+    assert!(futures::poll!(&mut second).is_pending());
+    assert_eq!(dispatcher.http_dispatches(), 2);
     assert_eq!(
-        probe(proxy.clone()).await,
+        probe_peer(proxy.clone()).await,
         hyper::StatusCode::SERVICE_UNAVAILABLE
     );
 
@@ -164,7 +179,7 @@ async fn a_delivery_slot_is_released_on_flush_while_the_connection_stays_open() 
         received.ends_with(b"}"),
         "the complete JSON payload was delivered"
     );
-    assert_eq!(probe(proxy.clone()).await, hyper::StatusCode::OK);
+    assert_eq!(probe_peer(proxy.clone()).await, hyper::StatusCode::OK);
 }
 
 #[tokio::test]

@@ -9,8 +9,6 @@ pub enum LifecycleTier {
     Hot,
     /// Empty stack, futures pending, memory resident.
     Parked,
-    /// Resumable sandbox state is retained at a host return boundary.
-    Hibernated,
     /// No resumable sandbox state is retained.
     Discarded,
 }
@@ -19,7 +17,6 @@ impl LifecycleTier {
     pub const ALL: &'static [LifecycleTier] = &[
         LifecycleTier::Hot,
         LifecycleTier::Parked,
-        LifecycleTier::Hibernated,
         LifecycleTier::Discarded,
     ];
 
@@ -27,7 +24,6 @@ impl LifecycleTier {
         match self {
             LifecycleTier::Hot => "hot",
             LifecycleTier::Parked => "parked",
-            LifecycleTier::Hibernated => "hibernated",
             LifecycleTier::Discarded => "discarded",
         }
     }

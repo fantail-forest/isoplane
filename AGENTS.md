@@ -19,8 +19,9 @@
 isolation boundary is the WASM sandbox, not the CLR and not a hypervisor.
 Guests are pre-initialised at deploy time into a memory template, activate
 copy-on-write from it, park with an empty stack while waiting on host I/O, and
-can be hibernated as a delta against the template and woken later. The host is
-Rust; the guest SDK is C#.
+resume when their host futures become ready. Under memory pressure the host
+evicts idle handlers. The engine also supports explicit template-relative
+snapshot capture and restore. The host is Rust and the guest SDK is C#.
 
 ## Architecture
 

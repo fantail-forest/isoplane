@@ -83,6 +83,16 @@ internal sealed class EventLoop
                 if (!cancelled.IsCanceled) throw new InvalidOperationException("the first delay was not cancelled");
                 return "cancelled";
             }
+            case "completed-await":
+            {
+                bool captured = path[1] == "captured";
+                var ready = Task.FromResult(41);
+                Console.WriteLine("await checkpoint");
+                bool inline = ready.ConfigureAwait(captured).GetAwaiter().IsCompleted;
+                int result = captured ? await ready : await ready.ConfigureAwait(false);
+                Console.WriteLine("completed continuation ran");
+                return (inline ? "inline " : "deferred ") + (result + 1).ToString(CultureInfo.InvariantCulture);
+            }
             case "ready-work":
             {
                 // Queued work must run in this slice, before the timer parks the guest.

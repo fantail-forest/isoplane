@@ -17,7 +17,7 @@ impl Proxy {
         self: &Arc<Self>,
         req: Request<Incoming>,
         target: &RouteTarget,
-        permit: crate::shed::Permits,
+        permit: crate::shed::DispatchPermit,
     ) -> Response<Body> {
         let (mut parts, body) = req.into_parts();
         let can_have_body = !body.is_end_stream();

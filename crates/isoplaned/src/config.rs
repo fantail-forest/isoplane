@@ -24,7 +24,10 @@ pub struct NodeConfig {
     pub admin: AdminListen,
     #[serde(default)]
     pub apps: Vec<AppConfig>,
-    /// Protected local installation, artifacts and pressure-hibernation storage.
+    /// Maximum distinct applications this node accepts, including live deployments.
+    #[serde(default = "default_max_applications")]
+    pub max_applications: usize,
+    /// Protected local installation and prepared application artifacts.
     #[serde(default = "default_data_dir")]
     pub data_dir: std::path::PathBuf,
     #[serde(default)]
@@ -59,6 +62,10 @@ pub struct NodeConfig {
     /// Required, including `runtimes`, when applications are configured.
     #[serde(default)]
     pub preparation: Option<crate::preparation::PreparationConfig>,
+}
+
+fn default_max_applications() -> usize {
+    10_000
 }
 
 fn default_response_queue_bytes() -> usize {
@@ -245,6 +252,8 @@ pub enum ConfigError {
     Owner,
     #[error("duplicate app name `{0}`")]
     DuplicateApp(String),
+    #[error("{configured} configured applications exceed the host limit of {limit}")]
+    ApplicationCapacity { configured: usize, limit: usize },
     #[error("invalid application routing: {0}")]
     Routing(String),
     #[error("response_queue_bytes must be positive")]
@@ -301,6 +310,12 @@ impl NodeConfig {
     pub fn validate(&self) -> Result<(), ConfigError> {
         if self.owner.trim().is_empty() {
             return Err(ConfigError::Owner);
+        }
+        if self.apps.len() > self.max_applications {
+            return Err(ConfigError::ApplicationCapacity {
+                configured: self.apps.len(),
+                limit: self.max_applications,
+            });
         }
         self.engine.validate()?;
         {
@@ -407,6 +422,27 @@ mod tests {
             Err(ConfigError::Owner)
         );
     }
+    #[test]
+    fn a_host_refuses_more_apps_than_its_deployment_capacity() {
+        let cfg = NodeConfig::from_toml(
+            r#"
+owner = "operator"
+max_applications = 0
+[[apps]]
+hosts = ["api.example"]
+manifest = { name = "app" }
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            cfg.validate(),
+            Err(ConfigError::ApplicationCapacity {
+                configured: 1,
+                limit: 0
+            })
+        );
+    }
+
     #[test]
     fn duplicate_normalized_hosts_fail_before_service_construction() {
         let config = NodeConfig::from_toml(

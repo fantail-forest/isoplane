@@ -17,8 +17,6 @@ pub struct Limits {
     /// Maximum size of an application package: the uncompressed bytes of
     /// every file it holds.
     pub package_bytes: u64,
-    /// Maximum live instances of an application, including held and draining instances.
-    pub instances_per_application: u32,
     /// Maximum guest linear-memory bytes.
     pub instance_memory_max: u64,
     /// Occupied-worker milliseconds across all slices of one dispatch.
@@ -32,7 +30,6 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            instances_per_application: 16,
             #[cfg(feature = "rust-guests")]
             module_bytes_compressed: 50 << 20,
             package_bytes: 50 << 20,
@@ -49,8 +46,6 @@ impl Default for Limits {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ResourceLimitOverrides {
-    /// Maximum live application instances; zero refuses new activations.
-    pub instances_per_application: Option<u32>,
     /// Maximum compressed size of a module that carries its whole application,
     /// admitted for preparation. Left out when unset, so the overrides
     /// serialize the same with and without the feature.
@@ -72,9 +67,6 @@ impl ResourceLimitOverrides {
     pub fn resolve(self) -> Limits {
         let defaults = Limits::default();
         Limits {
-            instances_per_application: self
-                .instances_per_application
-                .unwrap_or(defaults.instances_per_application),
             #[cfg(feature = "rust-guests")]
             module_bytes_compressed: self
                 .module_bytes_compressed

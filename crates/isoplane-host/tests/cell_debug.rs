@@ -114,7 +114,7 @@ async fn a_debug_dispatch_initializes_raw_state_and_is_discarded_after_completio
 }
 
 #[tokio::test]
-async fn an_awaiting_debug_guest_refuses_capture_and_wakes_through_the_cell() {
+async fn an_awaiting_debug_guest_wakes_through_the_cell() {
     let rig = rig(true);
     let receiver = rig
         .cell
@@ -124,14 +124,14 @@ async fn an_awaiting_debug_guest_refuses_capture_and_wakes_through_the_cell() {
             rig.cell.http_record(&rig.module, request()),
         )
         .expect("the debug dispatch must be admitted");
-    let (instance, future) = tokio::time::timeout(Duration::from_secs(30), async {
+    let future = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             if let Some(instance) = rig.cell.resident_ids().first().copied() {
                 if rig.cell.instance_state(instance) == Some(LifecycleTier::Parked) {
                     if let Some(future) =
                         rig.cell.futures().live_guest_future_ids().first().copied()
                     {
-                        break (instance, future);
+                        break future;
                     }
                 }
             }
@@ -140,15 +140,6 @@ async fn an_awaiting_debug_guest_refuses_capture_and_wakes_through_the_cell() {
     })
     .await
     .expect("the debug dispatch never parked on its real host timer");
-    let cell = rig.cell.clone();
-    let capture = tokio::task::spawn_blocking(move || cell.force_hibernate(instance))
-        .await
-        .expect("capture refusal must not panic");
-    assert_eq!(
-        capture.err(),
-        Some(isoplane_host::hibernate_policy::CaptureRefused::NotParked),
-        "even an empty-stack debug await must refuse capture before invoking GC"
-    );
     rig.cell.complete_future(future, ResultRecord::Ok(vec![]));
     let result =
         tokio::task::spawn_blocking(move || receiver.recv_timeout(Duration::from_secs(30)))

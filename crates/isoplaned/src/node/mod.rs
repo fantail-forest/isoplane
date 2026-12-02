@@ -66,7 +66,9 @@ impl Node {
             destinations,
             &trust,
         )?;
-        let routes = Arc::new(LocalRouteTable::new());
+        let routes = Arc::new(LocalRouteTable::with_application_limit(
+            cfg.max_applications,
+        ));
         let metrics = Arc::new(ProxyMetrics::new());
         let proxy = Proxy::new(
             routes.clone(),
@@ -75,7 +77,7 @@ impl Node {
             ingress.requests,
         );
         let admin = Arc::new(crate::execution::CellMetrics::new(cells.clone()));
-        let reclamation = crate::reclamation::Coordinator::new(&cells, cfg.host.hibernate);
+        let reclamation = crate::reclamation::Coordinator::new(&cells, cfg.host.reclamation);
         let node = Arc::new(Self {
             cfg,
             ingress,

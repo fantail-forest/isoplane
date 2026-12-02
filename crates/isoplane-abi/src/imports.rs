@@ -155,6 +155,9 @@ pub const IMPORTS: &[ImportDef] = &[
     ImportDef { buf: BufSpec::None, managed: true, ..imp!("native_io_dispatch", Core, Sig { params: &[I64], results: &[] },
         "sets the logical dispatch for native I/O in this slice; zero restores slice ownership and the instance-work ID charges background work") },
 
+    ImportDef { buf: BufSpec::None, managed: true, ..imp!("worker_handoff", Core, Sig { params: &[], results: &[I32] },
+        "asks the runtime to return to the scheduler at a continuation boundary under contention") },
+
     ImportDef { buf: BufSpec::None, managed: true, ..imp!("dispatch_ready", Core, future(&[I64]),
         "a host future owned by another dispatch in progress on the instance, completed once the current slice \
          ends, so a slice that made that dispatch's work ready can have it run in a slice of its own; 0 when no \

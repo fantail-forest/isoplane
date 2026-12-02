@@ -264,10 +264,6 @@ async fn completing_a_cell_dispatch_preserves_its_body_until_instance_discard() 
             result.status, 200,
             "the guest must complete after receiving headers"
         );
-        assert_eq!(
-            common::capture(&cell, result.instance).await,
-            Err(isoplane_host::hibernate_policy::CaptureRefused::OutboundHttp)
-        );
         assert_eq!(svc.egress.instance_connections(result.instance), 1);
         let module = isoplane_host::Activator::module(&*activator).clone();
         while cell.idle_instances(&module) != Some(1) {
@@ -282,137 +278,6 @@ async fn completing_a_cell_dispatch_preserves_its_body_until_instance_discard() 
         cell.shutdown();
     })
     .await;
-}
-
-#[tokio::test]
-async fn capture_refuses_pending_fetches_retained_bodies_and_inflight_reads() {
-    deadline(async {
-        let mut server = Server::start().await;
-        let svc = services(server.address);
-        let activator = std::sync::Arc::new(isoplane_harness::fakes::FakeActivator::named(
-            isoplane_host::ModuleId::new("outbound-capture", "v1"),
-            isoplane_harness::fakes::FakeBehaviour::program([
-                isoplane_harness::fakes::Step::Fetch {
-                    url: "http://upstream.test/".into(),
-                    times: 1,
-                },
-                isoplane_harness::fakes::Step::Park { imports: vec![] },
-            ]),
-        ));
-        let (cell, response) = common::cell(svc.clone(), activator.clone());
-        let exchange = server
-            .requests
-            .recv()
-            .await
-            .expect("the Cell dispatch must fetch");
-        let instance = cell.resident_ids()[0];
-        assert_eq!(
-            common::capture(&cell, instance).await,
-            Err(isoplane_host::hibernate_policy::CaptureRefused::OutboundHttp),
-            "capture must retain a pending bounded fetch that may return a streaming handle"
-        );
-        exchange
-            .headers
-            .send(())
-            .expect("the pending fetch must remain live after capture refusal");
-        let head = loop {
-            if let Some(isoplane_harness::fakes::Wake {
-                result: isoplane_abi::result::ResultRecord::Ok(bytes),
-                ..
-            }) = activator.wakes().first()
-            {
-                break postcard::from_bytes::<isoplane_abi::result::FetchResponse>(bytes)
-                    .expect("the Cell must deliver response headers");
-            }
-            tokio::task::yield_now().await;
-        };
-        assert_eq!(
-            common::capture(&cell, instance).await,
-            Err(isoplane_host::hibernate_policy::CaptureRefused::OutboundHttp),
-            "capture must refuse a body whose head was already delivered"
-        );
-        let slot = cell
-            .slot(instance)
-            .expect("the parked instance must remain resident");
-        let mut bindings = isoplane_host::bindings::CellBindings::new(slot.ctx.clone());
-        use isoplane_engine::HostBindings;
-        let read = bindings.call_future(isoplane_engine::ImportCall {
-            import: "http_body_read",
-            payload: &[],
-            scalars: [u64::from(head.body_handle), 8, 0],
-        });
-        assert_ne!(
-            read,
-            isoplane_host::futures::INVALID_FUTURE,
-            "the body read must register before capture"
-        );
-        assert_eq!(
-            common::capture(&cell, instance).await,
-            Err(isoplane_host::hibernate_policy::CaptureRefused::OutboundHttp),
-            "a body held inside a pending read must remain visible to capture"
-        );
-        exchange
-            .frames
-            .send(Ok(Frame::data(Bytes::from_static(b"finish"))))
-            .expect("the read must remain live after capture refusal");
-        let result = common::completed(response).await;
-        assert_eq!(
-            result.status, 200,
-            "the dispatch must complete when its read settles"
-        );
-        while slot.state() != isoplane_host::LifecycleTier::Parked {
-            tokio::task::yield_now().await;
-        }
-        assert_eq!(
-            common::capture(&cell, instance).await,
-            Err(isoplane_host::hibernate_policy::CaptureRefused::OutboundHttp),
-            "a partially read body remains instance-owned after request completion"
-        );
-        let module = isoplane_host::Activator::module(&*activator).clone();
-        while cell.idle_instances(&module) != Some(1) {
-            tokio::task::yield_now().await;
-        }
-        common::register(&cell, activator);
-        assert_eq!(
-            svc.egress.instance_connections(instance),
-            0,
-            "discarding the instance with its replaced registration must release admission"
-        );
-        cell.shutdown();
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn a_gc_hint_cannot_hide_a_new_fetch_from_capture() {
-    deadline(async {
-        let mut server = Server::start().await;
-        let svc = services(server.address);
-        let payload = postcard::to_allocvec(&isoplane_abi::calls::FetchRequest { method: "GET".into(), url: "http://upstream.test/".into(), headers: vec![], body: vec![] }).expect("the GC fetch request must encode");
-        let data = isoplane_test_support::wat_bytes(&payload);
-        let wasm = wat::parse_str(format!(r#"(module
-            (import "isoplane" "clock_deadline_in" (func $timer (param i64) (result i64)))
-            (import "isoplane" "http_fetch" (func $fetch (param i32 i32) (result i64)))
-            (memory (export "memory") 2 2)
-            (data (i32.const 1024) "{data}")
-            (func (export "isoplane_alloc") (param i32 i32) (result i32) (i32.const 4096))
-            (func (export "isoplane_handle") (param i32 i32) (result i64) (drop (call $timer (i64.const 600000))) (i64.const 1))
-            (func (export "isoplane_wake") (param i64 i32 i32) (result i64) (i64.const 0))
-            (func (export "isoplane_gc_hint") (param i32) (drop (call $fetch (i32.const 1024) (i32.const {})))))"#, payload.len())).expect("the GC fixture must compile");
-        let engine = std::sync::Arc::new(isoplane_engine::IsoplaneEngine::new(isoplane_engine::EngineConfig { max_instances: 4, max_memory_bytes: 2 << 20, guard_size_bytes: 64 << 20, ..Default::default() }).expect("the real engine must start"));
-        let activator = engine.load_template(&wasm).map(|template| isoplane_host::activator::EngineActivator::new(engine, template, isoplane_host::ModuleId::new("gc-fetch", "v1"))).expect("the GC fixture must load");
-        let (cell, _response) = common::cell(svc, std::sync::Arc::new(activator));
-        let instance = loop {
-            if let Some(instance) = cell.resident_ids().first().copied() {
-                if cell.instance_state(instance) == Some(isoplane_host::LifecycleTier::Parked) { break instance; }
-            }
-            tokio::task::yield_now().await;
-        };
-        assert_eq!(common::capture(&cell, instance).await, Err(isoplane_host::hibernate_policy::CaptureRefused::OutboundHttp), "capture must check outbound ownership after the guest's GC hint can start work");
-        let exchange = server.requests.recv().await.expect("the GC hint must issue a real HTTP request");
-        drop(exchange);
-        cell.shutdown();
-    }).await;
 }
 
 #[tokio::test]
@@ -446,11 +311,7 @@ async fn a_discarded_slot_releases_its_body_while_its_context_remains_reachable(
             tokio::task::yield_now().await;
         }
         let instance = cell.resident_ids()[0];
-        assert_eq!(
-            common::capture(&cell, instance).await,
-            Err(isoplane_host::hibernate_policy::CaptureRefused::OutboundHttp),
-            "the body must be live before the discard"
-        );
+        assert_eq!(svc.egress.instance_connections(instance), 1);
         let slot = cell
             .slot(instance)
             .expect("the body owner must be resident");

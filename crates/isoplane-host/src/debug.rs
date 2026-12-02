@@ -7,7 +7,7 @@ use isoplane_abi::native_io::{Error, Request, Response};
 use isoplane_abi::result::ResultRecord;
 use isoplane_engine::{
     Completion, DispatchOutcome, HostBindings, ImportCall, Instance, InstanceImage, InstanceOps,
-    IsoplaneEngine, MemoryImage, ModuleHash, OccupancyBudget, OccupancyMeasurement,
+    IsoplaneEngine, OccupancyBudget, OccupancyMeasurement,
 };
 
 use crate::{Activator, EngineActivator, ModuleId};
@@ -59,20 +59,8 @@ impl Activator for DebugActivator {
     fn module(&self) -> &ModuleId {
         self.engine.module()
     }
-    fn module_hash(&self) -> ModuleHash {
-        self.engine.module_hash()
-    }
-    fn abi_rev(&self) -> u32 {
-        self.engine.abi_rev()
-    }
-    fn template_image(&self) -> Arc<MemoryImage> {
-        self.engine.template_image()
-    }
     fn warm_page_cache(&self) -> anyhow::Result<()> {
         self.engine.warm_page_cache()
-    }
-    fn snapshot_size_bound(&self, max_memory_bytes: u64) -> anyhow::Result<u64> {
-        self.engine.snapshot_size_bound(max_memory_bytes)
     }
     fn activate(
         &self,

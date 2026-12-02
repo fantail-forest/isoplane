@@ -18,6 +18,12 @@ pub(super) struct Client {
 }
 
 async fn start() -> (common::Rig, TcpListener) {
+    start_with_config(|_| {}).await
+}
+
+async fn start_with_config(
+    configure: impl FnOnce(&mut isoplaned::config::NodeConfig),
+) -> (common::Rig, TcpListener) {
     let gate = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("the test must own its release endpoint");
@@ -26,6 +32,7 @@ async fn start() -> (common::Rig, TcpListener) {
         common::preparation::Guest::from("isoplane_guest_aspnet"),
         Some(Arc::new(crate::owned_endpoint::OwnedEndpoint(endpoint))),
         |cfg| {
+            configure(cfg);
             cfg.engine.max_instances = 2;
             cfg.host.requests_per_instance = std::num::NonZeroU16::MIN;
             cfg.response_queue_bytes = 1;
@@ -151,9 +158,28 @@ async fn dropping_a_streaming_client_releases_guest_io_and_dispatch_futures() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_parked_application_queues_within_its_budget_after_routing() {
-    let (rig, gate) = start().await;
+    let (rig, gate) = start_with_config(|cfg| {
+        let mut peer = cfg.apps[0].clone();
+        peer.manifest.name = "peer".into();
+        peer.hosts = vec!["peer.example".into()];
+        cfg.apps.push(peer);
+    })
+    .await;
+    use common::preparation::LocalDeployment;
+    rig.node
+        .deploy_locally(
+            "peer",
+            "v1",
+            "acme",
+            common::manifest("peer"),
+            common::preparation::Guest::from("isoplane_guest_aspnet"),
+        )
+        .await
+        .expect("deploy dormant peer");
     tokio::time::timeout(Duration::from_secs(30), async {
         let mut client = first_chunk(rig.proxy, &gate).await;
+        let (mut peer, _) = gate.accept().await.expect("first stream parked");
+        let _second_client = first_chunk(rig.proxy, &gate).await;
         let probe = || common::get(rig.proxy, "quotes.isoplane.dev", "/");
         let mut first = Box::pin(probe());
         let mut second = Box::pin(probe());
@@ -166,7 +192,6 @@ async fn a_parked_application_queues_within_its_budget_after_routing() {
             common::get(rig.proxy, "unrouted.invalid", "/").await.status,
             StatusCode::NOT_FOUND
         );
-        let (mut peer, _) = gate.accept().await.expect("the guest must await the gate");
         peer.write_all(&[1]).await.expect("release response");
         client
             .response
@@ -175,6 +200,20 @@ async fn a_parked_application_queues_within_its_budget_after_routing() {
             .await
             .expect("response completion");
         assert_eq!(queued.await.status, StatusCode::OK);
+        let cell = &rig.node.execution.cells()[0];
+        while !cell
+            .reclamation_candidates()
+            .iter()
+            .any(|candidate| candidate.kind == isoplane_host::cell::ReclaimKind::Idle)
+        {
+            tokio::task::yield_now().await;
+        }
+        let peer_response = common::get(rig.proxy, "peer.example", "/").await;
+        assert_eq!(
+            peer_response.status,
+            StatusCode::OK,
+            "the dormant peer must be able to activate after the warm handler finishes"
+        );
     })
     .await
     .expect("stream admission must settle after release");
@@ -182,7 +221,7 @@ async fn a_parked_application_queues_within_its_budget_after_routing() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_open_http_response_cannot_be_captured_while_waiting_on_guest_io() {
+async fn an_open_http_response_is_ineligible_for_eviction_while_waiting_on_guest_io() {
     let (rig, gate) = start().await;
     tokio::time::timeout(Duration::from_secs(30), async {
         let mut client = first_chunk(rig.proxy, &gate).await;
@@ -192,26 +231,24 @@ async fn an_open_http_response_cannot_be_captured_while_waiting_on_guest_io() {
             .resident_ids()
             .first()
             .expect("the streaming guest must remain resident");
-        let result = tokio::task::spawn_blocking(move || cell.force_hibernate(instance))
-            .await
-            .expect("capture attempt must return");
-        assert!(
-            matches!(
-                result,
-                Err(isoplane_host::hibernate_policy::CaptureRefused::OpenResponse)
-            ),
-            "an open HTTP transport must explicitly veto capture"
-        );
+        let slot = cell.slot(instance).expect("streaming slot");
+        while slot.state() != LifecycleTier::Parked || slot.parks() == 0 {
+            tokio::task::yield_now().await;
+        }
+        assert!(cell
+            .reclamation_candidates()
+            .iter()
+            .all(|candidate| candidate.instance != instance));
         peer.write_all(&[1]).await.expect("release response");
         client
             .response
             .body_mut()
             .collect()
             .await
-            .expect("a refused capture must leave the stream usable");
+            .expect("the protected stream must remain usable");
     })
     .await
-    .expect("capture refusal must not interrupt response progress");
+    .expect("the protected stream must make progress");
     rig.shutdown().await;
 }
 

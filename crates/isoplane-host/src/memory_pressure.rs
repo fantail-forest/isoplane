@@ -64,3 +64,46 @@ impl MemoryPressureSource for SystemMemoryPressure {
         }
     }
 }
+
+/// Available-memory thresholds for starting and stopping host reclamation.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ReclamationConfig {
+    /// Begin reclaiming handlers below this percentage of available memory.
+    pub reclaim_below_percent: u8,
+    /// Stop reclaiming when available memory reaches this percentage.
+    pub recover_above_percent: u8,
+}
+
+impl Default for ReclamationConfig {
+    fn default() -> Self {
+        Self {
+            reclaim_below_percent: 10,
+            recover_above_percent: 15,
+        }
+    }
+}
+
+impl ReclamationConfig {
+    /// Rejects invalid hysteresis thresholds before a cell begins serving.
+    pub fn validate(&self) -> crate::Result<()> {
+        anyhow::ensure!(
+            self.reclaim_below_percent < self.recover_above_percent
+                && self.recover_above_percent <= 100,
+            "memory reclamation requires reclaim_below_percent < recover_above_percent <= 100"
+        );
+        Ok(())
+    }
+
+    /// Whether this sample calls for reclaiming, including recovery hysteresis.
+    pub fn pressure_requested(&self, sample: MemorySample, reclaiming: bool) -> bool {
+        let threshold = if reclaiming {
+            self.recover_above_percent
+        } else {
+            self.reclaim_below_percent
+        };
+        sample.total.0 == 0
+            || u128::from(sample.available.0) * 100
+                < u128::from(sample.total.0) * u128::from(threshold)
+    }
+}

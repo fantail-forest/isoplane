@@ -1,32 +1,6 @@
 use super::*;
 
 impl Cell {
-    /// The books for a guest that trapped or was killed inside the pre-capture
-    /// gc hint, on the sweeper's thread with no dispatch to answer. No overage
-    /// is claimed: the hint runs on a cap, not a budget the tenant bought.
-    pub(super) fn record_offpath_kill(
-        &self,
-        slot: &Arc<Slot>,
-        entry: &Arc<ModuleEntry>,
-        completion: Completion,
-    ) {
-        if completion != Completion::BudgetKill {
-            self.metrics.traps.fetch_add(1, Ordering::Relaxed);
-        }
-        #[cfg(any(test, feature = "test-util"))]
-        if completion == Completion::BudgetKill {
-            entry
-                .meters
-                .record_grace_end(isoplane_engine::GraceEnd::Killed, 0);
-            self.metrics.budget_kills.fetch_add(1, Ordering::Relaxed);
-        }
-        self.forget(slot);
-        tracing::warn!(
-            tenant = %entry.tenant, instance = %slot.id, ?completion,
-            "the guest was killed in its pre-capture gc hint; the instance is discarded"
-        );
-    }
-
     /// Counts and reports a lifecycle transition a slot refused.
     pub(super) fn note_refused_transition(&self, tenant: &str, refused: TransitionError) {
         self.metrics

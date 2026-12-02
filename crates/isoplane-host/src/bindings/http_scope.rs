@@ -322,7 +322,7 @@ mod tests {
         );
         assert!(
             scope.is_active(),
-            "an in-flight read must remain visible to capture"
+            "an in-flight read keeps the response active"
         );
         scope.close();
         assert!(
@@ -340,7 +340,7 @@ mod tests {
         );
         assert!(
             !scope.is_active(),
-            "late reads must not recreate capture-visible work"
+            "late reads must leave the response closed"
         );
     }
 }

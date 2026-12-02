@@ -152,19 +152,15 @@ async fn an_actual_http_guest_completion_crosses_the_otlp_boundary() {
             .iter()
             .find(|cell| !cell.resident_ids().is_empty())
             .expect("resident HTTP instance");
-        let instance = cell.resident_ids()[0];
-        cell.force_hibernate(instance)
-            .expect("capture idle HTTP instance");
-        assert_eq!(
-            cell.instance_state(instance),
-            Some(isoplane_host::LifecycleTier::Hibernated),
-            "the trace must come from an actual hibernated instance"
-        );
-        cell.force_wake(instance).expect("restore HTTP instance");
-        assert_eq!(
-            cell.instance_state(instance),
-            Some(isoplane_host::LifecycleTier::Parked),
-            "the trace must come from an actual restored instance"
+        assert!(
+            isoplane_test_support::wait_for(
+                || cell
+                    .reclamation_candidates()
+                    .into_iter()
+                    .any(|candidate| cell.reclaim_candidate(candidate)),
+                std::time::Duration::from_secs(10),
+            ),
+            "completed HTTP handler must become eligible for eviction"
         );
         node.shutdown();
         drop(node);
@@ -182,7 +178,7 @@ async fn an_actual_http_guest_completion_crosses_the_otlp_boundary() {
         .flat_map(|resource| &resource.scope_logs)
         .flat_map(|scope| scope.log_records.iter().cloned())
         .collect();
-    while records.len() < 3 {
+    while records.len() < 2 {
         let payload = collector.receive().await;
         records.extend(
             payload
@@ -208,10 +204,8 @@ async fn an_actual_http_guest_completion_crosses_the_otlp_boundary() {
         })
         .expect("dispatch completion exported");
     let attributes = &completion.attributes;
-    for (previous, current, cause) in [
-        ("parked", "hibernated", "capture"),
-        ("hibernated", "parked", "restore"),
-    ] {
+    {
+        let (previous, current, cause) = ("parked", "discarded", "memory_pressure");
         let transitions: Vec<_> = records
             .iter()
             .filter(|record| {
@@ -328,7 +322,11 @@ async fn an_actual_http_guest_completion_crosses_the_otlp_boundary() {
         .expect("actual request must produce a dispatch trace");
     let wake = spans
         .iter()
-        .find(|span| span.name == "wake_queue")
+        .find(|span| {
+            span.name == "wake_queue"
+                && field(&span.attributes, "dispatch_id")
+                    == field(&dispatch.attributes, "dispatch_id")
+        })
         .expect("an actual timer completion must expose wake queue residency");
     let waiting = spans
         .iter()
@@ -375,29 +373,6 @@ async fn an_actual_http_guest_completion_crosses_the_otlp_boundary() {
                 && span.trace_id == activation.trace_id
                 && span.parent_span_id == activation.span_id),
             "actual {stage} must nest under the request's activation"
-        );
-    }
-    for operation in ["capture", "restore"] {
-        let span = spans
-            .iter()
-            .find(|span| span.name == operation)
-            .expect("idle lifecycle operation must remain observable without a live dispatch");
-        assert_eq!(
-            field(&span.attributes, "app"),
-            &Value::StringValue("quotes".into()),
-            "idle lifecycle work must retain application ownership"
-        );
-    }
-    for stage in [
-        "delta_diff",
-        "delta_write",
-        "delta_store_load",
-        "restore_activate",
-        "delta_apply",
-    ] {
-        assert!(
-            spans.iter().any(|span| span.name == stage),
-            "real lifecycle must expose {stage}"
         );
     }
     for stage in ["dispatch_queue", "acquire", "guest_slice"] {
