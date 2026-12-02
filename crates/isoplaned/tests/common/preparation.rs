@@ -187,6 +187,7 @@ pub fn network(tenant: &str, manifest: &AppManifest) -> isoplane_prepare::Initia
         tenant: tenant.to_owned(),
         allowlist: manifest.bindings.fetch_allowlist.clone(),
         destinations: isoplane_prepare::InitializationDestinations::Public {
+            baseline: Default::default(),
             exceptions: Vec::new(),
         },
         limits: Default::default(),

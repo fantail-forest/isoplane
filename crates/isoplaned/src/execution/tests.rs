@@ -1,7 +1,12 @@
 #[test]
 fn preparation_uses_the_application_owner_and_execution_network_budgets() {
-    let mut config = crate::config::NodeConfig::from_toml(r#"owner = "test-owner""#)
-        .expect("a configuration naming only its owner");
+    let mut config = crate::config::NodeConfig::from_toml(
+        r#"owner = "test-owner"
+[egress]
+deny_ranges = ["8.8.8.0/24"]
+nat64_prefix = "64:ff9b::/96""#,
+    )
+    .expect("operator egress configuration");
     config.network.instance_pending_connections = 1;
     config.network.instance_open_connections = 2;
     config.host.guest_resources.native_handles = 7;
@@ -10,15 +15,9 @@ fn preparation_uses_the_application_owner_and_execution_network_budgets() {
             "name='app'\n[bindings]\nfetch_allowlist=['db.example:5432']\n[resource_limits]\npending_futures_per_dispatch=2",
         ).expect("application policy");
     let endpoint = "127.0.0.1:5432".parse().expect("local database endpoint");
-    let policy = super::initialization_network(
-        "owner",
-        &manifest,
-        vec![endpoint],
-        config.network,
-        &config.host,
-    );
+    let policy = super::initialization_network(&config, &manifest, vec![endpoint]);
     assert_eq!(
-        policy.tenant, "owner",
+        policy.tenant, "test-owner",
         "initialization must retain the established owner"
     );
     assert_eq!(
@@ -28,6 +27,7 @@ fn preparation_uses_the_application_owner_and_execution_network_budgets() {
     assert_eq!(
         policy.destinations,
         isoplane_prepare::InitializationDestinations::Public {
+            baseline: config.egress.clone(),
             exceptions: vec![endpoint]
         },
         "the explicit local database allowance must reach preparation"
@@ -131,13 +131,7 @@ impl super::NodeCells {
         let provider = isoplane_prepare::LocalPreparation::with_cache(std::sync::Arc::new(cache))?;
         let cancellation = tokio_util::sync::CancellationToken::new();
         let context = crate::deploy::PreparationContext {
-            network: super::initialization_network(
-                &config.owner,
-                manifest,
-                Vec::new(),
-                config.network,
-                &config.host,
-            ),
+            network: super::initialization_network(config, manifest, Vec::new()),
             runtime_configuration: Default::default(),
             application_files: Default::default(),
             engine: &self.engine,

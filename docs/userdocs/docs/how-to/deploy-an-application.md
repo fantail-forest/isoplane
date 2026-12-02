@@ -178,6 +178,24 @@ Private and internal network destinations are blocked by default. Use
 database. These exceptions apply during preparation and execution, and changes
 require redeployment along with configuration changes.
 
+The node's public egress policy admits global unicast destinations and blocks
+transition networks and Azure WireServer by default. Add an `[egress]` table to
+`host.toml` to exclude network-specific internal services. On a NAT64 network,
+set the actual translation prefix to allow public IPv4 destinations through it.
+Include any other locally routed translation prefixes in `deny_ranges`.
+
+```toml
+[egress]
+# Optional IPv4 or IPv6 CIDRs outside public egress. Defaults to an empty list.
+# deny_ranges = ["192.0.2.0/24"]
+# Optional RFC 6052 translator. Set this only to the prefix routed to your gateway.
+# nat64_prefix = "64:ff9b::/96"
+```
+
+These rules check the presented address and any IPv4 destination it represents.
+Exact application endpoint exceptions still apply. Restart the node to load edits
+to its public egress policy and use the same configuration for deployment.
+
 Preparation captures these settings in an owner-only file bound to the exact
 application, version and prepared artifact. Settings encryption belongs to the
 operator's settings store; the host does not provide it. Editing the source file does not change a running application or a

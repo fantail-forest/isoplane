@@ -2,16 +2,18 @@ mod additional_destinations;
 mod attempts;
 mod connection;
 mod dns;
+mod public_destinations;
 mod quota;
 pub use additional_destinations::AdditionalDestinations;
 pub use connection::{ConnectionError, ConnectionFactory, ConnectionOwner, LocalConnections};
 pub use dns::{DnsError, Resolver, SystemResolver};
+pub use public_destinations::PublicDestinations;
 pub use quota::{
     ConnectionCeilings, ConnectionLimit, ConnectionLimitProblem, ConnectionLimits,
     ConnectionLimitsError,
 };
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use tracing::Instrument;
@@ -35,20 +37,7 @@ pub trait DestinationPolicy: Send + Sync + 'static {
 
     /// Authorize a DNS answer before the guest chooses a destination port.
     fn authorize_resolution(&self, address: IpAddr) -> Result<(), DenyReason> {
-        PublicDestinations.authorize(SocketAddr::new(address, 0))
-    }
-}
-
-/// The production policy: guests cannot reach private or internal destinations.
-pub struct PublicDestinations;
-
-impl DestinationPolicy for PublicDestinations {
-    fn authorize(&self, address: SocketAddr) -> Result<(), DenyReason> {
-        if is_forbidden(address.ip()) {
-            Err(DenyReason::PrivateAddress(address.ip()))
-        } else {
-            Ok(())
-        }
+        self.authorize(SocketAddr::new(address, 0))
     }
 }
 
@@ -110,7 +99,7 @@ impl std::fmt::Display for DenyReason {
             #[cfg(feature = "rust-guests")]
             DenyReason::Malformed(s) => write!(f, "malformed url: {s}"),
             DenyReason::PrivateAddress(ip) => {
-                write!(f, "target {ip} is private/link-local; denied by default")
+                write!(f, "target {ip} is denied by the node egress policy")
             }
             DenyReason::NotAllowlisted(h) => {
                 write!(f, "host `{h}` is not on the app's fetch allowlist")
@@ -126,58 +115,6 @@ impl std::fmt::Display for DenyReason {
             ),
         }
     }
-}
-
-/// Every range the platform refuses to dial.
-pub fn is_forbidden(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            v4.is_private()
-                || v4.is_loopback()
-                || v4.is_link_local()
-                || v4.is_broadcast()
-                || v4.is_documentation()
-                || v4.is_unspecified()
-                || v4.is_multicast()
-                || is_shared_cgnat(v4)
-                || is_benchmark(v4)
-                || v4.octets()[0] == 0
-                || v4.octets()[0] >= 240
-        }
-        IpAddr::V6(v6) => {
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || is_unique_local(v6)
-                || is_v6_link_local(v6)
-                // Judged as the v4 address it carries, or ::ffff:127.0.0.1
-                // walks straight in.
-                || v6.to_ipv4_mapped().map(|v| is_forbidden(IpAddr::V4(v))).unwrap_or(false)
-                || v6.to_ipv4().map(|v| is_forbidden(IpAddr::V4(v))).unwrap_or(false)
-        }
-    }
-}
-
-/// 100.64/10, carrier NAT.
-fn is_shared_cgnat(v4: Ipv4Addr) -> bool {
-    let o = v4.octets();
-    o[0] == 100 && (64..128).contains(&o[1])
-}
-
-/// 198.18/15.
-fn is_benchmark(v4: Ipv4Addr) -> bool {
-    let o = v4.octets();
-    o[0] == 198 && (o[1] == 18 || o[1] == 19)
-}
-
-/// fc00::/7.
-fn is_unique_local(v6: Ipv6Addr) -> bool {
-    (v6.segments()[0] & 0xfe00) == 0xfc00
-}
-
-/// fe80::/10.
-fn is_v6_link_local(v6: Ipv6Addr) -> bool {
-    (v6.segments()[0] & 0xffc0) == 0xfe80
 }
 
 /// Parses an HTTP(S) fetch URL, refusing credentials in its authority.
@@ -367,7 +304,7 @@ impl HostEgressPolicy {
         Self {
             connections_factory: Arc::new(LocalConnections),
             resolver,
-            destinations: Arc::new(PublicDestinations),
+            destinations: Arc::new(PublicDestinations::default()),
             open: quota::OpenConnections::new(limits),
             pending: Arc::new(attempts::PendingConnections::new(
                 limits.ceilings().in_progress,
@@ -439,7 +376,7 @@ impl HostEgressPolicy {
 mod tests {
     use super::*;
     use parking_lot::Mutex;
-    use std::net::Ipv4Addr;
+    use std::net::{Ipv4Addr, Ipv6Addr};
     use std::sync::atomic::{AtomicU64, Ordering};
 
     /// Answers differently on each call, the shape of a DNS rebinding attack.
@@ -546,6 +483,46 @@ mod tests {
             1,
             "an allowed name must reach DNS exactly once"
         );
+    }
+
+    #[tokio::test]
+    async fn public_egress_refuses_transition_and_special_use_destinations_before_dialing() {
+        struct UnexpectedDial;
+        #[async_trait::async_trait]
+        impl ConnectionFactory for UnexpectedDial {
+            async fn connect(
+                &self,
+                _: &ConnectionOwner,
+                destination: SocketAddr,
+            ) -> std::io::Result<tokio::net::TcpStream> {
+                panic!("denied destination reached the dialer: {destination}")
+            }
+        }
+        let owner = ConnectionOwner::new("tenant".into(), crate::InstanceId(1)).unwrap();
+        for ip in [
+            "64:ff9b::1",
+            "64:ff9b:1::1",
+            "2002::1",
+            "2001::1",
+            "192.0.0.8",
+            "192.88.99.2",
+            "168.63.129.16",
+            "3fff::1",
+        ] {
+            let ip: IpAddr = ip.parse().unwrap();
+            let peer = SocketAddr::new(ip, 443);
+            let policy = policy(Fixed(vec![peer])).with_connections(Arc::new(UnexpectedDial));
+            assert!(
+                matches!(policy.resolve_name("service.example", Reach::default()).await,
+                Err(EgressError::Denied(DenyReason::PrivateAddress(address))) if address == ip),
+                "{peer}"
+            );
+            assert!(
+                matches!(policy.connect(&owner, peer).await,
+                Err(ConnectionError::Denied(DenyReason::PrivateAddress(address))) if address == ip),
+                "{peer}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -733,7 +710,9 @@ mod tests {
 
     #[test]
     fn numeric_allowlists_match_only_the_same_ipv4_or_mapped_address() {
-        let policy = policy(Fixed(vec![]));
+        let destinations: PublicDestinations =
+            serde_json::from_str(r#"{"nat64_prefix":"64:ff9b::/96"}"#).unwrap();
+        let policy = policy(Fixed(vec![])).with_destinations(Arc::new(destinations));
         for (allowed, destination) in [
             ("93.184.216.34", "::ffff:93.184.216.34"),
             ("::ffff:93.184.216.34", "93.184.216.34"),
