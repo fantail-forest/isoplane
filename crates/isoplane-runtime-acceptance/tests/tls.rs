@@ -92,6 +92,80 @@ async fn observed(events: &mut UnboundedReceiver<PeerEvent>) -> PeerEvent {
         .expect("the peer outlives the test")
 }
 
+async fn session_resumed(events: &mut UnboundedReceiver<PeerEvent>) -> bool {
+    loop {
+        if let PeerEvent::Handshake { resumed, .. } = observed(events).await {
+            return resumed;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_instance_starts_its_own_tls_session_cache() {
+    use isoplane_harness::preparation::shared_runtime;
+    use isoplane_prepare::{InitializationDestinations, InitializationNetwork};
+    use rustls::version;
+
+    for version in [&version::TLS12, &version::TLS13] {
+        let (peer, mut events) = TlsPeer::new(Certificate::Leaf, Behaviour::Echo)
+            .with_protocol_version(version)
+            .start()
+            .await;
+        let files = isoplane_fixtures::managed_probe("guest_runtime_acceptance")
+            .into_iter()
+            .map(|file| isoplane_engine::PlatformFile {
+                path: file.path,
+                bytes: file.bytes.into(),
+                modified_ns: 0,
+            })
+            .collect();
+        let host = isoplane_host::CellConfig::default();
+        let mut request = shared_runtime::request(
+            PlatformFiles::new(files).expect("valid application files"),
+            PlatformFiles::default(),
+        );
+        request.initialization.network = Some(InitializationNetwork {
+            tenant: "tls-session-test".into(),
+            allowlist: None,
+            destinations: InitializationDestinations::Public {
+                baseline: Default::default(),
+                exceptions: vec![peer],
+            },
+            limits: Default::default(),
+            native_handles: host.guest_resources.native_handles,
+            open_connections: isoplane_abi::config::Limits::default().instance_open_connections,
+            pending_futures: isoplane_abi::config::Limits::default().pending_futures_per_dispatch,
+            buffered_bytes: host.buffered_future_bytes,
+        });
+        request.initialization.runtime_config =
+            serde_json::to_vec(&serde_json::json!({"TlsWarmupPort": peer.port().to_string()}))
+                .unwrap();
+        let application =
+            shared_runtime::prepare(&request).expect("the guest closes its warmup connections");
+        for _ in 0..2 {
+            assert!(
+                !session_resumed(&mut events).await,
+                "preparation cannot retain a TLS session"
+            );
+        }
+
+        for _ in 0..2 {
+            // Preparation uses the wall clock. A jump forward could expire a shared ticket.
+            let reactor = reactor_at(vec![peer], isoplane_host::now_ms());
+            let mut guest = ReturnedGuest::application(&application, &reactor);
+            let route = format!("/tls/echo/{}/{}/01", peer.ip(), peer.port());
+            for expected_resumed in [false, true] {
+                assert_eq!(guest.answer(&reactor, &route, 32).await, "01");
+                assert_eq!(
+                    session_resumed(&mut events).await,
+                    expected_resumed,
+                    "only an instance's own session may resume"
+                );
+            }
+        }
+    }
+}
+
 in_mono_runtime! {
     #[tokio::test]
     async fn a_handshake_parks_on_socket_readiness_and_authenticates_the_peer(runtime: GuestRuntime) {
@@ -1141,12 +1215,12 @@ in_mono_runtime! {
             "the negotiated protocol must be the one both offered; logs: {:?}",
             reactor.context.logs()
         );
-        assert_eq!(
-            observed(&mut events).await,
-            PeerEvent::Handshake {
-                alpn: Some(b"isoplane-acceptance".to_vec()),
-                client_certificate: None
-            },
+        assert!(
+            matches!(
+                observed(&mut events).await,
+                PeerEvent::Handshake { alpn: Some(protocol), client_certificate: None, .. }
+                    if protocol == b"isoplane-acceptance"
+            ),
             "the peer must agree on the protocol"
         );
     }

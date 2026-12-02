@@ -12,12 +12,9 @@ fn request(instance: &mut Instance, recorder: &Recorder, path: &str) -> Vec<u8> 
         .answer(instance, recorder)
 }
 
-/// Two activations of one template: the capture is taken after
-/// pre-initialisation and before any dispatch, as the template is, so the
-/// generator the probe seeded at boot is in both copies.
-fn cloned_instances(runtime: GuestRuntime) -> Vec<(Instance, Recorder)> {
-    let fixture = activation(runtime);
-    let (mut original, recorder) = fixture.activate_with_entropy(0x21);
+/// Returns the probe after initialization and before it receives its first dispatch.
+fn prepared_activation(runtime: GuestRuntime) -> Instance {
+    let (mut original, recorder) = activation(runtime).activate_with_entropy(0x21);
     *recorder.runtime_configuration.lock() = Some(br#"{"probe":"captured"}"#.to_vec());
     let initialized = original.run_initialize(budget());
     assert_eq!(
@@ -29,21 +26,28 @@ fn cloned_instances(runtime: GuestRuntime) -> Vec<(Instance, Recorder)> {
         !recorder.entropy_draws.lock().is_empty(),
         "the probe must seed its generator during pre-initialisation, so the template holds it"
     );
-    clone_twice(fixture, original)
+    original
 }
 
-/// Two activations of the ASP.NET fixture's template, captured after the
-/// warm-up requests its initialization makes.
-fn cloned_aspnet_instances(runtime: GuestRuntime) -> Vec<(Instance, Recorder)> {
-    let fixture = fixture("isoplane_guest_aspnet", runtime);
-    let (mut original, _) = fixture.activate_with_entropy(0x21);
+fn cloned_instance(runtime: GuestRuntime) -> (Instance, Recorder) {
+    activation(runtime).restore_from(prepared_activation(runtime), 0x31)
+}
+
+fn cloned_instances(runtime: GuestRuntime) -> Vec<(Instance, Recorder)> {
+    clone_twice(activation(runtime), prepared_activation(runtime))
+}
+
+/// Initializes the ASP.NET fixture through its warmup requests before capture.
+fn initialized_aspnet(fixture: &Fixture, settings: Option<Vec<u8>>) -> Instance {
+    let (mut original, recorder) = fixture.activate_with_entropy(0x21);
+    *recorder.runtime_configuration.lock() = settings;
     let initialized = original.run_initialize(budget());
     assert_eq!(
         initialized.completion,
         Completion::Done,
         "the ASP.NET fixture must initialize"
     );
-    clone_twice(fixture, original)
+    original
 }
 
 fn clone_twice(fixture: &Fixture, mut original: Instance) -> Vec<(Instance, Recorder)> {
@@ -65,10 +69,14 @@ fn clone_twice(fixture: &Fixture, mut original: Instance) -> Vec<(Instance, Reco
         .collect()
 }
 
-/// The identifier ASP.NET gave a request, which the fixture echoes in a
-/// header. The host acknowledges each write of an ASP.NET response.
-fn request_identifier(instance: &mut Instance, recorder: &Recorder) -> String {
-    let mut outcome = Request::get("/request-id").dispatch(instance);
+/// Reads a fixture response header, acknowledging each write of the ASP.NET response.
+fn response_header(
+    instance: &mut Instance,
+    recorder: &Recorder,
+    path: &str,
+    header: &str,
+) -> String {
+    let mut outcome = Request::get(path).dispatch(instance);
     for _ in 0..8 {
         if outcome.completion != Completion::Parked {
             break;
@@ -81,19 +89,19 @@ fn request_identifier(instance: &mut Instance, recorder: &Recorder) -> String {
     assert_eq!(
         outcome.completion,
         Completion::Done,
-        "the ASP.NET fixture must answer /request-id: {outcome:?}"
+        "the ASP.NET fixture must answer {path}: {outcome:?}"
     );
     let response = recorder
         .responses
         .lock()
         .pop()
-        .expect("the ASP.NET fixture must respond to /request-id");
+        .expect("the ASP.NET fixture must respond");
     response
         .headers
         .into_iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case("x-request-id"))
+        .find(|(name, _)| name.eq_ignore_ascii_case(header))
         .map(|(_, value)| value)
-        .expect("the fixture must echo the request identifier")
+        .expect("the fixture must set the requested header")
 }
 
 /// One draw from each of two activations of one template.
@@ -112,7 +120,31 @@ fn assert_activations_draw_apart(runtime: GuestRuntime, path: &str, generator: &
     );
 }
 
+fn guid_bytes(draw: &[u8]) -> Option<[u8; 16]> {
+    let mut bytes = <[u8; 16]>::try_from(draw).ok()?;
+    // Guid.ToByteArray uses little-endian order for the version field.
+    bytes[7] = (bytes[7] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Some(bytes)
+}
+
 in_mono_runtime! {
+    fn each_clone_draws_its_guids_from_its_own_host(runtime: GuestRuntime) {
+        let mut identifiers = std::collections::BTreeSet::new();
+        for (mut instance, recorder) in cloned_instances(runtime) {
+            for _ in 0..2 {
+                let before = recorder.entropy_draws.lock().len();
+                let guid = request(&mut instance, &recorder, "/guid");
+                let draws = recorder.entropy_draws.lock();
+                assert!(
+                    draws[before..].iter().filter_map(|draw| guid_bytes(draw)).any(|bytes| bytes == guid.as_slice()),
+                    "Guid.NewGuid must use a fresh 16-byte draw from this instance's host"
+                );
+                assert!(identifiers.insert(guid), "GUIDs must be distinct across requests and clones");
+            }
+        }
+    }
+
     fn the_runtimes_shared_generator_is_reseeded_in_each_activation(runtime: GuestRuntime) {
         assert_activations_draw_apart(runtime, "/shared-draw", "Random.Shared");
     }
@@ -127,14 +159,24 @@ in_mono_runtime! {
     }
 
     fn aspnet_request_identifiers_differ_between_activations(runtime: GuestRuntime) {
-        let identifiers: Vec<_> = cloned_aspnet_instances(runtime)
+        let fixture = fixture("isoplane_guest_aspnet", runtime);
+        let original = initialized_aspnet(fixture, None);
+        let identifiers: Vec<_> = clone_twice(fixture, original)
             .into_iter()
-            .map(|(mut instance, recorder)| request_identifier(&mut instance, &recorder))
+            .map(|(mut instance, recorder)| response_header(&mut instance, &recorder, "/request-id", "x-request-id"))
             .collect();
         assert_ne!(
             identifiers[0], identifiers[1],
             "two activations of one template must not number their requests alike"
         );
+    }
+
+    fn aspnet_key_stores_reload_with_instance_settings_before_starting_callbacks(runtime: GuestRuntime) {
+        let fixture = fixture("isoplane_guest_aspnet", runtime);
+        let original = initialized_aspnet(fixture, Some(br#"{"KeyStoreProbe":"preparation"}"#.to_vec()));
+        let (mut instance, recorder) = fixture.restore_from(original, 0x31);
+        *recorder.runtime_configuration.lock() = Some(br#"{"KeyStoreProbe":"activation"}"#.to_vec());
+        assert_eq!(response_header(&mut instance, &recorder, "/key-store", "x-key-store"), "activation");
     }
 
     fn a_generator_given_a_fixed_seed_keeps_its_sequence_in_every_activation(runtime: GuestRuntime) {
@@ -184,8 +226,34 @@ in_mono_runtime! {
         );
     }
 
+    fn prepared_background_work_waits_for_startup_and_runs_afterwards(runtime: GuestRuntime) {
+        let (mut instance, recorder) = cloned_instance(runtime);
+        let ready = isoplane_abi::result::ResultRecord::Ok(Vec::new());
+        let background = u64::MAX;
+        let wake = instance.wake(background, 0, &ready, budget());
+        assert_eq!(wake.completion, Completion::Done);
+
+        let first = Request::get("/prepared-work").dispatch(&mut instance);
+        assert_eq!(first.completion, Completion::Parked, "the starting callback yields");
+        let wake = instance.wake(background, 0, &ready, budget());
+        assert_eq!(wake.completion, Completion::Done);
+        let (future, result) = recorder
+            .take_ready(1)
+            .expect("the starting callback requested a slice");
+        let response = instance.wake(1, future, &result, budget());
+        assert_eq!(response.completion, Completion::Done, "{response:?}");
+        assert_eq!(recorder.responses.lock().pop().expect("first response").body, b"waiting");
+
+        let (future, result) = recorder
+            .take_ready(background)
+            .expect("activation must release prepared work");
+        let wake = instance.wake(background, future, &result, budget());
+        assert_eq!(wake.completion, Completion::Done);
+        assert_eq!(request(&mut instance, &recorder, "/prepared-work"), b"after-start");
+    }
+
     fn the_hook_fires_once_per_activation_and_not_on_a_later_dispatch(runtime: GuestRuntime) {
-        let (mut instance, recorder) = cloned_instances(runtime).remove(0);
+        let (mut instance, recorder) = cloned_instance(runtime);
         assert_eq!(
             request(&mut instance, &recorder, "/activations"),
             b"1",

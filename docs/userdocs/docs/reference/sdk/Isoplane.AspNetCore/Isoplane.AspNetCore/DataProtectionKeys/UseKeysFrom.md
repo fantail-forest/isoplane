@@ -6,7 +6,7 @@ mdx:
 
 # DataProtectionKeys.UseKeysFrom method
 
-Keeps the keys in a store the application reaches asynchronously, such as its database. The keys are loaded during initialization, and a new one is created and stored if none is usable. Instances use the keys captured in their template.
+Keeps the keys in a store the application reaches asynchronously, such as its database. Initialization loads the keys and creates a key if needed. Each instance reads the store again as it starts.
 
 ```csharp
 public static IDataProtectionBuilder UseKeysFrom(this IDataProtectionBuilder builder,
@@ -17,7 +17,7 @@ public static IDataProtectionBuilder UseKeysFrom(this IDataProtectionBuilder bui
 | parameter | description |
 | --- | --- |
 | builder | What `AddDataProtection` returned. |
-| load | Returns every key element the store holds. It is given a service scope of its own. |
+| load | Returns all key and revocation elements in the store. Each read has its own service scope. |
 | store | Adds one key element, with the name Data Protection gives it, to the store. It shares *load*'s scope. |
 
 ## Return Value
@@ -26,7 +26,7 @@ public static IDataProtectionBuilder UseKeysFrom(this IDataProtectionBuilder bui
 
 ## Remarks
 
-Loading happens after every `Template.Initializing` callback has finished, so a callback that creates the store's tables runs first. A callback that itself protects or unprotects data, for instance by warming up a page with a form, awaits [`LoadDataProtectionKeysAsync`](./LoadDataProtectionKeysAsync.md) before it does. Each prepared template keeps its captured keys, even after they expire. Preparing a new template may load newer keys; reusing a template reloads none.
+Loading happens after every `Template.Initializing` callback has finished, so a callback that creates the store's tables runs first. A callback that itself protects or unprotects data, for instance by warming up a page with a form, awaits [`LoadDataProtectionKeysAsync`](./LoadDataProtectionKeysAsync.md) before it does. Instances reload keys and revocations before their first request. Later store changes reach newly started instances.
 
 ## See Also
 

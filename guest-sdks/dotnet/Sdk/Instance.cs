@@ -19,10 +19,10 @@ namespace Isoplane;
 /// Isoplane already reseeds, before the event is raised, every <c>Random</c> created without a seed,
 /// <c>Random.Shared</c>, the generator behind <c>Activity</c> trace and span identifiers, and the one
 /// behind SQLite's <c>random()</c> and <c>randomblob()</c>.
-/// Cryptographic randomness needs nothing: each call draws fresh bytes. Three things are left to you:
-/// a <c>Random</c> constructed with a seed, even when that seed was itself random; a generator that
-/// is not a <c>System.Random</c>, such as one a library implements; and a value already drawn, such
-/// as an identifier stored in a static field.
+/// Each cryptographic randomness call draws fresh bytes. Your application reseeds generators it
+/// seeded explicitly and generators that libraries implement themselves. It also replaces values
+/// already drawn, such as an identifier stored in a static field. Use the same hook to refresh shared
+/// state that may have changed since preparation, such as protection keys and their revocations.
 /// </para>
 /// <para>
 /// An application written without ASP.NET has no start-up code to subscribe from, and marks one
@@ -70,11 +70,14 @@ public static class Instance
     /// </remarks>
     public static bool HasStarted => Hook.IsCompleted;
 
+    internal static event Func<Task>? Preparing;
+
     internal static Task EnterAsync() => Hook.EnterAsync(ActivateAsync);
 
-    private static Task ActivateAsync()
+    private static async Task ActivateAsync()
     {
         RuntimeGenerators.Reseed();
-        return LifecycleHook.InvokeCallbacksAsync(Starting);
+        await LifecycleHook.InvokeCallbacksAsync(Preparing);
+        await LifecycleHook.InvokeCallbacksAsync(Starting);
     }
 }

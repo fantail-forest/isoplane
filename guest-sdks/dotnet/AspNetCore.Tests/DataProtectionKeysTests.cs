@@ -2,6 +2,8 @@ using System.Security.Cryptography;
 using System.Xml.Linq;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.DataProtection.KeyManagement;
+using Microsoft.AspNetCore.DataProtection.Repositories;
 using Microsoft.Extensions.Configuration.Memory;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -80,6 +82,63 @@ public sealed class DataProtectionKeysTests
         await later.LoadDataProtectionKeysAsync();
         Assert.Single(stored);
         Assert.Equal("cookie", Protector(later).Unprotect(Protector(earlier).Protect("cookie")));
+    }
+
+    private sealed class KeyRepository : IXmlRepository
+    {
+        internal List<XElement> Elements { get; } = [];
+        public IReadOnlyCollection<XElement> GetAllElements() => Elements.ToArray();
+        public void StoreElement(XElement element, string friendlyName) => Elements.Add(element);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task a_warmed_protector_uses_the_keys_and_revocations_loaded_at_instance_start(bool revokeOldKey)
+    {
+        var repository = new KeyRepository();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddDataProtection().AddKeyManagementOptions(options => options.XmlRepository = repository);
+        await using var writer = services.BuildServiceProvider();
+        var manager = writer.GetRequiredService<IKeyManager>();
+        var now = DateTimeOffset.UtcNow;
+        var old = manager.CreateNewKey(now.AddDays(-10), now.AddDays(60));
+
+        await using var app = await StoredAsync(repository.Elements);
+        await app.LoadDataProtectionKeysAsync();
+        var protector = Protector(app);
+        var cookie = protector.Protect("old cookie");
+
+        var current = manager.CreateNewKey(now.AddDays(-1), now.AddDays(90));
+        if (revokeOldKey) manager.RevokeKey(old.KeyId);
+        await (await app.StartedAsync()).ReloadDataProtectionKeysAsync();
+
+        if (revokeOldKey)
+            Assert.Throws<CryptographicException>(() => protector.Unprotect(cookie));
+        else
+            Assert.Equal("old cookie", protector.Unprotect(cookie));
+
+        var newCookie = protector.Protect("new cookie");
+        var currentKeyOnly = repository.Elements.Where(element => (string?)element.Attribute("id") == current.KeyId.ToString()).ToList();
+        await using var receiver = await StoredAsync(currentKeyOnly);
+        await receiver.LoadDataProtectionKeysAsync();
+        Assert.Equal("new cookie", Protector(receiver).Unprotect(newCookie));
+    }
+
+    [Fact]
+    public async Task an_empty_store_at_activation_refuses_to_use_or_replace_a_warmed_key()
+    {
+        var stored = new List<XElement>();
+        await using var app = await StoredAsync(stored);
+        await app.LoadDataProtectionKeysAsync();
+        var protector = Protector(app);
+        var cookie = protector.Protect("cookie");
+
+        stored.Clear();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => app.Services.GetRequiredService<LoadedKeyStore>().ReloadAsync());
+        Assert.Empty(stored);
+        Assert.Throws<CryptographicException>(() => protector.Unprotect(cookie));
     }
 
     [Fact]

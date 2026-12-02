@@ -98,9 +98,10 @@ describes that command.
   [incoming requests](../concepts/dotnet-runtime-differences.md#incoming-requests)
   and [SignalR and Blazor Server](../concepts/library-compatibility.md#signalr).
 - **Data Protection keys.** Antiforgery tokens, the TempData cookie and
-  authentication cookies use keys captured during initialization. Fresh
-  initialization may create a different key; reusing a template retains its key.
-  Keep earlier keys while protected data must remain readable.
+  authentication cookies need the key that protected them. By default a fresh
+  preparation may generate a different key. The SDK can derive keys from
+  settings during preparation or reload them from an external store at each
+  instance start. Keep earlier unrevoked keys while their data must remain readable.
   [Keep the keys across builds](keep-data-protection-keys.md). The
   [`isoplane-webapp`](../reference/project-templates.md#isoplane-webapp)
   template is set up this way.

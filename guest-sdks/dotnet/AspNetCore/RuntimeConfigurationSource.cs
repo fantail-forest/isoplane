@@ -12,7 +12,7 @@ internal sealed class RuntimeConfigurationSource : IConfigurationSource
         {
             LoadSettings();
             if (!Instance.HasStarted)
-                Instance.Starting += ReloadAsync;
+                Instance.Preparing += ReloadAsync;
         }
 
         private Task ReloadAsync()
@@ -23,7 +23,7 @@ internal sealed class RuntimeConfigurationSource : IConfigurationSource
 
         private void LoadSettings()
         {
-            Instance.Starting -= ReloadAsync;
+            Instance.Preparing -= ReloadAsync;
             Data = RuntimeConfiguration.ReadValues().ToDictionary(pair => pair.Key, pair => (string?)pair.Value,
                 StringComparer.OrdinalIgnoreCase);
             OnReload();

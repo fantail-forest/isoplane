@@ -121,7 +121,9 @@ Instance.Starting += () =>
   SQLite's `random()` and `randomblob()`. Cryptographic randomness needs no
   reseeding: every call draws fresh bytes.
 - Awaits the `Starting` callbacks one at a time, in the order they subscribed.
-  An exception from one fails the request the instance was started for.
+  Background work saved in the template waits until these callbacks finish. A callback
+  can still await its own I/O or timer. An exception from one fails the request
+  the instance was started for.
 
 **Your application**
 
@@ -132,6 +134,12 @@ Instance.Starting += () =>
 - Reseeds what Isoplane cannot: a `Random` constructed with a seed, even when
   that seed was itself random, and a generator that is not a `System.Random`,
   such as one inside a library.
+- Reloads shared state that may have changed since preparation. For example, in
+  `Instance.Starting` or an `[InstanceStart]` method, await a read of your
+  application's protection keys and revocations. Keep earlier unrevoked keys
+  available to read data they protected. If revocations must reach running
+  instances within a deadline, check freshness when using the keys. A
+  [background timer](#between-requests) can be delayed.
 
 **What can go wrong**
 
@@ -253,9 +261,10 @@ without rerunning initialization callbacks.
 - Keeps what must outlive a build outside the instance.
 - Does not depend on data protected by ASP.NET Core Data Protection outliving a
   build, unless it [keeps its keys across builds](../how-to/keep-data-protection-keys.md).
-  A key created during initialization is part of the template: instances of
-  that template share it. Fresh initialization may create a different key;
-  reusing a prepared template also reuses its captured key.
+  By default, a fresh preparation can generate a different key. Configured
+  secrets take effect when a template is prepared with those settings.
+  An external store registered with the SDK supplies the current keys and
+  revocations each time an instance starts, including from a reused template.
 
 **What can go wrong**
 
@@ -263,4 +272,4 @@ without rerunning initialization callbacks.
 | --- | --- |
 | The rebuild fails under `isoplane dev` | The terminal says why, and the last working application stays available |
 | Initialization fails for the new build | The same as under [Template initialization](#template-initialization) |
-| A cookie or token was protected with a key absent from the new template | It cannot be unprotected unless that key is retained |
+| The instance's key ring lacks the key used to protect a cookie or token | The instance cannot read that cookie or token |
