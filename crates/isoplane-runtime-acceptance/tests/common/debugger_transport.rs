@@ -180,7 +180,7 @@ pub(super) fn debug_activator(package: &str, endpoint: SocketAddr) -> Arc<DebugA
 pub(super) fn debug_reactor(endpoint: SocketAddr) -> Reactor {
     let network = Network::default().with_destinations(Arc::new(AdditionalDestinations {
         endpoints: vec![endpoint],
-        baseline: Arc::new(PublicDestinations),
+        baseline: Arc::new(PublicDestinations::default()),
     }));
     let reactor = Reactor::with_network(InstanceId::alloc(), network);
     reactor.context.begin_dispatch(1, 1);

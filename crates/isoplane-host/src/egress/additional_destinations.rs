@@ -46,7 +46,7 @@ mod tests {
             endpoints: vec![database],
             baseline: Arc::new(AdditionalDestinations {
                 endpoints: vec![debugger],
-                baseline: Arc::new(super::super::PublicDestinations),
+                baseline: Arc::new(super::super::PublicDestinations::default()),
             }),
         };
         for allowed in [database, debugger, "1.1.1.1:443".parse().unwrap()] {

@@ -42,7 +42,8 @@ pub struct Node {
 impl Node {
     /// Assembles real host services without accepting traffic.
     pub fn build(cfg: NodeConfig) -> anyhow::Result<Arc<Self>> {
-        Self::build_with_destinations(cfg, Arc::new(isoplane_host::egress::PublicDestinations))
+        let destinations = Arc::new(cfg.egress.clone());
+        Self::build_with_destinations(cfg, destinations)
     }
 
     /// Assembles services with a host-owned destination policy.

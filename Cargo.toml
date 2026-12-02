@@ -27,6 +27,8 @@ license = "Apache-2.0"
 rust-version = "1.88"
 
 [workspace.dependencies]
+ipnet = { version = "2.12", features = ["serde"] }
+rune-ip = "0.1"
 csbindgen = "=1.9.8"
 procfs = { version = "0.18", default-features = false }
 libproc = "0.14.11"
