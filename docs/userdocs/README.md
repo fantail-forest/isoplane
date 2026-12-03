@@ -80,9 +80,8 @@ plugin only runs in a build.
 The documentation palette comes from `src/css/tokens.css`. The site remembers
 the visitor's light or dark preference and operating system choice. Platform
 detection and storage live in `src/platform/preference.ts`; pages show
-platform-specific content with `src/components/Platform.js`. The wordmark and
-Blog links use root-relative addresses outside the documentation base path;
-a local documentation server does not serve those destinations.
+platform-specific content with `src/components/Platform.js`. The wordmark links to the marketing home page at `/`, outside the
+documentation base path.
 
 Follow [the Diátaxis opinion](../opinion-registry/frameworks/docusaurus.md):
 keep tutorials, how-to guides, generated reference and explanation distinct.
