@@ -19,12 +19,17 @@ version="$(cat snapshot/VERSION)" || { echo "no snapshot; run pnpm run search:in
 # regenerated a stale reference page.
 task --dir "$(git rev-parse --show-toplevel)" release:unmodified
 
-fly apps list --quiet | grep -qx "$app" || fly apps create "$app" --yes
+org=fantail-forest
+app_exists=$(fly apps list --org "$org" --json | jq --arg app "$app" 'any(.[]; .Name == $app)')
+if [ "$app_exists" = false ]; then
+  fly apps create "$app" --org "$org" --yes
+fi
 
 # The admin key is generated once and never read by anything in this repo;
 # Typesense needs one to start. The search-only key may change with .env.
 fly_secrets="DOCS_SEARCH_KEY=$DOCS_SEARCH_KEY"
-if ! fly secrets list --app "$app" | awk 'NR > 1 {print $1}' | grep -qx TYPESENSE_API_KEY; then
+has_admin_key=$(fly secrets list --app "$app" --json | jq 'any(.[]; .name == "TYPESENSE_API_KEY")')
+if [ "$has_admin_key" = false ]; then
   fly_secrets="$fly_secrets
 TYPESENSE_API_KEY=$(openssl rand -hex 24)"
 fi
