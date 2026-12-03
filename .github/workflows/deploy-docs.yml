@@ -1,0 +1,103 @@
+name: Deploy docs
+on:
+  workflow_dispatch:
+    inputs:
+      snapshot:
+        description: Create a fresh documentation snapshot before publishing
+        type: boolean
+        default: false
+      target:
+        description: Destination when creating a snapshot
+        type: choice
+        options: [current, next]
+        default: current
+  workflow_call:
+    inputs:
+      release_version:
+        description: Version just published by the release
+        type: string
+      revision:
+        description: Commit published by the release
+        type: string
+        required: true
+      snapshot:
+        type: boolean
+        default: false
+      target:
+        type: string
+        default: current
+permissions:
+  contents: write
+concurrency:
+  group: deploy-docs-production
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment: docs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.revision || github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/toolchain
+        with: {dotnet: 'true', nuget-cache: docs}
+      - run: pnpm --dir docs/userdocs install --frozen-lockfile
+      - name: Prepare the saved or requested snapshot
+        env:
+          SNAPSHOT: ${{ inputs.snapshot }}
+          TARGET: ${{ inputs.target }}
+          RELEASE_VERSION: ${{ inputs.release_version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh auth setup-git
+          prepare=docs/userdocs/scripts/prepare-deployment.sh
+          if [[ "$SNAPSHOT" == false ]]; then
+            "$prepare"
+          elif [[ "$TARGET" == next ]]; then
+            "$prepare" next
+          elif [[ "$TARGET" == current ]]; then
+            version="$RELEASE_VERSION"
+            if [[ -z "$version" ]]; then
+              tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+              version=${tag#v}
+            fi
+            "$prepare" "$version"
+          else
+            echo "Unknown snapshot target: $TARGET" >&2
+            exit 1
+          fi
+      - name: Build the site
+        working-directory: docs/userdocs
+        env:
+          DOCS_GTM_CONTAINER_ID: ${{ vars.DOCS_GTM_CONTAINER_ID }}
+        run: |
+          printf 'DOCS_GTM_CONTAINER_ID=%s\n' "$DOCS_GTM_CONTAINER_ID" > .env
+          pnpm run build
+      - name: Index the built pages
+        run: pnpm --dir docs/userdocs run search:index
+        env:
+          DOCS_SEARCH_KEY: ${{ secrets.DOCS_SEARCH_KEY }}
+          DOCS_SEARCH_EMBEDDING_API_KEY: ${{ secrets.DOCS_SEARCH_EMBEDDING_API_KEY }}
+      - name: Save the snapshot for subsequent deployments
+        if: inputs.snapshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          task release:unmodified
+          git push origin HEAD:refs/heads/docs-snapshots
+      - uses: superfly/flyctl-actions/setup-flyctl@98172f70657cb3e15db199af139be99bd3e61200
+        with: {version: '0.5.26'}
+      - name: Deploy search to Fly
+        run: pnpm --dir docs/userdocs run deploy:docs:search
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          FLY_ORG: ${{ vars.FLY_ORG }}
+          DOCS_SEARCH_KEY: ${{ secrets.DOCS_SEARCH_KEY }}
+      - name: Deploy the indexed site to Cloudflare
+        run: pnpm --dir docs/userdocs run deploy:docs:site --with-search-config
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          DOCS_SEARCH_KEY: ${{ secrets.DOCS_SEARCH_KEY }}

@@ -23,9 +23,42 @@ leaves GTM out. The file is ignored by Git. Rebuild after changing the value.
 ## Publishing
 
 The site is served at `https://isoplane.dev/docs/` by its own Cloudflare Worker,
-`isoplane-docs`. `pnpm run deploy:prod` builds the site, builds its search index
-(`pnpm run search:index`), and deploys the search server and then the site
-(`pnpm run search:deploy`). The deployment stops before it reaches Fly if the working
+`isoplane-docs`. Use **Deploy docs** in GitHub Actions for production updates
+and key rotation. For a local deployment, `pnpm run deploy:prod` builds and
+indexes the pages in your checkout and deploys search and the site. To
+republish the saved production pages locally, start from a clean checkout of
+`origin/docs-snapshots` after fetching it. A checkout of `main` can contain
+older release pages and omit the published Next preview.
+
+- `pnpm run deploy:docs:search` deploys the prepared search snapshot to Fly. Set `FLY_ORG` to scope app lookup and creation to a specific organization.
+- `pnpm run deploy:docs:site` publishes the already-built pages to Cloudflare and keeps the Worker’s deployed search settings.
+- After deploying a new snapshot, use `pnpm run deploy:docs:site --with-search-config` to set the Worker’s key and cache version from that snapshot. The full production command does this automatically.
+
+A published release runs the **Deploy docs** GitHub Actions workflow for the
+tagged commit. To publish independently, run **Deploy docs** from the Actions
+tab on the revision you want to deploy. It always rebuilds the site and search
+index together. The snapshot inputs choose what readers see:
+
+| Create a snapshot | Target | Published docs |
+| --- | --- | --- |
+| Off | Either | All saved snapshots, including the saved `next` if present. |
+| On | `current` | Refresh the latest GitHub release's line from `docs/`. The release workflow supplies its own version. |
+| On | `next` | Publish the selected revision of `docs/` at `/docs/next/` alongside the saved release lines. |
+
+The workflow keeps generated snapshots on the `docs-snapshots` branch.
+The first deploy starts with the snapshots committed on the selected ref.
+Later deploys use the selected ref for the Worker, site configuration and
+source docs, and load the saved versioned pages from `docs-snapshots`.
+Refreshing either target preserves the other versions. A deploy with snapshot
+creation disabled leaves the branch untouched.
+
+Configure the GitHub environment `docs` with secrets `FLY_API_TOKEN`,
+`CLOUDFLARE_API_TOKEN`, `DOCS_SEARCH_KEY`, and `DOCS_SEARCH_EMBEDDING_API_KEY`.
+Set the variable `CLOUDFLARE_ACCOUNT_ID` for the Worker account. The optional
+variables `FLY_ORG` and `DOCS_GTM_CONTAINER_ID` select the Fly organization
+and enable Google Tag Manager respectively.
+
+The deployment stops before it reaches Fly if the working
 tree differs from its commit, as it does when the build regenerated a stale reference page. Authenticate the Fly and Wrangler CLIs before deploying.
 
 The site permits indexing and generates a sitemap at `/docs/sitemap.xml`.
@@ -63,9 +96,10 @@ Cargo. Building also regenerates the SDK reference from the .NET assemblies.
 
 ## Versions
 
-`docs/` describes the next release and is never published: a local server shows
-it as "Next", and the built site leaves it out. What is published are the
-snapshots under `versioned_docs/`, one per release line. Before the first
+`docs/` describes the next release. A local server shows it as "Next", and a
+production deploy serves its latest saved snapshot at `/docs/next/` once
+you have created one. What is published are the
+snapshots under `versioned_docs/`, one per release line and optionally `next`. Before the first
 release there is no snapshot, and a build contains `docs/` alone. A line begins with a
 breaking release (`0.1`, `0.2`, then `1`, `2`); the newest line is served at
 `/docs/` and the others at `/docs/<line>/`, with a version menu in the navbar.
@@ -77,18 +111,20 @@ Every release, breaking or not, re-snapshots its line from `docs/`:
 ```bash
 pnpm run snapshot          # the version in Directory.Build.props
 pnpm run snapshot 0.1.3
+pnpm run snapshot next     # keep unreleased markers in the preview
 ```
 
-The script stamps the release into `since.json` and regenerates the reference,
+A numbered snapshot stamps the release into `since.json` and regenerates the reference,
 resolves release markers, replaces the line's snapshot, and leaves the result
-to commit with the release. Nothing under `versioned_docs/` is edited by hand;
-a fix to a published line is a change to `docs/` and a new patch release.
+ready to commit. The deployment workflow saves this automatically. Nothing under `versioned_docs/` is edited by hand;
+edit `docs/` and refresh the relevant snapshot to publish a correction.
 
 ### Release markers
 
-Write `:since[next]` after the name of anything added since the last release,
-in a table cell or in a heading below the page title. It renders as a small
-pill. A snapshot turns it into `:since[0.1.3]`, and drops a marker for a release
+In handwritten guides, use the first release that ships the item, for example
+`:since[0.1.3]`. Keep that version in the source across later releases. Place
+the marker after the name in a table cell or a heading below the page title.
+It renders as a small pill. A numbered snapshot drops a marker for a release
 no later than the line's first, since every reader of that line has the item.
 Generated reference pages mark their own items from `since.json`, which records
 the release that added each documented type, member, overload, error code,
@@ -123,9 +159,7 @@ reaches Typesense. nginx also limits each client address, so the machine is
 protected even from traffic that bypasses Cloudflare. Production therefore has
 no write path, no volume and no admin key in use. The two share a machine
 because the index is small; should search ever need more than one machine,
-nginx moves to its own, in front of Typesense machines on Fly's private network. `pnpm run search:deploy` (`search/deploy.sh`)
-deploys the image to Fly and then the site to Cloudflare, with the snapshot's
-version as the edge cache key. The Fly machine suspends when idle and resumes
+nginx moves to its own, in front of Typesense machines on Fly's private network. The full deployment uses the snapshot's version as the edge cache key. The Fly machine suspends when idle and resumes
 on the next search.
 
 `search/worker.js` is the site's Worker. Pages are static assets; requests under

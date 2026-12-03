@@ -26,14 +26,10 @@ const searchEmbeddings = process.env.DOCS_SEARCH_EMBEDDINGS !== 'off';
 const searchFields = ['hierarchy.lvl0', 'hierarchy.lvl1', 'hierarchy.lvl2', 'hierarchy.lvl3',
   'hierarchy.lvl4', 'hierarchy.lvl5', 'hierarchy.lvl6', 'content'];
 
-// The release lines with a snapshot under versioned_docs, newest first, as
-// scripts/snapshot.mjs maintains them. The newest is the site's default.
-const releaseLines = JSON.parse(readFileSync(new URL('versions.json', import.meta.url), 'utf8'));
-// `docs/` describes the next release. A local server shows it as "Next"; the
-// published site shows only the snapshots. Before the first release there is
-// no snapshot, and `docs/` is the one version any build has.
-const unreleased = releaseLines.length === 0;
-const includeNext = unreleased || process.env.NODE_ENV !== 'production';
+const snapshots = JSON.parse(readFileSync(new URL('versions.json', import.meta.url), 'utf8'));
+const releaseLines = snapshots.filter((name) => name !== 'next');
+const includeDraft = !snapshots.length || process.env.NODE_ENV !== 'production';
+const previewVersion = {label: 'Next', path: 'next', banner: 'unreleased'};
 
 // A page beside a directory of the same name is that directory's landing page.
 // Docusaurus lists the two as siblings, so link the directory's category to the
@@ -93,10 +89,12 @@ export default {
   presets: [['classic', {
     docs: {
       path: 'docs', routeBasePath: '/', sidebarPath: './sidebars.js',
-      includeCurrentVersion: includeNext,
-      lastVersion: releaseLines[0],
+      includeCurrentVersion: includeDraft,
+      onlyIncludeVersions: includeDraft ? ['current', ...releaseLines] : snapshots,
+      lastVersion: releaseLines[0] ?? (includeDraft ? 'current' : 'next'),
       versions: {
-        ...(includeNext && !unreleased && {current: {label: 'Next', path: 'next', banner: 'unreleased'}}),
+        ...(includeDraft && releaseLines.length > 0 && {current: previewVersion}),
+        ...(!includeDraft && snapshots.includes('next') && {next: previewVersion}),
         ...Object.fromEntries(releaseLines.map((line) => [line, {label: `${line}.x`}])),
       },
       beforeDefaultRemarkPlugins: [since],
