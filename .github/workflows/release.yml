@@ -36,8 +36,30 @@ jobs:
         run: |
           echo "A release is published from refs/heads/main, not from $REF." >&2
           exit 1
+      - name: Verify an interrupted publication
+        id: resume
+        if: inputs.resume_run != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH: ${{ inputs.publish }}
+          RUN_ID: ${{ inputs.resume_run }}
+        run: |
+          [[ "$PUBLISH" = true && "$GITHUB_REF" = refs/heads/main && "$RUN_ID" =~ ^[1-9][0-9]*$ ]]
+          base="repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID"
+          revision=$(gh api "$base" | jq -er --arg repo "$GITHUB_REPOSITORY" '
+            select(.head_repository.full_name == $repo and .head_branch == "main" and
+              .path == ".github/workflows/release.yml" and .event == "workflow_dispatch" and
+              .status == "completed" and .conclusion == "failure") | .head_sha')
+          gh api "$base/jobs?per_page=100" | jq -e '
+            any(.jobs[]; .name == "nuget" and .conclusion == "success") and
+            any(.jobs[]; .name == "marketplace" and .conclusion == "failure")'
+          gh api "$base/artifacts?per_page=100" | jq -e '
+            [.artifacts[] | select(.expired == false) | .name] | contains(["vsix", "linux-node"])'
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with: {persist-credentials: false}
+        with:
+          ref: ${{ steps.resume.outputs.revision || github.sha }}
+          persist-credentials: false
       - uses: ./.github/actions/toolchain
         with: {rust: 'false', dotnet: 'true'}
       - name: Read the declared version
@@ -55,30 +77,6 @@ jobs:
             echo "The extension declares $extension and the release is $VERSION." >&2
             exit 1
           fi
-      - name: Verify an interrupted publication
-        id: resume
-        if: inputs.resume_run != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PUBLISH: ${{ inputs.publish }}
-          RUN_ID: ${{ inputs.resume_run }}
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          [[ "$PUBLISH" = true && "$GITHUB_REF" = refs/heads/main && "$RUN_ID" =~ ^[1-9][0-9]*$ ]]
-          base="repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID"
-          revision=$(gh api "$base" | jq -er --arg repo "$GITHUB_REPOSITORY" '
-            select(.head_repository.full_name == $repo and .head_branch == "main" and
-              .path == ".github/workflows/release.yml" and .event == "workflow_dispatch" and
-              .status == "completed" and .conclusion == "failure") | .head_sha')
-          gh api "$base/jobs?per_page=100" | jq -e '
-            any(.jobs[]; .name == "nuget" and .conclusion == "success") and
-            any(.jobs[]; .name == "marketplace" and .conclusion == "failure")'
-          original=$(gh api "repos/$GITHUB_REPOSITORY/contents/tools/vscode-isoplane/package.json?ref=$revision" \
-            -H 'Accept: application/vnd.github.raw' --jq .version)
-          test "$original" = "$VERSION"
-          gh api "$base/artifacts?per_page=100" | jq -e '
-            [.artifacts[] | select(.expired == false) | .name] | contains(["vsix", "linux-node"])'
-          echo "revision=$revision" >> "$GITHUB_OUTPUT"
       - name: Refuse a version that is already tagged or published
         if: inputs.publish
         env:
