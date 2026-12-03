@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish the packages and the extension and tag the commit. Without it the run stops after the signed build.
+        description: Publish the packages, extension, and Linux node archive and tag the commit. Without it the run stops after the signed build.
         type: boolean
         default: false
 permissions:
@@ -86,6 +86,12 @@ jobs:
     # reach a called workflow only when the caller passes its secrets on.
     secrets: inherit
 
+  node:
+    needs: runtime
+    uses: ./.github/workflows/integration-suite.yml
+    with:
+      suite: release
+
   editor:
     needs: preflight
     runs-on: ubuntu-24.04
@@ -104,7 +110,7 @@ jobs:
           retention-days: 3
 
   nuget:
-    needs: [preflight, build, editor]
+    needs: [preflight, build, editor, node]
     if: inputs.publish
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -138,7 +144,7 @@ jobs:
           push "$cli"
 
   marketplace:
-    needs: [build, editor]
+    needs: [build, editor, node]
     if: inputs.publish
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -165,8 +171,15 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+    env:
+      NODE_ARCHIVE: isoplaned-v${{ needs.preflight.outputs.version }}.tar.gz
     steps:
-      - name: Tag the released commit and publish its release notes
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with: {name: linux-node, path: node}
+      - name: Verify the node download
+        working-directory: node
+        run: sha256sum --check "$NODE_ARCHIVE.sha256"
+      - name: Tag the released commit and publish its release notes and Linux node
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.preflight.outputs.version }}
@@ -174,4 +187,5 @@ jobs:
           tag=$(gh api "repos/$GITHUB_REPOSITORY/git/tags" -f tag="v$VERSION" -f message="Isoplane $VERSION" \
             -f object="$GITHUB_SHA" -f type=commit --jq .sha)
           gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/v$VERSION" -f sha="$tag" --silent
-          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Isoplane $VERSION" --generate-notes
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Isoplane $VERSION" --generate-notes \
+            "node/$NODE_ARCHIVE" "node/$NODE_ARCHIVE.sha256"
