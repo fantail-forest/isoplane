@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish the packages, extension, and Linux node archive and tag the commit. Without it the run stops after the signed build.
+        description: Publish the packages, extension, and Linux node archive and tag the commit. Leave disabled to build, sign, and test without publishing.
         type: boolean
         default: false
 permissions:
@@ -77,6 +77,10 @@ jobs:
     needs: preflight
     uses: ./.github/workflows/runtime.yml
 
+  integration:
+    needs: runtime
+    uses: ./.github/workflows/integration.yml
+
   build:
     needs: runtime
     uses: ./.github/workflows/release-build.yml
@@ -104,7 +108,7 @@ jobs:
           retention-days: 3
 
   nuget:
-    needs: [preflight, build, editor]
+    needs: [preflight, build, editor, integration]
     if: inputs.publish
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -138,7 +142,7 @@ jobs:
           push "$cli"
 
   marketplace:
-    needs: [build, editor]
+    needs: [build, editor, integration]
     if: inputs.publish
     runs-on: ubuntu-24.04
     timeout-minutes: 15

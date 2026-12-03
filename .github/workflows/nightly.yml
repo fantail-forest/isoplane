@@ -55,8 +55,6 @@ jobs:
   integration:
     needs: runtime
     uses: ./.github/workflows/integration.yml
-    with:
-      suites: '["sdk", "release"]'
 
   release-build:
     needs: runtime

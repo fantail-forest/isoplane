@@ -3,8 +3,8 @@ on:
   workflow_call:
     inputs:
       suites:
-        description: 'JSON array of the suites to run besides the host suite: sdk, release'
-        required: true
+        description: 'Additional Linux suites to run alongside host and cross-platform runtime tests'
+        default: '["sdk", "release"]'
         type: string
 permissions:
   contents: read
