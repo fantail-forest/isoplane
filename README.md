@@ -112,23 +112,24 @@ debugging, VS Code and PostgreSQL journeys.
 
 [Nightly](.github/workflows/nightly.yml) runs at 03:23 UTC. It compares inputs
 against the last successful nightly run, retrying failed changes and skipping
-unchanged inputs. Manual dispatch forces a run. It runs the host and SDK suites
-and adds the release suite, which assembles the unsigned SDK, VSIX and node
-artifacts and runs the installation journey against them.
+unchanged inputs. Manual dispatch forces a run. It runs the Linux host and SDK suites
+and the Windows and macOS runtime acceptance tests.
 
-The nightly also runs the [release build](.github/workflows/release-build.yml),
-which assembles the unsigned SDK release on all three platforms. Linux builds
-the packages every platform shares and its own release. Windows and macOS pack
-theirs from a copy of those shared inputs, and each then installs its release
+Nightly also runs the [release build](.github/workflows/release-build.yml).
+The `release-build / linux-x64` job runs both installation journeys against the
+staged Linux packages and tests the packaged daemon across a service restart.
+The editor job builds the VSIX. Windows and macOS pack
+their releases from the shared Linux packages, and each then installs its release
 and builds an application with it. A last job packs one feed holding all three
 native libraries. It verifies byte-for-byte copies of the shared packages and checks that
 the CLI and native packages contain the combined platform payloads. The jobs
 exchange their outputs as workflow artifacts.
 
-[Release](.github/workflows/release.yml) runs by manual dispatch. It runs the
-same build with the Windows and macOS native libraries signed. Dispatched from
-`main` with `publish` set, it then publishes the packages and the VS Code
-extension and tags the commit.
+[Release](.github/workflows/release.yml) runs by manual dispatch. It runs the same suites
+and build, signing the Windows and macOS native libraries. When dispatched from
+`main` with `publish` set, publication waits for the release build and the host,
+cross-platform runtime, and SDK suites to pass. It publishes the NuGet packages
+and VSIX, then tags the commit and uploads the Linux daemon archive.
 
 A pull request can pin a fork commit that has not landed. The .NET runtime and
 OpenSSL forks build every push to `isoplane-revisions` or an `isoplane/**`
