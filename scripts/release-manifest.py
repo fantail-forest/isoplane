@@ -71,7 +71,9 @@ def main():
             parser.exit(1, f'{error}\nRun task release:shared on Linux and copy the shared artifacts and release-shared.json before packaging this platform.\n')
         return
     packages = args.directory / 'packages'
-    document = dict(sourceRevision=args.revision, packageVersion=args.version,
+    with zipfile.ZipFile(packages / f'Isoplane.Sdk.{args.version}.nupkg') as sdk:
+        components = json.loads(sdk.read('tools/runtime/runtime.json'))['components']
+    document = dict(components=components, sourceRevision=args.revision, packageVersion=args.version,
                     runtimeIdentifier=args.platform,
                     packages=[dict(id=p.name.removesuffix(f'.{args.version}.nupkg'),
                                    version=args.version, file=f'packages/{p.name}', sha256=digest(p))

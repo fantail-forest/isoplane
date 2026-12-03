@@ -145,6 +145,11 @@ fn prepare_runtime(
         <[u8; 32]>::from(sha2::Sha256::digest(wasm)) == identity.module_sha256,
         "the runtime module is not the one its runtime.json names"
     );
+    anyhow::ensure!(
+        identity.supports_host(),
+        "runtime requires host ABI {}",
+        identity.requires_host
+    );
     let inputs = crate::local::Inputs {
         manifest: options.manifest,
         // Neither is read: a runtime has no application state or files of its own.

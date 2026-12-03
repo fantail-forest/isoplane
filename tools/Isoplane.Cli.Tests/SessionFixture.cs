@@ -26,6 +26,7 @@ internal sealed class SessionFixture : IDisposable
         {
             Write(archive, "application.json", "{}");
             Write(archive, "runtime.json", JsonSerializer.Serialize(new {
+                runtimeContract = "0.1.0", requiresRuntime = "^0.1.0", requiresHost = "^0.1.0",
                 sdkVersion = "0.0.0-fixture", modules = new Dictionary<string, object> {
                     ["Isoplane.MonoRuntime.wasm"] = new { sha256 = Convert.ToHexStringLower(SHA256.HashData(Module)) }
                 }

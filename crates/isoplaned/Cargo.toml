@@ -16,6 +16,7 @@ name = "isoplaned"
 path = "src/main.rs"
 
 [dependencies]
+semver.workspace = true
 prometheus = { workspace = true }
 fs4.workspace = true
 isoplane-trust = { workspace = true }
