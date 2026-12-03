@@ -4,7 +4,7 @@ mdx:
   format: md
 ---
 
-# TemplateInitializerAttribute constructor :since[next]
+# TemplateInitializerAttribute constructor
 
 The default constructor.
 

@@ -4,7 +4,7 @@ mdx:
   format: md
 ---
 
-# ContentDirectory.Directory property :since[next]
+# ContentDirectory.Directory property
 
 The directory to read, including its subdirectories. A relative path is resolved against the current directory, which varies between test runners, so build an absolute one from `AppContext.BaseDirectory`.
 

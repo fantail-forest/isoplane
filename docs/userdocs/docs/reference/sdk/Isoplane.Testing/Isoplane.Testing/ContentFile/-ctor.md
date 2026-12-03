@@ -4,7 +4,7 @@ mdx:
   format: md
 ---
 
-# ContentFile constructor :since[next]
+# ContentFile constructor
 
 Gives the application the file at *source* as *path*.
 
@@ -21,7 +21,7 @@ public ContentFile(string path, string source)
 
 | exception | condition |
 | --- | --- |
-| [ContentPathException](../ContentPathException.md) :since[next] | *path* is not a path beneath the content root. |
+| [ContentPathException](../ContentPathException.md) | *path* is not a path beneath the content root. |
 
 ## See Also
 

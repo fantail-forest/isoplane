@@ -4,7 +4,7 @@ mdx:
   format: md
 ---
 
-# ContentFile record :since[next]
+# ContentFile record
 
 One file on the test machine, given to the application at a path the test chooses.
 
@@ -16,9 +16,9 @@ public record ContentFile : IEquatable<ContentSource>
 
 | name | description |
 | --- | --- |
-| [ContentFile](ContentFile/-ctor.md)(…) :since[next] | Gives the application the file at *source* as *path*. |
-| [Path](ContentFile/Path.md) { get; init; } :since[next] | Where the application reads the file, relative to its content root, with `/` between directories, such as `Templates/welcome.html`. |
-| [Source](ContentFile/Source.md) { get; init; } :since[next] | The file to read. A relative path is resolved against the current directory, which varies between test runners, so build an absolute one. |
+| [ContentFile](ContentFile/-ctor.md)(…) | Gives the application the file at *source* as *path*. |
+| [Path](ContentFile/Path.md) { get; init; } | Where the application reads the file, relative to its content root, with `/` between directories, such as `Templates/welcome.html`. |
+| [Source](ContentFile/Source.md) { get; init; } | The file to read. A relative path is resolved against the current directory, which varies between test runners, so build an absolute one. |
 
 ## Examples
 

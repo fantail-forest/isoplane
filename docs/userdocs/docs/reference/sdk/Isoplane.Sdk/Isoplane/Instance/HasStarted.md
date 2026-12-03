@@ -4,7 +4,7 @@ mdx:
   format: md
 ---
 
-# Instance.HasStarted property :since[next]
+# Instance.HasStarted property
 
 Whether this instance has finished starting: true once every [`Starting`](./Starting.md) callback has completed.
 

@@ -4,7 +4,7 @@ mdx:
   format: md
 ---
 
-# ContentDirectory record :since[next]
+# ContentDirectory record
 
 Every file in a directory on the test machine, each given to the application at its path relative to that directory.
 
@@ -16,8 +16,8 @@ public record ContentDirectory : IEquatable<ContentSource>
 
 | name | description |
 | --- | --- |
-| [ContentDirectory](ContentDirectory/-ctor.md)(…) :since[next] | Every file in a directory on the test machine, each given to the application at its path relative to that directory. |
-| [Directory](ContentDirectory/Directory.md) { get; init; } :since[next] | The directory to read, including its subdirectories. A relative path is resolved against the current directory, which varies between test runners, so build an absolute one from `AppContext.BaseDirectory`. |
+| [ContentDirectory](ContentDirectory/-ctor.md)(…) | Every file in a directory on the test machine, each given to the application at its path relative to that directory. |
+| [Directory](ContentDirectory/Directory.md) { get; init; } | The directory to read, including its subdirectories. A relative path is resolved against the current directory, which varies between test runners, so build an absolute one from `AppContext.BaseDirectory`. |
 
 ## Remarks
 

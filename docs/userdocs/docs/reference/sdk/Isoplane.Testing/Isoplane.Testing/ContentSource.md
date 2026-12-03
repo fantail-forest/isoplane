@@ -4,7 +4,7 @@ mdx:
   format: md
 ---
 
-# ContentSource record :since[next]
+# ContentSource record
 
 Files a test gives the application it starts, in [`Content`](./ApplicationOptions/Content.md). A source is either a [`ContentDirectory`](./ContentDirectory.md) or a [`ContentFile`](./ContentFile.md).
 

@@ -4,7 +4,7 @@ mdx:
   format: md
 ---
 
-# ContentPathException.Path property :since[next]
+# ContentPathException.Path property
 
 The path that was refused.
 

@@ -4,7 +4,7 @@ mdx:
   format: md
 ---
 
-# Instance.Starting event :since[next]
+# Instance.Starting event
 
 Raised once in each instance, before the instance handles its first request.
 

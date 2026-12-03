@@ -4,7 +4,7 @@ mdx:
   format: md
 ---
 
-# TemplateInitializerAttribute class :since[next]
+# TemplateInitializerAttribute class
 
 Marks the method that prepares state every instance shares, in an application written without ASP.NET.
 
@@ -17,7 +17,7 @@ public sealed class TemplateInitializerAttribute : Attribute
 
 | name | description |
 | --- | --- |
-| [TemplateInitializerAttribute](TemplateInitializerAttribute/-ctor.md)() :since[next] | The default constructor. |
+| [TemplateInitializerAttribute](TemplateInitializerAttribute/-ctor.md)() | The default constructor. |
 
 ## Remarks
 
