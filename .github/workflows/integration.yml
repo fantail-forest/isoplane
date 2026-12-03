@@ -2,10 +2,10 @@ name: Integration suites
 on:
   workflow_call:
     inputs:
-      suites:
-        description: 'JSON array of the suites to run besides the host suite: sdk, release'
-        required: true
-        type: string
+      sdk:
+        description: Run the Linux SDK journeys alongside host and cross-platform runtime tests.
+        default: true
+        type: boolean
 permissions:
   contents: read
 defaults:
@@ -13,13 +13,8 @@ defaults:
     shell: bash
 jobs:
   # The caller runs runtime.yml first; its artifact is shared by every job of the run.
-  suite:
-    name: ${{ matrix.suite }}
-    if: inputs.suites != '[]'
-    strategy:
-      fail-fast: false
-      matrix:
-        suite: ${{ fromJSON(inputs.suites) }}
+  sdk:
+    if: inputs.sdk
     runs-on: ubuntu-24.04
     timeout-minutes: 330
     env:
@@ -29,7 +24,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: {persist-credentials: false}
       - uses: ./.github/actions/toolchain
-        with: {dotnet: 'true', wasm: 'true', nuget-cache: 'integration-${{ matrix.suite }}'}
+        with: {dotnet: 'true', wasm: 'true', nuget-cache: 'integration-sdk'}
       - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           workspaces: '. -> .build/linux-x64/native'
@@ -43,24 +38,18 @@ jobs:
           git submodule update --init --depth 1 tools/debugger-libs
           sudo apt-get update
           sudo apt-get install -y xvfb libnss3 libatk-bridge2.0-0 libgbm1 libasound2t64 rsync
-      - name: Prepare release notices sources
-        if: matrix.suite == 'release'
-        run: git submodule update --init --depth 1 vendor/dotnet-runtime vendor/openssl vendor/icu
       - name: Prepare SDK compatibility container
-        if: matrix.suite == 'sdk'
         run: docker pull "mcr.microsoft.com/dotnet/sdk:$MINIMUM_DOTNET_SDK_VERSION"
-      - run: task ci:integration:${{ matrix.suite }}
+      - run: task ci:integration:sdk
       - name: Record disk consumption
         if: always()
         run: df -h .; du -sh .build || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
-          name: integration-${{ matrix.suite }}-results
+          name: integration-sdk-results
           path: |
             .build/test-results
-            .build/releases
-            tools/vscode-isoplane/out/*.vsix
           if-no-files-found: ignore
           retention-days: 3
 

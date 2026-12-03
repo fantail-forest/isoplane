@@ -156,7 +156,7 @@ jobs:
     needs: [changes, runtime]
     uses: ./.github/workflows/integration.yml
     with:
-      suites: ${{ (needs.changes.outputs.managed == 'true' || needs.changes.outputs.editor == 'true' || needs.changes.outputs.journeys == 'true' || github.event_name == 'workflow_dispatch') && '["sdk"]' || '[]' }}
+      sdk: ${{ needs.changes.outputs.managed == 'true' || needs.changes.outputs.editor == 'true' || needs.changes.outputs.journeys == 'true' || github.event_name == 'workflow_dispatch' }}
 
   pins:
     name: Fork pin status

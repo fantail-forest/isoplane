@@ -68,13 +68,9 @@ tasks:
       - task: ':scenarios:postgres:run'
 
   integration:release:
-    desc: Assemble and exercise the Linux SDK release locally, without publishing
+    desc: Exercise the prepared Linux SDK release on clean customer machines
     cmds:
-      - task: ':setup:licenses'
-      - task: ':release'
-      - task: ':test:native'
-        vars: {CLI_ARGS: '--locked --test release_journey'}
-      - task: ':release:editor'
+      - '{{.DEVELOPMENT_COMMAND}}cargo test --locked -p isoplane-native --test release_journey'
 
   node:
     desc: Package the Linux node and bundle the two apps for its service journey using the prepared release

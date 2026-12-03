@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish the packages, extension, and Linux node archive and tag the commit. Without it the run stops after the signed build.
+        description: Publish the packages, extension, and Linux node archive and tag the commit. Leave disabled to build, sign, and test without publishing.
         type: boolean
         default: false
 permissions:
@@ -77,6 +77,10 @@ jobs:
     needs: preflight
     uses: ./.github/workflows/runtime.yml
 
+  integration:
+    needs: runtime
+    uses: ./.github/workflows/integration.yml
+
   build:
     needs: runtime
     uses: ./.github/workflows/release-build.yml
@@ -86,25 +90,8 @@ jobs:
     # reach a called workflow only when the caller passes its secrets on.
     secrets: inherit
 
-  editor:
-    needs: preflight
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with: {persist-credentials: false}
-      - uses: ./.github/actions/toolchain
-        with: {rust: 'false'}
-      - run: task release:editor
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: vsix
-          path: tools/vscode-isoplane/out/*.vsix
-          if-no-files-found: error
-          retention-days: 3
-
   nuget:
-    needs: [preflight, build, editor]
+    needs: [preflight, build, integration]
     if: inputs.publish
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -138,7 +125,7 @@ jobs:
           push "$cli"
 
   marketplace:
-    needs: [build, editor]
+    needs: [build, integration]
     if: inputs.publish
     runs-on: ubuntu-24.04
     timeout-minutes: 15

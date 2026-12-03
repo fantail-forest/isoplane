@@ -37,6 +37,8 @@ jobs:
         run: git submodule update --init --depth 1 tools/debugger-libs vendor/dotnet-runtime vendor/openssl vendor/icu
       - run: task setup:licenses
       - run: task release
+      - name: Install and exercise the prepared Linux release on clean customer machines
+        run: task ci:integration:release
       - name: Stop if code generation changed the checkout
         run: task release:unmodified
       - name: Collect the shared inputs and this platform's release
@@ -81,6 +83,22 @@ jobs:
             .build/releases/${{ steps.node.outputs.archive }}.sha256
             .build/releases/runtime.json
           include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 3
+
+  editor:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: {persist-credentials: false}
+      - uses: ./.github/actions/toolchain
+        with: {rust: 'false'}
+      - run: task release:editor
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: vsix
+          path: tools/vscode-isoplane/out/*.vsix
           if-no-files-found: error
           retention-days: 3
 
