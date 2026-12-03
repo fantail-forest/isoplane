@@ -75,6 +75,18 @@ tasks:
       - task: ':test:native'
         vars: {CLI_ARGS: '--locked --test release_journey'}
       - task: ':release:editor'
+
+  node:
+    desc: Package the Linux node and bundle the two apps for its service journey using the prepared release
+    env:
+      ISOPLANE_CLI: '{{.CLI}}'
+    cmds:
+      - for: [guest-runtime/tests/packages/alpha/Alpha.csproj, guest-runtime/tests/packages/beta/Beta.csproj]
+        task: ':managed:compile'
+        vars: {FILTER: '{{.ITEM}}'}
+      - '"{{.DOTNET}}" msbuild taskfiles/StageCli.proj -nologo -p:NativeLibrary="{{.RELEASE_NATIVE_LIBRARY}}" -p:CliDirectory="{{dir .CLI}}" -p:Platform={{.PLATFORM}}'
+      - for: [alpha, beta]
+        cmd: bash guest-runtime/tests/packages/build.sh --compile --fixture {{.ITEM}}
       - task: ':node:binary'
       - task: ':node:package'
         vars:

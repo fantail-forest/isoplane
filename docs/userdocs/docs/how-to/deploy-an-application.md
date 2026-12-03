@@ -32,7 +32,10 @@ using memory-management facilities that only Linux provides, so it is not built
 for macOS or Windows for now. The SDK and the `isoplane` command run on all
 three; see [Install](install.md).
 
-Install the `isoplaned` binary and the matching SDK runtime files. The node archive
+For example, for version 0.1.0 download `isoplaned-v0.1.0.tar.gz` and `isoplaned-v0.1.0.tar.gz.sha256` from the
+[GitHub release](https://github.com/fantail-forest/isoplane/releases) matching your SDK version.
+Run `sha256sum --check isoplaned-v0.1.0.tar.gz.sha256` in the download directory
+before extracting the archive on a Linux x64 host. It extracts into `isoplaned-v0.1.0/`. The node archive
 contains the binary, a `runtimes` directory, license notices, checksums, and an optional systemd
 service installer. Run the host commands below as the operating-system user that
 owns the host's state, with `isoplaned` on PATH.

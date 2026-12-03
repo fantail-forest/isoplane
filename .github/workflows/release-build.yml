@@ -63,6 +63,24 @@ jobs:
           name: release-linux-x64
           path: release-linux-x64.tar.gz
           retention-days: 3
+      - run: task ci:node
+      - name: Install the packaged daemon and serve a live update across a service restart
+        id: node
+        run: |
+          version=$(dotnet msbuild Directory.Build.props -nologo -getProperty:Version)
+          archive="isoplaned-v$version.tar.gz"
+          sudo scenario-tests/packaged-node/test-service.sh ".build/releases/$archive" .build/clr-anycpu/package-fixtures
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
+      - name: Upload the tested Linux node archive and checksum
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: linux-node
+          path: |
+            .build/releases/${{ steps.node.outputs.archive }}
+            .build/releases/${{ steps.node.outputs.archive }}.sha256
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 3
 
   native:
     name: Native ${{ matrix.platform }}

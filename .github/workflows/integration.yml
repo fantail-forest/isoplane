@@ -50,9 +50,6 @@ jobs:
         if: matrix.suite == 'sdk'
         run: docker pull "mcr.microsoft.com/dotnet/sdk:$MINIMUM_DOTNET_SDK_VERSION"
       - run: task ci:integration:${{ matrix.suite }}
-      - name: Install the packaged daemon and serve a live update across a service restart
-        if: matrix.suite == 'release'
-        run: sudo scenario-tests/packaged-node/test-service.sh .build/releases/isoplane-node.tar.gz .build/clr-anycpu/package-fixtures
       - name: Record disk consumption
         if: always()
         run: df -h .; du -sh .build || true
