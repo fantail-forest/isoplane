@@ -4,7 +4,7 @@ mdx:
   format: md
 ---
 
-# Instance class :since[next]
+# Instance class
 
 Lets an application set up state that must differ between instances, as each instance starts.
 
@@ -16,8 +16,8 @@ public static class Instance
 
 | name | description |
 | --- | --- |
-| static [HasStarted](Instance/HasStarted.md) { get; } :since[next] | Whether this instance has finished starting: true once every [`Starting`](./Instance/Starting.md) callback has completed. |
-| static event [Starting](Instance/Starting.md) :since[next] | Raised once in each instance, before the instance handles its first request. |
+| static [HasStarted](Instance/HasStarted.md) { get; } | Whether this instance has finished starting: true once every [`Starting`](./Instance/Starting.md) callback has completed. |
+| static event [Starting](Instance/Starting.md) | Raised once in each instance, before the instance handles its first request. |
 
 ## Remarks
 

@@ -4,7 +4,7 @@ mdx:
   format: md
 ---
 
-# ContentFile.Path property :since[next]
+# ContentFile.Path property
 
 Where the application reads the file, relative to its content root, with `/` between directories, such as `Templates/welcome.html`.
 
@@ -16,7 +16,7 @@ public string Path { get; init; }
 
 | exception | condition |
 | --- | --- |
-| [ContentPathException](../ContentPathException.md) :since[next] | The value is not a path beneath the content root. It is empty or absolute, or it has a `..`, `.` or empty segment, a backslash or a colon. |
+| [ContentPathException](../ContentPathException.md) | The value is not a path beneath the content root. It is empty or absolute, or it has a `..`, `.` or empty segment, a backslash or a colon. |
 
 ## See Also
 

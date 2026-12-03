@@ -4,7 +4,7 @@ mdx:
   format: md
 ---
 
-# ApplicationOptions.Content property :since[next]
+# ApplicationOptions.Content property
 
 Files to give the application for this run, such as the templates or data files a test's expectations are written against. Empty by default.
 

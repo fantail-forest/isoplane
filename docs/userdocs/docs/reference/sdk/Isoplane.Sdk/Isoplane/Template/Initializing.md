@@ -4,7 +4,7 @@ mdx:
   format: md
 ---
 
-# Template.Initializing event :since[next]
+# Template.Initializing event
 
 Raised after the application has started and before its template is saved.
 

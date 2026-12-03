@@ -4,7 +4,7 @@ mdx:
   format: md
 ---
 
-# InstanceStartAttribute constructor :since[next]
+# InstanceStartAttribute constructor
 
 The default constructor.
 

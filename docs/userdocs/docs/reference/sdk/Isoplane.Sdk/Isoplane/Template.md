@@ -4,7 +4,7 @@ mdx:
   format: md
 ---
 
-# Template class :since[next]
+# Template class
 
 Lets an application prepare captured state ahead of requests, that every instance then starts with.
 
@@ -16,7 +16,7 @@ public static class Template
 
 | name | description |
 | --- | --- |
-| static event [Initializing](Template/Initializing.md) :since[next] | Raised after the application has started and before its template is saved. |
+| static event [Initializing](Template/Initializing.md) | Raised after the application has started and before its template is saved. |
 
 ## Remarks
 

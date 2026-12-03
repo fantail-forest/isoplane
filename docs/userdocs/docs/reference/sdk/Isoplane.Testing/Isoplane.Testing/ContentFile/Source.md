@@ -4,7 +4,7 @@ mdx:
   format: md
 ---
 
-# ContentFile.Source property :since[next]
+# ContentFile.Source property
 
 The file to read. A relative path is resolved against the current directory, which varies between test runners, so build an absolute one.
 

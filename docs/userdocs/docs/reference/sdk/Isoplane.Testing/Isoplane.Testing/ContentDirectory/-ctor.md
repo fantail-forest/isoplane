@@ -4,7 +4,7 @@ mdx:
   format: md
 ---
 
-# ContentDirectory constructor :since[next]
+# ContentDirectory constructor
 
 Every file in a directory on the test machine, each given to the application at its path relative to that directory.
 

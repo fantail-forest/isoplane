@@ -4,7 +4,7 @@ mdx:
   format: md
 ---
 
-# ContentPathException class :since[next]
+# ContentPathException class
 
 A [`ContentFile`](./ContentFile.md) was given a path that is not beneath the application's content root.
 
@@ -16,7 +16,7 @@ public sealed class ContentPathException : ArgumentException
 
 | name | description |
 | --- | --- |
-| [Path](ContentPathException/Path.md) { get; } :since[next] | The path that was refused. |
+| [Path](ContentPathException/Path.md) { get; } | The path that was refused. |
 
 ## Remarks
 
