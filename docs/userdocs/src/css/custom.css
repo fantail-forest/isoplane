@@ -44,7 +44,7 @@ html[data-theme='dark'] {
   --ifm-global-shadow-lw: none;
 
   --ifm-navbar-height: 68px;
-  --ifm-navbar-padding-horizontal: 0;
+  --ifm-navbar-padding-horizontal: 24px;
   --ifm-navbar-background-color: var(--background);
   --ifm-navbar-shadow: 0 1px 10px light-dark(rgb(24 63 50 / 0.1), rgb(0 0 0 / 0.5));
   --ifm-navbar-link-hover-color: var(--foreground);
@@ -69,10 +69,13 @@ html[data-theme='dark'] {
 
 /* Header */
 
+.navbar {
+  padding-inline: 0;
+}
 .navbar__inner {
   max-width: 1320px;
   margin-inline: auto;
-  padding-inline: 24px;
+  padding-inline: var(--ifm-navbar-padding-horizontal);
   line-height: 1.55;
 }
 .navbar__brand {
@@ -119,13 +122,15 @@ html[data-theme='dark'] {
   }
 }
 @media (max-width: 700px) {
-  .navbar__inner {
-    padding-inline: 20px;
+  :root,
+  html[data-theme='dark'] {
+    --ifm-navbar-padding-horizontal: 20px;
   }
 }
 @media (max-width: 360px) {
-  .navbar__inner {
-    padding-inline: 14px;
+  :root,
+  html[data-theme='dark'] {
+    --ifm-navbar-padding-horizontal: 14px;
   }
   .navbar__brand {
     font-size: 21px;
