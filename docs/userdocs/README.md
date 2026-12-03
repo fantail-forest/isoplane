@@ -30,6 +30,26 @@ The site is served at `https://isoplane.dev/docs/` by its own Cloudflare Worker,
 - `pnpm run deploy:docs:site` publishes the already-built pages to Cloudflare and keeps the Worker’s deployed search settings.
 - After deploying a new snapshot, use `pnpm run deploy:docs:site --with-search-config` to set the Worker’s key and cache version from that snapshot. The full production command does this automatically.
 
+A published release runs the **Deploy docs** GitHub Actions workflow for the
+tagged commit. To publish independently, run **Deploy docs** from the Actions
+tab on the revision you want to deploy. It always rebuilds the site and search
+index together. The snapshot inputs choose what readers see:
+
+| Create a snapshot | Target | Published docs |
+| --- | --- | --- |
+| Off | Either | The release-line snapshots committed on the selected ref. |
+| On | `current` | Refresh the latest GitHub release's line from `docs/`. The release workflow supplies its own version. |
+| On | `next` | Publish the selected revision of `docs/` at `/docs/next/` alongside the committed release lines. |
+
+Workflow-generated snapshots apply to that deployment. To retain a release
+snapshot in later deployments, commit the snapshot as described under Versions.
+
+Configure the GitHub environment `docs` with secrets `FLY_API_TOKEN`,
+`CLOUDFLARE_API_TOKEN`, `DOCS_SEARCH_KEY`, and `DOCS_SEARCH_EMBEDDING_API_KEY`.
+Set the variable `CLOUDFLARE_ACCOUNT_ID` for the Worker account. The optional
+variables `FLY_ORG` and `DOCS_GTM_CONTAINER_ID` select the Fly organization
+and enable Google Tag Manager respectively.
+
 The deployment stops before it reaches Fly if the working
 tree differs from its commit, as it does when the build regenerated a stale reference page. Authenticate the Fly and Wrangler CLIs before deploying.
 
@@ -68,8 +88,8 @@ Cargo. Building also regenerates the SDK reference from the .NET assemblies.
 
 ## Versions
 
-`docs/` describes the next release and is never published: a local server shows
-it as "Next", and the built site leaves it out. What is published are the
+`docs/` describes the next release. A local server shows it as "Next", and a
+production deploy includes it when you request a `next` snapshot. What is published are the
 snapshots under `versioned_docs/`, one per release line. Before the first
 release there is no snapshot, and a build contains `docs/` alone. A line begins with a
 breaking release (`0.1`, `0.2`, then `1`, `2`); the newest line is served at
@@ -87,7 +107,7 @@ pnpm run snapshot 0.1.3
 The script stamps the release into `since.json` and regenerates the reference,
 resolves release markers, replaces the line's snapshot, and leaves the result
 to commit with the release. Nothing under `versioned_docs/` is edited by hand;
-a fix to a published line is a change to `docs/` and a new patch release.
+edit `docs/` and refresh the relevant snapshot to publish a correction.
 
 ### Release markers
 

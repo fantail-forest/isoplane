@@ -219,3 +219,13 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/v$VERSION" -f sha="$tag" --silent
           gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Isoplane $VERSION" --generate-notes \
             "node/$NODE_ARCHIVE" "node/$NODE_ARCHIVE.sha256" node/runtime.json
+
+  docs:
+    needs: [preflight, tag]
+    if: ${{ !cancelled() && inputs.publish && needs.tag.result == 'success' }}
+    uses: ./.github/workflows/deploy-docs.yml
+    with:
+      revision: ${{ needs.preflight.outputs.revision }}
+      release_version: ${{ needs.preflight.outputs.version }}
+      snapshot: true
+      target: current

@@ -30,10 +30,10 @@ const searchFields = ['hierarchy.lvl0', 'hierarchy.lvl1', 'hierarchy.lvl2', 'hie
 // scripts/snapshot.mjs maintains them. The newest is the site's default.
 const releaseLines = JSON.parse(readFileSync(new URL('versions.json', import.meta.url), 'utf8'));
 // `docs/` describes the next release. A local server shows it as "Next"; the
-// published site shows only the snapshots. Before the first release there is
+// deploy workflow can publish that revision at /next/. Before the first release there is
 // no snapshot, and `docs/` is the one version any build has.
 const unreleased = releaseLines.length === 0;
-const includeNext = unreleased || process.env.NODE_ENV !== 'production';
+const includeNext = unreleased || process.env.NODE_ENV !== 'production' || process.env.DOCS_PUBLISH_NEXT === 'true';
 
 // A page beside a directory of the same name is that directory's landing page.
 // Docusaurus lists the two as siblings, so link the directory's category to the
