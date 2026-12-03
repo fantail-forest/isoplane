@@ -7,7 +7,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 # fork, pinned revision, then the assets its release has to hold.
 releases=(
-  "isoplane-dotnet-runtime $(git rev-parse HEAD:vendor/dotnet-runtime) runtime-feed.tar.gz SHA256SUMS component.json"
+  "isoplane-dotnet-runtime $(git rev-parse HEAD:vendor/dotnet-runtime) runtime-feed.tar.gz SHA256SUMS components.json"
   "isoplane-openssl $(git rev-parse HEAD:vendor/openssl) openssl-wasi.tar.gz SHA256SUMS component.json"
 )
 

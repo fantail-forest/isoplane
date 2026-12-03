@@ -208,17 +208,27 @@ mod tests {
     }
 
     #[test]
-    fn a_package_resolves_to_the_runtime_released_with_its_sdk() {
-        let root = installation(&["1.0.0", "1.1.0"]);
-        let runtimes = Runtimes::load(root.path()).expect("a checked installation loads");
+    fn equal_runtime_contracts_record_the_newest_sdk_in_the_prepared_profile() {
+        let root = installation(&["1.0.2", "1.0.10"]);
+        let mut receipt: serde_json::Value =
+            serde_json::from_str(&identity_json("1.0.10", MODULE)).unwrap();
+        receipt["runtimeContract"] = "1.0.2".into();
+        std::fs::write(
+            root.path().join("1.0.10").join(IDENTITY),
+            receipt.to_string(),
+        )
+        .unwrap();
+        let runtimes = Runtimes::load(root.path()).unwrap();
+        let manifest = toml::from_str("name = 'app'").unwrap();
+        let resolved = runtimes
+            .resolve(
+                &package(&identity_json("1.0.0", MODULE), 1),
+                isoplane_prepare::package::PackageLimits::of(&manifest),
+            )
+            .unwrap();
         assert_eq!(
-            runtimes
-                .select(&identity("1.1.0", MODULE))
-                .expect("resolves")
-                .read()
-                .unwrap(),
-            MODULE,
-            "a package must run on the runtime its SDK release installed"
+            resolved.profile.shared_runtime_sdk_version(),
+            Some("1.0.10")
         );
     }
 
@@ -332,6 +342,24 @@ mod tests {
         );
     }
 
+    fn package(identity: &str, assembly: usize) -> Vec<u8> {
+        let mut builder = tar::Builder::new(Vec::new());
+        for (path, contents) in [
+            ("runtime.json", identity.as_bytes().to_vec()),
+            ("application.json", b"{}".to_vec()),
+            ("assemblies/App.dll", vec![0; assembly]),
+        ] {
+            let mut header = tar::Header::new_ustar();
+            header.set_size(contents.len() as u64);
+            header.set_mode(0o644);
+            header.set_entry_type(tar::EntryType::Regular);
+            builder
+                .append_data(&mut header, path, contents.as_slice())
+                .expect("entry");
+        }
+        builder.into_inner().expect("archive")
+    }
+
     #[test]
     fn a_package_is_held_to_the_configured_size() {
         let root = installation(&["1.0.0"]);
@@ -341,33 +369,16 @@ mod tests {
         let limits = isoplane_prepare::package::PackageLimits::of(&manifest);
         let maximum_package_bytes = 50 << 20;
         let identity = identity_json("1.0.0", MODULE);
-        let package = |bytes: u64| {
-            let mut builder = tar::Builder::new(Vec::new());
-            let assembly = bytes - identity.len() as u64 - 2;
-            for (path, contents) in [
-                ("runtime.json", identity.as_bytes().to_vec()),
-                ("application.json", b"{}".to_vec()),
-                ("assemblies/App.dll", vec![0; assembly as usize]),
-            ] {
-                let mut header = tar::Header::new_ustar();
-                header.set_size(contents.len() as u64);
-                header.set_mode(0o644);
-                header.set_entry_type(tar::EntryType::Regular);
-                builder
-                    .append_data(&mut header, path, contents.as_slice())
-                    .expect("entry");
-            }
-            builder.into_inner().expect("archive")
-        };
+        let assembly_bytes = maximum_package_bytes - identity.len() - 2;
         assert!(
             runtimes
-                .resolve(&package(maximum_package_bytes), limits)
+                .resolve(&package(&identity, assembly_bytes), limits)
                 .is_ok(),
             "a 50 MiB package must be admitted within the configured limit"
         );
         assert!(
             matches!(
-                runtimes.resolve(&package(maximum_package_bytes + 1), limits),
+                runtimes.resolve(&package(&identity, assembly_bytes + 1), limits),
                 Err(PackageRefusal::Package(
                     isoplane_prepare::package::PackageError::TooLarge { .. }
                 ))
