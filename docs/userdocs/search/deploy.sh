@@ -17,10 +17,9 @@ app="$(sed -n 's/^app = "\(.*\)"$/\1/p' fly.toml)"
 # regenerated a stale reference page.
 task --dir "$(git rev-parse --show-toplevel)" release:unmodified
 
-org=fantail-forest
-app_exists=$(fly apps list --org "$org" --json | jq --arg app "$app" 'any(.[]; .Name == $app)')
+app_exists=$(fly apps list --json | jq --arg app "$app" 'any(.[]; .Name == $app)')
 if [ "$app_exists" = false ]; then
-  fly apps create "$app" --org "$org" --yes
+  fly apps create "$app" --yes
 fi
 
 # The admin key is generated once and never read by anything in this repo;

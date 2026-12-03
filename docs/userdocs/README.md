@@ -26,7 +26,7 @@ The site is served at `https://isoplane.dev/docs/` by its own Cloudflare Worker,
 `isoplane-docs`. `pnpm run deploy:prod` builds the site, builds its search index
 (`pnpm run search:index`), and deploys the search server and then the site.
 
-- `pnpm run deploy:docs:search` deploys the prepared search snapshot to Fly.
+- `pnpm run deploy:docs:search` deploys the prepared search snapshot to Fly. Set `FLY_ORG` to scope app lookup and creation to a specific organization.
 - `pnpm run deploy:docs:site` publishes the already-built pages to Cloudflare and keeps the Worker’s deployed search settings.
 - After deploying a new snapshot, use `pnpm run deploy:docs:site --with-search-config` to set the Worker’s key and cache version from that snapshot. The full production command does this automatically.
 
