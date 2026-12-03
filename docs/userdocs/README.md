@@ -23,8 +23,12 @@ leaves GTM out. The file is ignored by Git. Rebuild after changing the value.
 ## Publishing
 
 The site is served at `https://isoplane.dev/docs/` by its own Cloudflare Worker,
-`isoplane-docs`. `pnpm run deploy:prod` builds the site, builds its search index
-(`pnpm run search:index`), and deploys the search server and then the site.
+`isoplane-docs`. Use **Deploy docs** in GitHub Actions for production updates
+and key rotation. For a local deployment, `pnpm run deploy:prod` builds and
+indexes the pages in your checkout and deploys search and the site. To
+republish the saved production pages locally, start from a clean checkout of
+`origin/docs-snapshots` after fetching it. A checkout of `main` can contain
+older release pages and omit the published Next preview.
 
 - `pnpm run deploy:docs:search` deploys the prepared search snapshot to Fly. Set `FLY_ORG` to scope app lookup and creation to a specific organization.
 - `pnpm run deploy:docs:site` publishes the already-built pages to Cloudflare and keeps the Worker’s deployed search settings.
@@ -117,9 +121,10 @@ edit `docs/` and refresh the relevant snapshot to publish a correction.
 
 ### Release markers
 
-Write `:since[next]` after the name of anything added since the last release,
-in a table cell or in a heading below the page title. It renders as a small
-pill. A snapshot turns it into `:since[0.1.3]`, and drops a marker for a release
+In handwritten guides, use the first release that ships the item, for example
+`:since[0.1.3]`. Keep that version in the source across later releases. Place
+the marker after the name in a table cell or a heading below the page title.
+It renders as a small pill. A numbered snapshot drops a marker for a release
 no later than the line's first, since every reader of that line has the item.
 Generated reference pages mark their own items from `since.json`, which records
 the release that added each documented type, member, overload, error code,

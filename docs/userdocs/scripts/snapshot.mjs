@@ -21,15 +21,14 @@ if (preview) {
 } else {
   run('task', ['--dir', repository, 'managed:reference', '--', '--stamp', version, '--line', line]);
 
-  // Hand-written markers: `next` becomes this release, and one for a release no
-  // later than the line's first is dropped, since the line has always had the item.
+  // Readers of this line already have everything shipped in its first release.
   const {first} = JSON.parse(readFileSync(join(site, 'since.json'), 'utf8'));
   for (const entry of readdirSync(join(site, 'docs'), {recursive: true, withFileTypes: true})) {
     if (!entry.isFile() || !/\.mdx?$/.test(entry.name)) continue;
     const file = join(entry.parentPath, entry.name);
     const text = readFileSync(file, 'utf8');
-    const resolved = text.replaceAll(':since[next]', `:since[${version}]`).replace(/ ?:since\[([^\]]+)\]/g, (marker, release) => {
-      if (!semver.valid(release)) throw new Error(`${file}: "${release}" is not a release version.`);
+    const resolved = text.replace(/ ?:since\[([^\]]+)\]/g, (marker, release) => {
+      if (!semver.valid(release)) throw new Error(`${file}: use the first numbered release that ships this item in :since[${release}].`);
       return semver.lte(release, first) ? '' : marker;
     });
     if (resolved !== text) writeFileSync(file, resolved);
