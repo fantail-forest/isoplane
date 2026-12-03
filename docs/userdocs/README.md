@@ -37,12 +37,16 @@ index together. The snapshot inputs choose what readers see:
 
 | Create a snapshot | Target | Published docs |
 | --- | --- | --- |
-| Off | Either | The release-line snapshots committed on the selected ref. |
+| Off | Either | All saved snapshots, including the saved `next` if present. |
 | On | `current` | Refresh the latest GitHub release's line from `docs/`. The release workflow supplies its own version. |
-| On | `next` | Publish the selected revision of `docs/` at `/docs/next/` alongside the committed release lines. |
+| On | `next` | Publish the selected revision of `docs/` at `/docs/next/` alongside the saved release lines. |
 
-Workflow-generated snapshots apply to that deployment. To retain a release
-snapshot in later deployments, commit the snapshot as described under Versions.
+The workflow keeps generated snapshots on the `docs-snapshots` branch.
+The first deploy starts with the snapshots committed on the selected ref.
+Later deploys use the selected ref for the Worker, site configuration and
+source docs, and load the saved versioned pages from `docs-snapshots`.
+Refreshing either target preserves the other versions. A deploy with snapshot
+creation disabled leaves the branch untouched.
 
 Configure the GitHub environment `docs` with secrets `FLY_API_TOKEN`,
 `CLOUDFLARE_API_TOKEN`, `DOCS_SEARCH_KEY`, and `DOCS_SEARCH_EMBEDDING_API_KEY`.
@@ -89,8 +93,9 @@ Cargo. Building also regenerates the SDK reference from the .NET assemblies.
 ## Versions
 
 `docs/` describes the next release. A local server shows it as "Next", and a
-production deploy includes it when you request a `next` snapshot. What is published are the
-snapshots under `versioned_docs/`, one per release line. Before the first
+production deploy serves its latest saved snapshot at `/docs/next/` once
+you have created one. What is published are the
+snapshots under `versioned_docs/`, one per release line and optionally `next`. Before the first
 release there is no snapshot, and a build contains `docs/` alone. A line begins with a
 breaking release (`0.1`, `0.2`, then `1`, `2`); the newest line is served at
 `/docs/` and the others at `/docs/<line>/`, with a version menu in the navbar.
@@ -102,11 +107,12 @@ Every release, breaking or not, re-snapshots its line from `docs/`:
 ```bash
 pnpm run snapshot          # the version in Directory.Build.props
 pnpm run snapshot 0.1.3
+pnpm run snapshot next     # keep unreleased markers in the preview
 ```
 
-The script stamps the release into `since.json` and regenerates the reference,
+A numbered snapshot stamps the release into `since.json` and regenerates the reference,
 resolves release markers, replaces the line's snapshot, and leaves the result
-to commit with the release. Nothing under `versioned_docs/` is edited by hand;
+ready to commit. The deployment workflow saves this automatically. Nothing under `versioned_docs/` is edited by hand;
 edit `docs/` and refresh the relevant snapshot to publish a correction.
 
 ### Release markers

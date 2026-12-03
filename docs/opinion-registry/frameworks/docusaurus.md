@@ -28,7 +28,7 @@ Follow the [reference-documentation guidance](../../../AGENTS.md#comments--docum
 
 ## Snapshot customer docs per release line
 
-Keep customer documentation aligned with supported releases so readers can find the behavior of the version they use. `docs/userdocs/scripts/snapshot.mjs` generates a line's snapshot under `versioned_docs/` at release, and the snapshot is committed with the release. See the [release procedure](../../userdocs/README.md) for snapshot mechanics.
+Keep customer documentation aligned with supported releases so readers can find the behavior of the version they use. `docs/userdocs/scripts/snapshot.mjs` generates a line's snapshot under `versioned_docs/` at release, and the deployment workflow commits the snapshot on `docs-snapshots`. See the [release procedure](../../userdocs/README.md) for snapshot mechanics.
 
 ## Describe supported behavior and its limits
 

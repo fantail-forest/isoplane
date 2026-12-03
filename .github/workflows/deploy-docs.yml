@@ -27,7 +27,7 @@ on:
         type: string
         default: current
 permissions:
-  contents: read
+  contents: write
 concurrency:
   group: deploy-docs-production
   cancel-in-progress: false
@@ -44,29 +44,30 @@ jobs:
       - uses: ./.github/actions/toolchain
         with: {dotnet: 'true', nuget-cache: docs}
       - run: pnpm --dir docs/userdocs install --frozen-lockfile
-      - name: Select the documentation snapshot
-        if: inputs.snapshot
+      - name: Prepare the saved or requested snapshot
         env:
+          SNAPSHOT: ${{ inputs.snapshot }}
           TARGET: ${{ inputs.target }}
           RELEASE_VERSION: ${{ inputs.release_version }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          case "$TARGET" in
-            current)
-              version="$RELEASE_VERSION"
-              if [[ -z "$version" ]]; then
-                tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
-                version=${tag#v}
-              fi
-              pnpm --dir docs/userdocs run snapshot "$version"
-              git add -- docs/userdocs/docs docs/userdocs/since.json docs/userdocs/versioned_docs docs/userdocs/versioned_sidebars docs/userdocs/versions.json
-              if ! git diff --cached --quiet; then
-                git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com commit -m "docs(site): snapshot $version for deployment"
-              fi
-              ;;
-            next) echo "DOCS_PUBLISH_NEXT=true" >> "$GITHUB_ENV" ;;
-            *) echo "Unknown snapshot target: $TARGET" >&2; exit 1 ;;
-          esac
+          gh auth setup-git
+          prepare=docs/userdocs/scripts/prepare-deployment.sh
+          if [[ "$SNAPSHOT" == false ]]; then
+            "$prepare"
+          elif [[ "$TARGET" == next ]]; then
+            "$prepare" next
+          elif [[ "$TARGET" == current ]]; then
+            version="$RELEASE_VERSION"
+            if [[ -z "$version" ]]; then
+              tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+              version=${tag#v}
+            fi
+            "$prepare" "$version"
+          else
+            echo "Unknown snapshot target: $TARGET" >&2
+            exit 1
+          fi
       - name: Build the site
         working-directory: docs/userdocs
         env:
@@ -79,6 +80,13 @@ jobs:
         env:
           DOCS_SEARCH_KEY: ${{ secrets.DOCS_SEARCH_KEY }}
           DOCS_SEARCH_EMBEDDING_API_KEY: ${{ secrets.DOCS_SEARCH_EMBEDDING_API_KEY }}
+      - name: Save the snapshot for subsequent deployments
+        if: inputs.snapshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          task release:unmodified
+          git push origin HEAD:refs/heads/docs-snapshots
       - uses: superfly/flyctl-actions/setup-flyctl@98172f70657cb3e15db199af139be99bd3e61200
         with: {version: '0.5.26'}
       - name: Deploy search to Fly

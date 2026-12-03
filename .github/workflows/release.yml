@@ -223,6 +223,8 @@ jobs:
   docs:
     needs: [preflight, tag]
     if: ${{ !cancelled() && inputs.publish && needs.tag.result == 'success' }}
+    permissions:
+      contents: write
     uses: ./.github/workflows/deploy-docs.yml
     with:
       revision: ${{ needs.preflight.outputs.revision }}
