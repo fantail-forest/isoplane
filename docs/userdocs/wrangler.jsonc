@@ -27,8 +27,7 @@
   // search/fly.toml) with the search-only key that build-index.sh baked in.
   "vars": {
     "SEARCH_ORIGIN": "https://isoplane-docs-search.fly.dev",
-    // search/deploy.sh sets this to the snapshot's version on each deploy.
-    "SEARCH_INDEX_VERSION": "dev",
+    // deploy:docs:site preserves SEARCH_INDEX_VERSION between index updates.
   },
   "secrets": { "required": ["DOCS_SEARCH_KEY"] },
   // Per client address, per Cloudflare location. The search bar debounces

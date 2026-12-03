@@ -24,8 +24,13 @@ leaves GTM out. The file is ignored by Git. Rebuild after changing the value.
 
 The site is served at `https://isoplane.dev/docs/` by its own Cloudflare Worker,
 `isoplane-docs`. `pnpm run deploy:prod` builds the site, builds its search index
-(`pnpm run search:index`), and deploys the search server and then the site
-(`pnpm run search:deploy`). The deployment stops before it reaches Fly if the working
+(`pnpm run search:index`), and deploys the search server and then the site.
+
+- `pnpm run deploy:docs:search` deploys the prepared search snapshot to Fly.
+- `pnpm run deploy:docs:site` publishes the already-built pages to Cloudflare and keeps the Worker’s deployed search settings.
+- After deploying a new snapshot, use `pnpm run deploy:docs:site --with-search-config` to set the Worker’s key and cache version from that snapshot. The full production command does this automatically.
+
+The deployment stops before it reaches Fly if the working
 tree differs from its commit, as it does when the build regenerated a stale reference page. Authenticate the Fly and Wrangler CLIs before deploying.
 
 The site permits indexing and generates a sitemap at `/docs/sitemap.xml`.
@@ -123,9 +128,7 @@ reaches Typesense. nginx also limits each client address, so the machine is
 protected even from traffic that bypasses Cloudflare. Production therefore has
 no write path, no volume and no admin key in use. The two share a machine
 because the index is small; should search ever need more than one machine,
-nginx moves to its own, in front of Typesense machines on Fly's private network. `pnpm run search:deploy` (`search/deploy.sh`)
-deploys the image to Fly and then the site to Cloudflare, with the snapshot's
-version as the edge cache key. The Fly machine suspends when idle and resumes
+nginx moves to its own, in front of Typesense machines on Fly's private network. The full deployment uses the snapshot's version as the edge cache key. The Fly machine suspends when idle and resumes
 on the next search.
 
 `search/worker.js` is the site's Worker. Pages are static assets; requests under
