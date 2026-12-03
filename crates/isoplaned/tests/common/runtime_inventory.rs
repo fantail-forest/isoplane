@@ -12,6 +12,7 @@ pub fn install(directory: &Path) -> PathBuf {
         release.join("runtime.json"),
         serde_json::to_vec(&serde_json::json!({
             "sdkVersion": "1.0.0",
+            "runtimeContract": "0.1.0", "requiresRuntime": "^0.1.0", "requiresHost": "^0.1.0",
             "sourceRevision": "fixture",
             "modules": { module_name: { "sha256": hex::encode(sha2::Sha256::digest(module)) } }
         }))

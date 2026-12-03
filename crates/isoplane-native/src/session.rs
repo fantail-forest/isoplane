@@ -149,6 +149,11 @@ impl Options {
             isoplane_prepare::package::PackageLimits::of(&self.manifest),
         )
         .with_context(|| format!("serving the application package {}", self.package.display()))?;
+        anyhow::ensure!(
+            package.runtime.supports_host(),
+            "runtime requires host ABI {}",
+            package.runtime.requires_host
+        );
         let mut files = vec![trust_file(self.machine_roots.as_deref())?];
         if let Some(endpoint) = self.debug_endpoint {
             files.push(isoplane_engine::PlatformFile {

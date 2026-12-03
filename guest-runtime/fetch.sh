@@ -12,7 +12,10 @@ fi
 source "$HERE/manifest.env"
 fork=fantail-forest/isoplane-dotnet-runtime
 revision=$(git -C "$HERE/.." rev-parse HEAD:vendor/dotnet-runtime)
-release="https://github.com/$fork/releases/download/isoplane-runtime-$revision"
+# A topic revision can have a build artifact before it has a release tag.
+tags=$(git ls-remote --refs "https://github.com/$fork.git" 'refs/tags/v[0-9]*')
+tag=$(awk -v sha="$revision" '$1 == sha && $2 ~ /^refs\/tags\/v[0-9]+\.[0-9]+\.[0-9]+$/ {sub(/^refs\/tags\//, "", $2); print $2}' <<<"$tags")
+release="https://github.com/$fork/releases/download/$tag"
 
 # Prints "built|building|failed RUN_ID RUN_URL" for the fork's build of the
 # revision, or "missing". A pull request run builds a merge commit, so it is
@@ -76,7 +79,10 @@ download=$(mktemp -d "$output/.download.XXXXXX")
 trap 'rm -rf "$download"' EXIT
 cd "$download"
 
-status=$(curl --silent --head --location --retry 3 --output /dev/null --write-out '%{http_code}' "$release/SHA256SUMS")
+status=404
+if [ -n "$tag" ]; then
+  status=$(curl --silent --head --location --retry 3 --output /dev/null --write-out '%{http_code}' "$release/SHA256SUMS")
+fi
 case "$status" in
   200) download_release ;;
   404) download_build ;;

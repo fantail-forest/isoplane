@@ -52,4 +52,6 @@ COMPILE=("$WASI_SDK/bin/clang" --target=wasm32-wasip2 "--sysroot=$WASI_SDK/share
 mv -f "$WORK/SqliteImports.g.cs" "$OUTPUT/SqliteImports.g.cs"
 mv -f "$WORK/native-imports.txt" "$OUTPUT/native-imports.txt"
 mv -f "$WORK/e_sqlite3.a" "$OUTPUT/e_sqlite3.a"
+jq -n --arg version "$SQLITE_VERSION" --arg url "$SQLITE_AMALGAMATION_URL" --arg sha3 "$SQLITE_AMALGAMATION_SHA3_256" \
+  '{version: $version, url: $url, sha3_256: $sha3}' > "$OUTPUT/component.json"
 echo "==> SQLite $SQLITE_VERSION: $OUTPUT/e_sqlite3.a"

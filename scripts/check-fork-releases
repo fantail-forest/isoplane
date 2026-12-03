@@ -5,17 +5,18 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-# fork, tag prefix, pinned revision, then the assets its release has to hold.
+# fork, pinned revision, then the assets its release has to hold.
 releases=(
-  "isoplane-dotnet-runtime isoplane-runtime $(git rev-parse HEAD:vendor/dotnet-runtime) runtime-feed.tar.gz SHA256SUMS"
-  "isoplane-openssl isoplane-wasi $(git rev-parse HEAD:vendor/openssl) openssl-wasi.tar.gz SHA256SUMS"
+  "isoplane-dotnet-runtime $(git rev-parse HEAD:vendor/dotnet-runtime) runtime-feed.tar.gz SHA256SUMS components.json"
+  "isoplane-openssl $(git rev-parse HEAD:vendor/openssl) openssl-wasi.tar.gz SHA256SUMS component.json"
 )
 
 missing=0
 for release in "${releases[@]}"; do
-  read -r fork prefix revision assets <<<"$release"
+  read -r fork revision assets <<<"$release"
   repository="fantail-forest/$fork"
-  tag="$prefix-$revision"
+  version=$(gh api "repos/$repository/contents/isoplane-release.json?ref=$revision" -H 'Accept: application/vnd.github.raw' --jq .version)
+  tag="v$version"
   if ! tagged=$(gh api "repos/$repository/commits/$tag" --jq .sha 2>/dev/null); then
     echo "$fork: no tag $tag. Run the fork's release workflow for $revision." >&2
     missing=1

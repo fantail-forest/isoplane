@@ -2,6 +2,7 @@
 """Write the runtime identity shipped in SDK and application packages."""
 import hashlib
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -50,7 +51,14 @@ def main(directory, root):
         "monoPack": packs.pop(),
         "modules": {name: hashlib.sha256((directory / name).read_bytes()).hexdigest() for name in MODULES},
     }
-    (directory / PROVENANCE).write_text(json.dumps(provenance(receipt), separators=(",", ":")) + "\n")
+    document = provenance(receipt)
+    here = Path(__file__).resolve().parent
+    document.update(json.loads((here / "compatibility.json").read_text()))
+    feed = Path(os.environ["ISOPLANE_GUEST_RUNTIME_FEED"])
+    components = json.loads((feed / "components.json").read_text())
+    components["sqlite"] = json.loads((Path(os.environ["ISOPLANE_SQLITE_DIRECTORY"]) / "component.json").read_text())
+    document["components"] = components
+    (directory / PROVENANCE).write_text(json.dumps(document, separators=(",", ":")) + "\n")
 
 
 if __name__ == "__main__":

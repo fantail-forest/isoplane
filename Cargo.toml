@@ -27,6 +27,7 @@ license = "Apache-2.0"
 rust-version = "1.88"
 
 [workspace.dependencies]
+semver = { version = "1", features = ["serde"] }
 ipnet = { version = "2.12", features = ["serde"] }
 rune-ip = "0.1"
 csbindgen = "=1.9.8"

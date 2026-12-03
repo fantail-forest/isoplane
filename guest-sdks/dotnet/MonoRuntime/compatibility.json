@@ -1,0 +1,5 @@
+{
+  "runtimeContract": "0.1.0",
+  "requiresRuntime": "^0.1.0",
+  "requiresHost": "^0.1.0"
+}

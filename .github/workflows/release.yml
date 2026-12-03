@@ -182,4 +182,4 @@ jobs:
             -f object="$GITHUB_SHA" -f type=commit --jq .sha)
           gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/v$VERSION" -f sha="$tag" --silent
           gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Isoplane $VERSION" --generate-notes \
-            "node/$NODE_ARCHIVE" "node/$NODE_ARCHIVE.sha256"
+            "node/$NODE_ARCHIVE" "node/$NODE_ARCHIVE.sha256" node/runtime.json

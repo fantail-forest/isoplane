@@ -158,6 +158,12 @@ pub fn read(archive: &[u8], limits: PackageLimits) -> Result<Package, PackageErr
 pub struct RuntimeIdentity {
     /// The SDK release that carries the runtime.
     pub sdk_version: String,
+    /// Runtime contract implemented by the module.
+    pub runtime_contract: semver::Version,
+    /// Runtime contract versions the SDK can use.
+    pub requires_runtime: semver::VersionReq,
+    /// Host ABI versions the runtime can use.
+    pub requires_host: semver::VersionReq,
     /// SHA-256 of [`RUNTIME_MODULE`].
     pub module_sha256: [u8; 32],
 }
@@ -179,7 +185,15 @@ pub enum RuntimeIdentityError {
     Ambiguous,
 }
 
+/// The managed runtime ABI implemented by this host release.
+const HOST_ABI_VERSION: semver::Version = semver::Version::new(0, 1, 0);
+
 impl RuntimeIdentity {
+    /// Whether this host implements an ABI the shared runtime accepts.
+    pub fn supports_host(&self) -> bool {
+        self.requires_host.matches(&HOST_ABI_VERSION)
+    }
+
     /// Reads the identity a `runtime.json` records, ignoring the provenance
     /// it also carries.
     pub fn from_json(bytes: &[u8]) -> Result<Self, RuntimeIdentityError> {
@@ -187,6 +201,9 @@ impl RuntimeIdentity {
         #[serde(rename_all = "camelCase")]
         struct Recorded {
             sdk_version: String,
+            runtime_contract: semver::Version,
+            requires_runtime: semver::VersionReq,
+            requires_host: semver::VersionReq,
             modules: std::collections::BTreeMap<String, Module>,
         }
         #[derive(serde::Deserialize)]
@@ -221,6 +238,9 @@ impl RuntimeIdentity {
             .ok_or(RuntimeIdentityError::Module)?;
         Ok(Self {
             sdk_version: recorded.sdk_version,
+            runtime_contract: recorded.runtime_contract,
+            requires_runtime: recorded.requires_runtime,
+            requires_host: recorded.requires_host,
             module_sha256: digest,
         })
     }
@@ -252,7 +272,7 @@ fn served_path(path: &str) -> Result<String, PackageError> {
 mod tests {
     use super::*;
 
-    const IDENTITY: &[u8] = br#"{"sdkVersion":"1.2.3-test","sourceRevision":"abc","modules":{"Isoplane.MonoRuntime.wasm":{"sha256":"00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"}}}"#;
+    const IDENTITY: &[u8] = br#"{"runtimeContract":"0.1.0","requiresRuntime":"^0.1.0","requiresHost":"^0.1.0","sdkVersion":"1.2.3-test","sourceRevision":"abc","modules":{"Isoplane.MonoRuntime.wasm":{"sha256":"00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"}}}"#;
 
     /// The time every test entry carries: 2026-01-02T03:04:05Z.
     const MODIFIED_SECS: u64 = 1_767_323_045;
@@ -522,11 +542,10 @@ mod tests {
     fn an_unreadable_or_repeated_runtime_identity_is_refused() {
         let digest =
             "\"sha256\":\"00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff\"";
-        let path_version = format!("{{\"sdkVersion\":\"../1\",\"modules\":{{\"Isoplane.MonoRuntime.wasm\":{{{digest}}}}}}}");
+        let path_version = format!("{{\"runtimeContract\":\"0.1.0\",\"requiresRuntime\":\"^0.1.0\",\"requiresHost\":\"^0.1.0\",\"sdkVersion\":\"../1\",\"modules\":{{\"Isoplane.MonoRuntime.wasm\":{{{digest}}}}}}}");
         let other_module =
-            format!("{{\"sdkVersion\":\"1.0\",\"modules\":{{\"Other.wasm\":{{{digest}}}}}}}");
-        let short_digest =
-            r#"{"sdkVersion":"1.0","modules":{"Isoplane.MonoRuntime.wasm":{"sha256":"0011"}}}"#;
+            format!("{{\"runtimeContract\":\"0.1.0\",\"requiresRuntime\":\"^0.1.0\",\"requiresHost\":\"^0.1.0\",\"sdkVersion\":\"1.0\",\"modules\":{{\"Other.wasm\":{{{digest}}}}}}}");
+        let short_digest = r#"{"runtimeContract":"0.1.0","requiresRuntime":"^0.1.0","requiresHost":"^0.1.0","sdkVersion":"1.0","modules":{"Isoplane.MonoRuntime.wasm":{"sha256":"0011"}}}"#;
         for (identity, expected) in [
             (b"not json".as_slice(), "Json"),
             (path_version.as_bytes(), "Version"),

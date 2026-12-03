@@ -33,7 +33,7 @@ tasks:
       - '{{.ROOT_DIR}}/taskfiles/runtime.yml'
       - '{{.ROOT_DIR}}/Taskfile.yml'
       - '{{.ROOT_DIR}}/guest-sdks/dotnet/Build/Isoplane.SourceReferences.props'
-      - '{{.ROOT_DIR}}/guest-sdks/dotnet/MonoRuntime/{src/**/*,sqlite/*,build.sh,manifest.py}'
+      - '{{.ROOT_DIR}}/guest-sdks/dotnet/MonoRuntime/{src/**/*,sqlite/*,build.sh,manifest.py,compatibility.json}'
       - '{{.SQLITE}}/{e_sqlite3.a,SqliteImports.g.cs,native-imports.txt}'
       - '{{.ROOT_DIR}}/guest-sdks/dotnet/{Abi,Runtime,Sdk}/**/*.cs'
       - '{{.ROOT_DIR}}/guest-sdks/dotnet/AspNetCore/**/*.cs'
@@ -50,6 +50,7 @@ tasks:
       - '{{.ROOT_DIR}}/global.json'
       - '{{.ROOT_DIR}}/nuget.config'
       - '{{.FEED}}/Isoplane.GuestRuntime.props'
+      - '{{.FEED}}/components.json'
       - exclude: 'guest-sdks/**/{obj,bin,Tests}/**/*'
     generates:
       - '{{.ROOT_DIR}}/.build/wasm32/runtime-modules/Isoplane.MonoRuntime.wasm'
@@ -75,6 +76,7 @@ tasks:
       - '{{.SQLITE}}/e_sqlite3.a'
       - '{{.SQLITE}}/SqliteImports.g.cs'
       - '{{.SQLITE}}/native-imports.txt'
+      - '{{.SQLITE}}/component.json'
     cmds:
       - 'test "{{OS}}" = linux || { echo "Run task runtime:sqlite on Linux first." >&2; exit 1; }'
       - 'ISOPLANE_PYTHON="{{.PYTHON}}" bash guest-sdks/dotnet/MonoRuntime/sqlite/build.sh --output "{{.SQLITE}}"'
@@ -123,6 +125,7 @@ tasks:
       - exclude: 'vendor/icu/.git'
     generates:
       - '{{.ROOT_DIR}}/.build/wasm32/runtime/feed/Isoplane.GuestRuntime.props'
+      - '{{.ROOT_DIR}}/.build/wasm32/runtime/feed/components.json'
       - '{{.ROOT_DIR}}/.build/wasm32/runtime/feed/Microsoft.NETCore.App.Runtime.Mono.wasi-wasm.*.nupkg'
       - '{{.ROOT_DIR}}/.build/wasm32/runtime/feed/Microsoft.NET.Runtime.WebAssembly.Wasi.Sdk.*.nupkg'
       - '{{.ROOT_DIR}}/.build/wasm32/runtime/packs/wasi-sdk/Sdk/Sdk.targets'
@@ -162,6 +165,7 @@ tasks:
       - '{{.ROOT_DIR}}/.build/{{.PLATFORM}}/development/runtime-work/toolchain-identity'
       - exclude: 'vendor/openssl/.git'
     generates:
+      - '{{.ROOT_DIR}}/.build/wasm32/runtime/openssl/component.json'
       - '{{.ROOT_DIR}}/.build/wasm32/runtime/openssl/lib/libcrypto.a'
       - '{{.ROOT_DIR}}/.build/wasm32/runtime/openssl/lib/libssl.a'
     cmds:

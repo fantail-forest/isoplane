@@ -13,11 +13,12 @@ pub struct Runtimes {
 }
 
 struct Installed {
+    release: semver::Version,
     identity: RuntimeIdentity,
     module: PathBuf,
 }
 
-/// A package resolved to the installed runtime it was built against.
+/// A package resolved to a compatible installed runtime.
 pub struct PackageOnRuntime {
     /// The runtime module, checked against its identity.
     pub runtime: Vec<u8>,
@@ -33,15 +34,12 @@ pub enum PackageRefusal {
     /// The package itself is malformed.
     #[error(transparent)]
     Package(#[from] isoplane_prepare::package::PackageError),
-    /// No runtime is installed for the package's SDK release.
-    #[error("the package was built with SDK {requested}, which this platform does not support; supported SDK releases: {supported}")]
+    /// No installed runtime satisfies the SDK's requirement.
+    #[error("the package requires runtime contract {requested}; installed contracts: {supported}")]
     Unsupported {
         requested: String,
         supported: String,
     },
-    /// The package names a runtime other than the one installed for its release.
-    #[error("the package was built against a runtime for SDK {sdk_version} other than the one released with it; rebuild it with the released SDK")]
-    Mismatched { sdk_version: String },
     /// The installed runtime changed after the node checked it.
     #[error("the installed runtime for SDK {sdk_version} no longer matches its identity")]
     Changed { sdk_version: String },
@@ -76,6 +74,7 @@ impl Runtimes {
         );
         let mut installed = BTreeMap::new();
         for version in inventory.sdk_versions {
+            let sdk_release = semver::Version::parse(&version)?;
             let release = directory.join(&version);
             let identity_path = release.join(IDENTITY);
             let identity = RuntimeIdentity::from_json(
@@ -89,7 +88,13 @@ impl Runtimes {
                 identity_path.display(),
                 identity.sdk_version
             );
+            anyhow::ensure!(
+                identity.supports_host(),
+                "installed runtime {version} requires host ABI {}",
+                identity.requires_host
+            );
             let entry = Installed {
+                release: sdk_release,
                 identity,
                 module: release.join(RUNTIME_MODULE),
             };
@@ -120,28 +125,34 @@ impl Runtimes {
         limits: isoplane_prepare::package::PackageLimits,
     ) -> Result<PackageOnRuntime, PackageRefusal> {
         let package = isoplane_prepare::package::read(package, limits)?;
+        let installed = self.select(&package.runtime)?;
         Ok(PackageOnRuntime {
-            runtime: self.module(&package.runtime)?,
+            runtime: installed.read()?,
             profile: isoplane_prepare::RuntimeProfile::SharedRuntime {
-                sdk_version: package.runtime.sdk_version,
+                sdk_version: installed.identity.sdk_version.clone(),
             },
             files: package.files,
         })
     }
 
-    fn module(&self, identity: &RuntimeIdentity) -> Result<Vec<u8>, PackageRefusal> {
-        let installed = self.installed.get(&identity.sdk_version).ok_or_else(|| {
-            PackageRefusal::Unsupported {
-                requested: identity.sdk_version.clone(),
-                supported: self.sdk_versions().collect::<Vec<_>>().join(", "),
-            }
-        })?;
-        if installed.identity != *identity {
-            return Err(PackageRefusal::Mismatched {
-                sdk_version: identity.sdk_version.clone(),
-            });
-        }
-        installed.read()
+    fn select(&self, identity: &RuntimeIdentity) -> Result<&Installed, PackageRefusal> {
+        self.installed
+            .values()
+            .filter(|entry| {
+                identity
+                    .requires_runtime
+                    .matches(&entry.identity.runtime_contract)
+            })
+            .max_by_key(|entry| (&entry.identity.runtime_contract, &entry.release))
+            .ok_or_else(|| PackageRefusal::Unsupported {
+                requested: identity.requires_runtime.to_string(),
+                supported: self
+                    .installed
+                    .values()
+                    .map(|entry| entry.identity.runtime_contract.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            })
     }
 }
 
@@ -169,7 +180,7 @@ mod tests {
 
     fn identity_json(version: &str, module: &[u8]) -> String {
         format!(
-            r#"{{"sdkVersion":"{version}","sourceRevision":"test","modules":{{"{RUNTIME_MODULE}":{{"sha256":"{}"}}}}}}"#,
+            r#"{{"runtimeContract":"{version}","requiresRuntime":"^{version}","requiresHost":"^0.1.0","sdkVersion":"{version}","sourceRevision":"test","modules":{{"{RUNTIME_MODULE}":{{"sha256":"{}"}}}}}}"#,
             hex::encode(sha2::Sha256::digest(module))
         )
     }
@@ -197,15 +208,27 @@ mod tests {
     }
 
     #[test]
-    fn a_package_resolves_to_the_runtime_released_with_its_sdk() {
-        let root = installation(&["1.0.0", "1.1.0"]);
-        let runtimes = Runtimes::load(root.path()).expect("a checked installation loads");
+    fn equal_runtime_contracts_record_the_newest_sdk_in_the_prepared_profile() {
+        let root = installation(&["1.0.2", "1.0.10"]);
+        let mut receipt: serde_json::Value =
+            serde_json::from_str(&identity_json("1.0.10", MODULE)).unwrap();
+        receipt["runtimeContract"] = "1.0.2".into();
+        std::fs::write(
+            root.path().join("1.0.10").join(IDENTITY),
+            receipt.to_string(),
+        )
+        .unwrap();
+        let runtimes = Runtimes::load(root.path()).unwrap();
+        let manifest = toml::from_str("name = 'app'").unwrap();
+        let resolved = runtimes
+            .resolve(
+                &package(&identity_json("1.0.0", MODULE), 1),
+                isoplane_prepare::package::PackageLimits::of(&manifest),
+            )
+            .unwrap();
         assert_eq!(
-            runtimes
-                .module(&identity("1.1.0", MODULE))
-                .expect("resolves"),
-            MODULE,
-            "a package must run on the runtime its SDK release installed"
+            resolved.profile.shared_runtime_sdk_version(),
+            Some("1.0.10")
         );
     }
 
@@ -213,24 +236,36 @@ mod tests {
     fn a_package_for_an_unsupported_release_is_refused_naming_the_supported_ones() {
         let root = installation(&["1.0.0"]);
         let runtimes = Runtimes::load(root.path()).expect("loads");
-        let refusal = runtimes.module(&identity("2.0.0", MODULE));
+        let refusal = runtimes.select(&identity("2.0.0", MODULE));
         assert!(
             matches!(&refusal, Err(PackageRefusal::Unsupported { supported, .. }) if supported == "1.0.0"),
-            "a customer must learn which SDK releases the platform runs: {refusal:?}"
+            "a customer must learn which SDK releases the platform runs"
         );
     }
 
     #[test]
-    fn a_package_built_against_another_runtime_for_its_release_is_refused() {
-        let root = installation(&["1.0.0"]);
+    fn an_older_sdk_selects_the_highest_compatible_installed_runtime() {
+        let root = installation(&["0.1.2", "0.1.10", "0.2.0"]);
         let runtimes = Runtimes::load(root.path()).expect("loads");
-        assert!(
-            matches!(
-                runtimes.module(&identity("1.0.0", b"another build")),
-                Err(PackageRefusal::Mismatched { .. })
-            ),
-            "a package must not run on a runtime other than the one it was built against"
-        );
+        let installed = runtimes
+            .select(&identity("0.1.0", b"older module"))
+            .expect("compatible");
+        assert_eq!(installed.identity.sdk_version, "0.1.10");
+        assert_eq!(installed.read().unwrap(), MODULE);
+    }
+
+    #[test]
+    fn an_installed_runtime_requiring_a_newer_host_is_refused() {
+        let root = installation(&["0.1.0"]);
+        let mut receipt: serde_json::Value =
+            serde_json::from_str(&identity_json("0.1.0", MODULE)).unwrap();
+        receipt["requiresHost"] = "^0.2.0".into();
+        std::fs::write(
+            root.path().join("0.1.0").join(IDENTITY),
+            receipt.to_string(),
+        )
+        .unwrap();
+        assert!(Runtimes::load(root.path()).is_err());
     }
 
     #[test]
@@ -241,7 +276,9 @@ mod tests {
             .expect("replace the module");
         assert!(
             matches!(
-                runtimes.module(&identity("1.0.0", MODULE)),
+                runtimes
+                    .select(&identity("1.0.0", MODULE))
+                    .and_then(Installed::read),
                 Err(PackageRefusal::Changed { .. })
             ),
             "only the runtime the installation recorded may be prepared"
@@ -305,6 +342,24 @@ mod tests {
         );
     }
 
+    fn package(identity: &str, assembly: usize) -> Vec<u8> {
+        let mut builder = tar::Builder::new(Vec::new());
+        for (path, contents) in [
+            ("runtime.json", identity.as_bytes().to_vec()),
+            ("application.json", b"{}".to_vec()),
+            ("assemblies/App.dll", vec![0; assembly]),
+        ] {
+            let mut header = tar::Header::new_ustar();
+            header.set_size(contents.len() as u64);
+            header.set_mode(0o644);
+            header.set_entry_type(tar::EntryType::Regular);
+            builder
+                .append_data(&mut header, path, contents.as_slice())
+                .expect("entry");
+        }
+        builder.into_inner().expect("archive")
+    }
+
     #[test]
     fn a_package_is_held_to_the_configured_size() {
         let root = installation(&["1.0.0"]);
@@ -314,33 +369,16 @@ mod tests {
         let limits = isoplane_prepare::package::PackageLimits::of(&manifest);
         let maximum_package_bytes = 50 << 20;
         let identity = identity_json("1.0.0", MODULE);
-        let package = |bytes: u64| {
-            let mut builder = tar::Builder::new(Vec::new());
-            let assembly = bytes - identity.len() as u64 - 2;
-            for (path, contents) in [
-                ("runtime.json", identity.as_bytes().to_vec()),
-                ("application.json", b"{}".to_vec()),
-                ("assemblies/App.dll", vec![0; assembly as usize]),
-            ] {
-                let mut header = tar::Header::new_ustar();
-                header.set_size(contents.len() as u64);
-                header.set_mode(0o644);
-                header.set_entry_type(tar::EntryType::Regular);
-                builder
-                    .append_data(&mut header, path, contents.as_slice())
-                    .expect("entry");
-            }
-            builder.into_inner().expect("archive")
-        };
+        let assembly_bytes = maximum_package_bytes - identity.len() - 2;
         assert!(
             runtimes
-                .resolve(&package(maximum_package_bytes), limits)
+                .resolve(&package(&identity, assembly_bytes), limits)
                 .is_ok(),
             "a 50 MiB package must be admitted within the configured limit"
         );
         assert!(
             matches!(
-                runtimes.resolve(&package(maximum_package_bytes + 1), limits),
+                runtimes.resolve(&package(&identity, assembly_bytes + 1), limits),
                 Err(PackageRefusal::Package(
                     isoplane_prepare::package::PackageError::TooLarge { .. }
                 ))
