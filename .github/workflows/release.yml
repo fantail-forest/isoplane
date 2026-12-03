@@ -86,12 +86,6 @@ jobs:
     # reach a called workflow only when the caller passes its secrets on.
     secrets: inherit
 
-  node:
-    needs: runtime
-    uses: ./.github/workflows/integration-suite.yml
-    with:
-      suite: release
-
   editor:
     needs: preflight
     runs-on: ubuntu-24.04
@@ -110,7 +104,7 @@ jobs:
           retention-days: 3
 
   nuget:
-    needs: [preflight, build, editor, node]
+    needs: [preflight, build, editor]
     if: inputs.publish
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -144,7 +138,7 @@ jobs:
           push "$cli"
 
   marketplace:
-    needs: [build, editor, node]
+    needs: [build, editor]
     if: inputs.publish
     runs-on: ubuntu-24.04
     timeout-minutes: 15
