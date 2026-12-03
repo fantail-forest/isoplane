@@ -43,8 +43,10 @@ html[data-theme='dark'] {
   --ifm-global-radius: 5px;
   --ifm-global-shadow-lw: none;
 
-  --ifm-navbar-height: 76px;
-  --ifm-navbar-padding-horizontal: 1.25rem;
+  --ifm-navbar-height: 68px;
+  --ifm-navbar-padding-horizontal: 24px;
+  --ifm-navbar-background-color: var(--background);
+  --ifm-navbar-shadow: 0 1px 10px light-dark(rgb(24 63 50 / 0.1), rgb(0 0 0 / 0.5));
   --ifm-navbar-link-hover-color: var(--foreground);
   --ifm-navbar-link-active-color: var(--foreground);
 
@@ -67,26 +69,19 @@ html[data-theme='dark'] {
 
 /* Header */
 
-/* The blur sits on a pseudo-element because a backdrop-filter on the navbar
-   itself would make it the containing block of the fixed mobile menu inside
-   it, shrinking that menu to the height of the bar. */
 .navbar {
-  background-color: transparent;
+  padding-inline: 0;
 }
-.navbar::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  border-bottom: 1px solid var(--border);
-  background: color-mix(in srgb, var(--background) 80%, transparent);
-  backdrop-filter: blur(12px);
+.navbar__inner {
+  max-width: 1320px;
+  margin-inline: auto;
+  padding-inline: var(--ifm-navbar-padding-horizontal);
+  line-height: 1.55;
 }
 .navbar__brand {
   gap: 10px;
-  margin-right: 2rem;
   font-size: 24px;
-  letter-spacing: -0.08em;
+  letter-spacing: -0.04em;
 }
 .wordmark-glyph {
   flex-shrink: 0;
@@ -94,7 +89,7 @@ html[data-theme='dark'] {
   height: 28px;
 }
 .navbar__title {
-  font-weight: 600;
+  font-weight: 500;
 }
 .wordmark-dot {
   color: var(--wordmark-dot);
@@ -103,23 +98,44 @@ html[data-theme='dark'] {
   font-size: 15px;
   font-weight: 500;
 }
-.navbar__link:hover {
-  text-decoration: underline;
-  text-underline-offset: 5px;
-}
 .navbar__link.navbar__cta {
-  margin-right: 0.5rem;
-  padding: 10px 16px;
+  padding: 11px 18px;
   border-radius: 5px;
   background: var(--primary);
   color: var(--primary-foreground);
-  font-size: 14px;
-  line-height: 1.2;
+  line-height: 1.55;
   white-space: nowrap;
 }
 .navbar__link.navbar__cta:hover {
-  background: var(--ifm-color-primary-dark);
+  background: light-dark(#17432f, #ceeaa6);
   text-decoration: none;
+}
+@media (min-width: 997px) {
+  .navbar__items {
+    gap: 24px;
+  }
+  .navbar__brand {
+    margin-right: 20px;
+  }
+  .navbar__link {
+    padding-inline: 0;
+  }
+}
+@media (max-width: 700px) {
+  :root,
+  html[data-theme='dark'] {
+    --ifm-navbar-padding-horizontal: 20px;
+  }
+}
+@media (max-width: 360px) {
+  :root,
+  html[data-theme='dark'] {
+    --ifm-navbar-padding-horizontal: 14px;
+  }
+  .navbar__brand {
+    font-size: 21px;
+    gap: 7px;
+  }
 }
 
 /* Navigation */
@@ -265,13 +281,6 @@ html[data-os='linux'] .platform-toggle button[data-platform='linux'] {
   border-top: 1px solid var(--border);
   font-size: 14px;
   color: var(--muted-foreground);
-}
-
-@media (max-width: 996px) {
-  :root,
-  html[data-theme='dark'] {
-    --ifm-navbar-height: 64px;
-  }
 }
 
 /* The row that hands a page to an assistant as Markdown, above the title and
