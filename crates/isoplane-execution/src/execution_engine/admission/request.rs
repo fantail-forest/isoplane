@@ -315,37 +315,56 @@ impl ExecutionEngine {
         self.rt.settle_future(id, result);
     }
 
-    pub(crate) fn occupancy_budget_ms(&self, module: &Revision) -> u32 {
-        self.lifecycle.modules.read().get(module).map_or(
-            isoplane_contracts::config::Limits::default().occupancy_ms_per_dispatch,
-            |m| {
-                m.debug_occupancy_ms
-                    .unwrap_or(m.manifest.effective_limits().occupancy_ms_per_dispatch)
-            },
+    /// Freeze budget and limits from the same generation that issued the pin.
+    pub(super) fn http_for(
+        &self,
+        entry: &Registration,
+        req: isoplane_contracts::guest::HttpRequest,
+    ) -> Option<DispatchRecord> {
+        self.http_with_limits(
+            entry.manifest.effective_limits(),
+            entry.debug_occupancy_ms,
+            req,
         )
     }
 
-    pub(crate) fn pending_futures_limit(&self, module: &Revision) -> u32 {
-        self.lifecycle.modules.read().get(module).map_or(
-            isoplane_contracts::config::Limits::default().pending_futures_per_dispatch,
-            |m| m.manifest.effective_limits().pending_futures_per_dispatch,
-        )
+    fn http_with_limits(
+        &self,
+        limits: isoplane_contracts::config::Limits,
+        debug_occupancy_ms: Option<u32>,
+        req: isoplane_contracts::guest::HttpRequest,
+    ) -> Option<DispatchRecord> {
+        // The terminal value is reserved for instance work by the guest ABI.
+        let dispatch_id = self
+            .next_dispatch
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+                value.checked_add(1)
+            })
+            .ok()?;
+        Some(DispatchRecord {
+            dispatch_id,
+            kind: DispatchKind::Http(req),
+            cancel_future: 0,
+            occupancy_budget_ms: debug_occupancy_ms.unwrap_or(limits.occupancy_ms_per_dispatch),
+            pending_futures_limit: limits.pending_futures_per_dispatch,
+            now_ms: crate::execution_engine::now_ms(),
+        })
     }
 
+    #[cfg(any(test, feature = "test-util"))]
     pub fn http_record(
         &self,
         module: &Revision,
         req: isoplane_contracts::guest::HttpRequest,
     ) -> DispatchRecord {
-        let occupancy_budget_ms = self.occupancy_budget_ms(module);
-        DispatchRecord {
-            dispatch_id: self.next_dispatch.fetch_add(1, Ordering::Relaxed),
-            kind: DispatchKind::Http(req),
-            cancel_future: 0,
-            occupancy_budget_ms,
-            pending_futures_limit: self.pending_futures_limit(module),
-            now_ms: crate::execution_engine::now_ms(),
+        // Some test guests embed the dispatch ID in their Wasm assertions
+        // and therefore construct a record before compiling or registering.
+        let entry = self.lifecycle.modules.read().get(module).cloned();
+        match entry {
+            Some(entry) => self.http_for(&entry, req),
+            None => self.http_with_limits(Default::default(), None, req),
         }
+        .expect("test dispatch id is available")
     }
 }
 

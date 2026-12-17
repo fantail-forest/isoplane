@@ -110,7 +110,7 @@ async fn answer_across_a_delta(files: Vec<GuestFile>, path: &str) -> String {
     let application = prepare_on_the_shared_runtime(files);
     answer_on_an_instance(
         &application,
-        isoplane_contracts::identity::InstanceId::alloc(),
+        isoplane_contracts::identity::InstanceId::issue().unwrap(),
         path,
     )
     .await
@@ -145,7 +145,7 @@ fn prepared_package(name: &'static str) -> Application {
 async fn answer_package(name: &'static str, path: &str) -> String {
     answer_on_an_instance(
         &prepared_package(name),
-        isoplane_contracts::identity::InstanceId::alloc(),
+        isoplane_contracts::identity::InstanceId::issue().unwrap(),
         path,
     )
     .await
@@ -286,7 +286,8 @@ async fn logged_with(calls: &str) -> Vec<(u8, String)> {
             .expect("the settings serialize");
     let application = shared_runtime::prepare(&request)
         .unwrap_or_else(|error| panic!("the web package calling {calls} must prepare: {error}"));
-    let reactor = isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId::alloc());
+    let reactor =
+        isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId::issue().unwrap());
     reactor.context.begin_slice(1, 1);
     let guest = ReturnedGuest::application(&application, &reactor);
     let body = finish_across_a_delta(guest, &reactor, "/log").await;
@@ -431,7 +432,7 @@ async fn an_aspnet_request_that_calls_out_through_a_factory_client_leaves_its_in
         });
     let warmed = peer.connections();
     let reactor = isoplane_harness::Reactor::with_network(
-        isoplane_contracts::identity::InstanceId::alloc(),
+        isoplane_contracts::identity::InstanceId::issue().unwrap(),
         admitted::admitting(
             vec![peer.address],
             Box::new(fixed_dns::FixedDns(vec![peer.address.ip()])),
@@ -523,8 +524,9 @@ impl SessionVisitor {
             serde_json::to_vec(&settings).expect("the settings serialize");
         let application = shared_runtime::prepare(&request)
             .unwrap_or_else(|error| panic!("the session package must prepare: {error}"));
-        let reactor =
-            isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId::alloc());
+        let reactor = isoplane_harness::Reactor::new(
+            isoplane_contracts::identity::InstanceId::issue().unwrap(),
+        );
         let guest = ReturnedGuest::application(&application, &reactor);
         Self {
             guest,
@@ -705,13 +707,13 @@ async fn packages_over_one_runtime_baseline_each_answer_across_a_delta() {
         .expect("beta must prepare");
     let alpha = answer_on_an_instance(
         &alpha,
-        isoplane_contracts::identity::InstanceId::alloc(),
+        isoplane_contracts::identity::InstanceId::issue().unwrap(),
         "/greeting",
     )
     .await;
     let beta = answer_on_an_instance(
         &beta,
-        isoplane_contracts::identity::InstanceId::alloc(),
+        isoplane_contracts::identity::InstanceId::issue().unwrap(),
         "/beta",
     )
     .await;
@@ -847,7 +849,8 @@ async fn answer_at(
 
 #[tokio::test(start_paused = true)]
 async fn the_rate_limiter_middleware_starts_and_limits_an_instances_requests() {
-    let reactor = isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId::alloc());
+    let reactor =
+        isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId::issue().unwrap());
     reactor.context.begin_slice(1, 1);
     let mut guest = ReturnedGuest::application(&prepared_package("web"), &reactor);
     assert_eq!(
@@ -884,7 +887,8 @@ async fn timers_initialization_leaves_running_count_from_activation() {
         .expect("the clock is after the epoch")
         .as_millis() as u64
         + 5 * 60 * 60 * 1000;
-    let reactor = isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId::alloc());
+    let reactor =
+        isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId::issue().unwrap());
     reactor.context.begin_slice(activated_ms, 1);
     let mut guest = ReturnedGuest::application(&application, &reactor);
     assert_eq!(
@@ -1356,7 +1360,8 @@ async fn sqlites_generator_is_reseeded_in_each_activation() {
 /// The first dispatch of `path` on the prepared `diagnostics` package, and
 /// what the guest logged.
 fn diagnose(path: &str) -> (isoplane_sandbox::wasm_sandbox::SliceReport, Vec<String>) {
-    let reactor = isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId::alloc());
+    let reactor =
+        isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId::issue().unwrap());
     reactor.context.begin_slice(1, 1);
     let mut guest = ReturnedGuest::application(&prepared_package("diagnostics"), &reactor);
     let outcome = guest.start(path);
@@ -1416,7 +1421,8 @@ fn debug_boot(agent: Option<&str>) -> isoplane_sandbox::wasm_sandbox::SliceRepor
             modified_ns: 0,
         });
     }
-    let reactor = isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId::alloc());
+    let reactor =
+        isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId::issue().unwrap());
     reactor.context.begin_slice(1, 1);
     let mut guest = ReturnedGuest::new(&isoplane_fixtures::mono_debug_runtime(), &reactor);
     guest.serve_platform_files(GuestFileSystem::new(files).expect("valid debug session files"));
@@ -1503,7 +1509,7 @@ async fn whole_and_layered_preparation_preserve_the_same_initialized_application
     let whole = unsafe { engine.decode_builder_output(whole.prepared_bytes(), identity) }
         .expect("the whole template must decode");
     let whole_reactor =
-        isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId::alloc());
+        isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId::issue().unwrap());
     whole_reactor.context.begin_slice(1, 1);
     let whole = finish_across_a_delta(
         ReturnedGuest::prepared(whole, &whole_reactor),
@@ -1547,7 +1553,7 @@ async fn initialization_crypto_draws_are_fresh_while_activations_copy_captured_v
         for _ in 0..2 {
             let body = answer_on_an_instance(
                 &application,
-                isoplane_contracts::identity::InstanceId::alloc(),
+                isoplane_contracts::identity::InstanceId::issue().unwrap(),
                 "/randomness",
             )
             .await;

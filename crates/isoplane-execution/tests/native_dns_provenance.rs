@@ -55,7 +55,7 @@ impl Probe {
     fn new(answer: IpAddr, allowlist: &str) -> Self {
         let (tx, connections) = mpsc::unbounded_channel();
         let mut reactor = Reactor::with_network(
-            InstanceId::alloc(),
+            InstanceId::issue().unwrap(),
             isoplane_harness::Network::with_resolver(Box::new(Dns(answer)))
                 .with_connections(Arc::new(Connector(tx))),
         );

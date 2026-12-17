@@ -374,7 +374,8 @@ async fn managed_request_failures_leave_other_requests_and_instance_state_intact
                     cell.as_ref(),
                     cell.local_target(&module, CodeTier::Fast)
                         .unwrap()
-                        .pin(Arc::new(())),
+                        .pin(Arc::new(()))
+                        .unwrap(),
                     Invocation::http(
                         isoplane_contracts::identity::InvocationId::issue().unwrap(),
                         request(path).into(),
@@ -822,7 +823,8 @@ async fn upload(
             CodeTier::Fast,
         )
         .unwrap()
-        .pin(Arc::new(()));
+        .pin(Arc::new(()))
+        .unwrap();
     let request = HttpRequest {
         method: "POST".into(),
         url: format!("https://upload.test{path}"),

@@ -26,35 +26,22 @@ impl<'a> InvocationAdmission<'a> {
         cancel: Cancellation,
     ) -> Result<Accepted, Refusal> {
         let engine = self.engine;
-        let revision = Revision::new(target.app(), target.version());
-        let owner = engine.module_tenant(&revision);
-        if owner
-            .as_ref()
-            .is_some_and(|actual| actual != target.tenant())
-        {
-            return Err(Refusal::Forbidden);
-        }
+        let generation = engine.lifecycle.resolve(&target)?;
         if cancel.is_cancelled() {
             return Err(Refusal::Cancelled);
         }
         if deadline.expired() {
             return Err(Refusal::Expired);
         }
-        if owner.is_none() {
-            return Err(Refusal::StaleTarget);
-        }
+        let entry = generation.ok_or(Refusal::StaleTarget)?;
         let isoplane_contracts::dispatch::Payload::Http { head, upload } = work.payload;
         let route = head.path.clone();
-        let record = engine.http_record(&revision, head.into());
+        let record = engine
+            .http_for(&entry, head.into())
+            .ok_or(Refusal::Unavailable)?;
         let completion = engine
-            .completion_owner(&revision, &record)
-            .map_err(|_| Refusal::StaleTarget)?;
-        if completion.entry.tenant != target.tenant() {
-            return Err(Refusal::Forbidden);
-        }
-        if completion.entry.registration != target.registration() {
-            return Err(Refusal::StaleTarget);
-        }
+            .completion_for(entry, &record)
+            .map_err(|_| Refusal::Unavailable)?;
         let (terminal, result) = oneshot::channel();
         let id = work.id;
         completion.observe(id, cancel.clone(), deadline, terminal, target.retain());

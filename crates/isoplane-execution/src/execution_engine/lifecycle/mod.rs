@@ -35,7 +35,7 @@ impl ExecutionEngine {
     /// Removes a deployment from admission and discards its idle instances.
     /// Work already accepted by the executor owns its module entry until completion.
     pub fn retire_module(&self, module: &Revision) {
-        let entry = self.lifecycle.modules.write().remove(module);
+        let entry = self.lifecycle.withdraw(module);
         if let Some(entry) = entry {
             self.instances.retire(&entry);
         }
@@ -101,7 +101,9 @@ impl ExecutionEngine {
         let module = activator.module().clone();
         let instances = self.lifecycle.application(&module.app);
         let entry = Registration {
-            registration: isoplane_contracts::identity::RegistrationId::issue()
+            closed: std::sync::atomic::AtomicBool::new(false),
+            pins: tokio::sync::watch::Sender::new(()),
+            authority: isoplane_contracts::identity::RegistrationAuthority::issue()
                 .ok_or_else(|| anyhow::anyhow!("registration identifiers exhausted"))?,
             configuration: Default::default(),
             instances,
@@ -147,14 +149,6 @@ impl ExecutionEngine {
         self.instances.resident(id)
     }
 
-    pub fn module_tenant(&self, module: &Revision) -> Option<String> {
-        self.lifecycle
-            .modules
-            .read()
-            .get(module)
-            .map(|m| m.tenant.clone())
-    }
-
     #[cfg(any(test, feature = "test-util"))]
     pub fn instance_state(&self, id: InstanceId) -> Option<LifecycleTier> {
         self.instances
@@ -181,13 +175,20 @@ impl ExecutionEngine {
         let entry = modules
             .get(revision)
             .ok_or(isoplane_contracts::dispatch::Refusal::StaleTarget)?;
-        Ok(isoplane_contracts::identity::LocalTarget {
-            app: revision.app.clone(),
-            version: revision.version.clone(),
-            tenant: entry.tenant.clone(),
-            tier,
-            registration: entry.registration,
-        })
+        if self.shutdown.load(Ordering::Acquire) {
+            return Err(isoplane_contracts::dispatch::Refusal::Unavailable);
+        }
+        let registration = Arc::downgrade(entry);
+        Ok(entry
+            .authority
+            .publish(entry.tenant.clone(), revision.clone(), tier, move || {
+                let entry = registration.upgrade()?;
+                let pin = entry.pins.subscribe();
+                if entry.closed.load(Ordering::Acquire) {
+                    return None;
+                }
+                Some(Arc::new((entry, pin)))
+            }))
     }
 }
 
@@ -204,6 +205,9 @@ pub enum SettingsBindingError {
 
 #[derive(Default)]
 pub(super) struct DeploymentLifecycle {
+    // A weak index can find an already issued right after the published
+    // revision changes, without keeping a retired template resident.
+    generations: RwLock<HashMap<isoplane_contracts::identity::RegistrationId, Weak<Registration>>>,
     pub(super) modules: RwLock<HashMap<Revision, Arc<Registration>>>,
     applications: Mutex<
         HashMap<
@@ -231,7 +235,58 @@ impl DeploymentLifecycle {
     }
 
     fn install(&self, revision: Revision, entry: Arc<Registration>) -> Option<Arc<Registration>> {
-        self.modules.write().insert(revision, entry)
+        let mut modules = self.modules.write();
+        let mut generations = self.generations.write();
+        if generations.len() == generations.capacity() {
+            generations.retain(|_, entry| entry.strong_count() != 0);
+        }
+        generations.insert(entry.authority.id(), Arc::downgrade(&entry));
+        let previous = modules.insert(revision, entry);
+        if let Some(previous) = &previous {
+            previous.closed.store(true, Ordering::Release);
+        }
+        previous
+    }
+
+    fn withdraw(&self, revision: &Revision) -> Option<Arc<Registration>> {
+        let mut modules = self.modules.write();
+        let removed = modules.remove(revision)?;
+        removed.closed.store(true, Ordering::Release);
+        Some(removed)
+    }
+
+    pub(super) fn stop_issuance(&self) {
+        for entry in self.modules.read().values() {
+            entry.closed.store(true, Ordering::Release);
+        }
+    }
+
+    /// A target issued before drain names an exact generation, independent
+    /// of later route or settings changes. Other engines cannot adopt it.
+    pub(super) fn resolve(
+        &self,
+        target: &isoplane_contracts::identity::InvocationTarget,
+    ) -> Result<Option<Arc<Registration>>, isoplane_contracts::dispatch::Refusal> {
+        use isoplane_contracts::dispatch::Refusal;
+        let generation = self
+            .generations
+            .read()
+            .get(&target.registration())
+            .and_then(Weak::upgrade);
+        let revision = Revision::new(target.app(), target.version());
+        match generation {
+            Some(entry) if entry.tenant != target.tenant() => Err(Refusal::Forbidden),
+            Some(entry) if entry.activator.module() == &revision => Ok(Some(entry)),
+            _ if self
+                .modules
+                .read()
+                .get(&revision)
+                .is_some_and(|current| current.tenant != target.tenant()) =>
+            {
+                Err(Refusal::Forbidden)
+            }
+            _ => Ok(None),
+        }
     }
 }
 

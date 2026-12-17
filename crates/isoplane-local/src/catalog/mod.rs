@@ -32,7 +32,7 @@ impl LocalApplicationCatalog {
 impl ApplicationMetadataSource for LocalApplicationCatalog {
     fn resolve(&self, key: &RouteKey) -> Result<InvocationTarget, LookupError> {
         match &self.0 {
-            Scope::Project(target) => Ok(target.pin(target.clone())),
+            Scope::Project(target) => target.pin(target.clone()).ok_or(LookupError::Unknown),
             Scope::Installed(routes) => routes.lookup(key).ok_or(LookupError::Unknown),
         }
     }

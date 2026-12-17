@@ -6,7 +6,8 @@ use common::{guest, GuestRuntime};
 use isoplane_sandbox::wasm_sandbox::Completion;
 
 async fn answer(runtime: GuestRuntime, path: &str) -> String {
-    let reactor = isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId::alloc());
+    let reactor =
+        isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId::issue().unwrap());
     reactor.context.begin_slice(1, 1);
     let mut guest = guest(&reactor, runtime);
     guest.answer(&reactor, path, 1).await
@@ -105,7 +106,7 @@ in_mono_runtime! {
 in_mono_runtime! {
     #[tokio::test(start_paused = true)]
     async fn a_gzip_stream_mid_write_survives_a_hibernation_delta_at_every_park(runtime: GuestRuntime) {
-        let reactor = isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId::alloc());
+        let reactor = isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId::issue().unwrap());
         reactor.context.begin_slice(1, 1);
         let mut guest = guest(&reactor, runtime);
         let mut outcome = guest.start("/compression/gzip-across-parks");

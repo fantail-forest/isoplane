@@ -47,7 +47,7 @@ async fn request(runtime: GuestRuntime, reactor: &Reactor, path: &str) -> String
 async fn http_exchange(runtime: GuestRuntime, mode: &str) -> String {
     let peer = http_peers::http_peer().await;
     let reactor = Reactor::with_network(
-        InstanceId::alloc(),
+        InstanceId::issue().unwrap(),
         admitted::admitting(
             vec![peer.address],
             Box::new(fixed_dns::FixedDns(vec![peer.address.ip()])),
@@ -99,7 +99,7 @@ impl Resolver for MailResolver {
 async fn mail_exchange(runtime: GuestRuntime, tls: bool, cancel: bool) {
     let peer = smtp_peer::SmtpPeer::start(tls, cancel).await;
     let reactor = Reactor::with_platform_files(
-        InstanceId::alloc(),
+        InstanceId::issue().unwrap(),
         admitted::admitting(
             vec![peer.addr],
             Box::new(MailResolver {

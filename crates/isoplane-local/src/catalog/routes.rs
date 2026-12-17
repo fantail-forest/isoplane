@@ -95,7 +95,7 @@ impl RouteTable {
     pub(super) fn lookup(&self, key: &RouteKey) -> Option<InvocationTarget> {
         let table = self.table.read();
         let route = table.hosts.get(key.host()?)?;
-        Some(route.target.pin(route.clone()))
+        route.target.pin(route.clone())
     }
 
     pub(super) fn generation(&self) -> u64 {
@@ -315,13 +315,14 @@ mod tests {
     use isoplane_contracts::identity::CodeTier;
 
     fn target(app: &str, version: &str) -> LocalTarget {
-        LocalTarget {
-            registration: isoplane_contracts::identity::RegistrationId::issue().unwrap(),
-            app: app.into(),
-            tenant: "owner".into(),
-            version: version.into(),
-            tier: CodeTier::Fast,
-        }
+        isoplane_contracts::identity::RegistrationAuthority::issue()
+            .unwrap()
+            .publish(
+                "owner".into(),
+                isoplane_contracts::identity::Revision::new(app, version),
+                CodeTier::Fast,
+                || Some(std::sync::Arc::new(())),
+            )
     }
 
     #[test]

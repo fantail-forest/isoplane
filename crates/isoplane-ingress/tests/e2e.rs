@@ -129,13 +129,7 @@ async fn one_ingress_port_routes_independent_applications_by_their_expected_host
     let routes = standard_routes();
     routes
         .insert(
-            isoplane_contracts::identity::LocalTarget {
-                registration: isoplane_contracts::identity::RegistrationId::issue().unwrap(),
-                app: "orders".into(),
-                tenant: "acme".into(),
-                version: "orders-current".into(),
-                tier: CodeTier::Fast,
-            },
+            common::local_target("orders", "orders-current", CodeTier::Fast),
             &["orders.isoplane.dev".into()],
         )
         .expect("install sibling application");
@@ -401,8 +395,7 @@ async fn proxy_shutdown_drops_a_blocked_response_body_before_returning() {
         dropped: CancellationToken::new(),
     });
     let routes = standard_routes();
-    let mut news = quotes_target("v1", CodeTier::Fast);
-    news.app = "news".into();
+    let news = common::local_target("news", "v1", CodeTier::Fast);
     routes.insert(news, &["news.example".into()]).unwrap();
     let mut rig = start_with_dispatcher(
         cell,

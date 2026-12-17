@@ -14,7 +14,7 @@ mod tests {
 
     fn ctx(events: &Events) -> Arc<InstanceExecution> {
         Arc::new(InstanceExecution::new(
-            isoplane_contracts::identity::InstanceId::alloc(),
+            isoplane_contracts::identity::InstanceId::issue().unwrap(),
             ApplicationPolicy {
                 module: isoplane_contracts::identity::Revision::new(events.app(), "v1"),
                 tenant: "t".into(),

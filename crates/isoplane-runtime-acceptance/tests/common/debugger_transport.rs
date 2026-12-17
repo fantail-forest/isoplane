@@ -187,7 +187,7 @@ pub(super) fn debug_reactor(endpoint: SocketAddr) -> Reactor {
         endpoints: vec![endpoint],
         baseline: Arc::new(PublicDestinations::default()),
     }));
-    let reactor = Reactor::with_network(InstanceId::alloc(), network);
+    let reactor = Reactor::with_network(InstanceId::issue().unwrap(), network);
     reactor.context.begin_dispatch(1, 1);
     reactor
 }

@@ -119,7 +119,7 @@ fn node_serving(
     clock_ms: u64,
 ) -> (Reactor, ReturnedGuest) {
     let reactor = Reactor::with_platform_files(
-        InstanceId::alloc(),
+        InstanceId::issue().unwrap(),
         isoplane_harness::Network::with_resolver(Box::new(NoDns)),
         files,
     );

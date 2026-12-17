@@ -27,7 +27,7 @@ async fn exchange(runtime: GuestRuntime, mode: &str) -> (String, ProtocolPeer) {
             Box::new(no_dns::NoDns)
         };
     let reactor = Reactor::with_network(
-        InstanceId::alloc(),
+        InstanceId::issue().unwrap(),
         admitted::admitting(vec![peer.address], resolver),
     );
     let answer = request(
@@ -61,7 +61,7 @@ async fn tunnel_exchange(runtime: GuestRuntime, authenticate: bool) {
     let origin = protocol_peer(true).await;
     let proxy = connect_proxy(origin.address, authenticate).await;
     let reactor = Reactor::with_network(
-        InstanceId::alloc(),
+        InstanceId::issue().unwrap(),
         admitted::admitting(vec![proxy.address], Box::new(no_dns::NoDns)),
     );
     let mode = if authenticate {

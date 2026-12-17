@@ -119,7 +119,8 @@ impl ExecutionEngine {
     }
 
     pub(in crate::execution_engine) fn stop(&self, from_drop: bool) {
-        self.shutdown.store(true, Ordering::Relaxed);
+        self.shutdown.store(true, Ordering::Release);
+        self.lifecycle.stop_issuance();
         self.scheduler.close();
         let me = std::thread::current().id();
         for h in self.scheduler.workers.lock().drain(..) {

@@ -167,7 +167,8 @@ async fn an_early_response_releases_the_unread_upload_at_dispatch_settlement() {
             CodeTier::Fast,
         )
         .unwrap()
-        .pin(Arc::new(())),
+        .pin(Arc::new(()))
+        .unwrap(),
         Invocation::http(
             isoplane_contracts::identity::InvocationId::issue().unwrap(),
             (HttpRequest {
@@ -253,7 +254,8 @@ async fn a_metadata_only_guest_distinguishes_unknown_length_empty_uploads_from_b
                 CodeTier::Fast,
             )
             .unwrap()
-            .pin(Arc::new(())),
+            .pin(Arc::new(()))
+            .unwrap(),
             Invocation::http(
                 isoplane_contracts::identity::InvocationId::issue().unwrap(),
                 (HttpRequest {

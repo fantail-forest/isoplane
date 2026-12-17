@@ -23,7 +23,7 @@ impl ExecutionEngine {
             .residents
             .lock()
             .values()
-            .map(|r| r.registration.registration)
+            .map(|r| r.registration.authority.id())
             .collect();
         if in_use.is_empty() {
             return;
@@ -34,7 +34,7 @@ impl ExecutionEngine {
             .modules
             .read()
             .values()
-            .filter(|entry| in_use.contains(&entry.registration))
+            .filter(|entry| in_use.contains(&entry.authority.id()))
             .cloned()
             .collect();
         for entry in entries {

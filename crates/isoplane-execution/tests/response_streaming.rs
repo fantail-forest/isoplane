@@ -102,7 +102,8 @@ async fn response_program_with(
             CodeTier::Fast,
         )
         .unwrap()
-        .pin(Arc::new(()));
+        .pin(Arc::new(()))
+        .unwrap();
     let exchange = InvocationDispatcher::dispatch(
         cell.as_ref(),
         target,

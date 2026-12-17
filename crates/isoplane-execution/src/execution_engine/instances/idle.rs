@@ -279,7 +279,8 @@ impl IdleInstances {
             drop(execution);
             return Ok((slot, Allocation::Reused));
         }
-        let id = InstanceId::alloc();
+        let id =
+            InstanceId::issue().ok_or_else(|| anyhow::anyhow!("instance identifiers exhausted"))?;
         let ctx = make_ctx(id)?;
         let activate = || {
             self.activate(crate::execution_engine::state::scope::LivePlatform::boxed(

@@ -5,7 +5,10 @@ pub(super) mod scope;
 use super::*;
 
 pub(super) struct Registration {
-    pub(super) registration: isoplane_contracts::identity::RegistrationId,
+    pub(super) authority: isoplane_contracts::identity::RegistrationAuthority,
+    pub(super) closed: AtomicBool,
+    /// The fence closes issuance before waiting for the last right to leave.
+    pub(super) pins: tokio::sync::watch::Sender<()>,
     pub(super) configuration:
         Arc<parking_lot::RwLock<isoplane_providers::application_secret_source::GuestSettings>>,
     pub(super) instances:

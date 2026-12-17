@@ -544,6 +544,7 @@ impl Drop for Settlement {
 }
 
 impl ExecutionEngine {
+    #[cfg(any(test, feature = "test-util"))]
     pub(super) fn completion_owner(
         &self,
         module: &Revision,
@@ -556,6 +557,15 @@ impl ExecutionEngine {
             .get(module)
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("module `{module}` is not registered"))?;
+        self.completion_for(entry, record)
+    }
+
+    pub(super) fn completion_for(
+        &self,
+        entry: Arc<Registration>,
+        record: &DispatchRecord,
+    ) -> anyhow::Result<Arc<InvocationCompletion>> {
+        let module = entry.activator.module();
         anyhow::ensure!(
             !entry.tenant.trim().is_empty(),
             "module `{module}` has no tenant identity"

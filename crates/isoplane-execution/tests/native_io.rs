@@ -26,7 +26,7 @@ impl Resolver for NoDns {
 in_mono_runtime! {
     #[tokio::test(start_paused = true)]
     async fn a_managed_timer_wakes_on_another_worker_after_its_store_is_destroyed(runtime: GuestRuntime) {
-        let owner = InstanceId::alloc();
+        let owner = InstanceId::issue().unwrap();
         let reactor = Reactor::with_network(
             owner,
             isoplane_harness::Network::with_resolver(Box::new(NoDns)),
@@ -62,7 +62,7 @@ in_mono_runtime! {
 
     #[tokio::test(start_paused = true)]
     async fn a_managed_timer_left_pending_runs_in_a_background_slice(runtime: GuestRuntime) {
-        let owner = InstanceId::alloc();
+        let owner = InstanceId::issue().unwrap();
         let reactor = Reactor::with_network(
             owner,
             isoplane_harness::Network::with_resolver(Box::new(NoDns)),
@@ -212,7 +212,7 @@ async fn socket_transfer(
     let policy = isoplane_harness::Network::with_resolver(Box::new(NoDns))
         .with_connections(connections.clone())
         .with_destinations(Arc::new(ExactPeer(peer)));
-    let owner = InstanceId::alloc();
+    let owner = InstanceId::issue().unwrap();
     let reactor = Reactor::with_network(owner, policy);
     let context = &reactor.context;
     let futures = &reactor.futures;
@@ -311,7 +311,7 @@ async fn socket_transfer(
 async fn dropping_a_native_timer_removes_its_host_work_without_entering_managed_code() {
     use isoplane_contracts::guest::native_io::{DurationNanos, Request, Response};
     use isoplane_sandbox::wasm_sandbox::PlatformServices;
-    let owner = InstanceId::alloc();
+    let owner = InstanceId::issue().unwrap();
     let reactor = Reactor::with_network(
         owner,
         isoplane_harness::Network::with_resolver(Box::new(NoDns)),
@@ -368,7 +368,7 @@ impl Resolver for PublicDns {
 in_mono_runtime! {
     #[tokio::test]
     async fn managed_dns_finishes_after_its_store_is_destroyed(runtime: GuestRuntime) {
-        let owner = InstanceId::alloc();
+        let owner = InstanceId::issue().unwrap();
         let reactor = Reactor::with_network(
             owner,
             isoplane_harness::Network::with_resolver(Box::new(PublicDns)),
@@ -440,7 +440,7 @@ in_mono_runtime! {
     async fn managed_dns_cancellation_after_store_destruction_releases_host_work(runtime: GuestRuntime) {
         let entered = Arc::new(tokio::sync::Notify::new());
         let stopped = Arc::new(tokio::sync::Notify::new());
-        let owner = InstanceId::alloc();
+        let owner = InstanceId::issue().unwrap();
         let reactor = Reactor::with_network(
             owner,
             isoplane_harness::Network::with_resolver(Box::new(PendingDns {
@@ -512,7 +512,7 @@ in_mono_runtime! {
 }
 
 fn managed_network_refusal(runtime: GuestRuntime, path: &str, expected: &[u8]) {
-    let owner = InstanceId::alloc();
+    let owner = InstanceId::issue().unwrap();
     let reactor = Reactor::with_network(
         owner,
         isoplane_harness::Network::with_resolver(Box::new(NoDns)),
@@ -580,7 +580,7 @@ in_mono_runtime! {
         let policy = isoplane_harness::Network::with_resolver(Box::new(NoDns))
             .with_destinations(Arc::new(ExactPeer(peer)))
             .with_connections(Arc::new(RefusedConnections));
-        let owner = InstanceId::alloc();
+        let owner = InstanceId::issue().unwrap();
         let reactor = Reactor::with_network(owner, policy);
         let context = &reactor.context;
         let futures = &reactor.futures;
@@ -648,7 +648,7 @@ async fn stream_failure(runtime: GuestRuntime, mode: &str, expected: &[u8]) {
         .expect("the peer must have an endpoint");
     let policy = isoplane_harness::Network::with_resolver(Box::new(NoDns))
         .with_destinations(Arc::new(ExactPeer(peer)));
-    let owner = InstanceId::alloc();
+    let owner = InstanceId::issue().unwrap();
     let reactor = Reactor::with_network(owner, policy);
     let context = &reactor.context;
     let futures = &reactor.futures;
@@ -797,7 +797,7 @@ async fn managed_dns_error(
     expected: &[u8],
     denials: u64,
 ) {
-    let owner = InstanceId::alloc();
+    let owner = InstanceId::issue().unwrap();
     let reactor = Reactor::with_network(owner, isoplane_harness::Network::with_resolver(resolver));
     let context = &reactor.context;
     let futures = &reactor.futures;
@@ -923,7 +923,7 @@ impl Resolver for MixedDns {
 async fn a_native_tcp_policy_refusal_counts_once_without_starting_owned_work() {
     use isoplane_contracts::guest::native_io::{AddressFamily, Error, Request, Response};
     use isoplane_sandbox::wasm_sandbox::PlatformServices;
-    let owner = InstanceId::alloc();
+    let owner = InstanceId::issue().unwrap();
     let reactor = Reactor::with_network(
         owner,
         isoplane_harness::Network::with_resolver(Box::new(NoDns)),
@@ -1008,7 +1008,7 @@ async fn dropping_a_socket_cancels_its_pending_connection_provider_and_releases_
             cancelled: cancelled.clone(),
         }),
     );
-    let owner = InstanceId::alloc();
+    let owner = InstanceId::issue().unwrap();
     let reactor = Reactor::with_network(owner, policy);
     reactor.context.begin_slice(1, 1);
     let mut bindings = LivePlatform::new(reactor.context.clone());
@@ -1090,7 +1090,7 @@ async fn connects_beyond_the_instances_pending_limit_wait_instead_of_failing() {
     let (starts, mut started) = tokio::sync::mpsc::unbounded_channel();
     let policy = isoplane_harness::Network::with_resolver(Box::new(NoDns))
         .with_connections(Arc::new(HeldConnections(starts)));
-    let owner = InstanceId::alloc();
+    let owner = InstanceId::issue().unwrap();
     let reactor = Reactor::with_network(owner, policy);
     reactor.context.begin_slice(1, 1);
     let mut bindings = LivePlatform::new(reactor.context.clone());
@@ -1252,7 +1252,7 @@ async fn an_instance_at_its_open_connection_limit_is_refused_and_another_instanc
         .expect("the owned peer must bind");
     let peer = listener.local_addr().expect("the owned peer's endpoint");
     let limit = 2;
-    let owner = InstanceId::alloc();
+    let owner = InstanceId::issue().unwrap();
     let mut reactor = Reactor::with_network(
         owner,
         isoplane_harness::Network::with_resolver(Box::new(NoDns))
@@ -1302,7 +1302,7 @@ async fn an_instance_at_its_open_connection_limit_is_refused_and_another_instanc
     );
     sockets.drop_handle(refused, ResourceKind::Tcp);
 
-    let sibling = InstanceId::alloc();
+    let sibling = InstanceId::issue().unwrap();
     let mut sibling_reactor = reactor.sibling(sibling);
     Arc::get_mut(&mut sibling_reactor.context)
         .expect("unshared sibling")
@@ -1358,7 +1358,7 @@ async fn a_failed_connection_retains_readable_and_configurable_socket_options() 
         AddressFamily, Error, Request, ResourceKind, Response,
     };
     use isoplane_sandbox::wasm_sandbox::PlatformServices;
-    let owner = InstanceId::alloc();
+    let owner = InstanceId::issue().unwrap();
     let reactor = Reactor::with_network(
         owner,
         isoplane_harness::Network::with_resolver(Box::new(NoDns))

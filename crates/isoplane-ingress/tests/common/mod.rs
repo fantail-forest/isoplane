@@ -84,13 +84,18 @@ impl Drop for Rig {
 }
 
 pub fn quotes_target(version: &str, tier: CodeTier) -> LocalTarget {
-    LocalTarget {
-        registration: isoplane_contracts::identity::RegistrationId::issue().unwrap(),
-        app: "quotes".into(),
-        tenant: "acme".into(),
-        version: version.into(),
-        tier,
-    }
+    local_target("quotes", version, tier)
+}
+
+pub fn local_target(app: &str, version: &str, tier: CodeTier) -> LocalTarget {
+    isoplane_contracts::identity::RegistrationAuthority::issue()
+        .unwrap()
+        .publish(
+            "acme".into(),
+            isoplane_contracts::identity::Revision::new(app, version),
+            tier,
+            || Some(std::sync::Arc::new(())),
+        )
 }
 
 /// One installed application on its expected Host.

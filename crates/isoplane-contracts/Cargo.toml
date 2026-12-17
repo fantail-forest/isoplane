@@ -18,10 +18,11 @@ thiserror = { workspace = true }
 
 # Off by default so a guest SDK can depend on this crate from wasm32.
 async-trait = { workspace = true, optional = true }
+rand = { workspace = true, optional = true }
 
 [features]
 default = []
-host = ["dep:async-trait", "dep:tokio", "dep:tokio-util"]
+host = ["dep:rand", "dep:async-trait", "dep:tokio", "dep:tokio-util"]
 # Experimental: Rust guests are not a supported guest language yet.
 rust-guests = []
 

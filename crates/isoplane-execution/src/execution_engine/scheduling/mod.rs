@@ -617,7 +617,9 @@ mod queue_tests {
             crate::fakes::FakeBehaviour::done(),
         ));
         let entry = Arc::new(super::super::Registration {
-            registration: isoplane_contracts::identity::RegistrationId::issue().unwrap(),
+            closed: std::sync::atomic::AtomicBool::new(false),
+            pins: tokio::sync::watch::Sender::new(()),
+            authority: isoplane_contracts::identity::RegistrationAuthority::issue().unwrap(),
             instances: Arc::new(
                 crate::execution_engine::instances::reservations::ApplicationInstances::new(),
             ),

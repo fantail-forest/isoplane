@@ -1482,6 +1482,7 @@ dependencies = [
  "async-trait",
  "heck",
  "postcard",
+ "rand 0.9.5",
  "serde",
  "serde-reflection",
  "serde_bytes",

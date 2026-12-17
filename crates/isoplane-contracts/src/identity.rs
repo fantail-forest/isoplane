@@ -1,5 +1,6 @@
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 /// One immutable deployment of an application, including its captured settings.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -35,11 +36,19 @@ impl fmt::Display for InstanceId {
     }
 }
 
-static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
+fn issue(counter: &AtomicU64) -> Option<u64> {
+    counter
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
+            next.checked_add(1)
+        })
+        .ok()
+}
 
 impl InstanceId {
-    pub fn alloc() -> Self {
-        InstanceId(NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed))
+    /// Reserve zero and the terminal counter value. Never reuse an identity.
+    pub fn issue() -> Option<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        issue(&NEXT).map(Self)
     }
 }
 
@@ -49,21 +58,44 @@ pub struct RegistrationId(u64);
 
 impl OpaqueId for RegistrationId {}
 
-impl RegistrationId {
-    /// Reserve a fresh generation. Refuse wraparound even with retired registrations.
+/// Only the owner of an installed generation can publish a destination
+/// for it. Knowing the numeric correlation ID grants no dispatch rights.
+pub struct RegistrationAuthority(RegistrationId);
+
+impl RegistrationAuthority {
     pub fn issue() -> Option<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
-            next.checked_add(1)
-        })
-        .ok()
-        .map(Self)
+        issue(&NEXT).map(|n| Self(RegistrationId(n)))
+    }
+
+    pub fn id(&self) -> RegistrationId {
+        self.0
+    }
+
+    /// Each lookup checks the generation fence and obtains a new hold. A
+    /// publisher can retain this address without preventing retirement.
+    pub fn publish(
+        &self,
+        tenant: String,
+        revision: Revision,
+        tier: CodeTier,
+        acquire: impl Fn() -> Option<Arc<dyn Send + Sync>> + Send + Sync + 'static,
+    ) -> LocalTarget {
+        LocalTarget {
+            address: LocalAddress {
+                app: revision.app,
+                version: revision.version,
+                tenant,
+                tier,
+                registration: self.id(),
+            },
+            acquire: Arc::new(acquire),
+        }
     }
 }
 
-/// The trusted destination held by a local publisher.
 #[derive(Debug, Clone)]
-pub struct LocalTarget {
+pub struct LocalAddress {
     pub app: String,
     pub version: String,
     pub tenant: String,
@@ -71,30 +103,50 @@ pub struct LocalTarget {
     pub registration: RegistrationId,
 }
 
-impl LocalTarget {
-    /// Issue one right and hold the selected publisher's backing through delivery.
-    pub fn pin(&self, backing: std::sync::Arc<dyn Send + Sync>) -> InvocationTarget {
-        InvocationTarget {
-            local: self.clone(),
-            backing,
-        }
+/// The trusted destination held by a local publisher.
+#[derive(Clone)]
+pub struct LocalTarget {
+    address: LocalAddress,
+    acquire: Arc<dyn Fn() -> Option<Arc<dyn Send + Sync>> + Send + Sync>,
+}
+
+impl std::ops::Deref for LocalTarget {
+    type Target = LocalAddress;
+    fn deref(&self) -> &LocalAddress {
+        &self.address
     }
 }
 
-/// A single dispatch right. The delivery lease alone cannot dispatch another request.
+impl fmt::Debug for LocalTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.address.fmt(f)
+    }
+}
+
+impl LocalTarget {
+    /// Issue one right while the generation admits lookups. Both the
+    /// registration and the route remain alive until delivery and execution end.
+    pub fn pin(&self, backing: Arc<dyn Send + Sync>) -> Option<InvocationTarget> {
+        let registration = (self.acquire)()?;
+        Some(InvocationTarget {
+            local: self.address.clone(),
+            backing: Arc::new((backing, registration)),
+        })
+    }
+}
+
+/// A single dispatch right. The delivery lease alone cannot start work.
 pub struct InvocationTarget {
-    local: LocalTarget,
-    backing: std::sync::Arc<dyn Send + Sync>,
+    local: LocalAddress,
+    backing: Arc<dyn Send + Sync>,
 }
 
 impl InvocationTarget {
     /// Retain the route independently of the execution permit.
-    pub fn retain(&self) -> std::sync::Arc<dyn Send + Sync> {
+    pub fn retain(&self) -> Arc<dyn Send + Sync> {
         self.backing.clone()
     }
-}
 
-impl InvocationTarget {
     /// Trusted attribution, independent of the HTTP authority.
     pub fn app(&self) -> &str {
         &self.local.app
@@ -120,25 +172,31 @@ pub enum CodeTier {
     Optimized,
 }
 
-/// A single submission, unique across engines in this process.
+/// A host incarnation and checked attempt sequence. Neither transport
+/// correlation values nor guest-provided IDs are used for attribution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct InvocationId(u64);
+pub struct InvocationId {
+    incarnation: u64,
+    sequence: u64,
+}
 
 impl InvocationId {
     /// Allocate the attempt at its source, before looking up a destination.
     pub fn issue() -> Option<Self> {
+        use rand::TryRngCore;
+        static INCARNATION: OnceLock<Option<u64>> = OnceLock::new();
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
-            value.checked_add(1)
+        let incarnation = (*INCARNATION.get_or_init(|| rand::rngs::OsRng.try_next_u64().ok()))?;
+        Some(Self {
+            incarnation,
+            sequence: issue(&NEXT)?,
         })
-        .ok()
-        .map(Self)
     }
 }
 
 impl fmt::Display for InvocationId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
+        write!(f, "{:016x}-{:016x}", self.incarnation, self.sequence)
     }
 }
 
@@ -155,3 +213,16 @@ impl OpaqueId for InstanceId {}
 pub struct DeploymentId(pub String);
 
 impl OpaqueId for DeploymentId {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exhausted_identity_sequences_never_reissue_an_old_id() {
+        let counter = AtomicU64::new(u64::MAX - 1);
+        assert_eq!(issue(&counter), Some(u64::MAX - 1));
+        assert_eq!(issue(&counter), None);
+        assert_eq!(issue(&counter), None);
+    }
+}

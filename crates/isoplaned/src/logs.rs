@@ -212,7 +212,7 @@ mod tests {
             )
             .expect("diagnostic subscriber");
             let context = Arc::new(isoplane_harness::fakes::instance_ctx(
-                isoplane_contracts::identity::InstanceId::alloc(),
+                isoplane_contracts::identity::InstanceId::issue().unwrap(),
                 Default::default(),
             ));
             context.begin_dispatch(400, 42);

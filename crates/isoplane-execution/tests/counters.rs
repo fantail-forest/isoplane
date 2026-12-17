@@ -181,7 +181,7 @@ fn a_trapped_instance_is_evicted() {
 fn a_completion_for_an_instance_that_is_gone_is_counted_rather_than_dropped_in_silence() {
     let r = rig(isoplane_harness::fakes::execution_config("wake-dropped"));
     // Never resident, so the wake router cannot reach it.
-    let ghost = isoplane_contracts::identity::InstanceId::alloc();
+    let ghost = isoplane_contracts::identity::InstanceId::issue().unwrap();
     let fid = r
         .cell
         .futures()

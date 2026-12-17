@@ -33,6 +33,7 @@ fn target(engine: &ExecutionEngine, name: &str) -> InvocationTarget {
         .local_target(&Revision::new(name, "v1"), CodeTier::Fast)
         .unwrap()
         .pin(Arc::new(()))
+        .unwrap()
 }
 
 fn engine() -> Arc<ExecutionEngine> {
@@ -170,23 +171,74 @@ async fn only_cancellation_after_acceptance_has_a_terminal_result() {
 #[tokio::test]
 async fn an_old_dispatch_right_cannot_name_a_new_registration_of_the_same_revision() {
     let engine = engine();
-    let old = target(&engine, "first");
-    engine.retire_module(&Revision::new("first", "v1"));
-    app(&engine, "first", FakeBehaviour::done());
+    let revision = Revision::new("first", "v1");
+    let previous = engine.local_target(&revision, CodeTier::Fast).unwrap();
+    let old = previous.pin(Arc::new(())).unwrap();
+    let entry = Arc::downgrade(&engine.lifecycle.modules.read()[&revision]);
+    engine.retire_module(&revision);
+    assert!(previous.pin(Arc::new(())).is_none());
+    app(
+        &engine,
+        "first",
+        FakeBehaviour::program([crate::fakes::Step::Done {
+            status: 409,
+            body: vec![],
+        }]),
+    );
     let new = target(&engine, "first");
     assert_ne!(old.registration(), new.registration());
-    assert!(matches!(
-        InvocationDispatcher::dispatch(
+    for (pin, status) in [(old, 200), (new, 409)] {
+        let generation = pin.registration();
+        let mut accepted = InvocationDispatcher::dispatch(
             engine.as_ref(),
-            old,
+            pin,
             work(()),
             MatchDeadline::None,
-            Cancellation::new()
+            Cancellation::new(),
         )
-        .await,
+        .await
+        .expect("a pre-drain pin can run once");
+        let Some(Visit::Dispatch(job)) = engine.scheduler.pop(0) else {
+            panic!("expected a dispatch")
+        };
+        assert_eq!(job.completion.entry.authority.id(), generation);
+        engine.run_dispatch(*job);
+        engine.scheduler.job_done(0);
+        assert_eq!(accepted.reply().await.unwrap().unwrap().head.status, status);
+        assert_eq!(accepted.finish().await.reason, TerminalReason::Success);
+    }
+    assert!(
+        entry.upgrade().is_none(),
+        "retirement releases all generation state"
+    );
+    engine.shutdown();
+}
+
+#[tokio::test]
+async fn a_right_cannot_cross_engines_or_reuse_the_instance_work_id() {
+    let a = engine();
+    let b = engine();
+    let dispatch = |pin| {
+        InvocationDispatcher::dispatch(
+            b.as_ref(),
+            pin,
+            work(()),
+            MatchDeadline::None,
+            Cancellation::new(),
+        )
+    };
+    assert!(matches!(
+        dispatch(target(&a, "first")).await,
         Err(Refusal::StaleTarget)
     ));
-    engine.shutdown();
+    b.next_dispatch.store(u64::MAX, Ordering::Relaxed);
+    assert!(matches!(
+        dispatch(target(&b, "first")).await,
+        Err(Refusal::Unavailable)
+    ));
+    assert_eq!(b.scheduler.depth(), 0);
+    a.shutdown();
+    b.shutdown();
 }
 
 #[tokio::test]

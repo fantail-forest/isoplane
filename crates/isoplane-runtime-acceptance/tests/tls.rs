@@ -46,7 +46,10 @@ const CLOCK_2200_MS: u64 = 7_258_118_400_000;
 /// TLS. The clock never runs backwards, so a test needing another one
 /// chooses it here.
 fn reactor_at(peers: Vec<std::net::SocketAddr>, clock_ms: u64) -> Reactor {
-    let reactor = Reactor::with_network(InstanceId::alloc(), admitting(peers, Box::new(NoDns)));
+    let reactor = Reactor::with_network(
+        InstanceId::issue().unwrap(),
+        admitting(peers, Box::new(NoDns)),
+    );
     reactor.context.begin_slice(clock_ms, 1);
     reactor
 }
@@ -62,7 +65,7 @@ fn reactor_for_named_peers(peers: Vec<std::net::SocketAddr>) -> Reactor {
     let resolver = Box::new(FixedDns(vec![std::net::IpAddr::V4(
         std::net::Ipv4Addr::LOCALHOST,
     )]));
-    let reactor = Reactor::with_network(InstanceId::alloc(), admitting(peers, resolver));
+    let reactor = Reactor::with_network(InstanceId::issue().unwrap(), admitting(peers, resolver));
     reactor.context.begin_slice(CLOCK_2030_MS, 1);
     reactor
 }
@@ -870,7 +873,7 @@ in_mono_runtime! {
         let material = MaterialPeer::start(Issuers::Served, Crl::Unavailable, Ocsp::Unavailable).await;
         let peer = tls_peer(Certificate::RemoteAlone, Behaviour::Echo).await;
         let reactor = Reactor::with_platform_files(
-            InstanceId::alloc(),
+            InstanceId::issue().unwrap(),
             admitting(vec![peer, material.address()], Box::new(NoDns)),
             bundle(&[tls_material::ROOT_CERTIFICATE]),
         );
@@ -1405,7 +1408,7 @@ const RECHECK_MS: u64 = 6_000;
 
 fn reactor_serving(peers: Vec<std::net::SocketAddr>, files: GuestFileSystem) -> Reactor {
     let reactor = Reactor::with_platform_files(
-        InstanceId::alloc(),
+        InstanceId::issue().unwrap(),
         admitting(peers, Box::new(NoDns)),
         files,
     );

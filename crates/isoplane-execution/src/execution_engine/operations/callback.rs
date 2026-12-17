@@ -200,7 +200,7 @@ mod tests {
 
     #[test]
     fn only_the_issued_ticket_can_publish_one_result() {
-        let instance = InstanceId::alloc();
+        let instance = InstanceId::issue().unwrap();
         let table = Arc::new(PendingOperations::new(16));
         let signals = Arc::new(Receiver::default());
         let scope = OperationOwner::Dispatch {
@@ -245,7 +245,7 @@ mod tests {
 
     #[test]
     fn handoff_preserves_delivery_and_revokes_launch() {
-        let instance = InstanceId::alloc();
+        let instance = InstanceId::issue().unwrap();
         let table = Arc::new(PendingOperations::new(16));
         let signals = Arc::new(Receiver::default());
         let scope = OperationOwner::Dispatch {
@@ -277,7 +277,7 @@ mod tests {
 
     #[test]
     fn an_import_label_never_buys_control_capacity() {
-        let instance = InstanceId::alloc();
+        let instance = InstanceId::issue().unwrap();
         let table = Arc::new(PendingOperations::new(16));
         let signals = Arc::new(Receiver::default());
         let port = table
@@ -303,7 +303,7 @@ mod tests {
 
     #[tokio::test]
     async fn cancelled_tickets_abort_attachments_and_ignore_late_results() {
-        let instance = InstanceId::alloc();
+        let instance = InstanceId::issue().unwrap();
         let table = Arc::new(PendingOperations::new(16));
         let signals = Arc::new(Receiver::default());
         let port = table
@@ -333,7 +333,7 @@ mod tests {
     #[tokio::test]
     async fn a_read_keeps_its_charge_through_guest_delivery() {
         let table = Arc::new(PendingOperations::new(2));
-        let instance = InstanceId::alloc();
+        let instance = InstanceId::issue().unwrap();
         let signals = Arc::new(Receiver::default());
         let port = table
             .bind(
