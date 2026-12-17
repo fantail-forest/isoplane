@@ -250,3 +250,111 @@ fn repeated_response_heads_exhaust_the_configured_handle_count() {
     );
     cell.shutdown_blocking();
 }
+
+/// Two requests share one instance. The second finishes by naming the response
+/// the first created. It must not receive that response, and the first must
+/// still be answered with it.
+#[test]
+fn completion_cannot_select_another_live_requests_response() {
+    let head = postcard::to_allocvec(&ResponseHead {
+        status: 201,
+        headers: vec![("x-owner".into(), "first".into())],
+        body: b"first".to_vec(),
+        streaming: false,
+    })
+    .expect("head");
+    let encoded = isoplane_test_support::wat_bytes(&head);
+    // The first call opens a response and waits on a timer that outlasts the
+    // test. The second call asks the host to resume the first request, then
+    // completes with the first request's handle. The resumed first request
+    // completes with that same handle, which it owns.
+    let (cell, module) = rig(
+        2,
+        &format!(
+            r#"(module
+        (import "isoplane" "resp_new" (func $new (param i32 i32 i64) (result i32)))
+        (import "isoplane" "clock_deadline_in" (func $timer (param i64) (result i64)))
+        (import "isoplane" "dispatch_ready" (func $resume (param i64) (result i64)))
+        {WAT_DISPATCH_ID}
+        (memory (export "memory") 1 1)
+        (global $owner (mut i64) (i64.const 0))
+        (global $response (mut i32) (i32.const 0))
+        (data (i32.const 1024) "{encoded}")
+        (func $done (result i64)
+            (i64.shl (i64.extend_i32_u (global.get $response)) (i64.const 32)))
+        (func (export "isoplane_alloc") (param i32 i32) (result i32) (i32.const 4096))
+        (func (export "isoplane_handle") (param i32 i32) (result i64)
+            (if (i32.eqz (global.get $response)) (then
+                (global.set $owner (call $dispatch_id (local.get 0)))
+                (global.set $response
+                    (call $new (i32.const 1024) (i32.const {length}) (global.get $owner)))
+                (drop (call $timer (i64.const 30000)))
+                (return (i64.const 1))))
+            (if (i64.eqz (call $resume (global.get $owner))) (then unreachable))
+            (call $done))
+        (func (export "isoplane_wake") (param i64 i32 i32) (result i64) (call $done)))"#,
+            length = head.len()
+        ),
+        GuestResourceLimits::default(),
+    );
+    let first = cell
+        .submit(
+            &module,
+            RequestRoute::Handler { route: "/".into() },
+            cell.http_record(
+                &module,
+                HttpRequest {
+                    method: "GET".into(),
+                    url: "http://app.example/".into(),
+                    path: "/".into(),
+                    query: vec![],
+                    headers: vec![],
+                },
+            ),
+        )
+        .expect("first request");
+    assert!(
+        wait_for(
+            || cell
+                .resident_ids()
+                .first()
+                .is_some_and(|id| cell.slot(*id).is_some_and(|slot| slot.parks() > 0)),
+            Duration::from_secs(10)
+        ),
+        "the first request never parked"
+    );
+
+    let second = dispatch(&cell, &module);
+    assert_eq!(
+        cell.metrics().served_shared,
+        1,
+        "the second request must join the instance the first is waiting on"
+    );
+    assert_eq!(
+        (second.status, second.completion),
+        (500, Completion::Failed),
+        "a request that completes with another request's response must fail: {second:?}"
+    );
+    assert!(
+        second.headers.is_empty() && second.body.as_ref() != b"first",
+        "nothing of the first request's response may reach the second: {second:?}"
+    );
+
+    let first = first
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the first request must still complete");
+    assert_eq!(
+        (first.status, first.completion),
+        (201, Completion::Done),
+        "the first request must still be answered: {first:?}"
+    );
+    assert_eq!(
+        (first.headers.as_slice(), first.body.as_ref()),
+        (
+            [("x-owner".to_string(), "first".to_string())].as_slice(),
+            b"first".as_slice()
+        ),
+        "the first request must receive the response it created, intact"
+    );
+    cell.shutdown_blocking();
+}

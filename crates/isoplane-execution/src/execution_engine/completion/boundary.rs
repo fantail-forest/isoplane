@@ -93,6 +93,22 @@ impl InvocationCompletion {
             }
             _ => out.completion,
         };
+        // A dispatch completes only with a response it created. Several
+        // dispatches can share this instance's handle table, so one that names
+        // another's response fails, and that response stays with its owner.
+        let slice_completion = match out.status {
+            PollStatus::Done { response }
+                if slice_completion == Completion::Done
+                    && slot.ctx.platform.responses.lock().is_foreign(did, response) =>
+            {
+                tracing::warn!(
+                    tenant = %entry.tenant(), instance = %slot.id, dispatch = did, response,
+                    "completion named another dispatch's response"
+                );
+                Completion::Failed
+            }
+            _ => slice_completion,
+        };
 
         let closed_response = slot
             .ctx

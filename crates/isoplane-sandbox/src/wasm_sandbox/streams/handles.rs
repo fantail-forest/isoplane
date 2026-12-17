@@ -294,6 +294,14 @@ impl ReplyHandles {
         })
     }
 
+    /// Whether `handle` names a response that a dispatch other than `dispatch`
+    /// created. An unknown handle is not foreign.
+    pub fn is_foreign(&self, dispatch: u64, handle: u32) -> bool {
+        self.open
+            .get(&handle)
+            .is_some_and(|response| response.dispatch != dispatch)
+    }
+
     /// A finished streaming response of `dispatch`.
     pub fn finished_stream(&self, dispatch: u64) -> Option<u32> {
         self.open.iter().find_map(|(handle, response)| {
