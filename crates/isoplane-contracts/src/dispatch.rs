@@ -53,6 +53,9 @@ impl MatchDeadline {
     }
 }
 
+/// HTTP retry hint for both source shedding and host execution capacity.
+pub const OVERLOAD_RETRY_SECONDS: &str = "1";
+
 /// The engine did not accept this submission. No guest code ran.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Refusal {
@@ -68,6 +71,8 @@ pub enum Refusal {
     BreakerOpen,
     #[error("route breaker tracking limit reached")]
     BreakerCapacity,
+    #[error("execution capacity unavailable")]
+    Capacity,
     #[error("execution queue full")]
     Overloaded,
     #[error("engine unavailable before admission")]

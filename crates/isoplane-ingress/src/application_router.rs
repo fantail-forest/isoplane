@@ -7,6 +7,15 @@ use isoplane_providers::application_metadata_source::{
 };
 use std::sync::Arc;
 
+/// Preserve the refusing boundary so only the HTTP source chooses a status.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum RouteError {
+    #[error(transparent)]
+    Lookup(#[from] LookupError),
+    #[error(transparent)]
+    Refused(#[from] Refusal),
+}
+
 /// Resolves once before a source waits for capacity. Submission consumes that
 /// exact right. The router neither owns the source's transport nor retries it.
 pub(crate) struct ApplicationRouter {
@@ -26,8 +35,8 @@ impl ApplicationRouter {
         self.lookup.generation()
     }
 
-    pub(crate) async fn resolve(&self, key: &RouteKey) -> Result<InvocationTarget, LookupError> {
-        self.lookup.resolve(key).await
+    pub(crate) async fn resolve(&self, key: &RouteKey) -> Result<InvocationTarget, RouteError> {
+        self.lookup.resolve(key).await.map_err(Into::into)
     }
 
     pub(crate) async fn dispatch(
@@ -36,9 +45,10 @@ impl ApplicationRouter {
         work: Invocation,
         deadline: MatchDeadline,
         cancel: Cancellation,
-    ) -> Result<Accepted, Refusal> {
+    ) -> Result<Accepted, RouteError> {
         self.dispatcher
             .dispatch(target, work, deadline, cancel)
             .await
+            .map_err(Into::into)
     }
 }

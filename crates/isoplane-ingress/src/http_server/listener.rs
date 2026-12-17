@@ -1,23 +1,36 @@
 use super::headers::strip_connection_headers;
 use super::transport::PendingFlush;
+use super::{
+    delivery::{ClientReply, ResponseDelivery},
+    trace::RequestTrace,
+    HttpError,
+};
+use crate::IngressMetrics;
 use http_body_util::BodyExt;
 use hyper::body::{Body as HyperBody, Incoming};
 use hyper::{Method, Request};
 use isoplane_contracts::dispatch::{Cancellation, MatchDeadline};
 use isoplane_contracts::identity::InvocationId;
+use isoplane_contracts::observation::ExecutionObserver;
 use isoplane_contracts::streams::BodyReader;
 use isoplane_contracts::streams::{HttpHead, StreamError, Upload};
 use isoplane_providers::application_metadata_source::RouteKey;
+use std::sync::Arc;
+use tracing::Instrument;
 
 /// Owns transport lifetime and translates only the head on receipt. Hyper
 /// checks framing before calling the service. The upload remains pull-driven.
-#[derive(Default)]
 pub(super) struct RequestListener {
-    pub(super) shutdown: Cancellation,
-    pub(super) transports: tokio_util::task::TaskTracker,
+    stop: Cancellation,
+    delivery: ResponseDelivery,
+    observer: Arc<dyn ExecutionObserver>,
+    metrics: Arc<IngressMetrics>,
 }
 
+/// A validated head and a single lazy upload. The server alone sets
+/// attribution, cancellation and the optional host-supplied latest start.
 pub(super) struct Exchange {
+    pub(super) trace: RequestTrace,
     pub(super) selector: RouteKey,
     pub(super) method: Method,
     pub(super) id: InvocationId,
@@ -29,7 +42,57 @@ pub(super) struct Exchange {
 }
 
 impl RequestListener {
-    pub(super) fn receive(&self, id: InvocationId, req: Request<Incoming>) -> Exchange {
+    pub(super) fn new(
+        delivery: ResponseDelivery,
+        stop: Cancellation,
+        observer: Arc<dyn ExecutionObserver>,
+        metrics: Arc<IngressMetrics>,
+    ) -> Self {
+        Self {
+            delivery,
+            stop,
+            observer,
+            metrics,
+        }
+    }
+
+    pub(super) fn close(&self) {
+        self.stop.cancel();
+        self.delivery.close();
+    }
+
+    pub(super) async fn handle(&self, req: Request<Incoming>) -> Result<ClientReply, HttpError> {
+        if self.stop.is_cancelled() {
+            return Err(HttpError::Shutdown);
+        }
+        let id = InvocationId::issue();
+        self.metrics.received(self.delivery.generation());
+        let trace = RequestTrace::new(&req, self.observer.clone(), self.metrics.clone(), id);
+        let Some(id) = id else {
+            trace.span().record("refusal", "attempts_exhausted");
+            self.metrics.failed();
+            return Ok(ClientReply::local(
+                trace,
+                super::reply::host_response(hyper::StatusCode::SERVICE_UNAVAILABLE, &[]),
+            ));
+        };
+        let span = trace.span();
+        let cancel = self.stop.child_token();
+        let exchange = Self::receive(id, req, cancel.clone(), trace);
+        tokio::select! {
+            biased;
+            ()=self.stop.cancelled()=>Err(HttpError::Shutdown),
+            ()=cancel.cancelled()=>Err(HttpError::Disconnected),
+            result=self.delivery.open(exchange).instrument(span)=>result,
+        }
+    }
+
+    fn receive(
+        id: InvocationId,
+        req: Request<Incoming>,
+        cancel: Cancellation,
+        trace: RequestTrace,
+    ) -> Exchange {
         let host = match req.headers().get(hyper::header::HOST) {
             Some(header) => header.to_str().ok(),
             None => req.uri().host(),
@@ -57,18 +120,20 @@ impl RequestListener {
 
         Exchange {
             id,
+            trace,
             selector,
             method: parts.method,
             head,
             upload: Upload {
                 possible: can_have_body,
                 reader: Box::new(UploadBody {
+                    cancel: cancel.clone(),
                     body,
                     deadline: parts.extensions.remove(),
                 }),
             },
             flush: parts.extensions.remove(),
-            cancel: self.shutdown.child_token(),
+            cancel,
             // Only the embedding adapter can provide a placement deadline.
             deadline: parts.extensions.remove().unwrap_or_default(),
         }
@@ -94,6 +159,7 @@ fn classify(error: hyper::Error) -> StreamError {
 }
 
 struct UploadBody {
+    cancel: Cancellation,
     body: Incoming,
     deadline: Option<super::UploadDeadline>,
 }
@@ -112,13 +178,16 @@ impl BodyReader for UploadBody {
                     .await
                     .inspect_err(|_| {
                         deadline.expired.cancel();
+                        self.cancel.cancel();
                     })
                     .map_err(|_| StreamError::UploadTimeout)?
             } else {
                 frame.await
             };
             let Some(frame) = next else { return Ok(None) };
-            let frame = frame.map_err(classify)?;
+            let frame = frame
+                .map_err(classify)
+                .inspect_err(|_| self.cancel.cancel())?;
             if let Ok(bytes) = frame.into_data() {
                 if !bytes.is_empty() {
                     return Ok(Some(bytes.to_vec()));

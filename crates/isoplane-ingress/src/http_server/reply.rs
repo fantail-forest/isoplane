@@ -128,6 +128,18 @@ fn permits_body(method: &Method, status: StatusCode) -> bool {
 }
 
 fn guest_head(status: u16, guest_headers: &[(String, String)]) -> Result<Response<()>, ()> {
+    use isoplane_contracts::guest::invocation::{MAX_GUEST_HEADERS, MAX_GUEST_HEADER_BYTES};
+    let fits = guest_headers.len() <= MAX_GUEST_HEADERS
+        && guest_headers
+            .iter()
+            .try_fold(MAX_GUEST_HEADER_BYTES, |left, (key, value)| {
+                left.checked_sub(key.len())?.checked_sub(value.len())
+            })
+            .is_some();
+    if !fits {
+        tracing::warn!(status, "guest response exceeds header limits");
+        return Err(());
+    }
     let mut b = Response::builder().status(status);
     for (k, v) in guest_headers {
         if k.to_ascii_lowercase().starts_with("x-isoplane-") {
@@ -301,6 +313,34 @@ mod tests {
             resp.status(),
             StatusCode::BAD_GATEWAY,
             "an invalid guest status must fail the request, not the proxy"
+        );
+    }
+
+    #[tokio::test]
+    async fn guest_header_limits_apply_even_to_discarded_or_reserved_headers() {
+        use isoplane_contracts::guest::invocation::{MAX_GUEST_HEADERS, MAX_GUEST_HEADER_BYTES};
+        let mut pairs = vec![("a".to_owned(), String::new()); MAX_GUEST_HEADERS];
+        pairs[0].1 = "B".repeat(MAX_GUEST_HEADER_BYTES - MAX_GUEST_HEADERS);
+        assert_eq!(
+            guest_response(&Method::GET, 200, &pairs, vec![])
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        pairs[0].1.push('x');
+        assert_eq!(
+            guest_response(&Method::GET, 200, &pairs, vec![])
+                .await
+                .status(),
+            StatusCode::BAD_GATEWAY
+        );
+        pairs[0].1.clear();
+        pairs.push(("x-isoplane-extra".to_owned(), "ignored".to_owned()));
+        assert_eq!(
+            guest_response(&Method::GET, 200, &pairs, vec![])
+                .await
+                .status(),
+            StatusCode::BAD_GATEWAY
         );
     }
 

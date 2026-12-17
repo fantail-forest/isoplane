@@ -36,7 +36,10 @@ pub struct InvocationReply {
 
 impl InvocationReply {
     pub(in crate::execution_engine) fn retry_headers() -> Vec<(String, String)> {
-        vec![("retry-after".into(), "1".into())]
+        vec![(
+            "retry-after".into(),
+            isoplane_contracts::dispatch::OVERLOAD_RETRY_SECONDS.into(),
+        )]
     }
 
     pub(in crate::execution_engine) fn shed(dispatch_id: u64) -> Self {

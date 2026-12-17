@@ -23,6 +23,7 @@ impl std::fmt::Display for RequestId {
 
 /// Owns a local request span until its response body ends, fails, or is dropped.
 pub struct RequestTrace {
+    metrics: Arc<crate::IngressMetrics>,
     span: tracing::Span,
     observer: Arc<dyn ExecutionObserver>,
     request: RequestId,
@@ -35,13 +36,19 @@ pub struct RequestTrace {
 }
 
 impl RequestTrace {
-    pub(crate) fn new<B>(request: &Request<B>, observer: Arc<dyn ExecutionObserver>) -> Self {
+    pub(crate) fn new<B>(
+        request: &Request<B>,
+        observer: Arc<dyn ExecutionObserver>,
+        metrics: Arc<crate::IngressMetrics>,
+        invocation: Option<InvocationId>,
+    ) -> Self {
         let id = RequestId(rand::random());
         let trace = Self {
             observer,
             request: id,
             started: Instant::now(),
-            invocation: None,
+            invocation,
+            metrics,
             target: None,
             committed: None,
             span: tracing::info_span!(parent: None, "request", request_id = %id, invocation = tracing::field::Empty, registration = tracing::field::Empty,
@@ -50,16 +57,18 @@ impl RequestTrace {
             finished: false,
             head_request: request.method() == Method::HEAD,
         };
+        if let Some(id) = invocation {
+            trace.span.record("invocation", tracing::field::display(id));
+        }
         trace.report(HttpPhase::Received);
         trace
     }
 
-    pub(super) fn identify(&mut self, id: InvocationId) {
-        self.invocation = Some(id);
-        self.span.record("invocation", tracing::field::display(id));
-    }
-
     pub(super) fn resolved(&mut self, target: &InvocationTarget) {
+        self.span.record("app", target.app());
+        self.span.record("version", target.version());
+        self.span
+            .record("tier", tracing::field::debug(target.tier()));
         self.target = Some((
             Revision::new(target.app(), target.version()),
             target.registration(),
@@ -99,6 +108,7 @@ impl RequestTrace {
 
     /// Retain this request through response framing, including early body cancellation.
     pub fn response<B: Body + Unpin>(mut self, response: Response<B>) -> Response<TracedBody<B>> {
+        self.metrics.committed(response.status());
         self.committed = Some(response.status().as_u16());
         self.span.record("status", response.status().as_u16());
         let bodyless = self.head_request
@@ -121,6 +131,7 @@ impl RequestTrace {
     fn finish(&mut self, outcome: DeliveryOutcome) {
         if !self.finished {
             self.finished = true;
+            self.metrics.finished(self.started.elapsed());
             self.report(HttpPhase::Delivery {
                 committed: self.committed,
                 outcome,
