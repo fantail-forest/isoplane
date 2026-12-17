@@ -16,8 +16,9 @@ use crate::execution_engine::ReadySignal;
 use isoplane_contracts::identity::InstanceId;
 use isoplane_sandbox::wasm_sandbox::api::{OperationContext, OperationOwner, ResourceOwner};
 use isoplane_sandbox::wasm_sandbox::network::{ConnectionOwner, OutboundConnections};
-use isoplane_sandbox::wasm_sandbox::resources::{
-    GuestResourceTable, ResourceCount, ResourceLimits,
+use isoplane_sandbox::wasm_sandbox::{
+    platform::NativeResources,
+    resources::{ResourceCount, ResourceLimits},
 };
 
 /// Caller-established authority and budgets for one initialization run.
@@ -49,7 +50,7 @@ impl ReadySignal for PreparationWake {
 /// Owns preparation's reactor work until disposal or successful capture.
 struct PreparationIo {
     config: PreparationIoConfig,
-    resources: Mutex<GuestResourceTable>,
+    resources: NativeResources,
     operations: Arc<PendingOperations>,
     usage: crate::execution_engine::accounting::reactor::TaskUsage,
     reactor: tokio::runtime::Handle,
@@ -81,12 +82,12 @@ impl PreparationIo {
             ),
         );
         Self {
-            resources: Mutex::new(GuestResourceTable::new(
+            resources: NativeResources::new(
                 config.owner.instance(),
                 ResourceLimits {
                     handles: ResourceCount(config.native_handles),
                 },
-            )),
+            ),
             config,
             operations,
             usage,
@@ -96,20 +97,19 @@ impl PreparationIo {
         }
     }
 
-    /// Perform a nonblocking native operation through the production resource table.
     /// Fixes what the guest observes of timers for the slice it is entering.
     fn begin_slice(&self) {
-        self.resources.lock().begin_slice(
-            isoplane_sandbox::wasm_sandbox::resources::reactor_now_on(&self.reactor),
-        );
+        self.resources
+            .begin_slice(isoplane_sandbox::wasm_sandbox::resources::reactor_now_on(
+                &self.reactor,
+            ));
     }
 
     fn call(&self, request: Request) -> Result<Response, Error> {
-        let mut resources = self.resources.lock();
         if self.polls.state.lock().closed {
             return Err(Error::InvalidState("preparation closed"));
         }
-        resources.call(request, self)
+        self.resources.apply(request, self)
     }
 
     /// Wait for the next completion, or return None when no work remains.
@@ -140,10 +140,11 @@ impl PreparationIo {
 
     /// Capture handle identity after all live I/O resources have been disposed.
     fn finish(&self) -> Result<PreparedResources, Error> {
-        let resources = self.resources.lock();
-        let prepared = resources.prepared(
-            isoplane_sandbox::wasm_sandbox::resources::reactor_now_on(&self.reactor),
-        )?;
+        let prepared =
+            self.resources
+                .prepared(isoplane_sandbox::wasm_sandbox::resources::reactor_now_on(
+                    &self.reactor,
+                ))?;
         if self.operations.holds_guest_work(self.instance()) {
             return Err(Error::InvalidState(
                 "initialization has undelivered native completions",
@@ -208,7 +209,7 @@ impl PreparationIo {
             return;
         }
         self.polls.runnable.notify_waiters();
-        self.resources.lock().revoke();
+        self.resources.revoke();
         self.operations
             .release_instance(self.config.owner.instance());
         self.wake.0.notify_one();

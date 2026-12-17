@@ -213,3 +213,6 @@ pub trait ResponseBody: Send + 'static {
 mod http;
 #[cfg(feature = "rust-guests")]
 pub use http::{HttpTransport, OutboundBody, OutboundRequest, OutboundResponse};
+
+mod registration;
+pub(super) use registration::ReactorWork;

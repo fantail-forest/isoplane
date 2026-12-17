@@ -102,7 +102,7 @@ impl<E: ExecutionControl> PlatformServices for ServingPlatform<E> {
             .map_or_else(tokio::time::Instant::now, |runtime| {
                 crate::wasm_sandbox::resources::reactor_now(&runtime)
             });
-        self.execution.platform().native_io.lock().restore_prepared(prepared, now).map_err(|error| {
+        self.execution.platform().resources.restore_prepared(prepared, now).map_err(|error| {
             tracing::warn!(tenant = %self.execution.platform().tenant, instance = %self.execution.platform().instance, %error, "prepared native resources refused");
             crate::wasm_sandbox::api::BindingError::InvalidRequest("invalid prepared native resources")
         })
@@ -151,11 +151,7 @@ impl<E: ExecutionControl> PlatformServices for ServingPlatform<E> {
                 "dispatch is cancelled".into(),
             ));
         }
-        self.execution
-            .platform()
-            .native_io
-            .lock()
-            .call(request, self)
+        self.execution.platform().resources.apply(request, self)
     }
 
     fn call_future(&mut self, call: GuestImport<'_>) -> u64 {
@@ -202,23 +198,10 @@ impl<E: ExecutionControl> PlatformServices for ServingPlatform<E> {
         match def.name {
             #[cfg(feature = "rust-guests")]
             crate::wasm_sandbox::resources::DEADLINE_IMPORT => {
-                // The count includes the future allocated above.
-                let timers = self.execution.platform().native_io.lock().timers(self);
-                if timers > isoplane_contracts::guest::native_io::MAX_TIMERS {
-                    return operation.complete(ResultRecord::Err(FutureError::Denied(format!(
-                        "an instance holds at most {} timers",
-                        isoplane_contracts::guest::native_io::MAX_TIMERS
-                    ))));
-                }
-                // SECURITY: side-channel mitigation. Counted from the slice's
-                // start, as a native timer is; see `GuestResourceTable`.
-                let now = self
-                    .execution
-                    .platform()
-                    .native_io
-                    .lock()
-                    .slice_start()
-                    .unwrap_or_else(tokio::time::Instant::now);
+                let now = match self.execution.platform().resources.timer_start(self) {
+                    Ok(start) => start,
+                    Err(error) => return operation.complete(ResultRecord::Err(error)),
+                };
                 let Some(deadline) =
                     now.checked_add(std::time::Duration::from_millis(call.scalars[0]))
                 else {
@@ -246,18 +229,18 @@ impl<E: ExecutionControl> PlatformServices for ServingPlatform<E> {
                 else {
                     return operation.complete(ResultRecord::Err(FutureError::BufferLimit));
                 };
-                crate::wasm_sandbox::outbound_http::OutboundHttp::new(
-                    self,
-                    &self.execution.platform().native_io,
-                )
-                .fetch(operation, pending)
+                self.execution
+                    .platform()
+                    .resources
+                    .http(self)
+                    .fetch(operation, pending)
             }
             #[cfg(feature = "rust-guests")]
-            "http_body_read" => crate::wasm_sandbox::outbound_http::OutboundHttp::new(
-                self,
-                &self.execution.platform().native_io,
-            )
-            .read(operation, call.scalars[0] as u32, call.scalars[1] as u32),
+            "http_body_read" => self.execution.platform().resources.http(self).read(
+                operation,
+                call.scalars[0] as u32,
+                call.scalars[1] as u32,
+            ),
             "req_body_read" => owner.scope().streams.read(operation, call.scalars[0]),
             "resp_write" => owner.scope().streams.write(
                 &self.execution.platform().responses,

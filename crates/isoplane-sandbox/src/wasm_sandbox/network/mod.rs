@@ -823,3 +823,14 @@ mod tests {
 
 mod limits;
 pub use limits::NetworkLimits;
+
+mod buffer_sizes;
+mod keep_alive;
+mod lookup;
+mod operations;
+mod tcp;
+mod transfer;
+pub(super) use operations::SocketOperation;
+
+#[cfg(feature = "test-util")]
+pub mod fixture;

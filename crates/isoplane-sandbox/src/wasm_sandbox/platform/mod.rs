@@ -172,3 +172,6 @@ mod traces;
 
 mod serving;
 pub use serving::{ServingPlatform, GUEST_LOG_TARGET};
+
+mod native;
+pub use native::NativeResources;

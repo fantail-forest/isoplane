@@ -1,6 +1,7 @@
 use crate::wasm_sandbox::api::ExecutableLease;
 use crate::wasm_sandbox::{
-    resources::{GuestResourceLimits, GuestResourceTable, ResourceCount, ResourceLimits},
+    platform::NativeResources,
+    resources::{GuestResourceLimits, ResourceCount, ResourceLimits},
     streams::{handles::ReplyHandles, RequestStreams},
 };
 use isoplane_contracts::lifecycle::TemplateReference;
@@ -63,7 +64,7 @@ pub struct InstancePlatform {
     grant: HostGrant,
     pub guest_resources: GuestResourceLimits,
     pub responses: Mutex<ReplyHandles>,
-    pub native_io: Mutex<GuestResourceTable>,
+    pub(super) resources: NativeResources,
     clock_ms: AtomicU64,
     trap_latch: Mutex<Option<TrapCode>>,
     #[cfg(feature = "rust-guests")]
@@ -156,12 +157,12 @@ impl InstancePlatform {
                 limits.response_handles,
                 tenancy.limits.instance_memory_max,
             )),
-            native_io: Mutex::new(GuestResourceTable::new(
+            resources: NativeResources::new(
                 instance,
                 ResourceLimits {
                     handles: ResourceCount(limits.native_handles),
                 },
-            )),
+            ),
             #[cfg(feature = "rust-guests")]
             spans: Mutex::new(super::traces::TraceSpans::default()),
         }
@@ -185,12 +186,12 @@ impl InstancePlatform {
             limits.response_handles,
             self.limits.instance_memory_max,
         ));
-        self.native_io = Mutex::new(GuestResourceTable::new(
+        self.resources = NativeResources::new(
             self.instance,
             ResourceLimits {
                 handles: ResourceCount(limits.native_handles),
             },
-        ));
+        );
     }
 
     /// Advance at a slice boundary only. A backwards host step stays invisible.
@@ -222,7 +223,20 @@ impl InstancePlatform {
 
     #[cfg(feature = "rust-guests")]
     pub fn has_outbound_http(&self) -> bool {
-        self.native_io.lock().has_bodies()
+        self.resources.has_bodies()
+    }
+
+    pub fn begin_slice(&self, now: tokio::time::Instant) {
+        self.resources.begin_slice(now);
+    }
+
+    pub fn idle_timers(&self) -> Option<crate::wasm_sandbox::resources::IdleTimers> {
+        self.resources.idle_timers()
+    }
+
+    #[cfg(feature = "test-util")]
+    pub fn native_resources(&self) -> &NativeResources {
+        &self.resources
     }
 
     pub fn end_dispatch(&self, dispatch: u64, scope: Option<&DispatchScope>) {
@@ -245,7 +259,7 @@ impl InstancePlatform {
         {
             self.spans.lock().clear();
         }
-        self.native_io.lock().revoke();
+        self.resources.revoke();
         self.responses.lock().clear();
     }
 }

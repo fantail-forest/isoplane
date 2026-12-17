@@ -82,13 +82,13 @@ impl InstanceExecution {
     /// Uses the slice start for native timer readiness and latches cancellation
     /// before guest entry. Socket and DNS readiness can change asynchronously.
     pub(crate) fn begin_guest_slice(&self, now: tokio::time::Instant) {
-        self.platform.native_io.lock().begin_slice(now);
+        self.platform.begin_slice(now);
         self.current().cancellation().begin_slice();
     }
 
     /// The timers an idle instance is woken for, when its template opted in.
     pub(crate) fn idle_timers(&self) -> Option<IdleTimers> {
-        self.platform.native_io.lock().idle_timers()
+        self.platform.idle_timers()
     }
 
     pub(super) fn release_native_resources(&self) {
