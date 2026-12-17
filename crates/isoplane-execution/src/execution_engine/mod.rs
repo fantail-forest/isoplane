@@ -42,6 +42,8 @@ mod instances;
 mod lifecycle;
 mod operations;
 mod preparation;
+pub use lifecycle::PreparationAccess;
+pub use preparation::PreparationArtifacts;
 mod reclamation;
 mod route_breaker;
 mod scheduling;
@@ -214,6 +216,15 @@ pub struct ExecutionEngine {
 }
 
 impl ExecutionEngine {
+    /// Authorize production of private application images. This grants
+    /// no dispatch, registration, selection or retirement authority.
+    pub fn producer(
+        capacity: Arc<dyn isoplane_contracts::capacity::ExecutionCapacity>,
+        images: Arc<PreparationArtifacts>,
+    ) -> PreparationAccess {
+        PreparationAccess::new(capacity, images)
+    }
+
     /// Start the host's scheduling pool against its shared resource authority.
     pub fn start(
         cfg: ExecutionConfig,

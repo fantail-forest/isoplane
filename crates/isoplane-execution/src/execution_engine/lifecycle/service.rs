@@ -1,17 +1,14 @@
 //! The engine accepts only provider-scoped leases. Registration does not
 //! change routing or durable state.
 use super::*;
-use isoplane_contracts::{
-    identity::RuntimeVersion,
-    lifecycle::{DrainReport, PreparationReport, RegistrationSource, TemplateReference},
-};
+use isoplane_contracts::lifecycle::{DrainReport, RegistrationSource, TemplateReference};
 impl DeploymentLifecycle {
     fn existing(
         self: &Arc<Self>,
         reference: &TemplateReference,
         candidate: bool,
     ) -> Result<Option<RevisionRegistration>, LifecycleError> {
-        let modules = self.current.read();
+        let modules = self.serving.current.read();
         let Some(current) = modules.get(&reference.revision) else {
             return Ok(None);
         };
@@ -27,23 +24,6 @@ impl DeploymentLifecycle {
 }
 
 impl DeploymentLifecycle {
-    /// On a serving host, preparation can only observe an already published
-    /// image. It can never turn a miss into an initialization request.
-    pub(in crate::execution_engine) async fn prepare(
-        &self,
-        revision: &Revision,
-        runtime: &RuntimeVersion,
-    ) -> Result<PreparationReport, LifecycleError> {
-        if self.shutdown.load(Ordering::Acquire) {
-            return Err(LifecycleError::Stopped);
-        }
-        let result = self.templates.prepare(revision, runtime).await?;
-        if self.shutdown.load(Ordering::Acquire) {
-            return Err(LifecycleError::Stopped);
-        }
-        Ok(result)
-    }
-
     pub(in crate::execution_engine) async fn register(
         self: &Arc<Self>,
         revision: &Revision,
@@ -53,7 +33,8 @@ impl DeploymentLifecycle {
         let candidate = match source {
             RegistrationSource::Candidate => true,
             RegistrationSource::Selected(proof) => {
-                self.selection
+                self.serving
+                    .selection
                     .as_ref()
                     .ok_or(LifecycleError::Denied)?
                     .check(&proof, &template)?;
@@ -69,10 +50,14 @@ impl DeploymentLifecycle {
         if let Some(pin) = self.existing(&template, candidate)? {
             return Ok(pin);
         }
-        let lease = self.instances.executable(revision, &template).await?;
+        let lease = self
+            .serving
+            .instances
+            .executable(revision, &template)
+            .await?;
         // A concurrent lookup may have completed during verification. Only
         // one publisher can allocate an id or prefetch a private mapping.
-        let _exclusive = self.register.lock();
+        let _exclusive = self.serving.register.lock();
         if self.shutdown.load(Ordering::Acquire) {
             return Err(LifecycleError::Stopped);
         }
@@ -88,7 +73,7 @@ impl DeploymentLifecycle {
         deadline: Instant,
     ) -> Result<(), LifecycleError> {
         let entry = self.generation(generation).ok_or(LifecycleError::Stale)?;
-        self.instances.check_ready(&entry, deadline).await
+        self.serving.instances.check_ready(&entry, deadline).await
     }
 
     pub(in crate::execution_engine) async fn drain(
@@ -100,7 +85,7 @@ impl DeploymentLifecycle {
             return Ok(DrainReport::default());
         };
         self.retire_generation(&entry);
-        self.instances.drain(&entry, deadline).await
+        self.serving.instances.drain(&entry, deadline).await
     }
 }
 
@@ -109,6 +94,7 @@ mod tests {
     use super::*;
     use crate::execution_engine::scheduling::workers::worker_tests::{manifest, services};
     use crate::fakes::{execution_config, FakeActivator, FakeBehaviour};
+    use isoplane_contracts::identity::RuntimeVersion;
     use isoplane_contracts::lifecycle::ApplicationLifecycle;
     use isoplane_contracts::lifecycle::{SelectionAuthority, SelectionVerifier, TemplateScope};
     use isoplane_providers::application_secret_source::SettingsSnapshot;

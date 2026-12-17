@@ -1,4 +1,11 @@
+use crate::execution_engine::accounting::reactor::{Attribution, Observer};
+use isoplane_sandbox::wasm_sandbox::{
+    api::{CaptureError, PreparationId, PreparationOperations},
+    image::application::PreparationNetwork,
+    network::{ConnectionCeilings, ConnectionLimits},
+};
 use std::sync::Arc;
+use tokio::time::Instant;
 
 use isoplane_contracts::guest::native_io::{Error, PreparedResources, Request, Response};
 use parking_lot::Mutex;
@@ -49,16 +56,29 @@ pub struct PreparationIo {
     usage: crate::execution_engine::accounting::reactor::TaskUsage,
     reactor: tokio::runtime::Handle,
     wake: Arc<PreparationWake>,
+    polls: Arc<PreparationPolls>,
 }
 
 impl PreparationIo {
     /// Bind initialization to a supplied reactor and application egress policy.
     pub fn new(config: PreparationIoConfig, reactor: tokio::runtime::Handle) -> Self {
-        let wake = Arc::new(PreparationWake(Notify::new()));
         let operations = Arc::new(PendingOperations::new(config.buffered_bytes));
+        Self::attach(config, reactor, operations)
+    }
+
+    fn attach(
+        config: PreparationIoConfig,
+        reactor: tokio::runtime::Handle,
+        operations: Arc<PendingOperations>,
+    ) -> Self {
+        let wake = Arc::new(PreparationWake(Notify::new()));
+        let polls = Arc::new(PreparationPolls::default());
+        let observer: Arc<dyn Observer> = polls.clone();
+        let attribution = Attribution::default();
+        attribution.set(&observer);
         let usage = crate::execution_engine::accounting::reactor::TaskUsage::new(
             Arc::new(crate::execution_engine::accounting::ApplicationUsage::new()),
-            crate::execution_engine::accounting::reactor::Attribution::default(),
+            attribution,
         );
         operations.set_entry_limit(
             config.owner.instance(),
@@ -80,6 +100,7 @@ impl PreparationIo {
             usage,
             reactor,
             wake,
+            polls,
         }
     }
 
@@ -92,7 +113,11 @@ impl PreparationIo {
     }
 
     pub fn call(&self, request: Request) -> Result<Response, Error> {
-        self.resources.lock().call(request, self)
+        let mut resources = self.resources.lock();
+        if self.polls.state.lock().closed {
+            return Err(Error::InvalidState("preparation closed"));
+        }
+        resources.call(request, self)
     }
 
     /// Wait for the next completion, or return None when no work remains.
@@ -183,11 +208,191 @@ impl ResourceOwner for PreparationIo {
     }
 }
 
-impl Drop for PreparationIo {
-    fn drop(&mut self) {
-        self.resources.get_mut().revoke();
+impl PreparationIo {
+    fn revoke(&self) {
+        if std::mem::replace(&mut self.polls.state.lock().closed, true) {
+            return;
+        }
+        self.resources.lock().revoke();
         self.operations
             .release_instance(self.config.owner.instance());
+        self.wake.0.notify_one();
+    }
+}
+
+impl Drop for PreparationIo {
+    fn drop(&mut self) {
+        self.revoke();
+    }
+}
+
+#[derive(Default)]
+struct PollState {
+    active: usize,
+    closed: bool,
+    missing: bool,
+}
+
+#[derive(Default)]
+struct PreparationPolls {
+    state: Mutex<PollState>,
+    idle: Notify,
+}
+
+impl Observer for PreparationPolls {
+    fn started(&self) -> bool {
+        let mut state = self.state.lock();
+        if state.closed {
+            return false;
+        }
+        state.active += 1;
+        true
+    }
+
+    fn interval(&self, ns: Option<u64>) {
+        if ns.is_none() {
+            self.state.lock().missing = true;
+        }
+    }
+
+    fn finished(&self) {
+        let mut state = self.state.lock();
+        state.active -= 1;
+        if state.active == 0 {
+            self.idle.notify_waiters();
+        }
+    }
+}
+
+impl PreparationPolls {
+    async fn settle(&self) {
+        loop {
+            let idle = self.idle.notified();
+            if self.state.lock().active == 0 {
+                return;
+            }
+            idle.await;
+        }
+    }
+}
+
+/// Only the attempt's own waiter can move a result into its initializer.
+pub(in crate::execution_engine) struct PreparationWaiter {
+    io: Option<Arc<PreparationIo>>,
+    reported: u64,
+}
+
+#[derive(Default)]
+pub(in crate::execution_engine) struct ReactorUsage {
+    pub occupied_ns: u64,
+    pub incomplete: bool,
+}
+
+pub(in crate::execution_engine) enum PreparationEvent {
+    Ready(super::Ready, ReactorUsage),
+    Deadline(ReactorUsage),
+    NoWake(ReactorUsage),
+}
+
+impl PendingOperations {
+    pub(in crate::execution_engine) fn open_preparation(
+        self: &Arc<Self>,
+        network: Option<&PreparationNetwork>,
+    ) -> Result<(PreparationId, PreparationWaiter), CaptureError> {
+        let attempt = PreparationId::issue()?;
+        let io = network
+            .map(|policy| {
+                let owner = ConnectionOwner::new(policy.tenant.clone(), attempt.instance())
+                    .map_err(|error| CaptureError::State(error.into()))?;
+                let limits = ConnectionLimits::new(ConnectionCeilings {
+                    in_progress: policy
+                        .limits
+                        .instance_pending_connections
+                        .min(policy.open_connections),
+                    open: policy
+                        .limits
+                        .instance_open_connections
+                        .min(policy.open_connections),
+                })
+                .map_err(|error| CaptureError::State(error.into()))?;
+                let egress = OutboundConnections::system(limits)
+                    .map_err(|error| CaptureError::State(error.into()))?
+                    .with_destinations(policy.destinations.policy());
+                let config = PreparationIoConfig {
+                    owner,
+                    egress: Arc::new(egress),
+                    allowlist: policy.allowlist.clone(),
+                    pending_futures: policy.pending_futures,
+                    native_handles: policy.native_handles,
+                    buffered_bytes: policy.buffered_bytes,
+                };
+                Ok::<_, CaptureError>(Arc::new(PreparationIo::attach(
+                    config,
+                    tokio::runtime::Handle::current(),
+                    self.clone(),
+                )))
+            })
+            .transpose()?;
+        Ok((attempt, PreparationWaiter { io, reported: 0 }))
+    }
+}
+
+impl PreparationWaiter {
+    pub(in crate::execution_engine) fn operations(&self) -> Option<Arc<dyn PreparationOperations>> {
+        self.io
+            .clone()
+            .map(|io| io as Arc<dyn PreparationOperations>)
+    }
+
+    /// A ready callback may wake the waiter before its poll returns. Settle
+    /// active intervals before resuming. The waiter alone owns the cursor.
+    pub(in crate::execution_engine) async fn next(
+        &mut self,
+        deadline: Instant,
+    ) -> PreparationEvent {
+        let ready = tokio::time::timeout_at(deadline, async {
+            let io = self.io.as_ref()?;
+            let ready = io.next_completion().await;
+            io.polls.settle().await;
+            ready
+        })
+        .await;
+        let usage = self.take_usage();
+        if Instant::now() >= deadline || ready.is_err() {
+            return PreparationEvent::Deadline(usage);
+        }
+        match ready {
+            Ok(Some(ready)) => PreparationEvent::Ready(ready, usage),
+            _ => PreparationEvent::NoWake(usage),
+        }
+    }
+
+    pub(in crate::execution_engine) fn take_usage(&mut self) -> ReactorUsage {
+        let Some(io) = &self.io else {
+            return ReactorUsage::default();
+        };
+        let total = io.reactor_occupancy_ns();
+        let occupied_ns = total.saturating_sub(std::mem::replace(&mut self.reported, total));
+        ReactorUsage {
+            occupied_ns,
+            incomplete: io.polls.state.lock().missing,
+        }
+    }
+
+    pub(in crate::execution_engine) async fn close(mut self) -> ReactorUsage {
+        if let Some(io) = &self.io {
+            io.revoke();
+            io.polls.settle().await;
+        }
+        self.take_usage()
+    }
+}
+
+impl Drop for PreparationWaiter {
+    fn drop(&mut self) {
+        if let Some(io) = &self.io {
+            io.revoke();
+        }
     }
 }
 
@@ -215,6 +420,66 @@ mod tests {
             },
             tokio::runtime::Handle::current(),
         )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn each_waiter_gets_its_own_result_and_only_unreported_polls() {
+        use isoplane_sandbox::wasm_sandbox::image::application::NetworkAuthority;
+        use std::{future::Future, time::Duration};
+        let network = PreparationNetwork {
+            tenant: "preparation".into(),
+            allowlist: None,
+            destinations: NetworkAuthority::LocalDevelopment,
+            limits: Default::default(),
+            native_handles: 16,
+            pending_futures: 4,
+            open_connections: 4,
+            buffered_bytes: 1024,
+        };
+        let table = Arc::new(PendingOperations::new(1024));
+        let (a, mut first) = table.open_preparation(Some(&network)).unwrap();
+        let (b, mut other) = table.open_preparation(Some(&network)).unwrap();
+        assert_ne!(a, b);
+        let ops = first.io.clone().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        handle(&ops, Request::Timer(DurationNanos(1_000_000)));
+        assert!(matches!(
+            other.next(deadline).await,
+            PreparationEvent::NoWake(_)
+        ));
+        let ready = first.next(deadline).await;
+        let PreparationEvent::Ready(delivery, usage) = ready else {
+            panic!("a timer must wake its own attempt")
+        };
+        assert_eq!(usage.occupied_ns, ops.reactor_occupancy_ns());
+        assert_eq!(delivery.dispatch, 0);
+        assert_eq!(first.take_usage().occupied_ns, 0);
+        let measure = || {
+            let mut poll = Box::pin(ops.usage.clone().measure(async {}));
+            crate::execution_engine::accounting::clock::with_readings([50, 90], || {
+                assert!(poll
+                    .as_mut()
+                    .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+                    .is_ready());
+            });
+        };
+        measure();
+        assert!(matches!(
+            first.next(Instant::now()).await,
+            PreparationEvent::Deadline(ReactorUsage {
+                occupied_ns: 40,
+                ..
+            })
+        ));
+        measure();
+        assert_eq!(first.close().await.occupied_ns, 40);
+        assert!(
+            ops.call(Request::Network).is_err(),
+            "revoked IO reopened its owner"
+        );
+        assert_eq!(other.close().await.occupied_ns, 0);
+        drop(delivery);
+        assert_eq!(table.live_futures(), 0);
     }
 
     fn handle(io: &PreparationIo, request: Request) -> ResourceHandle {

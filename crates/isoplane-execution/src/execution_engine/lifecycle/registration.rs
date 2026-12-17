@@ -108,6 +108,7 @@ impl RegistrationEndpoint for Endpoint {
         let lifecycle = self.lifecycle.upgrade().ok_or(LifecycleError::Stopped)?;
         let retire = self.lifecycle.clone();
         lifecycle
+            .serving
             .instances
             .hold_reuse(self.entry.clone(), successor, move |entry| {
                 if let Some(lifecycle) = retire.upgrade() {
@@ -119,11 +120,15 @@ impl RegistrationEndpoint for Endpoint {
 
 impl DeploymentLifecycle {
     pub(super) fn generation(&self, generation: &RegistrationId) -> Option<Arc<Registration>> {
-        self.issued.read().get(generation).and_then(Weak::upgrade)
+        self.serving
+            .issued
+            .read()
+            .get(generation)
+            .and_then(Weak::upgrade)
     }
 
     pub(super) fn retire_generation(&self, entry: &Arc<Registration>) {
-        let mut modules = self.current.write();
+        let mut modules = self.serving.current.write();
         let revision = entry.lease.image.module();
         if modules
             .get(revision)
@@ -132,7 +137,7 @@ impl DeploymentLifecycle {
             modules.remove(revision);
             entry.close();
             drop(modules);
-            self.instances.retire(entry);
+            self.serving.instances.retire(entry);
         }
     }
 }

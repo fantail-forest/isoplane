@@ -351,3 +351,5 @@ pub const ARTIFACT_FORMAT: u32 = 7;
 
 mod activation;
 pub use activation::{ActivationImage, ImageReload, InstanceSource, ReloadedTemplateDiffers};
+
+pub mod application;

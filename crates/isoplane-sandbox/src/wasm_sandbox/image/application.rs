@@ -1,0 +1,268 @@
+//! Portable application inputs and the exact code over which they can run.
+//! A plan can only travel on a preparation capability. No guest configuration
+//! or private content belongs in a runtime baseline or a compilation key.
+use super::{
+    capture::CaptureOutput,
+    format::PreparedIdentity,
+    runtime::{BaselineRequest, RuntimeImage, RuntimeSource},
+    TemplateImage,
+};
+use crate::wasm_sandbox::{
+    api::{ApplicationSource, CaptureError, ModuleInput, ModuleProfile, ModulePurpose},
+    network::{
+        AdditionalDestinations, DestinationPolicy, LocalDevelopmentDestinations, PublicDestinations,
+    },
+    GuestFileSystem, SandboxProfile, WasmSandbox,
+};
+use isoplane_contracts::{
+    capacity::InitializationLimits, config::AppManifest, identity::RuntimeVersion,
+    lifecycle::PublicationCondition,
+};
+use isoplane_providers::application_secret_source::{GuestSettings, SettingsSnapshot};
+use serde::{Deserialize, Serialize};
+use std::{net::SocketAddr, path::PathBuf, sync::Arc};
+
+/// Application outbound policy copied from its execution configuration.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct PreparationNetwork {
+    /// Established tenant identity for egress attribution.
+    pub tenant: String,
+    /// Application restrictions intersected with platform destination policy.
+    pub allowlist: Option<Vec<String>>,
+    /// The destinations initialization may reach, as execution will.
+    pub destinations: NetworkAuthority,
+    /// Connection and byte limits shared with application execution.
+    pub limits: crate::wasm_sandbox::network::NetworkLimits,
+    /// Maximum retained native handles.
+    pub native_handles: usize,
+    /// Maximum pending native futures.
+    pub pending_futures: u32,
+    /// Application connection cap, also enforced during initialization.
+    pub open_connections: u64,
+    /// Maximum buffered future-result bytes.
+    pub buffered_bytes: usize,
+}
+
+/// The destination policy initialization shares with the application's execution.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NetworkAuthority {
+    /// The node's public egress, with exact operator-approved exceptions.
+    Public {
+        /// Node-wide rules applied outside the approved endpoints.
+        baseline: PublicDestinations,
+        /// Exact operator-approved endpoints for this application.
+        exceptions: Vec<SocketAddr>,
+    },
+    /// A local development session, which restricts no destination.
+    LocalDevelopment,
+}
+
+impl NetworkAuthority {
+    pub fn policy(&self) -> Arc<dyn DestinationPolicy> {
+        match self {
+            Self::Public {
+                baseline,
+                exceptions,
+            } => Arc::new(AdditionalDestinations {
+                endpoints: exceptions.clone(),
+                baseline: Arc::new(baseline.clone()),
+            }),
+            Self::LocalDevelopment => Arc::new(LocalDevelopmentDestinations),
+        }
+    }
+}
+
+/// The portable input, excluding settings. The provider holds the settings
+/// snapshot separately until it authorizes a particular revision.
+#[derive(Clone)]
+pub struct ApplicationBundle {
+    pub runtime: RuntimeSource,
+    pub files: GuestFileSystem,
+    pub network: Option<PreparationNetwork>,
+    pub limits: InitializationLimits,
+}
+
+impl ApplicationBundle {
+    pub fn new(
+        module: ModuleInput,
+        engine: SandboxProfile,
+        runtime: RuntimeVersion,
+        policy: &AppManifest,
+        files: GuestFileSystem,
+        network: Option<PreparationNetwork>,
+        limits: InitializationLimits,
+    ) -> Self {
+        Self {
+            runtime: RuntimeSource {
+                module,
+                engine,
+                policy: ModuleProfile {
+                    runtime,
+                    purpose: ModulePurpose::Application,
+                    memory_limit: policy.memory_limit(),
+                    guest_memory_bytes: policy.guest_memory_bytes,
+                    limits: policy.validation_limits,
+                },
+            },
+            files,
+            network,
+            limits,
+        }
+    }
+
+    pub fn baseline(&self) -> BaselineRequest {
+        let mut source = self.runtime.clone();
+        source.policy.purpose = ModulePurpose::Baseline;
+        BaselineRequest {
+            source,
+            limits: self.limits,
+        }
+    }
+
+    /// Authorization, content and the target profile determine which captures
+    /// are interchangeable. Times, budgets and individual entropy draws do not.
+    pub fn identity(&self, settings: &GuestSettings) -> Result<PreparedIdentity, CaptureError> {
+        let mut identity = self.runtime.identity().map_err(CaptureError::Encoding)?;
+        let mut hash = blake3::Hasher::new();
+        hash.update(b"isoplane.application.v1\0");
+        hash.update(&identity.initialization_hash);
+        hash.update(&self.files.content_digest());
+        hash.update(&postcard::to_allocvec(&self.network).map_err(CaptureError::Encoding)?);
+        settings.write_json(&mut hash).map_err(CaptureError::Io)?;
+        identity.initialization_hash = *hash.finalize().as_bytes();
+        Ok(identity)
+    }
+}
+
+/// Pinned for at least the lifetime of the disposable store.
+#[derive(Clone)]
+pub enum ApplicationBase {
+    Shared(RuntimeImage),
+    #[cfg(feature = "rust-guests")]
+    Whole {
+        sandbox: Arc<WasmSandbox>,
+        code: TemplateImage,
+        compiled: bool,
+    },
+}
+
+impl ApplicationBase {
+    pub fn sandbox(&self) -> &Arc<WasmSandbox> {
+        match self {
+            Self::Shared(image) => image.engine(),
+            #[cfg(feature = "rust-guests")]
+            Self::Whole { sandbox, .. } => sandbox,
+        }
+    }
+
+    pub fn baseline_hash(&self) -> Option<[u8; 32]> {
+        match self {
+            Self::Shared(image) => Some(image.template().hash.0),
+            #[cfg(feature = "rust-guests")]
+            Self::Whole { .. } => None,
+        }
+    }
+
+    pub fn compiled(&self) -> bool {
+        match self {
+            Self::Shared(_) => false,
+            #[cfg(feature = "rust-guests")]
+            Self::Whole { compiled, .. } => *compiled,
+        }
+    }
+}
+
+/// An immutable, private attempt. Storage holds temporary verified mappings.
+/// The storage lease stays with the provider until publication or cleanup.
+#[derive(Clone)]
+pub struct ApplicationPlan {
+    pub bundle: ApplicationBundle,
+    pub base: ApplicationBase,
+    pub storage: PathBuf,
+}
+
+impl ApplicationPlan {
+    pub fn condition(
+        &self,
+        settings: &SettingsSnapshot,
+        record_version: u64,
+    ) -> Result<PublicationCondition, CaptureError> {
+        let identity = self.bundle.identity(settings.configuration())?;
+        let mut hash = blake3::Hasher::new();
+        hash.update(&identity.input_hash);
+        hash.update(&self.bundle.files.content_digest());
+        Ok(PublicationCondition {
+            revision: settings.revision().clone(),
+            runtime: self.bundle.runtime.policy.runtime.clone(),
+            bundle: *hash.finalize().as_bytes(),
+            baseline: self.base.baseline_hash(),
+            initialization: identity.initialization_hash,
+            settings: settings.epoch(),
+            record_version,
+        })
+    }
+
+    /// Recheck the native backing against the bytes admitted for this exact
+    /// attempt, including a fresh policy check on every cache hit.
+    pub fn bind(
+        &self,
+        module: &crate::wasm_sandbox::api::AdmittedModule,
+    ) -> Result<ApplicationSource, CaptureError> {
+        let source = &self.bundle.runtime;
+        if module.source().digest() != source.module.digest()
+            || source.policy.purpose != ModulePurpose::Application
+        {
+            return Err(CaptureError::InvalidRequest(
+                "the admitted module and application differ",
+            ));
+        }
+        let shared = source.policy.runtime.shared_runtime_sdk_version().is_some();
+        match &self.base {
+            ApplicationBase::Shared(image) => {
+                if !shared
+                    || image.identity()
+                        != self
+                            .bundle
+                            .baseline()
+                            .source
+                            .identity()
+                            .map_err(CaptureError::Encoding)?
+                {
+                    return Err(CaptureError::Input(anyhow::anyhow!(
+                        "the runtime baseline was prepared for a different runtime, engine or limits"
+                    )));
+                }
+                Ok(ApplicationSource::Baseline(image.template().clone()))
+            }
+            #[cfg(feature = "rust-guests")]
+            ApplicationBase::Whole { sandbox, code, .. } => {
+                let backing = RuntimeSource {
+                    engine: sandbox.configuration(),
+                    ..source.clone()
+                };
+                if shared
+                    || backing.identity().map_err(CaptureError::Encoding)?
+                        != source.identity().map_err(CaptureError::Encoding)?
+                    || code.hash != super::ModuleHash::of(module.compiler_input())
+                    || code.inner.prepared_for.is_some()
+                    || !wasmtime::Engine::same(
+                        code.inner.module().engine(),
+                        &sandbox.inner.wasmtime,
+                    )
+                {
+                    return Err(CaptureError::InvalidRequest(
+                        "the whole image does not match the admitted code",
+                    ));
+                }
+                Ok(ApplicationSource::Whole(code.clone()))
+            }
+        }
+    }
+}
+
+/// Both representations come from one verified capture. Session publication
+/// can keep the in-memory image even if the optional cache write fails.
+pub struct ApplicationCapture {
+    pub product: CaptureOutput,
+    pub template: TemplateImage,
+}

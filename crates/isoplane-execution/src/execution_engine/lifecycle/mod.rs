@@ -1,7 +1,9 @@
 //! Generation-specific registration, probing, reuse and retirement.
+mod attempts;
 #[cfg(any(test, feature = "test-util"))]
 mod fixtures;
 mod registration;
+pub use attempts::PreparationAccess;
 mod service;
 #[cfg(test)]
 mod tests;
@@ -50,12 +52,17 @@ impl Registration {
     }
 }
 
-pub(super) struct DeploymentLifecycle {
+pub(super) struct DeploymentLifecycle<S = Registrations> {
+    shutdown: Arc<AtomicBool>,
+    templates: Arc<preparation::TemplatePreparation>,
+    attempts: Arc<attempts::Preparations>,
+    serving: S,
+}
+
+pub(super) struct Registrations {
     instances: Arc<InstanceManager>,
     reports: accounting::ExecutionReports,
     metrics: Arc<ExecutionMetrics>,
-    shutdown: Arc<AtomicBool>,
-    templates: preparation::TemplatePreparation,
     selection: Option<isoplane_contracts::lifecycle::SelectionVerifier>,
     register: Mutex<()>,
     current: RwLock<HashMap<Revision, Arc<Registration>>>,
@@ -73,29 +80,32 @@ impl DeploymentLifecycle {
         images: Option<Arc<ServingArtifacts>>,
     ) -> Arc<Self> {
         Arc::new(Self {
-            instances,
-            reports,
-            metrics,
             shutdown,
-            selection: images.as_ref().and_then(|provider| provider.verifier()),
-            templates: preparation::TemplatePreparation::reader(images),
-            register: Mutex::new(()),
-            current: RwLock::default(),
-            issued: RwLock::default(),
+            templates: Arc::new(preparation::TemplatePreparation::Reader(images.clone())),
+            attempts: Default::default(),
+            serving: Registrations {
+                instances,
+                reports,
+                metrics,
+                selection: images.as_ref().and_then(|provider| provider.verifier()),
+                register: Mutex::new(()),
+                current: RwLock::default(),
+                issued: RwLock::default(),
+            },
         })
     }
 
     #[cfg(any(test, feature = "test-util"))]
     pub(super) fn current(&self, revision: &Revision) -> Option<Arc<Registration>> {
-        self.current.read().get(revision).cloned()
+        self.serving.current.read().get(revision).cloned()
     }
 
     /// Call only after workers stop. Retire each generation's pool without
     /// invalidating the completion fences for work still being accounted.
     pub(super) fn release_mappings(&self) {
-        let published = std::mem::take(&mut *self.current.write());
+        let published = std::mem::take(&mut *self.serving.current.write());
         for entry in published.into_values() {
-            self.instances.retire(&entry);
+            self.serving.instances.retire(&entry);
         }
     }
 
@@ -115,7 +125,7 @@ impl DeploymentLifecycle {
         let debug_occupancy_ms = if lease.image.debugging() {
             #[cfg(feature = "local-debug")]
             {
-                if self.instances.wall_cap() != DEBUG_BUDGET_MS
+                if self.serving.instances.wall_cap() != DEBUG_BUDGET_MS
                     || lease.reference.scope
                         != isoplane_contracts::lifecycle::TemplateScope::Session
                 {
@@ -133,26 +143,27 @@ impl DeploymentLifecycle {
             candidate,
             first: first_activation::FirstActivation::open(candidate),
             work: tokio::sync::watch::Sender::new(()),
-            reports: self.reports.clone(),
+            reports: self.serving.reports.clone(),
             closed: std::sync::atomic::AtomicBool::new(false),
             pins: tokio::sync::watch::Sender::new(()),
             authority: isoplane_contracts::identity::RegistrationAuthority::issue()
                 .ok_or(LifecycleError::Unavailable)?,
             debug_occupancy_ms,
             placement: self
+                .serving
                 .instances
                 .open_generation(&lease, debug_occupancy_ms.is_some()),
             meters: Arc::new(ApplicationUsage::for_tenant(
-                self.metrics.tenant_accounting(tenant),
+                self.serving.metrics.tenant_accounting(tenant),
             )),
         };
         if !candidate {
-            self.instances.prefetch(&entry)?;
+            self.serving.instances.prefetch(&entry)?;
         }
         let entry = Arc::new(entry);
         let handle = entry.handle(self, candidate);
         if let Some(previous) = self.install(module, entry)? {
-            self.instances.retire(&previous);
+            self.serving.instances.retire(&previous);
         }
         Ok(handle)
     }
@@ -162,11 +173,11 @@ impl DeploymentLifecycle {
         revision: Revision,
         entry: Arc<Registration>,
     ) -> Result<Option<Arc<Registration>>, LifecycleError> {
-        let mut modules = self.current.write();
+        let mut modules = self.serving.current.write();
         if self.shutdown.load(Ordering::Acquire) {
             return Err(LifecycleError::Stopped);
         }
-        let mut generations = self.issued.write();
+        let mut generations = self.serving.issued.write();
         if generations.len() == generations.capacity() {
             generations.retain(|_, entry| entry.strong_count() != 0);
         }
@@ -180,7 +191,7 @@ impl DeploymentLifecycle {
 
     #[cfg(test)]
     fn withdraw(&self, revision: &Revision) -> Option<Arc<Registration>> {
-        let mut modules = self.current.write();
+        let mut modules = self.serving.current.write();
         let removed = modules.remove(revision)?;
         removed.close();
         Some(removed)
@@ -188,6 +199,7 @@ impl DeploymentLifecycle {
 
     pub(super) async fn settled(&self) {
         let live: Vec<_> = self
+            .serving
             .issued
             .read()
             .values()
@@ -199,7 +211,7 @@ impl DeploymentLifecycle {
     }
 
     pub(super) fn stop_issuance(&self) {
-        for entry in self.current.read().values() {
+        for entry in self.serving.current.read().values() {
             entry.close();
         }
     }
@@ -212,6 +224,7 @@ impl DeploymentLifecycle {
     ) -> Result<Option<Arc<Registration>>, isoplane_contracts::dispatch::Refusal> {
         use isoplane_contracts::dispatch::Refusal;
         let generation = self
+            .serving
             .issued
             .read()
             .get(&target.registration())
@@ -221,6 +234,7 @@ impl DeploymentLifecycle {
             Some(entry) if entry.lease.owner != target.tenant() => Err(Refusal::Forbidden),
             Some(entry) if entry.lease.image.module() == &revision => Ok(Some(entry)),
             _ if self
+                .serving
                 .current
                 .read()
                 .get(&revision)
