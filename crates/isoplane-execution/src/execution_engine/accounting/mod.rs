@@ -19,6 +19,30 @@ use isoplane_sandbox::wasm_sandbox::{
 pub use aggregate::ApplicationUsage;
 pub use clock::{try_read_mono_ns, OccupancyInterval};
 
+use isoplane_contracts::{
+    guest::{invocation::DispatchRecord, status::TrapCode},
+    identity::{InstanceId, InvocationId, RegistrationId, Revision},
+    observation::ExecutionWork,
+    outcome::TerminalReason,
+};
+use statistics::ExecutionMetrics;
+mod finalization;
+
+static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
+
+struct DispatchToken(u64);
+
+impl DispatchToken {
+    fn next(counter: &AtomicU64) -> anyhow::Result<Self> {
+        counter
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+                value.checked_add(1)
+            })
+            .map(Self)
+            .map_err(|_| anyhow::anyhow!("dispatch correlation identifiers exhausted"))
+    }
+}
+
 fn add_occupied(total: &AtomicU64, ns: u64) {
     let _ = total.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
         Some(old.saturating_add(ns))
@@ -58,13 +82,15 @@ enum Phase {
     #[default]
     Open,
     /// No further entry. Polls that already joined still owe their intervals.
-    Draining,
+    Draining(TerminalReason, u16),
     Closed,
 }
 
 #[derive(Default)]
 pub(super) struct ExecutionRecord {
-    pub(super) usage: Usage,
+    usage: Usage,
+    evidence: Evidence,
+    grace: Option<tokio::time::Instant>,
     phase: Phase,
     polls: usize,
 }
@@ -114,27 +140,122 @@ impl ExecutionRecord {
     /// The final poll inherits the obligation to publish the terminal record.
     pub(super) fn end_poll(&mut self) -> bool {
         self.polls -= 1;
-        self.phase == Phase::Draining && self.polls == 0
+        matches!(self.phase, Phase::Draining(..)) && self.polls == 0
     }
 }
 
-/// Monotonic elapsed time spans waits. Only hot intervals consume the budget.
+/// Attribution is fixed at registration. No observer receives a request
+/// path, the grant, a response or the exception behind a host failure.
+pub(super) struct GenerationAccounting {
+    registration: RegistrationId,
+    tenant: String,
+    revision: Revision,
+    reports: ExecutionReports,
+    metrics: Arc<ExecutionMetrics>,
+    meters: Arc<ApplicationUsage>,
+}
+
+impl GenerationAccounting {
+    pub(super) fn new(
+        registration: RegistrationId,
+        tenant: &str,
+        revision: &Revision,
+        reports: ExecutionReports,
+        metrics: Arc<ExecutionMetrics>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            registration,
+            tenant: tenant.to_owned(),
+            revision: revision.clone(),
+            reports,
+            meters: Arc::new(ApplicationUsage::for_tenant(
+                metrics.tenant_accounting(tenant),
+            )),
+            metrics,
+        })
+    }
+
+    pub(super) fn meters(&self) -> Arc<ApplicationUsage> {
+        self.meters.clone()
+    }
+}
+
+/// Correlation and both clocks stay with the execution token even if
+/// all of its dispatch rights and response handles have already gone.
 pub(super) struct ExecutionAccounting {
-    pub(super) budget: SliceBudget,
+    source: Arc<GenerationAccounting>,
+    work: ExecutionWork,
+    token: DispatchToken,
+    dispatch_id: u64,
+    kind: &'static str,
+    span: tracing::Span,
+    subscriber: tracing::Dispatch,
+    budget: SliceBudget,
     started_ns: Option<u64>,
     clock: CompletionClock,
 }
 
 impl ExecutionAccounting {
-    pub(super) fn start(budget: SliceBudget, clock: CompletionClock) -> Self {
-        Self {
+    pub(super) fn start(
+        source: Arc<GenerationAccounting>,
+        record: &DispatchRecord,
+        invocation: Option<InvocationId>,
+        budget: SliceBudget,
+        clock: CompletionClock,
+    ) -> anyhow::Result<Self> {
+        let token = DispatchToken::next(&NEXT_TOKEN)?;
+        let work = invocation.map_or(
+            ExecutionWork::Background(token.0),
+            ExecutionWork::Invocation,
+        );
+        let revision = &source.revision;
+        let span = tracing::info_span!("dispatch",tenant=%source.tenant,app=%revision.app,
+            version=%revision.version,dispatch_id=record.dispatch_id,dispatch_token=token.0,
+            dispatch_kind=record.kind.label(),instance=tracing::field::Empty);
+        Ok(Self {
+            source,
+            work,
+            token,
+            span,
+            dispatch_id: record.dispatch_id,
+            kind: record.kind.label(),
+            subscriber: tracing::dispatcher::get_default(Clone::clone),
             budget,
             started_ns: clock(),
             clock,
+        })
+    }
+
+    pub(super) fn dispatch_id(&self) -> u64 {
+        self.dispatch_id
+    }
+
+    pub(super) fn invocation(&self) -> Option<InvocationId> {
+        match self.work {
+            ExecutionWork::Invocation(id) => Some(id),
+            ExecutionWork::Background(_) => None,
         }
     }
 
-    pub(super) fn elapsed_ns(&self) -> Option<u64> {
+    pub(super) fn arrival(&self) -> u64 {
+        self.token.0
+    }
+
+    pub(super) fn in_scope<T>(&self, f: impl FnOnce() -> T) -> T {
+        tracing::dispatcher::with_default(&self.subscriber, || self.span.in_scope(f))
+    }
+
+    pub(super) fn acquired(&self, id: InstanceId) {
+        self.span.record("instance", tracing::field::display(id));
+    }
+
+    pub(super) fn refused(&self, reason: &'static str) {
+        self.in_scope(||tracing::warn!(event="dispatch_rejected",tenant=%self.source.tenant,
+            app=%self.source.revision.app,version=%self.source.revision.version,dispatch_id=self.dispatch_id,
+            dispatch_token=self.token.0,reason,"dispatch admission refused"))
+    }
+
+    fn elapsed_ns(&self) -> Option<u64> {
         self.started_ns
             .zip((self.clock)())
             .and_then(|(start, end)| end.checked_sub(start))
@@ -146,6 +267,7 @@ impl ExecutionAccounting {
     }
 
     pub(super) fn charge(&self, record: &mut ExecutionRecord, slice: &SliceReport) {
+        self.source.meters.record_slice(&self.source.metrics, slice);
         let usage = &mut record.usage;
         usage.in_slice = false;
         if slice.occupancy_measurement == Metering::NotExecuted {
@@ -161,74 +283,105 @@ impl ExecutionAccounting {
         usage.grace_end = slice.grace_end;
         usage.trap_kind = slice.trap.as_ref().map(|trap| trap.kind);
     }
+}
 
-    /// Never block the worker or poll thread waiting for another join.
-    pub(super) fn finish(&self, record: &mut ExecutionRecord) -> Option<(Usage, Option<Duration>)> {
-        if record.phase == Phase::Closed {
+/// Error evidence contains only stable classifications. No application
+/// data or host error text is copied to the terminal record.
+#[derive(Default, Clone, Copy)]
+struct Evidence {
+    instance: Option<InstanceId>,
+    acquired: Option<&'static str>,
+    activated_for_hold: bool,
+    acquisition_operation: Option<&'static str>,
+    acquisition_error_kind: Option<&'static str>,
+    io_kind: Option<std::io::ErrorKind>,
+    os_error: Option<i32>,
+    guest_trap_code: Option<TrapCode>,
+}
+
+pub(super) struct FinalRecord {
+    usage: Usage,
+    evidence: Evidence,
+    reason: TerminalReason,
+    status: u16,
+}
+
+impl ExecutionRecord {
+    pub(super) fn usage(&self) -> Usage {
+        self.usage
+    }
+
+    pub(super) fn acquired(&mut self, instance: InstanceId, source: &'static str) {
+        self.evidence.instance = Some(instance);
+        self.evidence.acquired = Some(source);
+    }
+    pub(super) fn activated_for_hold(&mut self) {
+        self.evidence.activated_for_hold = true;
+    }
+    pub(super) fn instance(&self) -> Option<InstanceId> {
+        self.evidence.instance
+    }
+    #[cfg(any(test, feature = "test-util"))]
+    pub(super) fn acquisition(&self) -> Option<&'static str> {
+        self.evidence.acquired
+    }
+    pub(super) fn host_trap(&mut self, code: TrapCode) {
+        self.evidence.guest_trap_code = Some(code);
+    }
+
+    pub(super) fn acquisition_error(&mut self, error: &anyhow::Error) {
+        let state = &mut self.evidence;
+        state.acquisition_operation = error
+            .downcast_ref::<crate::execution_engine::state::AcquisitionOperation>()
+            .map(|operation| operation.0);
+        state.acquisition_error_kind = error
+            .is::<isoplane_sandbox::wasm_sandbox::image::ReloadedTemplateDiffers>()
+            .then_some("reloaded_template_differs");
+        if let Some(error) = error
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<std::io::Error>())
+        {
+            state.io_kind = Some(error.kind());
+            state.os_error = error.raw_os_error();
+        }
+    }
+
+    /// The first observed cancellation fixes this deadline across every
+    /// subsequent park, resume and contention on the store.
+    pub(super) fn arm_grace(&mut self, deadline: tokio::time::Instant) -> bool {
+        if self.closing() || self.grace.is_some() {
+            return false;
+        }
+        self.grace = Some(deadline);
+        true
+    }
+
+    pub(super) fn grace(&self) -> Option<tokio::time::Instant> {
+        self.grace
+    }
+
+    /// Close admission to measurement. A poll already in flight retains
+    /// its interval and the last one resumes the finalizer. This never
+    /// blocks a worker thread or permits duplicate terminal reports.
+    pub(super) fn freeze(&mut self, reason: TerminalReason, status: u16) -> Option<FinalRecord> {
+        let (reason, status) = match self.phase {
+            Phase::Closed => return None,
+            Phase::Open => (reason, status),
+            Phase::Draining(frozen, code) => (frozen, code),
+        };
+        if self.polls != 0 {
+            self.phase = Phase::Draining(reason, status);
             return None;
         }
-        if record.polls != 0 {
-            record.phase = Phase::Draining;
-            return None;
-        }
-        record.phase = Phase::Closed;
-        let usage = record.usage;
-        let donation = usage.occupied_ns().map(|spent| {
-            Duration::from_nanos(
-                self.budget
-                    .budget_ns()
-                    .saturating_sub(self.budget.spent_ns)
-                    .saturating_sub(spent),
-            )
-        });
-        Some((usage, donation))
+        self.phase = Phase::Closed;
+        Some(FinalRecord {
+            usage: self.usage,
+            evidence: self.evidence,
+            reason,
+            status,
+        })
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn finalization_counts_overlapping_polls_once_and_never_reopens() {
-        let accounting = ExecutionAccounting::start(SliceBudget::default(), Arc::new(|| Some(0)));
-        let mut record = ExecutionRecord::default();
-        assert!(record.begin_poll());
-        assert!(record.begin_poll());
-        assert!(accounting.finish(&mut record).is_none());
-        assert!(!record.begin_poll());
-        record.charge_poll(Some(15));
-        assert!(!record.end_poll());
-        record.charge_poll(Some(25));
-        assert!(record.end_poll());
-        let (usage, donation) = accounting.finish(&mut record).unwrap();
-        assert_eq!(usage.occupied_ns(), Some(40));
-        assert_eq!(
-            donation,
-            Some(Duration::from_nanos(accounting.budget.budget_ns() - 40))
-        );
-        assert!(!record.begin_poll());
-        assert!(accounting.finish(&mut record).is_none());
-    }
-
-    #[test]
-    fn missing_or_overflowing_intervals_cannot_donate_or_certify_usage() {
-        let accounting = ExecutionAccounting::start(SliceBudget::default(), Arc::new(|| None));
-        for last in [None, Some(u64::MAX)] {
-            let mut record = ExecutionRecord::default();
-            record.charge_poll(Some(11));
-            record.charge_poll(last);
-            let (usage, donation) = accounting.finish(&mut record).unwrap();
-            assert_eq!(usage.occupied_ns(), None);
-            assert_eq!(donation, None);
-            assert_eq!(
-                usage.occupancy_ns,
-                if last.is_some() { u64::MAX } else { 11 }
-            );
-        }
-        let app = ApplicationUsage::new();
-        app.record_interval(Some(u64::MAX - 10));
-        app.record_interval(Some(20));
-        assert_eq!(app.occupancy_ns(), u64::MAX);
-    }
-}
+mod tests;

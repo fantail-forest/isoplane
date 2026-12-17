@@ -910,3 +910,71 @@ async fn cancelling_during_slot_reservation_cannot_renew_an_idle_window() {
     assert_eq!(engine.idle_instances(&revision), Some(1));
     assert_eq!(engine.shutdown().await, ShutdownStatus::Stopped);
 }
+
+/// The observer is a host callback. It may read the final state of a
+/// generation. It must never see a partially released store or a returned
+/// work permit while it is receiving the final measurement.
+#[tokio::test]
+async fn terminal_reporting_follows_store_release_and_precedes_return_of_the_permit() {
+    use crate::execution_engine::scheduling::workers::worker_tests::services;
+    use isoplane_contracts::observation::*;
+    struct Terminal {
+        host: Mutex<Weak<ExecutionEngine>>,
+        permit: Weak<()>,
+        observations: Mutex<Vec<(usize, bool)>>,
+    }
+
+    impl ExecutionObserver for Terminal {
+        fn try_record(&self, event: ExecutionEvent) -> Result<(), ObservationError> {
+            if let ExecutionEvent::Work(measurement) = event {
+                if let ExecutionPhase::Terminal(_) = measurement.phase {
+                    let engine = self.host.lock().upgrade().unwrap();
+                    let available = engine.idle_instances(&measurement.revision).unwrap();
+                    self.observations
+                        .lock()
+                        .push((available, self.permit.upgrade().is_some()));
+                }
+            }
+            Ok(())
+        }
+    }
+    let permit = Arc::new(());
+    let observer = Arc::new(Terminal {
+        host: Mutex::default(),
+        permit: Arc::downgrade(&permit),
+        observations: Mutex::default(),
+    });
+    let config = ExecutionConfig {
+        exec_threads: 0,
+        ..execution_config("observed-settlement")
+    };
+    let capacity = instances::test_capacity::TestCapacity::for_host(&config);
+    let engine = ExecutionEngine::assemble(
+        config,
+        services(),
+        capacity,
+        accounting::ExecutionReports(observer.clone()),
+        None,
+    )
+    .unwrap();
+    *observer.host.lock() = Arc::downgrade(&engine);
+    app(&engine, "first", FakeBehaviour::done());
+    let accepted = InvocationDispatcher::dispatch(
+        engine.as_ref(),
+        target(&engine, "first"),
+        work(permit),
+        MatchDeadline::None,
+        Cancellation::new(),
+    )
+    .await
+    .unwrap();
+    let Some(Visit::Dispatch(job)) = engine.scheduler.ready().pop(0) else {
+        panic!("expected a dispatch")
+    };
+    engine.scheduler.run_dispatch(*job);
+    engine.scheduler.ready().job_done(0);
+    assert_eq!(accepted.finish().await.reason, TerminalReason::Success);
+    assert_eq!(observer.observations.lock().as_slice(), &[(1, true)]);
+    assert!(observer.permit.upgrade().is_none());
+    assert_eq!(engine.shutdown().await, ShutdownStatus::Stopped);
+}

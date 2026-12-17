@@ -12,7 +12,7 @@ impl PlacementError {
             Self::Pressure
         } else if reservations::instance_capacity_exhausted(&error) {
             Self::Busy
-        } else if error.is::<idle::AcquisitionOperation>() {
+        } else if error.is::<state::AcquisitionOperation>() {
             Self::Activation(error)
         } else {
             Self::Acquisition(error)
@@ -191,7 +191,7 @@ impl InstanceManager {
                 self.metrics
                     .activations_for_holds
                     .fetch_add(1, Ordering::Relaxed);
-                entry.meters.record_activation_for_hold();
+                entry.usage().record_activation_for_hold();
             }
         }
         Ok(InstanceLease::reserved(

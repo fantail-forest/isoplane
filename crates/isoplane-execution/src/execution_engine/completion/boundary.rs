@@ -11,7 +11,7 @@ impl InvocationCompletion {
         let InstanceLease { slot, phase: owner } = lease;
         // Only an instance-owned turn lacks a caller. An explicit timer
         // invocation still has a reply and a terminal receipt.
-        let has_caller = owner.invocation.is_some();
+        let has_caller = owner.accounting.invocation().is_some();
         let report = match result {
             Ok(report) => report,
             Err(_) => {
@@ -26,7 +26,7 @@ impl InvocationCompletion {
                 return self.finish_and_release(&slot, &owner.entry, owner.dispatch_id(), evict());
             }
         };
-        owner.add_slice(&self.metrics, &report);
+        owner.add_slice(&report);
         if !has_caller {
             slot.ctx
                 .background

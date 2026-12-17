@@ -52,17 +52,24 @@ pub(super) struct Registration {
     candidate: bool,
     first: Arc<super::first_activation::FirstActivation>,
     work: tokio::sync::watch::Sender<()>,
-    pub(super) reports: accounting::ExecutionReports,
+    accounting: Arc<accounting::GenerationAccounting>,
     authority: isoplane_contracts::identity::RegistrationAuthority,
     closed: AtomicBool,
     /// The fence closes issuance before waiting for the last right to leave.
     pins: tokio::sync::watch::Sender<()>,
     pub(super) debug_occupancy_ms: Option<u32>,
     pub(super) placement: instances::GenerationPool,
-    pub(super) meters: Arc<ApplicationUsage>,
 }
 
 impl Registration {
+    pub(super) fn accounting(&self) -> Arc<accounting::GenerationAccounting> {
+        self.accounting.clone()
+    }
+
+    pub(super) fn usage(&self) -> Arc<ApplicationUsage> {
+        self.accounting.meters()
+    }
+
     pub(super) fn id(&self) -> RegistrationId {
         self.authority.id()
     }
@@ -163,24 +170,28 @@ impl DeploymentLifecycle {
         if lease.image.requires_debug_session() != debug_occupancy_ms.is_some() {
             return Err(LifecycleError::Denied);
         }
+        let authority = isoplane_contracts::identity::RegistrationAuthority::issue()
+            .ok_or(LifecycleError::Unavailable)?;
         let entry = Registration {
             lease: lease.clone(),
             candidate,
             first: first_activation::FirstActivation::open(candidate),
             work: tokio::sync::watch::Sender::new(()),
-            reports: self.serving.reports.clone(),
+            accounting: accounting::GenerationAccounting::new(
+                authority.id(),
+                tenant,
+                &module,
+                self.serving.reports.clone(),
+                self.serving.metrics.clone(),
+            ),
             closed: std::sync::atomic::AtomicBool::new(false),
             pins: tokio::sync::watch::Sender::new(()),
-            authority: isoplane_contracts::identity::RegistrationAuthority::issue()
-                .ok_or(LifecycleError::Unavailable)?,
+            authority,
             debug_occupancy_ms,
             placement: self
                 .serving
                 .instances
                 .open_generation(&lease, debug_occupancy_ms.is_some()),
-            meters: Arc::new(ApplicationUsage::for_tenant(
-                self.serving.metrics.tenant_accounting(tenant),
-            )),
         };
         if mode == RegistrationMode::Selected {
             self.serving.instances.prefetch(&entry)?;

@@ -6,26 +6,6 @@ use isoplane_test_support::wait_for;
 use isoplane_test_support::WAT_DISPATCH_ID;
 
 #[test]
-fn exhausted_dispatch_tokens_cannot_alias_an_earlier_owner() {
-    let counter = AtomicU64::new(u64::MAX - 1);
-    let last = DispatchToken::next(&counter).expect("last available token");
-    assert_eq!(
-        last.0,
-        u64::MAX - 1,
-        "the final allocatable token must retain its value"
-    );
-    assert!(
-        DispatchToken::next(&counter).is_err(),
-        "token allocation must refuse wrapping into an earlier owner"
-    );
-    assert_eq!(
-        counter.load(Ordering::Relaxed),
-        u64::MAX,
-        "refusal cannot reset the identity sequence"
-    );
-}
-
-#[test]
 fn terminal_dispatches_release_the_breaker_probe_before_their_last_reference() {
     let executor = executor(crate::fakes::execution_config("probe-completion"));
     let module = app(&executor, "probe-completion", FakeBehaviour::done());

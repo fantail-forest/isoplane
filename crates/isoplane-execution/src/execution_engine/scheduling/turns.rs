@@ -181,8 +181,6 @@ impl SliceScheduler {
             InFlight {
                 _request: Some(request),
                 dispatch_id: job.rec.dispatch_id,
-
-                grace_deadline: None,
                 responder: Some(job.responder),
                 completion: job.completion.clone(),
             },
@@ -199,7 +197,7 @@ impl SliceScheduler {
         slot.record_dispatch(&job.rec);
         #[cfg(any(test, feature = "test-util"))]
         if matches!(job.rec.kind, DispatchKind::Http(_)) {
-            entry.meters.record_dispatch();
+            entry.usage().record_dispatch();
         }
         self.ready
             .metrics

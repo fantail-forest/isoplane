@@ -6,6 +6,12 @@ use crate::identity::{InstanceId, InvocationId, RegistrationId, Revision};
 use crate::outcome::{BudgetEnd, TerminalReason};
 use std::time::Instant;
 
+/// Stable tracing filters for the two redacted execution events exported
+/// by standalone installations. The target is independent of the module
+/// that happens to emit an event.
+pub const COMPLETION_TARGET: &str = "isoplane_execution::execution_engine::completion";
+pub const TRANSITION_TARGET: &str = "isoplane_execution::execution_engine::transition";
+
 /// Application identity is resolved by the registration authority.
 #[derive(Clone, Debug)]
 pub enum ExecutionEvent {

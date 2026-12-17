@@ -77,21 +77,6 @@ impl InvocationCompletion {
     }
 }
 
-static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
-
-struct DispatchToken(u64);
-
-impl DispatchToken {
-    fn next(counter: &AtomicU64) -> anyhow::Result<Self> {
-        counter
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
-                value.checked_add(1)
-            })
-            .map(Self)
-            .map_err(|_| anyhow::anyhow!("dispatch correlation identifiers exhausted"))
-    }
-}
-
 pub(super) enum AdmissionRejection {
     QueueUnavailable,
     Breaker(crate::execution_engine::route_breaker::BreakerRejection),
@@ -120,11 +105,6 @@ struct State {
     ownership: Option<tokio::sync::watch::Receiver<()>>,
     after_kill: Option<Box<KillReply>>,
     receipt: Option<Receipt>,
-    instance: Option<InstanceId>,
-    acquired: Option<&'static str>,
-    /// The dispatch activated an instance because the ones with room were
-    /// held by dispatches in their grace.
-    activated_for_hold: bool,
     record: ExecutionRecord,
     outcome: Option<(TerminalReason, u16)>,
     donation: Option<std::sync::Weak<crate::execution_engine::background::BackgroundWork>>,
@@ -132,27 +112,14 @@ struct State {
     dispatch_permit: Option<Box<dyn Send + Sync>>,
     route: Option<RouteTicket>,
     feedback: Feedback,
-    acquisition_operation: Option<&'static str>,
-    acquisition_error_kind: Option<&'static str>,
-    io_kind: Option<std::io::ErrorKind>,
-    os_error: Option<i32>,
-    guest_trap_code: Option<TrapCode>,
 }
 
 /// A single accepted invocation and its attribution record. The reactor
 /// can retain this owner after a slice returns, without retaining a worker.
 pub(super) struct InvocationOwner {
-    token: DispatchToken,
     entry: Arc<Registration>,
-    pub(super) invocation: Option<InvocationId>,
-    tenant: String,
-    module: Revision,
-    dispatch_id: u64,
-    kind: &'static str,
     is_http: bool,
     accounting: ExecutionAccounting,
-    span: tracing::Span,
-    subscriber: tracing::Dispatch,
     state: Mutex<State>,
 }
 
@@ -164,31 +131,16 @@ impl InvocationOwner {
         invocation: Option<InvocationId>,
         clock: CompletionClock,
     ) -> anyhow::Result<Arc<Self>> {
-        let token = DispatchToken::next(&NEXT_TOKEN)?;
-        let tenant = entry.lease.owner.clone();
+        let accounting =
+            ExecutionAccounting::start(entry.accounting(), record, invocation, budget, clock)?;
         let ownership = entry.retain_work();
-        let module = entry.lease.image.module().clone();
-        let span = tracing::info_span!("dispatch", tenant = %tenant, app = %module.app,
-            version = %module.version, dispatch_id = record.dispatch_id, dispatch_token = token.0,
-            dispatch_kind = record.kind.label(), instance = tracing::field::Empty);
         Ok(Arc::new(Self {
-            token,
+            accounting,
             entry,
-            invocation,
-            tenant,
-            module,
-            dispatch_id: record.dispatch_id,
-            kind: record.kind.label(),
             is_http: matches!(record.kind, DispatchKind::Http(_)),
-            accounting: ExecutionAccounting::start(budget, clock),
-            span,
-            subscriber: tracing::dispatcher::get_default(Clone::clone),
             state: Mutex::new(State {
                 ownership: Some(ownership),
-                instance: None,
-                acquired: None,
                 receipt: None,
-                activated_for_hold: false,
                 record: ExecutionRecord::default(),
                 outcome: None,
                 donation: None,
@@ -197,11 +149,6 @@ impl InvocationOwner {
                 dispatch_permit: None,
                 route: None,
                 feedback: Feedback::Neutral,
-                acquisition_operation: None,
-                acquisition_error_kind: None,
-                io_kind: None,
-                os_error: None,
-                guest_trap_code: None,
             }),
         }))
     }
@@ -223,7 +170,7 @@ impl InvocationOwner {
     }
 
     pub(super) fn arrival_order(&self) -> u64 {
-        self.token.0
+        self.accounting.arrival()
     }
 
     pub(super) fn observe(
@@ -282,23 +229,24 @@ impl InvocationOwner {
                 crate::execution_engine::route_breaker::BreakerRejection::Capacity,
             ) => "breaker_capacity",
         };
-        self.in_scope(|| {
-            tracing::warn!(event = "dispatch_rejected", tenant = %self.tenant,
-            app = %self.module.app, version = %self.module.version, dispatch_id = self.dispatch_id,
-            dispatch_token = self.token.0, reason, "dispatch admission refused")
-        });
+        self.accounting.refused(reason);
     }
 
     pub(super) fn in_scope<T>(&self, f: impl FnOnce() -> T) -> T {
-        tracing::dispatcher::with_default(&self.subscriber, || self.span.in_scope(f))
+        self.accounting.in_scope(f)
     }
 
     pub(super) fn acquired(&self, instance: InstanceId, source: &'static str) {
-        let mut state = self.state.lock();
-        state.instance = Some(instance);
-        state.acquired = Some(source);
-        self.span
-            .record("instance", tracing::field::display(instance));
+        self.state.lock().record.acquired(instance, source);
+        self.accounting.acquired(instance);
+    }
+
+    pub(super) fn arm_grace(&self, deadline: tokio::time::Instant) -> bool {
+        self.state.lock().record.arm_grace(deadline)
+    }
+
+    pub(super) fn grace(&self) -> Option<tokio::time::Instant> {
+        self.state.lock().record.grace()
     }
 
     pub(super) fn add_thread_wait(&self, waited: std::time::Duration) {
@@ -306,15 +254,14 @@ impl InvocationOwner {
     }
 
     pub(super) fn activated_for_hold(&self) {
-        self.state.lock().activated_for_hold = true;
+        self.state.lock().record.activated_for_hold();
     }
 
     pub(super) fn begin_slice(&self) {
         self.state.lock().record.begin_slice();
     }
 
-    pub(super) fn add_slice(&self, metrics: &ExecutionMetrics, outcome: &SliceReport) {
-        self.entry.meters.record_slice(metrics, outcome);
+    pub(super) fn add_slice(&self, outcome: &SliceReport) {
         let mut state = self.state.lock();
         state.feedback = match outcome.completion {
             Completion::BudgetKill => Feedback::Killed,
@@ -334,7 +281,7 @@ impl InvocationOwner {
     }
 
     pub(super) fn usage(&self) -> Usage {
-        self.state.lock().record.usage
+        self.state.lock().record.usage()
     }
 
     pub(super) fn select(&self, reason: TerminalReason, status: u16) {
@@ -355,21 +302,21 @@ impl InvocationOwner {
         #[cfg(any(test, feature = "test-util"))]
         let state = self.state.lock();
         InvocationReply {
-            dispatch_id: self.dispatch_id,
+            dispatch_id: self.dispatch_id(),
             status,
             headers,
             body: body.into(),
             completion,
             #[cfg(any(test, feature = "test-util"))]
-            occupancy_ns: state.record.usage.occupancy_ns,
+            occupancy_ns: state.record.usage().occupancy_ns,
             #[cfg(any(test, feature = "test-util"))]
-            wall_ns: state.record.usage.slice_wall_ns,
+            wall_ns: state.record.usage().slice_wall_ns,
             #[cfg(any(test, feature = "test-util"))]
-            slices: state.record.usage.slices,
+            slices: state.record.usage().slices,
             #[cfg(any(test, feature = "test-util"))]
-            instance: state.instance.unwrap_or(InstanceId(0)),
+            instance: state.record.instance().unwrap_or(InstanceId(0)),
             #[cfg(any(test, feature = "test-util"))]
-            acquired: state.acquired.unwrap_or("none"),
+            acquired: state.record.acquisition().unwrap_or("none"),
             trap,
         }
     }
@@ -407,24 +354,11 @@ impl InvocationOwner {
     }
 
     pub(super) fn host_trap(&self, code: TrapCode) {
-        self.state.lock().guest_trap_code = Some(code);
+        self.state.lock().record.host_trap(code);
     }
 
     fn record_acquisition_error(&self, error: &anyhow::Error) {
-        let mut state = self.state.lock();
-        state.acquisition_operation = error
-            .downcast_ref::<crate::execution_engine::instances::idle::AcquisitionOperation>()
-            .map(|operation| operation.0);
-        state.acquisition_error_kind = error
-            .is::<isoplane_sandbox::wasm_sandbox::image::ReloadedTemplateDiffers>()
-            .then_some("reloaded_template_differs");
-        if let Some(error) = error
-            .chain()
-            .find_map(|cause| cause.downcast_ref::<std::io::Error>())
-        {
-            state.io_kind = Some(error.kind());
-            state.os_error = error.raw_os_error();
-        }
+        self.state.lock().record.acquisition_error(error);
     }
 
     pub(super) fn failure_result(&self, status: u16, code: &'static str) -> InvocationReply {
@@ -456,7 +390,7 @@ impl InvocationOwner {
             Completion::Failed => TerminalReason::RequestFailed,
             Completion::Trapped => TerminalReason::GuestTrap,
             Completion::BudgetKill | Completion::BudgetExit => {
-                Self::limit_reason(state.record.usage.limit)
+                Self::limit_reason(state.record.usage().limit)
             }
             Completion::Parked => return,
         };
@@ -464,23 +398,19 @@ impl InvocationOwner {
     }
 
     pub(super) fn dispatch_id(&self) -> u64 {
-        self.dispatch_id
+        self.accounting.dispatch_id()
     }
 
     pub(super) fn instance(&self) -> Option<InstanceId> {
-        self.state.lock().instance
+        self.state.lock().record.instance()
     }
 
-    #[cfg(any(test, feature = "test-util"))]
+    #[cfg(test)]
     pub(super) fn outcome(&self) -> Option<(&'static str, u16)> {
         self.state
             .lock()
             .outcome
             .map(|(reason, status)| (reason.label(), status))
-    }
-
-    pub(super) fn total_wall_ns(&self) -> Option<u64> {
-        self.accounting.elapsed_ns()
     }
 
     pub(super) fn donate_to(
@@ -490,139 +420,49 @@ impl InvocationOwner {
         self.state.lock().donation = Some(Arc::downgrade(background));
     }
 
+    /// The last attributed reactor poll resumes here if one was already in
+    /// progress. Take every right under the same gate, then drop the lock
+    /// before any callbacks, permit releases or terminal notifications.
     pub(super) fn finish(&self) {
         let mut state = self.state.lock();
         let Some((reason, status)) = state.outcome else {
             return;
         };
-        let Some((usage, unused)) = self.accounting.finish(&mut state.record) else {
+        let Some(record) = state.record.freeze(reason, status) else {
             return;
         };
         let route = state.route.take();
-        let after_kill = state.after_kill.take();
-        let feedback = if reason == TerminalReason::CancellationGraceExpired {
-            Feedback::Killed
-        } else if state.feedback == Feedback::Completed && reason != TerminalReason::Success {
-            Feedback::Neutral
-        } else {
-            state.feedback
+        let feedback = match (reason, state.feedback) {
+            (TerminalReason::CancellationGraceExpired, _) => Feedback::Killed,
+            (TerminalReason::Success, Feedback::Completed) => Feedback::Completed,
+            (_, Feedback::Completed) => Feedback::Neutral,
+            (_, feedback) => feedback,
         };
+        let after_kill = state.after_kill.take();
         let _ownership = state.ownership.take();
         let receipt = state.receipt.take();
-        let instance_id = state.instance;
-        state.dispatch_permit.take();
-        let instance = state.instance.map(|id| id.0);
-        let acquired = state.acquired;
-        let activated_for_hold = state.activated_for_hold;
-        let acquisition_operation = state.acquisition_operation;
-        let io_kind = state.io_kind.map(|kind| format!("{kind:?}"));
-        let os_error = state.os_error;
-        let guest_trap_code = state.guest_trap_code.map(|code| format!("{code:?}"));
-        let classify_trap = || match usage.trap_kind {
-            Some(kind) => (
-                Some(kind.tenant_code()),
-                kind != isoplane_sandbox::wasm_sandbox::TrapKind::Other,
-            ),
-            None if state.guest_trap_code.is_some() => (Some("host_import_trap"), true),
-            None => (Some("unclassified_guest_trap"), false),
-        };
-        let (error_kind, error_classification_complete) = match reason {
-            TerminalReason::Success => (None, true),
-            TerminalReason::GuestTrap => classify_trap(),
-            TerminalReason::AcquisitionFailed => {
-                if state.io_kind.is_some() {
-                    (Some("host_io"), true)
-                } else if let Some(kind) = state.acquisition_error_kind {
-                    (Some(kind), true)
-                } else {
-                    (Some("unclassified_host_error"), false)
-                }
-            }
-            TerminalReason::OccupancyLimit
-            | TerminalReason::Expired
-            | TerminalReason::Indeterminate
-            | TerminalReason::InstanceCapacityUnavailable
-            | TerminalReason::MemoryCapacityUnavailable
-            | TerminalReason::WallLimit
-            | TerminalReason::RequestCancelled
-            | TerminalReason::RequestFailed
-            | TerminalReason::BudgetExit
-            | TerminalReason::BackgroundFailed
-            | TerminalReason::BackgroundCancelled
-            | TerminalReason::TransportFailure
-            | TerminalReason::Shed
-            | TerminalReason::EntryRefused
-            | TerminalReason::HostPanic
-            | TerminalReason::OccupancyClockUnavailable
-            | TerminalReason::Stopped
-            | TerminalReason::InstanceDiscarded
-            | TerminalReason::CancellationGraceExpired => (Some(reason.label()), true),
-        };
-        let donation = state.donation.take().and_then(|pool| pool.upgrade());
+        let permit = state.dispatch_permit.take();
+        let recipient = state.donation.take();
         drop(state);
+
         if let Some(ticket) = route {
             ticket.settle(feedback, crate::execution_engine::now_ms());
         }
         if let Some(reply) = after_kill {
             answer(&reply.sender, reply.response);
         }
-        if let (Some(pool), Some(unused)) = (donation, unused.filter(|time| !time.is_zero())) {
-            pool.donate(unused);
+        let mut measured = self.accounting.finish(record);
+        if let (Some(pool), Some(credit)) = (
+            recipient.and_then(|weak| weak.upgrade()),
+            measured.take_donation(),
+        ) {
+            pool.donate(credit);
         }
-        let total_wall_ns = self.total_wall_ns();
-        use isoplane_contracts::observation::{
-            ExecutionMeasurement, ExecutionPhase, ExecutionWork,
-        };
-        let work = self.invocation.map_or(
-            ExecutionWork::Background(self.token.0),
-            ExecutionWork::Invocation,
-        );
-        self.entry.reports.publish(
-            self.entry.id(),
-            self.module.clone(),
-            ExecutionPhase::Terminal(ExecutionMeasurement {
-                work,
-                instance: instance_id,
-                reason,
-                budget: usage.grace_end,
-                occupied_ns: usage.occupied_ns(),
-                elapsed_ns: total_wall_ns,
-                slices: usage.slices,
-            }),
-        );
-        self.in_scope(|| tracing::info!(
-            event = "dispatch_completed", tenant = %self.tenant,
-            app = %self.module.app, version = %self.module.version,
-            dispatch_token = self.token.0, dispatch_id = self.dispatch_id, dispatch_kind = self.kind,
-            invocation = self.invocation.map(|id| id.to_string()), registration = ?self.entry.id(),
-            instance, acquired, activated_for_hold, outcome = reason.label(), status,
-            error_kind, error_classification_complete, acquisition_operation, io_kind, os_error, guest_trap_code,
-            occupancy_scope = "dispatch_slices_and_reactor_polls", activation_occupancy_included = false,
-            slice_occupancy_ns = usage.worker_occupancy_ns,
-            reactor_occupancy_ns = usage.reactor_occupancy_ns,
-            occupancy_ns = usage.occupancy_ns, occupancy_complete = !usage.incomplete && !usage.in_slice,
-            slice_wall_ns = usage.slice_wall_ns,
-            slice_wall_max_ns = usage.slice_wall_max_ns,
-            thread_wait_ns = usage.thread_wait_ns,
-            slice_wall_complete = !usage.in_slice,
-            total_wall_ns, total_wall_complete = total_wall_ns.is_some(),
-            slices = usage.slices, occupancy_budget_ns = self.accounting.budget.budget_ns(),
-            slice_wall_cap_ns = u64::from(self.accounting.budget.slice_wall_ms_cap) * 1_000_000,
-            overage_ns = usage.overage_ns, grace_end = usage.grace_end.map(|phase| phase.as_str()),
-            "dispatch completed"
-        ));
-        if let Some(receipt) = receipt {
-            let outcome = Outcome {
-                invocation: receipt.invocation,
-                instance: instance_id,
-                reason,
-                occupied_ns: usage.occupied_ns(),
-                budget: usage.grace_end,
-                slices: usage.slices,
-            };
+        drop(permit);
+        if let (Some(receipt), Some(outcome)) = (receipt, measured.into_outcome()) {
             if receipt.terminal.send(outcome).is_err() {
                 tracing::trace!(
-                    dispatch_id = self.dispatch_id,
+                    dispatch_id = self.dispatch_id(),
                     "terminal result reader released"
                 );
             }

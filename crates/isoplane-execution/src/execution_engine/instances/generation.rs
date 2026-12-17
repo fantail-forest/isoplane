@@ -300,7 +300,6 @@ impl InstanceManager {
             InFlight {
                 _request: None,
                 dispatch_id: operations::INSTANCE_WORK,
-                grace_deadline: None,
                 responder: None,
                 completion: owner.clone(),
             },

@@ -222,15 +222,9 @@ impl InstanceManager {
     ) -> bool {
         self.active
             .with_mut(&instance, |active| {
-                let started = active.get_mut(dispatch).is_some_and(|dispatch| {
-                    match dispatch.grace_deadline {
-                        Some(_) => false,
-                        None => {
-                            dispatch.grace_deadline = Some(deadline);
-                            true
-                        }
-                    }
-                });
+                let started = active
+                    .get_mut(dispatch)
+                    .is_some_and(|dispatch| dispatch.completion.arm_grace(deadline));
                 if !started {
                     return false;
                 }
@@ -241,7 +235,7 @@ impl InstanceManager {
                         started
                             .completion
                             .registration()
-                            .meters
+                            .usage()
                             .record_instance_hold();
                     }
                 }
@@ -288,7 +282,7 @@ impl InstanceManager {
         )?;
         Ok(Arc::new(InstanceExecution::on_platform(
             platform,
-            entry.meters.clone(),
+            entry.usage(),
             Some(self.runtime.clone()),
             self.requests_per_instance,
         )))

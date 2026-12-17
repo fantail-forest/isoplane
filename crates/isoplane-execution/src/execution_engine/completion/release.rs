@@ -119,20 +119,6 @@ impl InvocationCompletion {
                 r.completion.donate_to(&slot.ctx.background);
                 abandoned_guest_work = self.operations.finish(slot.id, did, keep).abandoned;
             }
-            #[cfg(any(test, feature = "test-util"))]
-            {
-                if let Some(outcome) = r.completion.outcome() {
-                    *self
-                        .metrics
-                        .dispatch_outcomes
-                        .lock()
-                        .entry(outcome)
-                        .or_default() += 1;
-                }
-                if let Some(total_wall_ns) = r.completion.total_wall_ns() {
-                    self.metrics.dispatch_us.record(total_wall_ns / 1_000);
-                }
-            }
         }
         (
             EndedDispatch {

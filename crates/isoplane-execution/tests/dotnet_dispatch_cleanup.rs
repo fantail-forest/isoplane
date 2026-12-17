@@ -145,6 +145,15 @@ async fn check_work_after_the_response(runtime: GuestRuntime, operation: &str) {
         "the client is answered while the guest's operation is still pending"
     );
     wait_until_idle(&cell, &module).await;
+    // Returning the store precedes terminal accounting. Require both
+    // milestones while the operation is still held by this test.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while cell.metrics_raw().dispatch_us.count() == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the request's measurement must not wait for the retained operation");
     assert_eq!(
         cell.metrics_raw().dispatch_us.count(),
         1,

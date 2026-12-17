@@ -180,7 +180,9 @@ impl InstanceManager {
                         .position(|candidate| candidate.dispatch_id == dispatch)
                         .map(|index| active.dispatches.remove(index));
                     if removed.is_some()
-                        && active.iter().all(|other| other.grace_deadline.is_none())
+                        && active
+                            .iter()
+                            .all(|other| other.completion.grace().is_none())
                     {
                         active.held = false;
                     }
@@ -216,7 +218,7 @@ impl InstanceManager {
                     .map(|dispatch| {
                         (
                             dispatch.dispatch_id,
-                            dispatch.grace_deadline.is_some_and(|at| at <= now),
+                            dispatch.completion.grace().is_some_and(|at| at <= now),
                         )
                     })
                     .collect()

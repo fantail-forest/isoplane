@@ -65,7 +65,7 @@ impl ReclaimCandidate<'_> {
         slot.discard();
         instances.forget(&slot);
         let module = entry.lease.image.module();
-        tracing::info!(target: "isoplane_execution::execution_engine::transition",
+        tracing::info!(target: isoplane_contracts::observation::TRANSITION_TARGET,
             event = "instance_transition", tenant = %entry.lease.owner, app = %module.app,
             version = %module.version, instance = id.0, previous = "parked", current = "discarded", cause);
         if let Some((places, jobs)) = returning {

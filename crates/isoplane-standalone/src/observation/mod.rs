@@ -174,11 +174,11 @@ where
             .with_filter(
                 tracing_subscriber::filter::Targets::new()
                     .with_target(
-                        "isoplane_execution::execution_engine::completion",
+                        isoplane_contracts::observation::COMPLETION_TARGET,
                         tracing::Level::INFO,
                     )
                     .with_target(
-                        "isoplane_execution::execution_engine::transition",
+                        isoplane_contracts::observation::TRANSITION_TARGET,
                         tracing::Level::INFO,
                     ),
             )

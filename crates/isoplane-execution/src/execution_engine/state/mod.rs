@@ -15,9 +15,6 @@ pub(super) struct InFlight {
     /// A request slot stays charged across parks. Instance work owns no slot.
     pub(super) _request: Option<isoplane_contracts::capacity::CapacityLease>,
     pub(super) dispatch_id: u64,
-    /// Set when the host first sees the dispatch's cancellation request: the
-    /// dispatch is killed if it is still here then.
-    pub(super) grace_deadline: Option<tokio::time::Instant>,
     pub(super) responder: Option<crate::execution_engine::admission::request::Responder>,
     pub(super) completion: Arc<InvocationOwner>,
 }
@@ -206,5 +203,26 @@ impl ReadyWork {
             Self::Operation { instance, .. } | Self::Grace { instance, .. } => *instance,
             Self::Background(turn) => turn.0,
         }
+    }
+}
+
+/// Host operation that failed while acquiring an instance, safe to record in telemetry.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(super) struct AcquisitionOperation(pub(super) &'static str);
+
+/// A credit cannot be duplicated or redeemed at another instance.
+pub(super) struct AllowanceDonation {
+    instance: InstanceId,
+    unused: Duration,
+}
+
+impl AllowanceDonation {
+    pub(super) fn measured(instance: InstanceId, unused: Duration) -> Self {
+        Self { instance, unused }
+    }
+
+    pub(super) fn redeem(self, instance: InstanceId) -> Option<Duration> {
+        (self.instance == instance).then_some(self.unused)
     }
 }

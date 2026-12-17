@@ -259,7 +259,13 @@ impl BackgroundWork {
         self.changed.notify_waiters();
     }
 
-    pub(crate) fn donate(&self, unused: Duration) {
+    pub(in crate::execution_engine) fn donate(&self, credit: super::state::AllowanceDonation) {
+        if let Some(unused) = credit.redeem(self.instance) {
+            self.credit_unused(unused);
+        }
+    }
+
+    fn credit_unused(&self, unused: Duration) {
         let mut credit = self.credit.lock();
         if credit.retired {
             return;
@@ -341,7 +347,7 @@ mod tests {
         let pool = BackgroundWork::new(InstanceId(4), None);
         pool.charge(Duration::from_secs(1));
         pool.retire();
-        pool.donate(Duration::from_secs(3));
+        pool.credit_unused(Duration::from_secs(3));
         assert!(pool.allowance().is_err());
         assert_eq!(pool.credit.lock().donated_ns, 0);
     }
@@ -371,12 +377,12 @@ mod tests {
             Duration::ZERO,
             "allowance delay is not thread wait"
         );
-        pool.donate(Duration::from_secs(1));
+        pool.credit_unused(Duration::from_secs(1));
         assert!(
             pool.allowance().is_err(),
             "positive credit alone does not resume an exhausted pool"
         );
-        pool.donate(Duration::from_millis(4500));
+        pool.credit_unused(Duration::from_millis(4500));
         pool.queued();
         tokio::time::advance(Duration::from_nanos(1)).await;
         pool.queued();
@@ -386,7 +392,7 @@ mod tests {
             "coalescing preserves eligibility time"
         );
         assert_eq!(pool.allowance(), Ok(Duration::from_secs(5)));
-        pool.donate(Duration::from_secs(60));
+        pool.credit_unused(Duration::from_secs(60));
         assert_eq!(pool.allowance(), Ok(Duration::from_secs(30)));
         tokio::time::advance(Duration::from_secs(300)).await;
         assert_eq!(pool.allowance(), Ok(Duration::from_secs(30)));
@@ -421,7 +427,7 @@ mod tests {
         let mut context = Context::from_waker(Waker::noop());
         assert_eq!(operation.as_mut().poll(&mut context), Poll::Pending);
         assert_eq!(polls.get(), 0, "no host operation runs while in debt");
-        pool.donate(Duration::from_secs(6));
+        pool.credit_unused(Duration::from_secs(6));
         crate::execution_engine::accounting::clock::with_readings([100, 130], || {
             assert_eq!(operation.as_mut().poll(&mut context), Poll::Pending);
         });

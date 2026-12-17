@@ -11,11 +11,7 @@ use crate::execution_engine::instances::resident::{ResidentInstance, TransitionE
 use crate::execution_engine::state::scope::InstanceExecution;
 use isoplane_contracts::identity::InstanceId;
 
-/// Host operation that failed while acquiring an instance, safe to record in telemetry.
-#[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-pub(crate) struct AcquisitionOperation(pub(crate) &'static str);
-
+use crate::execution_engine::state::AcquisitionOperation;
 use isoplane_sandbox::wasm_sandbox::image::InstanceSource;
 
 /// What a dispatch paid for its instance.

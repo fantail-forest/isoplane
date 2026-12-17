@@ -192,7 +192,7 @@ impl InstanceManager {
         slot: Arc<ResidentInstance>,
     ) {
         let module = entry.lease.image.module();
-        tracing::info!(target: "isoplane_execution::execution_engine::transition",
+        tracing::info!(target: isoplane_contracts::observation::TRANSITION_TARGET,
             event = "instance_transition", tenant = %entry.lease.owner,
             app = %module.app, version = %module.version,
             instance = slot.id.0, previous = slot.state().as_str(), current = "discarded",

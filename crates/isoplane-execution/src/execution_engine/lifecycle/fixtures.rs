@@ -87,7 +87,7 @@ impl ExecutionEngine {
 
     #[cfg(any(test, feature = "test-util"))]
     pub fn meters(&self, module: &Revision) -> Option<Arc<ApplicationUsage>> {
-        self.lifecycle.current(module).map(|m| m.meters.clone())
+        self.lifecycle.current(module).map(|m| m.usage())
     }
 
     #[cfg(any(test, feature = "test-util"))]
@@ -130,18 +130,24 @@ impl ExecutionEngine {
 #[cfg(test)]
 impl Registration {
     pub(in crate::execution_engine) fn fixture(lease: Arc<ServingImage>) -> Arc<Self> {
+        let authority = isoplane_contracts::identity::RegistrationAuthority::issue().unwrap();
         Arc::new(Self {
             first: first_activation::FirstActivation::open(false),
             work: tokio::sync::watch::Sender::new(()),
-            reports: Default::default(),
+            accounting: accounting::GenerationAccounting::new(
+                authority.id(),
+                &lease.owner,
+                lease.image.module(),
+                Default::default(),
+                Arc::new(ExecutionMetrics::new()),
+            ),
             closed: AtomicBool::new(false),
             pins: tokio::sync::watch::Sender::new(()),
-            authority: isoplane_contracts::identity::RegistrationAuthority::issue().unwrap(),
+            authority,
             debug_occupancy_ms: None,
             candidate: false,
             placement: instances::GenerationPool::fixture(&lease),
             lease,
-            meters: Arc::new(ApplicationUsage::new()),
         })
     }
 }

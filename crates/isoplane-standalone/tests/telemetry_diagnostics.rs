@@ -102,7 +102,7 @@ async fn exercise_collector(case: &str) {
     })
     .await
     .unwrap();
-    tracing::info!(target: "isoplane_execution::execution_engine::completion", event = "dispatch_completed",
+    tracing::info!(target: isoplane_contracts::observation::COMPLETION_TARGET, event = "dispatch_completed",
         tenant = "test-tenant", app = "test-app", version = "test-version",
         "dispatch completed");
     let shutdown = tokio::task::spawn_blocking(move || logging.shutdown())
