@@ -37,6 +37,15 @@ pub fn instance_ctx(
     instance: isoplane_contracts::identity::InstanceId,
     limits: isoplane_contracts::config::Limits,
 ) -> isoplane_execution::execution_engine::testing::InstanceExecution {
+    instance_on(instance, limits, None)
+}
+
+/// Construct the instance and its background scheduler with a single host.
+pub fn instance_on(
+    instance: isoplane_contracts::identity::InstanceId,
+    limits: isoplane_contracts::config::Limits,
+    runtime: Option<Arc<isoplane_execution::execution_engine::testing::OperationRuntime>>,
+) -> isoplane_execution::execution_engine::testing::InstanceExecution {
     isoplane_execution::execution_engine::testing::InstanceExecution::new(
         instance,
         isoplane_sandbox::wasm_sandbox::platform::ApplicationPolicy {
@@ -46,7 +55,7 @@ pub fn instance_ctx(
             allowlist: None,
         },
         Arc::new(isoplane_execution::execution_engine::testing::ApplicationUsage::new()),
-        None,
+        runtime,
     )
 }
 

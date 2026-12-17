@@ -63,7 +63,7 @@ in_mono_runtime! {
             "the connected socket must report real local and remote endpoints: {answer}"
         );
         assert_eq!(
-            reactor.runtime().services.egress.instance_connections(reactor.context.platform.instance),
+            reactor.runtime().connections().instance_connections(reactor.context.platform.instance),
             0,
             "disposing the socket must release its host connection"
         );
@@ -113,7 +113,7 @@ in_mono_runtime! {
         let restored = guest.poll_through_delta().await;
         assert_eq!(restored.completion, Completion::Parked);
         assert_eq!(reactor.futures.live_guest_future_ids(), read_wait);
-        assert_eq!(reactor.runtime().services.egress.instance_connections(owner), 1);
+        assert_eq!(reactor.runtime().connections().instance_connections(owner), 1);
         gate.notify_one();
         assert_eq!(guest.finish(&reactor, 8).await, "70696E67");
         assert!(reactor.futures.live_guest_future_ids().is_empty());
@@ -166,9 +166,7 @@ in_mono_runtime! {
         );
         assert_eq!(
             reactor
-                .runtime()
-                .services
-                .egress
+                .runtime().connections()
                 .instance_connections(reactor.context.platform.instance),
             0,
             "a refused connection must release its quota"

@@ -38,7 +38,8 @@ pub(super) struct InvocationCompletion {
 impl InvocationCompletion {
     pub(super) fn new(
         instances: Arc<InstanceManager>,
-        runtime: &OperationRuntime,
+        operations: Arc<PendingOperations>,
+        wake: Arc<dyn ReadySignal>,
         tasks: state::tasks::TaskScope,
         metrics: Arc<ExecutionMetrics>,
         grace: Duration,
@@ -46,13 +47,29 @@ impl InvocationCompletion {
     ) -> Arc<Self> {
         Arc::new(Self {
             instances,
-            operations: runtime.futures.clone(),
-            wake: runtime.wake.clone(),
+            operations,
+            wake,
             tasks,
             metrics,
             grace,
             clock,
         })
+    }
+
+    #[cfg(any(test, feature = "test-util"))]
+    pub(super) fn operations(&self) -> &Arc<PendingOperations> {
+        &self.operations
+    }
+
+    /// Simulate a producer in scripted guest tests without manufacturing a ticket.
+    #[cfg(any(test, feature = "test-util"))]
+    pub(super) fn settle_test_result(
+        &self,
+        id: u64,
+        result: isoplane_contracts::guest::result::ResultRecord,
+    ) {
+        self.operations
+            .publish(&*self.wake, id, self.operations.complete(id, result));
     }
 
     pub(super) fn background_owner(

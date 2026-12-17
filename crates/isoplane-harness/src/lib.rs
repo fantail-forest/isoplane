@@ -19,7 +19,6 @@ use isoplane_sandbox::wasm_sandbox::{
 
 use isoplane_contracts::identity::{InstanceId, Revision};
 use isoplane_execution::execution_engine::testing::ApplicationUsage;
-use isoplane_execution::execution_engine::testing::ExecutionMetrics;
 use isoplane_execution::execution_engine::testing::{PendingOperations, Ready};
 use isoplane_sandbox::wasm_sandbox::network::OutboundConnections;
 use isoplane_sandbox::wasm_sandbox::streams::handles::Response;
@@ -157,13 +156,11 @@ impl Reactor {
             isoplane_execution::execution_engine::ExecutionConfig::default().buffered_future_bytes,
         ));
         let wake = Arc::new(Wake(tokio::sync::Notify::new()));
-        let runtime = Arc::new(OperationRuntime {
-            services: Arc::new(ExecutionServices::new(egress)),
-            futures: futures.clone(),
-            metrics: Arc::new(ExecutionMetrics::new()),
-            wake: wake.clone(),
-            reactor: tokio::runtime::Handle::current(),
-        });
+        let runtime = OperationRuntime::for_test(
+            Arc::new(ExecutionServices::new(egress)),
+            futures.clone(),
+            wake.clone(),
+        );
         Self {
             context: context(owner, runtime),
             futures,
@@ -176,11 +173,7 @@ impl Reactor {
     /// sharing its outbound policy, limits and future table, as instances of
     /// one cell do.
     pub fn sibling(&self, owner: InstanceId) -> Self {
-        let runtime = self
-            .context
-            .rt
-            .clone()
-            .expect("the test reactor always carries a runtime");
+        let runtime = self.context.test_runtime().clone();
         Self {
             context: context(owner, runtime),
             futures: self.futures.clone(),
@@ -191,10 +184,7 @@ impl Reactor {
 
     /// The runtime this reactor's context carries.
     pub fn runtime(&self) -> &OperationRuntime {
-        self.context
-            .rt
-            .as_ref()
-            .expect("the test reactor always carries a runtime")
+        self.context.test_runtime()
     }
 
     /// The body of the `index`th response the guest created (1-based).

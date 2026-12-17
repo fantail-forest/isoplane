@@ -159,8 +159,7 @@ in_mono_runtime! {
             );
             assert_eq!(
                 reactor
-                    .runtime()
-                    .metrics
+                    .runtime().metrics()
                     .egress_denials
                     .load(std::sync::atomic::Ordering::Relaxed),
                 0,
@@ -192,8 +191,7 @@ in_mono_runtime! {
         );
         assert_eq!(
             reactor
-                .runtime()
-                .metrics
+                .runtime().metrics()
                 .egress_denials
                 .load(std::sync::atomic::Ordering::Relaxed),
             1,

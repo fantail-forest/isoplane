@@ -26,10 +26,10 @@ struct Dispatches {
 pub struct InstanceExecution {
     pub(crate) background: Arc<crate::execution_engine::background::BackgroundWork>,
     pub platform: InstancePlatform,
-    pub(crate) requests_per_instance: std::num::NonZeroU16,
-    pub meters: Arc<ApplicationUsage>,
+    pub(super) requests_per_instance: std::num::NonZeroU16,
+    meters: Arc<ApplicationUsage>,
     /// `None` in tests that exercise the slot machinery without an executor.
-    pub rt: Option<Arc<OperationRuntime>>,
+    pub(super) rt: Option<Arc<OperationRuntime>>,
 
     /// The dispatches in progress on this instance.
     dispatches: Mutex<Dispatches>,
@@ -42,12 +42,34 @@ pub struct InstanceExecution {
 }
 
 impl InstanceExecution {
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn test_runtime(&self) -> &Arc<OperationRuntime> {
+        self.rt.as_ref().expect("reactor-backed fixture")
+    }
+
+    pub(in crate::execution_engine) fn has_runnable_operation(&self) -> bool {
+        self.rt
+            .as_ref()
+            .is_some_and(|host| host.has_runnable(self.platform.instance))
+    }
+
+    pub(in crate::execution_engine) fn has_background_work(&self) -> bool {
+        #[cfg(feature = "rust-guests")]
+        if self.platform.has_outbound_http() {
+            return true;
+        }
+        self.background.has_work()
+            || self
+                .rt
+                .as_ref()
+                .is_some_and(|host| host.has_retained(self.platform.instance))
+    }
+
     pub(crate) fn report_background(&self) {
-        let connections = self.rt.as_ref().map_or(0, |rt| {
-            rt.services
-                .egress
-                .instance_connections(self.platform.instance)
-        });
+        let connections = self
+            .rt
+            .as_ref()
+            .map_or(0, |rt| rt.instance_connections(self.platform.instance));
         self.background
             .report(&self.platform.tenant, &self.platform.module, connections);
     }
@@ -69,7 +91,7 @@ impl InstanceExecution {
         self.platform.native_io.lock().idle_timers()
     }
 
-    pub(crate) fn release_native_resources(&self) {
+    pub(super) fn release_native_resources(&self) {
         // No new operation authority after this transition, including for
         // retained work that has no active dispatch entry.
         let active = {
@@ -85,9 +107,9 @@ impl InstanceExecution {
 
     /// Reclaims every host future the instance held, including work it kept
     /// pending while idle.
-    pub(crate) fn release_futures(&self) {
+    pub(super) fn release_futures(&self) {
         if let Some(rt) = &self.rt {
-            rt.futures.release_instance(self.platform.instance);
+            rt.release_instance(self.platform.instance);
         }
     }
 
@@ -118,7 +140,7 @@ impl InstanceExecution {
         let no_dispatch = InvocationState::new(0, None);
         let background = Arc::new(crate::execution_engine::background::BackgroundWork::new(
             instance,
-            rt.as_deref(),
+            rt.as_ref().map(|host| host.background_signals()),
         ));
         let background_io =
             InvocationState::new(crate::execution_engine::operations::INSTANCE_WORK, None);

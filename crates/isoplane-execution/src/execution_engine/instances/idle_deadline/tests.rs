@@ -21,8 +21,7 @@ fn retained_non_timer_work_arms_the_idle_stop() {
     ));
     let slot = executor.slot(result.instance).expect("warm instance");
     executor
-        .rt
-        .futures
+        .futures()
         .alloc(
             slot.id,
             crate::execution_engine::operations::INSTANCE_WORK,

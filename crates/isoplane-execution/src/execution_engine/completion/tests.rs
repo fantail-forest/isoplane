@@ -187,7 +187,7 @@ fn completion_events_keep_queue_and_park_wall_separate_from_hot_occupancy() {
     });
     let (release_reactor, released) = std::sync::mpsc::channel::<()>();
     let (holding, reactor_held) = std::sync::mpsc::sync_channel(0);
-    executor.rt.reactor.spawn(async move {
+    executor.reactor().spawn(async move {
         holding.send(()).expect("the test waits for the hold");
         released
             .recv()

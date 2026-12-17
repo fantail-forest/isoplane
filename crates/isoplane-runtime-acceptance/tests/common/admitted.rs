@@ -65,8 +65,7 @@ pub async fn released(reactor: &Reactor) {
     tokio::time::timeout(isoplane_harness::WAKE_DEADLINE, async {
         while reactor
             .runtime()
-            .services
-            .egress
+            .connections()
             .instance_connections(reactor.context.platform.instance)
             != 0
         {

@@ -144,7 +144,35 @@ impl OperationAuthority {
     }
 }
 
+/// Scheduling can validate notifications without obtaining the ability to
+/// settle an operation or extend the lifetime of the execution host.
+#[derive(Clone)]
+pub(in crate::execution_engine) struct OperationReadiness(std::sync::Weak<PendingOperations>);
+
+impl OperationReadiness {
+    pub(in crate::execution_engine) fn deliverable(
+        &self,
+        instance: InstanceId,
+        id: OperationId,
+        ticket: Option<OperationTicket>,
+    ) -> bool {
+        self.0
+            .upgrade()
+            .is_some_and(|table| table.deliverable(instance, id, ticket))
+    }
+
+    pub(in crate::execution_engine) fn background(&self, instance: InstanceId) -> bool {
+        self.0
+            .upgrade()
+            .is_some_and(|table| table.has_background_ready(instance))
+    }
+}
+
 impl PendingOperations {
+    pub(in crate::execution_engine) fn readiness(self: &Arc<Self>) -> OperationReadiness {
+        OperationReadiness(Arc::downgrade(self))
+    }
+
     /// Only the first producer signals. A refused wake gives the payload
     /// and its rollback guard back immediately, even on a late completion.
     pub(in crate::execution_engine) fn publish(
@@ -177,7 +205,7 @@ impl PendingOperations {
         }
     }
 
-    pub(in crate::execution_engine) fn deliverable(
+    fn deliverable(
         &self,
         instance: InstanceId,
         id: OperationId,

@@ -595,8 +595,7 @@ fn queued_instances_are_joined_only_when_activation_cannot_serve() {
             .slot(first_owner.instance().expect("first instance"))
             .expect("resident");
         let future = executor
-            .rt
-            .futures
+            .futures()
             .pending_of_dispatch(slot.id, 1, "clock_deadline_in")[0];
         executor.complete_future(
             future,
@@ -799,8 +798,7 @@ fn a_worker_serves_another_request_while_a_reserved_wake_waits_for_its_instance(
         .slot(owner.instance().expect("instance acquired"))
         .expect("parked");
     let futures = executor
-        .rt
-        .futures
+        .futures()
         .pending_of_dispatch(slot.id, 1, "clock_deadline_in");
     let [first, second] = futures[..] else {
         panic!("two pending operations expected")
@@ -884,13 +882,12 @@ fn a_wake_visit_runs_one_slice_and_requeues_remaining_completions() {
         .slot(owner.instance().expect("instance acquired"))
         .expect("resident");
     let futures = executor
-        .rt
-        .futures
+        .futures()
         .pending_of_dispatch(slot.id, 1, "clock_deadline_in");
     assert_eq!(futures.len(), 2);
     let execution = slot.lock_execution();
     for future in futures {
-        executor.rt.settle_future(
+        executor.complete_future(
             future,
             isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
         );
@@ -1223,7 +1220,7 @@ fn clock_loss_with_a_ready_operation_ends_every_affected_owner_once() {
         assert_eq!(operations.len(), 1);
         let waiting = {
             let _executing = slot.lock_execution();
-            engine.rt.settle_future(
+            engine.complete_future(
                 operations[0],
                 isoplane_contracts::guest::result::ResultRecord::Ok(vec![7]),
             );

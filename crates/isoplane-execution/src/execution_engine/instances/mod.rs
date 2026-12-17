@@ -175,8 +175,7 @@ impl InstanceManager {
             }
             // A slice may be running; one already waiting for the thread means
             // the instance is behind, and a new dispatch would wait too.
-            let behind =
-                self.runtime.futures.has_runnable(slot.id) || self.starts.contains_key(&slot.id);
+            let behind = slot.ctx.has_runnable_operation() || self.starts.contains_key(&slot.id);
             let reserved = self.active.with_mut(&slot.id, |active| {
                 let room = active
                     .dispatches

@@ -7,22 +7,51 @@ use std::sync::Arc;
 /// Nonblocking host work stays on the reactor, with execution's attribution.
 #[derive(Clone)]
 pub struct OperationContext {
-    pub egress: Arc<OutboundConnections>,
-    pub operations: Arc<dyn OperationCompletion>,
-    pub reactor: tokio::runtime::Handle,
-    pub usage: Arc<dyn OperationScope>,
-    pub on_denial: Option<Arc<dyn Fn() + Send + Sync>>,
+    pub(in crate::wasm_sandbox) egress: Arc<OutboundConnections>,
+    pub(in crate::wasm_sandbox) operations: Arc<dyn OperationCompletion>,
+    pub(in crate::wasm_sandbox) reactor: tokio::runtime::Handle,
+    usage: Arc<dyn OperationScope>,
+    #[cfg(any(test, feature = "test-util", feature = "rust-guests"))]
+    on_denial: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl OperationContext {
-    pub fn spawn(
+    pub fn new(
+        egress: Arc<OutboundConnections>,
+        operations: Arc<dyn OperationCompletion>,
+        reactor: tokio::runtime::Handle,
+        usage: Arc<dyn OperationScope>,
+    ) -> Self {
+        Self {
+            egress,
+            operations,
+            reactor,
+            usage,
+            #[cfg(any(test, feature = "test-util", feature = "rust-guests"))]
+            on_denial: None,
+        }
+    }
+
+    #[cfg(feature = "test-util")]
+    pub fn with_denial_observer(mut self, count: Arc<dyn Fn() + Send + Sync>) -> Self {
+        self.on_denial = Some(count);
+        self
+    }
+
+    #[cfg(feature = "test-util")]
+    pub fn callbacks(&self) -> Arc<dyn OperationCompletion> {
+        self.operations.clone()
+    }
+
+    pub(in crate::wasm_sandbox) fn spawn(
         &self,
         work: impl std::future::Future<Output = ()> + Send + 'static,
     ) -> tokio::task::JoinHandle<()> {
         self.reactor.spawn(self.usage.measured(Box::pin(work)))
     }
 
-    pub fn record_denial(&self) {
+    #[cfg(any(test, feature = "test-util", feature = "rust-guests"))]
+    pub(in crate::wasm_sandbox) fn record_denial(&self) {
         if let Some(count) = &self.on_denial {
             count();
         }

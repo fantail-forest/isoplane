@@ -107,11 +107,7 @@ impl InstanceManager {
         slot: &Arc<ResidentInstance>,
         entry: &Arc<Registration>,
     ) {
-        let has_host_work = slot.ctx.background.has_work()
-            || self.runtime.futures.pending_total(slot.id) > 0
-            || self.runtime.futures.has_background_ready(slot.id);
-        #[cfg(feature = "rust-guests")]
-        let has_host_work = has_host_work || slot.ctx.platform.has_outbound_http();
+        let has_host_work = slot.ctx.has_background_work();
         let timers = slot.ctx.idle_timers();
         if has_host_work || timers.is_some() {
             slot.ctx.report_background();

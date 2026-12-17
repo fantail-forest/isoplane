@@ -38,7 +38,7 @@ impl ExecutionControl for InstanceExecution {
     fn launch_refused(&self) {
         #[cfg(any(test, feature = "test-util"))]
         if let Some(rt) = &self.rt {
-            rt.metrics
+            rt.metrics()
                 .pending_cap_rejections
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
@@ -47,9 +47,7 @@ impl ExecutionControl for InstanceExecution {
         let now = self
             .rt
             .as_ref()
-            .map_or_else(tokio::time::Instant::now, |runtime| {
-                isoplane_sandbox::wasm_sandbox::resources::reactor_now_on(&runtime.reactor)
-            });
+            .map_or_else(tokio::time::Instant::now, |runtime| runtime.now());
         self.begin_guest_slice(now);
     }
     fn release(&self) {
@@ -62,7 +60,7 @@ impl ExecutionControl for InstanceExecution {
     }
     #[cfg(feature = "rust-guests")]
     fn fetcher(&self) -> Option<Arc<dyn isoplane_sandbox::wasm_sandbox::outbound_http::Fetcher>> {
-        Some(self.rt.as_ref()?.services.fetcher.clone())
+        Some(self.rt.as_ref()?.fetcher())
     }
 
     /// Called mid-slice from the epoch callback, so it only requests: the
@@ -83,22 +81,7 @@ impl ExecutionControl for InstanceExecution {
     fn context_for(&self, owner: &super::dispatch::InvocationState) -> Option<OperationContext> {
         let runtime = self.rt.as_ref()?;
         let operations = self.callbacks_for(owner)?;
-        #[cfg(any(test, feature = "test-util"))]
-        let metrics = runtime.metrics.clone();
-        Some(OperationContext {
-            egress: runtime.services.egress.clone(),
-            operations,
-            reactor: runtime.reactor.clone(),
-            usage: Arc::new(self.reactor_usage_for(owner)),
-            #[cfg(any(test, feature = "test-util"))]
-            on_denial: Some(Arc::new(move || {
-                metrics
-                    .egress_denials
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            })),
-            #[cfg(not(any(test, feature = "test-util")))]
-            on_denial: None,
-        })
+        Some(runtime.context(operations, self.reactor_usage_for(owner)))
     }
 }
 
@@ -111,19 +94,14 @@ impl InstanceExecution {
         } else {
             OperationOwner::Dispatch { instance, dispatch }
         };
-        runtime.futures.set_entry_limit(
-            instance,
+        runtime.issue(
+            operation_owner,
+            self.pending_futures_limit(dispatch),
             crate::execution_engine::operations::retained_entry_limit(
                 self.platform.guest_resources.native_handles,
                 self.platform.limits.pending_futures_per_dispatch,
                 self.requests_per_instance,
             ),
-        );
-        CompletionPort::new(
-            &runtime.futures,
-            operation_owner,
-            self.pending_futures_limit(dispatch),
-            runtime.wake.clone(),
             (dispatch == INSTANCE_WORK).then(|| Arc::downgrade(&self.background)),
         )
     }

@@ -232,7 +232,7 @@ mod tests {
             }
         }
         let (context, _) = super::super::tests::reactor_bindings();
-        let futures = &context.rt.as_ref().expect("reactor").futures;
+        let futures = context.test_runtime().futures();
         let mut bindings = LivePlatform::new(context.clone());
         for (owner, bytes) in [(11, b"first".as_slice()), (22, b"second".as_slice())] {
             let dispatch = context.start_dispatch(0, owner);

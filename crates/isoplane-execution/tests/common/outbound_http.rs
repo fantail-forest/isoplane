@@ -7,7 +7,6 @@ use hyper::body::Frame;
 use isoplane_contracts::guest::result::{FetchResponse, FutureError, ResultRecord};
 use isoplane_contracts::identity::{InstanceId, Revision};
 use isoplane_execution::execution_engine::testing::ApplicationUsage;
-use isoplane_execution::execution_engine::testing::ExecutionMetrics;
 use isoplane_execution::execution_engine::testing::PendingOperations;
 use isoplane_sandbox::wasm_sandbox::network::{
     DenyReason, DestinationPolicy, DnsError, OutboundConnections, Resolver,
@@ -142,13 +141,11 @@ pub struct Rig {
 impl Rig {
     pub fn new(services: Arc<ExecutionServices>, tenant: &str, instance: InstanceId) -> Self {
         let wake = Arc::new(Wake::default());
-        let runtime = Arc::new(OperationRuntime {
+        let runtime = OperationRuntime::for_test(
             services,
-            futures: Arc::new(PendingOperations::new(256 * 1024)),
-            metrics: Arc::new(ExecutionMetrics::new()),
-            wake: wake.clone(),
-            reactor: tokio::runtime::Handle::current(),
-        });
+            Arc::new(PendingOperations::new(256 * 1024)),
+            wake.clone(),
+        );
         let ctx = Arc::new(InstanceExecution::new(
             instance,
             ApplicationPolicy {
@@ -194,7 +191,11 @@ impl Rig {
 
     pub async fn result<T: serde::de::DeserializeOwned>(&self, id: u64) -> Result<T, FutureError> {
         loop {
-            if let Some(ready) = self.runtime.futures.take_ready(self.ctx.platform.instance) {
+            if let Some(ready) = self
+                .runtime
+                .futures()
+                .take_ready(self.ctx.platform.instance)
+            {
                 assert_eq!(
                     ready.future, id,
                     "the host must deliver the requested operation's result"

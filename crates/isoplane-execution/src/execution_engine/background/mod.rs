@@ -68,31 +68,52 @@ impl Credit {
     }
 }
 
+/// The only scheduling rights granted to retained work. Readiness does
+/// not pin the operation table or a resident in the scheduler.
+pub(in crate::execution_engine) struct BackgroundSignals {
+    wake: Arc<dyn ReadySignal>,
+    reactor: tokio::runtime::Handle,
+    pending: crate::execution_engine::operations::OperationReadiness,
+}
+
+impl BackgroundSignals {
+    pub(in crate::execution_engine) fn new(
+        wake: Arc<dyn ReadySignal>,
+        reactor: tokio::runtime::Handle,
+        pending: crate::execution_engine::operations::OperationReadiness,
+    ) -> Self {
+        Self {
+            wake,
+            reactor,
+            pending,
+        }
+    }
+}
+
 pub(crate) struct BackgroundWork {
     credit: Mutex<Credit>,
     instance: InstanceId,
-    wake: Option<Arc<dyn ReadySignal>>,
-    reactor: Option<tokio::runtime::Handle>,
+    signals: Option<BackgroundSignals>,
     requested: AtomicBool,
-    pending: Option<std::sync::Weak<crate::execution_engine::operations::PendingOperations>>,
     refill_watch: AtomicBool,
     active_polls: AtomicUsize,
     changed: tokio::sync::Notify,
 }
 
 impl BackgroundWork {
-    pub(crate) fn new(
+    pub(in crate::execution_engine) fn new(
         instance: InstanceId,
-        runtime: Option<&crate::execution_engine::state::scope::OperationRuntime>,
+        signals: Option<BackgroundSignals>,
     ) -> Self {
-        let _clock = runtime.map(|runtime| runtime.reactor.enter());
+        let start = {
+            let _clock = signals.as_ref().map(|host| host.reactor.enter());
+            Instant::now()
+        };
         Self {
-            credit: Mutex::new(Credit::new(Instant::now())),
+            credit: Mutex::new(Credit::new(start)),
             instance,
-            wake: runtime.map(|runtime| runtime.wake.clone()),
-            reactor: runtime.map(|runtime| runtime.reactor.clone()),
+            signals,
             requested: AtomicBool::new(false),
-            pending: runtime.map(|rt| Arc::downgrade(&rt.futures)),
             refill_watch: AtomicBool::new(false),
             active_polls: AtomicUsize::new(0),
             changed: tokio::sync::Notify::new(),
@@ -100,7 +121,7 @@ impl BackgroundWork {
     }
 
     pub(crate) fn now(&self) -> Instant {
-        let _clock = self.reactor.as_ref().map(tokio::runtime::Handle::enter);
+        let _clock = self.signals.as_ref().map(|host| host.reactor.enter());
         Instant::now()
     }
 
@@ -123,10 +144,9 @@ impl BackgroundWork {
     pub(in crate::execution_engine) fn ready(&self) -> bool {
         self.requested.load(Ordering::Acquire)
             || self
-                .pending
+                .signals
                 .as_ref()
-                .and_then(std::sync::Weak::upgrade)
-                .is_some_and(|table| table.has_background_ready(self.instance))
+                .is_some_and(|host| host.pending.background(self.instance))
     }
 
     pub(in crate::execution_engine) fn begin_turn(&self) {
@@ -135,10 +155,10 @@ impl BackgroundWork {
     }
 
     fn notify(&self) -> bool {
-        if let Some(wake) = &self.wake {
+        if let Some(host) = &self.signals {
             use crate::execution_engine::state::{BackgroundTurn, ScheduleResult};
             if matches!(
-                wake.schedule_background(BackgroundTurn(self.instance)),
+                host.wake.schedule_background(BackgroundTurn(self.instance)),
                 ScheduleResult::Stale | ScheduleResult::Stopped
             ) {
                 self.requested.store(false, Ordering::Release);

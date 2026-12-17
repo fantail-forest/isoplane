@@ -73,27 +73,17 @@ mod tests {
         Arc<Woken>,
     ) {
         let woken = Arc::new(Woken(parking_lot::Mutex::new(Vec::new())));
-        let mut context = crate::fakes::instance_ctx(
-            InstanceId(7),
-            isoplane_contracts::config::Limits::default(),
+        let runtime = crate::execution_engine::state::scope::OperationRuntime::for_test(
+            Arc::new(crate::execution_engine::state::scope::ExecutionServices {
+                egress,
+                fetcher: Arc::new(crate::fakes::FakeFetcher::default()),
+            }),
+            Arc::new(crate::execution_engine::operations::PendingOperations::new(
+                1 << 20,
+            )),
+            woken.clone(),
         );
-        context.platform.limits = limits;
-        context.rt = Some(Arc::new(
-            crate::execution_engine::state::scope::OperationRuntime {
-                services: Arc::new(crate::execution_engine::ExecutionServices {
-                    egress,
-                    fetcher: Arc::new(crate::fakes::FakeFetcher::default()),
-                }),
-                futures: Arc::new(crate::execution_engine::operations::PendingOperations::new(
-                    1 << 20,
-                )),
-                metrics: Arc::new(
-                    crate::execution_engine::accounting::statistics::ExecutionMetrics::new(),
-                ),
-                wake: woken.clone(),
-                reactor: tokio::runtime::Handle::current(),
-            },
-        ));
+        let context = crate::fakes::instance_on(InstanceId(7), limits, Some(runtime));
         context.begin_dispatch(0, 1);
         (Arc::new(context), woken)
     }
@@ -107,10 +97,8 @@ mod tests {
         assert!(owner.context_for(&first).is_some());
         owner.end_dispatch(id);
         owner
-            .rt
-            .as_ref()
-            .unwrap()
-            .futures
+            .test_runtime()
+            .futures()
             .end_dispatch(owner.platform.instance, id);
         let second = owner.start_dispatch(50, id);
         assert!(owner.context_for(&second).is_some());
@@ -126,7 +114,7 @@ mod tests {
         let (execution, woken) = reactor_bindings();
         let mut platform = LivePlatform::new(execution.clone());
         let owner = execution.platform.instance;
-        let table = &execution.rt.as_ref().unwrap().futures;
+        let table = execution.test_runtime().futures();
         let next = execution.start_dispatch(51, 2);
         let limit = execution.pending_futures_limit(2);
         for _ in 0..limit {
@@ -166,16 +154,16 @@ mod tests {
         let retained = execution.retained();
         let old = execution.context_for(&retained).unwrap();
         assert_eq!(
-            old.operations.signal(ControlSignal::Background),
+            old.callbacks().signal(ControlSignal::Background),
             SignalResult::BackgroundRequested
         );
         execution.release();
         assert_eq!(
-            old.operations.signal(ControlSignal::Background),
+            old.callbacks().signal(ControlSignal::Background),
             SignalResult::Inactive
         );
         assert_eq!(
-            old.operations.register(OperationKind::Task, "late"),
+            old.callbacks().register(OperationKind::Task, "late"),
             Err(OperationError::Cancelled)
         );
         assert!(

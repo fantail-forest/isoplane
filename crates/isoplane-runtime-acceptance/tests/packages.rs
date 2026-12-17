@@ -442,7 +442,11 @@ async fn an_aspnet_request_that_calls_out_through_a_factory_client_leaves_its_in
         ),
     );
     let module = isoplane_contracts::identity::Revision::new("http-pooling", "v1");
-    let services = reactor.runtime().services.clone();
+    let services = std::sync::Arc::new(
+        isoplane_execution::execution_engine::ExecutionServices::new(
+            reactor.runtime().connections().clone(),
+        ),
+    );
     let cell = prepared_cell(
         &application,
         &module,

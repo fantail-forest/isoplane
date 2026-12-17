@@ -17,7 +17,7 @@ use isoplane_sandbox::wasm_sandbox::api::{
     OperationKind, OperationOwner, OperationResult, OperationTicket,
 };
 mod callback;
-pub(super) use callback::OperationAuthority;
+pub(super) use callback::{OperationAuthority, OperationReadiness};
 mod delivery;
 mod retention;
 pub(super) use delivery::{OperationRead, Selection};

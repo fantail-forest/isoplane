@@ -1,3 +1,9 @@
+use crate::execution_engine::{
+    background::{BackgroundSignals, BackgroundWork},
+    callbacks::CompletionPort,
+};
+use isoplane_contracts::identity::InstanceId;
+use isoplane_sandbox::wasm_sandbox::api::{OperationContext, OperationOwner};
 use std::sync::Arc;
 
 #[cfg(any(test, feature = "test-util"))]
@@ -46,22 +52,131 @@ impl ExecutionServices {
     }
 }
 
-/// The resources for submitting operations and waking their owners on one host.
+/// The host lends the sandbox an operation context for just one generation.
+/// The reactor, pending operations and scheduler are fixed when a host starts.
 pub struct OperationRuntime {
-    pub services: Arc<ExecutionServices>,
-    pub futures: Arc<PendingOperations>,
+    services: Arc<ExecutionServices>,
+    futures: Arc<PendingOperations>,
     #[cfg(any(test, feature = "test-util"))]
-    pub metrics: Arc<ExecutionMetrics>,
-    pub wake: Arc<dyn ReadySignal>,
-    /// Reactor threads own all I/O; an execution thread never awaits.
-    pub reactor: tokio::runtime::Handle,
+    metrics: Arc<ExecutionMetrics>,
+    wake: Arc<dyn ReadySignal>,
+    reactor: tokio::runtime::Handle,
 }
 
 impl OperationRuntime {
-    /// Direct injection is restricted to controlled test fixtures.
-    #[cfg(any(test, feature = "test-util"))]
-    pub fn settle_future(&self, id: u64, res: isoplane_contracts::guest::result::ResultRecord) {
+    pub fn new(
+        services: Arc<ExecutionServices>,
+        futures: Arc<PendingOperations>,
+        wake: Arc<dyn ReadySignal>,
+        reactor: tokio::runtime::Handle,
+        #[cfg(any(test, feature = "test-util"))] metrics: Arc<ExecutionMetrics>,
+    ) -> Self {
+        Self {
+            services,
+            futures,
+            wake,
+            reactor,
+            #[cfg(any(test, feature = "test-util"))]
+            metrics,
+        }
+    }
+
+    pub(super) fn background_signals(&self) -> BackgroundSignals {
+        BackgroundSignals::new(
+            self.wake.clone(),
+            self.reactor.clone(),
+            self.futures.readiness(),
+        )
+    }
+
+    pub(super) fn has_runnable(&self, instance: InstanceId) -> bool {
+        self.futures.has_runnable(instance)
+    }
+
+    pub(super) fn has_retained(&self, instance: InstanceId) -> bool {
+        self.futures.pending_total(instance) > 0 || self.futures.has_background_ready(instance)
+    }
+
+    pub(super) fn instance_connections(&self, instance: InstanceId) -> u64 {
+        self.services.egress.instance_connections(instance)
+    }
+
+    pub(super) fn release_instance(&self, instance: InstanceId) {
+        self.futures.release_instance(instance);
+    }
+
+    pub(super) fn now(&self) -> tokio::time::Instant {
+        isoplane_sandbox::wasm_sandbox::resources::reactor_now_on(&self.reactor)
+    }
+
+    #[cfg(feature = "rust-guests")]
+    pub(super) fn fetcher(
+        &self,
+    ) -> Arc<dyn isoplane_sandbox::wasm_sandbox::outbound_http::Fetcher> {
+        self.services.fetcher.clone()
+    }
+
+    pub(super) fn issue(
+        &self,
+        owner: OperationOwner,
+        limit: u32,
+        retained_limit: u32,
+        background: Option<std::sync::Weak<BackgroundWork>>,
+    ) -> Option<Arc<CompletionPort>> {
         self.futures
-            .publish(self.wake.as_ref(), id, self.futures.complete(id, res));
+            .set_entry_limit(owner.instance(), retained_limit);
+        CompletionPort::new(&self.futures, owner, limit, self.wake.clone(), background)
+    }
+
+    pub(super) fn context(
+        &self,
+        operations: Arc<CompletionPort>,
+        usage: crate::execution_engine::accounting::reactor::TaskUsage,
+    ) -> OperationContext {
+        let context = OperationContext::new(
+            self.services.egress.clone(),
+            operations,
+            self.reactor.clone(),
+            Arc::new(usage),
+        );
+        #[cfg(any(test, feature = "test-util"))]
+        let context = {
+            let metrics = self.metrics.clone();
+            context.with_denial_observer(Arc::new(move || {
+                metrics
+                    .egress_denials
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }))
+        };
+        context
+    }
+}
+
+#[cfg(any(test, feature = "test-util"))]
+impl OperationRuntime {
+    pub fn for_test(
+        services: Arc<ExecutionServices>,
+        futures: Arc<PendingOperations>,
+        wake: Arc<dyn ReadySignal>,
+    ) -> Arc<Self> {
+        Arc::new(Self::new(
+            services,
+            futures,
+            wake,
+            tokio::runtime::Handle::current(),
+            Arc::new(ExecutionMetrics::new()),
+        ))
+    }
+
+    pub fn futures(&self) -> &Arc<PendingOperations> {
+        &self.futures
+    }
+
+    pub fn metrics(&self) -> &ExecutionMetrics {
+        &self.metrics
+    }
+
+    pub fn connections(&self) -> &Arc<OutboundConnections> {
+        &self.services.egress
     }
 }

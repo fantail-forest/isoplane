@@ -8,7 +8,6 @@ use isoplane_contracts::guest::result::{FetchResponse, FutureError, ResultRecord
 use isoplane_sandbox::wasm_sandbox::{GuestImport, PlatformServices};
 
 use isoplane_execution::execution_engine::testing::ApplicationUsage;
-use isoplane_execution::execution_engine::testing::ExecutionMetrics;
 use isoplane_execution::execution_engine::testing::{PendingOperations, INVALID_FUTURE};
 use isoplane_harness::fakes::*;
 use isoplane_harness::logging::GuestLogs;
@@ -76,13 +75,7 @@ fn vtable_with_resolver(
     let futures = Arc::new(PendingOperations::new(256 * 1024));
     let wake = Arc::new(RecordingWake::default());
     let meters = Arc::new(ApplicationUsage::new());
-    let rt = Arc::new(OperationRuntime {
-        services,
-        futures: futures.clone(),
-        metrics: Arc::new(ExecutionMetrics::new()),
-        wake: wake.clone(),
-        reactor: tokio::runtime::Handle::current(),
-    });
+    let rt = OperationRuntime::for_test(services, futures.clone(), wake.clone());
     let ctx = Arc::new(InstanceExecution::new(
         InstanceId(1),
         ApplicationPolicy {
@@ -317,10 +310,10 @@ async fn an_http_dns_failure_is_io_and_does_not_count_as_a_policy_denial() {
         matches!(settle(&v, id).await, ResultRecord::Err(FutureError::Io(_))),
         "a resolver failure must be reported as I/O rather than a destination refusal"
     );
-    let runtime = v.ctx.rt.as_ref().expect("HTTP fetch requires a reactor");
+    let runtime = v.ctx.test_runtime();
     assert_eq!(
         runtime
-            .metrics
+            .metrics()
             .egress_denials
             .load(std::sync::atomic::Ordering::Relaxed),
         0,
@@ -328,8 +321,7 @@ async fn an_http_dns_failure_is_io_and_does_not_count_as_a_policy_denial() {
     );
     assert_eq!(
         runtime
-            .services
-            .egress
+            .connections()
             .instance_connections(v.ctx.platform.instance),
         0,
         "a failed DNS lookup must hold no connection permit"
@@ -352,11 +344,12 @@ async fn cancelling_a_future_through_the_import_cannot_affect_another_instance()
         payload: &[],
         scalars: [60_000, 0, 0],
     });
-    let mut other_context = isoplane_harness::fakes::instance_ctx(
+    let other_context = isoplane_harness::fakes::instance_on(
         InstanceId(2),
         isoplane_contracts::config::Limits::default(),
+        Some(owner.ctx.test_runtime().clone()),
     );
-    other_context.rt = owner.ctx.rt.clone();
+    other_context.begin_dispatch(1_000, 1);
     let mut other = LivePlatform::new(Arc::new(other_context));
     let cancel = || GuestImport {
         import: "future_cancel",

@@ -23,7 +23,7 @@ impl ExecutionEngine {
                 self.termination.send_replace(Some(ShutdownStatus::Failed));
                 return ShutdownStatus::Failed;
             };
-            self.rt.reactor.spawn(async move {
+            self.reactor().spawn(async move {
                 let stopped = std::panic::AssertUnwindSafe(engine.join_cleanup())
                     .catch_unwind()
                     .await

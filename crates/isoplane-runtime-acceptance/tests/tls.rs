@@ -913,8 +913,7 @@ in_mono_runtime! {
         );
         assert_eq!(
             reactor
-                .runtime()
-                .metrics
+                .runtime().metrics()
                 .egress_denials
                 .load(std::sync::atomic::Ordering::Relaxed),
             1,
@@ -1017,9 +1016,7 @@ in_mono_runtime! {
         );
         assert_eq!(
             reactor
-                .runtime()
-                .services
-                .egress
+                .runtime().connections()
                 .instance_connections(reactor.context.platform.instance),
             0,
             "a failed handshake releases its connection"
@@ -1186,9 +1183,7 @@ in_mono_runtime! {
         );
         assert_eq!(
             reactor
-                .runtime()
-                .services
-                .egress
+                .runtime().connections()
                 .instance_connections(reactor.context.platform.instance),
             0,
             "the refused session releases its connection"
@@ -1323,9 +1318,7 @@ in_mono_runtime! {
         );
         assert_eq!(
             reactor
-                .runtime()
-                .services
-                .egress
+                .runtime().connections()
                 .instance_connections(reactor.context.platform.instance),
             0,
             "the connection is released"

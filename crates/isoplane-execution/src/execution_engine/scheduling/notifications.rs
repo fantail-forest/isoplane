@@ -3,15 +3,31 @@ use crate::execution_engine::*;
 /// Routes completions onto the exec pool. Weak references, so a discarded
 /// instance's late completion is a no-op rather than a resurrection.
 pub(in crate::execution_engine) struct ScheduleNotification {
-    pub(in crate::execution_engine) queue: Weak<super::ReadyQueue>,
-    pub(in crate::execution_engine) index: Weak<instances::Residents>,
+    queue: Weak<super::ReadyQueue>,
+    index: Weak<instances::Residents>,
+    operations: operations::OperationReadiness,
     #[cfg(any(test, feature = "test-util"))]
-    pub(in crate::execution_engine) metrics: Arc<ExecutionMetrics>,
+    metrics: Arc<ExecutionMetrics>,
 }
 
 use super::super::state::ScheduleResult;
 
 impl ScheduleNotification {
+    pub(in crate::execution_engine) fn for_host(
+        queue: &Arc<super::ReadyQueue>,
+        index: &Arc<instances::Residents>,
+        operations: operations::OperationReadiness,
+        #[cfg(any(test, feature = "test-util"))] metrics: Arc<ExecutionMetrics>,
+    ) -> Arc<dyn ReadySignal> {
+        Arc::new(Self {
+            queue: Arc::downgrade(queue),
+            index: Arc::downgrade(index),
+            operations,
+            #[cfg(any(test, feature = "test-util"))]
+            metrics,
+        })
+    }
+
     fn enqueue(&self, work: state::ReadyWork) -> ScheduleResult {
         let owner = work.instance();
         // Closure takes priority over a stale registration. Instance IDs
@@ -34,11 +50,7 @@ impl ScheduleNotification {
                 instance,
                 id,
                 ticket,
-            } => slot
-                .ctx
-                .rt
-                .as_ref()
-                .is_some_and(|runtime| runtime.futures.deliverable(instance, id, ticket)),
+            } => self.operations.deliverable(instance, id, ticket),
             state::ReadyWork::Grace { dispatch, .. } => slot.ctx.dispatch(dispatch).is_some(),
             state::ReadyWork::Background(_) => !slot.idle.expired(slot.ctx.background.now()),
         };

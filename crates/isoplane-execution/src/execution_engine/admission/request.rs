@@ -314,7 +314,7 @@ impl ExecutionEngine {
         id: u64,
         result: isoplane_contracts::guest::result::ResultRecord,
     ) {
-        self.rt.settle_future(id, result);
+        self.completion.settle_test_result(id, result);
     }
 
     #[cfg(any(test, feature = "test-util"))]
@@ -419,8 +419,7 @@ mod tests {
         tokio::time::advance(Duration::from_secs(600)).await;
         assert!(request.as_mut().poll(&mut context).is_pending());
         let future = executor
-            .rt
-            .futures
+            .futures()
             .pending_of_dispatch(slot.id, 1, "clock_deadline_in")[0];
         executor.complete_future(
             future,

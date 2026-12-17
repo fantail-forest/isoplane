@@ -170,19 +170,18 @@ impl isoplane_sandbox::wasm_sandbox::api::PreparationOperations for PreparationI
 
 impl ResourceOwner for PreparationIo {
     fn runtime(&self) -> Option<OperationContext> {
-        Some(OperationContext {
-            egress: self.config.egress.clone(),
-            operations: crate::execution_engine::callbacks::CompletionPort::new(
+        Some(OperationContext::new(
+            self.config.egress.clone(),
+            crate::execution_engine::callbacks::CompletionPort::new(
                 &self.operations,
                 OperationOwner::Initialization(self.instance()),
                 self.config.pending_futures,
                 self.wake.clone(),
                 None,
             )?,
-            reactor: self.reactor.clone(),
-            usage: Arc::new(self.usage.clone()),
-            on_denial: None,
-        })
+            self.reactor.clone(),
+            Arc::new(self.usage.clone()),
+        ))
     }
     fn tenant(&self) -> &str {
         self.config.owner.tenant()
@@ -539,24 +538,19 @@ mod tests {
     /// template's captured resources are restored.
     fn activated(native_handles: usize) -> (LivePlatform, Arc<PendingOperations>) {
         let futures = Arc::new(PendingOperations::new(1024));
-        let mut context = crate::fakes::instance_ctx(
+        let runtime = crate::execution_engine::state::scope::OperationRuntime::for_test(
+            Arc::new(crate::execution_engine::state::scope::ExecutionServices {
+                egress: Arc::new(system_policy()),
+                fetcher: Arc::new(crate::fakes::FakeFetcher::default()),
+            }),
+            futures.clone(),
+            Arc::new(PreparationWake(Notify::new())),
+        );
+        let mut context = crate::fakes::instance_on(
             InstanceId(2),
             isoplane_contracts::config::Limits::default(),
+            Some(runtime),
         );
-        context.rt = Some(Arc::new(
-            crate::execution_engine::state::scope::OperationRuntime {
-                services: Arc::new(crate::execution_engine::state::scope::ExecutionServices {
-                    egress: Arc::new(system_policy()),
-                    fetcher: Arc::new(crate::fakes::FakeFetcher::default()),
-                }),
-                futures: futures.clone(),
-                metrics: Arc::new(
-                    crate::execution_engine::accounting::statistics::ExecutionMetrics::new(),
-                ),
-                wake: Arc::new(PreparationWake(Notify::new())),
-                reactor: tokio::runtime::Handle::current(),
-            },
-        ));
         context.configure_resources(
             isoplane_sandbox::wasm_sandbox::resources::GuestResourceLimits {
                 native_handles,
@@ -750,7 +744,7 @@ mod tests {
     #[tokio::test]
     async fn preparation_refuses_capture_with_an_undelivered_completion() {
         let io = preparation(system_policy());
-        let completion = io.runtime().unwrap().operations;
+        let completion = io.runtime().unwrap().callbacks();
         let ticket = completion
             .register(
                 isoplane_sandbox::wasm_sandbox::api::OperationKind::Task,

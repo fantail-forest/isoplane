@@ -272,7 +272,6 @@ impl EngineSource {
 pub struct ExecutionEngine {
     handle: Weak<ExecutionEngine>,
     reports: accounting::ExecutionReports,
-    rt: Arc<OperationRuntime>,
     runtime: Option<tokio::runtime::Runtime>,
     scheduler: Arc<SliceScheduler>,
     instances: Arc<InstanceManager>,
@@ -415,31 +414,33 @@ impl ExecutionEngine {
         let shutdown = Arc::new(AtomicBool::new(false));
         let futures = Arc::new(PendingOperations::new(cfg.buffered_future_bytes));
 
-        let rt = Arc::new(OperationRuntime {
-            services,
-            futures,
+        let wake = ScheduleNotification::for_host(
+            &queue,
+            &residents,
+            futures.readiness(),
             #[cfg(any(test, feature = "test-util"))]
-            metrics: metrics.clone(),
-            wake: Arc::new(ScheduleNotification {
-                queue: Arc::downgrade(&queue),
-                index: Arc::downgrade(&residents),
-                #[cfg(any(test, feature = "test-util"))]
-                metrics: metrics.clone(),
-            }),
-            reactor: runtime.handle().clone(),
-        });
+            metrics.clone(),
+        );
+        let rt = Arc::new(OperationRuntime::new(
+            services,
+            futures.clone(),
+            wake.clone(),
+            runtime.handle().clone(),
+            #[cfg(any(test, feature = "test-util"))]
+            metrics.clone(),
+        ));
 
         let cleanup = tokio_util::task::TaskTracker::new();
         let tasks = state::tasks::TaskScope::new(
             queue.cancellation(),
             shutdown.clone(),
             cleanup.clone(),
-            rt.reactor.clone(),
+            runtime.handle().clone(),
         );
         let images = source.reader();
         let instances = InstanceManager::new(
             &cfg,
-            rt.clone(),
+            rt,
             residents,
             metrics.clone(),
             instances::PlacementProviders {
@@ -460,7 +461,8 @@ impl ExecutionEngine {
             Arc::new(RwLock::new(Arc::new(mono_ns)));
         let completion = InvocationCompletion::new(
             instances.clone(),
-            &rt,
+            futures.clone(),
+            wake,
             tasks.clone(),
             metrics.clone(),
             Duration::from_millis(cfg.cancellation_grace_ms),
@@ -470,7 +472,7 @@ impl ExecutionEngine {
             &cfg,
             queue,
             instances.clone(),
-            rt.futures.clone(),
+            futures,
             completion.clone(),
             capacity,
             tasks.clone(),
@@ -489,7 +491,6 @@ impl ExecutionEngine {
             admission,
             completion,
             instances,
-            rt,
             runtime: Some(runtime),
             scheduler,
             lifecycle,
@@ -543,10 +544,13 @@ impl ExecutionEngine {
 
     #[cfg(any(test, feature = "test-util"))]
     pub fn futures(&self) -> &Arc<PendingOperations> {
-        &self.rt.futures
+        self.completion.operations()
     }
     pub fn reactor(&self) -> &tokio::runtime::Handle {
-        &self.rt.reactor
+        self.runtime
+            .as_ref()
+            .expect("runtime is taken only during drop")
+            .handle()
     }
 }
 

@@ -845,15 +845,32 @@ mod queue_tests {
             slot.clone(),
             job().completion.registration().clone(),
         );
-        use crate::execution_engine::{
-            state::{BackgroundTurn, ReadyWork},
-            ReadySignal,
+        use crate::execution_engine::state::{BackgroundTurn, ReadyWork};
+        let table = Arc::new(super::super::PendingOperations::new(1));
+        let signal = ScheduleNotification::for_host(
+            &queue,
+            &index,
+            table.readiness(),
+            Arc::new(super::super::ExecutionMetrics::new()),
+        );
+        let id = table.alloc(slot.id, 1, "timer", 1).unwrap();
+        let ready = || ReadyWork::Operation {
+            instance: slot.id,
+            id: id.into(),
+            ticket: None,
         };
-        let signal = ScheduleNotification {
-            queue: Arc::downgrade(&queue),
-            index: Arc::downgrade(&index),
-            metrics: Arc::new(super::super::ExecutionMetrics::new()),
-        };
+        assert_eq!(signal.wake(ready()), ScheduleResult::Stale);
+        assert_eq!(queue.depth(), 0);
+        table.complete(
+            id,
+            isoplane_contracts::guest::result::ResultRecord::Ok(vec![1]),
+        );
+        assert_eq!(signal.wake(ready()), ScheduleResult::Queued);
+        assert_eq!(signal.wake(ready()), ScheduleResult::Coalesced);
+        assert_eq!(table.take_ready(slot.id).unwrap().future, id);
+        assert_eq!(signal.wake(ready()), ScheduleResult::Stale);
+        assert!(matches!(queue.pop(0), Some(Visit::Wake(_))));
+        queue.job_done(0);
         assert_eq!(
             signal.wake(ReadyWork::Background(BackgroundTurn(slot.id))),
             ScheduleResult::Queued

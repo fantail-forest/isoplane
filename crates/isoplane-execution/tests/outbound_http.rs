@@ -341,13 +341,13 @@ async fn a_pending_fetch_survives_handover_and_request_state_cleanup() {
             .expect("pending fetch reached peer");
         assert_eq!(
             rig.runtime
-                .futures
+                .futures()
                 .finish_retaining(rig.ctx.platform.instance, 1),
             1
         );
         assert!(!rig
             .runtime
-            .futures
+            .futures()
             .end_dispatch(rig.ctx.platform.instance, 1));
         rig.ctx.begin_dispatch(0, 1);
         exchange
@@ -357,7 +357,7 @@ async fn a_pending_fetch_survives_handover_and_request_state_cleanup() {
         let ready = loop {
             if let Some(ready) = rig
                 .runtime
-                .futures
+                .futures()
                 .take_background_ready(rig.ctx.platform.instance)
             {
                 break ready;
