@@ -1,426 +1,37 @@
 mod cancellation;
 mod dispatch;
+#[cfg(test)]
 mod http;
 mod instance;
+#[cfg(test)]
 mod observability;
 mod operation_context;
 mod preparation;
 #[cfg(test)]
 mod resource_tests;
 mod runtime;
-mod runtime_configuration;
-#[cfg(feature = "rust-guests")]
+#[cfg(all(test, feature = "rust-guests"))]
 mod trace_spans;
 
-pub use instance::{InstanceCtx, Tenancy};
-pub use observability::GUEST_LOG_TARGET;
+pub use instance::InstanceCtx;
 pub use preparation::{PreparationIo, PreparationIoConfig};
 pub use runtime::{CellRuntime, Services, WakeSink};
-pub use runtime_configuration::{RuntimeConfiguration, RuntimeConfigurationError};
 
-use std::sync::atomic::Ordering;
-use std::sync::Arc;
+/// Serving import adapter specialized for execution's invocation scopes.
+pub type ServingPlatform =
+    isoplane_sandbox::wasm_sandbox::platform::PlatformAbstractionLayer<InstanceCtx>;
 
-use isoplane_contracts::guest::imports::{self, ImportKind};
-use isoplane_contracts::guest::result::*;
-use isoplane_contracts::guest::status::TrapCode;
+#[cfg(test)]
+use isoplane_contracts::guest::{imports, status::TrapCode};
+#[cfg(test)]
 use isoplane_sandbox::wasm_sandbox::{GuestImport, PlatformServices};
-
-use crate::futures::INVALID_FUTURE;
-use isoplane_sandbox::wasm_sandbox::api::Operation;
-
-/// One per instance, moved into the engine at activation.
-pub struct CellBindings {
-    ctx: Arc<InstanceCtx>,
-    native_owner: u64,
-}
-
-impl CellBindings {
-    pub fn new(ctx: Arc<InstanceCtx>) -> Self {
-        Self {
-            ctx,
-            native_owner: 0,
-        }
-    }
-    pub fn boxed(ctx: Arc<InstanceCtx>) -> Box<dyn PlatformServices> {
-        Box::new(Self::new(ctx))
-    }
-
-    pub(super) fn rt(&self) -> Option<&Arc<CellRuntime>> {
-        self.ctx.rt.as_ref()
-    }
-
-    fn work_cancelled(&self, owner: &dispatch::DispatchState) -> bool {
-        owner.cancellation().observed() || self.ctx.current().cancellation().observed()
-    }
-
-    fn native_dispatch(&self) -> Option<Arc<dispatch::DispatchState>> {
-        match self.native_owner {
-            0 => Some(self.ctx.current()),
-            crate::futures::INSTANCE_WORK => Some(self.ctx.background_io.clone()),
-            owner => self.ctx.dispatch(owner),
-        }
-    }
-
-    /// Launch refusal gives the caller zero and produces no completion.
-    fn launch(&self, owner: &dispatch::DispatchState, import: &'static str) -> Option<Operation> {
-        let context = self.context_for(owner)?;
-        if let Ok(operation) = Operation::begin(context, import) {
-            return Some(operation);
-        }
-        let dispatch = owner.id();
-        #[cfg(any(test, feature = "test-util"))]
-        if let Some(rt) = self.rt() {
-            rt.metrics
-                .pending_cap_rejections
-                .fetch_add(1, Ordering::Relaxed);
-        }
-        tracing::warn!(
-            tenant = %self.ctx.tenant, instance = %self.ctx.instance,
-            dispatch, import,
-            "pending-futures cap refused an operation"
-        );
-        None
-    }
-
-    /// A future owned by `dispatch`, already complete, so its wake gives that
-    /// dispatch a slice once the current one ends; 0 if `dispatch` is not in
-    /// progress on this instance.
-    fn dispatch_ready(&self, dispatch: u64) -> u64 {
-        if dispatch == crate::futures::INSTANCE_WORK {
-            self.ctx.background.requested.store(true, Ordering::Release);
-            if let Some(rt) = self.rt() {
-                rt.wake.signal(self.ctx.instance);
-            }
-            return 0;
-        }
-        if dispatch == 0 || self.ctx.dispatch(dispatch).is_none() {
-            return 0;
-        }
-        let Some(rt) = self.rt() else {
-            return INVALID_FUTURE;
-        };
-        let id = rt.futures.alloc_slice_request(self.ctx.instance, dispatch);
-        self.settle_now(id, ResultRecord::Ok(Vec::new()))
-    }
-
-    pub(super) fn settle(rt: &Arc<CellRuntime>, id: u64, res: ResultRecord) {
-        rt.settle_future(id, res);
-    }
-
-    /// For policy refusals: the guest still learns through the future.
-    pub(super) fn settle_now(&self, id: u64, res: ResultRecord) -> u64 {
-        if let Some(rt) = self.rt() {
-            Self::settle(rt, id, res);
-        }
-        id
-    }
-
-    #[cfg(feature = "rust-guests")]
-    pub(super) fn decode<T: serde::de::DeserializeOwned>(&self, payload: &[u8]) -> Option<T> {
-        match postcard::from_bytes(payload) {
-            Ok(v) => Some(v),
-            Err(e) => {
-                tracing::warn!(tenant = %self.ctx.tenant, error = %e, "malformed import payload");
-                self.ctx.latch_trap(TrapCode::Protocol);
-                None
-            }
-        }
-    }
-}
-
-impl PlatformServices for CellBindings {
-    fn restore_prepared_resources(
-        &mut self,
-        prepared: &isoplane_contracts::guest::native_io::PreparedResources,
-    ) -> Result<(), isoplane_sandbox::wasm_sandbox::api::BindingError> {
-        let now = isoplane_sandbox::wasm_sandbox::api::ResourceOwner::runtime(self)
-            .map_or_else(tokio::time::Instant::now, |runtime| {
-                isoplane_sandbox::wasm_sandbox::resources::reactor_now(&runtime)
-            });
-        self.ctx.native_io.lock().restore_prepared(prepared, now).map_err(|error| {
-            tracing::warn!(tenant = %self.ctx.tenant, instance = %self.ctx.instance, %error, "prepared native resources refused");
-            isoplane_sandbox::wasm_sandbox::api::BindingError::InvalidRequest("invalid prepared native resources")
-        })
-    }
-
-    fn memory_limit_bytes(&self) -> Option<u64> {
-        Some(self.ctx.limits.instance_memory_max)
-    }
-
-    fn native_io(
-        &mut self,
-        request: isoplane_contracts::guest::native_io::Request,
-    ) -> Result<
-        isoplane_contracts::guest::native_io::Response,
-        isoplane_contracts::guest::native_io::Error,
-    > {
-        let starts_work = match &request {
-            isoplane_contracts::guest::native_io::Request::Timer(duration) => duration.0 != 0,
-            isoplane_contracts::guest::native_io::Request::Ready(_)
-            | isoplane_contracts::guest::native_io::Request::ErrorMessage(_)
-            | isoplane_contracts::guest::native_io::Request::ErrorCode(_)
-            | isoplane_contracts::guest::native_io::Request::SocketAddress { .. }
-            | isoplane_contracts::guest::native_io::Request::NoDelay { .. }
-            | isoplane_contracts::guest::native_io::Request::KeepAlive { .. }
-            | isoplane_contracts::guest::native_io::Request::BufferSize { .. }
-            | isoplane_contracts::guest::native_io::Request::Shutdown { .. }
-            | isoplane_contracts::guest::native_io::Request::Poll(_)
-            | isoplane_contracts::guest::native_io::Request::Drop { .. } => false,
-            isoplane_contracts::guest::native_io::Request::Network
-            | isoplane_contracts::guest::native_io::Request::Resolve { .. }
-            | isoplane_contracts::guest::native_io::Request::NextAddress(_)
-            | isoplane_contracts::guest::native_io::Request::CreateTcp(_)
-            | isoplane_contracts::guest::native_io::Request::Connect { .. }
-            | isoplane_contracts::guest::native_io::Request::FinishConnect(_)
-            | isoplane_contracts::guest::native_io::Request::Read { .. }
-            | isoplane_contracts::guest::native_io::Request::TrySend { .. }
-            | isoplane_contracts::guest::native_io::Request::Subscribe(_) => true,
-        };
-        let owner = self.native_dispatch().ok_or_else(|| {
-            isoplane_contracts::guest::native_io::Error::Denied(
-                "native I/O dispatch has ended".into(),
-            )
-        })?;
-        if starts_work && self.work_cancelled(&owner) {
-            return Err(isoplane_contracts::guest::native_io::Error::Denied(
-                "dispatch is cancelled".into(),
-            ));
-        }
-        self.ctx.native_io.lock().call(request, self)
-    }
-
-    fn call_future(&mut self, call: GuestImport<'_>) -> u64 {
-        let def = match imports::lookup(call.import) {
-            Some(d) => d,
-            None => {
-                self.ctx.latch_trap(TrapCode::CapabilityViolation);
-                return INVALID_FUTURE;
-            }
-        };
-        match def.kind {
-            ImportKind::Future => {}
-            ImportKind::Sync => {
-                self.ctx.latch_trap(TrapCode::Protocol);
-                return INVALID_FUTURE;
-            }
-        };
-        if def.name == "dispatch_ready" {
-            return self.dispatch_ready(call.scalars[0]);
-        }
-        let owner = match def.name {
-            "req_body_read" => self.ctx.dispatch(call.scalars[1]),
-            "resp_write" => self
-                .ctx
-                .responses
-                .lock()
-                .get(call.scalars[0] as u32)
-                .and_then(|response| self.ctx.dispatch(response.dispatch)),
-            _ => Some(self.ctx.current()),
-        };
-        let Some(owner) = owner else {
-            return INVALID_FUTURE;
-        };
-        let Some(operation) = self.launch(&owner, def.name) else {
-            return INVALID_FUTURE;
-        };
-        if self.work_cancelled(&owner) {
-            return operation.complete(ResultRecord::Err(FutureError::Cancelled));
-        }
-
-        match def.name {
-            #[cfg(feature = "rust-guests")]
-            isoplane_sandbox::wasm_sandbox::resources::DEADLINE_IMPORT => {
-                // The count includes the future allocated above.
-                let timers = self.ctx.native_io.lock().timers(self);
-                if timers > isoplane_contracts::guest::native_io::MAX_TIMERS {
-                    return operation.complete(ResultRecord::Err(FutureError::Denied(format!(
-                        "an instance holds at most {} timers",
-                        isoplane_contracts::guest::native_io::MAX_TIMERS
-                    ))));
-                }
-                // SECURITY: side-channel mitigation. Counted from the slice's
-                // start, as a native timer is; see `GuestResourceTable`.
-                let now = self
-                    .ctx
-                    .slice_start()
-                    .unwrap_or_else(tokio::time::Instant::now);
-                let Some(deadline) =
-                    now.checked_add(std::time::Duration::from_millis(call.scalars[0]))
-                else {
-                    return operation.complete(ResultRecord::Err(FutureError::Denied(
-                        "invalid deadline".into(),
-                    )));
-                };
-                let completion = operation.clone();
-                operation.spawn(async move {
-                    tokio::time::sleep_until(deadline).await;
-                    completion.complete(ResultRecord::Ok(Vec::new()));
-                });
-                operation.id()
-            }
-            #[cfg(feature = "rust-guests")]
-            "http_fetch" => {
-                let Some(req) =
-                    self.decode::<isoplane_contracts::guest::calls::FetchRequest>(call.payload)
-                else {
-                    return operation.complete(ResultRecord::Err(FutureError::Denied(
-                        "malformed fetch request".into(),
-                    )));
-                };
-                let Some(pending) = self.ctx.responses.lock().retain_fetch(req) else {
-                    return operation.complete(ResultRecord::Err(FutureError::BufferLimit));
-                };
-                let Some(rt) = self.rt() else {
-                    return operation.complete(ResultRecord::Err(FutureError::Cancelled));
-                };
-                self.ctx
-                    .http
-                    .fetch(operation, self, rt.services.fetcher.clone(), pending)
-            }
-            #[cfg(feature = "rust-guests")]
-            "http_body_read" => self.ctx.http.read(operation, call.scalars),
-            "req_body_read" => owner.streams.read(operation, call.scalars[0]),
-            "resp_write" => owner.streams.write(
-                &self.ctx.responses,
-                operation,
-                call.scalars[0] as u32,
-                call.payload,
-            ),
-            other => {
-                tracing::error!(import = other, "future-class import with no route");
-                operation.complete(ResultRecord::Err(FutureError::Denied(format!(
-                    "unrouted import {other}"
-                ))))
-            }
-        }
-    }
-
-    fn call_sync(&mut self, call: GuestImport<'_>) -> i64 {
-        let Some(def) = imports::lookup(call.import) else {
-            self.ctx.latch_trap(TrapCode::CapabilityViolation);
-            return 0;
-        };
-        if matches!(def.kind, ImportKind::Future) {
-            self.ctx.latch_trap(TrapCode::Protocol);
-            return 0;
-        }
-        let ctx = &self.ctx;
-
-        match def.name {
-            "abort" => {
-                let msg = String::from_utf8_lossy(call.payload).to_string();
-                tracing::warn!(tenant = %ctx.tenant, instance = %ctx.instance, %msg, "guest abort");
-                ctx.latch_trap(TrapCode::Panic);
-                0
-            }
-            "log_emit" => self.log_emit(call.payload, call.scalars),
-            #[cfg(feature = "rust-guests")]
-            "trace_span_begin" => self.trace_span_begin(call.payload),
-            #[cfg(feature = "rust-guests")]
-            "trace_span_end" => self.trace_span_end(call.scalars),
-
-            "worker_handoff" => i64::from(crate::cell::handoff_requested()),
-            "native_io_dispatch" => {
-                self.native_owner = call.scalars[0];
-                0
-            }
-            "clock_now_coarse" => ctx.slice_clock_ms() as i64,
-
-            "future_cancel" => {
-                if let Some(rt) = &ctx.rt {
-                    rt.futures
-                        .cancel_owned(ctx.instance, call.scalars[0].into());
-                }
-                0
-            }
-            "req_body_can_have_body" => self.req_body_can_have_body(call.scalars[0]),
-            "resp_new" => self.resp_new(call.payload, call.scalars[0]),
-            "resp_finish" => self.resp_finish(call.scalars),
-
-            other => {
-                tracing::error!(import = other, "sync import with no route");
-                ctx.latch_trap(TrapCode::CapabilityViolation);
-                0
-            }
-        }
-    }
-
-    /// The host writes into a host-side buffer and the engine copies it in, so
-    /// no host pointer enters guest memory.
-    fn call_fill(
-        &mut self,
-        call: GuestImport<'_>,
-        out: &mut [u8],
-    ) -> Result<i64, isoplane_sandbox::wasm_sandbox::api::BindingError> {
-        use isoplane_sandbox::wasm_sandbox::api::BindingError;
-        match call.import {
-            "entropy_fill" => {
-                if out.len() > imports::MAX_OUT_BUFFER_BYTES {
-                    return Err(BindingError::InvalidRequest(
-                        "entropy draw exceeds the output-buffer cap",
-                    ));
-                }
-                isoplane_sandbox::wasm_sandbox::platform::entropy::fill(out)
-                    .map_err(|error| BindingError::Entropy(std::io::Error::other(error)))?;
-
-                Ok(out.len() as i64)
-            }
-            "runtime_config_get" => Ok(self.ctx.configuration.read().fill(out)),
-            other => {
-                tracing::error!(import = other, "fill import with no route");
-                self.ctx.latch_trap(TrapCode::Protocol);
-                Err(BindingError::Unsupported(other))
-            }
-        }
-    }
-
-    /// Snapshots native timer time and cancellation as the engine enters the guest.
-    fn begin_slice(&mut self) {
-        self.native_owner = 0;
-        let now = match self.rt() {
-            Some(runtime) => {
-                let _reactor = runtime.reactor.enter();
-                tokio::time::Instant::now()
-            }
-            None => tokio::time::Instant::now(),
-        };
-        self.ctx.begin_guest_slice(now);
-    }
-
-    /// Called mid-slice from the epoch callback, so it only requests: the
-    /// guest sees the cancellation from its next slice (see `cancellation`).
-    fn enter_grace(&mut self) {
-        if self.ctx.dispatch_id() == crate::futures::INSTANCE_WORK {
-            return;
-        }
-        if self.ctx.current().request_cancellation() {
-            tracing::debug!(
-                tenant = %self.ctx.tenant, instance = %self.ctx.instance,
-                dispatch = self.ctx.dispatch_id(),
-                "dispatch entered its grace window: cancellation requested"
-            );
-        }
-    }
-
-    /// Completing the cancellation future is what wakes a parked guest to
-    /// unwind. Done between slices, so the future's readiness is never a
-    /// mid-slice signal either.
-    fn end_slice(&mut self) {
-        if let Some(cancel) = self.ctx.take_undelivered_cancellation() {
-            self.settle_now(cancel, ResultRecord::Err(FutureError::Cancelled));
-        }
-    }
-
-    fn slice_clock_ms(&self) -> u64 {
-        self.ctx.slice_clock_ms()
-    }
-}
+#[cfg(test)]
+use std::sync::Arc;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::InstanceId;
+    use crate::{futures::INVALID_FUTURE, InstanceId};
 
     use isoplane_contracts::guest::imports::IMPORTS;
 
@@ -454,7 +65,7 @@ mod tests {
             InstanceId(7),
             isoplane_contracts::config::Limits::default(),
         );
-        context.limits = limits;
+        context.platform.limits = limits;
         context.rt = Some(Arc::new(crate::bindings::CellRuntime {
             services: Arc::new(crate::cell::Services {
                 egress,
@@ -490,7 +101,7 @@ mod tests {
 
     #[test]
     fn every_out_buffer_import_is_routed_through_call_fill() {
-        let mut b = CellBindings::new(ctx());
+        let mut b = ServingPlatform::new(ctx());
         let mut out = [0u8; 64];
         for def in IMPORTS
             .iter()
@@ -509,7 +120,7 @@ mod tests {
     fn the_coarse_clock_reads_the_host_selected_slice_time() {
         let c = ctx();
         c.begin_dispatch(1_000, 1);
-        let mut b = CellBindings::new(c.clone());
+        let mut b = ServingPlatform::new(c.clone());
         assert_eq!(
             b.call_sync(call("clock_now_coarse", &[], [0; 3])),
             1_000,
@@ -540,7 +151,7 @@ mod tests {
     #[test]
     fn entropy_is_drawn_per_call_and_never_cached() {
         let c = ctx();
-        let mut b = CellBindings::new(c.clone());
+        let mut b = ServingPlatform::new(c.clone());
         let mut seen = std::collections::HashSet::new();
         let mut buf = [0u8; 32];
         for _ in 0..64 {
@@ -559,7 +170,7 @@ mod tests {
     #[test]
     fn an_out_buffer_larger_than_the_cap_is_refused() {
         let c = ctx();
-        let mut b = CellBindings::new(c.clone());
+        let mut b = ServingPlatform::new(c.clone());
         let mut big = vec![0u8; imports::MAX_OUT_BUFFER_BYTES + 1];
         assert!(
             b.call_fill(call("entropy_fill", &[], [0; 3]), &mut big)
@@ -572,7 +183,7 @@ mod tests {
     #[test]
     fn entropy_through_a_path_with_no_out_buffer_is_denied() {
         let c = ctx();
-        let mut b = CellBindings::new(c.clone());
+        let mut b = ServingPlatform::new(c.clone());
         assert_eq!(
             b.call_sync(call("entropy_fill", &[], [32, 0, 0])),
             0,
@@ -595,8 +206,8 @@ mod tests {
             InstanceId(2),
             isoplane_contracts::config::Limits::default(),
         ));
-        let mut ba = CellBindings::new(a);
-        let mut bz = CellBindings::new(z);
+        let mut ba = ServingPlatform::new(a);
+        let mut bz = ServingPlatform::new(z);
         let (mut x, mut y) = ([0u8; 32], [0u8; 32]);
         ba.call_fill(call("entropy_fill", &[], [0; 3]), &mut x)
             .expect("first draw");
@@ -608,7 +219,7 @@ mod tests {
     #[test]
     fn abort_latches_a_panic_trap() {
         let c = ctx();
-        let mut b = CellBindings::new(c.clone());
+        let mut b = ServingPlatform::new(c.clone());
         b.call_sync(call("abort", b"boom", [0; 3]));
         assert_eq!(
             c.take_trap(),
@@ -620,7 +231,7 @@ mod tests {
     #[test]
     fn the_two_call_paths_do_not_accept_each_others_imports() {
         let c = ctx();
-        let mut b = CellBindings::new(c.clone());
+        let mut b = ServingPlatform::new(c.clone());
         b.call_sync(call("http_fetch", &[], [0; 3]));
         assert_eq!(
             c.take_trap(),

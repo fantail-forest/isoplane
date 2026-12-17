@@ -39,7 +39,7 @@ pub fn instance_ctx(
 ) -> isoplane_host::bindings::InstanceCtx {
     isoplane_host::bindings::InstanceCtx::new(
         instance,
-        isoplane_host::bindings::Tenancy {
+        isoplane_sandbox::wasm_sandbox::platform::ApplicationPolicy {
             module: Revision::new("test", "v1"),
             tenant: "t".into(),
             limits,

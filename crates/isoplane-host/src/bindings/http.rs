@@ -1,63 +1,4 @@
-use super::CellBindings;
-
-impl CellBindings {
-    pub(super) fn req_body_can_have_body(&self, owner: u64) -> i64 {
-        if let Some(present) = self
-            .ctx
-            .dispatch(owner)
-            .and_then(|owner| owner.streams.can_have_body().ok())
-        {
-            return i64::from(present);
-        }
-        self.ctx
-            .latch_trap(isoplane_contracts::guest::status::TrapCode::CapabilityViolation);
-        0
-    }
-
-    pub(super) fn resp_new(&self, payload: &[u8], owner: u64) -> i64 {
-        let Some(dispatch) = self.ctx.dispatch(owner) else {
-            return 0;
-        };
-        match dispatch
-            .streams
-            .start(&self.ctx.responses, payload, self.context_for(&dispatch))
-        {
-            Ok(handle) => i64::from(handle),
-            Err(error) => self.response_refused(owner, error),
-        }
-    }
-
-    fn response_refused(
-        &self,
-        owner: u64,
-        error: isoplane_sandbox::wasm_sandbox::streams::handles::ResponseError,
-    ) -> i64 {
-        use isoplane_sandbox::wasm_sandbox::streams::handles::ResponseError;
-        let code = match error {
-            ResponseError::Malformed(_)
-            | ResponseError::NoSuchHandle
-            | ResponseError::AlreadyFinished => {
-                isoplane_contracts::guest::status::TrapCode::Protocol
-            }
-            ResponseError::BufferLimit | ResponseError::HandleLimit => {
-                isoplane_contracts::guest::status::TrapCode::OutOfMemory
-            }
-        };
-        tracing::warn!(tenant = %self.ctx.tenant, instance = %self.ctx.instance,
-            dispatch = owner, %error, "response creation refused");
-        self.ctx.latch_trap(code);
-        0
-    }
-
-    pub(super) fn resp_finish(&self, scalars: [u64; 3]) -> i64 {
-        let h = scalars[0] as u32;
-        match self.ctx.responses.lock().finish(h) {
-            Ok(()) => 0,
-            Err(_) => -1,
-        }
-    }
-}
-
+use super::ServingPlatform;
 #[cfg(test)]
 mod tests {
     use isoplane_contracts::guest::result::ResultRecord;
@@ -120,8 +61,12 @@ mod tests {
             );
         context.begin_dispatch(1, 1);
         let transport = isoplane_sandbox::wasm_sandbox::streams::ReplyStream::new(1024);
-        context.current().streams.attach_reply(transport.clone());
-        let mut bindings = CellBindings::new(context.clone());
+        context
+            .current()
+            .scope
+            .streams
+            .attach_reply(transport.clone());
+        let mut bindings = ServingPlatform::new(context.clone());
         let head = ResponseHead {
             status: 200,
             headers: vec![],
@@ -152,7 +97,11 @@ mod tests {
         let context = ctx();
         context.begin_dispatch(1, 1);
         let transport = isoplane_sandbox::wasm_sandbox::streams::ReplyStream::new(1024);
-        context.current().streams.attach_reply(transport.clone());
+        context
+            .current()
+            .scope
+            .streams
+            .attach_reply(transport.clone());
         assert!(
             transport.exchange().now_or_never().is_none(),
             "no response headers exist for the requester to receive"
@@ -161,7 +110,7 @@ mod tests {
             transport.is_cancelled(),
             "the requester left before headers"
         );
-        let mut bindings = CellBindings::new(context.clone());
+        let mut bindings = ServingPlatform::new(context.clone());
         let head = ResponseHead {
             status: 499,
             headers: vec![],
@@ -195,8 +144,12 @@ mod tests {
         let context = ctx();
         context.begin_dispatch(1, 1);
         let transport = isoplane_sandbox::wasm_sandbox::streams::ReplyStream::new(1024);
-        context.current().streams.attach_reply(transport.clone());
-        let mut bindings = CellBindings::new(context.clone());
+        context
+            .current()
+            .scope
+            .streams
+            .attach_reply(transport.clone());
+        let mut bindings = ServingPlatform::new(context.clone());
         let head = postcard::to_allocvec(&ResponseHead {
             status: 200,
             headers: vec![],
@@ -223,19 +176,15 @@ mod tests {
         let second = context.start_dispatch(2, 202);
         let first_stream = isoplane_sandbox::wasm_sandbox::streams::ReplyStream::new(1024);
         let second_stream = isoplane_sandbox::wasm_sandbox::streams::ReplyStream::new(1024);
-        first.streams.attach_reply(first_stream.clone());
-        second.streams.attach_reply(second_stream.clone());
-        first
-            .streams
-            .attach_upload(isoplane_sandbox::wasm_sandbox::streams::UploadReader::new(
-                None, true,
-            ));
-        second
-            .streams
-            .attach_upload(isoplane_sandbox::wasm_sandbox::streams::UploadReader::new(
-                None, false,
-            ));
-        let mut bindings = CellBindings::new(context.clone());
+        first.scope.streams.attach_reply(first_stream.clone());
+        second.scope.streams.attach_reply(second_stream.clone());
+        first.scope.streams.attach_upload(
+            isoplane_sandbox::wasm_sandbox::streams::UploadReader::new(None, true),
+        );
+        second.scope.streams.attach_upload(
+            isoplane_sandbox::wasm_sandbox::streams::UploadReader::new(None, false),
+        );
+        let mut bindings = ServingPlatform::new(context.clone());
         let head = postcard::to_allocvec(&ResponseHead {
             status: 200,
             headers: vec![],
@@ -284,10 +233,10 @@ mod tests {
         }
         let (context, _) = super::super::tests::reactor_bindings();
         let futures = &context.rt.as_ref().expect("reactor").futures;
-        let mut bindings = CellBindings::new(context.clone());
+        let mut bindings = ServingPlatform::new(context.clone());
         for (owner, bytes) in [(11, b"first".as_slice()), (22, b"second".as_slice())] {
             let dispatch = context.start_dispatch(0, owner);
-            dispatch.streams.attach_upload(
+            dispatch.scope.streams.attach_upload(
                 isoplane_sandbox::wasm_sandbox::streams::UploadReader::new(
                     Some(Box::new(Upload(Some(bytes.to_vec())))),
                     true,
@@ -298,7 +247,7 @@ mod tests {
             let id = bindings.call_future(call("req_body_read", &[], [16, owner, 0]));
             let ready = tokio::time::timeout(std::time::Duration::from_secs(5), async {
                 loop {
-                    if let Some(ready) = futures.take_ready(context.instance) {
+                    if let Some(ready) = futures.take_ready(context.platform.instance) {
                         break ready;
                     }
                     tokio::task::yield_now().await;
@@ -320,11 +269,12 @@ mod tests {
             let handle = bindings.call_sync(call("resp_new", &head, [owner, 0, 0]));
             let write = bindings.call_future(call("resp_write", bytes, [handle as u64, 0, 0]));
             let ready = futures
-                .take_ready(context.instance)
+                .take_ready(context.platform.instance)
                 .expect("buffered write completion");
             assert_eq!((ready.future, ready.dispatch), (write, owner));
             assert_eq!(
                 context
+                    .platform
                     .responses
                     .lock()
                     .take(handle as u32)
@@ -340,7 +290,7 @@ mod tests {
     fn responses_are_built_through_the_vtable() {
         let c = ctx();
         c.begin_dispatch(1, 1);
-        let mut b = CellBindings::new(c.clone());
+        let mut b = ServingPlatform::new(c.clone());
         let head = ResponseHead {
             status: 201,
             headers: vec![],
@@ -363,7 +313,12 @@ mod tests {
             -1,
             "finishing an unknown handle is refused"
         );
-        let r = c.responses.lock().take(h as u32).expect("the response");
+        let r = c
+            .platform
+            .responses
+            .lock()
+            .take(h as u32)
+            .expect("the response");
         assert_eq!(r.head.status, 201, "the head is the guest's");
         assert!(r.finished, "and it is finished");
     }

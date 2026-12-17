@@ -66,7 +66,7 @@ impl Cell {
         };
         let entry = self
             .first_active(slot.id, |active| active.completion.entry.clone())
-            .or_else(|| self.modules.read().get(&slot.ctx.module).cloned());
+            .or_else(|| self.modules.read().get(&slot.ctx.platform.module).cloned());
         let Some(entry) = entry else {
             return false;
         };
@@ -243,7 +243,7 @@ impl Cell {
             slot.id,
             ActiveDispatch {
                 dispatch_id: INSTANCE_WORK,
-                module: slot.ctx.module.clone(),
+                module: slot.ctx.platform.module.clone(),
                 route: String::new(),
                 grace_deadline: None,
                 responder: None,

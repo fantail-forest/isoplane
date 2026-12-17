@@ -2,7 +2,8 @@ use super::*;
 
 pub(super) struct ModuleEntry {
     pub(super) registration: isoplane_contracts::identity::RegistrationId,
-    pub(super) configuration: Arc<parking_lot::RwLock<crate::bindings::RuntimeConfiguration>>,
+    pub(super) configuration:
+        Arc<parking_lot::RwLock<isoplane_providers::application_secret_source::GuestSettings>>,
     pub(super) instances: Arc<crate::admission::ApplicationInstances>,
     /// Instances that have had dispatches in progress, which a new dispatch
     /// may join; pruned as they are found to have none. Background work takes
@@ -332,15 +333,14 @@ impl Cell {
         &self,
         tenant: &str,
         module: &Revision,
-        configuration: crate::bindings::RuntimeConfiguration,
-    ) -> Result<(), crate::bindings::RuntimeConfigurationError> {
-        use crate::bindings::RuntimeConfigurationError;
+        configuration: isoplane_providers::application_secret_source::GuestSettings,
+    ) -> Result<(), SettingsBindingError> {
         let modules = self.modules.read();
         let entry = modules
             .get(module)
-            .ok_or(RuntimeConfigurationError::UnknownModule)?;
+            .ok_or(SettingsBindingError::UnknownModule)?;
         if entry.tenant != tenant {
-            return Err(RuntimeConfigurationError::WrongTenant);
+            return Err(SettingsBindingError::WrongTenant);
         }
         *entry.configuration.write() = configuration;
         Ok(())
@@ -510,7 +510,7 @@ impl Cell {
     pub(super) fn make_ctx(&self, entry: &Arc<ModuleEntry>, id: InstanceId) -> Arc<InstanceCtx> {
         let mut context = InstanceCtx::new(
             id,
-            Tenancy {
+            ApplicationPolicy {
                 module: entry.activator.module().clone(),
                 tenant: entry.tenant.clone(),
                 limits: entry.manifest.effective_limits(),
@@ -519,8 +519,8 @@ impl Cell {
             entry.meters.clone(),
             Some(self.rt.clone()),
         );
-        context.configuration = entry.configuration.clone();
-        context.endpoint_exceptions = entry.endpoint_exceptions.clone();
+        context.platform.configuration = entry.configuration.read().clone();
+        context.platform.endpoint_exceptions = entry.endpoint_exceptions.clone();
         context.requests_per_instance = self.cfg.requests_per_instance;
         context.configure_resources(self.cfg.guest_resources);
         Arc::new(context)
@@ -648,7 +648,7 @@ mod tests {
 
     #[test]
     fn an_instance_keeps_its_versions_settings_after_retirement() {
-        use crate::bindings::RuntimeConfiguration;
+        use isoplane_providers::application_secret_source::GuestSettings;
         use isoplane_sandbox::wasm_sandbox::{GuestImport, PlatformServices};
         let cell = cell(crate::fakes::cell_config("settings"));
         let activate = |version: &str, settings: &[u8]| {
@@ -662,7 +662,7 @@ mod tests {
             cell.set_runtime_configuration(
                 "owner",
                 &module,
-                RuntimeConfiguration::from_json(settings).unwrap(),
+                GuestSettings::from_json(settings).unwrap(),
             )
             .unwrap();
             let entry = cell.modules.read()[&module].clone();
@@ -675,7 +675,7 @@ mod tests {
         cell.retire_module(&Revision::new("app", "v1"));
         for (slot, expected) in [(old, first.as_slice()), (new, second.as_slice())] {
             let mut actual = [0; 64];
-            let size = crate::bindings::CellBindings::new(slot.ctx.clone())
+            let size = crate::bindings::ServingPlatform::new(slot.ctx.clone())
                 .call_fill(
                     GuestImport {
                         import: "runtime_config_get",
@@ -771,7 +771,7 @@ mod tests {
         let (replacement, _) = cell
             .acquire_handler(&new, None)
             .expect("discard frees capacity");
-        assert_ne!(replacement.id, retained_context.instance);
+        assert_ne!(replacement.id, retained_context.platform.instance);
         new.pool
             .release(replacement.clone(), warm())
             .expect("release warm");
@@ -853,4 +853,15 @@ mod tests {
         assert!(cell.resident_ids().is_empty());
         cell.shutdown();
     }
+}
+
+/// The requested registration cannot accept settings from this caller.
+#[derive(Debug, thiserror::Error)]
+pub enum SettingsBindingError {
+    /// Configuration can only be attached to a registered module.
+    #[error("runtime configuration module is not registered")]
+    UnknownModule,
+    /// The caller's tenant does not own the registered module.
+    #[error("runtime configuration tenant does not own the registered module")]
+    WrongTenant,
 }

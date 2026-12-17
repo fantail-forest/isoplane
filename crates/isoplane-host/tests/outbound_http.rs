@@ -15,7 +15,7 @@ async fn an_unread_response_holds_its_connection_permit_until_eof() {
         let svc = services(server.address);
         let mut rig = Rig::new(svc.clone(), "tenant", InstanceId(1));
         // One GET (method and URL) fits, two exceed this instance's allowance.
-        *rig.ctx.responses.lock() =
+        *rig.ctx.platform.responses.lock() =
             isoplane_sandbox::wasm_sandbox::streams::handles::ReplyHandles::new(4, 32);
         let fetch = rig.fetch();
         let exchange = server
@@ -339,15 +339,27 @@ async fn a_pending_fetch_survives_handover_and_request_state_cleanup() {
             .recv()
             .await
             .expect("pending fetch reached peer");
-        assert_eq!(rig.runtime.futures.hand_to_instance(rig.ctx.instance, 1), 1);
-        assert!(!rig.runtime.futures.end_dispatch(rig.ctx.instance, 1));
+        assert_eq!(
+            rig.runtime
+                .futures
+                .hand_to_instance(rig.ctx.platform.instance, 1),
+            1
+        );
+        assert!(!rig
+            .runtime
+            .futures
+            .end_dispatch(rig.ctx.platform.instance, 1));
         rig.ctx.begin_dispatch(0, 1);
         exchange
             .headers
             .send(())
             .expect("handed-over fetch remains live");
         let ready = loop {
-            if let Some(ready) = rig.runtime.futures.take_background_ready(rig.ctx.instance) {
+            if let Some(ready) = rig
+                .runtime
+                .futures
+                .take_background_ready(rig.ctx.platform.instance)
+            {
                 break ready;
             }
             tokio::task::yield_now().await;
@@ -376,7 +388,10 @@ async fn a_pending_fetch_survives_handover_and_request_state_cleanup() {
             }
         }
         assert_eq!(received, b"handed over");
-        assert_eq!(svc.egress.instance_connections(rig.ctx.instance), 0);
+        assert_eq!(
+            svc.egress.instance_connections(rig.ctx.platform.instance),
+            0
+        );
     })
     .await;
 }

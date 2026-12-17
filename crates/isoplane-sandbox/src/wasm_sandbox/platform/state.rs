@@ -1,0 +1,183 @@
+use crate::wasm_sandbox::{
+    resources::{GuestResourceLimits, GuestResourceTable, ResourceCount, ResourceLimits},
+    streams::{handles::ReplyHandles, RequestStreams},
+};
+use isoplane_contracts::{
+    config::Limits,
+    guest::status::TrapCode,
+    identity::{InstanceId, Revision},
+};
+use isoplane_providers::application_secret_source::GuestSettings;
+use parking_lot::Mutex;
+use std::sync::{
+    atomic::{AtomicU32, AtomicU64, Ordering},
+    Arc,
+};
+
+/// The instance owner, module and resolved resource bounds.
+#[derive(Debug, Clone)]
+pub struct ApplicationPolicy {
+    pub module: Revision,
+    pub tenant: String,
+    pub limits: Limits,
+    pub allowlist: Option<Vec<String>>,
+}
+
+/// Only the active caller's platform state is visible at a guest entry.
+pub struct DispatchScope {
+    pub streams: RequestStreams,
+    pub(super) log_bytes: AtomicU32,
+    #[cfg(feature = "rust-guests")]
+    pub(super) trace_dropped: AtomicU64,
+}
+impl DispatchScope {
+    #[cfg(feature = "test-util")]
+    pub fn set_log_usage(&self, used: u32) {
+        self.log_bytes.store(used, Ordering::Relaxed);
+    }
+    pub fn new(dispatch: u64) -> Self {
+        Self {
+            streams: RequestStreams::new(dispatch),
+            log_bytes: AtomicU32::new(0),
+            #[cfg(feature = "rust-guests")]
+            trace_dropped: AtomicU64::new(0),
+        }
+    }
+    #[cfg(all(feature = "rust-guests", feature = "test-util"))]
+    pub fn dropped_spans(&self) -> u64 {
+        self.trace_dropped.load(Ordering::Relaxed)
+    }
+}
+
+/// Capabilities, request handles and trap state stay with one instance across
+/// parking and restore. The platform reads the revision's frozen settings.
+pub struct InstancePlatform {
+    pub instance: InstanceId,
+    pub module: Revision,
+    pub tenant: String,
+    pub limits: Limits,
+    pub allowlist: Option<Vec<String>>,
+    pub endpoint_exceptions: Arc<[std::net::SocketAddr]>,
+    pub configuration: GuestSettings,
+    pub guest_resources: GuestResourceLimits,
+    pub responses: Mutex<ReplyHandles>,
+    pub native_io: Mutex<GuestResourceTable>,
+    clock_ms: AtomicU64,
+    trap_latch: Mutex<Option<TrapCode>>,
+    #[cfg(feature = "rust-guests")]
+    pub(super) http: Arc<crate::wasm_sandbox::outbound_http::ResponseBodies>,
+    #[cfg(feature = "rust-guests")]
+    pub(super) spans: Mutex<super::traces::TraceSpans>,
+}
+
+impl InstancePlatform {
+    pub fn new(
+        instance: InstanceId,
+        tenancy: ApplicationPolicy,
+        limits: GuestResourceLimits,
+    ) -> Self {
+        Self {
+            instance,
+            module: tenancy.module,
+            tenant: tenancy.tenant,
+            limits: tenancy.limits,
+            allowlist: tenancy.allowlist,
+            endpoint_exceptions: Arc::new([]),
+            configuration: GuestSettings::default(),
+            guest_resources: limits,
+            clock_ms: AtomicU64::new(0),
+            trap_latch: Mutex::new(None),
+            responses: Mutex::new(ReplyHandles::new(
+                limits.response_handles,
+                tenancy.limits.instance_memory_max,
+            )),
+            native_io: Mutex::new(GuestResourceTable::new(
+                instance,
+                ResourceLimits {
+                    handles: ResourceCount(limits.native_handles),
+                },
+            )),
+            #[cfg(feature = "rust-guests")]
+            http: crate::wasm_sandbox::outbound_http::ResponseBodies::new(),
+            #[cfg(feature = "rust-guests")]
+            spans: Mutex::new(super::traces::TraceSpans::default()),
+        }
+    }
+    pub fn configure_resources(&mut self, limits: GuestResourceLimits) {
+        self.guest_resources = limits;
+        self.responses = Mutex::new(ReplyHandles::new(
+            limits.response_handles,
+            self.limits.instance_memory_max,
+        ));
+        self.native_io = Mutex::new(GuestResourceTable::new(
+            self.instance,
+            ResourceLimits {
+                handles: ResourceCount(limits.native_handles),
+            },
+        ));
+    }
+
+    /// Advance at a slice boundary only. A backwards host step stays invisible.
+    pub fn advance(&self, now_ms: u64) {
+        self.clock_ms.fetch_max(now_ms, Ordering::Relaxed);
+    }
+    pub fn slice_clock_ms(&self) -> u64 {
+        self.clock_ms.load(Ordering::Relaxed)
+    }
+    pub fn take_trap(&self) -> Option<TrapCode> {
+        self.trap_latch.lock().take()
+    }
+    /// Without consuming it: the cell decides whether a call ends the
+    /// instance while it still holds the guard, and `take_trap` comes later.
+    pub fn has_trap(&self) -> bool {
+        self.trap_latch.lock().is_some()
+    }
+    pub fn latch_trap(&self, code: TrapCode) {
+        let mut g = self.trap_latch.lock();
+        if g.is_none() {
+            *g = Some(code);
+        }
+    }
+
+    #[cfg(all(feature = "rust-guests", feature = "test-util"))]
+    pub fn trace_usage(&self) -> (usize, usize) {
+        self.spans.lock().usage()
+    }
+
+    #[cfg(feature = "rust-guests")]
+    pub fn has_outbound_http(&self) -> bool {
+        self.http.is_active()
+    }
+
+    pub fn end_dispatch(&self, dispatch: u64, scope: Option<&DispatchScope>) {
+        if let Some(scope) = scope {
+            scope.streams.close_upload();
+            #[cfg(feature = "rust-guests")]
+            {
+                let dropped_spans = scope.trace_dropped.load(Ordering::Relaxed);
+                let abandoned_spans = self.spans.lock().end_dispatch(dispatch);
+                if abandoned_spans != 0 || dropped_spans != 0 {
+                    tracing::debug!(tenant=%self.tenant,instance=%self.instance,dispatch,abandoned_spans,dropped_spans,"guest trace resources released");
+                }
+            }
+        }
+        self.responses.lock().end_dispatch(dispatch);
+    }
+
+    pub fn revoke(&self) {
+        #[cfg(feature = "rust-guests")]
+        {
+            self.http.close();
+            self.spans.lock().clear();
+        }
+        self.native_io.lock().revoke();
+        self.responses.lock().clear();
+    }
+}
+
+#[cfg(feature = "rust-guests")]
+impl Drop for InstancePlatform {
+    fn drop(&mut self) {
+        self.http.close();
+    }
+}

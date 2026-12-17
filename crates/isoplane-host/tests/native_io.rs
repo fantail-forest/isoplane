@@ -8,7 +8,7 @@ mod connection_factory;
 #[macro_use]
 mod harness;
 use harness::{GuestRuntime, Reactor, ReturnedGuest, WAKE_DEADLINE};
-use isoplane_host::bindings::CellBindings;
+use isoplane_host::bindings::ServingPlatform;
 use {isoplane_host::InstanceId, isoplane_sandbox::wasm_sandbox::network::Resolver};
 
 struct NoDns;
@@ -114,7 +114,7 @@ in_mono_runtime! {
                 );
             };
             let body = context
-                .responses
+                .platform.responses
                 .lock()
                 .take(response)
                 .expect("the timer probe must produce a response")
@@ -273,6 +273,7 @@ async fn socket_transfer(
         if half_close {
             assert_eq!(
                 context
+                    .platform
                     .responses
                     .lock()
                     .get(1)
@@ -293,7 +294,7 @@ async fn socket_transfer(
             );
         }
     }
-    assert_eq!(*connections.calls.lock(), vec![(isoplane_sandbox::wasm_sandbox::network::ConnectionOwner::new(context.tenant.clone(), owner).expect("the dispatch establishes the connection owner").with_application_limits(&context.limits), peer)],
+    assert_eq!(*connections.calls.lock(), vec![(isoplane_sandbox::wasm_sandbox::network::ConnectionOwner::new(context.platform.tenant.clone(), owner).expect("the dispatch establishes the connection owner").with_application_limits(&context.platform.limits), peer)],
         "managed TCP must open exactly one connection through the injected provider with its tenant and instance");
     let mut byte = [0];
     let read = tokio::time::timeout(WAKE_DEADLINE, server.read(&mut byte))
@@ -318,7 +319,7 @@ async fn dropping_a_native_timer_removes_its_host_work_without_entering_managed_
     let context = &reactor.context;
     let futures = &reactor.futures;
     context.begin_slice(1, 1);
-    let mut bindings = CellBindings::new(context.clone());
+    let mut bindings = ServingPlatform::new(context.clone());
     let Response::Handle(timer) = bindings
         .native_io(Request::Timer(DurationNanos(100_000_000)))
         .expect("the host must create a bounded timer")
@@ -398,7 +399,7 @@ in_mono_runtime! {
         );
         assert_eq!(
             context
-                .responses
+                .platform.responses
                 .lock()
                 .get(1)
                 .expect("the DNS handler must produce a response")
@@ -493,13 +494,13 @@ in_mono_runtime! {
                 .runtime()
                 .services
                 .egress
-                .instance_connections(reactor.context.instance),
+                .instance_connections(reactor.context.platform.instance),
             0,
             "cancelled name resolution must retain no connection quota"
         );
         assert_eq!(
             context
-                .responses
+                .platform.responses
                 .lock()
                 .get(1)
                 .expect("the cancellation handler must respond")
@@ -526,6 +527,7 @@ fn managed_network_refusal(runtime: GuestRuntime, path: &str, expected: &[u8]) {
         "a forbidden managed listener must return a SocketException instead of trapping: {outcome:?}; logs: {:?}", context.logs());
     assert_eq!(
         context
+            .platform
             .responses
             .lock()
             .get(1)
@@ -544,7 +546,7 @@ fn managed_network_refusal(runtime: GuestRuntime, path: &str, expected: &[u8]) {
             .runtime()
             .services
             .egress
-            .instance_connections(reactor.context.instance),
+            .instance_connections(reactor.context.platform.instance),
         0,
         "a refused listener must acquire no host connection quota"
     );
@@ -596,7 +598,7 @@ in_mono_runtime! {
             "the connection refusal must reach the restored managed continuation: {outcome:?}; logs: {:?}", context.logs());
         assert_eq!(
             context
-                .responses
+                .platform.responses
                 .lock()
                 .get(1)
                 .expect("the connection fixture must report its error")
@@ -614,7 +616,7 @@ in_mono_runtime! {
                 .runtime()
                 .services
                 .egress
-                .instance_connections(reactor.context.instance),
+                .instance_connections(reactor.context.platform.instance),
             0,
             "a refused connection must release its reserved quota"
         );
@@ -728,6 +730,7 @@ async fn assert_stream_failure(
     );
     assert_eq!(
         context
+            .platform
             .responses
             .lock()
             .get(1)
@@ -746,7 +749,7 @@ async fn assert_stream_failure(
             .runtime()
             .services
             .egress
-            .instance_connections(reactor.context.instance)
+            .instance_connections(reactor.context.platform.instance)
             != 0
         {
             tokio::task::yield_now().await;
@@ -759,7 +762,7 @@ async fn assert_stream_failure(
             .runtime()
             .services
             .egress
-            .instance_connections(reactor.context.instance),
+            .instance_connections(reactor.context.platform.instance),
         0,
         "a terminal stream operation must release its connection quota"
     );
@@ -816,6 +819,7 @@ async fn managed_dns_error(
     );
     assert_eq!(
         context
+            .platform
             .responses
             .lock()
             .get(1)
@@ -838,7 +842,7 @@ async fn managed_dns_error(
             .runtime()
             .services
             .egress
-            .instance_connections(reactor.context.instance),
+            .instance_connections(reactor.context.platform.instance),
         0,
         "a failed or denied DNS answer must acquire no outbound connection"
     );
@@ -924,7 +928,7 @@ async fn a_native_tcp_policy_refusal_counts_once_without_starting_owned_work() {
         owner,
         isoplane_harness::Network::with_resolver(Box::new(NoDns)),
     );
-    let mut bindings = CellBindings::new(reactor.context.clone());
+    let mut bindings = ServingPlatform::new(reactor.context.clone());
     let Response::Handle(network) = bindings
         .native_io(Request::Network)
         .expect("the instance network must exist")
@@ -1007,7 +1011,7 @@ async fn dropping_a_socket_cancels_its_pending_connection_provider_and_releases_
     let owner = InstanceId::alloc();
     let reactor = Reactor::with_network(owner, policy);
     reactor.context.begin_slice(1, 1);
-    let mut bindings = CellBindings::new(reactor.context.clone());
+    let mut bindings = ServingPlatform::new(reactor.context.clone());
     let (network, socket) = {
         let mut handle = |request| match bindings
             .native_io(request)
@@ -1055,7 +1059,7 @@ async fn dropping_a_socket_cancels_its_pending_connection_provider_and_releases_
             .runtime()
             .services
             .egress
-            .instance_connections(reactor.context.instance),
+            .instance_connections(reactor.context.platform.instance),
         0,
         "cancelling a pending connect must release its connection permit"
     );
@@ -1089,8 +1093,8 @@ async fn connects_beyond_the_instances_pending_limit_wait_instead_of_failing() {
     let owner = InstanceId::alloc();
     let reactor = Reactor::with_network(owner, policy);
     reactor.context.begin_slice(1, 1);
-    let mut bindings = CellBindings::new(reactor.context.clone());
-    let handle = |bindings: &mut CellBindings, request| match bindings
+    let mut bindings = ServingPlatform::new(reactor.context.clone());
+    let handle = |bindings: &mut ServingPlatform, request| match bindings
         .native_io(request)
         .expect("the owned native resource must allocate")
     {
@@ -1131,7 +1135,7 @@ async fn connects_beyond_the_instances_pending_limit_wait_instead_of_failing() {
         pending_limit,
         "only attempts in progress hold open permits; queued ones hold none"
     );
-    let drop_socket = |bindings: &mut CellBindings, handle| {
+    let drop_socket = |bindings: &mut ServingPlatform, handle| {
         bindings
             .native_io(Request::Drop {
                 handle,
@@ -1152,7 +1156,7 @@ async fn connects_beyond_the_instances_pending_limit_wait_instead_of_failing() {
             .runtime()
             .services
             .egress
-            .instance_connections(reactor.context.instance)
+            .instance_connections(reactor.context.platform.instance)
             != open
         {
             tokio::task::yield_now().await;
@@ -1173,7 +1177,7 @@ async fn connects_beyond_the_instances_pending_limit_wait_instead_of_failing() {
 
 /// One instance's native sockets, driven through the host binding as a guest drives them.
 struct NativeSockets {
-    bindings: CellBindings,
+    bindings: ServingPlatform,
     network: isoplane_contracts::guest::native_io::ResourceHandle,
 }
 
@@ -1182,7 +1186,7 @@ impl NativeSockets {
         use isoplane_contracts::guest::native_io::{Request, Response};
         use isoplane_sandbox::wasm_sandbox::PlatformServices;
         reactor.context.begin_slice(1, 1);
-        let mut bindings = CellBindings::new(reactor.context.clone());
+        let mut bindings = ServingPlatform::new(reactor.context.clone());
         let Ok(Response::Handle(network)) = bindings.native_io(Request::Network) else {
             panic!("the instance network must exist")
         };
@@ -1256,6 +1260,7 @@ async fn an_instance_at_its_open_connection_limit_is_refused_and_another_instanc
     );
     Arc::get_mut(&mut reactor.context)
         .expect("unshared context")
+        .platform
         .limits
         .instance_open_connections = limit;
     let egress = reactor.runtime().services.egress.clone();
@@ -1301,6 +1306,7 @@ async fn an_instance_at_its_open_connection_limit_is_refused_and_another_instanc
     let mut sibling_reactor = reactor.sibling(sibling);
     Arc::get_mut(&mut sibling_reactor.context)
         .expect("unshared sibling")
+        .platform
         .limits
         .instance_open_connections = limit;
     let mut other = NativeSockets::new(&sibling_reactor);
@@ -1359,7 +1365,7 @@ async fn a_failed_connection_retains_readable_and_configurable_socket_options() 
             .with_connections(Arc::new(RefusedConnections)),
     );
     reactor.context.begin_dispatch(1, 1);
-    let mut bindings = CellBindings::new(reactor.context.clone());
+    let mut bindings = ServingPlatform::new(reactor.context.clone());
     let (network, socket) = {
         let mut handle = |request| match bindings
             .native_io(request)

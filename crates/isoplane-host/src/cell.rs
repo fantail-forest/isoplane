@@ -11,7 +11,6 @@ use isoplane_contracts::guest::status::{PollStatus, TrapCode};
 use isoplane_sandbox::wasm_sandbox::{Completion, SliceBudget, SliceReport};
 
 pub use crate::bindings::Services;
-use crate::bindings::Tenancy;
 use crate::bindings::{CellRuntime, InstanceCtx, WakeSink};
 use crate::breaker::{BreakerConfig, BreakerKey, HangBreaker};
 use crate::disposition::{decide, evict, warm, DispatchEnd};
@@ -22,6 +21,7 @@ use crate::metrics::{Metrics, MetricsSnapshot};
 use crate::pool::{AcquireSource, Activator, InstancePool};
 use crate::sharded_map::ShardedMap;
 use crate::slot::{LifecycleTier, Slot, TransitionError};
+use isoplane_sandbox::wasm_sandbox::platform::ApplicationPolicy;
 use isoplane_sandbox::wasm_sandbox::{
     store::{EnterError, GuestCall, SlicePermit},
     WasmSandbox,
@@ -318,3 +318,5 @@ impl Drop for Cell {
         }
     }
 }
+
+pub use registry::SettingsBindingError;

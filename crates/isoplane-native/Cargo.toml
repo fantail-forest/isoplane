@@ -11,6 +11,7 @@ description = "Native platform support for managed Isoplane development tools"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+isoplane-providers.workspace = true
 isoplane-cache.workspace = true
 isoplane-contracts = { workspace = true, features = ["host"] }
 serde_json.workspace = true

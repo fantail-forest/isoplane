@@ -2,7 +2,6 @@
 use anyhow::{ensure, Context, Result};
 
 use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord, HttpRequest};
-use isoplane_host::bindings::{CellBindings, InstanceCtx, Tenancy};
 use isoplane_host::{InstanceId, Revision};
 use isoplane_sandbox::wasm_sandbox::image::format::PreparedIdentity;
 use isoplane_sandbox::wasm_sandbox::{
@@ -12,6 +11,10 @@ use isoplane_sandbox::wasm_sandbox::{
 use std::path::Path;
 use std::sync::{Arc, Barrier};
 use std::time::Instant;
+use {
+    isoplane_host::bindings::InstanceCtx, isoplane_host::bindings::ServingPlatform,
+    isoplane_sandbox::wasm_sandbox::platform::ApplicationPolicy,
+};
 
 fn initialization_budget() -> SliceBudget {
     SliceBudget {
@@ -30,9 +33,9 @@ fn request_budget() -> SliceBudget {
 }
 
 fn bindings(id: usize) -> Box<dyn PlatformServices> {
-    CellBindings::boxed(Arc::new(InstanceCtx::new(
+    ServingPlatform::boxed(Arc::new(InstanceCtx::new(
         InstanceId(id as u64),
-        Tenancy {
+        ApplicationPolicy {
             module: Revision::new(format!("unique-{id}"), "v1"),
             tenant: "mapping-experiment".into(),
             limits: isoplane_contracts::config::Limits::default(),

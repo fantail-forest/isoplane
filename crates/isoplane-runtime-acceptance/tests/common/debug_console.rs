@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use isoplane_harness::logging::GuestLogs;
-use isoplane_host::bindings::CellBindings;
+use isoplane_host::bindings::ServingPlatform;
 use isoplane_host::Activator;
 use tokio::net::TcpListener;
 
@@ -19,7 +19,7 @@ async fn a_debug_runtimes_native_console_writes_arrive_whole_without_their_line_
     let _stop = StopOnDrop(activator.clone());
     let reactor = debug_reactor(endpoint);
     let mut instance = activator
-        .activate(Box::new(CellBindings::new(reactor.context.clone())))
+        .activate(Box::new(ServingPlatform::new(reactor.context.clone())))
         .unwrap();
     let guest = tokio::task::spawn_blocking(move || {
         let (record, budget) = first_dispatch("/native-console");

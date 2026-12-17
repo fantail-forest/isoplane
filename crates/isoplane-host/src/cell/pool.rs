@@ -148,7 +148,9 @@ impl Cell {
                 let state = slot
                     .as_ref()
                     .and_then(|slot| slot.ctx.dispatch(dispatch.dispatch_id));
-                let stream = state.as_ref().and_then(|state| state.streams.take_reply());
+                let stream = state
+                    .as_ref()
+                    .and_then(|state| state.scope.streams.take_reply());
                 let _response = stream.as_ref().map(|stream| stream.clone().settlement());
                 let _completion = owner.settlement();
                 if let Some(stream) = stream {

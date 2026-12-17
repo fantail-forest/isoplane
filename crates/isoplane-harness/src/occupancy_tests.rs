@@ -20,7 +20,7 @@ fn ready(reactor: &Reactor) {
     let future = reactor
         .futures
         .alloc(
-            reactor.context.instance,
+            reactor.context.platform.instance,
             reactor.context.dispatch_id(),
             "sleep",
             isoplane_contracts::config::Limits::default().pending_futures_per_dispatch,

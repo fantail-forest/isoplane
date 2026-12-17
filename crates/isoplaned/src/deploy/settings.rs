@@ -23,7 +23,7 @@ impl Deployer {
         directory: &std::path::Path,
         tenant: &str,
         receipt: &PreparedReceipt,
-        configuration: &isoplane_host::bindings::RuntimeConfiguration,
+        configuration: &isoplane_providers::application_secret_source::GuestSettings,
         allowed_destinations: Vec<std::net::SocketAddr>,
     ) -> anyhow::Result<String> {
         anyhow::ensure!(
@@ -84,7 +84,7 @@ impl Deployer {
             "prepared settings do not belong to this owner and artifact"
         );
         Ok(RuntimeSettings {
-            configuration: isoplane_host::bindings::RuntimeConfiguration::from_json(
+            configuration: isoplane_providers::application_secret_source::GuestSettings::from_json(
                 &snapshot.configuration,
             )?,
             allowed_destinations: snapshot.allowed_destinations,

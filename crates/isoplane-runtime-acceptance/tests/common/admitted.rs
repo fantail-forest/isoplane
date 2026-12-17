@@ -67,7 +67,7 @@ pub async fn released(reactor: &Reactor) {
             .runtime()
             .services
             .egress
-            .instance_connections(reactor.context.instance)
+            .instance_connections(reactor.context.platform.instance)
             != 0
         {
             tokio::task::yield_now().await;

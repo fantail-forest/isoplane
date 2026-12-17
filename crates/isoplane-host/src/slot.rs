@@ -154,7 +154,7 @@ impl Slot {
 
     /// Uses the last empty-stack reading; admitted work may still grow memory.
     pub(crate) fn has_memory_for_join(&self) -> bool {
-        (self.store.memory_len() as u64) < self.ctx.limits.instance_memory_max
+        (self.store.memory_len() as u64) < self.ctx.platform.limits.instance_memory_max
     }
 
     /// Retires the instance; true if it was not already retiring.
@@ -243,7 +243,7 @@ mod tests {
 
     fn pollable(slot: &Slot) -> isoplane_contracts::guest::native_io::ResourceHandle {
         use isoplane_sandbox::wasm_sandbox::PlatformServices;
-        let mut bindings = crate::bindings::CellBindings::new(slot.ctx.clone());
+        let mut bindings = crate::bindings::ServingPlatform::new(slot.ctx.clone());
         match bindings
             .native_io(isoplane_contracts::guest::native_io::Request::Timer(
                 isoplane_contracts::guest::native_io::DurationNanos(0),
@@ -260,7 +260,7 @@ mod tests {
         handle: isoplane_contracts::guest::native_io::ResourceHandle,
     ) {
         use isoplane_sandbox::wasm_sandbox::PlatformServices;
-        let mut bindings = crate::bindings::CellBindings::new(slot.ctx.clone());
+        let mut bindings = crate::bindings::ServingPlatform::new(slot.ctx.clone());
         assert!(
             matches!(bindings.native_io(isoplane_contracts::guest::native_io::Request::Ready(handle)),
             Err(isoplane_contracts::guest::native_io::Error::InvalidHandle(received)) if received == handle),

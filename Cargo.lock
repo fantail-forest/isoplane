@@ -1542,6 +1542,7 @@ dependencies = [
  "isoplane-fixtures",
  "isoplane-harness",
  "isoplane-host",
+ "isoplane-providers",
  "isoplane-sandbox",
  "isoplane-test-support",
  "libc",
@@ -1627,6 +1628,7 @@ dependencies = [
  "isoplane-local",
  "isoplane-native",
  "isoplane-prepare",
+ "isoplane-providers",
  "isoplane-sandbox",
  "isoplane-test-support",
  "libc",
@@ -1690,6 +1692,7 @@ version = "0.1.0"
 dependencies = [
  "http",
  "isoplane-contracts",
+ "serde_json",
  "thiserror 2.0.20",
 ]
 
@@ -1746,6 +1749,7 @@ dependencies = [
  "isoplane-cache",
  "isoplane-contracts",
  "isoplane-fixtures",
+ "isoplane-providers",
  "isoplane-sandbox",
  "isoplane-test-support",
  "libc",

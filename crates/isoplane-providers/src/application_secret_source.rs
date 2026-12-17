@@ -5,11 +5,11 @@ use isoplane_contracts::guest::imports::MAX_RUNTIME_CONFIGURATION_BYTES;
 
 /// Validated UTF-8 JSON configuration. Values may be captured in prepared artifacts.
 #[derive(Clone)]
-pub struct RuntimeConfiguration(Arc<[u8]>);
+pub struct GuestSettings(Arc<[u8]>);
 
-/// Invalid configuration or an attempt to configure another module owner.
+/// Invalid guest configuration. Values are never included in errors.
 #[derive(Debug, thiserror::Error)]
-pub enum RuntimeConfigurationError {
+pub enum InvalidSettings {
     /// The supplied blob exceeds the host allocation limit.
     #[error(
         "runtime configuration is {actual_bytes} bytes; limit is {MAX_RUNTIME_CONFIGURATION_BYTES}"
@@ -18,24 +18,18 @@ pub enum RuntimeConfigurationError {
     /// Configuration must be a JSON object whose values are strings.
     #[error("runtime configuration must be a JSON object of string values")]
     InvalidJson,
-    /// Configuration can only be attached to a registered module.
-    #[error("runtime configuration module is not registered")]
-    UnknownModule,
-    /// The caller's tenant does not own the registered module.
-    #[error("runtime configuration tenant does not own the registered module")]
-    WrongTenant,
 }
 
-impl RuntimeConfiguration {
+impl GuestSettings {
     /// Validates a bounded JSON object of string keys and string values.
-    pub fn from_json(bytes: &[u8]) -> Result<Self, RuntimeConfigurationError> {
+    pub fn from_json(bytes: &[u8]) -> Result<Self, InvalidSettings> {
         if bytes.len() > MAX_RUNTIME_CONFIGURATION_BYTES {
-            return Err(RuntimeConfigurationError::TooLarge {
+            return Err(InvalidSettings::TooLarge {
                 actual_bytes: bytes.len(),
             });
         }
         serde_json::from_slice::<BTreeMap<String, String>>(bytes)
-            .map_err(|_| RuntimeConfigurationError::InvalidJson)?;
+            .map_err(|_| InvalidSettings::InvalidJson)?;
         Ok(Self(Arc::from(bytes)))
     }
 
@@ -44,14 +38,14 @@ impl RuntimeConfiguration {
         writer.write_all(&self.0)
     }
 
-    pub(super) fn fill(&self, out: &mut [u8]) -> i64 {
+    pub fn fill(&self, out: &mut [u8]) -> i64 {
         let copied = out.len().min(self.0.len());
         out[..copied].copy_from_slice(&self.0[..copied]);
         self.0.len() as i64
     }
 }
 
-impl Default for RuntimeConfiguration {
+impl Default for GuestSettings {
     fn default() -> Self {
         Self(Arc::from(&b"{}"[..]))
     }
@@ -71,8 +65,8 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    RuntimeConfiguration::from_json(invalid),
-                    Err(RuntimeConfigurationError::InvalidJson)
+                    GuestSettings::from_json(invalid),
+                    Err(InvalidSettings::InvalidJson)
                 ),
                 "non-string maps must be refused without echoing values"
             );
@@ -80,15 +74,15 @@ mod tests {
         let oversized = vec![b' '; MAX_RUNTIME_CONFIGURATION_BYTES + 1];
         assert!(
             matches!(
-                RuntimeConfiguration::from_json(&oversized),
-                Err(RuntimeConfigurationError::TooLarge { .. })
+                GuestSettings::from_json(&oversized),
+                Err(InvalidSettings::TooLarge { .. })
             ),
             "configuration allocation must be bounded before parsing"
         );
         let mut maximum = b"{}".to_vec();
         maximum.resize(MAX_RUNTIME_CONFIGURATION_BYTES, b' ');
         assert!(
-            RuntimeConfiguration::from_json(&maximum).is_ok(),
+            GuestSettings::from_json(&maximum).is_ok(),
             "the documented maximum must be accepted"
         );
     }
@@ -96,7 +90,7 @@ mod tests {
     #[test]
     fn configuration_returns_full_length_for_probes_and_partial_copies() {
         let bytes = br#"{"ConnectionStrings:Db":"secret"}"#;
-        let config = RuntimeConfiguration::from_json(bytes).expect("valid configuration");
+        let config = GuestSettings::from_json(bytes).expect("valid configuration");
         assert_eq!(
             config.fill(&mut []),
             bytes.len() as i64,

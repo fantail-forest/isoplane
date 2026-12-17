@@ -5,15 +5,17 @@ use bytes::Bytes;
 use hyper::body::Frame;
 
 use isoplane_contracts::guest::result::{FetchResponse, FutureError, ResultRecord};
-use isoplane_host::bindings::{
-    CellBindings, CellRuntime, InstanceCtx, Services, Tenancy, WakeSink,
-};
 use isoplane_host::futures::FutureTable;
 use isoplane_host::meters::Meters;
 use isoplane_host::metrics::Metrics;
 use isoplane_host::{InstanceId, Revision};
 use isoplane_sandbox::wasm_sandbox::{GuestImport, PlatformServices};
 use tokio::sync::{mpsc, oneshot, Notify};
+use {
+    isoplane_host::bindings::CellRuntime, isoplane_host::bindings::InstanceCtx,
+    isoplane_host::bindings::Services, isoplane_host::bindings::ServingPlatform,
+    isoplane_host::bindings::WakeSink, isoplane_sandbox::wasm_sandbox::platform::ApplicationPolicy,
+};
 use {
     isoplane_sandbox::wasm_sandbox::network::DenyReason,
     isoplane_sandbox::wasm_sandbox::network::DestinationPolicy,
@@ -131,7 +133,7 @@ impl WakeSink for Wake {
 
 pub struct Rig {
     pub ctx: Arc<InstanceCtx>,
-    pub bindings: CellBindings,
+    pub bindings: ServingPlatform,
     pub runtime: Arc<CellRuntime>,
     wake: Arc<Wake>,
 }
@@ -147,7 +149,7 @@ impl Rig {
         });
         let ctx = Arc::new(InstanceCtx::new(
             instance,
-            Tenancy {
+            ApplicationPolicy {
                 module: Revision::new("http-owner", "v1"),
                 tenant: tenant.into(),
                 limits: isoplane_contracts::config::Limits::default(),
@@ -158,7 +160,7 @@ impl Rig {
         ));
         ctx.begin_dispatch(0, 1);
         Self {
-            bindings: CellBindings::new(ctx.clone()),
+            bindings: ServingPlatform::new(ctx.clone()),
             ctx,
             runtime,
             wake,
@@ -190,7 +192,7 @@ impl Rig {
 
     pub async fn result<T: serde::de::DeserializeOwned>(&self, id: u64) -> Result<T, FutureError> {
         loop {
-            if let Some(ready) = self.runtime.futures.take_ready(self.ctx.instance) {
+            if let Some(ready) = self.runtime.futures.take_ready(self.ctx.platform.instance) {
                 assert_eq!(
                     ready.future, id,
                     "the host must deliver the requested operation's result"

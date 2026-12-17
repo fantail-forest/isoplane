@@ -2,8 +2,11 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use isoplane_host::bindings::{RuntimeConfiguration, RuntimeConfigurationError};
 use serde::{Deserialize, Serialize};
+use {
+    isoplane_providers::application_secret_source::GuestSettings,
+    isoplane_providers::application_secret_source::InvalidSettings,
+};
 
 /// Local configuration source and endpoint exceptions for one established application owner.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -39,7 +42,7 @@ pub enum SettingsError {
         /// Established application name.
         application: String,
         /// A bounded error which never echoes input JSON.
-        source: RuntimeConfigurationError,
+        source: InvalidSettings,
     },
 }
 
@@ -71,7 +74,7 @@ pub struct SettingsOwner<'a> {
 #[derive(Clone, Default)]
 pub struct RuntimeSettings {
     /// Guest-visible configuration; treat its bytes as secret-bearing.
-    pub configuration: RuntimeConfiguration,
+    pub configuration: GuestSettings,
     /// Exact additional destinations bound to this selection.
     pub allowed_destinations: Vec<SocketAddr>,
 }
@@ -120,15 +123,13 @@ impl RuntimeSettingsSource for LocalFiles {
                     path,
                     isoplane_contracts::guest::imports::MAX_RUNTIME_CONFIGURATION_BYTES + 1,
                 )?;
-                RuntimeConfiguration::from_json(&bytes).map_err(|source| {
-                    SettingsError::Configuration {
-                        tenant: owner.tenant.to_owned(),
-                        application: owner.application.to_owned(),
-                        source,
-                    }
+                GuestSettings::from_json(&bytes).map_err(|source| SettingsError::Configuration {
+                    tenant: owner.tenant.to_owned(),
+                    application: owner.application.to_owned(),
+                    source,
                 })?
             }
-            None => RuntimeConfiguration::default(),
+            None => GuestSettings::default(),
         };
         Ok(RuntimeSettings {
             configuration,
@@ -216,7 +217,7 @@ mod tests {
         assert!(matches!(
             source.settings(owner()),
             Err(SettingsError::Configuration {
-                source: RuntimeConfigurationError::TooLarge { .. },
+                source: InvalidSettings::TooLarge { .. },
                 ..
             })
         ));

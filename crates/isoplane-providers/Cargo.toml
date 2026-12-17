@@ -8,6 +8,7 @@ license.workspace = true
 description = "Capabilities for looking up application revisions and their inputs"
 
 [dependencies]
+serde_json.workspace = true
 isoplane-contracts = { workspace = true, features = ["host"] }
 thiserror.workspace = true
 http.workspace = true

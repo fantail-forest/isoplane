@@ -31,7 +31,7 @@ pub struct PreparationContext<'a> {
     /// Application outbound policy and host resource limits used during initialization.
     pub network: isoplane_prepare::InitializationNetwork,
     /// Owner-selected settings bound to this preparation.
-    pub runtime_configuration: isoplane_host::bindings::RuntimeConfiguration,
+    pub runtime_configuration: isoplane_providers::application_secret_source::GuestSettings,
     /// Engine configuration and decoder used by the consuming cells.
     pub engine: &'a isoplane_sandbox::wasm_sandbox::WasmSandbox,
     /// Controlled local preparation compiler selected by host composition.

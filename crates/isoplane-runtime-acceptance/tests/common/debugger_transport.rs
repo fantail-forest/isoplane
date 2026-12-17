@@ -7,7 +7,7 @@ use std::time::Duration;
 use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord, HttpRequest};
 use isoplane_contracts::guest::native_io::{ByteCount, Error, Request, Response};
 use isoplane_harness::{Network, Reactor};
-use isoplane_host::bindings::CellBindings;
+use isoplane_host::bindings::ServingPlatform;
 use isoplane_host::debug::DebugActivator;
 use isoplane_host::{Activator, InstanceId, Revision};
 use isoplane_sandbox::wasm_sandbox::{
@@ -27,7 +27,7 @@ enum Fragment {
 }
 
 struct FragmentedReads {
-    inner: CellBindings,
+    inner: ServingPlatform,
     fragment: Fragment,
     received_bytes: usize,
     injected: Arc<AtomicBool>,
@@ -227,7 +227,7 @@ async fn partial_debugger_headers_and_delayed_payloads_preserve_packet_boundarie
         let reactor = debug_reactor(endpoint);
         let injected = Arc::new(AtomicBool::new(false));
         let bindings = FragmentedReads {
-            inner: CellBindings::new(reactor.context.clone()),
+            inner: ServingPlatform::new(reactor.context.clone()),
             fragment,
             received_bytes: 0,
             injected: injected.clone(),

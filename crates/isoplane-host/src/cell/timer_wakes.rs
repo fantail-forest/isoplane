@@ -33,7 +33,7 @@ impl Cell {
             || self.rt.futures.pending_total(slot.id) > 0
             || self.rt.futures.has_background_ready(slot.id);
         #[cfg(feature = "rust-guests")]
-        let has_host_work = has_host_work || slot.ctx.has_outbound_http();
+        let has_host_work = has_host_work || slot.ctx.platform.has_outbound_http();
         let timers = slot.ctx.idle_timers().or_else(|| {
             has_host_work.then_some(IdleTimers {
                 earliest_deadline: None,

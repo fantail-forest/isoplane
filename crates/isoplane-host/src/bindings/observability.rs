@@ -1,66 +1,20 @@
-use std::sync::atomic::Ordering;
-
-use super::CellBindings;
-
-/// The tracing target of the record each guest log line becomes.
-pub const GUEST_LOG_TARGET: &str = module_path!();
-
-impl CellBindings {
-    /// Log occupancy is already on the dispatch's meter; the byte cap bounds
-    /// volume.
-    pub(super) fn log_emit(&self, payload: &[u8], scalars: [u64; 3]) -> i64 {
-        let Ok(level @ 0..=4) = u8::try_from(scalars[0]) else {
-            self.ctx
-                .latch_trap(isoplane_contracts::guest::status::TrapCode::Protocol);
-            return 0;
-        };
-        let n = u32::try_from(payload.len()).unwrap_or(u32::MAX);
-        let previous = self
-            .ctx
-            .current()
-            .log_bytes
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
-                Some(used.saturating_add(n))
-            })
-            .expect("the update closure always returns Some");
-        if previous
-            .checked_add(n)
-            .is_none_or(|used| used > self.ctx.guest_resources.log_bytes_per_dispatch)
-        {
-            return 0;
-        }
-        let fields = String::from_utf8_lossy(payload).to_string();
-        tracing::info!(
-            target: GUEST_LOG_TARGET,
-            tenant = %self.ctx.tenant,
-            app = %self.ctx.module.app,
-            version = %self.ctx.module.version,
-            at_ms = self.ctx.slice_clock_ms(),
-            module = %self.ctx.module,
-            instance = %self.ctx.instance,
-            dispatch = self.ctx.dispatch_id(),
-            level,
-            %fields,
-            "guest log"
-        );
-
-        0
-    }
-}
-
+use super::ServingPlatform;
+use isoplane_sandbox::wasm_sandbox::platform::GUEST_LOG_TARGET;
 #[cfg(test)]
 mod tests {
     use super::super::tests::call;
     use super::*;
-    use crate::bindings::{InstanceCtx, Tenancy};
     use crate::test_events::Events;
     use isoplane_sandbox::wasm_sandbox::PlatformServices;
     use std::sync::Arc;
+    use {
+        crate::bindings::InstanceCtx, isoplane_sandbox::wasm_sandbox::platform::ApplicationPolicy,
+    };
 
     fn ctx(events: &Events) -> Arc<InstanceCtx> {
         Arc::new(InstanceCtx::new(
             crate::InstanceId::alloc(),
-            Tenancy {
+            ApplicationPolicy {
                 module: crate::Revision::new(events.app(), "v1"),
                 tenant: "t".into(),
                 limits: Default::default(),
@@ -92,11 +46,8 @@ mod tests {
                     ..Default::default()
                 },
             );
-        context
-            .current()
-            .log_bytes
-            .store(u32::MAX - 1, Ordering::Relaxed);
-        let mut bindings = CellBindings::new(context.clone());
+        context.current().scope.set_log_usage(u32::MAX - 1);
+        let mut bindings = ServingPlatform::new(context.clone());
         bindings.call_sync(call("log_emit", b"a", [2, 0, 0]));
         bindings.call_sync(call("log_emit", b"b", [2, 0, 0]));
         assert_eq!(
@@ -120,7 +71,7 @@ mod tests {
                     },
                 );
             context.begin_dispatch(1, 1);
-            let mut bindings = CellBindings::new(context.clone());
+            let mut bindings = ServingPlatform::new(context.clone());
             bindings.call_sync(call("log_emit", b"abc", [2, 0, 0]));
             bindings.call_sync(call("log_emit", b"d", [2, 0, 0]));
             assert_eq!(
@@ -137,7 +88,7 @@ mod tests {
             let events = Events::new("guest-log");
             let context = ctx(&events);
             context.begin_dispatch(1, 1);
-            let mut bindings = CellBindings::new(context.clone());
+            let mut bindings = ServingPlatform::new(context.clone());
             bindings.call_sync(call("log_emit", b"invalid severity", [level, 0, 0]));
             assert_eq!(
                 context.take_trap(),
@@ -156,10 +107,10 @@ mod tests {
         let events = Events::new("guest-log");
         let context = ctx(&events);
         context.begin_dispatch(1, 1);
-        let mut bindings = CellBindings::new(context.clone());
+        let mut bindings = ServingPlatform::new(context.clone());
         bindings.call_sync(call(
             "log_emit",
-            &vec![b'x'; context.guest_resources.log_bytes_per_dispatch as usize],
+            &vec![b'x'; context.platform.guest_resources.log_bytes_per_dispatch as usize],
             [2, 0, 0],
         ));
         bindings.call_sync(call("log_emit", b"one byte over", [2, 0, 0]));
@@ -168,10 +119,7 @@ mod tests {
             1,
             "the exact log-byte boundary is accepted and subsequent bytes are refused"
         );
-        context
-            .current()
-            .log_bytes
-            .store(u32::MAX, Ordering::Relaxed);
+        context.current().scope.set_log_usage(u32::MAX);
         bindings.call_sync(call("log_emit", b"cannot wrap", [2, 0, 0]));
         assert_eq!(
             logs(&events).len(),
@@ -192,7 +140,7 @@ mod tests {
         let events = Events::new("guest-log");
         let c = ctx(&events);
         c.begin_dispatch(10, 1);
-        let mut b = CellBindings::new(c.clone());
+        let mut b = ServingPlatform::new(c.clone());
         b.call_sync(call("log_emit", b"{\"msg\":\"hello\"}", [2, 0, 0]));
         assert_eq!(logs(&events).len(), 1, "the line is emitted");
         assert_eq!(logs(&events)[0]["level"], 2, "with its level");

@@ -270,7 +270,7 @@ fn unsupported(message: &'static str) -> SliceReport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CellBindings, InstanceId};
+    use crate::{InstanceId, ServingPlatform};
 
     use isoplane_contracts::guest::invocation::{DispatchKind, HttpRequest};
 
@@ -324,7 +324,7 @@ mod tests {
         ));
         ctx.begin_dispatch(1, 1);
         activator
-            .activate(CellBindings::boxed(ctx))
+            .activate(ServingPlatform::boxed(ctx))
             .expect("the raw fixture must activate")
     }
 
@@ -504,7 +504,7 @@ mod tests {
             isoplane_contracts::config::Limits::default(),
         ));
         let bindings = DebugBindings(
-            Box::new(crate::bindings::CellBindings::new(context)),
+            Box::new(crate::bindings::ServingPlatform::new(context)),
             Arc::new(AtomicBool::new(false)),
         );
         assert_eq!(

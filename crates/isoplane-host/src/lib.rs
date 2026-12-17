@@ -41,7 +41,7 @@ pub mod slot;
 mod test_events;
 pub mod threads;
 pub use activator::{EngineActivator, ReloadedTemplateDiffers, TemplateReload};
-pub use bindings::{CellBindings, InstanceCtx};
+pub use bindings::{InstanceCtx, ServingPlatform};
 pub use breaker::HangBreaker;
 pub use cell::{Cell, CellConfig, DispatchResult, Services, Target};
 pub use disposition::Disposition;

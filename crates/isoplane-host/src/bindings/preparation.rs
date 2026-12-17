@@ -185,7 +185,7 @@ mod tests {
     use isoplane_sandbox::wasm_sandbox::PlatformServices;
     use tokio::io::AsyncReadExt;
 
-    use crate::bindings::CellBindings;
+    use crate::bindings::ServingPlatform;
 
     fn preparation(policy: OutboundConnections) -> PreparationIo {
         PreparationIo::new(
@@ -222,7 +222,7 @@ mod tests {
 
     /// The bindings of an instance a cell has just activated, which is where a
     /// template's captured resources are restored.
-    fn activated(native_handles: usize) -> (CellBindings, Arc<FutureTable>) {
+    fn activated(native_handles: usize) -> (ServingPlatform, Arc<FutureTable>) {
         let futures = Arc::new(FutureTable::new(1024));
         let mut context = crate::fakes::instance_ctx(
             InstanceId(2),
@@ -244,10 +244,10 @@ mod tests {
                 ..Default::default()
             },
         );
-        (CellBindings::new(Arc::new(context)), futures)
+        (ServingPlatform::new(Arc::new(context)), futures)
     }
 
-    fn instance_handle(bindings: &mut CellBindings, request: Request) -> ResourceHandle {
+    fn instance_handle(bindings: &mut ServingPlatform, request: Request) -> ResourceHandle {
         match bindings.native_io(request).unwrap() {
             Response::Handle(handle) => handle,
             other => panic!("native resource allocation returned {other:?}"),
@@ -258,7 +258,10 @@ mod tests {
     /// refused. A table that holds anything refuses to be restored, so this
     /// succeeds only when the refusal installed nothing.
     #[track_caller]
-    fn assert_refusal_installed_nothing(instance: &mut CellBindings, baseline: &PreparedResources) {
+    fn assert_refusal_installed_nothing(
+        instance: &mut ServingPlatform,
+        baseline: &PreparedResources,
+    ) {
         instance
             .restore_prepared_resources(baseline)
             .expect("a refused restoration must leave no partially installed resources");

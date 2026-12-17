@@ -31,7 +31,7 @@ impl Prepared {
     pub fn build(
         project: &Project,
         wasm: &[u8],
-        configuration: &isoplane_host::bindings::RuntimeConfiguration,
+        configuration: &isoplane_providers::application_secret_source::GuestSettings,
         baselines: &Baselines,
     ) -> Result<Self, super::Error> {
         if project.application_files.files().is_empty() {
@@ -43,7 +43,7 @@ impl Prepared {
     fn prepare(
         project: &Project,
         wasm: &[u8],
-        configuration: &isoplane_host::bindings::RuntimeConfiguration,
+        configuration: &isoplane_providers::application_secret_source::GuestSettings,
         baselines: &Baselines,
     ) -> anyhow::Result<Self> {
         let mut settings = Vec::new();
@@ -300,7 +300,7 @@ impl LocalApp {
     /// Registers ordinary prepared code with local state.
     pub async fn start(
         prepared: Prepared,
-        configuration: isoplane_host::bindings::RuntimeConfiguration,
+        configuration: isoplane_providers::application_secret_source::GuestSettings,
     ) -> Result<Arc<Self>, super::Error> {
         Self::start_with(prepared, configuration)
             .await
@@ -309,7 +309,7 @@ impl LocalApp {
 
     async fn start_with(
         prepared: Prepared,
-        configuration: isoplane_host::bindings::RuntimeConfiguration,
+        configuration: isoplane_providers::application_secret_source::GuestSettings,
     ) -> anyhow::Result<Arc<Self>> {
         let network = isoplane_sandbox::wasm_sandbox::network::NetworkLimits::default();
         let limits = isoplane_sandbox::wasm_sandbox::network::ConnectionLimits::new(
@@ -415,8 +415,11 @@ mod storage_tests {
 
     #[test]
     fn shared_runtime_growth_obeys_local_application_limits_above_the_default() {
-        use isoplane_host::bindings::{CellBindings, InstanceCtx, Tenancy};
         use isoplane_sandbox::wasm_sandbox::{Completion, SliceBudget, StoreBackend, WasmSandbox};
+        use {
+            isoplane_host::bindings::InstanceCtx, isoplane_host::bindings::ServingPlatform,
+            isoplane_sandbox::wasm_sandbox::platform::ApplicationPolicy,
+        };
 
         for manifest in [
             r#"{"name":"app"}"#,
@@ -455,7 +458,7 @@ mod storage_tests {
             let template = engine.load_template(&wasm).unwrap();
             let mut context = InstanceCtx::new(
                 isoplane_host::InstanceId(1),
-                Tenancy {
+                ApplicationPolicy {
                     module: Revision::new("app", "test"),
                     tenant: "test".into(),
                     limits: project.manifest.effective_limits(),
@@ -464,9 +467,9 @@ mod storage_tests {
                 Arc::default(),
                 None,
             );
-            context.limits = project.manifest.effective_limits();
+            context.platform.limits = project.manifest.effective_limits();
             let mut instance = engine
-                .activate(&template, CellBindings::boxed(Arc::new(context)))
+                .activate(&template, ServingPlatform::boxed(Arc::new(context)))
                 .unwrap();
             let outcome = instance.run_initialize(SliceBudget::default());
             assert_eq!(outcome.completion, Completion::Done, "{outcome:?}");

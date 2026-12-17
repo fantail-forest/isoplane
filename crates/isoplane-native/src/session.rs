@@ -405,7 +405,7 @@ impl Session {
 
 struct PendingApp {
     prepared: Prepared,
-    configuration: isoplane_host::bindings::RuntimeConfiguration,
+    configuration: isoplane_providers::application_secret_source::GuestSettings,
 }
 
 impl PendingApp {
@@ -421,7 +421,7 @@ async fn prepare(
     baselines: &Baselines,
 ) -> anyhow::Result<PendingApp> {
     let baselines = baselines.clone();
-    let configuration = isoplane_host::bindings::RuntimeConfiguration::from_json(
+    let configuration = isoplane_providers::application_secret_source::GuestSettings::from_json(
         &serde_json::to_vec(&options.configuration)?,
     )?;
     let preparation_configuration = configuration.clone();

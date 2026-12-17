@@ -132,9 +132,10 @@ async fn a_real_guests_deployment_settings_are_consumed_at_preinit_not_at_runtim
     let wasm = std::fs::read(path).expect("the guest fixture is built");
     let manifest: isoplane_contracts::config::AppManifest =
         toml::from_str("name = 'quotes'").expect("valid manifest");
-    let settings =
-        isoplane_host::bindings::RuntimeConfiguration::from_json(br#"{"REGION":"nz-akl"}"#)
-            .expect("valid settings");
+    let settings = isoplane_providers::application_secret_source::GuestSettings::from_json(
+        br#"{"REGION":"nz-akl"}"#,
+    )
+    .expect("valid settings");
     let node = Node::build(cfg).expect("a real node must assemble");
     let rec = node
         .deploy_locally_with_settings("quotes", "v1", "acme", manifest, &wasm, settings)

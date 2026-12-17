@@ -17,15 +17,17 @@ use isoplane_sandbox::wasm_sandbox::{
     TemplateImage, UnsharedStore, WasmSandbox,
 };
 
-use isoplane_host::bindings::{
-    CellBindings, CellRuntime, InstanceCtx, Services, Tenancy, WakeSink,
-};
 use isoplane_host::futures::{FutureTable, Ready};
 use isoplane_host::meters::Meters;
 use isoplane_host::metrics::Metrics;
 use isoplane_host::{InstanceId, Revision};
 use isoplane_sandbox::wasm_sandbox::network::OutboundConnections;
 use isoplane_sandbox::wasm_sandbox::streams::handles::Response;
+use {
+    isoplane_host::bindings::CellRuntime, isoplane_host::bindings::InstanceCtx,
+    isoplane_host::bindings::Services, isoplane_host::bindings::ServingPlatform,
+    isoplane_host::bindings::WakeSink, isoplane_sandbox::wasm_sandbox::platform::ApplicationPolicy,
+};
 
 /// How long a test waits on the reactor, a peer or a resolver before it is a hung test.
 pub const WAKE_DEADLINE: Duration = Duration::from_secs(60);
@@ -192,6 +194,7 @@ impl Reactor {
     /// The body of the `index`th response the guest created (1-based).
     pub fn response_body(&self, index: u32) -> Vec<u8> {
         self.context
+            .platform
             .responses
             .lock()
             .get(index)
@@ -208,7 +211,7 @@ impl Reactor {
 fn context(owner: InstanceId, runtime: Arc<CellRuntime>) -> Arc<InstanceCtx> {
     Arc::new(InstanceCtx::new(
         owner,
-        Tenancy {
+        ApplicationPolicy {
             module: Revision::new("returned-guest", "v1"),
             tenant: "returned-guest-test".into(),
             limits: isoplane_contracts::config::Limits {
@@ -417,8 +420,8 @@ impl ReturnedGuest {
                 dispatch_id,
                 kind: DispatchKind::Http(request),
                 cancel_future: 0,
-                occupancy_budget_ms: self.context.limits.occupancy_ms_per_dispatch,
-                pending_futures_limit: self.context.limits.pending_futures_per_dispatch,
+                occupancy_budget_ms: self.context.platform.limits.occupancy_ms_per_dispatch,
+                pending_futures_limit: self.context.platform.limits.pending_futures_per_dispatch,
                 now_ms,
             },
             self.dispatch_budget,
@@ -431,7 +434,11 @@ impl ReturnedGuest {
     async fn await_completion(&self, reactor: &Reactor) -> Ready {
         tokio::time::timeout(
             WAKE_DEADLINE,
-            next_completion(&reactor.futures, self.context.instance, &reactor.wake.0),
+            next_completion(
+                &reactor.futures,
+                self.context.platform.instance,
+                &reactor.wake.0,
+            ),
         )
         .await
         .unwrap_or_else(|_| {
@@ -515,7 +522,7 @@ impl ReturnedGuest {
                 .spawn(|| {
                     let mut instance = self
                         .engine
-                        .activate(&self.template, CellBindings::boxed(self.context.clone()))
+                        .activate(&self.template, ServingPlatform::boxed(self.context.clone()))
                         .expect("the guest must activate on another worker");
                     instance
                         .restore_mutable_state(saved.image())
@@ -640,6 +647,7 @@ impl ReturnedGuest {
             );
         };
         self.context
+            .platform
             .responses
             .lock()
             .take(response)
@@ -658,7 +666,7 @@ impl ReturnedGuest {
     fn activate(&mut self) -> UnsharedStore {
         let mut instance = self
             .engine
-            .activate(&self.template, CellBindings::boxed(self.context.clone()))
+            .activate(&self.template, ServingPlatform::boxed(self.context.clone()))
             .expect("the guest must activate");
         if let Some((image, memory)) = self.snapshot.take() {
             instance
@@ -679,7 +687,7 @@ impl ReturnedGuest {
                 .spawn(|| {
                     let mut instance = self
                         .engine
-                        .activate(&self.template, CellBindings::boxed(self.context.clone()))
+                        .activate(&self.template, ServingPlatform::boxed(self.context.clone()))
                         .expect("the guest must activate on another worker");
                     instance
                         .restore_mutable_state(&image)
@@ -729,7 +737,7 @@ fn capture(
 
 fn budget(context: &InstanceCtx) -> SliceBudget {
     SliceBudget {
-        occupancy_ms: context.limits.occupancy_ms_per_dispatch,
+        occupancy_ms: context.platform.limits.occupancy_ms_per_dispatch,
         slice_wall_ms_cap: isoplane_host::CellConfig::default().slice_wall_ms_cap,
         spent_ns: 0,
     }

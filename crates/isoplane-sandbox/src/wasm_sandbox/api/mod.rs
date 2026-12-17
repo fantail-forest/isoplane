@@ -10,8 +10,8 @@ pub struct GuestImport<'a> {
     pub scalars: [u64; 3],
 }
 
-/// Implemented by `isoplane-host`. Every capability the platform offers arrives
-/// here or does not exist.
+/// The guest-facing adapter installed on a store. Serving and initialization
+/// provide distinct implementations and capability sets.
 pub trait PlatformServices: Send + 'static {
     /// Restore template resource identities before guest code runs, preserving already-owned
     /// resources when rebinding the same template after Store destruction.
@@ -248,3 +248,6 @@ mod context;
 pub use context::{OperationContext, ResourceOwner};
 
 pub use operation::{Operation, OperationValue, ReadReservation, ResultDelivery};
+
+mod execution;
+pub use execution::{ExecutionControl, InvocationControl};

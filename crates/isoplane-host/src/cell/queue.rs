@@ -438,14 +438,14 @@ impl WorkQueue {
         }
         let waiting = tracing::info_span!(
             "wake_queue",
-            tenant = %slot.ctx.tenant,
-            app = %slot.ctx.module.app,
-            version = %slot.ctx.module.version,
+            tenant = %slot.ctx.platform.tenant,
+            app = %slot.ctx.platform.module.app,
+            version = %slot.ctx.platform.module.version,
             instance = %slot.id,
             dispatch_id = slot.ctx.dispatch_id(),
         );
         state
-            .queue_for(&slot.ctx.module.app)
+            .queue_for(&slot.ctx.platform.module.app)
             .wakes
             .push_back(QueuedWake {
                 reservation,

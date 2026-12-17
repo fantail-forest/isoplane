@@ -18,14 +18,17 @@ fn rig(cfg: CellConfig) -> Rig {
 
 #[test]
 fn runtime_configuration_requires_the_registered_module_owner() {
-    use isoplane_host::bindings::{RuntimeConfiguration, RuntimeConfigurationError};
+    use {
+        isoplane_host::cell::SettingsBindingError,
+        isoplane_providers::application_secret_source::GuestSettings,
+    };
     let rig = rig(isoplane_harness::fakes::cell_config("configuration"));
     let module = Revision::new("app", "v1");
     assert!(
         matches!(
             rig.cell
-                .set_runtime_configuration("acme", &module, RuntimeConfiguration::default()),
-            Err(RuntimeConfigurationError::UnknownModule)
+                .set_runtime_configuration("acme", &module, GuestSettings::default()),
+            Err(SettingsBindingError::UnknownModule)
         ),
         "configuration must not create an unregistered module"
     );
@@ -39,14 +42,14 @@ fn runtime_configuration_requires_the_registered_module_owner() {
     assert!(
         matches!(
             rig.cell
-                .set_runtime_configuration("another", &module, RuntimeConfiguration::default()),
-            Err(RuntimeConfigurationError::WrongTenant)
+                .set_runtime_configuration("another", &module, GuestSettings::default()),
+            Err(SettingsBindingError::WrongTenant)
         ),
         "a tenant cannot configure another tenant's module"
     );
     assert!(
         rig.cell
-            .set_runtime_configuration("acme", &module, RuntimeConfiguration::default())
+            .set_runtime_configuration("acme", &module, GuestSettings::default())
             .is_ok(),
         "the registered owner can set its configuration"
     );

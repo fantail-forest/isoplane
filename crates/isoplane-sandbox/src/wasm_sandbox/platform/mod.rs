@@ -48,15 +48,11 @@ impl StoreState {
 /// at the return pointer the guest passed.
 /// During grace the bindings behind [`StoreState::native_io`] decide which
 /// native I/O requests a cancelled dispatch may still make.
-pub(crate) struct PlatformAbstractionLayer;
-
-impl PlatformAbstractionLayer {
-    pub(crate) fn install(linker: &mut wasmtime::Linker<StoreState>) -> anyhow::Result<()> {
-        for def in PAL_IMPORTS {
-            define(linker, def)?;
-        }
-        Ok(())
+pub(crate) fn install(linker: &mut wasmtime::Linker<StoreState>) -> anyhow::Result<()> {
+    for def in PAL_IMPORTS {
+        define(linker, def)?;
     }
+    Ok(())
 }
 
 fn define(linker: &mut wasmtime::Linker<StoreState>, def: &'static PalDef) -> anyhow::Result<()> {
@@ -102,3 +98,11 @@ fn define(linker: &mut wasmtime::Linker<StoreState>, def: &'static PalDef) -> an
 
 /// Exact fills from a process-local, periodically reseeded generator.
 pub mod entropy;
+
+mod state;
+pub use state::{ApplicationPolicy, DispatchScope, InstancePlatform};
+#[cfg(feature = "rust-guests")]
+mod traces;
+
+mod serving;
+pub use serving::{PlatformAbstractionLayer, GUEST_LOG_TARGET};

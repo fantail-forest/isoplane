@@ -90,7 +90,7 @@ pub(crate) trait LocalDeployment {
         tenant: &str,
         manifest: AppManifest,
         guest: impl Into<Guest>,
-        settings: isoplane_host::bindings::RuntimeConfiguration,
+        settings: isoplane_providers::application_secret_source::GuestSettings,
     ) -> anyhow::Result<Deployed>;
 }
 
@@ -137,7 +137,7 @@ impl LocalDeployment for Node {
         tenant: &str,
         mut manifest: AppManifest,
         guest: impl Into<Guest>,
-        settings: isoplane_host::bindings::RuntimeConfiguration,
+        settings: isoplane_providers::application_secret_source::GuestSettings,
     ) -> anyhow::Result<Deployed> {
         let guest = guest.into();
         let provider = provider(&self.cfg);

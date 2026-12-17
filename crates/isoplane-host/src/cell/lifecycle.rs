@@ -194,6 +194,7 @@ impl Cell {
         dispatch.set_cancel_future(job.rec.cancel_future);
         if let isoplane_contracts::guest::invocation::DispatchKind::Http(_) = &job.rec.kind {
             dispatch
+                .scope
                 .streams
                 .attach_upload(job.upload.clone().unwrap_or_else(|| {
                     isoplane_sandbox::wasm_sandbox::streams::UploadReader::new(None, false)
@@ -201,7 +202,7 @@ impl Cell {
         }
 
         if let Some(stream) = &job.stream {
-            dispatch.streams.attach_reply(stream.clone());
+            dispatch.scope.streams.attach_reply(stream.clone());
             let cell = Arc::downgrade(self);
             let owner = Arc::downgrade(slot);
             let cancelled = Arc::downgrade(&dispatch);
@@ -244,7 +245,7 @@ impl Cell {
                     let _settlement = slot
                         .ctx
                         .dispatch(did)
-                        .and_then(|dispatch| dispatch.streams.take_reply())
+                        .and_then(|dispatch| dispatch.scope.streams.take_reply())
                         .map(|stream| stream.settlement());
                     slot.ctx.end_dispatch(did);
                     self.rt.futures.end_dispatch(slot.id, did);
@@ -482,8 +483,8 @@ impl Cell {
         let closed_response = slot
             .ctx
             .dispatch(did)
-            .filter(|dispatch| dispatch.streams.reply().is_some())
-            .and_then(|_| slot.ctx.responses.lock().finished_stream(did));
+            .filter(|dispatch| dispatch.scope.streams.reply().is_some())
+            .and_then(|_| slot.ctx.platform.responses.lock().finished_stream(did));
         let completion = if slice_completion == Completion::Cancelled
             && !slot
                 .ctx
@@ -545,8 +546,8 @@ impl Cell {
                 let streams = slot
                     .ctx
                     .dispatch(did)
-                    .is_some_and(|dispatch| dispatch.streams.reply().is_some());
-                let mut responses = slot.ctx.responses.lock();
+                    .is_some_and(|dispatch| dispatch.scope.streams.reply().is_some());
+                let mut responses = slot.ctx.platform.responses.lock();
                 let streaming_open = response_handle
                     .and_then(|h| responses.get(h))
                     .is_some_and(|r| r.head.streaming && !r.finished);
@@ -683,7 +684,7 @@ impl Cell {
         entry: &ModuleEntry,
         memory_bytes: usize,
     ) {
-        let limit = slot.ctx.limits.instance_memory_max;
+        let limit = slot.ctx.platform.limits.instance_memory_max;
         if memory_bytes as u64 <= limit || !slot.retire() {
             return;
         }
@@ -761,7 +762,7 @@ impl Cell {
         let stream = slot
             .ctx
             .dispatch(did)
-            .and_then(|dispatch| dispatch.streams.reply());
+            .and_then(|dispatch| dispatch.scope.streams.reply());
         if let Some(stream) = stream {
             if stream.has_started() {
                 if let Some(error) = &result.trap {
@@ -803,7 +804,7 @@ impl Cell {
         let Some(dispatch) = slot.ctx.dispatch(did) else {
             return false;
         };
-        let Some(stream) = dispatch.streams.reply() else {
+        let Some(stream) = dispatch.scope.streams.reply() else {
             return false;
         };
         let failure = stream.failure();
@@ -1052,7 +1053,7 @@ impl Cell {
         let _settlement = slot
             .ctx
             .dispatch(did)
-            .and_then(|dispatch| dispatch.streams.take_reply())
+            .and_then(|dispatch| dispatch.scope.streams.take_reply())
             .map(|stream| stream.settlement());
         let RemovedDispatch {
             dispatch: req,

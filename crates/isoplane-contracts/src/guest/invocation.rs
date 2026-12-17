@@ -62,3 +62,10 @@ impl DispatchKind {
         }
     }
 }
+
+/// Never a valid future id: returned when allocation is refused, so a guest
+/// that ignores the failure gets no wake rather than someone else's.
+pub const INVALID_FUTURE: u64 = 0;
+
+/// The execution identity for instance work, independent of every request.
+pub const INSTANCE_WORK: u64 = u64::MAX;

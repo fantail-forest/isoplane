@@ -268,7 +268,7 @@ impl InstancePool {
         }
         let id = InstanceId::alloc();
         let ctx = make_ctx(id)?;
-        let activate = || self.activate(crate::bindings::CellBindings::boxed(ctx.clone()));
+        let activate = || self.activate(crate::bindings::ServingPlatform::boxed(ctx.clone()));
         let inst = match activate() {
             Err(error)
                 if error.is::<isoplane_sandbox::wasm_sandbox::PoolConcurrencyLimitError>()

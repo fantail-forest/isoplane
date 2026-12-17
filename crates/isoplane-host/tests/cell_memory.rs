@@ -157,7 +157,7 @@ fn a_template_larger_than_the_application_budget_is_refused_at_activation() {
             engine
                 .activate(
                     &template,
-                    Box::new(isoplane_host::bindings::CellBindings::new(context))
+                    Box::new(isoplane_host::bindings::ServingPlatform::new(context))
                 )
                 .is_err(),
             "an oversized template cannot bypass the application's memory budget during activation"

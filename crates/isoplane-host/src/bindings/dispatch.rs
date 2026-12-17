@@ -1,19 +1,15 @@
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use super::cancellation::Cancellation;
 
-pub(crate) struct DispatchState {
+pub struct DispatchState {
     id: u64,
-    /// Bounds log volume independently of its occupied-worker cost.
-    pub(super) log_bytes: AtomicU32,
-    #[cfg(feature = "rust-guests")]
-    pub(super) trace_dropped: AtomicU64,
+    pub(crate) scope: isoplane_sandbox::wasm_sandbox::platform::DispatchScope,
     cancellation: Cancellation,
     /// The dispatch's implicit cancellation future; the host cancels by
     /// completing it, never by entering the instance.
     cancel_future: AtomicU64,
-    pub(crate) streams: isoplane_sandbox::wasm_sandbox::streams::RequestStreams,
     pub(crate) reactor_attribution: crate::reactor_accounting::Attribution,
 }
 
@@ -21,12 +17,9 @@ impl DispatchState {
     pub(super) fn new(id: u64) -> Arc<Self> {
         Arc::new(Self {
             id,
-            log_bytes: AtomicU32::new(0),
-            #[cfg(feature = "rust-guests")]
-            trace_dropped: AtomicU64::new(0),
+            scope: isoplane_sandbox::wasm_sandbox::platform::DispatchScope::new(id),
             cancellation: Cancellation::default(),
             cancel_future: AtomicU64::new(0),
-            streams: isoplane_sandbox::wasm_sandbox::streams::RequestStreams::new(id),
             reactor_attribution: crate::reactor_accounting::Attribution::default(),
         })
     }
@@ -66,7 +59,7 @@ impl DispatchState {
 
     /// Releases the incoming request body.
     pub(super) fn close(&self) {
-        self.streams.close_upload();
+        self.scope.streams.close_upload();
     }
 }
 

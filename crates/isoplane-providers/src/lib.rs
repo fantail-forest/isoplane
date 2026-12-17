@@ -2,3 +2,5 @@
 #![forbid(unsafe_code)]
 
 pub mod application_metadata_source;
+
+pub mod application_secret_source;

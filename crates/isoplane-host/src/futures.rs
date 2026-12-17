@@ -8,12 +8,7 @@ use isoplane_contracts::guest::result::{FutureError, ResultRecord};
 
 use crate::InstanceId;
 
-/// Never a valid future id: returned when allocation is refused, so a guest
-/// that ignores the failure gets no wake rather than someone else's.
-pub const INVALID_FUTURE: u64 = 0;
-
-/// The execution identity for instance work, independent of every request.
-pub const INSTANCE_WORK: u64 = u64::MAX;
+pub use isoplane_contracts::guest::invocation::{INSTANCE_WORK, INVALID_FUTURE};
 
 use isoplane_sandbox::wasm_sandbox::api::{
     CompletionStatus, OperationCompletion, OperationError, OperationGeneration, OperationId,

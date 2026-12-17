@@ -2,57 +2,34 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use isoplane_contracts::config::Limits;
 use isoplane_contracts::guest::status::TrapCode;
 use parking_lot::Mutex;
 
 use super::dispatch::DispatchState;
 use super::CellRuntime;
 use crate::meters::Meters;
-use crate::{InstanceId, Revision};
-use isoplane_sandbox::wasm_sandbox::streams::handles::ReplyHandles;
+use crate::InstanceId;
 
 /// How many dispatches an instance has begun: a later dispatch has a greater
 /// generation.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DispatchGeneration(pub(super) u64);
 
-/// The instance owner, module and resolved resource bounds.
-#[derive(Debug, Clone)]
-pub struct Tenancy {
-    pub module: Revision,
-    pub tenant: String,
-    pub limits: Limits,
-    pub allowlist: Option<Vec<String>>,
-}
-
-use isoplane_sandbox::wasm_sandbox::resources::{
-    GuestResourceLimits, GuestResourceTable, IdleTimers, ResourceCount, ResourceLimits,
+use isoplane_sandbox::wasm_sandbox::{
+    platform::{ApplicationPolicy, InstancePlatform},
+    resources::{GuestResourceLimits, IdleTimers},
 };
 
-/// The per-instance half of the vtable's state, shared between the slot and
-/// the [`CellBindings`] moved into the engine at activation, so the cell can
-/// freeze the clock, read the trap latch and collect the response for an
-/// instance whose bindings it no longer owns.
+/// Execution's active scopes and accounting for one physical instance.
 pub struct InstanceCtx {
     pub(crate) background: Arc<crate::background::Background>,
     pub(crate) admission: Mutex<Option<crate::admission::InstanceReservation>>,
-    pub instance: InstanceId,
-    pub module: Revision,
-    pub tenant: String,
-    pub limits: Limits,
+    pub platform: InstancePlatform,
     pub(crate) requests_per_instance: std::num::NonZeroU16,
-    pub(super) guest_resources: GuestResourceLimits,
-    pub allowlist: Option<Vec<String>>,
-    /// Exact peers an operator lets this application reach where the node's policy refuses.
-    pub endpoint_exceptions: Arc<[std::net::SocketAddr]>,
-    pub(crate) configuration: Arc<parking_lot::RwLock<super::RuntimeConfiguration>>,
     pub meters: Arc<Meters>,
     /// `None` in tests that exercise the slot machinery without a cell.
     pub rt: Option<Arc<CellRuntime>>,
 
-    /// The frozen slice clock, written once per slice by the cell.
-    pub(super) clock_ms: AtomicU64,
     /// The dispatches in progress on this instance.
     dispatches: Mutex<HashMap<u64, Arc<DispatchState>>>,
     /// The dispatch the current or most recent slice runs.
@@ -62,45 +39,28 @@ pub struct InstanceCtx {
     /// Native work retains the instance allowance between scheduled background slices.
     pub(super) background_io: Arc<DispatchState>,
 
-    /// A trap the vtable owes the guest but cannot raise from an import call
-    /// that returns an `i64`; the cell converts it after the slice returns.
-    pub(super) trap_latch: Mutex<Option<TrapCode>>,
     dispatch_generation: AtomicU64,
-    pub responses: Mutex<ReplyHandles>,
-    #[cfg(feature = "rust-guests")]
-    pub(super) http: Arc<isoplane_sandbox::wasm_sandbox::outbound_http::ResponseBodies>,
-    #[cfg(feature = "rust-guests")]
-    pub(super) spans: Mutex<super::trace_spans::TraceSpans>,
-    pub(super) native_io: Mutex<GuestResourceTable>,
 }
 
 impl InstanceCtx {
     pub(crate) fn report_background(&self) {
         let connections = self.rt.as_ref().map_or(0, |rt| {
-            rt.services.egress.instance_connections(self.instance)
+            rt.services
+                .egress
+                .instance_connections(self.platform.instance)
         });
         self.background
-            .report(&self.tenant, &self.module, connections);
+            .report(&self.platform.tenant, &self.platform.module, connections);
     }
 
     pub(crate) fn configure_resources(&mut self, limits: GuestResourceLimits) {
-        self.guest_resources = limits;
-        self.responses = Mutex::new(ReplyHandles::new(
-            limits.response_handles,
-            self.limits.instance_memory_max,
-        ));
-        self.native_io = Mutex::new(GuestResourceTable::new(
-            self.instance,
-            ResourceLimits {
-                handles: ResourceCount(limits.native_handles),
-            },
-        ));
+        self.platform.configure_resources(limits);
     }
 
     /// Uses the slice start for native timer readiness and latches cancellation
     /// before guest entry. Socket and DNS readiness can change asynchronously.
     pub(crate) fn begin_guest_slice(&self, now: tokio::time::Instant) {
-        self.native_io.lock().begin_slice(now);
+        self.platform.native_io.lock().begin_slice(now);
         self.current().cancellation().begin_slice();
     }
 
@@ -110,25 +70,13 @@ impl InstanceCtx {
         self.current().take_undelivered_cancellation()
     }
 
-    /// When the guest's current slice began, if one has.
-    #[cfg(feature = "rust-guests")]
-    pub(crate) fn slice_start(&self) -> Option<tokio::time::Instant> {
-        self.native_io.lock().slice_start()
-    }
-
     /// The timers an idle instance is woken for, when its template opted in.
     pub(crate) fn idle_timers(&self) -> Option<IdleTimers> {
-        self.native_io.lock().idle_timers()
+        self.platform.native_io.lock().idle_timers()
     }
 
     pub(crate) fn release_native_resources(&self) {
-        #[cfg(feature = "rust-guests")]
-        {
-            self.http.close();
-            self.spans.lock().clear();
-        }
-        self.native_io.lock().revoke();
-        self.responses.lock().clear();
+        self.platform.revoke();
         for dispatch in self.dispatches.lock().values() {
             dispatch.close();
         }
@@ -138,18 +86,13 @@ impl InstanceCtx {
     /// pending while idle.
     pub(crate) fn release_futures(&self) {
         if let Some(rt) = &self.rt {
-            rt.futures.release_instance(self.instance);
+            rt.futures.release_instance(self.platform.instance);
         }
-    }
-
-    #[cfg(feature = "rust-guests")]
-    pub(crate) fn has_outbound_http(&self) -> bool {
-        self.http.is_active()
     }
 
     pub fn new(
         instance: InstanceId,
-        tenancy: Tenancy,
+        tenancy: ApplicationPolicy,
         meters: Arc<Meters>,
         rt: Option<Arc<CellRuntime>>,
     ) -> Self {
@@ -162,33 +105,15 @@ impl InstanceCtx {
             background_io,
             background,
             admission: Mutex::new(None),
-            instance,
-            module: tenancy.module,
-            tenant: tenancy.tenant,
-            limits: tenancy.limits,
+            platform: InstancePlatform::new(instance, tenancy, GuestResourceLimits::default()),
             requests_per_instance: crate::DEFAULT_REQUESTS_PER_INSTANCE,
-            guest_resources: GuestResourceLimits::default(),
-            allowlist: tenancy.allowlist,
-            configuration: Default::default(),
-            endpoint_exceptions: Arc::new([]),
             meters,
             rt,
-            clock_ms: AtomicU64::new(0),
             dispatches: Mutex::new(HashMap::new()),
             current: Mutex::new(no_dispatch.clone()),
             no_dispatch,
 
-            trap_latch: Mutex::new(None),
             dispatch_generation: AtomicU64::new(0),
-            responses: Mutex::new(ReplyHandles::new(
-                GuestResourceLimits::default().response_handles,
-                tenancy.limits.instance_memory_max,
-            )),
-            #[cfg(feature = "rust-guests")]
-            http: isoplane_sandbox::wasm_sandbox::outbound_http::ResponseBodies::new(),
-            #[cfg(feature = "rust-guests")]
-            spans: Mutex::new(super::trace_spans::TraceSpans::default()),
-            native_io: Mutex::new(GuestResourceTable::new(instance, ResourceLimits::default())),
         }
     }
 
@@ -197,8 +122,7 @@ impl InstanceCtx {
     /// instance, so a host clock stepping backwards is not visible inside the
     /// sandbox.
     pub fn begin_slice(&self, now_ms: u64, dispatch: u64) {
-        let prev = self.clock_ms.load(Ordering::Relaxed);
-        self.clock_ms.store(now_ms.max(prev), Ordering::Relaxed);
+        self.platform.advance(now_ms);
         let state = match dispatch {
             0 => self.no_dispatch.clone(),
             _ => self.dispatch_state(dispatch),
@@ -221,7 +145,7 @@ impl InstanceCtx {
     #[cfg(feature = "test-util")]
     pub fn begin_bodyless_http_slice(&self, now_ms: u64, dispatch: u64) {
         self.begin_slice(now_ms, dispatch);
-        self.current().streams.attach_upload(
+        self.current().scope.streams.attach_upload(
             isoplane_sandbox::wasm_sandbox::streams::UploadReader::new(None, false),
         );
     }
@@ -242,26 +166,13 @@ impl InstanceCtx {
 
     /// Ends a dispatch's state, closing what it held open.
     pub(crate) fn end_dispatch(&self, dispatch: u64) {
-        #[cfg(feature = "rust-guests")]
-        let mut dropped_spans = 0;
-        if let Some(state) = self.dispatches.lock().remove(&dispatch) {
-            #[cfg(feature = "rust-guests")]
-            {
-                dropped_spans = state.trace_dropped.load(Ordering::Relaxed);
-            }
+        let ended = self.dispatches.lock().remove(&dispatch);
+        if let Some(state) = &ended {
             let background: Arc<dyn crate::reactor_accounting::Observer> = self.background.clone();
             state.reactor_attribution.set(Some(&background));
-            state.close();
         }
-        #[cfg(feature = "rust-guests")]
-        {
-            let abandoned_spans = self.spans.lock().end_dispatch(dispatch);
-            if abandoned_spans != 0 || dropped_spans != 0 {
-                tracing::debug!(tenant = %self.tenant, instance = %self.instance, dispatch,
-                    abandoned_spans, dropped_spans, "guest trace resources released");
-            }
-        }
-        self.responses.lock().end_dispatch(dispatch);
+        self.platform
+            .end_dispatch(dispatch, ended.as_ref().map(|state| &state.scope));
         let mut current = self.current.lock();
         if current.id() == dispatch {
             *current = self.no_dispatch.clone();
@@ -293,7 +204,7 @@ impl InstanceCtx {
     }
 
     pub fn slice_clock_ms(&self) -> u64 {
-        self.clock_ms.load(Ordering::Relaxed)
+        self.platform.slice_clock_ms()
     }
     /// The dispatch the current slice runs; 0 outside any dispatch.
     pub fn dispatch_id(&self) -> u64 {
@@ -305,31 +216,22 @@ impl InstanceCtx {
     /// those handles rather than fanning out on a request's behalf.
     pub fn pending_futures_limit(&self, dispatch: u64) -> u32 {
         if dispatch == crate::futures::INSTANCE_WORK {
-            self.guest_resources.native_handles.min(u32::MAX as usize) as u32
+            self.platform
+                .guest_resources
+                .native_handles
+                .min(u32::MAX as usize) as u32
         } else {
-            self.limits.pending_futures_per_dispatch
+            self.platform.limits.pending_futures_per_dispatch
         }
     }
 
     pub fn take_trap(&self) -> Option<TrapCode> {
-        self.trap_latch.lock().take()
+        self.platform.take_trap()
     }
-    /// Without consuming it: the cell decides whether a call ends the
-    /// instance while it still holds the guard, and `take_trap` comes later.
     pub fn has_trap(&self) -> bool {
-        self.trap_latch.lock().is_some()
+        self.platform.has_trap()
     }
     pub fn latch_trap(&self, code: TrapCode) {
-        let mut g = self.trap_latch.lock();
-        if g.is_none() {
-            *g = Some(code);
-        }
-    }
-}
-
-#[cfg(feature = "rust-guests")]
-impl Drop for InstanceCtx {
-    fn drop(&mut self) {
-        self.http.close();
+        self.platform.latch_trap(code)
     }
 }

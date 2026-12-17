@@ -3,9 +3,9 @@ mod common;
 
 use isoplane_contracts::guest::invocation::HttpRequest;
 use isoplane_host::activator::EngineActivator;
-use isoplane_host::bindings::RuntimeConfiguration;
 use isoplane_host::cell::{Cell, Target};
 use isoplane_host::Revision;
+use isoplane_providers::application_secret_source::GuestSettings;
 use isoplane_sandbox::wasm_sandbox::{GuestFile, GuestFileSystem, WasmSandbox};
 use std::sync::Arc;
 use std::time::Duration;
@@ -46,8 +46,7 @@ fn activation_cell(settings: &[u8]) -> (Arc<Cell>, Revision) {
         &module,
         // The guest is not pre-initialized here, so its initializer runs before
         // the first dispatch and reads `probe`.
-        RuntimeConfiguration::from_json(settings)
-            .expect("the activation fixture settings must be valid"),
+        GuestSettings::from_json(settings).expect("the activation fixture settings must be valid"),
     )
     .expect("the activation fixture must receive its settings");
 

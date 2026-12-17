@@ -2,7 +2,7 @@ use isoplane_contracts::guest::native_io::{
     AddressFamily, Error, Request, ResourceHandle, Response,
 };
 use isoplane_harness::Reactor;
-use isoplane_host::bindings::CellBindings;
+use isoplane_host::bindings::ServingPlatform;
 use isoplane_sandbox::wasm_sandbox::PlatformServices;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -43,7 +43,7 @@ impl ConnectionFactory for Connector {
 
 struct Probe {
     reactor: Reactor,
-    bindings: CellBindings,
+    bindings: ServingPlatform,
     network: ResourceHandle,
     connections: mpsc::UnboundedReceiver<SocketAddr>,
 }
@@ -65,9 +65,10 @@ impl Probe {
         );
         Arc::get_mut(&mut reactor.context)
             .expect("the new reactor context must be unshared")
+            .platform
             .allowlist = Some(vec![allowlist.into()]);
         reactor.context.begin_dispatch(1, 1);
-        let mut bindings = CellBindings::new(reactor.context.clone());
+        let mut bindings = ServingPlatform::new(reactor.context.clone());
         let network = handle(
             bindings
                 .native_io(Request::Network)
@@ -94,7 +95,7 @@ impl Probe {
             while !self
                 .reactor
                 .futures
-                .has_ready(self.reactor.context.instance)
+                .has_ready(self.reactor.context.platform.instance)
             {
                 tokio::task::yield_now().await;
             }

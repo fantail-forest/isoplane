@@ -187,7 +187,7 @@ where
 mod tests {
     use super::build;
     use isoplane_harness::logging::LogCapture;
-    use isoplane_host::bindings::CellBindings;
+    use isoplane_host::bindings::ServingPlatform;
     use isoplane_sandbox::wasm_sandbox::{GuestImport, PlatformServices};
     use std::sync::Arc;
 
@@ -211,7 +211,7 @@ mod tests {
             ));
             context.begin_dispatch(400, 42);
             tracing::dispatcher::with_default(&dispatch, || {
-                let mut bindings = CellBindings::new(context.clone());
+                let mut bindings = ServingPlatform::new(context.clone());
                 bindings.call_sync(GuestImport {
                     import: "log_emit",
                     payload: payload.as_bytes(),
@@ -230,13 +230,13 @@ mod tests {
                 assert_eq!(
                     (&record.tenant, &record.app, &record.version, &record.module),
                     (
-                        &context.tenant,
-                        &context.module.app,
-                        &context.module.version,
-                        &context.module.to_string()
+                        &context.platform.tenant,
+                        &context.platform.module.app,
+                        &context.platform.module.version,
+                        &context.platform.module.to_string()
                     )
                 );
-                assert_eq!(record.instance, context.instance.to_string());
+                assert_eq!(record.instance, context.platform.instance.to_string());
                 assert_eq!((record.dispatch, record.at_ms, record.level), (42, 400, 3));
                 assert_eq!(record.fields, payload, "guest JSON remains untrusted text");
             } else {
@@ -245,9 +245,9 @@ mod tests {
                     "plain output must preserve guest text: {output}"
                 );
                 assert!(
-                    output.contains(&context.tenant)
-                        && output.contains(&context.module.to_string())
-                        && output.contains(&context.instance.to_string()),
+                    output.contains(&context.platform.tenant)
+                        && output.contains(&context.platform.module.to_string())
+                        && output.contains(&context.platform.instance.to_string()),
                     "plain output must attribute the real host owner: {output}"
                 );
             }

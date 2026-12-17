@@ -14,7 +14,7 @@ pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<StoreState>> {
     for def in IMPORTS {
         define(&mut l, def).with_context(|| format!("defining import `{}`", def.name))?;
     }
-    crate::wasm_sandbox::platform::PlatformAbstractionLayer::install(&mut l)
+    crate::wasm_sandbox::platform::install(&mut l)
         .map_err(wasmtime::Error::from_anyhow)
         .context("defining the WASI imports")?;
     Ok(l)
