@@ -208,7 +208,8 @@ pub const IMPORTS: &[ImportDef] = &[
     ImportDef { buf: BufSpec::In(1), managed: true, ..imp!("resp_write", Response, future(&[I32, I32, I32]),
         "appends a streamed chunk to an open response") },
     ImportDef { buf: BufSpec::None, managed: true, ..imp!("resp_finish", Response, Sig { params: &[I32], results: &[] },
-        "ends the response, after which the handle is spent") },
+        "closes the response against further writes; the handle still names it at completion, and a \
+         repeated finish has no effect") },
 
     // ---- the kill-cooperation ABI ------------------------------------------
     // Engine-owned rather than in the bindings vtable: the bit lives in the
