@@ -1,0 +1,278 @@
+//! Static validation takes a command snapshot, with no installation
+//! writes, runtime inventory reads or listener effects.
+mod inputs;
+pub use inputs::*;
+mod inventory;
+pub use inventory::RuntimeInventory;
+pub(crate) use inventory::{InstalledRuntime, RuntimeRead};
+#[cfg(test)]
+pub(crate) use inventory::{IDENTITY, INVENTORY};
+mod profile;
+pub(crate) use profile::initialization_network;
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigurationError {
+    #[error("reading configuration {}: {source}", path.display())]
+    Read {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("invalid configuration near line {line}")]
+    Parse { line: usize },
+    #[error(transparent)]
+    InvalidField(#[from] FieldViolation),
+    #[error("application routing conflict: {0}")]
+    Conflict(String),
+    #[error("invalid runtime inventory: {0}")]
+    InvalidInventory(String),
+}
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum FieldViolation {
+    #[error("invalid application settings: {0}")]
+    Settings(String),
+    #[error("invalid engine configuration: {0}")]
+    InvalidEngine(String),
+    #[error("invalid preparation configuration: {0}")]
+    Preparation(String),
+    #[error("owner must be a nonempty explicit local identity")]
+    Owner,
+    #[error("{configured} configured applications exceed the host limit of {limit}")]
+    ApplicationCapacity { configured: usize, limit: usize },
+    #[error("invalid application routing: {0}")]
+    Routing(String),
+    #[error("response_queue_bytes must be positive")]
+    ZeroResponseQueue,
+    #[error("invalid host settings: {0}")]
+    InvalidHost(String),
+    #[error("invalid [network] connection limits: {0}")]
+    InvalidNetwork(isoplane_sandbox::wasm_sandbox::network::ConnectionLimitsError),
+    #[error("diagnostic connection limit exceeds semaphore capacity")]
+    Diagnostics,
+    #[error("invalid OTLP {0} endpoint. Supply an HTTP(S) endpoint without credentials, a query or a fragment")]
+    Endpoint(&'static str),
+    #[error("invalid platform files: {0}")]
+    PlatformFiles(String),
+    #[error(transparent)]
+    Trust(#[from] crate::trust::TrustError),
+}
+
+/// A loaded, verified trust bundle stays pinned to one immutable input set.
+pub struct ValidatedConfiguration {
+    inputs: Arc<CommandInputs>,
+    profile: isoplane_sandbox::wasm_sandbox::SandboxProfile,
+}
+impl ValidatedConfiguration {
+    pub fn inputs(&self) -> &CommandInputs {
+        &self.inputs
+    }
+    pub(crate) fn shared_inputs(&self) -> Arc<CommandInputs> {
+        self.inputs.clone()
+    }
+    pub(crate) fn profile(&self) -> isoplane_sandbox::wasm_sandbox::SandboxProfile {
+        self.profile.clone()
+    }
+}
+
+pub struct ServerConfiguration;
+
+impl ServerConfiguration {
+    /// Clap resolves flags ahead of environment defaults. Parse them
+    /// here so its diagnostics cannot print rejected credentials.
+    pub fn serving(
+        command: &crate::cli::ServeArgs,
+    ) -> Result<ValidatedConfiguration, ConfigurationError> {
+        fn endpoint(
+            value: &std::ffi::OsStr,
+            kind: &'static str,
+        ) -> Result<crate::observation::OtlpEndpoint, FieldViolation> {
+            value
+                .to_str()
+                .and_then(|text| text.parse().ok())
+                .ok_or(FieldViolation::Endpoint(kind))
+        }
+        let mut inputs = Self::load(&command.config)?;
+        if let Some(value) = &command.otlp_logs_endpoint {
+            inputs.otlp_logs_endpoint = Some(endpoint(value, "logs")?)
+        }
+        if let Some(value) = &command.otlp_traces_endpoint {
+            inputs.otlp_traces_endpoint = Some(endpoint(value, "traces")?)
+        }
+        Self::validate(inputs)
+    }
+    /// Loads local paths relative to the configuration file's directory.
+    pub fn load(path: &Path) -> Result<CommandInputs, ConfigurationError> {
+        let path = path
+            .canonicalize()
+            .map_err(|source| ConfigurationError::Read {
+                path: path.to_owned(),
+                source,
+            })?;
+        let parent = path.parent().ok_or(ConfigurationError::Parse { line: 1 })?;
+        let text = std::fs::read_to_string(&path).map_err(|source| ConfigurationError::Read {
+            path: path.clone(),
+            source,
+        })?;
+        let mut config = CommandInputs::from_toml(&text)?;
+        if config.data_dir.is_relative() {
+            config.data_dir = parent.join(&config.data_dir);
+        }
+        {
+            for entry in &mut config.application_settings {
+                if let Some(file) = &mut entry.configuration_file {
+                    if file.is_relative() {
+                        *file = parent.join(&*file);
+                    }
+                }
+            }
+            if let Some(preparation) = &mut config.preparation {
+                if let Some(directory) = &mut preparation.runtimes {
+                    if directory.is_relative() {
+                        *directory = parent.join(&*directory);
+                    }
+                }
+            }
+        }
+        if let Some(bundle) = &mut config.trust.bundle {
+            if bundle.is_relative() {
+                *bundle = parent.join(&*bundle);
+            }
+        }
+        Ok(config)
+    }
+
+    pub fn validate(inputs: CommandInputs) -> Result<ValidatedConfiguration, ConfigurationError> {
+        Self::limits(&inputs)?;
+        Self::applications(&inputs.apps, inputs.engine.memory_limit_mib << 20)?;
+        if !inputs.apps.is_empty()
+            && inputs
+                .preparation
+                .as_ref()
+                .and_then(|preparation| preparation.runtimes.as_deref())
+                .is_none_or(|directory| directory.as_os_str().is_empty())
+        {
+            return Err(FieldViolation::Preparation(
+                "configured applications require preparation.runtimes to name the installed SDK runtime directory".into(),
+            ).into());
+        }
+
+        let trust =
+            crate::trust::GuestTrustStore::load(&inputs.trust).map_err(FieldViolation::Trust)?;
+        let profile = profile::sandbox(&inputs, &trust)
+            .map_err(|error| FieldViolation::PlatformFiles(error.to_string()))?;
+        Ok(ValidatedConfiguration {
+            inputs: Arc::new(inputs),
+            profile,
+        })
+    }
+
+    pub fn inventory(
+        config: &ValidatedConfiguration,
+    ) -> Result<Option<RuntimeInventory>, ConfigurationError> {
+        config
+            .inputs
+            .preparation
+            .as_ref()
+            .and_then(|p| p.runtimes.as_deref())
+            .map(RuntimeInventory::load)
+            .transpose()
+    }
+
+    fn limits(config: &CommandInputs) -> Result<(), FieldViolation> {
+        if config.owner.trim().is_empty() {
+            return Err(FieldViolation::Owner);
+        }
+        if config.apps.len() > config.max_applications {
+            return Err(FieldViolation::ApplicationCapacity {
+                configured: config.apps.len(),
+                limit: config.max_applications,
+            });
+        }
+        config.engine.validate()?;
+        {
+            isoplane_local::settings::validate(&config.application_settings)
+                .map_err(|e| FieldViolation::Settings(e.to_string()))?;
+            for settings in &config.application_settings {
+                if !config
+                    .apps
+                    .iter()
+                    .any(|app| app.manifest.name == settings.application)
+                {
+                    return Err(FieldViolation::Settings(format!(
+                        "settings for `{}` must belong to a configured application and host owner",
+                        settings.application
+                    )));
+                }
+            }
+            config
+                .host
+                .validate()
+                .map_err(|e| FieldViolation::InvalidHost(e.to_string()))?;
+            config.connection_limits()?;
+            if let Some(preparation) = &config.preparation {
+                preparation
+                    .validate()
+                    .map_err(|e| FieldViolation::Preparation(e.to_string()))?;
+            }
+        }
+        if config.response_queue_bytes == 0 {
+            return Err(FieldViolation::ZeroResponseQueue);
+        }
+
+        if config.admin.limits.max_connections.get() > tokio::sync::Semaphore::MAX_PERMITS {
+            return Err(FieldViolation::Diagnostics);
+        }
+        Ok(())
+    }
+
+    /// Also check a live candidate against the original process limits,
+    /// without reopening files or requiring the new app in the startup set.
+    pub(crate) fn applications(
+        apps: &[ApplicationPolicy],
+        memory_ceiling: u64,
+    ) -> Result<(), ConfigurationError> {
+        let mut hosts = std::collections::HashMap::new();
+        let mut names = BTreeSet::new();
+        for app in apps {
+            if !names.insert(&app.manifest.name) {
+                return Err(ConfigurationError::Conflict(format!(
+                    "duplicate app name {}",
+                    app.manifest.name
+                )));
+            }
+            if app.manifest.name.trim().is_empty() || app.hosts.is_empty() {
+                return Err(FieldViolation::Routing(
+                    "each application needs a name and at least one host".into(),
+                )
+                .into());
+            }
+            for host in &app.hosts {
+                let normalized = isoplane_local::catalog::configured_host(host)
+                    .map_err(|error| FieldViolation::Routing(error.to_string()))?;
+                if let Some(previous) = hosts.insert(normalized, &app.manifest.name) {
+                    return Err(ConfigurationError::Conflict(format!(
+                        "host `{host}` is repeated by `{previous}` and `{}`",
+                        app.manifest.name
+                    )));
+                }
+            }
+            if app.manifest.memory_max_bytes() > memory_ceiling {
+                return Err(FieldViolation::InvalidEngine(format!(
+                    "application `{}` exceeds engine memory_limit_mib",
+                    app.manifest.name
+                ))
+                .into());
+            }
+        }
+
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

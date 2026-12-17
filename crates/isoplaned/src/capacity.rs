@@ -19,7 +19,7 @@ pub struct CapacityLimits {
 }
 
 impl CapacityLimits {
-    pub fn server(server: &crate::config::NodeConfig) -> Self {
+    pub fn server(server: &crate::configuration::CommandInputs) -> Self {
         Self {
             instances: server.engine.max_instances,
             instances_per_application: server.host.execution.instances_per_application,

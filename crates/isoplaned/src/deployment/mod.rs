@@ -17,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     capacity::{CapacityLimits, LocalExecutionCapacity},
-    config::NodeConfig,
+    configuration::{CommandInputs, ServerConfiguration},
     control_channel::{Activation, ControlChannel, ControlError},
     package::PackageInput,
 };
@@ -30,7 +30,7 @@ mod testing;
 
 /// All inputs are borrowed until the selected handoff finishes.
 pub struct DeployRequest<'a> {
-    pub configuration: &'a NodeConfig,
+    pub configuration: &'a CommandInputs,
     pub application: &'a str,
     pub bundle: &'a Path,
     pub stop: &'a CancellationToken,
@@ -44,7 +44,7 @@ pub struct DeploymentProducer {
 
 impl DeploymentProducer {
     fn acquire(
-        cfg: &NodeConfig,
+        cfg: &CommandInputs,
         capacity: Arc<dyn ExecutionCapacity>,
     ) -> Result<Self, DeployError> {
         let installation =
@@ -61,7 +61,7 @@ impl DeploymentProducer {
     }
 
     fn request(
-        cfg: &NodeConfig,
+        cfg: &CommandInputs,
         policy: &AppManifest,
         engine: Arc<WasmSandbox>,
         limits: InitializationLimits,
@@ -71,7 +71,7 @@ impl DeploymentProducer {
         let compiler =
             unsafe { CompilationCache::from_trusted_directory(cfg.data_dir.join("artifacts")) }?;
         Ok(InstallationRequest {
-            network: crate::execution::initialization_network(cfg, policy, Vec::new()),
+            network: crate::configuration::initialization_network(cfg, policy, Vec::new()),
             policy: policy.clone(),
             engine,
             compiler,
@@ -108,8 +108,9 @@ impl DeploymentProducer {
             bundle,
             stop,
         } = request;
-        cfg.validate()
+        let verified = ServerConfiguration::validate(cfg.clone())
             .map_err(|error| DeployError::Configuration(error.into()))?;
+        let cfg = verified.inputs();
         let app = cfg
             .apps
             .iter()
@@ -129,14 +130,14 @@ impl DeploymentProducer {
         }
         let capacity = Arc::new(LocalExecutionCapacity::new(CapacityLimits::server(cfg)));
         let producer = Self::acquire(cfg, capacity)?;
-        let reader = cfg
-            .inventory()
-            .map_err(DeployError::Configuration)?
+        let inventory = ServerConfiguration::inventory(&verified)
+            .map_err(|error| DeployError::Configuration(error.into()))?
             .ok_or_else(|| {
                 DeployError::Configuration(anyhow::anyhow!(
                     "preparation.runtimes must name the installed SDK runtime directory"
                 ))
             })?;
+        let reader = crate::package::ApplicationPackageReader::new(inventory);
         let package = reader.read(PackageInput {
             path: bundle,
             policy: &app.manifest,
@@ -145,10 +146,7 @@ impl DeploymentProducer {
             return Err(DeployError::Cancelled);
         }
         let inputs = (|| {
-            let trust = cfg.trust_bundle()?;
-            let engine = Arc::new(WasmSandbox::new(crate::execution::engine_config(
-                cfg, &trust,
-            )?)?);
+            let engine = Arc::new(WasmSandbox::new(verified.profile())?);
             Self::request(cfg, &app.manifest, engine, policy.limits())
         })()
         .map_err(DeployError::Configuration)?;

@@ -1,5 +1,5 @@
 use super::common;
-use isoplaned::{Node, NodeConfig};
+use isoplaned::{CommandInputs, Node};
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -10,7 +10,7 @@ struct Serving {
 }
 
 impl Serving {
-    async fn start(config: NodeConfig) -> Self {
+    async fn start(config: CommandInputs) -> Self {
         let node = tokio::task::spawn_blocking(move || Node::build(config))
             .await
             .unwrap()
@@ -44,7 +44,7 @@ impl Serving {
     }
 }
 
-fn config(directory: &std::path::Path) -> NodeConfig {
+fn config(directory: &std::path::Path) -> CommandInputs {
     let mut config = common::config(directory);
     let version = isoplane_fixtures::release_version();
     let runtimes = directory.join("runtimes");
@@ -62,7 +62,7 @@ fn config(directory: &std::path::Path) -> NodeConfig {
         serde_json::to_vec(&serde_json::json!({"sdkVersions":[version]})).unwrap(),
     )
     .unwrap();
-    config.preparation = Some(isoplaned::config::PreparationConfig {
+    config.preparation = Some(isoplaned::configuration::PreparationPolicy {
         runtimes: Some(runtimes),
         initialization_occupancy_ms: isoplane_contracts::capacity::InitializationLimits::default()
             .occupancy_ms,
@@ -78,7 +78,7 @@ fn config(directory: &std::path::Path) -> NodeConfig {
     config
 }
 
-fn selection_bytes(config: &NodeConfig, app: &str) -> Vec<u8> {
+fn selection_bytes(config: &CommandInputs, app: &str) -> Vec<u8> {
     std::fs::read(
         config
             .data_dir
@@ -87,7 +87,7 @@ fn selection_bytes(config: &NodeConfig, app: &str) -> Vec<u8> {
     )
     .unwrap_or_else(|error| panic!("reading selected application `{app}`: {error}"))
 }
-fn artifact(config: &NodeConfig, app: &str) -> std::path::PathBuf {
+fn artifact(config: &CommandInputs, app: &str) -> std::path::PathBuf {
     let selected: serde_json::Value =
         serde_json::from_slice(&selection_bytes(config, app)).unwrap();
     config
@@ -96,7 +96,7 @@ fn artifact(config: &NodeConfig, app: &str) -> std::path::PathBuf {
         .join(selected["receipt"]["artifactKey"].as_str().unwrap())
 }
 
-fn occupied_listeners_preserve_removed_applications(config: &NodeConfig, app: &str) {
+fn occupied_listeners_preserve_removed_applications(config: &CommandInputs, app: &str) {
     let selected = selection_bytes(config, app);
     let backing = artifact(config, app);
     for occupy_proxy in [true, false] {
@@ -393,7 +393,7 @@ struct Deployment {
     draining: Option<String>,
 }
 
-async fn deploy_bundle(config: &NodeConfig, app: &str, bundle: &std::path::Path) -> Deployment {
+async fn deploy_bundle(config: &CommandInputs, app: &str, bundle: &std::path::Path) -> Deployment {
     let path = config.data_dir.join("host.toml");
     std::fs::write(&path, toml::to_string(config).unwrap()).unwrap();
     let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_isoplaned"))

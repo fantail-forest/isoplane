@@ -1,6 +1,6 @@
 //! Live commands and startup use disjoint authority. The deployment
 //! process only constructs the client, never a server or a route table.
-use crate::{config::NodeConfig, package::ApplicationPackageReader};
+use crate::configuration::{CommandInputs, RuntimeInventory};
 use isoplane_contracts::lifecycle::{ApplicationLifecycle, LifecycleError};
 use isoplane_local::{
     artifacts::{DeploymentReceipt, LocalArtifactStore},
@@ -41,7 +41,7 @@ pub enum ControlError {
 #[derive(Debug, thiserror::Error)]
 pub enum Rejection {
     #[error(transparent)]
-    Policy(#[from] crate::config::ConfigError),
+    Policy(#[from] crate::configuration::ConfigurationError),
     #[error("invalid deployment receipt")]
     Receipt,
     #[error("application {0} policy changed; redeploy its bundle before restart")]
@@ -118,9 +118,9 @@ pub(crate) struct Server {
 }
 
 struct Installation {
-    configuration: Arc<NodeConfig>,
+    configuration: Arc<CommandInputs>,
     records: DeploymentRecords,
-    inventory: Option<ApplicationPackageReader>,
+    inventory: Option<RuntimeInventory>,
     images: Arc<LocalArtifactStore>,
 }
 
@@ -149,9 +149,9 @@ impl Installation {
 
 impl ControlChannel<Server> {
     pub(crate) fn server(
-        configuration: Arc<NodeConfig>,
+        configuration: Arc<CommandInputs>,
         records: DeploymentRecords,
-        inventory: Option<ApplicationPackageReader>,
+        inventory: Option<RuntimeInventory>,
         images: Arc<LocalArtifactStore>,
         lifecycle: Arc<dyn ApplicationLifecycle>,
         routes: Arc<RoutePublication>,

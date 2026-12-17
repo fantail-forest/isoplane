@@ -16,16 +16,16 @@ use http_body_util::{BodyExt, Full};
 use hyper::{Request, StatusCode};
 use hyper_util::rt::TokioIo;
 
-use isoplaned::config::{AppConfig, NodeConfig};
+use isoplaned::configuration::{ApplicationPolicy, CommandInputs};
 use isoplaned::node::Node;
 use tokio::net::TcpStream;
 
-fn config(dir: &std::path::Path) -> NodeConfig {
-    let mut cfg =
-        NodeConfig::from_toml(r#"owner = "acme""#).expect("a configuration naming only its owner");
+fn config(dir: &std::path::Path) -> CommandInputs {
+    let mut cfg = CommandInputs::from_toml(r#"owner = "acme""#)
+        .expect("a configuration naming only its owner");
     cfg.node = "real-node".into();
     cfg.data_dir = dir.to_path_buf();
-    cfg.engine = isoplaned::config::EngineLimits {
+    cfg.engine = isoplaned::configuration::SandboxLimits {
         max_instances: 16,
         memory_limit_mib: 128,
         guard_mib: 64,
@@ -33,7 +33,7 @@ fn config(dir: &std::path::Path) -> NodeConfig {
     };
     cfg.preparation = Some(toml::from_str("").unwrap());
     cfg.preparation.as_mut().unwrap().runtimes = Some(runtime_inventory::install(dir));
-    cfg.apps = vec![AppConfig {
+    cfg.apps = vec![ApplicationPolicy {
         manifest: toml::from_str("name = 'quotes'\nguest_memory_bytes = 134217728").unwrap(),
         hosts: vec!["quotes.isoplane.dev".into()],
     }];

@@ -50,7 +50,7 @@ async fn an_actual_http_guest_completion_crosses_the_otlp_boundary() {
     .await
     .unwrap();
     let directory = protected::directory().unwrap();
-    let mut cfg = isoplaned::config::NodeConfig::from_toml(r#"owner = "acme""#)
+    let mut cfg = isoplaned::configuration::CommandInputs::from_toml(r#"owner = "acme""#)
         .expect("a configuration naming only its owner");
     cfg.data_dir = directory.path().to_owned();
     cfg.engine.max_instances = 4;
@@ -58,7 +58,7 @@ async fn an_actual_http_guest_completion_crosses_the_otlp_boundary() {
     cfg.engine.guard_mib = 64;
     cfg.preparation = Some(toml::from_str("").unwrap());
     cfg.preparation.as_mut().unwrap().runtimes = Some(runtime_inventory::install(directory.path()));
-    cfg.apps.push(isoplaned::config::AppConfig {
+    cfg.apps.push(isoplaned::configuration::ApplicationPolicy {
         manifest: toml::from_str("name = 'quotes'\nguest_memory_bytes = 134217728").unwrap(),
         hosts: vec!["quotes.isoplane.dev".into()],
     });

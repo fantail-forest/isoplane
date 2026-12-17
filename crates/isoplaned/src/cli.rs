@@ -39,11 +39,15 @@ pub struct ServeArgs {
     #[arg(long)]
     pub plain_logs: bool,
     /// Full dispatch-event endpoint; flag overrides environment, then file.
-    #[arg(long, env = "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT")]
-    pub otlp_logs_endpoint: Option<crate::observation::OtlpEndpoint>,
+    #[arg(long, env = "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", hide_env_values = true)]
+    pub otlp_logs_endpoint: Option<std::ffi::OsString>,
     /// Full lifecycle-trace endpoint; flag overrides environment, then file.
-    #[arg(long, env = "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")]
-    pub otlp_traces_endpoint: Option<crate::observation::OtlpEndpoint>,
+    #[arg(
+        long,
+        env = "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+        hide_env_values = true
+    )]
+    pub otlp_traces_endpoint: Option<std::ffi::OsString>,
 }
 
 /// Local bundle deployment options.

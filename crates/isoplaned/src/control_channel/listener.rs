@@ -2,11 +2,11 @@ use super::{
     socket, Activation, ActivationReply, ApplicationLifecycle, ControlError, Installation,
     Rejection,
 };
-use crate::config::AppConfig;
+use crate::configuration::ApplicationPolicy;
+use isoplane_contracts::dispatch::Cancellation;
 use isoplane_local::catalog::{PublicationIntent, RoutePublication};
 use std::sync::Arc;
 use tokio::net::UnixListener;
-use tokio_util::sync::CancellationToken;
 
 pub(super) struct CommandListener {
     installed: Arc<Installation>,
@@ -30,7 +30,7 @@ impl CommandListener {
     pub(super) async fn listen(
         &self,
         listener: UnixListener,
-        stop: &CancellationToken,
+        stop: &Cancellation,
     ) -> Result<(), ControlError> {
         loop {
             let (mut stream, _) = tokio::select! {
@@ -72,13 +72,15 @@ impl CommandListener {
         if owner != cfg.owner {
             return Err(ControlError::Denied);
         }
-        let mut policy = (**cfg).clone();
-        policy.apps = vec![AppConfig {
+        let app = ApplicationPolicy {
             manifest: receipt.manifest.clone(),
             hosts: hosts.clone(),
-        }];
-        policy.application_settings.clear();
-        policy.validate().map_err(Rejection::from)?;
+        };
+        crate::configuration::ServerConfiguration::applications(
+            &[app],
+            cfg.engine.memory_limit_mib << 20,
+        )
+        .map_err(Rejection::from)?;
         self.installed.check_runtime(&receipt)?;
         let intent = PublicationIntent {
             owner,

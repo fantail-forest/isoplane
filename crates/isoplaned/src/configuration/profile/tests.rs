@@ -1,6 +1,6 @@
 #[test]
 fn preparation_uses_the_application_owner_and_execution_network_budgets() {
-    let mut config = crate::config::NodeConfig::from_toml(
+    let mut config = crate::configuration::CommandInputs::from_toml(
         r#"owner = "test-owner"
 [egress]
 deny_ranges = ["8.8.8.0/24"]
@@ -56,11 +56,12 @@ nat64_prefix = "64:ff9b::/96""#,
 
 #[test]
 fn operator_profiling_configuration_reaches_the_engine() {
-    let mut config = crate::config::NodeConfig::from_toml(r#"owner = "test-owner""#)
+    let mut config = crate::configuration::CommandInputs::from_toml(r#"owner = "test-owner""#)
         .expect("a configuration naming only its owner");
-    let trust = config.trust_bundle().expect("the bundled roots must load");
+    let trust =
+        crate::trust::GuestTrustStore::load(&config.trust).expect("the bundled roots must load");
     assert!(
-        !super::engine_config(&config, &trust)
+        !super::sandbox(&config, &trust)
             .expect("valid engine configuration")
             .perf_jitdump,
         "normal node operation must not write profiling artifacts"
@@ -68,7 +69,7 @@ fn operator_profiling_configuration_reaches_the_engine() {
     config.engine = toml::from_str("perf_jitdump=true")
         .expect("operator profiling configuration must deserialize");
     assert!(
-        super::engine_config(&config, &trust)
+        super::sandbox(&config, &trust)
             .expect("valid engine configuration")
             .perf_jitdump,
         "an operator must be able to enable native guest symbols"
@@ -77,13 +78,14 @@ fn operator_profiling_configuration_reaches_the_engine() {
 
 #[test]
 fn configured_engine_resource_limits_reach_the_execution_engine() {
-    let mut config = crate::config::NodeConfig::from_toml(r#"owner = "test-owner""#)
+    let mut config = crate::configuration::CommandInputs::from_toml(r#"owner = "test-owner""#)
         .expect("a configuration naming only its owner");
     config.engine = toml::from_str(
             "max_core_instance_size_bytes=8388608\ntable_elements=262144\nmax_tables_per_module=8\ncompiler_stack_bytes=16777216\nmax_wasm_stack_bytes=1048576\ntotal_tables=20",
         ).expect("operator engine limits must deserialize");
-    let trust = config.trust_bundle().expect("the bundled roots must load");
-    let engine = super::engine_config(&config, &trust).expect("platform files must be valid");
+    let trust =
+        crate::trust::GuestTrustStore::load(&config.trust).expect("the bundled roots must load");
+    let engine = super::sandbox(&config, &trust).expect("platform files must be valid");
     assert_eq!(
         engine.total_tables,
         Some(20),

@@ -1,5 +1,6 @@
 use crate::admin::NodeAdmin;
-use crate::config::NodeConfig;
+use crate::configuration::{CommandInputs, ServerConfiguration, ValidatedConfiguration};
+use crate::ingress_capacity::{IngressCapacityPolicy, ListenerSettings};
 
 use crate::control_channel::{ControlChannel, OperatorSocket, Server};
 use isoplane_ingress::{HTTPServer, IngressMetrics};
@@ -9,7 +10,7 @@ use std::sync::Arc;
 /// The shared local host; applications are installed before its listener accepts traffic.
 pub struct Node {
     /// Validated operator configuration.
-    pub cfg: Arc<NodeConfig>,
+    pub cfg: Arc<CommandInputs>,
     /// Exact Host routing published after installation succeeds.
     pub routes: Arc<RoutePublication>,
     /// Shared HTTP ingress and transport lifecycle.
@@ -22,7 +23,7 @@ pub struct Node {
     pub(crate) pressure: Arc<crate::memory_pressure::MemoryPressureMonitor>,
     /// The sandbox execution pool.
     pub execution: Arc<crate::execution::NodeCells>,
-    ingress: crate::config::IngressCapacity,
+    ingress: ListenerSettings,
     channel: ControlChannel<Server>,
     control: parking_lot::Mutex<Option<std::os::unix::net::UnixListener>>,
     _socket: OperatorSocket,
@@ -31,20 +32,30 @@ pub struct Node {
 
 impl Node {
     /// Assembles real host services without accepting traffic.
-    pub fn build(cfg: NodeConfig) -> anyhow::Result<Arc<Self>> {
+    pub fn build(cfg: CommandInputs) -> anyhow::Result<Arc<Self>> {
         let destinations = Arc::new(cfg.egress.clone());
         Self::build_with_destinations(cfg, destinations)
     }
 
     /// Assembles services with a host-owned destination policy.
     pub fn build_with_destinations(
-        cfg: NodeConfig,
+        cfg: CommandInputs,
         destinations: Arc<dyn isoplane_sandbox::wasm_sandbox::network::DestinationPolicy>,
     ) -> anyhow::Result<Arc<Self>> {
-        cfg.validate()?;
-        let ingress = cfg.ingress_capacity(
+        let verified = ServerConfiguration::validate(cfg)?;
+        let ingress = IngressCapacityPolicy::derive(
+            &verified,
             rustix::process::getrlimit(rustix::process::Resource::Nofile).current,
         )?;
+        Self::assemble(verified, ingress, destinations)
+    }
+
+    pub fn assemble(
+        verified: ValidatedConfiguration,
+        ingress: ListenerSettings,
+        destinations: Arc<dyn isoplane_sandbox::wasm_sandbox::network::DestinationPolicy>,
+    ) -> anyhow::Result<Arc<Self>> {
+        let cfg = verified.shared_inputs();
         let store = isoplane_local::catalog::DeploymentRecords::open(&cfg.data_dir)?;
         let routes = Arc::new(RoutePublication::installed(
             store.clone(),
@@ -54,18 +65,16 @@ impl Node {
         let startup = routes.begin_startup()?;
         let daemon = store.daemon()?;
         let (socket, control) = OperatorSocket::bind(&cfg.data_dir, daemon)?;
-        let trust = cfg.trust_bundle()?;
         let cells = crate::execution::NodeCells::build_with_destinations(
             &cfg,
             store.clone(),
             destinations,
-            &trust,
+            verified.profile(),
         )?;
-        let cfg = Arc::new(cfg);
         let channel = ControlChannel::server(
             cfg.clone(),
             store,
-            cfg.inventory()?,
+            ServerConfiguration::inventory(&verified)?,
             cells.images.clone(),
             cells.execution.clone(),
             routes.clone(),

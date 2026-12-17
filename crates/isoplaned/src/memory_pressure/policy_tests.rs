@@ -101,9 +101,10 @@ fn node() -> (tempfile::TempDir, Arc<NodeCells>) {
         builder.permissions(std::fs::Permissions::from_mode(0o700));
     }
     let directory = builder.tempdir().expect("private node directory");
-    let mut config =
-        crate::config::NodeConfig::from_toml(include_str!("../../tests/fixtures/node.toml"))
-            .expect("small test engine");
+    let mut config = crate::configuration::CommandInputs::from_toml(include_str!(
+        "../../tests/fixtures/node.toml"
+    ))
+    .expect("small test engine");
     config.data_dir = directory.path().to_owned();
     config.host.execution = isoplane_harness::fakes::execution_config("metrics");
     config.host.execution.breaker.kill_threshold = 1;
@@ -111,7 +112,9 @@ fn node() -> (tempfile::TempDir, Arc<NodeCells>) {
         &config,
         isoplane_local::catalog::DeploymentRecords::open(directory.path()).unwrap(),
         Arc::new(isoplane_sandbox::wasm_sandbox::network::PublicDestinations::default()),
-        &config.trust_bundle().expect("the bundled roots must load"),
+        crate::configuration::ServerConfiguration::validate(config.clone())
+            .unwrap()
+            .profile(),
     )
     .expect("node accounting");
     (directory, cells)

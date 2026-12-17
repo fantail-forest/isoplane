@@ -3,7 +3,8 @@
 use anyhow::Context;
 use clap::Parser;
 use isoplaned::cli::{Args, Command};
-use isoplaned::config::NodeConfig;
+use isoplaned::configuration::{ServerConfiguration, ValidatedConfiguration};
+use isoplaned::ingress_capacity::IngressCapacityPolicy;
 use isoplaned::node::Node;
 use rustix::process::{getrlimit, setrlimit, Resource, Rlimit};
 
@@ -57,7 +58,7 @@ async fn run() -> anyhow::Result<()> {
                 .with_writer(std::io::stderr)
                 .try_init()
                 .map_err(|error| anyhow::anyhow!("initialize deployment logging: {error}"))?;
-            let cfg = NodeConfig::load(&args.config)?;
+            let cfg = ServerConfiguration::load(&args.config)?;
             let cancellation = tokio_util::sync::CancellationToken::new();
             let cancelled = cancellation.clone();
             let signal = tokio::spawn(async move {
@@ -81,16 +82,11 @@ async fn run() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Serve(args) => {
-            let mut cfg = NodeConfig::load(&args.config)?;
-            if let Some(endpoint) = args.otlp_logs_endpoint {
-                cfg.otlp_logs_endpoint = Some(endpoint);
-            }
-            if let Some(endpoint) = args.otlp_traces_endpoint {
-                cfg.otlp_traces_endpoint = Some(endpoint);
-            }
-            cfg.validate()?;
+            let verified = ServerConfiguration::serving(&args)?;
+            let cfg = verified.inputs();
             if args.print_config || args.check {
-                let capacity = cfg.ingress_capacity(getrlimit(Resource::Nofile).maximum)?;
+                let capacity =
+                    IngressCapacityPolicy::derive(&verified, getrlimit(Resource::Nofile).maximum)?;
                 if args.print_config {
                     println!("# Public HTTP capacity at the hard open-file limit: {capacity}");
                     println!("{}", toml::to_string_pretty(&cfg)?);
@@ -111,7 +107,7 @@ async fn run() -> anyhow::Result<()> {
                 )
             })
             .await??;
-            let result = run_node(cfg).await;
+            let result = run_node(verified).await;
             let export = tokio::task::spawn_blocking(move || logging.shutdown()).await?;
             if let Err(error) = export {
                 eprintln!("telemetry shutdown failed: {error}");
@@ -129,16 +125,19 @@ async fn termination() -> std::io::Result<()> {
     tokio::select! { result = tokio::signal::ctrl_c() => result, _ = terminate.recv() => Ok(()) }
 }
 
-async fn run_node(cfg: NodeConfig) -> anyhow::Result<()> {
+async fn run_node(verified: ValidatedConfiguration) -> anyhow::Result<()> {
+    let cfg = verified.inputs();
     raise_and_log_open_file_limit();
-    cfg.ingress_capacity(getrlimit(Resource::Nofile).current)?;
+    let ingress = IngressCapacityPolicy::derive(&verified, getrlimit(Resource::Nofile).current)?;
     let proxy = tokio::net::TcpListener::bind(cfg.proxy.listen)
         .await
         .with_context(|| format!("binding application listener {}", cfg.proxy.listen))?;
     let diagnostics = tokio::net::TcpListener::bind(cfg.admin.listen)
         .await
         .with_context(|| format!("binding diagnostic listener {}", cfg.admin.listen))?;
-    let node = tokio::task::spawn_blocking(move || Node::build(cfg)).await??;
+    let destinations = std::sync::Arc::new(cfg.egress.clone());
+    let node = tokio::task::spawn_blocking(move || Node::assemble(verified, ingress, destinations))
+        .await??;
     let result = async {
         node.restore_installed().await?;
         tracing::info!(node = %node.cfg.node, proxy = %node.cfg.proxy.listen, apps = node.cfg.apps.len(), "local host serving");

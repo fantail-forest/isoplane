@@ -1,0 +1,112 @@
+use super::*;
+#[test]
+fn ownership_must_be_explicit_and_nonempty() {
+    assert!(CommandInputs::from_toml("").is_err());
+    ServerConfiguration::validate(CommandInputs::from_toml(r#"owner = "operator""#).unwrap())
+        .unwrap();
+    assert_eq!(
+        ServerConfiguration::limits(&CommandInputs::from_toml(r#"owner = " ""#).unwrap()),
+        Err(FieldViolation::Owner)
+    );
+}
+#[test]
+fn a_host_refuses_more_apps_than_its_deployment_capacity() {
+    let cfg = CommandInputs::from_toml(
+        r#"
+owner = "operator"
+max_applications = 0
+[[apps]]
+hosts = ["api.example"]
+manifest = { name = "app" }
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        ServerConfiguration::limits(&cfg),
+        Err(FieldViolation::ApplicationCapacity {
+            configured: 1,
+            limit: 0
+        })
+    );
+}
+
+#[test]
+fn duplicate_normalized_hosts_fail_before_service_construction() {
+    let config = CommandInputs::from_toml(
+        r#"
+owner = "operator"
+[[apps]]
+hosts = ["api.example"]
+manifest = { name = "a" }
+[[apps]]
+hosts = ["API.example"]
+manifest = { name = "b" }
+"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        ServerConfiguration::validate(config),
+        Err(ConfigurationError::Conflict(_))
+    ));
+}
+#[test]
+fn printed_configuration_preserves_operational_budgets() {
+    let mut config = CommandInputs::from_toml(
+        r#"owner = "operator"
+[host]
+queue_depth_per_worker=3
+[host.reclamation]
+reclaim_below_percent=8
+recover_above_percent=17
+"#,
+    )
+    .unwrap();
+    config.network.instance_open_connections = 9;
+    config.host.execution.buffered_future_bytes = 23;
+    let restored = CommandInputs::from_toml(&toml::to_string(&config).unwrap()).unwrap();
+    assert_eq!(restored.host.execution.queue_depth_per_worker, 3);
+    assert_eq!(restored.network.instance_open_connections, 9);
+    assert_eq!(restored.host.execution.buffered_future_bytes, 23);
+    assert_eq!(restored.host.reclamation.reclaim_below_percent, 8);
+    assert_eq!(restored.host.reclamation.recover_above_percent, 17);
+    assert!(CommandInputs::from_toml("owner='a'\n[host]\nmisspelled=4").is_err());
+}
+
+#[test]
+fn inventory_access_distinguishes_missing_files_from_invalid_content() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut raw = CommandInputs::from_toml("owner='operator'\n[preparation]").unwrap();
+    raw.preparation.as_mut().unwrap().runtimes = Some(dir.path().to_owned());
+    let config = ServerConfiguration::validate(raw).unwrap();
+    assert!(matches!(
+        ServerConfiguration::inventory(&config),
+        Err(ConfigurationError::Read { .. })
+    ));
+    std::fs::write(dir.path().join(INVENTORY), br#"{"sdkVersions":[]}"#).unwrap();
+    assert!(matches!(
+        ServerConfiguration::inventory(&config),
+        Err(ConfigurationError::InvalidInventory(_))
+    ));
+}
+
+#[test]
+fn static_validation_checks_overflow_before_loading_trust_files() {
+    let mut config = CommandInputs::from_toml("owner='user'").unwrap();
+    config.trust.bundle = Some("missing.pem".into());
+    config.engine.guard_mib = u64::MAX;
+    assert!(matches!(
+        ServerConfiguration::validate(config.clone()),
+        Err(ConfigurationError::InvalidField(
+            FieldViolation::InvalidEngine(_)
+        ))
+    ));
+    config.engine.guard_mib = 32;
+    config.admin.limits.max_connections =
+        std::num::NonZeroUsize::new(tokio::sync::Semaphore::MAX_PERMITS + 1).unwrap();
+    assert!(matches!(
+        ServerConfiguration::validate(config),
+        Err(ConfigurationError::InvalidField(
+            FieldViolation::Diagnostics
+        ))
+    ));
+}

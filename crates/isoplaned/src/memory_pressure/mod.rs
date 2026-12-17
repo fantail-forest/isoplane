@@ -133,7 +133,7 @@ mod tests {
         let directory = directory_builder
             .tempdir()
             .expect("create owned node snapshot directory");
-        let mut config = crate::NodeConfig::from_toml(r#"owner = "acme""#)
+        let mut config = crate::CommandInputs::from_toml(r#"owner = "acme""#)
             .expect("a configuration naming only its owner");
         let app = "app".to_owned();
         let version = "v1".to_owned();
@@ -147,7 +147,7 @@ mod tests {
         config.preparation = Some(toml::from_str("").unwrap());
         config.preparation.as_mut().unwrap().runtimes =
             Some(runtime_inventory::install(directory.path()));
-        config.apps.push(crate::config::AppConfig {
+        config.apps.push(crate::configuration::ApplicationPolicy {
             manifest: manifest.clone(),
             hosts: vec![hostname.clone()],
         });

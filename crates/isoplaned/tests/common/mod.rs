@@ -10,7 +10,7 @@ use hyper::{Request, StatusCode};
 use hyper_util::rt::TokioIo;
 use isoplane_contracts::config::AppManifest;
 use isoplane_sandbox::wasm_sandbox::network::DestinationPolicy;
-use isoplaned::config::{AppConfig, NodeConfig};
+use isoplaned::configuration::{ApplicationPolicy, CommandInputs};
 use isoplaned::node::Node;
 use tokio::net::TcpStream;
 
@@ -19,7 +19,7 @@ mod runtime_inventory;
 pub use protected::directory as private_directory;
 
 pub fn manifest(name: &str) -> AppManifest {
-    let engine = NodeConfig::from_toml(include_str!("../fixtures/node.toml"))
+    let engine = CommandInputs::from_toml(include_str!("../fixtures/node.toml"))
         .expect("the test node configuration parses")
         .engine;
     let mut manifest: AppManifest =
@@ -31,23 +31,23 @@ pub fn manifest(name: &str) -> AppManifest {
     manifest
 }
 
-pub fn config(dir: &std::path::Path) -> NodeConfig {
+pub fn config(dir: &std::path::Path) -> CommandInputs {
     seed_compiled_runtime(dir);
     bare_config(dir)
 }
 
 /// A node for raw-WASM tests that do not consume the shared managed runtime.
-pub fn bare_config(dir: &std::path::Path) -> NodeConfig {
-    let mut cfg =
-        NodeConfig::from_toml(r#"owner = "acme""#).expect("a configuration naming only its owner");
+pub fn bare_config(dir: &std::path::Path) -> CommandInputs {
+    let mut cfg = CommandInputs::from_toml(r#"owner = "acme""#)
+        .expect("a configuration naming only its owner");
     cfg.node = "real-node".into();
     cfg.data_dir = dir.to_path_buf();
-    cfg.engine = NodeConfig::from_toml(include_str!("../fixtures/node.toml"))
+    cfg.engine = CommandInputs::from_toml(include_str!("../fixtures/node.toml"))
         .expect("the test node configuration parses")
         .engine;
     cfg.preparation = Some(toml::from_str("").unwrap());
     cfg.preparation.as_mut().unwrap().runtimes = Some(runtime_inventory::install(dir));
-    cfg.apps = vec![AppConfig {
+    cfg.apps = vec![ApplicationPolicy {
         manifest: manifest("quotes"),
         hosts: vec!["quotes.isoplane.dev".into()],
     }];
@@ -112,7 +112,7 @@ pub async fn start_with(wasm: impl Into<preparation::Guest>) -> Rig {
 pub async fn start_with_policy(
     wasm: impl Into<preparation::Guest>,
     destinations: Option<Arc<dyn DestinationPolicy>>,
-    configure: impl FnOnce(&mut NodeConfig),
+    configure: impl FnOnce(&mut CommandInputs),
 ) -> Rig {
     let dir = private_directory().expect("a private temporary directory");
     let mut cfg = config(dir.path());

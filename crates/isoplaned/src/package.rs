@@ -1,21 +1,10 @@
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+//! Admit a bounded application archive against a verified runtime inventory.
+use crate::configuration::{InstalledRuntime, RuntimeInventory, RuntimeRead};
+use isoplane_local::catalog::archive::RuntimeRequirement;
+use std::path::Path;
 
-use isoplane_local::catalog::archive::{RuntimeRequirement, RUNTIME_MODULE};
-use sha2::Digest;
-
-const INVENTORY: &str = "inventory.json";
-const IDENTITY: &str = "runtime.json";
-
-/// The runtimes installed with this node, checked when it starts.
 pub struct ApplicationPackageReader {
-    installed: BTreeMap<String, InstalledRuntime>,
-}
-
-struct InstalledRuntime {
-    release: semver::Version,
-    identity: RuntimeRequirement,
-    module: PathBuf,
+    inventory: RuntimeInventory,
 }
 
 use isoplane_local::catalog::archive::{ApplicationArchive, ArchiveError, ArchiveLimits};
@@ -85,69 +74,20 @@ pub enum RuntimeError {
 }
 
 impl ApplicationPackageReader {
-    /// Reads the inventory in `directory` and checks every runtime it lists
-    /// against its identity.
-    pub fn load(directory: &Path) -> anyhow::Result<Self> {
-        use anyhow::Context;
-        #[derive(serde::Deserialize)]
-        #[serde(rename_all = "camelCase", deny_unknown_fields)]
-        struct Inventory {
-            sdk_versions: Vec<String>,
-        }
-        let path = directory.join(INVENTORY);
-        let inventory: Inventory = serde_json::from_slice(
-            &std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?,
-        )
-        .with_context(|| format!("{} is not a runtime inventory", path.display()))?;
-        anyhow::ensure!(
-            !inventory.sdk_versions.is_empty(),
-            "{} lists no supported SDK release",
-            path.display()
-        );
-        let mut installed = BTreeMap::new();
-        for version in inventory.sdk_versions {
-            let sdk_release = semver::Version::parse(&version)?;
-            let release = directory.join(&version);
-            let identity_path = release.join(IDENTITY);
-            let identity = RuntimeRequirement::from_json(
-                &std::fs::read(&identity_path)
-                    .with_context(|| format!("reading {}", identity_path.display()))?,
-            )
-            .with_context(|| format!("{} is refused", identity_path.display()))?;
-            anyhow::ensure!(
-                identity.sdk_version == version,
-                "{} names SDK {}, not the {version} its inventory lists",
-                identity_path.display(),
-                identity.sdk_version
-            );
-            anyhow::ensure!(
-                identity.supports_host(),
-                "installed runtime {version} requires host ABI {}",
-                identity.requires_host
-            );
-            let entry = InstalledRuntime {
-                release: sdk_release,
-                identity,
-                module: release.join(RUNTIME_MODULE),
-            };
-            entry.verified_bytes()?;
-            anyhow::ensure!(
-                installed.insert(version.clone(), entry).is_none(),
-                "{} lists SDK {version} twice",
-                path.display()
-            );
-        }
-        Ok(Self { installed })
+    pub fn new(inventory: RuntimeInventory) -> Self {
+        Self { inventory }
     }
 
-    /// The supported SDK releases, for the node's startup record.
-    pub fn sdk_versions(&self) -> impl Iterator<Item = &str> {
-        self.installed.keys().map(String::as_str)
-    }
-
-    /// Whether a runtime is installed for SDK `sdk_version`.
-    pub fn supports(&self, sdk_version: &str) -> bool {
-        self.installed.contains_key(sdk_version)
+    fn module(runtime: &InstalledRuntime) -> Result<Vec<u8>, PackageError> {
+        runtime.verified_bytes().map_err(|error| match error {
+            RuntimeRead::Read(source) => PackageError::Read {
+                subject: format!("the installed runtime for SDK {}", runtime.sdk()),
+                source,
+            },
+            RuntimeRead::Changed => PackageError::Runtime(RuntimeError::Changed {
+                sdk_version: runtime.sdk().into(),
+            }),
+        })
     }
 
     /// Read bounded portable content. The archive cannot supply the module.
@@ -157,11 +97,11 @@ impl ApplicationPackageReader {
 
     fn admit(&self, archive: ApplicationArchive) -> Result<AdmittedPackage, PackageError> {
         let runtime = self.select(&archive.runtime)?;
-        let module = runtime.verified_bytes()?;
+        let module = Self::module(runtime)?;
         Ok(AdmittedPackage {
             module: isoplane_sandbox::wasm_sandbox::api::ModuleInput::new(&module),
             runtime: isoplane_contracts::identity::RuntimeVersion::SharedRuntime {
-                sdk_version: runtime.identity.sdk_version.clone(),
+                sdk_version: runtime.sdk().to_owned(),
             },
             files: archive.files,
         })
@@ -173,21 +113,17 @@ impl ApplicationPackageReader {
     }
 
     fn select(&self, identity: &RuntimeRequirement) -> Result<&InstalledRuntime, PackageError> {
-        self.installed
-            .values()
-            .filter(|entry| {
-                identity
-                    .requires_runtime
-                    .matches(&entry.identity.runtime_contract)
-            })
-            .max_by_key(|entry| (&entry.identity.runtime_contract, &entry.release))
+        self.inventory
+            .releases()
+            .filter(|entry| identity.requires_runtime.matches(entry.contract()))
+            .max_by_key(|entry| (entry.contract(), entry.release()))
             .ok_or_else(|| {
                 PackageError::Runtime(RuntimeError::Unsupported {
                     requested: identity.requires_runtime.to_string(),
                     supported: self
-                        .installed
-                        .values()
-                        .map(|entry| entry.identity.runtime_contract.to_string())
+                        .inventory
+                        .releases()
+                        .map(|entry| entry.contract().to_string())
                         .collect::<Vec<_>>()
                         .join(", "),
                 })
@@ -195,25 +131,15 @@ impl ApplicationPackageReader {
     }
 }
 
-impl InstalledRuntime {
-    fn verified_bytes(&self) -> Result<Vec<u8>, PackageError> {
-        let sdk_version = &self.identity.sdk_version;
-        let bytes = std::fs::read(&self.module).map_err(|source| PackageError::Read {
-            subject: format!("the installed runtime for SDK {sdk_version}"),
-            source,
-        })?;
-        if <[u8; 32]>::from(sha2::Sha256::digest(&bytes)) != self.identity.module_sha256 {
-            return Err(PackageError::Runtime(RuntimeError::Changed {
-                sdk_version: sdk_version.clone(),
-            }));
-        }
-        Ok(bytes)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::configuration::{ConfigurationError, IDENTITY, INVENTORY};
+    use isoplane_local::catalog::archive::RUNTIME_MODULE;
+    use sha2::Digest;
+    fn checked(directory: &Path) -> Result<ApplicationPackageReader, ConfigurationError> {
+        RuntimeInventory::load(directory).map(ApplicationPackageReader::new)
+    }
 
     const MODULE: &[u8] = b"\0asm\x01\0\0\0";
 
@@ -257,7 +183,7 @@ mod tests {
             receipt.to_string(),
         )
         .unwrap();
-        let runtimes = ApplicationPackageReader::load(root.path()).unwrap();
+        let runtimes = checked(root.path()).unwrap();
         let manifest = toml::from_str("name = 'app'").unwrap();
         let resolved = runtimes
             .decode(
@@ -274,7 +200,7 @@ mod tests {
     #[test]
     fn a_package_for_an_unsupported_release_is_refused_naming_the_supported_ones() {
         let root = installation(&["1.0.0"]);
-        let runtimes = ApplicationPackageReader::load(root.path()).expect("loads");
+        let runtimes = checked(root.path()).expect("loads");
         let refusal = runtimes.select(&identity("2.0.0", MODULE));
         assert!(
             matches!(&refusal, Err(PackageError::Runtime(RuntimeError::Unsupported { supported, .. })) if supported == "1.0.0"),
@@ -285,12 +211,12 @@ mod tests {
     #[test]
     fn an_older_sdk_selects_the_highest_compatible_installed_runtime() {
         let root = installation(&["0.1.2", "0.1.10", "0.2.0"]);
-        let runtimes = ApplicationPackageReader::load(root.path()).expect("loads");
+        let runtimes = checked(root.path()).expect("loads");
         let installed = runtimes
             .select(&identity("0.1.0", b"older module"))
             .expect("compatible");
-        assert_eq!(installed.identity.sdk_version, "0.1.10");
-        assert_eq!(installed.verified_bytes().unwrap(), MODULE);
+        assert_eq!(installed.sdk(), "0.1.10");
+        assert_eq!(ApplicationPackageReader::module(installed).unwrap(), MODULE);
     }
 
     #[test]
@@ -304,20 +230,20 @@ mod tests {
             receipt.to_string(),
         )
         .unwrap();
-        assert!(ApplicationPackageReader::load(root.path()).is_err());
+        assert!(checked(root.path()).is_err());
     }
 
     #[test]
     fn an_installed_runtime_changed_after_startup_is_refused() {
         let root = installation(&["1.0.0"]);
-        let runtimes = ApplicationPackageReader::load(root.path()).expect("loads");
+        let runtimes = checked(root.path()).expect("loads");
         std::fs::write(root.path().join("1.0.0").join(RUNTIME_MODULE), b"changed")
             .expect("replace the module");
         assert!(
             matches!(
                 runtimes
                     .select(&identity("1.0.0", MODULE))
-                    .and_then(InstalledRuntime::verified_bytes),
+                    .and_then(ApplicationPackageReader::module),
                 Err(PackageError::Runtime(RuntimeError::Changed { .. }))
             ),
             "only the runtime the installation recorded may be prepared"
@@ -330,7 +256,7 @@ mod tests {
         std::fs::write(root.path().join("1.0.0").join(RUNTIME_MODULE), b"changed")
             .expect("replace the module");
         assert!(
-            ApplicationPackageReader::load(root.path()).is_err(),
+            checked(root.path()).is_err(),
             "a node must not start on runtimes that differ from their identity"
         );
     }
@@ -344,7 +270,7 @@ mod tests {
         )
         .expect("mislabel the release");
         assert!(
-            ApplicationPackageReader::load(root.path()).is_err(),
+            checked(root.path()).is_err(),
             "each listed release must hold the runtime released with it"
         );
     }
@@ -352,7 +278,7 @@ mod tests {
     #[test]
     fn a_package_of_many_empty_files_is_refused_before_its_runtime_is_resolved() {
         let root = installation(&["1.0.0"]);
-        let runtimes = ApplicationPackageReader::load(root.path()).expect("loads");
+        let runtimes = checked(root.path()).expect("loads");
         let mut builder = tar::Builder::new(Vec::new());
         for index in 0..8 {
             let mut header = tar::Header::new_ustar();
@@ -402,7 +328,7 @@ mod tests {
     #[test]
     fn a_package_is_held_to_the_configured_size() {
         let root = installation(&["1.0.0"]);
-        let runtimes = ApplicationPackageReader::load(root.path()).expect("loads");
+        let runtimes = checked(root.path()).expect("loads");
         let manifest: isoplane_contracts::config::AppManifest =
             toml::from_str("name = \"app\"").expect("an application manifest");
         let limits = isoplane_local::catalog::archive::ArchiveLimits::of(&manifest);
@@ -430,7 +356,7 @@ mod tests {
     fn an_empty_inventory_does_not_load() {
         let root = installation(&[]);
         assert!(
-            ApplicationPackageReader::load(root.path()).is_err(),
+            checked(root.path()).is_err(),
             "a node configured for packages must support at least one SDK release"
         );
     }
