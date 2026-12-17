@@ -107,19 +107,18 @@ impl InstanceManager {
         count < limit as usize && self.reclaim_idle_engine_slot()
     }
 
-    pub(in crate::execution_engine) fn reserve_request(
+    pub(super) fn reserve_request(
         &self,
         slot: &ResidentInstance,
-        owner: &InvocationCompletion,
+        placement: &PlacementRequest,
     ) -> Result<CapacityLease, PlacementError> {
         let request = CapacityRequest::RequestSlot {
-            revision: owner.entry.lease.image.module().clone(),
+            revision: placement.entry.lease.image.module().clone(),
             instance: slot.id,
-            invocation: owner.invocation.ok_or_else(|| {
-                PlacementError::Acquisition(anyhow::anyhow!("request slot requires an invocation"))
-            })?,
+            invocation: placement.invocation,
         };
-        reserve_now(self.capacity.as_ref(), request, owner.expiry()).map_err(PlacementError::from)
+        reserve_now(self.capacity.as_ref(), request, placement.expires())
+            .map_err(PlacementError::from)
     }
 }
 

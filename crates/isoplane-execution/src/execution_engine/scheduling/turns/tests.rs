@@ -1060,7 +1060,8 @@ fn a_grace_kill_opens_only_the_responsible_routes_breaker() {
         Some("breaker_open")
     );
     assert!(executor
-        .breaker
+        .admission
+        .breaker()
         .check(
             &BreakerKey {
                 module,

@@ -65,7 +65,10 @@ use scheduling::notifications::ScheduleNotification;
 use scheduling::workers::IN_FLIGHT;
 use scheduling::{handoff_requested, SliceScheduler, Visit, WakeItem};
 pub use state::artifacts::{ServingArtifacts, ServingImage};
-use state::{HttpExchange, InFlight, InstanceLease, PlacementError, Resident, UnstartedInvocation};
+use state::{
+    HttpExchange, InFlight, InstanceLease, PlacementError, PlacementRequest, Resident,
+    UnstartedInvocation,
+};
 
 /// Test drivers can exercise individual turns and inspect accounting. The
 /// feature is unavailable in shipping builds.
@@ -203,10 +206,9 @@ pub struct ExecutionEngine {
     scheduler: Arc<SliceScheduler>,
     instances: Arc<InstanceManager>,
     lifecycle: Arc<DeploymentLifecycle>,
-    completion_clock: RwLock<accounting::CompletionClock>,
-    breaker: RouteBreaker,
+    completion_clock: Arc<RwLock<accounting::CompletionClock>>,
+    admission: admission::InvocationAdmission,
     metrics: Arc<ExecutionMetrics>,
-    next_dispatch: AtomicU64,
     shutdown: Arc<AtomicBool>,
     cleanup: tokio_util::task::TaskTracker,
     termination: tokio::sync::watch::Sender<Option<ShutdownStatus>>,
@@ -329,21 +331,33 @@ impl ExecutionEngine {
             shutdown.clone(),
             images,
         );
+        let completion_clock: Arc<RwLock<accounting::CompletionClock>> =
+            Arc::new(RwLock::new(Arc::new(mono_ns)));
+        let cleanup = tokio_util::task::TaskTracker::new();
+        let tasks =
+            state::tasks::TaskScope::new(shutdown.clone(), cleanup.clone(), rt.reactor.clone());
+        let admission = admission::InvocationAdmission::new(
+            &cfg,
+            lifecycle.clone(),
+            queue.clone(),
+            metrics.clone(),
+            tasks,
+            completion_clock.clone(),
+        );
         let executor = Arc::new_cyclic(|handle| ExecutionEngine {
             handle: handle.clone(),
             capacity: capacity.clone(),
             reports,
-            completion_clock: RwLock::new(Arc::new(crate::execution_engine::mono_ns)),
-            breaker: RouteBreaker::new(cfg.breaker),
+            completion_clock,
+            admission,
             instances,
             rt,
             runtime: Some(runtime),
             scheduler: queue,
             lifecycle,
             metrics,
-            next_dispatch: AtomicU64::new(1),
             shutdown,
-            cleanup: tokio_util::task::TaskTracker::new(),
+            cleanup,
             termination: tokio::sync::watch::channel(None).0,
             #[cfg(test)]
             caught_panics: AtomicU64::new(0),
@@ -468,5 +482,33 @@ impl isoplane_contracts::lifecycle::ApplicationLifecycle for ExecutionEngine {
         deadline: Instant,
     ) -> Result<(), isoplane_contracts::lifecycle::LifecycleError> {
         self.lifecycle.check_ready(generation, deadline).await
+    }
+}
+
+#[async_trait::async_trait]
+impl isoplane_contracts::dispatch::InvocationDispatcher for ExecutionEngine {
+    async fn dispatch(
+        &self,
+        target: isoplane_contracts::identity::InvocationTarget,
+        work: isoplane_contracts::dispatch::Invocation,
+        deadline: isoplane_contracts::dispatch::MatchDeadline,
+        cancel: isoplane_contracts::dispatch::Cancellation,
+    ) -> Result<isoplane_contracts::dispatch::Accepted, isoplane_contracts::dispatch::Refusal> {
+        let revision = Revision::new(target.app(), target.version());
+        let registration = target.registration();
+        let invocation = work.id;
+        let accepted = self
+            .admission
+            .admit(target.into_local(), work, deadline, cancel)
+            .await;
+        self.reports.publish(
+            registration,
+            revision,
+            isoplane_contracts::observation::ExecutionPhase::Admission {
+                invocation,
+                decision: accepted.as_ref().map(|_| ()).map_err(|reason| *reason),
+            },
+        );
+        accepted
     }
 }

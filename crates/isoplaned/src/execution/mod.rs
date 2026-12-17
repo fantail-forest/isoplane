@@ -192,7 +192,7 @@ impl NodeCells {
         &self,
         revision: &Revision,
         tier: isoplane_contracts::identity::CodeTier,
-    ) -> anyhow::Result<isoplane_contracts::identity::LocalTarget> {
+    ) -> anyhow::Result<isoplane_contracts::identity::RegistrationTarget> {
         Ok(self.execution.local_target(revision, tier)?)
     }
 

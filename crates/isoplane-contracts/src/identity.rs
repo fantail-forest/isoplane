@@ -80,8 +80,8 @@ impl RegistrationAuthority {
         revision: Revision,
         tier: CodeTier,
         acquire: impl Fn() -> Option<Arc<dyn Send + Sync>> + Send + Sync + 'static,
-    ) -> LocalTarget {
-        LocalTarget {
+    ) -> RegistrationTarget {
+        RegistrationTarget {
             address: LocalAddress {
                 app: revision.app,
                 version: revision.version,
@@ -105,63 +105,118 @@ pub struct LocalAddress {
 
 /// The trusted destination held by a local publisher.
 #[derive(Clone)]
-pub struct LocalTarget {
+pub struct RegistrationTarget {
     address: LocalAddress,
     acquire: Arc<dyn Fn() -> Option<Arc<dyn Send + Sync>> + Send + Sync>,
 }
 
-impl std::ops::Deref for LocalTarget {
+impl std::ops::Deref for RegistrationTarget {
     type Target = LocalAddress;
     fn deref(&self) -> &LocalAddress {
         &self.address
     }
 }
 
-impl fmt::Debug for LocalTarget {
+impl fmt::Debug for RegistrationTarget {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.address.fmt(f)
     }
 }
 
-impl LocalTarget {
-    /// Issue one right while the generation admits lookups. Both the
-    /// registration and the route remain alive until delivery and execution end.
+impl RegistrationTarget {
+    /// Issue one right while the generation accepts lookups.
     pub fn pin(&self, backing: Arc<dyn Send + Sync>) -> Option<InvocationTarget> {
+        self.issue(backing, None)
+    }
+
+    /// Require the named resident. If it leaves, this attempt must end
+    /// without restoring a replacement or entering another instance.
+    pub fn pin_instance(
+        &self,
+        instance: InstanceId,
+        backing: Arc<dyn Send + Sync>,
+    ) -> Option<InvocationTarget> {
+        self.issue(backing, Some(instance))
+    }
+
+    fn issue(
+        &self,
+        backing: Arc<dyn Send + Sync>,
+        instance: Option<InstanceId>,
+    ) -> Option<InvocationTarget> {
         let registration = (self.acquire)()?;
         Some(InvocationTarget {
-            local: self.address.clone(),
-            backing: Arc::new((backing, registration)),
+            local: LocalTarget {
+                address: self.address.clone(),
+                instance,
+                backing: Arc::new((backing, registration)),
+            },
         })
     }
 }
 
-/// A single dispatch right. The delivery lease alone cannot start work.
+/// A single dispatch right. Its delivery lease alone cannot start work.
 pub struct InvocationTarget {
-    local: LocalAddress,
-    backing: Arc<dyn Send + Sync>,
+    local: LocalTarget,
 }
 
 impl InvocationTarget {
-    /// Retain the route independently of the execution permit.
+    /// Retain backing independently of the execution permit.
     pub fn retain(&self) -> Arc<dyn Send + Sync> {
-        self.backing.clone()
+        self.local.backing.clone()
     }
 
-    /// Trusted attribution, independent of the HTTP authority.
     pub fn app(&self) -> &str {
-        &self.local.app
+        self.local.app()
     }
     pub fn version(&self) -> &str {
-        &self.local.version
+        self.local.version()
     }
     pub fn tenant(&self) -> &str {
-        &self.local.tenant
+        self.local.tenant()
     }
     pub fn tier(&self) -> CodeTier {
-        self.local.tier
+        self.local.tier()
+    }
+    pub fn instance(&self) -> Option<InstanceId> {
+        self.local.instance()
     }
     pub fn registration(&self) -> RegistrationId {
-        self.local.registration
+        self.local.registration()
+    }
+
+    /// Consuming the lookup result is the only way into local admission.
+    pub fn into_local(self) -> LocalTarget {
+        self.local
+    }
+}
+
+/// The exact generation, optional resident constraint and backing of a
+/// consumed dispatch right. No API converts this back into a fresh lookup.
+pub struct LocalTarget {
+    address: LocalAddress,
+    instance: Option<InstanceId>,
+    backing: Arc<dyn Send + Sync>,
+}
+
+impl LocalTarget {
+    pub fn app(&self) -> &str {
+        &self.address.app
+    }
+    pub fn version(&self) -> &str {
+        &self.address.version
+    }
+    pub fn tenant(&self) -> &str {
+        &self.address.tenant
+    }
+    pub fn tier(&self) -> CodeTier {
+        self.address.tier
+    }
+    pub fn instance(&self) -> Option<InstanceId> {
+        self.instance
+    }
+    pub fn registration(&self) -> RegistrationId {
+        self.address.registration
     }
 }
 

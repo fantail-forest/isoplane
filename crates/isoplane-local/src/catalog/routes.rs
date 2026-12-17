@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use isoplane_contracts::identity::LocalTarget;
+use isoplane_contracts::identity::RegistrationTarget;
 use parking_lot::RwLock;
 
 use isoplane_contracts::identity::{InvocationTarget, RegistrationId};
@@ -43,15 +43,15 @@ use isoplane_contracts::lifecycle::{ReuseHold, RevisionRegistration, SelectionDe
 pub(super) mod publication;
 
 struct PublishedRoute {
-    target: LocalTarget,
+    target: RegistrationTarget,
     binding: Option<RevisionRegistration>,
     #[cfg(unix)]
     receipt: Option<crate::artifacts::DeploymentReceipt>,
     previous: std::sync::Weak<PublishedRoute>,
 }
 
-impl From<LocalTarget> for PublishedRoute {
-    fn from(target: LocalTarget) -> Self {
+impl From<RegistrationTarget> for PublishedRoute {
+    fn from(target: RegistrationTarget) -> Self {
         Self {
             target,
             binding: None,
@@ -63,8 +63,8 @@ impl From<LocalTarget> for PublishedRoute {
 }
 
 impl std::ops::Deref for PublishedRoute {
-    type Target = LocalTarget;
-    fn deref(&self) -> &LocalTarget {
+    type Target = RegistrationTarget;
+    fn deref(&self) -> &RegistrationTarget {
         &self.target
     }
 }
@@ -343,7 +343,7 @@ impl RoutePublication {
 
     /// Bind an already available target in a test listener.
     #[cfg(any(test, feature = "test-util"))]
-    pub fn insert(&self, target: LocalTarget, hosts: &[String]) -> Result<(), RouteError> {
+    pub fn insert(&self, target: RegistrationTarget, hosts: &[String]) -> Result<(), RouteError> {
         self.routes
             .replace(target.into(), normalized(hosts)?, false)
             .map(drop)
@@ -369,7 +369,7 @@ mod tests {
     use super::*;
     use isoplane_contracts::identity::CodeTier;
 
-    fn target(app: &str, version: &str) -> LocalTarget {
+    fn target(app: &str, version: &str) -> RegistrationTarget {
         isoplane_contracts::identity::RegistrationAuthority::issue()
             .unwrap()
             .publish(

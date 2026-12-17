@@ -1,5 +1,5 @@
 use super::*;
-use isoplane_contracts::identity::LocalTarget;
+use isoplane_contracts::identity::RegistrationTarget;
 use isoplane_contracts::lifecycle::{
     DrainReport, RegistrationEndpoint, ReuseHold, SelectionDecision,
 };
@@ -12,7 +12,10 @@ struct Endpoint {
 }
 
 impl Registration {
-    pub(super) fn target(self: &Arc<Self>, tier: CodeTier) -> LocalTarget {
+    pub(in crate::execution_engine) fn target(
+        self: &Arc<Self>,
+        tier: CodeTier,
+    ) -> RegistrationTarget {
         let registration = Arc::downgrade(self);
         self.authority.publish(
             self.lease.owner.clone(),

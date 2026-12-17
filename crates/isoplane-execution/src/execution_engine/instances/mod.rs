@@ -2,6 +2,7 @@
 pub(super) mod idle;
 pub(super) mod idle_deadline;
 mod placement;
+pub(super) use placement::StartDecision;
 pub(super) mod reservations;
 pub(super) mod resident;
 #[cfg(any(test, feature = "test-util"))]
@@ -140,14 +141,14 @@ impl InstanceManager {
     /// for another, with a place reserved for it, so the instance is not
     /// released before the dispatch begins. Instances are tried oldest first.
     pub(super) fn join_shared(&self, entry: &Registration, allow_queued: bool) -> Join {
-        self.join_listed(&mut entry.placement.shared.lock(), allow_queued)
+        self.join_listed(&mut entry.placement.shared.lock(), allow_queued, None)
     }
 
     /// An instance to join, as [`InstanceManager::join_shared`] finds one, or else an
     /// idle instance taken from the pool in the same step.
     fn place(&self, entry: &Registration) -> Placement {
         let mut shared = entry.placement.shared.lock();
-        match self.join_listed(&mut shared, false) {
+        match self.join_listed(&mut shared, false, None) {
             Join::Joined(slot) => Placement::Joined(slot),
             Join::Unavailable { held } => Placement::Acquire {
                 idle: entry.placement.pool.pop_idle(),
@@ -156,14 +157,19 @@ impl InstanceManager {
         }
     }
 
-    fn join_listed(&self, shared: &mut Vec<Weak<ResidentInstance>>, allow_queued: bool) -> Join {
+    fn join_listed(
+        &self,
+        shared: &mut Vec<Weak<ResidentInstance>>,
+        allow_queued: bool,
+        exact: Option<InstanceId>,
+    ) -> Join {
         let mut joined = None;
         let mut held = false;
         shared.retain(|candidate| {
             let Some(slot) = candidate.upgrade() else {
                 return false;
             };
-            if joined.is_some() {
+            if joined.is_some() || exact.is_some_and(|id| id != slot.id) {
                 return true;
             }
             if slot.state() == LifecycleTier::Discarded || slot.is_retiring() {
@@ -491,6 +497,7 @@ impl InstanceManager {
         let slot = restored.0.take().expect("one private activation");
         self.track(entry, &slot);
         InstanceLease {
+            activated_for_hold: false,
             slot,
             allocation: Allocation::Restored,
         }

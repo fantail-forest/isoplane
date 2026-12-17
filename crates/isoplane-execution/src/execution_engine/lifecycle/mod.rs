@@ -208,7 +208,7 @@ impl DeploymentLifecycle {
     /// of later route or settings changes. Other engines cannot adopt it.
     pub(super) fn resolve(
         &self,
-        target: &isoplane_contracts::identity::InvocationTarget,
+        target: &isoplane_contracts::identity::LocalTarget,
     ) -> Result<Option<Arc<Registration>>, isoplane_contracts::dispatch::Refusal> {
         use isoplane_contracts::dispatch::Refusal;
         let generation = self

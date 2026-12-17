@@ -150,6 +150,7 @@ pub(in crate::execution_engine) fn dispatch_job(
     })
 }
 
+#[cfg(any(test, feature = "test-util"))]
 impl ExecutionEngine {
     /// Blocks until the response is final: a dispatch that parks and is later
     /// woken keeps this call outstanding.
@@ -237,7 +238,7 @@ impl ExecutionEngine {
         let owner = self.completion_owner(module, &rec)?;
         let job = dispatch_job(target, rec, resources, responder, owner);
         // The synchronous test submission observes refusal on its responder.
-        if let Err(reason) = super::InvocationAdmission::new(self).enqueue(job) {
+        if let Err(reason) = self.admission.enqueue(job) {
             tracing::debug!(?reason, "submission refused");
         }
         Ok(())
@@ -320,6 +321,26 @@ impl ExecutionEngine {
         self.rt.settle_future(id, result);
     }
 
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn http_record(
+        &self,
+        module: &Revision,
+        req: isoplane_contracts::guest::HttpRequest,
+    ) -> DispatchRecord {
+        // Some test guests embed the dispatch ID in their Wasm assertions
+        // and therefore construct a record before compiling or registering.
+        let entry = self.lifecycle.current(module);
+        match entry {
+            Some(entry) => self.admission.http_for(&entry, req),
+            None => self
+                .admission
+                .http_with_limits(Default::default(), None, req),
+        }
+        .expect("test dispatch id is available")
+    }
+}
+
+impl super::InvocationAdmission {
     /// Freeze budget and limits from the same generation that issued the pin.
     pub(super) fn http_for(
         &self,
@@ -354,22 +375,6 @@ impl ExecutionEngine {
             pending_futures_limit: limits.pending_futures_per_dispatch,
             now_ms: crate::execution_engine::now_ms(),
         })
-    }
-
-    #[cfg(any(test, feature = "test-util"))]
-    pub fn http_record(
-        &self,
-        module: &Revision,
-        req: isoplane_contracts::guest::HttpRequest,
-    ) -> DispatchRecord {
-        // Some test guests embed the dispatch ID in their Wasm assertions
-        // and therefore construct a record before compiling or registering.
-        let entry = self.lifecycle.current(module);
-        match entry {
-            Some(entry) => self.http_for(&entry, req),
-            None => self.http_with_limits(Default::default(), None, req),
-        }
-        .expect("test dispatch id is available")
     }
 }
 

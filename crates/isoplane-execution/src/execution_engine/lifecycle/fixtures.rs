@@ -126,8 +126,10 @@ impl ExecutionEngine {
         &self,
         revision: &Revision,
         tier: isoplane_contracts::identity::CodeTier,
-    ) -> Result<isoplane_contracts::identity::LocalTarget, isoplane_contracts::dispatch::Refusal>
-    {
+    ) -> Result<
+        isoplane_contracts::identity::RegistrationTarget,
+        isoplane_contracts::dispatch::Refusal,
+    > {
         let entry = self
             .lifecycle
             .current(revision)

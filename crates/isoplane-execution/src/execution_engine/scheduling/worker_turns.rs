@@ -123,19 +123,15 @@ impl SliceScheduler {
             None => {
                 let (work, expires, cancel, gate) = match &visit {
                     Visit::Dispatch(job) => {
-                        let Some(id) = job.completion.invocation else {
-                            return visit.refuse(
-                                engine,
-                                PlacementError::Acquisition(anyhow::anyhow!(
-                                    "start without invocation identity"
-                                )),
-                            );
+                        let request = match job.completion.placement() {
+                            Ok(request) => request,
+                            Err(cause) => return visit.refuse(engine, cause),
                         };
                         (
-                            WorkClass::Start(id),
-                            job.completion.expiry(),
-                            job.completion.cancellation(),
-                            Some(job.completion.entry.first_activation()),
+                            WorkClass::Start(request.invocation),
+                            request.expires(),
+                            Some(request.cancel.clone()),
+                            Some(request),
                         )
                     }
                     Visit::Wake(wake) => (WorkClass::Wake(wake.slot.id), None, None, None),
@@ -145,10 +141,11 @@ impl SliceScheduler {
                     work,
                 };
                 let provider = engine.capacity.clone();
+                let instances = engine.instances.clone();
                 let reserve = async move {
                     let acquire = async {
                         let restore = match gate {
-                            Some(gate) => gate.begin().await?,
+                            Some(request) => instances.begin(&request).await?,
                             None => None,
                         };
                         let worker = provider

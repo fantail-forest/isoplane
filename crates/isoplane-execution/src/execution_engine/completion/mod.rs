@@ -37,7 +37,7 @@ pub(super) use isoplane_contracts::outcome::TerminalReason;
 
 struct Receipt {
     invocation: InvocationId,
-    _registration: Arc<dyn Send + Sync>,
+    target: Arc<isoplane_contracts::identity::LocalTarget>,
     cancel: Cancellation,
     deadline: MatchDeadline,
     terminal: tokio::sync::oneshot::Sender<Outcome>,
@@ -156,30 +156,27 @@ impl InvocationCompletion {
         cancel: Cancellation,
         deadline: MatchDeadline,
         terminal: tokio::sync::oneshot::Sender<Outcome>,
-        registration: Arc<dyn Send + Sync>,
+        target: isoplane_contracts::identity::LocalTarget,
     ) {
         self.state.lock().receipt = Some(Receipt {
             invocation,
-            _registration: registration,
+            target: Arc::new(target),
             cancel,
             deadline,
             terminal,
         });
     }
 
-    pub(super) fn cancellation(&self) -> Option<Cancellation> {
-        self.state
-            .lock()
-            .receipt
-            .as_ref()
-            .map(|receipt| receipt.cancel.clone())
-    }
-
-    pub(super) fn expiry(&self) -> Option<tokio::time::Instant> {
-        match self.state.lock().receipt.as_ref()?.deadline {
-            MatchDeadline::None => None,
-            MatchDeadline::At(at) => Some(at.into()),
-        }
+    pub(super) fn placement(&self) -> Result<PlacementRequest, PlacementError> {
+        let state = self.state.lock();
+        let receipt = state.receipt.as_ref().ok_or(PlacementError::Stale)?;
+        Ok(PlacementRequest {
+            entry: self.entry.clone(),
+            target: receipt.target.clone(),
+            invocation: receipt.invocation,
+            deadline: receipt.deadline,
+            cancel: receipt.cancel.clone(),
+        })
     }
 
     pub(super) fn pre_entry_refusal(&self) -> Option<Refusal> {
@@ -600,40 +597,21 @@ impl ExecutionEngine {
             .lifecycle
             .current(module)
             .ok_or_else(|| anyhow::anyhow!("module `{module}` is not registered"))?;
-        self.completion_for(
-            entry,
-            record,
-            InvocationId::issue()
-                .ok_or_else(|| anyhow::anyhow!("test invocation identifiers exhausted"))?,
-        )
-    }
-
-    pub(super) fn completion_for(
-        &self,
-        entry: Arc<Registration>,
-        record: &DispatchRecord,
-        invocation: InvocationId,
-    ) -> anyhow::Result<Arc<InvocationCompletion>> {
-        let module = entry.lease.image.module();
-        anyhow::ensure!(
-            !entry.lease.owner.trim().is_empty(),
-            "module `{module}` has no tenant identity"
+        let pin = entry
+            .target(entry.lease.tier)
+            .pin(Arc::new(()))
+            .ok_or_else(|| anyhow::anyhow!("the registered test deployment closed"))?;
+        let invocation = InvocationId::issue()
+            .ok_or_else(|| anyhow::anyhow!("test invocation identifiers exhausted"))?;
+        let completion = self.admission.completion_for(entry, record, invocation)?;
+        completion.observe(
+            invocation,
+            Cancellation::new(),
+            MatchDeadline::None,
+            tokio::sync::oneshot::channel().0,
+            pin.into_local(),
         );
-        anyhow::ensure!(
-            !module.app.trim().is_empty() && !module.version.trim().is_empty(),
-            "module `{module}` has incomplete app/version identity"
-        );
-        InvocationCompletion::new(
-            entry,
-            record,
-            SliceBudget {
-                occupancy_ms: record.occupancy_budget_ms,
-                slice_wall_ms_cap: self.cfg.slice_wall_ms_cap,
-                spent_ns: 0,
-            },
-            Some(invocation),
-            self.completion_clock.read().clone(),
-        )
+        Ok(completion)
     }
 }
 

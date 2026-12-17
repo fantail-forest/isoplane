@@ -61,6 +61,7 @@ pub(super) enum ScheduleResult {
 /// occupied instance. Transfer it to the start or give back its reservation.
 #[must_use]
 pub(super) struct InstanceLease {
+    pub(super) activated_for_hold: bool,
     pub(super) slot: Arc<ResidentInstance>,
     pub(super) allocation: Allocation,
 }
@@ -69,6 +70,8 @@ pub(super) struct InstanceLease {
 /// Accepted owners cannot turn a placement failure back into an admission refusal.
 #[derive(Debug, thiserror::Error)]
 pub(super) enum PlacementError {
+    #[error("the pinned generation or instance is not available")]
+    Stale,
     #[error("first activation did not select the deployment")]
     Selection(#[source] isoplane_contracts::lifecycle::LifecycleError),
     #[error("host reservation panicked")]
@@ -90,3 +93,25 @@ pub(super) enum PlacementError {
 }
 
 pub(super) mod artifacts;
+
+pub(super) mod tasks;
+
+/// Immutable information for one accepted placement. The consumed local
+/// right is retained through settlement. Clones confer no dispatch authority.
+pub(super) struct PlacementRequest {
+    pub(super) entry: Arc<Registration>,
+    pub(super) target: Arc<isoplane_contracts::identity::LocalTarget>,
+    pub(super) invocation: isoplane_contracts::identity::InvocationId,
+    pub(super) deadline: isoplane_contracts::dispatch::MatchDeadline,
+    pub(super) cancel: isoplane_contracts::dispatch::Cancellation,
+}
+
+impl PlacementRequest {
+    pub(super) fn expires(&self) -> Option<tokio::time::Instant> {
+        use isoplane_contracts::dispatch::MatchDeadline;
+        match self.deadline {
+            MatchDeadline::None => None,
+            MatchDeadline::At(at) => Some(at.into()),
+        }
+    }
+}

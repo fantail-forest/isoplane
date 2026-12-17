@@ -231,7 +231,7 @@ async fn a_right_cannot_cross_engines_or_reuse_the_instance_work_id() {
         dispatch(target(&a, "first")).await,
         Err(Refusal::StaleTarget)
     ));
-    b.next_dispatch.store(u64::MAX, Ordering::Relaxed);
+    b.admission.next_dispatch.store(u64::MAX, Ordering::Relaxed);
     assert!(matches!(
         dispatch(target(&b, "first")).await,
         Err(Refusal::Unavailable)
@@ -734,7 +734,10 @@ mod activation {
 async fn concurrent_stops_join_the_last_poll_even_when_the_initiator_is_dropped() {
     let engine = engine();
     let issued = target(&engine, "first");
-    let entry = engine.lifecycle.resolve(&issued).unwrap().unwrap();
+    let entry = engine
+        .lifecycle
+        .current(&Revision::new(issued.app(), issued.version()))
+        .unwrap();
     let owner = engine
         .completion_owner(&Revision::new("first", "v1"), &http(8))
         .unwrap();
@@ -785,4 +788,125 @@ async fn worker_failure_is_shared_with_concurrent_and_late_stop_callers() {
     let joined = tokio::join!(engine.shutdown(), engine.shutdown());
     assert_eq!(joined, (ShutdownStatus::Failed, ShutdownStatus::Failed));
     assert_eq!(engine.shutdown().await, ShutdownStatus::Failed);
+}
+
+#[tokio::test]
+async fn a_named_resident_is_never_redirected_after_eviction() {
+    let engine = engine();
+    let dispatch = |pin| {
+        InvocationDispatcher::dispatch(
+            engine.as_ref(),
+            pin,
+            work(()),
+            MatchDeadline::None,
+            Cancellation::new(),
+        )
+    };
+    let run = || {
+        let Some(Visit::Dispatch(job)) = engine.scheduler.pop(0) else {
+            panic!("a single scheduled start")
+        };
+        engine.run_dispatch(*job);
+        engine.scheduler.job_done(0);
+    };
+    let first = dispatch(target(&engine, "first")).await.unwrap();
+    run();
+    let instance = first.finish().await.instance.unwrap();
+    let named = |app: &str| {
+        engine
+            .local_target(&Revision::new(app, "v1"), CodeTier::Fast)
+            .unwrap()
+            .pin_instance(instance, Arc::new(()))
+            .unwrap()
+    };
+    let matching = dispatch(named("first")).await.unwrap();
+    run();
+    let outcome = matching.finish().await;
+    assert_eq!(outcome.reason, TerminalReason::Success);
+    assert_eq!(outcome.instance, Some(instance));
+
+    let foreign = dispatch(named("second")).await.unwrap();
+    run();
+    let failed = foreign.finish().await;
+    assert_eq!(failed.reason, TerminalReason::InstanceDiscarded);
+    assert_eq!((failed.instance, failed.slices), (None, 0));
+
+    let waiting = dispatch(named("first")).await.unwrap();
+    assert_eq!(engine.reclaim_step(), ReclaimProgress::Released);
+    run();
+    let missed = waiting.finish().await;
+    assert_eq!(missed.reason, TerminalReason::InstanceDiscarded);
+    assert_eq!((missed.instance, missed.slices), (None, 0));
+    assert!(
+        engine.resident_ids().is_empty(),
+        "a missed pin cannot create a replacement"
+    );
+    assert_eq!(engine.shutdown().await, ShutdownStatus::Stopped);
+}
+
+#[tokio::test]
+async fn cancelling_during_slot_reservation_cannot_renew_an_idle_window() {
+    use crate::execution_engine::scheduling::workers::worker_tests::services;
+    use isoplane_contracts::capacity::*;
+
+    struct CancelOnGrant(Mutex<Option<Cancellation>>);
+    #[async_trait::async_trait]
+    impl ExecutionCapacity for CancelOnGrant {
+        async fn reserve(
+            &self,
+            request: CapacityRequest,
+            policy: ReservationPolicy,
+        ) -> Result<CapacityLease, CapacityError> {
+            policy.check(false)?;
+            if matches!(request, CapacityRequest::RequestSlot { .. }) {
+                if let Some(signal) = self.0.lock().take() {
+                    signal.cancel();
+                }
+            }
+            Ok(CapacityLease::hold(()))
+        }
+    }
+    let cancel = Cancellation::new();
+    let provider = Arc::new(CancelOnGrant(Mutex::new(None)));
+    let engine = ExecutionEngine::assemble(
+        ExecutionConfig {
+            exec_threads: 0,
+            ..execution_config("cancel-slot")
+        },
+        services(),
+        provider.clone(),
+        Default::default(),
+        None,
+    )
+    .unwrap();
+    let revision = app(&engine, "first", FakeBehaviour::done());
+    let dispatch = |signal| {
+        InvocationDispatcher::dispatch(
+            engine.as_ref(),
+            target(&engine, "first"),
+            work(()),
+            MatchDeadline::None,
+            signal,
+        )
+    };
+    let run = || {
+        let Some(Visit::Dispatch(job)) = engine.scheduler.pop(0) else {
+            panic!("queued start")
+        };
+        engine.run_dispatch(*job);
+        engine.scheduler.job_done(0);
+    };
+    let warm = dispatch(Cancellation::new()).await.unwrap();
+    run();
+    let slot = engine.slot(warm.finish().await.instance.unwrap()).unwrap();
+    let before = slot.idle.stop_at().unwrap();
+    *provider.0.lock() = Some(cancel.clone());
+    let accepted = dispatch(cancel).await.unwrap();
+    run();
+    let refused = accepted.finish().await;
+    assert_eq!(refused.reason, TerminalReason::RequestCancelled);
+    assert_eq!(refused.slices, 0);
+    assert_eq!(slot.idle.stop_at(), Some(before));
+    assert_eq!(engine.idle_instances(&revision), Some(1));
+    assert_eq!(engine.shutdown().await, ShutdownStatus::Stopped);
 }

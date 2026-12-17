@@ -193,7 +193,8 @@ impl UnstartedInvocation {
         let (reason, status) = match failure {
             PlacementError::Cancelled => (TerminalReason::RequestCancelled, 499),
             PlacementError::Expired => (TerminalReason::Expired, 503),
-            PlacementError::Selection(isoplane_contracts::lifecycle::LifecycleError::Stale) => {
+            PlacementError::Stale
+            | PlacementError::Selection(isoplane_contracts::lifecycle::LifecycleError::Stale) => {
                 (TerminalReason::InstanceDiscarded, 503)
             }
             PlacementError::Selection(_) => (TerminalReason::AcquisitionFailed, 500),

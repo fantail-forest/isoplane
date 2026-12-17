@@ -1,5 +1,7 @@
 //! Common identities for prepared applications and their lifecycle.
-use crate::identity::{LocalTarget, RegistrationId, Revision, RuntimeVersion, SettingsIdentity};
+use crate::identity::{
+    RegistrationId, RegistrationTarget, Revision, RuntimeVersion, SettingsIdentity,
+};
 use async_trait::async_trait;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -202,13 +204,13 @@ pub enum RegistrationRole {
 /// never inherits authority to decide or reject the candidate.
 pub struct RevisionRegistration {
     template: TemplateReference,
-    target: LocalTarget,
+    target: RegistrationTarget,
     endpoint: Arc<dyn RegistrationEndpoint>,
     role: RegistrationRole,
 }
 impl RevisionRegistration {
     pub fn new(
-        target: LocalTarget,
+        target: RegistrationTarget,
         template: TemplateReference,
         endpoint: Arc<dyn RegistrationEndpoint>,
         role: RegistrationRole,
@@ -229,7 +231,7 @@ impl RevisionRegistration {
     pub fn template(&self) -> &TemplateReference {
         &self.template
     }
-    pub fn target(&self) -> &LocalTarget {
+    pub fn target(&self) -> &RegistrationTarget {
         &self.target
     }
     pub fn can_decide(&self) -> bool {

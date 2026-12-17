@@ -1,7 +1,7 @@
 //! Read capabilities for installed applications and a single local project.
 mod routes;
 
-use isoplane_contracts::identity::{InvocationTarget, LocalTarget};
+use isoplane_contracts::identity::{InvocationTarget, RegistrationTarget};
 use isoplane_providers::application_metadata_source::{
     ApplicationMetadataSource, LookupError, RouteKey,
 };
@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 /// The project listener owns its entire address. A shared server requires an exact host.
 enum Scope {
-    Project(Arc<LocalTarget>),
+    Project(Arc<RegistrationTarget>),
     Installed(Arc<RouteTable>),
 }
 
@@ -24,7 +24,7 @@ impl LocalApplicationCatalog {
     }
 
     /// Bind a development listener to the current project revision.
-    pub fn project(target: LocalTarget) -> Self {
+    pub fn project(target: RegistrationTarget) -> Self {
         Self(Scope::Project(Arc::new(target)))
     }
 }

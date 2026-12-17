@@ -14,33 +14,16 @@ impl ExecutionEngine {
         permit: first_activation::RestorePermit,
     ) {
         let owner = job.completion.clone();
-        if let Some(cause) = PlacementError::before_entry(&self.shutdown, &owner) {
-            return job.fail_placement(cause);
-        }
-        let started = Instant::now();
-        let result = owner.in_scope(|| {
-            tracing::info_span!("acquire", placement = "first_restore")
-                .in_scope(|| self.instances.restore_private(&owner.entry, owner.expiry()))
+        let restored = owner.in_scope(|| {
+            tracing::info_span!("acquire", placement = "first_restore").in_scope(|| {
+                self.instances
+                    .restore_candidate(&owner.placement()?, permit)
+            })
         });
-        let restored = match result {
-            Ok(slot) => slot,
-            Err(error) => {
-                // Pool and memory exhaustion are retryable. Only a definitive
-                // activation fault can invalidate this deployment.
-                if matches!(error, PlacementError::Activation(_)) {
-                    if let Err(stale) = permit.complete(false) {
-                        return job.fail_placement(stale);
-                    }
-                }
-                return job.fail_placement(error);
-            }
+        let restored = match restored {
+            Ok(store) => store,
+            Err(error) => return job.fail_placement(error),
         };
-        if let Err(stale) = permit.complete(true) {
-            drop(restored);
-            return job.fail_placement(stale);
-        }
-        self.instances
-            .note_acquired(Allocation::Restored, started.elapsed());
         job.provisional = Some(restored);
         self.scheduler.return_unstarted(Box::new(job));
     }
@@ -50,12 +33,23 @@ impl ExecutionEngine {
         let entry = job.completion.entry.clone();
         let lease = match job.provisional.take() {
             Some(restored) => self.instances.publish(&entry, restored),
-            None => match self.instances.acquire(&job.completion) {
+            None => match job
+                .completion
+                .placement()
+                .and_then(|request| self.instances.acquire(&request))
+            {
                 Ok(lease) => lease,
                 Err(cause) => return job.fail_placement(cause),
             },
         };
-        let InstanceLease { slot, allocation } = lease;
+        let InstanceLease {
+            slot,
+            allocation,
+            activated_for_hold,
+        } = lease;
+        if activated_for_hold {
+            job.completion.activated_for_hold();
+        }
         if allocation == Allocation::Joined {
             self.start_shared(&slot, &entry, job);
         } else {
@@ -97,20 +91,11 @@ impl ExecutionEngine {
             self.refuse_queued_starts(slot.id);
             return;
         }
-        let mut refusal = PlacementError::before_entry(&self.shutdown, &job.completion);
-        let ineligible = refusal.is_none() && !self.instances.admit_start(slot, src);
-        let request = if refusal.is_none() && !ineligible {
-            match self.instances.reserve_request(slot, &job.completion) {
-                Ok(grant) => Some(grant),
-                Err(error) => {
-                    refusal = Some(error);
-                    None
-                }
-            }
-        } else {
-            None
-        };
-        if refusal.is_some() || ineligible {
+        let decision = job
+            .completion
+            .placement()
+            .and_then(|request| self.instances.authorize_start(slot, src, &request));
+        let Ok(instances::StartDecision::Enter(request)) = decision else {
             let shared = self.instances.placement(entry);
             if !joined || self.instances.release_reservation(slot.id) == 0 {
                 if slot.is_retiring() {
@@ -124,13 +109,13 @@ impl ExecutionEngine {
                     }
                 }
             }
-            if let Some(cause) = refusal {
+            if let Err(cause) = decision {
                 job.fail_placement(cause);
             } else {
                 self.scheduler.return_unstarted(Box::new(job));
             }
             return;
-        }
+        };
         if joined {
             self.instances
                 .note_acquired(Allocation::Joined, Duration::ZERO);
@@ -150,7 +135,7 @@ impl ExecutionEngine {
         self.instances.insert_active(
             slot.id,
             InFlight {
-                _request: request,
+                _request: Some(request),
                 dispatch_id: job.rec.dispatch_id,
 
                 grace_deadline: None,

@@ -2,37 +2,96 @@ pub(super) mod request;
 
 use super::*;
 use crate::execution_engine::admission::request::{dispatch_job, Responder};
-use isoplane_contracts::dispatch::{
-    Accepted, Cancellation, Invocation, InvocationDispatcher, MatchDeadline, Refusal,
-};
-use isoplane_contracts::identity::InvocationTarget;
+use isoplane_contracts::dispatch::{Accepted, Cancellation, Invocation, MatchDeadline, Refusal};
+use isoplane_contracts::identity::{InvocationId, LocalTarget};
+#[cfg(test)]
+use isoplane_contracts::{dispatch::InvocationDispatcher, identity::InvocationTarget};
 use tokio::sync::oneshot;
 use tracing::{instrument::WithSubscriber, Instrument};
 
-pub(super) struct InvocationAdmission<'a> {
-    engine: &'a ExecutionEngine,
+/// Consume dispatch rights and transfer exactly one unstarted owner into
+/// the scheduler. An admission can neither operate a store nor choose a victim.
+pub(super) struct InvocationAdmission {
+    lifecycle: Arc<DeploymentLifecycle>,
+    scheduler: Arc<SliceScheduler>,
+    breaker: RouteBreaker,
+    metrics: Arc<ExecutionMetrics>,
+    tasks: state::tasks::TaskScope,
+    clock: Arc<RwLock<accounting::CompletionClock>>,
+    wall_cap: u32,
+    response_bytes: usize,
+    next_dispatch: AtomicU64,
 }
 
-impl<'a> InvocationAdmission<'a> {
-    pub(super) fn new(engine: &'a ExecutionEngine) -> Self {
-        Self { engine }
+impl InvocationAdmission {
+    pub(super) fn new(
+        cfg: &ExecutionConfig,
+        lifecycle: Arc<DeploymentLifecycle>,
+        scheduler: Arc<SliceScheduler>,
+        metrics: Arc<ExecutionMetrics>,
+        tasks: state::tasks::TaskScope,
+        clock: Arc<RwLock<accounting::CompletionClock>>,
+    ) -> Self {
+        Self {
+            lifecycle,
+            scheduler,
+            metrics,
+            tasks,
+            clock,
+            breaker: RouteBreaker::new(cfg.breaker),
+            wall_cap: cfg.slice_wall_ms_cap,
+            response_bytes: cfg.response_queue_bytes,
+            next_dispatch: AtomicU64::new(1),
+        }
     }
 
-    fn admit(
+    #[cfg(test)]
+    pub(super) fn breaker(&self) -> &RouteBreaker {
+        &self.breaker
+    }
+
+    pub(super) fn completion_for(
         &self,
-        target: InvocationTarget,
+        entry: Arc<Registration>,
+        record: &DispatchRecord,
+        invocation: InvocationId,
+    ) -> anyhow::Result<Arc<InvocationCompletion>> {
+        let module = entry.lease.image.module();
+        anyhow::ensure!(
+            !entry.lease.owner.trim().is_empty(),
+            "module `{module}` has no tenant identity"
+        );
+        anyhow::ensure!(
+            !module.app.trim().is_empty() && !module.version.trim().is_empty(),
+            "module `{module}` has incomplete app/version identity"
+        );
+        InvocationCompletion::new(
+            entry,
+            record,
+            SliceBudget {
+                occupancy_ms: record.occupancy_budget_ms,
+                slice_wall_ms_cap: self.wall_cap,
+                spent_ns: 0,
+            },
+            Some(invocation),
+            self.clock.read().clone(),
+        )
+    }
+
+    pub(super) async fn admit(
+        &self,
+        target: LocalTarget,
         work: Invocation,
         deadline: MatchDeadline,
         cancel: Cancellation,
     ) -> Result<Accepted, Refusal> {
-        let engine = self.engine;
         // Reserve before checking intake, so cleanup cannot miss a reply
         // handoff between queue admission and registering the response task.
-        let delivery = engine.cleanup.token();
-        if engine.shutdown.load(Ordering::Acquire) {
+        let delivery = self.tasks.token();
+        if self.tasks.stopped() {
             return Err(Refusal::Unavailable);
         }
-        let generation = engine.lifecycle.resolve(&target)?;
+        let generation = self.lifecycle.resolve(&target)?;
         if cancel.is_cancelled() {
             return Err(Refusal::Cancelled);
         }
@@ -42,19 +101,18 @@ impl<'a> InvocationAdmission<'a> {
         let entry = generation.ok_or(Refusal::StaleTarget)?;
         let isoplane_contracts::dispatch::Payload::Http { head, upload } = work.payload;
         let route = head.path.clone();
-        let record = engine
+        let record = self
             .http_for(&entry, head.into())
             .ok_or(Refusal::Unavailable)?;
-        let completion = engine
+        let completion = self
             .completion_for(entry, &record, work.id)
             .map_err(|_| Refusal::Unavailable)?;
         let (terminal, result) = oneshot::channel();
         let id = work.id;
-        completion.observe(id, cancel.clone(), deadline, terminal, target.retain());
+        completion.observe(id, cancel.clone(), deadline, terminal, target);
         let dispatch_id = record.dispatch_id;
-        let transport = isoplane_sandbox::wasm_sandbox::streams::ReplyStream::new(
-            engine.cfg.response_queue_bytes,
-        );
+        let transport =
+            isoplane_sandbox::wasm_sandbox::streams::ReplyStream::new(self.response_bytes);
         let possible = upload.possible;
         let upload = isoplane_sandbox::wasm_sandbox::streams::UploadReader::new(
             upload.into_reader(),
@@ -75,7 +133,7 @@ impl<'a> InvocationAdmission<'a> {
         self.enqueue(job)?;
         let output = transport.clone();
         let guard = cancel.clone().drop_guard();
-        engine.reactor().spawn(
+        self.tasks.reactor().spawn(
             async move {
                 let _delivery = delivery;
                 let mut receiver = receiver;
@@ -104,17 +162,12 @@ impl<'a> InvocationAdmission<'a> {
             module: job.revision().clone(),
             route: job.route.clone(),
         };
-        match self
-            .engine
-            .breaker
-            .check(&key, crate::execution_engine::now_ms())
-        {
+        match self.breaker.check(&key, crate::execution_engine::now_ms()) {
             Ok(ticket) => job.completion.protect(ticket),
             Err(reason) => {
                 job.completion
                     .reject(super::completion::AdmissionRejection::Breaker(reason));
-                self.engine
-                    .metrics
+                self.metrics
                     .breaker_rejections
                     .fetch_add(1, Ordering::Relaxed);
                 answer(
@@ -131,32 +184,7 @@ impl<'a> InvocationAdmission<'a> {
                 });
             }
         }
-        self.engine.scheduler.enqueue(job)
-    }
-}
-
-#[async_trait::async_trait]
-impl InvocationDispatcher for ExecutionEngine {
-    async fn dispatch(
-        &self,
-        target: InvocationTarget,
-        work: Invocation,
-        deadline: MatchDeadline,
-        cancel: Cancellation,
-    ) -> Result<Accepted, Refusal> {
-        let revision = Revision::new(target.app(), target.version());
-        let registration = target.registration();
-        let invocation = work.id;
-        let accepted = InvocationAdmission::new(self).admit(target, work, deadline, cancel);
-        self.reports.publish(
-            registration,
-            revision,
-            isoplane_contracts::observation::ExecutionPhase::Admission {
-                invocation,
-                decision: accepted.as_ref().map(|_| ()).map_err(|reason| *reason),
-            },
-        );
-        accepted
+        self.scheduler.enqueue(job)
     }
 }
 

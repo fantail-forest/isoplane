@@ -8,7 +8,7 @@ use hyper::{HeaderMap, Request, StatusCode};
 use hyper_util::rt::TokioIo;
 
 use isoplane_contracts::dispatch::InvocationDispatcher;
-use isoplane_contracts::identity::{CodeTier, LocalTarget};
+use isoplane_contracts::identity::{CodeTier, RegistrationTarget};
 pub mod fake;
 
 use fake::FakeDispatcher;
@@ -89,11 +89,11 @@ impl Drop for Rig {
     }
 }
 
-pub fn quotes_target(version: &str, tier: CodeTier) -> LocalTarget {
+pub fn quotes_target(version: &str, tier: CodeTier) -> RegistrationTarget {
     local_target("quotes", version, tier)
 }
 
-pub fn local_target(app: &str, version: &str, tier: CodeTier) -> LocalTarget {
+pub fn local_target(app: &str, version: &str, tier: CodeTier) -> RegistrationTarget {
     isoplane_contracts::identity::RegistrationAuthority::issue()
         .unwrap()
         .publish(
