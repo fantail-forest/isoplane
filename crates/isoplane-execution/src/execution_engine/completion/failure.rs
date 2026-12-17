@@ -204,10 +204,15 @@ impl UnstartedInvocation {
         drop(self.stream);
         self.completion.select(reason, status);
         self.completion.finish();
-        let reply = if reason == TerminalReason::Shed {
-            InvocationReply::shed(self.rec.dispatch_id)
-        } else {
-            self.completion.failure_result(status, reason.label())
+        let reply = match reason {
+            TerminalReason::Shed => InvocationReply::shed(self.rec.dispatch_id),
+            TerminalReason::InstanceCapacityUnavailable
+            | TerminalReason::MemoryCapacityUnavailable => {
+                let mut reply = self.completion.failure_result(status, reason.label());
+                reply.headers = InvocationReply::retry_headers();
+                reply
+            }
+            _ => self.completion.failure_result(status, reason.label()),
         };
         self.completion.answer(&self.responder, reply);
     }
@@ -218,6 +223,7 @@ impl UnstartedInvocation {
         let (reason, status) = match failure {
             PlacementError::Cancelled => (TerminalReason::RequestCancelled, 499),
             PlacementError::Expired => (TerminalReason::Expired, 503),
+            PlacementError::HostPanic => (TerminalReason::HostPanic, 500),
             PlacementError::Stopped => (TerminalReason::Stopped, 503),
             PlacementError::Pressure => (TerminalReason::MemoryCapacityUnavailable, 503),
             PlacementError::Busy => (TerminalReason::InstanceCapacityUnavailable, 503),

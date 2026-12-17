@@ -275,3 +275,136 @@ async fn cancelling_a_reserved_start_cannot_be_misreported_as_load_shedding() {
     ));
     engine.shutdown();
 }
+
+struct Contended {
+    blocked: tokio::sync::Notify,
+    turns: Arc<tokio::sync::Semaphore>,
+    calls: AtomicU64,
+}
+
+#[async_trait::async_trait]
+impl isoplane_contracts::capacity::ExecutionCapacity for Contended {
+    async fn reserve(
+        &self,
+        request: isoplane_contracts::capacity::CapacityRequest,
+        policy: isoplane_contracts::capacity::ReservationPolicy,
+    ) -> Result<
+        isoplane_contracts::capacity::CapacityLease,
+        isoplane_contracts::capacity::CapacityError,
+    > {
+        use isoplane_contracts::capacity::*;
+        if let CapacityRequest::WorkerTurn {
+            revision,
+            work: WorkClass::Start(_),
+        } = request
+        {
+            assert_eq!(policy, ReservationPolicy::Wait(None));
+            if revision.app == "first" {
+                self.calls.fetch_add(1, Ordering::Relaxed);
+                self.blocked.notify_one();
+                return Ok(CapacityLease::hold(
+                    self.turns.clone().acquire_owned().await.unwrap(),
+                ));
+            }
+        }
+        Ok(CapacityLease::hold(()))
+    }
+}
+
+fn contended() -> (Arc<ExecutionEngine>, Arc<Contended>) {
+    use crate::execution_engine::scheduling::workers::worker_tests::services;
+    let capacity = Arc::new(Contended {
+        blocked: tokio::sync::Notify::new(),
+        turns: Arc::new(tokio::sync::Semaphore::new(0)),
+        calls: AtomicU64::new(0),
+    });
+    let engine = ExecutionEngine::start(
+        ExecutionConfig {
+            exec_threads: 1,
+            queue_depth_per_worker: 2,
+            ..execution_config("turns")
+        },
+        services(),
+        capacity.clone(),
+    )
+    .unwrap();
+    app(&engine, "first", FakeBehaviour::done());
+    app(&engine, "second", FakeBehaviour::done());
+    (engine, capacity)
+}
+
+async fn blocked_turn(
+    engine: &Arc<ExecutionEngine>,
+    provider: &Contended,
+    cancel: Cancellation,
+) -> Accepted {
+    let owner = InvocationDispatcher::dispatch(
+        engine.as_ref(),
+        target(engine, "first"),
+        work(()),
+        MatchDeadline::None,
+        cancel,
+    )
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), provider.blocked.notified())
+        .await
+        .expect("provider never polled");
+    owner
+}
+
+#[tokio::test]
+async fn a_pending_worker_grant_does_not_block_the_only_thread_or_debit_twice() {
+    let (engine, provider) = contended();
+    let mut first = blocked_turn(&engine, &provider, Cancellation::new()).await;
+    let mut second = InvocationDispatcher::dispatch(
+        engine.as_ref(),
+        target(&engine, "second"),
+        work(()),
+        MatchDeadline::None,
+        Cancellation::new(),
+    )
+    .await
+    .unwrap();
+    let completed = tokio::time::timeout(Duration::from_secs(5), second.reply())
+        .await
+        .expect("independent turn hung");
+    assert_eq!(completed.unwrap().unwrap().head.status, 200);
+    assert_eq!(second.finish().await.reason, TerminalReason::Success);
+    provider.turns.add_permits(1);
+    let resumed = tokio::time::timeout(Duration::from_secs(5), first.reply())
+        .await
+        .expect("resumed start hung");
+    assert_eq!(resumed.unwrap().unwrap().head.status, 200);
+    assert_eq!(first.finish().await.slices, 1);
+    engine.shutdown();
+    assert_eq!(provider.calls.load(Ordering::Relaxed), 1);
+    assert_eq!(provider.turns.available_permits(), 1);
+}
+
+#[tokio::test]
+async fn cancelled_or_stopped_waiters_never_enter_the_guest() {
+    for stop in [false, true] {
+        let (engine, provider) = contended();
+        let cancel = Cancellation::new();
+        let accepted = blocked_turn(&engine, &provider, cancel.clone()).await;
+        if stop {
+            engine.shutdown();
+        } else {
+            cancel.cancel();
+        }
+        let outcome = tokio::time::timeout(Duration::from_secs(5), accepted.finish())
+            .await
+            .expect("a pending grant retained the terminal sender");
+        assert_eq!(
+            outcome.reason,
+            if stop {
+                TerminalReason::Stopped
+            } else {
+                TerminalReason::RequestCancelled
+            }
+        );
+        assert_eq!((outcome.instance, outcome.slices), (None, 0));
+        engine.shutdown();
+    }
+}

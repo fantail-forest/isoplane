@@ -85,7 +85,7 @@ async fn an_actual_http_guest_completion_crosses_the_otlp_boundary() {
         (func (export "isoplane_wake") (param i64 i32 i32) (result i64)
             (i64.shl (i64.extend_i32_u (call $response (i32.const 1024) (i32.const {}) (call $dispatch_id (local.get 1)))) (i64.const 32)))
         )"#, head.len())).unwrap();
-    let manifest: AppManifest = toml::from_str("name = 'quotes'").unwrap();
+    let manifest: AppManifest = node.cfg.apps[0].manifest.clone();
     node.deploy_locally("quotes", "v1", "acme", manifest, &guest)
         .await
         .unwrap();

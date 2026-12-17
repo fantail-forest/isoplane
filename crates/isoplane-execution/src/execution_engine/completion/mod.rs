@@ -164,6 +164,14 @@ impl InvocationCompletion {
         });
     }
 
+    pub(super) fn cancellation(&self) -> Option<Cancellation> {
+        self.state
+            .lock()
+            .receipt
+            .as_ref()
+            .map(|receipt| receipt.cancel.clone())
+    }
+
     pub(super) fn expiry(&self) -> Option<tokio::time::Instant> {
         match self.state.lock().receipt.as_ref()?.deadline {
             MatchDeadline::None => None,

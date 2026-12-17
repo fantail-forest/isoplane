@@ -58,16 +58,15 @@ impl ExecutionEngine {
         worker: usize,
     ) {
         queue.attach_worker(worker);
-        while let Some(job) = queue.pop(worker) {
+        while let Some(selection) = queue.take_turn(worker) {
             let executor = me.upgrade();
             if let Some(executor) = &executor {
-                let unanswered = match &job {
+                let unanswered = match &selection.visit {
                     Visit::Dispatch(job) => Some((job.responder.clone(), job.completion.clone())),
                     Visit::Wake(_) => None,
                 };
-                let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match job {
-                    Visit::Dispatch(j) => executor.run_dispatch(*j),
-                    Visit::Wake(w) => executor.run_reserved_wake(w),
+                let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    queue.run_turn(executor, selection);
                 }));
                 let holding = IN_FLIGHT.replace(None).and_then(|owner| owner.upgrade());
                 if ran.is_err() {
@@ -82,7 +81,7 @@ impl ExecutionEngine {
                         owner.answer(&responder, owner.failure_result(500, "host_panic"));
                     }
                 }
-            } else if let Visit::Dispatch(job) = job {
+            } else if let Visit::Dispatch(job) = selection.visit {
                 Self::cancel_queued_dispatch(*job);
             }
             // Released whether the job ran, panicked, or was dropped with the

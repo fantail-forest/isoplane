@@ -91,6 +91,8 @@ pub(super) struct InstanceLease {
 /// Accepted owners cannot turn a placement failure back into an admission refusal.
 #[derive(Debug, thiserror::Error)]
 pub(super) enum PlacementError {
+    #[error("host reservation panicked")]
+    HostPanic,
     #[error("execution stopped")]
     Stopped,
     #[error("request cancelled")]

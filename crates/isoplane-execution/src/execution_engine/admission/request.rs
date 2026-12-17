@@ -35,11 +35,15 @@ pub struct InvocationReply {
 }
 
 impl InvocationReply {
+    pub(in crate::execution_engine) fn retry_headers() -> Vec<(String, String)> {
+        vec![("retry-after".into(), "1".into())]
+    }
+
     pub(in crate::execution_engine) fn shed(dispatch_id: u64) -> Self {
         Self {
             dispatch_id,
             status: 503,
-            headers: vec![("retry-after".into(), "1".into())],
+            headers: Self::retry_headers(),
             body: bytes::Bytes::from_static(b"cell shed load"),
             completion: Completion::Trapped,
             #[cfg(any(test, feature = "test-util"))]

@@ -1,7 +1,9 @@
 pub(super) mod notifications;
 pub(super) mod parallelism;
 pub(super) mod turns;
+mod worker_turns;
 pub(super) mod workers;
+use worker_turns::{PendingTurns, Selection};
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -39,6 +41,7 @@ pub(super) struct WakeItem {
 /// Runnable applications share a bounded dispatch backlog. Wake reservations
 /// remain coalesced per instance and never consume dispatch capacity.
 pub(super) struct SliceScheduler {
+    stopping: isoplane_contracts::dispatch::Cancellation,
     #[cfg(any(test, feature = "test-util"))]
     metrics: Arc<super::ExecutionMetrics>,
     pub(super) workers: Mutex<Vec<std::thread::JoinHandle<()>>>,
@@ -84,6 +87,7 @@ struct Turn {
 }
 
 struct RunnableSet {
+    grants: PendingTurns,
     apps: HashMap<Arc<str>, Application>,
     ready: BTreeMap<(usize, u64), Arc<str>>,
     next_ticket: u64,
@@ -262,12 +266,14 @@ impl SliceScheduler {
         let workers = workers.max(1);
         Self {
             workers: Mutex::new(Vec::new()),
+            stopping: Default::default(),
             #[cfg(any(test, feature = "test-util"))]
             metrics,
             capacity: depth_per_worker.max(1).saturating_mul(workers),
             available: Condvar::new(),
             handoffs: (0..workers).map(|_| Arc::default()).collect(),
             state: Mutex::new(RunnableSet {
+                grants: PendingTurns::default(),
                 apps: HashMap::new(),
                 ready: BTreeMap::new(),
                 next_ticket: 0,
@@ -496,31 +502,19 @@ impl SliceScheduler {
         self.available.notify_one();
     }
 
+    #[cfg(test)]
     pub(super) fn pop(&self, worker: usize) -> Option<Visit> {
+        self.take_turn(worker).map(|selected| selected.visit)
+    }
+
+    fn take_turn(&self, worker: usize) -> Option<Selection> {
         OBSERVED.set(false);
         let mut state = self.state.lock();
         self.finish_turn(&mut state, worker);
         loop {
-            if let Some((_, name)) = state.ready.pop_first() {
-                let scheduler = &mut *state;
-                let queue = scheduler.apps.get_mut(&name)?;
-                let job = queue.take()?;
-                queue.running += 1;
-                if queue.runnable() {
-                    queue.ticket = scheduler.next_ticket;
-                    scheduler.next_ticket += 1;
-                    scheduler
-                        .ready
-                        .insert((queue.running, queue.ticket), name.clone());
-                }
-                state.queued -= usize::from(matches!(job, Visit::Dispatch(_)));
-                state.occupied += 1;
-                state.turns[worker] = Some(Turn {
-                    app: name,
-                    started_ns: crate::execution_engine::mono_ns().unwrap_or_default(),
-                });
+            if let Some(selected) = state.select(worker, self.capacity) {
                 self.update_handoff(&mut state);
-                return Some(job);
+                return Some(selected);
             }
             if state.closed {
                 return None;
@@ -540,6 +534,7 @@ impl SliceScheduler {
 
     pub(super) fn close(&self) {
         self.state.lock().closed = true;
+        self.stopping.cancel();
         self.available.notify_all();
     }
 
@@ -547,12 +542,16 @@ impl SliceScheduler {
         let mut state = self.state.lock();
         state.ready.clear();
         state.queued = 0;
-        state
-            .apps
-            .drain()
-            .flat_map(|(_, mut queue)| std::mem::take(&mut queue.dispatches))
+        let grants = std::mem::take(&mut state.grants);
+        let apps = std::mem::take(&mut state.apps);
+        drop(state);
+        let mut unstarted: Vec<_> = apps
+            .into_values()
+            .flat_map(|queue| queue.dispatches)
             .map(|queued| *queued.job)
-            .collect()
+            .collect();
+        grants.drain_into(&mut unstarted);
+        unstarted
     }
 
     #[cfg(test)]

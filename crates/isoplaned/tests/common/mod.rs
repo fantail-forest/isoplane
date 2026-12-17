@@ -19,7 +19,16 @@ mod runtime_inventory;
 pub use protected::directory as private_directory;
 
 pub fn manifest(name: &str) -> AppManifest {
-    toml::from_str(&format!("name = \"{name}\"")).expect("a minimal manifest is valid")
+    let engine = NodeConfig::from_toml(include_str!("../fixtures/node.toml"))
+        .expect("the test node configuration parses")
+        .engine;
+    let mut manifest: AppManifest =
+        toml::from_str(&format!("name = \"{name}\"")).expect("a minimal manifest is valid");
+    manifest.guest_memory_bytes = Some(
+        isoplane_contracts::config::GuestMemoryBytes::new(engine.memory_limit_mib << 20)
+            .expect("fixture memory"),
+    );
+    manifest
 }
 
 pub fn config(dir: &std::path::Path) -> NodeConfig {
@@ -39,7 +48,7 @@ pub fn bare_config(dir: &std::path::Path) -> NodeConfig {
     cfg.preparation = Some(toml::from_str("").unwrap());
     cfg.preparation.as_mut().unwrap().runtimes = Some(runtime_inventory::install(dir));
     cfg.apps = vec![AppConfig {
-        manifest: toml::from_str("name = 'quotes'\nguest_memory_bytes = 134217728").unwrap(),
+        manifest: manifest("quotes"),
         hosts: vec!["quotes.isoplane.dev".into()],
     }];
     cfg
