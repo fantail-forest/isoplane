@@ -1,13 +1,14 @@
 //! A single authorized revision. The catalog owns binding, the writer owns
 //! durability, and only this handle can connect a private capture to both.
+use super::loader::ExecutableLoader;
+#[cfg(unix)]
+use super::writer::ArtifactWriter;
 use super::{
     baseline::read_error,
     project::ProjectLayers,
     store::{Image, ImageLease},
     LocalArtifactStore,
 };
-#[cfg(unix)]
-use super::{loader::ExecutableLoader, writer::ArtifactWriter};
 #[cfg(unix)]
 use crate::catalog::DeploymentPin;
 use crate::catalog::{LocalApplicationCatalog, RevisionMetadata};
@@ -17,7 +18,7 @@ use isoplane_contracts::{
     lifecycle::{PublicationCondition, SettingsDigest, TemplateReference, TemplateScope},
 };
 use isoplane_providers::{
-    application_metadata_source::{ApplicationMetadataSource, PreparationRecord},
+    application_metadata_source::{ApplicationMetadataSource, Descriptor},
     application_secret_source::SettingsSnapshot,
     artifact_manager::{ArtifactError, ArtifactManager, Capture, Executable, PreparationInputs},
 };
@@ -177,11 +178,10 @@ impl BoundInputs {
     async fn session(
         &self,
         layers: &ProjectLayers,
-        record: PreparationRecord,
+        descriptor: Descriptor,
         mut template: TemplateImage,
         digest: [u8; 32],
     ) -> Result<Publication, ArtifactError> {
-        let descriptor = record.descriptor;
         let condition = descriptor.condition;
         if !template.matches_application(&condition, self.plan.base.baseline()) {
             return Err(ArtifactError::Corrupt);
@@ -190,7 +190,7 @@ impl BoundInputs {
             revision: condition.revision.clone(),
             runtime: condition.runtime.clone(),
             scope: TemplateScope::Session,
-            settings: SettingsDigest(record.settings.epoch().0),
+            settings: SettingsDigest(condition.settings.0),
             manifest_sha256: digest,
         };
         self.catalog
@@ -223,44 +223,35 @@ impl BoundInputs {
         })
     }
 
-    async fn inputs(&self, revision: &Revision) -> Result<PreparationRecord, ArtifactError> {
-        let record = self.catalog.preparation(revision).await?;
-        let descriptor = &record.descriptor;
-        record.settings.authorize(&descriptor.owner, revision)?;
-        let expected = self
-            .plan
-            .condition(&record.settings, descriptor.condition.record_version)
-            .map_err(|_| ArtifactError::Corrupt)?;
-        if descriptor.condition != expected || descriptor.template.is_some() {
-            return Err(ArtifactError::Conflict);
-        }
-        Ok(record)
-    }
-
     async fn write(
         &self,
-        record: PreparationRecord,
+        inputs: PreparationInputs<ApplicationPlan>,
         product: PreparedTemplate,
         template: TemplateImage,
         digest: [u8; 32],
     ) -> Result<Publication, ArtifactError> {
+        let descriptor = Descriptor {
+            owner: inputs.owner,
+            policy: inputs.policy,
+            condition: inputs.condition,
+            template: None,
+        };
         match &self.target {
             Target::Project(layers) => {
                 let writer = layers.clone();
                 tokio::task::spawn_blocking(move || writer.keep(product))
                     .await
                     .map_err(|_| ArtifactError::Unavailable)?;
-                self.session(layers, record, template, digest).await
+                self.session(layers, descriptor, template, digest).await
             }
             #[cfg(unix)]
             Target::Installation { writer, loader } => {
                 let writer = writer.clone();
-                let plan = self.plan.clone();
-                let expected = record.descriptor.condition.clone();
+                let expected = descriptor.condition.clone();
                 let pin = tokio::task::spawn_blocking(move || {
-                    let mut staged = writer.stage(product, &plan, &record.descriptor)?;
+                    let mut staged = writer.stage(product, &inputs.bundle, &descriptor)?;
                     let digest = crate::settings::SettingsCapture::seal(
-                        &record.settings,
+                        &inputs.settings,
                         staged.seal_target(),
                     )?;
                     writer.finish(staged, digest)
@@ -314,7 +305,8 @@ impl ArtifactManager<Image, ApplicationPlan, ApplicationCapture>
             publication.lease.verify(revision, runtime)?;
             return Ok(Executable::Ready(publication.lease.clone()));
         }
-        let record = access.inputs(revision).await?;
+        let record = access.catalog.preparation(revision).await?;
+        let inputs = ExecutableLoader::preparation(&access.plan, &descriptor, record)?;
         match &access.target {
             Target::Project(layers) => {
                 let plan = access.plan.clone();
@@ -323,7 +315,7 @@ impl ArtifactManager<Image, ApplicationPlan, ApplicationCapture>
                     .await
                     .map_err(|_| ArtifactError::Unavailable)??;
                 if let Some((template, digest)) = hit {
-                    let publication = access.session(layers, record, template, digest).await?;
+                    let publication = access.session(layers, descriptor, template, digest).await?;
                     let lease = publication.lease.clone();
                     access.publication = Some(publication);
                     return Ok(Executable::Ready(lease));
@@ -332,13 +324,7 @@ impl ArtifactManager<Image, ApplicationPlan, ApplicationCapture>
             #[cfg(unix)]
             Target::Installation { .. } => {}
         }
-        Ok(Executable::Inputs(Box::new(PreparationInputs {
-            owner: record.descriptor.owner,
-            policy: record.descriptor.policy,
-            condition: record.descriptor.condition,
-            settings: record.settings,
-            bundle: access.plan.clone(),
-        })))
+        Ok(Executable::Inputs(Box::new(inputs)))
     }
 
     async fn publish(
@@ -377,8 +363,9 @@ impl ArtifactManager<Image, ApplicationPlan, ApplicationCapture>
                 .await?;
             return Ok(reference.clone());
         }
-        let record = access.inputs(&capture.revision).await?;
-        let publication = access.write(record, product, template, digest).await?;
+        let record = access.catalog.preparation(&capture.revision).await?;
+        let inputs = ExecutableLoader::preparation(&access.plan, &descriptor, record)?;
+        let publication = access.write(inputs, product, template, digest).await?;
         let reference = publication.lease.reference.clone();
         access.publication = Some(publication);
         Ok(reference)

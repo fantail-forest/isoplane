@@ -58,7 +58,7 @@ enum Binding {
         settings: SettingsSnapshot,
         session_owner: Option<String>,
     },
-    Sealed(Box<envelope::Installed>),
+    Sealed(std::sync::Arc<envelope::Installed>),
 }
 
 /// No serving binding can read a source file or issue a preparation snapshot.
@@ -72,15 +72,41 @@ impl LocalSecretStore {
         })
     }
 
+    /// A storage retry runs on the restoring worker. Its only authority is
+    /// to recheck the pinned envelope, never to obtain fresher settings.
+    #[cfg(unix)]
+    pub(crate) fn verify_restoration(
+        owner: &str,
+        registry: &Path,
+        receipt: &DeploymentReceipt,
+    ) -> Result<(), SettingsError> {
+        let binding = Self::sealed(owner, registry, receipt)?;
+        let reference = receipt.template().map_err(|_| SettingsError::Malformed)?;
+        let grant = SettingsReader::host_grant(&binding, &reference.revision, &reference)?;
+        grant.verify(owner, &reference)?;
+        if grant.epoch() != receipt.condition().settings {
+            return Err(SettingsError::WrongEpoch);
+        }
+        Ok(())
+    }
+
+    fn sealed(
+        owner: &str,
+        registry: &Path,
+        receipt: &DeploymentReceipt,
+    ) -> Result<Binding, SettingsError> {
+        Ok(Binding::Sealed(std::sync::Arc::new(
+            envelope::Installed::bind(owner, registry, receipt)?,
+        )))
+    }
+
     /// Bind one read-only grant source to the exact installed receipt.
     pub fn installed(
         owner: &str,
         registry: &Path,
         receipt: &DeploymentReceipt,
     ) -> Result<impl ApplicationSecretSource, SettingsError> {
-        Ok(Self(Binding::Sealed(Box::new(envelope::Installed::bind(
-            owner, registry, receipt,
-        )?))))
+        Ok(Self(Self::sealed(owner, registry, receipt)?))
     }
 }
 
@@ -95,6 +121,16 @@ impl ApplicationSecretSource for LocalSecretStore {
         revision: &Revision,
         receipt: &TemplateReference,
     ) -> Result<HostGrant, SettingsError> {
+        if let Binding::Sealed(binding) = &self.0 {
+            let reference = receipt.clone();
+            let requested = revision.clone();
+            let sealed = Binding::Sealed(binding.clone());
+            return tokio::task::spawn_blocking(move || {
+                SettingsReader::host_grant(&sealed, &requested, &reference)
+            })
+            .await
+            .map_err(|_| SettingsError::Unavailable)?;
+        }
         SettingsReader::host_grant(&self.0, revision, receipt)
     }
 }

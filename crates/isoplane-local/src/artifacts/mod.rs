@@ -15,7 +15,6 @@ mod collection;
 #[cfg(unix)]
 pub use collection::ArtifactCollection;
 
-#[cfg(unix)]
 mod loader;
 mod store;
 pub use store::LocalArtifactStore;

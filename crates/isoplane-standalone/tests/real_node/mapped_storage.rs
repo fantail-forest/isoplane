@@ -99,7 +99,22 @@ async fn an_application_serves_again_once_its_failed_storage_reads_back() {
     let refused = get(rig.proxy, "quotes.isoplane.dev", "/").await;
     assert_eq!(refused.status, 500);
     assert!(refused.body.is_empty());
+    let envelope = failed
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("runtime-settings.json");
+    let settings = std::fs::read(&envelope).unwrap();
+    std::fs::write(&envelope, b"{}").unwrap();
     mapped_backing::restore(&failed, &original);
+    let refused = get(rig.proxy, "quotes.isoplane.dev", "/").await;
+    assert_eq!(
+        refused.status, 500,
+        "a reload must verify the pinned settings envelope again"
+    );
+    assert!(refused.body.is_empty());
+    std::fs::write(&envelope, settings).unwrap();
     assert_eq!(
         get(rig.proxy, "quotes.isoplane.dev", "/").await.body,
         "quotes",

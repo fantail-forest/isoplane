@@ -1,0 +1,241 @@
+//! Read-only access to a pinned installation. Candidate verification,
+//! restart and a retry after a storage fault use the same decoder.
+use crate::artifacts::{
+    baseline::read_error,
+    receipt::StoredBase,
+    store::{Image, ImageLease},
+    DeploymentReceipt,
+};
+use crate::{
+    catalog::{DeploymentPin, LocalApplicationCatalog, RevisionMetadata},
+    protected,
+    settings::LocalSecretStore,
+};
+use isoplane_contracts::identity::CodeTier;
+use isoplane_sandbox::wasm_sandbox::image::format::NativeLoad;
+use isoplane_sandbox::wasm_sandbox::{image::ActivationImage, TemplateImage, WasmSandbox};
+use parking_lot::Mutex;
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{Arc, Weak},
+};
+use {
+    isoplane_contracts::identity::HostGrant,
+    isoplane_providers::{
+        application_metadata_source::Descriptor, artifact_manager::ArtifactError,
+    },
+};
+
+pub(in crate::artifacts) struct ExecutableLoader {
+    owner: String,
+    registry: PathBuf,
+    engine: Arc<WasmSandbox>,
+    native: NativeLoad,
+    bases: Mutex<HashMap<StoredBase, Weak<TemplateImage>>>,
+    releases: HashMap<String, crate::artifacts::release::InstalledRelease>,
+}
+
+pub(in crate::artifacts) fn private(error: protected::PrivateFileError) -> ArtifactError {
+    match error {
+        protected::PrivateFileError::Missing(_) => ArtifactError::Missing,
+        protected::PrivateFileError::Protection(_) | protected::PrivateFileError::Unsupported => {
+            ArtifactError::Denied
+        }
+        protected::PrivateFileError::Changed(_) | protected::PrivateFileError::Io { .. } => {
+            ArtifactError::Unavailable
+        }
+    }
+}
+
+impl ExecutableLoader {
+    /// # Safety
+    /// Native payloads in this protected registry must originate only
+    /// from the trusted compiler or authenticated runtime publication.
+    pub(in crate::artifacts) unsafe fn installed(
+        registry: &Path,
+        owner: &str,
+        engine: Arc<WasmSandbox>,
+        native: NativeLoad,
+        releases: HashMap<String, crate::artifacts::release::InstalledRelease>,
+    ) -> Result<Self, ArtifactError> {
+        if owner.trim().is_empty() {
+            return Err(ArtifactError::Denied);
+        }
+        protected::directory(registry).map_err(|_| ArtifactError::Denied)?;
+        Ok(Self {
+            owner: owner.to_owned(),
+            registry: registry.to_owned(),
+            engine,
+            native,
+            bases: Mutex::default(),
+            releases,
+        })
+    }
+
+    pub(in crate::artifacts) fn metadata(
+        &self,
+        receipt: &DeploymentReceipt,
+    ) -> Result<LocalApplicationCatalog<RevisionMetadata>, ArtifactError> {
+        let reference = receipt.template().map_err(|_| ArtifactError::Corrupt)?;
+        let reader = LocalSecretStore::installed(&self.owner, &self.registry, receipt)?;
+        Ok(LocalApplicationCatalog::readback(
+            Descriptor {
+                owner: self.owner.clone(),
+                policy: receipt.manifest.clone(),
+                condition: receipt.condition(),
+                template: Some(reference),
+            },
+            Arc::new(reader),
+        )?)
+    }
+
+    pub(in crate::artifacts) async fn load(
+        self: &Arc<Self>,
+        descriptor: Descriptor,
+        grant: HostGrant,
+        pin: DeploymentPin,
+    ) -> Result<ImageLease, ArtifactError> {
+        let reference = descriptor.template.ok_or(ArtifactError::Missing)?;
+        if descriptor.owner != self.owner
+            || descriptor.condition != pin.receipt().condition()
+            || descriptor.policy != pin.receipt().manifest
+            || reference
+                != pin
+                    .receipt()
+                    .template()
+                    .map_err(|_| ArtifactError::Corrupt)?
+        {
+            return Err(ArtifactError::Corrupt);
+        }
+        grant.verify(&self.owner, &reference)?;
+        let loader = self.clone();
+        let image = tokio::task::spawn_blocking(move || {
+            let (receipt, backing) = pin.into_parts();
+            let template = loader.restore(&receipt)?;
+            let image = ActivationImage::reloading(
+                loader.engine.clone(),
+                template,
+                receipt.revision(),
+                Box::new(move || {
+                    let _pin = &backing;
+                    LocalSecretStore::verify_restoration(&loader.owner, &loader.registry, &receipt)
+                        .map_err(ArtifactError::from)?;
+                    Ok(loader.restore(&receipt)?)
+                }),
+            );
+            Ok::<Image, ArtifactError>(Arc::new(image))
+        })
+        .await
+        .map_err(|_| ArtifactError::Unavailable)??;
+        Ok(ImageLease {
+            reference,
+            owner: descriptor.owner,
+            policy: descriptor.policy,
+            grant,
+            tier: CodeTier::Optimized,
+            image,
+        })
+    }
+
+    fn restore(&self, receipt: &DeploymentReceipt) -> Result<TemplateImage, ArtifactError> {
+        let reference = receipt.template().map_err(|_| ArtifactError::Corrupt)?;
+        let artifact = self.registry.join(receipt.artifact_key.as_str());
+        let directory = artifact.join("prepared");
+        let runtime = reference
+            .runtime
+            .digest()
+            .map_err(|_| ArtifactError::Incompatible)?;
+        let has_base = reference.runtime.shared_runtime_sdk_version().is_some();
+        let release = self.releases.get(&reference.revision.app);
+        if release.is_some() && !has_base {
+            return Err(ArtifactError::Denied);
+        }
+        if has_base != receipt.inputs.baseline.is_some() {
+            return Err(ArtifactError::Corrupt);
+        }
+        let base = receipt
+            .inputs
+            .baseline
+            .as_ref()
+            .map(|source| self.baseline(&artifact, source, runtime, release))
+            .transpose()?;
+        let digest = reference.manifest_sha256;
+        // SAFETY: the loader is issued only for the private trusted registry.
+        // The caller pins this exact immutable publication through the last
+        // reload. The baseline has its own durable digest and never changes.
+        let mut image = unsafe {
+            match &base {
+                Some(base) => {
+                    self.engine
+                        .restore_prepared_over(base, &directory, digest, runtime, &[])
+                }
+                None => self
+                    .engine
+                    .restore_prepared(&directory, digest, runtime, &[], self.native),
+            }
+        }
+        .map_err(read_error)?;
+        if !image.matches_application(&receipt.condition(), base.as_deref()) {
+            return Err(ArtifactError::Corrupt);
+        }
+        if let Some(base) = base {
+            image.retain_storage(base);
+        }
+        Ok(image)
+    }
+
+    fn baseline(
+        &self,
+        artifact: &Path,
+        source: &StoredBase,
+        runtime: [u8; 32],
+        release: Option<&crate::artifacts::release::InstalledRelease>,
+    ) -> Result<Arc<TemplateImage>, ArtifactError> {
+        let name = source.name();
+        let link = protected::read(&artifact.join("baseline"), name.len() + 1).map_err(private)?;
+        if link != name.as_bytes() {
+            return Err(ArtifactError::Corrupt);
+        }
+        let signed = match (source.release, release) {
+            (Some(_), Some(policy)) => Some(policy.authorize(source, runtime)?),
+            (None, None) => {
+                let receipt = self.registry.join(format!(".{name}.sha256"));
+                if protected::read(&receipt, 33).map_err(private)? != source.digest {
+                    return Err(ArtifactError::Corrupt);
+                }
+                None
+            }
+            _ => return Err(ArtifactError::Denied),
+        };
+        let mut bases = self.bases.lock();
+        if let Some(base) = bases
+            .get(source)
+            .and_then(Weak::upgrade)
+            .filter(|base| !base.storage_failed())
+        {
+            return Ok(base);
+        }
+        let base = match signed {
+            Some(release) => release.restore(&self.engine)?,
+            None => {
+                let path = self.registry.join(name);
+                // SAFETY: the installed reader owns the protected root.
+                // Only the trusted builder publishes these immutable local
+                // images and the application collector cannot remove them.
+                unsafe {
+                    self.engine
+                        .restore_prepared(&path, source.digest, runtime, &[], self.native)
+                }
+                .map_err(read_error)?
+            }
+        };
+        if base.identity().0 != source.image || !base.has_initialize() {
+            return Err(ArtifactError::Corrupt);
+        }
+        let base = Arc::new(base);
+        bases.retain(|_, image| image.strong_count() != 0);
+        bases.insert(source.clone(), Arc::downgrade(&base));
+        Ok(base)
+    }
+}
