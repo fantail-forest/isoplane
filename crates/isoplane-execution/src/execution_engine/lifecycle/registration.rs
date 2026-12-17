@@ -217,10 +217,7 @@ impl ExecutionEngine {
                 _ => LifecycleError::Unavailable,
             })?;
         validate()?;
-        let result = self
-            .instances
-            .restore_private(self, &entry, expires)
-            .map(drop);
+        let result = self.instances.restore_private(&entry, expires).map(drop);
         drop(worker);
         drop(pin);
         validate()?;

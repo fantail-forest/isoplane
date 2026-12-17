@@ -5,10 +5,10 @@ use isoplane_contracts::dispatch::Refusal;
 
 impl PlacementError {
     pub(in crate::execution_engine) fn before_entry(
-        engine: &ExecutionEngine,
+        stopped: &AtomicBool,
         owner: &InvocationCompletion,
     ) -> Option<Self> {
-        if engine.shutdown.load(Ordering::Acquire) {
+        if stopped.load(Ordering::Acquire) {
             return Some(Self::Stopped);
         }
         match owner.pre_entry_refusal() {
@@ -36,10 +36,9 @@ impl PlacementError {
 impl InstanceManager {
     pub(in crate::execution_engine) fn acquire(
         &self,
-        engine: &ExecutionEngine,
         owner: &InvocationCompletion,
     ) -> Result<InstanceLease, PlacementError> {
-        if let Some(cause) = PlacementError::before_entry(engine, owner) {
+        if let Some(cause) = PlacementError::before_entry(&self.stopped, owner) {
             return Err(cause);
         }
         let entry = &owner.entry;
@@ -54,11 +53,11 @@ impl InstanceManager {
             }
             Placement::Acquire { idle, held } => (idle, held),
         };
-        let acquired = self.acquire_resident(engine, entry, idle, owner.expiry());
+        let acquired = self.acquire_resident(entry, idle, owner.expiry());
         let (slot, allocation) = match acquired {
             Ok(v) => v,
             Err(error) => {
-                if let Some(cause) = PlacementError::before_entry(engine, owner) {
+                if let Some(cause) = PlacementError::before_entry(&self.stopped, owner) {
                     return Err(cause);
                 }
                 if error.is::<isoplane_contracts::capacity::CapacityError>() {
@@ -72,10 +71,7 @@ impl InstanceManager {
                 }
                 let cause = PlacementError::from_acquisition(error);
                 if matches!(cause, PlacementError::Pressure) {
-                    engine
-                        .metrics
-                        .memory_refusals
-                        .fetch_add(1, Ordering::Relaxed);
+                    self.metrics.memory_refusals.fetch_add(1, Ordering::Relaxed);
                 }
                 return Err(cause);
             }

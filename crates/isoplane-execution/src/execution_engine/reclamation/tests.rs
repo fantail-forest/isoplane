@@ -1,5 +1,6 @@
 use super::*;
 use crate::execution_engine::scheduling::workers::worker_tests::{http, manifest, services};
+use crate::execution_engine::*;
 use crate::fakes::{FakeActivator, FakeBehaviour, Step};
 use std::sync::mpsc::{Receiver, TryRecvError};
 
@@ -84,14 +85,11 @@ fn active(
         "a parked dispatch must retain its caller"
     );
     let slot = executor
-        .instances
-        .residents
-        .lock()
-        .values()
-        .find(|resident| resident.module == module)
-        .expect("parked handler resident")
-        .slot
-        .clone();
+        .resident_ids()
+        .into_iter()
+        .filter_map(|id| executor.slot(id))
+        .find(|slot| slot.ctx.platform.module == module)
+        .expect("parked handler resident");
     let mut request = http(2);
     request.now_ms = last_used_ms;
     slot.record_dispatch(&request);
@@ -99,7 +97,7 @@ fn active(
     (slot, response)
 }
 
-fn candidate(executor: &Arc<ExecutionEngine>, id: InstanceId) -> ReclaimCandidate {
+fn candidate(executor: &Arc<ExecutionEngine>, id: InstanceId) -> ReclaimSample {
     executor
         .reclamation_candidates()
         .into_iter()
@@ -190,7 +188,7 @@ fn a_bounded_step_releases_idle_residency_and_preserves_started_work() {
 fn periodic_maintenance_cannot_request_pressure_eviction() {
     let executor = test_executor();
     let slot = idle(&executor, "coordinated", 1);
-    executor.sweep_idle();
+    executor.instances.sweep_idle();
     assert_eq!(
         slot.state(),
         LifecycleTier::Parked,
@@ -255,5 +253,23 @@ fn background_work_remains_chargeable_to_the_original_registration() {
         ["replacement", "acme", "acme"],
         "the replacement, original background turn and original request retain their own tenant"
     );
+    executor.shutdown_blocking();
+}
+
+#[test]
+fn a_pressure_ticket_is_valid_only_for_the_generation_that_offered_it() {
+    let executor = test_executor();
+    let slot = idle(&executor, "generation", 8);
+    let other = idle(&executor, "another", 9);
+    let valid = candidate(&executor, slot.id);
+    let wrong = ReclaimSample {
+        generation: candidate(&executor, other.id).generation,
+        ..valid
+    };
+    assert!(!executor.reclaim_candidate(wrong));
+    assert_eq!(slot.state(), LifecycleTier::Parked);
+    assert!(executor.reclaim_candidate(valid));
+    assert_eq!(slot.state(), LifecycleTier::Discarded);
+    assert_eq!(other.state(), LifecycleTier::Parked);
     executor.shutdown_blocking();
 }

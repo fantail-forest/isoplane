@@ -1,6 +1,9 @@
-pub(super) mod maintenance;
-
-use super::*;
+//! Orders pressure victims and accounts for the memory they actually
+//! released. Selection never grants permission to detach an instance.
+use super::instances::eviction::ReclaimCandidate;
+use isoplane_contracts::identity::InstanceId;
+use parking_lot::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(test)]
 mod tests;
@@ -19,8 +22,10 @@ pub enum ReclaimKind {
 }
 
 /// A candidate that must be revalidated by its owning executor before reclamation.
-#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
-pub struct ReclaimCandidate {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReclaimSample {
+    pub(super) generation: isoplane_contracts::identity::RegistrationId,
+    pub(super) waiting: usize,
     /// Identity within the owning executor.
     pub instance: InstanceId,
     /// Last activity boundary in Unix milliseconds: the candidate's place
@@ -44,213 +49,61 @@ pub enum ReclaimProgress {
 
 #[derive(Default)]
 pub(super) struct MemoryReclamation {
-    /// Never overlap pressure passes or detach a batch after stop.
     pass: Mutex<()>,
 }
 
 #[derive(Default)]
-struct ReclaimReport {
-    skipped: usize,
-    released: Option<InstanceId>,
+pub(super) struct ReclaimReport {
+    pub(super) skipped: usize,
+    pub(super) released: usize,
+    /// Linear memory retired. Only the host's next sample can establish
+    /// the actual process headroom, including shared and sparse mappings.
+    pub(super) bytes: u64,
+    pub(super) shortfall: u64,
 }
 
 impl MemoryReclamation {
-    /// Let any reclamation already in progress finish before instance teardown.
     pub(super) fn fence(&self) {
         let _pass = self.pass.lock();
     }
 
-    /// Lists candidates without taking ownership; concurrent activity can invalidate them.
-    fn candidates(&self, instances: &InstanceManager) -> Vec<ReclaimCandidate> {
-        let mut candidates: Vec<_> = instances
-            .residents
-            .lock()
-            .values()
-            .filter_map(|resident| {
-                let slot = &resident.slot;
-                if slot.state() != LifecycleTier::Parked {
-                    return None;
-                }
-                let last_used_ms = slot.last_used_ms();
-                let kind = match instances
-                    .active
-                    .with(&slot.id, |book| book.iter().next().is_none())
-                {
-                    None => ReclaimKind::Idle,
-                    Some(true) => ReclaimKind::Queued {
-                        first_request: std::cmp::Reverse(
-                            instances
-                                .starts
-                                .with(&slot.id, |starts| {
-                                    starts
-                                        .iter()
-                                        .map(|(_, job)| job.completion.arrival_order())
-                                        .min()
-                                })
-                                .flatten()?,
-                        ),
-                    },
-                    _ => return None,
-                };
-                Some(ReclaimCandidate {
-                    instance: slot.id,
-                    last_used_ms,
-                    parks: slot.parks(),
-                    kind,
-                })
-            })
-            .collect();
-        candidates
-            .sort_by_key(|candidate| (candidate.kind, candidate.last_used_ms, candidate.instance));
-        candidates
-    }
-
-    fn evict(
+    /// Zero requests one release, even for a zero-page store. Byte targets
+    /// stop once satisfied or after the last eligible candidate.
+    pub(super) fn reclaim(
         &self,
-        instances: &InstanceManager,
-        scheduler: &SliceScheduler,
-        candidate: ReclaimCandidate,
+        mut candidates: Vec<ReclaimCandidate<'_>>,
+        needed_bytes: u64,
+        stopped: &AtomicBool,
         cause: &'static str,
-    ) -> bool {
-        let ReclaimCandidate {
-            instance: id,
-            kind,
-            parks,
-            last_used_ms: _,
-        } = candidate;
-        let Some((slot, module, entry)) = instances.residents.lock().get(&id).map(|resident| {
-            (
-                resident.slot.clone(),
-                resident.module.clone(),
-                resident.registration.clone(),
-            )
-        }) else {
-            return false;
-        };
-        let Some(_execution) = slot.try_lock_execution() else {
-            return false;
-        };
-        let shared = entry.shared.lock();
-        if slot.parks() != parks || slot.state() != LifecycleTier::Parked {
-            return false;
-        }
-        let claim;
-        let returning = match kind {
-            ReclaimKind::Idle => {
-                claim = entry.pool.claim_idle(id);
-                if instances.active.contains_key(&id) || claim.is_none() {
-                    return false;
-                }
-                None
-            }
-            ReclaimKind::Queued { .. } => {
-                let count = instances
-                    .starts
-                    .with(&id, VecDeque::len)
-                    .unwrap_or_default();
-                if count == 0
-                    || !instances
-                        .active
-                        .with(&id, |book| book.only_waiting(count))
-                        .unwrap_or(false)
-                {
-                    return false;
-                }
-                let Ok(places) = scheduler.reserve_returns(count) else {
-                    return false;
-                };
-                instances.active.remove(&id);
-                Some((places, instances.starts.remove(&id).unwrap_or_default()))
-            }
-        };
-        drop(shared);
-        slot.discard();
-        instances.forget(&slot);
-        tracing::info!(target: "isoplane_execution::execution_engine::transition",
-            event = "instance_transition", tenant = %entry.lease.owner, app = %module.app,
-            version = %module.version, instance = id.0, previous = "parked", current = "discarded", cause);
-        if let Some((places, jobs)) = returning {
-            places.publish(jobs);
-        }
-        true
-    }
-
-    /// The sample is advisory. Re-check each candidate under its instance
-    /// and queue ownership locks, returning after the first actual release.
-    fn reclaim(
-        &self,
-        instances: &InstanceManager,
-        scheduler: &SliceScheduler,
-        candidates: Vec<ReclaimCandidate>,
     ) -> ReclaimReport {
-        let mut report = ReclaimReport::default();
+        let _pass = self.pass.lock();
+        let mut report = ReclaimReport {
+            shortfall: needed_bytes,
+            ..Default::default()
+        };
+        Self::prioritize(&mut candidates);
         for candidate in candidates {
-            if self.evict(instances, scheduler, candidate, "memory_pressure") {
-                report.released = Some(candidate.instance);
+            if stopped.load(Ordering::Acquire) {
                 break;
             }
-            report.skipped += 1;
+            let Some(bytes) = candidate.try_release(cause) else {
+                report.skipped += 1;
+                continue;
+            };
+            report.released += 1;
+            report.bytes = report.bytes.saturating_add(bytes);
+            report.shortfall = report.shortfall.saturating_sub(bytes);
+            if report.shortfall == 0 {
+                break;
+            }
         }
         report
     }
-}
 
-impl InstanceManager {
-    fn reclaim_step(&self, engine: &ExecutionEngine) -> ReclaimProgress {
-        let pressure = &engine.reclamation;
-        let _pass = pressure.pass.lock();
-        if engine.shutdown.load(Ordering::Acquire) {
-            return ReclaimProgress::Stopped;
-        }
-        if self.activation_cache.release_oldest() {
-            return ReclaimProgress::Released;
-        }
-        let report = pressure.reclaim(self, &engine.scheduler, pressure.candidates(self));
-        tracing::debug!(
-            skipped = report.skipped,
-            released = report.released.is_some(),
-            "memory reclamation step"
-        );
-        if report.released.is_some() {
-            ReclaimProgress::Released
-        } else {
-            ReclaimProgress::Exhausted
-        }
-    }
-}
-
-impl ExecutionEngine {
-    /// The host requests one safe release. It never chooses the victim or
-    /// receives a capability for a live store.
-    pub fn reclaim_step(&self) -> ReclaimProgress {
-        self.instances.reclaim_step(self)
-    }
-
-    #[cfg(any(test, feature = "test-util"))]
-    pub fn reclamation_candidates(&self) -> Vec<ReclaimCandidate> {
-        self.reclamation.candidates(&self.instances)
-    }
-    #[cfg(any(test, feature = "test-util"))]
-    pub fn reclaim_candidate(&self, candidate: ReclaimCandidate) -> bool {
-        self.reclamation.evict(
-            &self.instances,
-            &self.scheduler,
-            candidate,
-            "memory_pressure",
-        )
-    }
-    pub(super) fn reclaim_idle_engine_slot(&self) -> bool {
-        self.reclamation
-            .candidates(&self.instances)
-            .into_iter()
-            .take_while(|c| c.kind == ReclaimKind::Idle)
-            .any(|candidate| {
-                self.reclamation.evict(
-                    &self.instances,
-                    &self.scheduler,
-                    candidate,
-                    "engine_capacity",
-                )
-            })
+    pub(super) fn prioritize(candidates: &mut [ReclaimCandidate<'_>]) {
+        candidates.sort_by_key(|candidate| {
+            let sample = candidate.sample();
+            (sample.kind, sample.last_used_ms, sample.instance)
+        });
     }
 }

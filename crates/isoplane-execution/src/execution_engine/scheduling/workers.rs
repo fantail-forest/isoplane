@@ -39,7 +39,7 @@ impl ExecutionEngine {
                 let Some(executor) = me.upgrade() else { return };
                 // A warm-up fault must not disable later maintenance passes.
                 let swept = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    executor.sweep_idle()
+                    executor.instances.sweep_idle()
                 }));
                 if swept.is_err() {
                     executor.note_caught_panic("sweep");
@@ -205,7 +205,7 @@ pub(in crate::execution_engine) mod worker_tests {
         executor
             .register_module("acme", act.clone(), manifest("warm"))
             .expect("register");
-        executor.sweep_idle();
+        executor.instances.sweep_idle();
         assert_eq!(
             act.warmed.load(Ordering::Relaxed),
             0,
@@ -396,7 +396,7 @@ pub(in crate::execution_engine) mod worker_tests {
             .unwrap();
         let (candidate, _) = executor
             .instances
-            .reuse_or_restore(&executor, &entry, None)
+            .reuse_or_restore(&entry, None)
             .expect("initial activation");
         entry
             .pool
@@ -408,7 +408,7 @@ pub(in crate::execution_engine) mod worker_tests {
         candidate.discard();
         let (replacement, source) = executor
             .instances
-            .reuse_or_restore(&executor, &entry, None)
+            .reuse_or_restore(&entry, None)
             .expect("fallback activation");
         assert_eq!(
             source,
@@ -416,16 +416,16 @@ pub(in crate::execution_engine) mod worker_tests {
             "a discarded idle instance requires activation"
         );
         assert!(
-            !executor.instances.index.lock().contains_key(&candidate.id),
+            executor.instances.resident(candidate.id).is_none(),
             "a discarded idle instance must leave the instance index"
         );
-        let residents = executor.instances.residents.lock();
+        let residents = executor.instances.ids();
         assert!(
-            !residents.contains_key(&candidate.id),
+            !residents.contains(&candidate.id),
             "a discarded idle instance must not retain resident metadata"
         );
         assert!(
-            residents.contains_key(&replacement.id),
+            residents.contains(&replacement.id),
             "fallback activation must register its replacement"
         );
         drop(residents);
@@ -563,7 +563,7 @@ pub(in crate::execution_engine) mod worker_tests {
         assert!(
             wait_for(
                 || {
-                    !executor.instances.active.contains_key(&slot.id)
+                    !executor.instances.occupied(slot.id)
                         && !slot.ctx.background.has_work()
                         && executor.futures().pending_total(slot.id) == 0
                 },
@@ -751,9 +751,9 @@ pub(in crate::execution_engine) mod worker_tests {
             (job, answer)
         };
         let (waiting_start, _) = job(2);
-        executor.instances.starts.upsert(slot.id, |starts| {
-            starts.push_back((Instant::now(), waiting_start))
-        });
+        executor
+            .instances
+            .queue_start(slot.id, Instant::now(), waiting_start);
         assert!(
             matches!(
                 executor.instances.join_shared(&entry, false),
@@ -763,9 +763,7 @@ pub(in crate::execution_engine) mod worker_tests {
         );
         let (_, waiting_start) = executor
             .instances
-            .starts
-            .with_mut_or_remove(&slot.id, VecDeque::pop_front, VecDeque::is_empty)
-            .flatten()
+            .next_start(slot.id)
             .expect("the queued start");
         ExecutionEngine::cancel_queued_dispatch(waiting_start);
 
@@ -782,9 +780,9 @@ pub(in crate::execution_engine) mod worker_tests {
         );
         // As a dispatch that joined while a slice ran: it starts from the wake.
         let (start, answer) = job(3);
-        executor.instances.starts.upsert(slot.id, |starts| {
-            starts.push_back((Instant::now() - Duration::from_millis(5), start))
-        });
+        executor
+            .instances
+            .queue_start(slot.id, Instant::now() - Duration::from_millis(5), start);
         executor.queue_wake(joined);
         let joined = answer
             .recv_timeout(Duration::from_secs(10))

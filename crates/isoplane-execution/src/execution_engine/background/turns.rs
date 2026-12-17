@@ -164,7 +164,7 @@ impl ExecutionEngine {
         budget: SliceBudget,
     ) -> BackgroundEntry {
         let mut shared = entry.shared.lock();
-        let idle = !self.instances.active.contains_key(&slot.id);
+        let idle = !self.instances.occupied(slot.id);
         if idle {
             if entry
                 .pool

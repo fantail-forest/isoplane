@@ -14,15 +14,13 @@ impl ExecutionEngine {
         permit: first_activation::RestorePermit,
     ) {
         let owner = job.completion.clone();
-        if let Some(cause) = PlacementError::before_entry(self, &owner) {
+        if let Some(cause) = PlacementError::before_entry(&self.shutdown, &owner) {
             return job.fail_placement(cause);
         }
         let started = Instant::now();
         let result = owner.in_scope(|| {
-            tracing::info_span!("acquire", placement = "first_restore").in_scope(|| {
-                self.instances
-                    .restore_private(self, &owner.entry, owner.expiry())
-            })
+            tracing::info_span!("acquire", placement = "first_restore")
+                .in_scope(|| self.instances.restore_private(&owner.entry, owner.expiry()))
         });
         let restored = match result {
             Ok(slot) => slot,
@@ -52,7 +50,7 @@ impl ExecutionEngine {
         let entry = job.completion.entry.clone();
         let lease = match job.provisional.take() {
             Some(restored) => self.instances.publish(&entry, restored),
-            None => match self.instances.acquire(self, &job.completion) {
+            None => match self.instances.acquire(&job.completion) {
                 Ok(lease) => lease,
                 Err(cause) => return job.fail_placement(cause),
             },
@@ -75,9 +73,7 @@ impl ExecutionEngine {
         match slot.try_lock_execution() {
             Some(_execution) => self.begin_dispatch(slot, entry, job, Allocation::Joined),
             None => {
-                self.instances
-                    .starts
-                    .upsert(slot.id, |starts| starts.push_back((Instant::now(), job)));
+                self.instances.queue_start(slot.id, Instant::now(), job);
                 self.queue_wake(slot.clone());
             }
         }
@@ -101,10 +97,10 @@ impl ExecutionEngine {
             self.refuse_queued_starts(slot.id);
             return;
         }
-        let mut refusal = PlacementError::before_entry(self, &job.completion);
+        let mut refusal = PlacementError::before_entry(&self.shutdown, &job.completion);
         let ineligible = refusal.is_none() && !self.instances.admit_start(slot, src);
         let request = if refusal.is_none() && !ineligible {
-            match self.instances.reserve_request(self, slot, &job.completion) {
+            match self.instances.reserve_request(slot, &job.completion) {
                 Ok(grant) => Some(grant),
                 Err(error) => {
                     refusal = Some(error);
@@ -301,12 +297,7 @@ impl ExecutionEngine {
 
     /// Begins one dispatch that joined while another slice held the instance.
     fn begin_joined(self: &Arc<Self>, slot: &Arc<ResidentInstance>) -> bool {
-        let Some((queued, job)) = self
-            .instances
-            .starts
-            .with_mut_or_remove(&slot.id, VecDeque::pop_front, VecDeque::is_empty)
-            .flatten()
-        else {
+        let Some((queued, job)) = self.instances.next_start(slot.id) else {
             return false;
         };
         let owner = job.completion.clone();
@@ -318,7 +309,7 @@ impl ExecutionEngine {
     }
 
     pub(in crate::execution_engine) fn has_starts(&self, instance: InstanceId) -> bool {
-        self.instances.starts.contains_key(&instance)
+        self.instances.has_starts(instance)
     }
 
     /// Runs the instance's ready slices; true when none remain.
@@ -335,7 +326,7 @@ impl ExecutionEngine {
         }
         for dispatch in self.instances.active_dispatch_ids(slot.id) {
             if self.end_stream_at_boundary(&slot, &entry, dispatch, None)
-                && !self.instances.active.contains_key(&slot.id)
+                && !self.instances.occupied(slot.id)
             {
                 return true;
             }

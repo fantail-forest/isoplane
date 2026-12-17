@@ -55,17 +55,7 @@ impl ExecutionEngine {
         let now = tokio::time::Instant::now();
         let (expired, others): (Vec<_>, Vec<_>) = self
             .instances
-            .active
-            .with(&slot.id, |active| {
-                active
-                    .iter()
-                    .map(|dispatch| {
-                        let expired = dispatch.grace_deadline.is_some_and(|at| at <= now);
-                        (dispatch.dispatch_id, expired)
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default()
+            .grace_status(slot.id, now)
             .into_iter()
             .partition(|(_, expired)| *expired);
         let Some(((last, _), expired)) = expired.split_last() else {

@@ -152,14 +152,13 @@ impl ExecutionEngine {
                 .ok_or(LifecycleError::Unavailable)?,
             shared: Mutex::new(Vec::new()),
             debug_occupancy_ms,
-            pool: IdleInstances::with_cache(
-                lease.image.clone(),
+            pool: self.instances.pool(
+                &lease,
                 if debug_occupancy_ms.is_some() {
                     0
                 } else {
                     self.cfg.max_idle_per_module
                 },
-                self.instances.activation_cache.clone(),
             ),
             meters: Arc::new(ApplicationUsage::for_tenant(
                 self.metrics.tenant_accounting(tenant),
@@ -195,15 +194,11 @@ impl ExecutionEngine {
 
     #[cfg(any(test, feature = "test-util"))]
     pub fn instance_state(&self, id: InstanceId) -> Option<LifecycleTier> {
-        self.instances
-            .residents
-            .lock()
-            .get(&id)
-            .map(|r| r.slot.state())
+        self.instances.resident(id).map(|slot| slot.state())
     }
     #[cfg(any(test, feature = "test-util"))]
     pub fn resident_ids(&self) -> Vec<InstanceId> {
-        self.instances.residents.lock().keys().copied().collect()
+        self.instances.ids()
     }
 }
 
@@ -351,11 +346,7 @@ mod tests {
                 )
                 .unwrap();
             let entry = executor.lifecycle.modules.read()[&module].clone();
-            executor
-                .instances
-                .reuse_or_restore(&executor, &entry, None)
-                .unwrap()
-                .0
+            executor.instances.reuse_or_restore(&entry, None).unwrap().0
         };
         let first = br#"{"key":"first"}"#;
         let second = br#"{"key":"second"}"#;
@@ -455,16 +446,16 @@ mod tests {
         let old = register("tenant", "app", "v1");
         let (first, _) = executor
             .instances
-            .reuse_or_restore(&executor, &old, None)
+            .reuse_or_restore(&old, None)
             .expect("first activation");
         let (second, _) = executor
             .instances
-            .reuse_or_restore(&executor, &old, None)
+            .reuse_or_restore(&old, None)
             .expect("second activation");
         let new = register("second-deployer", "app", "v2");
         let failure = executor
             .instances
-            .reuse_or_restore(&executor, &new, None)
+            .reuse_or_restore(&new, None)
             .err()
             .expect("another version's instances count");
         assert!(
@@ -473,14 +464,14 @@ mod tests {
         let independent = register("other-tenant", "other-app", "v1");
         assert!(executor
             .instances
-            .reuse_or_restore(&executor, &independent, None)
+            .reuse_or_restore(&independent, None)
             .is_ok());
         let retained_context = first.ctx.clone();
         executor.instances.forget(&first);
         old.pool.release(first, evict()).expect("evict");
         let (replacement, _) = executor
             .instances
-            .reuse_or_restore(&executor, &new, None)
+            .reuse_or_restore(&new, None)
             .expect("discard frees capacity");
         assert_ne!(replacement.id, retained_context.platform.instance);
         new.pool
@@ -488,20 +479,14 @@ mod tests {
             .expect("release warm");
         let (reused, source) = executor
             .instances
-            .reuse_or_restore(&executor, &new, None)
+            .reuse_or_restore(&new, None)
             .expect("warm reuse needs no reservation");
         assert_eq!(source, Allocation::Reused);
         assert_eq!(reused.id, replacement.id);
-        assert!(executor
-            .instances
-            .reuse_or_restore(&executor, &new, None)
-            .is_err());
+        assert!(executor.instances.reuse_or_restore(&new, None).is_err());
         executor.instances.forget(&second);
         old.pool.release(second, evict()).expect("evict");
-        assert!(executor
-            .instances
-            .reuse_or_restore(&executor, &new, None)
-            .is_ok());
+        assert!(executor.instances.reuse_or_restore(&new, None).is_ok());
         executor.shutdown_blocking();
     }
 
@@ -527,13 +512,10 @@ mod tests {
         let new = register("v2");
         let (first, _) = executor
             .instances
-            .reuse_or_restore(&executor, &old, None)
+            .reuse_or_restore(&old, None)
             .expect("first activation");
         assert!(
-            executor
-                .instances
-                .reuse_or_restore(&executor, &new, None)
-                .is_err(),
+            executor.instances.reuse_or_restore(&new, None).is_err(),
             "an acquired slot is not idle"
         );
         old.pool
@@ -541,15 +523,12 @@ mod tests {
             .expect("release warm");
         let (second, _) = executor
             .instances
-            .reuse_or_restore(&executor, &new, None)
+            .reuse_or_restore(&new, None)
             .expect("replace idle sibling");
         assert_ne!(first.id, second.id);
         assert_eq!(first.state(), LifecycleTier::Discarded);
         assert!(
-            executor
-                .instances
-                .reuse_or_restore(&executor, &old, None)
-                .is_err(),
+            executor.instances.reuse_or_restore(&old, None).is_err(),
             "the cap still applies"
         );
         executor.shutdown_blocking();
@@ -612,10 +591,7 @@ mod tests {
             .unwrap();
         let entry = engine.lifecycle.modules.read()[&revision].clone();
         let release = || {
-            let (slot, _) = engine
-                .instances
-                .reuse_or_restore(&engine, &entry, None)
-                .unwrap();
+            let (slot, _) = engine.instances.reuse_or_restore(&entry, None).unwrap();
             entry.pool.release(slot.clone(), warm()).unwrap();
             if slot.state() == LifecycleTier::Discarded {
                 engine.instances.forget(&slot);

@@ -155,10 +155,7 @@ fn expiry_while_reserved_prevents_entry_and_cannot_claim_a_reused_instance() {
     assert!(!Arc::ptr_eq(&old, &watch()));
     executor.expire_idle(&entry, &slot, &old);
     assert_eq!(executor.idle_instances(&module), Some(1));
-    let (held, source) = executor
-        .instances
-        .reuse_or_restore(&executor, &entry, None)
-        .unwrap();
+    let (held, source) = executor.instances.reuse_or_restore(&entry, None).unwrap();
     assert_eq!(held.id, first.instance);
     {
         let _execution = held.lock_execution();

@@ -810,19 +810,19 @@ mod queue_tests {
         use super::super::ScheduleNotification;
         let queue = Arc::new(SliceScheduler::new(1, 1));
         let slot = a_slot();
-        let index = Arc::new(Mutex::new(HashMap::from([(
-            slot.id,
-            Arc::downgrade(&slot),
-        )])));
+        let index = super::super::instances::Residents::containing(
+            slot.clone(),
+            job().completion.entry.clone(),
+        );
         let signal = ScheduleNotification {
             queue: queue.clone(),
-            index: index.clone(),
+            index: Arc::downgrade(&index),
             metrics: Arc::new(super::super::ExecutionMetrics::new()),
         };
         assert_eq!(signal.wake(slot.id), ScheduleResult::Queued);
         assert_eq!(signal.wake(slot.id), ScheduleResult::Coalesced);
         assert_eq!(queue.depth(), 1);
-        index.lock().remove(&slot.id);
+        drop(index);
         assert_eq!(signal.wake(slot.id), ScheduleResult::Stale);
         queue.close();
         assert_eq!(signal.wake(slot.id), ScheduleResult::Stopped);

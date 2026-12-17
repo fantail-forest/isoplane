@@ -227,7 +227,7 @@ fn assert_instance_fully_released(
     slot: &Arc<ResidentInstance>,
 ) {
     assert!(
-        !executor.instances.active.contains_key(&slot.id),
+        !executor.instances.occupied(slot.id),
         "no dispatch or reserved place stays on the lost instance"
     );
     assert!(
@@ -276,7 +276,7 @@ fn joins_queued_behind_the_last_slice_of_a_discarded_instance_are_all_refused() 
         (did, response)
     });
     assert_eq!(
-        executor.instances.starts.with(&slot.id, VecDeque::len),
+        executor.instances.waiting_starts(slot.id),
         Some(2),
         "both joins wait on the instance for its running slice"
     );
@@ -341,10 +341,7 @@ fn pressure_returns_unstarted_joins_in_order_only_when_the_queue_can_hold_them()
     let (extra, _, _) = job(&executor, &module, 4, None);
     assert!(executor.scheduler.push_dispatch(Box::new(extra)).is_ok());
     assert!(!executor.reclaim_candidate(candidate));
-    assert_eq!(
-        executor.instances.starts.with(&slot.id, VecDeque::len),
-        Some(2)
-    );
+    assert_eq!(executor.instances.waiting_starts(slot.id), Some(2));
     // Hold the queued wake while taking the extra dispatch out of the queue.
     let wake = match executor.scheduler.pop(0) {
         Some(Visit::Wake(wake)) => Some(wake),
@@ -524,7 +521,7 @@ fn a_refused_park_fails_the_dispatches_still_on_the_instance() {
         "the refused park is counted once"
     );
     assert!(
-        !executor.instances.active.contains_key(&slot.id),
+        !executor.instances.occupied(slot.id),
         "no dispatch stays on the lost instance"
     );
     assert!(
@@ -746,7 +743,7 @@ fn a_queued_join_rechecks_memory_before_starting() {
     );
     executor.finish_and_release(&slot, &entry, 1, warm());
     assert!(
-        !executor.instances.active.contains_key(&slot.id),
+        !executor.instances.occupied(slot.id),
         "the reservation is released when the join returns to scheduling"
     );
     assert_eq!(

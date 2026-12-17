@@ -55,7 +55,7 @@ impl ExecutionEngine {
     /// giving up the place it held there. A queued start is otherwise begun
     /// by a wake, and an ended instance is not woken again.
     pub(in crate::execution_engine) fn refuse_queued_starts(&self, instance: InstanceId) {
-        for (queued, job) in self.instances.starts.remove(&instance).unwrap_or_default() {
+        for (queued, job) in self.instances.withdraw_starts(instance) {
             let owner = job.completion.clone();
             self.waited_for_thread(&owner, queued.elapsed());
             owner.in_scope(|| self.refuse_joined_start(instance, job));

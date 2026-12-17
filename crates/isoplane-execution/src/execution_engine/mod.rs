@@ -81,7 +81,7 @@ pub mod testing {
     pub use super::operations::{
         PendingOperations, Ready, WakeTarget, INSTANCE_WORK, INVALID_FUTURE,
     };
-    pub use super::reclamation::{ReclaimCandidate, ReclaimKind};
+    pub use super::reclamation::{ReclaimKind, ReclaimSample};
     #[cfg(feature = "test-util")]
     pub use super::scheduling::with_requested_handoff;
     pub use super::state::scope::{InstanceExecution, LivePlatform, OperationRuntime, ReadySignal};
@@ -204,12 +204,9 @@ pub struct ExecutionEngine {
     rt: Arc<OperationRuntime>,
     runtime: Option<tokio::runtime::Runtime>,
     scheduler: Arc<SliceScheduler>,
-    instances: InstanceManager,
+    instances: Arc<InstanceManager>,
     lifecycle: DeploymentLifecycle,
     completion_clock: RwLock<accounting::CompletionClock>,
-    reclamation: reclamation::MemoryReclamation,
-    /// When the sweeper last re-warmed the templates in use.
-    templates_warmed_ms: AtomicU64,
     breaker: RouteBreaker,
     metrics: Arc<ExecutionMetrics>,
     next_dispatch: AtomicU64,
@@ -298,8 +295,8 @@ impl ExecutionEngine {
             #[cfg(any(test, feature = "test-util"))]
             metrics.clone(),
         ));
-        let index: Arc<Mutex<HashMap<InstanceId, Weak<ResidentInstance>>>> =
-            Arc::new(Mutex::new(HashMap::new()));
+        let residents = Arc::new(instances::Residents::default());
+        let shutdown = Arc::new(AtomicBool::new(false));
         let futures = Arc::new(PendingOperations::new(cfg.buffered_future_bytes));
 
         let rt = Arc::new(OperationRuntime {
@@ -309,7 +306,7 @@ impl ExecutionEngine {
             metrics: metrics.clone(),
             wake: Arc::new(ScheduleNotification {
                 queue: queue.clone(),
-                index: index.clone(),
+                index: Arc::downgrade(&residents),
                 #[cfg(any(test, feature = "test-util"))]
                 metrics: metrics.clone(),
             }),
@@ -318,20 +315,26 @@ impl ExecutionEngine {
 
         let executor = Arc::new_cyclic(|handle| ExecutionEngine {
             handle: handle.clone(),
-            capacity,
+            capacity: capacity.clone(),
             reports,
             completion_clock: RwLock::new(Arc::new(crate::execution_engine::mono_ns)),
             breaker: RouteBreaker::new(cfg.breaker),
-            instances: InstanceManager::new(&cfg, &rt, index, metrics.clone()),
+            instances: InstanceManager::new(
+                &cfg,
+                rt.clone(),
+                residents,
+                metrics.clone(),
+                capacity,
+                shutdown.clone(),
+                queue.clone(),
+            ),
             rt,
             runtime: Some(runtime),
             scheduler: queue,
             lifecycle: DeploymentLifecycle::new(images),
-            reclamation: reclamation::MemoryReclamation::default(),
-            templates_warmed_ms: AtomicU64::new(0),
             metrics,
             next_dispatch: AtomicU64::new(1),
-            shutdown: Arc::new(AtomicBool::new(false)),
+            shutdown,
             cleanup: tokio_util::task::TaskTracker::new(),
             termination: tokio::sync::watch::channel(None).0,
             #[cfg(test)]
@@ -342,27 +345,29 @@ impl ExecutionEngine {
         Ok(executor)
     }
 
+    /// Release one safe victim, allowing the host to resample before continuing.
+    pub fn reclaim_step(&self) -> ReclaimProgress {
+        self.instances.reclaim_step()
+    }
+
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn reclamation_candidates(&self) -> Vec<reclamation::ReclaimSample> {
+        self.instances.samples()
+    }
+
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn reclaim_candidate(&self, candidate: reclamation::ReclaimSample) -> bool {
+        self.instances.reclaim_sample(candidate)
+    }
+
     pub fn metrics(&self) -> ExecutionSnapshot {
-        self.refresh_gauges();
+        self.instances.refresh_gauges();
         self.metrics.snapshot()
     }
 
     /// The live counters rather than a snapshot.
     pub fn metrics_raw(&self) -> &Arc<ExecutionMetrics> {
         &self.metrics
-    }
-
-    fn refresh_gauges(&self) {
-        let (mut parked, mut hot) = (0u64, 0u64);
-        for r in self.instances.residents.lock().values() {
-            match r.slot.state() {
-                LifecycleTier::Hot => hot += 1,
-                LifecycleTier::Parked => parked += 1,
-                LifecycleTier::Discarded => {}
-            }
-        }
-        self.metrics.parked.store(parked, Ordering::Relaxed);
-        self.metrics.hot.store(hot, Ordering::Relaxed);
     }
 
     /// Warm instances waiting for a dispatch. An instance is Parked from the

@@ -39,18 +39,17 @@ fn reserve_now(
 impl InstanceManager {
     pub(super) fn reserve_residency(
         &self,
-        engine: &ExecutionEngine,
         entry: &Arc<Registration>,
         instance: InstanceId,
         expires: Option<tokio::time::Instant>,
     ) -> anyhow::Result<Residency> {
-        if engine.capacity.starts_paused() {
+        if self.capacity.starts_paused() {
             return Err(MemoryCapacityUnavailable.into());
         }
         let revision = entry.lease.image.module();
         let reserve = || {
             reserve_now(
-                engine.capacity.as_ref(),
+                self.capacity.as_ref(),
                 CapacityRequest::Instance {
                     revision: revision.clone(),
                     instance,
@@ -59,10 +58,10 @@ impl InstanceManager {
             )
         };
         let grant = match reserve() {
-            Err(CapacityError::Exhausted) if engine.capacity.starts_paused() => {
+            Err(CapacityError::Exhausted) if self.capacity.starts_paused() => {
                 return Err(MemoryCapacityUnavailable.into())
             }
-            Err(CapacityError::Exhausted) if self.recover_room(engine, entry) => reserve(),
+            Err(CapacityError::Exhausted) if self.recover_room(entry) => reserve(),
             first => first,
         };
         let resident = match grant {
@@ -72,7 +71,7 @@ impl InstanceManager {
         let bytes =
             isoplane_contracts::config::memory_ceiling_bytes(entry.lease.policy.memory_max_bytes());
         let memory = match reserve_now(
-            engine.capacity.as_ref(),
+            self.capacity.as_ref(),
             CapacityRequest::Memory {
                 revision: revision.clone(),
                 instance: Some(instance),
@@ -89,27 +88,27 @@ impl InstanceManager {
         })
     }
 
-    fn recover_room(&self, engine: &ExecutionEngine, entry: &Arc<Registration>) -> bool {
-        let limit = engine.cfg.instances_per_application;
+    fn recover_room(&self, entry: &Arc<Registration>) -> bool {
+        let limit = self.instances_per_application;
         if limit == 0 {
             return false;
         }
-        if self.discard_idle_sibling(engine, entry) {
+        if self.discard_idle_sibling(entry) {
             return true;
         }
         let app = &entry.lease.image.module().app;
         let count = self
             .residents
+            .entries
             .lock()
             .values()
             .filter(|resident| resident.module.app == *app)
             .count();
-        count < limit as usize && engine.reclaim_idle_engine_slot()
+        count < limit as usize && self.reclaim_idle_engine_slot()
     }
 
     pub(in crate::execution_engine) fn reserve_request(
         &self,
-        engine: &ExecutionEngine,
         slot: &ResidentInstance,
         owner: &InvocationCompletion,
     ) -> Result<CapacityLease, PlacementError> {
@@ -120,7 +119,7 @@ impl InstanceManager {
                 PlacementError::Acquisition(anyhow::anyhow!("request slot requires an invocation"))
             })?,
         };
-        reserve_now(engine.capacity.as_ref(), request, owner.expiry()).map_err(PlacementError::from)
+        reserve_now(self.capacity.as_ref(), request, owner.expiry()).map_err(PlacementError::from)
     }
 }
 

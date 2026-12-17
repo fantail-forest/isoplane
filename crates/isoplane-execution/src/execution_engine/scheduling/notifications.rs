@@ -4,7 +4,7 @@ use crate::execution_engine::*;
 /// instance's late completion is a no-op rather than a resurrection.
 pub(in crate::execution_engine) struct ScheduleNotification {
     pub(in crate::execution_engine) queue: Arc<SliceScheduler>,
-    pub(in crate::execution_engine) index: Arc<Mutex<HashMap<InstanceId, Weak<ResidentInstance>>>>,
+    pub(in crate::execution_engine) index: Weak<instances::Residents>,
     #[cfg(any(test, feature = "test-util"))]
     pub(in crate::execution_engine) metrics: Arc<ExecutionMetrics>,
 }
@@ -18,7 +18,10 @@ impl ScheduleNotification {
         if self.queue.state.lock().closed {
             return ScheduleResult::Stopped;
         }
-        let slot = self.index.lock().get(&owner).and_then(Weak::upgrade);
+        let slot = self
+            .index
+            .upgrade()
+            .and_then(|residents| residents.locate(owner));
         match slot {
             Some(slot) if slot.state().is_resident() => self.queue.push_wake(WakeItem { slot }),
             _ => ScheduleResult::Stale,

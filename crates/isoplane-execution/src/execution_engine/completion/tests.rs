@@ -480,7 +480,7 @@ fn recorded_fault(
         .expect("every handled fault must answer its caller");
     assert!(
         wait_for(
-            || !executor.instances.active.contains_key(&result.instance),
+            || !executor.instances.occupied(result.instance),
             Duration::from_secs(10)
         ),
         "fault finalization must release the active owner before shutdown"
@@ -1104,7 +1104,7 @@ fn a_discarded_wake_ends_its_owned_dispatch() {
         "entry refusal preserves usage, including any reactor work completed since parking"
     );
     assert!(
-        !executor.instances.active.contains_key(&slot.id),
+        !executor.instances.occupied(slot.id),
         "terminal refusal must remove its active owner"
     );
     assert_eq!(

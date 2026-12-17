@@ -9,76 +9,95 @@ pub(super) mod test_capacity;
 
 use super::*;
 
-pub(super) struct InstanceManager {
-    pub(super) index: Arc<Mutex<HashMap<InstanceId, Weak<ResidentInstance>>>>,
-    pub(super) residents: Mutex<HashMap<InstanceId, Resident>>,
-    pub(super) active: ShardedMap<InstanceId, Occupants>,
-    pub(super) starts: ShardedMap<InstanceId, VecDeque<(Instant, UnstartedInvocation)>>,
-    pub(super) activation_cache: Arc<crate::execution_engine::instances::idle::ReservedMappings>,
-    requests_per_instance: std::num::NonZeroU16,
-    operations: Arc<PendingOperations>,
-    metrics: Arc<ExecutionMetrics>,
+pub(super) mod eviction;
+mod maintenance;
+mod occupancy;
+
+/// One directory owns all live residents. A notification carries only
+/// the right to look up its exact instance and never keeps one alive.
+#[derive(Default)]
+pub(super) struct Residents {
+    entries: Mutex<HashMap<InstanceId, Resident>>,
 }
+
+impl Residents {
+    #[cfg(test)]
+    pub(super) fn containing(
+        slot: Arc<ResidentInstance>,
+        registration: Arc<Registration>,
+    ) -> Arc<Self> {
+        let directory = Arc::new(Self::default());
+        directory.entries.lock().insert(
+            slot.id,
+            Resident {
+                slot,
+                module: registration.lease.image.module().clone(),
+                registration,
+            },
+        );
+        directory
+    }
+
+    pub(super) fn locate(&self, id: InstanceId) -> Option<Arc<ResidentInstance>> {
+        self.entries
+            .lock()
+            .get(&id)
+            .map(|resident| resident.slot.clone())
+    }
+}
+
+pub(super) struct InstanceManager {
+    residents: Arc<Residents>,
+    active: ShardedMap<InstanceId, Occupants>,
+    starts: ShardedMap<InstanceId, VecDeque<(Instant, UnstartedInvocation)>>,
+    activation_cache: Arc<idle::ReservedMappings>,
+    requests_per_instance: std::num::NonZeroU16,
+    instances_per_application: u32,
+    guest_resources: isoplane_sandbox::wasm_sandbox::resources::GuestResourceLimits,
+    runtime: Arc<OperationRuntime>,
+    capacity: Arc<dyn isoplane_contracts::capacity::ExecutionCapacity>,
+    stopped: Arc<AtomicBool>,
+    metrics: Arc<ExecutionMetrics>,
+    returns: Arc<SliceScheduler>,
+    pressure: reclamation::MemoryReclamation,
+    templates_warmed_ms: AtomicU64,
+}
+
 impl InstanceManager {
     pub(super) fn new(
         cfg: &ExecutionConfig,
-        rt: &Arc<OperationRuntime>,
-        index: Arc<Mutex<HashMap<InstanceId, Weak<ResidentInstance>>>>,
+        runtime: Arc<OperationRuntime>,
+        residents: Arc<Residents>,
         metrics: Arc<ExecutionMetrics>,
-    ) -> Self {
-        Self {
-            index,
-            residents: Mutex::new(HashMap::new()),
+        capacity: Arc<dyn isoplane_contracts::capacity::ExecutionCapacity>,
+        stopped: Arc<AtomicBool>,
+        returns: Arc<SliceScheduler>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            residents,
             active: ShardedMap::new(ACTIVE_SHARDS),
             starts: ShardedMap::new(ACTIVE_SHARDS),
             activation_cache: Arc::default(),
             requests_per_instance: cfg.requests_per_instance,
-            operations: rt.futures.clone(),
+            instances_per_application: cfg.instances_per_application,
+            guest_resources: cfg.guest_resources,
+            runtime,
+            capacity,
+            stopped,
             metrics,
-        }
+            returns,
+            pressure: Default::default(),
+            templates_warmed_ms: AtomicU64::new(0),
+        })
+    }
+
+    pub(super) fn pool(&self, image: &Arc<ServingImage>, capacity: usize) -> IdleInstances {
+        IdleInstances::with_cache(image.image.clone(), capacity, self.activation_cache.clone())
     }
 }
-/// The dispatches in progress on one instance, and the ones that have joined
-/// it and wait for their first slice.
-#[derive(Default)]
-pub(super) struct Occupants {
-    dispatches: Vec<InFlight>,
-    joining: usize,
-    /// Whether one of the dispatches is in the grace after its cancellation.
-    /// The instance takes no new dispatches meanwhile, since a kill at the
-    /// end of the grace would fail them too.
-    held: bool,
-}
 
-impl Occupants {
-    pub(super) fn get(&self, dispatch: u64) -> Option<&InFlight> {
-        self.dispatches
-            .iter()
-            .find(|active| active.dispatch_id == dispatch)
-    }
-
-    pub(super) fn get_mut(&mut self, dispatch: u64) -> Option<&mut InFlight> {
-        self.dispatches
-            .iter_mut()
-            .find(|active| active.dispatch_id == dispatch)
-    }
-
-    pub(super) fn iter(&self) -> impl Iterator<Item = &InFlight> {
-        self.dispatches.iter()
-    }
-
-    pub(super) fn into_inner(self) -> Vec<InFlight> {
-        self.dispatches
-    }
-
-    pub(super) fn only_waiting(&self, count: usize) -> bool {
-        self.dispatches.is_empty() && self.joining == count
-    }
-
-    fn count(&self) -> usize {
-        self.dispatches.len() + self.joining
-    }
-}
+use occupancy::Occupants;
+pub(super) use occupancy::Removal;
 
 /// Whether a dispatch found an instance already running others to join.
 pub(super) enum Join {
@@ -101,42 +120,7 @@ enum Placement {
     },
 }
 
-/// What [`InstanceManager::remove_active`] removed.
-pub(super) struct Removal {
-    /// Pending joins do not count as started requests.
-    pub(super) last_request: bool,
-    /// The dispatch, when it was still active.
-    pub(super) dispatch: Option<InFlight>,
-    /// How many dispatches remain on the instance.
-    pub(super) remaining: usize,
-}
-
 impl InstanceManager {
-    /// Starts tracking a dispatch on its instance; `joined` releases the place
-    /// [`InstanceManager::join_shared`] reserved for it.
-    pub(super) fn insert_active(&self, instance: InstanceId, dispatch: InFlight, joined: bool) {
-        self.active.upsert(instance, |active| {
-            active.dispatches.push(dispatch);
-            if joined {
-                active.joining -= 1;
-            }
-        });
-    }
-
-    /// Releases a joined dispatch's reserved place without it having begun.
-    pub(super) fn release_reservation(&self, instance: InstanceId) -> usize {
-        self.active
-            .with_mut_or_remove(
-                &instance,
-                |active| {
-                    active.joining -= 1;
-                    active.count()
-                },
-                |active| active.count() == 0,
-            )
-            .unwrap_or(0)
-    }
-
     /// An instance of `entry` that already has dispatches in progress and room
     /// for another, with a place reserved for it, so the instance is not
     /// released before the dispatch begins. Instances are tried oldest first.
@@ -173,7 +157,7 @@ impl InstanceManager {
             // A slice may be running; one already waiting for the thread means
             // the instance is behind, and a new dispatch would wait too.
             let behind =
-                self.operations.has_runnable(slot.id) || self.starts.contains_key(&slot.id);
+                self.runtime.futures.has_runnable(slot.id) || self.starts.contains_key(&slot.id);
             let reserved = self.active.with_mut(&slot.id, |active| {
                 let room = active
                     .dispatches
@@ -259,88 +243,12 @@ impl InstanceManager {
         }
     }
 
-    /// Runs `f` on one of `instance`'s dispatches in progress.
-    pub(super) fn with_active<R>(
-        &self,
-        instance: InstanceId,
-        dispatch: u64,
-        f: impl FnOnce(&InFlight) -> R,
-    ) -> Option<R> {
-        self.active
-            .with(&instance, |active| active.get(dispatch).map(f))
-            .flatten()
-    }
-
-    pub(super) fn with_active_mut<R>(
-        &self,
-        instance: InstanceId,
-        dispatch: u64,
-        f: impl FnOnce(&mut InFlight) -> R,
-    ) -> Option<R> {
-        self.active
-            .with_mut(&instance, |active| active.get_mut(dispatch).map(f))
-            .flatten()
-    }
-
-    /// Runs `f` on the earliest of `instance`'s dispatches in progress.
-    pub(super) fn first_active<R>(
-        &self,
-        instance: InstanceId,
-        f: impl FnOnce(&InFlight) -> R,
-    ) -> Option<R> {
-        self.active
-            .with(&instance, |active| active.iter().next().map(f))
-            .flatten()
-    }
-
-    pub(super) fn active_dispatch_ids(&self, instance: InstanceId) -> Vec<u64> {
-        self.active
-            .with(&instance, |active| {
-                active.iter().map(|dispatch| dispatch.dispatch_id).collect()
-            })
-            .unwrap_or_default()
-    }
-
-    /// Removes a dispatch from its instance.
-    pub(super) fn remove_active(&self, instance: InstanceId, dispatch: u64) -> Removal {
-        self.active
-            .with_mut_or_remove(
-                &instance,
-                |active| {
-                    let removed = active
-                        .dispatches
-                        .iter()
-                        .position(|candidate| candidate.dispatch_id == dispatch)
-                        .map(|index| active.dispatches.remove(index));
-                    if removed.is_some()
-                        && active.iter().all(|other| other.grace_deadline.is_none())
-                    {
-                        active.held = false;
-                    }
-                    Removal {
-                        last_request: removed.as_ref().is_some_and(|r| r.completion.is_http)
-                            && !active.iter().any(|r| r.completion.is_http),
-                        dispatch: removed,
-                        remaining: active.count(),
-                    }
-                },
-                |active| active.count() == 0,
-            )
-            .unwrap_or(Removal {
-                last_request: false,
-                dispatch: None,
-                remaining: 0,
-            })
-    }
-
     pub(super) fn forget(&self, slot: &Arc<ResidentInstance>) {
-        self.index.lock().remove(&slot.id);
-        self.residents.lock().remove(&slot.id);
+        self.residents.entries.lock().remove(&slot.id);
     }
 
     pub(super) fn make_ctx(
         &self,
-        engine: &ExecutionEngine,
         entry: &Arc<Registration>,
         id: InstanceId,
     ) -> Arc<InstanceExecution> {
@@ -353,30 +261,28 @@ impl InstanceManager {
                 allowlist: entry.lease.policy.bindings.fetch_allowlist.clone(),
             },
             entry.meters.clone(),
-            Some(engine.rt.clone()),
+            Some(self.runtime.clone()),
         );
         context.platform.configuration = entry.lease.grant.configuration();
         context.platform.endpoint_exceptions = entry.lease.grant.destinations();
-        context.requests_per_instance = engine.cfg.requests_per_instance;
-        context.configure_resources(engine.cfg.guest_resources);
+        context.requests_per_instance = self.requests_per_instance;
+        context.configure_resources(self.guest_resources);
         Arc::new(context)
     }
 
     #[cfg(test)]
     pub(super) fn reuse_or_restore(
         &self,
-        engine: &ExecutionEngine,
         entry: &Arc<Registration>,
         idle: Option<Arc<ResidentInstance>>,
     ) -> anyhow::Result<(Arc<ResidentInstance>, Allocation)> {
-        self.acquire_resident(engine, entry, idle, None)
+        self.acquire_resident(entry, idle, None)
     }
 
     /// A provisional grant is private until restore succeeds. A host fault
     /// or retained context cannot strand the charge after failed activation.
     fn acquire_resident(
         &self,
-        engine: &ExecutionEngine,
         entry: &Arc<Registration>,
         idle: Option<Arc<ResidentInstance>>,
         expires: Option<tokio::time::Instant>,
@@ -385,11 +291,11 @@ impl InstanceManager {
         let (slot, src) = entry.pool.acquire_reserved(
             idle,
             |id| {
-                grants = Some(self.reserve_residency(engine, entry, id, expires)?);
-                Ok(self.make_ctx(engine, entry, id))
+                grants = Some(self.reserve_residency(entry, id, expires)?);
+                Ok(self.make_ctx(entry, id))
             },
             |slot| self.forget(slot),
-            || engine.reclaim_idle_engine_slot(),
+            || self.reclaim_idle_engine_slot(),
         )?;
         if let Some(grants) = grants {
             *slot.ctx.admission.lock() = Some(grants);
@@ -399,8 +305,7 @@ impl InstanceManager {
     }
 
     fn track(&self, entry: &Arc<Registration>, slot: &Arc<ResidentInstance>) {
-        self.index.lock().insert(slot.id, Arc::downgrade(slot));
-        let mut residents = self.residents.lock();
+        let mut residents = self.residents.entries.lock();
         residents.entry(slot.id).or_insert_with(|| Resident {
             slot: slot.clone(),
             module: entry.lease.image.module().clone(),
@@ -408,42 +313,35 @@ impl InstanceManager {
         });
     }
 
-    fn discard_idle_sibling(&self, engine: &ExecutionEngine, entry: &Arc<Registration>) -> bool {
-        let siblings: Vec<_> = engine
-            .lifecycle
-            .modules
-            .read()
+    fn discard_idle_sibling(&self, entry: &Arc<Registration>) -> bool {
+        // Choose across all resident versions of this application, including
+        // a generation no longer in the publication index. Never choose
+        // another application's instance to satisfy this per-app limit.
+        let mut siblings: Vec<_> = self
+            .residents
+            .entries
+            .lock()
             .values()
-            .filter(|other| {
-                !Arc::ptr_eq(other, entry)
-                    && other.lease.image.module().app == entry.lease.image.module().app
+            .filter(|resident| {
+                !Arc::ptr_eq(&resident.registration, entry)
+                    && resident.module.app == entry.lease.image.module().app
             })
-            .cloned()
+            .map(|resident| (resident.registration.clone(), resident.slot.clone()))
             .collect();
-        for sibling in siblings {
-            let mut slots: Vec<_> = self
-                .residents
-                .lock()
-                .values()
-                .filter(|resident| Arc::ptr_eq(&resident.registration, &sibling))
-                .map(|resident| resident.slot.clone())
-                .collect();
-            slots.sort_by_key(|slot| slot.last_used_ms());
-            for slot in slots {
-                let Some(_execution) = slot.try_lock_execution() else {
-                    continue;
-                };
-                if self.active.contains_key(&slot.id) {
-                    continue;
-                }
-                if let Some(idle) = sibling.pool.take_idle(slot.id, |slot| {
-                    matches!(slot.state(), LifecycleTier::Parked)
-                }) {
-                    self.operations.release_instance(slot.id);
-                    self.forget(&slot);
-                    idle.discard();
-                    return true;
-                }
+        siblings.sort_by_key(|(_, slot)| (slot.last_used_ms(), slot.id));
+        for (sibling, slot) in siblings {
+            let Some(_execution) = slot.try_lock_execution() else {
+                continue;
+            };
+            if self.occupied(slot.id) {
+                continue;
+            }
+            if let Some(idle) = sibling.pool.take_idle(slot.id, |slot| {
+                matches!(slot.state(), LifecycleTier::Parked)
+            }) {
+                self.forget(&slot);
+                idle.discard();
+                return true;
             }
         }
         false
@@ -452,11 +350,12 @@ impl InstanceManager {
 
 impl InstanceManager {
     pub(super) fn resident(&self, id: InstanceId) -> Option<Arc<ResidentInstance>> {
-        self.residents.lock().get(&id).map(|r| r.slot.clone())
+        self.residents.locate(id)
     }
 
     pub(super) fn registration(&self, id: InstanceId) -> Option<Arc<Registration>> {
         self.residents
+            .entries
             .lock()
             .get(&id)
             .map(|r| r.registration.clone())
@@ -468,6 +367,7 @@ impl InstanceManager {
         entry.pool.retire();
         let residents: Vec<_> = self
             .residents
+            .entries
             .lock()
             .values()
             .filter(|r| Arc::ptr_eq(&r.registration, entry))
@@ -526,8 +426,7 @@ impl InstanceManager {
     /// Workers have joined. Discard idle, claimed and privately restored
     /// stores too, even if diagnostics or an operation retains a reference.
     pub(super) fn stop(&self) {
-        self.index.lock().clear();
-        let residents = std::mem::take(&mut *self.residents.lock());
+        let residents = std::mem::take(&mut *self.residents.entries.lock());
         for resident in residents.into_values() {
             resident.slot.discard();
         }
@@ -552,7 +451,6 @@ impl Drop for ProvisionalStore {
 impl InstanceManager {
     pub(super) fn restore_private(
         &self,
-        engine: &ExecutionEngine,
         entry: &Arc<Registration>,
         expires: Option<tokio::time::Instant>,
     ) -> Result<ProvisionalStore, PlacementError> {
@@ -560,12 +458,12 @@ impl InstanceManager {
             .pool
             .restore(
                 |id| {
-                    let grants = self.reserve_residency(engine, entry, id, expires)?;
-                    let ctx = self.make_ctx(engine, entry, id);
+                    let grants = self.reserve_residency(entry, id, expires)?;
+                    let ctx = self.make_ctx(entry, id);
                     *ctx.admission.lock() = Some(grants);
                     Ok(ctx)
                 },
-                || engine.reclaim_idle_engine_slot(),
+                || self.reclaim_idle_engine_slot(),
                 false,
             )
             .map_err(PlacementError::from_acquisition)?;

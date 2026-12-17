@@ -37,7 +37,7 @@ impl ExecutionEngine {
         status: u16,
         code: &'static str,
     ) {
-        if self.instances.active.contains_key(&slot.id) {
+        if self.instances.occupied(slot.id) {
             self.end_instance(slot, reason, status, code);
         }
     }
