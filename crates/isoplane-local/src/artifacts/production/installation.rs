@@ -15,12 +15,12 @@ use isoplane_sandbox::wasm_sandbox::{
     image::application::{ApplicationBase, ApplicationBundle, ApplicationPlan},
     WasmSandbox,
 };
-use std::{fs::File, path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc};
 
 pub(crate) struct InstallationInput {
     pub owner: String,
     pub registry: PathBuf,
-    pub producer: Arc<File>,
+    pub producer: Arc<crate::catalog::DeploymentLock>,
     pub policy: AppManifest,
     pub engine: Arc<WasmSandbox>,
     pub compiler: CompilationCache,

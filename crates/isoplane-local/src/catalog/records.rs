@@ -66,7 +66,36 @@ pub(crate) fn io(operation: &'static str, path: &Path, source: std::io::Error) -
     }
 }
 
-fn lock_file(path: &Path, wait: bool) -> Result<File, RecordError> {
+/// The last local owner releases exclusion explicitly. A child process
+/// may still hold a copy of the descriptor between fork and exec.
+struct ExclusiveFile(File);
+
+impl Drop for ExclusiveFile {
+    fn drop(&mut self) {
+        if let Err(error) = fs4::FileExt::unlock(&self.0) {
+            tracing::warn!(%error, "could not unlock installation file before close");
+        }
+    }
+}
+
+/// Excludes startup and other producers through the final installation handoff.
+pub struct DeploymentLock {
+    _held: ExclusiveFile,
+}
+
+/// Exclusive right to bind the operator socket in this installation.
+pub struct DaemonLease {
+    _held: ExclusiveFile,
+    root: PathBuf,
+}
+
+impl DaemonLease {
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+}
+
+fn lock_file(path: &Path, wait: bool) -> Result<ExclusiveFile, RecordError> {
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     {
@@ -89,12 +118,12 @@ fn lock_file(path: &Path, wait: bool) -> Result<File, RecordError> {
             }
         }
     }
-    Ok(file)
+    Ok(ExclusiveFile(file))
 }
 
 struct Transaction {
     _local: parking_lot::MutexGuard<'static, ()>,
-    _file: File,
+    _file: ExclusiveFile,
 }
 
 fn transaction(registry: &Path) -> Result<Transaction, RecordError> {
@@ -249,17 +278,18 @@ impl DeploymentRecords {
     }
 
     /// Excludes another daemon using the same application state until dropped.
-    pub fn daemon(&self) -> Result<File, RecordError> {
-        self.exclusive("daemon.lock", false)
+    pub fn daemon(&self) -> Result<DaemonLease, RecordError> {
+        Ok(DaemonLease {
+            _held: lock_file(&self.root.join("daemon.lock"), false)?,
+            root: self.root.clone(),
+        })
     }
 
     /// Serializes local deployment producers without blocking a serving daemon.
-    pub fn deployment(&self) -> Result<File, RecordError> {
-        self.exclusive("deploy.lock", false)
-    }
-
-    fn exclusive(&self, name: &str, wait: bool) -> Result<File, RecordError> {
-        lock_file(&self.root.join(name), wait)
+    pub fn deployment(&self) -> Result<DeploymentLock, RecordError> {
+        Ok(DeploymentLock {
+            _held: lock_file(&self.root.join("deploy.lock"), false)?,
+        })
     }
 
     fn transaction(&self) -> Result<Transaction, RecordError> {
@@ -559,6 +589,22 @@ mod tests {
         let store = DeploymentRecords::open(root.path()).unwrap();
         protected::directory(&store.registry).unwrap();
         (root, store)
+    }
+
+    #[test]
+    fn startup_releases_exclusion_even_while_a_child_inherits_the_file() {
+        let (_root, records) = store();
+        let startup = records.deployment().unwrap();
+        // A child between fork and exec holds the same open file description.
+        let inherited = startup._held.0.try_clone().unwrap();
+        assert!(matches!(records.deployment(), Err(RecordError::Busy(_))));
+        drop(startup);
+        let next = records
+            .deployment()
+            .expect("the child must not prolong startup");
+        drop(inherited);
+        assert!(matches!(records.deployment(), Err(RecordError::Busy(_))));
+        drop(next);
     }
 
     fn publication(

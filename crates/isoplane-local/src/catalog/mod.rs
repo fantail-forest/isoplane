@@ -60,8 +60,8 @@ pub use installation::{AdmittedPackage, DeploymentInstallation};
 pub(crate) mod records;
 #[cfg(unix)]
 pub use records::{
-    new_publication, DeploymentPin, DeploymentRecords, RecordError, SelectionInventory,
-    MAX_SELECTION_BYTES,
+    new_publication, DaemonLease, DeploymentLock, DeploymentPin, DeploymentRecords, RecordError,
+    SelectionInventory, MAX_SELECTION_BYTES,
 };
 
 #[cfg(unix)]

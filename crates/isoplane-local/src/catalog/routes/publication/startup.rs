@@ -5,7 +5,7 @@ use super::*;
 pub struct StartupGuard {
     table: Arc<RouteTable>,
     provisional: Option<Selections>,
-    _exclusion: std::fs::File,
+    _exclusion: crate::catalog::DeploymentLock,
 }
 
 impl Drop for StartupGuard {

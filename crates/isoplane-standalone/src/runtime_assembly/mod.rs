@@ -206,7 +206,7 @@ impl RuntimeAssembly {
         ));
         let exclusion = routes.begin_startup()?;
         let daemon = records.daemon()?;
-        let (binding, control) = OperatorBinding::bind(&settings.data_dir, daemon)?;
+        let (binding, control) = OperatorBinding::bind(daemon)?;
         let sandbox = Arc::new(WasmSandbox::new(verified.profile())?);
         let inventory = ServerConfiguration::inventory(&verified)?;
         let outgoing = OutboundConnections::system(settings.connection_limits()?)?

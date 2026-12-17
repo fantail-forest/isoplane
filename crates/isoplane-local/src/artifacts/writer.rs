@@ -26,7 +26,7 @@ use std::{
 
 pub(crate) struct ArtifactWriter {
     registry: PathBuf,
-    _producer: std::sync::Arc<File>,
+    _producer: std::sync::Arc<crate::catalog::DeploymentLock>,
 }
 
 pub(super) struct StagedCapture {
@@ -36,7 +36,10 @@ pub(super) struct StagedCapture {
 }
 
 impl ArtifactWriter {
-    pub(crate) fn new(registry: &Path, producer: std::sync::Arc<File>) -> Self {
+    pub(crate) fn new(
+        registry: &Path,
+        producer: std::sync::Arc<crate::catalog::DeploymentLock>,
+    ) -> Self {
         Self {
             registry: registry.to_owned(),
             _producer: producer,

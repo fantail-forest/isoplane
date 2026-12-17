@@ -1,6 +1,7 @@
 //! The directory handle keeps the short Linux address valid across
 //! rename. Socket cleanup is subordinate to daemon ownership.
 use super::{Activation, ActivationReply, ControlChannel, ControlError};
+use isoplane_local::catalog::DaemonLease;
 use serde::{de::DeserializeOwned, Serialize};
 use std::{
     fs::{self, File},
@@ -41,19 +42,18 @@ impl Address {
 pub(crate) struct OperatorBinding {
     address: Address,
     identity: (u64, u64),
-    _daemon: File,
+    _daemon: DaemonLease,
 }
 
 impl OperatorBinding {
     pub(crate) fn bind(
-        root: &Path,
-        daemon: File,
+        daemon: DaemonLease,
     ) -> Result<(Self, std::os::unix::net::UnixListener), ControlError> {
-        Self::open(root, daemon).map_err(ControlError::Bind)
+        Self::open(daemon).map_err(ControlError::Bind)
     }
 
-    fn open(root: &Path, daemon: File) -> io::Result<(Self, std::os::unix::net::UnixListener)> {
-        let address = Address::open(root)?;
+    fn open(daemon: DaemonLease) -> io::Result<(Self, std::os::unix::net::UnixListener)> {
+        let address = Address::open(daemon.root())?;
         let path = &address.path;
         match fs::symlink_metadata(path) {
             Ok(metadata) if metadata.file_type().is_socket() => fs::remove_file(path)?,

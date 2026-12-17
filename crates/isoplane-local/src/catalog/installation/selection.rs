@@ -25,7 +25,7 @@ use isoplane_sandbox::wasm_sandbox::{
     image::application::{ApplicationBundle, NetworkAuthority, PreparationNetwork},
     WasmSandbox,
 };
-use std::{fs::File, path::Path, sync::Arc};
+use std::{path::Path, sync::Arc};
 
 #[derive(Debug, thiserror::Error)]
 pub enum InstallationError {
@@ -65,7 +65,7 @@ impl From<RecordError> for InstallationError {
 pub struct InstallationLease {
     authority: Arc<()>,
     records: DeploymentRecords,
-    producer: Arc<File>,
+    producer: Arc<crate::catalog::DeploymentLock>,
     packages: Arc<BundleStaging>,
     live_exchange: std::sync::atomic::AtomicBool,
 }
@@ -96,7 +96,7 @@ pub struct InstallationRequest {
 
 /// A staged application cannot update traffic or select itself.
 pub struct StagedRevision {
-    producer: Arc<File>,
+    producer: Arc<crate::catalog::DeploymentLock>,
     revision: Revision,
     runtime: RuntimeVersion,
     provider: Arc<LocalArtifactStore<Production>>,

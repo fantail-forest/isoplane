@@ -1,4 +1,5 @@
 use super::*;
+use isoplane_local::catalog::DeploymentRecords;
 use tokio::net::UnixListener;
 
 struct Endpoint {
@@ -9,9 +10,16 @@ struct Endpoint {
 
 impl Endpoint {
     fn new() -> Self {
-        let root = tempfile::tempdir().unwrap();
-        let daemon = File::create(root.path().join("daemon")).unwrap();
-        let (owner, socket) = OperatorBinding::bind(root.path(), daemon).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let daemon = DeploymentRecords::open(root.path())
+            .unwrap()
+            .daemon()
+            .unwrap();
+        let (owner, socket) = OperatorBinding::bind(daemon).unwrap();
         Self {
             listener: UnixListener::from_std(socket).unwrap(),
             _binding: owner,
@@ -133,8 +141,10 @@ async fn daemon_cleanup_only_unlinks_the_socket_it_bound() {
     fs::write(&path, b"regular file").unwrap();
     assert!(matches!(
         OperatorBinding::bind(
-            endpoint.root.path(),
-            File::open(endpoint.root.path()).unwrap()
+            DeploymentRecords::open(endpoint.root.path())
+                .unwrap()
+                .daemon()
+                .unwrap()
         ),
         Err(ControlError::Bind(_))
     ));
