@@ -81,7 +81,7 @@ impl ResidentInstance {
         ctx: Arc<InstanceExecution>,
         inst: Box<dyn StoreBackend + Send>,
     ) -> Self {
-        let store = InstanceStore::bind(inst, ctx.clone());
+        let store = InstanceStore::bind(id, inst, ctx.clone());
         Self {
             id,
             ctx,
@@ -236,7 +236,7 @@ mod tests {
     use super::*;
     use crate::execution_engine::instances::idle::IdleInstances;
     use crate::fakes::{FakeActivator, FakeBehaviour};
-    use isoplane_sandbox::wasm_sandbox::store::EnterError;
+    use isoplane_sandbox::wasm_sandbox::{store::EntryError, WasmSandbox};
 
     fn ctx_for(id: InstanceId) -> Arc<InstanceExecution> {
         Arc::new(crate::fakes::instance_ctx(
@@ -302,7 +302,7 @@ mod tests {
     fn parking_is_refused_while_a_call_holds_the_instance() {
         let pool = pool();
         let slot = slot_in(&pool, LifecycleTier::Parked);
-        let guard = slot.store.reserve().expect("enter");
+        let guard = WasmSandbox::claim(&slot.store).expect("enter");
         assert_eq!(
             slot.park(),
             Err(TransitionError {
@@ -319,8 +319,8 @@ mod tests {
         );
         assert_eq!(slot.parks(), 0, "a refused park is not a boundary");
         assert_eq!(
-            slot.store.reserve().err(),
-            Some(EnterError::Busy),
+            WasmSandbox::claim(&slot.store).err(),
+            Some(EntryError::Busy),
             "the instance is still the call's alone"
         );
         drop(guard);
@@ -349,8 +349,8 @@ mod tests {
         assert_eq!(discarded.parks(), 0, "a refused park is not a boundary");
         assert!(
             matches!(
-                discarded.store.reserve().err(),
-                Some(EnterError::NotResident(LifecycleTier::Discarded))
+                WasmSandbox::claim(&discarded.store).err(),
+                Some(EntryError::NotResident(LifecycleTier::Discarded))
             ),
             "a discarded slot cannot be entered"
         );
@@ -360,7 +360,7 @@ mod tests {
     fn an_instance_discarded_during_a_call_stays_discarded_when_the_call_returns() {
         let pool = pool();
         let slot = slot_in(&pool, LifecycleTier::Parked);
-        let guard = slot.store.reserve().expect("enter");
+        let guard = WasmSandbox::claim(&slot.store).expect("enter");
         slot.discard();
         let refused = |to| {
             Err(TransitionError {
@@ -382,8 +382,8 @@ mod tests {
         );
         assert!(
             matches!(
-                slot.store.reserve().err(),
-                Some(EnterError::NotResident(LifecycleTier::Discarded))
+                WasmSandbox::claim(&slot.store).err(),
+                Some(EntryError::NotResident(LifecycleTier::Discarded))
             ),
             "and it leaves nothing to call into"
         );
@@ -393,16 +393,16 @@ mod tests {
     fn a_second_call_into_a_busy_instance_is_impossible() {
         let p = pool();
         let (slot, _) = p.acquire(ctx_for).expect("acquire");
-        let guard = slot.store.reserve().expect("first entry");
+        let guard = WasmSandbox::claim(&slot.store).expect("first entry");
         assert_eq!(
-            slot.store.reserve().err(),
-            Some(EnterError::Busy),
+            WasmSandbox::claim(&slot.store).err(),
+            Some(EntryError::Busy),
             "the first entry holds the instance"
         );
         assert_eq!(slot.state(), LifecycleTier::Hot, "an entered slot is Hot");
         drop(guard);
         assert!(
-            slot.store.reserve().is_ok(),
+            WasmSandbox::claim(&slot.store).is_ok(),
             "the instance is available again once the slice returns"
         );
     }
@@ -410,16 +410,16 @@ mod tests {
     #[test]
     fn revocation_after_reservation_prevents_entry() {
         use isoplane_sandbox::wasm_sandbox::{
-            store::GuestCall, Metering, SliceBudget, TrapKind, WasmSandbox,
+            store::SliceEntry, Metering, SliceBudget, TrapKind, WasmSandbox,
         };
         let guest = Arc::new(FakeActivator::new(FakeBehaviour::done()));
         let pool = IdleInstances::new(guest.clone(), 1);
         let (resident, _) = pool.acquire(ctx_for).unwrap();
-        let permit = resident.store.reserve().unwrap();
+        let permit = WasmSandbox::claim(&resident.store).unwrap();
         resident.discard();
         let report = WasmSandbox::run(
             permit,
-            GuestCall::Resume {
+            SliceEntry::Resume {
                 dispatch: 1,
                 operation: 1,
                 result: &isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
@@ -436,16 +436,16 @@ mod tests {
 
     #[test]
     fn a_latched_import_trap_revokes_a_successful_return_before_reentry() {
-        use isoplane_sandbox::wasm_sandbox::{store::GuestCall, SliceBudget, WasmSandbox};
+        use isoplane_sandbox::wasm_sandbox::{store::SliceEntry, SliceBudget, WasmSandbox};
         let pool = IdleInstances::new(Arc::new(FakeActivator::new(FakeBehaviour::done())), 1);
         let (resident, _) = pool.acquire(ctx_for).unwrap();
-        let permit = resident.store.reserve().unwrap();
+        let permit = WasmSandbox::claim(&resident.store).unwrap();
         resident
             .ctx
             .latch_trap(isoplane_contracts::guest::status::TrapCode::Protocol);
         let report = WasmSandbox::run(
             permit,
-            GuestCall::Resume {
+            SliceEntry::Resume {
                 dispatch: 1,
                 operation: 1,
                 result: &isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
@@ -457,8 +457,8 @@ mod tests {
             "the guest's own status permits reuse"
         );
         assert_eq!(
-            resident.store.reserve().err(),
-            Some(EnterError::NotResident(LifecycleTier::Discarded))
+            WasmSandbox::claim(&resident.store).err(),
+            Some(EntryError::NotResident(LifecycleTier::Discarded))
         );
     }
 }

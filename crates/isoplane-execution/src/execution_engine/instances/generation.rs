@@ -249,14 +249,14 @@ pub(in crate::execution_engine) struct PlacementGuard<'a> {
 }
 
 impl PlacementGuard<'_> {
-    pub(in crate::execution_engine) fn take_idle(&self, id: InstanceId) -> bool {
+    fn take_idle(&self, id: InstanceId, permit: &SlicePermit<'_>) -> bool {
         self.entry
             .placement
             .pool
-            .take_idle(id, |slot| slot.state() == LifecycleTier::Parked)
+            .take_idle(id, |slot| permit.permits(slot.id))
             .is_some()
     }
-    pub(in crate::execution_engine) fn offer(&mut self, slot: &Arc<ResidentInstance>) {
+    fn offer(&mut self, slot: &Arc<ResidentInstance>) {
         InstanceManager::list_shared(&mut self.shared, slot);
     }
 }
@@ -270,5 +270,55 @@ impl InstanceManager {
             entry,
             shared: entry.placement.shared.lock(),
         }
+    }
+}
+
+impl InstanceManager {
+    /// Transfer an eligible idle store directly to the shared set. Only
+    /// the owner of its slice reservation can make this transition.
+    pub(in crate::execution_engine) fn begin_background<'store>(
+        &self,
+        slot: &Arc<ResidentInstance>,
+        entry: &Arc<Registration>,
+        permit: SlicePermit<'store>,
+        open: impl FnOnce() -> anyhow::Result<Arc<InvocationOwner>>,
+    ) -> Option<(SlicePermit<'store>, Arc<InvocationOwner>)> {
+        let mut shared = self.placement(entry);
+        let idle = !self.occupied(slot.id);
+        if !permit.permits(slot.id) || (idle && !shared.take_idle(slot.id, &permit)) {
+            return None;
+        }
+        if slot.idle.expired(slot.ctx.background.now()) {
+            drop(permit);
+            drop(shared);
+            if idle {
+                self.stop_idle(entry, slot.clone());
+            }
+            return None;
+        }
+        let owner = match open() {
+            Ok(owner) => owner,
+            Err(error) => {
+                tracing::error!(instance=%slot.id,%error,"background accounting refused a turn");
+                drop(permit);
+                if idle {
+                    self.release_to_pool(entry, slot);
+                }
+                return None;
+            }
+        };
+        self.insert_active(
+            slot.id,
+            InFlight {
+                _request: None,
+                dispatch_id: operations::INSTANCE_WORK,
+                grace_deadline: None,
+                responder: None,
+                completion: owner.clone(),
+            },
+            false,
+        );
+        shared.offer(slot);
+        Some((permit, owner))
     }
 }

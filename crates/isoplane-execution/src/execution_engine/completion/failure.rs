@@ -24,10 +24,22 @@ impl InvocationCompletion {
     /// giving up the place it held there. A queued start is otherwise begun
     /// by a wake, and an ended instance is not woken again.
     pub(in crate::execution_engine) fn refuse_queued_starts(&self, instance: InstanceId) {
-        for (queued, job) in self.instances.withdraw_starts(instance) {
+        for state::WaitingStart {
+            queued,
+            job,
+            source,
+        } in self.instances.withdraw_starts(instance)
+        {
             let owner = job.completion.clone();
             owner.add_thread_wait(queued.elapsed());
-            owner.in_scope(|| self.refuse_joined_start(instance, job));
+            owner.in_scope(|| {
+                if source == Allocation::Joined {
+                    self.refuse_joined_start(instance, job);
+                } else {
+                    self.instances.release_reservation(instance);
+                    Self::finish_unstarted(job, UnstartedCause::EntryRefused);
+                }
+            });
         }
     }
 
@@ -39,6 +51,9 @@ impl InvocationCompletion {
         job: UnstartedInvocation,
     ) {
         self.instances.release_reservation(instance);
+        if let Some(upload) = job.upload {
+            upload.close();
+        }
         job.completion
             .select(TerminalReason::InstanceDiscarded, 503);
         let _completion = job.completion.settlement();
@@ -155,6 +170,7 @@ impl InvocationCompletion {
         cause: UnstartedCause,
     ) {
         let (reason, status) = match cause {
+            UnstartedCause::EntryRefused => (TerminalReason::EntryRefused, 503),
             UnstartedCause::HostStop => (TerminalReason::Stopped, 503),
             UnstartedCause::Cancelled => (TerminalReason::RequestCancelled, 499),
             UnstartedCause::Expired => (TerminalReason::Expired, 503),
@@ -178,7 +194,9 @@ impl InvocationCompletion {
             },
         };
         drop(job.provisional);
-        drop(job.upload);
+        if let Some(upload) = job.upload {
+            upload.close();
+        }
         drop(job.stream);
         job.completion.select(reason, status);
         job.completion.finish();

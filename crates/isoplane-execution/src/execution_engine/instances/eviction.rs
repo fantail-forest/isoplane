@@ -81,7 +81,7 @@ impl InstanceManager {
             .with(&id, |starts| {
                 let first = starts
                     .iter()
-                    .map(|(_, job)| job.completion.arrival_order())
+                    .map(|waiting| waiting.job.completion.arrival_order())
                     .min()?;
                 Some((starts.len(), first))
             })

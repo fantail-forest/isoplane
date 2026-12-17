@@ -299,16 +299,16 @@ struct ReturnReservation {
 }
 
 impl ReturnReservation {
-    pub(super) fn publish(mut self, jobs: VecDeque<(std::time::Instant, UnstartedInvocation)>) {
+    pub(super) fn publish(mut self, jobs: super::state::StartBatch) {
         let mut state = self.queue.state.lock();
         if state.closed {
             drop(state);
-            for (_, job) in jobs {
+            for super::state::WaitingStart { job, .. } in jobs {
                 InvocationCompletion::stop_unstarted(job);
             }
             return;
         }
-        for (_, job) in jobs {
+        for super::state::WaitingStart { job, .. } in jobs {
             let waiting = job
                 .completion
                 .in_scope(|| tracing::info_span!("dispatch_queue"));
@@ -634,7 +634,7 @@ impl SliceScheduler {
     fn enter(
         &self,
         permit: isoplane_sandbox::wasm_sandbox::store::SlicePermit<'_>,
-        call: isoplane_sandbox::wasm_sandbox::store::GuestCall<'_>,
+        call: isoplane_sandbox::wasm_sandbox::store::SliceEntry<'_>,
         budget: isoplane_sandbox::wasm_sandbox::SliceBudget,
     ) -> isoplane_sandbox::wasm_sandbox::SliceReport {
         isoplane_sandbox::wasm_sandbox::WasmSandbox::run(permit, call, budget)

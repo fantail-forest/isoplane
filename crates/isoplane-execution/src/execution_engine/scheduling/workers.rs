@@ -325,18 +325,54 @@ pub(in crate::execution_engine) mod worker_tests {
                     .expect("registered dispatch owner"),
             });
             response
-                .recv_timeout(Duration::from_secs(10))
-                .expect("dispatch must answer")
         };
-        let first = run(1, None);
+        let first = run(1, None).try_recv().expect("first request");
         let slot = executor.slot(first.instance).expect("reusable resident");
-        let entered = slot.store.reserve().expect("hold the reusable slot busy");
-        let upload = UploadReader::new(None, true);
-        let refused = run(2, Some(upload.clone()));
+        let reserve = || WasmSandbox::claim(&slot.store).expect("hold the reusable slot busy");
+        let drive = || {
+            assert!(wait_for(
+                || executor.scheduler.ready().depth() == 1,
+                Duration::from_secs(5)
+            ));
+            executor.scheduler.run_queued_wake(&slot);
+        };
+
+        let entered = reserve();
+        let retained = UploadReader::new(None, true);
+        let waiting = run(2, Some(retained.clone()));
+        assert!(matches!(
+            waiting.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        ));
+        assert_eq!(retained.can_have_body(), Ok(true));
         assert_eq!(
-            refused.status, 503,
-            "the held slice must exercise slot entry refusal"
+            executor.scheduler.ready().depth(),
+            0,
+            "no worker spins on the held permit"
         );
+        assert!(executor.instances.has_starts(slot.id));
+        assert_eq!(executor.futures().live_futures(), 0);
+        drop(entered);
+        drive();
+        let completed = waiting.try_recv().expect("the retained request resumes");
+        assert_eq!((completed.status, completed.instance), (200, slot.id));
+        assert_eq!(
+            retained.can_have_body(),
+            Err(isoplane_contracts::guest::result::FutureError::Cancelled)
+        );
+
+        let entered = reserve();
+        let upload = UploadReader::new(None, true);
+        let refused = run(3, Some(upload.clone()));
+        assert!(matches!(
+            refused.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        ));
+        assert_eq!(upload.can_have_body(), Ok(true));
+        slot.discard();
+        drive();
+        assert_eq!(refused.try_recv().expect("discarded store").status, 503);
+        assert!(executor.slot(slot.id).is_none());
         assert!(
             matches!(
                 upload.can_have_body(),
@@ -351,10 +387,10 @@ pub(in crate::execution_engine) mod worker_tests {
         );
         drop(entered);
         executor.shutdown_blocking();
-        let records = events.completed(2);
+        let records = events.completed(3);
         assert_eq!(
             records.len(),
-            2,
+            3,
             "each admitted dispatch must have exactly one final record"
         );
         assert!(
@@ -730,7 +766,7 @@ pub(in crate::execution_engine) mod worker_tests {
         let (waiting_start, _) = job(2);
         executor
             .instances
-            .queue_start(slot.id, Instant::now(), waiting_start);
+            .queue_start(slot.id, Allocation::Joined, Instant::now(), waiting_start);
         assert!(
             matches!(
                 executor.instances.join_shared(&entry, false),
@@ -738,11 +774,11 @@ pub(in crate::execution_engine) mod worker_tests {
             ),
             "a dispatch waiting to start means the instance is behind"
         );
-        let (_, waiting_start) = executor
+        let waiting_start = executor
             .instances
             .next_start(slot.id)
             .expect("the queued start");
-        InvocationCompletion::stop_unstarted(waiting_start);
+        InvocationCompletion::stop_unstarted(waiting_start.job);
 
         let instances::Join::Joined(joined) = executor.instances.join_shared(&entry, false) else {
             panic!("an instance with nothing waiting for its thread must take a dispatch")
@@ -757,9 +793,12 @@ pub(in crate::execution_engine) mod worker_tests {
         );
         // As a dispatch that joined while a slice ran: it starts from the wake.
         let (start, answer) = job(3);
-        executor
-            .instances
-            .queue_start(slot.id, Instant::now() - Duration::from_millis(5), start);
+        executor.instances.queue_start(
+            slot.id,
+            Allocation::Joined,
+            Instant::now() - Duration::from_millis(5),
+            start,
+        );
         executor.scheduler.queue_wake(joined);
         let joined = answer
             .recv_timeout(Duration::from_secs(10))

@@ -102,6 +102,7 @@ pub(super) enum UnstartedCause {
     Cancelled,
     Expired,
     HostStop,
+    EntryRefused,
 }
 
 impl From<isoplane_contracts::dispatch::Refusal> for UnstartedCause {
@@ -168,7 +169,12 @@ impl PlacementRequest {
 
 /// A pressure victim can ask for a whole batch of places. Publishing or
 /// dropping the returned right resolves that reservation exactly once.
-pub(super) type StartBatch = VecDeque<(Instant, UnstartedInvocation)>;
+pub(super) type StartBatch = VecDeque<WaitingStart>;
+pub(super) struct WaitingStart {
+    pub(super) queued: Instant,
+    pub(super) source: Allocation,
+    pub(super) job: UnstartedInvocation,
+}
 pub(super) enum ReturnError {
     Full,
     Closed,

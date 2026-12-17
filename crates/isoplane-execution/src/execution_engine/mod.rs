@@ -17,8 +17,7 @@ use isoplane_contracts::guest::status::{PollStatus, TrapCode};
 use isoplane_sandbox::wasm_sandbox::{Completion, SliceBudget, SliceReport};
 
 use isoplane_sandbox::wasm_sandbox::platform::ApplicationPolicy;
-use isoplane_sandbox::wasm_sandbox::store::{EnterError, GuestCall, SlicePermit};
-#[cfg(test)]
+use isoplane_sandbox::wasm_sandbox::store::{EntryError, SliceEntry, SlicePermit};
 use isoplane_sandbox::wasm_sandbox::WasmSandbox;
 
 pub use accounting::statistics::ExecutionSnapshot;

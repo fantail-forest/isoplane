@@ -1,16 +1,6 @@
 use crate::execution_engine::operations::INSTANCE_WORK;
 use crate::execution_engine::*;
 
-/// How [`SliceScheduler::enter_background`] ended.
-enum BackgroundEntry {
-    Began(Arc<InvocationOwner>),
-    /// The instance was idle past its limit and is discarded.
-    Stopped,
-    /// The instance left the pool for something else, or the work's
-    /// accounting could not begin.
-    Unavailable,
-}
-
 impl SliceScheduler {
     pub(in crate::execution_engine) fn schedule_remaining(
         self: &Arc<Self>,
@@ -30,7 +20,7 @@ impl SliceScheduler {
         self: &Arc<Self>,
         slot: &Arc<ResidentInstance>,
     ) -> bool {
-        if !slot.ctx.background.ready() || slot.state() != LifecycleTier::Parked {
+        if !slot.ctx.background.ready() || !slot.state().is_resident() {
             return false;
         }
         let Ok(allowance) = slot.ctx.background.allowance() else {
@@ -54,10 +44,19 @@ impl SliceScheduler {
             pending_futures_limit: slot.ctx.pending_futures_limit(INSTANCE_WORK),
             now_ms: crate::execution_engine::now_ms(),
         };
-        let owner = match self.enter_background(slot, &entry, &record, budget) {
-            BackgroundEntry::Began(owner) => owner,
-            BackgroundEntry::Stopped => return true,
-            BackgroundEntry::Unavailable => return false,
+        let permit = match WasmSandbox::claim(&slot.store) {
+            Ok(permit) => permit,
+            Err(EntryError::Busy) => {
+                self.wait_for_store(slot);
+                return true;
+            }
+            Err(EntryError::NotResident(_)) => return false,
+        };
+        let Some((guard, owner)) = self.instances.begin_background(slot, &entry, permit, || {
+            self.completion
+                .background_owner(entry.clone(), &record, budget)
+        }) else {
+            return false;
         };
         owner.acquired(slot.id, "background");
         self.waited_for_thread(&owner, slot.ctx.background.take_thread_wait());
@@ -74,14 +73,6 @@ impl SliceScheduler {
         dispatch.reactor_attribution.set(Some(&observer));
         IN_FLIGHT.replace(Some(Arc::downgrade(&owner)));
         owner.in_scope(|| {
-            let guard = match slot.store.reserve() {
-                Ok(guard) => guard,
-                Err(error) => {
-                    self.completion
-                        .settle(InstanceLease::turn(slot, &owner), Err(error));
-                    return;
-                }
-            };
             let ready = self.operations.take_background_ready(slot.id);
             let (future, result) = ready.map_or(
                 (
@@ -93,8 +84,7 @@ impl SliceScheduler {
             owner.begin_slice();
             let outcome = self.enter(
                 guard,
-                GuestCall::Resume {
-                    dispatch: INSTANCE_WORK,
+                SliceEntry::Background {
                     operation: future,
                     result: &result,
                 },
@@ -105,56 +95,6 @@ impl SliceScheduler {
             slot.ctx.report_background();
         });
         true
-    }
-
-    /// Takes an idle instance from the pool for background work and lists it
-    /// as running in the same step, so a dispatch arriving meanwhile joins it
-    /// instead of activating another.
-    fn enter_background(
-        &self,
-        slot: &Arc<ResidentInstance>,
-        entry: &Arc<Registration>,
-        record: &DispatchRecord,
-        budget: SliceBudget,
-    ) -> BackgroundEntry {
-        let mut shared = self.instances.placement(entry);
-        let idle = !self.instances.occupied(slot.id);
-        if idle {
-            if !shared.take_idle(slot.id) {
-                return BackgroundEntry::Unavailable;
-            }
-            if slot.idle.expired(slot.ctx.background.now()) {
-                drop(shared);
-                self.instances.stop_idle(entry, slot.clone());
-                return BackgroundEntry::Stopped;
-            }
-        }
-        let owner = match self
-            .completion
-            .background_owner(entry.clone(), record, budget)
-        {
-            Ok(owner) => owner,
-            Err(error) => {
-                tracing::error!(instance = %slot.id, %error, "background execution could not acquire accounting");
-                if idle {
-                    self.instances.release_to_pool(entry, slot);
-                }
-                return BackgroundEntry::Unavailable;
-            }
-        };
-        self.instances.insert_active(
-            slot.id,
-            InFlight {
-                _request: None,
-                dispatch_id: INSTANCE_WORK,
-                grace_deadline: None,
-                responder: None,
-                completion: owner.clone(),
-            },
-            false,
-        );
-        shared.offer(slot);
-        BackgroundEntry::Began(owner)
     }
 }
 

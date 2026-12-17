@@ -706,10 +706,10 @@ fn a_queued_join_rechecks_memory_before_starting() {
         "join waits for the running slice"
     );
     {
-        let guard = slot.store.reserve().expect("memory growth slice");
+        let guard = WasmSandbox::claim(&slot.store).expect("memory growth slice");
         let result = WasmSandbox::run(
             guard,
-            GuestCall::Resume {
+            SliceEntry::Resume {
                 dispatch: 1,
                 operation: 0,
                 result: &isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),

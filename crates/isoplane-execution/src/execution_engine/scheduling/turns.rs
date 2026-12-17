@@ -80,7 +80,8 @@ impl SliceScheduler {
         match slot.try_lock_execution() {
             Some(_execution) => self.begin_dispatch(slot, entry, job, Allocation::Joined),
             None => {
-                self.instances.queue_start(slot.id, Instant::now(), job);
+                self.instances
+                    .queue_start(slot.id, Allocation::Joined, Instant::now(), job);
                 self.queue_wake(slot.clone());
             }
         }
@@ -97,18 +98,56 @@ impl SliceScheduler {
         job: UnstartedInvocation,
         src: Allocation,
     ) {
+        match WasmSandbox::claim(&slot.store) {
+            Ok(permit) => self.enter_start(slot, entry, job, src, permit),
+            Err(EntryError::Busy) => {
+                self.instances
+                    .queue_start(slot.id, src, Instant::now(), job);
+                self.wait_for_store(slot);
+            }
+            Err(EntryError::NotResident(_)) => {
+                if src == Allocation::Joined {
+                    self.completion.refuse_joined_start(slot.id, job);
+                } else {
+                    self.instances.forget(slot);
+                    InvocationCompletion::finish_unstarted(job, UnstartedCause::EntryRefused);
+                }
+                self.completion.refuse_queued_starts(slot.id);
+            }
+        }
+    }
+
+    /// Keep a single wake off the runnable lanes until the reservation
+    /// returns. Shutdown owns all queued starts even if this wait is cancelled.
+    pub(super) fn wait_for_store(&self, slot: &Arc<ResidentInstance>) {
+        let Some(wake) = slot.reserve_wake() else {
+            return;
+        };
+        let ready = Arc::downgrade(&self.ready);
+        self.tasks.spawn(async move {
+            WasmSandbox::available(&wake.slot.store).await;
+            if let Some(queue) = ready.upgrade() {
+                queue.push_reserved(wake);
+            }
+        });
+    }
+
+    fn enter_start(
+        self: &Arc<Self>,
+        slot: &Arc<ResidentInstance>,
+        entry: &Arc<Registration>,
+        job: UnstartedInvocation,
+        src: Allocation,
+        guard: SlicePermit<'_>,
+    ) {
         let did = job.rec.dispatch_id;
         let joined = src == Allocation::Joined;
-        if joined && !slot.state().is_resident() {
-            self.completion.refuse_joined_start(slot.id, job);
-            self.completion.refuse_queued_starts(slot.id);
-            return;
-        }
         let decision = job
             .completion
             .placement()
             .and_then(|request| self.instances.authorize_start(slot, src, &request));
         let Ok(instances::StartDecision::Enter(request)) = decision else {
+            drop(guard);
             let shared = self.instances.placement(entry);
             if !joined || self.instances.release_reservation(slot.id) == 0 {
                 if slot.is_retiring() {
@@ -222,17 +261,9 @@ impl SliceScheduler {
         }
 
         let outcome = {
-            let guard = match slot.store.reserve() {
-                Ok(g) => g,
-                Err(error) => {
-                    self.completion
-                        .settle(InstanceLease::turn(slot, &job.completion), Err(error));
-                    return;
-                }
-            };
             job.completion.begin_slice();
             tracing::info_span!("guest_slice")
-                .in_scope(|| self.enter(guard, GuestCall::Start(&job.rec), budget))
+                .in_scope(|| self.enter(guard, SliceEntry::Start(&job.rec), budget))
         };
 
         // A completion that landed while the dispatch was Hot waited on the
@@ -296,14 +327,36 @@ impl SliceScheduler {
 
     /// Begins one dispatch that joined while another slice held the instance.
     fn begin_joined(self: &Arc<Self>, slot: &Arc<ResidentInstance>) -> bool {
-        let Some((queued, job)) = self.instances.next_start(slot.id) else {
+        if !self.instances.has_starts(slot.id) {
+            return false;
+        }
+        let permit = match WasmSandbox::claim(&slot.store) {
+            Ok(permit) => permit,
+            Err(EntryError::Busy) => {
+                self.wait_for_store(slot);
+                return true;
+            }
+            Err(EntryError::NotResident(_)) => {
+                self.completion.refuse_queued_starts(slot.id);
+                if !self.instances.occupied(slot.id) {
+                    self.instances.forget(slot);
+                }
+                return true;
+            }
+        };
+        let Some(state::WaitingStart {
+            queued,
+            source,
+            job,
+        }) = self.instances.next_start(slot.id)
+        else {
             return false;
         };
         let owner = job.completion.clone();
         self.waited_for_thread(&owner, queued.elapsed());
         IN_FLIGHT.replace(Some(Arc::downgrade(&owner)));
         let entry = owner.registration().clone();
-        owner.in_scope(|| self.begin_dispatch(slot, &entry, job, Allocation::Joined));
+        owner.in_scope(|| self.enter_start(slot, &entry, job, source, permit));
         true
     }
 
@@ -335,10 +388,13 @@ impl SliceScheduler {
             // The instance is entered before the result is taken out, so a
             // result is never pulled with nowhere to deliver it. A busy
             // instance drains the result itself when its call returns.
-            let guard = match slot.store.reserve() {
+            let guard = match WasmSandbox::claim(&slot.store) {
                 Ok(g) => g,
-                Err(EnterError::Busy) => return true,
-                Err(EnterError::NotResident(_)) => {
+                Err(EntryError::Busy) => {
+                    self.wait_for_store(&slot);
+                    return true;
+                }
+                Err(EntryError::NotResident(_)) => {
                     self.completion.fail_instance(
                         &slot,
                         TerminalReason::EntryRefused,
@@ -385,7 +441,7 @@ impl SliceScheduler {
         let outcome = tracing::info_span!("guest_slice").in_scope(|| {
             self.enter(
                 guard,
-                GuestCall::Resume {
+                SliceEntry::Resume {
                     dispatch: ready.dispatch,
                     operation: ready.future,
                     result: &ready.result,

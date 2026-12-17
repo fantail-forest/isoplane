@@ -60,7 +60,7 @@ pub(super) struct InstanceManager {
     images: Option<Arc<ServingArtifacts>>,
     residents: Arc<Residents>,
     active: ShardedMap<InstanceId, Occupants>,
-    starts: ShardedMap<InstanceId, VecDeque<(Instant, UnstartedInvocation)>>,
+    starts: ShardedMap<InstanceId, state::StartBatch>,
     activation_cache: Arc<idle::ReservedMappings>,
     requests_per_instance: std::num::NonZeroU16,
     instances_per_application: u32,

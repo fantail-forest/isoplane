@@ -224,23 +224,39 @@ impl InstanceManager {
             .unwrap_or_default()
     }
 
+    /// When an idle store was removed from the pool, it has no shared
+    /// reservation yet. Preserve the original allocation across the wait.
     pub(in crate::execution_engine) fn queue_start(
         &self,
         instance: InstanceId,
+        source: Allocation,
         queued: Instant,
         job: UnstartedInvocation,
     ) {
-        self.starts
-            .upsert(instance, |starts| starts.push_back((queued, job)));
+        if source != Allocation::Joined {
+            self.active.upsert(instance, |active| active.joining += 1);
+        }
+        self.starts.upsert(instance, |starts| {
+            starts.push_back(state::WaitingStart {
+                queued,
+                source,
+                job,
+            })
+        });
     }
 
     pub(in crate::execution_engine) fn next_start(
         &self,
         instance: InstanceId,
-    ) -> Option<(Instant, UnstartedInvocation)> {
-        self.starts
+    ) -> Option<state::WaitingStart> {
+        let waiting = self
+            .starts
             .with_mut_or_remove(&instance, VecDeque::pop_front, VecDeque::is_empty)
-            .flatten()
+            .flatten()?;
+        if waiting.source != Allocation::Joined {
+            self.release_reservation(instance);
+        }
+        Some(waiting)
     }
 
     pub(in crate::execution_engine) fn has_starts(&self, instance: InstanceId) -> bool {
@@ -250,7 +266,7 @@ impl InstanceManager {
     pub(in crate::execution_engine) fn withdraw_starts(
         &self,
         instance: InstanceId,
-    ) -> VecDeque<(Instant, UnstartedInvocation)> {
+    ) -> state::StartBatch {
         self.starts.remove(&instance).unwrap_or_default()
     }
 
@@ -262,8 +278,8 @@ impl InstanceManager {
         mut running: impl FnMut(InstanceId, Vec<InFlight>),
     ) {
         for (_, starts) in self.starts.drain() {
-            for (_, job) in starts {
-                unstarted(job);
+            for waiting in starts {
+                unstarted(waiting.job);
             }
         }
         for (id, group) in self.active.drain() {

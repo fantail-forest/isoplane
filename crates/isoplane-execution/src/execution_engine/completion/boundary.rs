@@ -6,7 +6,7 @@ impl InvocationCompletion {
     pub(in crate::execution_engine) fn settle(
         self: &Arc<Self>,
         lease: InstanceLease<&InvocationOwner>,
-        result: Result<SliceReport, EnterError>,
+        result: Result<SliceReport, EntryError>,
     ) -> BoundaryAction {
         let InstanceLease { slot, phase: owner } = lease;
         // Only an instance-owned turn lacks a caller. An explicit timer

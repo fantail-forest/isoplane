@@ -8,6 +8,7 @@ use super::{SliceBudget, SliceReport, WasmSandbox};
 use isoplane_contracts::config::LifecycleTier;
 use isoplane_contracts::guest::invocation::DispatchRecord;
 use isoplane_contracts::guest::result::ResultRecord;
+use isoplane_contracts::identity::InstanceId;
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -34,7 +35,7 @@ fn tier_from_u8(v: u8) -> LifecycleTier {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EnterError {
+pub enum EntryError {
     /// A previous call into this instance has not returned.
     Busy,
     /// Discarded: there is no memory here to call into. A
@@ -72,6 +73,8 @@ pub struct InstanceStore<State = Serving> {
 pub struct Serving {
     residence: Mutex<Residence>,
     resources: Arc<dyn StoreResources>,
+    released: tokio::sync::Notify,
+    instance: InstanceId,
     state_hint: AtomicU8,
     bytes: AtomicUsize,
     parks: AtomicU64,
@@ -79,36 +82,19 @@ pub struct Serving {
 
 impl InstanceStore {
     /// Consume a restored guest and bind its revocation scope once.
-    pub fn bind(guest: Backend, resources: Arc<dyn StoreResources>) -> Self {
+    pub fn bind(instance: InstanceId, guest: Backend, resources: Arc<dyn StoreResources>) -> Self {
         let bytes = AtomicUsize::new(guest.memory_len());
         Self {
             content: Serving {
                 residence: Mutex::new(Residence::Parked(guest)),
                 resources,
+                instance,
+                released: tokio::sync::Notify::new(),
                 state_hint: AtomicU8::new(tier_as_u8(LifecycleTier::Parked)),
                 bytes,
                 parks: AtomicU64::new(0),
             },
         }
-    }
-
-    /// Reserve before pulling a ready operation. Abandonment before entry
-    /// returns the unchanged store unless another owner has discarded it.
-    pub fn reserve(&self) -> Result<SlicePermit<'_>, EnterError> {
-        let mut locked = self.content.residence.lock();
-        match &*locked {
-            Residence::Running => return Err(EnterError::Busy),
-            Residence::Discarded => return Err(EnterError::NotResident(LifecycleTier::Discarded)),
-            Residence::Parked(_) => {}
-        }
-        let Residence::Parked(guest) = std::mem::replace(&mut *locked, Residence::Running) else {
-            unreachable!("the parked state was checked while holding this lock")
-        };
-        self.publish(LifecycleTier::Hot);
-        Ok(SlicePermit {
-            store: self,
-            guest: Some(guest),
-        })
     }
 
     fn publish(&self, tier: LifecycleTier) {
@@ -150,6 +136,7 @@ impl InstanceStore {
         let retired = std::mem::replace(&mut *self.content.residence.lock(), Residence::Discarded);
         if !matches!(retired, Residence::Discarded) {
             self.publish(LifecycleTier::Discarded);
+            self.content.released.notify_waiters();
             drop(retired);
             self.content.resources.release();
         }
@@ -178,6 +165,7 @@ impl Drop for SlicePermit<'_> {
                     .store(guest.memory_len(), Ordering::Release);
                 *state = Residence::Parked(guest);
                 self.store.publish(LifecycleTier::Parked);
+                self.store.content.released.notify_waiters();
             }
         }
     }
@@ -185,8 +173,13 @@ impl Drop for SlicePermit<'_> {
 
 /// The execution owner selects an entry and supplies the remaining budget.
 /// A wake retains the dispatch to which the completed operation belongs.
-pub enum GuestCall<'work> {
+pub enum SliceEntry<'work> {
     Start(&'work DispatchRecord),
+    /// Instance work uses the guest's reserved background dispatch.
+    Background {
+        operation: u64,
+        result: &'work ResultRecord,
+    },
     Resume {
         dispatch: u64,
         operation: u64,
@@ -194,12 +187,53 @@ pub enum GuestCall<'work> {
     },
 }
 
+impl SlicePermit<'_> {
+    /// Only matching live reservations may take a result. The caller must
+    /// also check its operation scope and generation.
+    pub fn permits(&self, instance: InstanceId) -> bool {
+        self.store.content.instance == instance && self.store.state() == LifecycleTier::Hot
+    }
+}
+
 impl WasmSandbox {
+    /// Reserve before pulling a ready operation. Abandonment before entry
+    /// returns the unchanged store unless another owner has discarded it.
+    pub fn claim(store: &InstanceStore) -> Result<SlicePermit<'_>, EntryError> {
+        let mut locked = store.content.residence.lock();
+        match &*locked {
+            Residence::Running => return Err(EntryError::Busy),
+            Residence::Discarded => return Err(EntryError::NotResident(LifecycleTier::Discarded)),
+            Residence::Parked(_) => {}
+        }
+        let Residence::Parked(guest) = std::mem::replace(&mut *locked, Residence::Running) else {
+            unreachable!("the parked state was checked while holding this lock")
+        };
+        store.publish(LifecycleTier::Hot);
+        Ok(SlicePermit {
+            store,
+            guest: Some(guest),
+        })
+    }
+
+    /// Wait outside the worker pool when another call owns this backend.
+    /// A discard also releases the waiter so pending starts can be settled.
+    pub async fn available(store: &InstanceStore) {
+        loop {
+            let released = store.content.released.notified();
+            tokio::pin!(released);
+            released.as_mut().enable();
+            if store.state() != LifecycleTier::Hot {
+                return;
+            }
+            released.await;
+        }
+    }
+
     /// Consume a store reservation. Decide whether the store can be reused
     /// before unlocking it, including when a platform import latched a trap.
     pub fn run(
         mut permit: SlicePermit<'_>,
-        call: GuestCall<'_>,
+        call: SliceEntry<'_>,
         budget: SliceBudget,
     ) -> SliceReport {
         // A worker may have reserved the store before a concurrent shutdown.
@@ -213,10 +247,16 @@ impl WasmSandbox {
         let mut guest = permit
             .guest
             .take()
-            .expect("only reserve constructs a permit, always with one backend");
+            .expect("only claim constructs a permit, always with one backend");
         let report = match call {
-            GuestCall::Start(record) => guest.dispatch(record, budget),
-            GuestCall::Resume {
+            SliceEntry::Start(record) => guest.dispatch(record, budget),
+            SliceEntry::Background { operation, result } => guest.wake(
+                isoplane_contracts::guest::invocation::INSTANCE_WORK,
+                operation,
+                result,
+                budget,
+            ),
+            SliceEntry::Resume {
                 dispatch,
                 operation,
                 result,
