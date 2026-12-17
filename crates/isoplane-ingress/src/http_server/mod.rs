@@ -47,6 +47,8 @@ pub(crate) struct UploadDeadline {
 /// A failed listener is a process concern. Per-connection failures stay in transport.
 #[derive(Debug, thiserror::Error)]
 pub enum HttpError {
+    #[error("HTTP peer disconnected")]
+    Disconnected,
     #[error("HTTP intake is closed")]
     Shutdown,
     #[error("HTTP listener failed: {0}")]
@@ -88,13 +90,14 @@ impl HTTPServer {
         limits: AdmissionLimits,
         observer: Arc<dyn ExecutionObserver>,
     ) -> Arc<Self> {
+        let listener = RequestListener::default();
         let delivery = ResponseDelivery::new(
             ApplicationRouter::new(lookup, dispatcher),
-            Arc::new(RequestAdmission::new(limits, metrics.clone())),
+            RequestAdmission::new(limits, metrics.clone(), listener.shutdown.clone()),
             metrics.clone(),
         );
         Arc::new(Self {
-            listener: RequestListener::default(),
+            listener,
             observer,
             delivery,
             metrics,
@@ -104,7 +107,7 @@ impl HTTPServer {
     /// Stops HTTP admission and cancels accepted HTTP transports.
     /// This does not wait for guest activation or other host work to settle.
     pub fn shutdown(&self) {
-        self.listener.shutdown.cancel();
+        self.delivery.close();
     }
 
     /// Joins tracked transport cleanup after the listener's serve future has ended.
@@ -162,7 +165,7 @@ impl HTTPServer {
     pub async fn handle(
         self: Arc<Self>,
         req: Request<Incoming>,
-    ) -> Result<Response<Body>, hyper::Error> {
+    ) -> Result<Response<Body>, HttpError> {
         let mut trace = trace::RequestTrace::new(&req, self.observer.clone());
         if self.listener.shutdown.is_cancelled() {
             trace.span().record("refusal", "shutting_down");
@@ -181,9 +184,9 @@ impl HTTPServer {
             let exchange = self.listener.receive(id, req);
             let span = trace.span();
             self.delivery
-                .deliver(exchange, &mut trace)
+                .open(exchange, &mut trace)
                 .instrument(span)
-                .await
+                .await?
         } else {
             trace.span().record("refusal", "attempts_exhausted");
             self.metrics.failed();

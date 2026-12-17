@@ -3,7 +3,7 @@ use super::transport::PendingFlush;
 use http_body_util::BodyExt;
 use hyper::body::{Body as HyperBody, Incoming};
 use hyper::{Method, Request};
-use isoplane_contracts::dispatch::Cancellation;
+use isoplane_contracts::dispatch::{Cancellation, MatchDeadline};
 use isoplane_contracts::identity::InvocationId;
 use isoplane_contracts::streams::BodyReader;
 use isoplane_contracts::streams::{HttpHead, StreamError, Upload};
@@ -25,6 +25,7 @@ pub(super) struct Exchange {
     pub(super) upload: Upload,
     pub(super) flush: Option<PendingFlush>,
     pub(super) cancel: Cancellation,
+    pub(super) deadline: MatchDeadline,
 }
 
 impl RequestListener {
@@ -68,6 +69,8 @@ impl RequestListener {
             },
             flush: parts.extensions.remove(),
             cancel: self.shutdown.child_token(),
+            // Only the embedding adapter can provide a placement deadline.
+            deadline: parts.extensions.remove().unwrap_or_default(),
         }
     }
 }
