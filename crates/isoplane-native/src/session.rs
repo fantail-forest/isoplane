@@ -188,12 +188,14 @@ pub(crate) fn trust_file(
             let machine = std::fs::read(path).with_context(|| {
                 format!("reading the machine's trusted roots {}", path.display())
             })?;
-            isoplane_trust::TrustBundle::local_development(&machine)?
+            isoplane_local::trust::GuestTrustStore::local_development(&machine)?
         }
-        None => isoplane_trust::TrustBundle::load(&isoplane_trust::TrustConfig::default())?,
+        None => isoplane_local::trust::GuestTrustStore::load(
+            &isoplane_local::trust::TrustConfig::default(),
+        )?,
     };
     Ok(isoplane_engine::PlatformFile {
-        path: isoplane_trust::GUEST_PATH.into(),
+        path: isoplane_local::trust::GUEST_PATH.into(),
         bytes: trust.pem().into(),
         modified_ns: trust.modified_ns(),
     })
@@ -462,7 +464,7 @@ async fn stop_connections(connections: &mut JoinSet<()>) {
 
 async fn connection_task(
     stream: tokio::net::TcpStream,
-    current_proxy: Arc<RwLock<Arc<isoplane_proxy::Proxy>>>,
+    current_proxy: Arc<RwLock<Arc<isoplane_ingress::HTTPServer>>>,
     debug: bool,
     admission: Arc<Mutex<Admission>>,
 ) {
@@ -487,7 +489,7 @@ async fn connection_task(
                 Some(proxy) => proxy.handle(request).await,
                 None => {
                     let mut response =
-                        hyper::Response::new(isoplane_proxy::server::Body::default());
+                        hyper::Response::new(isoplane_ingress::http_server::Body::default());
                     *response.status_mut() = hyper::StatusCode::SERVICE_UNAVAILABLE;
                     Ok(response)
                 }

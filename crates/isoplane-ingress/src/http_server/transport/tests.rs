@@ -73,10 +73,10 @@ async fn a_stalled_response_write_closes_the_transport() {
     assert!(futures::poll!(&mut serving).is_ready());
 }
 
-#[path = "../../tests/common/fake.rs"]
+#[path = "../../../tests/common/fake.rs"]
 mod fake;
 
-async fn probe_peer(proxy: Arc<crate::Proxy>) -> hyper::StatusCode {
+async fn probe_peer(proxy: Arc<crate::HTTPServer>) -> hyper::StatusCode {
     use http_body_util::BodyExt;
     let (peer, stream) = duplex(4096);
     let server = serve_connection(
@@ -110,12 +110,13 @@ async fn probe_peer(proxy: Arc<crate::Proxy>) -> hyper::StatusCode {
 
 #[tokio::test]
 async fn a_delivery_slot_is_released_on_flush_while_the_connection_stays_open() {
-    use isoplane_contracts::identity::{CodeTier, InvocationTarget};
-    let routes = crate::LocalRouteTable::new();
+    use isoplane_contracts::identity::{CodeTier, LocalTarget};
+    let routes = isoplane_local::catalog::RoutePublication::new();
     for (app, host) in [("app", "test"), ("peer", "peer.example")] {
         routes
             .insert(
-                InvocationTarget {
+                LocalTarget {
+                    registration: isoplane_contracts::identity::RegistrationId::issue().unwrap(),
                     app: app.into(),
                     version: "v1".into(),
                     tenant: "tenant".into(),
@@ -125,12 +126,12 @@ async fn a_delivery_slot_is_released_on_flush_while_the_connection_stays_open() 
             )
             .unwrap();
     }
-    let dispatcher = Arc::new(fake::FakeCell::new());
-    let proxy = crate::Proxy::new(
-        Arc::new(routes),
+    let dispatcher = Arc::new(fake::FakeDispatcher::new());
+    let proxy = crate::HTTPServer::new(
+        routes.catalog(),
         dispatcher.clone(),
-        Arc::new(crate::ProxyMetrics::new()),
-        crate::ShedConfig {
+        Arc::new(crate::IngressMetrics::new()),
+        crate::AdmissionLimits {
             max_in_flight: 1,
             max_queued: 0,
         },

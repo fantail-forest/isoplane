@@ -1,4 +1,4 @@
-use isoplane_proxy::ProxyMetrics;
+use isoplane_ingress::IngressMetrics;
 use prometheus::{proto, TextEncoder};
 
 use crate::admin::{Latency, NodeSnapshot};
@@ -92,7 +92,7 @@ fn summary_family(
 }
 
 /// Encodes one node snapshot using Prometheus text exposition version 0.0.4.
-pub fn render(node: &str, proxy: &ProxyMetrics, snap: NodeSnapshot) -> String {
+pub fn render(node: &str, proxy: &IngressMetrics, snap: NodeSnapshot) -> String {
     use std::sync::atomic::Ordering::Relaxed;
     let node_labels = [("node", node)];
     let mut families = vec![
@@ -122,6 +122,21 @@ pub fn render(node: &str, proxy: &ProxyMetrics, snap: NodeSnapshot) -> String {
                     proxy.dispatches_tier_optimized.load(Relaxed) as f64,
                 ),
             ],
+        ),
+        family(
+            "isoplane_ingress_responses_total",
+            "HTTP response heads handed to the transport, by status class",
+            proto::MetricType::COUNTER,
+            ["1xx", "2xx", "3xx", "4xx", "5xx"]
+                .into_iter()
+                .zip(&proxy.committed[1..])
+                .map(|(status, value)| {
+                    counter(
+                        &[("node", node), ("class", status)],
+                        value.load(Relaxed) as f64,
+                    )
+                })
+                .collect(),
         ),
         family(
             "isoplane_cell_dispatches_total",
@@ -184,8 +199,13 @@ pub fn render(node: &str, proxy: &ProxyMetrics, snap: NodeSnapshot) -> String {
     for (name, help, value) in [
         (
             "isoplane_proxy_requests_total",
-            "Requests accepted by the front proxy",
+            "HTTP requests handled after the shutdown check",
             proxy.requests_total.load(Relaxed),
+        ),
+        (
+            "isoplane_ingress_accepted_total",
+            "HTTP invocations accepted by execution",
+            proxy.accepted.load(Relaxed),
         ),
         (
             "isoplane_proxy_requests_unrouted_total",
@@ -275,7 +295,7 @@ mod tests {
     #[test]
     fn summaries_and_totals_come_from_the_observations() {
         let snapshot = snap();
-        let proxy = ProxyMetrics::new();
+        let proxy = IngressMetrics::new();
         proxy.request_latency.record_us(1);
         proxy.request_latency.record_us(3);
         let text = render("n1", &proxy, snapshot);
@@ -296,7 +316,7 @@ mod tests {
 
     #[test]
     fn every_series_the_node_publishes_is_present() {
-        let p = ProxyMetrics::new();
+        let p = IngressMetrics::new();
         p.requests_total.store(9, Relaxed);
         p.dispatches_tier_fast.store(4, Relaxed);
         let out = render("n1", &p, snap());
@@ -317,7 +337,7 @@ mod tests {
 
     #[test]
     fn latency_quantiles_are_published_as_the_snapshot_gives_them() {
-        let out = render("n1", &ProxyMetrics::new(), snap());
+        let out = render("n1", &IngressMetrics::new(), snap());
         for sample in [
             "isoplane_activation_us{node=\"n1\",quantile=\"0.5\"} 700",
             "isoplane_activation_us{node=\"n1\",quantile=\"0.99\"} 4000",
@@ -331,7 +351,7 @@ mod tests {
 
     #[test]
     fn an_empty_node_renders_without_dividing_by_zero() {
-        let out = render("n1", &ProxyMetrics::new(), NodeSnapshot::default());
+        let out = render("n1", &IngressMetrics::new(), NodeSnapshot::default());
         assert!(
             out.contains("isoplane_trap_rate{node=\"n1\"} 0"),
             "no dispatches is a zero rate, not a NaN"

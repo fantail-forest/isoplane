@@ -1,13 +1,14 @@
 [package]
 publish = false
-name = "isoplane-proxy"
+name = "isoplane-ingress"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "HTTP proxy with route resolution, admission control and request dispatch"
+description = "HTTP transport, fair request admission and source-independent dispatch routing"
 
 [dependencies]
+isoplane-providers.workspace = true
 tokio-io-timeout = { workspace = true }
 serde = { workspace = true }
 anyhow = { workspace = true }
@@ -27,6 +28,7 @@ futures = { workspace = true }
 rand = { workspace = true }
 
 [dev-dependencies]
+isoplane-local.workspace = true
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber = { workspace = true }

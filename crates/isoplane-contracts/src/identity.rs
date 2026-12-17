@@ -43,14 +43,74 @@ impl InstanceId {
     }
 }
 
-/// A resolved route: which app version this request dispatch runs against, and under
-/// what policy.
+/// A registration generation cannot be reused after retirement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RegistrationId(u64);
+
+impl OpaqueId for RegistrationId {}
+
+impl RegistrationId {
+    /// Reserve a fresh generation. Refuse wraparound even with retired registrations.
+    pub fn issue() -> Option<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
+            next.checked_add(1)
+        })
+        .ok()
+        .map(Self)
+    }
+}
+
+/// The trusted destination held by a local publisher.
 #[derive(Debug, Clone)]
-pub struct InvocationTarget {
+pub struct LocalTarget {
     pub app: String,
     pub version: String,
     pub tenant: String,
     pub tier: CodeTier,
+    pub registration: RegistrationId,
+}
+
+impl LocalTarget {
+    /// Issue one right and hold the selected publisher's backing through delivery.
+    pub fn pin(&self, backing: std::sync::Arc<dyn Send + Sync>) -> InvocationTarget {
+        InvocationTarget {
+            local: self.clone(),
+            backing,
+        }
+    }
+}
+
+/// A single dispatch right. The delivery lease alone cannot dispatch another request.
+pub struct InvocationTarget {
+    local: LocalTarget,
+    backing: std::sync::Arc<dyn Send + Sync>,
+}
+
+impl InvocationTarget {
+    /// Retain the route independently of the execution permit.
+    pub fn retain(&self) -> std::sync::Arc<dyn Send + Sync> {
+        self.backing.clone()
+    }
+}
+
+impl InvocationTarget {
+    /// Trusted attribution, independent of the HTTP authority.
+    pub fn app(&self) -> &str {
+        &self.local.app
+    }
+    pub fn version(&self) -> &str {
+        &self.local.version
+    }
+    pub fn tenant(&self) -> &str {
+        &self.local.tenant
+    }
+    pub fn tier(&self) -> CodeTier {
+        self.local.tier
+    }
+    pub fn registration(&self) -> RegistrationId {
+        self.local.registration
+    }
 }
 
 /// Which compiled artifact a version is served from.

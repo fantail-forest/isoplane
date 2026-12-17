@@ -143,7 +143,6 @@ mod tests {
             .expect("a configuration naming only its owner");
         let app = "app".to_owned();
         let version = "v1".to_owned();
-        let tenant = config.owner.clone();
         let hostname = "app.example".to_owned();
         let manifest: isoplane_contracts::config::AppManifest =
             serde_json::from_value(serde_json::json!({
@@ -200,12 +199,12 @@ mod tests {
             .expect("register the real guest for memory reclamation");
         node.routes
             .insert(
-                isoplane_contracts::identity::InvocationTarget {
-                    app: app.clone(),
-                    tenant: tenant.clone(),
-                    version: version.clone(),
-                    tier: isoplane_contracts::identity::CodeTier::Fast,
-                },
+                node.execution
+                    .target(
+                        &isoplane_contracts::identity::Revision::new(&app, &version),
+                        isoplane_contracts::identity::CodeTier::Fast,
+                    )
+                    .expect("registered fixture"),
                 std::slice::from_ref(&hostname),
             )
             .expect("publish the fixture route");

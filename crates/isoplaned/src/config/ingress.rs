@@ -1,6 +1,6 @@
 use std::num::NonZeroUsize;
 
-use isoplane_proxy::{listener::ListenerLimits, ShedConfig};
+use isoplane_ingress::{http_server::ListenerLimits, AdmissionLimits};
 use tokio::sync::Semaphore;
 
 use super::NodeConfig;
@@ -8,7 +8,7 @@ use super::NodeConfig;
 /// Effective admission budgets for the public HTTP listener.
 #[derive(Clone, Copy, Debug)]
 pub struct IngressCapacity {
-    pub(crate) requests: ShedConfig,
+    pub(crate) requests: AdmissionLimits,
     pub(crate) listener: ListenerLimits,
     descriptor_limited: bool,
 }
@@ -47,7 +47,7 @@ impl NodeConfig {
             "no public request capacity for {} guest slots, open-file limit {:?} and {} diagnostics sockets",
             guest_slots, nofile, self.admin.limits.max_connections))?;
         Ok(IngressCapacity {
-            requests: ShedConfig {
+            requests: AdmissionLimits {
                 max_in_flight,
                 max_queued: max_in_flight / 2,
             },

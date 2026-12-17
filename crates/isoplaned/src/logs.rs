@@ -68,7 +68,7 @@ where
     W: for<'writer> MakeWriter<'writer> + Send + Sync + 'static,
 {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-        tracing_subscriber::EnvFilter::new("info,isoplaned=debug,isoplane_proxy=debug")
+        tracing_subscriber::EnvFilter::new("info,isoplaned=debug,isoplane_ingress=debug")
     });
     let (logging, subscriber) = build_with_limits(
         json,

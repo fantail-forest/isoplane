@@ -58,12 +58,12 @@ impl Rig {
 async fn serve(node: Arc<Node>, dir: tempfile::TempDir) -> Rig {
     node.routes
         .insert(
-            isoplane_contracts::identity::InvocationTarget {
-                app: "quotes".into(),
-                tenant: "acme".into(),
-                version: "v1".into(),
-                tier: isoplane_contracts::identity::CodeTier::Fast,
-            },
+            node.execution
+                .target(
+                    &isoplane_contracts::identity::Revision::new("quotes", "v1"),
+                    isoplane_contracts::identity::CodeTier::Fast,
+                )
+                .expect("registered fixture"),
             &["quotes.isoplane.dev".into()],
         )
         .unwrap();

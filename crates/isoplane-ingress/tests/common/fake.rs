@@ -7,19 +7,19 @@ use isoplane_contracts::dispatch::InvocationDispatcher;
 use isoplane_contracts::identity::{CodeTier, InvocationTarget};
 use isoplane_contracts::streams::{HttpBody, HttpResponseBody, Reply, ResponseDisposition};
 
-pub struct FakeCell {
+pub struct FakeDispatcher {
     http_dispatches: AtomicU64,
 }
 
-impl Default for FakeCell {
+impl Default for FakeDispatcher {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl FakeCell {
+impl FakeDispatcher {
     pub fn new() -> Self {
-        FakeCell {
+        FakeDispatcher {
             http_dispatches: AtomicU64::new(0),
         }
     }
@@ -30,7 +30,7 @@ impl FakeCell {
 }
 
 #[async_trait]
-impl InvocationDispatcher for FakeCell {
+impl InvocationDispatcher for FakeDispatcher {
     async fn dispatch(
         &self,
         target: InvocationTarget,
@@ -56,10 +56,10 @@ impl InvocationDispatcher for FakeCell {
         }
         self.http_dispatches.fetch_add(1, Relaxed);
         let body = serde_json::json!({
-            "app": target.app,
-            "version": target.version,
-            "tenant": target.tenant,
-            "tier": match target.tier { CodeTier::Fast => "fast", CodeTier::Optimized => "optimized" },
+            "app": target.app(),
+            "version": target.version(),
+            "tenant": target.tenant(),
+            "tier": match target.tier() { CodeTier::Fast => "fast", CodeTier::Optimized => "optimized" },
             "method": req.method,
             "path": req.path,
             "headers": req.headers,
@@ -69,7 +69,7 @@ impl InvocationDispatcher for FakeCell {
             200,
             vec![
                 ("content-type".into(), "application/json".into()),
-                ("x-isoplane-version".into(), target.version.clone()),
+                ("x-isoplane-version".into(), target.version().to_owned()),
             ],
             body.to_string().into_bytes(),
         )))

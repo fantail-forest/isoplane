@@ -15,7 +15,7 @@ pub use admin::CellMetrics;
 /// The read-only files every guest sees, at pre-initialisation and at
 /// dispatch alike: today the trust bundle alone.
 pub fn platform_files(
-    trust: &crate::trust::TrustBundle,
+    trust: &crate::trust::GuestTrustStore,
 ) -> Result<isoplane_engine::PlatformFiles, isoplane_engine::PlatformFilesError> {
     isoplane_engine::PlatformFiles::new(vec![isoplane_engine::PlatformFile {
         path: crate::trust::GUEST_PATH.to_string(),
@@ -27,7 +27,7 @@ pub fn platform_files(
 /// The engine sizing from the node's config plus the platform files.
 pub fn engine_config(
     cfg: &crate::config::NodeConfig,
-    trust: &crate::trust::TrustBundle,
+    trust: &crate::trust::GuestTrustStore,
 ) -> Result<isoplane_engine::EngineConfig, isoplane_engine::PlatformFilesError> {
     Ok(isoplane_engine::EngineConfig {
         perf_jitdump: cfg.engine.perf_jitdump,
@@ -88,7 +88,7 @@ impl NodeCells {
         cfg: &crate::config::NodeConfig,
         paths: &NodeStoragePaths,
         destinations: Arc<dyn isoplane_host::egress::DestinationPolicy>,
-        trust: &crate::trust::TrustBundle,
+        trust: &crate::trust::GuestTrustStore,
     ) -> anyhow::Result<Arc<Self>> {
         let egress = Arc::new(
             isoplane_host::HostEgressPolicy::system(cfg.connection_limits()?)?
@@ -153,6 +153,17 @@ impl NodeCells {
 
     pub fn cells(&self) -> &[Arc<Cell>] {
         &self.cells
+    }
+
+    /// Return a publication target belonging to this engine's exact registration.
+    pub fn target(
+        &self,
+        revision: &Revision,
+        tier: isoplane_contracts::identity::CodeTier,
+    ) -> anyhow::Result<isoplane_contracts::identity::LocalTarget> {
+        Ok(self
+            .cell_for(&revision.app, &revision.version)?
+            .local_target(revision, tier)?)
     }
 
     fn cell_for(&self, app: &str, version: &str) -> anyhow::Result<Arc<Cell>> {
@@ -300,7 +311,7 @@ impl InvocationDispatcher for NodeCells {
         cancel: isoplane_contracts::dispatch::Cancellation,
     ) -> Result<isoplane_contracts::dispatch::Accepted, isoplane_contracts::dispatch::Refusal> {
         let engine = self
-            .cell_for(&target.app, &target.version)
+            .cell_for(target.app(), target.version())
             .map_err(|_| isoplane_contracts::dispatch::Refusal::StaleTarget)?;
         InvocationDispatcher::dispatch(engine.as_ref(), target, work, deadline, cancel).await
     }

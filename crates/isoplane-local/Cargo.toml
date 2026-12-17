@@ -1,13 +1,16 @@
 [package]
 publish = false
-name = "isoplane-trust"
+name = "isoplane-local"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Verified platform certificate bundles shared by node and local development hosts"
+description = "Local application catalog, trust material and deployment inputs"
 
 [dependencies]
+isoplane-providers.workspace = true
+isoplane-contracts = { workspace = true, features = ["host"] }
+parking_lot.workspace = true
 thiserror = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

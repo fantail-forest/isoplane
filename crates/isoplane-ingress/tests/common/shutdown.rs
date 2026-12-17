@@ -45,8 +45,8 @@ impl InvocationDispatcher for BlockedResponse {
         deadline: isoplane_contracts::dispatch::MatchDeadline,
         cancel: isoplane_contracts::dispatch::Cancellation,
     ) -> Result<isoplane_contracts::dispatch::Accepted, isoplane_contracts::dispatch::Refusal> {
-        if target.app == "news" {
-            return super::common::fake::FakeCell::new()
+        if target.app() == "news" {
+            return super::common::fake::FakeDispatcher::new()
                 .dispatch(target, upload, deadline, cancel)
                 .await;
         }

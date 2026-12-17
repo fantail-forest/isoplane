@@ -19,7 +19,7 @@ path = "src/main.rs"
 semver.workspace = true
 prometheus = { workspace = true }
 fs4.workspace = true
-isoplane-trust = { workspace = true }
+isoplane-local = { workspace = true }
 anyhow = { workspace = true }
 thiserror = { workspace = true }
 serde = { workspace = true }
@@ -53,7 +53,7 @@ sha2 = { workspace = true }
 rustls = { workspace = true }
 rustls-pki-types = { workspace = true }
 isoplane-contracts = { workspace = true, features = ["host"] }
-isoplane-proxy = { workspace = true }
+isoplane-ingress = { workspace = true }
 
 isoplane-control   = { workspace = true }
 isoplane-host      = { workspace = true }

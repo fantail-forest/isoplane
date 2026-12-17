@@ -6,18 +6,18 @@ use std::time::Instant;
 use parking_lot::Mutex;
 use tokio::sync::{oneshot, OwnedSemaphorePermit, Semaphore};
 
-use crate::metrics::ProxyMetrics;
+use crate::metrics::IngressMetrics;
 
 /// Node-wide request budgets shared by applications with demand.
 #[derive(Debug, Clone, Copy)]
-pub struct ShedConfig {
+pub struct AdmissionLimits {
     /// Concurrent guest dispatches. Up to twice this many responses may be delivering.
     pub max_in_flight: usize,
     /// Maximum number of requests waiting for dispatch admission.
     pub max_queued: usize,
 }
 
-impl Default for ShedConfig {
+impl Default for AdmissionLimits {
     fn default() -> Self {
         Self {
             max_in_flight: 256,
@@ -115,11 +115,11 @@ impl Requests {
 }
 
 /// Node-wide HTTP dispatch and response delivery admission.
-pub struct AdmissionControl {
+pub struct RequestAdmission {
     requests: Mutex<Requests>,
     deliveries: Arc<Semaphore>,
-    cfg: ShedConfig,
-    metrics: Arc<ProxyMetrics>,
+    cfg: AdmissionLimits,
+    metrics: Arc<IngressMetrics>,
 }
 
 pub(crate) struct Admission {
@@ -128,7 +128,7 @@ pub(crate) struct Admission {
 }
 
 pub(crate) struct DispatchPermit {
-    control: Arc<AdmissionControl>,
+    control: Arc<RequestAdmission>,
     app: Arc<str>,
     ticket: Option<Arc<Ticket>>,
 }
@@ -160,9 +160,9 @@ impl Drop for DispatchPermit {
     }
 }
 
-impl AdmissionControl {
+impl RequestAdmission {
     /// Creates the dispatch and delivery budgets used by one proxy.
-    pub fn new(cfg: ShedConfig, metrics: Arc<ProxyMetrics>) -> Self {
+    pub fn new(cfg: AdmissionLimits, metrics: Arc<IngressMetrics>) -> Self {
         Self {
             requests: Mutex::default(),
             deliveries: Arc::new(Semaphore::new(
@@ -239,12 +239,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_busy_application_uses_the_pool_and_a_waiting_peer_gets_the_next_release() {
-        let ac = Arc::new(AdmissionControl::new(
-            ShedConfig {
+        let ac = Arc::new(RequestAdmission::new(
+            AdmissionLimits {
                 max_in_flight: 2,
                 max_queued: 2,
             },
-            Arc::new(ProxyMetrics::new()),
+            Arc::new(IngressMetrics::new()),
         ));
         let first = ac.admit("a").await.unwrap();
         let _second = ac.admit("a").await.unwrap();
@@ -264,12 +264,12 @@ mod tests {
 
     #[tokio::test]
     async fn cancelling_before_or_after_a_grant_returns_its_place() {
-        let ac = Arc::new(AdmissionControl::new(
-            ShedConfig {
+        let ac = Arc::new(RequestAdmission::new(
+            AdmissionLimits {
                 max_in_flight: 1,
                 max_queued: 1,
             },
-            Arc::new(ProxyMetrics::new()),
+            Arc::new(IngressMetrics::new()),
         ));
         let first = ac.admit("a").await.unwrap();
         let mut wait = Box::pin(ac.admit("b"));

@@ -3,17 +3,17 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::fake::FakeCell;
+use common::fake::FakeDispatcher;
 use common::*;
 use isoplane_contracts::identity::CodeTier;
-use isoplane_proxy::ShedConfig;
+use isoplane_ingress::AdmissionLimits;
 
 #[tokio::test]
 async fn http_request_resolves_to_a_version_and_reaches_the_cell() {
     let rig = start(
-        Arc::new(FakeCell::new()),
+        Arc::new(FakeDispatcher::new()),
         standard_routes(),
-        ShedConfig::default(),
+        AdmissionLimits::default(),
     )
     .await;
     let r = get(rig.addr, "quotes.isoplane.dev", "/api/quote", &[]).await;
@@ -35,9 +35,9 @@ async fn http_request_resolves_to_a_version_and_reaches_the_cell() {
 #[tokio::test]
 async fn an_unrouted_host_is_a_404_and_never_reaches_a_cell() {
     let rig = start(
-        Arc::new(FakeCell::new()),
+        Arc::new(FakeDispatcher::new()),
         standard_routes(),
-        ShedConfig::default(),
+        AdmissionLimits::default(),
     )
     .await;
     let r = get(rig.addr, "nobody.isoplane.dev", "/", &[]).await;
@@ -49,9 +49,9 @@ async fn an_unrouted_host_is_a_404_and_never_reaches_a_cell() {
 #[tokio::test]
 async fn malformed_hosts_never_dispatch_or_fall_back_to_an_installed_application() {
     let rig = start(
-        Arc::new(FakeCell::new()),
+        Arc::new(FakeDispatcher::new()),
         standard_routes(),
-        ShedConfig::default(),
+        AdmissionLimits::default(),
     )
     .await;
     for host in [
@@ -79,9 +79,9 @@ async fn only_absent_hosts_use_the_absolute_request_authority() {
     use hyper::{Request, StatusCode};
 
     let rig = start(
-        Arc::new(FakeCell::new()),
+        Arc::new(FakeDispatcher::new()),
         standard_routes(),
-        ShedConfig::default(),
+        AdmissionLimits::default(),
     )
     .await;
     for (host, expected) in [
@@ -118,7 +118,8 @@ async fn one_ingress_port_routes_independent_applications_by_their_expected_host
     let routes = standard_routes();
     routes
         .insert(
-            isoplane_contracts::identity::InvocationTarget {
+            isoplane_contracts::identity::LocalTarget {
+                registration: isoplane_contracts::identity::RegistrationId::issue().unwrap(),
                 app: "orders".into(),
                 tenant: "acme".into(),
                 version: "orders-current".into(),
@@ -127,7 +128,12 @@ async fn one_ingress_port_routes_independent_applications_by_their_expected_host
             &["orders.isoplane.dev".into()],
         )
         .expect("install sibling application");
-    let rig = start(Arc::new(FakeCell::new()), routes, ShedConfig::default()).await;
+    let rig = start(
+        Arc::new(FakeDispatcher::new()),
+        routes,
+        AdmissionLimits::default(),
+    )
+    .await;
     let quotes = get(rig.addr, "QUOTES.isoplane.dev:8080", "/anything", &[]).await;
     let orders = get(rig.addr, "orders.isoplane.dev", "/anything", &[]).await;
     assert_eq!(quotes.json()["app"], "quotes");
@@ -138,8 +144,8 @@ async fn one_ingress_port_routes_independent_applications_by_their_expected_host
 
 #[tokio::test]
 async fn a_guest_cannot_forge_platform_headers() {
-    let cell = Arc::new(FakeCell::new());
-    let rig = start(cell.clone(), standard_routes(), ShedConfig::default()).await;
+    let cell = Arc::new(FakeDispatcher::new());
+    let rig = start(cell.clone(), standard_routes(), AdmissionLimits::default()).await;
     rig.routes
         .insert(
             quotes_target("v2", CodeTier::Fast),
@@ -154,9 +160,9 @@ async fn a_guest_cannot_forge_platform_headers() {
 #[tokio::test]
 async fn tier_metrics_count_each_dispatch() {
     let rig = start(
-        Arc::new(FakeCell::new()),
+        Arc::new(FakeDispatcher::new()),
         standard_routes(),
-        ShedConfig::default(),
+        AdmissionLimits::default(),
     )
     .await;
     rig.routes
@@ -181,6 +187,11 @@ async fn tier_metrics_count_each_dispatch() {
     );
 
     use std::sync::atomic::Ordering::Relaxed;
+    assert_eq!(get(rig.addr, "unknown.example", "/", &[]).await.status, 404);
+    assert_eq!(rig.metrics.requests_total.load(Relaxed), 3);
+    assert_eq!(rig.metrics.accepted.load(Relaxed), 2);
+    assert_eq!(rig.metrics.committed[2].load(Relaxed), 2);
+    assert_eq!(rig.metrics.committed[4].load(Relaxed), 1);
     assert_eq!(
         rig.metrics.dispatches_tier_fast.load(Relaxed),
         1,
@@ -196,9 +207,9 @@ async fn tier_metrics_count_each_dispatch() {
 #[tokio::test]
 async fn connection_headers_stop_at_the_proxy_while_application_headers_reach_the_guest() {
     let rig = start(
-        Arc::new(FakeCell::new()),
+        Arc::new(FakeDispatcher::new()),
         standard_routes(),
-        ShedConfig::default(),
+        AdmissionLimits::default(),
     )
     .await;
     let response = request(
@@ -212,9 +223,9 @@ async fn connection_headers_stop_at_the_proxy_while_application_headers_reach_th
             ("x-private", "discard"),
             ("X-Second", "discard"),
             ("Keep-Alive", "timeout=5"),
-            ("Proxy-Connection", "keep-alive"),
-            ("Proxy-Authorization", "Basic proxy-only"),
-            ("Proxy-Authenticate", "Basic"),
+            ("HTTPServer-Connection", "keep-alive"),
+            ("HTTPServer-Authorization", "Basic proxy-only"),
+            ("HTTPServer-Authenticate", "Basic"),
             ("TE", "trailers"),
             ("Trailer", "x-checksum"),
             ("Transfer-Encoding", "chunked"),
@@ -289,9 +300,9 @@ async fn proxy_shutdown_closes_keepalives_and_prevents_new_http_admission() {
     use tokio::net::TcpStream;
 
     let mut rig = start(
-        Arc::new(FakeCell::new()),
+        Arc::new(FakeDispatcher::new()),
         standard_routes(),
-        ShedConfig::default(),
+        AdmissionLimits::default(),
     )
     .await;
     let (mut sender, client) = http_connection(rig.addr).await;
@@ -337,9 +348,9 @@ async fn proxy_shutdown_cancels_an_incomplete_upload_without_waiting_for_more_by
     use tokio::net::TcpStream;
 
     let mut rig = start(
-        Arc::new(FakeCell::new()),
+        Arc::new(FakeDispatcher::new()),
         standard_routes(),
-        ShedConfig::default(),
+        AdmissionLimits::default(),
     )
     .await;
     let mut client = TcpStream::connect(rig.addr).await.unwrap();
@@ -373,7 +384,7 @@ async fn proxy_shutdown_drops_a_blocked_response_body_before_returning() {
     use hyper::Request;
     use tokio_util::sync::CancellationToken;
 
-    let cell = Arc::new(FakeCell::new());
+    let cell = Arc::new(FakeDispatcher::new());
     let dispatcher = Arc::new(shutdown::BlockedResponse {
         polled: CancellationToken::new(),
         dropped: CancellationToken::new(),
@@ -385,7 +396,7 @@ async fn proxy_shutdown_drops_a_blocked_response_body_before_returning() {
     let mut rig = start_with_dispatcher(
         cell,
         routes,
-        ShedConfig {
+        AdmissionLimits {
             max_in_flight: 1,
             max_queued: 0,
         },
@@ -446,9 +457,9 @@ async fn an_upload_that_stops_sending_releases_the_connection() {
     use tokio::net::TcpStream;
 
     let mut rig = start(
-        Arc::new(FakeCell::new()),
+        Arc::new(FakeDispatcher::new()),
         standard_routes(),
-        ShedConfig::default(),
+        AdmissionLimits::default(),
     )
     .await;
     let mut client = TcpStream::connect(rig.addr).await.unwrap();
@@ -456,7 +467,7 @@ async fn an_upload_that_stops_sending_releases_the_connection() {
     let mut accepted = [0; b"HTTP/1.1 100 Continue\r\n\r\n".len()];
     client.read_exact(&mut accepted).await.unwrap();
     assert_eq!(&accepted, b"HTTP/1.1 100 Continue\r\n\r\n");
-    let body_idle_secs = isoplane_proxy::server::default_body_idle_secs();
+    let body_idle_secs = isoplane_ingress::http_server::default_body_idle_secs();
     tokio::time::advance(Duration::from_secs(u64::from(body_idle_secs.get()) + 1)).await;
     let mut response = Vec::new();
     tokio::time::timeout(Duration::from_secs(1), client.read_to_end(&mut response))

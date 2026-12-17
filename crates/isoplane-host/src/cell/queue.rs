@@ -564,6 +564,7 @@ mod queue_tests {
             crate::fakes::FakeBehaviour::done(),
         ));
         let entry = Arc::new(super::super::ModuleEntry {
+            registration: isoplane_contracts::identity::RegistrationId::issue().unwrap(),
             instances: Arc::new(crate::admission::ApplicationInstances::new()),
             shared: Mutex::new(Vec::new()),
             tenant: "queue-test".into(),

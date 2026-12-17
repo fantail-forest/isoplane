@@ -171,7 +171,7 @@ Use the type system so that misuse is a compile error.
 
 | Construct                 | Convention                                          | Example                                       |
 | ------------------------- | --------------------------------------------------- | --------------------------------------------- |
-| Crates                    | `isoplane-<noun>`                                       | `isoplane-proxy`                                  |
+| Crates                    | `isoplane-<noun>`                                       | `isoplane-ingress`                                  |
 | Files, modules, functions | snake_case                                          | `future_table.rs`                             |
 | Types, traits             | PascalCase, no `I` prefix                           | `Activator` ✓, `IActivator` ✗                 |
 | Numeric values            | unit in the name                                    | `budget_ms`, `delta_bytes` ✓, `budget` ✗      |

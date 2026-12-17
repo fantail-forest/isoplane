@@ -1646,6 +1646,51 @@ dependencies = [
 ]
 
 [[package]]
+name = "isoplane-ingress"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "bytes",
+ "futures",
+ "histogram",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "isoplane-contracts",
+ "isoplane-local",
+ "isoplane-providers",
+ "parking_lot",
+ "rand 0.9.5",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+ "tokio",
+ "tokio-io-timeout",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "isoplane-local"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "httpdate",
+ "isoplane-contracts",
+ "isoplane-providers",
+ "parking_lot",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.20",
+]
+
+[[package]]
 name = "isoplane-native"
 version = "0.1.0"
 dependencies = [
@@ -1661,12 +1706,12 @@ dependencies = [
  "isoplane-engine",
  "isoplane-fixtures",
  "isoplane-host",
+ "isoplane-ingress",
+ "isoplane-local",
  "isoplane-native",
  "isoplane-prepare",
- "isoplane-proxy",
  "isoplane-runtime",
  "isoplane-test-support",
- "isoplane-trust",
  "libc",
  "libproc",
  "parking_lot",
@@ -1722,28 +1767,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "isoplane-proxy"
+name = "isoplane-providers"
 version = "0.1.0"
 dependencies = [
- "anyhow",
- "async-trait",
- "bytes",
- "futures",
- "histogram",
- "http-body-util",
- "hyper",
- "hyper-util",
+ "http",
  "isoplane-contracts",
- "parking_lot",
- "rand 0.9.5",
- "serde",
- "serde_json",
  "thiserror 2.0.20",
- "tokio",
- "tokio-io-timeout",
- "tokio-util",
- "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]
@@ -1802,21 +1831,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "isoplane-trust"
-version = "0.1.0"
-dependencies = [
- "hex",
- "httpdate",
- "rustls",
- "rustls-pki-types",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror 2.0.20",
-]
-
-[[package]]
 name = "isoplaned"
 version = "0.1.0"
 dependencies = [
@@ -1838,11 +1852,11 @@ dependencies = [
  "isoplane-fixtures",
  "isoplane-harness",
  "isoplane-host",
+ "isoplane-ingress",
+ "isoplane-local",
  "isoplane-prepare",
- "isoplane-proxy",
  "isoplane-runtime",
  "isoplane-test-support",
- "isoplane-trust",
  "isoplaned",
  "libc",
  "opentelemetry",

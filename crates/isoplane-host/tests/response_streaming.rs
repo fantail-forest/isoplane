@@ -10,7 +10,7 @@ use std::time::Duration;
 use isoplane_contracts::dispatch::Invocation;
 use isoplane_contracts::dispatch::InvocationDispatcher;
 use isoplane_contracts::guest::invocation::{HttpRequest, ResponseHead};
-use isoplane_contracts::identity::{CodeTier, InvocationTarget};
+use isoplane_contracts::identity::CodeTier;
 use isoplane_contracts::streams::{Reply, ResponseDisposition};
 use isoplane_engine::{EngineConfig, IsoplaneEngine};
 use isoplane_host::cell::{Cell, CellConfig};
@@ -94,12 +94,13 @@ async fn response_program_with(
     let (cell, _) = common::rig_resolving(config, "93.184.216.34:80");
     cell.register_module("owner", activator, common::manifest("response"))
         .expect("register response guest");
-    let target = InvocationTarget {
-        app: "response".into(),
-        version: "v1".into(),
-        tenant: "owner".into(),
-        tier: CodeTier::Fast,
-    };
+    let target = cell
+        .local_target(
+            &isoplane_contracts::identity::Revision::new("response", "v1"),
+            CodeTier::Fast,
+        )
+        .unwrap()
+        .pin(Arc::new(()));
     let exchange = InvocationDispatcher::dispatch(
         cell.as_ref(),
         target,

@@ -8,8 +8,8 @@ use hyper::header::{HeaderName, HeaderValue, CONTENT_LENGTH};
 use hyper::{Method, Response, StatusCode};
 use isoplane_contracts::streams::{HttpResponseBody, Reply, ResponseDisposition};
 
-use crate::headers::strip_connection_headers;
-use crate::server::Body;
+use super::headers::strip_connection_headers;
+use super::Body;
 
 pub(crate) fn host_response(
     status: StatusCode,

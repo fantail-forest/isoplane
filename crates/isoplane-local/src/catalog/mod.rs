@@ -1,0 +1,46 @@
+//! Read capabilities for installed applications and a single local project.
+mod routes;
+
+use isoplane_contracts::identity::{InvocationTarget, LocalTarget};
+use isoplane_providers::application_metadata_source::{
+    ApplicationMetadataSource, LookupError, RouteKey,
+};
+use routes::RouteTable;
+pub use routes::{configured_host, PublishedRoute, RouteError, RoutePublication};
+use std::sync::Arc;
+
+/// The project listener owns its entire address. A shared server requires an exact host.
+enum Scope {
+    Project(Arc<LocalTarget>),
+    Installed(Arc<RouteTable>),
+}
+
+/// The read side of a published route set. It carries no control handle.
+pub struct LocalApplicationCatalog(Scope);
+
+impl LocalApplicationCatalog {
+    fn installed(routes: Arc<RouteTable>) -> Self {
+        Self(Scope::Installed(routes))
+    }
+
+    /// Bind a development listener to the current project revision.
+    pub fn project(target: LocalTarget) -> Self {
+        Self(Scope::Project(Arc::new(target)))
+    }
+}
+
+impl ApplicationMetadataSource for LocalApplicationCatalog {
+    fn resolve(&self, key: &RouteKey) -> Result<InvocationTarget, LookupError> {
+        match &self.0 {
+            Scope::Project(target) => Ok(target.pin(target.clone())),
+            Scope::Installed(routes) => routes.lookup(key).ok_or(LookupError::Unknown),
+        }
+    }
+
+    fn generation(&self) -> u64 {
+        match &self.0 {
+            Scope::Project(_) => 1,
+            Scope::Installed(routes) => routes.generation(),
+        }
+    }
+}

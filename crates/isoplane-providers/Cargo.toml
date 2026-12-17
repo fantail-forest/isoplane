@@ -1,0 +1,13 @@
+[package]
+publish = false
+name = "isoplane-providers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Capabilities for looking up application revisions and their inputs"
+
+[dependencies]
+isoplane-contracts = { workspace = true, features = ["host"] }
+thiserror.workspace = true
+http.workspace = true

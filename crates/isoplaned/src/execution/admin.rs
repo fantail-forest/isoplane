@@ -162,7 +162,7 @@ mod tests {
         let admin = CellMetrics::new(cells);
         crate::metrics::render(
             "node",
-            &isoplane_proxy::ProxyMetrics::new(),
+            &isoplane_ingress::IngressMetrics::new(),
             admin.snapshot(),
         )
     }

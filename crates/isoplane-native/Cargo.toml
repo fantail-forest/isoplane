@@ -21,8 +21,8 @@ anyhow.workspace = true
 isoplane-engine.workspace = true
 isoplane-host = { workspace = true, features = ["local-debug"] }
 isoplane-prepare.workspace = true
-isoplane-proxy.workspace = true
-isoplane-trust.workspace = true
+isoplane-ingress.workspace = true
+isoplane-local.workspace = true
 parking_lot.workspace = true
 blake3.workspace = true
 sha2.workspace = true

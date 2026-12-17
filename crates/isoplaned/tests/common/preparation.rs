@@ -115,12 +115,12 @@ pub fn route(node: &Node, app: &str, version: &str) {
         .hosts;
     node.routes
         .insert(
-            isoplane_contracts::identity::InvocationTarget {
-                app: app.to_owned(),
-                tenant: node.cfg.owner.clone(),
-                version: version.to_owned(),
-                tier: isoplane_contracts::identity::CodeTier::Optimized,
-            },
+            node.execution
+                .target(
+                    &isoplane_contracts::identity::Revision::new(app, version),
+                    isoplane_contracts::identity::CodeTier::Optimized,
+                )
+                .expect("registered fixture"),
             hosts,
         )
         .expect("fixture host routes");

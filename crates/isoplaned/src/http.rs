@@ -45,7 +45,7 @@ pub async fn serve_until(
     let local = listener.local_addr()?;
     tracing::info!(addr = %local, "admin/metrics listening");
     let limits = node.cfg.admin.limits;
-    isoplane_proxy::listener::serve_http(
+    isoplane_ingress::http_server::serve_http(
         listener,
         limits,
         shutdown.clone(),

@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Context;
-use isoplane_contracts::identity::{CodeTier, InvocationTarget};
-use isoplane_proxy::routes::{PublishedRoute, RouteResolver};
+use isoplane_contracts::identity::CodeTier;
+use isoplane_local::catalog::PublishedRoute;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
@@ -142,12 +142,7 @@ impl Node {
             .execution
             .restore_for_activation(&self.cfg.owner, installed, first)
             .await?;
-        let target = InvocationTarget {
-            tenant: self.cfg.owner.clone(),
-            app: module.app.clone(),
-            version: module.version.clone(),
-            tier: CodeTier::Optimized,
-        };
+        let target = self.execution.target(&module, CodeTier::Optimized)?;
         Ok(PublishedRoute::registered(
             target,
             Registration {
@@ -167,7 +162,7 @@ impl Node {
             let (mut stream, _) = tokio::select! {
                 biased;
                 () = self.background.cancelled() => return Ok(()),
-                accepted = isoplane_proxy::listener::retry_accept("deployment", || listener.accept()) => accepted,
+                accepted = isoplane_ingress::http_server::retry_accept("deployment", || listener.accept()) => accepted,
             };
             let request = tokio::select! {
                 () = self.background.cancelled() => return Ok(()),
@@ -212,7 +207,7 @@ impl Node {
         let store = InstalledApplications::open(&cfg.data_dir)?;
         if let Some(route) = hosts
             .first()
-            .and_then(|host| self.routes.resolve(host, "/"))
+            .and_then(|host| self.routes.published(host))
             .filter(|route| route.app == receipt.manifest.name && route.version == receipt.version)
         {
             // The producer retries the same immutable publication if its acknowledgement was lost.
@@ -228,11 +223,15 @@ impl Node {
         let execution = Arc::downgrade(&self.execution);
         let app = receipt.manifest.name.clone();
         let version = receipt.version.clone();
+        // The callback is installed before registration. No request can observe the
+        // candidate until the stage below, after the generation is bound.
+        let staged = Arc::new(std::sync::OnceLock::new());
+        let decision = staged.clone();
         let first = Box::new(move |failure: Option<&anyhow::Error>| {
             let routes = routes
                 .upgrade()
                 .context("daemon stopped during activation")?;
-            let result = routes.finish(&app, &version, || {
+            let result = routes.finish(&app, *decision.get().context("candidate was never published")?, || {
                 if let Some(error) = failure {
                     anyhow::bail!("first activation failed: {error:#}");
                 }
@@ -261,6 +260,9 @@ impl Node {
             }
         });
         let route = self.register(installed, Some(first)).await?;
+        staged
+            .set(route.registration)
+            .expect("bind registration once");
         let draining = self.routes.stage(route, &hosts, |previous| {
             if let Some(old) = previous {
                 set_draining(&self.execution, old, true);

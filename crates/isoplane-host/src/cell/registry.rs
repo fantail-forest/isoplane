@@ -1,6 +1,7 @@
 use super::*;
 
 pub(super) struct ModuleEntry {
+    pub(super) registration: isoplane_contracts::identity::RegistrationId,
     pub(super) configuration: Arc<parking_lot::RwLock<crate::bindings::RuntimeConfiguration>>,
     pub(super) instances: Arc<crate::admission::ApplicationInstances>,
     /// Instances that have had dispatches in progress, which a new dispatch
@@ -465,6 +466,8 @@ impl Cell {
             }
         };
         let entry = ModuleEntry {
+            registration: isoplane_contracts::identity::RegistrationId::issue()
+                .ok_or_else(|| anyhow::anyhow!("registration identifiers exhausted"))?,
             configuration: Default::default(),
             instances,
             shared: Mutex::new(Vec::new()),
@@ -612,6 +615,28 @@ impl Cell {
     #[cfg(any(test, feature = "test-util"))]
     pub fn resident_ids(&self) -> Vec<InstanceId> {
         self.residents.lock().keys().copied().collect()
+    }
+}
+
+impl Cell {
+    /// Pin the generation observed when the host publishes this revision.
+    pub fn local_target(
+        &self,
+        revision: &Revision,
+        tier: isoplane_contracts::identity::CodeTier,
+    ) -> Result<isoplane_contracts::identity::LocalTarget, isoplane_contracts::dispatch::Refusal>
+    {
+        let modules = self.modules.read();
+        let entry = modules
+            .get(revision)
+            .ok_or(isoplane_contracts::dispatch::Refusal::StaleTarget)?;
+        Ok(isoplane_contracts::identity::LocalTarget {
+            app: revision.app.clone(),
+            version: revision.version.clone(),
+            tenant: entry.tenant.clone(),
+            tier,
+            registration: entry.registration,
+        })
     }
 }
 

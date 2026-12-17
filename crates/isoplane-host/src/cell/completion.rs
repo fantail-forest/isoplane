@@ -47,6 +47,7 @@ pub(super) struct Usage {
 }
 
 struct Receipt {
+    _registration: Arc<dyn Send + Sync>,
     cancel: Cancellation,
     deadline: MatchDeadline,
     terminal: tokio::sync::oneshot::Sender<Outcome>,
@@ -159,8 +160,10 @@ impl DispatchCompletion {
         cancel: Cancellation,
         deadline: MatchDeadline,
         terminal: tokio::sync::oneshot::Sender<Outcome>,
+        registration: Arc<dyn Send + Sync>,
     ) -> InvocationId {
         self.state.lock().receipt = Some(Receipt {
+            _registration: registration,
             cancel,
             deadline,
             terminal,

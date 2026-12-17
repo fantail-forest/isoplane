@@ -8,42 +8,47 @@ use hyper::{HeaderMap, Request, StatusCode};
 use hyper_util::rt::TokioIo;
 
 use isoplane_contracts::dispatch::InvocationDispatcher;
-use isoplane_contracts::identity::{CodeTier, InvocationTarget};
+use isoplane_contracts::identity::{CodeTier, LocalTarget};
 pub mod fake;
 
-use fake::FakeCell;
-use isoplane_proxy::{LocalRouteTable, Proxy, ProxyMetrics, ShedConfig};
+use fake::FakeDispatcher;
+use isoplane_ingress::{AdmissionLimits, HTTPServer, IngressMetrics};
+use isoplane_local::catalog::RoutePublication;
 use tokio::net::TcpStream;
 
 pub struct Rig {
     pub addr: SocketAddr,
-    pub proxy: Arc<Proxy>,
-    pub cell: Arc<FakeCell>,
-    pub routes: Arc<LocalRouteTable>,
-    pub metrics: Arc<ProxyMetrics>,
+    pub proxy: Arc<HTTPServer>,
+    pub cell: Arc<FakeDispatcher>,
+    pub routes: Arc<RoutePublication>,
+    pub metrics: Arc<IngressMetrics>,
     server: Option<tokio::task::JoinHandle<anyhow::Result<()>>>,
 }
 
-pub async fn start(cell: Arc<FakeCell>, routes: Arc<LocalRouteTable>, cfg: ShedConfig) -> Rig {
+pub async fn start(
+    cell: Arc<FakeDispatcher>,
+    routes: Arc<RoutePublication>,
+    cfg: AdmissionLimits,
+) -> Rig {
     start_with_dispatcher(cell.clone(), routes, cfg, cell).await
 }
 
 pub async fn start_with_dispatcher(
-    cell: Arc<FakeCell>,
-    routes: Arc<LocalRouteTable>,
-    cfg: ShedConfig,
+    cell: Arc<FakeDispatcher>,
+    routes: Arc<RoutePublication>,
+    cfg: AdmissionLimits,
     dispatcher: Arc<dyn InvocationDispatcher>,
 ) -> Rig {
-    let metrics = Arc::new(ProxyMetrics::new());
+    let metrics = Arc::new(IngressMetrics::new());
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
         .await
         .expect("route setup");
     let addr = listener.local_addr().expect("route setup");
-    let proxy = Proxy::new(routes.clone(), dispatcher, metrics.clone(), cfg);
+    let proxy = HTTPServer::new(routes.catalog(), dispatcher, metrics.clone(), cfg);
     let server = tokio::spawn(proxy.clone().serve(
         listener,
         Default::default(),
-        isoplane_proxy::server::default_body_idle_secs(),
+        isoplane_ingress::http_server::default_body_idle_secs(),
     ));
     Rig {
         addr,
@@ -78,8 +83,9 @@ impl Drop for Rig {
     }
 }
 
-pub fn quotes_target(version: &str, tier: CodeTier) -> InvocationTarget {
-    InvocationTarget {
+pub fn quotes_target(version: &str, tier: CodeTier) -> LocalTarget {
+    LocalTarget {
+        registration: isoplane_contracts::identity::RegistrationId::issue().unwrap(),
         app: "quotes".into(),
         tenant: "acme".into(),
         version: version.into(),
@@ -88,8 +94,8 @@ pub fn quotes_target(version: &str, tier: CodeTier) -> InvocationTarget {
 }
 
 /// One installed application on its expected Host.
-pub fn standard_routes() -> Arc<LocalRouteTable> {
-    let table = LocalRouteTable::new();
+pub fn standard_routes() -> Arc<RoutePublication> {
+    let table = RoutePublication::new();
     table
         .insert(
             quotes_target("v1", CodeTier::Optimized),

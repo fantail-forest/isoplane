@@ -5,7 +5,6 @@ pub use baseline::Baselines;
 use std::sync::Arc;
 
 use isoplane_contracts::config::AppManifest;
-use isoplane_contracts::identity::InvocationTarget;
 use isoplane_host::{Cell, CellConfig, EngineActivator, Revision};
 
 use super::Inputs as Project;
@@ -281,7 +280,7 @@ pub struct LocalApp {
     /// Owns guest dispatch and resource cleanup.
     pub cell: Arc<Cell>,
     /// Routes local HTTP through the shared request pipeline.
-    pub proxy: Arc<isoplane_proxy::Proxy>,
+    pub proxy: Arc<isoplane_ingress::HTTPServer>,
     debug: Option<Arc<isoplane_host::debug::DebugActivator>>,
 }
 
@@ -320,8 +319,8 @@ impl LocalApp {
             isoplane_host::egress::LocalDevelopmentDestinations,
         ));
         let egress = Arc::new(egress);
-        let metrics = Arc::new(isoplane_proxy::ProxyMetrics::new());
-        let cfg = isoplane_proxy::ShedConfig::default();
+        let metrics = Arc::new(isoplane_ingress::IngressMetrics::new());
+        let cfg = isoplane_ingress::AdmissionLimits::default();
         let services = Arc::new(isoplane_host::cell::Services::new(egress.clone()));
         let mut config = CellConfig {
             name: prepared.manifest.name.clone(),
@@ -348,30 +347,16 @@ impl LocalApp {
             &Revision::new(&prepared.manifest.name, &prepared.version),
             configuration,
         )?;
-        let target = InvocationTarget {
-            app: prepared.manifest.name,
-            tenant: prepared.tenant,
-            version: prepared.version,
-            tier: isoplane_contracts::identity::CodeTier::Fast,
-        };
-        let routes = Arc::new(AppRoute(Arc::new(target.into())));
-        let proxy = isoplane_proxy::Proxy::new(routes, cell.clone(), metrics, cfg);
+        let target = cell.local_target(
+            &Revision::new(prepared.manifest.name, prepared.version),
+            isoplane_contracts::identity::CodeTier::Fast,
+        )?;
+        let routes = Arc::new(isoplane_local::catalog::LocalApplicationCatalog::project(
+            target,
+        ));
+        let proxy = isoplane_ingress::HTTPServer::new(routes, cell.clone(), metrics, cfg);
         let app = Arc::new(Self { cell, proxy, debug });
         Ok(app)
-    }
-}
-
-struct AppRoute(Arc<isoplane_proxy::routes::PublishedRoute>);
-impl isoplane_proxy::RouteResolver for AppRoute {
-    fn resolve(
-        &self,
-        _host: &str,
-        _path: &str,
-    ) -> Option<Arc<isoplane_proxy::routes::PublishedRoute>> {
-        Some(self.0.clone())
-    }
-    fn generation(&self) -> u64 {
-        1
     }
 }
 

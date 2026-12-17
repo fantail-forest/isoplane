@@ -348,15 +348,12 @@ async fn managed_request_failures_leave_other_requests_and_instance_state_intact
             if status == 500 {
                 use isoplane_contracts::dispatch::Invocation;
                 use isoplane_contracts::dispatch::InvocationDispatcher;
-                use isoplane_contracts::identity::{CodeTier, InvocationTarget};
+                use isoplane_contracts::identity::CodeTier;
                 let mut response = InvocationDispatcher::dispatch(
                     cell.as_ref(),
-                    InvocationTarget {
-                        app: module.app.clone(),
-                        version: module.version.clone(),
-                        tenant: "tenant".into(),
-                        tier: CodeTier::Fast,
-                    },
+                    cell.local_target(&module, CodeTier::Fast)
+                        .unwrap()
+                        .pin(Arc::new(())),
                     Invocation {
                         dispatch_permit: Box::new(()),
                         request: request(path),
@@ -791,13 +788,14 @@ async fn upload(
 ) -> String {
     use isoplane_contracts::dispatch::Invocation;
     use isoplane_contracts::dispatch::InvocationDispatcher;
-    use isoplane_contracts::identity::{CodeTier, InvocationTarget};
-    let target = InvocationTarget {
-        app: "managed-upload".into(),
-        version: "v1".into(),
-        tenant: "tenant".into(),
-        tier: CodeTier::Fast,
-    };
+    use isoplane_contracts::identity::CodeTier;
+    let target = cell
+        .local_target(
+            &isoplane_contracts::identity::Revision::new("managed-upload", "v1"),
+            CodeTier::Fast,
+        )
+        .unwrap()
+        .pin(Arc::new(()));
     let request = HttpRequest {
         method: "POST".into(),
         url: format!("https://upload.test{path}"),

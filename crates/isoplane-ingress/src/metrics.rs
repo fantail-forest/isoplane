@@ -90,11 +90,14 @@ impl Histogram {
     }
 }
 
-/// What the proxy layer knows. Cell-side meters live in the cell and are
-/// joined by `isoplaned`.
+/// HTTP observations independent of final guest execution accounting.
 #[derive(Debug, Default)]
-pub struct ProxyMetrics {
+pub struct IngressMetrics {
     pub requests_total: AtomicU64,
+    /// Only successful dispatcher decisions.
+    pub accepted: AtomicU64,
+    /// Responses committed to the transport, partitioned by HTTP status class.
+    pub committed: [AtomicU64; 6],
     pub requests_404: AtomicU64,
     pub requests_shed: AtomicU64,
     pub requests_failed: AtomicU64,
@@ -109,7 +112,7 @@ pub struct ProxyMetrics {
     pub admission_wait: Histogram,
 }
 
-impl ProxyMetrics {
+impl IngressMetrics {
     pub fn new() -> Self {
         Self::default()
     }
@@ -130,7 +133,7 @@ mod tests {
     #[test]
     fn a_single_value_is_never_above_its_quantile_bucket() {
         for value_us in [0, 1, 2, 3, 95, u64::MAX] {
-            let metrics = ProxyMetrics::new();
+            let metrics = IngressMetrics::new();
             metrics.request_latency.record_us(value_us);
             assert!(
                 metrics.request_latency.p99_us() >= value_us as f64,
@@ -143,7 +146,7 @@ mod tests {
 
     #[test]
     fn large_observations_keep_their_totals_and_storage_is_bounded() {
-        let metrics = ProxyMetrics::new();
+        let metrics = IngressMetrics::new();
         let histogram = &metrics.request_latency;
         let buckets = histogram.state.lock().distribution.config().total_buckets();
         for _ in 0..1000 {
@@ -170,7 +173,7 @@ mod tests {
 
     #[test]
     fn concurrent_observations_preserve_their_count_and_sum() {
-        let metrics = ProxyMetrics::new();
+        let metrics = IngressMetrics::new();
         let ready = std::sync::Barrier::new(5);
         std::thread::scope(|scope| {
             for value_us in 100..104 {

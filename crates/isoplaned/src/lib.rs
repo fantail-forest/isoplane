@@ -16,7 +16,7 @@ pub mod node;
 pub mod preparation;
 mod reclamation;
 pub mod runtimes;
-pub use isoplane_trust as trust;
+pub use isoplane_local::trust;
 
 pub use config::{ConfigError, NodeConfig};
 pub use node::{DeployStage, Node};

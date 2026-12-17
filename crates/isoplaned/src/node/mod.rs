@@ -4,7 +4,8 @@ pub mod deploy;
 use crate::admin::NodeAdmin;
 use crate::config::NodeConfig;
 
-use isoplane_proxy::{LocalRouteTable, Proxy, ProxyMetrics};
+use isoplane_ingress::{HTTPServer, IngressMetrics};
+use isoplane_local::catalog::RoutePublication;
 use std::sync::Arc;
 
 /// One measured preparation stage.
@@ -21,13 +22,13 @@ pub struct Node {
     /// Validated operator configuration.
     pub cfg: NodeConfig,
     /// Exact Host routing published after installation succeeds.
-    pub routes: Arc<LocalRouteTable>,
+    pub routes: Arc<RoutePublication>,
     /// Shared HTTP ingress and transport lifecycle.
-    pub proxy: Arc<Proxy>,
+    pub proxy: Arc<HTTPServer>,
     /// Read-only measurements of the local execution pool.
     pub admin: Arc<dyn NodeAdmin>,
     /// Ingress counters and bounded histograms.
-    pub metrics: Arc<ProxyMetrics>,
+    pub metrics: Arc<IngressMetrics>,
     pub(crate) background: tokio_util::sync::CancellationToken,
     pub(crate) reclamation: Arc<crate::reclamation::Coordinator>,
     /// The sandbox execution pool.
@@ -66,12 +67,12 @@ impl Node {
             destinations,
             &trust,
         )?;
-        let routes = Arc::new(LocalRouteTable::with_application_limit(
+        let routes = Arc::new(RoutePublication::with_application_limit(
             cfg.max_applications,
         ));
-        let metrics = Arc::new(ProxyMetrics::new());
-        let proxy = Proxy::new(
-            routes.clone(),
+        let metrics = Arc::new(IngressMetrics::new());
+        let proxy = HTTPServer::new(
+            routes.catalog(),
             cells.clone(),
             metrics.clone(),
             ingress.requests,
@@ -129,8 +130,9 @@ impl Node {
             routes.push((self.register(selected, None).await?, &app.hosts));
         }
         for (route, hosts) in routes {
-            self.routes
-                .publish(route, hosts, || Ok::<_, isoplane_proxy::RouteError>(()))?;
+            self.routes.publish(route, hosts, || {
+                Ok::<_, isoplane_local::catalog::RouteError>(())
+            })?;
         }
         store.retain_configured(&self.cfg.owner, &apps)?;
         if let Err(error) = store.collect() {

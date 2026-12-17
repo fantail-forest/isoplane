@@ -25,13 +25,11 @@ fn work(permit: impl Send + Sync + 'static) -> Invocation {
     }
 }
 
-fn target(name: &str) -> InvocationTarget {
-    InvocationTarget {
-        app: name.into(),
-        version: "v1".into(),
-        tenant: "acme".into(),
-        tier: CodeTier::Fast,
-    }
+fn target(engine: &Cell, name: &str) -> InvocationTarget {
+    engine
+        .local_target(&Revision::new(name, "v1"), CodeTier::Fast)
+        .unwrap()
+        .pin(Arc::new(()))
 }
 
 fn engine() -> Arc<Cell> {
@@ -50,7 +48,7 @@ async fn displacing_a_waiter_accepts_the_newcomer_and_settles_only_the_displaced
     let engine = engine();
     let first = InvocationDispatcher::dispatch(
         engine.as_ref(),
-        target("first"),
+        target(&engine, "first"),
         work(()),
         MatchDeadline::None,
         Cancellation::new(),
@@ -60,7 +58,7 @@ async fn displacing_a_waiter_accepts_the_newcomer_and_settles_only_the_displaced
     let (permit, mut released) = oneshot::channel::<()>();
     let displaced = InvocationDispatcher::dispatch(
         engine.as_ref(),
-        target("first"),
+        target(&engine, "first"),
         work(permit),
         MatchDeadline::None,
         Cancellation::new(),
@@ -75,7 +73,7 @@ async fn displacing_a_waiter_accepts_the_newcomer_and_settles_only_the_displaced
     assert!(matches!(
         InvocationDispatcher::dispatch(
             engine.as_ref(),
-            target("first"),
+            target(&engine, "first"),
             work(refused),
             MatchDeadline::None,
             Cancellation::new()
@@ -89,7 +87,7 @@ async fn displacing_a_waiter_accepts_the_newcomer_and_settles_only_the_displaced
     ));
     let newcomer = InvocationDispatcher::dispatch(
         engine.as_ref(),
-        target("second"),
+        target(&engine, "second"),
         work(()),
         MatchDeadline::None,
         Cancellation::new(),
@@ -122,7 +120,7 @@ async fn only_cancellation_after_acceptance_has_a_terminal_result() {
     assert!(matches!(
         InvocationDispatcher::dispatch(
             engine.as_ref(),
-            target("first"),
+            target(&engine, "first"),
             work(()),
             expired,
             cancel.clone()
@@ -132,7 +130,7 @@ async fn only_cancellation_after_acceptance_has_a_terminal_result() {
     ));
     let pending = InvocationDispatcher::dispatch(
         engine.as_ref(),
-        target("first"),
+        target(&engine, "first"),
         work(()),
         MatchDeadline::None,
         cancel.clone(),
@@ -141,8 +139,14 @@ async fn only_cancellation_after_acceptance_has_a_terminal_result() {
     .unwrap();
     cancel.cancel();
     assert!(matches!(
-        InvocationDispatcher::dispatch(engine.as_ref(), target("first"), work(()), expired, cancel)
-            .await,
+        InvocationDispatcher::dispatch(
+            engine.as_ref(),
+            target(&engine, "first"),
+            work(()),
+            expired,
+            cancel
+        )
+        .await,
         Err(Refusal::Cancelled)
     ));
     let Some(Job::Dispatch(job)) = engine.queue.pop(0) else {
@@ -154,5 +158,27 @@ async fn only_cancellation_after_acceptance_has_a_terminal_result() {
     assert_eq!(outcome.reason, TerminalReason::RequestCancelled);
     assert_eq!((outcome.instance, outcome.slices), (None, 0));
     assert!(engine.resident_ids().is_empty());
+    engine.shutdown();
+}
+
+#[tokio::test]
+async fn an_old_dispatch_right_cannot_name_a_new_registration_of_the_same_revision() {
+    let engine = engine();
+    let old = target(&engine, "first");
+    engine.retire_module(&Revision::new("first", "v1"));
+    app(&engine, "first", FakeBehaviour::done());
+    let new = target(&engine, "first");
+    assert_ne!(old.registration(), new.registration());
+    assert!(matches!(
+        InvocationDispatcher::dispatch(
+            engine.as_ref(),
+            old,
+            work(()),
+            MatchDeadline::None,
+            Cancellation::new()
+        )
+        .await,
+        Err(Refusal::StaleTarget)
+    ));
     engine.shutdown();
 }

@@ -123,14 +123,14 @@ pub enum TrustError {
 
 /// A verified bundle and what is known about it.
 #[derive(Debug, Clone)]
-pub struct TrustBundle {
+pub struct GuestTrustStore {
     pem: Vec<u8>,
     sha256: [u8; 32],
     /// The manifest's `mozilla_as_of`.
     published_unix_secs: Option<u64>,
 }
 
-impl TrustBundle {
+impl GuestTrustStore {
     /// Read, hash and check the bundle `cfg` names, or the shipped one.
     pub fn load(cfg: &TrustConfig) -> Result<Self, TrustError> {
         match (&cfg.bundle, &cfg.sha256) {
@@ -161,7 +161,7 @@ impl TrustBundle {
                 error: error.to_string(),
             })?;
         }
-        Ok(TrustBundle {
+        Ok(GuestTrustStore {
             sha256: Sha256::digest(&pem).into(),
             pem,
             published_unix_secs: None,
@@ -258,7 +258,7 @@ impl TrustBundle {
                 },
             )?);
         }
-        Ok(TrustBundle {
+        Ok(GuestTrustStore {
             pem,
             sha256,
             published_unix_secs,
@@ -287,7 +287,7 @@ impl TrustBundle {
     }
 }
 
-/// The time a bundle with no publication date reports; see [`TrustBundle::modified_ns`].
+/// The time a bundle with no publication date reports; see [`GuestTrustStore::modified_ns`].
 fn content_modified_ns(sha256: &[u8; 32]) -> u64 {
     let mut head = [0u8; 8];
     head.copy_from_slice(&sha256[..8]);
@@ -332,7 +332,7 @@ fn parse_header_time(text: &str) -> Option<u64> {
 mod tests {
     use super::*;
 
-    fn certificate_count(bundle: &TrustBundle) -> usize {
+    fn certificate_count(bundle: &GuestTrustStore) -> usize {
         CertificateDer::pem_slice_iter(bundle.pem()).count()
     }
 
@@ -363,14 +363,15 @@ mod tests {
 
     #[test]
     fn a_local_development_bundle_serves_the_machine_roots_before_the_shipped_ones() {
-        let shipped = TrustBundle::load(&TrustConfig::default()).expect("the shipped bundle loads");
+        let shipped =
+            GuestTrustStore::load(&TrustConfig::default()).expect("the shipped bundle loads");
         let first = SHIPPED_PEM
             .windows(b"-----END CERTIFICATE-----".len())
             .position(|window| window == b"-----END CERTIFICATE-----")
             .expect("the shipped bundle holds a certificate")
             + b"-----END CERTIFICATE-----".len();
         let machine = &SHIPPED_PEM[..first];
-        let bundle = TrustBundle::local_development(machine).expect("a machine export loads");
+        let bundle = GuestTrustStore::local_development(machine).expect("a machine export loads");
         assert!(
             bundle.pem().starts_with(machine) && bundle.pem().ends_with(SHIPPED_PEM),
             "the machine's roots and every shipped root must both be served"
@@ -392,7 +393,7 @@ mod tests {
         let malformed = b"-----BEGIN CERTIFICATE-----\nnot base64!\n-----END CERTIFICATE-----\n";
         assert!(
             matches!(
-                TrustBundle::local_development(malformed),
+                GuestTrustStore::local_development(malformed),
                 Err(TrustError::InvalidCertificate {
                     bundle: TrustSource::LocalDevelopment,
                     entry: 1,
@@ -429,7 +430,7 @@ mod tests {
     fn an_operator_bundle_whose_hash_differs_is_refused() {
         let (_dir, path) = operator_dir(SHIPPED_PEM, None);
         let wrong = "0".repeat(64);
-        let err = TrustBundle::load(&operator_config(&path, &wrong))
+        let err = GuestTrustStore::load(&operator_config(&path, &wrong))
             .expect_err("a bundle that is not the one recorded must not be served");
         assert_eq!(
             err,
@@ -451,7 +452,7 @@ mod tests {
             sha256: None,
         };
         assert_eq!(
-            TrustBundle::load(&cfg).expect_err("no hash, no bundle"),
+            GuestTrustStore::load(&cfg).expect_err("no hash, no bundle"),
             TrustError::Sha256Missing { path },
             "an operator bundle is served only with the hash it must match"
         );
@@ -464,7 +465,7 @@ mod tests {
             sha256: Some("0".repeat(64)),
         };
         assert_eq!(
-            TrustBundle::load(&cfg).expect_err("a hash with nothing to check"),
+            GuestTrustStore::load(&cfg).expect_err("a hash with nothing to check"),
             TrustError::BundleMissing,
             "trust.sha256 applies only to trust.bundle"
         );
@@ -477,7 +478,7 @@ mod tests {
             sha256: Some("abc".into()),
         };
         assert_eq!(
-            TrustBundle::load(&cfg).expect_err("three hex digits are not a sha256"),
+            GuestTrustStore::load(&cfg).expect_err("three hex digits are not a sha256"),
             TrustError::Sha256Malformed {
                 value: "abc".into()
             },
@@ -489,7 +490,7 @@ mod tests {
     fn an_operator_bundle_with_the_right_hash_is_served_with_its_manifest() {
         let manifest = shipped_manifest();
         let (_dir, path) = operator_dir(SHIPPED_PEM, Some(&manifest));
-        let bundle = TrustBundle::load(&operator_config(&path, &manifest.bundle_sha256))
+        let bundle = GuestTrustStore::load(&operator_config(&path, &manifest.bundle_sha256))
             .expect("a matching operator bundle loads");
         assert_eq!(
             bundle.pem(),
@@ -504,7 +505,7 @@ mod tests {
         manifest.bundle_sha256 = "1".repeat(64);
         let (_dir, path) = operator_dir(SHIPPED_PEM, Some(&manifest));
         let real = shipped_manifest().bundle_sha256;
-        let err = TrustBundle::load(&operator_config(&path, &real))
+        let err = GuestTrustStore::load(&operator_config(&path, &real))
             .expect_err("a manifest that describes different bytes must not be trusted");
         assert!(
             matches!(&err, TrustError::Sha256Mismatch { recorded_by, .. } if recorded_by.ends_with("roots.manifest.json")),
@@ -517,7 +518,7 @@ mod tests {
         let mut manifest = shipped_manifest();
         manifest.certificate_count += 1;
         let (_dir, path) = operator_dir(SHIPPED_PEM, Some(&manifest));
-        let err = TrustBundle::load(&operator_config(&path, &manifest.bundle_sha256))
+        let err = GuestTrustStore::load(&operator_config(&path, &manifest.bundle_sha256))
             .expect_err("a count that does not match is a manifest for another bundle");
         assert!(
             matches!(err, TrustError::CountMismatch { manifest: m, bundle: b, .. } if m == b as u32 + 1),
@@ -531,7 +532,7 @@ mod tests {
         let sha = hex::encode(Sha256::digest(pem));
         let (_dir, path) = operator_dir(pem, None);
         assert_eq!(
-            TrustBundle::load(&operator_config(&path, &sha)).expect_err("an empty store"),
+            GuestTrustStore::load(&operator_config(&path, &sha)).expect_err("an empty store"),
             TrustError::NoCertificates {
                 bundle: TrustSource::Operator(path)
             },
@@ -545,7 +546,7 @@ mod tests {
         let sha = hex::encode(Sha256::digest(pem));
         let (_dir, path) = operator_dir(pem, None);
         assert!(
-            TrustBundle::load(&operator_config(&path, &sha)).is_err(),
+            GuestTrustStore::load(&operator_config(&path, &sha)).is_err(),
             "integrity of a PEM header does not make it a usable trust store"
         );
     }
@@ -556,7 +557,7 @@ mod tests {
         let sha = hex::encode(Sha256::digest(pem));
         let (_dir, path) = operator_dir(pem, None);
         assert!(
-            TrustBundle::load(&operator_config(&path, &sha)).is_err(),
+            GuestTrustStore::load(&operator_config(&path, &sha)).is_err(),
             "base64 bytes that are not a certificate must fail at startup"
         );
     }
@@ -568,7 +569,7 @@ mod tests {
         let sha = hex::encode(Sha256::digest(&pem));
         let (_dir, path) = operator_dir(&pem, None);
         assert!(
-            TrustBundle::load(&operator_config(&path, &sha)).is_err(),
+            GuestTrustStore::load(&operator_config(&path, &sha)).is_err(),
             "a usable prefix must not conceal an incomplete certificate entry"
         );
     }
@@ -580,7 +581,7 @@ mod tests {
         let sha = hex::encode(Sha256::digest(&pem));
         let (_dir, path) = operator_dir(&pem, None);
         assert!(
-            TrustBundle::load(&operator_config(&path, &sha)).is_err(),
+            GuestTrustStore::load(&operator_config(&path, &sha)).is_err(),
             "one usable root must not hide another malformed certificate"
         );
     }
@@ -591,7 +592,7 @@ mod tests {
             bundle: Some(PathBuf::from("/nonexistent/roots.pem")),
             sha256: Some("0".repeat(64)),
         };
-        let err = TrustBundle::load(&cfg).expect_err("a missing file cannot be served");
+        let err = GuestTrustStore::load(&cfg).expect_err("a missing file cannot be served");
         assert!(
             matches!(&err, TrustError::Unreadable { path, .. } if path == Path::new("/nonexistent/roots.pem")),
             "the refusal names the file: {err}"
@@ -603,7 +604,7 @@ mod tests {
         let mut manifest = shipped_manifest();
         manifest.mozilla_as_of = "Thu Jan  2 03:04:05 2025 GMT".into();
         let (_dir, path) = operator_dir(SHIPPED_PEM, Some(&manifest));
-        let bundle = TrustBundle::load(&operator_config(&path, &manifest.bundle_sha256))
+        let bundle = GuestTrustStore::load(&operator_config(&path, &manifest.bundle_sha256))
             .expect("an operator bundle with a manifest loads");
         assert_eq!(bundle.modified_ns(), 1_735_787_045 * 1_000_000_000);
     }
@@ -614,7 +615,7 @@ mod tests {
         manifest.mozilla_as_of = "last Tuesday".into();
         let (_dir, path) = operator_dir(SHIPPED_PEM, Some(&manifest));
         assert!(matches!(
-            TrustBundle::load(&operator_config(&path, &manifest.bundle_sha256)),
+            GuestTrustStore::load(&operator_config(&path, &manifest.bundle_sha256)),
             Err(TrustError::MozillaAsOfMalformed { value, .. }) if value == "last Tuesday"
         ));
     }
@@ -640,8 +641,9 @@ mod tests {
             "the derivation is in whole seconds"
         );
         let (_dir, path) = operator_dir(SHIPPED_PEM, None);
-        let bundle = TrustBundle::load(&operator_config(&path, &shipped_manifest().bundle_sha256))
-            .expect("an operator bundle without a manifest loads");
+        let bundle =
+            GuestTrustStore::load(&operator_config(&path, &shipped_manifest().bundle_sha256))
+                .expect("an operator bundle without a manifest loads");
         assert_eq!(
             bundle.modified_ns(),
             content_modified_ns(&Sha256::digest(SHIPPED_PEM).into())

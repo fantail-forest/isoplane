@@ -152,17 +152,17 @@ fn response_cell(imports: &str, before_response: &str) -> Arc<isoplane_host::Cel
 async fn an_early_response_releases_the_unread_upload_at_dispatch_settlement() {
     use isoplane_contracts::dispatch::Invocation;
     use isoplane_contracts::dispatch::InvocationDispatcher;
-    use isoplane_contracts::identity::{CodeTier, InvocationTarget};
+    use isoplane_contracts::identity::CodeTier;
     let cell = response_cell("", "");
     let (dropped, disposal) = tokio::sync::oneshot::channel();
     let mut response = InvocationDispatcher::dispatch(
         cell.as_ref(),
-        InvocationTarget {
-            app: "early-upload".into(),
-            version: "v1".into(),
-            tenant: "owner".into(),
-            tier: CodeTier::Fast,
-        },
+        cell.local_target(
+            &isoplane_contracts::identity::Revision::new("early-upload", "v1"),
+            CodeTier::Fast,
+        )
+        .unwrap()
+        .pin(Arc::new(())),
         Invocation {
             dispatch_permit: Box::new(()),
             request: HttpRequest {
@@ -228,7 +228,7 @@ impl isoplane_contracts::streams::HttpBody for UploadChunks {
 async fn a_metadata_only_guest_distinguishes_unknown_length_empty_uploads_from_bodyless_requests() {
     use isoplane_contracts::dispatch::Invocation;
     use isoplane_contracts::dispatch::InvocationDispatcher;
-    use isoplane_contracts::identity::{CodeTier, InvocationTarget};
+    use isoplane_contracts::identity::CodeTier;
     for can_have_body in [true, false] {
         let cell = response_cell(
             r#"(import "isoplane" "req_body_can_have_body" (func $has_body (param i64) (result i32)))"#,
@@ -239,12 +239,12 @@ async fn a_metadata_only_guest_distinguishes_unknown_length_empty_uploads_from_b
         );
         let mut response = InvocationDispatcher::dispatch(
             cell.as_ref(),
-            InvocationTarget {
-                app: "early-upload".into(),
-                version: "v1".into(),
-                tenant: "owner".into(),
-                tier: CodeTier::Fast,
-            },
+            cell.local_target(
+                &isoplane_contracts::identity::Revision::new("early-upload", "v1"),
+                CodeTier::Fast,
+            )
+            .unwrap()
+            .pin(Arc::new(())),
             Invocation {
                 dispatch_permit: Box::new(()),
                 request: HttpRequest {

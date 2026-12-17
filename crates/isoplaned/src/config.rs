@@ -194,18 +194,18 @@ fn default_node_name() -> String {
 #[serde(deny_unknown_fields)]
 pub struct ProxyListen {
     /// Maximum wait for the next upload frame while an application reads the request body.
-    #[serde(default = "isoplane_proxy::server::default_body_idle_secs")]
+    #[serde(default = "isoplane_ingress::http_server::default_body_idle_secs")]
     pub body_idle_secs: std::num::NonZeroU32,
     /// Header and write deadlines for the public listener.
     #[serde(default)]
-    pub limits: isoplane_proxy::listener::HttpTimeouts,
+    pub limits: isoplane_ingress::http_server::HttpTimeouts,
     pub listen: SocketAddr,
 }
 
 impl Default for ProxyListen {
     fn default() -> Self {
         ProxyListen {
-            body_idle_secs: isoplane_proxy::server::default_body_idle_secs(),
+            body_idle_secs: isoplane_ingress::http_server::default_body_idle_secs(),
             limits: Default::default(),
             listen: SocketAddr::from(([127, 0, 0, 1], DEFAULT_PROXY_PORT)),
         }
@@ -217,7 +217,7 @@ impl Default for ProxyListen {
 pub struct AdminListen {
     /// Concurrent sockets and HTTP transport deadlines for this listener.
     #[serde(default)]
-    pub limits: isoplane_proxy::listener::ListenerLimits,
+    pub limits: isoplane_ingress::http_server::ListenerLimits,
     pub listen: SocketAddr,
 }
 
@@ -358,7 +358,7 @@ impl NodeConfig {
                 ));
             }
             for host in &app.hosts {
-                let normalized = isoplane_proxy::routes::configured_host(host)
+                let normalized = isoplane_local::catalog::configured_host(host)
                     .map_err(|error| ConfigError::Routing(error.to_string()))?;
                 if let Some(previous) = hosts.insert(normalized, &app.manifest.name) {
                     return Err(ConfigError::Routing(format!(
@@ -400,8 +400,8 @@ impl NodeConfig {
     }
 
     /// Verified guest TLS root bundle.
-    pub fn trust_bundle(&self) -> Result<crate::trust::TrustBundle, ConfigError> {
-        Ok(crate::trust::TrustBundle::load(&self.trust)?)
+    pub fn trust_bundle(&self) -> Result<crate::trust::GuestTrustStore, ConfigError> {
+        Ok(crate::trust::GuestTrustStore::load(&self.trust)?)
     }
 }
 

@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/isoplane-contracts",
+    "crates/isoplane-providers",
     "crates/isoplane-engine",
     "crates/isoplane-cache",
     "crates/isoplane-hibernate",
@@ -9,8 +10,8 @@ members = [
     "crates/isoplane-control",
     "crates/isoplane-runtime",
     "crates/isoplane-prepare",
-    "crates/isoplane-trust",
-    "crates/isoplane-proxy",
+    "crates/isoplane-local",
+    "crates/isoplane-ingress",
     "crates/isoplaned",
     "crates/isoplane-native",
     "crates/isoplane-fixtures",
@@ -27,6 +28,8 @@ license = "Apache-2.0"
 rust-version = "1.88"
 
 [workspace.dependencies]
+http = "1"
+isoplane-providers = { path = "crates/isoplane-providers" }
 semver = { version = "1", features = ["serde"] }
 ipnet = { version = "2.12", features = ["serde"] }
 rune-ip = "0.1"
@@ -41,11 +44,11 @@ isoplane-cache     = { path = "crates/isoplane-cache" }
 isoplane-engine    = { path = "crates/isoplane-engine" }
 isoplane-hibernate = { path = "crates/isoplane-hibernate" }
 isoplane-host      = { path = "crates/isoplane-host" }
-isoplane-trust     = { path = "crates/isoplane-trust" }
+isoplane-local     = { path = "crates/isoplane-local" }
 isoplane-runtime   = { path = "crates/isoplane-runtime", default-features = false }
 isoplane-prepare   = { path = "crates/isoplane-prepare" }
 isoplane-control   = { path = "crates/isoplane-control" }
-isoplane-proxy     = { path = "crates/isoplane-proxy" }
+isoplane-ingress     = { path = "crates/isoplane-ingress" }
 isoplane-fixtures  = { path = "crates/isoplane-fixtures" }
 isoplane-test-support = { path = "crates/isoplane-test-support" }
 isoplane-harness   = { path = "crates/isoplane-harness" }

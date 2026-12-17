@@ -2,16 +2,11 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use isoplane_contracts::identity::InvocationTarget;
+use isoplane_contracts::identity::LocalTarget;
 use parking_lot::RwLock;
 
-/// Resolves a request using host-owned application identity.
-pub trait RouteResolver: Send + Sync + 'static {
-    /// Returns the application selected for this request, or no route.
-    fn resolve(&self, host: &str, path: &str) -> Option<Arc<PublishedRoute>>;
-    /// Changes whenever the route selection changes.
-    fn generation(&self) -> u64;
-}
+use isoplane_contracts::identity::{InvocationTarget, RegistrationId};
+use isoplane_providers::application_metadata_source::RouteKey;
 
 /// Invalid or ambiguous operator routing configuration.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -34,41 +29,14 @@ pub enum RouteError {
     Identity,
 }
 
-/// Parses request authority without confusing an IPv6 colon for a port separator.
-fn hostname(value: &str) -> Option<String> {
-    if value.is_empty()
-        || value
-            .bytes()
-            .any(|b| b.is_ascii_whitespace() || matches!(b, b'@' | b'/' | b'?' | b'#'))
-    {
-        return None;
-    }
-    let authority: hyper::http::uri::Authority = value.parse().ok()?;
-    let suffix = value.strip_prefix(authority.host())?;
-    if !suffix.is_empty()
-        && suffix
-            .strip_prefix(':')
-            .filter(|port| !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()))
-            .and_then(|port| port.parse::<u16>().ok())
-            .is_none()
-    {
-        return None;
-    }
-    Some(authority.host().to_ascii_lowercase())
-}
-
-/// Validates a configured host and returns its normalized matching key.
+/// Normalize one host from an installation request or the server configuration.
 pub fn configured_host(value: &str) -> Result<String, RouteError> {
-    let normalized = hostname(value).ok_or_else(|| RouteError::InvalidHost(value.to_owned()))?;
-    if normalized != value.to_ascii_lowercase() {
-        return Err(RouteError::InvalidHost(value.to_owned()));
-    }
-    Ok(normalized)
+    RouteKey::configured(value).ok_or_else(|| RouteError::InvalidHost(value.to_owned()))
 }
 
 /// A route and the registration retained by every request admitted to it.
 pub struct PublishedRoute {
-    target: InvocationTarget,
+    target: LocalTarget,
     _registration: Option<Box<dyn Send + Sync>>,
     previous: std::sync::Weak<PublishedRoute>,
 }
@@ -80,7 +48,7 @@ impl PublishedRoute {
     }
 
     /// Pins the execution registration until the last routed exchange ends.
-    pub fn registered(target: InvocationTarget, registration: impl Send + Sync + 'static) -> Self {
+    pub fn registered(target: LocalTarget, registration: impl Send + Sync + 'static) -> Self {
         Self {
             target,
             _registration: Some(Box::new(registration)),
@@ -89,8 +57,8 @@ impl PublishedRoute {
     }
 }
 
-impl From<InvocationTarget> for PublishedRoute {
-    fn from(target: InvocationTarget) -> Self {
+impl From<LocalTarget> for PublishedRoute {
+    fn from(target: LocalTarget) -> Self {
         Self {
             target,
             _registration: None,
@@ -100,75 +68,38 @@ impl From<InvocationTarget> for PublishedRoute {
 }
 
 impl std::ops::Deref for PublishedRoute {
-    type Target = InvocationTarget;
-    fn deref(&self) -> &InvocationTarget {
+    type Target = LocalTarget;
+    fn deref(&self) -> &LocalTarget {
         &self.target
     }
 }
 
 #[derive(Default)]
-struct Table {
+struct Selections {
     applications: usize,
     hosts: HashMap<String, Arc<PublishedRoute>>,
-    // Hostnames held for rollback until the first instance activates.
+    // Reserve the complete confirmed host set until first activation settles.
     previous: HashMap<String, Vec<(String, Arc<PublishedRoute>)>>,
 }
 
-/// Host routing updated atomically when an application is installed or rolled back.
+/// Only this owner decides which registrations may issue new dispatch rights.
 #[derive(Default)]
-pub struct LocalRouteTable {
+pub(super) struct RouteTable {
     max_applications: Option<usize>,
     writer: parking_lot::Mutex<()>,
-    table: RwLock<Table>,
+    table: RwLock<Selections>,
     generation: AtomicU64,
 }
 
-impl LocalRouteTable {
-    /// Creates an empty table with no fallback application.
-    pub fn new() -> Self {
-        Self::default()
+impl RouteTable {
+    pub(super) fn lookup(&self, key: &RouteKey) -> Option<InvocationTarget> {
+        let table = self.table.read();
+        let route = table.hosts.get(key.host()?)?;
+        Some(route.target.pin(route.clone()))
     }
 
-    /// Creates the daemon's route table with a shared limit across live deployments.
-    pub fn with_application_limit(max_applications: usize) -> Self {
-        Self {
-            max_applications: Some(max_applications),
-            ..Self::default()
-        }
-    }
-
-    /// Releases the listener's registrations after admission has stopped.
-    pub fn clear(&self) {
-        let _writer = self.writer.lock();
-        let previous = std::mem::take(&mut *self.table.write());
-        drop(previous);
-        self.generation.fetch_add(1, Ordering::Release);
-    }
-
-    /// Installs one complete application route selection, replacing its previous selection.
-    pub fn insert(&self, target: InvocationTarget, hosts: &[String]) -> Result<(), RouteError> {
-        self.publish(target.into(), hosts, || Ok(())).map(|_| ())
-    }
-
-    /// Validates the replacement before committing it. Readers keep using the
-    /// previous snapshot while the publisher makes the selection durable.
-    pub fn publish<E: From<RouteError>>(
-        &self,
-        target: PublishedRoute,
-        hosts: &[String],
-        commit: impl FnOnce() -> Result<(), E>,
-    ) -> Result<Option<String>, E> {
-        self.replace(target, hosts, false, |_| commit())
-    }
-
-    /// Routes new requests to a candidate while retaining its predecessor for rollback.
-    pub fn stage<E: From<RouteError>>(
-        &self,
-        target: PublishedRoute,
-        hosts: &[String],
-        drain: impl FnOnce(Option<&PublishedRoute>) -> Result<(), E>,
-    ) -> Result<Option<String>, E> {
-        self.replace(target, hosts, true, drain)
+    pub(super) fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
     }
 
     fn replace<E: From<RouteError>>(
@@ -255,7 +186,7 @@ impl LocalRouteTable {
     pub fn finish<E>(
         &self,
         app: &str,
-        version: &str,
+        id: RegistrationId,
         commit: impl FnOnce() -> Result<(), E>,
         resume: impl FnOnce(&PublishedRoute),
     ) -> Option<Result<(), E>> {
@@ -265,7 +196,7 @@ impl LocalRouteTable {
             || !table
                 .hosts
                 .values()
-                .any(|route| route.app == app && route.version == version)
+                .any(|route| route.app == app && route.registration == id)
         {
             return None;
         }
@@ -288,28 +219,93 @@ impl LocalRouteTable {
         }
         Some(result)
     }
+}
 
-    /// Whether this application's first activation is still pending.
+/// Control capability for staging a selection. This handle never crosses into ingress.
+#[derive(Default)]
+pub struct RoutePublication {
+    routes: Arc<RouteTable>,
+}
+
+impl RoutePublication {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Share the configured limit across confirmed and provisional selections.
+    pub fn with_application_limit(limit: usize) -> Self {
+        Self {
+            routes: Arc::new(RouteTable {
+                max_applications: Some(limit),
+                ..Default::default()
+            }),
+        }
+    }
+
+    /// Give ingress the ability to issue a pin, with no publication authority.
+    pub fn catalog(&self) -> Arc<super::LocalApplicationCatalog> {
+        Arc::new(super::LocalApplicationCatalog::installed(
+            self.routes.clone(),
+        ))
+    }
+
+    /// Release registrations after stopping ingress. Already issued pins own their backing.
+    pub fn clear(&self) {
+        let _writer = self.routes.writer.lock();
+        let previous = std::mem::take(&mut *self.routes.table.write());
+        self.routes.generation.fetch_add(1, Ordering::Release);
+        drop(previous);
+    }
+
+    /// Establish a complete selection, for a host with no first-use decision.
+    pub fn insert(&self, target: LocalTarget, hosts: &[String]) -> Result<(), RouteError> {
+        self.publish(target.into(), hosts, || Ok(())).map(drop)
+    }
+
+    /// Install an already confirmed revision during startup.
+    pub fn publish<E: From<RouteError>>(
+        &self,
+        target: PublishedRoute,
+        hosts: &[String],
+        commit: impl FnOnce() -> Result<(), E>,
+    ) -> Result<Option<String>, E> {
+        self.routes.replace(target, hosts, false, |_| commit())
+    }
+
+    /// Stage all hosts together and acquire the previous registration's reuse hold.
+    pub fn stage<E: From<RouteError>>(
+        &self,
+        target: PublishedRoute,
+        hosts: &[String],
+        drain: impl FnOnce(Option<&PublishedRoute>) -> Result<(), E>,
+    ) -> Result<Option<String>, E> {
+        self.routes.replace(target, hosts, true, drain)
+    }
+
+    /// Confirm the exact staged registration, or roll back to its predecessor.
+    pub fn finish<E>(
+        &self,
+        app: &str,
+        id: RegistrationId,
+        commit: impl FnOnce() -> Result<(), E>,
+        resume: impl FnOnce(&PublishedRoute),
+    ) -> Option<Result<(), E>> {
+        self.routes.finish(app, id, commit, resume)
+    }
+
+    /// Inspect the selected registration while handling a repeated command.
+    pub fn published(&self, host: &str) -> Option<Arc<PublishedRoute>> {
+        self.routes
+            .table
+            .read()
+            .hosts
+            .get(RouteKey::authority(host).host()?)
+            .cloned()
+    }
+
+    /// A staged registration can receive traffic before the durable write.
     pub fn is_pending(&self, app: &str) -> bool {
-        self.table.read().previous.contains_key(app)
-    }
-}
-
-impl RouteResolver for LocalRouteTable {
-    fn resolve(&self, host: &str, _path: &str) -> Option<Arc<PublishedRoute>> {
-        self.table.read().hosts.get(&hostname(host)?).cloned()
-    }
-    fn generation(&self) -> u64 {
-        self.generation.load(Ordering::Acquire)
-    }
-}
-
-impl<T: RouteResolver + ?Sized> RouteResolver for Arc<T> {
-    fn resolve(&self, host: &str, path: &str) -> Option<Arc<PublishedRoute>> {
-        (**self).resolve(host, path)
-    }
-    fn generation(&self) -> u64 {
-        (**self).generation()
+        self.routes.table.read().previous.contains_key(app)
     }
 }
 
@@ -318,8 +314,9 @@ mod tests {
     use super::*;
     use isoplane_contracts::identity::CodeTier;
 
-    fn target(app: &str, version: &str) -> InvocationTarget {
-        InvocationTarget {
+    fn target(app: &str, version: &str) -> LocalTarget {
+        LocalTarget {
+            registration: isoplane_contracts::identity::RegistrationId::issue().unwrap(),
             app: app.into(),
             tenant: "owner".into(),
             version: version.into(),
@@ -329,7 +326,7 @@ mod tests {
 
     #[test]
     fn staged_applications_count_once_until_their_last_route_is_rolled_back() {
-        let table = LocalRouteTable::with_application_limit(1);
+        let table = RoutePublication::with_application_limit(1);
         let hosts = vec!["a.example".into(), "other.example".into()];
         table
             .stage(target("a", "1").into(), &hosts, |_| Ok::<_, RouteError>(()))
@@ -341,7 +338,15 @@ mod tests {
         table
             .stage(target("a", "2").into(), &hosts, |_| Ok::<_, RouteError>(()))
             .unwrap();
-        assert_eq!(table.finish("a", "2", || Err(()), |_| {}), Some(Err(())));
+        assert_eq!(
+            table.finish(
+                "a",
+                table.published("a.example").unwrap().registration,
+                || Err(()),
+                |_| {}
+            ),
+            Some(Err(()))
+        );
         table
             .insert(target("b", "1"), &["b.example".into()])
             .unwrap();
@@ -349,19 +354,16 @@ mod tests {
 
     #[test]
     fn exact_hosts_route_to_independent_apps_and_accept_optional_ports() {
-        let table = LocalRouteTable::new();
+        let table = RoutePublication::new();
         table
             .insert(target("one", "a"), &["ONE.example".into(), "[::1]".into()])
             .unwrap();
         table
             .insert(target("two", "b"), &["two.example".into()])
             .unwrap();
-        assert_eq!(
-            table.resolve("one.example:8080", "/any").unwrap().app,
-            "one"
-        );
-        assert_eq!(table.resolve("[::1]:8080", "/").unwrap().app, "one");
-        assert_eq!(table.resolve("two.example", "*").unwrap().app, "two");
+        assert_eq!(table.published("one.example:8080").unwrap().app, "one");
+        assert_eq!(table.published("[::1]:8080").unwrap().app, "one");
+        assert_eq!(table.published("two.example").unwrap().app, "two");
         for host in [
             "",
             "other.example",
@@ -370,7 +372,7 @@ mod tests {
             "https://one.example",
         ] {
             assert!(
-                table.resolve(host, "/").is_none(),
+                table.published(host).is_none(),
                 "invalid or unknown host {host} must not route"
             );
         }
@@ -378,40 +380,41 @@ mod tests {
 
     #[test]
     fn failed_first_activation_restores_the_last_selected_routes() {
-        let table = LocalRouteTable::new();
+        let table = RoutePublication::new();
         table
             .insert(target("app", "old"), &["old.example".into()])
             .unwrap();
+        let mut staged = vec![];
         for candidate in ["first", "second"] {
+            let revision = target("app", candidate);
+            staged.push(revision.registration);
             table
-                .stage(
-                    target("app", candidate).into(),
-                    &["new.example".into()],
-                    |_| Ok::<_, RouteError>(()),
-                )
+                .stage(revision.into(), &["new.example".into()], |_| {
+                    Ok::<_, RouteError>(())
+                })
                 .unwrap();
         }
         assert!(table
             .insert(target("other", "v1"), &["old.example".into()])
             .is_err());
         assert!(table
-            .finish("app", "first", || Ok::<_, ()>(()), |_| {})
+            .finish("app", staged[0], || Ok::<_, ()>(()), |_| {})
             .is_none());
         let result = table.finish(
             "app",
-            "second",
+            staged[1],
             || Err("activation failed"),
             |old| assert_eq!(old.version, "old"),
         );
         assert_eq!(result, Some(Err("activation failed")));
-        assert_eq!(table.resolve("old.example", "/").unwrap().version, "old");
-        assert!(table.resolve("new.example", "/").is_none());
+        assert_eq!(table.published("old.example").unwrap().version, "old");
+        assert!(table.published("new.example").is_none());
         assert!(!table.is_pending("app"));
     }
 
     #[test]
     fn duplicate_host_refusal_preserves_the_complete_previous_table() {
-        let table = LocalRouteTable::new();
+        let table = RoutePublication::new();
         table
             .insert(target("one", "a"), &["one.example".into()])
             .unwrap();
@@ -419,11 +422,60 @@ mod tests {
             table.insert(target("two", "b"), &["ONE.example".into()]),
             Err(RouteError::DuplicateHost { .. })
         ));
-        assert_eq!(table.resolve("one.example", "/").unwrap().app, "one");
+        assert_eq!(table.published("one.example").unwrap().app, "one");
         table
             .insert(target("one", "c"), &["new.example".into()])
             .unwrap();
-        assert!(table.resolve("one.example", "/").is_none());
-        assert_eq!(table.resolve("new.example", "/").unwrap().version, "c");
+        assert!(table.published("one.example").is_none());
+        assert_eq!(table.published("new.example").unwrap().version, "c");
+    }
+
+    #[test]
+    fn a_late_decision_cannot_select_another_registration_of_the_same_version() {
+        let routes = RoutePublication::new();
+        let mut staged = vec![];
+        for version in ["one", "two", "one"] {
+            let candidate = target("a", version);
+            staged.push(candidate.registration);
+            routes
+                .stage(candidate.into(), &["a.test".into()], |_| {
+                    Ok::<_, RouteError>(())
+                })
+                .unwrap();
+        }
+        assert_eq!(
+            routes.finish("a", staged[0], || Ok::<_, ()>(()), |_| {}),
+            None
+        );
+        assert!(routes.is_pending("a"));
+        assert_eq!(
+            routes.finish("a", staged[2], || Ok::<_, ()>(()), |_| {}),
+            Some(Ok(()))
+        );
+        assert!(!routes.is_pending("a"));
+    }
+
+    #[test]
+    fn replacement_allows_dispatched_work_and_delivery_to_release_the_old_selection_independently()
+    {
+        use isoplane_providers::application_metadata_source::ApplicationMetadataSource;
+        let routes = RoutePublication::new();
+        let catalog = routes.catalog();
+        let key = RouteKey::authority("a.test");
+        let hosts = ["a.test".to_string()];
+        let lease = Arc::new(());
+        let old = PublishedRoute::registered(target("a", "old"), lease.clone());
+        routes
+            .publish(old, &hosts, || Ok::<_, RouteError>(()))
+            .unwrap();
+        let pending = catalog.resolve(&key).unwrap();
+        routes.insert(target("a", "new"), &hosts).unwrap();
+        let delivery = pending.retain();
+        assert_eq!(pending.version(), "old");
+        assert_eq!(catalog.resolve(&key).unwrap().version(), "new");
+        drop(pending);
+        assert_eq!(Arc::strong_count(&lease), 2);
+        drop(delivery);
+        assert_eq!(Arc::strong_count(&lease), 1);
     }
 }
