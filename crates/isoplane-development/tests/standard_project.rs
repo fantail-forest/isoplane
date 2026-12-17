@@ -253,6 +253,72 @@ async fn an_unchanged_interpreted_run_reuses_its_prepared_template() {
     assert_ne!(replaced, prepared);
 }
 
+#[tokio::test]
+async fn disposable_project_layers_can_be_rebuilt_or_bypassed_after_cache_failure() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = isoplane_fixtures::handler_project(directory.path());
+    let cli = isoplane_fixtures::managed_cli();
+    let mut first = start_dotnet(&app, &cli, "Debug", false, false, &[]);
+    first.stop();
+    let prepared = application_layers(&app);
+    assert_eq!(prepared.len(), 1);
+    let manifest = prepared[0].join("manifest.bin");
+    std::fs::write(&manifest, b"broken").unwrap();
+
+    let mut repaired = start_dotnet(&app, &cli, "Debug", false, true, &[]);
+    assert!(!repaired
+        .diagnostics()
+        .contains("reusing the prepared application"));
+    assert_eq!(
+        reqwest::get(&repaired.url)
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap(),
+        "Hello from Isoplane!"
+    );
+    repaired.stop();
+    let restored = std::fs::read(&manifest).unwrap();
+    assert_ne!(restored, b"broken");
+
+    // Simulate a cache that cannot be opened for either reading or
+    // publication, including on hosts running these tests as root.
+    let root = prepared[0].parent().unwrap().parent().unwrap();
+    let lock = root.join(".storage.lock");
+    std::fs::remove_file(&lock).unwrap();
+    std::fs::create_dir(&lock).unwrap();
+    let mut uncached = start_dotnet(&app, &cli, "Debug", false, true, &[]);
+    let diagnostics = uncached.diagnostics();
+    assert!(
+        !diagnostics.contains("reusing the prepared application"),
+        "{diagnostics}"
+    );
+    assert!(
+        diagnostics.contains("development layer will not be reused"),
+        "{diagnostics}"
+    );
+    assert_eq!(
+        reqwest::get(&uncached.url)
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap(),
+        "Hello from Isoplane!"
+    );
+    uncached.stop();
+    assert!(lock.is_dir());
+    assert_eq!(std::fs::read(&manifest).unwrap(), restored);
+
+    std::fs::remove_dir(lock).unwrap();
+    let mut next = start_dotnet(&app, &cli, "Debug", false, true, &[]);
+    assert!(next
+        .diagnostics()
+        .contains("reusing the prepared application"));
+    next.stop();
+}
+
 /// The application layers published under the project: directories named by an identity that
 /// hold a prepared manifest.
 fn application_layers(project: &std::path::Path) -> Vec<std::path::PathBuf> {

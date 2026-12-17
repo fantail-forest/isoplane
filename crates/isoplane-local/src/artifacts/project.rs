@@ -12,34 +12,74 @@ use isoplane_sandbox::wasm_sandbox::{
     },
     TemplateImage,
 };
-use std::{fs::File, io, path::PathBuf, sync::Arc};
+use std::{
+    fs::File,
+    io,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+/// Linux restores a freshly captured image through temporary mappings.
+/// Keep that storage available even if the reusable layer cannot be leased.
+pub(super) enum ProjectStorage {
+    Cached(StorageLease),
+    Temporary(tempfile::TempDir),
+}
+
+impl ProjectStorage {
+    pub(super) fn directory(&self) -> &Path {
+        match self {
+            Self::Cached(lease) => lease.directory(),
+            Self::Temporary(dir) => dir.path(),
+        }
+    }
+
+    fn reusable(&self) -> bool {
+        matches!(self, Self::Cached(_))
+    }
+}
 
 pub(super) struct ProjectLayers {
-    lease: Arc<StorageLease>,
+    lease: Arc<ProjectStorage>,
     directory: PathBuf,
     identity: PreparedIdentity,
 }
 
 impl ProjectLayers {
-    pub(super) fn reserve(root: &std::path::Path) -> Result<Arc<StorageLease>, ArtifactError> {
+    pub(super) fn reserve(root: &std::path::Path) -> Result<Arc<ProjectStorage>, ArtifactError> {
         if !root.is_absolute() || root.parent().is_none() {
             return Err(ArtifactError::Denied);
         }
-        let storage = Retention::new(root.to_owned(), PROJECT_CACHE_BYTES)
-            .map_err(|_| ArtifactError::Storage)?;
+        use isoplane_runtime_build::compilation_cache::retention::Error;
         let key = StorageKey(blake3::derive_key(
             "isoplane local application layers v1",
             &[],
         ));
-        Ok(Arc::new(
-            storage.lease(key).map_err(|_| ArtifactError::Storage)?,
-        ))
+        let lease =
+            Retention::new(root.to_owned(), PROJECT_CACHE_BYTES).and_then(|cache| cache.lease(key));
+        match lease {
+            Ok(lease) => Ok(Arc::new(ProjectStorage::Cached(lease))),
+            Err(Error::Unowned(_)) => Err(ArtifactError::Denied),
+            Err(Error::Io { source, .. }) => {
+                tracing::warn!(%source,"development layer will not be reused");
+                let mut builder = tempfile::Builder::new();
+                builder.prefix("isoplane-project-");
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    builder.permissions(std::fs::Permissions::from_mode(0o700));
+                }
+                Ok(Arc::new(ProjectStorage::Temporary(
+                    builder.tempdir().map_err(storage)?,
+                )))
+            }
+        }
     }
 
     /// # Safety
     /// The lease belongs to the private project cache of the invoking
     /// user. No project input can supply a native payload.
-    pub(super) unsafe fn new(lease: Arc<StorageLease>, identity: PreparedIdentity) -> Self {
+    pub(super) unsafe fn new(lease: Arc<ProjectStorage>, identity: PreparedIdentity) -> Self {
         let directory = lease.directory().join(hex::encode(identity_key(&identity)));
         Self {
             lease,
@@ -101,6 +141,27 @@ impl ProjectLayers {
         &self,
         plan: &ApplicationPlan,
     ) -> Result<Option<(TemplateImage, [u8; 32])>, ArtifactError> {
+        if !self.lease.reusable() {
+            return Ok(None);
+        }
+        match self.reuse(plan) {
+            Err(
+                error @ (ArtifactError::Storage
+                | ArtifactError::Missing
+                | ArtifactError::Unavailable
+                | ArtifactError::Corrupt),
+            ) => {
+                tracing::warn!(%error,"development layer will not be reused");
+                Ok(None)
+            }
+            result => result,
+        }
+    }
+
+    fn reuse(
+        &self,
+        plan: &ApplicationPlan,
+    ) -> Result<Option<(TemplateImage, [u8; 32])>, ArtifactError> {
         let lock = self.current()?;
         fs4::FileExt::lock_shared(&lock).map_err(storage)?;
         if let Some(mut template) = self.decode(plan)? {
@@ -138,6 +199,9 @@ impl ProjectLayers {
     /// The in-memory capture is already verified. Failure to persist a
     /// private cache entry costs reuse only.
     pub(super) fn keep(&self, product: PreparedTemplate) {
+        if !self.lease.reusable() {
+            return;
+        }
         let save = || -> Result<(), ArtifactError> {
             let lock = self.current()?;
             match fs4::FileExt::try_lock(&lock) {
@@ -187,5 +251,50 @@ impl ProjectLayers {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disposable_storage_releases_its_scratch_and_never_writes_over_the_blocker() {
+        let root = tempfile::tempdir().unwrap();
+        let blocker = root.path().join(".storage.lock");
+        std::fs::create_dir(&blocker).unwrap();
+        let lease = ProjectLayers::reserve(root.path()).unwrap();
+        assert!(!lease.reusable());
+        let scratch = lease.directory().to_owned();
+        assert!(!scratch.starts_with(root.path()));
+        assert!(scratch.is_dir());
+        drop(lease);
+        assert!(!scratch.exists());
+        assert!(blocker.is_dir());
+        std::fs::remove_dir(&blocker).unwrap();
+        assert!(ProjectLayers::reserve(root.path()).unwrap().reusable());
+    }
+
+    #[test]
+    fn an_invalid_cache_root_never_selects_the_fallback() {
+        assert!(matches!(
+            ProjectLayers::reserve(Path::new("relative")),
+            Err(ArtifactError::Denied)
+        ));
+        let root = tempfile::tempdir().unwrap();
+        let filesystem = root.path().ancestors().last().unwrap();
+        assert!(matches!(
+            ProjectLayers::reserve(filesystem),
+            Err(ArtifactError::Denied)
+        ));
+        #[cfg(unix)]
+        {
+            let link = root.path().join("link");
+            std::os::unix::fs::symlink(root.path(), &link).unwrap();
+            assert!(matches!(
+                ProjectLayers::reserve(&link),
+                Err(ArtifactError::Denied)
+            ));
+        }
     }
 }
