@@ -117,7 +117,7 @@ impl InvocationCompletion {
                 };
                 let result = owner.result(status, vec![], vec![], completion, Some(reason.into()));
                 self.respond(slot, did, result);
-                self.finish_with_instance_work_handover(slot, entry, did, warm())
+                self.finish_request(slot, entry, did, warm())
             }
             Completion::Done => {
                 // Open response handles retain the active dispatch. A streaming
@@ -165,7 +165,7 @@ impl InvocationCompletion {
                     DispatchEnd::RetainedForStreaming => self.park_after_slice(slot, entry),
                     DispatchEnd::Disposed(d) => {
                         owner.disposed();
-                        self.finish_with_instance_work_handover(slot, entry, did, d)
+                        self.finish_request(slot, entry, did, d)
                     }
                     DispatchEnd::Parked => self.park_after_slice(slot, entry),
                 }
@@ -190,9 +190,7 @@ impl InvocationCompletion {
                     owner.result(503, vec![], msg.clone().into_bytes(), completion, Some(msg));
                 self.respond(slot, did, result);
                 match decide(completion, false) {
-                    DispatchEnd::Disposed(d) => {
-                        self.finish_with_instance_work_handover(slot, entry, did, d)
-                    }
+                    DispatchEnd::Disposed(d) => self.finish_request(slot, entry, did, d),
                     DispatchEnd::Parked | DispatchEnd::RetainedForStreaming => {
                         self.park_after_slice(slot, entry)
                     }

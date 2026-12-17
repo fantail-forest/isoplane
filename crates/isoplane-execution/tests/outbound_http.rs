@@ -342,7 +342,7 @@ async fn a_pending_fetch_survives_handover_and_request_state_cleanup() {
         assert_eq!(
             rig.runtime
                 .futures
-                .hand_to_instance(rig.ctx.platform.instance, 1),
+                .finish_retaining(rig.ctx.platform.instance, 1),
             1
         );
         assert!(!rig

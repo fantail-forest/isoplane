@@ -5,6 +5,7 @@ use std::time::Duration;
 use parking_lot::Mutex;
 use tokio::time::Instant;
 
+use crate::execution_engine::operations::{RetainedOperations, RetainedWork};
 use crate::execution_engine::state::scope::ReadySignal;
 use isoplane_contracts::identity::InstanceId;
 
@@ -240,6 +241,17 @@ impl BackgroundWork {
             credit.eligible_since = None;
         }
         credit.consumed_ns = credit.consumed_ns.saturating_add(ns as u64);
+    }
+
+    /// Authorize only a batch addressed to this live instance.
+    pub(in crate::execution_engine) fn retain(
+        &self,
+        work: RetainedWork,
+    ) -> Result<RetainedOperations, RetainedWork> {
+        if self.credit.lock().retired {
+            return Err(work);
+        }
+        work.accept(self.instance)
     }
 
     pub(crate) fn retire(&self) {

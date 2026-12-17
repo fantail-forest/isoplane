@@ -1,6 +1,6 @@
 use crate::execution_engine::*;
 
-/// A dispatch whose books [`InvocationCompletion::end_dispatch_books`] closed.
+/// A dispatch whose books [`InvocationCompletion::detach`] closed.
 pub(in crate::execution_engine) struct EndedDispatch {
     /// The dispatch, when it was still active.
     dispatch: Option<InFlight>,
@@ -54,7 +54,7 @@ impl InvocationCompletion {
     ) {
         for dispatch in self.instances.active_dispatch_ids(slot.id) {
             self.fail_dispatch(slot, dispatch, reason, status, code);
-            self.end_dispatch_books(slot, dispatch);
+            self.detach(slot, dispatch, None);
         }
         self.evict_instance(slot);
     }
@@ -92,10 +92,11 @@ impl InvocationCompletion {
 
     /// Ends one dispatch's books without releasing the instance: its
     /// response transport, completion event, host state and futures.
-    pub(in crate::execution_engine) fn end_dispatch_books(
+    pub(in crate::execution_engine) fn detach(
         &self,
         slot: &Arc<ResidentInstance>,
         did: u64,
+        keep: Option<operations::RetainedOperations>,
     ) -> EndedDispatch {
         let _settlement = slot
             .ctx
@@ -116,7 +117,7 @@ impl InvocationCompletion {
             }
             if did != crate::execution_engine::operations::INSTANCE_WORK {
                 r.completion.donate_to(&slot.ctx.background);
-                abandoned_guest_work = self.operations.end_dispatch(slot.id, did);
+                abandoned_guest_work = self.operations.finish(slot.id, did, keep).abandoned;
             }
             #[cfg(any(test, feature = "test-util"))]
             {
@@ -150,12 +151,23 @@ impl InvocationCompletion {
         did: u64,
         d: crate::execution_engine::completion::disposition::Disposition,
     ) -> BoundaryAction {
+        self.release(slot, entry, did, d, None)
+    }
+
+    pub(super) fn release(
+        self: &Arc<Self>,
+        slot: &Arc<ResidentInstance>,
+        entry: &Arc<Registration>,
+        did: u64,
+        d: super::disposition::Disposition,
+        keep: Option<operations::RetainedOperations>,
+    ) -> BoundaryAction {
         let shared = self.instances.placement(entry);
         let EndedDispatch {
             dispatch: _ended,
             remaining,
             abandoned_guest_work,
-        } = self.end_dispatch_books(slot, did);
+        } = self.detach(slot, did, keep);
         let d = if abandoned_guest_work || (remaining == 0 && slot.is_retiring()) {
             evict()
         } else {
@@ -188,7 +200,7 @@ impl InvocationCompletion {
                     503,
                     "instance_discarded",
                 );
-                self.end_dispatch_books(slot, dispatch);
+                self.detach(slot, dispatch, None);
             }
         }
 

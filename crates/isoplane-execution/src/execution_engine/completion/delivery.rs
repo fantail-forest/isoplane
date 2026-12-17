@@ -3,29 +3,28 @@ use crate::execution_engine::*;
 impl InvocationCompletion {
     /// Ends the dispatch and, when retaining its instance, hands remaining
     /// futures to the separately budgeted instance work.
-    pub(in crate::execution_engine) fn finish_with_instance_work_handover(
+    pub(in crate::execution_engine) fn finish_request(
         self: &Arc<Self>,
         slot: &Arc<ResidentInstance>,
         entry: &Arc<Registration>,
         did: u64,
         d: crate::execution_engine::completion::disposition::Disposition,
     ) -> BoundaryAction {
-        if d.is_warm() {
-            self.end_request_body(slot, did);
-            self.operations.hand_to_instance(slot.id, did);
+        if !d.is_warm() {
+            return self.finish_and_release(slot, entry, did, d);
         }
-        self.finish_and_release(slot, entry, did, d)
-    }
-
-    /// The response is complete, so the request is over: a read of its body
-    /// still pending can never be answered with data, and is failed so the
-    /// code waiting on it can finish.
-    fn end_request_body(&self, slot: &ResidentInstance, did: u64) {
-        for read in self
-            .operations
-            .pending_of_dispatch(slot.id, did, "req_body_read")
-        {
-            self.cancel_operation(read);
+        if let Some(request) = slot.ctx.dispatch(did) {
+            request.scope.streams.close_upload();
+        }
+        let work = self.operations.survivors(slot.id, did);
+        // With no work to transfer, the instance still goes through
+        // ordinary release, including any refused transition.
+        if work.is_empty() {
+            return self.finish_and_release(slot, entry, did, d);
+        }
+        match slot.ctx.background.retain(work) {
+            Ok(keep) => self.release(slot, entry, did, d, Some(keep)),
+            Err(_) => self.finish_and_release(slot, entry, did, evict()),
         }
     }
 
@@ -123,7 +122,7 @@ impl InvocationCompletion {
         drop(dispatch);
         match completion {
             Some(Completion::Done | Completion::Cancelled | Completion::Failed) => {
-                Some(self.finish_with_instance_work_handover(slot, entry, did, warm()))
+                Some(self.finish_request(slot, entry, did, warm()))
             }
             Some(Completion::Parked) | None => {
                 self.arm_grace(slot, did);

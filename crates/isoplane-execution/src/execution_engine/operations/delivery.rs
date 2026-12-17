@@ -204,7 +204,7 @@ mod tests {
         let ticket = table.next(first.id, Selection::Foreground).unwrap();
         assert!(matches!(table.take(&other, &ticket), OperationRead::Stale));
         assert!(table.has_runnable(first.id));
-        assert_eq!(table.hand_to_instance(first.id, 1), 1);
+        assert_eq!(table.finish_retaining(first.id, 1), 1);
         assert!(matches!(table.take(&permit, &ticket), OperationRead::Stale));
         let retained = table.next(first.id, Selection::Background).unwrap();
         let OperationRead::Ready(ready) = table.take(&permit, &retained) else {

@@ -67,11 +67,11 @@ impl InvocationCompletion {
                 503,
                 "instance_discarded",
             );
-            self.end_dispatch_books(slot, dispatch);
+            self.detach(slot, dispatch, None);
         }
         for &(dispatch, _) in expired {
             self.fail_grace_expired(slot, dispatch);
-            self.end_dispatch_books(slot, dispatch);
+            self.detach(slot, dispatch, None);
         }
         self.fail_grace_expired(slot, *last);
         slot.discard();

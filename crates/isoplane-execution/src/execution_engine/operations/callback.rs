@@ -302,7 +302,7 @@ mod tests {
         };
         let port = table.bind(scope, 2, signals.clone()).unwrap();
         let ticket = port.reserve(Task, "connect").unwrap();
-        assert_eq!(table.hand_to_instance(instance, 2), 1);
+        assert_eq!(table.finish_retaining(instance, 2), 1);
         assert_eq!(port.reserve(Task, "second"), Err(OperationError::Cancelled));
         assert_eq!(port.complete(ticket, result()), Accepted);
         assert!(table.take_ready(instance).is_none());

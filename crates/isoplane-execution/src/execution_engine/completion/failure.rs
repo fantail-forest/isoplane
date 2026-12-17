@@ -98,7 +98,7 @@ impl InvocationCompletion {
                 stream.settlement()
             })
         });
-        self.operations.end_dispatch(id, did);
+        self.operations.finish(id, did, None);
         self.instances.remove_active(id, did);
         // The panic may have left the instance's host state inconsistent, so
         // the dispatches still on it fail with it.
@@ -151,7 +151,7 @@ impl InvocationCompletion {
             state.request_cancellation();
         }
         slot.ctx.end_dispatch(dispatch);
-        self.operations.end_dispatch(slot.id, dispatch);
+        self.operations.finish(slot.id, dispatch, None);
         if let Some(sender) = active.responder {
             owner.answer(&sender, owner.failure_result(status, code));
         }
@@ -240,7 +240,7 @@ impl InvocationCompletion {
                     if let Some(slot) = &slot {
                         slot.ctx.end_dispatch(dispatch.dispatch_id);
                     }
-                    self.operations.end_dispatch(id, dispatch.dispatch_id);
+                    self.operations.finish(id, dispatch.dispatch_id, None);
                     if let Some(sender) = dispatch.responder {
                         owner.answer(&sender, owner.failure_result(503, "cell_stopped"));
                     }

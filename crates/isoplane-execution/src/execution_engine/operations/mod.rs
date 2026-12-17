@@ -16,7 +16,9 @@ use isoplane_sandbox::wasm_sandbox::api::{
 };
 mod callback;
 mod delivery;
+mod retention;
 pub(super) use delivery::{OperationRead, Selection};
+pub(super) use retention::{RetainedOperations, RetainedWork};
 /// The owner whose retained or pending future limit refused allocation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PendingCapScope {
@@ -663,43 +665,6 @@ impl PendingOperations {
         })
     }
 
-    /// Makes `dispatch`'s futures the instance's, pending or undelivered, and
-    /// returns how many moved. Moving them does not touch their reactor work.
-    pub fn hand_to_instance(&self, owner: InstanceId, dispatch: u64) -> usize {
-        let Some(arc) = self.existing(owner) else {
-            return 0;
-        };
-        let mut o = arc.inner.lock();
-        o.generations
-            .retain(|owner, _| callback::destination(*owner) != dispatch);
-        let ids: Vec<u64> = o.pending.iter().chain(o.ready.iter()).copied().collect();
-        let mut moved = 0;
-        for id in ids {
-            let pending = o.pending.contains(&id);
-            let handed = self
-                .entries
-                .update_sync(&id, |_, e| {
-                    let wanted = e.dispatch == dispatch && !e.is_control();
-                    if wanted {
-                        e.dispatch = INSTANCE_WORK;
-                    }
-                    wanted
-                })
-                .unwrap_or(false);
-            if !handed {
-                continue;
-            }
-            moved += 1;
-            if pending {
-                if let Some(count) = o.per_dispatch.get_mut(&dispatch) {
-                    *count = count.saturating_sub(1);
-                }
-                *o.per_dispatch.entry(INSTANCE_WORK).or_insert(0) += 1;
-            }
-        }
-        moved
-    }
-
     /// The owner's pending futures that `import` created.
     #[cfg(feature = "rust-guests")]
     pub fn pending_for_import(&self, owner: InstanceId, import: &str) -> usize {
@@ -734,6 +699,7 @@ impl PendingOperations {
     }
 
     /// `dispatch`'s pending futures that `import` created.
+    #[cfg(any(test, feature = "test-util"))]
     pub fn pending_of_dispatch(&self, owner: InstanceId, dispatch: u64, import: &str) -> Vec<u64> {
         let Some(arc) = self.existing(owner) else {
             return Vec::new();
@@ -761,43 +727,6 @@ impl PendingOperations {
     pub(crate) fn is_pending(&self, owner: InstanceId, id: OperationId) -> bool {
         self.existing(owner)
             .is_some_and(|owned| owned.inner.lock().pending.contains(&id.0))
-    }
-
-    /// Releases all dispatch-owned futures, whether
-    /// still pending or completed and undelivered; a result left in `ready`
-    /// would be served to the next dispatch on this instance as a wake for a
-    /// future it never issued.
-    /// Returns whether guest work was abandoned, excluding implicit
-    /// cancellation bookkeeping and re-armable wakes.
-    pub fn end_dispatch(&self, owner: InstanceId, dispatch: u64) -> bool {
-        let Some(arc) = self.existing(owner) else {
-            return false;
-        };
-        let mut o = arc.inner.lock();
-        o.generations
-            .retain(|owner, _| callback::destination(*owner) != dispatch);
-        o.per_dispatch.remove(&dispatch);
-        let undelivered: Vec<u64> = o.pending.iter().chain(o.ready.iter()).copied().collect();
-        let doomed: Vec<u64> = undelivered
-            .into_iter()
-            .filter(|id| {
-                self.entries
-                    .read_sync(id, |_, e| e.dispatch == dispatch)
-                    .unwrap_or(false)
-            })
-            .collect();
-        let mut abandoned_guest_work = false;
-        for id in doomed {
-            if let Some((_, mut entry)) = self.entries.remove_sync(&id) {
-                abandoned_guest_work |= entry.is_guest_work();
-                o.removed(&entry);
-                entry.cancel_task();
-            }
-            o.pending.remove(&id);
-            o.ready.retain(|r| *r != id);
-        }
-        arc.space_available.notify_waiters();
-        abandoned_guest_work
     }
 
     /// An instance going idle: its futures are released, unless some are the
@@ -1184,9 +1113,10 @@ mod tests {
             Err(err),
             "control completions do not free guest operation capacity"
         );
-        assert_eq!(t.hand_to_instance(i, 7), limit as usize);
         assert_eq!(t.take_ready(i).expect("continuation").future, continuation);
         assert_eq!(t.take_ready(i).expect("cancellation").future, cancellation);
+        assert_eq!(t.finish_retaining(i, 7), limit as usize);
+        assert!(!t.has_ready(i));
         assert!(
             t.alloc(i, 8, "clock_deadline_in", limit).is_ok(),
             "another dispatch on the same instance has its own cap"
@@ -1258,7 +1188,7 @@ mod tests {
         let owner = InstanceId(1);
         let left = t.alloc(owner, 1, "clock_deadline_in", 8).expect("alloc");
         let own = t.alloc(owner, 2, "clock_deadline_in", 8).expect("alloc");
-        assert_eq!(t.hand_to_instance(owner, 1), 1);
+        assert_eq!(t.finish_retaining(owner, 1), 1);
         assert_eq!(
             (
                 t.pending_of_dispatch(owner, 1, "clock_deadline_in"),
@@ -1310,7 +1240,7 @@ mod tests {
         t.alloc_rearmable(owner, 1, "poll_call", 8).expect("alloc");
         t.alloc_cancellation(owner, 1);
         assert_eq!(
-            t.hand_to_instance(owner, 1),
+            t.finish_retaining(owner, 1),
             2,
             "all work moves; cancellation stays with the request"
         );
@@ -1335,7 +1265,7 @@ mod tests {
         );
 
         let kept = t.alloc(owner, 2, "clock_deadline_in", 8).expect("alloc");
-        t.hand_to_instance(owner, 2);
+        t.finish_retaining(owner, 2);
         t.release_idle(owner);
         assert_eq!(
             t.live_future_ids(),
@@ -1355,7 +1285,7 @@ mod tests {
         let big = t.alloc(i, 1, "clock_deadline_in", 64).expect("alloc");
         t.complete(small, ResultRecord::Ok(vec![0u8; 4]));
         t.complete(big, ResultRecord::Ok(vec![0u8; 4096]));
-        assert_eq!(t.hand_to_instance(i, 1), 2);
+        assert_eq!(t.finish_retaining(i, 1), 2);
         assert!(
             t.alloc(i, 2, "clock_deadline_in", 64).is_err(),
             "handover and completion keep their entry reservations"
