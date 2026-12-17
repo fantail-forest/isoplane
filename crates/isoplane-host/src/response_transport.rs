@@ -5,20 +5,15 @@ use std::sync::{Arc, OnceLock};
 use async_trait::async_trait;
 use isoplane_contracts::guest::invocation::ResponseHead;
 use isoplane_contracts::guest::result::FutureError;
-use isoplane_contracts::streams::{HttpBody, HttpResponseBody, Reply, ResponseDisposition};
+use isoplane_contracts::streams::{BodyReader, Disposition, Reply, ReplyReader};
 use parking_lot::Mutex;
 use tokio::sync::Notify;
 
-/// The status and headers a response started with.
-#[derive(Clone)]
-pub(crate) struct StartedHead {
-    pub(crate) status: u16,
-    pub(crate) headers: Vec<(String, String)>,
-}
+use isoplane_contracts::streams::{ReplyHead, StreamError};
 
 #[derive(Default)]
 struct State {
-    head: Option<StartedHead>,
+    head: Option<ReplyHead>,
     buffered_body: bytes::Bytes,
     chunks: VecDeque<Vec<u8>>,
     queued_bytes: usize,
@@ -32,7 +27,7 @@ struct State {
     closing: bool,
     write_turn: u64,
     cancelled: bool,
-    disposition: Option<ResponseDisposition>,
+    disposition: Option<Disposition>,
     settled: bool,
     failure: Option<String>,
     initial_write: Option<tokio::task::AbortHandle>,
@@ -86,7 +81,7 @@ impl ResponseTransport {
             && (state.cancelled || state.failure.is_some() || state.disposition.is_some())
     }
 
-    pub(crate) fn no_body_head(&self) -> Option<StartedHead> {
+    pub(crate) fn no_body_head(&self) -> Option<ReplyHead> {
         let state = self.state.lock();
         state.disposition.and_then(|_| state.head.clone())
     }
@@ -104,7 +99,7 @@ impl ResponseTransport {
         self.readable.notify_waiters();
     }
 
-    fn request_disposition(&self, disposition: ResponseDisposition) {
+    fn request_disposition(&self, disposition: Disposition) {
         let mut state = self.state.lock();
         let notify_owner = !state.settled;
         state.disposition = Some(disposition);
@@ -123,7 +118,7 @@ impl ResponseTransport {
         }
     }
 
-    async fn await_settlement(&self) -> anyhow::Result<()> {
+    async fn await_settlement(&self) -> Result<(), StreamError> {
         loop {
             let changed = self.readable.notified();
             tokio::pin!(changed);
@@ -132,9 +127,11 @@ impl ResponseTransport {
                 let state = self.state.lock();
                 if state.settled {
                     if let Some(error) = &state.failure {
-                        anyhow::bail!("{error}");
+                        return Err(StreamError::Failed(error.clone()));
                     }
-                    anyhow::ensure!(!state.cancelled, "response requester cancelled");
+                    if state.cancelled {
+                        return Err(StreamError::Cancelled);
+                    }
                     return Ok(());
                 }
             }
@@ -148,7 +145,7 @@ impl ResponseTransport {
 
     pub(crate) fn start(&self, head: &ResponseHead) -> Result<(), FutureError> {
         self.publish(
-            StartedHead {
+            ReplyHead {
                 status: head.status,
                 headers: head.headers.clone(),
             },
@@ -164,7 +161,7 @@ impl ResponseTransport {
         body: bytes::Bytes,
     ) -> Result<(), FutureError> {
         self.publish(
-            StartedHead { status, headers },
+            ReplyHead { status, headers },
             Some(body.len() as u64),
             Some(body),
         )
@@ -172,7 +169,7 @@ impl ResponseTransport {
 
     fn publish(
         &self,
-        head: StartedHead,
+        head: ReplyHead,
         remaining: Option<u64>,
         body: Option<bytes::Bytes>,
     ) -> Result<(), FutureError> {
@@ -265,7 +262,7 @@ impl ResponseTransport {
         }
     }
 
-    pub(crate) async fn exchange(self: &Arc<Self>) -> anyhow::Result<Reply> {
+    pub(crate) async fn exchange(self: &Arc<Self>) -> Result<Reply, StreamError> {
         let reader = StreamingBody {
             transport: self.clone(),
         };
@@ -275,20 +272,18 @@ impl ResponseTransport {
             changed.as_mut().enable();
             {
                 let state = self.state.lock();
-                if let Some(StartedHead { status, headers }) = &state.head {
+                if let Some(head) = &state.head {
                     return Ok(Reply {
-                        status: *status,
-                        headers: headers.clone(),
+                        head: head.clone(),
                         body: Box::new(reader),
                     });
                 }
                 if let Some(error) = &state.failure {
-                    anyhow::bail!("{error}");
+                    return Err(StreamError::Failed(error.clone()));
                 }
-                anyhow::ensure!(
-                    !state.cancelled,
-                    "request cancelled before response headers"
-                );
+                if state.cancelled {
+                    return Err(StreamError::Cancelled);
+                }
             }
             changed.await;
         }
@@ -434,12 +429,12 @@ struct StreamingBody {
     transport: Arc<ResponseTransport>,
 }
 #[async_trait]
-impl HttpBody for StreamingBody {
+impl BodyReader for StreamingBody {
     fn remaining_bytes(&self) -> Option<u64> {
         self.transport.state.lock().remaining_bytes
     }
 
-    async fn read(&mut self) -> anyhow::Result<Option<Vec<u8>>> {
+    async fn read(&mut self) -> Result<Option<Vec<u8>>, isoplane_contracts::streams::StreamError> {
         loop {
             let changed = self.transport.readable.notified();
             tokio::pin!(changed);
@@ -464,9 +459,11 @@ impl HttpBody for StreamingBody {
                     return Ok(Some(bytes));
                 }
                 if let Some(error) = &state.failure {
-                    anyhow::bail!("{error}");
+                    return Err(StreamError::Failed(error.clone()));
                 }
-                anyhow::ensure!(!state.cancelled, "response cancelled");
+                if state.cancelled {
+                    return Err(StreamError::Cancelled);
+                }
                 if state.finished {
                     state.read_to_end = true;
                     return Ok(None);
@@ -477,8 +474,11 @@ impl HttpBody for StreamingBody {
     }
 }
 #[async_trait]
-impl HttpResponseBody for StreamingBody {
-    async fn finish(self: Box<Self>, disposition: ResponseDisposition) -> anyhow::Result<()> {
+impl ReplyReader for StreamingBody {
+    async fn finish(
+        self: Box<Self>,
+        disposition: Disposition,
+    ) -> Result<(), isoplane_contracts::streams::StreamError> {
         self.transport.request_disposition(disposition);
         self.transport.await_settlement().await
     }
@@ -580,7 +580,7 @@ mod tests {
             futures::poll!(&mut write).is_pending(),
             "the original body must be blocked by queue capacity"
         );
-        let mut finish = Box::pin(response.body.finish(ResponseDisposition::NoBody));
+        let mut finish = Box::pin(response.body.finish(Disposition::NoBody));
         assert!(
             futures::poll!(&mut finish).is_pending(),
             "framing must wait for the host's terminal boundary"
@@ -626,7 +626,7 @@ mod tests {
             observed.fetch_add(1, Ordering::Relaxed);
         }));
         let response = stream.exchange().await.expect("response headers");
-        let mut finish = Box::pin(response.body.finish(ResponseDisposition::NoBody));
+        let mut finish = Box::pin(response.body.finish(Disposition::NoBody));
         assert!(
             futures::poll!(&mut finish).is_pending(),
             "the terminal acknowledgement must still be outstanding"
@@ -648,7 +648,7 @@ mod tests {
     async fn a_trap_before_no_body_acknowledgement_remains_a_failure() {
         let stream = stream(1);
         let response = stream.exchange().await.expect("response headers");
-        let mut finish = Box::pin(response.body.finish(ResponseDisposition::NoBody));
+        let mut finish = Box::pin(response.body.finish(Disposition::NoBody));
         assert!(
             futures::poll!(&mut finish).is_pending(),
             "the guest slice must still be pending"
@@ -683,7 +683,7 @@ mod tests {
         drop(stream.clone().settlement());
         response
             .body
-            .finish(ResponseDisposition::NoBody)
+            .finish(Disposition::NoBody)
             .await
             .expect("already settled response");
         drop(write);
@@ -711,7 +711,7 @@ mod tests {
         let response = stream.exchange().await.expect("response headers");
         stream.fail("earlier trap".into());
         drop(stream.clone().settlement());
-        let mut finish = Box::pin(response.body.finish(ResponseDisposition::NoBody));
+        let mut finish = Box::pin(response.body.finish(Disposition::NoBody));
         assert!(
             matches!(futures::poll!(&mut finish), std::task::Poll::Ready(Err(_))),
             "framing after a terminal failure must receive that outcome immediately"

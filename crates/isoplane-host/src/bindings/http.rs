@@ -379,8 +379,10 @@ mod tests {
     async fn upload_bytes_and_response_write_completions_follow_the_resource_owner() {
         struct Upload(Option<Vec<u8>>);
         #[async_trait::async_trait]
-        impl isoplane_contracts::streams::HttpBody for Upload {
-            async fn read(&mut self) -> anyhow::Result<Option<Vec<u8>>> {
+        impl isoplane_contracts::streams::BodyReader for Upload {
+            async fn read(
+                &mut self,
+            ) -> Result<Option<Vec<u8>>, isoplane_contracts::streams::StreamError> {
                 Ok(self.0.take())
             }
         }

@@ -16,7 +16,13 @@ async fn http_request_resolves_to_a_version_and_reaches_the_cell() {
         AdmissionLimits::default(),
     )
     .await;
-    let r = get(rig.addr, "quotes.isoplane.dev", "/api/quote", &[]).await;
+    let r = get(
+        rig.addr,
+        "quotes.isoplane.dev",
+        "/api/quote?x=1&&x=+%26&no&y=z=t",
+        &[],
+    )
+    .await;
 
     assert_eq!(r.status, 200, "a routed request is served");
     assert!(r.header("x-isoplane-version").is_none());
@@ -24,7 +30,12 @@ async fn http_request_resolves_to_a_version_and_reaches_the_cell() {
     assert_eq!(r.json()["app"], "quotes", "the cell saw the routed app");
     assert_eq!(r.json()["version"], "v1", "the cell saw the routed version");
     assert_eq!(r.json()["tenant"], "acme", "the cell saw the tenant");
-    assert_eq!(r.json()["path"], "/api/quote", "the cell saw the path");
+    assert_eq!(r.json()["path"], "/api/quote");
+    assert_eq!(r.json()["uri"], "/api/quote?x=1&&x=+%26&no&y=z=t");
+    assert_eq!(
+        r.json()["query"],
+        serde_json::json!([["x", "1"], ["x", "+%26"], ["no", ""], ["y", "z=t"]])
+    );
     assert_eq!(
         rig.cell.http_dispatches(),
         1,

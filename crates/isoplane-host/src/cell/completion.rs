@@ -47,6 +47,7 @@ pub(super) struct Usage {
 }
 
 struct Receipt {
+    invocation: InvocationId,
     _registration: Arc<dyn Send + Sync>,
     cancel: Cancellation,
     deadline: MatchDeadline,
@@ -157,18 +158,19 @@ impl DispatchCompletion {
 
     pub(super) fn observe(
         &self,
+        invocation: InvocationId,
         cancel: Cancellation,
         deadline: MatchDeadline,
         terminal: tokio::sync::oneshot::Sender<Outcome>,
         registration: Arc<dyn Send + Sync>,
-    ) -> InvocationId {
+    ) {
         self.state.lock().receipt = Some(Receipt {
+            invocation,
             _registration: registration,
             cancel,
             deadline,
             terminal,
         });
-        InvocationId(self.token.0)
     }
 
     pub(super) fn pre_entry_refusal(&self) -> Option<Refusal> {
@@ -508,7 +510,7 @@ impl DispatchCompletion {
         ));
         if let Some(receipt) = receipt {
             let outcome = Outcome {
-                invocation: InvocationId(self.token.0),
+                invocation: receipt.invocation,
                 instance: instance_id,
                 reason,
                 occupied_ns: (!usage.incomplete && !usage.in_slice).then_some(usage.occupancy_ns),

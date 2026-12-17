@@ -61,12 +61,12 @@ impl ResponseDelivery {
         self.metrics.note_tier(target.tier());
         let delivery = Delivery::new(exchange.flush, admission.delivery);
         let pin = target.retain();
-        let work = Invocation {
-            dispatch_permit: Box::new(admission.dispatch),
-            request: exchange.head,
-            body: exchange.upload,
-            can_have_body: exchange.can_have_body,
-        };
+        let work = Invocation::http(
+            exchange.id,
+            exchange.head,
+            exchange.upload,
+            Box::new(admission.dispatch),
+        );
         let waiting = exchange.cancel.clone().drop_guard();
         let result = self
             .router

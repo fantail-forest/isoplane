@@ -97,8 +97,8 @@ impl Drop for UnreadUpload {
     }
 }
 #[async_trait::async_trait]
-impl isoplane_contracts::streams::HttpBody for UnreadUpload {
-    async fn read(&mut self) -> anyhow::Result<Option<Vec<u8>>> {
+impl isoplane_contracts::streams::BodyReader for UnreadUpload {
+    async fn read(&mut self) -> Result<Option<Vec<u8>>, isoplane_contracts::streams::StreamError> {
         panic!("an early response must not drain unread upload content")
     }
 }
@@ -163,18 +163,22 @@ async fn an_early_response_releases_the_unread_upload_at_dispatch_settlement() {
         )
         .unwrap()
         .pin(Arc::new(())),
-        Invocation {
-            dispatch_permit: Box::new(()),
-            request: HttpRequest {
+        Invocation::http(
+            isoplane_contracts::identity::InvocationId::issue().unwrap(),
+            (HttpRequest {
                 method: "POST".into(),
                 url: "http://upload.test/".into(),
                 path: "/".into(),
                 query: vec![],
                 headers: vec![],
+            })
+            .into(),
+            isoplane_contracts::streams::Upload {
+                possible: true,
+                reader: Box::new(UnreadUpload(Some(dropped))),
             },
-            body: Box::new(UnreadUpload(Some(dropped))),
-            can_have_body: true,
-        },
+            Box::new(()),
+        ),
         Default::default(),
         Default::default(),
     )
@@ -185,7 +189,7 @@ async fn an_early_response_releases_the_unread_upload_at_dispatch_settlement() {
     .expect("reply stream")
     .expect("early response headers");
     assert_eq!(
-        response.status, 204,
+        response.head.status, 204,
         "the guest can respond without consuming the upload"
     );
     assert!(
@@ -218,8 +222,8 @@ async fn an_early_response_releases_the_unread_upload_at_dispatch_settlement() {
 
 struct UploadChunks(std::collections::VecDeque<Vec<u8>>);
 #[async_trait::async_trait]
-impl isoplane_contracts::streams::HttpBody for UploadChunks {
-    async fn read(&mut self) -> anyhow::Result<Option<Vec<u8>>> {
+impl isoplane_contracts::streams::BodyReader for UploadChunks {
+    async fn read(&mut self) -> Result<Option<Vec<u8>>, isoplane_contracts::streams::StreamError> {
         Ok(self.0.pop_front())
     }
 }
@@ -245,18 +249,22 @@ async fn a_metadata_only_guest_distinguishes_unknown_length_empty_uploads_from_b
             )
             .unwrap()
             .pin(Arc::new(())),
-            Invocation {
-                dispatch_permit: Box::new(()),
-                request: HttpRequest {
+            Invocation::http(
+                isoplane_contracts::identity::InvocationId::issue().unwrap(),
+                (HttpRequest {
                     method: "POST".into(),
                     url: "http://upload.test/".into(),
                     path: "/".into(),
                     query: vec![],
                     headers: vec![],
+                })
+                .into(),
+                isoplane_contracts::streams::Upload {
+                    possible: can_have_body,
+                    reader: Box::new(UploadChunks(Default::default())),
                 },
-                body: Box::new(UploadChunks(Default::default())),
-                can_have_body,
-            },
+                Box::new(()),
+            ),
             Default::default(),
             Default::default(),
         )
@@ -267,7 +275,7 @@ async fn a_metadata_only_guest_distinguishes_unknown_length_empty_uploads_from_b
         .expect("reply stream")
         .expect("a guest that only asks about framing must be answered");
         assert_eq!(
-            response.status, 204,
+            response.head.status, 204,
             "the guest must distinguish empty unknown-length content from a bodyless request"
         );
         assert!(

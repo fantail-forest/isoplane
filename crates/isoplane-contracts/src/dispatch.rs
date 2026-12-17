@@ -1,7 +1,6 @@
-use crate::guest::invocation::HttpRequest;
 use crate::identity::{InvocationId, InvocationTarget};
 use crate::outcome::{Outcome, TerminalReason};
-use crate::streams::{HttpBody, Reply};
+use crate::streams::{HttpHead, Reply, StreamError, Upload};
 use async_trait::async_trait;
 use std::future::Future;
 use std::pin::Pin;
@@ -9,17 +8,34 @@ use std::time::Instant;
 use tokio::sync::oneshot;
 pub use tokio_util::sync::CancellationToken as Cancellation;
 
-/// Request metadata and an owned upload, kept outside the serialized guest record.
+/// Source-neutral work and its single execution permit.
 pub struct Invocation {
-    /// Admission owned by the dispatcher until guest execution settles, including cancellation.
-    pub dispatch_permit: Box<dyn Send + Sync>,
-    /// The request line and headers the guest receives in its dispatch record.
-    pub request: HttpRequest,
-    /// The request body, which the guest reads through `req_body_read`.
-    /// Dropping it releases the client transport.
-    pub body: Box<dyn HttpBody>,
-    /// Whether HTTP framing permits request content, including unknown-length uploads.
-    pub can_have_body: bool,
+    /// Stable through lookup, matching, guest entry and terminal accounting.
+    pub id: InvocationId,
+    /// Released by the execution owner at settlement or by refusal.
+    pub permit: Box<dyn Send + Sync>,
+    pub payload: Payload,
+}
+
+/// Each kind owns its own input. HTTP is currently the only ingress source.
+pub enum Payload {
+    Http { head: HttpHead, upload: Upload },
+}
+
+impl Invocation {
+    /// Transfer the HTTP input, never the client's response transport.
+    pub fn http(
+        id: InvocationId,
+        head: HttpHead,
+        upload: Upload,
+        permit: Box<dyn Send + Sync>,
+    ) -> Self {
+        Self {
+            id,
+            permit,
+            payload: Payload::Http { head, upload },
+        }
+    }
 }
 
 /// Latest permitted start, independent of execution and transport budgets.
@@ -72,13 +88,13 @@ pub trait InvocationDispatcher: Send + Sync + 'static {
     ) -> Result<Accepted, Refusal>;
 }
 
-type ReplyReader = Pin<Box<dyn Future<Output = anyhow::Result<Reply>> + Send>>;
+type ReplyFuture = Pin<Box<dyn Future<Output = Result<Reply, StreamError>> + Send>>;
 
 /// Admission receipt with independent response and terminal receivers.
 #[must_use = "dropping an unread receipt cancels delivery"]
 pub struct Accepted {
     id: InvocationId,
-    response: Option<ReplyReader>,
+    response: Option<ReplyFuture>,
     outcome: oneshot::Receiver<Outcome>,
 }
 
@@ -86,7 +102,7 @@ impl Accepted {
     /// Keep the sender with the execution owner through final accounting.
     pub fn new(
         id: InvocationId,
-        response: impl Future<Output = anyhow::Result<Reply>> + Send + 'static,
+        response: impl Future<Output = Result<Reply, StreamError>> + Send + 'static,
         outcome: oneshot::Receiver<Outcome>,
     ) -> Self {
         Self {
@@ -100,7 +116,7 @@ impl Accepted {
         self.id
     }
     /// Take the reply once. Dropping the reader before delivery cancels the request.
-    pub async fn reply(&mut self) -> anyhow::Result<Option<Reply>> {
+    pub async fn reply(&mut self) -> Result<Option<Reply>, StreamError> {
         match self.response.take() {
             Some(read) => read.await.map(Some),
             None => Ok(None),

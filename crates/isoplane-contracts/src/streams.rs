@@ -1,6 +1,74 @@
 use async_trait::async_trait;
 
-use anyhow::Result;
+/// Request metadata in transport order, before encoding a guest dispatch.
+#[derive(Debug, PartialEq, Eq)]
+pub struct HttpHead {
+    pub method: String,
+    /// URI including the original query.
+    pub uri: String,
+    /// Raw path, including any percent escapes.
+    pub path: String,
+    pub query: Vec<(String, String)>,
+    pub headers: Vec<(String, String)>,
+}
+
+impl From<HttpHead> for crate::guest::invocation::HttpRequest {
+    fn from(head: HttpHead) -> Self {
+        Self {
+            method: head.method,
+            url: head.uri,
+            path: head.path,
+            query: head.query,
+            headers: head.headers,
+        }
+    }
+}
+
+impl From<crate::guest::invocation::HttpRequest> for HttpHead {
+    fn from(request: crate::guest::invocation::HttpRequest) -> Self {
+        Self {
+            method: request.method,
+            uri: request.url,
+            path: request.path,
+            query: request.query,
+            headers: request.headers,
+        }
+    }
+}
+
+/// A possibility of payload is independent of its exact length. The reader
+/// belongs to this invocation and cannot be rewound for a second attempt.
+pub struct Upload {
+    pub possible: bool,
+    pub reader: Box<dyn BodyReader>,
+}
+
+impl Upload {
+    /// Preserve the framing signal even when no reader is required.
+    pub fn into_reader(self) -> Option<Box<dyn BodyReader>> {
+        if self.possible && self.reader.remaining_bytes() != Some(0) {
+            Some(self.reader)
+        } else {
+            None
+        }
+    }
+}
+
+/// A transport failure ends the stream. A failed reply after commitment can
+/// no longer be represented by changing its status.
+#[derive(Debug, thiserror::Error)]
+pub enum StreamError {
+    #[error("peer disconnected")]
+    Disconnected,
+    #[error("upload frame deadline elapsed")]
+    UploadTimeout,
+    #[error("stream cancelled")]
+    Cancelled,
+    #[error("stream I/O failed: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("{0}")]
+    Failed(String),
+}
 
 /// Default queued-response high-water mark in bytes, independent of total response size.
 pub const DEFAULT_RESPONSE_QUEUE_BYTES: usize = 256 * 1024;
@@ -8,39 +76,42 @@ pub const DEFAULT_RESPONSE_QUEUE_BYTES: usize = 256 * 1024;
 /// An owned HTTP body. Dropping it releases its transport; dropping an unfinished
 /// response also cancels its dispatch. A read error ends the body; `None` is EOF.
 #[async_trait]
-pub trait HttpBody: Send + 'static {
+pub trait BodyReader: Send + 'static {
     /// Exact remaining bytes when the body is already complete; otherwise unknown.
     fn remaining_bytes(&self) -> Option<u64> {
         None
     }
 
     /// Read the next body chunk, or successful EOF; an error terminates the body.
-    async fn read(&mut self) -> Result<Option<Vec<u8>>>;
+    async fn read(&mut self) -> Result<Option<Vec<u8>>, StreamError>;
 }
 
 /// Why HTTP framing ends a response without consuming its guest body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ResponseDisposition {
+pub enum Disposition {
     /// The request method or response status forbids a wire response body.
     NoBody,
 }
 
 /// A response body whose dispatch can be ended deliberately by HTTP framing.
 #[async_trait]
-pub trait HttpResponseBody: HttpBody {
+pub trait ReplyReader: BodyReader {
     /// End without consuming body bytes and await the dispatch's terminal boundary.
     /// Dropping this operation before acknowledgement still cancels the requester.
-    async fn finish(self: Box<Self>, disposition: ResponseDisposition) -> Result<()>;
+    async fn finish(self: Box<Self>, disposition: Disposition) -> Result<(), StreamError>;
 }
 
-/// Response metadata available before its body finishes.
-pub struct Reply {
-    /// Final HTTP response status.
+/// The guest's intended response before HTTP validation and framing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplyHead {
     pub status: u16,
-    /// Repeated application headers, validated by the proxy before transmission.
     pub headers: Vec<(String, String)>,
-    /// Owned response body and its cancellation lifetime.
-    pub body: Box<dyn HttpResponseBody>,
+}
+
+/// A one-shot response reader, retained independently of the terminal receiver.
+pub struct Reply {
+    pub head: ReplyHead,
+    pub body: Box<dyn ReplyReader>,
 }
 
 /// The address an egress check pinned for one outbound fetch.

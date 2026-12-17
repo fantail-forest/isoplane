@@ -11,7 +11,7 @@ use isoplane_contracts::dispatch::Invocation;
 use isoplane_contracts::dispatch::InvocationDispatcher;
 use isoplane_contracts::guest::invocation::{HttpRequest, ResponseHead};
 use isoplane_contracts::identity::CodeTier;
-use isoplane_contracts::streams::{Reply, ResponseDisposition};
+use isoplane_contracts::streams::{Disposition, Reply};
 use isoplane_engine::{EngineConfig, IsoplaneEngine};
 use isoplane_host::cell::{Cell, CellConfig};
 use isoplane_host::{EngineActivator, Revision};
@@ -20,8 +20,8 @@ use isoplane_host::{EngineActivator, Revision};
 struct NoUpload;
 
 #[async_trait::async_trait]
-impl isoplane_contracts::streams::HttpBody for NoUpload {
-    async fn read(&mut self) -> anyhow::Result<Option<Vec<u8>>> {
+impl isoplane_contracts::streams::BodyReader for NoUpload {
+    async fn read(&mut self) -> Result<Option<Vec<u8>>, isoplane_contracts::streams::StreamError> {
         Ok(None)
     }
 }
@@ -104,18 +104,22 @@ async fn response_program_with(
     let exchange = InvocationDispatcher::dispatch(
         cell.as_ref(),
         target,
-        Invocation {
-            dispatch_permit,
-            request: HttpRequest {
+        Invocation::http(
+            isoplane_contracts::identity::InvocationId::issue().unwrap(),
+            (HttpRequest {
                 method: "GET".into(),
                 url: "http://app.example/".into(),
                 path: "/".into(),
                 query: vec![],
                 headers: vec![],
+            })
+            .into(),
+            isoplane_contracts::streams::Upload {
+                possible: false,
+                reader: Box::new(NoUpload),
             },
-            body: Box::new(NoUpload),
-            can_have_body: false,
-        },
+            dispatch_permit,
+        ),
         Default::default(),
         Default::default(),
     )
@@ -216,7 +220,7 @@ async fn suppressing_a_response_body_keeps_leftover_work_running() {
         .await;
         response
             .body
-            .finish(ResponseDisposition::NoBody)
+            .finish(Disposition::NoBody)
             .await
             .expect("successful body suppression");
         let ids = cell.resident_ids();

@@ -354,12 +354,15 @@ async fn managed_request_failures_leave_other_requests_and_instance_state_intact
                     cell.local_target(&module, CodeTier::Fast)
                         .unwrap()
                         .pin(Arc::new(())),
-                    Invocation {
-                        dispatch_permit: Box::new(()),
-                        request: request(path),
-                        body: Box::new(EmptyUpload),
-                        can_have_body: false,
-                    },
+                    Invocation::http(
+                        isoplane_contracts::identity::InvocationId::issue().unwrap(),
+                        request(path).into(),
+                        isoplane_contracts::streams::Upload {
+                            possible: false,
+                            reader: Box::new(EmptyUpload),
+                        },
+                        Box::new(()),
+                    ),
                     Default::default(),
                     Default::default(),
                 )
@@ -369,7 +372,7 @@ async fn managed_request_failures_leave_other_requests_and_instance_state_intact
                 .await
                 .expect("reply stream")
                 .expect("a handler failure must produce an HTTP response");
-                assert_eq!(response.status, 500);
+                assert_eq!(response.head.status, 500);
                 assert_eq!(
                     response
                         .body
@@ -702,8 +705,8 @@ fn upload_cell() -> (Arc<Cell>, Revision) {
 /// An upload whose next bytes never arrive.
 struct StalledUpload;
 #[async_trait::async_trait]
-impl isoplane_contracts::streams::HttpBody for StalledUpload {
-    async fn read(&mut self) -> anyhow::Result<Option<Vec<u8>>> {
+impl isoplane_contracts::streams::BodyReader for StalledUpload {
+    async fn read(&mut self) -> Result<Option<Vec<u8>>, isoplane_contracts::streams::StreamError> {
         std::future::pending().await
     }
 }
@@ -711,8 +714,8 @@ impl isoplane_contracts::streams::HttpBody for StalledUpload {
 struct UploadChunk(Option<Vec<u8>>);
 
 #[async_trait::async_trait]
-impl isoplane_contracts::streams::HttpBody for UploadChunk {
-    async fn read(&mut self) -> anyhow::Result<Option<Vec<u8>>> {
+impl isoplane_contracts::streams::BodyReader for UploadChunk {
+    async fn read(&mut self) -> Result<Option<Vec<u8>>, isoplane_contracts::streams::StreamError> {
         Ok(self.0.take())
     }
 }
@@ -720,8 +723,8 @@ impl isoplane_contracts::streams::HttpBody for UploadChunk {
 /// An upload with no bytes.
 struct EmptyUpload;
 #[async_trait::async_trait]
-impl isoplane_contracts::streams::HttpBody for EmptyUpload {
-    async fn read(&mut self) -> anyhow::Result<Option<Vec<u8>>> {
+impl isoplane_contracts::streams::BodyReader for EmptyUpload {
+    async fn read(&mut self) -> Result<Option<Vec<u8>>, isoplane_contracts::streams::StreamError> {
         Ok(None)
     }
 }
@@ -729,8 +732,8 @@ impl isoplane_contracts::streams::HttpBody for EmptyUpload {
 struct AnnouncedStall(Option<tokio::sync::oneshot::Sender<()>>);
 
 #[async_trait::async_trait]
-impl isoplane_contracts::streams::HttpBody for AnnouncedStall {
-    async fn read(&mut self) -> anyhow::Result<Option<Vec<u8>>> {
+impl isoplane_contracts::streams::BodyReader for AnnouncedStall {
+    async fn read(&mut self) -> Result<Option<Vec<u8>>, isoplane_contracts::streams::StreamError> {
         if let Some(entered) = self.0.take() {
             entered
                 .send(())
@@ -784,7 +787,7 @@ async fn slow_uploads_leave_buffer_space_for_available_data_on_the_same_instance
 async fn upload(
     cell: &Arc<Cell>,
     path: &str,
-    body: Box<dyn isoplane_contracts::streams::HttpBody>,
+    body: Box<dyn isoplane_contracts::streams::BodyReader>,
 ) -> String {
     use isoplane_contracts::dispatch::Invocation;
     use isoplane_contracts::dispatch::InvocationDispatcher;
@@ -806,12 +809,15 @@ async fn upload(
     let mut response = InvocationDispatcher::dispatch(
         cell.as_ref(),
         target,
-        Invocation {
-            dispatch_permit: Box::new(()),
-            request,
-            body,
-            can_have_body: true,
-        },
+        Invocation::http(
+            isoplane_contracts::identity::InvocationId::issue().unwrap(),
+            request.into(),
+            isoplane_contracts::streams::Upload {
+                possible: true,
+                reader: body,
+            },
+            Box::new(()),
+        ),
         Default::default(),
         Default::default(),
     )
@@ -821,7 +827,7 @@ async fn upload(
     .await
     .expect("reply stream")
     .expect("the upload dispatch must answer");
-    assert_eq!(response.status, 200, "{path} must complete normally");
+    assert_eq!(response.head.status, 200, "{path} must complete normally");
     let mut text = Vec::new();
     while let Some(chunk) = response.body.read().await.expect("the response body") {
         text.extend(chunk);
@@ -849,8 +855,8 @@ async fn a_request_body_read_left_after_the_response_fails_instead_of_waiting_fo
 struct ObservedUploadDrop(Option<tokio::sync::oneshot::Sender<()>>);
 
 #[async_trait::async_trait]
-impl isoplane_contracts::streams::HttpBody for ObservedUploadDrop {
-    async fn read(&mut self) -> anyhow::Result<Option<Vec<u8>>> {
+impl isoplane_contracts::streams::BodyReader for ObservedUploadDrop {
+    async fn read(&mut self) -> Result<Option<Vec<u8>>, isoplane_contracts::streams::StreamError> {
         std::future::pending().await
     }
 }

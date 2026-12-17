@@ -41,8 +41,9 @@ impl<'a> InvocationAdmission<'a> {
         if owner.is_none() {
             return Err(Refusal::StaleTarget);
         }
-        let route = work.request.path.clone();
-        let record = engine.http_record(&revision, work.request);
+        let isoplane_contracts::dispatch::Payload::Http { head, upload } = work.payload;
+        let route = head.path.clone();
+        let record = engine.http_record(&revision, head.into());
         let completion = engine
             .completion_owner(&revision, &record)
             .map_err(|_| Refusal::StaleTarget)?;
@@ -53,23 +54,21 @@ impl<'a> InvocationAdmission<'a> {
             return Err(Refusal::StaleTarget);
         }
         let (terminal, result) = oneshot::channel();
-        let id = completion.observe(cancel.clone(), deadline, terminal, target.retain());
+        let id = work.id;
+        completion.observe(id, cancel.clone(), deadline, terminal, target.retain());
         let dispatch_id = record.dispatch_id;
         let transport =
             crate::response_transport::ResponseTransport::new(engine.cfg.response_queue_bytes);
-        let body = if work.can_have_body && work.body.remaining_bytes() != Some(0) {
-            Some(work.body)
-        } else {
-            None
-        };
-        let upload = crate::bindings::request_body::RequestBodyScope::new(body, work.can_have_body);
+        let possible = upload.possible;
+        let upload =
+            crate::bindings::request_body::RequestBodyScope::new(upload.into_reader(), possible);
         let (answer, receiver) = oneshot::channel();
         let job = dispatch_job(
             &revision,
             Target::Handler { route },
             record,
             Some(DispatchResources::Http(HttpDispatch {
-                dispatch_permit: work.dispatch_permit,
+                dispatch_permit: work.permit,
                 response: transport.clone(),
                 upload: Some(upload),
             })),

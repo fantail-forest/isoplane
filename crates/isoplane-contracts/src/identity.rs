@@ -122,7 +122,25 @@ pub enum CodeTier {
 
 /// A single submission, unique across engines in this process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct InvocationId(pub u64);
+pub struct InvocationId(u64);
+
+impl InvocationId {
+    /// Allocate the attempt at its source, before looking up a destination.
+    pub fn issue() -> Option<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+            value.checked_add(1)
+        })
+        .ok()
+        .map(Self)
+    }
+}
+
+impl fmt::Display for InvocationId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
 
 /// Values can be correlated without interpreting their representation.
 pub trait OpaqueId: Eq + std::hash::Hash + Clone {}

@@ -6,7 +6,7 @@ use http_body_util::{BodyExt, Full, StreamBody};
 use hyper::body::{Body as HttpBodyTrait, Frame, SizeHint};
 use hyper::header::{HeaderName, HeaderValue, CONTENT_LENGTH};
 use hyper::{Method, Response, StatusCode};
-use isoplane_contracts::streams::{HttpResponseBody, Reply, ResponseDisposition};
+use isoplane_contracts::streams::{Disposition, Reply, ReplyReader};
 
 use super::headers::strip_connection_headers;
 use super::Body;
@@ -29,7 +29,7 @@ pub(crate) fn full(body: Vec<u8>) -> Body {
         .boxed_unsync()
 }
 
-pub(crate) fn streaming(body: Box<dyn HttpResponseBody>) -> Body {
+pub(crate) fn streaming(body: Box<dyn ReplyReader>) -> Body {
     let remaining_bytes = body.remaining_bytes();
     let stream = futures::stream::unfold(Some(body), |body| async move {
         let mut body = body?;
@@ -102,14 +102,14 @@ impl<G: Unpin> HttpBodyTrait for GuardedBody<G> {
 }
 
 pub(crate) async fn guest_stream_response(method: &Method, reply: Reply) -> Response<Body> {
-    let response = match guest_head(reply.status, &reply.headers) {
+    let response = match guest_head(reply.head.status, &reply.head.headers) {
         Ok(response) => response,
         Err(()) => return host_response(StatusCode::BAD_GATEWAY, &[]),
     };
     if permits_body(method, response.status()) {
         return response.map(|()| streaming(reply.body));
     }
-    match reply.body.finish(ResponseDisposition::NoBody).await {
+    match reply.body.finish(Disposition::NoBody).await {
         Ok(()) => response.map(|()| full(vec![])),
         Err(error) => {
             tracing::warn!(%error, "bodyless guest response did not complete successfully");
@@ -170,8 +170,10 @@ mod tests {
         guest_stream_response(
             method,
             Reply {
-                status,
-                headers: headers.to_vec(),
+                head: isoplane_contracts::streams::ReplyHead {
+                    status,
+                    headers: headers.to_vec(),
+                },
                 body: Box::new(CompleteBody(Some(body))),
             },
         )
@@ -182,19 +184,24 @@ mod tests {
     struct CompleteBody(Option<Vec<u8>>);
 
     #[async_trait::async_trait]
-    impl isoplane_contracts::streams::HttpBody for CompleteBody {
+    impl isoplane_contracts::streams::BodyReader for CompleteBody {
         fn remaining_bytes(&self) -> Option<u64> {
             Some(self.0.as_ref().map_or(0, |body| body.len() as u64))
         }
 
-        async fn read(&mut self) -> anyhow::Result<Option<Vec<u8>>> {
+        async fn read(
+            &mut self,
+        ) -> Result<Option<Vec<u8>>, isoplane_contracts::streams::StreamError> {
             Ok(self.0.take().filter(|body| !body.is_empty()))
         }
     }
 
     #[async_trait::async_trait]
-    impl HttpResponseBody for CompleteBody {
-        async fn finish(self: Box<Self>, _: ResponseDisposition) -> anyhow::Result<()> {
+    impl ReplyReader for CompleteBody {
+        async fn finish(
+            self: Box<Self>,
+            _: Disposition,
+        ) -> Result<(), isoplane_contracts::streams::StreamError> {
             Ok(())
         }
     }
@@ -204,33 +211,39 @@ mod tests {
     #[tokio::test]
     async fn successful_connect_framing_waits_for_its_body_owner_without_reading() {
         struct AwaitEnd {
-            requested: tokio::sync::oneshot::Sender<ResponseDisposition>,
+            requested: tokio::sync::oneshot::Sender<Disposition>,
             acknowledged: tokio::sync::oneshot::Receiver<()>,
         }
         #[async_trait::async_trait]
-        impl isoplane_contracts::streams::HttpBody for AwaitEnd {
-            async fn read(&mut self) -> anyhow::Result<Option<Vec<u8>>> {
+        impl isoplane_contracts::streams::BodyReader for AwaitEnd {
+            async fn read(
+                &mut self,
+            ) -> Result<Option<Vec<u8>>, isoplane_contracts::streams::StreamError> {
                 panic!("CONNECT framing must not consume a forbidden response body");
             }
         }
         #[async_trait::async_trait]
-        impl HttpResponseBody for AwaitEnd {
+        impl ReplyReader for AwaitEnd {
             async fn finish(
                 self: Box<Self>,
-                disposition: ResponseDisposition,
-            ) -> anyhow::Result<()> {
+                disposition: Disposition,
+            ) -> Result<(), isoplane_contracts::streams::StreamError> {
                 self.requested
                     .send(disposition)
                     .expect("observe the proxy's typed framing disposition");
-                self.acknowledged.await?;
+                self.acknowledged
+                    .await
+                    .map_err(|_| isoplane_contracts::streams::StreamError::Disconnected)?;
                 Ok(())
             }
         }
         let (requested, mut request) = tokio::sync::oneshot::channel();
         let (acknowledge, acknowledged) = tokio::sync::oneshot::channel();
         let reply = Reply {
-            status: 200,
-            headers: vec![],
+            head: isoplane_contracts::streams::ReplyHead {
+                status: 200,
+                headers: vec![],
+            },
             body: Box::new(AwaitEnd {
                 requested,
                 acknowledged,
@@ -243,7 +256,7 @@ mod tests {
         );
         assert_eq!(
             request.try_recv().expect("framing request"),
-            ResponseDisposition::NoBody,
+            Disposition::NoBody,
             "successful CONNECT must select deliberate no-body disposition"
         );
         acknowledge.send(()).expect("release terminal cleanup");

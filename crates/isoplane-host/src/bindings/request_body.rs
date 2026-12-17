@@ -3,11 +3,11 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use isoplane_contracts::guest::result::FutureError;
-use isoplane_contracts::streams::HttpBody;
+use isoplane_contracts::streams::BodyReader;
 use parking_lot::Mutex;
 
 struct Reader {
-    body: Box<dyn HttpBody>,
+    body: Box<dyn BodyReader>,
     remaining: Vec<u8>,
     offset: usize,
 }
@@ -56,7 +56,7 @@ pub(crate) struct RequestBodyScope {
 }
 
 impl RequestBodyScope {
-    pub(crate) fn new(body: Option<Box<dyn HttpBody>>, can_have_body: bool) -> Arc<Self> {
+    pub(crate) fn new(body: Option<Box<dyn BodyReader>>, can_have_body: bool) -> Arc<Self> {
         Arc::new(Self {
             can_have_body,
             state: Mutex::new(Some(Open {
@@ -200,8 +200,10 @@ mod tests {
 
     struct Chunks(VecDeque<Vec<u8>>);
     #[async_trait::async_trait]
-    impl HttpBody for Chunks {
-        async fn read(&mut self) -> anyhow::Result<Option<Vec<u8>>> {
+    impl BodyReader for Chunks {
+        async fn read(
+            &mut self,
+        ) -> Result<Option<Vec<u8>>, isoplane_contracts::streams::StreamError> {
             Ok(self.0.pop_front())
         }
     }
@@ -274,8 +276,10 @@ mod tests {
         }
     }
     #[async_trait::async_trait]
-    impl HttpBody for Gated {
-        async fn read(&mut self) -> anyhow::Result<Option<Vec<u8>>> {
+    impl BodyReader for Gated {
+        async fn read(
+            &mut self,
+        ) -> Result<Option<Vec<u8>>, isoplane_contracts::streams::StreamError> {
             self.gate.notified().await;
             Ok(Some(b"late".to_vec()))
         }
@@ -357,8 +361,10 @@ mod tests {
         }
     }
     #[async_trait::async_trait]
-    impl HttpBody for BrokenUpload {
-        async fn read(&mut self) -> anyhow::Result<Option<Vec<u8>>> {
+    impl BodyReader for BrokenUpload {
+        async fn read(
+            &mut self,
+        ) -> Result<Option<Vec<u8>>, isoplane_contracts::streams::StreamError> {
             Err(std::io::Error::from(std::io::ErrorKind::ConnectionReset).into())
         }
     }

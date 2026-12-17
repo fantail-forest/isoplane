@@ -823,7 +823,7 @@ impl Cell {
             .unwrap_or(false);
         if unanswered {
             let result = match head {
-                Some(crate::response_transport::StartedHead { status, headers }) => {
+                Some(isoplane_contracts::streams::ReplyHead { status, headers }) => {
                     owner.result(slot.id, status, headers, vec![], Completion::Done, None)
                 }
                 None => {

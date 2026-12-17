@@ -2,13 +2,13 @@ use super::*;
 use crate::cell::pool::cell_tests::{app, cell, http};
 use crate::fakes::{cell_config, FakeBehaviour};
 use isoplane_contracts::identity::CodeTier;
-use isoplane_contracts::streams::HttpBody;
+use isoplane_contracts::streams::BodyReader;
 
 struct Empty;
 
 #[async_trait::async_trait]
-impl HttpBody for Empty {
-    async fn read(&mut self) -> anyhow::Result<Option<Vec<u8>>> {
+impl BodyReader for Empty {
+    async fn read(&mut self) -> Result<Option<Vec<u8>>, isoplane_contracts::streams::StreamError> {
         panic!("a bodyless invocation cannot read an upload")
     }
 }
@@ -17,12 +17,15 @@ fn work(permit: impl Send + Sync + 'static) -> Invocation {
     let DispatchKind::Http(request) = http(1).kind else {
         panic!("HTTP fixture")
     };
-    Invocation {
-        dispatch_permit: Box::new(permit),
-        request,
-        body: Box::new(Empty),
-        can_have_body: false,
-    }
+    Invocation::http(
+        isoplane_contracts::identity::InvocationId::issue().unwrap(),
+        request.into(),
+        isoplane_contracts::streams::Upload {
+            possible: false,
+            reader: Box::new(Empty),
+        },
+        Box::new(permit),
+    )
 }
 
 fn target(engine: &Cell, name: &str) -> InvocationTarget {
@@ -56,10 +59,12 @@ async fn displacing_a_waiter_accepts_the_newcomer_and_settles_only_the_displaced
     .await
     .unwrap();
     let (permit, mut released) = oneshot::channel::<()>();
+    let work_to_displace = work(permit);
+    let attempt = work_to_displace.id;
     let displaced = InvocationDispatcher::dispatch(
         engine.as_ref(),
         target(&engine, "first"),
-        work(permit),
+        work_to_displace,
         MatchDeadline::None,
         Cancellation::new(),
     )
@@ -94,6 +99,7 @@ async fn displacing_a_waiter_accepts_the_newcomer_and_settles_only_the_displaced
     )
     .await
     .unwrap();
+    assert_eq!(displaced.id(), attempt);
     let id = displaced.id();
     assert!(matches!(
         released.try_recv(),

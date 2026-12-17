@@ -144,7 +144,16 @@ impl HTTPServer {
             .route_generation
             .store(self.delivery.router.generation(), Relaxed);
 
-        let exchange = self.listener.receive(req);
+        let Some(id) = isoplane_contracts::identity::InvocationId::issue() else {
+            trace.span().record("refusal", "attempts_exhausted");
+            return Ok(trace
+                .response(host_response(StatusCode::SERVICE_UNAVAILABLE, &[]))
+                .map(BodyExt::boxed_unsync));
+        };
+        trace
+            .span()
+            .record("invocation", tracing::field::display(id));
+        let exchange = self.listener.receive(id, req);
         let resp = self
             .delivery
             .deliver(exchange)

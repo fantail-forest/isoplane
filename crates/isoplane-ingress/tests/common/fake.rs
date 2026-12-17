@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use isoplane_contracts::dispatch::Invocation;
 use isoplane_contracts::dispatch::InvocationDispatcher;
 use isoplane_contracts::identity::{CodeTier, InvocationTarget};
-use isoplane_contracts::streams::{HttpBody, HttpResponseBody, Reply, ResponseDisposition};
+use isoplane_contracts::streams::{BodyReader, Disposition, Reply, ReplyReader};
 
 pub struct FakeDispatcher {
     http_dispatches: AtomicU64,
@@ -34,7 +34,7 @@ impl InvocationDispatcher for FakeDispatcher {
     async fn dispatch(
         &self,
         target: InvocationTarget,
-        mut upload: Invocation,
+        work: Invocation,
         deadline: isoplane_contracts::dispatch::MatchDeadline,
         cancel: isoplane_contracts::dispatch::Cancellation,
     ) -> Result<isoplane_contracts::dispatch::Accepted, isoplane_contracts::dispatch::Refusal> {
@@ -44,10 +44,13 @@ impl InvocationDispatcher for FakeDispatcher {
         if deadline.expired() {
             return Err(isoplane_contracts::dispatch::Refusal::Expired);
         }
-        let req = upload.request;
+        let isoplane_contracts::dispatch::Payload::Http {
+            head: req,
+            mut upload,
+        } = work.payload;
         let mut uploaded = Vec::new();
         while let Some(chunk) = upload
-            .body
+            .reader
             .read()
             .await
             .map_err(|_| isoplane_contracts::dispatch::Refusal::Cancelled)?
@@ -62,24 +65,28 @@ impl InvocationDispatcher for FakeDispatcher {
             "tier": match target.tier() { CodeTier::Fast => "fast", CodeTier::Optimized => "optimized" },
             "method": req.method,
             "path": req.path,
+            "query":req.query,
+            "uri":req.uri,
             "headers": req.headers,
             "body": uploaded,
         });
-        Ok(accepted(complete(
-            200,
-            vec![
-                ("content-type".into(), "application/json".into()),
-                ("x-isoplane-version".into(), target.version().to_owned()),
-            ],
-            body.to_string().into_bytes(),
-        )))
+        Ok(accepted(
+            work.id,
+            complete(
+                200,
+                vec![
+                    ("content-type".into(), "application/json".into()),
+                    ("x-isoplane-version".into(), target.version().to_owned()),
+                ],
+                body.to_string().into_bytes(),
+            ),
+        ))
     }
 }
 
 fn complete(status: u16, headers: Vec<(String, String)>, body: Vec<u8>) -> Reply {
     Reply {
-        status,
-        headers,
+        head: isoplane_contracts::streams::ReplyHead { status, headers },
         body: Box::new(CompleteBody(Some(body))),
     }
 }
@@ -88,31 +95,35 @@ fn complete(status: u16, headers: Vec<(String, String)>, body: Vec<u8>) -> Reply
 struct CompleteBody(Option<Vec<u8>>);
 
 #[async_trait]
-impl HttpBody for CompleteBody {
+impl BodyReader for CompleteBody {
     fn remaining_bytes(&self) -> Option<u64> {
         Some(self.0.as_ref().map_or(0, |body| body.len() as u64))
     }
 
-    async fn read(&mut self) -> anyhow::Result<Option<Vec<u8>>> {
+    async fn read(&mut self) -> Result<Option<Vec<u8>>, isoplane_contracts::streams::StreamError> {
         Ok(self.0.take().filter(|body| !body.is_empty()))
     }
 }
 
 #[async_trait]
-impl HttpResponseBody for CompleteBody {
-    async fn finish(self: Box<Self>, _: ResponseDisposition) -> anyhow::Result<()> {
+impl ReplyReader for CompleteBody {
+    async fn finish(
+        self: Box<Self>,
+        _: Disposition,
+    ) -> Result<(), isoplane_contracts::streams::StreamError> {
         Ok(())
     }
 }
 
-pub fn accepted(reply: Reply) -> isoplane_contracts::dispatch::Accepted {
+pub fn accepted(
+    invocation: isoplane_contracts::identity::InvocationId,
+    reply: Reply,
+) -> isoplane_contracts::dispatch::Accepted {
     use isoplane_contracts::{
         dispatch::Accepted,
-        identity::InvocationId,
         outcome::{Outcome, TerminalReason},
     };
     let (tx, rx) = tokio::sync::oneshot::channel();
-    let invocation = InvocationId(1);
     tx.send(Outcome {
         invocation,
         reason: TerminalReason::Success,

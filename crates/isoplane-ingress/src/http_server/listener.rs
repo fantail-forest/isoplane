@@ -4,8 +4,9 @@ use http_body_util::BodyExt;
 use hyper::body::{Body as HyperBody, Incoming};
 use hyper::{Method, Request};
 use isoplane_contracts::dispatch::Cancellation;
-use isoplane_contracts::guest::invocation::HttpRequest;
-use isoplane_contracts::streams::HttpBody;
+use isoplane_contracts::identity::InvocationId;
+use isoplane_contracts::streams::BodyReader;
+use isoplane_contracts::streams::{HttpHead, StreamError, Upload};
 use isoplane_providers::application_metadata_source::RouteKey;
 
 /// Owns transport lifetime and translates only the head on receipt. Hyper
@@ -19,15 +20,15 @@ pub(super) struct RequestListener {
 pub(super) struct Exchange {
     pub(super) selector: RouteKey,
     pub(super) method: Method,
-    pub(super) head: HttpRequest,
-    pub(super) upload: Box<dyn HttpBody>,
-    pub(super) can_have_body: bool,
+    pub(super) id: InvocationId,
+    pub(super) head: HttpHead,
+    pub(super) upload: Upload,
     pub(super) flush: Option<PendingFlush>,
     pub(super) cancel: Cancellation,
 }
 
 impl RequestListener {
-    pub(super) fn receive(&self, req: Request<Incoming>) -> Exchange {
+    pub(super) fn receive(&self, id: InvocationId, req: Request<Incoming>) -> Exchange {
         let host = match req.headers().get(hyper::header::HOST) {
             Some(header) => header.to_str().ok(),
             None => req.uri().host(),
@@ -36,9 +37,9 @@ impl RequestListener {
         let (mut parts, body) = req.into_parts();
         let can_have_body = !body.is_end_stream();
         strip_connection_headers(&mut parts.headers);
-        let head = HttpRequest {
+        let head = HttpHead {
             method: parts.method.to_string(),
-            url: parts.uri.to_string(),
+            uri: parts.uri.to_string(),
             path: parts.uri.path().to_string(),
             query: parts.uri.query().map(parse_query).unwrap_or_default(),
             headers: parts
@@ -54,14 +55,17 @@ impl RequestListener {
         };
 
         Exchange {
+            id,
             selector,
             method: parts.method,
             head,
-            upload: Box::new(UploadBody {
-                body,
-                deadline: parts.extensions.remove(),
-            }),
-            can_have_body,
+            upload: Upload {
+                possible: can_have_body,
+                reader: Box::new(UploadBody {
+                    body,
+                    deadline: parts.extensions.remove(),
+                }),
+            },
             flush: parts.extensions.remove(),
             cancel: self.shutdown.child_token(),
         }
@@ -78,9 +82,13 @@ fn parse_query(q: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-#[derive(Debug, thiserror::Error)]
-#[error("request body read failed: {0}")]
-struct UploadReadError(hyper::Error);
+fn classify(error: hyper::Error) -> StreamError {
+    if error.is_closed() || error.is_incomplete_message() || error.is_canceled() {
+        StreamError::Disconnected
+    } else {
+        StreamError::Io(std::io::Error::other(error))
+    }
+}
 
 struct UploadBody {
     body: Incoming,
@@ -88,12 +96,12 @@ struct UploadBody {
 }
 
 #[async_trait::async_trait]
-impl HttpBody for UploadBody {
+impl BodyReader for UploadBody {
     fn remaining_bytes(&self) -> Option<u64> {
         self.body.size_hint().exact()
     }
 
-    async fn read(&mut self) -> anyhow::Result<Option<Vec<u8>>> {
+    async fn read(&mut self) -> Result<Option<Vec<u8>>, isoplane_contracts::streams::StreamError> {
         loop {
             let frame = self.body.frame();
             let next = if let Some(deadline) = &self.deadline {
@@ -101,12 +109,13 @@ impl HttpBody for UploadBody {
                     .await
                     .inspect_err(|_| {
                         deadline.expired.cancel();
-                    })?
+                    })
+                    .map_err(|_| StreamError::UploadTimeout)?
             } else {
                 frame.await
             };
             let Some(frame) = next else { return Ok(None) };
-            let frame = frame.map_err(UploadReadError)?;
+            let frame = frame.map_err(classify)?;
             if let Ok(bytes) = frame.into_data() {
                 if !bytes.is_empty() {
                     return Ok(Some(bytes.to_vec()));
