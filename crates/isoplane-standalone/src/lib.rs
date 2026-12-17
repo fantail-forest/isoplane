@@ -19,7 +19,6 @@ pub use runtime_assembly::serve;
 pub use runtime_assembly::testing;
 pub mod observation;
 pub mod package;
-pub use isoplane_local::trust;
 
 pub use configuration::CommandInputs;
 

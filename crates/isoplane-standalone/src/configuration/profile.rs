@@ -1,29 +1,9 @@
-/// The read-only files every guest sees, at pre-initialisation and at
-/// dispatch alike: today the trust bundle alone.
-fn platform_files(
-    trust: &crate::trust::GuestTrustStore,
-) -> Result<
-    isoplane_sandbox::wasm_sandbox::GuestFileSystem,
-    isoplane_sandbox::wasm_sandbox::FileSystemError,
-> {
-    isoplane_sandbox::wasm_sandbox::GuestFileSystem::new(vec![
-        isoplane_sandbox::wasm_sandbox::GuestFile {
-            path: crate::trust::GUEST_PATH.to_string(),
-            bytes: trust.pem().into(),
-            modified_ns: trust.modified_ns(),
-        },
-    ])
-}
-
-/// Derive a sandbox profile from the validated budgets and trust material.
+/// The loader owns both certificate verification and guest-visible file metadata.
 pub(super) fn sandbox(
     cfg: &crate::configuration::CommandInputs,
-    trust: &crate::trust::GuestTrustStore,
-) -> Result<
-    isoplane_sandbox::wasm_sandbox::SandboxProfile,
-    isoplane_sandbox::wasm_sandbox::FileSystemError,
-> {
-    Ok(isoplane_sandbox::wasm_sandbox::SandboxProfile {
+    trust: &isoplane_local::trust::GuestTrust,
+) -> isoplane_sandbox::wasm_sandbox::SandboxProfile {
+    isoplane_sandbox::wasm_sandbox::SandboxProfile {
         perf_jitdump: cfg.engine.perf_jitdump,
         max_instances: cfg.engine.max_instances,
         total_tables: cfg.engine.total_tables,
@@ -36,9 +16,9 @@ pub(super) fn sandbox(
         max_tables_per_module: cfg.engine.max_tables_per_module,
         compiler_stack_bytes: cfg.engine.compiler_stack_bytes,
         max_wasm_stack_bytes: cfg.engine.max_wasm_stack_bytes,
-        platform_files: platform_files(trust)?,
+        platform_files: trust.files(),
         ..isoplane_sandbox::wasm_sandbox::SandboxProfile::default()
-    })
+    }
 }
 
 pub(crate) fn initialization_network(

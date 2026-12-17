@@ -43,5 +43,6 @@ toml.workspace = true
 isoplane-test-support.workspace = true
 
 [features]
+development = []
 rust-guests = ["isoplane-sandbox/rust-guests", "isoplane-contracts/rust-guests"]
 test-util = []

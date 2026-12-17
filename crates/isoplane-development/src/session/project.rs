@@ -213,7 +213,11 @@ impl Package {
         let runtime = RuntimeVersion::SharedRuntime {
             sdk_version: package.runtime.sdk_version,
         };
-        let platform = GuestFileSystem::new(vec![trust_file(options.machine_roots.as_deref())?])?;
+        use isoplane_local::trust::{GuestTrustStore, TrustInputs};
+        let platform = GuestTrustStore::load(TrustInputs::Development {
+            machine_roots: options.machine_roots,
+        })?
+        .files();
         let settings = GuestSettings::from_json(&serde_json::to_vec(&options.configuration)?)?;
         let settings = SettingsSnapshot::freeze(&owner, revision, settings, vec![])?;
         let cache = developer_cache(&options.runtime_cache_directory, &options.runtime_library)?
@@ -303,27 +307,4 @@ impl Package {
         );
         Ok(RevisionSource::Application { reader, lease })
     }
-}
-
-/// The trusted roots a guest reads: the machine's exported roots joined to the
-/// shipped ones, or the shipped ones alone.
-pub(crate) fn trust_file(
-    machine_roots: Option<&std::path::Path>,
-) -> anyhow::Result<isoplane_sandbox::wasm_sandbox::GuestFile> {
-    let trust = match machine_roots {
-        Some(path) => {
-            let machine = std::fs::read(path).with_context(|| {
-                format!("reading the machine's trusted roots {}", path.display())
-            })?;
-            isoplane_local::trust::GuestTrustStore::local_development(&machine)?
-        }
-        None => isoplane_local::trust::GuestTrustStore::load(
-            &isoplane_local::trust::TrustConfig::default(),
-        )?,
-    };
-    Ok(isoplane_sandbox::wasm_sandbox::GuestFile {
-        path: isoplane_local::trust::GUEST_PATH.into(),
-        bytes: trust.pem().into(),
-        modified_ns: trust.modified_ns(),
-    })
 }

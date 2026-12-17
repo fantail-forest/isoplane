@@ -7,8 +7,6 @@ mod project;
 use crate::session_events::{self, Events, SessionEvent};
 use activation::ActiveRevision;
 use changes::{Action, Change, Changes};
-#[cfg(feature = "local-debug")]
-pub(crate) use project::trust_file;
 use project::{Build, PreparedRevision, Project};
 
 use anyhow::Context;

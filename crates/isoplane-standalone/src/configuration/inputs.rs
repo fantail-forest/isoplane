@@ -71,7 +71,7 @@ pub struct CommandInputs {
     /// The public TLS root bundle guests read at
     /// `/etc/ssl/certs/ca-certificates.crt`.
     #[serde(default)]
-    pub trust: crate::trust::TrustConfig,
+    pub trust: TrustPolicy,
     /// Installed runtime location and bounded local initialization policy.
     /// Required, including `runtimes`, when applications are configured.
     #[serde(default)]
@@ -340,6 +340,31 @@ impl PreparationPolicy {
             occupancy_ms: self.initialization_occupancy_ms,
             wall_ms: self.initialization_wall_ms,
             log_bytes: self.initialization_log_bytes,
+        }
+    }
+}
+
+/// The `[trust]` section of `isoplaned.toml`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrustPolicy {
+    /// A PEM bundle served instead of the one shipped with the build.
+    /// `sha256` is required with it. A manifest written by
+    /// `trust/ingest-bundle.sh` beside it, named `<stem>.manifest.json`,
+    /// supplies the time guests see on the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle: Option<std::path::PathBuf>,
+    /// Hex SHA-256 the operator bundle must hash to. Ignored for the
+    /// shipped bundle, whose manifest carries its hash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+}
+
+impl TrustPolicy {
+    pub(super) fn inputs(&self) -> isoplane_local::trust::TrustInputs {
+        isoplane_local::trust::TrustInputs::Standalone {
+            bundle: self.bundle.clone(),
+            sha256: self.sha256.clone(),
         }
     }
 }

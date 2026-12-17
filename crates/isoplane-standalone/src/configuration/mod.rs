@@ -56,10 +56,8 @@ pub enum FieldViolation {
     Diagnostics,
     #[error("invalid OTLP {0} endpoint. Supply an HTTP(S) endpoint without credentials, a query or a fragment")]
     Endpoint(&'static str),
-    #[error("invalid platform files: {0}")]
-    PlatformFiles(String),
     #[error(transparent)]
-    Trust(#[from] crate::trust::TrustError),
+    Trust(#[from] isoplane_local::trust::TrustError),
 }
 
 /// A loaded, verified trust bundle stays pinned to one immutable input set.
@@ -161,10 +159,9 @@ impl ServerConfiguration {
             ).into());
         }
 
-        let trust =
-            crate::trust::GuestTrustStore::load(&inputs.trust).map_err(FieldViolation::Trust)?;
-        let profile = profile::sandbox(&inputs, &trust)
-            .map_err(|error| FieldViolation::PlatformFiles(error.to_string()))?;
+        let trust = isoplane_local::trust::GuestTrustStore::load(inputs.trust.inputs())
+            .map_err(FieldViolation::Trust)?;
+        let profile = profile::sandbox(&inputs, &trust);
         Ok(ValidatedConfiguration {
             inputs: Arc::new(inputs),
             profile,

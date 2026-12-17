@@ -25,7 +25,7 @@ isoplane-sandbox.workspace = true
 isoplane-execution.workspace = true
 rand.workspace = true
 isoplane-ingress.workspace = true
-isoplane-local.workspace = true
+isoplane-local = { workspace = true, features = ["development"] }
 parking_lot.workspace = true
 blake3.workspace = true
 tokio.workspace = true

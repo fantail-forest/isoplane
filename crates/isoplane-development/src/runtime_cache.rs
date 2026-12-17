@@ -149,15 +149,15 @@ fn prepare_runtime(
 ) -> anyhow::Result<crate::cache_report::RuntimePreparation> {
     use isoplane_contracts::identity::RuntimeVersion;
     use isoplane_runtime_build::{baseline::RuntimePair, runtime_validation::SdkRuntime};
-    use isoplane_sandbox::wasm_sandbox::{
-        api::ModuleInput, image::application::ApplicationBundle, GuestFileSystem,
-    };
+    use isoplane_sandbox::wasm_sandbox::{api::ModuleInput, image::application::ApplicationBundle};
 
     let admin = developer_cache(&options.runtime_cache_directory, &options.runtime_library)?;
     let identity = SdkRuntime::from_json(options.runtime_identity.as_bytes())?;
-    let trust = GuestFileSystem::new(vec![crate::session::trust_file(
-        options.machine_roots.as_deref(),
-    )?])?;
+    use isoplane_local::trust::{GuestTrustStore, TrustInputs};
+    let trust = GuestTrustStore::load(TrustInputs::Development {
+        machine_roots: options.machine_roots,
+    })?
+    .files();
     let ordinary = ApplicationBundle::new(
         ModuleInput::new(wasm),
         profile(&options.manifest, trust),
