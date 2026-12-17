@@ -3,11 +3,13 @@ mod common;
 mod guest;
 
 use isoplane_harness::preparation::{load, staged_guest};
-use isoplane_prepare::{
-    BuildRequest, PrepareError, PreparedApplication, PreparedBaseline, RuntimeBaseline,
-    RuntimeProfile,
-};
 use isoplane_sandbox::wasm_sandbox::{CompilationCache, TemplateImage};
+use {
+    isoplane_contracts::identity::RuntimeVersion,
+    isoplane_prepare::{
+        BuildRequest, PrepareError, PreparedApplication, PreparedBaseline, RuntimeBaseline,
+    },
+};
 
 const ENTROPY: &str = r#"(import "isoplane" "entropy_fill" (func $entropy (param i32 i32)))"#;
 
@@ -22,7 +24,7 @@ fn request(wasm: &[u8]) -> BuildRequest {
     BuildRequest {
         engine: common::engine_config(),
         application_files: Default::default(),
-        runtime: RuntimeProfile::RawWasm,
+        runtime: RuntimeVersion::RawWasm,
         memory_limit: isoplane_contracts::config::GuestMemoryBytes::default(),
         guest_memory_bytes: None,
         validation_limits: Default::default(),

@@ -2,7 +2,8 @@ use std::sync::Arc;
 
 use isoplane_sandbox::wasm_sandbox::SandboxProfile;
 
-use crate::{Initialization, RuntimeProfile};
+use crate::Initialization;
+use isoplane_contracts::identity::RuntimeVersion;
 
 /// A module submitted for preparation, hashed once to identify everything
 /// prepared from it. Clones share it.
@@ -34,7 +35,7 @@ pub struct BuildRequest {
     /// Immutable application files, separate from node-owned platform files.
     pub application_files: isoplane_sandbox::wasm_sandbox::GuestFileSystem,
     /// Provenance established by the trusted publisher.
-    pub runtime: RuntimeProfile,
+    pub runtime: RuntimeVersion,
     /// Soft memory allowance when no explicit guest-memory override is supplied.
     pub memory_limit: isoplane_contracts::config::GuestMemoryBytes,
     /// Independently authorized guest memory ceiling.

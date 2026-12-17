@@ -302,13 +302,14 @@ impl NodeCells {
             Some(callback) => activator.on_first_activation(callback),
             None => activator,
         };
-        cell.register_module_with_exceptions(
+        let grant = isoplane_providers::application_secret_source::SettingsSnapshot::freeze(
             tenant,
-            Arc::new(activator),
-            manifest,
-            settings.allowed_destinations.into(),
-        )?;
-        cell.set_runtime_configuration(tenant, &module, settings.configuration)?;
+            module.clone(),
+            settings.configuration,
+            settings.allowed_destinations,
+        )?
+        .authorize(tenant, &module)?;
+        cell.register_with_grant(tenant, Arc::new(activator), manifest, grant)?;
         self.modules.write().insert(module.clone());
         tracing::info!(app = %module.app, version = %module.version, cell = %cell.cfg.name, "prepared module registered");
         Ok(module)

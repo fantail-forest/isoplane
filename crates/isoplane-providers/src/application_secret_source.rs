@@ -1,4 +1,7 @@
+use isoplane_contracts::identity::{Revision, SettingsIdentity};
+use isoplane_contracts::lifecycle::TemplateReference;
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use isoplane_contracts::guest::imports::MAX_RUNTIME_CONFIGURATION_BYTES;
@@ -51,57 +54,149 @@ impl Default for GuestSettings {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// A complete immutable settings capture. No public fields can be mixed
+/// across revisions, and only the guest bytes can reach guest imports.
+#[derive(Clone)]
+pub struct SettingsSnapshot {
+    owner: Arc<str>,
+    revision: Revision,
+    configuration: GuestSettings,
+    endpoints: Arc<[SocketAddr]>,
+    epoch: SettingsIdentity,
+}
 
-    #[test]
-    fn configuration_requires_a_bounded_string_map() {
-        for invalid in [
-            b"[]".as_slice(),
-            b"null",
-            b"{\"secret\":42}",
-            b"{\"secret\":\"sensitive",
-        ] {
-            assert!(
-                matches!(
-                    GuestSettings::from_json(invalid),
-                    Err(InvalidSettings::InvalidJson)
-                ),
-                "non-string maps must be refused without echoing values"
-            );
+/// Only exact individual destinations can supplement the default policy.
+pub fn valid_destination(address: &SocketAddr) -> bool {
+    let ip = address.ip().to_canonical();
+    address.port() != 0 && !ip.is_unspecified() && !ip.is_multicast()
+}
+
+impl SettingsSnapshot {
+    pub fn freeze(
+        owner: &str,
+        revision: Revision,
+        configuration: GuestSettings,
+        mut endpoints: Vec<SocketAddr>,
+    ) -> Result<Self, SettingsError> {
+        if owner.trim().is_empty()
+            || revision.app.trim().is_empty()
+            || revision.version.trim().is_empty()
+        {
+            return Err(SettingsError::Denied);
         }
-        let oversized = vec![b' '; MAX_RUNTIME_CONFIGURATION_BYTES + 1];
-        assert!(
-            matches!(
-                GuestSettings::from_json(&oversized),
-                Err(InvalidSettings::TooLarge { .. })
-            ),
-            "configuration allocation must be bounded before parsing"
-        );
-        let mut maximum = b"{}".to_vec();
-        maximum.resize(MAX_RUNTIME_CONFIGURATION_BYTES, b' ');
-        assert!(
-            GuestSettings::from_json(&maximum).is_ok(),
-            "the documented maximum must be accepted"
-        );
+        if !endpoints.iter().all(valid_destination) {
+            return Err(SettingsError::Malformed);
+        }
+        endpoints.sort_unstable();
+        endpoints.dedup();
+        let mut hash = blake3::Hasher::new();
+        hash.update(b"isoplane.settings.v1\0");
+        for bytes in [
+            owner.as_bytes(),
+            revision.app.as_bytes(),
+            revision.version.as_bytes(),
+            configuration.0.as_ref(),
+        ] {
+            hash.update(&(bytes.len() as u64).to_le_bytes());
+            hash.update(bytes);
+        }
+        for address in &endpoints {
+            let encoded = address.to_string();
+            hash.update(&(encoded.len() as u64).to_le_bytes());
+            hash.update(encoded.as_bytes());
+        }
+        let epoch = SettingsIdentity(*hash.finalize().as_bytes());
+        Ok(Self {
+            owner: Arc::from(owner),
+            revision,
+            configuration,
+            endpoints: endpoints.into(),
+            epoch,
+        })
     }
 
-    #[test]
-    fn configuration_returns_full_length_for_probes_and_partial_copies() {
-        let bytes = br#"{"ConnectionStrings:Db":"secret"}"#;
-        let config = GuestSettings::from_json(bytes).expect("valid configuration");
-        assert_eq!(
-            config.fill(&mut []),
-            bytes.len() as i64,
-            "a probe must return the required capacity"
-        );
-        let mut out = [0; 3];
-        assert_eq!(
-            config.fill(&mut out),
-            bytes.len() as i64,
-            "a short buffer must still report the full length"
-        );
-        assert_eq!(&out, &bytes[..3], "only the available prefix may be copied");
+    pub fn epoch(&self) -> SettingsIdentity {
+        self.epoch
+    }
+    pub fn revision(&self) -> &Revision {
+        &self.revision
+    }
+    pub fn configuration(&self) -> &GuestSettings {
+        &self.configuration
+    }
+    pub fn destinations(&self) -> &[SocketAddr] {
+        &self.endpoints
+    }
+
+    /// Verify the established owner before resolving a revision. A host
+    /// never applies a snapshot to a sibling or a subsequent deployment.
+    pub fn authorize(&self, owner: &str, revision: &Revision) -> Result<HostGrant, SettingsError> {
+        self.check(owner, revision)?;
+        Ok(HostGrant(self.clone()))
+    }
+
+    fn check(&self, owner: &str, revision: &Revision) -> Result<(), SettingsError> {
+        if self.owner.as_ref() != owner || self.revision.app != revision.app {
+            return Err(SettingsError::Denied);
+        }
+        if &self.revision != revision {
+            return Err(SettingsError::WrongEpoch);
+        }
+        Ok(())
     }
 }
+
+/// The exact policy for activation. Retained through the last registration pin.
+#[derive(Clone)]
+pub struct HostGrant(SettingsSnapshot);
+
+impl HostGrant {
+    pub fn check(&self, owner: &str, revision: &Revision) -> Result<(), SettingsError> {
+        self.0.check(owner, revision)
+    }
+    pub fn epoch(&self) -> SettingsIdentity {
+        self.0.epoch
+    }
+    pub fn configuration(&self) -> GuestSettings {
+        self.0.configuration.clone()
+    }
+    pub fn destinations(&self) -> Arc<[SocketAddr]> {
+        self.0.endpoints.clone()
+    }
+}
+
+/// Provider failures never contain configuration bytes or backend credentials.
+#[derive(Clone, Copy, Debug, thiserror::Error, PartialEq, Eq)]
+pub enum SettingsError {
+    #[error("settings access denied")]
+    Denied,
+    #[error("required settings are missing")]
+    Missing,
+    #[error("unsafe settings permissions")]
+    UnsafePermissions,
+    #[error("malformed application settings")]
+    Malformed,
+    #[error("settings do not match the revision")]
+    WrongEpoch,
+    #[error("settings temporarily unavailable")]
+    Unavailable,
+}
+
+/// A reader bound by the provider to one revision. Serving readers can
+/// supply a verified grant only. They have no preparation authority.
+#[async_trait::async_trait]
+pub trait ApplicationSecretSource: Send + Sync {
+    async fn snapshot(&self, _revision: &Revision) -> Result<SettingsSnapshot, SettingsError> {
+        Err(SettingsError::Denied)
+    }
+    async fn host_grant(
+        &self,
+        _revision: &Revision,
+        _receipt: &TemplateReference,
+    ) -> Result<HostGrant, SettingsError> {
+        Err(SettingsError::Denied)
+    }
+}
+
+#[cfg(test)]
+mod tests;

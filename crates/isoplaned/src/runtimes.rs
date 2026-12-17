@@ -23,7 +23,7 @@ pub struct PackageOnRuntime {
     /// The runtime module, checked against its identity.
     pub runtime: Vec<u8>,
     /// The provenance a template prepared from it records.
-    pub profile: isoplane_prepare::RuntimeProfile,
+    pub profile: isoplane_contracts::identity::RuntimeVersion,
     /// The files the package serves.
     pub files: isoplane_sandbox::wasm_sandbox::GuestFileSystem,
 }
@@ -128,7 +128,7 @@ impl Runtimes {
         let installed = self.select(&package.runtime)?;
         Ok(PackageOnRuntime {
             runtime: installed.read()?,
-            profile: isoplane_prepare::RuntimeProfile::SharedRuntime {
+            profile: isoplane_contracts::identity::RuntimeVersion::SharedRuntime {
                 sdk_version: installed.identity.sdk_version.clone(),
             },
             files: package.files,

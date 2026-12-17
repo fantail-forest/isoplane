@@ -1,13 +1,16 @@
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
-use isoplane_prepare::{
-    BaselineRequest, BuildRequest, Initialization, Initialized, Module, PrepareError,
-    RuntimeBaseline, RuntimeProfile,
-};
 use isoplane_sandbox::wasm_sandbox::image::format::PreparedTemplate;
 use isoplane_sandbox::wasm_sandbox::{
     CompilationCache, GuestFileSystem, TemplateImage, WasmSandbox,
+};
+use {
+    isoplane_contracts::identity::RuntimeVersion,
+    isoplane_prepare::{
+        BaselineRequest, BuildRequest, Initialization, Initialized, Module, PrepareError,
+        RuntimeBaseline,
+    },
 };
 
 /// An application prepared as a layer over the shared runtime's baseline,
@@ -135,7 +138,7 @@ pub fn request(
     BuildRequest {
         engine: crate::engine_configuration(platform_files),
         application_files,
-        runtime: RuntimeProfile::SharedRuntime {
+        runtime: RuntimeVersion::SharedRuntime {
             sdk_version: isoplane_fixtures::release_version(),
         },
         memory_limit: isoplane_contracts::config::GuestMemoryBytes::default(),

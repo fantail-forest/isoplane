@@ -314,7 +314,7 @@ pub(in crate::execution_engine) mod worker_tests {
             .register_module(
                 "acme",
                 crate::execution_engine::completion::tests::panic_activator(bad.clone()),
-                manifest("bad"),
+                manifest(&bad.app),
             )
             .expect("register");
 
@@ -385,7 +385,7 @@ pub(in crate::execution_engine) mod worker_tests {
         ));
         let module = act.module().clone();
         executor
-            .register_module("acme", act, manifest("busy-upload"))
+            .register_module("acme", act, manifest(&module.app))
             .expect("register reusable guest");
         let run = |id, upload| {
             let (responder, response) = std::sync::mpsc::sync_channel(1);
@@ -450,7 +450,7 @@ pub(in crate::execution_engine) mod worker_tests {
         let act = Arc::new(FakeActivator::new(FakeBehaviour::done()));
         let module = act.module().clone();
         executor
-            .register_module("acme", act, manifest("discarded-idle-cleanup"))
+            .register_module("acme", act, manifest(&module.app))
             .expect("register");
         let entry = executor
             .lifecycle

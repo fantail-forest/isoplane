@@ -370,23 +370,23 @@ impl LocalApp {
             PreparedActivator::Debug(activator) => Some(activator.clone()),
             PreparedActivator::Ordinary(_) => None,
         };
+        let revision = Revision::new(&prepared.manifest.name, &prepared.version);
+        let grant = isoplane_providers::application_secret_source::SettingsSnapshot::freeze(
+            &prepared.tenant,
+            revision.clone(),
+            configuration,
+            Vec::new(),
+        )?
+        .authorize(&prepared.tenant, &revision)?;
         match prepared.activator {
             PreparedActivator::Ordinary(activator) => {
-                cell.register_module(&prepared.tenant, activator, prepared.manifest.clone())?
+                cell.register_with_grant(&prepared.tenant, activator, prepared.manifest, grant)?
             }
             PreparedActivator::Debug(activator) => {
-                cell.register_debug_module(&prepared.tenant, activator, prepared.manifest.clone())?
+                cell.stage_debug(&prepared.tenant, activator, prepared.manifest, grant)?
             }
         }
-        cell.set_runtime_configuration(
-            &prepared.tenant,
-            &Revision::new(&prepared.manifest.name, &prepared.version),
-            configuration,
-        )?;
-        let target = cell.local_target(
-            &Revision::new(prepared.manifest.name, prepared.version),
-            isoplane_contracts::identity::CodeTier::Fast,
-        )?;
+        let target = cell.local_target(&revision, isoplane_contracts::identity::CodeTier::Fast)?;
         let routes = Arc::new(isoplane_local::catalog::LocalApplicationCatalog::project(
             target,
         ));
@@ -412,7 +412,7 @@ mod storage_tests {
             runtime_cache_directory: directory.path().join("runtimes"),
             platform_files: Default::default(),
             application_files: Default::default(),
-            runtime_profile: isoplane_prepare::RuntimeProfile::SharedRuntime {
+            runtime_profile: isoplane_contracts::identity::RuntimeVersion::SharedRuntime {
                 sdk_version: "test-sdk".into(),
             },
         };
@@ -459,7 +459,7 @@ mod storage_tests {
         ] {
             let (_directory, mut project) = project();
             project.manifest = serde_json::from_str(manifest).unwrap();
-            project.runtime_profile = isoplane_prepare::RuntimeProfile::SharedRuntime {
+            project.runtime_profile = isoplane_contracts::identity::RuntimeVersion::SharedRuntime {
                 sdk_version: "test-sdk".into(),
             };
             let limit = project.manifest.memory_max_bytes();
@@ -509,7 +509,7 @@ mod storage_tests {
                 instance.memory().len(),
                 2049 * isoplane_contracts::guest::WASM_PAGE_SIZE
             );
-            project.runtime_profile = isoplane_prepare::RuntimeProfile::RawWasm;
+            project.runtime_profile = isoplane_contracts::identity::RuntimeVersion::RawWasm;
             assert!(
                 validate(&project, &wasm, false).is_err(),
                 "raw modules cannot claim the shared runtime's declaration ceiling"

@@ -4,10 +4,13 @@ mod common;
 #[path = "common/guest.rs"]
 mod guest;
 
-use isoplane_prepare::{BuildRequest, LocalPreparation, Preparation, RuntimeProfile};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
+use {
+    isoplane_contracts::identity::RuntimeVersion,
+    isoplane_prepare::{BuildRequest, LocalPreparation, Preparation},
+};
 
 const CACHE_SUBDIRECTORY: &str = "cache";
 
@@ -36,7 +39,7 @@ fn request(wasm: &[u8]) -> BuildRequest {
         validation_limits: Default::default(),
         application_files: isoplane_sandbox::wasm_sandbox::GuestFileSystem::default(),
         engine: common::engine_config(),
-        runtime: RuntimeProfile::RawWasm,
+        runtime: RuntimeVersion::RawWasm,
         memory_limit: isoplane_contracts::config::GuestMemoryBytes::default(),
         initialization: common::request(),
         module: isoplane_prepare::Module::new(wasm),

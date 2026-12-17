@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 /// Provenance supplied by the trusted build pipeline, never inferred from client WASM.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum RuntimeProfile {
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RuntimeVersion {
     /// The shared runtime a node installs for one SDK release, which
     /// application packages built with that release run on.
     SharedRuntime {
@@ -15,7 +15,7 @@ pub enum RuntimeProfile {
     RawWasm,
 }
 
-impl RuntimeProfile {
+impl RuntimeVersion {
     /// The SDK release whose shared runtime the module is, or `None` for a
     /// module that carries its whole application.
     pub fn shared_runtime_sdk_version(&self) -> Option<&str> {
@@ -40,12 +40,10 @@ impl RuntimeProfile {
                 reason = "only a module that carries its application is held to the application's limit"
             )
         )]
-        application: Option<isoplane_contracts::config::GuestMemoryBytes>,
-    ) -> Option<isoplane_contracts::config::GuestMemoryBytes> {
+        application: Option<crate::config::GuestMemoryBytes>,
+    ) -> Option<crate::config::GuestMemoryBytes> {
         match self {
-            Self::SharedRuntime { .. } => {
-                Some(isoplane_contracts::config::GuestMemoryBytes::WASM32_MAX)
-            }
+            Self::SharedRuntime { .. } => Some(crate::config::GuestMemoryBytes::WASM32_MAX),
             #[cfg(feature = "rust-guests")]
             Self::RawWasm => application,
         }

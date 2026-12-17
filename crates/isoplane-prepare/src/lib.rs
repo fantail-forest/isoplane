@@ -70,8 +70,6 @@ pub enum PrepareError {
     #[error("encoding preparation state: {0}")]
     Encoding(#[source] postcard::Error),
 }
-mod profile;
-pub use profile::RuntimeProfile;
 mod request;
 pub use request::{BuildRequest, Module};
 

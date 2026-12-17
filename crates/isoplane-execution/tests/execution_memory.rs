@@ -184,7 +184,7 @@ fn a_dispatch_does_not_join_an_instance_at_its_memory_limit() {
     let activator = Arc::new(isoplane_harness::fakes::FakeActivator::new(behaviour));
     let module =
         isoplane_execution::execution_engine::testing::InstanceFactory::module(&*activator).clone();
-    let mut manifest = common::manifest("memory-retiring");
+    let mut manifest = common::manifest(&module.app);
     manifest.guest_memory_bytes = Some(GuestMemoryBytes::new(PAGE).expect("one page"));
     cell.register_module("tenant", activator, manifest)
         .expect("application registers");

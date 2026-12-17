@@ -15,7 +15,7 @@ pub struct Deployed {
 pub struct Guest {
     pub wasm: Vec<u8>,
     pub files: isoplane_sandbox::wasm_sandbox::GuestFileSystem,
-    pub runtime: isoplane_prepare::RuntimeProfile,
+    pub runtime: isoplane_contracts::identity::RuntimeVersion,
 }
 
 impl From<Vec<u8>> for Guest {
@@ -23,7 +23,7 @@ impl From<Vec<u8>> for Guest {
         Self {
             wasm,
             files: Default::default(),
-            runtime: isoplane_prepare::RuntimeProfile::RawWasm,
+            runtime: isoplane_contracts::identity::RuntimeVersion::RawWasm,
         }
     }
 }
@@ -40,7 +40,7 @@ impl From<&str> for Guest {
             .collect();
         Self {
             wasm: isoplane_fixtures::mono_runtime(),
-            runtime: isoplane_prepare::RuntimeProfile::SharedRuntime {
+            runtime: isoplane_contracts::identity::RuntimeVersion::SharedRuntime {
                 sdk_version: isoplane_fixtures::release_version(),
             },
             files: isoplane_sandbox::wasm_sandbox::GuestFileSystem::new(files)

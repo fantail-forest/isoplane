@@ -24,7 +24,7 @@ pub struct Inputs {
     /// ahead of any application.
     pub application_files: isoplane_sandbox::wasm_sandbox::GuestFileSystem,
     /// Provenance of the runtime selected for the application package.
-    pub runtime_profile: isoplane_prepare::RuntimeProfile,
+    pub runtime_profile: isoplane_contracts::identity::RuntimeVersion,
 }
 
 impl Inputs {

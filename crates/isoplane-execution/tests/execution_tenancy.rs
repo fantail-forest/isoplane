@@ -18,40 +18,54 @@ fn rig(cfg: ExecutionConfig) -> Rig {
 
 #[test]
 fn runtime_configuration_requires_the_registered_module_owner() {
-    use {
-        isoplane_execution::execution_engine::SettingsBindingError,
-        isoplane_providers::application_secret_source::GuestSettings,
-    };
+    use isoplane_contracts::identity::CodeTier;
+    use isoplane_providers::application_secret_source::{SettingsError, SettingsSnapshot};
     let rig = rig(isoplane_harness::fakes::execution_config("configuration"));
     let module = Revision::new("app", "v1");
-    assert!(
-        matches!(
-            rig.cell
-                .set_runtime_configuration("acme", &module, GuestSettings::default()),
-            Err(SettingsBindingError::UnknownModule)
-        ),
-        "configuration must not create an unregistered module"
-    );
-    rig.cell
-        .register_module(
-            "acme",
-            Arc::new(FakeActivator::named(module.clone(), FakeBehaviour::done())),
+    let settings =
+        SettingsSnapshot::freeze("acme", module.clone(), Default::default(), vec![]).unwrap();
+    let grant = settings.authorize("acme", &module).unwrap();
+    let register = |owner, revision| {
+        rig.cell.register_with_grant(
+            owner,
+            Arc::new(FakeActivator::named(revision, FakeBehaviour::done())),
             manifest("app"),
+            grant.clone(),
         )
-        .expect("register module");
+    };
     assert!(
-        matches!(
-            rig.cell
-                .set_runtime_configuration("another", &module, GuestSettings::default()),
-            Err(SettingsBindingError::WrongTenant)
-        ),
+        rig.cell.local_target(&module, CodeTier::Fast).is_err(),
+        "configuration alone cannot create a registration"
+    );
+    let bind_error = |owner, revision| {
+        register(owner, revision)
+            .expect_err("mismatch")
+            .downcast::<SettingsError>()
+            .unwrap()
+    };
+    assert_eq!(
+        bind_error("another", module.clone()),
+        SettingsError::Denied,
         "a tenant cannot configure another tenant's module"
     );
+    assert_eq!(
+        bind_error("acme", Revision::new("app", "v2")),
+        SettingsError::WrongEpoch,
+        "a grant is valid for just the pinned version"
+    );
     assert!(
+        rig.cell.local_target(&module, CodeTier::Fast).is_err(),
+        "a failed binding cannot be used"
+    );
+    register("acme", module.clone()).expect("the owner may install the complete configuration");
+    let published = rig.cell.local_target(&module, CodeTier::Fast).unwrap();
+    assert_eq!(bind_error("another", module.clone()), SettingsError::Denied);
+    assert_eq!(
         rig.cell
-            .set_runtime_configuration("acme", &module, GuestSettings::default())
-            .is_ok(),
-        "the registered owner can set its configuration"
+            .local_target(&module, CodeTier::Fast)
+            .unwrap()
+            .registration,
+        published.registration
     );
     rig.cell.shutdown();
 }

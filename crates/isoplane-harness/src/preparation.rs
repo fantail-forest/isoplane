@@ -1,14 +1,16 @@
 use std::sync::Arc;
 
-use isoplane_prepare::{
-    BuildProduct, BuildRequest, Initialization, Initialized, PrepareError, RuntimeBaseline,
-    RuntimeProfile,
-};
 use isoplane_sandbox::wasm_sandbox::image::format::PreparedIdentity;
 use isoplane_sandbox::wasm_sandbox::image::state::GlobalValue;
 use isoplane_sandbox::wasm_sandbox::{
     CompilationCache, Completion, SandboxProfile, SliceBudget, StoreBackend, TemplateImage,
     UnsharedStore, WasmSandbox,
+};
+use {
+    isoplane_contracts::identity::RuntimeVersion,
+    isoplane_prepare::{
+        BuildProduct, BuildRequest, Initialization, Initialized, PrepareError, RuntimeBaseline,
+    },
 };
 
 pub mod shared_runtime;
@@ -109,7 +111,7 @@ pub fn request(
     BuildRequest {
         engine,
         application_files: Default::default(),
-        runtime: RuntimeProfile::SharedRuntime {
+        runtime: RuntimeVersion::SharedRuntime {
             sdk_version: "test".into(),
         },
         memory_limit: isoplane_contracts::config::GuestMemoryBytes::default(),

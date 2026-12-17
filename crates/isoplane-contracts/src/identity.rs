@@ -226,3 +226,18 @@ mod tests {
         assert_eq!(issue(&counter), None);
     }
 }
+
+mod runtime;
+pub use runtime::RuntimeVersion;
+
+/// Identifies immutable private settings, without giving access to their values.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SettingsIdentity(pub [u8; 32]);
+
+impl OpaqueId for SettingsIdentity {}
+
+impl fmt::Debug for SettingsIdentity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SettingsIdentity(..)")
+    }
+}

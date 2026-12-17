@@ -69,8 +69,13 @@ fn rig(park: bool) -> Rig {
         },
         "93.184.216.34:80",
     );
-    cell.register_debug_module("owner", activator.clone(), common::manifest("debug-cell"))
-        .expect("debug registration must succeed under the debug wall backstop");
+    cell.stage_debug(
+        "owner",
+        activator.clone(),
+        common::manifest("debug-cell"),
+        grant(&module),
+    )
+    .expect("debug registration must succeed under the debug wall backstop");
     Rig { cell, module }
 }
 
@@ -218,8 +223,25 @@ fn debug_registration_refuses_a_production_wall_backstop() {
     let rig = Rig { cell, module };
     assert!(
         rig.cell
-            .register_debug_module("owner", activator, common::manifest("debug-registration"))
+            .stage_debug(
+                "owner",
+                activator,
+                common::manifest("debug-registration"),
+                grant(&rig.module)
+            )
             .is_err(),
         "debug registration must not silently inherit production wall limits"
     );
+}
+
+fn grant(module: &Revision) -> isoplane_providers::application_secret_source::HostGrant {
+    isoplane_providers::application_secret_source::SettingsSnapshot::freeze(
+        "owner",
+        module.clone(),
+        Default::default(),
+        vec![],
+    )
+    .unwrap()
+    .authorize("owner", module)
+    .unwrap()
 }

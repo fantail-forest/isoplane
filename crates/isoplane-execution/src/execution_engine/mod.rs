@@ -52,7 +52,6 @@ pub use first_activation::debug::{DebugTemplate, DEBUG_BUDGET_MS};
 pub use first_activation::{
     ActivationDecision, ReloadedTemplateDiffers, SandboxTemplate, TemplateReload,
 };
-pub use lifecycle::SettingsBindingError;
 pub use preparation::{PreparationIo, PreparationIoConfig};
 pub use reclamation::pressure::{
     MemoryBytes, MemoryPressureError, MemoryPressureSource, MemorySample, SystemMemoryPressure,

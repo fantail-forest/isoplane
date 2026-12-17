@@ -10,8 +10,7 @@ pub(super) struct Registration {
     pub(super) closed: AtomicBool,
     /// The fence closes issuance before waiting for the last right to leave.
     pub(super) pins: tokio::sync::watch::Sender<()>,
-    pub(super) configuration:
-        Arc<parking_lot::RwLock<isoplane_providers::application_secret_source::GuestSettings>>,
+    pub(super) grant: isoplane_providers::application_secret_source::HostGrant,
     /// Instances that have had dispatches in progress, which a new dispatch
     /// may join; pruned as they are found to have none. Background work takes
     /// an instance from the idle pool and lists it here under this lock,
@@ -25,7 +24,6 @@ pub(super) struct Registration {
     pub(super) activator: Arc<dyn InstanceFactory>,
     pub(super) pool: IdleInstances,
     pub(super) meters: Arc<ApplicationUsage>,
-    pub(super) endpoint_exceptions: Arc<[std::net::SocketAddr]>,
 }
 
 /// The executor's bookkeeping for one resident instance.

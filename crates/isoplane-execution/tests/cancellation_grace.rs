@@ -37,7 +37,7 @@ fn rig_with_grace(program: Vec<Step>, grace_ms: u64) -> (Arc<ExecutionEngine>, R
     );
     let activator = Arc::new(FakeActivator::new(FakeBehaviour::program(program)));
     let module = activator.module().clone();
-    cell.register_module("acme", activator, common::manifest("grace"))
+    cell.register_module("acme", activator, common::manifest(&module.app))
         .expect("register the scripted guest");
     (cell, module)
 }

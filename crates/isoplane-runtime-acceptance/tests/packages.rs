@@ -7,9 +7,12 @@ use isoplane_contracts::guest::filesystem::APPLICATION_PACKAGE_ROOT;
 use isoplane_harness::preparation::shared_runtime::{self, Application};
 use isoplane_harness::{engine_configuration, ReturnedGuest};
 use isoplane_prepare::package::PackageLimits;
-use isoplane_prepare::{BuildRequest, InitializationNetwork, PrepareError, RuntimeProfile};
 use isoplane_sandbox::wasm_sandbox::{Completion, GuestFile, GuestFileSystem, WasmSandbox};
 use isoplane_test_support::hex_bytes as hex;
+use {
+    isoplane_contracts::identity::RuntimeVersion,
+    isoplane_prepare::{BuildRequest, InitializationNetwork, PrepareError},
+};
 
 #[path = "common/admitted.rs"]
 pub mod admitted;
@@ -1472,7 +1475,7 @@ async fn a_debug_runtime_without_a_debug_session_is_refused() {
 fn a_runtime_that_runs_out_of_memory_in_start_up_reports_its_own_diagnosis() {
     let mut request = request(Vec::new());
     // The runtime's declared initial memory fits; its start-up does not.
-    request.runtime = RuntimeProfile::SharedRuntime {
+    request.runtime = RuntimeVersion::SharedRuntime {
         sdk_version: "0.0.0-test".into(),
     };
     request.guest_memory_bytes =

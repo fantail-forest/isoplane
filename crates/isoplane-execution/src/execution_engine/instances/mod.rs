@@ -355,8 +355,8 @@ impl InstanceManager {
             entry.meters.clone(),
             Some(engine.rt.clone()),
         );
-        context.platform.configuration = entry.configuration.read().clone();
-        context.platform.endpoint_exceptions = entry.endpoint_exceptions.clone();
+        context.platform.configuration = entry.grant.configuration();
+        context.platform.endpoint_exceptions = entry.grant.destinations();
         context.requests_per_instance = engine.cfg.requests_per_instance;
         context.configure_resources(engine.cfg.guest_resources);
         Arc::new(context)

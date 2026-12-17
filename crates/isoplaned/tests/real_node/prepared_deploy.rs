@@ -30,7 +30,7 @@ impl isoplane_prepare::Preparation for Refusal {
 use super::{get, guest_with_functions, manifest, serve, Node, ResponseHead};
 use crate::common::bare_config as config;
 use isoplane_contracts::identity::DeploymentId;
-use isoplane_prepare::RuntimeProfile;
+use isoplane_contracts::identity::RuntimeVersion;
 use isoplane_providers::application_metadata_source::PreparationScope;
 use isoplaned::deploy::PreparationContext;
 
@@ -90,7 +90,7 @@ async fn prepared_deployment_serves_initialized_state_without_repeating_initiali
         application_files: isoplane_sandbox::wasm_sandbox::GuestFileSystem::default(),
         engine,
         provider: &provider,
-        runtime: RuntimeProfile::RawWasm,
+        runtime: RuntimeVersion::RawWasm,
         occupancy_ms: 1000,
         wall_ms: 5000,
         log_bytes: 1024,
@@ -170,7 +170,7 @@ async fn a_preparation_refusal_reaches_the_caller_without_publishing_artifacts()
         application_files: isoplane_sandbox::wasm_sandbox::GuestFileSystem::default(),
         engine,
         provider: &Refusal,
-        runtime: RuntimeProfile::RawWasm,
+        runtime: RuntimeVersion::RawWasm,
         occupancy_ms: 1000,
         wall_ms: 5000,
         log_bytes: 1024,
@@ -232,7 +232,7 @@ async fn source_admission_rejects_invalid_input_before_calling_preparation() {
         application_files: isoplane_sandbox::wasm_sandbox::GuestFileSystem::default(),
         engine: &engine,
         provider: &Refusal,
-        runtime: RuntimeProfile::RawWasm,
+        runtime: RuntimeVersion::RawWasm,
         occupancy_ms: 1000,
         wall_ms: 5000,
         log_bytes: 1024,

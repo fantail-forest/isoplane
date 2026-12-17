@@ -465,7 +465,7 @@ fn recorded_fault(
                 module: module.clone(),
                 fault,
             }),
-            manifest("recorded-fault"),
+            manifest(&module.app),
         )
         .expect("register fault fixture");
     let result = executor
@@ -606,7 +606,7 @@ fn real_completion_cell(
         ..crate::fakes::execution_config("real-completion")
     });
     executor
-        .register_module("acme", activator, manifest("real-completion"))
+        .register_module("acme", activator, manifest(&module.app))
         .expect("register real engine");
     (executor, module)
 }

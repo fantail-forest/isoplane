@@ -555,7 +555,7 @@ mod tests {
             .unwrap(),
             manifest_sha256: "00".repeat(32),
             settings_digest: "11".repeat(32),
-            runtime_profile: isoplane_prepare::RuntimeProfile::RawWasm,
+            runtime_profile: isoplane_contracts::identity::RuntimeVersion::RawWasm,
             manifest: toml::from_str(&format!("name = {app:?}")).unwrap(),
         };
         (receipt, lease, path)

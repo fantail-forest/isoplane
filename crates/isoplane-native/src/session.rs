@@ -171,7 +171,7 @@ impl Options {
             runtime_cache_directory: self.runtime_cache_directory.clone(),
             platform_files,
             application_files: package.files,
-            runtime_profile: isoplane_prepare::RuntimeProfile::SharedRuntime {
+            runtime_profile: isoplane_contracts::identity::RuntimeVersion::SharedRuntime {
                 sdk_version: package.runtime.sdk_version,
             },
         })

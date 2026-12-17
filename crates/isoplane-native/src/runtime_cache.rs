@@ -161,7 +161,7 @@ fn prepare_runtime(
             crate::session::trust_file(options.machine_roots.as_deref())?,
         ])?,
         application_files: isoplane_sandbox::wasm_sandbox::GuestFileSystem::default(),
-        runtime_profile: isoplane_prepare::RuntimeProfile::SharedRuntime {
+        runtime_profile: isoplane_contracts::identity::RuntimeVersion::SharedRuntime {
             sdk_version: identity.sdk_version,
         },
     };

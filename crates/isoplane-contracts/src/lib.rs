@@ -29,3 +29,7 @@ pub mod capacity;
 #[cfg(feature = "host")]
 /// Redacted execution telemetry and bounded intake.
 pub mod observation;
+
+#[cfg(feature = "host")]
+/// Revision identity, preparation, registration and retirement.
+pub mod lifecycle;

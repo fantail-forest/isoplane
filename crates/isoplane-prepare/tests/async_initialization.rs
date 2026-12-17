@@ -128,7 +128,7 @@ async fn layered_preparation_captures_the_completed_async_initializer() {
         validation_limits: Default::default(),
         application_files: Default::default(),
         engine: engine.configuration(),
-        runtime: isoplane_prepare::RuntimeProfile::RawWasm,
+        runtime: isoplane_contracts::identity::RuntimeVersion::RawWasm,
         memory_limit: isoplane_contracts::config::GuestMemoryBytes::default(),
         initialization: request(),
         module: isoplane_prepare::Module::new(&wasm),

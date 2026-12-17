@@ -1,25 +1,8 @@
 use super::*;
 
-impl ExecutionEngine {
-    /// Sets activation configuration for a registered module owned by `tenant`.
-    /// The blob remains host-resident and is unavailable during preparation.
-    pub fn set_runtime_configuration(
-        &self,
-        tenant: &str,
-        module: &Revision,
-        configuration: isoplane_providers::application_secret_source::GuestSettings,
-    ) -> Result<(), SettingsBindingError> {
-        let modules = self.lifecycle.modules.read();
-        let entry = modules
-            .get(module)
-            .ok_or(SettingsBindingError::UnknownModule)?;
-        if entry.tenant != tenant {
-            return Err(SettingsBindingError::WrongTenant);
-        }
-        *entry.configuration.write() = configuration;
-        Ok(())
-    }
+use isoplane_providers::application_secret_source::HostGrant;
 
+impl ExecutionEngine {
     /// Draining versions discard idle and returning guests while admitted work finishes.
     /// Rollback enables ordinary warm reuse for subsequent dispatches.
     pub fn set_draining(&self, module: &Revision, draining: bool) {
@@ -41,36 +24,46 @@ impl ExecutionEngine {
         }
     }
 
+    /// Test drivers may register in-memory programs with empty settings.
+    #[cfg(any(test, feature = "test-util"))]
     pub fn register_module(
         self: &Arc<Self>,
         tenant: &str,
         activator: Arc<dyn InstanceFactory>,
         manifest: AppManifest,
     ) -> anyhow::Result<()> {
-        self.register_execution(tenant, activator, manifest, None, Arc::new([]))
+        let module = activator.module();
+        let settings = isoplane_providers::application_secret_source::SettingsSnapshot::freeze(
+            tenant,
+            module.clone(),
+            Default::default(),
+            vec![],
+        )?;
+        let grant = settings.authorize(tenant, module)?;
+        self.register_with_grant(tenant, activator, manifest, grant)
     }
 
-    /// Registers a module whose instances may also reach `exceptions`, exact
-    /// peers the node's destination policy refuses.
-    pub fn register_module_with_exceptions(
+    /// Install guest bytes and the matching host policy in a single publication.
+    pub fn register_with_grant(
         self: &Arc<Self>,
         tenant: &str,
         activator: Arc<dyn InstanceFactory>,
         manifest: AppManifest,
-        exceptions: Arc<[std::net::SocketAddr]>,
+        grant: HostGrant,
     ) -> anyhow::Result<()> {
-        self.register_execution(tenant, activator, manifest, None, exceptions)
+        self.register_execution(tenant, activator, manifest, None, grant)
     }
 
     /// Registers a local debug guest with no idle pooling, so each
     /// dispatch activates a new guest. The caller must use the local debug wall
     /// backstop for its executor.
     #[cfg(feature = "local-debug")]
-    pub fn register_debug_module(
+    pub fn stage_debug(
         self: &Arc<Self>,
         tenant: &str,
         activator: Arc<crate::execution_engine::first_activation::debug::DebugTemplate>,
         manifest: AppManifest,
+        grant: HostGrant,
     ) -> anyhow::Result<()> {
         anyhow::ensure!(
             self.cfg.slice_wall_ms_cap
@@ -82,7 +75,7 @@ impl ExecutionEngine {
             activator,
             manifest,
             Some(crate::execution_engine::first_activation::debug::DEBUG_BUDGET_MS),
-            Arc::new([]),
+            grant,
         )
     }
 
@@ -92,20 +85,25 @@ impl ExecutionEngine {
         activator: Arc<dyn InstanceFactory>,
         manifest: AppManifest,
         debug_occupancy_ms: Option<u32>,
-        endpoint_exceptions: Arc<[std::net::SocketAddr]>,
+        grant: HostGrant,
     ) -> anyhow::Result<()> {
         anyhow::ensure!(
             !tenant.trim().is_empty(),
             "module registration requires tenant identity"
         );
         let module = activator.module().clone();
+        grant.check(tenant, &module)?;
+        anyhow::ensure!(
+            module.app == manifest.name,
+            "manifest does not match the authorized revision"
+        );
         let entry = Registration {
             reports: self.reports.clone(),
             closed: std::sync::atomic::AtomicBool::new(false),
             pins: tokio::sync::watch::Sender::new(()),
             authority: isoplane_contracts::identity::RegistrationAuthority::issue()
                 .ok_or_else(|| anyhow::anyhow!("registration identifiers exhausted"))?,
-            configuration: Default::default(),
+            grant,
             shared: Mutex::new(Vec::new()),
             tenant: tenant.to_string(),
             debug_occupancy_ms,
@@ -123,7 +121,6 @@ impl ExecutionEngine {
             meters: Arc::new(ApplicationUsage::for_tenant(
                 self.metrics.tenant_accounting(tenant),
             )),
-            endpoint_exceptions,
         };
         if !self.activation_paused() {
             entry.pool.map_activation(entry.manifest.memory_limit())?;
@@ -189,17 +186,6 @@ impl ExecutionEngine {
                 Some(Arc::new((entry, pin)))
             }))
     }
-}
-
-/// The requested registration cannot accept settings from this caller.
-#[derive(Debug, thiserror::Error)]
-pub enum SettingsBindingError {
-    /// Configuration can only be attached to a registered module.
-    #[error("runtime configuration module is not registered")]
-    UnknownModule,
-    /// The caller's tenant does not own the registered module.
-    #[error("runtime configuration tenant does not own the registered module")]
-    WrongTenant,
 }
 
 #[derive(Default)]
@@ -279,18 +265,21 @@ mod tests {
         let executor = executor(crate::fakes::execution_config("settings"));
         let activate = |version: &str, settings: &[u8]| {
             let module = Revision::new("app", version);
+            let grant = isoplane_providers::application_secret_source::SettingsSnapshot::freeze(
+                "owner",
+                module.clone(),
+                GuestSettings::from_json(settings).unwrap(),
+                vec![],
+            )
+            .unwrap()
+            .authorize("owner", &module)
+            .unwrap();
             executor
-                .register_module(
+                .register_with_grant(
                     "owner",
                     Arc::new(FakeActivator::named(module.clone(), FakeBehaviour::done())),
                     manifest("app"),
-                )
-                .unwrap();
-            executor
-                .set_runtime_configuration(
-                    "owner",
-                    &module,
-                    GuestSettings::from_json(settings).unwrap(),
+                    grant,
                 )
                 .unwrap();
             let entry = executor.lifecycle.modules.read()[&module].clone();

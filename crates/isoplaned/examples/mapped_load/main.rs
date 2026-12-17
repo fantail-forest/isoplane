@@ -34,7 +34,7 @@ fn main() -> anyhow::Result<()> {
     // No initializer runs: the portable module contains the complete initial state measured here.
     let identity = PreparedIdentity {
         input_hash,
-        runtime_profile: isoplane_prepare::RuntimeProfile::RawWasm.digest()?,
+        runtime_profile: isoplane_contracts::identity::RuntimeVersion::RawWasm.digest()?,
         initialization_hash: input_hash,
     };
     let product = compiler.prepare_template_with_files(

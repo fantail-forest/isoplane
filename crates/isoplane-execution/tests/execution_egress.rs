@@ -106,11 +106,19 @@ fn an_endpoint_exception_lets_only_its_own_application_reach_a_private_peer() {
     let excepted = fetching("database-client");
     let other = fetching("neighbour");
     r.cell
-        .register_module_with_exceptions(
+        .register_with_grant(
             "acme",
             excepted.clone(),
             manifest("database-client"),
-            Arc::new(["10.0.0.5:80".parse().expect("endpoint")]),
+            isoplane_providers::application_secret_source::SettingsSnapshot::freeze(
+                "acme",
+                excepted.module().clone(),
+                Default::default(),
+                vec!["10.0.0.5:80".parse().expect("endpoint")],
+            )
+            .unwrap()
+            .authorize("acme", excepted.module())
+            .unwrap(),
         )
         .unwrap();
     r.cell

@@ -310,7 +310,7 @@ fn initialization_identity_changes_with_the_declared_trust_snapshot() {
         validation_limits: Default::default(),
         application_files: isoplane_sandbox::wasm_sandbox::GuestFileSystem::default(),
         engine: engine_config(),
-        runtime: isoplane_prepare::RuntimeProfile::RawWasm,
+        runtime: isoplane_contracts::identity::RuntimeVersion::RawWasm,
         memory_limit: isoplane_contracts::config::GuestMemoryBytes::default(),
         initialization: request(),
         module: isoplane_prepare::Module::new(&wasm),
@@ -343,7 +343,7 @@ fn initialization_identity_binds_application_content_independently_of_the_runtim
         validation_limits: Default::default(),
         application_files: isoplane_sandbox::wasm_sandbox::GuestFileSystem::default(),
         engine: engine_config(),
-        runtime: isoplane_prepare::RuntimeProfile::RawWasm,
+        runtime: isoplane_contracts::identity::RuntimeVersion::RawWasm,
         memory_limit: isoplane_contracts::config::GuestMemoryBytes::default(),
         initialization: request(),
         module: isoplane_prepare::Module::new(&wasm),
@@ -387,7 +387,7 @@ async fn a_module_without_initialization_retains_its_runtime_table_operations() 
     )
     .expect("valid runtime table mutation");
     let request = isoplane_prepare::BuildRequest {
-        runtime: isoplane_prepare::RuntimeProfile::RawWasm,
+        runtime: isoplane_contracts::identity::RuntimeVersion::RawWasm,
         ..preparation::request(&wasm, engine_config(), request())
     };
     let prepared = preparation::prepare_whole_module(&request)

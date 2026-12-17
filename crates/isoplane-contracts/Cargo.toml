@@ -8,6 +8,7 @@ license.workspace = true
 description = "Guest protocol, identities, invocation and lifecycle contracts shared by the host and its adapters"
 
 [dependencies]
+blake3 = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 tokio-util = { workspace = true, optional = true }
 serde = { workspace = true }
@@ -22,7 +23,7 @@ rand = { workspace = true, optional = true }
 
 [features]
 default = []
-host = ["dep:rand", "dep:async-trait", "dep:tokio", "dep:tokio-util"]
+host = ["dep:blake3", "dep:rand", "dep:async-trait", "dep:tokio", "dep:tokio-util"]
 # Experimental: Rust guests are not a supported guest language yet.
 rust-guests = []
 

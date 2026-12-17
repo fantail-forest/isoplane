@@ -8,6 +8,8 @@ license.workspace = true
 description = "Capabilities for looking up application revisions and their inputs"
 
 [dependencies]
+async-trait.workspace = true
+blake3.workspace = true
 serde_json.workspace = true
 isoplane-contracts = { workspace = true, features = ["host"] }
 thiserror.workspace = true

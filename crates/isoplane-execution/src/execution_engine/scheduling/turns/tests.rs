@@ -255,7 +255,7 @@ fn joins_queued_behind_the_last_slice_of_a_discarded_instance_are_all_refused() 
     let module = Revision::new(events.app(), "v1");
     // One instance at most, so the second join queues behind the first
     // rather than activating an instance of its own.
-    let manifest = manifest("discarded-with-joins");
+    let manifest = manifest(&module.app);
 
     executor
         .register_module(

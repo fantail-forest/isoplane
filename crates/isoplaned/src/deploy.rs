@@ -37,7 +37,7 @@ pub struct PreparationContext<'a> {
     /// Controlled local preparation compiler selected by host composition.
     pub provider: &'a dyn isoplane_prepare::Preparation,
     /// Runtime provenance established by the host, never inferred from guest metadata.
-    pub runtime: isoplane_prepare::RuntimeProfile,
+    pub runtime: isoplane_contracts::identity::RuntimeVersion,
     /// Immutable application content served within this template only.
     pub application_files: isoplane_sandbox::wasm_sandbox::GuestFileSystem,
     /// Initialization occupancy budget.
@@ -64,7 +64,7 @@ enum Producer {
 }
 
 impl Producer {
-    fn of(profile: &isoplane_prepare::RuntimeProfile) -> anyhow::Result<Self> {
+    fn of(profile: &isoplane_contracts::identity::RuntimeVersion) -> anyhow::Result<Self> {
         match profile.shared_runtime_sdk_version() {
             Some(_) => Ok(Self::SharedRuntime),
             #[cfg(feature = "rust-guests")]
@@ -153,7 +153,7 @@ pub struct PreparedReceipt {
     /// Content digest of the owner-bound private settings snapshot alongside the artifact.
     pub settings_digest: String,
     /// Exact trusted producer provenance.
-    pub runtime_profile: isoplane_prepare::RuntimeProfile,
+    pub runtime_profile: isoplane_contracts::identity::RuntimeVersion,
     /// Runtime policy and application registration data.
     pub manifest: AppManifest,
 }

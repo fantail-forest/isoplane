@@ -137,7 +137,7 @@ impl super::NodeCells {
             application_files: Default::default(),
             engine: &self.engine,
             provider: &provider,
-            runtime: isoplane_prepare::RuntimeProfile::RawWasm,
+            runtime: isoplane_contracts::identity::RuntimeVersion::RawWasm,
             occupancy_ms: isoplane_prepare::preinit::DEFAULT_INITIALIZATION_OCCUPANCY_MS,
             wall_ms: isoplane_prepare::preinit::DEFAULT_INITIALIZATION_WALL_MS,
             log_bytes: isoplane_prepare::preinit::DEFAULT_INITIALIZATION_LOG_BYTES,

@@ -35,21 +35,24 @@ fn activation_cell(settings: &[u8]) -> (Arc<ExecutionEngine>, Revision) {
         "93.184.216.34:80",
     )
     .0;
-    cell.register_module(
+    // The fixture initializes before its first dispatch and reads the
+    // configuration registered with the template.
+    let grant = isoplane_providers::application_secret_source::SettingsSnapshot::freeze(
+        "tenant",
+        module.clone(),
+        GuestSettings::from_json(settings).unwrap(),
+        vec![],
+    )
+    .unwrap()
+    .authorize("tenant", &module)
+    .unwrap();
+    cell.register_with_grant(
         "tenant",
         Arc::new(activator),
         common::manifest("managed-activation"),
-    )
-    .expect("the activation module must register");
-    cell.set_runtime_configuration(
-        "tenant",
-        &module,
-        // The guest is not pre-initialized here, so its initializer runs before
-        // the first dispatch and reads `probe`.
-        GuestSettings::from_json(settings).expect("the activation fixture settings must be valid"),
+        grant,
     )
     .expect("the activation fixture must receive its settings");
-
     (cell, module)
 }
 

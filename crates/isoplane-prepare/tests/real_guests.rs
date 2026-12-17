@@ -100,7 +100,7 @@ mod prepared {
         };
         let initialization = isoplane_prepare::Initialization::new(b"{}".to_vec());
         let request = isoplane_prepare::BuildRequest {
-            runtime: isoplane_prepare::RuntimeProfile::RawWasm,
+            runtime: isoplane_contracts::identity::RuntimeVersion::RawWasm,
             ..preparation::request(wasm, engine, initialization)
         };
         preparation::prepare_whole_module(&request)

@@ -633,8 +633,15 @@ mod queue_tests {
             pool: IdleInstances::new(activator.clone(), 1),
             activator,
             meters: Arc::new(crate::execution_engine::accounting::ApplicationUsage::new()),
-            configuration: Default::default(),
-            endpoint_exceptions: Arc::new([]),
+            grant: isoplane_providers::application_secret_source::SettingsSnapshot::freeze(
+                "queue-test",
+                Revision::new(app, "v1"),
+                Default::default(),
+                vec![],
+            )
+            .unwrap()
+            .authorize("queue-test", &Revision::new(app, "v1"))
+            .unwrap(),
         });
         let completion = super::super::InvocationCompletion::new(
             entry,
