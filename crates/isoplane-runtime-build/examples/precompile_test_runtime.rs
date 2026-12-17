@@ -12,10 +12,12 @@ fn main() -> anyhow::Result<()> {
             anyhow::anyhow!("usage: precompile_test_runtime <runtime.wasm> <directory>")
         })?;
     let directory = std::path::PathBuf::from(directory);
-    let wasm = isoplane_prepare::compiled_module(&std::fs::read(&runtime)?)?;
+    let wasm = isoplane_sandbox::wasm_sandbox::admission::ModuleAdmission::expose_state(
+        &std::fs::read(&runtime)?,
+    )?;
     let engine =
         isoplane_sandbox::wasm_sandbox::WasmSandbox::new(isoplane_fixtures::engine_config(1))?;
-    engine.precompile_to_files(&wasm, &directory)?;
+    isoplane_runtime_build::compilation_cache::CompilationCache::write(&engine, &wasm, &directory)?;
     std::fs::write(directory.join("runtime.wasm"), wasm)?;
     Ok(())
 }

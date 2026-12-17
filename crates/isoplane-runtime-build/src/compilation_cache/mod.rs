@@ -1,0 +1,413 @@
+//! One trusted directory per compilation domain. Content keys include
+//! both the portable module identity and the sandbox compatibility profile.
+//! Retention manages independent leases on sets of compiled artifacts.
+use anyhow::{bail, Context, Result};
+use isoplane_sandbox::wasm_sandbox::{ModuleHash, TemplateImage, WasmSandbox};
+
+pub mod retention;
+mod storage;
+use storage::write_atomic;
+pub use storage::{publish_staged_artifact, ArtifactPaths};
+
+/// How a compilation cache supplied a template.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Compilation {
+    /// The cache held no artifact for the module, so one was compiled.
+    Compiled,
+    /// The artifact an earlier load compiled was mapped.
+    Reused,
+}
+
+impl Compilation {
+    /// Whether the compiler ran.
+    pub fn compiled(self) -> bool {
+        self == Self::Compiled
+    }
+}
+
+/// A template loaded through a compilation cache.
+pub struct CompiledImage {
+    /// The loaded template.
+    pub template: TemplateImage,
+    /// Whether loading it compiled the module or mapped an earlier compilation.
+    pub compilation: Compilation,
+}
+
+/// Failures at the compiler cache boundary. Invalid hits are never
+/// silently rebuilt. The administrator can evict an unusable entry.
+#[derive(Debug, thiserror::Error)]
+pub enum CacheError {
+    #[error("corrupt compiled artifact: {0:#}")]
+    Corrupt(#[source] anyhow::Error),
+    #[error("compiled cache entry does not match the requested portable input or engine profile")]
+    Incompatible,
+    #[error("compiling a runtime: {0:#}")]
+    Compile(#[source] anyhow::Error),
+    #[error("compiler storage: {0:#}")]
+    Io(#[source] anyhow::Error),
+}
+
+/// Pins a verified native mapping and its exact admitted identity until
+/// the baseline has been built. The code remains private to the sandbox.
+pub struct CodeLease {
+    image: CompiledImage,
+    profile: crate::runtime_validation::BuildProfile,
+    source: ModuleHash,
+}
+
+impl CodeLease {
+    pub fn template(&self) -> &TemplateImage {
+        &self.image.template
+    }
+    pub fn compilation(&self) -> Compilation {
+        self.image.compilation
+    }
+    pub fn profile(&self) -> &crate::runtime_validation::BuildProfile {
+        &self.profile
+    }
+    pub fn source(&self) -> ModuleHash {
+        self.source
+    }
+}
+
+/// A compiler-owned cache whose native-code provenance was established by host composition.
+/// Entries are keyed by exact portable bytes and the consuming engine's compatibility profile.
+pub struct CompilationCache<Access = Compiler> {
+    access: Access,
+    directory: std::path::PathBuf,
+}
+
+/// Native loading is available only with verified compiler provenance.
+pub struct Compiler {
+    backing: Option<std::sync::Arc<retention::StorageLease>>,
+}
+
+/// The administrative view cannot deserialize or supply native code.
+pub(crate) struct Administrator;
+
+pub struct CacheInventory {
+    pub budget: retention::CacheBytes,
+    pub entries: Vec<retention::Entry>,
+}
+
+pub struct ClearReport {
+    pub remaining: CacheInventory,
+    pub removed_bytes: u64,
+    pub failures: Vec<retention::Error>,
+}
+
+impl CompilationCache<Administrator> {
+    pub(crate) fn for_administration(directory: std::path::PathBuf) -> Self {
+        Self {
+            access: Administrator,
+            directory,
+        }
+    }
+
+    fn open(&self) -> Result<Option<retention::Retention>, CacheError> {
+        let directory = &self.directory;
+        match std::fs::symlink_metadata(directory) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(CacheError::Io(error.into())),
+            Ok(_) => check_cache_path(directory, true).map_err(CacheError::Corrupt)?,
+        }
+        let marker = directory.join(".storage.lock");
+        match std::fs::symlink_metadata(&marker) {
+            Ok(meta) if meta.is_file() => {}
+            Ok(_) => {
+                return Err(CacheError::Corrupt(
+                    retention::Error::Unowned(directory.clone()).into(),
+                ))
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if std::fs::read_dir(directory)
+                    .map_err(|e| CacheError::Io(e.into()))?
+                    .next()
+                    .is_none()
+                {
+                    return Ok(None);
+                }
+                return Err(CacheError::Corrupt(
+                    retention::Error::Unowned(directory.clone()).into(),
+                ));
+            }
+            Err(error) => return Err(CacheError::Io(error.into())),
+        }
+        retention::Retention::new(directory.clone(), retention::RUNTIME_CACHE_BYTES)
+            .map(Some)
+            .map_err(|e| CacheError::Io(e.into()))
+    }
+
+    pub(crate) fn inventory(&self) -> Result<CacheInventory, CacheError> {
+        let entries = match self.open()? {
+            Some(storage) => storage.entries().map_err(|e| CacheError::Io(e.into()))?,
+            None => Vec::new(),
+        };
+        Ok(CacheInventory {
+            budget: retention::RUNTIME_CACHE_BYTES,
+            entries,
+        })
+    }
+
+    pub(crate) fn clear(&self) -> Result<ClearReport, CacheError> {
+        match self.open()? {
+            Some(storage) => storage.clear().map_err(|e| CacheError::Io(e.into())),
+            None => Ok(ClearReport {
+                remaining: CacheInventory {
+                    budget: retention::RUNTIME_CACHE_BYTES,
+                    entries: vec![],
+                },
+                removed_bytes: 0,
+                failures: vec![],
+            }),
+        }
+    }
+}
+
+impl CompilationCache {
+    /// The artifact-cache key, including the module, engine, ABI and storage format.
+    /// Computing it does not compile the module.
+    pub fn key(engine: &WasmSandbox, template_wasm: &[u8]) -> String {
+        format!(
+            "{}-{}-abi{}-format{}",
+            ModuleHash::of(template_wasm).hex(),
+            engine.compiler_fingerprint(),
+            isoplane_contracts::guest::ABI_REV,
+            isoplane_sandbox::wasm_sandbox::image::ARTIFACT_FORMAT
+        )
+    }
+
+    /// Precompile a portable input under its content key. Neither file
+    /// replaces an existing winner, even with concurrent writers.
+    pub fn write(
+        engine: &WasmSandbox,
+        template_wasm: &[u8],
+        dir: &std::path::Path,
+    ) -> Result<ArtifactPaths> {
+        let paths = ArtifactPaths::new(dir, &Self::key(engine, template_wasm));
+        let artifact = engine.precompile(template_wasm)?;
+        Self::create_directory(dir)?;
+        check_cache_path(dir, true)?;
+        write_atomic(&paths.meta, &artifact.meta)?;
+        write_atomic(&paths.cwasm, &artifact.cwasm)?;
+        Ok(paths)
+    }
+
+    /// The private directory holding this cache's native artifacts.
+    pub fn directory(&self) -> &std::path::Path {
+        &self.directory
+    }
+
+    /// Create missing cache directories with private permissions on Unix.
+    /// Existing directories are unchanged; this does not establish native-code provenance.
+    pub fn create_directory(directory: &std::path::Path) -> Result<()> {
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(directory).with_context(|| {
+            format!("creating private compilation cache {}", directory.display())
+        })?;
+        Ok(())
+    }
+
+    /// Opens `directory` as a compilation cache, creating it when absent.
+    /// Refuses symlinks, non-directory roots and, on Unix, group/other write permissions.
+    /// These checks do not establish compiler provenance; the caller still supplies it.
+    ///
+    /// # Safety
+    /// The directory must contain only artifacts written by trusted calls to
+    /// `CompilationCache::write` for their content-addressed keys. All writers
+    /// must retain that rule, keep the resolved directory path under trusted ownership,
+    /// and replace files atomically; replacing bytes in place
+    /// while an entry is mapped can cause process faults or native-code substitution.
+    pub unsafe fn from_trusted_directory(directory: std::path::PathBuf) -> Result<Self> {
+        Self::create_directory(&directory)?;
+        check_cache_path(&directory, true)?;
+        Ok(Self {
+            access: Compiler { backing: None },
+            directory: directory
+                .canonicalize()
+                .context("resolving compiler-owned cache")?,
+        })
+    }
+
+    /// Open a leased compiler directory. Its mapping stays pinned even
+    /// after the cache handle itself is dropped.
+    ///
+    /// # Safety
+    /// All writers must obey the trusted directory contract of
+    /// [CompilationCache::from_trusted_directory].
+    pub unsafe fn from_lease(lease: std::sync::Arc<retention::StorageLease>) -> Result<Self> {
+        // SAFETY: the caller established provenance for this lease.
+        let mut cache = unsafe { Self::from_trusted_directory(lease.directory().into()) }?;
+        cache.access.backing = Some(lease);
+        Ok(cache)
+    }
+
+    pub fn get_or_compile(
+        &self,
+        runtime: &crate::runtime_validation::ValidatedRuntime,
+    ) -> Result<CodeLease, CacheError> {
+        let image = self.lookup(&runtime.profile.engine, runtime.input.compiler_input())?;
+        Ok(CodeLease {
+            image,
+            profile: runtime.profile.clone(),
+            source: runtime.input.source().digest(),
+        })
+    }
+
+    /// Compile locally admitted, instrumented code for a self-contained guest.
+    pub fn load(&self, engine: &WasmSandbox, wasm: &[u8]) -> Result<CompiledImage> {
+        Ok(self.lookup(engine, wasm)?)
+    }
+
+    fn lookup(&self, engine: &WasmSandbox, wasm: &[u8]) -> Result<CompiledImage, CacheError> {
+        use isoplane_sandbox::wasm_sandbox::NativeInputError;
+        check_cache_path(&self.directory, true).map_err(CacheError::Io)?;
+        let paths = ArtifactPaths::new(&self.directory, &Self::key(engine, wasm));
+        let mut present = true;
+        for path in [&paths.meta, &paths.cwasm] {
+            match std::fs::symlink_metadata(path) {
+                Ok(_) => check_cache_path(path, false).map_err(CacheError::Corrupt)?,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => present = false,
+                Err(error) => return Err(CacheError::Io(error.into())),
+            }
+        }
+        let expected = ModuleHash::of(wasm);
+        let verify = |bytes: &[u8]| {
+            engine
+                .check_native_input(bytes, expected)
+                .map_err(|cause| match cause {
+                    NativeInputError::Corrupt => CacheError::Corrupt(cause.into()),
+                    NativeInputError::Incompatible => CacheError::Incompatible,
+                })
+        };
+        let compilation = if present {
+            Compilation::Reused
+        } else {
+            // A partial publication can be completed only with identical
+            // bytes. Verify an existing sidecar before starting the compiler.
+            if paths
+                .meta
+                .try_exists()
+                .map_err(|e| CacheError::Io(e.into()))?
+            {
+                verify(&std::fs::read(&paths.meta).map_err(|e| CacheError::Io(e.into()))?)?;
+            }
+            let artifact = engine.precompile(wasm).map_err(CacheError::Compile)?;
+            for (path, bytes) in [
+                (&paths.meta, &artifact.meta),
+                (&paths.cwasm, &artifact.cwasm),
+            ] {
+                write_atomic(path, bytes).map_err(|error| {
+                    if error.is::<storage::ConflictingArtifact>() {
+                        CacheError::Corrupt(error)
+                    } else {
+                        CacheError::Io(error)
+                    }
+                })?;
+            }
+            Compilation::Compiled
+        };
+        let meta = std::fs::read(&paths.meta).map_err(|e| CacheError::Io(e.into()))?;
+        verify(&meta)?;
+        // SAFETY: construction established the provenance of the directory.
+        // Only the trusted compiler publishes files there, atomically and
+        // without replacing inodes retained by active mappings.
+        let mut template =
+            unsafe { engine.deserialize_file(&meta, &paths.cwasm) }.map_err(|e| {
+                if e.is::<std::io::Error>() {
+                    CacheError::Io(e)
+                } else {
+                    CacheError::Corrupt(e)
+                }
+            })?;
+        if let Some(lease) = &self.access.backing {
+            template.retain_storage(lease.clone());
+        }
+        Ok(CompiledImage {
+            template,
+            compilation,
+        })
+    }
+}
+
+fn check_cache_path(path: &std::path::Path, directory: bool) -> Result<()> {
+    let metadata = std::fs::symlink_metadata(path)
+        .with_context(|| format!("examining compiler-owned cache {}", path.display()))?;
+    if metadata.file_type().is_symlink()
+        || (directory && !metadata.is_dir())
+        || (!directory && !metadata.is_file())
+    {
+        bail!(
+            "compiler-owned cache path {} is not a regular {}",
+            path.display(),
+            if directory { "directory" } else { "file" }
+        );
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o022 != 0 {
+            bail!(
+                "compiler-owned cache path {} permits group or other writers",
+                path.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unversioned_cache_entry_cannot_block_compilation_for_the_current_abi() {
+        let directory = tempfile::tempdir().expect("private compiler cache");
+        let cache_directory = directory.path().join("cache");
+        CompilationCache::create_directory(&cache_directory).expect("private cache directory");
+        let engine = WasmSandbox::new(isoplane_sandbox::wasm_sandbox::SandboxProfile {
+            pooling: false,
+            ..Default::default()
+        })
+        .expect("test engine");
+        let wasm = wat::parse_str("(module (memory (export \"memory\") 1))")
+            .expect("portable test module");
+        let native = engine.precompile(&wasm).unwrap().cwasm;
+        let previous = b"obsolete metadata from an unversioned build";
+        let unversioned_key = format!(
+            "{}-{}",
+            ModuleHash::of(&wasm).hex(),
+            engine.compiler_fingerprint()
+        );
+        let old = ArtifactPaths::new(&cache_directory, &unversioned_key);
+        write_atomic(&old.meta, previous).expect("old ABI metadata");
+        write_atomic(&old.cwasm, &native).expect("local native bytes");
+        // SAFETY: the fixture's native bytes come only from the local compiler;
+        // only its compatibility metadata is deliberately marked obsolete.
+        let cache = unsafe { CompilationCache::from_trusted_directory(cache_directory) }
+            .expect("owned cache");
+        assert_eq!(
+            cache
+                .load(&engine, &wasm)
+                .expect("compile for the current ABI")
+                .compilation,
+            Compilation::Compiled,
+            "the obsolete entry must not be selected"
+        );
+        assert_eq!(
+            cache
+                .load(&engine, &wasm)
+                .expect("reuse the current entry")
+                .compilation,
+            Compilation::Reused,
+            "the replacement compilation must remain reusable"
+        );
+        assert_eq!(std::fs::read(old.meta).unwrap(), previous);
+    }
+}

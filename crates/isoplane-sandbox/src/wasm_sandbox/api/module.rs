@@ -1,0 +1,96 @@
+//! Owned portable input and the policy the sandbox applies before entry.
+use crate::wasm_sandbox::{
+    admission::{AdmissionError, ValidationReport},
+    ModuleHash,
+};
+use isoplane_contracts::{
+    config::{GuestMemoryBytes, ValidationLimits},
+    identity::RuntimeVersion,
+};
+use std::sync::Arc;
+
+/// Clones share both bytes and identity. A policy check cannot be detached
+/// from the byte buffer whose structure it examined.
+#[derive(Clone)]
+pub struct ModuleInput {
+    wasm: Arc<[u8]>,
+    digest: ModuleHash,
+}
+
+impl ModuleInput {
+    pub fn new(wasm: &[u8]) -> Self {
+        Self {
+            wasm: wasm.into(),
+            digest: ModuleHash::of(wasm),
+        }
+    }
+    pub fn wasm(&self) -> &[u8] {
+        &self.wasm
+    }
+    pub fn digest(&self) -> ModuleHash {
+        self.digest
+    }
+}
+
+/// A debugger module is never instrumented for snapshotting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModulePurpose {
+    /// A baseline must provide both the runtime and application stages.
+    Baseline,
+    /// An application can supply a self-contained module when enabled.
+    Application,
+    #[cfg(feature = "local-debug")]
+    Debug,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModuleProfile {
+    pub runtime: RuntimeVersion,
+    pub purpose: ModulePurpose,
+    pub memory_limit: GuestMemoryBytes,
+    pub guest_memory_bytes: Option<GuestMemoryBytes>,
+    pub limits: ValidationLimits,
+}
+
+/// Exact original bytes and the matching, possibly instrumented, code.
+pub struct AdmittedModule {
+    pub(crate) source: ModuleInput,
+    pub(crate) report: ValidationReport,
+    pub(crate) instrumented: Option<Vec<u8>>,
+}
+
+impl AdmittedModule {
+    pub fn source(&self) -> &ModuleInput {
+        &self.source
+    }
+    pub fn report(&self) -> &ValidationReport {
+        &self.report
+    }
+    pub fn compiler_input(&self) -> &[u8] {
+        self.instrumented
+            .as_deref()
+            .unwrap_or_else(|| self.source.wasm())
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum AdmissionFault {
+    #[error("module is not permitted for this mode")]
+    Denied,
+    #[error("invalid portable module: {0}")]
+    InvalidModule(#[source] AdmissionError),
+    #[error("unsupported engine feature: {0}")]
+    Feature(#[source] AdmissionError),
+    #[error("invalid guest interface: {0}")]
+    Signature(#[source] AdmissionError),
+    #[error("invalid module structure: {0}")]
+    Structure(#[source] AdmissionError),
+    #[error("memory limits rejected: {0}")]
+    Memory(#[source] AdmissionError),
+    #[error("the guest memory limit's ceiling exceeds the selected worker engine capacity")]
+    Capacity,
+    #[error("a runtime baseline requires both initialization exports")]
+    MissingStage,
+    #[error("unsupported snapshot state: {0:#}")]
+    State(#[source] anyhow::Error),
+}

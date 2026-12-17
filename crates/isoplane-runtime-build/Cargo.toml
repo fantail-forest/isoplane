@@ -1,0 +1,26 @@
+[package]
+publish = false
+name = "isoplane-runtime-build"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Trusted interpreter validation, native code caching and baseline publication"
+
+[dependencies]
+anyhow.workspace = true
+blake3.workspace = true
+isoplane-contracts = {workspace = true, features=["host"]}
+isoplane-sandbox.workspace = true
+libc.workspace = true
+tempfile.workspace = true
+fs4.workspace = true
+file-id.workspace = true
+parking_lot.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+isoplane-fixtures.workspace = true
+wat.workspace = true
+isoplane-test-support.workspace = true

@@ -1,5 +1,6 @@
 use std::time::Instant;
 
+#[cfg(all(target_os = "linux", feature = "rust-guests"))]
 use isoplane_sandbox::wasm_sandbox::image::format::PreparedIdentity;
 use isoplane_sandbox::wasm_sandbox::WasmSandbox;
 
@@ -65,6 +66,7 @@ pub(crate) fn produce(
     ))
 }
 
+#[cfg(all(target_os = "linux", feature = "rust-guests"))]
 pub(crate) fn validate(request: &BuildRequest) -> Result<PreparedIdentity, PrepareError> {
     let ceiling_fits = request.guest_memory_bytes.is_none_or(|limit| {
         isoplane_contracts::config::memory_ceiling_bytes(limit.get())

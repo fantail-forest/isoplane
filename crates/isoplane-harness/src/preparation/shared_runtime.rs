@@ -2,15 +2,16 @@ use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
 use isoplane_sandbox::wasm_sandbox::image::format::PreparedTemplate;
-use isoplane_sandbox::wasm_sandbox::{
-    CompilationCache, GuestFileSystem, TemplateImage, WasmSandbox,
+use {
+    isoplane_contracts::identity::RuntimeVersion, isoplane_prepare::BaselineRequest,
+    isoplane_prepare::BuildRequest, isoplane_prepare::Initialization,
+    isoplane_prepare::Initialized, isoplane_prepare::PrepareError,
+    isoplane_prepare::RuntimeBaseline, isoplane_sandbox::wasm_sandbox::api::ModuleInput,
 };
 use {
-    isoplane_contracts::identity::RuntimeVersion,
-    isoplane_prepare::{
-        BaselineRequest, BuildRequest, Initialization, Initialized, Module, PrepareError,
-        RuntimeBaseline,
-    },
+    isoplane_runtime_build::compilation_cache::CompilationCache,
+    isoplane_sandbox::wasm_sandbox::GuestFileSystem, isoplane_sandbox::wasm_sandbox::TemplateImage,
+    isoplane_sandbox::wasm_sandbox::WasmSandbox,
 };
 
 /// An application prepared as a layer over the shared runtime's baseline,
@@ -122,9 +123,9 @@ impl Baseline {
     }
 }
 
-fn runtime() -> &'static Module {
-    static RUNTIME: OnceLock<Module> = OnceLock::new();
-    RUNTIME.get_or_init(|| Module::new(&isoplane_fixtures::mono_runtime()))
+fn runtime() -> &'static ModuleInput {
+    static RUNTIME: OnceLock<ModuleInput> = OnceLock::new();
+    RUNTIME.get_or_init(|| ModuleInput::new(&isoplane_fixtures::mono_runtime()))
 }
 
 /// The request for `application_files` as an application on the shared

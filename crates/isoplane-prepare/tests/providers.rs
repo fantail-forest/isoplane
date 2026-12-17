@@ -72,7 +72,7 @@ async fn preserves_application_state(provider: &dyn Preparation) {
         runtime: RuntimeVersion::RawWasm,
         memory_limit: isoplane_contracts::config::GuestMemoryBytes::default(),
         initialization: common::request(),
-        module: isoplane_prepare::Module::new(&wasm),
+        module: isoplane_sandbox::wasm_sandbox::api::ModuleInput::new(&wasm),
     };
     let product = provider
         .prepare(&request, &CancellationToken::new())
@@ -132,7 +132,7 @@ async fn layered_preparation_accepts_a_guest_without_an_initializer() {
         runtime: RuntimeVersion::RawWasm,
         memory_limit: isoplane_contracts::config::GuestMemoryBytes::default(),
         initialization: common::request(),
-        module: isoplane_prepare::Module::new(&wasm),
+        module: isoplane_sandbox::wasm_sandbox::api::ModuleInput::new(&wasm),
     };
     let product = isoplane_harness::preparation::local_preparation()
         .prepare(&request, &CancellationToken::new())

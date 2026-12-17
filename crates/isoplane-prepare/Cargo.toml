@@ -8,6 +8,7 @@ license.workspace = true
 description = "Local sandbox initialization and prepared application production"
 
 [dependencies]
+isoplane-runtime-build.workspace = true
 semver.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true

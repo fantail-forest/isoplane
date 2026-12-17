@@ -1463,19 +1463,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 
 [[package]]
-name = "isoplane-cache"
-version = "0.1.0"
-dependencies = [
- "file-id",
- "fs4",
- "isoplane-test-support",
- "parking_lot",
- "tempfile",
- "thiserror 2.0.20",
- "tracing",
-]
-
-[[package]]
 name = "isoplane-contracts"
 version = "0.1.0"
 dependencies = [
@@ -1535,6 +1522,7 @@ name = "isoplane-fixtures"
 version = "0.1.0"
 dependencies = [
  "isoplane-contracts",
+ "isoplane-runtime-build",
  "isoplane-sandbox",
  "isoplane-test-support",
  "tar",
@@ -1547,11 +1535,11 @@ dependencies = [
  "anyhow",
  "async-trait",
  "fs4",
- "isoplane-cache",
  "isoplane-contracts",
  "isoplane-execution",
  "isoplane-fixtures",
  "isoplane-prepare",
+ "isoplane-runtime-build",
  "isoplane-sandbox",
  "parking_lot",
  "postcard",
@@ -1632,7 +1620,6 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
- "isoplane-cache",
  "isoplane-contracts",
  "isoplane-execution",
  "isoplane-fixtures",
@@ -1641,6 +1628,7 @@ dependencies = [
  "isoplane-native",
  "isoplane-prepare",
  "isoplane-providers",
+ "isoplane-runtime-build",
  "isoplane-sandbox",
  "isoplane-test-support",
  "libc",
@@ -1678,6 +1666,7 @@ dependencies = [
  "isoplane-fixtures",
  "isoplane-harness",
  "isoplane-prepare",
+ "isoplane-runtime-build",
  "isoplane-sandbox",
  "isoplane-test-support",
  "parking_lot",
@@ -1744,6 +1733,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "isoplane-runtime-build"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "file-id",
+ "fs4",
+ "isoplane-contracts",
+ "isoplane-fixtures",
+ "isoplane-sandbox",
+ "isoplane-test-support",
+ "libc",
+ "parking_lot",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tracing",
+ "wat",
+]
+
+[[package]]
 name = "isoplane-sandbox"
 version = "0.1.0"
 dependencies = [
@@ -1759,10 +1768,10 @@ dependencies = [
  "hyper",
  "hyper-util",
  "ipnet",
- "isoplane-cache",
  "isoplane-contracts",
  "isoplane-fixtures",
  "isoplane-providers",
+ "isoplane-runtime-build",
  "isoplane-sandbox",
  "isoplane-test-support",
  "libc",
@@ -1824,6 +1833,7 @@ dependencies = [
  "isoplane-local",
  "isoplane-prepare",
  "isoplane-providers",
+ "isoplane-runtime-build",
  "isoplane-sandbox",
  "isoplane-test-support",
  "isoplaned",

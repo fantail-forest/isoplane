@@ -1,8 +1,11 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use isoplane_sandbox::wasm_sandbox::{
-    ArtifactPaths, CompilationCache, SandboxProfile, TemplateImage, WasmSandbox,
+use {
+    isoplane_runtime_build::compilation_cache::ArtifactPaths,
+    isoplane_runtime_build::compilation_cache::CompilationCache,
+    isoplane_sandbox::wasm_sandbox::SandboxProfile, isoplane_sandbox::wasm_sandbox::TemplateImage,
+    isoplane_sandbox::wasm_sandbox::WasmSandbox,
 };
 
 /// Pool tables for every test engine. Fixing them lets each test choose its
@@ -56,7 +59,7 @@ pub fn compiled_runtime_cache() -> Arc<CompilationCache> {
             unlink_replaced_artifacts(&directory(), &cache);
             link_compiled_runtime(&cache);
             // SAFETY: its entries are links to what `task fixtures:compiled-runtime` wrote
-            // through `WasmSandbox::precompile_to_files`, and preparation in tests writes
+            // through `CompilationCache::write`, and preparation in tests writes
             // here only through the same compiler path.
             let cache = unsafe { CompilationCache::from_trusted_directory(cache) }
                 .expect("open the test preparation cache");
@@ -101,14 +104,14 @@ fn unlink_replaced_artifacts(artifacts: &Path, cache: &Path) {
 pub fn load_compiled_runtime(engine: &WasmSandbox) -> TemplateImage {
     let wasm = instrumented_runtime();
     let directory = directory();
-    let paths = ArtifactPaths::new(&directory, &engine.artifact_key(&wasm));
+    let paths = ArtifactPaths::new(&directory, &CompilationCache::key(engine, &wasm));
     assert!(
         paths.meta.is_file() && paths.cwasm.is_file(),
         "the shared runtime was not compiled for this engine; configure it with \
          isoplane_fixtures::engine_config, or rerun task fixtures:compiled-runtime"
     );
     // SAFETY: only `task fixtures:compiled-runtime` writes this directory, through
-    // `WasmSandbox::precompile_to_files`, and the entry for this engine is present,
+    // `CompilationCache::write`, and the entry for this engine is present,
     // so loading maps it and compiles nothing.
     let artifacts = unsafe { CompilationCache::from_trusted_directory(directory) }
         .expect("open the compiled shared runtime");
@@ -117,7 +120,7 @@ pub fn load_compiled_runtime(engine: &WasmSandbox) -> TemplateImage {
         .expect("load the shared runtime Task compiled");
     assert_eq!(
         loaded.compilation,
-        isoplane_sandbox::wasm_sandbox::Compilation::Reused,
+        isoplane_runtime_build::compilation_cache::Compilation::Reused,
         "the shared runtime compiled at test time; rerun task fixtures:compiled-runtime"
     );
     loaded.template

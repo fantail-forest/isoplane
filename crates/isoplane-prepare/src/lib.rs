@@ -69,7 +69,7 @@ pub enum PrepareError {
     Encoding(#[source] postcard::Error),
 }
 mod request;
-pub use request::{BuildRequest, Module};
+pub use request::BuildRequest;
 
 mod product;
 pub use product::BuildProduct;

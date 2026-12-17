@@ -15,7 +15,7 @@ pub(crate) enum Error {
     #[error("the runtime cache directory must be an absolute UTF-8 path")]
     CacheDirectory,
     #[error("runtime cache operation failed: {0}")]
-    Cache(#[from] isoplane_cache::Error),
+    Cache(#[from] isoplane_runtime_build::administration::AdminError),
     #[error("preparing the shared runtime failed: {0:#}")]
     RuntimePreparation(#[source] anyhow::Error),
 }

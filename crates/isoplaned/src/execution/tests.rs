@@ -127,7 +127,9 @@ impl super::NodeCells {
         let artifacts = super::NodeStoragePaths::under(&config.data_dir).artifacts;
         // SAFETY: the node owns this cache and writes it only through the compiler's atomic path.
         let cache = unsafe {
-            isoplane_sandbox::wasm_sandbox::CompilationCache::from_trusted_directory(artifacts)
+            isoplane_runtime_build::compilation_cache::CompilationCache::from_trusted_directory(
+                artifacts,
+            )
         }?;
         let provider = isoplane_prepare::LocalPreparation::with_cache(std::sync::Arc::new(cache))?;
         let cancellation = tokio_util::sync::CancellationToken::new();

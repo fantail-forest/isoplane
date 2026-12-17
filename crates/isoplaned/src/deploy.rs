@@ -297,7 +297,7 @@ impl Deployer {
             runtime: context.runtime.clone(),
             memory_limit: manifest.memory_limit(),
             initialization,
-            module: isoplane_prepare::Module::new(wasm),
+            module: isoplane_sandbox::wasm_sandbox::api::ModuleInput::new(wasm),
         };
         let identity = request.identity()?;
         Ok((admitted, request, identity))

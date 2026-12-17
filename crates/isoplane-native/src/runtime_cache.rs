@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use isoplane_runtime_build::{
+    administration::CacheAdministration, compilation_cache::CacheInventory,
+};
+use std::path::PathBuf;
 use std::time::UNIX_EPOCH;
 
 use sha2::Digest;
@@ -8,7 +11,9 @@ use crate::interop::{NativeManifest, NativeText};
 
 /// The compiled runtimes kept at `directory`, without creating it.
 pub(crate) fn inventory(directory: &[u8]) -> Result<Inventory, Error> {
-    Inventory::of(&path(directory)?)
+    Ok(CacheAdministration::at(&path(directory)?)?
+        .inventory()?
+        .into())
 }
 
 /// The compiled runtimes a cache holds.
@@ -59,17 +64,11 @@ pub struct NativeCacheCleared {
 /// Removes every compiled runtime kept at `directory`, and reports what was
 /// removed, what could not be and what remains.
 pub(crate) fn clear(directory: &[u8]) -> Result<Cleared, Error> {
-    let directory = path(directory)?;
-    let before = Inventory::of(&directory)?;
-    let failures = match directory.exists() {
-        true => cache(&directory)?.clear()?,
-        false => Vec::new(),
-    };
-    let remaining = Inventory::of(&directory)?;
+    let report = CacheAdministration::at(&path(directory)?)?.clear()?;
     Ok(Cleared {
-        removed_bytes: before.bytes().saturating_sub(remaining.bytes()),
-        remaining,
-        failures: failures.iter().map(ToString::to_string).collect(),
+        removed_bytes: report.removed_bytes,
+        remaining: report.remaining.into(),
+        failures: report.failures.into_iter().map(|e| e.to_string()).collect(),
     })
 }
 
@@ -176,39 +175,28 @@ fn path(directory: &[u8]) -> Result<PathBuf, Error> {
         .ok_or(Error::CacheDirectory)
 }
 
-fn cache(directory: &Path) -> Result<isoplane_cache::Cache, Error> {
-    Ok(isoplane_cache::Cache::new(
-        directory.into(),
-        isoplane_cache::RUNTIME_CACHE_BYTES,
-    )?)
-}
-
-impl Inventory {
-    /// The cache at `directory`, which is empty when the directory does not exist.
-    fn of(directory: &Path) -> Result<Self, Error> {
-        let entries = match directory.exists() {
-            true => cache(directory)?.entries()?,
-            false => Vec::new(),
-        };
-        Ok(Self {
-            budget_bytes: isoplane_cache::RUNTIME_CACHE_BYTES.0,
-            entries: entries
-                .iter()
+impl From<CacheInventory> for Inventory {
+    fn from(cache: CacheInventory) -> Self {
+        Self {
+            budget_bytes: cache.budget.0,
+            entries: cache
+                .entries
+                .into_iter()
                 .map(|entry| CompiledRuntime {
                     bytes: entry.bytes,
                     last_used_unix_ms: entry
                         .last_used
                         .duration_since(UNIX_EPOCH)
-                        .map_or(0, |since| since.as_millis() as u64),
+                        .map_or(0, |since| {
+                            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+                        }),
                 })
                 .collect(),
-        })
+        }
     }
+}
 
-    fn bytes(&self) -> u64 {
-        self.entries.iter().map(|entry| entry.bytes).sum()
-    }
-
+impl Inventory {
     /// The inventory as the managed caller receives it.
     pub(crate) fn native(self) -> NativeCacheInventory {
         let (entries, entries_length) = crate::interop::owned(self.entries);
@@ -287,9 +275,13 @@ mod tests {
     #[test]
     fn clearing_reports_the_bytes_it_removed_and_leaves_the_cache_empty() {
         let root = tempfile::tempdir().expect("directory");
-        let storage = cache(&root.path().join("runtimes")).expect("cache");
+        use isoplane_runtime_build::compilation_cache::retention::{
+            Retention, RUNTIME_CACHE_BYTES,
+        };
+        let storage =
+            Retention::new(root.path().join("runtimes"), RUNTIME_CACHE_BYTES).expect("cache");
         let lease = storage
-            .lease(isoplane_cache::CacheKey([7; 32]))
+            .lease(isoplane_runtime_build::compilation_cache::retention::StorageKey([7; 32]))
             .expect("lease");
         std::fs::write(lease.directory().join("runtime.cwasm"), [0; 4096]).expect("artifact");
         drop(lease);

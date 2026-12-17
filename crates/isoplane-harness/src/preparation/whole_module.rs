@@ -24,7 +24,7 @@ pub fn local_preparation() -> LocalProvider {
     let directory = tempfile::tempdir().expect("a compilation cache directory");
     // SAFETY: only the cache's compiler writes into this new, private directory.
     let cache = unsafe {
-        isoplane_sandbox::wasm_sandbox::CompilationCache::from_trusted_directory(
+        isoplane_runtime_build::compilation_cache::CompilationCache::from_trusted_directory(
             directory.path().join("cache"),
         )
     }

@@ -59,7 +59,7 @@ pub fn bare_config(dir: &std::path::Path) -> NodeConfig {
 /// safe because the compilation cache replaces entries by renaming, never in place.
 fn seed_compiled_runtime(dir: &std::path::Path) {
     let artifacts = isoplaned::execution::NodeStoragePaths::under(dir).artifacts;
-    isoplane_sandbox::wasm_sandbox::CompilationCache::create_directory(&artifacts)
+    isoplane_runtime_build::compilation_cache::CompilationCache::create_directory(&artifacts)
         .expect("create the node's private artifact store");
     isoplane_fixtures::link_compiled_runtime(&artifacts);
 }

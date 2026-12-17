@@ -16,6 +16,7 @@ name = "isoplaned"
 path = "src/main.rs"
 
 [dependencies]
+isoplane-runtime-build.workspace = true
 isoplane-providers.workspace = true
 semver.workspace = true
 prometheus = { workspace = true }

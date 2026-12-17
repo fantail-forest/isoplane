@@ -171,16 +171,36 @@ fn validate_for_execution(
     local_debug: bool,
     limits: &isoplane_contracts::config::ValidationLimits,
 ) -> std::result::Result<ValidationReport, Vec<Violation>> {
+    validate_portable(wasm, memory_limit, memory, local_debug, limits)
+        .map_err(|failure| failure.violations)
+}
+
+struct Refusal {
+    malformed: bool,
+    violations: Vec<Violation>,
+}
+
+fn validate_portable(
+    wasm: &[u8],
+    memory_limit: GuestMemoryBytes,
+    memory: Option<GuestMemoryBytes>,
+    local_debug: bool,
+    limits: &isoplane_contracts::config::ValidationLimits,
+) -> std::result::Result<ValidationReport, Refusal> {
+    let mut invalid = false;
     let mut v = Vec::new();
     let mut report = ValidationReport::default();
 
     // The header says component or module, and the rejection can say which.
     if is_component(wasm) {
-        return Err(vec![Violation::new(
+        return Err(Refusal {
+            malformed: true,
+            violations: vec![Violation::new(
             ViolationCode::V1UndeclaredImport,
             "artifact is a WebAssembly component; this platform lowers isoplane:platform@1 to a \
              flat core-wasm ABI under module `isoplane` and links no component imports",
-        )]);
+        )],
+        });
     }
 
     match scan(wasm) {
@@ -224,6 +244,7 @@ fn validate_for_execution(
         let malformed = Validator::new_with_features(WasmFeatures::all())
             .validate_all(wasm)
             .is_err();
+        invalid = malformed;
         let detail = if malformed {
             format!("bytecode validation failed: {}", e.message())
         } else {
@@ -238,7 +259,10 @@ fn validate_for_execution(
     if v.is_empty() {
         Ok(report)
     } else {
-        Err(v)
+        Err(Refusal {
+            malformed: invalid,
+            violations: v,
+        })
     }
 }
 
@@ -246,4 +270,83 @@ fn validate_for_execution(
 /// `00 00`.
 fn is_component(wasm: &[u8]) -> bool {
     wasm.len() >= 8 && wasm[0..4] == [0x00, 0x61, 0x73, 0x6d] && wasm[6..8] == [0x01, 0x00]
+}
+
+use super::api::{AdmissionFault, AdmittedModule, ModuleInput, ModuleProfile, ModulePurpose};
+
+impl Refusal {
+    fn classify(self) -> AdmissionFault {
+        use ViolationCode::*;
+        let has = |test: fn(ViolationCode) -> bool| self.violations.iter().any(|v| test(v.code));
+        let classify = if self.malformed {
+            AdmissionFault::InvalidModule
+        } else if has(|code| code == LocalDebugArtifact) {
+            return AdmissionFault::Denied;
+        } else if has(|code| {
+            matches!(
+                code,
+                V1UndeclaredImport | V1MissingExport | V1SignatureMismatch
+            )
+        }) {
+            AdmissionFault::Signature
+        } else if has(|code| code == V4ResourceBomb) {
+            AdmissionFault::Structure
+        } else if has(|code| code == V2ForbiddenFeature) {
+            AdmissionFault::Feature
+        } else {
+            AdmissionFault::Memory
+        };
+        classify(AdmissionError::Rejected(self.violations))
+    }
+}
+
+impl super::WasmSandbox {
+    /// Reject a mismatched mode or budget before compiling any native code.
+    /// Each deployment admits the original module under its own limits even
+    /// when the compiler will reuse an already verified artifact.
+    pub fn admit_module(
+        &self,
+        input: ModuleInput,
+        profile: &ModuleProfile,
+    ) -> Result<AdmittedModule, AdmissionFault> {
+        let debug = match profile.purpose {
+            #[cfg(feature = "local-debug")]
+            ModulePurpose::Debug => true,
+            ModulePurpose::Baseline | ModulePurpose::Application => false,
+        };
+        let report = validate_portable(
+            input.wasm(),
+            profile.memory_limit,
+            profile
+                .runtime
+                .declared_memory_ceiling(profile.guest_memory_bytes),
+            debug,
+            &profile.limits,
+        )
+        .map_err(Refusal::classify)?;
+        if profile.guest_memory_bytes.is_some_and(|limit| {
+            isoplane_contracts::config::memory_ceiling_bytes(limit.get())
+                > self.inner.cfg.max_memory_bytes
+        }) {
+            return Err(AdmissionFault::Capacity);
+        }
+        if profile.purpose == ModulePurpose::Baseline
+            && (!report.has_initialize()
+                || !report
+                    .optional_exports
+                    .contains(&isoplane_contracts::guest::imports::exports::INITIALIZE_RUNTIME))
+        {
+            return Err(AdmissionFault::MissingStage);
+        }
+        let instrumented = if !debug && report.has_initialize() {
+            Some(ModuleAdmission::expose_state(input.wasm()).map_err(AdmissionFault::State)?)
+        } else {
+            None
+        };
+        Ok(AdmittedModule {
+            source: input,
+            report,
+            instrumented,
+        })
+    }
 }

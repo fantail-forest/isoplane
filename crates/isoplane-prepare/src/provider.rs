@@ -42,14 +42,14 @@ pub trait Preparation: Send + Sync {
 /// Guest initialization remains subject to supplied capability and resource limits.
 pub struct LocalPreparation {
     pool: Arc<rayon::ThreadPool>,
-    cache: Arc<isoplane_sandbox::wasm_sandbox::CompilationCache>,
+    cache: Arc<isoplane_runtime_build::compilation_cache::CompilationCache>,
 }
 
 impl LocalPreparation {
     /// Create one compilation thread so the preparation CPU report covers its work,
     /// reusing compiler-owned, uninitialized input across deployment configurations.
     pub fn with_cache(
-        cache: Arc<isoplane_sandbox::wasm_sandbox::CompilationCache>,
+        cache: Arc<isoplane_runtime_build::compilation_cache::CompilationCache>,
     ) -> Result<Self, PrepareError> {
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(1)
@@ -66,7 +66,9 @@ impl LocalPreparation {
     pub(crate) async fn run<T: Send + 'static>(
         &self,
         cancellation: &CancellationToken,
-        job: impl FnOnce(&isoplane_sandbox::wasm_sandbox::CompilationCache) -> Result<T, PrepareError>
+        job: impl FnOnce(
+                &isoplane_runtime_build::compilation_cache::CompilationCache,
+            ) -> Result<T, PrepareError>
             + Send
             + 'static,
     ) -> Result<T, PrepareError> {
@@ -131,7 +133,7 @@ impl Preparation for LocalPreparation {
 #[cfg(feature = "rust-guests")]
 fn prepare(
     request: &BuildRequest,
-    cache: &isoplane_sandbox::wasm_sandbox::CompilationCache,
+    cache: &isoplane_runtime_build::compilation_cache::CompilationCache,
 ) -> Result<BuildProduct, PrepareError> {
     let identity = crate::product::validate(request)?;
     let wasm = request.module.wasm();

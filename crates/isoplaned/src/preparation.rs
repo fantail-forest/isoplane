@@ -68,10 +68,14 @@ pub(crate) async fn prepare(
         crate::execution::engine_config(cfg, &trust)?,
     )?;
     let paths = crate::execution::NodeStoragePaths::under(&cfg.data_dir);
-    isoplane_sandbox::wasm_sandbox::CompilationCache::create_directory(&paths.artifacts)?;
+    isoplane_runtime_build::compilation_cache::CompilationCache::create_directory(
+        &paths.artifacts,
+    )?;
     // SAFETY: this protected host-owned cache is populated only by atomic compiler publication.
     let cache = unsafe {
-        isoplane_sandbox::wasm_sandbox::CompilationCache::from_trusted_directory(paths.artifacts)
+        isoplane_runtime_build::compilation_cache::CompilationCache::from_trusted_directory(
+            paths.artifacts,
+        )
     }?;
     let provider = isoplane_prepare::LocalPreparation::with_cache(std::sync::Arc::new(cache))?;
     let deployer = crate::deploy::Deployer::open(&paths.registry)?;

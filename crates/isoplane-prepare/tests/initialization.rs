@@ -313,7 +313,7 @@ fn initialization_identity_changes_with_the_declared_trust_snapshot() {
         runtime: isoplane_contracts::identity::RuntimeVersion::RawWasm,
         memory_limit: isoplane_contracts::config::GuestMemoryBytes::default(),
         initialization: request(),
-        module: isoplane_prepare::Module::new(&wasm),
+        module: isoplane_sandbox::wasm_sandbox::api::ModuleInput::new(&wasm),
     };
     let old = request.identity().expect("initial identity");
     request.engine.platform_files = isoplane_sandbox::wasm_sandbox::GuestFileSystem::new(vec![
@@ -346,7 +346,7 @@ fn initialization_identity_binds_application_content_independently_of_the_runtim
         runtime: isoplane_contracts::identity::RuntimeVersion::RawWasm,
         memory_limit: isoplane_contracts::config::GuestMemoryBytes::default(),
         initialization: request(),
-        module: isoplane_prepare::Module::new(&wasm),
+        module: isoplane_sandbox::wasm_sandbox::api::ModuleInput::new(&wasm),
     };
     let before = request.identity().expect("original identity");
     request.application_files = isoplane_sandbox::wasm_sandbox::GuestFileSystem::new(vec![

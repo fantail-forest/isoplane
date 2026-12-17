@@ -447,8 +447,8 @@ tasks:
     deps: [':initialize']
     sources:
       - '{{.MODULES}}/Isoplane.MonoRuntime.wasm'
-      - '{{.ROOT_DIR}}/crates/{isoplane-contracts,isoplane-sandbox,isoplane-prepare,isoplane-fixtures}/src/**/*'
-      - '{{.ROOT_DIR}}/crates/isoplane-prepare/examples/precompile_test_runtime.rs'
+      - '{{.ROOT_DIR}}/crates/{isoplane-contracts,isoplane-sandbox,isoplane-runtime-build,isoplane-fixtures}/src/**/*'
+      - '{{.ROOT_DIR}}/crates/isoplane-runtime-build/examples/precompile_test_runtime.rs'
       - '{{.ROOT_DIR}}/Cargo.lock'
     generates:
       - '{{.TEST_COMPILED_RUNTIME}}/runtime.wasm'
@@ -456,7 +456,7 @@ tasks:
       # Unix publications are read-only; Windows outputs stay writable for removal.
       - '[ "{{OS}}" = windows ] || [ ! -d "{{.TEST_COMPILED_RUNTIME}}" ] || chmod -R u+w "{{.TEST_COMPILED_RUNTIME}}"'
       - rm -rf "{{.TEST_COMPILED_RUNTIME}}"
-      - '{{.DEVELOPMENT_COMMAND}}cargo run --locked --quiet -p isoplane-prepare --example precompile_test_runtime -- "{{.MODULES}}/Isoplane.MonoRuntime.wasm" "{{.TEST_COMPILED_RUNTIME}}"'
+      - '{{.DEVELOPMENT_COMMAND}}cargo run --locked --quiet -p isoplane-runtime-build --example precompile_test_runtime -- "{{.MODULES}}/Isoplane.MonoRuntime.wasm" "{{.TEST_COMPILED_RUNTIME}}"'
 
   dotnet:isoplane_guest_dotnet_native_io:prepared:
     internal: true

@@ -68,17 +68,15 @@ impl Prepared {
     }
 
     fn prepare_debug(project: &Project, wasm: &[u8]) -> anyhow::Result<Self> {
-        validate(project, wasm, true)?;
         let manifest = project.manifest.clone();
         let mut identity = blake3::Hasher::new();
         identity.update(blake3::hash(wasm).as_bytes());
         hash_files(&mut identity, &project.application_files);
         let version = identity.finalize().to_hex().to_string();
         let engine = debug_engine(project)?;
-        let isoplane_sandbox::wasm_sandbox::LoadedTemplate {
-            template,
-            compilation,
-        } = runtime_cache(project, blake3::hash(wasm).as_bytes())?.load(&engine, wasm)?;
+        let debug = compile_debug(project, &engine, wasm)?;
+        let template = debug.template().clone();
+        let compilation = debug.compilation();
         tracing::info!(
             compiled = compilation.compiled(),
             "local debug runtime compilation ready"
@@ -117,11 +115,9 @@ pub fn prepare_runtime(
     let baseline_compiled =
         baseline::prepare_runtime(project, wasm, || validate_runtime(project, wasm).map(drop))?
             .compiled();
-    validate(project, debug_wasm, true)?;
     let engine = debug_engine(project)?;
-    let debug_compiled = runtime_cache(project, blake3::hash(debug_wasm).as_bytes())?
-        .load(&engine, debug_wasm)?
-        .compilation
+    let debug_compiled = compile_debug(project, &engine, debug_wasm)?
+        .compilation()
         .compiled();
     Ok(RuntimePreparation {
         baseline_compiled,
@@ -168,46 +164,61 @@ fn engine_configuration(project: &Project) -> isoplane_sandbox::wasm_sandbox::Sa
 }
 
 struct LocalCompilation {
-    cache: isoplane_sandbox::wasm_sandbox::CompilationCache,
-    lease: Arc<isoplane_cache::Lease>,
+    cache: isoplane_runtime_build::compilation_cache::CompilationCache,
+    lease: Arc<isoplane_runtime_build::compilation_cache::retention::StorageLease>,
 }
 
-impl LocalCompilation {
-    fn load(
-        &self,
-        engine: &isoplane_sandbox::wasm_sandbox::WasmSandbox,
-        wasm: &[u8],
-    ) -> anyhow::Result<isoplane_sandbox::wasm_sandbox::LoadedTemplate> {
-        let mut loaded = self.cache.load(engine, wasm)?;
-        loaded.template.retain_storage(self.lease.clone());
-        Ok(loaded)
-    }
+fn compile_debug(
+    project: &Project,
+    engine: &Arc<isoplane_sandbox::wasm_sandbox::WasmSandbox>,
+    wasm: &[u8],
+) -> anyhow::Result<isoplane_runtime_build::compilation_cache::CodeLease> {
+    use isoplane_runtime_build::runtime_validation::{
+        BuildProfile, RuntimeInput, RuntimeValidation,
+    };
+    use isoplane_sandbox::wasm_sandbox::api::{ModuleInput, ModuleProfile, ModulePurpose};
+    let profile = BuildProfile {
+        engine: engine.clone(),
+        module: ModuleProfile {
+            purpose: ModulePurpose::Debug,
+            runtime: project.runtime_profile.clone(),
+            memory_limit: project.manifest.memory_limit(),
+            guest_memory_bytes: project.manifest.guest_memory_bytes,
+            limits: project.manifest.validation_limits,
+        },
+    };
+    let input = RuntimeInput(ModuleInput::new(wasm));
+    let runtime = RuntimeValidation::for_profile(&profile).validate(input, &profile)?;
+    let cache = runtime_cache(project, &runtime.admitted().source().digest().0)?;
+    Ok(cache.cache.get_or_compile(&runtime)?)
 }
 
 /// Storage for a compiled shared runtime, which holds nothing of the
 /// project's and is reused by every project of the user on that runtime.
 fn runtime_cache(project: &Project, runtime_identity: &[u8]) -> anyhow::Result<LocalCompilation> {
-    let storage = isoplane_cache::Cache::new(
+    let storage = isoplane_runtime_build::compilation_cache::retention::Retention::new(
         project.runtime_cache_directory.clone(),
-        isoplane_cache::RUNTIME_CACHE_BYTES,
+        isoplane_runtime_build::compilation_cache::retention::RUNTIME_CACHE_BYTES,
     )?;
     local_compilation(project, storage, runtime_identity)
 }
 
 fn local_compilation(
     project: &Project,
-    storage: isoplane_cache::Cache,
+    storage: isoplane_runtime_build::compilation_cache::retention::Retention,
     artifact_identity: &[u8],
 ) -> anyhow::Result<LocalCompilation> {
     let mut identity = blake3::Hasher::new();
     identity.update_reader(std::fs::File::open(&project.runtime_library)?)?;
     identity.update(artifact_identity);
-    let lease = Arc::new(storage.lease(isoplane_cache::CacheKey(*identity.finalize().as_bytes()))?);
+    let lease = Arc::new(storage.lease(
+        isoplane_runtime_build::compilation_cache::retention::StorageKey(
+            *identity.finalize().as_bytes(),
+        ),
+    )?);
     // SAFETY: only the compiler writes into this private, leased directory.
     let cache = unsafe {
-        isoplane_sandbox::wasm_sandbox::CompilationCache::from_trusted_directory(
-            lease.directory().into(),
-        )
+        isoplane_runtime_build::compilation_cache::CompilationCache::from_lease(lease.clone())
     }?;
     Ok(LocalCompilation { cache, lease })
 }
@@ -236,7 +247,7 @@ fn validate_runtime(
     project: &Project,
     wasm: &[u8],
 ) -> anyhow::Result<isoplane_sandbox::wasm_sandbox::admission::ValidationReport> {
-    let report = validate(project, wasm, false)?;
+    let report = validate(project, wasm)?;
     if !project.application_files.files().is_empty() {
         anyhow::ensure!(
             report.has_initialize()
@@ -252,27 +263,17 @@ fn validate_runtime(
 fn validate(
     project: &Project,
     wasm: &[u8],
-    local_debug: bool,
 ) -> anyhow::Result<isoplane_sandbox::wasm_sandbox::admission::ValidationReport> {
     let manifest = &project.manifest;
     let declaration = project
         .runtime_profile
         .declared_memory_ceiling(manifest.guest_memory_bytes);
-    let admission = if local_debug {
-        isoplane_sandbox::wasm_sandbox::admission::ModuleAdmission::debug(
-            wasm,
-            manifest.memory_limit(),
-            declaration,
-            &manifest.validation_limits,
-        )
-    } else {
-        isoplane_sandbox::wasm_sandbox::admission::ModuleAdmission::portable(
-            wasm,
-            manifest.memory_limit(),
-            declaration,
-            &manifest.validation_limits,
-        )
-    };
+    let admission = isoplane_sandbox::wasm_sandbox::admission::ModuleAdmission::portable(
+        wasm,
+        manifest.memory_limit(),
+        declaration,
+        &manifest.validation_limits,
+    );
     admission.map_err(|violations| {
         anyhow::anyhow!(
             "module rejected:\n{}",
@@ -476,9 +477,9 @@ mod storage_tests {
         let current = runtime_cache(&project, b"current").unwrap();
         std::fs::write(current.lease.directory().join("artifact"), b"compiled").unwrap();
         drop(previous);
-        isoplane_cache::Cache::new(
+        isoplane_runtime_build::compilation_cache::retention::Retention::new(
             project.runtime_cache_directory,
-            isoplane_cache::CacheBytes(0),
+            isoplane_runtime_build::compilation_cache::retention::CacheBytes(0),
         )
         .unwrap()
         .prune()
@@ -528,7 +529,7 @@ mod storage_tests {
                     - 2048,
             ))
             .unwrap();
-            validate(&project, &wasm, false).unwrap();
+            validate(&project, &wasm).unwrap();
             let engine = WasmSandbox::new(isoplane_sandbox::wasm_sandbox::SandboxProfile {
                 max_instances: 1,
                 pooling: false,
@@ -559,7 +560,7 @@ mod storage_tests {
             );
             project.runtime_profile = isoplane_contracts::identity::RuntimeVersion::RawWasm;
             assert!(
-                validate(&project, &wasm, false).is_err(),
+                validate(&project, &wasm).is_err(),
                 "raw modules cannot claim the shared runtime's declaration ceiling"
             );
         }

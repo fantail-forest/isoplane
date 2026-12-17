@@ -1,31 +1,9 @@
-use std::sync::Arc;
+use isoplane_sandbox::wasm_sandbox::api::ModuleInput;
 
 use isoplane_sandbox::wasm_sandbox::SandboxProfile;
 
 use crate::Initialization;
 use isoplane_contracts::identity::RuntimeVersion;
-
-/// A module submitted for preparation, hashed once to identify everything
-/// prepared from it. Clones share it.
-#[derive(Clone)]
-pub struct Module {
-    wasm: Arc<[u8]>,
-    digest: [u8; 32],
-}
-
-impl Module {
-    /// Takes a copy of `wasm` for preparation.
-    pub fn new(wasm: &[u8]) -> Self {
-        Self {
-            wasm: wasm.into(),
-            digest: *blake3::hash(wasm).as_bytes(),
-        }
-    }
-
-    pub(crate) fn wasm(&self) -> &[u8] {
-        &self.wasm
-    }
-}
 
 /// Immutable application inputs and execution policy supplied by the local host.
 #[derive(Clone)]
@@ -45,7 +23,7 @@ pub struct BuildRequest {
     /// Private initialization inputs and budgets, including deployment secrets.
     pub initialization: Initialization,
     /// The module preparation initializes.
-    pub module: Module,
+    pub module: ModuleInput,
 }
 
 impl BuildRequest {
@@ -59,7 +37,7 @@ impl BuildRequest {
     {
         let mut hash = blake3::Hasher::new();
         hash.update(b"isoplane.prepared-initialization.v4\0");
-        hash.update(&self.initialization.digest(self.module.digest)?);
+        hash.update(&self.initialization.digest(self.module.digest().0)?);
         hash.update(&postcard::to_allocvec(&self.memory_limit)?);
         hash.update(&postcard::to_allocvec(&self.guest_memory_bytes)?);
         hash.update(&postcard::to_allocvec(&self.validation_limits)?);
@@ -68,7 +46,7 @@ impl BuildRequest {
         hash.update(&self.application_files.content_digest());
         Ok(
             isoplane_sandbox::wasm_sandbox::image::format::PreparedIdentity {
-                input_hash: self.module.digest,
+                input_hash: self.module.digest().0,
                 runtime_profile: self.runtime.digest()?,
                 initialization_hash: *hash.finalize().as_bytes(),
             },

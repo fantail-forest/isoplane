@@ -100,7 +100,9 @@ pub fn provider(cfg: &isoplaned::config::NodeConfig) -> isoplane_prepare::LocalP
     // SAFETY: the node under test owns this cache, and only the compiler's atomic,
     // content-addressed writer fills it.
     let cache = unsafe {
-        isoplane_sandbox::wasm_sandbox::CompilationCache::from_trusted_directory(artifacts)
+        isoplane_runtime_build::compilation_cache::CompilationCache::from_trusted_directory(
+            artifacts,
+        )
     }
     .expect("the node's compilation cache");
     isoplane_prepare::LocalPreparation::with_cache(std::sync::Arc::new(cache))

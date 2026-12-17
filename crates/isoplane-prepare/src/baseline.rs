@@ -3,7 +3,7 @@ use std::sync::Arc;
 use isoplane_sandbox::wasm_sandbox::image::format::PreparedIdentity;
 use isoplane_sandbox::wasm_sandbox::{TemplateImage, WasmSandbox};
 
-use crate::product::{produce, validate};
+use crate::product::produce;
 use crate::{BuildProduct, BuildRequest, Initialization, PrepareError};
 
 /// What a runtime's own initialization sees: an application's request
@@ -121,15 +121,45 @@ impl RuntimeBaseline {
     /// over the baseline would then share its result.
     pub fn prepare(
         request: &BaselineRequest,
-        cache: &isoplane_sandbox::wasm_sandbox::CompilationCache,
+        cache: &isoplane_runtime_build::compilation_cache::CompilationCache,
     ) -> Result<PreparedBaseline, PrepareError> {
         let request = &request.0;
-        let identity = validate(request)?;
-        let wasm = request.module.wasm();
-        let engine = WasmSandbox::new(request.engine.clone()).map_err(PrepareError::Engine)?;
+        use isoplane_runtime_build::runtime_validation::{
+            BuildProfile, RuntimeInput, RuntimeValidation, ValidationError,
+        };
+        use isoplane_sandbox::wasm_sandbox::api::{AdmissionFault, ModuleProfile, ModulePurpose};
+        let identity = request.identity().map_err(PrepareError::Encoding)?;
+        let engine =
+            Arc::new(WasmSandbox::new(request.engine.clone()).map_err(PrepareError::Engine)?);
+        let profile = BuildProfile {
+            engine: engine.clone(),
+            module: ModuleProfile {
+                purpose: ModulePurpose::Baseline,
+                runtime: request.runtime.clone(),
+                memory_limit: request.memory_limit,
+                guest_memory_bytes: request.guest_memory_bytes,
+                limits: request.validation_limits,
+            },
+        };
+        let validated = RuntimeValidation::for_profile(&profile)
+            .validate(RuntimeInput(request.module.clone()), &profile)
+            .map_err(|error| match error {
+                ValidationError::InvalidModule(AdmissionFault::MissingStage) => {
+                    PrepareError::InvalidRequest(
+                        "a runtime baseline requires both initialization exports",
+                    )
+                }
+                ValidationError::InvalidModule(AdmissionFault::State(error)) => {
+                    PrepareError::State(error)
+                }
+                error => PrepareError::Input(error.into()),
+            })?;
+        let code = cache
+            .get_or_compile(&validated)
+            .map_err(|e| PrepareError::State(e.into()))?;
         let capture = crate::initialize::CaptureMode::RuntimeBaseline {
-            wasm,
-            cache,
+            code: &code,
+            storage: cache.directory(),
             identity,
         };
         let (product, template) = produce(&engine, request, capture)?;
@@ -138,7 +168,7 @@ impl RuntimeBaseline {
         })?;
         Ok(PreparedBaseline {
             baseline: Self(Arc::new(Loaded {
-                engine: Arc::new(engine),
+                engine,
                 template,
                 identity,
             })),

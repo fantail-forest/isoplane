@@ -1,4 +1,4 @@
-use isoplane_sandbox::wasm_sandbox::Compilation;
+use isoplane_runtime_build::compilation_cache::Compilation;
 
 use super::Project;
 
@@ -188,15 +188,19 @@ fn remove_other_layers(layers: &std::path::Path, current: &str) {
 /// does not depend on the runtime or engine, so the layers every version
 /// published stay in one place to be checked; a layer that no longer matches
 /// is refused when it loads.
-fn application_layers(project: &Project) -> anyhow::Result<std::sync::Arc<isoplane_cache::Lease>> {
-    let storage = isoplane_cache::Cache::new(
+fn application_layers(
+    project: &Project,
+) -> anyhow::Result<
+    std::sync::Arc<isoplane_runtime_build::compilation_cache::retention::StorageLease>,
+> {
+    let storage = isoplane_runtime_build::compilation_cache::retention::Retention::new(
         project.compilation_directory.clone(),
-        isoplane_cache::PROJECT_CACHE_BYTES,
+        isoplane_runtime_build::compilation_cache::retention::PROJECT_CACHE_BYTES,
     )?;
     let key = blake3::derive_key("isoplane local application layers v1", &[]);
-    Ok(std::sync::Arc::new(
-        storage.lease(isoplane_cache::CacheKey(key))?,
-    ))
+    Ok(std::sync::Arc::new(storage.lease(
+        isoplane_runtime_build::compilation_cache::retention::StorageKey(key),
+    )?))
 }
 
 fn identity_name(
@@ -234,7 +238,7 @@ fn request(
             network: Some(super::initialization_network(project)),
             ..isoplane_prepare::Initialization::new(settings.to_vec())
         },
-        module: isoplane_prepare::Module::new(wasm),
+        module: isoplane_sandbox::wasm_sandbox::api::ModuleInput::new(wasm),
     })
 }
 
@@ -286,7 +290,7 @@ fn published(
     let compilation = cache.lease.directory().join(COMPILATION);
     // SAFETY: only the compiler writes into this private, leased directory.
     let compiler = unsafe {
-        isoplane_sandbox::wasm_sandbox::CompilationCache::from_trusted_directory(
+        isoplane_runtime_build::compilation_cache::CompilationCache::from_trusted_directory(
             compilation.clone(),
         )
     }?;

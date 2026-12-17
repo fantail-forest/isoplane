@@ -251,3 +251,6 @@ pub use operation::{Operation, OperationValue, ReadReservation, ResultDelivery};
 
 mod execution;
 pub use execution::{ExecutionControl, InvocationControl};
+
+mod module;
+pub use module::{AdmissionFault, AdmittedModule, ModuleInput, ModuleProfile, ModulePurpose};

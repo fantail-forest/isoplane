@@ -1,3 +1,4 @@
+use isoplane_runtime_build::compilation_cache::CompilationCache;
 mod common;
 
 use common::*;
@@ -11,22 +12,25 @@ fn echo_guest() -> Vec<u8> {
 
 #[test]
 fn active_instances_keep_their_compilation_storage_leased() {
-    use isoplane_cache::{Cache, CacheBytes, CacheKey};
+    use {
+        isoplane_runtime_build::compilation_cache::retention::CacheBytes,
+        isoplane_runtime_build::compilation_cache::retention::Retention,
+        isoplane_runtime_build::compilation_cache::retention::StorageKey,
+    };
     let root = tempfile::tempdir().expect("isolated cache");
-    let cache = Cache::new(root.path().into(), CacheBytes(0)).expect("cache");
-    let lease = std::sync::Arc::new(cache.lease(CacheKey([1; 32])).expect("lease"));
+    let cache = Retention::new(root.path().into(), CacheBytes(0)).expect("cache");
+    let lease = std::sync::Arc::new(cache.lease(StorageKey([1; 32])).expect("lease"));
     let directory = lease.directory().to_path_buf();
     let engine = test_engine();
     // SAFETY: this test owns the directory and only the compiler populates it.
-    let compilation = unsafe {
-        isoplane_sandbox::wasm_sandbox::CompilationCache::from_trusted_directory(directory.clone())
-    }
-    .expect("compilation cache");
-    let mut template = compilation
+    let compilation =
+        unsafe { isoplane_runtime_build::compilation_cache::CompilationCache::from_lease(lease) }
+            .expect("compilation cache");
+    let template = compilation
         .load(&engine, &echo_guest())
         .expect("compile")
         .template;
-    template.retain_storage(lease);
+    drop(compilation);
     let instance = activate(&engine, &template);
     drop(template);
     cache.prune().expect("prune active cache");
@@ -121,17 +125,23 @@ fn a_mapped_artifact_is_equivalent_to_the_compiled_template() {
     let t = e.load_template(&wasm).expect("template");
 
     // SAFETY: a fresh directory this test owns, written only by this engine.
-    let first = unsafe { e.load_mapped(&wasm, dir.path()) }.expect("first load");
+    let first = unsafe { CompilationCache::from_trusted_directory(dir.path().join("private")) }
+        .unwrap()
+        .load(&e, &wasm)
+        .expect("first load");
     // SAFETY: as above; the directory now holds what the first load wrote.
-    let second = unsafe { e.load_mapped(&wasm, dir.path()) }.expect("second load");
+    let second = unsafe { CompilationCache::from_trusted_directory(dir.path().join("private")) }
+        .unwrap()
+        .load(&e, &wasm)
+        .expect("second load");
     assert_eq!(
         first.compilation,
-        isoplane_sandbox::wasm_sandbox::Compilation::Compiled,
+        isoplane_runtime_build::compilation_cache::Compilation::Compiled,
         "the first load has nothing to map and must compile"
     );
     assert_eq!(
         second.compilation,
-        isoplane_sandbox::wasm_sandbox::Compilation::Reused,
+        isoplane_runtime_build::compilation_cache::Compilation::Reused,
         "the second load must map the artifact the first wrote"
     );
     let (a, b) = (first.template, second.template);
@@ -167,9 +177,8 @@ fn a_mapped_artifact_is_equivalent_to_the_compiled_template() {
         ..small_engine_config()
     })
     .expect("engine");
-    let paths = e
-        .precompile_to_files(&wasm, dir.path())
-        .expect("precompile");
+    let paths =
+        CompilationCache::write(&e, &wasm, &dir.path().join("private")).expect("precompile");
     let meta = std::fs::read(&paths.meta).expect("read meta");
     // SAFETY: the metadata was written by `e` just above.
     let err = unsafe { other.deserialize_file(&meta, &paths.cwasm) }
@@ -186,9 +195,8 @@ fn a_tampered_artifact_is_refused_before_it_is_mapped() {
     let e = test_engine();
     let dir = tempfile::tempdir().expect("tempdir");
     let wasm = echo_guest();
-    let paths = e
-        .precompile_to_files(&wasm, dir.path())
-        .expect("precompile");
+    let paths =
+        CompilationCache::write(&e, &wasm, &dir.path().join("private")).expect("precompile");
 
     let mut cwasm = std::fs::read(&paths.cwasm).expect("read cwasm");
     let mid = cwasm.len() / 2;
@@ -197,7 +205,9 @@ fn a_tampered_artifact_is_refused_before_it_is_mapped() {
 
     // SAFETY: the directory is this test's own; the point is that the tamper
     // is caught before wasmtime sees the file.
-    let err = unsafe { e.load_mapped(&wasm, dir.path()) }
+    let err = unsafe { CompilationCache::from_trusted_directory(dir.path().join("private")) }
+        .unwrap()
+        .load(&e, &wasm)
         .err()
         .expect("a .cwasm that does not match its metadata must be refused");
     assert!(
@@ -345,7 +355,7 @@ fn a_compilation_cache_refuses_group_writable_directories() {
         .expect("shared writer fixture");
     // SAFETY: the directory is empty and test-owned; refusal occurs before native loading.
     let result = unsafe {
-        isoplane_sandbox::wasm_sandbox::CompilationCache::from_trusted_directory(
+        isoplane_runtime_build::compilation_cache::CompilationCache::from_trusted_directory(
             directory.path().into(),
         )
     };
@@ -363,15 +373,16 @@ fn a_compilation_cache_refuses_symlinked_metadata_even_when_the_target_is_valid(
     let cache_directory = directory.path().join("cache");
     let external = tempfile::tempdir().expect("owned external metadata");
     let wasm = echo_guest();
-    let paths = engine
-        .precompile_to_files(&wasm, &cache_directory)
-        .expect("trusted compilation");
+    let paths =
+        CompilationCache::write(&engine, &wasm, &cache_directory).expect("trusted compilation");
     let metadata = external.path().join("valid.meta");
     std::fs::rename(&paths.meta, &metadata).expect("move valid metadata");
     std::os::unix::fs::symlink(&metadata, &paths.meta).expect("symlink fixture");
     // SAFETY: all bytes were created by this test's compiler; no other process writes them.
     let cache = unsafe {
-        isoplane_sandbox::wasm_sandbox::CompilationCache::from_trusted_directory(cache_directory)
+        isoplane_runtime_build::compilation_cache::CompilationCache::from_trusted_directory(
+            cache_directory,
+        )
     }
     .expect("owned directory");
     assert!(
@@ -386,18 +397,18 @@ fn a_cached_entry_for_another_source_is_refused_before_activation() {
     let directory = tempfile::tempdir().expect("owned cache");
     let cache_directory = directory.path().join("cache");
     let wasm = echo_guest();
-    let expected = engine
-        .precompile_to_files(&wasm, &cache_directory)
-        .expect("expected compilation");
-    let other = engine
-        .precompile_to_files(&guest(2, "", "", DONE, DONE), &cache_directory)
+    let expected =
+        CompilationCache::write(&engine, &wasm, &cache_directory).expect("expected compilation");
+    let other = CompilationCache::write(&engine, &guest(2, "", "", DONE, DONE), &cache_directory)
         .expect("other trusted compilation");
     std::fs::copy(&other.meta, &expected.meta).expect("misplaced metadata fixture");
     std::fs::copy(&other.cwasm, &expected.cwasm).expect("misplaced native fixture");
     // SAFETY: both native files came from this compiler and have no live mappings;
     // the test checks refusal of a misplaced, otherwise valid artifact pair.
     let cache = unsafe {
-        isoplane_sandbox::wasm_sandbox::CompilationCache::from_trusted_directory(cache_directory)
+        isoplane_runtime_build::compilation_cache::CompilationCache::from_trusted_directory(
+            cache_directory,
+        )
     }
     .expect("owned cache");
     assert!(
@@ -412,8 +423,7 @@ fn newly_compiled_cache_entries_are_private_to_the_owner() {
     use std::os::unix::fs::PermissionsExt;
     let directory = tempfile::tempdir().expect("owned cache fixture");
     let cache_directory = directory.path().join("cache");
-    let paths = test_engine()
-        .precompile_to_files(&echo_guest(), &cache_directory)
+    let paths = CompilationCache::write(&test_engine(), &echo_guest(), &cache_directory)
         .expect("compile private cache entry");
     for path in [&cache_directory, &paths.meta, &paths.cwasm] {
         let mode = std::fs::metadata(path)

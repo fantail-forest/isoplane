@@ -2,11 +2,15 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use isoplane_sandbox::wasm_sandbox::{
-    Compilation, Completion, GuestImport, LoadedTemplate, SliceBudget, StoreBackend, WasmSandbox,
-};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+use {
+    isoplane_runtime_build::compilation_cache::Compilation,
+    isoplane_runtime_build::compilation_cache::CompiledImage,
+    isoplane_sandbox::wasm_sandbox::Completion, isoplane_sandbox::wasm_sandbox::GuestImport,
+    isoplane_sandbox::wasm_sandbox::SliceBudget, isoplane_sandbox::wasm_sandbox::StoreBackend,
+    isoplane_sandbox::wasm_sandbox::WasmSandbox,
+};
 
 use crate::PrepareError;
 
@@ -65,22 +69,21 @@ pub struct Initialized {
     pub compiled: bool,
 }
 
-/// What initialization runs and how its result is captured. Every mode but
-/// [`CaptureMode::Over`] loads `wasm`'s compilation from `cache`, compiling
-/// it there on a miss, and keeps its working files in `cache`'s directory.
+/// Which stages to run and how to capture the results. Only the
+/// self-contained application path can require a fresh compilation.
 pub(crate) enum CaptureMode<'a> {
     /// The module's whole initialization, as a layer.
     #[cfg(all(target_os = "linux", feature = "rust-guests"))]
     Layered {
         wasm: &'a [u8],
-        cache: &'a isoplane_sandbox::wasm_sandbox::CompilationCache,
+        cache: &'a isoplane_runtime_build::compilation_cache::CompilationCache,
         identity: isoplane_sandbox::wasm_sandbox::image::format::PreparedIdentity,
     },
     /// Only the runtime's own initializer, as a baseline that applications
     /// are prepared over.
     RuntimeBaseline {
-        wasm: &'a [u8],
-        cache: &'a isoplane_sandbox::wasm_sandbox::CompilationCache,
+        code: &'a isoplane_runtime_build::compilation_cache::CodeLease,
+        storage: &'a std::path::Path,
         identity: isoplane_sandbox::wasm_sandbox::image::format::PreparedIdentity,
     },
     /// The application's initializer, run on an activation of `base`, as a
@@ -219,7 +222,7 @@ pub(crate) fn initialize(
         ));
     }
     let occupancy_start_ns = preparation_occupancy()?;
-    let LoadedTemplate {
+    let CompiledImage {
         template,
         compilation,
     } = load(engine, application_files, &capture)?;
@@ -375,7 +378,7 @@ pub(crate) fn initialize(
             (template, captured, prepared)
         }
         CaptureMode::RuntimeBaseline {
-            identity, cache, ..
+            identity, storage, ..
         } => {
             let prepared = engine
                 .prepare_runtime_baseline(
@@ -389,7 +392,7 @@ pub(crate) fn initialize(
                 .capture_mutable_state()
                 .map_err(PrepareError::State)?;
             let template = engine
-                .load_prepared_product_in(&prepared, cache.directory())
+                .load_prepared_product_in(&prepared, storage)
                 .map_err(|error| PrepareError::State(error.into()))?;
             (template, captured, prepared)
         }
@@ -463,37 +466,43 @@ pub(crate) fn initialize(
 /// The template initialization runs on, with the application's files bound,
 /// and whether its compilation ran rather than reusing the cache's.
 fn load(
+    #[cfg_attr(
+        not(all(target_os = "linux", feature = "rust-guests")),
+        expect(
+            unused_variables,
+            reason = "only a self-contained guest needs compilation"
+        )
+    )]
     engine: &WasmSandbox,
     application_files: &isoplane_sandbox::wasm_sandbox::GuestFileSystem,
     capture: &CaptureMode<'_>,
-) -> Result<LoadedTemplate, PrepareError> {
-    let (wasm, cache) = match capture {
+) -> Result<CompiledImage, PrepareError> {
+    let loaded = match capture {
         #[cfg(all(target_os = "linux", feature = "rust-guests"))]
-        CaptureMode::Layered { wasm, cache, .. } => (wasm, cache),
-        CaptureMode::RuntimeBaseline { wasm, cache, .. } => (wasm, cache),
-        CaptureMode::Over { base, .. } => {
-            let template = base
-                .clone()
-                .with_application_files(application_files.clone())
-                .map_err(PrepareError::State)?;
-            return Ok(LoadedTemplate {
-                template,
-                compilation: Compilation::Reused,
-            });
+        CaptureMode::Layered { wasm, cache, .. } => {
+            let instrumented =
+                isoplane_sandbox::wasm_sandbox::admission::ModuleAdmission::expose_state(wasm)
+                    .map_err(PrepareError::State)?;
+            cache
+                .load(engine, &instrumented)
+                .map_err(PrepareError::State)?
         }
+        CaptureMode::RuntimeBaseline { code, .. } => {
+            return Ok(CompiledImage {
+                template: code.template().clone(),
+                compilation: code.compilation(),
+            })
+        }
+        CaptureMode::Over { base, .. } => CompiledImage {
+            template: base.clone(),
+            compilation: Compilation::Reused,
+        },
     };
-    let instrumented =
-        isoplane_sandbox::wasm_sandbox::admission::ModuleAdmission::expose_state(wasm)
-            .map_err(PrepareError::State)?;
-    let loaded = cache
-        .load(engine, &instrumented)
-        .map_err(PrepareError::State)?;
-    let template = loaded
-        .template
-        .with_application_files(application_files.clone())
-        .map_err(PrepareError::State)?;
-    Ok(LoadedTemplate {
-        template,
+    Ok(CompiledImage {
+        template: loaded
+            .template
+            .with_application_files(application_files.clone())
+            .map_err(PrepareError::State)?,
         compilation: loaded.compilation,
     })
 }

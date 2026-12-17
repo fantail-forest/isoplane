@@ -164,7 +164,9 @@ impl NodeCells {
             "deploy pipeline ready (validate -> pre-init -> compile -> publish -> register)"
         );
 
-        isoplane_sandbox::wasm_sandbox::CompilationCache::create_directory(&paths.artifacts)?;
+        isoplane_runtime_build::compilation_cache::CompilationCache::create_directory(
+            &paths.artifacts,
+        )?;
         let me = Arc::new(NodeCells {
             observer,
             capacity,

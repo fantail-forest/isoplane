@@ -2,15 +2,18 @@ use std::sync::Arc;
 
 use isoplane_sandbox::wasm_sandbox::image::format::PreparedIdentity;
 use isoplane_sandbox::wasm_sandbox::image::state::GlobalValue;
-use isoplane_sandbox::wasm_sandbox::{
-    CompilationCache, Completion, SandboxProfile, SliceBudget, StoreBackend, TemplateImage,
-    UnsharedStore, WasmSandbox,
-};
 use {
     isoplane_contracts::identity::RuntimeVersion,
     isoplane_prepare::{
         BuildProduct, BuildRequest, Initialization, Initialized, PrepareError, RuntimeBaseline,
     },
+};
+use {
+    isoplane_runtime_build::compilation_cache::CompilationCache,
+    isoplane_sandbox::wasm_sandbox::Completion, isoplane_sandbox::wasm_sandbox::SandboxProfile,
+    isoplane_sandbox::wasm_sandbox::SliceBudget, isoplane_sandbox::wasm_sandbox::StoreBackend,
+    isoplane_sandbox::wasm_sandbox::TemplateImage, isoplane_sandbox::wasm_sandbox::UnsharedStore,
+    isoplane_sandbox::wasm_sandbox::WasmSandbox,
 };
 
 pub mod shared_runtime;
@@ -118,7 +121,7 @@ pub fn request(
         guest_memory_bytes: None,
         validation_limits: Default::default(),
         initialization,
-        module: isoplane_prepare::Module::new(wasm),
+        module: isoplane_sandbox::wasm_sandbox::api::ModuleInput::new(wasm),
     }
 }
 

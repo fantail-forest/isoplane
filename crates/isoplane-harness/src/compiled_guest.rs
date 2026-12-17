@@ -4,13 +4,20 @@ use std::sync::{Arc, OnceLock, Weak};
 
 use parking_lot::Mutex;
 
-use isoplane_cache::{Cache, CacheKey, PROJECT_CACHE_BYTES};
-use isoplane_sandbox::wasm_sandbox::{
-    CompilationCache, GuestFileSystem, LoadedTemplate, ModuleHash, SandboxProfile, TemplateImage,
-    WasmSandbox,
+use {
+    isoplane_runtime_build::compilation_cache::retention::Retention,
+    isoplane_runtime_build::compilation_cache::retention::StorageKey,
+    isoplane_runtime_build::compilation_cache::retention::PROJECT_CACHE_BYTES,
+};
+use {
+    isoplane_runtime_build::compilation_cache::CompilationCache,
+    isoplane_runtime_build::compilation_cache::CompiledImage,
+    isoplane_sandbox::wasm_sandbox::GuestFileSystem, isoplane_sandbox::wasm_sandbox::ModuleHash,
+    isoplane_sandbox::wasm_sandbox::SandboxProfile, isoplane_sandbox::wasm_sandbox::TemplateImage,
+    isoplane_sandbox::wasm_sandbox::WasmSandbox,
 };
 
-struct CompiledGuests(Cache);
+struct CompiledGuests(Retention);
 
 type CompilationLocks = Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>;
 
@@ -29,15 +36,15 @@ fn local_compilation_lock(path: &Path) -> Arc<Mutex<()>> {
 impl CompiledGuests {
     fn new(directory: PathBuf) -> Self {
         Self(
-            Cache::new(directory, PROJECT_CACHE_BYTES)
+            Retention::new(directory, PROJECT_CACHE_BYTES)
                 .expect("open bounded compiled-fixture storage"),
         )
     }
 
-    fn load(&self, engine: &WasmSandbox, module: &[u8]) -> LoadedTemplate {
+    fn load(&self, engine: &WasmSandbox, module: &[u8]) -> CompiledImage {
         let lease = Arc::new(
             self.0
-                .lease(CacheKey(ModuleHash::of(module).0))
+                .lease(StorageKey(ModuleHash::of(module).0))
                 .expect("lease compiled guest storage"),
         );
         let path = lease.directory();

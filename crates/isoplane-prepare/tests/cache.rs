@@ -18,7 +18,7 @@ fn setup() -> (tempfile::TempDir, LocalPreparation) {
     let directory = tempfile::tempdir().expect("owned compiler cache");
     // SAFETY: this unique empty directory is written only by the cache's atomic compiler path.
     let cache = unsafe {
-        isoplane_sandbox::wasm_sandbox::CompilationCache::from_trusted_directory(
+        isoplane_runtime_build::compilation_cache::CompilationCache::from_trusted_directory(
             directory.path().join(CACHE_SUBDIRECTORY),
         )
     }
@@ -42,7 +42,7 @@ fn request(wasm: &[u8]) -> BuildRequest {
         runtime: RuntimeVersion::RawWasm,
         memory_limit: isoplane_contracts::config::GuestMemoryBytes::default(),
         initialization: common::request(),
-        module: isoplane_prepare::Module::new(wasm),
+        module: isoplane_sandbox::wasm_sandbox::api::ModuleInput::new(wasm),
     }
 }
 fn files(directory: &Path) -> Vec<PathBuf> {

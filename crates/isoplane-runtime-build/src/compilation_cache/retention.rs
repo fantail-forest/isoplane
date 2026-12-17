@@ -20,7 +20,7 @@ pub const PROJECT_CACHE_BYTES: CacheBytes = CacheBytes(5 * 1024 * 1024 * 1024);
 /// 80 MB, so this holds those of the SDK in use and of the three before it.
 pub const RUNTIME_CACHE_BYTES: CacheBytes = CacheBytes(1024 * 1024 * 1024);
 
-/// One entry a cache owns, as [`Cache::entries`] reports it.
+/// One entry a cache owns, as [`Retention::entries`] reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Entry {
     /// Bytes the entry's files occupy.
@@ -31,7 +31,7 @@ pub struct Entry {
 
 /// Content identity of one independently evictable artifact directory.
 #[derive(Clone, Copy)]
-pub struct CacheKey(pub [u8; 32]);
+pub struct StorageKey(pub [u8; 32]);
 
 /// Failure to establish or maintain owned cache storage.
 #[derive(Debug, thiserror::Error)]
@@ -58,7 +58,7 @@ fn io(path: &Path, source: std::io::Error) -> Error {
 
 /// A byte-bounded collection of content-keyed artifact directories.
 #[derive(Clone)]
-pub struct Cache {
+pub struct Retention {
     root: PathBuf,
     budget: CacheBytes,
     entries: Arc<LocalEntries>,
@@ -88,13 +88,13 @@ struct Catalog<'a> {
 }
 
 /// Keeps an entry alive across processes until its last reader releases it.
-pub struct Lease {
+pub struct StorageLease {
     file: Option<Arc<File>>,
     directory: PathBuf,
-    cache: Cache,
+    cache: Retention,
 }
 
-impl Cache {
+impl Retention {
     /// Open private storage. Only entries created by this cache are eligible for eviction.
     pub fn new(root: PathBuf, budget: CacheBytes) -> Result<Self, Error> {
         directory(&root)?;
@@ -119,11 +119,11 @@ impl Cache {
     }
 
     /// Lease an entry and reclaim old inactive entries automatically.
-    pub fn lease(&self, key: CacheKey) -> Result<Lease, Error> {
+    pub fn lease(&self, key: StorageKey) -> Result<StorageLease, Error> {
         self.lease_at(key, SystemTime::now())
     }
 
-    fn lease_at(&self, key: CacheKey, now: SystemTime) -> Result<Lease, Error> {
+    fn lease_at(&self, key: StorageKey, now: SystemTime) -> Result<StorageLease, Error> {
         let mut gate = self.catalog()?;
         let name: String = key.0.iter().map(|byte| format!("{byte:02x}")).collect();
         let path = self.root.join(name);
@@ -158,7 +158,7 @@ impl Cache {
         };
         file.set_modified(now).map_err(|error| io(&marker, error))?;
         drop(gate);
-        let lease = Lease {
+        let lease = StorageLease {
             file: Some(file),
             directory: path,
             cache: self.clone(),
@@ -201,7 +201,7 @@ impl Cache {
     }
 
     /// The entries this cache owns, least recently used first.
-    pub fn entries(&self) -> Result<Vec<Entry>, Error> {
+    pub(super) fn entries(&self) -> Result<Vec<Entry>, Error> {
         let _gate = self.catalog()?;
         Ok(self
             .owned()?
@@ -215,16 +215,33 @@ impl Cache {
     /// reader builds the entry again. Returns the failures of entries that
     /// could not be evicted, which on Windows is every entry a reader still
     /// has leased. Directories the cache does not own stay.
-    pub fn clear(&self) -> Result<Vec<Error>, Error> {
+    pub(super) fn clear(&self) -> Result<super::ClearReport, Error> {
         let _gate = self.catalog()?;
         let mut failures = Vec::new();
-        for (_, path, _) in self.owned()? {
-            if let Err(error) = self.evict(&path) {
-                failures.push(error);
+        let mut removed_bytes = 0_u64;
+        // No other cache owner can replace an entry while the cross-process
+        // catalog lock is held. Check identities and collect the final
+        // inventory under the same lock as the renames.
+        for (_, path, bytes) in self.owned()? {
+            match self.evict(&path) {
+                Ok(()) => removed_bytes = removed_bytes.saturating_add(bytes),
+                Err(error) => failures.push(error),
             }
         }
         self.delete_evicted_entries()?;
-        Ok(failures)
+        let entries = self
+            .owned()?
+            .into_iter()
+            .map(|(last_used, _, bytes)| Entry { bytes, last_used })
+            .collect();
+        Ok(super::ClearReport {
+            remaining: super::CacheInventory {
+                budget: self.budget,
+                entries,
+            },
+            removed_bytes,
+            failures,
+        })
     }
 
     /// Each owned entry's last use, path and size, least recently used
@@ -233,6 +250,17 @@ impl Cache {
         let mut inventory = Vec::new();
         for entry in fs::read_dir(&self.root).map_err(|error| io(&self.root, error))? {
             let path = entry.map_err(|error| io(&self.root, error))?.path();
+            // A marker in a customer directory does not make it cache-owned.
+            let Some(key) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            if key.len() != 64
+                || !key
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            {
+                continue;
+            }
             let marker = path.join(".lease");
             if path.is_symlink() || !path.is_dir() || marker.is_symlink() || !marker.is_file() {
                 continue;
@@ -279,7 +307,14 @@ impl Cache {
             Err(error) => return Err(io(&evicted, error)),
         };
         for entry in entries {
-            delete_evicted(&entry.map_err(|error| io(&evicted, error))?.path());
+            let entry = entry.map_err(|error| io(&evicted, error))?;
+            if entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.parse::<u32>().is_ok())
+            {
+                delete_evicted(&entry.path());
+            }
         }
         Ok(())
     }
@@ -302,14 +337,14 @@ fn delete_evicted(path: &Path) {
     }
 }
 
-impl Lease {
+impl StorageLease {
     /// Directory protected from eviction for this lease's lifetime.
     pub fn directory(&self) -> &Path {
         &self.directory
     }
 }
 
-impl Drop for Lease {
+impl Drop for StorageLease {
     fn drop(&mut self) {
         {
             let _gate = self.cache.entries.lock();
@@ -386,8 +421,8 @@ mod tests {
     #[test]
     fn releasing_the_last_reader_enforces_the_budget() {
         let root = tempfile::tempdir().unwrap();
-        let cache = Cache::new(root.path().into(), CacheBytes(0)).unwrap();
-        let reader = cache.lease(CacheKey([1; 32])).unwrap();
+        let cache = Retention::new(root.path().into(), CacheBytes(0)).unwrap();
+        let reader = cache.lease(StorageKey([1; 32])).unwrap();
         let path = reader.directory().to_path_buf();
         fs::write(path.join("module.cwasm"), b"compiled").unwrap();
         cache.prune().unwrap();
@@ -406,7 +441,7 @@ mod tests {
     #[test]
     fn a_child_process_holding_a_released_lease_file_does_not_delay_reclamation() {
         const CHILD: ChildTest = ChildTest::new(
-            "tests::a_child_process_holding_a_released_lease_file_does_not_delay_reclamation",
+            "compilation_cache::retention::tests::a_child_process_holding_a_released_lease_file_does_not_delay_reclamation",
         );
         if CHILD.child_value().is_some() {
             // Keeps its inherited copy of the lease file open until the parent closes this pipe.
@@ -414,8 +449,8 @@ mod tests {
             return;
         }
         let root = tempfile::tempdir().unwrap();
-        let cache = Cache::new(root.path().into(), CacheBytes(0)).unwrap();
-        let reader = cache.lease(CacheKey([1; 32])).unwrap();
+        let cache = Retention::new(root.path().into(), CacheBytes(0)).unwrap();
+        let reader = cache.lease(StorageKey([1; 32])).unwrap();
         let path = reader.directory().to_path_buf();
         fs::write(path.join("module.cwasm"), b"compiled").unwrap();
         // Any process spawned while a lease is held shares its open lease file
@@ -447,8 +482,8 @@ mod tests {
     fn an_entry_that_cannot_be_deleted_yet_frees_its_key() {
         use isoplane_test_support::TemporaryPermissions;
         let root = tempfile::tempdir().unwrap();
-        let cache = Cache::new(root.path().into(), CacheBytes(0)).unwrap();
-        let reader = cache.lease(CacheKey([1; 32])).unwrap();
+        let cache = Retention::new(root.path().into(), CacheBytes(0)).unwrap();
+        let reader = cache.lease(StorageKey([1; 32])).unwrap();
         let path = reader.directory().to_path_buf();
         // One of these stops the deletion on any filesystem: a directory that
         // refuses changes where permissions are enforced, and a file that is
@@ -465,7 +500,7 @@ mod tests {
             "an entry whose files cannot all be deleted must wait outside its key"
         );
         let again = cache
-            .lease(CacheKey([1; 32]))
+            .lease(StorageKey([1; 32]))
             .expect("the key must be leasable while its evicted entry waits for deletion");
         assert!(
             !again.directory().join("sealed").exists(),
@@ -482,7 +517,7 @@ mod tests {
     #[test]
     fn a_later_prune_deletes_what_an_eviction_left_behind() {
         let root = tempfile::tempdir().unwrap();
-        let cache = Cache::new(root.path().into(), CacheBytes(0)).unwrap();
+        let cache = Retention::new(root.path().into(), CacheBytes(0)).unwrap();
         let left = root.path().join(EVICTED).join("0");
         fs::create_dir_all(&left).unwrap();
         fs::write(left.join("module.cwasm"), b"compiled").unwrap();
@@ -497,16 +532,16 @@ mod tests {
     #[test]
     fn clearing_a_live_entry_allows_repeated_leases_of_its_replacement() {
         let root = tempfile::tempdir().unwrap();
-        let cache = Cache::new(root.path().into(), CacheBytes(0)).unwrap();
-        let original = cache.lease(CacheKey([1; 32])).unwrap();
+        let cache = Retention::new(root.path().into(), CacheBytes(0)).unwrap();
+        let original = cache.lease(StorageKey([1; 32])).unwrap();
         fs::write(original.directory().join("module"), b"original").unwrap();
         let mut original_file = File::open(original.directory().join("module")).unwrap();
 
-        assert!(cache.clear().unwrap().is_empty());
-        let replacement = cache.lease(CacheKey([1; 32])).unwrap();
+        assert!(cache.clear().unwrap().failures.is_empty());
+        let replacement = cache.lease(StorageKey([1; 32])).unwrap();
         fs::write(replacement.directory().join("module"), b"new").unwrap();
         let third = cache
-            .lease(CacheKey([1; 32]))
+            .lease(StorageKey([1; 32]))
             .expect("another reader must be able to lease the recreated entry");
         assert_eq!(cache.entries().unwrap().len(), 1);
         assert_eq!(cache.entries().unwrap()[0].bytes, 3);
@@ -530,18 +565,18 @@ mod tests {
     #[test]
     fn pruning_reclaims_an_entry_another_process_recreated_beside_an_old_reader() {
         const CHILD: ChildTest = ChildTest::new(
-            "tests::pruning_reclaims_an_entry_another_process_recreated_beside_an_old_reader",
+            "compilation_cache::retention::tests::pruning_reclaims_an_entry_another_process_recreated_beside_an_old_reader",
         );
         if let Some(root) = CHILD.child_value() {
-            let cache = Cache::new(root.into(), CacheBytes(u64::MAX)).unwrap();
-            assert!(cache.clear().unwrap().is_empty());
-            let replacement = cache.lease(CacheKey([1; 32])).unwrap();
+            let cache = Retention::new(root.into(), CacheBytes(u64::MAX)).unwrap();
+            assert!(cache.clear().unwrap().failures.is_empty());
+            let replacement = cache.lease(StorageKey([1; 32])).unwrap();
             fs::write(replacement.directory().join("module"), b"replacement").unwrap();
             return;
         }
         let root = tempfile::tempdir().unwrap();
-        let cache = Cache::new(root.path().into(), CacheBytes(0)).unwrap();
-        let original = cache.lease(CacheKey([1; 32])).unwrap();
+        let cache = Retention::new(root.path().into(), CacheBytes(0)).unwrap();
+        let original = cache.lease(StorageKey([1; 32])).unwrap();
         fs::write(original.directory().join("module"), b"original").unwrap();
         run_successfully(
             &mut CHILD.command(root.path()),
@@ -553,9 +588,9 @@ mod tests {
             !original.directory().exists(),
             "an old local reader must not prevent pruning another process's replacement"
         );
-        let replacement = cache.lease(CacheKey([1; 32])).unwrap();
+        let replacement = cache.lease(StorageKey([1; 32])).unwrap();
         fs::write(replacement.directory().join("module"), b"new").unwrap();
-        let third = cache.lease(CacheKey([1; 32])).unwrap();
+        let third = cache.lease(StorageKey([1; 32])).unwrap();
         drop(replacement);
         cache.prune().unwrap();
         assert!(third.directory().join("module").is_file());
@@ -569,11 +604,12 @@ mod tests {
 
     #[test]
     fn another_cache_owner_cannot_evict_a_live_reader() {
-        const CHILD: ChildTest =
-            ChildTest::new("tests::another_cache_owner_cannot_evict_a_live_reader");
+        const CHILD: ChildTest = ChildTest::new(
+            "compilation_cache::retention::tests::another_cache_owner_cannot_evict_a_live_reader",
+        );
         if let Some(path) = CHILD.child_value() {
             let path = PathBuf::from(path);
-            Cache::new(path.parent().unwrap().into(), CacheBytes(0))
+            Retention::new(path.parent().unwrap().into(), CacheBytes(0))
                 .unwrap()
                 .prune()
                 .unwrap();
@@ -584,10 +620,10 @@ mod tests {
             return;
         }
         let root = tempfile::tempdir().unwrap();
-        let cache = Cache::new(root.path().into(), CacheBytes(0)).unwrap();
-        let first = cache.lease(CacheKey([1; 32])).unwrap();
-        let other = Cache::new(root.path().into(), CacheBytes(0)).unwrap();
-        let second = other.lease(CacheKey([1; 32])).unwrap();
+        let cache = Retention::new(root.path().into(), CacheBytes(0)).unwrap();
+        let first = cache.lease(StorageKey([1; 32])).unwrap();
+        let other = Retention::new(root.path().into(), CacheBytes(0)).unwrap();
+        let second = other.lease(StorageKey([1; 32])).unwrap();
         fs::write(first.directory().join("module"), b"compiled").unwrap();
         drop(first);
         assert!(
@@ -609,21 +645,21 @@ mod tests {
     #[test]
     fn least_recently_used_artifacts_are_evicted_first() {
         let root = tempfile::tempdir().unwrap();
-        let roomy = Cache::new(root.path().into(), CacheBytes(u64::MAX)).unwrap();
+        let roomy = Retention::new(root.path().into(), CacheBytes(u64::MAX)).unwrap();
         // Neither artifact is leased when the cache is pruned, so only when
         // each was last used can decide between them. The older use has the
         // later key and was written second.
         let [newer, older] = [(1, 2), (2, 1)].map(|(key, seconds)| {
             let lease = roomy
                 .lease_at(
-                    CacheKey([key; 32]),
+                    StorageKey([key; 32]),
                     UNIX_EPOCH + Duration::from_secs(seconds),
                 )
                 .unwrap();
             fs::write(lease.directory().join("module"), b"1234").unwrap();
             lease.directory().to_path_buf()
         });
-        Cache::new(root.path().into(), CacheBytes(4))
+        Retention::new(root.path().into(), CacheBytes(4))
             .unwrap()
             .prune()
             .unwrap();
@@ -640,11 +676,11 @@ mod tests {
     #[test]
     fn entries_report_each_owned_artifact_least_recently_used_first() {
         let root = tempfile::tempdir().unwrap();
-        let cache = Cache::new(root.path().into(), CacheBytes(u64::MAX)).unwrap();
+        let cache = Retention::new(root.path().into(), CacheBytes(u64::MAX)).unwrap();
         for (key, seconds, content) in [(2, 20, &b"12345"[..]), (1, 10, &b"123"[..])] {
             let lease = cache
                 .lease_at(
-                    CacheKey([key; 32]),
+                    StorageKey([key; 32]),
                     UNIX_EPOCH + Duration::from_secs(seconds),
                 )
                 .unwrap();
@@ -664,18 +700,18 @@ mod tests {
     #[test]
     fn clearing_evicts_leased_and_released_entries_and_leaves_unowned_directories() {
         let root = tempfile::tempdir().unwrap();
-        let cache = Cache::new(root.path().into(), CacheBytes(u64::MAX)).unwrap();
-        let released = cache.lease(CacheKey([1; 32])).unwrap();
+        let cache = Retention::new(root.path().into(), CacheBytes(u64::MAX)).unwrap();
+        let released = cache.lease(StorageKey([1; 32])).unwrap();
         let released_path = released.directory().to_path_buf();
         fs::write(released_path.join("module"), b"compiled").unwrap();
         drop(released);
-        let leased = cache.lease(CacheKey([2; 32])).unwrap();
+        let leased = cache.lease(StorageKey([2; 32])).unwrap();
         fs::write(leased.directory().join("module"), b"compiled").unwrap();
         let unknown = root.path().join("customer");
         fs::create_dir(&unknown).unwrap();
         fs::write(unknown.join("data"), b"keep").unwrap();
 
-        let failures = cache.clear().unwrap();
+        let failures = cache.clear().unwrap().failures;
 
         assert!(
             !released_path.exists(),
@@ -691,7 +727,7 @@ mod tests {
             let directory = leased.directory().to_path_buf();
             drop(leased);
             assert!(
-                cache.clear().unwrap().is_empty() && !directory.exists(),
+                cache.clear().unwrap().failures.is_empty() && !directory.exists(),
                 "clearing again after the reader has gone must evict its entry"
             );
         } else {
@@ -710,7 +746,7 @@ mod tests {
     #[test]
     fn unknown_directories_are_not_adopted_by_retention() {
         let root = tempfile::tempdir().unwrap();
-        let cache = Cache::new(root.path().into(), CacheBytes(0)).unwrap();
+        let cache = Retention::new(root.path().into(), CacheBytes(0)).unwrap();
         let unknown = root.path().join("customer");
         fs::create_dir(&unknown).unwrap();
         fs::write(unknown.join("data"), b"keep").unwrap();

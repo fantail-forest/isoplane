@@ -131,7 +131,7 @@ async fn layered_preparation_captures_the_completed_async_initializer() {
         runtime: isoplane_contracts::identity::RuntimeVersion::RawWasm,
         memory_limit: isoplane_contracts::config::GuestMemoryBytes::default(),
         initialization: request(),
-        module: isoplane_prepare::Module::new(&wasm),
+        module: isoplane_sandbox::wasm_sandbox::api::ModuleInput::new(&wasm),
     };
     use isoplane_prepare::Preparation;
     let product = isoplane_harness::preparation::local_preparation()

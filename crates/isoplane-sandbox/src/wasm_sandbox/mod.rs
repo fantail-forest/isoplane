@@ -22,10 +22,7 @@ pub use entry::limits::{
     BudgetEnd, ExecutionLimit, Metering, SliceBudget, SliceReport, TrapInfo, TrapKind,
 };
 pub use filesystem::tree::{FileSystemError, GuestFile, GuestFileSystem};
-pub use image::executable::{
-    publish_staged_artifact, ArtifactPaths, Compilation, CompilationCache, LoadedTemplate,
-    PrecompiledTemplate,
-};
+pub use image::executable::{NativeInputError, PrecompiledTemplate};
 pub use image::state::CapturedState;
 pub use image::{BackingFault, MemoryLayer, ModuleHash, TemplateImage, PAGE};
 pub use store::reservation::ReservedMapping;
