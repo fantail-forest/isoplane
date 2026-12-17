@@ -237,3 +237,12 @@ impl Bindings {
 
 /// Propagate execution accounting across spawned platform work.
 pub mod task;
+
+mod operation;
+pub use operation::{
+    CompletionStatus, OperationCompletion, OperationError, OperationGeneration, OperationId,
+    OperationKind, OperationOwner, OperationTicket,
+};
+
+mod context;
+pub use context::{OperationContext, ResourceOwner};

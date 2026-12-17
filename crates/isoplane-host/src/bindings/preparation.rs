@@ -4,12 +4,11 @@ use isoplane_contracts::guest::native_io::{Error, PreparedResources, Request, Re
 use parking_lot::Mutex;
 use tokio::sync::Notify;
 
-use super::native_io::{Context, ResourceCount, ResourceLimits, Resources, Runtime};
+use super::native_io::{ResourceCount, ResourceLimits, Resources};
 use super::WakeSink;
 use crate::futures::FutureTable;
-#[cfg(any(test, feature = "test-util"))]
-use crate::metrics::Metrics;
 use crate::InstanceId;
+use isoplane_sandbox::wasm_sandbox::api::{OperationContext, OperationOwner, ResourceOwner};
 use {
     isoplane_sandbox::wasm_sandbox::network::ConnectionOwner,
     isoplane_sandbox::wasm_sandbox::network::OutboundConnections,
@@ -43,7 +42,9 @@ impl WakeSink for PreparationWake {
 pub struct PreparationIo {
     config: PreparationIoConfig,
     resources: Mutex<Resources>,
-    runtime: Runtime,
+    operations: Arc<FutureTable>,
+    usage: crate::reactor_accounting::TaskUsage,
+    reactor: tokio::runtime::Handle,
     wake: Arc<PreparationWake>,
 }
 
@@ -51,19 +52,12 @@ impl PreparationIo {
     /// Bind initialization to a supplied reactor and application egress policy.
     pub fn new(config: PreparationIoConfig, reactor: tokio::runtime::Handle) -> Self {
         let wake = Arc::new(PreparationWake(Notify::new()));
-        let runtime = Runtime {
-            egress: config.egress.clone(),
-            futures: Arc::new(FutureTable::new(config.buffered_bytes)),
-            #[cfg(any(test, feature = "test-util"))]
-            metrics: Arc::new(Metrics::default()),
-            wake: wake.clone(),
-            reactor,
-            usage: crate::reactor_accounting::TaskUsage::new(
-                Arc::new(crate::meters::Meters::new()),
-                crate::reactor_accounting::Attribution::default(),
-            ),
-        };
-        runtime.futures.set_entry_limit(
+        let operations = Arc::new(FutureTable::new(config.buffered_bytes));
+        let usage = crate::reactor_accounting::TaskUsage::new(
+            Arc::new(crate::meters::Meters::new()),
+            crate::reactor_accounting::Attribution::default(),
+        );
+        operations.set_entry_limit(
             config.owner.instance(),
             crate::futures::retained_entry_limit(
                 config.native_handles,
@@ -76,7 +70,9 @@ impl PreparationIo {
                 handles: ResourceCount(config.native_handles),
             })),
             config,
-            runtime,
+            operations,
+            usage,
+            reactor,
             wake,
         }
     }
@@ -86,7 +82,7 @@ impl PreparationIo {
     pub fn begin_slice(&self) {
         self.resources
             .lock()
-            .begin_slice(super::native_io::reactor_now(&self.runtime));
+            .begin_slice(super::native_io::reactor_now_on(&self.reactor));
     }
 
     pub fn call(&self, request: Request) -> Result<Response, Error> {
@@ -97,12 +93,12 @@ impl PreparationIo {
     pub async fn next_completion(&self) -> Option<crate::futures::Ready> {
         loop {
             let notified = self.wake.0.notified();
-            if let Some(ready) = self.runtime.futures.take_ready(self.instance()) {
+            if let Some(ready) = self.operations.take_ready(self.instance()) {
                 return Some(ready);
             }
             if self.pending_count() == 0 {
                 // A completion may arrive between the first ready check and the pending check.
-                return self.runtime.futures.take_ready(self.instance());
+                return self.operations.take_ready(self.instance());
             }
             notified.await;
         }
@@ -110,19 +106,19 @@ impl PreparationIo {
 
     /// Active reactor-poll occupancy; time waiting for I/O is excluded.
     pub fn reactor_occupancy_ns(&self) -> u64 {
-        self.runtime.usage.occupancy_ns()
+        self.usage.occupancy_ns()
     }
 
     /// Count operations whose reactor work has not completed.
     pub fn pending_count(&self) -> usize {
-        self.runtime.futures.pending_total(self.instance())
+        self.operations.pending_total(self.instance())
     }
 
     /// Capture handle identity after all live I/O resources have been disposed.
     pub fn finish(&self) -> Result<PreparedResources, Error> {
         let resources = self.resources.lock();
-        let prepared = resources.prepared(super::native_io::reactor_now(&self.runtime))?;
-        if self.runtime.futures.holds_guest_work(self.instance()) {
+        let prepared = resources.prepared(super::native_io::reactor_now_on(&self.reactor))?;
+        if self.operations.holds_guest_work(self.instance()) {
             return Err(Error::InvalidState(
                 "initialization has undelivered native completions",
             ));
@@ -131,9 +127,19 @@ impl PreparationIo {
     }
 }
 
-impl Context for PreparationIo {
-    fn runtime(&self) -> Option<Runtime> {
-        Some(self.runtime.clone())
+impl ResourceOwner for PreparationIo {
+    fn runtime(&self) -> Option<OperationContext> {
+        Some(OperationContext {
+            egress: self.config.egress.clone(),
+            operations: self.operations.bind(
+                OperationOwner::Initialization(self.instance()),
+                self.config.pending_futures,
+                self.wake.clone(),
+            )?,
+            reactor: self.reactor.clone(),
+            usage: Arc::new(self.usage.clone()),
+            on_denial: None,
+        })
     }
     fn tenant(&self) -> &str {
         self.config.owner.tenant()
@@ -152,25 +158,12 @@ impl Context for PreparationIo {
     ) -> std::io::Result<isoplane_sandbox::wasm_sandbox::network::ConnectionOwner> {
         Ok(self.config.owner.clone())
     }
-    fn alloc(&self, import: &'static str) -> Option<u64> {
-        self.runtime
-            .futures
-            .alloc(self.instance(), 0, import, self.config.pending_futures)
-            .ok()
-    }
-    fn alloc_rearmable(&self, import: &'static str) -> Option<u64> {
-        self.runtime
-            .futures
-            .alloc_rearmable(self.instance(), 0, import, self.config.pending_futures)
-            .ok()
-    }
 }
 
 impl Drop for PreparationIo {
     fn drop(&mut self) {
         self.resources.get_mut().clear();
-        self.runtime
-            .futures
+        self.operations
             .release_instance(self.config.owner.instance());
     }
 }
@@ -428,11 +421,14 @@ mod tests {
     #[tokio::test]
     async fn preparation_refuses_capture_with_an_undelivered_completion() {
         let io = preparation(system_policy());
-        let future = io
-            .alloc(isoplane_contracts::guest::native_io::canonical::POLL_IMPORT)
+        let completion = io.runtime().unwrap().operations;
+        let ticket = completion
+            .reserve(
+                isoplane_sandbox::wasm_sandbox::api::OperationKind::Task,
+                isoplane_contracts::guest::native_io::canonical::POLL_IMPORT,
+            )
             .unwrap();
-        io.runtime
-            .settle_future(future, ResultRecord::Ok(Vec::new()));
+        completion.complete(ticket, ResultRecord::Ok(Vec::new()));
         assert!(
             io.finish().is_err(),
             "capture must not abandon a completion the guest has not consumed"
@@ -461,7 +457,7 @@ mod tests {
             );
         }
         assert_eq!(
-            io.runtime.futures.pending_total(io.instance()),
+            io.operations.pending_total(io.instance()),
             1,
             "the budget bounds the futures preparation holds for the guest"
         );
@@ -671,7 +667,7 @@ mod tests {
     async fn dropping_preparation_cancels_its_pending_reactor_work() {
         let io = preparation(system_policy());
         handle(&io, Request::Timer(DurationNanos(u64::MAX)));
-        let futures = io.runtime.futures.clone();
+        let futures = io.operations.clone();
         drop(io);
         assert_eq!(
             futures.live_futures(),

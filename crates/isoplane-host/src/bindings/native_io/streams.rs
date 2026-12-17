@@ -39,16 +39,17 @@ fn live_connection(state: &Mutex<SocketState>) -> Result<Option<Arc<Connection>>
 /// readiness. `None` while the dispatch has no future to spare; the stream
 /// stays unarmed and the guest's next poll asks again.
 fn watch(
-    bindings: &dyn Context,
+    bindings: &dyn ResourceOwner,
     operation: impl Future<Output = ()> + Send + 'static,
 ) -> Result<Option<ReactorWork>, Error> {
     let runtime = bindings
         .runtime()
         .ok_or(Error::Unsupported("stream operation without reactor"))?
         .clone();
-    let Some(future) =
-        bindings.alloc(isoplane_contracts::guest::native_io::canonical::SOCKET_IMPORT)
-    else {
+    let Ok(ticket) = runtime.operations.reserve(
+        OperationKind::Task,
+        isoplane_contracts::guest::native_io::canonical::SOCKET_IMPORT,
+    ) else {
         return Ok(None);
     };
     let completion = runtime.clone();
@@ -56,17 +57,13 @@ fn watch(
     let task = runtime.spawn(tracing::Instrument::instrument(
         async move {
             operation.await;
-            completion.settle_future(future, ResultRecord::Ok(Vec::new()));
+            completion
+                .operations
+                .complete(ticket, ResultRecord::Ok(Vec::new()));
         },
         span,
     ));
-    runtime.futures.attach_task(future, task.abort_handle());
-    Ok(Some(ReactorWork {
-        future: FutureId::from(future),
-        owner: bindings.instance(),
-        table: runtime.futures.clone(),
-        task: task.abort_handle(),
-    }))
+    Ok(Some(ReactorWork::attach(&runtime, ticket, task)))
 }
 
 impl Input {
@@ -91,7 +88,7 @@ impl Input {
     pub(super) fn read(
         &mut self,
         length: ByteCount,
-        bindings: &dyn Context,
+        bindings: &dyn ResourceOwner,
     ) -> Result<Response, Error> {
         let length = usize::try_from(length.0)
             .unwrap_or(usize::MAX)
@@ -116,7 +113,7 @@ impl Input {
     }
 
     /// Arms the wake for the stream becoming readable, unless one is armed.
-    pub(super) fn arm(&mut self, bindings: &dyn Context) -> Result<(), Error> {
+    pub(super) fn arm(&mut self, bindings: &dyn ResourceOwner) -> Result<(), Error> {
         if self.task.as_ref().is_some_and(ReactorWork::is_pending) {
             return Ok(());
         }
@@ -151,7 +148,11 @@ impl Output {
         }
     }
 
-    pub(super) fn send(&mut self, bytes: &[u8], bindings: &dyn Context) -> Result<Response, Error> {
+    pub(super) fn send(
+        &mut self,
+        bytes: &[u8],
+        bindings: &dyn ResourceOwner,
+    ) -> Result<Response, Error> {
         let stream = connection(&self.state)?;
         match stream.stream.try_write(bytes) {
             Ok(count) => Ok(Response::Capacity(ByteCount(count as u64))),
@@ -164,7 +165,7 @@ impl Output {
     }
 
     /// Arms the wake for the stream becoming writable, unless one is armed.
-    pub(super) fn arm(&mut self, bindings: &dyn Context) -> Result<(), Error> {
+    pub(super) fn arm(&mut self, bindings: &dyn ResourceOwner) -> Result<(), Error> {
         if self.task.as_ref().is_some_and(ReactorWork::is_pending) {
             return Ok(());
         }

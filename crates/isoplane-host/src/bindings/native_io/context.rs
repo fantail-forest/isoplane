@@ -1,65 +1,47 @@
+use super::super::CellBindings;
+use isoplane_contracts::identity::InstanceId;
+use isoplane_sandbox::wasm_sandbox::api::{OperationContext, OperationOwner, ResourceOwner};
 use std::sync::Arc;
 
-use isoplane_contracts::guest::result::ResultRecord;
-
-use crate::bindings::{CellBindings, WakeSink};
-use crate::futures::{FutureTable, WakeTarget};
-#[cfg(any(test, feature = "test-util"))]
-use crate::metrics::Metrics;
-use crate::InstanceId;
-use isoplane_sandbox::wasm_sandbox::network::OutboundConnections;
-
-#[derive(Clone)]
-pub(crate) struct Runtime {
-    pub egress: Arc<OutboundConnections>,
-    pub futures: Arc<FutureTable>,
-    #[cfg(any(test, feature = "test-util"))]
-    pub metrics: Arc<Metrics>,
-    pub wake: Arc<dyn WakeSink>,
-    pub reactor: tokio::runtime::Handle,
-    pub usage: crate::reactor_accounting::TaskUsage,
-}
-
-impl Runtime {
-    pub fn spawn(
-        &self,
-        future: impl std::future::Future<Output = ()> + Send + 'static,
-    ) -> tokio::task::JoinHandle<()> {
-        self.reactor.spawn(self.usage.clone().measure(future))
-    }
-
-    pub fn settle_future(&self, id: u64, result: ResultRecord) {
-        if let WakeTarget::Instance(owner) = self.futures.complete(id, result) {
-            self.wake.signal(owner);
-        }
-    }
-}
-
-pub(crate) trait Context {
-    fn runtime(&self) -> Option<Runtime>;
-    fn tenant(&self) -> &str;
-    fn instance(&self) -> InstanceId;
-    fn reach(&self) -> isoplane_sandbox::wasm_sandbox::network::Reach<'_>;
-    fn connection_owner(
-        &self,
-    ) -> std::io::Result<isoplane_sandbox::wasm_sandbox::network::ConnectionOwner>;
-    fn alloc(&self, import: &'static str) -> Option<u64>;
-    /// A wake the host recreates in a later dispatch; see
-    /// [`FutureTable::alloc_rearmable`].
-    fn alloc_rearmable(&self, import: &'static str) -> Option<u64>;
-}
-
-impl Context for CellBindings {
-    fn runtime(&self) -> Option<Runtime> {
+impl ResourceOwner for CellBindings {
+    fn runtime(&self) -> Option<OperationContext> {
         let owner = self.native_dispatch()?;
-        self.rt().map(|runtime| Runtime {
+        let runtime = self.rt()?;
+        let instance = self.ctx.instance;
+        let dispatch = owner.id();
+        let operation_owner = if dispatch == crate::futures::INSTANCE_WORK {
+            OperationOwner::Retained(instance)
+        } else {
+            OperationOwner::Dispatch { instance, dispatch }
+        };
+        runtime.futures.set_entry_limit(
+            instance,
+            crate::futures::retained_entry_limit(
+                self.ctx.guest_resources.native_handles,
+                self.ctx.limits.pending_futures_per_dispatch,
+                self.ctx.requests_per_instance,
+            ),
+        );
+        let operations = runtime.futures.bind(
+            operation_owner,
+            self.ctx.pending_futures_limit(dispatch),
+            runtime.wake.clone(),
+        )?;
+        #[cfg(any(test, feature = "test-util"))]
+        let metrics = runtime.metrics.clone();
+        Some(OperationContext {
             egress: runtime.services.egress.clone(),
-            futures: runtime.futures.clone(),
-            #[cfg(any(test, feature = "test-util"))]
-            metrics: runtime.metrics.clone(),
-            wake: runtime.wake.clone(),
+            operations,
             reactor: runtime.reactor.clone(),
-            usage: self.ctx.reactor_usage_for(&owner),
+            usage: Arc::new(self.ctx.reactor_usage_for(&owner)),
+            #[cfg(any(test, feature = "test-util"))]
+            on_denial: Some(Arc::new(move || {
+                metrics
+                    .egress_denials
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            })),
+            #[cfg(not(any(test, feature = "test-util")))]
+            on_denial: None,
         })
     }
     fn tenant(&self) -> &str {
@@ -85,11 +67,5 @@ impl Context for CellBindings {
             .with_application_limits(&self.ctx.limits)
             .with_exceptions(self.ctx.endpoint_exceptions.clone()),
         )
-    }
-    fn alloc(&self, import: &'static str) -> Option<u64> {
-        self.alloc(import, false)
-    }
-    fn alloc_rearmable(&self, import: &'static str) -> Option<u64> {
-        self.alloc(import, true)
     }
 }

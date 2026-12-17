@@ -51,14 +51,6 @@ impl CellBindings {
         self.ctx.rt.as_ref()
     }
 
-    /// `None` when the dispatch's pending cap or the instance's retained-entry
-    /// limit is reached. Neither stops the instance: the caller defers or
-    /// refuses the one operation, and the guest is told its cap in its
-    /// dispatch record so it can queue before asking.
-    pub(super) fn alloc(&self, import: &'static str, rearmable: bool) -> Option<u64> {
-        self.alloc_for(self.native_dispatch()?.id(), import, rearmable)
-    }
-
     fn work_cancelled(&self, owner: &dispatch::DispatchState) -> bool {
         owner.cancellation().observed() || self.ctx.current().cancellation().observed()
     }
@@ -186,7 +178,7 @@ impl PlatformServices for CellBindings {
         &mut self,
         prepared: &isoplane_contracts::guest::native_io::PreparedResources,
     ) -> Result<(), isoplane_sandbox::wasm_sandbox::api::BindingError> {
-        let now = native_io::Context::runtime(self)
+        let now = isoplane_sandbox::wasm_sandbox::api::ResourceOwner::runtime(self)
             .map_or_else(tokio::time::Instant::now, |runtime| {
                 native_io::reactor_now(&runtime)
             });

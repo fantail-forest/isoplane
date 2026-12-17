@@ -32,7 +32,7 @@ impl Addresses {
 
     /// Starts the lookup on the reactor if it has not started and the
     /// dispatch has a future for it.
-    pub(super) fn arm(&mut self, bindings: &dyn Context) -> Result<(), Error> {
+    pub(super) fn arm(&mut self, bindings: &dyn ResourceOwner) -> Result<(), Error> {
         let Some(lookup) = self.deferred.take() else {
             return Ok(());
         };
@@ -40,9 +40,10 @@ impl Addresses {
             .runtime()
             .ok_or(Error::Unsupported("DNS without reactor"))?
             .clone();
-        let Some(future) =
-            bindings.alloc(isoplane_contracts::guest::native_io::canonical::SOCKET_IMPORT)
-        else {
+        let Ok(ticket) = runtime.operations.reserve(
+            OperationKind::Task,
+            isoplane_contracts::guest::native_io::canonical::SOCKET_IMPORT,
+        ) else {
             self.deferred = Some(lookup);
             return Ok(());
         };
@@ -67,10 +68,7 @@ impl Addresses {
                 .map_err(|error| match error {
                     isoplane_sandbox::wasm_sandbox::network::EgressError::Denied(reason) => {
                         #[cfg(any(test, feature = "test-util"))]
-                        completion
-                            .metrics
-                            .egress_denials
-                            .fetch_add(1, Ordering::Relaxed);
+                        completion.record_denial();
                         Error::Denied(reason.to_string())
                     }
                     isoplane_sandbox::wasm_sandbox::network::EgressError::Dns(error) => {
@@ -91,15 +89,11 @@ impl Addresses {
                 }
                 *state = State::Ready(result);
             }
-            completion.settle_future(future, ResultRecord::Ok(Vec::new()));
+            completion
+                .operations
+                .complete(ticket, ResultRecord::Ok(Vec::new()));
         });
-        runtime.futures.attach_task(future, task.abort_handle());
-        self.task = Some(ReactorWork {
-            future: FutureId::from(future),
-            owner: bindings.instance(),
-            table: runtime.futures.clone(),
-            task: task.abort_handle(),
-        });
+        self.task = Some(ReactorWork::attach(&runtime, ticket, task));
         Ok(())
     }
 

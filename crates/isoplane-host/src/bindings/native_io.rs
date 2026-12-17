@@ -21,9 +21,13 @@ use tokio::net::TcpStream;
 #[cfg(test)]
 use super::CellBindings;
 mod context;
-use crate::futures::{FutureId, FutureTable};
+#[cfg(test)]
+use crate::futures::FutureTable;
+#[cfg(test)]
 use crate::InstanceId;
-pub(crate) use context::{Context, Runtime};
+use isoplane_sandbox::wasm_sandbox::api::{
+    OperationCompletion, OperationContext, OperationKind, OperationTicket, ResourceOwner,
+};
 use isoplane_sandbox::wasm_sandbox::network::ConnectionPermit;
 
 fn report_failure(error: &Error) {
@@ -31,27 +35,37 @@ fn report_failure(error: &Error) {
 }
 
 #[cfg(any(test, feature = "test-util"))]
-fn count_denial(bindings: &dyn Context, error: &Error) {
+fn count_denial(bindings: &dyn ResourceOwner, error: &Error) {
     if matches!(error, Error::Denied(_)) {
         if let Some(runtime) = bindings.runtime() {
-            runtime
-                .metrics
-                .egress_denials
-                .fetch_add(1, Ordering::Relaxed);
+            runtime.record_denial();
         }
     }
 }
 
+/// Closing a handle revokes this ticket, including a ready but undelivered wake.
 struct ReactorWork {
-    future: FutureId,
-    owner: InstanceId,
-    table: Arc<FutureTable>,
+    ticket: OperationTicket,
+    operations: Arc<dyn OperationCompletion>,
     task: tokio::task::AbortHandle,
 }
 
 impl ReactorWork {
+    fn attach(
+        runtime: &OperationContext,
+        ticket: OperationTicket,
+        task: tokio::task::JoinHandle<()>,
+    ) -> Self {
+        let task = task.abort_handle();
+        runtime.operations.attach(ticket, task.clone());
+        Self {
+            ticket,
+            operations: runtime.operations.clone(),
+            task,
+        }
+    }
     fn is_pending(&self) -> bool {
-        self.table.is_pending(self.owner, self.future)
+        self.operations.pending(self.ticket)
     }
 }
 
@@ -661,8 +675,8 @@ mod tests {
 
 impl Drop for ReactorWork {
     fn drop(&mut self) {
+        self.operations.discard(self.ticket);
         self.task.abort();
-        self.table.cancel_owned(self.owner, self.future);
     }
 }
 
@@ -745,7 +759,7 @@ impl Timer {
     fn refresh(
         &mut self,
         slice: tokio::time::Instant,
-        bindings: &dyn Context,
+        bindings: &dyn ResourceOwner,
     ) -> Result<(), Error> {
         let Some(deadline) = self.deadline.filter(|_| !self.ready_in(slice)) else {
             return Ok(());
@@ -754,7 +768,7 @@ impl Timer {
             let runtime = bindings
                 .runtime()
                 .ok_or(Error::Unsupported("native timer without reactor"))?;
-            self.wake = arm_timer(deadline, &runtime, bindings)?;
+            self.wake = arm_timer(deadline, &runtime)?;
         }
         Ok(())
     }
@@ -774,7 +788,7 @@ fn quantized(duration: isoplane_contracts::guest::native_io::DurationNanos) -> s
     std::time::Duration::from_nanos(duration.0.div_ceil(quantum_ns).saturating_mul(quantum_ns))
 }
 
-pub(crate) fn reactor_now(runtime: &Runtime) -> tokio::time::Instant {
+pub(crate) fn reactor_now(runtime: &OperationContext) -> tokio::time::Instant {
     reactor_now_on(&runtime.reactor)
 }
 
@@ -788,26 +802,22 @@ pub(crate) fn reactor_now_on(reactor: &tokio::runtime::Handle) -> tokio::time::I
 /// future to spare: the timer keeps its deadline and the next poll arms it.
 fn arm_timer(
     deadline: tokio::time::Instant,
-    runtime: &Runtime,
-    bindings: &dyn Context,
+    runtime: &OperationContext,
 ) -> Result<Option<ReactorWork>, Error> {
-    let Some(future) =
-        bindings.alloc_rearmable(isoplane_contracts::guest::native_io::canonical::POLL_IMPORT)
-    else {
+    let Ok(ticket) = runtime.operations.reserve(
+        OperationKind::RearmablePoll,
+        isoplane_contracts::guest::native_io::canonical::POLL_IMPORT,
+    ) else {
         return Ok(None);
     };
     let completion = runtime.clone();
     let task = runtime.spawn(async move {
         tokio::time::sleep_until(deadline).await;
-        completion.settle_future(future, ResultRecord::Ok(Vec::new()));
+        completion
+            .operations
+            .complete(ticket, ResultRecord::Ok(Vec::new()));
     });
-    runtime.futures.attach_task(future, task.abort_handle());
-    Ok(Some(ReactorWork {
-        future: FutureId::from(future),
-        owner: bindings.instance(),
-        table: runtime.futures.clone(),
-        task: task.abort_handle(),
-    }))
+    Ok(Some(ReactorWork::attach(runtime, ticket, task)))
 }
 
 enum Resource {
@@ -862,7 +872,7 @@ impl Resources {
         not(feature = "rust-guests"),
         expect(unused_variables, reason = "only a Rust guest holds deadline futures")
     )]
-    pub(crate) fn timers(&self, bindings: &dyn Context) -> usize {
+    pub(crate) fn timers(&self, bindings: &dyn ResourceOwner) -> usize {
         let timers = self
             .entries
             .values()
@@ -871,9 +881,7 @@ impl Resources {
         #[cfg(feature = "rust-guests")]
         let timers = timers
             + bindings.runtime().map_or(0, |runtime| {
-                runtime
-                    .futures
-                    .pending_for_import(bindings.instance(), DEADLINE_IMPORT)
+                runtime.operations.pending_for_import(DEADLINE_IMPORT)
             });
         timers
     }
@@ -885,7 +893,7 @@ impl Resources {
 
     /// The current slice's start. A caller that never began one, such as a
     /// test driving resources directly, gets a slice that begins now.
-    fn slice(&mut self, bindings: &dyn Context) -> tokio::time::Instant {
+    fn slice(&mut self, bindings: &dyn ResourceOwner) -> tokio::time::Instant {
         *self.slice.get_or_insert_with(|| match bindings.runtime() {
             Some(runtime) => reactor_now(&runtime),
             None => tokio::time::Instant::now(),
@@ -1118,7 +1126,7 @@ impl Resources {
     pub(crate) fn call(
         &mut self,
         request: Request,
-        bindings: &dyn Context,
+        bindings: &dyn ResourceOwner,
     ) -> Result<Response, Error> {
         let operation = match &request {
             Request::Network => "network",
@@ -1164,7 +1172,11 @@ impl Resources {
         result
     }
 
-    fn execute(&mut self, request: Request, bindings: &dyn Context) -> Result<Response, Error> {
+    fn execute(
+        &mut self,
+        request: Request,
+        bindings: &dyn ResourceOwner,
+    ) -> Result<Response, Error> {
         match request {
             Request::NoDelay { socket, enabled } => {
                 self.no_delay(socket, enabled).map(Response::NoDelay)
@@ -1356,7 +1368,7 @@ impl Resources {
                     // armed at different points in one slice would otherwise
                     // fire in an order that reveals the time between them.
                     let deadline = self.slice(bindings) + quantized(duration);
-                    let wake = arm_timer(deadline, &runtime, bindings)?;
+                    let wake = arm_timer(deadline, &runtime)?;
                     Timer {
                         deadline: Some(deadline),
                         wake,
@@ -1420,7 +1432,7 @@ impl Resources {
         &mut self,
         handle: ResourceHandle,
         slice: tokio::time::Instant,
-        bindings: &dyn Context,
+        bindings: &dyn ResourceOwner,
     ) -> Result<(), Error> {
         match self.entries.get_mut(&handle) {
             Some(Resource::Timer(timer)) => timer.refresh(slice, bindings),
@@ -1436,7 +1448,7 @@ impl Resources {
     /// stays unarmed because the dispatch's cap is full is armed by a later
     /// poll, after one of the dispatch's futures completes: the guest's poll
     /// list is the queue, and the host holds no more than the cap.
-    fn arm(&mut self, handle: ResourceHandle, bindings: &dyn Context) -> Result<(), Error> {
+    fn arm(&mut self, handle: ResourceHandle, bindings: &dyn ResourceOwner) -> Result<(), Error> {
         let Some(Resource::Subscription(target)) = self.entries.get(&handle) else {
             return Ok(());
         };
@@ -1592,7 +1604,7 @@ impl Resources {
 
     fn connect(
         &mut self,
-        bindings: &dyn Context,
+        bindings: &dyn ResourceOwner,
         handle: ResourceHandle,
         network: ResourceHandle,
         destination: std::net::SocketAddr,
@@ -1648,7 +1660,7 @@ impl Resources {
     /// guest polls the socket while the dispatch has a future to spare.
     fn start_connect(
         &mut self,
-        bindings: &dyn Context,
+        bindings: &dyn ResourceOwner,
         handle: ResourceHandle,
         destination: std::net::SocketAddr,
     ) -> Result<(), Error> {
@@ -1663,7 +1675,10 @@ impl Resources {
         let no_delay = socket.no_delay.clone();
         let keep_alive = socket.keep_alive.clone();
         let buffer_sizes = socket.buffer_sizes.clone();
-        let Some(future) = bindings.alloc("socket_call") else {
+        let Ok(ticket) = runtime
+            .operations
+            .reserve(OperationKind::Task, "socket_call")
+        else {
             if let Some(Resource::Socket(socket)) = self.entries.get_mut(&handle) {
                 socket.deferred = Some(destination);
             }
@@ -1705,21 +1720,15 @@ impl Resources {
                 if let SocketState::Failed(error) = &*current {
                     #[cfg(any(test, feature = "test-util"))]
                     if matches!(error, Error::Denied(_)) {
-                        completion.metrics.egress_denials.fetch_add(1, Ordering::Relaxed);
+                        completion.record_denial();
                     }
                     tracing::warn!(%tenant, %instance, %destination, %error, "outbound TCP connect failed");
                 }
             }
-            completion.settle_future(future, ResultRecord::Ok(Vec::new()));
+            completion.operations.complete(ticket, ResultRecord::Ok(Vec::new()));
         });
-        runtime.futures.attach_task(future, task.abort_handle());
         if let Some(Resource::Socket(socket)) = self.entries.get_mut(&handle) {
-            socket.task = Some(ReactorWork {
-                future: FutureId::from(future),
-                owner: bindings.instance(),
-                table: runtime.futures.clone(),
-                task: task.abort_handle(),
-            });
+            socket.task = Some(ReactorWork::attach(&runtime, ticket, task));
         }
         Ok(())
     }

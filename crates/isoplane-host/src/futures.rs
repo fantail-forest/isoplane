@@ -15,16 +15,11 @@ pub const INVALID_FUTURE: u64 = 0;
 /// The execution identity for instance work, independent of every request.
 pub const INSTANCE_WORK: u64 = u64::MAX;
 
-/// Identity of host reactor work, converted from the raw guest ABI at allocation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FutureId(u64);
-
-impl From<u64> for FutureId {
-    fn from(value: u64) -> Self {
-        Self(value)
-    }
-}
-
+use isoplane_sandbox::wasm_sandbox::api::{
+    CompletionStatus, OperationCompletion, OperationError, OperationGeneration, OperationId,
+    OperationKind, OperationOwner, OperationTicket,
+};
+mod callback;
 /// The owner whose retained or pending future limit refused allocation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PendingCapScope {
@@ -67,14 +62,22 @@ pub(crate) trait ResultDelivery: Send {
     fn delivered(&mut self);
 }
 
+struct Launch {
+    dispatch: u64,
+    import: &'static str,
+    limit: u32,
+    rearmable: bool,
+    scope: Option<(OperationOwner, OperationGeneration)>,
+}
+
 struct Entry {
     owner: Arc<OwnedFutures>,
     dispatch: u64,
     import: &'static str,
 
-    /// A wake whose condition the host can recreate in a later dispatch, so
-    /// cancelling it with its dispatch abandons no guest work.
-    rearmable: bool,
+    /// Only the engine creates control registrations, without a guest kind.
+    kind: Option<OperationKind>,
+    ticket: Option<OperationTicket>,
     state: State,
     result: Option<ResultRecord>,
     delivery: Option<Mutex<Box<dyn ResultDelivery>>>,
@@ -107,11 +110,11 @@ impl Entry {
     /// Work the guest is waiting on. A dispatch's cancellation belongs to the
     /// host, and a re-armable wake's condition outlives it.
     fn is_guest_work(&self) -> bool {
-        !self.is_control() && !self.rearmable
+        self.kind == Some(OperationKind::Task)
     }
 
     fn is_control(&self) -> bool {
-        matches!(self.import, "ctx_cancel" | "dispatch_ready")
+        self.kind.is_none()
     }
 
     fn finish_wait(&mut self, outcome: &'static str) {
@@ -135,6 +138,7 @@ impl Entry {
 #[derive(Debug)]
 struct Owned {
     closed: bool,
+    generations: HashMap<OperationOwner, OperationGeneration>,
     entry_limit: u32,
     retained_entries: u32,
     buffered_bytes: usize,
@@ -150,6 +154,7 @@ impl Default for Owned {
     fn default() -> Self {
         Self {
             closed: false,
+            generations: HashMap::new(),
             entry_limit: retained_entry_limit(
                 crate::bindings::GuestResourceLimits::default().native_handles,
                 isoplane_contracts::config::Limits::default().pending_futures_per_dispatch,
@@ -207,7 +212,7 @@ impl OwnedFutures {
 
 /// Space held for a read's undelivered result.
 pub(crate) struct ReadSpace {
-    future: FutureId,
+    future: OperationId,
     owner: Arc<OwnedFutures>,
     bytes: usize,
 }
@@ -243,7 +248,7 @@ pub struct FutureTable {
 impl FutureTable {
     /// Release one resource's outstanding future without disturbing other work.
     /// A completion already delivered to the guest has nothing left to cancel.
-    pub fn cancel_owned(&self, owner: InstanceId, id: FutureId) -> bool {
+    pub fn cancel_owned(&self, owner: InstanceId, id: OperationId) -> bool {
         let Some(arc) = self.existing(owner) else {
             return false;
         };
@@ -335,7 +340,42 @@ impl FutureTable {
     ) -> Result<u64, PendingCapError> {
         let arc = self.owned_of(owner);
         let mut o = arc.inner.lock();
-        if o.retained_entries >= o.entry_limit {
+        self.register(
+            &arc,
+            &mut o,
+            Launch {
+                dispatch,
+                import,
+                limit,
+                rearmable,
+                scope: None,
+            },
+        )
+    }
+
+    fn issue(&self) -> Option<u64> {
+        self.next
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .ok()
+    }
+
+    /// Hold the owner lock through insertion. Teardown must see either the
+    /// entire record, including its task slot, or no registration at all.
+    fn register(
+        &self,
+        arc: &Arc<OwnedFutures>,
+        o: &mut Owned,
+        launch: Launch,
+    ) -> Result<u64, PendingCapError> {
+        let owner = arc.instance();
+        let Launch {
+            dispatch,
+            import,
+            limit,
+            rearmable,
+            scope,
+        } = launch;
+        if o.closed || o.retained_entries >= o.entry_limit {
             return Err(PendingCapError {
                 scope: PendingCapScope::Instance,
                 limit: o.entry_limit,
@@ -350,19 +390,34 @@ impl FutureTable {
                 outstanding,
             });
         }
-        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let Some(id) = self.issue() else {
+            return Err(PendingCapError {
+                scope: PendingCapScope::Instance,
+                limit: o.entry_limit,
+                outstanding: o.retained_entries,
+            });
+        };
+        let kind = if rearmable {
+            OperationKind::RearmablePoll
+        } else {
+            OperationKind::Task
+        };
         o.pending.insert(id);
         o.retained_entries += 1;
         *o.per_dispatch.entry(dispatch).or_insert(0) += 1;
-        drop(o);
         self.insert_new(
             id,
             Entry {
-                owner: arc,
+                owner: arc.clone(),
                 dispatch,
                 import,
-
-                rearmable,
+                ticket: scope.map(|(owner, generation)| OperationTicket {
+                    id: OperationId(id),
+                    owner,
+                    generation,
+                    kind,
+                }),
+                kind: Some(kind),
                 state: State::Pending,
                 result: None,
                 delivery: None,
@@ -407,25 +462,30 @@ impl FutureTable {
     fn alloc_control(&self, owner: InstanceId, dispatch: u64, import: &'static str) -> u64 {
         let arc = self.owned_of(owner);
         let mut owned = arc.inner.lock();
+        if owned.closed {
+            return INVALID_FUTURE;
+        }
         if let Some(id) = owned.pending.iter().chain(owned.ready.iter()).find(|id| {
             self.entries
                 .read_sync(*id, |_, entry| {
-                    entry.dispatch == dispatch && entry.import == import
+                    entry.is_control() && entry.dispatch == dispatch && entry.import == import
                 })
                 .unwrap_or(false)
         }) {
             return *id;
         }
-        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let Some(id) = self.issue() else {
+            return INVALID_FUTURE;
+        };
         owned.pending.insert(id);
-        drop(owned);
         self.insert_new(
             id,
             Entry {
-                owner: arc,
+                owner: arc.clone(),
                 dispatch,
                 import,
-                rearmable: false,
+                ticket: None,
+                kind: None,
                 state: State::Pending,
                 result: None,
                 delivery: None,
@@ -444,7 +504,7 @@ impl FutureTable {
 
     pub(crate) async fn reserve_read(
         &self,
-        id: FutureId,
+        id: OperationId,
         max_bytes: usize,
     ) -> Result<ReadSpace, FutureError> {
         let id = id.0;
@@ -472,7 +532,7 @@ impl FutureTable {
                 {
                     owned.buffered_bytes += bytes;
                     return Ok(ReadSpace {
-                        future: FutureId(id),
+                        future: OperationId(id),
                         owner: arc.clone(),
                         bytes,
                     });
@@ -511,6 +571,9 @@ impl FutureTable {
             return WakeTarget::Orphan;
         };
         let mut owned = arc.inner.lock();
+        if owned.closed {
+            return WakeTarget::Orphan;
+        }
         if let Some(space) = space.as_mut() {
             owned.buffered_bytes -= std::mem::take(&mut space.bytes);
             arc.space_available.notify_waiters();
@@ -519,6 +582,7 @@ impl FutureTable {
             if entry.state != State::Pending {
                 return None;
             }
+            if matches!(result,ResultRecord::Err(FutureError::Cancelled)) {entry.abort_task();}
             let bytes = result.heap_bytes();
             let result = if bytes > self.buffered_budget_bytes.saturating_sub(owned.buffered_bytes) {
                 tracing::warn!(instance = %arc.instance(), future = id, limit_bytes = self.buffered_budget_bytes,
@@ -552,16 +616,23 @@ impl FutureTable {
 
     /// Attaches reactor work to its future. Work attached after its owner ended
     /// is cancelled immediately, including a spawn racing dispatch teardown.
-    pub fn attach_task(&self, id: u64, task: tokio::task::AbortHandle) {
+    pub fn attach_task(&self, id: u64, task: tokio::task::AbortHandle) -> CompletionStatus {
         let mut task = Some(task);
-        self.entries.update_sync(&id, |_, entry| {
-            if entry.state == State::Pending && entry.task.is_none() {
-                entry.task = task.take();
-            }
-        });
+        let status = self
+            .entries
+            .update_sync(&id, |_, entry| {
+                if entry.state == State::Pending && entry.task.is_none() {
+                    entry.task = task.take();
+                    CompletionStatus::Accepted
+                } else {
+                    CompletionStatus::Duplicate
+                }
+            })
+            .unwrap_or(CompletionStatus::Stale);
         if let Some(task) = task {
             task.abort();
         }
+        status
     }
 
     /// Takes a request result without executing instance work under that request.
@@ -651,6 +722,8 @@ impl FutureTable {
             return 0;
         };
         let mut o = arc.inner.lock();
+        o.generations
+            .retain(|owner, _| callback::destination(*owner) != dispatch);
         let ids: Vec<u64> = o.pending.iter().chain(o.ready.iter()).copied().collect();
         let mut moved = 0;
         for id in ids {
@@ -737,7 +810,7 @@ impl FutureTable {
     }
 
     /// Whether this owner's operation still needs a completion, independent of task cleanup.
-    pub(crate) fn is_pending(&self, owner: InstanceId, id: FutureId) -> bool {
+    pub(crate) fn is_pending(&self, owner: InstanceId, id: OperationId) -> bool {
         self.existing(owner)
             .is_some_and(|owned| owned.inner.lock().pending.contains(&id.0))
     }
@@ -753,6 +826,8 @@ impl FutureTable {
             return false;
         };
         let mut o = arc.inner.lock();
+        o.generations
+            .retain(|owner, _| callback::destination(*owner) != dispatch);
         o.per_dispatch.remove(&dispatch);
         let undelivered: Vec<u64> = o.pending.iter().chain(o.ready.iter()).copied().collect();
         let doomed: Vec<u64> = undelivered
@@ -1071,7 +1146,7 @@ mod tests {
             .alloc(intruder, 1, "poll_call", 1)
             .expect("the other instance must have its own ownership record");
         assert!(
-            !table.cancel_owned(intruder, FutureId::from(id)),
+            !table.cancel_owned(intruder, OperationId::from(id)),
             "a different instance must not cancel the owner's timer"
         );
         assert_eq!(
@@ -1089,7 +1164,7 @@ mod tests {
             .alloc(owner, 1, "poll_call", 1)
             .expect("the timer must allocate its future");
         assert!(
-            table.cancel_owned(owner, FutureId::from(id)),
+            table.cancel_owned(owner, OperationId::from(id)),
             "the owner must cancel its pending timer"
         );
         assert_eq!(
@@ -1117,7 +1192,7 @@ mod tests {
             .expect("the timer must allocate its future");
         table.complete(id, ResultRecord::Ok(Vec::new()));
         assert!(
-            table.cancel_owned(owner, FutureId::from(id)),
+            table.cancel_owned(owner, OperationId::from(id)),
             "the owner must release its completed resource"
         );
         assert!(
