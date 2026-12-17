@@ -123,7 +123,7 @@ impl GuestInterface {
         self.f_initialize_runtime.is_some()
     }
 
-    pub(crate) fn invoke(live: &mut LiveState, entry: Entry<'_>) -> wasmtime::Result<u64> {
+    pub(crate) fn enter(live: &mut LiveState, entry: Entry<'_>) -> wasmtime::Result<u64> {
         match entry {
             Entry::Handle(rec) => {
                 use wasmtime::error::Context;

@@ -12,7 +12,7 @@ use crate::wasm_sandbox::{
         InitializationTurn, PreparationId, PreparationOperations,
     },
     store::InstanceStore,
-    Completion, ExecutionLimit, GuestFileSystem, SliceBudget, SliceReport, StoreBackend,
+    Completion, ExecutionLimit, GuestFileSystem, RemainingBudget, SliceReport, StoreBackend,
     TemplateImage, TrapKind, UnsharedStore, WasmSandbox,
 };
 use bindings::Bindings;
@@ -156,7 +156,7 @@ impl WasmSandbox {
         &self,
         store: &mut InstanceStore<Initializing>,
         step: InitializationStep<'_>,
-        budget: SliceBudget,
+        budget: RemainingBudget,
     ) -> Result<SliceReport, CaptureError> {
         let state = &mut store.content;
         state.verify_engine(self)?;
@@ -181,7 +181,14 @@ impl WasmSandbox {
                     operation,
                     result,
                 },
-            ) if owner == state.owner => (stage, state.guest.wake(0, operation, result, budget)),
+            ) if owner == state.owner => (
+                stage,
+                crate::wasm_sandbox::entry::SliceExecutor::private(
+                    &mut state.guest,
+                    crate::wasm_sandbox::entry::Entry::Wake(0, operation, result),
+                    budget,
+                ),
+            ),
             (Boundary::Collect(stage), InitializationStep::Collect) => (
                 stage,
                 state

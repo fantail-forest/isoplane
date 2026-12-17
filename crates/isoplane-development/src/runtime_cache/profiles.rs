@@ -36,7 +36,7 @@ fn an_active_rebuild_does_not_pin_previous_compilation_entries() {
 
 #[test]
 fn shared_runtime_growth_obeys_local_application_limits_above_the_default() {
-    use isoplane_sandbox::wasm_sandbox::{Completion, SliceBudget, StoreBackend, WasmSandbox};
+    use isoplane_sandbox::wasm_sandbox::{Completion, RemainingBudget, StoreBackend, WasmSandbox};
     use {
         isoplane_execution::execution_engine::testing::{InstanceExecution, LivePlatform},
         isoplane_sandbox::wasm_sandbox::platform::ApplicationPolicy,
@@ -104,7 +104,7 @@ fn shared_runtime_growth_obeys_local_application_limits_above_the_default() {
         let mut instance = engine
             .open_fixture(&template, LivePlatform::boxed(Arc::new(context)))
             .unwrap();
-        let outcome = instance.run_initialize(SliceBudget::default());
+        let outcome = instance.run_initialize(RemainingBudget::default());
         assert_eq!(outcome.completion, Completion::Done, "{outcome:?}");
         assert_eq!(
             instance.memory().len(),

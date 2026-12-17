@@ -4,14 +4,14 @@ mod initialization_bindings;
 
 use common::*;
 use initialization_bindings::InitializationTestBindings;
-use isoplane_sandbox::wasm_sandbox::{Completion, SliceBudget, StoreBackend, TrapKind};
+use isoplane_sandbox::wasm_sandbox::{Completion, RemainingBudget, StoreBackend, TrapKind};
 
 fn read_u32(m: &[u8], off: usize) -> u32 {
     u32::from_le_bytes(m[off..off + 4].try_into().expect("4 bytes"))
 }
 
-fn budget(occupancy_ms: u32) -> SliceBudget {
-    SliceBudget {
+fn budget(occupancy_ms: u32) -> RemainingBudget {
+    RemainingBudget {
         occupancy_ms,
         slice_wall_ms_cap: 30_000,
         spent_ns: 0,
@@ -138,7 +138,7 @@ fn outside_the_init_sandbox_every_declared_import_is_reachable() {
     );
     let t = e.load_template(&wasm).expect("template");
     let mut i = activate(&e, &t);
-    let out = i.run_initialize(SliceBudget::default());
+    let out = i.run_initialize(RemainingBudget::default());
     assert_eq!(
         out.completion,
         Completion::Done,

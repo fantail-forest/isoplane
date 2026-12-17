@@ -13,7 +13,7 @@ use isoplane_sandbox::wasm_sandbox::image::checkpoint::codec::{
 use isoplane_sandbox::wasm_sandbox::image::checkpoint::Binding;
 use isoplane_sandbox::wasm_sandbox::image::format::PreparedIdentity;
 use isoplane_sandbox::wasm_sandbox::{
-    Completion, GuestImport, PlatformServices, SandboxProfile, SliceBudget, StoreBackend,
+    Completion, GuestImport, PlatformServices, RemainingBudget, SandboxProfile, StoreBackend,
     TemplateImage, WasmSandbox,
 };
 
@@ -55,7 +55,7 @@ fn template(engine: &WasmSandbox, directory: &Path) -> TemplateImage {
     let mut initializer = engine.open_fixture(&source, Box::new(NoImports)).unwrap();
     assert_eq!(
         initializer
-            .run_initialize(SliceBudget::default())
+            .run_initialize(RemainingBudget::default())
             .completion,
         Completion::Done
     );
@@ -99,7 +99,7 @@ fn a_disk_delta_restores_the_final_grown_page_and_globals_into_retained_and_fres
     };
     assert_eq!(
         instance
-            .dispatch(&request, SliceBudget::default())
+            .dispatch(&request, RemainingBudget::default())
             .completion,
         Completion::Parked
     );
@@ -140,7 +140,7 @@ fn a_disk_delta_restores_the_final_grown_page_and_globals_into_retained_and_fres
             .unwrap();
         assert_eq!(
             target
-                .wake(1, 1, &ResultRecord::Ok(vec![]), SliceBudget::default())
+                .wake(1, 1, &ResultRecord::Ok(vec![]), RemainingBudget::default())
                 .completion,
             Completion::Done
         );

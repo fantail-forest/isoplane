@@ -5,14 +5,16 @@ mod dispatch;
 use common::*;
 use dispatch::http_dispatch;
 use isoplane_contracts::guest::result::ResultRecord;
-use isoplane_sandbox::wasm_sandbox::{BudgetEnd, Completion, SliceBudget, StoreBackend, TrapKind};
+use isoplane_sandbox::wasm_sandbox::{
+    BudgetEnd, Completion, RemainingBudget, StoreBackend, TrapKind,
+};
 
 fn read_u64(m: &[u8], off: usize) -> u64 {
     u64::from_le_bytes(m[off..off + 8].try_into().expect("8 bytes"))
 }
 
-fn budget(occupancy_ms: u32) -> SliceBudget {
-    SliceBudget {
+fn budget(occupancy_ms: u32) -> RemainingBudget {
+    RemainingBudget {
         occupancy_ms,
         slice_wall_ms_cap: 30_000,
         spent_ns: 0,
@@ -184,7 +186,7 @@ fn a_guest_abort_is_a_guest_panic_not_a_sandbox_violation() {
     let mut i = activate(&e, &t);
     i.memory()[0..5].copy_from_slice(b"boom!");
 
-    let out = i.dispatch(&http_dispatch(1), SliceBudget::default());
+    let out = i.dispatch(&http_dispatch(1), RemainingBudget::default());
     let trap = out.trap.expect("abort traps");
     assert_eq!(
         trap.kind,
@@ -214,7 +216,7 @@ fn a_bounds_violation_is_classified_as_a_sandbox_trap() {
     );
     let t = e.load_template(&wasm).expect("template");
     let mut i = activate(&e, &t);
-    let out = i.dispatch(&http_dispatch(1), SliceBudget::default());
+    let out = i.dispatch(&http_dispatch(1), RemainingBudget::default());
     assert_eq!(
         out.trap.as_ref().map(|t| t.kind),
         Some(TrapKind::Sandbox),
@@ -241,7 +243,7 @@ fn a_failed_isoplane_alloc_is_out_of_memory() {
         .load_template(&wat::parse_str(src).expect("wat"))
         .expect("template");
     let mut i = activate(&e, &t);
-    let out = i.dispatch(&http_dispatch(1), SliceBudget::default());
+    let out = i.dispatch(&http_dispatch(1), RemainingBudget::default());
     assert_eq!(
         out.trap.as_ref().map(|t| t.kind),
         Some(TrapKind::OutOfMemory),
@@ -259,7 +261,7 @@ fn the_wall_clock_backstop_trips_independently_of_occupancy_measurement() {
 
     let out = i.dispatch(
         &http_dispatch(1),
-        SliceBudget {
+        RemainingBudget {
             occupancy_ms: 600_000,
             slice_wall_ms_cap: 40,
             spent_ns: 0,
@@ -296,7 +298,7 @@ fn an_abort_keeps_only_the_bounded_diagnostic_prefix() {
     let mut instance = activate(&engine, &template);
     instance.memory()[8192..8192 + cap].fill(b'x');
     instance.memory()[8192 + cap..8192 + cap + 4].copy_from_slice(b"TAIL");
-    let outcome = instance.dispatch(&http_dispatch(1), SliceBudget::default());
+    let outcome = instance.dispatch(&http_dispatch(1), RemainingBudget::default());
     let trap = outcome.trap.expect("abort traps");
     assert_eq!(trap.kind, TrapKind::GuestPanic);
     assert!(trap.message.contains(&"x".repeat(cap)));

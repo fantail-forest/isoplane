@@ -20,10 +20,43 @@ impl InvocationCompletion {
         );
     }
 
+    /// A failed claim is terminal for every owner tied to this store.
+    /// No slice ran, so there is no new usage or budget donation.
+    pub(super) fn end_refused_turn(
+        &self,
+        slot: &Arc<ResidentInstance>,
+        error: EntryError,
+    ) -> BoundaryAction {
+        let (reason, status, code) = match error {
+            EntryError::Discarded => (TerminalReason::EntryRefused, 503, "instance_unavailable"),
+            EntryError::ClockUnavailable => (
+                TerminalReason::OccupancyClockUnavailable,
+                500,
+                "occupancy_clock_unavailable",
+            ),
+            EntryError::Busy => return BoundaryAction::Retry,
+        };
+        if !self.instances.withdraw_refused(slot) {
+            return BoundaryAction::Discard;
+        }
+        for dispatch in self.instances.active_dispatch_ids(slot.id) {
+            self.end_on_stopped_instance(slot, dispatch, reason, status, code);
+        }
+        self.end_queued_starts(slot.id, error);
+        self.instances.forget(slot);
+        self.operations.release_instance(slot.id);
+        slot.discard();
+        BoundaryAction::Discard
+    }
+
     /// Refuses every start queued for an instance that has ended, each
     /// giving up the place it held there. A queued start is otherwise begun
     /// by a wake, and an ended instance is not woken again.
     pub(in crate::execution_engine) fn refuse_queued_starts(&self, instance: InstanceId) {
+        self.end_queued_starts(instance, EntryError::Discarded);
+    }
+
+    fn end_queued_starts(&self, instance: InstanceId, error: EntryError) {
         for state::WaitingStart {
             queued,
             job,
@@ -33,10 +66,12 @@ impl InvocationCompletion {
             let owner = job.completion.clone();
             owner.add_thread_wait(queued.elapsed());
             owner.in_scope(|| {
-                if source == Allocation::Joined {
-                    self.refuse_joined_start(instance, job);
+                self.instances.release_reservation(instance);
+                if error == EntryError::ClockUnavailable {
+                    Self::finish_unstarted(job, UnstartedCause::ClockUnavailable);
+                } else if source == Allocation::Joined {
+                    Self::refuse_joined_start(job);
                 } else {
-                    self.instances.release_reservation(instance);
                     Self::finish_unstarted(job, UnstartedCause::EntryRefused);
                 }
             });
@@ -45,12 +80,7 @@ impl InvocationCompletion {
 
     /// Answers a dispatch that reserved a place on an instance which ended
     /// before the dispatch began there, and gives the place up.
-    pub(in crate::execution_engine) fn refuse_joined_start(
-        &self,
-        instance: InstanceId,
-        job: UnstartedInvocation,
-    ) {
-        self.instances.release_reservation(instance);
+    fn refuse_joined_start(job: UnstartedInvocation) {
         if let Some(upload) = job.upload {
             upload.close();
         }
@@ -170,6 +200,7 @@ impl InvocationCompletion {
         cause: UnstartedCause,
     ) {
         let (reason, status) = match cause {
+            UnstartedCause::ClockUnavailable => (TerminalReason::OccupancyClockUnavailable, 500),
             UnstartedCause::EntryRefused => (TerminalReason::EntryRefused, 503),
             UnstartedCause::HostStop => (TerminalReason::Stopped, 503),
             UnstartedCause::Cancelled => (TerminalReason::RequestCancelled, 499),

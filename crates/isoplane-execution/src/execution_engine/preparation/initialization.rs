@@ -17,23 +17,25 @@ use isoplane_contracts::{
     identity::Revision,
 };
 use isoplane_providers::application_secret_source::GuestSettings;
-use isoplane_sandbox::wasm_sandbox::{
-    api::{
-        remaining_budget, ApplicationInitialization, CaptureError, InitializationStep,
-        InitializationTurn, PreparationId,
-    },
-    image::{
-        application::{ApplicationCapture, ApplicationPlan},
-        capture::{Initializing, VerifiedCapture},
-    },
-    store::InstanceStore,
-    SliceBudget, WasmSandbox,
-};
 use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
 use tokio_util::sync::CancellationToken;
+use {
+    isoplane_sandbox::wasm_sandbox::api::remaining_budget,
+    isoplane_sandbox::wasm_sandbox::api::ApplicationInitialization,
+    isoplane_sandbox::wasm_sandbox::api::CaptureError,
+    isoplane_sandbox::wasm_sandbox::api::InitializationStep,
+    isoplane_sandbox::wasm_sandbox::api::InitializationTurn,
+    isoplane_sandbox::wasm_sandbox::api::PreparationId,
+    isoplane_sandbox::wasm_sandbox::image::application::ApplicationCapture,
+    isoplane_sandbox::wasm_sandbox::image::application::ApplicationPlan,
+    isoplane_sandbox::wasm_sandbox::image::capture::Initializing,
+    isoplane_sandbox::wasm_sandbox::image::capture::VerifiedCapture,
+    isoplane_sandbox::wasm_sandbox::InstanceStore, isoplane_sandbox::wasm_sandbox::RemainingBudget,
+    isoplane_sandbox::wasm_sandbox::WasmSandbox,
+};
 
 struct Initializer {
     store: InstanceStore<Initializing>,
@@ -200,7 +202,7 @@ impl Attempt {
         .map(drop)
     }
 
-    fn budget(&self) -> Result<SliceBudget, CaptureError> {
+    fn budget(&self) -> Result<RemainingBudget, CaptureError> {
         check(&self.cancelled)?;
         if tokio::time::Instant::now() >= self.deadline {
             return Err(CaptureError::Deadline);

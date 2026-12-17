@@ -82,16 +82,6 @@ impl InstanceLease {
     }
 }
 
-impl<'a> InstanceLease<&'a InvocationOwner> {
-    /// Borrow the running owner only for the duration of its guarded turn.
-    pub(super) fn turn(slot: &Arc<ResidentInstance>, owner: &'a InvocationOwner) -> Self {
-        Self {
-            slot: slot.clone(),
-            phase: owner,
-        }
-    }
-}
-
 pub(super) enum UnstartedCause {
     Placement(PlacementError),
     Shed,
@@ -99,6 +89,7 @@ pub(super) enum UnstartedCause {
     Expired,
     HostStop,
     EntryRefused,
+    ClockUnavailable,
 }
 
 impl From<isoplane_contracts::dispatch::Refusal> for UnstartedCause {

@@ -1,7 +1,7 @@
 //! Peek at the oldest result in one delivery scope. No result, guest
 //! payload or rollback guard moves until the store and ticket agree.
 use super::*;
-use isoplane_sandbox::wasm_sandbox::store::SlicePermit;
+use isoplane_sandbox::wasm_sandbox::SlicePermit;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::execution_engine) enum Selection {

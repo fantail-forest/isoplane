@@ -11,7 +11,7 @@ use isoplane_harness::{Network, Reactor};
 use isoplane_sandbox::wasm_sandbox::network::{AdditionalDestinations, PublicDestinations};
 use isoplane_sandbox::wasm_sandbox::store::DebugProgram;
 use isoplane_sandbox::wasm_sandbox::{
-    GuestFile, GuestFileSystem, GuestImport, PlatformServices, SliceBudget,
+    GuestFile, GuestFileSystem, GuestImport, PlatformServices, RemainingBudget,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -195,7 +195,7 @@ pub(super) fn debug_reactor(endpoint: SocketAddr) -> Reactor {
 }
 
 /// The first dispatch of `GET path`, with three minutes of occupancy.
-pub(super) fn first_dispatch(path: &str) -> (DispatchRecord, SliceBudget) {
+pub(super) fn first_dispatch(path: &str) -> (DispatchRecord, RemainingBudget) {
     (
         DispatchRecord {
             dispatch_id: 1,
@@ -211,7 +211,7 @@ pub(super) fn first_dispatch(path: &str) -> (DispatchRecord, SliceBudget) {
             pending_futures_limit: 64,
             now_ms: 1,
         },
-        SliceBudget {
+        RemainingBudget {
             occupancy_ms: 180_000,
             slice_wall_ms_cap: 180_000,
             spent_ns: 0,

@@ -11,11 +11,11 @@ use isoplane_contracts::guest::result::*;
 use isoplane_contracts::guest::status::{PollStatus, TrapCode};
 use isoplane_contracts::guest::PAGE_SIZE;
 use isoplane_contracts::streams::PinnedTarget;
-use isoplane_sandbox::wasm_sandbox::entry::limits::{TrapInfo, TrapKind};
 use isoplane_sandbox::wasm_sandbox::{
-    CapturedState, Completion, GuestImport, PlatformServices, SliceBudget, SliceReport,
+    CapturedState, Completion, GuestImport, PlatformServices, RemainingBudget, SliceReport,
     StoreBackend,
 };
+use {isoplane_sandbox::wasm_sandbox::TrapInfo, isoplane_sandbox::wasm_sandbox::TrapKind};
 
 use isoplane_contracts::identity::Revision;
 use isoplane_execution::execution_engine::testing::OccupancyInterval;
@@ -174,7 +174,7 @@ impl FakeInstance {
     /// entry, so what the guest observes is fixed for it as the engine fixes it.
     fn slice(
         &mut self,
-        budget: SliceBudget,
+        budget: RemainingBudget,
         dispatch: u64,
         rec: Option<&DispatchRecord>,
     ) -> SliceReport {
@@ -186,7 +186,7 @@ impl FakeInstance {
 
     fn run(
         &mut self,
-        budget: SliceBudget,
+        budget: RemainingBudget,
         dispatch: u64,
         rec: Option<&DispatchRecord>,
     ) -> SliceReport {
@@ -384,6 +384,7 @@ impl FakeInstance {
                         status: PollStatus::Done { response: 0 },
                         completion: Completion::BudgetExit,
                         occupancy_ns,
+                        memory_high_water_bytes: self.memory.len() as u64,
                         occupancy_measurement: isoplane_sandbox::wasm_sandbox::Metering::Complete,
                         execution_limit: None,
                         wall_ns: wall.elapsed().as_nanos() as u64,
@@ -399,6 +400,7 @@ impl FakeInstance {
                     },
                     completion: Completion::BudgetKill,
                     occupancy_ns,
+                    memory_high_water_bytes: self.memory.len() as u64,
                     occupancy_measurement: isoplane_sandbox::wasm_sandbox::Metering::Complete,
                     execution_limit: None,
                     wall_ns: wall.elapsed().as_nanos() as u64,
@@ -421,6 +423,7 @@ impl FakeInstance {
         SliceReport {
             status,
             completion,
+            memory_high_water_bytes: self.memory.len() as u64,
             occupancy_measurement: isoplane_sandbox::wasm_sandbox::Metering::Complete,
             execution_limit: None,
             occupancy_ns: self.behaviour.slice_occupancy.map_or_else(
@@ -480,19 +483,31 @@ fn fake_payload_for(name: &'static str) -> Vec<u8> {
 }
 
 impl StoreBackend for FakeInstance {
-    fn dispatch(&mut self, rec: &DispatchRecord, budget: SliceBudget) -> SliceReport {
-        self.slice(budget, rec.dispatch_id, Some(rec))
-    }
-    fn wake(
+    fn enter(
         &mut self,
-        dispatch: u64,
-        future: u64,
-        res: &ResultRecord,
-        budget: SliceBudget,
+        entry: isoplane_sandbox::wasm_sandbox::SliceEntry<'_>,
+        budget: RemainingBudget,
+        _: u64,
     ) -> SliceReport {
+        use isoplane_sandbox::wasm_sandbox::SliceEntry;
+        let (dispatch, future, result) = match entry {
+            SliceEntry::Start(record) => {
+                return self.slice(budget, record.dispatch_id, Some(record))
+            }
+            SliceEntry::Resume {
+                dispatch,
+                operation,
+                result,
+            } => (dispatch, operation, result),
+            SliceEntry::Background { operation, result } => (
+                isoplane_contracts::guest::invocation::INSTANCE_WORK,
+                operation,
+                result,
+            ),
+        };
         self.wakes_seen.lock().push(Wake {
             future,
-            result: res.clone(),
+            result: result.clone(),
         });
         self.slice(budget, dispatch, None)
     }
@@ -507,6 +522,7 @@ impl StoreBackend for FakeInstance {
             status: PollStatus::Done { response: 0 },
             completion: Completion::Done,
             occupancy_ns: 0,
+            memory_high_water_bytes: self.memory.len() as u64,
             occupancy_measurement: isoplane_sandbox::wasm_sandbox::Metering::Complete,
             execution_limit: None,
             wall_ns: 0,

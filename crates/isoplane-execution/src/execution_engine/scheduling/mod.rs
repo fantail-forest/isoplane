@@ -632,17 +632,6 @@ impl ReadyQueue {
     }
 }
 
-impl SliceScheduler {
-    fn enter(
-        &self,
-        permit: isoplane_sandbox::wasm_sandbox::store::SlicePermit<'_>,
-        call: isoplane_sandbox::wasm_sandbox::store::SliceEntry<'_>,
-        budget: isoplane_sandbox::wasm_sandbox::SliceBudget,
-    ) -> isoplane_sandbox::wasm_sandbox::SliceReport {
-        isoplane_sandbox::wasm_sandbox::WasmSandbox::run(permit, call, budget)
-    }
-}
-
 #[cfg(test)]
 mod queue_tests {
     use super::*;
@@ -706,7 +695,7 @@ mod queue_tests {
         let completion = super::super::InvocationOwner::new(
             entry,
             &rec,
-            isoplane_sandbox::wasm_sandbox::SliceBudget::default(),
+            isoplane_sandbox::wasm_sandbox::RemainingBudget::default(),
             isoplane_contracts::identity::InvocationId::issue(),
             Arc::new(crate::execution_engine::mono_ns),
         )

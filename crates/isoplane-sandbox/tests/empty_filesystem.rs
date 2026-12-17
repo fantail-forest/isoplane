@@ -6,7 +6,7 @@ use common::{activate, guest, test_engine, DONE};
 use filesystem::{call, dispatch, RET, ROOT};
 use isoplane_contracts::guest::filesystem::{Operation, IMPORTS};
 use isoplane_contracts::guest::imports::Ty;
-use isoplane_sandbox::wasm_sandbox::{Completion, SliceBudget, StoreBackend};
+use isoplane_sandbox::wasm_sandbox::{Completion, RemainingBudget, StoreBackend};
 
 /// The paths the tests below name, at the addresses they use.
 const STRINGS: &[(u32, &str)] = &[
@@ -197,7 +197,7 @@ fn filesystem_handles_survive_capture_in_guest_memory_alone() {
         .load_template(&wasm)
         .expect("filesystem lifecycle template");
     let mut original = activate(&engine, &template);
-    original.dispatch(&dispatch(), SliceBudget::default());
+    original.dispatch(&dispatch(), RemainingBudget::default());
     assert!(
         original.is_parked(),
         "filesystem handles must be captured only on an empty stack"
@@ -216,7 +216,7 @@ fn filesystem_handles_survive_capture_in_guest_memory_alone() {
         1,
         1,
         &isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
-        SliceBudget::default(),
+        RemainingBudget::default(),
     );
     assert_eq!(
         result.completion,
@@ -244,7 +244,7 @@ fn malformed_filesystem_packets_trap_inside_the_guest() {
             .load_template(&wasm)
             .expect("packet import signature is admitted");
         let mut instance = activate(&engine, &template);
-        let result = instance.dispatch(&dispatch(), SliceBudget::default());
+        let result = instance.dispatch(&dispatch(), RemainingBudget::default());
         assert!(
             result.trap.is_some(),
             "malformed filesystem packet must fail the dispatch without a host panic"

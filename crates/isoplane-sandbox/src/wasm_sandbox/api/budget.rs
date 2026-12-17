@@ -1,5 +1,5 @@
 use super::CaptureError;
-use crate::wasm_sandbox::SliceBudget;
+use crate::wasm_sandbox::RemainingBudget;
 use isoplane_contracts::capacity::InitializationLimits;
 use std::time::Duration;
 
@@ -9,7 +9,7 @@ pub fn remaining_budget(
     request: &InitializationLimits,
     spent_ns: u64,
     elapsed: Duration,
-) -> Result<SliceBudget, CaptureError> {
+) -> Result<RemainingBudget, CaptureError> {
     if request.occupancy_ms == 0 || request.wall_ms == 0 {
         return Err(CaptureError::InvalidRequest(
             "initialization limits must be positive",
@@ -22,7 +22,7 @@ pub fn remaining_budget(
     if spent_ns >= u64::from(request.occupancy_ms) * 1_000_000 {
         return Err(CaptureError::Budget { completion: None });
     }
-    Ok(SliceBudget {
+    Ok(RemainingBudget {
         occupancy_ms: request.occupancy_ms,
         slice_wall_ms_cap: u32::try_from(
             remaining
@@ -47,7 +47,7 @@ mod budget_tests {
     }
 
     #[test]
-    fn a_wake_receives_only_the_remaining_remaining_budget() {
+    fn a_wake_receives_only_the_remaining_budget() {
         let request = request();
         let initial = remaining_budget(&request, 0, Duration::ZERO).unwrap();
         let wake = remaining_budget(&request, 7_000_000, Duration::from_millis(75)).unwrap();

@@ -1,31 +1,50 @@
 use crate::execution_engine::*;
 
+/// Only a returned call can carry an active owner and measured usage.
+/// A refusal leaves the start queue or operation directory untouched.
+pub(in crate::execution_engine) struct ReturnedSlice<'owner> {
+    owner: &'owner InvocationOwner,
+    report: SliceReport,
+}
+
+impl<'owner> InstanceLease<Result<ReturnedSlice<'owner>, EntryError>> {
+    pub(in crate::execution_engine) fn returned(
+        slot: &Arc<ResidentInstance>,
+        owner: &'owner InvocationOwner,
+        report: SliceReport,
+    ) -> Self {
+        Self {
+            slot: slot.clone(),
+            phase: Ok(ReturnedSlice { owner, report }),
+        }
+    }
+
+    pub(in crate::execution_engine) fn refused(
+        slot: &Arc<ResidentInstance>,
+        error: EntryError,
+    ) -> Self {
+        Self {
+            slot: slot.clone(),
+            phase: Err(error),
+        }
+    }
+}
+
 impl InvocationCompletion {
-    /// Consume the lease for one guarded turn. Usage is recorded before
-    /// terminal selection, including a failed or over-budget background call.
+    /// Consume one turn. Apply usage only for calls that crossed the
+    /// sandbox boundary. A failed claim cannot have consumed its payload.
     pub(in crate::execution_engine) fn settle(
         self: &Arc<Self>,
-        lease: InstanceLease<&InvocationOwner>,
-        result: Result<SliceReport, EntryError>,
+        lease: InstanceLease<Result<ReturnedSlice<'_>, EntryError>>,
     ) -> BoundaryAction {
-        let InstanceLease { slot, phase: owner } = lease;
-        // Only an instance-owned turn lacks a caller. An explicit timer
-        // invocation still has a reply and a terminal receipt.
-        let has_caller = owner.accounting.invocation().is_some();
-        let report = match result {
-            Ok(report) => report,
-            Err(_) => {
-                owner.select(TerminalReason::EntryRefused, 503);
-                if has_caller {
-                    self.respond(
-                        &slot,
-                        owner.dispatch_id(),
-                        owner.failure_result(503, "instance unavailable"),
-                    );
-                }
-                return self.finish_and_release(&slot, &owner.entry, owner.dispatch_id(), evict());
-            }
+        let InstanceLease { slot, phase } = lease;
+        let ReturnedSlice { owner, report } = match phase {
+            Err(error) => return self.end_refused_turn(&slot, error),
+            Ok(slice) => slice,
         };
+        // Only instance work lacks a caller. An explicit timer still
+        // receives a reply and terminal receipt.
+        let has_caller = owner.accounting.invocation().is_some();
         owner.add_slice(&report);
         if !has_caller {
             slot.ctx
@@ -34,7 +53,8 @@ impl InvocationCompletion {
             return self.settle_background(owner, &slot, report);
         }
         if slot.state() != LifecycleTier::Discarded {
-            self.instances.observe_memory(&slot, &owner.entry);
+            self.instances
+                .observe_memory(&slot, &owner.entry, report.memory_high_water_bytes);
         }
         self.settle_request(owner, &slot, report)
     }
@@ -261,7 +281,8 @@ impl InvocationCompletion {
         };
         owner.select(reason, status);
         let disposition = if completion.instance_survives() {
-            self.instances.observe_memory(slot, &owner.entry);
+            self.instances
+                .observe_memory(slot, &owner.entry, report.memory_high_water_bytes);
             warm()
         } else {
             slot.discard();

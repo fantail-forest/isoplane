@@ -272,6 +272,10 @@ mod debug;
 pub use debug::{DebugCapability, DebugFault, DebugModule, DebugStop, DEBUG_BUDGET_MS};
 
 mod activation;
-pub use super::entry::limits::{SliceBudget, SliceReport};
-pub use super::store::{EntryError, SliceEntry, SlicePermit};
+mod slice;
+pub use super::entry::SlicePermit;
 pub use activation::{ActivationError, ExecutableLease, StoreRequest};
+pub use slice::{
+    BudgetEnd, Completion, EntryError, ExecutionLimit, Metering, RemainingBudget, SliceEntry,
+    SliceReport, TrapInfo, TrapKind,
+};

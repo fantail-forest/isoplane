@@ -7,7 +7,7 @@ use std::path::Path;
 use common::*;
 use isoplane_sandbox::wasm_sandbox::image::format::{PreparedError, PreparedIdentity};
 use isoplane_sandbox::wasm_sandbox::{
-    Completion, SliceBudget, StoreBackend, TemplateImage, WasmSandbox,
+    Completion, RemainingBudget, StoreBackend, TemplateImage, WasmSandbox,
 };
 
 fn identity(seed: u8) -> PreparedIdentity {
@@ -48,7 +48,7 @@ fn baseline(engine: &WasmSandbox, wasm: &[u8], directory: &Path) -> TemplateImag
     let mut instance = activate(engine, &source);
     assert_eq!(
         instance
-            .run_initialize_runtime(SliceBudget::default())
+            .run_initialize_runtime(RemainingBudget::default())
             .completion,
         Completion::Done,
         "the runtime stage must complete before capture"
@@ -66,7 +66,7 @@ fn baseline(engine: &WasmSandbox, wasm: &[u8], directory: &Path) -> TemplateImag
 /// and returns the fully initialized memory it was captured from.
 fn layer(engine: &WasmSandbox, base: &TemplateImage, directory: &Path) -> Vec<u8> {
     let mut instance = activate(engine, base);
-    let outcome = instance.run_initialize(SliceBudget::default());
+    let outcome = instance.run_initialize(RemainingBudget::default());
     assert_eq!(
         outcome.completion,
         Completion::Done,
@@ -178,7 +178,7 @@ fn distinct_layers_keep_their_mappings_and_release_private_pages_across_eviction
             );
             assert_eq!(
                 instance
-                    .dispatch(&dispatch::http_dispatch(1), SliceBudget::default())
+                    .dispatch(&dispatch::http_dispatch(1), RemainingBudget::default())
                     .completion,
                 Completion::Done,
                 "guest must reach a capture boundary"
@@ -230,7 +230,9 @@ fn initialize_layer(
 ) -> isoplane_sandbox::wasm_sandbox::UnsharedStore {
     let mut instance = activate(engine, base);
     assert_eq!(
-        instance.run_initialize(SliceBudget::default()).completion,
+        instance
+            .run_initialize(RemainingBudget::default())
+            .completion,
         Completion::Done,
         "initializer must complete"
     );
@@ -342,7 +344,7 @@ fn an_instance_of_a_layer_keeps_its_writes_to_base_and_layer_pages_private() {
     let mut concurrent = activate(&engine, &template);
     assert_eq!(
         writer
-            .dispatch(&dispatch::http_dispatch(1), SliceBudget::default())
+            .dispatch(&dispatch::http_dispatch(1), RemainingBudget::default())
             .completion,
         Completion::Done,
         "the handler must overwrite a base page and a layer page"

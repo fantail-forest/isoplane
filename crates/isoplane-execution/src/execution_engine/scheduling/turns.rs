@@ -100,19 +100,33 @@ impl SliceScheduler {
     ) {
         match WasmSandbox::claim(&slot.store) {
             Ok(permit) => self.enter_start(slot, entry, job, src, permit),
-            Err(EntryError::Busy) => {
+            Err(error) => {
+                // Preserve the same reservation on the same instance.
+                // Completion either drains it or leaves it there for retry.
                 self.instances
                     .queue_start(slot.id, src, Instant::now(), job);
-                self.wait_for_store(slot);
+                self.refused_claim(slot, error);
             }
-            Err(EntryError::NotResident(_)) => {
-                if src == Allocation::Joined {
-                    self.completion.refuse_joined_start(slot.id, job);
-                } else {
-                    self.instances.forget(slot);
-                    InvocationCompletion::finish_unstarted(job, UnstartedCause::EntryRefused);
-                }
-                self.completion.refuse_queued_starts(slot.id);
+        }
+    }
+
+    fn refused_claim(&self, slot: &Arc<ResidentInstance>, error: EntryError) {
+        if self.completion.settle(InstanceLease::refused(slot, error)) == BoundaryAction::Retry {
+            self.wait_for_store(slot);
+        }
+    }
+
+    /// No start or operation leaves its current owner before this returns
+    /// a permit carrying both the backend and its accounting clock.
+    pub(super) fn claim_pending<'s>(
+        &self,
+        slot: &'s Arc<ResidentInstance>,
+    ) -> Option<SlicePermit<'s>> {
+        match WasmSandbox::claim(&slot.store) {
+            Ok(guard) => Some(guard),
+            Err(error) => {
+                self.refused_claim(slot, error);
+                None
             }
         }
     }
@@ -254,14 +268,14 @@ impl SliceScheduler {
         let outcome = {
             job.completion.begin_slice();
             tracing::info_span!("guest_slice")
-                .in_scope(|| self.enter(guard, SliceEntry::Start(&job.rec), budget))
+                .in_scope(|| WasmSandbox::run(guard, SliceEntry::Start(&job.rec), budget))
         };
 
         // A completion that landed while the dispatch was Hot waited on the
         // reentrancy rule; hand the instance to the wake lane for it.
         if self
             .completion
-            .settle(InstanceLease::turn(slot, &job.completion), Ok(outcome))
+            .settle(InstanceLease::returned(slot, &job.completion, outcome))
             != BoundaryAction::Discard
         {
             self.schedule_remaining(slot);
@@ -320,19 +334,8 @@ impl SliceScheduler {
         if !self.instances.has_starts(slot.id) {
             return false;
         }
-        let permit = match WasmSandbox::claim(&slot.store) {
-            Ok(permit) => permit,
-            Err(EntryError::Busy) => {
-                self.wait_for_store(slot);
-                return true;
-            }
-            Err(EntryError::NotResident(_)) => {
-                self.completion.refuse_queued_starts(slot.id);
-                if !self.instances.occupied(slot.id) {
-                    self.instances.forget(slot);
-                }
-                return true;
-            }
+        let Some(permit) = self.claim_pending(slot) else {
+            return true;
         };
         let Some(state::WaitingStart {
             queued,
@@ -378,21 +381,8 @@ impl SliceScheduler {
             // The instance is entered before the result is taken out, so a
             // result is never pulled with nowhere to deliver it. A busy
             // instance drains the result itself when its call returns.
-            let guard = match WasmSandbox::claim(&slot.store) {
-                Ok(g) => g,
-                Err(EntryError::Busy) => {
-                    self.wait_for_store(&slot);
-                    return true;
-                }
-                Err(EntryError::NotResident(_)) => {
-                    self.completion.fail_instance(
-                        &slot,
-                        TerminalReason::EntryRefused,
-                        503,
-                        "instance_unavailable",
-                    );
-                    return true;
-                }
+            let Some(guard) = self.claim_pending(&slot) else {
+                return true;
             };
             let Some(ticket) = self
                 .operations
@@ -435,7 +425,7 @@ impl SliceScheduler {
 
         owner.begin_slice();
         let outcome = tracing::info_span!("guest_slice").in_scope(|| {
-            self.enter(
+            WasmSandbox::run(
                 guard,
                 SliceEntry::Resume {
                     dispatch: ready.dispatch,
@@ -446,7 +436,7 @@ impl SliceScheduler {
             )
         });
         self.completion
-            .settle(InstanceLease::turn(slot, owner), Ok(outcome))
+            .settle(InstanceLease::returned(slot, owner, outcome))
             == BoundaryAction::Discard
             || !self.has_runnable(slot)
     }

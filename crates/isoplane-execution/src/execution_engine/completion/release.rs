@@ -22,22 +22,6 @@ impl InvocationCompletion {
         BoundaryAction::Park
     }
 
-    /// Fails every dispatch in progress on an instance that cannot continue,
-    /// then evicts it. An instance with no dispatch in progress and no place
-    /// reserved is idle: its pool holds it, and whoever took it from there
-    /// ends it.
-    pub(in crate::execution_engine) fn fail_instance(
-        self: &Arc<Self>,
-        slot: &Arc<ResidentInstance>,
-        reason: TerminalReason,
-        status: u16,
-        code: &'static str,
-    ) {
-        if self.instances.occupied(slot.id) {
-            self.end_instance(slot, reason, status, code);
-        }
-    }
-
     /// Ends an instance the executor holds outside its pool, once: its dispatches
     /// in progress fail with `reason`, the starts queued for it are refused,
     /// and it leaves the executor and its pool. A place reserved by a dispatch

@@ -16,16 +16,19 @@ pub mod resources;
 pub mod store;
 pub mod streams;
 
+pub use api::{
+    BudgetEnd, Completion, EntryError, ExecutionLimit, Metering, RemainingBudget, SliceEntry,
+    SlicePermit, SliceReport, TrapInfo, TrapKind,
+};
 pub use api::{GuestImport, PlatformServices};
 pub use entry::clock::try_occupancy_nanos;
-pub use entry::limits::{
-    BudgetEnd, ExecutionLimit, Metering, SliceBudget, SliceReport, TrapInfo, TrapKind,
-};
+#[cfg(any(test, feature = "test-util"))]
+pub use entry::clock::with_clock_failure;
 pub use filesystem::tree::{FileSystemError, GuestFile, GuestFileSystem};
 pub use image::executable::{NativeInputError, PrecompiledTemplate};
 pub use image::state::CapturedState;
 pub use image::{BackingFault, MemoryLayer, ModuleHash, TemplateImage, IMAGE_PAGE_BYTES};
-pub use store::Completion;
+pub use store::InstanceStore;
 #[cfg(any(test, feature = "test-util"))]
 pub use store::{reservation::ReservedMapping, StoreBackend, UnsharedStore};
 #[cfg(not(any(test, feature = "test-util")))]
@@ -144,5 +147,26 @@ impl WasmSandbox {
                 natives: Default::default(),
             }),
         })
+    }
+}
+
+impl WasmSandbox {
+    /// Reserve before accepting an entry or removing an operation result.
+    pub fn claim(store: &InstanceStore) -> std::result::Result<SlicePermit<'_>, EntryError> {
+        entry::SliceExecutor::claim(store)
+    }
+
+    /// Wait without holding a worker. Discard also wakes a blocked owner.
+    pub async fn available(store: &InstanceStore) {
+        store.available().await;
+    }
+
+    /// Synchronously consume one permit on the claiming worker.
+    pub fn run(
+        permit: SlicePermit<'_>,
+        call: SliceEntry<'_>,
+        budget: RemainingBudget,
+    ) -> SliceReport {
+        entry::SliceExecutor::run(permit, call, budget)
     }
 }

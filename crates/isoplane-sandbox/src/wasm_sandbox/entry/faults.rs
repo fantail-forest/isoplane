@@ -1,4 +1,4 @@
-use crate::wasm_sandbox::entry::limits::TrapKind;
+use crate::wasm_sandbox::api::TrapKind;
 use crate::wasm_sandbox::store::context::{
     AllocFailed, BudgetExceeded, GuestAbort, Kill, Reentrancy, WallCapExceeded,
 };

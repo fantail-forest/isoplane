@@ -216,7 +216,7 @@ impl ExecutionMetrics {
 
     pub(in crate::execution_engine) fn observe_residence(
         &self,
-        store: &isoplane_sandbox::wasm_sandbox::store::InstanceStore,
+        store: &isoplane_sandbox::wasm_sandbox::InstanceStore,
     ) {
         store.observe_residence(&self.population)
     }

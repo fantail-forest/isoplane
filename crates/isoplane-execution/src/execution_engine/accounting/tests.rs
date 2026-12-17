@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn finalization_counts_overlapping_polls_once_and_never_reopens() {
-    let budget = SliceBudget::default();
+    let budget = RemainingBudget::default();
     let mut record = ExecutionRecord::default();
     assert!(record.begin_poll());
     assert!(record.begin_poll());
@@ -30,7 +30,7 @@ fn finalization_counts_overlapping_polls_once_and_never_reopens() {
 
 #[test]
 fn missing_or_overflowing_intervals_cannot_donate_or_certify_usage() {
-    let budget = SliceBudget::default();
+    let budget = RemainingBudget::default();
     for last in [None, Some(u64::MAX)] {
         let mut record = ExecutionRecord::default();
         record.charge_poll(Some(11));

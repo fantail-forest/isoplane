@@ -7,16 +7,13 @@ pub use population::{PopulationSnapshot, StorePopulation};
 pub(crate) mod reservation;
 pub(crate) mod restore;
 
-use super::{SliceBudget, SliceReport, WasmSandbox};
+use super::api::{EntryError, RemainingBudget, SliceEntry, SliceReport};
 use isoplane_contracts::config::LifecycleTier;
-use isoplane_contracts::guest::invocation::DispatchRecord;
-use isoplane_contracts::guest::result::ResultRecord;
 use isoplane_contracts::identity::InstanceId;
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::Arc;
 
-pub use private::Completion;
 pub(crate) use private::LiveState;
 #[cfg(any(test, feature = "test-util"))]
 pub use private::{StoreBackend, UnsharedStore};
@@ -39,17 +36,6 @@ fn tier_from_u8(v: u8) -> LifecycleTier {
         1 => LifecycleTier::Parked,
         _ => LifecycleTier::Discarded,
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EntryError {
-    /// A previous call into this instance has not returned.
-    Busy,
-    /// Discarded: there is no memory here to call into. A
-    /// killed or trapped instance is discarded, because its memory may be
-    /// mid-collection or mid-frame and wasmtime would still answer a call on
-    /// the killed store.
-    NotResident(LifecycleTier),
 }
 
 pub(in crate::wasm_sandbox) use activation::StoreResources;
@@ -173,16 +159,45 @@ impl InstanceStore {
     }
 }
 
-/// A non-cloneable right to make one call. The runner owns the only access
-/// to the backend. A panic poisons the store even during host error handling.
-pub struct SlicePermit<'store> {
+/// An exclusive backend loan. Discard can revoke the loan, but the
+/// last mapping and its capacity belong to the guard until it returns.
+pub(super) struct StoreGuard<'store> {
     store: &'store InstanceStore,
     guest: Option<Backend>,
+    started_ns: u64,
 }
 
-impl Drop for SlicePermit<'_> {
+impl StoreGuard<'_> {
+    pub(super) fn permits(&self, id: InstanceId) -> bool {
+        self.store.content.instance == id && !self.revoked()
+    }
+
+    /// Only discard can change the published tier while we own the
+    /// running backend. The acquire load orders entry with that revocation.
+    pub(super) fn revoked(&self) -> bool {
+        self.store.state() == LifecycleTier::Discarded
+    }
+
+    pub(super) fn execute(&mut self, call: SliceEntry<'_>, budget: RemainingBudget) -> SliceReport {
+        let backend = self
+            .guest
+            .as_mut()
+            .expect("only guard drop returns the backend");
+        backend.guest.enter(call, budget, self.started_ns)
+    }
+
+    pub(super) fn has_trap(&self) -> bool {
+        self.store.content.resources.has_trap()
+    }
+
+    pub(super) fn poison(&self) {
+        self.store.discard()
+    }
+}
+
+impl Drop for StoreGuard<'_> {
     fn drop(&mut self) {
-        if std::thread::panicking() || self.guest.is_none() {
+        if std::thread::panicking() {
             self.store.discard();
             return;
         }
@@ -201,102 +216,39 @@ impl Drop for SlicePermit<'_> {
     }
 }
 
-/// The execution owner selects an entry and supplies the remaining budget.
-/// A wake retains the dispatch to which the completed operation belongs.
-pub enum SliceEntry<'work> {
-    Start(&'work DispatchRecord),
-    /// Instance work uses the guest's reserved background dispatch.
-    Background {
-        operation: u64,
-        result: &'work ResultRecord,
-    },
-    Resume {
-        dispatch: u64,
-        operation: u64,
-        result: &'work ResultRecord,
-    },
-}
-
-impl SlicePermit<'_> {
-    /// Only matching live reservations may take a result. The caller must
-    /// also check its operation scope and generation.
-    pub fn permits(&self, instance: InstanceId) -> bool {
-        self.store.content.instance == instance && self.store.state() == LifecycleTier::Hot
-    }
-}
-
-impl WasmSandbox {
-    /// Reserve before pulling a ready operation. Abandonment before entry
-    /// returns the unchanged store unless another owner has discarded it.
-    pub fn claim(store: &InstanceStore) -> Result<SlicePermit<'_>, EntryError> {
-        let mut locked = store.content.residence.lock();
+impl InstanceStore {
+    /// Refusal never removes a backend, starts a slice or increments the
+    /// park counter. The clock reading is part of the exclusive claim.
+    pub(super) fn enter(&self) -> Result<StoreGuard<'_>, EntryError> {
+        let mut locked = self.content.residence.lock();
         match &*locked {
+            Residence::Discarded => return Err(EntryError::Discarded),
             Residence::Running => return Err(EntryError::Busy),
-            Residence::Discarded => return Err(EntryError::NotResident(LifecycleTier::Discarded)),
             Residence::Parked(_) => {}
         }
+        let started_ns =
+            super::entry::clock::occupancy_nanos().map_err(|_| EntryError::ClockUnavailable)?;
         let Residence::Parked(guest) = std::mem::replace(&mut *locked, Residence::Running) else {
             unreachable!("the parked state was checked while holding this lock")
         };
-        store.publish(LifecycleTier::Hot);
-        Ok(SlicePermit {
-            store,
+        self.publish(LifecycleTier::Hot);
+        Ok(StoreGuard {
+            store: self,
             guest: Some(guest),
+            started_ns,
         })
     }
 
-    /// Wait outside the worker pool when another call owns this backend.
-    /// A discard also releases the waiter so pending starts can be settled.
-    pub async fn available(store: &InstanceStore) {
+    pub(super) async fn available(&self) {
         loop {
-            let released = store.content.released.notified();
+            let released = self.content.released.notified();
             tokio::pin!(released);
             released.as_mut().enable();
-            if store.state() != LifecycleTier::Hot {
+            if self.state() != LifecycleTier::Hot {
                 return;
             }
             released.await;
         }
-    }
-
-    /// Consume a store reservation. Decide whether the store can be reused
-    /// before unlocking it, including when a platform import latched a trap.
-    pub fn run(
-        mut permit: SlicePermit<'_>,
-        call: SliceEntry<'_>,
-        budget: SliceBudget,
-    ) -> SliceReport {
-        // A worker may have reserved the store before a concurrent shutdown.
-        // Linearize entry after reservation and before calling the backend.
-        if !matches!(*permit.store.content.residence.lock(), Residence::Running) {
-            return super::entry::SliceExecutor::refuse(
-                super::TrapKind::Discarded,
-                "store revoked before guest entry".into(),
-            );
-        }
-        let mut backend = permit
-            .guest
-            .take()
-            .expect("only claim constructs a permit, always with one backend");
-        let guest = &mut backend.guest;
-        let report = match call {
-            SliceEntry::Start(record) => guest.dispatch(record, budget),
-            SliceEntry::Background { operation, result } => guest.wake(
-                isoplane_contracts::guest::invocation::INSTANCE_WORK,
-                operation,
-                result,
-                budget,
-            ),
-            SliceEntry::Resume {
-                dispatch,
-                operation,
-                result,
-            } => guest.wake(dispatch, operation, result, budget),
-        };
-        if report.completion.instance_survives() && !permit.store.content.resources.has_trap() {
-            permit.guest = Some(backend);
-        }
-        report
     }
 }
 

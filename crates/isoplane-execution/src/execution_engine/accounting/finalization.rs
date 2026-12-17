@@ -23,7 +23,7 @@ impl Accounted {
 }
 
 impl Usage {
-    pub(super) fn unused(self, budget: SliceBudget) -> Option<Duration> {
+    pub(super) fn unused(self, budget: RemainingBudget) -> Option<Duration> {
         let spent = self.occupied_ns()?;
         let unused = budget
             .budget_ns()
@@ -172,7 +172,7 @@ mod tests {
         };
         assert!(accounted.take_donation().unwrap().redeem(other).is_none());
         assert!(accounted.take_donation().is_none());
-        let budget = SliceBudget::default();
+        let budget = RemainingBudget::default();
         let all = Usage {
             occupancy_ns: budget.budget_ns(),
             ..Default::default()

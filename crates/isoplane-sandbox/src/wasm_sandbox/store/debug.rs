@@ -3,8 +3,12 @@
 use super::InstanceStore;
 use crate::wasm_sandbox::{
     api::DebugFault, image::InstanceSource, CapturedState, Completion, GuestImport, Metering,
-    PlatformServices, SliceBudget, SliceReport, StoreBackend, TemplateImage, UnsharedStore,
+    PlatformServices, RemainingBudget, SliceReport, StoreBackend, TemplateImage, UnsharedStore,
     WasmSandbox,
+};
+use crate::wasm_sandbox::{
+    api::SliceEntry,
+    entry::{Entry, SliceExecutor},
 };
 use isoplane_contracts::{
     guest::{
@@ -217,13 +221,19 @@ impl DebugStore {
     fn dispatch_initialized(
         &mut self,
         record: &DispatchRecord,
-        budget: SliceBudget,
+        budget: RemainingBudget,
         initialize: SliceReport,
     ) -> SliceReport {
-        let mut result = self.instance.dispatch(
-            record,
+        // Initialization and the handler are two calls even when the
+        // initializer finishes synchronously. Carry its measured spend.
+        let mut result = SliceExecutor::private(
+            &mut self.instance,
+            Entry::Handle(record),
             budget.after(budget.spent_ns.saturating_add(initialize.occupancy_ns)),
         );
+        result.memory_high_water_bytes = result
+            .memory_high_water_bytes
+            .max(initialize.memory_high_water_bytes);
         result.occupancy_ns = result.occupancy_ns.saturating_add(initialize.occupancy_ns);
         result.wall_ns = result.wall_ns.saturating_add(initialize.wall_ns);
         result.occupancy_measurement = match (
@@ -239,16 +249,20 @@ impl DebugStore {
         }
         result
     }
-}
 
-impl StoreBackend for DebugStore {
-    fn dispatch(&mut self, record: &DispatchRecord, budget: SliceBudget) -> SliceReport {
+    fn start(
+        &mut self,
+        record: &DispatchRecord,
+        budget: RemainingBudget,
+        started_ns: u64,
+    ) -> SliceReport {
         if !matches!(self.dispatch, DebugDispatch::Fresh) {
             return unsupported("a local debugger instance accepts one dispatch");
         }
         self.dispatch = DebugDispatch::Finished;
-        let initialize =
-            tracing::info_span!("initialize").in_scope(|| self.instance.run_initialize(budget));
+        let initialize = tracing::info_span!("initialize").in_scope(|| {
+            SliceExecutor::execute(&mut self.instance, Entry::Initialize, budget, started_ns)
+        });
         match initialize.completion {
             Completion::Done => self.dispatch_initialized(record, budget, initialize),
             Completion::Parked => {
@@ -259,12 +273,13 @@ impl StoreBackend for DebugStore {
         }
     }
 
-    fn wake(
+    fn resume(
         &mut self,
         dispatch: u64,
         future: u64,
         result: &ResultRecord,
-        budget: SliceBudget,
+        budget: RemainingBudget,
+        started_ns: u64,
     ) -> SliceReport {
         let suspended = std::mem::replace(&mut self.dispatch, DebugDispatch::Finished);
         match &suspended {
@@ -272,7 +287,12 @@ impl StoreBackend for DebugStore {
             DebugDispatch::Parked(owner) if *owner == dispatch => {}
             _ => return unsupported("a debug wake must resume the original dispatch"),
         }
-        let report = self.instance.wake(dispatch, future, result, budget);
+        let report = SliceExecutor::execute(
+            &mut self.instance,
+            Entry::Wake(dispatch, future, result),
+            budget,
+            started_ns,
+        );
         match (report.completion, suspended) {
             (Completion::Parked, previous) => {
                 self.dispatch = previous;
@@ -284,6 +304,28 @@ impl StoreBackend for DebugStore {
             _ => report,
         }
     }
+}
+
+impl StoreBackend for DebugStore {
+    fn enter(
+        &mut self,
+        call: SliceEntry<'_>,
+        budget: RemainingBudget,
+        started_ns: u64,
+    ) -> SliceReport {
+        match call {
+            SliceEntry::Start(record) => self.start(record, budget, started_ns),
+            SliceEntry::Resume {
+                dispatch,
+                operation,
+                result,
+            } => self.resume(dispatch, operation, result, budget, started_ns),
+            SliceEntry::Background { .. } => {
+                unsupported("a debug wake must resume the original dispatch")
+            }
+        }
+    }
+
     #[cfg(any(test, feature = "test-util"))]
     fn gc_hint(&mut self, _: u8) -> SliceReport {
         unsupported("local debugger maintenance execution is unsupported")
@@ -321,6 +363,7 @@ fn unsupported(message: &'static str) -> SliceReport {
         },
         completion: Completion::Trapped,
         occupancy_ns: 0,
+        memory_high_water_bytes: 0,
         occupancy_measurement: Metering::NotExecuted,
         execution_limit: None,
         wall_ns: 0,

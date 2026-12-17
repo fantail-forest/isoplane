@@ -5,7 +5,8 @@ use super::bindings::{Recorder, TestBindings};
 use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord, HttpRequest};
 pub use isoplane_fixtures::GuestRuntime;
 use isoplane_sandbox::wasm_sandbox::{
-    Completion, SliceBudget, SliceReport, StoreBackend, TemplateImage, UnsharedStore, WasmSandbox,
+    Completion, RemainingBudget, SliceReport, StoreBackend, TemplateImage, UnsharedStore,
+    WasmSandbox,
 };
 #[path = "managed.rs"]
 mod managed;
@@ -134,8 +135,8 @@ fn next_upload_read(recorder: &Recorder) -> Option<(u64, Vec<u8>)> {
 }
 
 /// A generous budget: these tests prove behaviour, not limits.
-pub fn budget() -> SliceBudget {
-    SliceBudget {
+pub fn budget() -> RemainingBudget {
+    RemainingBudget {
         occupancy_ms: 30_000,
         slice_wall_ms_cap: 60_000,
         spent_ns: 0,

@@ -56,13 +56,11 @@ fn terminal_dispatches_release_the_breaker_probe_before_their_last_reference() {
 struct PanicsOnDispatch {
     first: Option<Box<dyn isoplane_sandbox::wasm_sandbox::StoreBackend + Send>>,
     end_clock_unavailable: bool,
-    start_clock_unavailable: bool,
 }
 
 #[derive(Clone, Copy)]
 enum FaultPoint {
     EndClock,
-    StartClock,
     AcquireIo,
     Dispatch,
     Wake,
@@ -71,44 +69,25 @@ enum FaultPoint {
 }
 
 impl isoplane_sandbox::wasm_sandbox::StoreBackend for PanicsOnDispatch {
-    fn dispatch(
+    fn enter(
         &mut self,
-        _rec: &DispatchRecord,
-        _b: SliceBudget,
+        entry: SliceEntry<'_>,
+        budget: RemainingBudget,
+        started_ns: u64,
     ) -> isoplane_sandbox::wasm_sandbox::SliceReport {
+        if !matches!(entry, SliceEntry::Start(_)) {
+            panic!("a host assertion fired underneath a wake");
+        }
         if let Some(first) = &mut self.first {
-            let mut outcome = first.dispatch(_rec, _b);
+            let mut outcome = first.enter(entry, budget, started_ns);
             if self.end_clock_unavailable {
                 outcome.occupancy_ns = 0;
                 outcome.occupancy_measurement =
                     isoplane_sandbox::wasm_sandbox::Metering::Incomplete;
             }
-            if self.start_clock_unavailable {
-                outcome.occupancy_ns = 0;
-                outcome.wall_ns = 0;
-                outcome.occupancy_measurement =
-                    isoplane_sandbox::wasm_sandbox::Metering::NotExecuted;
-                outcome.completion = Completion::Trapped;
-                outcome.status = isoplane_contracts::guest::status::PollStatus::Trapped {
-                    code: TrapCode::Unknown,
-                };
-                outcome.trap = Some(isoplane_sandbox::wasm_sandbox::TrapInfo {
-                    kind: isoplane_sandbox::wasm_sandbox::TrapKind::OccupancyClockUnavailable,
-                    message: "controlled clock refusal".into(),
-                });
-            }
             return outcome;
         }
         panic!("a host assertion fired underneath a dispatch");
-    }
-    fn wake(
-        &mut self,
-        _d: u64,
-        _f: u64,
-        _r: &isoplane_contracts::guest::result::ResultRecord,
-        _b: SliceBudget,
-    ) -> isoplane_sandbox::wasm_sandbox::SliceReport {
-        panic!("a host assertion fired underneath a wake");
     }
     fn gc_hint(&mut self, _p: u8) -> isoplane_sandbox::wasm_sandbox::SliceReport {
         unreachable!("dispatch tests do not run the preparation GC hint")
@@ -166,9 +145,7 @@ impl InstanceSource for PanicActivator {
                 )
                 .into())
             }
-            FaultPoint::EndClock | FaultPoint::StartClock => {
-                Some(FakeActivator::new(FakeBehaviour::done()).activate(_b)?)
-            }
+            FaultPoint::EndClock => Some(FakeActivator::new(FakeBehaviour::done()).activate(_b)?),
             FaultPoint::AcquireError => {
                 return Err(
                     isoplane_sandbox::wasm_sandbox::image::ReloadedTemplateDiffers {
@@ -190,7 +167,6 @@ impl InstanceSource for PanicActivator {
         Ok(Box::new(PanicsOnDispatch {
             first,
             end_clock_unavailable: matches!(self.fault, FaultPoint::EndClock),
-            start_clock_unavailable: matches!(self.fault, FaultPoint::StartClock),
         }))
     }
 }
@@ -1132,7 +1108,35 @@ async fn a_real_guest_response_transport_failure_emits_one_failed_completion() {
 
 #[test]
 fn a_clock_entry_refusal_reports_no_guest_execution() {
-    let (result, records) = recorded_fault(FaultPoint::StartClock);
+    let events = Events::new("start-clock");
+    let engine = executor(ExecutionConfig {
+        exec_threads: 0,
+        ..crate::fakes::execution_config("start-clock")
+    });
+    let module = app(&engine, events.app(), FakeBehaviour::done());
+    let response = engine
+        .submit(
+            &module,
+            RequestRoute::Handler { route: "/".into() },
+            http(8),
+        )
+        .expect("accepted");
+    let Visit::Dispatch(start) = engine.scheduler.ready().pop(0).expect("start") else {
+        panic!("no dispatch");
+    };
+    let owner = start.completion.clone();
+    isoplane_sandbox::wasm_sandbox::with_clock_failure(0, || engine.scheduler.run_dispatch(*start));
+    let result = response.try_recv().expect("clock refusal");
+    assert_eq!(result.status, 500);
+    assert_eq!(
+        owner.usage().slices,
+        0,
+        "even a fake backend must never see the payload"
+    );
+    assert!(engine.resident_ids().is_empty());
+    assert_eq!(engine.futures().live_futures(), 0);
+    engine.shutdown_blocking();
+    let records = events.completed(1);
     assert_eq!(
         records.len(),
         1,

@@ -14,10 +14,13 @@ use parking_lot::{Mutex, RwLock};
 use isoplane_contracts::config::AppManifest;
 use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord};
 use isoplane_contracts::guest::status::{PollStatus, TrapCode};
-use isoplane_sandbox::wasm_sandbox::{Completion, SliceBudget, SliceReport};
+use isoplane_sandbox::wasm_sandbox::{Completion, RemainingBudget, SliceReport};
 
-use isoplane_sandbox::wasm_sandbox::store::{EntryError, SliceEntry, SlicePermit};
 use isoplane_sandbox::wasm_sandbox::WasmSandbox;
+use {
+    isoplane_sandbox::wasm_sandbox::EntryError, isoplane_sandbox::wasm_sandbox::SliceEntry,
+    isoplane_sandbox::wasm_sandbox::SlicePermit,
+};
 
 pub use accounting::statistics::{ExecutionCounters, ExecutionSnapshot};
 use accounting::{statistics::ExecutionMetrics, ApplicationUsage};

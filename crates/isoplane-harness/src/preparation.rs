@@ -12,7 +12,7 @@ use {
 use {
     isoplane_runtime_build::compilation_cache::CompilationCache,
     isoplane_sandbox::wasm_sandbox::{
-        Completion, SandboxProfile, SliceBudget, StoreBackend, TemplateImage, UnsharedStore,
+        Completion, RemainingBudget, SandboxProfile, StoreBackend, TemplateImage, UnsharedStore,
         WasmSandbox,
     },
 };
@@ -88,7 +88,7 @@ pub fn dispatch(instance: &mut UnsharedStore) -> Completion {
         now_ms: 0,
     };
     instance
-        .dispatch(&record, SliceBudget::default())
+        .dispatch(&record, RemainingBudget::default())
         .completion
 }
 

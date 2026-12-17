@@ -9,7 +9,8 @@ use filesystem::{call, dispatch, RET, ROOT};
 use isoplane_contracts::guest::filesystem::Operation;
 use isoplane_contracts::guest::imports::MAX_OUT_BUFFER_BYTES;
 use isoplane_sandbox::wasm_sandbox::{
-    Completion, GuestFile, GuestFileSystem, SandboxProfile, SliceBudget, StoreBackend, WasmSandbox,
+    Completion, GuestFile, GuestFileSystem, RemainingBudget, SandboxProfile, StoreBackend,
+    WasmSandbox,
 };
 
 const BUNDLE: &[u8] = b"-----BEGIN CERTIFICATE-----\nMIIBisoplane\n-----END CERTIFICATE-----\n";
@@ -828,7 +829,7 @@ fn file_descriptors_and_directory_cursors_survive_capture_in_guest_memory_alone(
     let wasm = filesystem::lifecycle_module(&park, &wake, &strings());
     let template = engine.load_template(&wasm).expect("lifecycle template");
     let mut original = activate(&engine, &template);
-    original.dispatch(&dispatch(), SliceBudget::default());
+    original.dispatch(&dispatch(), RemainingBudget::default());
     assert!(
         original.is_parked(),
         "the guest parks with its descriptors open"
@@ -845,7 +846,7 @@ fn file_descriptors_and_directory_cursors_survive_capture_in_guest_memory_alone(
         1,
         1,
         &isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
-        SliceBudget::default(),
+        RemainingBudget::default(),
     );
     assert_eq!(
         result.completion,

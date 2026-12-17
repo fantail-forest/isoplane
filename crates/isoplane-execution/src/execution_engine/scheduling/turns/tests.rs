@@ -711,7 +711,7 @@ fn a_queued_join_rechecks_memory_before_starting() {
                 operation: 0,
                 result: &isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
             },
-            SliceBudget::default(),
+            RemainingBudget::default(),
         );
         assert_eq!(result.completion, Completion::Parked);
     }
@@ -1194,5 +1194,111 @@ fn a_host_panic_settles_a_waiting_join_without_another_turn() {
     assert!(!engine.instances.occupied(slot.id));
     assert!(engine.resident_ids().is_empty());
     drop(execution);
+    engine.shutdown_blocking();
+}
+
+#[test]
+fn clock_loss_with_a_ready_operation_ends_every_affected_owner_once() {
+    use isoplane_sandbox::wasm_sandbox::with_clock_failure;
+    for joins in [0, 2] {
+        let events = crate::test_events::Events::new("clock-loss");
+        let engine = executor(ExecutionConfig {
+            exec_threads: 0,
+            instances_per_application: 1,
+            ..crate::fakes::execution_config("clock-loss")
+        });
+        let module = app(
+            &engine,
+            events.app(),
+            FakeBehaviour::program([Step::Park {
+                imports: vec![("clock_deadline_in", 600_000)],
+            }]),
+        );
+        let (start, response, parked) = job(&engine, &module, 1, None);
+        engine.scheduler.run_dispatch(start);
+        let slot = engine.slot(parked.instance().unwrap()).unwrap();
+        let operations = engine
+            .futures()
+            .pending_of_dispatch(slot.id, 1, "clock_deadline_in");
+        assert_eq!(operations.len(), 1);
+        let waiting = {
+            let _executing = slot.lock_execution();
+            engine.rt.settle_future(
+                operations[0],
+                isoplane_contracts::guest::result::ResultRecord::Ok(vec![7]),
+            );
+            (0..joins)
+                .map(|n| {
+                    let (start, response, owner) = job(&engine, &module, 2 + n, None);
+                    engine.scheduler.run_dispatch(start);
+                    (response, owner)
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(engine.futures().has_ready(slot.id));
+        assert_eq!(
+            engine.instances.waiting_starts(slot.id).unwrap_or_default() as u64,
+            joins
+        );
+        with_clock_failure(0, || engine.scheduler.run_queued_wake(&slot));
+        assert_eq!(response.try_recv().expect("parked caller").status, 500);
+        assert_eq!(parked.usage().slices, 1, "the wake was never delivered");
+        for (answer, owner) in waiting {
+            assert_eq!(answer.try_recv().expect("waiting caller").status, 500);
+            assert_eq!(owner.usage().slices, 0);
+        }
+        assert_eq!(slot.state(), LifecycleTier::Discarded);
+        assert_instance_fully_released(&engine, &module, &slot);
+        assert_eq!(engine.futures().live_futures(), 0);
+        engine.scheduler.queue_wake(slot.clone());
+        engine.scheduler.run_queued_wake(&slot);
+        assert_eq!(
+            *engine.metrics_raw().dispatch_outcomes.lock(),
+            BTreeMap::from([(("occupancy_clock_unavailable", 500), 1)]),
+            "only the parked request acquired an instance"
+        );
+        let expected = (1 + joins) as usize;
+        let records = events.completed(expected);
+        assert_eq!(
+            records.len(),
+            expected,
+            "terminal event for each accepted owner"
+        );
+        assert!(
+            records
+                .iter()
+                .all(|r| r["outcome"] == "occupancy_clock_unavailable"),
+            "{records:?}"
+        );
+        engine.shutdown_blocking();
+    }
+}
+
+#[test]
+fn a_background_clock_refusal_withdraws_an_idle_store_without_inventing_a_turn() {
+    let engine = executor(ExecutionConfig {
+        exec_threads: 0,
+        ..crate::fakes::execution_config("idle-clock")
+    });
+    let module = app(&engine, "idle-clock", FakeBehaviour::done());
+    let (start, response, owner) = job(&engine, &module, 1, None);
+    engine.scheduler.run_dispatch(start);
+    assert_eq!(response.try_recv().unwrap().status, 200);
+    let slot = engine.slot(owner.instance().unwrap()).unwrap();
+    assert_eq!(engine.idle_instances(&module), Some(1));
+    slot.ctx.background.request();
+    {
+        let _execution = slot.lock_execution();
+        assert!(isoplane_sandbox::wasm_sandbox::with_clock_failure(
+            0,
+            || engine.scheduler.run_background(&slot)
+        ));
+    }
+    assert_instance_fully_released(&engine, &module, &slot);
+    assert_eq!(slot.state(), LifecycleTier::Discarded);
+    assert_eq!(
+        *engine.metrics_raw().dispatch_outcomes.lock(),
+        BTreeMap::from([(("success", 200), 1)])
+    );
     engine.shutdown_blocking();
 }

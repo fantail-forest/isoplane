@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 
 use common::*;
 use dispatch::http_dispatch;
-use isoplane_sandbox::wasm_sandbox::{Completion, SliceBudget, StoreBackend};
+use isoplane_sandbox::wasm_sandbox::{Completion, RemainingBudget, StoreBackend};
 
 fn read_u64(m: &[u8], off: usize) -> u64 {
     u64::from_le_bytes(m[off..off + 8].try_into().expect("8 bytes"))
@@ -38,7 +38,7 @@ fn the_coarse_clock_does_not_advance_within_a_dispatch_slice() {
         .open_fixture(&t, Box::new(TestBindings::new(rec.clone())))
         .expect("activation");
 
-    i.dispatch(&http_dispatch(1), SliceBudget::default());
+    i.dispatch(&http_dispatch(1), RemainingBudget::default());
     let (a, b, c) = {
         let m = i.memory();
         (read_u64(m, 0), read_u64(m, 8), read_u64(m, 16))
@@ -46,7 +46,7 @@ fn the_coarse_clock_does_not_advance_within_a_dispatch_slice() {
     assert_eq!(a, b, "the clock advanced mid-slice");
     assert_eq!(b, c, "the clock advanced mid-slice");
 
-    i.dispatch(&http_dispatch(2), SliceBudget::default());
+    i.dispatch(&http_dispatch(2), RemainingBudget::default());
     let (d, e2, f) = {
         let m = i.memory();
         (read_u64(m, 0), read_u64(m, 8), read_u64(m, 16))
@@ -90,7 +90,7 @@ fn a_future_returning_import_resamples_the_binding_clock() {
     let mut i = e
         .open_fixture(&t, Box::new(TestBindings::new(rec.clone())))
         .expect("activation");
-    i.dispatch(&http_dispatch(1), SliceBudget::default());
+    i.dispatch(&http_dispatch(1), RemainingBudget::default());
 
     let m = i.memory();
     let (a, b, c) = (read_u64(m, 0), read_u64(m, 8), read_u64(m, 16));
@@ -144,7 +144,7 @@ fn bindings_receive_guest_input_and_return_output_to_guest_memory() {
     let mut i = e
         .open_fixture(&t, Box::new(TestBindings::new(rec.clone())))
         .expect("activation");
-    let out = i.dispatch(&http_dispatch(1), SliceBudget::default());
+    let out = i.dispatch(&http_dispatch(1), RemainingBudget::default());
     assert_eq!(
         out.completion,
         Completion::Done,
@@ -181,7 +181,7 @@ fn an_out_of_bounds_import_buffer_traps_rather_than_reading_host_memory() {
     );
     let t = e.load_template(&wasm).expect("template");
     let mut i = activate(&e, &t);
-    let out = i.dispatch(&http_dispatch(1), SliceBudget::default());
+    let out = i.dispatch(&http_dispatch(1), RemainingBudget::default());
     let trap = out.trap.expect("a buffer outside linear memory must trap");
     assert!(
         trap.message.contains("outside"),
@@ -223,7 +223,7 @@ fn assert_entropy_failure(reported_bytes: Option<i64>) {
     let mut i = e
         .open_fixture(&t, Box::new(b))
         .expect("the entropy fixture must activate");
-    let outcome = i.dispatch(&http_dispatch(1), SliceBudget::default());
+    let outcome = i.dispatch(&http_dispatch(1), RemainingBudget::default());
     assert_eq!(
         outcome.completion,
         Completion::Trapped,
@@ -254,7 +254,7 @@ fn an_oversized_input_is_refused_before_accessing_guest_memory() {
     );
     let template = engine.load_template(&wasm).expect("template");
     let mut instance = activate(&engine, &template);
-    let out = instance.dispatch(&http_dispatch(1), SliceBudget::default());
+    let out = instance.dispatch(&http_dispatch(1), RemainingBudget::default());
     let trap = out.trap.expect("oversized input must trap");
     assert!(trap.message.contains("byte cap"), "{trap:?}");
 }
@@ -291,7 +291,7 @@ fn response_writes_can_use_an_instance_budget_larger_than_the_general_import_lim
         .open_fixture(&template, Box::new(TestBindings::new(rec.clone())))
         .unwrap();
     instance.memory()[..encoded.len()].copy_from_slice(&encoded);
-    let result = instance.dispatch(&http_dispatch(1), SliceBudget::default());
+    let result = instance.dispatch(&http_dispatch(1), RemainingBudget::default());
     assert_eq!(result.completion, Completion::Done, "{:?}", result.trap);
     assert_eq!(rec.responses.lock()[0].body.len(), len);
 }

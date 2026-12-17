@@ -9,7 +9,7 @@ use bindings::{Recorder, TestBindings};
 use initialization_bindings::InitializationTestBindings;
 use isoplane_contracts::guest::WASM_PAGE_SIZE;
 use isoplane_sandbox::wasm_sandbox::{
-    Completion, SandboxProfile, SliceBudget, StoreBackend, WasmSandbox,
+    Completion, RemainingBudget, SandboxProfile, StoreBackend, WasmSandbox,
 };
 
 fn observed_limit(
@@ -56,7 +56,7 @@ fn observed_limit(
         let mut instance = engine
             .activate_initialization(&template, Box::new(InitializationTestBindings(bindings)))
             .expect("the memory query fixture must activate");
-        let outcome = instance.run_initialize(SliceBudget::default());
+        let outcome = instance.run_initialize(RemainingBudget::default());
         assert_eq!(
             outcome.completion,
             Completion::Done,
@@ -125,7 +125,7 @@ fn an_application_initialized_to_its_limit_grows_to_its_ceiling_once_it_serves_d
     let mut initializing = engine
         .activate_initialization(&source, Box::new(InitializationTestBindings(bindings)))
         .expect("the growth fixture must activate for initialization");
-    let initialized = initializing.run_initialize(SliceBudget::default());
+    let initialized = initializing.run_initialize(RemainingBudget::default());
     assert_eq!(
         initialized.completion,
         Completion::Done,
@@ -157,7 +157,7 @@ fn an_application_initialized_to_its_limit_grows_to_its_ceiling_once_it_serves_d
         limit_bytes,
         "an instance starts from the memory initialization left"
     );
-    let served = instance.dispatch(&dispatch::http_dispatch(1), SliceBudget::default());
+    let served = instance.dispatch(&dispatch::http_dispatch(1), RemainingBudget::default());
     assert_eq!(
         served.completion,
         Completion::Done,

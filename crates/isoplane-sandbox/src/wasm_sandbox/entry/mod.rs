@@ -1,20 +1,22 @@
 //! One call with a frozen clock and the budget supplied by the scheduler.
 pub(crate) mod clock;
 mod faults;
-pub mod limits;
 pub(crate) mod watchdog;
 
+use crate::wasm_sandbox::api::{
+    BudgetEnd, Completion, EntryError, ExecutionLimit, Metering, RemainingBudget, SliceEntry,
+    SliceReport, TrapInfo, TrapKind,
+};
 use crate::wasm_sandbox::guest::GuestInterface;
 use crate::wasm_sandbox::store::{
     context::{Meter, Reentrancy},
-    Completion, UnsharedStore,
+    InstanceStore, StoreGuard, UnsharedStore,
 };
 use clock::interval_occupancy_ns;
 use faults::{classify, trap_code_of_kind, trap_kind_of_code};
 use isoplane_contracts::guest::invocation::DispatchRecord;
 use isoplane_contracts::guest::result::ResultRecord;
 use isoplane_contracts::guest::status::PollStatus;
-use limits::{BudgetEnd, ExecutionLimit, Metering, SliceBudget, SliceReport, TrapInfo, TrapKind};
 use std::time::Instant;
 
 pub(crate) enum Entry<'a> {
@@ -53,16 +55,68 @@ impl Drop for HotSlice<'_> {
     }
 }
 
-/// Only a mutable store borrow can construct a call. Returning from one
-/// invocation consumes this executor, including on refusal or poison.
-pub(crate) struct SliceExecutor<'store> {
-    store: &'store mut UnsharedStore,
+impl<'a> From<SliceEntry<'a>> for Entry<'a> {
+    fn from(call: SliceEntry<'a>) -> Self {
+        match call {
+            SliceEntry::Start(record) => Self::Handle(record),
+            SliceEntry::Resume {
+                dispatch,
+                operation,
+                result,
+            } => Self::Wake(dispatch, operation, result),
+            SliceEntry::Background { operation, result } => Self::Wake(
+                isoplane_contracts::guest::invocation::INSTANCE_WORK,
+                operation,
+                result,
+            ),
+        }
+    }
 }
 
-impl<'store> SliceExecutor<'store> {
-    pub(crate) fn borrow(store: &'store mut UnsharedStore) -> Self {
-        Self { store }
+/// A successful claim holds the backend and the clock reading together.
+/// Abandoning it before entry simply returns the loan. This right cannot
+/// migrate to a different worker or outlive its store.
+#[must_use]
+pub struct SlicePermit<'store> {
+    guard: StoreGuard<'store>,
+    worker: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+impl SlicePermit<'_> {
+    /// Operation ownership and generation are checked separately by the caller.
+    pub fn permits(&self, instance: isoplane_contracts::identity::InstanceId) -> bool {
+        self.guard.permits(instance)
     }
+}
+
+pub(super) struct SliceExecutor;
+
+impl SliceExecutor {
+    pub(super) fn claim(store: &InstanceStore) -> Result<SlicePermit<'_>, EntryError> {
+        Ok(SlicePermit {
+            guard: store.enter()?,
+            worker: std::marker::PhantomData,
+        })
+    }
+
+    pub(super) fn run(
+        mut permit: SlicePermit<'_>,
+        call: SliceEntry<'_>,
+        budget: RemainingBudget,
+    ) -> SliceReport {
+        if permit.guard.revoked() {
+            return Self::refuse(
+                TrapKind::Discarded,
+                "store revoked before guest entry".into(),
+            );
+        }
+        let report = permit.guard.execute(call, budget);
+        if !report.completion.instance_survives() || permit.guard.has_trap() {
+            permit.guard.poison();
+        }
+        report
+    }
+
     pub(super) fn refuse(kind: TrapKind, why: String) -> SliceReport {
         SliceReport {
             status: PollStatus::Trapped {
@@ -70,6 +124,7 @@ impl<'store> SliceExecutor<'store> {
             },
             completion: Completion::Trapped,
             occupancy_ns: 0,
+            memory_high_water_bytes: 0,
             occupancy_measurement: Metering::NotExecuted,
             execution_limit: None,
             wall_ns: 0,
@@ -79,10 +134,26 @@ impl<'store> SliceExecutor<'store> {
         }
     }
 
-    /// One slice: meter start, epoch deadline armed, synchronous call into
-    /// the guest, meter stop.
-    pub(crate) fn run(self, budget: SliceBudget, entry: Entry<'_>) -> SliceReport {
-        if let Some(why) = self.store.discarded {
+    /// Initialization owns a private store. It needs no serving loan,
+    /// but must obtain its clock before beginning a platform slice.
+    pub(super) fn private(
+        store: &mut UnsharedStore,
+        entry: Entry<'_>,
+        budget: RemainingBudget,
+    ) -> SliceReport {
+        match clock::occupancy_nanos() {
+            Ok(start) => Self::execute(store, entry, budget, start),
+            Err(error) => Self::refuse(TrapKind::OccupancyClockUnavailable, error.to_string()),
+        }
+    }
+
+    pub(super) fn execute(
+        store: &mut UnsharedStore,
+        entry: Entry<'_>,
+        budget: RemainingBudget,
+        occupancy_start_ns: u64,
+    ) -> SliceReport {
+        if let Some(why) = store.discarded {
             return Self::refuse(
                 TrapKind::Discarded,
                 format!(
@@ -91,8 +162,8 @@ impl<'store> SliceExecutor<'store> {
                 ),
             );
         }
-        let engine = self.store.engine.clone();
-        let live = &mut self.store.live;
+        let engine = store.engine.clone();
+        let live = &mut store.live;
 
         // A reentrant call would corrupt the meter and the frozen clock.
         let depth = live.store.data().wasm_depth;
@@ -128,13 +199,6 @@ impl<'store> SliceExecutor<'store> {
         // must not clear the park state.
         let is_gc_hint = matches!(entry, Entry::GcHint(_));
 
-        let occupancy_start_ns = match crate::wasm_sandbox::entry::clock::occupancy_nanos() {
-            Ok(occupancy_start_ns) => occupancy_start_ns,
-            Err(error) => {
-                return Self::refuse(TrapKind::OccupancyClockUnavailable, error.to_string())
-            }
-        };
-
         // The watchdog only ticks while something is hot, so this precedes
         // arming the deadline.
         let hot = HotSlice::new(engine.watchdog.shared());
@@ -150,7 +214,7 @@ impl<'store> SliceExecutor<'store> {
         );
         live.store.set_epoch_deadline(meter.check_ticks);
 
-        let raw = GuestInterface::invoke(live, entry);
+        let raw = GuestInterface::enter(live, entry);
 
         // Classification and teardown are outside the slice's occupancy meter.
         let occupancy_end_ns = interval_occupancy_ns(occupancy_start_ns);
@@ -213,7 +277,7 @@ impl<'store> SliceExecutor<'store> {
             .as_ref()
             .is_some_and(|trap| trap.kind == TrapKind::StorageFault)
         {
-            self.store.template.fail_storage();
+            store.template.fail_storage();
         }
 
         let violation = live.store.data().violation;
@@ -263,11 +327,11 @@ impl<'store> SliceExecutor<'store> {
         };
 
         if !(is_gc_hint && completion.instance_survives()) {
-            self.store.last = Some(completion);
+            store.last = Some(completion);
         }
-        self.store.last_violation = violation;
+        store.last_violation = violation;
         if !completion.instance_survives() {
-            self.store.discarded = Some(match completion {
+            store.discarded = Some(match completion {
                 Completion::BudgetKill => {
                     "it was still executing at the B+G hard deadline and was terminated without \
                      unwinding"
@@ -281,6 +345,7 @@ impl<'store> SliceExecutor<'store> {
             completion,
             occupancy_ns,
             occupancy_measurement,
+            memory_high_water_bytes: live.memory.data_size(&live.store) as u64,
             execution_limit: match live.store.data().kill {
                 Some(crate::wasm_sandbox::store::context::Kill::OccupancyHard) => {
                     Some(ExecutionLimit::Occupancy)

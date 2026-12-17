@@ -1,7 +1,7 @@
 mod common;
 
 use common::*;
-use isoplane_sandbox::wasm_sandbox::{Completion, SliceBudget, StoreBackend};
+use isoplane_sandbox::wasm_sandbox::{Completion, RemainingBudget, StoreBackend};
 
 /// A `DispatchRecord` with nothing interesting in it.
 fn http_dispatch(id: u64) -> isoplane_contracts::guest::invocation::DispatchRecord {
@@ -42,7 +42,7 @@ fn a_module_with_wasi_imports_instantiates_through_the_pal_adapter() {
 
     let mut i = activate(&e, &t);
     assert_eq!(
-        i.dispatch(&http_dispatch(1), SliceBudget::default())
+        i.dispatch(&http_dispatch(1), RemainingBudget::default())
             .completion,
         Completion::Done,
         "the module dispatches"
@@ -54,7 +54,7 @@ mod native_readiness {
     use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord, HttpRequest};
     use isoplane_contracts::guest::native_io::{Request, ResourceHandle, Response};
     use isoplane_sandbox::wasm_sandbox::{
-        Completion, GuestImport, PlatformServices, SliceBudget, StoreBackend,
+        Completion, GuestImport, PlatformServices, RemainingBudget, StoreBackend,
     };
 
     #[derive(Default)]
@@ -142,7 +142,7 @@ mod native_readiness {
                     pending_futures_limit: 64,
                     now_ms: 1,
                 },
-                SliceBudget {
+                RemainingBudget {
                     occupancy_ms: 30_000,
                     slice_wall_ms_cap: 60_000,
                     spent_ns: 0,
@@ -179,7 +179,7 @@ mod native_readiness {
             .expect("the send fixture must activate");
         assert_eq!(
             instance
-                .dispatch(&super::http_dispatch(1), SliceBudget::default())
+                .dispatch(&super::http_dispatch(1), RemainingBudget::default())
                 .completion,
             Completion::Done,
             "a nonblocking send must return its result without trapping"

@@ -9,7 +9,7 @@ use isoplane_contracts::identity::InstanceId;
 /// Lifecycle state shared with the host interface.
 pub use isoplane_contracts::config::LifecycleTier;
 
-use isoplane_sandbox::wasm_sandbox::store::InstanceStore;
+use isoplane_sandbox::wasm_sandbox::InstanceStore;
 
 pub(crate) struct WakeReservation {
     pub(crate) slot: Arc<ResidentInstance>,
@@ -217,7 +217,7 @@ mod tests {
     use super::*;
     use crate::execution_engine::instances::idle::FixturePool;
     use crate::fakes::{FakeActivator, FakeBehaviour};
-    use isoplane_sandbox::wasm_sandbox::{store::EntryError, WasmSandbox};
+    use {isoplane_sandbox::wasm_sandbox::EntryError, isoplane_sandbox::wasm_sandbox::WasmSandbox};
 
     fn ctx_for(id: InstanceId) -> Arc<InstanceExecution> {
         Arc::new(crate::fakes::instance_ctx(
@@ -331,7 +331,7 @@ mod tests {
         assert!(
             matches!(
                 WasmSandbox::claim(&discarded.store).err(),
-                Some(EntryError::NotResident(LifecycleTier::Discarded))
+                Some(EntryError::Discarded)
             ),
             "a discarded slot cannot be entered"
         );
@@ -364,7 +364,7 @@ mod tests {
         assert!(
             matches!(
                 WasmSandbox::claim(&slot.store).err(),
-                Some(EntryError::NotResident(LifecycleTier::Discarded))
+                Some(EntryError::Discarded)
             ),
             "and it leaves nothing to call into"
         );
@@ -390,8 +390,11 @@ mod tests {
 
     #[test]
     fn revocation_after_reservation_prevents_entry() {
-        use isoplane_sandbox::wasm_sandbox::{
-            store::SliceEntry, Metering, SliceBudget, TrapKind, WasmSandbox,
+        use {
+            isoplane_sandbox::wasm_sandbox::Metering,
+            isoplane_sandbox::wasm_sandbox::RemainingBudget,
+            isoplane_sandbox::wasm_sandbox::SliceEntry, isoplane_sandbox::wasm_sandbox::TrapKind,
+            isoplane_sandbox::wasm_sandbox::WasmSandbox,
         };
         let guest = Arc::new(FakeActivator::new(FakeBehaviour::done()));
         let pool = FixturePool::new(guest.clone(), 1);
@@ -405,7 +408,7 @@ mod tests {
                 operation: 1,
                 result: &isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
             },
-            SliceBudget::default(),
+            RemainingBudget::default(),
         );
         assert!(
             guest.wakes().is_empty(),
@@ -417,7 +420,11 @@ mod tests {
 
     #[test]
     fn a_latched_import_trap_revokes_a_successful_return_before_reentry() {
-        use isoplane_sandbox::wasm_sandbox::{store::SliceEntry, SliceBudget, WasmSandbox};
+        use {
+            isoplane_sandbox::wasm_sandbox::RemainingBudget,
+            isoplane_sandbox::wasm_sandbox::SliceEntry,
+            isoplane_sandbox::wasm_sandbox::WasmSandbox,
+        };
         let pool = FixturePool::new(Arc::new(FakeActivator::new(FakeBehaviour::done())), 1);
         let (resident, _) = pool.acquire(ctx_for).unwrap();
         let permit = WasmSandbox::claim(&resident.store).unwrap();
@@ -431,7 +438,7 @@ mod tests {
                 operation: 1,
                 result: &isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
             },
-            SliceBudget::default(),
+            RemainingBudget::default(),
         );
         assert!(
             report.completion.instance_survives(),
@@ -439,7 +446,7 @@ mod tests {
         );
         assert_eq!(
             WasmSandbox::claim(&resident.store).err(),
-            Some(EntryError::NotResident(LifecycleTier::Discarded))
+            Some(EntryError::Discarded)
         );
     }
 

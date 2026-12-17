@@ -6,7 +6,7 @@ mod dispatch;
 use common::*;
 use isoplane_sandbox::wasm_sandbox::image::format::{PreparedIdentity, PreparedTemplate};
 use isoplane_sandbox::wasm_sandbox::{
-    Completion, SliceBudget, StoreBackend, TemplateImage, UnsharedStore, WasmSandbox,
+    Completion, RemainingBudget, StoreBackend, TemplateImage, UnsharedStore, WasmSandbox,
 };
 
 fn identity() -> PreparedIdentity {
@@ -47,7 +47,9 @@ fn capture(
 fn initialize(engine: &WasmSandbox, source: &TemplateImage) -> UnsharedStore {
     let mut instance = activate(engine, source);
     assert_eq!(
-        instance.run_initialize(SliceBudget::default()).completion,
+        instance
+            .run_initialize(RemainingBudget::default())
+            .completion,
         Completion::Done,
         "initializer must complete before capture"
     );
@@ -200,7 +202,9 @@ fn layer_capture_refuses_unfinished_or_unrelated_instances() {
         "an instance that never completed initialization must not be captured"
     );
     assert_eq!(
-        instance.run_initialize(SliceBudget::default()).completion,
+        instance
+            .run_initialize(RemainingBudget::default())
+            .completion,
         Completion::Done,
         "initializer must finish"
     );
@@ -374,7 +378,7 @@ fn preparing_growth_preserves_the_guest_heap_and_captured_state() {
         );
         assert_eq!(
             instance
-                .dispatch(&dispatch::http_dispatch(1), SliceBudget::default())
+                .dispatch(&dispatch::http_dispatch(1), RemainingBudget::default())
                 .completion,
             Completion::Done,
             "guest growth must see the captured size and preserve initialized bytes"

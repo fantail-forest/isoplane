@@ -68,7 +68,7 @@ fn record() -> DispatchRecord {
 #[test]
 fn raw_initialization_runs_before_the_first_dispatch() {
     let mut instance = instance("i32.const 42 global.set $initialized");
-    let result = instance.dispatch(&record(), SliceBudget::default());
+    let result = instance.dispatch(&record(), RemainingBudget::default());
     assert_eq!(
         result.completion,
         Completion::Done,
@@ -84,7 +84,7 @@ fn raw_initialization_runs_before_the_first_dispatch() {
 #[test]
 fn initialization_failure_prevents_dispatch_execution() {
     let mut instance = instance("unreachable");
-    let result = instance.dispatch(&record(), SliceBudget::default());
+    let result = instance.dispatch(&record(), RemainingBudget::default());
     assert_eq!(
         result.completion,
         Completion::Trapped,
@@ -109,14 +109,19 @@ fn asynchronous_initialization_runs_the_saved_dispatch_after_its_final_wake() {
     );
     assert_eq!(
         instance
-            .dispatch(&record(), SliceBudget::default())
+            .dispatch(&record(), RemainingBudget::default())
             .completion,
         Completion::Parked,
         "asynchronous initialization must park the original dispatch"
     );
     assert_eq!(
         instance
-            .wake(1, 1, &ResultRecord::Ok(Vec::new()), SliceBudget::default())
+            .wake(
+                1,
+                1,
+                &ResultRecord::Ok(Vec::new()),
+                RemainingBudget::default()
+            )
             .completion,
         Completion::Parked,
         "an intermediate initialization wake must keep the dispatch pending"
@@ -128,7 +133,12 @@ fn asynchronous_initialization_runs_the_saved_dispatch_after_its_final_wake() {
     );
     assert_eq!(
         instance
-            .wake(1, 2, &ResultRecord::Ok(Vec::new()), SliceBudget::default())
+            .wake(
+                1,
+                2,
+                &ResultRecord::Ok(Vec::new()),
+                RemainingBudget::default()
+            )
             .completion,
         Completion::Done,
         "the final initialization wake must run the original dispatch"
@@ -148,14 +158,19 @@ fn a_failed_initialization_wake_never_runs_the_saved_dispatch() {
     );
     assert_eq!(
         instance
-            .dispatch(&record(), SliceBudget::default())
+            .dispatch(&record(), RemainingBudget::default())
             .completion,
         Completion::Parked,
         "the fixture must reach its asynchronous initialization boundary"
     );
     assert_eq!(
         instance
-            .wake(1, 1, &ResultRecord::Ok(Vec::new()), SliceBudget::default())
+            .wake(
+                1,
+                1,
+                &ResultRecord::Ok(Vec::new()),
+                RemainingBudget::default()
+            )
             .completion,
         Completion::Trapped,
         "a failed initialization wake must end the dispatch"
@@ -170,7 +185,7 @@ fn a_failed_initialization_wake_never_runs_the_saved_dispatch() {
 #[test]
 fn debugger_instances_refuse_capture_and_a_second_dispatch() {
     let mut instance = instance("i32.const 42 global.set $initialized");
-    let result = instance.dispatch(&record(), SliceBudget::default());
+    let result = instance.dispatch(&record(), RemainingBudget::default());
     assert_eq!(
         result.completion,
         Completion::Done,
@@ -186,7 +201,7 @@ fn debugger_instances_refuse_capture_and_a_second_dispatch() {
     );
     assert_eq!(
         instance
-            .dispatch(&record(), SliceBudget::default())
+            .dispatch(&record(), RemainingBudget::default())
             .completion,
         Completion::Trapped,
         "a debugger instance cannot be reused for another dispatch"

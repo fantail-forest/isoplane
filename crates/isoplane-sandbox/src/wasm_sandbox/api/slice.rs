@@ -1,6 +1,76 @@
 use isoplane_contracts::guest::status::PollStatus;
 
-use crate::wasm_sandbox::Completion;
+use isoplane_contracts::guest::{invocation::DispatchRecord, result::ResultRecord};
+
+/// A refusal before transfer of guest work. Only a busy store can be retried.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum EntryError {
+    #[error("the store was discarded")]
+    Discarded,
+    #[error("another call owns this store")]
+    Busy,
+    #[error("the worker occupancy clock is unavailable")]
+    ClockUnavailable,
+}
+
+/// The execution owner selects an entry and supplies the remaining budget.
+/// A wake retains the dispatch to which the completed operation belongs.
+pub enum SliceEntry<'work> {
+    Start(&'work DispatchRecord),
+    /// Instance work uses the guest's reserved background dispatch.
+    Background {
+        operation: u64,
+        result: &'work ResultRecord,
+    },
+    Resume {
+        dispatch: u64,
+        operation: u64,
+        result: &'work ResultRecord,
+    },
+}
+
+/// How a slice ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Completion {
+    Done,
+    /// The dispatch cooperatively cancelled, leaving a reusable instance.
+    Cancelled,
+    /// An application exception failed the dispatch, leaving a reusable instance.
+    Failed,
+    /// Returned `pending`: empty stack, futures registered.
+    Parked,
+    /// Guest fault. The instance is discarded.
+    Trapped,
+    /// Still executing at B+G and terminated without unwinding. The instance
+    /// is discarded: its memory is a state no execution produced.
+    BudgetKill,
+    /// Entered grace and returned inside it. The dispatch still fails, but
+    /// nothing was killed: the instance is consistent and stays.
+    BudgetExit,
+}
+
+impl Completion {
+    pub fn from_status(s: PollStatus) -> Self {
+        match s {
+            PollStatus::Done { .. } => Completion::Done,
+            PollStatus::Cancelled => Completion::Cancelled,
+            PollStatus::Failed => Completion::Failed,
+            PollStatus::Pending => Completion::Parked,
+            PollStatus::Trapped { .. } => Completion::Trapped,
+        }
+    }
+    /// Whether the instance may be reused.
+    pub fn instance_survives(self) -> bool {
+        matches!(
+            self,
+            Completion::Done
+                | Completion::Cancelled
+                | Completion::Failed
+                | Completion::Parked
+                | Completion::BudgetExit
+        )
+    }
+}
 
 /// A dispatch's worker-occupancy allowance, counted across all of its slices.
 ///
@@ -10,7 +80,7 @@ use crate::wasm_sandbox::Completion;
 /// on epoch ticks and are best effort: scheduler delays can skip grace or
 /// delay termination past B+G.
 #[derive(Debug, Clone, Copy)]
-pub struct SliceBudget {
+pub struct RemainingBudget {
     pub occupancy_ms: u32,
     /// Independent elapsed-time cap for one slice, including debugger sessions.
     pub slice_wall_ms_cap: u32,
@@ -20,7 +90,7 @@ pub struct SliceBudget {
     pub spent_ns: u64,
 }
 
-impl Default for SliceBudget {
+impl Default for RemainingBudget {
     /// The budget for host-initiated slices, such as the pre-capture GC hint.
     fn default() -> Self {
         Self {
@@ -31,7 +101,7 @@ impl Default for SliceBudget {
     }
 }
 
-impl SliceBudget {
+impl RemainingBudget {
     pub fn budget_ns(self) -> u64 {
         (self.occupancy_ms as u64).saturating_mul(1_000_000)
     }
@@ -91,6 +161,9 @@ pub enum ExecutionLimit {
 pub struct SliceReport {
     pub status: PollStatus,
     pub completion: Completion,
+    /// Linear memory can only grow. Report its size before releasing or
+    /// poisoning the guest, including on a trap.
+    pub memory_high_water_bytes: u64,
     /// Worker occupancy over this slice, overage included. The compute meter.
     pub occupancy_ns: u64,
     /// Completeness of the occupancy floor above.
@@ -158,22 +231,22 @@ mod tests {
     #[test]
     fn grace_is_the_larger_of_two_milliseconds_and_a_tenth_of_the_budget() {
         assert_eq!(
-            SliceBudget::default().grace_ns(),
+            RemainingBudget::default().grace_ns(),
             5_000_000,
             "a tenth of the 50 ms default dominates the floor"
         );
-        let small = SliceBudget {
+        let small = RemainingBudget {
             occupancy_ms: 5,
-            ..SliceBudget::default()
+            ..RemainingBudget::default()
         };
         assert_eq!(
             small.grace_ns(),
             2_000_000,
             "a tenth of 5 ms is below the floor, so the floor applies"
         );
-        let large = SliceBudget {
+        let large = RemainingBudget {
             occupancy_ms: 300_000,
-            ..SliceBudget::default()
+            ..RemainingBudget::default()
         };
         assert_eq!(
             large.grace_ns(),
@@ -186,9 +259,9 @@ mod tests {
     fn configured_occupancy_budgets_get_a_deliverable_grace_window() {
         let tick_ns = crate::wasm_sandbox::entry::watchdog::EPOCH_TICK_US * 1_000;
         for occupancy_ms in [1, 100, 30_000, 300_000] {
-            let b = SliceBudget {
+            let b = RemainingBudget {
                 occupancy_ms,
-                ..SliceBudget::default()
+                ..RemainingBudget::default()
             };
             let g = b.grace_ns();
             assert!(

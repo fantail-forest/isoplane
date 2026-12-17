@@ -342,6 +342,31 @@ impl InstanceManager {
 }
 
 impl InstanceManager {
+    /// Called under the execution guard. A background visit may race
+    /// placement for a store that was idle when the wake was queued.
+    /// Never detach it from a worker that has already removed it.
+    pub(in crate::execution_engine) fn withdraw_refused(
+        &self,
+        slot: &Arc<ResidentInstance>,
+    ) -> bool {
+        let Some(entry) = self.registration(slot.id) else {
+            // A late join can still have a reservation after revocation.
+            return self.occupied(slot.id);
+        };
+        let _placement = self.placement(&entry);
+        if !self.occupied(slot.id)
+            && entry
+                .generation()
+                .pool
+                .take_idle(slot.id, |_| true)
+                .is_none()
+        {
+            return false;
+        }
+        slot.retire();
+        true
+    }
+
     /// Transfer an eligible idle store directly to the shared set. Only
     /// the owner of its slice reservation can make this transition.
     pub(in crate::execution_engine) fn begin_background<'store>(

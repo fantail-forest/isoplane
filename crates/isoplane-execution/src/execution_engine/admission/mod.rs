@@ -68,7 +68,7 @@ impl InvocationAdmission {
         InvocationOwner::new(
             entry,
             record,
-            SliceBudget {
+            RemainingBudget {
                 occupancy_ms: record.occupancy_budget_ms,
                 slice_wall_ms_cap: self.wall_cap,
                 spent_ns: 0,

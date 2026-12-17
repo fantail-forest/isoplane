@@ -199,7 +199,7 @@ fn wasm_start_code_cannot_execute_before_the_initializer_budget_is_armed() {
 #[test]
 fn a_future_import_traps_before_calling_an_initialization_provider() {
     use isoplane_sandbox::wasm_sandbox::api::{BindingError, InitializationBindings};
-    use isoplane_sandbox::wasm_sandbox::{Completion, GuestImport, SliceBudget};
+    use isoplane_sandbox::wasm_sandbox::{Completion, GuestImport, RemainingBudget};
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
         Arc,
@@ -233,7 +233,7 @@ fn a_future_import_traps_before_calling_an_initialization_provider() {
     let mut instance = engine
         .activate_initialization(&template, Box::new(Provider(calls.clone())))
         .expect("restricted activation must succeed");
-    let result = instance.run_initialize(SliceBudget {
+    let result = instance.run_initialize(RemainingBudget {
         occupancy_ms: 1000,
         slice_wall_ms_cap: 5000,
         spent_ns: 0,

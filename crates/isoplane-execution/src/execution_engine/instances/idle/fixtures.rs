@@ -1,7 +1,10 @@
 //! Isolated pool exercises do not need a deployed executable.
 use super::*;
 use crate::execution_engine::state::scope::{InstanceExecution, LivePlatform};
-use isoplane_sandbox::wasm_sandbox::{image::InstanceSource, store::InstanceStore};
+use {
+    isoplane_sandbox::wasm_sandbox::image::InstanceSource,
+    isoplane_sandbox::wasm_sandbox::InstanceStore,
+};
 
 pub(in crate::execution_engine) struct FixturePool {
     source: Arc<dyn InstanceSource>,

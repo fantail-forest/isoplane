@@ -13,7 +13,7 @@ use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord, HttpRe
 use isoplane_contracts::guest::result::ResultRecord;
 use isoplane_sandbox::wasm_sandbox::image::format::PreparedTemplate;
 use isoplane_sandbox::wasm_sandbox::{
-    CapturedState, Completion, GuestFileSystem, SliceBudget, SliceReport, StoreBackend,
+    CapturedState, Completion, GuestFileSystem, RemainingBudget, SliceReport, StoreBackend,
     TemplateImage, UnsharedStore, WasmSandbox,
 };
 
@@ -303,7 +303,7 @@ pub struct ReturnedGuest {
     platform_files: GuestFileSystem,
     context: Arc<InstanceExecution>,
     snapshot: Option<(CapturedState, Vec<u8>)>,
-    dispatch_budget: SliceBudget,
+    dispatch_budget: RemainingBudget,
 }
 
 impl ReturnedGuest {
@@ -741,8 +741,8 @@ fn capture(
     })
 }
 
-fn budget(context: &InstanceExecution) -> SliceBudget {
-    SliceBudget {
+fn budget(context: &InstanceExecution) -> RemainingBudget {
+    RemainingBudget {
         occupancy_ms: context.platform.limits.occupancy_ms_per_dispatch,
         slice_wall_ms_cap: isoplane_execution::execution_engine::ExecutionConfig::default()
             .slice_wall_ms_cap,

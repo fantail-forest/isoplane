@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use isoplane_sandbox::wasm_sandbox::{
-    BudgetEnd, ExecutionLimit, Metering, SliceBudget, SliceReport, TrapKind,
+    BudgetEnd, ExecutionLimit, Metering, RemainingBudget, SliceReport, TrapKind,
 };
 
 pub use aggregate::ApplicationUsage;
@@ -190,7 +190,7 @@ pub(super) struct ExecutionAccounting {
     kind: &'static str,
     span: tracing::Span,
     subscriber: tracing::Dispatch,
-    budget: SliceBudget,
+    budget: RemainingBudget,
     started_ns: Option<u64>,
     clock: CompletionClock,
 }
@@ -200,7 +200,7 @@ impl ExecutionAccounting {
         source: Arc<GenerationAccounting>,
         record: &DispatchRecord,
         invocation: Option<InvocationId>,
-        budget: SliceBudget,
+        budget: RemainingBudget,
         clock: CompletionClock,
     ) -> anyhow::Result<Self> {
         let token = DispatchToken::next(&NEXT_TOKEN)?;
@@ -261,7 +261,7 @@ impl ExecutionAccounting {
             .and_then(|(start, end)| end.checked_sub(start))
     }
 
-    pub(super) fn remaining(&self, usage: Usage) -> SliceBudget {
+    pub(super) fn remaining(&self, usage: Usage) -> RemainingBudget {
         self.budget
             .after(self.budget.spent_ns.saturating_add(usage.occupancy_ns))
     }

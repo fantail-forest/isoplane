@@ -394,8 +394,14 @@ impl InstanceManager {
     /// Recheck the sandbox's last empty-stack measurement on every return.
     /// Memory cannot shrink. An instance at its ceiling may finish admitted
     /// requests but cannot be reused or take any pending joins.
-    pub(super) fn observe_memory(&self, slot: &ResidentInstance, entry: &Registration) {
-        if slot.below_memory_limit() || !slot.retire() {
+    pub(super) fn observe_memory(
+        &self,
+        slot: &ResidentInstance,
+        entry: &Registration,
+        high_water: u64,
+    ) {
+        let bytes = high_water.max(slot.store.memory_len() as u64);
+        if bytes < slot.ctx.platform.limits.instance_memory_max || !slot.retire() {
             return;
         }
         #[cfg(any(test, feature = "test-util"))]
@@ -403,7 +409,7 @@ impl InstanceManager {
             .memory_limit_retirements
             .fetch_add(1, Ordering::Relaxed);
         tracing::info!(tenant=%entry.tenant(),instance=%slot.id,
-            memory_mib=slot.store.memory_len()>>20,limit_mib=slot.ctx.platform.limits.instance_memory_max>>20,
+            memory_mib=bytes>>20,limit_mib=slot.ctx.platform.limits.instance_memory_max>>20,
             "instance reached its memory limit and will retire after active requests");
     }
 

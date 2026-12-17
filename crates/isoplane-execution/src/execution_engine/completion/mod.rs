@@ -16,6 +16,8 @@ use isoplane_contracts::outcome::Outcome;
 /// request rights. Discard resolves every affected owner.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum BoundaryAction {
+    /// Another call still owns the backend. Keep the unconsumed entry.
+    Retry,
     Park,
     Finish,
     Discard,
@@ -57,7 +59,7 @@ impl InvocationCompletion {
         &self,
         entry: Arc<Registration>,
         record: &DispatchRecord,
-        budget: SliceBudget,
+        budget: RemainingBudget,
     ) -> anyhow::Result<Arc<InvocationOwner>> {
         InvocationOwner::new(entry, record, budget, None, self.clock.read().clone())
     }
@@ -137,7 +139,7 @@ impl InvocationOwner {
     pub(super) fn new(
         entry: Arc<Registration>,
         record: &DispatchRecord,
-        budget: SliceBudget,
+        budget: RemainingBudget,
         invocation: Option<InvocationId>,
         clock: CompletionClock,
     ) -> anyhow::Result<Arc<Self>> {
@@ -277,7 +279,7 @@ impl InvocationOwner {
         }
     }
 
-    pub(super) fn next_budget(&self) -> SliceBudget {
+    pub(super) fn next_budget(&self) -> RemainingBudget {
         self.accounting.remaining(self.usage())
     }
 

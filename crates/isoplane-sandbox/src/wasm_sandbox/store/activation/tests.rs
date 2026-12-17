@@ -5,7 +5,7 @@ use crate::wasm_sandbox::{
         ActivationImage,
     },
     platform::InstancePlatform,
-    Completion, GuestImport, PlatformServices, SandboxProfile, SliceBudget, TemplateImage,
+    Completion, GuestImport, PlatformServices, RemainingBudget, SandboxProfile, TemplateImage,
 };
 use isoplane_contracts::{
     identity::{CodeTier, InstanceId, Revision, RuntimeVersion},
@@ -107,7 +107,7 @@ fn product(engine: &WasmSandbox) -> PreparedTemplate {
     let source = engine.load_layer_source(&bytes).unwrap();
     let mut guest = engine.open_fixture(&source, Box::new(Quiet)).unwrap();
     assert_eq!(
-        guest.run_initialize(SliceBudget::default()).completion,
+        guest.run_initialize(RemainingBudget::default()).completion,
         Completion::Done
     );
     engine
@@ -364,4 +364,63 @@ fn a_quarantined_mapping_cannot_be_rebound_or_replaced_by_identical_bytes_from_a
         live.memory_len(),
         2 * isoplane_contracts::guest::WASM_PAGE_SIZE
     );
+}
+
+#[test]
+fn a_slice_claim_checks_discard_and_exclusivity_before_reading_its_clock() {
+    use crate::wasm_sandbox::{with_clock_failure, EntryError};
+    use isoplane_contracts::config::LifecycleTier;
+
+    let engine = engine();
+    let lease = serving(&engine, &product(&engine));
+    let (mut request, resources, _) = request(&lease);
+    let store = WasmSandbox::activate(&lease, &mut request, None).unwrap();
+
+    let active = WasmSandbox::claim(&store).expect("first reservation");
+    with_clock_failure(0, || {
+        assert_eq!(WasmSandbox::claim(&store).err(), Some(EntryError::Busy));
+        drop(active);
+        assert_eq!(
+            WasmSandbox::claim(&store).err(),
+            Some(EntryError::ClockUnavailable)
+        );
+        assert_eq!(store.state(), LifecycleTier::Parked);
+        assert_eq!(store.parks(), 0);
+        assert_eq!(resources.releases.load(Ordering::Acquire), 0);
+        store.discard();
+        assert_eq!(
+            WasmSandbox::claim(&store).err(),
+            Some(EntryError::Discarded)
+        );
+    });
+}
+
+#[test]
+fn a_slice_permit_already_holds_its_start_reading() {
+    use crate::wasm_sandbox::{entry::clock::at, Metering, SliceEntry};
+    use isoplane_contracts::guest::result::ResultRecord;
+
+    let engine = engine();
+    let lease = serving(&engine, &product(&engine));
+    let (mut request, _, _) = request(&lease);
+    let store = WasmSandbox::activate(&lease, &mut request, None).unwrap();
+    let permit = at(120, || WasmSandbox::claim(&store)).expect("read start before accepting work");
+    let result = at(470, || {
+        WasmSandbox::run(
+            permit,
+            SliceEntry::Resume {
+                dispatch: 1,
+                operation: 2,
+                result: &ResultRecord::Ok(vec![]),
+            },
+            RemainingBudget::default(),
+        )
+    });
+    assert_eq!(result.completion, Completion::Done);
+    assert_eq!(
+        result.occupancy_ns, 350,
+        "the interval must start at the claim even if the clock advances before entry"
+    );
+    assert_eq!(result.occupancy_measurement, Metering::Complete);
+    assert_eq!(result.memory_high_water_bytes, 2 * 65536);
 }

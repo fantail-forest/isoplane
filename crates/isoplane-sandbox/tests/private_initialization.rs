@@ -2,14 +2,17 @@
 mod common;
 use common::{guest, test_engine, DONE};
 use isoplane_contracts::guest::result::ResultRecord;
-use isoplane_sandbox::wasm_sandbox::{
-    api::{
-        ApplicationInitialization, ApplicationSource, CaptureError, InitializationStep,
-        InitializationTurn, PreparationId,
-    },
-    image::{capture::Initializing, format::PreparedIdentity},
-    store::InstanceStore,
-    Completion, SliceBudget, WasmSandbox,
+use {
+    isoplane_sandbox::wasm_sandbox::api::ApplicationInitialization,
+    isoplane_sandbox::wasm_sandbox::api::ApplicationSource,
+    isoplane_sandbox::wasm_sandbox::api::CaptureError,
+    isoplane_sandbox::wasm_sandbox::api::InitializationStep,
+    isoplane_sandbox::wasm_sandbox::api::InitializationTurn,
+    isoplane_sandbox::wasm_sandbox::api::PreparationId,
+    isoplane_sandbox::wasm_sandbox::image::capture::Initializing,
+    isoplane_sandbox::wasm_sandbox::image::format::PreparedIdentity,
+    isoplane_sandbox::wasm_sandbox::Completion, isoplane_sandbox::wasm_sandbox::InstanceStore,
+    isoplane_sandbox::wasm_sandbox::RemainingBudget, isoplane_sandbox::wasm_sandbox::WasmSandbox,
 };
 
 fn private(engine: &WasmSandbox, body: &str) -> (PreparationId, InstanceStore<Initializing>) {
@@ -54,7 +57,7 @@ fn a_late_initializer_wake_cannot_enter_the_next_attempt() {
         .initialize(
             &mut store,
             InitializationStep::Application,
-            SliceBudget::default(),
+            RemainingBudget::default(),
         )
         .unwrap();
     assert_eq!(report.completion, Completion::Parked);
@@ -65,7 +68,7 @@ fn a_late_initializer_wake_cannot_enter_the_next_attempt() {
         result: &result,
     };
     assert!(matches!(
-        engine.initialize(&mut store, wake, SliceBudget::default()),
+        engine.initialize(&mut store, wake, RemainingBudget::default()),
         Err(CaptureError::InvalidRequest(_))
     ));
     assert!(
@@ -82,7 +85,7 @@ fn a_completed_initializer_does_not_authorize_capture_before_collection() {
         .initialize(
             &mut store,
             InitializationStep::Application,
-            SliceBudget::default(),
+            RemainingBudget::default(),
         )
         .unwrap();
     assert_eq!(report.completion, Completion::Done);
@@ -99,7 +102,7 @@ fn exhausted_budgets_are_checked_before_guest_entry_in_wall_then_occupancy_order
     let engine = test_engine();
     for wall in [0, 100] {
         let (_, mut store) = private(&engine, "unreachable");
-        let budget = SliceBudget {
+        let budget = RemainingBudget {
             occupancy_ms: 1,
             spent_ns: 1_000_000,
             slice_wall_ms_cap: wall,
@@ -121,7 +124,7 @@ fn an_initialized_state_can_be_restored_more_than_once_without_sharing_mutations
     let (_, mut store) = private(&engine, "i32.const 32 i32.const 7 i32.store8 i64.const 0");
     for step in [InitializationStep::Application, InitializationStep::Collect] {
         engine
-            .initialize(&mut store, step, SliceBudget::default())
+            .initialize(&mut store, step, RemainingBudget::default())
             .unwrap();
     }
     let storage = tempfile::tempdir().unwrap();

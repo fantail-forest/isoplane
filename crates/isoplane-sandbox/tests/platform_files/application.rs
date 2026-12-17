@@ -5,7 +5,7 @@ use filesystem::{call, dispatch, ROOT};
 use isoplane_contracts::guest::filesystem::Operation;
 use isoplane_sandbox::wasm_sandbox::image::format::PreparedIdentity;
 use isoplane_sandbox::wasm_sandbox::{
-    Completion, GuestFile, GuestFileSystem, SandboxProfile, SliceBudget, StoreBackend,
+    Completion, GuestFile, GuestFileSystem, RemainingBudget, SandboxProfile, StoreBackend,
     TemplateImage, UnsharedStore, WasmSandbox,
 };
 
@@ -63,7 +63,7 @@ fn guest(paths: &[&str]) -> Vec<u8> {
 fn result(instance: &mut UnsharedStore, index: usize) -> Vec<u8> {
     assert_eq!(
         instance
-            .dispatch(&dispatch(), SliceBudget::default())
+            .dispatch(&dispatch(), RemainingBudget::default())
             .completion,
         Completion::Done,
         "reading immutable application files must complete without external I/O"
@@ -257,7 +257,7 @@ fn binding_files_to_an_active_template_leaves_its_instances_namespace_unchanged(
         b"late",
         "the new template must serve the files bound to it"
     );
-    active.dispatch(&dispatch(), SliceBudget::default());
+    active.dispatch(&dispatch(), RemainingBudget::default());
     assert_ne!(
         active.memory()[1300],
         0,

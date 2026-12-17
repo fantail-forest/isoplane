@@ -5,7 +5,7 @@ use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord, HttpRe
 use isoplane_contracts::identity::{InstanceId, Revision};
 use isoplane_sandbox::wasm_sandbox::image::format::PreparedIdentity;
 use isoplane_sandbox::wasm_sandbox::{
-    Completion, PlatformServices, ReservedMapping, SandboxProfile, SliceBudget, StoreBackend,
+    Completion, PlatformServices, RemainingBudget, ReservedMapping, SandboxProfile, StoreBackend,
     TemplateImage, WasmSandbox,
 };
 use std::path::Path;
@@ -16,16 +16,16 @@ use {
     isoplane_sandbox::wasm_sandbox::platform::ApplicationPolicy,
 };
 
-fn initialization_budget() -> SliceBudget {
-    SliceBudget {
+fn initialization_budget() -> RemainingBudget {
+    RemainingBudget {
         occupancy_ms: isoplane_contracts::capacity::InitializationLimits::default().occupancy_ms,
         slice_wall_ms_cap: isoplane_contracts::capacity::InitializationLimits::default().wall_ms,
         spent_ns: 0,
     }
 }
 
-fn request_budget() -> SliceBudget {
-    SliceBudget {
+fn request_budget() -> RemainingBudget {
+    RemainingBudget {
         occupancy_ms: isoplane_contracts::config::Limits::default().occupancy_ms_per_dispatch,
         slice_wall_ms_cap: isoplane_execution::execution_engine::ExecutionConfig::default()
             .slice_wall_ms_cap,

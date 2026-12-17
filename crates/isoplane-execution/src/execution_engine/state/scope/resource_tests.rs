@@ -1592,7 +1592,7 @@ mod readiness {
         let slot = crate::execution_engine::instances::resident::ResidentInstance::new(
             bindings.execution().platform.instance,
             bindings.execution().clone(),
-            isoplane_sandbox::wasm_sandbox::store::InstanceStore::fixture(
+            isoplane_sandbox::wasm_sandbox::InstanceStore::fixture(
                 bindings.execution().clone(),
                 instance,
             ),

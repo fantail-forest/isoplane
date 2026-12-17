@@ -3,15 +3,17 @@ use std::sync::Arc;
 
 use wasmtime::{Global, Memory, Store, Table};
 
+use crate::wasm_sandbox::api::{Completion, SliceEntry};
+#[cfg(any(test, feature = "test-util"))]
 use isoplane_contracts::guest::invocation::DispatchRecord;
+#[cfg(any(test, feature = "test-util"))]
 use isoplane_contracts::guest::result::ResultRecord;
-use isoplane_contracts::guest::status::PollStatus;
 
 use crate::wasm_sandbox::entry::{Entry, SliceExecutor};
 use crate::wasm_sandbox::guest::GuestInterface;
 use crate::wasm_sandbox::image::ImageBacking;
 use crate::wasm_sandbox::store::context::StoreState;
-use crate::wasm_sandbox::{CapturedState, Result, SandboxRuntime, SliceBudget, SliceReport};
+use crate::wasm_sandbox::{CapturedState, RemainingBudget, Result, SandboxRuntime, SliceReport};
 
 /// The wasmtime side of an activation.
 pub(crate) struct LiveState {
@@ -67,15 +69,15 @@ impl UnsharedStore {
 
     /// Run `isoplane_initialize`, for pre-initialisation. Ordinary activation
     /// never calls this; the template already ran it.
-    pub fn run_initialize(&mut self, budget: SliceBudget) -> SliceReport {
-        SliceExecutor::borrow(self).run(budget, Entry::Initialize)
+    pub fn run_initialize(&mut self, budget: RemainingBudget) -> SliceReport {
+        SliceExecutor::private(self, Entry::Initialize, budget)
     }
 
     /// Run `isoplane_initialize_runtime`, which starts only the guest's runtime,
     /// before any application code or data loads. A guest without the export
     /// has no separate runtime stage and completes at once.
-    pub fn run_initialize_runtime(&mut self, budget: SliceBudget) -> SliceReport {
-        SliceExecutor::borrow(self).run(budget, Entry::InitializeRuntime)
+    pub fn run_initialize_runtime(&mut self, budget: RemainingBudget) -> SliceReport {
+        SliceExecutor::private(self, Entry::InitializeRuntime, budget)
     }
 
     /// Whether the guest exports `isoplane_initialize_runtime`, so that
@@ -86,8 +88,8 @@ impl UnsharedStore {
 
     /// Run `isoplane_gc_hint` under `budget`, which preparation charges to
     /// initialization. A guest without the export completes at once.
-    pub fn run_gc_hint(&mut self, pressure: u8, budget: SliceBudget) -> SliceReport {
-        SliceExecutor::borrow(self).run(budget, Entry::GcHint(pressure))
+    pub fn run_gc_hint(&mut self, pressure: u8, budget: RemainingBudget) -> SliceReport {
+        SliceExecutor::private(self, Entry::GcHint(pressure), budget)
     }
 }
 
@@ -100,17 +102,49 @@ pub trait StoreBackend {
     fn evict(self: Box<Self>) -> Option<Box<dyn crate::wasm_sandbox::ReservedMapping>> {
         None
     }
-    /// Run a dispatch to completion, park, or kill.
-    fn dispatch(&mut self, rec: &DispatchRecord, budget: SliceBudget) -> SliceReport;
-    /// Deliver a completed host future to the dispatch that owns it, in a
-    /// slice of that dispatch.
+    /// One synchronous call on the loan from InstanceStore. The backend
+    /// must preserve the start reading obtained before accepting a payload.
+    fn enter(
+        &mut self,
+        entry: SliceEntry<'_>,
+        budget: RemainingBudget,
+        started_ns: u64,
+    ) -> SliceReport;
+
+    #[cfg(any(test, feature = "test-util"))]
+    fn dispatch(&mut self, record: &DispatchRecord, budget: RemainingBudget) -> SliceReport {
+        self.exercise(SliceEntry::Start(record), budget)
+    }
+
+    #[cfg(any(test, feature = "test-util"))]
     fn wake(
         &mut self,
         dispatch: u64,
-        future: u64,
-        res: &ResultRecord,
-        budget: SliceBudget,
-    ) -> SliceReport;
+        operation: u64,
+        result: &ResultRecord,
+        budget: RemainingBudget,
+    ) -> SliceReport {
+        self.exercise(
+            SliceEntry::Resume {
+                dispatch,
+                operation,
+                result,
+            },
+            budget,
+        )
+    }
+
+    #[cfg(any(test, feature = "test-util"))]
+    fn exercise(&mut self, entry: SliceEntry<'_>, budget: RemainingBudget) -> SliceReport {
+        match crate::wasm_sandbox::entry::clock::occupancy_nanos() {
+            Ok(started_ns) => self.enter(entry, budget, started_ns),
+            Err(error) => SliceExecutor::refuse(
+                crate::wasm_sandbox::TrapKind::OccupancyClockUnavailable,
+                error.to_string(),
+            ),
+        }
+    }
+
     /// Called before hibernation capture so the guest GC can compact and zero
     /// the freed tail; zeroed pages compress out of the delta.
     #[cfg(any(test, feature = "test-util"))]
@@ -144,73 +178,25 @@ pub trait StoreBackend {
     fn restore_mutable_state(&mut self, img: &CapturedState) -> Result<()>;
 }
 
-/// How a slice ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum Completion {
-    Done,
-    /// The dispatch cooperatively cancelled, leaving a reusable instance.
-    Cancelled,
-    /// An application exception failed the dispatch, leaving a reusable instance.
-    Failed,
-    /// Returned `pending`: empty stack, futures registered.
-    Parked,
-    /// Guest fault. The instance is discarded.
-    Trapped,
-    /// Still executing at B+G and terminated without unwinding. The instance
-    /// is discarded: its memory is a state no execution produced.
-    BudgetKill,
-    /// Entered grace and returned inside it. The dispatch still fails, but
-    /// nothing was killed: the instance is consistent and stays.
-    BudgetExit,
-}
-
-impl Completion {
-    pub fn from_status(s: PollStatus) -> Self {
-        match s {
-            PollStatus::Done { .. } => Completion::Done,
-            PollStatus::Cancelled => Completion::Cancelled,
-            PollStatus::Failed => Completion::Failed,
-            PollStatus::Pending => Completion::Parked,
-            PollStatus::Trapped { .. } => Completion::Trapped,
-        }
-    }
-    /// Whether the instance may be reused.
-    pub fn instance_survives(self) -> bool {
-        matches!(
-            self,
-            Completion::Done
-                | Completion::Cancelled
-                | Completion::Failed
-                | Completion::Parked
-                | Completion::BudgetExit
-        )
-    }
-}
-
 impl StoreBackend for UnsharedStore {
     #[cfg(any(test, feature = "test-util"))]
     fn evict(self: Box<Self>) -> Option<Box<dyn crate::wasm_sandbox::ReservedMapping>> {
         crate::wasm_sandbox::store::reservation::evict(*self)
     }
-    fn dispatch(&mut self, rec: &DispatchRecord, budget: SliceBudget) -> SliceReport {
-        SliceExecutor::borrow(self).run(budget, Entry::Handle(rec))
-    }
-
-    fn wake(
+    fn enter(
         &mut self,
-        dispatch: u64,
-        future: u64,
-        res: &ResultRecord,
-        budget: SliceBudget,
+        entry: SliceEntry<'_>,
+        budget: RemainingBudget,
+        started_ns: u64,
     ) -> SliceReport {
-        SliceExecutor::borrow(self).run(budget, Entry::Wake(dispatch, future, res))
+        SliceExecutor::execute(self, entry.into(), budget, started_ns)
     }
 
     #[cfg(any(test, feature = "test-util"))]
     fn gc_hint(&mut self, pressure: u8) -> SliceReport {
         // The hint runs on the hibernation path with no dispatch budget of its
         // own; the HTTP budget stops a guest turning it into free compute.
-        self.run_gc_hint(pressure, SliceBudget::default())
+        self.run_gc_hint(pressure, RemainingBudget::default())
     }
 
     /// A guest that busy-waits never returns, so its frame never leaves the

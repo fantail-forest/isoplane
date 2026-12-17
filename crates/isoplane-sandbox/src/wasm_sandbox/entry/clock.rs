@@ -1,15 +1,17 @@
 use std::sync::OnceLock;
 use std::time::Instant;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-util"))]
 thread_local! {
     /// Thread-local so one test's injected fault is not another test's flake.
     static READS_BEFORE_FAILURE: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    #[cfg(test)]
     static FAIL_INTERVAL_END: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    #[cfg(test)]
     static TEST_NOW_NS: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-util"))]
 fn clock_failure_forced() -> bool {
     READS_BEFORE_FAILURE.with(|reads| match reads.get() {
         None => false,
@@ -21,11 +23,37 @@ fn clock_failure_forced() -> bool {
     })
 }
 
+/// Fail clock reads after a chosen number of successes on this worker.
+/// The previous fault is restored even if the attempted turn unwinds.
+#[cfg(any(test, feature = "test-util"))]
+pub fn with_clock_failure<T>(after: usize, exercise: impl FnOnce() -> T) -> T {
+    struct Restore(Option<usize>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            READS_BEFORE_FAILURE.set(self.0);
+        }
+    }
+    let _restore = Restore(READS_BEFORE_FAILURE.replace(Some(after)));
+    exercise()
+}
+
+#[cfg(test)]
+pub(crate) fn at<T>(now: u64, run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<u64>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TEST_NOW_NS.set(self.0);
+        }
+    }
+    let _restore = Restore(TEST_NOW_NS.replace(Some(now)));
+    run()
+}
+
 /// Monotonic nanoseconds from a process-local origin, or `None` on overflow.
 /// Differences measure worker occupancy only when taken around active work.
 #[inline]
 pub fn try_occupancy_nanos() -> Option<u64> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-util"))]
     if clock_failure_forced() {
         return None;
     }
@@ -61,7 +89,7 @@ pub(crate) fn occupancy_nanos() -> Result<u64, OccupancyClockUnavailable> {
 mod tests {
     use super::*;
     use crate::wasm_sandbox::{
-        GuestImport, PlatformServices, SandboxProfile, SliceBudget, StoreBackend, WasmSandbox,
+        GuestImport, PlatformServices, RemainingBudget, SandboxProfile, StoreBackend, WasmSandbox,
     };
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -157,11 +185,11 @@ mod tests {
             "i64.const 0 call $timer drop",
             Box::new(HostWork),
         );
-        let first = guest.run_initialize(SliceBudget::default());
+        let first = guest.run_initialize(RemainingBudget::default());
         assert!(first.trap.is_none(), "{:?}", first.trap);
         assert_eq!(first.occupancy_ns, 1_000);
         TEST_NOW_NS.set(Some(1_000_000_000));
-        let next = guest.run_initialize(SliceBudget::default().after(first.occupancy_ns));
+        let next = guest.run_initialize(RemainingBudget::default().after(first.occupancy_ns));
         assert!(next.trap.is_none(), "{:?}", next.trap);
         assert_eq!(next.occupancy_ns, 1_000);
     }
@@ -199,7 +227,7 @@ mod tests {
         }
 
         let _reset = ClockFault;
-        let budget = SliceBudget::default();
+        let budget = RemainingBudget::default();
         for (elapsed_ns, completion, phase, grace_calls) in [
             (
                 budget.budget_ns() + 1,
@@ -254,7 +282,7 @@ mod tests {
     fn an_unreadable_start_clock_refuses_guest_entry() {
         let mut guest = instance("", "i32.const 0 i32.const 1 i32.store");
         let _fault = ClockFault::after(0);
-        let outcome = guest.run_initialize(SliceBudget::default());
+        let outcome = guest.run_initialize(RemainingBudget::default());
         assert_eq!(
             outcome.completion,
             crate::wasm_sandbox::Completion::Trapped,
@@ -276,9 +304,9 @@ mod tests {
     fn an_unreadable_epoch_clock_stops_a_guest_without_claiming_budget_exhaustion() {
         let mut guest = instance("", "(loop $spin br $spin)");
         let _fault = ClockFault::after(1);
-        let outcome = guest.run_initialize(SliceBudget {
+        let outcome = guest.run_initialize(RemainingBudget {
             slice_wall_ms_cap: 10,
-            ..SliceBudget::default()
+            ..RemainingBudget::default()
         });
         let trap = outcome.trap.expect("the unreadable epoch clock must trap");
         assert_eq!(
@@ -302,7 +330,7 @@ mod tests {
         let mut guest = instance("", "i32.const 0 i32.const 1 i32.store");
         let _fault = ClockFault;
         FAIL_INTERVAL_END.set(true);
-        let outcome = guest.run_initialize(SliceBudget::default());
+        let outcome = guest.run_initialize(RemainingBudget::default());
         assert_eq!(
             guest.memory()[0],
             1,
@@ -323,7 +351,7 @@ mod tests {
         );
         let watchdog = guest.engine.watchdog.shared().clone();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            guest.run_initialize(SliceBudget::default())
+            guest.run_initialize(RemainingBudget::default())
         }));
         assert!(
             result.is_err(),

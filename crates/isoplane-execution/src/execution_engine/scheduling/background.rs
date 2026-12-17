@@ -31,7 +31,7 @@ impl SliceScheduler {
             return false;
         };
         let budget_ms = allowance.as_nanos().div_ceil(1_000_000) as u32;
-        let budget = SliceBudget {
+        let budget = RemainingBudget {
             occupancy_ms: budget_ms,
             slice_wall_ms_cap: self.wall_cap,
             spent_ns: u64::from(budget_ms) * 1_000_000 - allowance.as_nanos() as u64,
@@ -44,13 +44,8 @@ impl SliceScheduler {
             pending_futures_limit: slot.ctx.pending_futures_limit(INSTANCE_WORK),
             now_ms: crate::execution_engine::now_ms(),
         };
-        let permit = match WasmSandbox::claim(&slot.store) {
-            Ok(permit) => permit,
-            Err(EntryError::Busy) => {
-                self.wait_for_store(slot);
-                return true;
-            }
-            Err(EntryError::NotResident(_)) => return false,
+        let Some(permit) = self.claim_pending(slot) else {
+            return true;
         };
         let Some((guard, owner)) = self.instances.begin_background(slot, &entry, permit, || {
             self.completion
@@ -85,7 +80,7 @@ impl SliceScheduler {
                 .as_ref()
                 .map_or((0, &empty), |item| (item.future, &item.result));
             owner.begin_slice();
-            let outcome = self.enter(
+            let outcome = WasmSandbox::run(
                 guard,
                 SliceEntry::Background {
                     operation: future,
@@ -94,7 +89,7 @@ impl SliceScheduler {
                 budget,
             );
             self.completion
-                .settle(InstanceLease::turn(slot, &owner), Ok(outcome));
+                .settle(InstanceLease::returned(slot, &owner, outcome));
             slot.ctx.report_background();
         });
         true
