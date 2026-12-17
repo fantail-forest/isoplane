@@ -11,14 +11,20 @@ pub(in crate::execution_engine) struct GenerationPool {
     // This pin and its grant never leave the instance manager.
     pub(super) executable: Arc<ServingImage>,
     pub(super) pool: IdleInstances,
+    pub(super) mapping: super::activation::MappingSlot,
     pub(super) shared: Mutex<Vec<Weak<ResidentInstance>>>,
     reuse: Mutex<Option<RegistrationId>>,
 }
 
 impl GenerationPool {
-    fn new(pool: IdleInstances, executable: Arc<ServingImage>) -> Self {
+    fn new(
+        pool: IdleInstances,
+        executable: Arc<ServingImage>,
+        cache: Arc<super::activation::ReservedMappings>,
+    ) -> Self {
         Self {
             executable,
+            mapping: super::activation::MappingSlot::new(cache),
             pool,
             shared: Mutex::default(),
             reuse: Mutex::new(None),
@@ -56,7 +62,7 @@ impl GenerationPool {
 
     #[cfg(test)]
     pub(in crate::execution_engine) fn fixture(image: Arc<ServingImage>) -> Self {
-        Self::new(IdleInstances::new(image.image.clone(), 1), image)
+        Self::new(IdleInstances::new(1), image, Arc::default())
     }
 
     #[cfg(test)]
@@ -126,7 +132,7 @@ impl InstanceManager {
         let image = Arc::new(authorized.image);
         let generation = self.stage(
             image.clone(),
-            image.image.module(),
+            image.image.revision(),
             &image.reference.runtime,
             true,
         )?;
@@ -143,7 +149,7 @@ impl InstanceManager {
         }
         self.stage(
             image.clone(),
-            image.image.module(),
+            image.image.revision(),
             &image.reference.runtime,
             false,
         )
@@ -158,40 +164,17 @@ impl InstanceManager {
         runtime: &isoplane_contracts::identity::RuntimeVersion,
         debug: bool,
     ) -> Result<GenerationPool, LifecycleError> {
-        image
-            .verify(revision, runtime)
+        ServingTemplate::verify_for(&image, revision, runtime)
             .map_err(crate::execution_engine::state::artifacts::read_error)?;
-        if image.image.module() != revision {
-            return Err(LifecycleError::Verification);
-        }
         #[cfg(feature = "local-debug")]
         if image.image.requires_debug_session() != debug {
             return Err(LifecycleError::Denied);
         }
         Ok(GenerationPool::new(
-            IdleInstances::with_cache(
-                image.image.clone(),
-                if debug { 0 } else { self.max_idle },
-                self.activation_cache.clone(),
-            ),
+            IdleInstances::new(if debug { 0 } else { self.max_idle }),
             image,
+            self.activation_cache.clone(),
         ))
-    }
-
-    /// A prefetched mapping is speculative. It cannot bypass the mandatory
-    /// residency reservation at entry, or trigger first-use confirmation.
-    pub(in crate::execution_engine) fn prefetch(
-        &self,
-        entry: &Registration,
-    ) -> Result<(), LifecycleError> {
-        if !self.capacity.starts_paused() {
-            entry
-                .generation()
-                .pool
-                .map_activation(entry.generation().executable.policy.memory_limit())
-                .map_err(|_| LifecycleError::Verification)?;
-        }
-        Ok(())
     }
 
     /// Only the current successor can reopen reuse or retire the generation.

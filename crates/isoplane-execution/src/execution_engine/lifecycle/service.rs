@@ -112,7 +112,7 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl ArtifactManager<Arc<dyn InstanceSource>> for RacingReader {
+    impl ArtifactManager<Arc<ServingTemplate>> for RacingReader {
         fn verifier(&self) -> Option<SelectionVerifier> {
             Some(self.authority.verifier())
         }
@@ -120,7 +120,7 @@ mod tests {
             &self,
             revision: &Revision,
             _: &RuntimeVersion,
-        ) -> Result<Executable<Arc<dyn InstanceSource>>, ArtifactError> {
+        ) -> Result<Executable<Arc<ServingTemplate>>, ArtifactError> {
             if revision != &self.image.reference.revision {
                 return Ok(Executable::Unprepared);
             }
@@ -137,22 +137,28 @@ mod tests {
         let settings =
             SettingsSnapshot::freeze("owner", revision.clone(), Default::default(), vec![])
                 .unwrap();
-        let grant = settings.authorize("owner", &revision).unwrap();
-        let mut image = ExecutionEngine::fixture_image(
-            "owner",
-            Arc::new(FakeActivator::named(
-                revision.clone(),
-                FakeBehaviour::done(),
-            )),
-            manifest("app"),
-            grant,
-        );
-        let claimed = Arc::get_mut(&mut image).unwrap();
-        claimed.reference.scope = TemplateScope::Installation;
-        claimed.grant = settings
-            .authorize_installed("owner", &claimed.reference)
-            .unwrap();
-        let template = image.reference.clone();
+        let template = TemplateReference {
+            revision: revision.clone(),
+            runtime: RuntimeVersion::SharedRuntime {
+                sdk_version: "fixture".into(),
+            },
+            manifest_sha256: [0; 32],
+            settings: isoplane_contracts::lifecycle::SettingsDigest(settings.epoch().0),
+            scope: TemplateScope::Installation,
+        };
+        let image = Arc::new(ServingTemplate::fixture(
+            isoplane_providers::artifact_manager::TemplateLease {
+                reference: template.clone(),
+                owner: "owner".into(),
+                policy: manifest("app"),
+                grant: settings.authorize_installed("owner", &template).unwrap(),
+                tier: CodeTier::Fast,
+                image: Arc::new(FakeActivator::named(
+                    revision.clone(),
+                    FakeBehaviour::done(),
+                )),
+            },
+        ));
         let reader = Arc::new(RacingReader {
             image,
             authority: SelectionAuthority::issue(),

@@ -124,7 +124,7 @@ mod native_readiness {
             .load_template(&wasm)
             .expect("the native readiness import must validate");
         let mut instance = engine
-            .activate(&template, Box::new(ReadyHost::default()))
+            .open_fixture(&template, Box::new(ReadyHost::default()))
             .expect("the native readiness guest must activate");
         instance
             .dispatch(
@@ -175,7 +175,7 @@ mod native_readiness {
             .load_template(&wasm)
             .expect("the socket import must validate");
         let mut instance = engine
-            .activate(&template, Box::new(ReadyHost { send: Some(answer) }))
+            .open_fixture(&template, Box::new(ReadyHost { send: Some(answer) }))
             .expect("the send fixture must activate");
         assert_eq!(
             instance

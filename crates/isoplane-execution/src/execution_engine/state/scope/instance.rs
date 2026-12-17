@@ -239,9 +239,6 @@ impl InstanceExecution {
     pub fn take_trap(&self) -> Option<TrapCode> {
         self.platform.take_trap()
     }
-    pub fn has_trap(&self) -> bool {
-        self.platform.has_trap()
-    }
     #[cfg(any(test, feature = "test-util"))]
     pub fn latch_trap(&self, code: TrapCode) {
         self.platform.latch_trap(code)

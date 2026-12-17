@@ -6,11 +6,11 @@ use isoplane_contracts::config::LifecycleTier;
 use isoplane_sandbox::wasm_sandbox::Completion;
 use std::time::Duration;
 
-fn pool() -> IdleInstances {
-    IdleInstances::new(Arc::new(FakeActivator::new(FakeBehaviour::default())), 1)
+fn pool() -> FixturePool {
+    FixturePool::new(Arc::new(FakeActivator::new(FakeBehaviour::default())), 1)
 }
 
-fn acquire(pool: &IdleInstances) -> Arc<ResidentInstance> {
+fn acquire(pool: &FixturePool) -> Arc<ResidentInstance> {
     pool.acquire(|id| {
         Arc::new(crate::fakes::instance_ctx(
             id,
@@ -29,7 +29,7 @@ fn warm() -> Disposition {
     warm
 }
 
-fn release(pool: &IdleInstances, slot: Arc<ResidentInstance>) {
+fn release(pool: &FixturePool, slot: Arc<ResidentInstance>) {
     pool.release(slot, warm()).expect("release");
 }
 

@@ -187,7 +187,7 @@ fn aspnet_request_scopes_remain_isolated_after_restoring_guest_state() {
     let (engine, template) = aspnet_guest();
     let recorder = Recorder::default();
     let mut instance = engine
-        .activate(template, Box::new(TestBindings::new(recorder.clone())))
+        .open_fixture(template, Box::new(TestBindings::new(recorder.clone())))
         .expect("ASP.NET instance");
     let mut request = http_dispatch(1);
     if let isoplane_contracts::guest::invocation::DispatchKind::Http(http) = &mut request.kind {
@@ -224,7 +224,7 @@ fn aspnet_request_scopes_remain_isolated_after_restoring_guest_state() {
     let memory = instance.memory().to_vec();
     drop(instance);
     let mut restored = engine
-        .activate(template, Box::new(TestBindings::new(recorder.clone())))
+        .open_fixture(template, Box::new(TestBindings::new(recorder.clone())))
         .expect("restored ASP.NET instance");
     restored
         .restore_mutable_state(&image)
@@ -249,7 +249,7 @@ fn aspnet_cancellation_after_restore_disposes_the_request_scope() {
     let (engine, template) = aspnet_guest();
     let recorder = Recorder::default();
     let mut instance = engine
-        .activate(template, Box::new(TestBindings::new(recorder.clone())))
+        .open_fixture(template, Box::new(TestBindings::new(recorder.clone())))
         .expect("the cancellation guest must activate");
     let mut request = http_dispatch(1);
     request.cancel_future = 42;
@@ -278,7 +278,7 @@ fn aspnet_cancellation_after_restore_disposes_the_request_scope() {
     let memory = instance.memory().to_vec();
     drop(instance);
     let mut restored = engine
-        .activate(template, Box::new(TestBindings::new(recorder.clone())))
+        .open_fixture(template, Box::new(TestBindings::new(recorder.clone())))
         .expect("the cancellation guest must reactivate");
     restored
         .restore_mutable_state(&image)

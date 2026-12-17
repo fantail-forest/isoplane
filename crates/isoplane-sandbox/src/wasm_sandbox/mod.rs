@@ -24,9 +24,12 @@ pub use entry::limits::{
 pub use filesystem::tree::{FileSystemError, GuestFile, GuestFileSystem};
 pub use image::executable::{NativeInputError, PrecompiledTemplate};
 pub use image::state::CapturedState;
-pub use image::{BackingFault, MemoryLayer, ModuleHash, TemplateImage, PAGE};
-pub use store::reservation::ReservedMapping;
-pub use store::{Completion, StoreBackend, UnsharedStore};
+pub use image::{BackingFault, MemoryLayer, ModuleHash, TemplateImage, IMAGE_PAGE_BYTES};
+pub use store::Completion;
+#[cfg(any(test, feature = "test-util"))]
+pub use store::{reservation::ReservedMapping, StoreBackend, UnsharedStore};
+#[cfg(not(any(test, feature = "test-util")))]
+use store::{reservation::ReservedMapping, StoreBackend, UnsharedStore};
 pub use wasmtime::PoolConcurrencyLimitError;
 
 use store::context::StoreState;

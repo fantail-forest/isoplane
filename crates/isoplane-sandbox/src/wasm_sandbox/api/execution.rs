@@ -27,6 +27,8 @@ pub trait ExecutionControl: Send + Sync + 'static {
     fn entering(&self);
     fn grace(&self);
     fn returned(&self);
+    /// Retire outstanding work when the store is revoked or never opened.
+    fn release(&self);
     #[cfg(feature = "rust-guests")]
     fn fetcher(&self) -> Option<Arc<dyn crate::wasm_sandbox::outbound_http::Fetcher>> {
         None

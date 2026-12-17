@@ -3,7 +3,7 @@
 use super::{AdmittedModule, ModuleProfile, ModulePurpose};
 pub use crate::wasm_sandbox::store::debug::DebugStop;
 use crate::wasm_sandbox::{
-    image::InstanceSource, store::debug::DebugProgram, TemplateImage, WasmSandbox,
+    image::ServingTemplate, store::debug::DebugProgram, TemplateImage, WasmSandbox,
 };
 use isoplane_contracts::{
     config::AppManifest,
@@ -107,7 +107,7 @@ impl WasmSandbox {
 }
 
 pub struct AuthorizedDebug {
-    pub image: TemplateLease<Arc<dyn InstanceSource>>,
+    pub image: super::ExecutableLease,
     pub interrupt: DebugStop,
 }
 
@@ -156,14 +156,14 @@ impl DebugModule {
         };
         let program = DebugProgram::raw(self.engine, revision, self.code)?;
         let interrupt = program.interrupt();
-        let image = TemplateLease {
+        let image = ServingTemplate::debug(TemplateLease {
             reference,
             owner,
             policy,
             grant,
             tier: CodeTier::Fast,
-            image: Arc::new(program) as Arc<dyn InstanceSource>,
-        };
+            image: Arc::new(program),
+        });
         Ok(AuthorizedDebug { image, interrupt })
     }
 }

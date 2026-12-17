@@ -245,7 +245,7 @@ impl ApplicationPlan {
                 if backing.identity().map_err(CaptureError::Encoding)?
                     != source.identity().map_err(CaptureError::Encoding)?
                     || code.hash != super::ModuleHash::of(module.compiler_input())
-                    || code.inner.prepared_for.is_some()
+                    || code.inner.manifest.is_some()
                     || !wasmtime::Engine::same(
                         code.inner.module().engine(),
                         &sandbox.inner.wasmtime,
@@ -312,7 +312,7 @@ impl TemplateImage {
     /// The manifest identity exists only after the sandbox verifies a
     /// prepared product. A compiled module alone has no such identity.
     pub fn prepared_identity(&self) -> Option<PreparedIdentity> {
-        self.inner.prepared_for
+        self.inner.manifest.map(|m| m.identity)
     }
 
     /// Compare the verified manifest and the restored file tree with the
@@ -322,7 +322,7 @@ impl TemplateImage {
         condition: &PublicationCondition,
         base: Option<&TemplateImage>,
     ) -> bool {
-        let Some(identity) = self.inner.prepared_for else {
+        let Some(identity) = self.prepared_identity() else {
             return false;
         };
         !self.has_initialize()

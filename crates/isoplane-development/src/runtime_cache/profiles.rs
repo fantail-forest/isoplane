@@ -102,7 +102,7 @@ fn shared_runtime_growth_obeys_local_application_limits_above_the_default() {
         );
         context.platform.limits = policy.effective_limits();
         let mut instance = engine
-            .activate(&template, LivePlatform::boxed(Arc::new(context)))
+            .open_fixture(&template, LivePlatform::boxed(Arc::new(context)))
             .unwrap();
         let outcome = instance.run_initialize(SliceBudget::default());
         assert_eq!(outcome.completion, Completion::Done, "{outcome:?}");

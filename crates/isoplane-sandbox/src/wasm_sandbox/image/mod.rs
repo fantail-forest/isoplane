@@ -11,7 +11,7 @@ pub(crate) mod pages;
 pub mod runtime;
 pub mod state;
 
-pub use memory::{MemoryLayer, PAGE};
+pub use memory::{MemoryLayer, IMAGE_PAGE_BYTES};
 use std::sync::Arc;
 
 use anyhow::{bail, Result};
@@ -62,9 +62,19 @@ pub struct TemplateImage {
     pub(crate) inner: Arc<ImageBacking>,
 }
 
+/// Evidence established together when the format reader has verified
+/// the manifest and all referenced payloads. Layered capture retains the
+/// original module identity while adding private application files.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct VerifiedManifest {
+    identity: format::PreparedIdentity,
+    module: ModuleHash,
+    sha256: [u8; 32],
+}
+
 pub(crate) struct ImageBacking {
     /// Issued only when a prepared manifest has actually been verified.
-    prepared_for: Option<format::PreparedIdentity>,
+    manifest: Option<VerifiedManifest>,
     #[cfg(target_os = "linux")]
     pub initialization_layer: Option<wasmtime::CowMemoryImage>,
     pub activation_prefetch: Option<Arc<crate::wasm_sandbox::image::format::prefetch::Payloads>>,
@@ -90,9 +100,6 @@ pub(crate) struct ImageBacking {
     pub has_initialize: bool,
     /// Set when an instance's call read this template's mapped storage after it failed.
     pub failed_storage: std::sync::atomic::AtomicBool,
-    /// The module hash of the published artifact this template was loaded
-    /// from, from its verified manifest; a layer over this template names it.
-    pub prepared_hash: Option<[u8; 32]>,
     /// The mapped baseline file a layer over this template maps its
     /// unchanged pages from.
     #[cfg(target_os = "linux")]
@@ -115,7 +122,7 @@ impl ImageBacking {
     /// A copy that shares this template's code, memory and mapped storage.
     fn share(&self) -> Self {
         Self {
-            prepared_for: self.prepared_for,
+            manifest: self.manifest,
             retained_storage: self.retained_storage.clone(),
             #[cfg(target_os = "linux")]
             initialization_layer: self.initialization_layer.clone(),
@@ -131,7 +138,6 @@ impl ImageBacking {
             table_nullness: self.table_nullness.clone(),
             has_initialize: self.has_initialize,
             failed_storage: std::sync::atomic::AtomicBool::new(self.storage_failed()),
-            prepared_hash: self.prepared_hash,
             #[cfg(target_os = "linux")]
             layer_source: self.layer_source.clone(),
         }
@@ -154,8 +160,7 @@ impl TemplateImage {
         &self,
         engine: &crate::wasm_sandbox::WasmSandbox,
     ) -> bool {
-        self.inner.prepared_for.is_none()
-            && self.inner.prepared_hash.is_none()
+        self.inner.manifest.is_none()
             && self.inner.application_files.files().is_empty()
             && wasmtime::Engine::same(&engine.inner.wasmtime, self.inner.module().engine())
     }
@@ -368,6 +373,13 @@ pub(crate) const ARTIFACT_MAGIC: [u8; 8] = *b"ISOPTMPL";
 pub const ARTIFACT_FORMAT: u32 = 7;
 
 mod activation;
-pub use activation::{ActivationImage, ImageReload, InstanceSource, ReloadedTemplateDiffers};
+#[cfg(any(test, feature = "test-util"))]
+pub use activation::InstanceSource;
+#[cfg(not(any(test, feature = "test-util")))]
+pub(in crate::wasm_sandbox) use activation::InstanceSource;
+pub use activation::{ActivationImage, ImageReload, ReloadedTemplateDiffers};
 
 pub mod application;
+
+mod serving;
+pub use serving::{Prefetched, ServingTemplate};

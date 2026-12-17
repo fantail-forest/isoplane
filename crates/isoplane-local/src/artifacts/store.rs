@@ -18,9 +18,9 @@ use std::{
 use super::loader::ExecutableLoader;
 #[cfg(unix)]
 use crate::catalog::{DeploymentPin, DeploymentRecords};
-use isoplane_sandbox::wasm_sandbox::image::InstanceSource;
+use isoplane_sandbox::wasm_sandbox::image::ServingTemplate;
 
-pub(super) type Image = Arc<dyn InstanceSource>;
+pub(super) type Image = Arc<ServingTemplate>;
 pub(super) type ImageLease = TemplateLease<Image>;
 
 /// Read authority and preparation authority are distinct type parameters.

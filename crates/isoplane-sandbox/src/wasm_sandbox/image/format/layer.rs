@@ -104,9 +104,9 @@ impl WasmSandbox {
             ));
         }
         let base = match capture {
-            Capture::Over => Some(template.inner.prepared_hash.ok_or(PreparedError::Invalid(
-                "a base template must be loaded from a published baseline",
-            ))?),
+            Capture::Over => Some(template.inner.manifest.map(|m| m.module.0).ok_or(
+                PreparedError::Invalid("a base template must be loaded from a published baseline"),
+            )?),
             #[cfg(feature = "rust-guests")]
             Capture::Application => None,
             Capture::RuntimeBaseline => None,

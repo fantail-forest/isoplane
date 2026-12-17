@@ -128,7 +128,7 @@ mod tests {
         .expect("the clock fixture must assemble");
         let template = engine.load_template(&wasm).expect("the fixture must load");
         engine
-            .activate(&template, bindings)
+            .open_fixture(&template, bindings)
             .expect("the fixture must activate")
     }
 

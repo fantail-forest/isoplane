@@ -115,7 +115,7 @@ impl WasmSandbox {
         bindings: Bindings,
     ) -> Result<InstanceStore<Initializing>, CaptureError> {
         let guest = self
-            .activate_initialization(&template, Box::new(bindings.clone()))
+            .open_initializer(&template, Box::new(bindings.clone()))
             .map_err(CaptureError::State)?;
         let boundary = match &source {
             Source::Runtime if !template.has_initialize() || !guest.has_initialize_runtime() => {
@@ -255,7 +255,7 @@ impl WasmSandbox {
         }
         .map_err(|e| CaptureError::State(e.into()))?;
         let mut probe = self
-            .activate_initialization(&restored, Box::new(state.bindings.clone()))
+            .open_initializer(&restored, Box::new(state.bindings.clone()))
             .map_err(CaptureError::State)?;
         if probe.memory() != guest.memory() {
             return Err(CaptureError::RestoreMismatch("memory"));

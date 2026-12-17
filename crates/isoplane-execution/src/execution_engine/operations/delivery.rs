@@ -176,13 +176,13 @@ impl DeliveryTicket {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::execution_engine::instances::idle::IdleInstances;
+    use crate::execution_engine::instances::idle::FixturePool;
     use crate::fakes::{FakeActivator, FakeBehaviour};
     use isoplane_sandbox::wasm_sandbox::WasmSandbox;
 
     #[test]
     fn only_a_matching_live_permit_can_consume_the_selected_result() {
-        let pool = IdleInstances::new(Arc::new(FakeActivator::new(FakeBehaviour::done())), 2);
+        let pool = FixturePool::new(Arc::new(FakeActivator::new(FakeBehaviour::done())), 2);
         let activate = |id| Arc::new(crate::fakes::instance_ctx(id, Default::default()));
         let (first, _) = pool.acquire(activate).unwrap();
         let (peer, _) = pool.acquire(activate).unwrap();

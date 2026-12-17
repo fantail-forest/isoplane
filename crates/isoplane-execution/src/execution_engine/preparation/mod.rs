@@ -17,7 +17,7 @@ use isoplane_sandbox::wasm_sandbox::{
     api::CaptureError,
     image::{
         application::{ApplicationCapture, ApplicationPlan, NetworkAuthority},
-        InstanceSource,
+        ServingTemplate,
     },
 };
 use parking_lot::Mutex;
@@ -28,7 +28,7 @@ use std::{
 use tokio_util::sync::CancellationToken;
 
 pub type PreparationArtifacts =
-    dyn ArtifactManager<Arc<dyn InstanceSource>, ApplicationPlan, ApplicationCapture>;
+    dyn ArtifactManager<Arc<ServingTemplate>, ApplicationPlan, ApplicationCapture>;
 type Inputs = PreparationInputs<ApplicationPlan>;
 
 pub(super) enum Lookup {
@@ -51,10 +51,7 @@ fn verify(
     runtime: &RuntimeVersion,
     start: Instant,
 ) -> Result<PreparationReport, LifecycleError> {
-    lease.verify(revision, runtime).map_err(read_error)?;
-    if lease.image.module() != revision {
-        return Err(LifecycleError::Verification);
-    }
+    ServingTemplate::verify_for(&lease, revision, runtime).map_err(read_error)?;
     Ok(PreparationReport {
         template: lease.reference.clone(),
         elapsed: start.elapsed(),

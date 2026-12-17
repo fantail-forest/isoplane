@@ -335,7 +335,10 @@ impl ExecutionRecord {
             .downcast_ref::<crate::execution_engine::state::AcquisitionOperation>()
             .map(|operation| operation.0);
         state.acquisition_error_kind = error
-            .is::<isoplane_sandbox::wasm_sandbox::image::ReloadedTemplateDiffers>()
+            .chain()
+            .any(|source| {
+                source.is::<isoplane_sandbox::wasm_sandbox::image::ReloadedTemplateDiffers>()
+            })
             .then_some("reloaded_template_differs");
         if let Some(error) = error
             .chain()

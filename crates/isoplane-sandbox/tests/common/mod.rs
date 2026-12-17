@@ -20,7 +20,7 @@ pub fn test_engine() -> WasmSandbox {
 }
 
 pub fn activate(e: &WasmSandbox, t: &TemplateImage) -> UnsharedStore {
-    e.activate(t, Box::new(TestBindings::new(Recorder::default())))
+    e.open_fixture(t, Box::new(TestBindings::new(Recorder::default())))
         .expect("activation")
 }
 

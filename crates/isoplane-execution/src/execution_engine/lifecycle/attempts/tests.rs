@@ -18,7 +18,7 @@ use isoplane_sandbox::wasm_sandbox::{
     api::{CaptureError, ModuleInput},
     image::{
         application::{ApplicationBase, ApplicationBundle, ApplicationCapture, ApplicationPlan},
-        ActivationImage, InstanceSource,
+        ActivationImage, ServingTemplate,
     },
     SandboxProfile, WasmSandbox,
 };
@@ -108,12 +108,12 @@ struct Images {
 }
 
 #[async_trait::async_trait]
-impl ArtifactManager<Arc<dyn InstanceSource>, ApplicationPlan, ApplicationCapture> for Images {
+impl ArtifactManager<Arc<ServingTemplate>, ApplicationPlan, ApplicationCapture> for Images {
     async fn executable(
         &self,
         _: &Revision,
         _: &RuntimeVersion,
-    ) -> Result<Executable<Arc<dyn InstanceSource>, ApplicationPlan>, ArtifactError> {
+    ) -> Result<Executable<Arc<ServingTemplate>, ApplicationPlan>, ArtifactError> {
         if let Some(lease) = self.published.lock().clone() {
             return Ok(Executable::Ready(lease));
         }
@@ -144,13 +144,13 @@ impl ArtifactManager<Arc<dyn InstanceSource>, ApplicationPlan, ApplicationCaptur
         if self.fail_publish.load(Ordering::Acquire) {
             return Err(ArtifactError::Storage);
         }
-        let template = capture.payload.into_parts().1;
+        let (product, template) = capture.payload.into_parts();
         assert_eq!(template.memory_image_arc().to_dense()[32], 42);
         let reference = TemplateReference {
             revision: capture.revision.clone(),
             runtime: capture.runtime,
             settings: SettingsDigest(self.settings.epoch().0),
-            manifest_sha256: template.identity().0,
+            manifest_sha256: product.manifest_sha256(),
             scope: TemplateScope::Session,
         };
         let image = ActivationImage::new(
@@ -158,7 +158,7 @@ impl ArtifactManager<Arc<dyn InstanceSource>, ApplicationPlan, ApplicationCaptur
             template,
             capture.revision.clone(),
         );
-        *self.published.lock() = Some(Arc::new(TemplateLease {
+        *self.published.lock() = Some(Arc::new(ServingTemplate::prepared(TemplateLease {
             reference: reference.clone(),
             owner: "private".into(),
             policy: self.policy.clone(),
@@ -168,7 +168,7 @@ impl ArtifactManager<Arc<dyn InstanceSource>, ApplicationPlan, ApplicationCaptur
                 .unwrap(),
             tier: CodeTier::Fast,
             image: Arc::new(image),
-        }));
+        })?));
         if self.conflict.load(Ordering::Acquire) {
             return Err(ArtifactError::Conflict);
         }

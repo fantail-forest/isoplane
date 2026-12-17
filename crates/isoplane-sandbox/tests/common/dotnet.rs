@@ -91,7 +91,7 @@ impl Fixture {
         bindings.memory_limit_bytes = self.memory_limit_bytes;
         let instance = self
             .engine
-            .activate(&self.template, Box::new(bindings))
+            .open_fixture(&self.template, Box::new(bindings))
             .expect("the fixture must activate");
         (instance, recorder)
     }

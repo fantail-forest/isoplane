@@ -102,7 +102,9 @@ impl InstanceStore {
             "debug session closed"
         );
         let bindings = DebugBindings(bindings, module.stopped.clone());
-        let instance = module.engine.activate(&module.code, Box::new(bindings))?;
+        let instance = module
+            .engine
+            .open_private(&module.code, Box::new(bindings))?;
         Ok(Box::new(DebugStore {
             instance,
             dispatch: DebugDispatch::Fresh,
@@ -282,9 +284,11 @@ impl StoreBackend for DebugStore {
             _ => report,
         }
     }
+    #[cfg(any(test, feature = "test-util"))]
     fn gc_hint(&mut self, _: u8) -> SliceReport {
         unsupported("local debugger maintenance execution is unsupported")
     }
+    #[cfg(any(test, feature = "test-util"))]
     fn is_parked(&self) -> bool {
         self.instance.is_parked()
     }
@@ -297,12 +301,14 @@ impl StoreBackend for DebugStore {
     fn memory_len(&self) -> usize {
         self.instance.memory_len()
     }
+    #[cfg(any(test, feature = "test-util"))]
     fn storage_failed(&self) -> bool {
         self.instance.storage_failed()
     }
     fn capture_mutable_state(&mut self) -> anyhow::Result<CapturedState> {
         anyhow::bail!("local debugger instances cannot be captured")
     }
+    #[cfg(any(test, feature = "test-util"))]
     fn restore_mutable_state(&mut self, _: &CapturedState) -> anyhow::Result<()> {
         anyhow::bail!("local debugger instances cannot be restored")
     }

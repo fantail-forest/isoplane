@@ -24,7 +24,7 @@ impl WasmSandbox {
     /// Map a captured application before dispatch admission, without host resources.
     /// Returns `None` without Linux pooling or a captured template image.
     /// The retained activation consumes one slot from the engine's capacity.
-    pub fn map_activation(
+    pub(in crate::wasm_sandbox) fn reserve_mapping(
         &self,
         template: &TemplateImage,
         memory_limit_bytes: isoplane_contracts::config::GuestMemoryBytes,
@@ -72,6 +72,7 @@ fn supported(template: &TemplateImage) -> bool {
     }
 }
 
+#[cfg(any(test, feature = "test-util"))]
 pub(crate) fn evict(instance: UnsharedStore) -> Option<Box<dyn ReservedMapping>> {
     #[cfg(target_os = "linux")]
     let mut instance = instance;
@@ -133,10 +134,9 @@ impl ReservedMapping for Mapped {
         bindings: Box<dyn PlatformServices>,
     ) -> Result<Box<dyn StoreBackend + Send>> {
         let instance = &mut self.0;
-        ensure!(
-            !instance.template.storage_failed(),
-            "retained template storage failed"
-        );
+        if instance.template.storage_failed() {
+            return Err(crate::wasm_sandbox::BackingFault.into());
+        }
         let mut bindings = Bindings::Runtime(bindings);
         bindings.restore_prepared_resources(&instance.template.prepared_resources)?;
         let live = &mut instance.live;
@@ -162,5 +162,16 @@ impl ReservedMapping for Mapped {
         instance.last = None;
         instance.last_violation = None;
         Ok(Box::new(self.0))
+    }
+}
+
+#[cfg(any(test, feature = "test-util"))]
+impl WasmSandbox {
+    pub fn map_activation(
+        &self,
+        template: &TemplateImage,
+        limit: isoplane_contracts::config::GuestMemoryBytes,
+    ) -> Result<Option<Box<dyn ReservedMapping>>> {
+        self.reserve_mapping(template, limit)
     }
 }

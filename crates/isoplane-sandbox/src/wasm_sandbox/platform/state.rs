@@ -1,13 +1,15 @@
+use crate::wasm_sandbox::api::ExecutableLease;
 use crate::wasm_sandbox::{
     resources::{GuestResourceLimits, GuestResourceTable, ResourceCount, ResourceLimits},
     streams::{handles::ReplyHandles, RequestStreams},
 };
+use isoplane_contracts::lifecycle::TemplateReference;
 use isoplane_contracts::{
     config::Limits,
     guest::status::TrapCode,
     identity::{HostGrant, InstanceId, Revision},
 };
-use isoplane_contracts::{identity::SettingsError, lifecycle::TemplateReference};
+use isoplane_providers::application_secret_source::SettingsError;
 use parking_lot::Mutex;
 use std::sync::{
     atomic::{AtomicU32, AtomicU64, Ordering},
@@ -52,6 +54,7 @@ impl DispatchScope {
 /// Capabilities, request handles and trap state stay with one instance across
 /// parking and restore. The platform reads the revision's frozen settings.
 pub struct InstancePlatform {
+    executable: std::sync::Weak<ExecutableLease>,
     pub instance: InstanceId,
     pub module: Revision,
     pub tenant: String,
@@ -70,9 +73,36 @@ pub struct InstancePlatform {
 }
 
 impl InstancePlatform {
+    /// Freeze the complete host policy from one lease. An attempted restore
+    /// with resources from another publication must fail before binding.
+    pub fn for_lease(
+        instance: InstanceId,
+        limits: GuestResourceLimits,
+        lease: &Arc<ExecutableLease>,
+    ) -> Result<Self, SettingsError> {
+        let mut platform = Self::activate(
+            instance,
+            ApplicationPolicy {
+                module: lease.image.revision().clone(),
+                tenant: lease.owner.clone(),
+                limits: lease.policy.effective_limits(),
+                allowlist: lease.policy.bindings.fetch_allowlist.clone(),
+            },
+            limits,
+            lease.grant.clone(),
+            &lease.reference,
+        )?;
+        platform.executable = Arc::downgrade(lease);
+        Ok(platform)
+    }
+
+    pub(in crate::wasm_sandbox) fn belongs_to(&self, lease: &Arc<ExecutableLease>) -> bool {
+        std::ptr::eq(self.executable.as_ptr(), Arc::as_ptr(lease))
+    }
+
     /// Verify the application and the grant against one admitted reference
     /// before allocating resources. No storage capability enters the PAL.
-    pub fn activate(
+    fn activate(
         instance: InstanceId,
         policy: ApplicationPolicy,
         limits: GuestResourceLimits,
@@ -114,6 +144,7 @@ impl InstancePlatform {
         grant: HostGrant,
     ) -> Self {
         Self {
+            executable: std::sync::Weak::new(),
             instance,
             module: tenancy.module,
             tenant: tenancy.tenant,

@@ -16,7 +16,6 @@ use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord};
 use isoplane_contracts::guest::status::{PollStatus, TrapCode};
 use isoplane_sandbox::wasm_sandbox::{Completion, SliceBudget, SliceReport};
 
-use isoplane_sandbox::wasm_sandbox::platform::ApplicationPolicy;
 use isoplane_sandbox::wasm_sandbox::store::{EntryError, SliceEntry, SlicePermit};
 use isoplane_sandbox::wasm_sandbox::WasmSandbox;
 
@@ -25,7 +24,9 @@ use accounting::{statistics::ExecutionMetrics, ApplicationUsage};
 use completion::disposition::{decide, evict, warm, DispatchEnd};
 use instances::idle::{Allocation, IdleInstances};
 use instances::resident::{LifecycleTier, ResidentInstance, TransitionError};
+#[cfg(any(test, feature = "test-util"))]
 use isoplane_sandbox::wasm_sandbox::image::InstanceSource;
+use isoplane_sandbox::wasm_sandbox::image::ServingTemplate;
 use operations::PendingOperations;
 pub use route_breaker::RouteBreakerConfig;
 use route_breaker::{RouteBreaker, RouteKeyId};

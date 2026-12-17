@@ -16,6 +16,7 @@ pub use instance::InstanceExecution;
 pub use runtime::{ExecutionServices, OperationRuntime, ReadySignal};
 
 /// Serving import adapter specialized for execution's invocation scopes.
+#[cfg(any(test, feature = "test-util"))]
 pub type LivePlatform =
     isoplane_sandbox::wasm_sandbox::platform::PlatformAbstractionLayer<InstanceExecution>;
 

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 /// The unit hibernation diffs in.
-pub const PAGE: usize = isoplane_contracts::guest::PAGE_SIZE;
+pub const IMAGE_PAGE_BYTES: usize = isoplane_contracts::guest::PAGE_SIZE;
 const COALESCE_GAP: usize = 32;
 const MAGIC: &[u8; 8] = b"ISOPSPR1";
 const HEADER_BYTES: usize = 32;
@@ -87,8 +87,8 @@ impl MemoryLayer {
             if start < end
                 || next <= start
                 || next > dense.len()
-                || start % PAGE != 0
-                || next % PAGE != 0
+                || start % IMAGE_PAGE_BYTES != 0
+                || next % IMAGE_PAGE_BYTES != 0
             {
                 return Err("invalid selected layer range");
             }
@@ -118,9 +118,9 @@ impl MemoryLayer {
             return Err("an overlay's base must be a complete layer");
         }
         let mut differing: Vec<std::ops::Range<usize>> = Vec::new();
-        for page in 0..dense.len().div_ceil(PAGE) {
-            let start = page * PAGE;
-            let end = (start + PAGE).min(dense.len());
+        for page in 0..dense.len().div_ceil(IMAGE_PAGE_BYTES) {
+            let start = page * IMAGE_PAGE_BYTES;
+            let end = (start + IMAGE_PAGE_BYTES).min(dense.len());
             if end <= base.len() && base.page_eq(page, &dense[start..end]) {
                 continue;
             }
@@ -327,7 +327,7 @@ impl MemoryLayer {
                 || len > max_memory_bytes
                 || len % 65536 != 0
                 || hot_bytes > len
-                || hot_bytes % PAGE != 0
+                || hot_bytes % IMAGE_PAGE_BYTES != 0
                 || payload_offset.checked_add(len) != Some(bytes.len())
                 || bytes
                     .get(index_end..payload_offset)
@@ -344,10 +344,10 @@ impl MemoryLayer {
                 let start = number(bytes, position + 8)?;
                 let size = number(bytes, position + 16)?;
                 if off != logical_end
-                    || off % PAGE != 0
-                    || start % PAGE != 0
+                    || off % IMAGE_PAGE_BYTES != 0
+                    || start % IMAGE_PAGE_BYTES != 0
                     || size == 0
-                    || size % PAGE != 0
+                    || size % IMAGE_PAGE_BYTES != 0
                 {
                     return Err("invalid packed layer extent alignment or coverage");
                 }
@@ -462,7 +462,7 @@ impl MemoryLayer {
             || len > max_memory_bytes
             || len % 65536 != 0
             || hot_bytes > payload_bytes
-            || hot_bytes % PAGE != 0
+            || hot_bytes % IMAGE_PAGE_BYTES != 0
             || bytes
                 .get(index_end..payload_offset)
                 .is_none_or(|header| header.iter().any(|b| *b != 0))
@@ -478,10 +478,10 @@ impl MemoryLayer {
             let start = number(bytes, position + 8)?;
             let size = number(bytes, position + 16)?;
             if off < logical_end
-                || off % PAGE != 0
-                || start % PAGE != 0
+                || off % IMAGE_PAGE_BYTES != 0
+                || start % IMAGE_PAGE_BYTES != 0
                 || size == 0
-                || size % PAGE != 0
+                || size % IMAGE_PAGE_BYTES != 0
                 || (off > logical_end && off > base.len())
             {
                 return Err("invalid overlay extent alignment, order or gap");
@@ -551,7 +551,7 @@ impl MemoryLayer {
 
     /// Compares a live page with the baseline, treating grown memory as zero.
     pub fn page_eq(&self, page: usize, live: &[u8]) -> bool {
-        let Some(off) = page.checked_mul(PAGE) else {
+        let Some(off) = page.checked_mul(IMAGE_PAGE_BYTES) else {
             return false;
         };
         if let Some(base) = &self.base {
@@ -925,9 +925,9 @@ mod tests {
             dense,
             "to_dense must reproduce the input exactly"
         );
-        for p in 0..dense.len().div_ceil(PAGE) {
-            let lo = p * PAGE;
-            let hi = (lo + PAGE).min(dense.len());
+        for p in 0..dense.len().div_ceil(IMAGE_PAGE_BYTES) {
+            let lo = p * IMAGE_PAGE_BYTES;
+            let hi = (lo + IMAGE_PAGE_BYTES).min(dense.len());
             assert!(
                 img.page_eq(p, &dense[lo..hi]),
                 "page {p} of the image must compare equal to itself"
@@ -989,9 +989,9 @@ mod tests {
 
     #[test]
     fn equality_is_logical() {
-        let mut a = vec![0u8; 3 * PAGE];
+        let mut a = vec![0u8; 3 * IMAGE_PAGE_BYTES];
         a[5] = 1;
-        a[PAGE + 9] = 2;
+        a[IMAGE_PAGE_BYTES + 9] = 2;
         let b = a.clone();
         assert_eq!(
             MemoryLayer::from_dense(&a),
@@ -999,14 +999,14 @@ mod tests {
             "the same memory produces equal images"
         );
         let mut c = a.clone();
-        c[PAGE + 9] = 3;
+        c[IMAGE_PAGE_BYTES + 9] = 3;
         assert_ne!(
             MemoryLayer::from_dense(&a),
             MemoryLayer::from_dense(&c),
             "a one-byte difference is a different image"
         );
         let mut d = a.clone();
-        d.extend_from_slice(&[0u8; PAGE]);
+        d.extend_from_slice(&[0u8; IMAGE_PAGE_BYTES]);
         assert_ne!(
             MemoryLayer::from_dense(&a),
             MemoryLayer::from_dense(&d),
@@ -1072,14 +1072,14 @@ mod tests {
 
     #[test]
     fn page_eq_detects_every_single_byte_change() {
-        let mut d = vec![0u8; 3 * PAGE];
+        let mut d = vec![0u8; 3 * IMAGE_PAGE_BYTES];
         d[0] = 1;
-        d[PAGE + 100] = 2;
-        d[2 * PAGE + PAGE - 1] = 3;
+        d[IMAGE_PAGE_BYTES + 100] = 2;
+        d[2 * IMAGE_PAGE_BYTES + IMAGE_PAGE_BYTES - 1] = 3;
         let img = MemoryLayer::from_dense(&d);
         for p in 0..3 {
-            for probe in [0usize, 1, 100, 4000, PAGE - 1] {
-                let mut live = d[p * PAGE..(p + 1) * PAGE].to_vec();
+            for probe in [0usize, 1, 100, 4000, IMAGE_PAGE_BYTES - 1] {
+                let mut live = d[p * IMAGE_PAGE_BYTES..(p + 1) * IMAGE_PAGE_BYTES].to_vec();
                 live[probe] = live[probe].wrapping_add(1);
                 assert!(
                     !img.page_eq(p, &live),
@@ -1091,12 +1091,12 @@ mod tests {
 
     #[test]
     fn pages_beyond_the_image_compare_against_zero() {
-        let img = MemoryLayer::from_dense(&[1u8; PAGE]);
+        let img = MemoryLayer::from_dense(&[1u8; IMAGE_PAGE_BYTES]);
         assert!(
-            img.page_eq(1, &[0u8; PAGE]),
+            img.page_eq(1, &[0u8; IMAGE_PAGE_BYTES]),
             "grown memory that was never written is clean"
         );
-        let mut live = [0u8; PAGE];
+        let mut live = [0u8; IMAGE_PAGE_BYTES];
         live[7] = 1;
         assert!(
             !img.page_eq(1, &live),
@@ -1106,12 +1106,12 @@ mod tests {
 
     #[test]
     fn a_partial_final_page_is_handled() {
-        let mut d = vec![0u8; PAGE + 17];
-        d[PAGE + 3] = 9;
+        let mut d = vec![0u8; IMAGE_PAGE_BYTES + 17];
+        d[IMAGE_PAGE_BYTES + 3] = 9;
         roundtrip(&d);
         let img = MemoryLayer::from_dense(&d);
         assert!(
-            img.page_eq(1, &d[PAGE..]),
+            img.page_eq(1, &d[IMAGE_PAGE_BYTES..]),
             "the partial page compares equal to itself"
         );
         assert!(

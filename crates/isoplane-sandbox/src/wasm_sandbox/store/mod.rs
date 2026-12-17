@@ -1,4 +1,5 @@
 //! Store exclusivity. No scheduler operation can borrow the guest's memory.
+mod activation;
 pub(crate) mod context;
 mod population;
 mod private;
@@ -15,8 +16,12 @@ use parking_lot::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::Arc;
 
+pub use private::Completion;
 pub(crate) use private::LiveState;
-pub use private::{Completion, StoreBackend, UnsharedStore};
+#[cfg(any(test, feature = "test-util"))]
+pub use private::{StoreBackend, UnsharedStore};
+#[cfg(not(any(test, feature = "test-util")))]
+pub(in crate::wasm_sandbox) use private::{StoreBackend, UnsharedStore};
 
 /// The byte encoding for `state_hint`; private so the order never becomes
 /// contract surface.
@@ -47,13 +52,7 @@ pub enum EntryError {
     NotResident(LifecycleTier),
 }
 
-/// The resources captured by this store's platform calls. A trap can be
-/// latched in an import even when the guest returns a successful status.
-pub trait StoreResources: Send + Sync + 'static {
-    fn has_trap(&self) -> bool;
-    /// Revoke handles and pending operations. Never enter the guest here.
-    fn release(&self);
-}
+pub(in crate::wasm_sandbox) use activation::StoreResources;
 
 /// Borrow the backing together with the guest. Revocation can precede
 /// the return of an outstanding permit, but cannot return memory or its
@@ -92,7 +91,7 @@ pub struct Serving {
 
 impl InstanceStore {
     /// Consume a restored guest and bind its revocation scope once.
-    pub fn bind(
+    fn bind(
         instance: InstanceId,
         guest: Box<dyn StoreBackend + Send>,
         resources: Arc<dyn StoreResources>,

@@ -1,12 +1,12 @@
 //! Immutable provider values shared by registration and preparation.
 use super::*;
 use isoplane_contracts::lifecycle::LifecycleError;
-use isoplane_providers::artifact_manager::{ArtifactError, ArtifactManager, TemplateLease};
+use isoplane_providers::artifact_manager::{ArtifactError, ArtifactManager};
 
 /// Verified executable backing, authorization and immutable policy.
-pub type ServingImage = TemplateLease<Arc<dyn InstanceSource>>;
+pub type ServingImage = isoplane_sandbox::wasm_sandbox::api::ExecutableLease;
 /// A read-only provider cannot supply private inputs or accept captures.
-pub type ServingArtifacts = dyn ArtifactManager<Arc<dyn InstanceSource>>;
+pub type ServingArtifacts = dyn ArtifactManager<Arc<ServingTemplate>>;
 
 pub(in crate::execution_engine) fn read_error(error: ArtifactError) -> LifecycleError {
     match error {

@@ -1,30 +1,27 @@
 //! Read-only access to a pinned installation. Candidate verification,
 //! restart and a retry after a storage fault use the same decoder.
 use crate::artifacts::{
-    baseline::read_error,
-    receipt::StoredBase,
-    store::{Image, ImageLease},
-    DeploymentReceipt,
+    baseline::read_error, receipt::StoredBase, store::ImageLease, DeploymentReceipt,
 };
 use crate::{
     catalog::{DeploymentPin, LocalApplicationCatalog, RevisionMetadata},
     protected,
     settings::LocalSecretStore,
 };
-use isoplane_contracts::identity::CodeTier;
-use isoplane_sandbox::wasm_sandbox::image::format::NativeLoad;
-use isoplane_sandbox::wasm_sandbox::{image::ActivationImage, TemplateImage, WasmSandbox};
+use isoplane_contracts::identity::{CodeTier, HostGrant};
+use isoplane_providers::{
+    application_metadata_source::Descriptor,
+    artifact_manager::{ArtifactError, TemplateLease},
+};
+use isoplane_sandbox::wasm_sandbox::{
+    image::{format::NativeLoad, ActivationImage, ServingTemplate},
+    TemplateImage, WasmSandbox,
+};
 use parking_lot::Mutex;
 use std::{
     collections::HashMap,
     path::Path,
     sync::{Arc, Weak},
-};
-use {
-    isoplane_contracts::identity::HostGrant,
-    isoplane_providers::{
-        application_metadata_source::Descriptor, artifact_manager::ArtifactError,
-    },
 };
 
 pub(in crate::artifacts) struct ExecutableLoader {
@@ -134,11 +131,11 @@ impl ExecutableLoader {
                     Ok(restored)
                 }),
             );
-            Ok::<Image, ArtifactError>(Arc::new(image))
+            Ok::<_, ArtifactError>(Arc::new(image))
         })
         .await
         .map_err(|_| ArtifactError::Unavailable)??;
-        Ok(ImageLease {
+        ServingTemplate::prepared(TemplateLease {
             reference,
             owner: descriptor.owner,
             policy: descriptor.policy,

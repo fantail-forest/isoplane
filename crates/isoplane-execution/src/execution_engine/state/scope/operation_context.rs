@@ -58,6 +58,11 @@ impl ExecutionControl for InstanceExecution {
             });
         self.begin_guest_slice(now);
     }
+    fn release(&self) {
+        self.background.retire();
+        self.release_native_resources();
+        self.release_futures();
+    }
     fn returned(&self) {
         if let Some(cancel) = self.take_undelivered_cancellation() {
             if let Some(rt) = &self.rt {

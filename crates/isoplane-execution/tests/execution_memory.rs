@@ -157,7 +157,7 @@ fn a_template_larger_than_the_application_budget_is_refused_at_activation() {
         ));
         assert!(
             engine
-                .activate(
+                .open_fixture(
                     &template,
                     Box::new(
                         isoplane_execution::execution_engine::testing::LivePlatform::new(context)

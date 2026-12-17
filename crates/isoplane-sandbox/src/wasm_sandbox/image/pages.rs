@@ -2,7 +2,9 @@ use std::io;
 use std::ops::Range;
 
 const PRESENT: u64 = 1 << 63;
+#[cfg(any(test, feature = "test-util"))]
 const SWAPPED: u64 = 1 << 62;
+#[cfg(any(test, feature = "test-util"))]
 const FILE_OR_SHARED: u64 = 1 << 61;
 
 /// Resident pages of any kind.
@@ -13,6 +15,7 @@ pub(crate) fn present(entry: u64) -> bool {
 /// Pages this process holds a private copy of, resident or swapped. In a
 /// private file mapping these are exactly the pages written since mapping;
 /// every other page still reads from the file.
+#[cfg(any(test, feature = "test-util"))]
 pub(crate) fn private_copy(entry: u64) -> bool {
     entry & SWAPPED != 0 || (entry & PRESENT != 0 && entry & FILE_OR_SHARED == 0)
 }

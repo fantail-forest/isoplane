@@ -645,7 +645,7 @@ impl SliceScheduler {
 mod queue_tests {
     use super::*;
 
-    use crate::execution_engine::instances::idle::IdleInstances;
+    use crate::execution_engine::instances::idle::FixturePool;
 
     use std::time::{Duration, Instant};
 
@@ -722,7 +722,7 @@ mod queue_tests {
 
     /// One slot is enough for any number of wakes; the queue only moves it.
     fn a_slot() -> Arc<ResidentInstance> {
-        let pool = IdleInstances::new(
+        let pool = FixturePool::new(
             Arc::new(crate::fakes::FakeActivator::new(
                 crate::fakes::FakeBehaviour::done(),
             )),

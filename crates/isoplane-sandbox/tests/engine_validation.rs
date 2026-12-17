@@ -65,7 +65,7 @@ fn a_module_missing_a_required_export_cannot_activate() {
         .load_template(&wat::parse_str(src).expect("wat"))
         .expect("the module compiles");
     let err = e
-        .activate(&t, Box::new(TestBindings::new(Recorder::default())))
+        .open_fixture(&t, Box::new(TestBindings::new(Recorder::default())))
         .err()
         .expect("a module without isoplane_wake is not deployable");
     assert!(

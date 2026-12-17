@@ -52,7 +52,7 @@ fn template(engine: &WasmSandbox, directory: &Path) -> TemplateImage {
     )
     .unwrap();
     let source = engine.load_layer_source(&wasm).unwrap();
-    let mut initializer = engine.activate(&source, Box::new(NoImports)).unwrap();
+    let mut initializer = engine.open_fixture(&source, Box::new(NoImports)).unwrap();
     assert_eq!(
         initializer
             .run_initialize(SliceBudget::default())
@@ -88,7 +88,7 @@ fn a_disk_delta_restores_the_final_grown_page_and_globals_into_retained_and_fres
     .unwrap();
     let directory = tempfile::tempdir().unwrap();
     let template = template(&engine, directory.path());
-    let mut instance = Box::new(engine.activate(&template, Box::new(NoImports)).unwrap());
+    let mut instance = Box::new(engine.open_fixture(&template, Box::new(NoImports)).unwrap());
     let request = DispatchRecord {
         dispatch_id: 1,
         kind: DispatchKind::Background,
@@ -128,7 +128,7 @@ fn a_disk_delta_restores_the_final_grown_page_and_globals_into_retained_and_fres
         .expect("a parked Linux pooled layer retains its mappings");
     let mut retained = dormant.activate(Box::new(NoImports)).unwrap();
     assert_eq!(retained.memory().as_ptr(), address);
-    let mut fresh = engine.activate(&template, Box::new(NoImports)).unwrap();
+    let mut fresh = engine.open_fixture(&template, Box::new(NoImports)).unwrap();
     for target in [
         retained.as_mut(),
         &mut fresh as &mut (dyn StoreBackend + Send),

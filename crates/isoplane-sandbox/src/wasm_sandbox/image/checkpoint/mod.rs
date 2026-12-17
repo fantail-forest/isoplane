@@ -7,7 +7,7 @@ pub mod backing;
 pub mod codec;
 
 /// The page unit shared with the guest/host contract.
-pub use isoplane_contracts::guest::PAGE_SIZE as PAGE;
+pub use isoplane_contracts::guest::PAGE_SIZE as IMAGE_PAGE_BYTES;
 
 /// The module and ABI revision a saved local snapshot belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

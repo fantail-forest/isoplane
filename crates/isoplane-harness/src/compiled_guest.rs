@@ -176,12 +176,12 @@ mod tests {
         .expect("the isolated-memory fixture must parse");
         let (first_engine, first) = engine_serving(&module, GuestFileSystem::default());
         let mut first_instance = first_engine
-            .activate(&first, Box::new(NoImports))
+            .open_fixture(&first, Box::new(NoImports))
             .expect("the first compiled guest must activate");
         first_instance.memory()[..8].copy_from_slice(b"modified");
         let (second_engine, second) = engine_serving(&module, GuestFileSystem::default());
         let mut second_instance = second_engine
-            .activate(&second, Box::new(NoImports))
+            .open_fixture(&second, Box::new(NoImports))
             .expect("a cached guest must activate in another engine");
         assert_eq!(
             &second_instance.memory()[..8],

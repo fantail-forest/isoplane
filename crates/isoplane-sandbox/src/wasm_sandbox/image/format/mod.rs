@@ -116,8 +116,14 @@ impl PreparedTemplate {
     /// Digest of the exact manifest that publication will write. All
     /// native and captured payload lengths and digests are covered.
     pub fn manifest_sha256(&self) -> Result<[u8; 32]> {
+        self.data.manifest.sha256()
+    }
+}
+
+impl Manifest {
+    fn sha256(&self) -> Result<[u8; 32]> {
         use sha2::Digest;
-        Ok(sha2::Sha256::digest(postcard::to_allocvec(&self.data.manifest)?).into())
+        Ok(sha2::Sha256::digest(postcard::to_allocvec(self)?).into())
     }
 }
 
@@ -356,11 +362,7 @@ impl WasmSandbox {
                 self.inner.natives.insert(native_hash, module)
             }
         };
-        let mut template = self.finish_prepared(native, manifest, state, image)?;
-        std::sync::Arc::get_mut(&mut template.inner)
-            .ok_or(PreparedError::Invalid("new template is already shared"))?
-            .prepared_hash = Some(manifest.module_hash);
-        Ok(template)
+        self.finish_prepared(native, manifest, state, image)
     }
 
     /// Checks a published manifest and returns its content digest for local selection.
@@ -538,7 +540,6 @@ impl WasmSandbox {
         base: Option<&TemplateImage>,
         native: NativeLoad,
     ) -> Result<TemplateImage> {
-        let module_hash = manifest.module_hash;
         let base = matching_base(&manifest, base)?;
         let native_hash = manifest.files[0].hash;
         let held = match base {
@@ -628,7 +629,6 @@ impl WasmSandbox {
             let inner = std::sync::Arc::get_mut(&mut template.inner)
                 .ok_or(PreparedError::Invalid("new template is already shared"))?;
             inner.activation_prefetch = Some(std::sync::Arc::new(activation_prefetch));
-            inner.prepared_hash = Some(module_hash);
             template
         };
         Ok(template)
@@ -689,7 +689,9 @@ fn matching_base<'a>(
 ) -> Result<Option<&'a TemplateImage>> {
     match (manifest.base, base) {
         (None, None) => Ok(None),
-        (Some(expected), Some(base)) if base.inner.prepared_hash == Some(expected) => {
+        (Some(expected), Some(base))
+            if base.inner.manifest.is_some_and(|m| m.module.0 == expected) =>
+        {
             if manifest.files[0].bytes != 0 {
                 return Err(PreparedError::Invalid(
                     "a layer over a base carries no native code",

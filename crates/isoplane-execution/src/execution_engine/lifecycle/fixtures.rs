@@ -68,22 +68,24 @@ impl ExecutionEngine {
         grant: HostGrant,
     ) -> Arc<ServingImage> {
         use isoplane_contracts::lifecycle::{SettingsDigest, TemplateReference, TemplateScope};
-        Arc::new(ServingImage {
-            reference: TemplateReference {
-                revision: image.module().clone(),
-                runtime: isoplane_contracts::identity::RuntimeVersion::SharedRuntime {
-                    sdk_version: "fixture".into(),
+        Arc::new(ServingTemplate::fixture(
+            isoplane_providers::artifact_manager::TemplateLease {
+                reference: TemplateReference {
+                    revision: image.module().clone(),
+                    runtime: isoplane_contracts::identity::RuntimeVersion::SharedRuntime {
+                        sdk_version: "fixture".into(),
+                    },
+                    manifest_sha256: [0; 32],
+                    settings: SettingsDigest(grant.epoch().0),
+                    scope: TemplateScope::Session,
                 },
-                manifest_sha256: [0; 32],
-                settings: SettingsDigest(grant.epoch().0),
-                scope: TemplateScope::Session,
+                owner: tenant.to_owned(),
+                image,
+                grant,
+                policy,
+                tier: CodeTier::Fast,
             },
-            owner: tenant.to_owned(),
-            image,
-            grant,
-            policy,
-            tier: CodeTier::Fast,
-        })
+        ))
     }
 
     #[cfg(any(test, feature = "test-util"))]
@@ -138,7 +140,7 @@ impl Registration {
             accounting: accounting::GenerationAccounting::new(
                 authority.id(),
                 &lease.owner,
-                lease.image.module(),
+                lease.image.revision(),
                 Default::default(),
                 Arc::new(ExecutionMetrics::new()),
             ),

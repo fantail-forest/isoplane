@@ -86,7 +86,7 @@ fn templates(engine: &WasmSandbox, count: usize, storage: &Path) -> Result<Vec<G
       (func (export "isoplane_wake") (param i64 i32 i32) (result i64) (i64.const 0)))"#,
     )?;
     let source = engine.load_layer_source(&wasm)?;
-    let mut initial = engine.activate(&source, bindings(count))?;
+    let mut initial = engine.open_fixture(&source, bindings(count))?;
     ensure!(
         initial
             .run_initialize_runtime(initialization_budget())
@@ -100,7 +100,7 @@ fn templates(engine: &WasmSandbox, count: usize, storage: &Path) -> Result<Vec<G
     let base = engine.load_prepared_product_in(&product, storage)?;
     let mut guests = Vec::with_capacity(count);
     for id in 1..=count {
-        let mut instance = engine.activate(&base, bindings(id))?;
+        let mut instance = engine.open_fixture(&base, bindings(id))?;
         ensure!(
             instance.run_initialize(initialization_budget()).completion == Completion::Done,
             "app initialization failed"
@@ -146,7 +146,7 @@ fn run(
                     let start = Instant::now();
                     let mut instance: Box<dyn StoreBackend + Send> = match guest.mapped.take() {
                         Some(mapped) => mapped.activate(bindings(guest.id))?,
-                        None => Box::new(engine.activate(&guest.template, bindings(guest.id))?),
+                        None => Box::new(engine.open_fixture(&guest.template, bindings(guest.id))?),
                     };
                     let activation_ms = start.elapsed().as_secs_f64()*1000.;
                     ensure!(u64::from_le_bytes(instance.memory()[..8].try_into()?) == guest.id as u64, "unique overlay identity lost");

@@ -20,13 +20,15 @@ use isoplane_contracts::{
 use isoplane_providers::{
     application_metadata_source::{ApplicationMetadataSource, Descriptor},
     application_secret_source::SettingsSnapshot,
-    artifact_manager::{ArtifactError, ArtifactManager, Capture, Executable, PreparationInputs},
+    artifact_manager::{
+        ArtifactError, ArtifactManager, Capture, Executable, PreparationInputs, TemplateLease,
+    },
 };
 use isoplane_sandbox::wasm_sandbox::{
     image::{
         application::{ApplicationCapture, ApplicationPlan},
         format::PreparedTemplate,
-        ActivationImage,
+        ActivationImage, ServingTemplate,
     },
     TemplateImage,
 };
@@ -210,14 +212,14 @@ impl BoundInputs {
             reference.revision.clone(),
         ));
         Ok(Publication {
-            lease: Arc::new(ImageLease {
+            lease: Arc::new(ServingTemplate::prepared(TemplateLease {
                 reference,
                 owner: descriptor.owner,
                 policy: descriptor.policy,
                 grant,
                 tier: CodeTier::Fast,
                 image,
-            }),
+            })?),
             #[cfg(unix)]
             pin: None,
         })

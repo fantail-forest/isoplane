@@ -199,7 +199,7 @@ async fn private_staging_does_not_compile_and_an_offline_receipt_loads_after_res
     ));
     let image = reader.load(pin).await.unwrap();
     assert_eq!(image.reference, report.template);
-    assert_eq!(image.image.module(), &revision);
+    assert_eq!(image.image.revision(), &revision);
     assert!(matches!(
         reader.executable(&revision, &runtime).await,
         Ok(Executable::Ready(_))

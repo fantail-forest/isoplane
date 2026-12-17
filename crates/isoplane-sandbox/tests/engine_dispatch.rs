@@ -35,7 +35,7 @@ fn the_coarse_clock_does_not_advance_within_a_dispatch_slice() {
     let t = e.load_template(&wasm).expect("template");
     let rec = Recorder::default();
     let mut i = e
-        .activate(&t, Box::new(TestBindings::new(rec.clone())))
+        .open_fixture(&t, Box::new(TestBindings::new(rec.clone())))
         .expect("activation");
 
     i.dispatch(&http_dispatch(1), SliceBudget::default());
@@ -88,7 +88,7 @@ fn a_future_returning_import_resamples_the_binding_clock() {
     let t = e.load_template(&wasm).expect("template");
     let rec = Recorder::default();
     let mut i = e
-        .activate(&t, Box::new(TestBindings::new(rec.clone())))
+        .open_fixture(&t, Box::new(TestBindings::new(rec.clone())))
         .expect("activation");
     i.dispatch(&http_dispatch(1), SliceBudget::default());
 
@@ -142,7 +142,7 @@ fn bindings_receive_guest_input_and_return_output_to_guest_memory() {
     let t = e.load_template(&wasm).expect("template");
     let rec = Recorder::default();
     let mut i = e
-        .activate(&t, Box::new(TestBindings::new(rec.clone())))
+        .open_fixture(&t, Box::new(TestBindings::new(rec.clone())))
         .expect("activation");
     let out = i.dispatch(&http_dispatch(1), SliceBudget::default());
     assert_eq!(
@@ -221,7 +221,7 @@ fn assert_entropy_failure(reported_bytes: Option<i64>) {
     b.allow_fill = reported_bytes.is_some();
     b.full_length = reported_bytes;
     let mut i = e
-        .activate(&t, Box::new(b))
+        .open_fixture(&t, Box::new(b))
         .expect("the entropy fixture must activate");
     let outcome = i.dispatch(&http_dispatch(1), SliceBudget::default());
     assert_eq!(
@@ -288,7 +288,7 @@ fn response_writes_can_use_an_instance_budget_larger_than_the_general_import_lim
     let template = engine.load_template(&wasm).unwrap();
     let rec = Recorder::default();
     let mut instance = engine
-        .activate(&template, Box::new(TestBindings::new(rec.clone())))
+        .open_fixture(&template, Box::new(TestBindings::new(rec.clone())))
         .unwrap();
     instance.memory()[..encoded.len()].copy_from_slice(&encoded);
     let result = instance.dispatch(&http_dispatch(1), SliceBudget::default());

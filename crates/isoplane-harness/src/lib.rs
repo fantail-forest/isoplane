@@ -528,7 +528,7 @@ impl ReturnedGuest {
                 .spawn(|| {
                     let mut instance = self
                         .engine
-                        .activate(&self.template, LivePlatform::boxed(self.context.clone()))
+                        .open_fixture(&self.template, LivePlatform::boxed(self.context.clone()))
                         .expect("the guest must activate on another worker");
                     instance
                         .restore_mutable_state(saved.image())
@@ -672,7 +672,7 @@ impl ReturnedGuest {
     fn activate(&mut self) -> UnsharedStore {
         let mut instance = self
             .engine
-            .activate(&self.template, LivePlatform::boxed(self.context.clone()))
+            .open_fixture(&self.template, LivePlatform::boxed(self.context.clone()))
             .expect("the guest must activate");
         if let Some((image, memory)) = self.snapshot.take() {
             instance
@@ -693,7 +693,7 @@ impl ReturnedGuest {
                 .spawn(|| {
                     let mut instance = self
                         .engine
-                        .activate(&self.template, LivePlatform::boxed(self.context.clone()))
+                        .open_fixture(&self.template, LivePlatform::boxed(self.context.clone()))
                         .expect("the guest must activate on another worker");
                     instance
                         .restore_mutable_state(&image)

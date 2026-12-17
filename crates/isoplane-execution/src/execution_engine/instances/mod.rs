@@ -1,4 +1,5 @@
 //! Placement, grace holds and exclusive reservations on live instances.
+mod activation;
 pub(super) mod idle;
 pub(super) mod idle_deadline;
 mod placement;
@@ -61,7 +62,7 @@ pub(super) struct InstanceManager {
     residents: Arc<Residents>,
     active: ShardedMap<InstanceId, Occupants>,
     starts: ShardedMap<InstanceId, state::StartBatch>,
-    activation_cache: Arc<idle::ReservedMappings>,
+    activation_cache: Arc<activation::ReservedMappings>,
     requests_per_instance: std::num::NonZeroU16,
     instances_per_application: u32,
     max_idle: usize,
@@ -268,23 +269,10 @@ impl InstanceManager {
         entry: &Arc<Registration>,
         id: InstanceId,
     ) -> anyhow::Result<Arc<InstanceExecution>> {
-        let platform = isoplane_sandbox::wasm_sandbox::platform::InstancePlatform::activate(
+        let platform = isoplane_sandbox::wasm_sandbox::platform::InstancePlatform::for_lease(
             id,
-            ApplicationPolicy {
-                module: entry.revision().clone(),
-                tenant: entry.tenant().to_owned(),
-                limits: entry.limits(),
-                allowlist: entry
-                    .generation()
-                    .executable
-                    .policy
-                    .bindings
-                    .fetch_allowlist
-                    .clone(),
-            },
             self.guest_resources,
-            entry.generation().executable.grant.clone(),
-            entry.generation().template(),
+            &entry.generation().executable,
         )?;
         Ok(Arc::new(InstanceExecution::on_platform(
             platform,
@@ -311,12 +299,14 @@ impl InstanceManager {
         idle: Option<Arc<ResidentInstance>>,
         expires: Option<tokio::time::Instant>,
     ) -> anyhow::Result<(Arc<ResidentInstance>, Allocation)> {
-        let (slot, src) = entry.generation().pool.acquire_reserved(
-            idle,
-            |id| self.reserve_activation(entry, id, expires),
-            |slot| self.forget(slot),
-            || self.reclaim_idle_engine_slot(),
-        )?;
+        let (slot, src) = match entry
+            .generation()
+            .pool
+            .reusable(idle, |slot| self.forget(slot))
+        {
+            Some(slot) => (slot, Allocation::Reused),
+            None => (self.activate(entry, expires, true)?, Allocation::Restored),
+        };
         self.track(entry, &slot);
         Ok((slot, src))
     }
@@ -384,6 +374,7 @@ impl InstanceManager {
     /// reservations and drains. A subsequent registration of the same
     /// revision has a different idle set and cannot inherit its work.
     pub(super) fn retire(&self, entry: &Arc<Registration>) {
+        drop(entry.generation().mapping.take());
         entry.generation().pool.retire();
         let residents: Vec<_> = self
             .residents
@@ -471,14 +462,8 @@ impl InstanceManager {
         entry: &Arc<Registration>,
         expires: Option<tokio::time::Instant>,
     ) -> Result<ProvisionalStore, PlacementError> {
-        let slot = entry
-            .generation()
-            .pool
-            .restore(
-                |id| self.reserve_activation(entry, id, expires),
-                || self.reclaim_idle_engine_slot(),
-                false,
-            )
+        let slot = self
+            .activate(entry, expires, false)
             .map_err(PlacementError::from_acquisition)?;
         Ok(ProvisionalStore(Some(slot)))
     }

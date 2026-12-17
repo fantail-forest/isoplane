@@ -96,6 +96,7 @@ impl UnsharedStore {
 pub trait StoreBackend {
     /// Discard resident linear-memory pages after a checkpoint has been saved.
     /// Returns retained mappings when supported, otherwise releases the instance.
+    #[cfg(any(test, feature = "test-util"))]
     fn evict(self: Box<Self>) -> Option<Box<dyn crate::wasm_sandbox::ReservedMapping>> {
         None
     }
@@ -112,30 +113,34 @@ pub trait StoreBackend {
     ) -> SliceReport;
     /// Called before hibernation capture so the guest GC can compact and zero
     /// the freed tail; zeroed pages compress out of the delta.
+    #[cfg(any(test, feature = "test-util"))]
     fn gc_hint(&mut self, pressure: u8) -> SliceReport;
     /// True only when the last slice returned `pending` and wasmtime reports
     /// no wasm frame on the native stack.
+    #[cfg(any(test, feature = "test-util"))]
     fn is_parked(&self) -> bool;
     /// True when the instance may be captured: the stack is empty, the last
     /// slice ended in a state the instance survives, and it is not discarded.
-    /// Weaker than [`StoreBackend::is_parked`] on purpose: an instance that
-    /// returned `done` and went idle is the case hibernation is about.
+    /// This includes idle stores whose last call returned successfully.
     fn is_capture_eligible(&self) -> bool;
     /// Linear memory.
     fn memory(&mut self) -> &mut [u8];
     /// Whether host code read storage beneath this instance after it failed,
     /// so its memory, or a comparison against its template, is no longer what
     /// execution produced. Hibernation asks after reading memory.
+    #[cfg(any(test, feature = "test-util"))]
     fn storage_failed(&self) -> bool;
     fn memory_len(&self) -> usize;
     /// Byte ranges of linear memory that may differ from the template, in
     /// ascending order, or `None` when the instance cannot tell and every page
     /// has to be compared with the template.
+    #[cfg(any(test, feature = "test-util"))]
     fn changed_ranges(&mut self) -> Option<Vec<std::ops::Range<u64>>> {
         None
     }
     /// Globals and tables. Linear memory is diffed by the checkpoint codec.
     fn capture_mutable_state(&mut self) -> Result<CapturedState>;
+    #[cfg(any(test, feature = "test-util"))]
     fn restore_mutable_state(&mut self, img: &CapturedState) -> Result<()>;
 }
 
@@ -183,6 +188,7 @@ impl Completion {
 }
 
 impl StoreBackend for UnsharedStore {
+    #[cfg(any(test, feature = "test-util"))]
     fn evict(self: Box<Self>) -> Option<Box<dyn crate::wasm_sandbox::ReservedMapping>> {
         crate::wasm_sandbox::store::reservation::evict(*self)
     }
@@ -200,6 +206,7 @@ impl StoreBackend for UnsharedStore {
         SliceExecutor::borrow(self).run(budget, Entry::Wake(dispatch, future, res))
     }
 
+    #[cfg(any(test, feature = "test-util"))]
     fn gc_hint(&mut self, pressure: u8) -> SliceReport {
         // The hint runs on the hibernation path with no dispatch budget of its
         // own; the HTTP budget stops a guest turning it into free compute.
@@ -208,6 +215,7 @@ impl StoreBackend for UnsharedStore {
 
     /// A guest that busy-waits never returns, so its frame never leaves the
     /// stack and it is never a capture candidate; it dies at its occupancy budget.
+    #[cfg(any(test, feature = "test-util"))]
     fn is_parked(&self) -> bool {
         self.discarded.is_none()
             && self.live.store.data().wasm_depth == 0
@@ -220,6 +228,7 @@ impl StoreBackend for UnsharedStore {
             && self.last.is_some_and(|c| c.instance_survives())
     }
 
+    #[cfg(any(test, feature = "test-util"))]
     fn storage_failed(&self) -> bool {
         #[cfg(target_os = "linux")]
         if self
@@ -242,6 +251,7 @@ impl StoreBackend for UnsharedStore {
         self.live.memory.data_size(&self.live.store)
     }
 
+    #[cfg(any(test, feature = "test-util"))]
     fn changed_ranges(&mut self) -> Option<Vec<std::ops::Range<u64>>> {
         // A layered template maps its memory privately from the layer file, so
         // a page the guest never wrote still reads the template.
@@ -269,6 +279,7 @@ impl StoreBackend for UnsharedStore {
         crate::wasm_sandbox::image::capture::mutable::capture_mutable_state(self)
     }
 
+    #[cfg(any(test, feature = "test-util"))]
     fn restore_mutable_state(&mut self, img: &CapturedState) -> Result<()> {
         crate::wasm_sandbox::image::capture::mutable::restore_mutable_state(self, img)
     }

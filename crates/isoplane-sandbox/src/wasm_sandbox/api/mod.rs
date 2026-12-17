@@ -270,3 +270,8 @@ pub use budget::remaining_budget;
 mod debug;
 #[cfg(feature = "local-debug")]
 pub use debug::{DebugCapability, DebugFault, DebugModule, DebugStop, DEBUG_BUDGET_MS};
+
+mod activation;
+pub use super::entry::limits::{SliceBudget, SliceReport};
+pub use super::store::{EntryError, SliceEntry, SlicePermit};
+pub use activation::{ActivationError, ExecutableLease, StoreRequest};

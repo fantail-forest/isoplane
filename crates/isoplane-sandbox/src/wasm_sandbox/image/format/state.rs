@@ -44,7 +44,8 @@ impl State {
     }
 
     pub(super) fn validate(&self, image: &MemoryLayer, max_memory_bytes: u64) -> Result<()> {
-        if u64::from(self.memory_pages) * 65536 != image.len() as u64
+        if u64::from(self.memory_pages) * isoplane_contracts::guest::WASM_PAGE_SIZE as u64
+            != image.len() as u64
             || image.len() as u64 > max_memory_bytes
         {
             return Err(PreparedError::Invalid("initial memory dimensions"));
@@ -88,7 +89,11 @@ impl WasmSandbox {
             hash: ModuleHash(manifest.module_hash),
             abi_rev: manifest.abi_rev,
             inner: Arc::new(ImageBacking {
-                prepared_for: Some(manifest.identity),
+                manifest: Some(super::super::VerifiedManifest {
+                    identity: manifest.identity,
+                    module: ModuleHash(manifest.module_hash),
+                    sha256: manifest.sha256()?,
+                }),
                 retained_storage: Vec::new(),
                 #[cfg(target_os = "linux")]
                 initialization_layer: None,
@@ -104,7 +109,6 @@ impl WasmSandbox {
                 table_nullness: state.table_nullness,
                 has_initialize: state.has_initialize,
                 failed_storage: Default::default(),
-                prepared_hash: None,
                 #[cfg(target_os = "linux")]
                 layer_source: None,
             }),

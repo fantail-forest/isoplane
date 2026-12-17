@@ -8,6 +8,13 @@ use crate::wasm_sandbox::{
 /// instance is `Send` because a parked instance is woken onto whichever pool
 /// thread takes the wake.
 pub trait InstanceSource: Send + Sync + 'static {
+    fn check_compatibility(
+        &self,
+        _memory_limit: u64,
+    ) -> Result<(), super::super::api::ActivationError> {
+        Ok(())
+    }
+
     /// Raw debugger code must never be admitted as an ordinary artifact.
     #[cfg(feature = "local-debug")]
     fn requires_debug_session(&self) -> bool {
@@ -84,7 +91,7 @@ impl ActivationImage {
     /// Restore with the supplied platform. Debug startup wraps the uninitialized
     /// store before submitting the first accounted invocation.
     fn activate_raw(&self, bindings: Box<dyn PlatformServices>) -> anyhow::Result<UnsharedStore> {
-        self.engine.activate(&*self.current()?, bindings)
+        self.engine.open_private(&*self.current()?, bindings)
     }
 
     pub fn template(&self) -> Arc<TemplateImage> {
@@ -102,25 +109,56 @@ impl ActivationImage {
             return Ok(current.clone());
         }
         let reloaded = Arc::new(reload()?);
-        if reloaded.hash != current.hash {
+        if reloaded.hash != current.hash || reloaded.inner.manifest != current.inner.manifest {
             return Err(ReloadedTemplateDiffers {
                 module: self.module.clone(),
             }
             .into());
         }
+        self.ensure_compatible(&reloaded)?;
+        if reloaded.storage_failed() {
+            return Err(crate::wasm_sandbox::BackingFault.into());
+        }
         tracing::info!(module = %self.module, "template reloaded after its storage failed");
         *current = reloaded.clone();
         Ok(reloaded)
     }
+    fn ensure_compatible(
+        &self,
+        template: &TemplateImage,
+    ) -> Result<(), super::super::api::ActivationError> {
+        if template.abi_revision() != isoplane_contracts::guest::ABI_REV
+            || !wasmtime::Engine::same(
+                &self.engine.inner.wasmtime,
+                template.inner.module().engine(),
+            )
+        {
+            return Err(super::super::api::ActivationError::Incompatible);
+        }
+        Ok(())
+    }
 }
 
 impl InstanceSource for ActivationImage {
+    fn check_compatibility(
+        &self,
+        memory_limit: u64,
+    ) -> Result<(), super::super::api::ActivationError> {
+        use super::super::api::ActivationError;
+        let template = self.template();
+        self.ensure_compatible(&template)?;
+        if template.inner.image.len() as u64 > memory_limit {
+            return Err(ActivationError::MemoryLimit);
+        }
+        Ok(())
+    }
+
     fn map_activation(
         &self,
         memory_limit_bytes: isoplane_contracts::config::GuestMemoryBytes,
     ) -> anyhow::Result<Option<Box<dyn crate::wasm_sandbox::ReservedMapping>>> {
         self.engine
-            .map_activation(&*self.current()?, memory_limit_bytes)
+            .reserve_mapping(&*self.current()?, memory_limit_bytes)
     }
     fn module(&self) -> &Revision {
         &self.module
@@ -213,7 +251,7 @@ mod tests {
         isoplane_test_support::mapped_backing::truncate(&path.join("baseline.bin"));
         template
             .memory_image_arc()
-            .page_eq(0, &[0; crate::wasm_sandbox::PAGE]);
+            .page_eq(0, &[0; crate::wasm_sandbox::IMAGE_PAGE_BYTES]);
         assert!(
             template.storage_failed(),
             "the fixture must fail the template's storage"

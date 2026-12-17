@@ -1,18 +1,11 @@
-use anyhow::Context as _;
-use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use isoplane_sandbox::wasm_sandbox::StoreBackend;
 use parking_lot::Mutex;
 
 use crate::execution_engine::completion::disposition::{Disposition, DispositionKind};
 use crate::execution_engine::instances::resident::{ResidentInstance, TransitionError};
-use crate::execution_engine::state::scope::InstanceExecution;
 use isoplane_contracts::identity::InstanceId;
-
-use crate::execution_engine::state::AcquisitionOperation;
-use isoplane_sandbox::wasm_sandbox::image::InstanceSource;
 
 /// What a dispatch paid for its instance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,27 +28,10 @@ impl Allocation {
     }
 }
 
-/// Unused first-activation mappings can be surrendered to an application that needs an engine slot.
-#[derive(Default)]
-pub(crate) struct ReservedMappings {
-    next_pool: AtomicU64,
-    mappings: Mutex<BTreeMap<u64, Box<dyn isoplane_sandbox::wasm_sandbox::ReservedMapping>>>,
-}
-
-impl ReservedMappings {
-    pub(in crate::execution_engine) fn release_oldest(&self) -> bool {
-        let mapping = self.mappings.lock().pop_first();
-        mapping.is_some()
-    }
-}
-
-/// A per-module pool of Handler instances.
-pub struct IdleInstances {
-    activator: Arc<dyn InstanceSource>,
+/// Only unoccupied stores can be returned to this generation.
+pub(in crate::execution_engine) struct IdleInstances {
     warm: Mutex<IdleList>,
     max_idle: usize,
-    cache: Arc<ReservedMappings>,
-    pool_id: u64,
     /// Set once the module is retired; instances released afterwards are
     /// discarded instead of pooled.
     retired: std::sync::atomic::AtomicBool,
@@ -101,53 +77,11 @@ impl Drop for IdleClaim<'_> {
 }
 
 impl IdleInstances {
-    #[cfg(test)]
-    pub(in crate::execution_engine) fn new(
-        activator: Arc<dyn InstanceSource>,
-        max_idle: usize,
-    ) -> Self {
-        Self::with_cache(activator, max_idle, Arc::default())
-    }
-
-    pub(crate) fn with_cache(
-        activator: Arc<dyn InstanceSource>,
-        max_idle: usize,
-        cache: Arc<ReservedMappings>,
-    ) -> Self {
+    pub(super) fn new(max_idle: usize) -> Self {
         Self {
-            pool_id: cache.next_pool.fetch_add(1, Ordering::Relaxed),
-            cache,
-            activator,
-            warm: Mutex::new(IdleList::default()),
+            warm: Mutex::default(),
             max_idle,
-            retired: std::sync::atomic::AtomicBool::new(false),
-        }
-    }
-
-    pub(crate) fn map_activation(
-        &self,
-        memory_limit_bytes: isoplane_contracts::config::GuestMemoryBytes,
-    ) -> anyhow::Result<()> {
-        match self.activator.map_activation(memory_limit_bytes) {
-            Ok(Some(mapping)) => {
-                self.cache.mappings.lock().insert(self.pool_id, mapping);
-            }
-            Ok(None) => {}
-            Err(error)
-                if error.is::<isoplane_sandbox::wasm_sandbox::PoolConcurrencyLimitError>() => {}
-            Err(error) => return Err(error),
-        }
-        Ok(())
-    }
-
-    pub(crate) fn activate(
-        &self,
-        bindings: Box<dyn isoplane_sandbox::wasm_sandbox::PlatformServices>,
-    ) -> anyhow::Result<Box<dyn StoreBackend + Send>> {
-        let mapped = self.cache.mappings.lock().remove(&self.pool_id);
-        match mapped {
-            Some(mapped) => mapped.activate(bindings),
-            None => self.activator.activate(bindings),
+            retired: Default::default(),
         }
     }
 
@@ -157,8 +91,6 @@ impl IdleInstances {
         // Set before draining takes each list lock, and read under that lock by
         // `release`, so an instance released concurrently is drained or refused.
         self.retired.store(true, Ordering::Release);
-        let mapping = self.cache.mappings.lock().remove(&self.pool_id);
-        drop(mapping);
         self.drain_idle()
     }
 
@@ -206,31 +138,13 @@ impl IdleInstances {
         Some(warm.slots.swap_remove(index))
     }
 
-    /// Reuse a warm instance or activate.
-    #[cfg(test)]
-    pub(crate) fn acquire<F>(
-        &self,
-        make_ctx: F,
-    ) -> anyhow::Result<(Arc<ResidentInstance>, Allocation)>
-    where
-        F: FnOnce(InstanceId) -> Arc<InstanceExecution>,
-    {
-        self.acquire_reserved(None, |id| Ok((make_ctx(id), ())), |_| {}, || false)
-    }
-
-    /// Reuses a warm instance, trying `first`, one already taken from the
-    /// pool, before the others, or activates one.
-    pub(crate) fn acquire_reserved<F, D, R: Send + 'static>(
+    /// Check only the original backlog. Concurrent releases cannot
+    /// indefinitely postpone a fresh placement.
+    pub(super) fn reusable(
         &self,
         mut first: Option<Arc<ResidentInstance>>,
-        make_ctx: F,
-        mut discard: D,
-        reclaim_idle: impl FnOnce() -> bool,
-    ) -> anyhow::Result<(Arc<ResidentInstance>, Allocation)>
-    where
-        F: FnOnce(InstanceId) -> anyhow::Result<(Arc<InstanceExecution>, R)>,
-        D: FnMut(&Arc<ResidentInstance>),
-    {
+        mut discard: impl FnMut(&Arc<ResidentInstance>),
+    ) -> Option<Arc<ResidentInstance>> {
         let candidates = self.warm.lock().slots.len() + usize::from(first.is_some());
         for _ in 0..candidates {
             let candidate = first.take().or_else(|| self.pop_idle());
@@ -246,46 +160,9 @@ impl IdleInstances {
                 continue;
             }
             drop(execution);
-            return Ok((slot, Allocation::Reused));
+            return Some(slot);
         }
-        let slot = self.restore(make_ctx, reclaim_idle, true)?;
-        Ok((slot, Allocation::Restored))
-    }
-
-    pub(super) fn restore<R: Send + 'static>(
-        &self,
-        make_ctx: impl FnOnce(InstanceId) -> anyhow::Result<(Arc<InstanceExecution>, R)>,
-        reclaim_idle: impl FnOnce() -> bool,
-        consume_prefetch: bool,
-    ) -> anyhow::Result<Arc<ResidentInstance>> {
-        let id =
-            InstanceId::issue().ok_or_else(|| anyhow::anyhow!("instance identifiers exhausted"))?;
-        let (ctx, backing) = make_ctx(id)?;
-        let activate = || {
-            let bindings = crate::execution_engine::state::scope::LivePlatform::boxed(ctx.clone());
-            if consume_prefetch {
-                self.activate(bindings)
-            } else {
-                self.activator.activate(bindings)
-            }
-        };
-        let inst = match activate() {
-            Err(error)
-                if error.is::<isoplane_sandbox::wasm_sandbox::PoolConcurrencyLimitError>()
-                    && (self.cache.release_oldest() || reclaim_idle()) =>
-            {
-                activate()
-            }
-            result => result,
-        }
-        .context(AcquisitionOperation("activate_instance"))?;
-        if inst.memory_len() as u64 > ctx.platform.limits.instance_memory_max {
-            return Err(
-                anyhow::anyhow!("restored guest exceeds the application memory limit")
-                    .context(AcquisitionOperation("verify_instance")),
-            );
-        }
-        Ok(Arc::new(ResidentInstance::new(id, ctx, inst, backing)))
+        None
     }
 
     /// The only way back into the pool. An instance that cannot park is
@@ -332,12 +209,10 @@ impl IdleInstances {
     }
 }
 
-impl Drop for IdleInstances {
-    fn drop(&mut self) {
-        let mapping = self.cache.mappings.lock().remove(&self.pool_id);
-        drop(mapping);
-    }
-}
+#[cfg(test)]
+mod fixtures;
+#[cfg(test)]
+pub(in crate::execution_engine) use fixtures::FixturePool;
 
 #[cfg(test)]
 mod claim_tests;
@@ -346,6 +221,7 @@ mod claim_tests;
 mod tests {
     use super::*;
     use crate::execution_engine::completion::disposition::{decide, DispatchEnd};
+    use crate::execution_engine::state::scope::InstanceExecution;
     use crate::fakes::{FakeActivator, FakeBehaviour};
 
     use isoplane_sandbox::wasm_sandbox::Completion;
@@ -357,8 +233,8 @@ mod tests {
         ))
     }
 
-    fn pool() -> IdleInstances {
-        IdleInstances::new(Arc::new(FakeActivator::new(FakeBehaviour::default())), 16)
+    fn pool() -> FixturePool {
+        FixturePool::new(Arc::new(FakeActivator::new(FakeBehaviour::default())), 16)
     }
 
     #[test]

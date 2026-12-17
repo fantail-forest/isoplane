@@ -291,7 +291,7 @@ fn an_allowed_initialization_connection_finishes_and_closes_before_capture() {
     let restored = std::sync::Arc::new(parking_lot::Mutex::new(None));
     prepared
         .engine
-        .activate(
+        .open_fixture(
             &prepared.template,
             Box::new(RestoredResources(restored.clone())),
         )

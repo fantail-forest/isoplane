@@ -1,7 +1,6 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use isoplane_sandbox::wasm_sandbox::StoreBackend;
 use parking_lot::Mutex;
 
 use crate::execution_engine::state::scope::InstanceExecution;
@@ -10,19 +9,7 @@ use isoplane_contracts::identity::InstanceId;
 /// Lifecycle state shared with the host interface.
 pub use isoplane_contracts::config::LifecycleTier;
 
-use isoplane_sandbox::wasm_sandbox::store::{InstanceStore, StoreResources};
-
-impl StoreResources for InstanceExecution {
-    fn has_trap(&self) -> bool {
-        self.has_trap()
-    }
-
-    fn release(&self) {
-        self.background.retire();
-        self.release_native_resources();
-        self.release_futures();
-    }
-}
+use isoplane_sandbox::wasm_sandbox::store::InstanceStore;
 
 pub(crate) struct WakeReservation {
     pub(crate) slot: Arc<ResidentInstance>,
@@ -75,13 +62,7 @@ pub struct ResidentInstance {
 }
 
 impl ResidentInstance {
-    pub fn new(
-        id: InstanceId,
-        ctx: Arc<InstanceExecution>,
-        inst: Box<dyn StoreBackend + Send>,
-        backing: impl Send + 'static,
-    ) -> Self {
-        let store = InstanceStore::bind(id, inst, ctx.clone(), backing);
+    pub fn new(id: InstanceId, ctx: Arc<InstanceExecution>, store: InstanceStore) -> Self {
         Self {
             id,
             ctx,
@@ -234,7 +215,7 @@ impl std::error::Error for TransitionError {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::execution_engine::instances::idle::IdleInstances;
+    use crate::execution_engine::instances::idle::FixturePool;
     use crate::fakes::{FakeActivator, FakeBehaviour};
     use isoplane_sandbox::wasm_sandbox::{store::EntryError, WasmSandbox};
 
@@ -245,8 +226,8 @@ mod tests {
         ))
     }
 
-    fn pool() -> IdleInstances {
-        IdleInstances::new(Arc::new(FakeActivator::new(FakeBehaviour::default())), 16)
+    fn pool() -> FixturePool {
+        FixturePool::new(Arc::new(FakeActivator::new(FakeBehaviour::default())), 16)
     }
 
     fn pollable(slot: &ResidentInstance) -> isoplane_contracts::guest::native_io::ResourceHandle {
@@ -289,7 +270,7 @@ mod tests {
 
     /// A slot in `tier`. A Hot one is returned Parked: only the guard its
     /// caller takes by entering it keeps it Hot.
-    fn slot_in(pool: &IdleInstances, tier: LifecycleTier) -> Arc<ResidentInstance> {
+    fn slot_in(pool: &FixturePool, tier: LifecycleTier) -> Arc<ResidentInstance> {
         let (slot, _) = pool.acquire(ctx_for).expect("acquire");
         match tier {
             LifecycleTier::Parked | LifecycleTier::Hot => {}
@@ -413,7 +394,7 @@ mod tests {
             store::SliceEntry, Metering, SliceBudget, TrapKind, WasmSandbox,
         };
         let guest = Arc::new(FakeActivator::new(FakeBehaviour::done()));
-        let pool = IdleInstances::new(guest.clone(), 1);
+        let pool = FixturePool::new(guest.clone(), 1);
         let (resident, _) = pool.acquire(ctx_for).unwrap();
         let permit = WasmSandbox::claim(&resident.store).unwrap();
         resident.discard();
@@ -437,7 +418,7 @@ mod tests {
     #[test]
     fn a_latched_import_trap_revokes_a_successful_return_before_reentry() {
         use isoplane_sandbox::wasm_sandbox::{store::SliceEntry, SliceBudget, WasmSandbox};
-        let pool = IdleInstances::new(Arc::new(FakeActivator::new(FakeBehaviour::done())), 1);
+        let pool = FixturePool::new(Arc::new(FakeActivator::new(FakeBehaviour::done())), 1);
         let (resident, _) = pool.acquire(ctx_for).unwrap();
         let permit = WasmSandbox::claim(&resident.store).unwrap();
         resident

@@ -105,7 +105,7 @@ fn a_template_whose_storage_failed_refuses_new_activations() {
     let (template, mut instance) = failed_layer(&engine, directory.path());
     instance.gc_hint(0);
     let refused = engine
-        .activate(&template, Box::new(TestBindings::new(Recorder::default())))
+        .open_fixture(&template, Box::new(TestBindings::new(Recorder::default())))
         .err()
         .expect("a template whose storage failed must not activate again");
     assert!(
@@ -137,9 +137,10 @@ fn comparing_a_page_with_a_failed_baseline_marks_its_template_failed() {
     let engine = test_engine();
     let directory = tempfile::tempdir().expect("directory");
     let (template, _instance) = failed_layer(&engine, directory.path());
-    template
-        .memory_image_arc()
-        .page_eq(0, &[0; isoplane_sandbox::wasm_sandbox::image::PAGE]);
+    template.memory_image_arc().page_eq(
+        0,
+        &[0; isoplane_sandbox::wasm_sandbox::image::IMAGE_PAGE_BYTES],
+    );
     assert!(
         template.storage_failed(),
         "hibernation must be able to tell its comparison read failed storage"

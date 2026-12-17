@@ -8,7 +8,6 @@ use isoplane_contracts::capacity::{
 
 /// Declaration order returns memory before removing the resident charge.
 pub(super) struct Residency {
-    _executable: Arc<ServingImage>,
     _memory: CapacityLease,
     _instance: CapacityLease,
 }
@@ -23,7 +22,10 @@ pub(crate) struct MemoryCapacityUnavailable;
 
 pub(crate) fn instance_capacity_exhausted(error: &anyhow::Error) -> bool {
     error.is::<InstanceLimitReached>()
-        || error.is::<isoplane_sandbox::wasm_sandbox::PoolConcurrencyLimitError>()
+        || matches!(
+            error.downcast_ref::<isoplane_sandbox::wasm_sandbox::api::ActivationError>(),
+            Some(isoplane_sandbox::wasm_sandbox::api::ActivationError::Capacity)
+        )
 }
 
 fn reserve_now(
@@ -96,7 +98,6 @@ impl InstanceManager {
             grant => grant?,
         };
         Ok(Residency {
-            _executable: entry.generation().executable.clone(),
             _memory: memory,
             _instance: resident,
         })

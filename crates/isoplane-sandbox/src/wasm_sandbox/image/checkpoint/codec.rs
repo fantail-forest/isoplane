@@ -8,7 +8,7 @@ use crate::wasm_sandbox::{CapturedState, MemoryLayer};
 
 use crate::wasm_sandbox::image::checkpoint::backing::{SnapshotError, SnapshotReservation};
 use crate::wasm_sandbox::image::checkpoint::{wake_error, Result, WakeFallback};
-use crate::wasm_sandbox::image::checkpoint::{Binding, PAGE};
+use crate::wasm_sandbox::image::checkpoint::{Binding, IMAGE_PAGE_BYTES};
 
 /// The guest shape a reservation has to hold.
 #[derive(Debug, Clone, Copy)]
@@ -25,7 +25,7 @@ pub fn size_bound(shape: SnapshotShape) -> Result<u64> {
     use crate::wasm_sandbox::image::state::GlobalValue;
     use postcard::experimental::serialized_size;
 
-    let pages = shape.max_memory_bytes.div_ceil(PAGE as u64);
+    let pages = shape.max_memory_bytes.div_ceil(IMAGE_PAGE_BYTES as u64);
     let header = Header {
         module_hash: [u8::MAX; 32],
         abi_rev: u32::MAX,
@@ -58,7 +58,7 @@ pub fn size_bound(shape: SnapshotShape) -> Result<u64> {
             .context("snapshot size arithmetic overflow")?;
     }
     pages
-        .checked_mul(PAGE as u64)
+        .checked_mul(IMAGE_PAGE_BYTES as u64)
         .and_then(|payload| bytes.checked_add(payload))
         .context("snapshot size arithmetic overflow")
 }
@@ -246,8 +246,8 @@ struct Run {
 
 impl Run {
     fn bytes(&self) -> Range<usize> {
-        let start = self.first_page as usize * PAGE;
-        start..start + self.pages as usize * PAGE
+        let start = self.first_page as usize * IMAGE_PAGE_BYTES;
+        start..start + self.pages as usize * IMAGE_PAGE_BYTES
     }
 }
 
@@ -258,19 +258,19 @@ fn changed_runs(
     changed: Option<&[Range<u64>]>,
 ) -> Result<Vec<Run>> {
     ensure!(
-        memory.len().is_multiple_of(PAGE),
-        "live memory is {} bytes, not a multiple of {PAGE}",
+        memory.len().is_multiple_of(IMAGE_PAGE_BYTES),
+        "live memory is {} bytes, not a multiple of {IMAGE_PAGE_BYTES}",
         memory.len()
     );
-    let pages = memory.len() / PAGE;
+    let pages = memory.len() / IMAGE_PAGE_BYTES;
     let everything = 0..memory.len() as u64;
     let mut runs: Vec<Run> = Vec::new();
     let mut next = 0;
     for range in changed.unwrap_or(std::slice::from_ref(&everything)) {
-        let first = (range.start as usize / PAGE).max(next);
-        let end = (range.end as usize).div_ceil(PAGE).min(pages);
+        let first = (range.start as usize / IMAGE_PAGE_BYTES).max(next);
+        let end = (range.end as usize).div_ceil(IMAGE_PAGE_BYTES).min(pages);
         for page in first..end {
-            let bytes = &memory[page * PAGE..(page + 1) * PAGE];
+            let bytes = &memory[page * IMAGE_PAGE_BYTES..(page + 1) * IMAGE_PAGE_BYTES];
             if template.page_eq(page, bytes) {
                 continue;
             }
@@ -346,15 +346,15 @@ mod tests {
     }
 
     fn template(pages: usize) -> Vec<u8> {
-        (0..pages * PAGE)
-            .map(|byte| (byte / PAGE) as u8 + 1)
+        (0..pages * IMAGE_PAGE_BYTES)
+            .map(|byte| (byte / IMAGE_PAGE_BYTES) as u8 + 1)
             .collect()
     }
 
     fn reservation(pages: usize, globals: usize) -> Memory {
         Memory {
             capacity: size_bound(SnapshotShape {
-                max_memory_bytes: (pages * PAGE) as u64,
+                max_memory_bytes: (pages * IMAGE_PAGE_BYTES) as u64,
                 mutable_globals: globals,
             })
             .expect("bound a small guest"),
@@ -367,11 +367,11 @@ mod tests {
         let base = template(8);
         let image = MemoryLayer::from_dense(&base);
         let mut live = base.clone();
-        live.resize(10 * PAGE, 0);
-        live[PAGE..2 * PAGE].fill(0xaa);
-        live[2 * PAGE + 9] = 0xbb;
-        live[5 * PAGE..6 * PAGE].fill(0);
-        live[9 * PAGE] = 0xcc;
+        live.resize(10 * IMAGE_PAGE_BYTES, 0);
+        live[IMAGE_PAGE_BYTES..2 * IMAGE_PAGE_BYTES].fill(0xaa);
+        live[2 * IMAGE_PAGE_BYTES + 9] = 0xbb;
+        live[5 * IMAGE_PAGE_BYTES..6 * IMAGE_PAGE_BYTES].fill(0);
+        live[9 * IMAGE_PAGE_BYTES] = 0xcc;
         let globals = vec![GlobalValue::I64(-4), GlobalValue::F32(9)];
         let mut storage = reservation(10, globals.len());
         let saved = save(
@@ -399,7 +399,7 @@ mod tests {
         let snapshot = Snapshot::open(&mut storage, binding()).expect("open the snapshot");
         assert_eq!(snapshot.image().globals, globals);
         let mut restored = base.clone();
-        restored.resize(10 * PAGE, 0);
+        restored.resize(10 * IMAGE_PAGE_BYTES, 0);
         snapshot
             .apply(&mut storage, &mut restored)
             .expect("apply the snapshot");
@@ -414,8 +414,8 @@ mod tests {
         let base = template(4);
         let image = MemoryLayer::from_dense(&base);
         let mut live = base.clone();
-        live[PAGE] = 0xaa;
-        live[3 * PAGE] = 0xbb;
+        live[IMAGE_PAGE_BYTES] = 0xaa;
+        live[3 * IMAGE_PAGE_BYTES] = 0xbb;
         let mut storage = reservation(4, 0);
         let saved = save(
             &mut storage,
@@ -424,7 +424,7 @@ mod tests {
             &live,
             &image,
             Some(std::slice::from_ref(
-                &((3 * PAGE) as u64..(4 * PAGE) as u64),
+                &((3 * IMAGE_PAGE_BYTES) as u64..(4 * IMAGE_PAGE_BYTES) as u64),
             )),
         )
         .expect("save the reported range");
@@ -438,8 +438,8 @@ mod tests {
             .apply(&mut storage, &mut restored)
             .expect("apply the snapshot");
         assert_eq!(
-            (restored[PAGE], restored[3 * PAGE]),
-            (base[PAGE], 0xbb),
+            (restored[IMAGE_PAGE_BYTES], restored[3 * IMAGE_PAGE_BYTES]),
+            (base[IMAGE_PAGE_BYTES], 0xbb),
             "the saved page must be the one inside the reported range"
         );
     }
@@ -477,7 +477,7 @@ mod tests {
     fn saved_with_a_changed_page() -> (Memory, Vec<u8>) {
         let base = template(2);
         let mut live = base.clone();
-        live[PAGE + 7] = 0xaa;
+        live[IMAGE_PAGE_BYTES + 7] = 0xaa;
         let mut storage = reservation(2, 0);
         save(
             &mut storage,
@@ -563,9 +563,9 @@ mod tests {
     fn every_page_changed_in_alternating_runs_fits_the_bound() {
         let pages = 64;
         let base = template(pages);
-        let live: Vec<u8> = (0..pages * PAGE)
+        let live: Vec<u8> = (0..pages * IMAGE_PAGE_BYTES)
             .map(|byte| {
-                if (byte / PAGE).is_multiple_of(2) {
+                if (byte / IMAGE_PAGE_BYTES).is_multiple_of(2) {
                     0
                 } else {
                     0xee
@@ -592,7 +592,7 @@ mod tests {
     fn an_unrepresentable_shape_is_refused() {
         assert!(
             size_bound(SnapshotShape {
-                max_memory_bytes: PAGE as u64,
+                max_memory_bytes: IMAGE_PAGE_BYTES as u64,
                 mutable_globals: usize::MAX,
             })
             .is_err(),

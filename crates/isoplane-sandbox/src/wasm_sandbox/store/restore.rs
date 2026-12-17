@@ -12,7 +12,7 @@ use crate::wasm_sandbox::{Result, SandboxRuntime, TemplateImage, UnsharedStore, 
 impl WasmSandbox {
     /// Map the template copy-on-write and bind `b` as this instance's import
     /// vtable.
-    pub fn activate(
+    pub(in crate::wasm_sandbox) fn open_private(
         &self,
         t: &TemplateImage,
         b: Box<dyn PlatformServices>,
@@ -24,7 +24,7 @@ impl WasmSandbox {
     }
 
     /// Activate for restricted preparation without host resource authority.
-    pub fn activate_initialization(
+    pub(in crate::wasm_sandbox) fn open_initializer(
         &self,
         t: &TemplateImage,
         b: Box<dyn InitializationBindings>,
@@ -202,4 +202,22 @@ pub(crate) fn restore_globals(
         global.set(&mut *store, wasmtime::Val::from(held.value))?;
     }
     Ok(())
+}
+
+#[cfg(any(test, feature = "test-util"))]
+impl WasmSandbox {
+    pub fn open_fixture(
+        &self,
+        template: &TemplateImage,
+        bindings: Box<dyn PlatformServices>,
+    ) -> Result<UnsharedStore> {
+        self.open_private(template, bindings)
+    }
+    pub fn activate_initialization(
+        &self,
+        template: &TemplateImage,
+        bindings: Box<dyn InitializationBindings>,
+    ) -> Result<UnsharedStore> {
+        self.open_initializer(template, bindings)
+    }
 }
