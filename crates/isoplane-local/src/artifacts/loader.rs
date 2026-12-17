@@ -12,10 +12,6 @@ use crate::{
     settings::LocalSecretStore,
 };
 use isoplane_contracts::identity::CodeTier;
-use isoplane_providers::{
-    application_metadata_source::Descriptor, application_secret_source::HostGrant,
-    artifact_manager::ArtifactError,
-};
 use isoplane_sandbox::wasm_sandbox::image::format::NativeLoad;
 use isoplane_sandbox::wasm_sandbox::{image::ActivationImage, TemplateImage, WasmSandbox};
 use parking_lot::Mutex;
@@ -23,6 +19,12 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     sync::{Arc, Weak},
+};
+use {
+    isoplane_contracts::identity::HostGrant,
+    isoplane_providers::{
+        application_metadata_source::Descriptor, artifact_manager::ArtifactError,
+    },
 };
 
 pub(super) struct ExecutableLoader {

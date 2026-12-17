@@ -1,5 +1,6 @@
 //! Authority to resolve a selector in the caller's routing scope.
-use crate::application_secret_source::{HostGrant, SettingsSnapshot};
+use crate::application_secret_source::SettingsSnapshot;
+use isoplane_contracts::identity::HostGrant;
 use isoplane_contracts::{
     config::AppManifest,
     identity::{InvocationTarget, Revision, RuntimeVersion},

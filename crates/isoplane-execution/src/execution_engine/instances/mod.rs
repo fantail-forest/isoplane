@@ -273,8 +273,8 @@ impl InstanceManager {
         &self,
         entry: &Arc<Registration>,
         id: InstanceId,
-    ) -> Arc<InstanceExecution> {
-        let mut context = InstanceExecution::new(
+    ) -> anyhow::Result<Arc<InstanceExecution>> {
+        let platform = isoplane_sandbox::wasm_sandbox::platform::InstancePlatform::activate(
             id,
             ApplicationPolicy {
                 module: entry.lease.image.module().clone(),
@@ -282,14 +282,16 @@ impl InstanceManager {
                 limits: entry.lease.policy.effective_limits(),
                 allowlist: entry.lease.policy.bindings.fetch_allowlist.clone(),
             },
+            self.guest_resources,
+            entry.lease.grant.clone(),
+            &entry.lease.reference,
+        )?;
+        Ok(Arc::new(InstanceExecution::on_platform(
+            platform,
             entry.meters.clone(),
             Some(self.runtime.clone()),
-        );
-        context.platform.configuration = entry.lease.grant.configuration();
-        context.platform.endpoint_exceptions = entry.lease.grant.destinations();
-        context.requests_per_instance = self.requests_per_instance;
-        context.configure_resources(self.guest_resources);
-        Arc::new(context)
+            self.requests_per_instance,
+        )))
     }
 
     #[cfg(test)]
@@ -314,7 +316,7 @@ impl InstanceManager {
             idle,
             |id| {
                 grants = Some(self.reserve_residency(entry, id, expires)?);
-                Ok(self.make_ctx(entry, id))
+                self.make_ctx(entry, id)
             },
             |slot| self.forget(slot),
             || self.reclaim_idle_engine_slot(),
@@ -482,7 +484,7 @@ impl InstanceManager {
             .restore(
                 |id| {
                     let grants = self.reserve_residency(entry, id, expires)?;
-                    let ctx = self.make_ctx(entry, id);
+                    let ctx = self.make_ctx(entry, id)?;
                     *ctx.admission.lock() = Some(grants);
                     Ok(ctx)
                 },

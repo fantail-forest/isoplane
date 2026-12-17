@@ -87,18 +87,12 @@ async fn restored_artifacts_keep_their_private_settings_until_a_new_preparation_
         Err(SettingsError::Denied)
     ));
     let restored = serving.host_grant(&revision, &reference).await.unwrap();
-    assert_eq!(
-        bytes(&restored.configuration()),
-        br#"{"key":"private-first"}"#
-    );
+    assert_eq!(guest_bytes(&restored), br#"{"key":"private-first"}"#);
     assert_eq!(restored.destinations().as_ref(), initial.destinations());
     std::fs::remove_file(source_path).unwrap();
     let restarted = LocalSecretStore::installed("owner", &registry, &receipt).unwrap();
     let restored = restarted.host_grant(&revision, &reference).await.unwrap();
-    assert_eq!(
-        bytes(&restored.configuration()),
-        br#"{"key":"private-first"}"#
-    );
+    assert_eq!(guest_bytes(&restored), br#"{"key":"private-first"}"#);
     assert_eq!(restored.epoch(), initial.epoch());
     assert!(matches!(
         LocalSecretStore::installed("another-owner", &registry, &receipt)
@@ -133,4 +127,11 @@ async fn restored_artifacts_keep_their_private_settings_until_a_new_preparation_
         restarted.host_grant(&revision, &reference).await,
         Err(SettingsError::Missing)
     ));
+}
+
+fn guest_bytes(grant: &isoplane_contracts::identity::HostGrant) -> Vec<u8> {
+    let length = grant.runtime_config_get(&mut []);
+    let mut out = vec![0; usize::try_from(length).unwrap()];
+    assert_eq!(grant.runtime_config_get(&mut out), length);
+    out
 }

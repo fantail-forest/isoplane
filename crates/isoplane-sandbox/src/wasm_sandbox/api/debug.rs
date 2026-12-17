@@ -11,14 +11,16 @@ use isoplane_contracts::{
     identity::{CodeTier, Revision},
     lifecycle::{SettingsDigest, TemplateReference, TemplateScope},
 };
-use isoplane_providers::{
-    application_secret_source::{HostGrant, SettingsSnapshot},
-    artifact_manager::TemplateLease,
-};
 use sha2::Digest;
 use std::{
     net::{Ipv4Addr, SocketAddr},
     sync::Arc,
+};
+use {
+    isoplane_contracts::identity::HostGrant,
+    isoplane_providers::{
+        application_secret_source::SettingsSnapshot, artifact_manager::TemplateLease,
+    },
 };
 
 /// Preserve the debugger pause allowance independently of ordinary dispatches.

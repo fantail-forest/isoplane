@@ -5,12 +5,15 @@ mod reader;
 use crate::artifacts::DeploymentReceipt;
 use isoplane_contracts::identity::Revision;
 use isoplane_contracts::lifecycle::TemplateReference;
-use isoplane_providers::application_secret_source::{
-    ApplicationSecretSource, HostGrant, SettingsError, SettingsSnapshot,
-};
 pub use reader::{validate, ApplicationSettings, SourceError};
 use reader::{PrivateSource, SettingsReader};
 use std::path::Path;
+use {
+    isoplane_contracts::identity::HostGrant,
+    isoplane_providers::application_secret_source::{
+        ApplicationSecretSource, SettingsError, SettingsSnapshot,
+    },
+};
 
 /// Held only by the installation path.
 pub(crate) struct SettingsCapture {

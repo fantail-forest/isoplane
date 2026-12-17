@@ -5,9 +5,9 @@ use crate::wasm_sandbox::{
 use isoplane_contracts::{
     config::Limits,
     guest::status::TrapCode,
-    identity::{InstanceId, Revision},
+    identity::{HostGrant, InstanceId, Revision},
 };
-use isoplane_providers::application_secret_source::GuestSettings;
+use isoplane_contracts::{identity::SettingsError, lifecycle::TemplateReference};
 use parking_lot::Mutex;
 use std::sync::{
     atomic::{AtomicU32, AtomicU64, Ordering},
@@ -57,8 +57,7 @@ pub struct InstancePlatform {
     pub tenant: String,
     pub limits: Limits,
     pub allowlist: Option<Vec<String>>,
-    pub endpoint_exceptions: Arc<[std::net::SocketAddr]>,
-    pub configuration: GuestSettings,
+    grant: HostGrant,
     pub guest_resources: GuestResourceLimits,
     pub responses: Mutex<ReplyHandles>,
     pub native_io: Mutex<GuestResourceTable>,
@@ -71,10 +70,48 @@ pub struct InstancePlatform {
 }
 
 impl InstancePlatform {
-    pub fn new(
+    /// Verify the application and the grant against one admitted reference
+    /// before allocating resources. No storage capability enters the PAL.
+    pub fn activate(
+        instance: InstanceId,
+        policy: ApplicationPolicy,
+        limits: GuestResourceLimits,
+        grant: HostGrant,
+        reference: &TemplateReference,
+    ) -> Result<Self, SettingsError> {
+        if policy.module != reference.revision {
+            return Err(SettingsError::WrongEpoch);
+        }
+        grant.verify(&policy.tenant, reference)?;
+        Ok(Self::new(instance, policy, limits, grant))
+    }
+
+    /// A harness can exercise host imports outside the serving lifecycle.
+    #[cfg(feature = "test-util")]
+    pub fn isolated(
+        instance: InstanceId,
+        policy: ApplicationPolicy,
+    ) -> Result<Self, SettingsError> {
+        let settings = isoplane_contracts::identity::SettingsSnapshot::freeze(
+            &policy.tenant,
+            policy.module.clone(),
+            Default::default(),
+            vec![],
+        )?;
+        let grant = settings.authorize(&policy.tenant, &policy.module)?;
+        Ok(Self::new(
+            instance,
+            policy,
+            GuestResourceLimits::default(),
+            grant,
+        ))
+    }
+
+    fn new(
         instance: InstanceId,
         tenancy: ApplicationPolicy,
         limits: GuestResourceLimits,
+        grant: HostGrant,
     ) -> Self {
         Self {
             instance,
@@ -82,8 +119,7 @@ impl InstancePlatform {
             tenant: tenancy.tenant,
             limits: tenancy.limits,
             allowlist: tenancy.allowlist,
-            endpoint_exceptions: Arc::new([]),
-            configuration: GuestSettings::default(),
+            grant,
             guest_resources: limits,
             clock_ms: AtomicU64::new(0),
             trap_latch: Mutex::new(None),
@@ -103,6 +139,19 @@ impl InstancePlatform {
             spans: Mutex::new(super::traces::TraceSpans::default()),
         }
     }
+    pub(super) fn runtime_config_get(&self, out: &mut [u8]) -> i64 {
+        self.grant.runtime_config_get(out)
+    }
+
+    pub(super) fn exceptions(&self) -> &[std::net::SocketAddr] {
+        self.grant.allowed_destinations()
+    }
+
+    pub(super) fn owned_exceptions(&self) -> Arc<[std::net::SocketAddr]> {
+        self.grant.destinations()
+    }
+
+    #[cfg(feature = "test-util")]
     pub fn configure_resources(&mut self, limits: GuestResourceLimits) {
         self.guest_resources = limits;
         self.responses = Mutex::new(ReplyHandles::new(
@@ -181,3 +230,6 @@ impl Drop for InstancePlatform {
         self.http.close();
     }
 }
+
+#[cfg(test)]
+mod grants;

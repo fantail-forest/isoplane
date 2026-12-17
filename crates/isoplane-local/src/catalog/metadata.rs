@@ -5,16 +5,17 @@ use isoplane_contracts::{
     identity::Revision,
     lifecycle::{PublicationCondition, TemplateReference, TemplateScope},
 };
-use isoplane_providers::{
-    application_metadata_source::{
-        ApplicationMetadataSource, Descriptor, PreparationRecord, RecordError,
-    },
-    application_secret_source::{
-        ApplicationSecretSource, HostGrant, SettingsError, SettingsSnapshot,
-    },
-};
 use parking_lot::Mutex;
 use std::sync::Arc;
+use {
+    isoplane_contracts::identity::HostGrant,
+    isoplane_providers::{
+        application_metadata_source::{
+            ApplicationMetadataSource, Descriptor, PreparationRecord, RecordError,
+        },
+        application_secret_source::{ApplicationSecretSource, SettingsError, SettingsSnapshot},
+    },
+};
 
 pub struct RevisionMetadata {
     owner: String,

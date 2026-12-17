@@ -1,10 +1,10 @@
 //! Access to immutable application images. Type parameters let the sandbox
 //! retain its private representation and a remote store retain its own lease.
 //! A serving capability cannot construct preparation inputs or a capture.
-use super::application_secret_source::{HostGrant, SettingsError, SettingsSnapshot};
+use super::application_secret_source::{SettingsError, SettingsSnapshot};
 use isoplane_contracts::{
     config::AppManifest,
-    identity::{CodeTier, Revision, RuntimeVersion},
+    identity::{CodeTier, HostGrant, Revision, RuntimeVersion},
     lifecycle::{PublicationCondition, SelectionVerifier, TemplateReference},
 };
 use std::sync::Arc;

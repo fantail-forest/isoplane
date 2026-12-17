@@ -7,12 +7,14 @@ use parking_lot::Mutex;
 use super::dispatch::InvocationState;
 use super::OperationRuntime;
 use crate::execution_engine::accounting::ApplicationUsage;
+#[cfg(feature = "test-util")]
 use isoplane_contracts::identity::InstanceId;
 
-use isoplane_sandbox::wasm_sandbox::{
-    platform::{ApplicationPolicy, InstancePlatform},
-    resources::{GuestResourceLimits, IdleTimers},
-};
+#[cfg(feature = "test-util")]
+use isoplane_sandbox::wasm_sandbox::platform::ApplicationPolicy;
+#[cfg(test)]
+use isoplane_sandbox::wasm_sandbox::resources::GuestResourceLimits;
+use isoplane_sandbox::wasm_sandbox::{platform::InstancePlatform, resources::IdleTimers};
 
 /// Execution's active scopes and accounting for one physical instance.
 pub struct InstanceExecution {
@@ -46,6 +48,7 @@ impl InstanceExecution {
             .report(&self.platform.tenant, &self.platform.module, connections);
     }
 
+    #[cfg(test)]
     pub(crate) fn configure_resources(&mut self, limits: GuestResourceLimits) {
         self.platform.configure_resources(limits);
     }
@@ -83,12 +86,30 @@ impl InstanceExecution {
         }
     }
 
+    #[cfg(feature = "test-util")]
     pub fn new(
         instance: InstanceId,
         tenancy: ApplicationPolicy,
         meters: Arc<ApplicationUsage>,
         rt: Option<Arc<OperationRuntime>>,
     ) -> Self {
+        let platform = InstancePlatform::isolated(instance, tenancy)
+            .expect("test fixtures provide a nonempty owner and revision");
+        Self::on_platform(
+            platform,
+            meters,
+            rt,
+            crate::execution_engine::DEFAULT_REQUESTS_PER_INSTANCE,
+        )
+    }
+
+    pub(in crate::execution_engine) fn on_platform(
+        platform: InstancePlatform,
+        meters: Arc<ApplicationUsage>,
+        rt: Option<Arc<OperationRuntime>>,
+        requests_per_instance: std::num::NonZeroU16,
+    ) -> Self {
+        let instance = platform.instance;
         let no_dispatch = InvocationState::new(0);
         let background = Arc::new(crate::execution_engine::background::BackgroundWork::new(
             instance,
@@ -103,8 +124,8 @@ impl InstanceExecution {
             background_io,
             background,
             admission: Mutex::new(None),
-            platform: InstancePlatform::new(instance, tenancy, GuestResourceLimits::default()),
-            requests_per_instance: crate::execution_engine::DEFAULT_REQUESTS_PER_INSTANCE,
+            platform,
+            requests_per_instance,
             meters,
             rt,
             dispatches: Mutex::new(HashMap::new()),

@@ -43,7 +43,7 @@ use isoplane_contracts::lifecycle::{LifecycleError, RevisionRegistration};
 
 use super::state::artifacts::read_error;
 #[cfg(any(test, feature = "test-util"))]
-use isoplane_providers::application_secret_source::HostGrant;
+use isoplane_contracts::identity::HostGrant;
 
 /// Immutable binding and issuance fence for a single generation. A
 /// published target retains this binding through replacement or drain.

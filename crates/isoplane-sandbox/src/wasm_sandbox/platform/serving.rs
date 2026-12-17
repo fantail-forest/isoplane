@@ -327,7 +327,7 @@ impl<E: ExecutionControl> PlatformServices for PlatformAbstractionLayer<E> {
 
                 Ok(out.len() as i64)
             }
-            "runtime_config_get" => Ok(self.execution.platform().configuration.fill(out)),
+            "runtime_config_get" => Ok(self.execution.platform().runtime_config_get(out)),
             other => {
                 tracing::error!(import = other, "fill import with no route");
                 self.execution.platform().latch_trap(TrapCode::Protocol);
@@ -365,7 +365,7 @@ impl<E: ExecutionControl> ResourceOwner for PlatformAbstractionLayer<E> {
     fn reach(&self) -> crate::wasm_sandbox::network::Reach<'_> {
         crate::wasm_sandbox::network::Reach {
             allowlist: self.execution.platform().allowlist.as_deref(),
-            exceptions: &self.execution.platform().endpoint_exceptions,
+            exceptions: self.execution.platform().exceptions(),
         }
     }
     fn connection_owner(&self) -> std::io::Result<crate::wasm_sandbox::network::ConnectionOwner> {
@@ -374,7 +374,7 @@ impl<E: ExecutionControl> ResourceOwner for PlatformAbstractionLayer<E> {
             self.execution.platform().instance,
         )?
         .with_application_limits(&self.execution.platform().limits)
-        .with_exceptions(self.execution.platform().endpoint_exceptions.clone()))
+        .with_exceptions(self.execution.platform().owned_exceptions()))
     }
 }
 

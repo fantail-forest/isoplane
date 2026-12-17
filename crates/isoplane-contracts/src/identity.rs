@@ -293,3 +293,8 @@ impl fmt::Debug for SettingsIdentity {
         f.write_str("SettingsIdentity(..)")
     }
 }
+
+mod grant;
+pub use grant::{
+    valid_destination, GuestSettings, HostGrant, InvalidSettings, SettingsError, SettingsSnapshot,
+};
