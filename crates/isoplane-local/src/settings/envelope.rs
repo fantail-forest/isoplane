@@ -138,7 +138,7 @@ impl SettingsReader {
         if snapshot.epoch().0 != envelope.epoch {
             return Err(SettingsError::WrongEpoch);
         }
-        snapshot.authorize(&bound.owner, revision)
+        snapshot.authorize_installed(&bound.owner, receipt)
     }
 }
 

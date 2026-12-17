@@ -1,5 +1,5 @@
 use isoplane_contracts::identity::{Revision, SettingsIdentity};
-use isoplane_contracts::lifecycle::TemplateReference;
+use isoplane_contracts::lifecycle::{TemplateReference, TemplateScope};
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -132,7 +132,27 @@ impl SettingsSnapshot {
     /// never applies a snapshot to a sibling or a subsequent deployment.
     pub fn authorize(&self, owner: &str, revision: &Revision) -> Result<HostGrant, SettingsError> {
         self.check(owner, revision)?;
-        Ok(HostGrant(self.clone()))
+        Ok(HostGrant {
+            snapshot: self.clone(),
+            installed: None,
+        })
+    }
+
+    /// A provider may issue an installed grant only after reading and verifying
+    /// the protected settings receipt for this exact template.
+    pub fn authorize_installed(
+        &self,
+        owner: &str,
+        reference: &TemplateReference,
+    ) -> Result<HostGrant, SettingsError> {
+        self.check(owner, &reference.revision)?;
+        if reference.scope != TemplateScope::Installation {
+            return Err(SettingsError::Denied);
+        }
+        Ok(HostGrant {
+            snapshot: self.clone(),
+            installed: Some(Arc::new(reference.clone())),
+        })
     }
 
     fn check(&self, owner: &str, revision: &Revision) -> Result<(), SettingsError> {
@@ -148,20 +168,36 @@ impl SettingsSnapshot {
 
 /// The exact policy for activation. Retained through the last registration pin.
 #[derive(Clone)]
-pub struct HostGrant(SettingsSnapshot);
+pub struct HostGrant {
+    snapshot: SettingsSnapshot,
+    installed: Option<Arc<TemplateReference>>,
+}
 
 impl HostGrant {
+    /// Installation and session grants cannot be interchanged. A session
+    /// carries its frozen epoch directly, a deployment binds the sealed receipt.
+    pub fn verify(&self, owner: &str, reference: &TemplateReference) -> Result<(), SettingsError> {
+        self.check(owner, &reference.revision)?;
+        match (&self.installed, reference.scope) {
+            (Some(installed), TemplateScope::Installation) if installed.as_ref() == reference => {
+                Ok(())
+            }
+            (None, TemplateScope::Session) if reference.settings.0 == self.epoch().0 => Ok(()),
+            _ => Err(SettingsError::WrongEpoch),
+        }
+    }
+
     pub fn check(&self, owner: &str, revision: &Revision) -> Result<(), SettingsError> {
-        self.0.check(owner, revision)
+        self.snapshot.check(owner, revision)
     }
     pub fn epoch(&self) -> SettingsIdentity {
-        self.0.epoch
+        self.snapshot.epoch
     }
     pub fn configuration(&self) -> GuestSettings {
-        self.0.configuration.clone()
+        self.snapshot.configuration.clone()
     }
     pub fn destinations(&self) -> Arc<[SocketAddr]> {
-        self.0.endpoints.clone()
+        self.snapshot.endpoints.clone()
     }
 }
 

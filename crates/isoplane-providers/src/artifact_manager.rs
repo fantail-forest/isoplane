@@ -62,7 +62,7 @@ impl<I> TemplateLease<I> {
         if self.reference.revision != *revision || self.policy.name != revision.app {
             return Err(ArtifactError::Corrupt);
         }
-        self.grant.check(&self.owner, revision)?;
+        self.grant.verify(&self.owner, &self.reference)?;
         if &self.reference.runtime != runtime {
             return Err(ArtifactError::Incompatible);
         }
@@ -121,5 +121,52 @@ where
         _condition: PublicationCondition,
     ) -> Result<TemplateReference, ArtifactError> {
         Err(ArtifactError::Denied)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use isoplane_contracts::lifecycle::{SettingsDigest, TemplateScope};
+
+    #[test]
+    fn registration_rejects_a_grant_from_another_capture_of_the_same_revision() {
+        let revision = Revision::new("app", "one");
+        let runtime = RuntimeVersion::SharedRuntime {
+            sdk_version: "1.0".into(),
+        };
+        let settings =
+            SettingsSnapshot::freeze("owner", revision.clone(), Default::default(), vec![])
+                .unwrap();
+        let reference = TemplateReference {
+            revision: revision.clone(),
+            runtime: runtime.clone(),
+            manifest_sha256: [1; 32],
+            settings: SettingsDigest([2; 32]),
+            scope: TemplateScope::Installation,
+        };
+        let grant = settings.authorize_installed("owner", &reference).unwrap();
+        let mut lease = TemplateLease {
+            grant,
+            reference,
+            owner: "owner".into(),
+            policy: serde_json::from_value(serde_json::json!({"name":"app"})).unwrap(),
+            image: (),
+            tier: CodeTier::Fast,
+        };
+        let check = |lease: &TemplateLease<()>| lease.verify(&revision, &runtime);
+        check(&lease).unwrap();
+        lease.reference.settings.0[0] ^= 1;
+        assert_eq!(check(&lease), Err(ArtifactError::Corrupt));
+        lease.reference.settings.0[0] ^= 1;
+        lease.reference.manifest_sha256[0] ^= 1;
+        assert_eq!(check(&lease), Err(ArtifactError::Corrupt));
+        lease.grant = settings.authorize("owner", &revision).unwrap();
+        lease.reference.settings = SettingsDigest(settings.epoch().0);
+        assert_eq!(check(&lease), Err(ArtifactError::Corrupt));
+        lease.reference.scope = TemplateScope::Session;
+        check(&lease).unwrap();
+        lease.reference.settings.0[0] ^= 1;
+        assert_eq!(check(&lease), Err(ArtifactError::Corrupt));
     }
 }

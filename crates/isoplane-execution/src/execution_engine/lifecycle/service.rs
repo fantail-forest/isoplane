@@ -192,10 +192,10 @@ mod tests {
     #[tokio::test]
     async fn racing_registration_returns_one_decision_and_rejects_promotion_by_retry() {
         let revision = Revision::new("app", "one");
-        let grant = SettingsSnapshot::freeze("owner", revision.clone(), Default::default(), vec![])
-            .unwrap()
-            .authorize("owner", &revision)
-            .unwrap();
+        let settings =
+            SettingsSnapshot::freeze("owner", revision.clone(), Default::default(), vec![])
+                .unwrap();
+        let grant = settings.authorize("owner", &revision).unwrap();
         let mut image = ExecutionEngine::fixture_image(
             "owner",
             Arc::new(FakeActivator::named(
@@ -205,7 +205,11 @@ mod tests {
             manifest("app"),
             grant,
         );
-        Arc::get_mut(&mut image).unwrap().reference.scope = TemplateScope::Installation;
+        let claimed = Arc::get_mut(&mut image).unwrap();
+        claimed.reference.scope = TemplateScope::Installation;
+        claimed.grant = settings
+            .authorize_installed("owner", &claimed.reference)
+            .unwrap();
         let template = image.reference.clone();
         let reader = Arc::new(RacingReader {
             image,
