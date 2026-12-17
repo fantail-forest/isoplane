@@ -18,7 +18,7 @@ use isoplane_sandbox::wasm_sandbox::{
 pub struct InstanceExecution {
     pub(crate) background: Arc<crate::execution_engine::background::BackgroundWork>,
     pub(crate) admission:
-        Mutex<Option<crate::execution_engine::instances::reservations::InstanceReservation>>,
+        Mutex<Option<crate::execution_engine::instances::reservations::Residency>>,
     pub platform: InstancePlatform,
     pub(crate) requests_per_instance: std::num::NonZeroU16,
     pub meters: Arc<ApplicationUsage>,

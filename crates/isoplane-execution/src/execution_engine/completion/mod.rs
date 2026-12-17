@@ -75,6 +75,7 @@ struct State {
 pub(super) struct InvocationCompletion {
     token: DispatchToken,
     pub(super) entry: Arc<Registration>,
+    pub(super) invocation: Option<InvocationId>,
     tenant: String,
     module: Revision,
     dispatch_id: u64,
@@ -91,6 +92,7 @@ impl InvocationCompletion {
         entry: Arc<Registration>,
         record: &DispatchRecord,
         budget: SliceBudget,
+        invocation: Option<InvocationId>,
         clock: CompletionClock,
     ) -> anyhow::Result<Arc<Self>> {
         let token = DispatchToken::next(&NEXT_TOKEN)?;
@@ -102,6 +104,7 @@ impl InvocationCompletion {
         Ok(Arc::new(Self {
             token,
             entry,
+            invocation,
             tenant,
             module,
             dispatch_id: record.dispatch_id,
@@ -159,6 +162,13 @@ impl InvocationCompletion {
             deadline,
             terminal,
         });
+    }
+
+    pub(super) fn expiry(&self) -> Option<tokio::time::Instant> {
+        match self.state.lock().receipt.as_ref()?.deadline {
+            MatchDeadline::None => None,
+            MatchDeadline::At(at) => Some(at.into()),
+        }
     }
 
     pub(super) fn pre_entry_refusal(&self) -> Option<Refusal> {
@@ -557,13 +567,19 @@ impl ExecutionEngine {
             .get(module)
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("module `{module}` is not registered"))?;
-        self.completion_for(entry, record)
+        self.completion_for(
+            entry,
+            record,
+            InvocationId::issue()
+                .ok_or_else(|| anyhow::anyhow!("test invocation identifiers exhausted"))?,
+        )
     }
 
     pub(super) fn completion_for(
         &self,
         entry: Arc<Registration>,
         record: &DispatchRecord,
+        invocation: InvocationId,
     ) -> anyhow::Result<Arc<InvocationCompletion>> {
         let module = entry.activator.module();
         anyhow::ensure!(
@@ -582,6 +598,7 @@ impl ExecutionEngine {
                 slice_wall_ms_cap: self.cfg.slice_wall_ms_cap,
                 spent_ns: 0,
             },
+            Some(invocation),
             self.completion_clock.read().clone(),
         )
     }

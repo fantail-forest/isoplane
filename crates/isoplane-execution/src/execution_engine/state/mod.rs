@@ -11,8 +11,6 @@ pub(super) struct Registration {
     pub(super) pins: tokio::sync::watch::Sender<()>,
     pub(super) configuration:
         Arc<parking_lot::RwLock<isoplane_providers::application_secret_source::GuestSettings>>,
-    pub(super) instances:
-        Arc<crate::execution_engine::instances::reservations::ApplicationInstances>,
     /// Instances that have had dispatches in progress, which a new dispatch
     /// may join; pruned as they are found to have none. Background work takes
     /// an instance from the idle pool and lists it here under this lock,
@@ -37,6 +35,8 @@ pub(super) struct Resident {
 }
 
 pub(super) struct InFlight {
+    /// A request slot stays charged across parks. Instance work owns no slot.
+    pub(super) _request: Option<isoplane_contracts::capacity::CapacityLease>,
     pub(super) dispatch_id: u64,
     /// Set when the host first sees the dispatch's cancellation request: the
     /// dispatch is killed if it is still here then.

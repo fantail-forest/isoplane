@@ -176,6 +176,7 @@ impl ExecutionEngine {
             entry.clone(),
             record,
             budget,
+            None,
             self.completion_clock.read().clone(),
         ) {
             Ok(owner) => owner,
@@ -190,6 +191,7 @@ impl ExecutionEngine {
         self.instances.insert_active(
             slot.id,
             InFlight {
+                _request: None,
                 dispatch_id: INSTANCE_WORK,
                 grace_deadline: None,
                 responder: None,

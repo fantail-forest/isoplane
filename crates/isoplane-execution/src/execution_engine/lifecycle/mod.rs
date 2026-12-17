@@ -99,14 +99,12 @@ impl ExecutionEngine {
             "module registration requires tenant identity"
         );
         let module = activator.module().clone();
-        let instances = self.lifecycle.application(&module.app);
         let entry = Registration {
             closed: std::sync::atomic::AtomicBool::new(false),
             pins: tokio::sync::watch::Sender::new(()),
             authority: isoplane_contracts::identity::RegistrationAuthority::issue()
                 .ok_or_else(|| anyhow::anyhow!("registration identifiers exhausted"))?,
             configuration: Default::default(),
-            instances,
             shared: Mutex::new(Vec::new()),
             tenant: tenant.to_string(),
             debug_occupancy_ms,
@@ -209,31 +207,8 @@ pub(super) struct DeploymentLifecycle {
     // revision changes, without keeping a retired template resident.
     generations: RwLock<HashMap<isoplane_contracts::identity::RegistrationId, Weak<Registration>>>,
     pub(super) modules: RwLock<HashMap<Revision, Arc<Registration>>>,
-    applications: Mutex<
-        HashMap<
-            String,
-            Weak<crate::execution_engine::instances::reservations::ApplicationInstances>,
-        >,
-    >,
 }
 impl DeploymentLifecycle {
-    fn application(
-        &self,
-        app: &str,
-    ) -> Arc<crate::execution_engine::instances::reservations::ApplicationInstances> {
-        let mut applications = self.applications.lock();
-        if applications.len() == applications.capacity() {
-            applications.retain(|_, limit| limit.strong_count() > 0);
-        }
-        if let Some(limit) = applications.get(app).and_then(Weak::upgrade) {
-            return limit;
-        }
-        let limit =
-            Arc::new(crate::execution_engine::instances::reservations::ApplicationInstances::new());
-        applications.insert(app.to_owned(), Arc::downgrade(&limit));
-        limit
-    }
-
     fn install(&self, revision: Revision, entry: Arc<Registration>) -> Option<Arc<Registration>> {
         let mut modules = self.modules.write();
         let mut generations = self.generations.write();

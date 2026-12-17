@@ -19,7 +19,9 @@ impl PlacementError {
     }
 
     fn from_acquisition(error: anyhow::Error) -> Self {
-        if error.is::<reservations::MemoryCapacityUnavailable>() {
+        if let Some(error) = error.downcast_ref::<isoplane_contracts::capacity::CapacityError>() {
+            (*error).into()
+        } else if error.is::<reservations::MemoryCapacityUnavailable>() {
             Self::Pressure
         } else if reservations::instance_capacity_exhausted(&error) {
             Self::Busy
@@ -51,13 +53,16 @@ impl InstanceManager {
             }
             Placement::Acquire { idle, held } => (idle, held),
         };
-        let acquired =
-            tracing::info_span!("acquire").in_scope(|| self.reuse_or_restore(engine, entry, idle));
+        let acquired = tracing::info_span!("acquire")
+            .in_scope(|| self.acquire_resident(engine, entry, idle, owner.expiry()));
         let (slot, allocation) = match acquired {
             Ok(v) => v,
             Err(error) => {
                 if let Some(cause) = PlacementError::before_entry(engine, owner) {
                     return Err(cause);
+                }
+                if error.is::<isoplane_contracts::capacity::CapacityError>() {
+                    return Err(PlacementError::from_acquisition(error));
                 }
                 if let Join::Joined(slot) = self.join_shared(entry, true) {
                     return Ok(InstanceLease {

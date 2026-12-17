@@ -61,3 +61,5 @@ pub enum Error {
     #[error("the debugger endpoint must be the session-owned 127.0.0.1 address with a bound port")]
     DebugEndpoint,
 }
+
+mod capacity;

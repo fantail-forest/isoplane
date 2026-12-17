@@ -620,9 +620,6 @@ mod queue_tests {
             closed: std::sync::atomic::AtomicBool::new(false),
             pins: tokio::sync::watch::Sender::new(()),
             authority: isoplane_contracts::identity::RegistrationAuthority::issue().unwrap(),
-            instances: Arc::new(
-                crate::execution_engine::instances::reservations::ApplicationInstances::new(),
-            ),
             shared: Mutex::new(Vec::new()),
             tenant: "queue-test".into(),
             debug_occupancy_ms: None,
@@ -643,6 +640,7 @@ mod queue_tests {
             entry,
             &rec,
             isoplane_sandbox::wasm_sandbox::SliceBudget::default(),
+            isoplane_contracts::identity::InvocationId::issue(),
             Arc::new(crate::execution_engine::mono_ns),
         )
         .expect("queue fixture correlation token");

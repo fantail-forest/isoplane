@@ -337,7 +337,8 @@ impl LocalApp {
         if matches!(prepared.activator, PreparedActivator::Debug(_)) {
             config.slice_wall_ms_cap = isoplane_execution::execution_engine::DEBUG_BUDGET_MS;
         }
-        let cell = ExecutionEngine::new(config, services)?;
+        let capacity = Arc::new(super::capacity::ProjectCapacity::new(&config));
+        let cell = ExecutionEngine::start(config, services, capacity)?;
         let debug = match &prepared.activator {
             PreparedActivator::Debug(activator) => Some(activator.clone()),
             PreparedActivator::Ordinary(_) => None,

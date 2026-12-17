@@ -4,6 +4,8 @@ pub(super) mod idle_deadline;
 mod placement;
 pub(super) mod reservations;
 pub(super) mod resident;
+#[cfg(any(test, feature = "test-util"))]
+pub(super) mod test_capacity;
 
 use super::*;
 
@@ -360,34 +362,38 @@ impl InstanceManager {
         Arc::new(context)
     }
 
-    /// Reuses an idle instance, trying `idle` first, or activates one.
+    #[cfg(test)]
     pub(super) fn reuse_or_restore(
         &self,
         engine: &ExecutionEngine,
         entry: &Arc<Registration>,
         idle: Option<Arc<ResidentInstance>>,
     ) -> anyhow::Result<(Arc<ResidentInstance>, Allocation)> {
+        self.acquire_resident(engine, entry, idle, None)
+    }
+
+    /// A provisional grant is private until restore succeeds. A host fault
+    /// or retained context cannot strand the charge after failed activation.
+    fn acquire_resident(
+        &self,
+        engine: &ExecutionEngine,
+        entry: &Arc<Registration>,
+        idle: Option<Arc<ResidentInstance>>,
+        expires: Option<tokio::time::Instant>,
+    ) -> anyhow::Result<(Arc<ResidentInstance>, Allocation)> {
+        let mut grants = None;
         let (slot, src) = entry.pool.acquire_reserved(
             idle,
             |id| {
-                engine.reclamation.admit()?;
-                let limit = crate::execution_engine::instances::reservations::InstanceLimit(
-                    engine.cfg.instances_per_application,
-                );
-                let admission = entry.instances.reserve(limit).or_else(|error| {
-                    if limit.0 > 0 && self.discard_idle_sibling(engine, entry) {
-                        entry.instances.reserve(limit)
-                    } else {
-                        Err(error)
-                    }
-                })?;
-                let ctx = self.make_ctx(engine, entry, id);
-                *ctx.admission.lock() = Some(admission);
-                Ok(ctx)
+                grants = Some(self.reserve_residency(engine, entry, id, expires)?);
+                Ok(self.make_ctx(engine, entry, id))
             },
             |slot| self.forget(slot),
             || engine.reclaim_idle_engine_slot(),
         )?;
+        if let Some(grants) = grants {
+            *slot.ctx.admission.lock() = Some(grants);
+        }
         self.index.lock().insert(slot.id, Arc::downgrade(&slot));
         let mut residents = self.residents.lock();
         residents.entry(slot.id).or_insert_with(|| Resident {
@@ -406,7 +412,8 @@ impl InstanceManager {
             .read()
             .values()
             .filter(|other| {
-                !Arc::ptr_eq(other, entry) && Arc::ptr_eq(&other.instances, &entry.instances)
+                !Arc::ptr_eq(other, entry)
+                    && other.activator.module().app == entry.activator.module().app
             })
             .cloned()
             .collect();
@@ -509,5 +516,17 @@ impl InstanceManager {
             return false;
         }
         true
+    }
+}
+
+impl InstanceManager {
+    /// Workers have joined. Discard idle, claimed and privately restored
+    /// stores too, even if diagnostics or an operation retains a reference.
+    pub(super) fn stop(&self) {
+        self.index.lock().clear();
+        let residents = std::mem::take(&mut *self.residents.lock());
+        for resident in residents.into_values() {
+            resident.slot.discard();
+        }
     }
 }

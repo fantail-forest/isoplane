@@ -1,0 +1,112 @@
+//! A grant belongs to one resource owner. A wait can be abandoned up
+//! to the point a lease is returned. Refusal never transfers an obligation.
+
+use crate::identity::{InstanceId, InvocationId, Revision};
+use tokio::time::Instant;
+
+/// Work being scheduled. A wake selects a specific operation only after
+/// the scheduler has claimed the instance, so it has no request ID yet.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WorkClass {
+    Start(InvocationId),
+    Wake(InstanceId),
+    Preparation,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CapacityRequest {
+    /// Charged before activation through discard, including draining stores.
+    Instance {
+        revision: Revision,
+        instance: InstanceId,
+    },
+    /// Includes the page-aligned margin needed to drain admitted work.
+    Memory {
+        revision: Revision,
+        instance: Option<InstanceId>,
+        bytes: u64,
+    },
+    /// A slot survives every park, regardless of response delivery.
+    RequestSlot {
+        revision: Revision,
+        instance: InstanceId,
+        invocation: InvocationId,
+    },
+    /// Released on return from one turn, including an unwound call.
+    WorkerTurn { revision: Revision, work: WorkClass },
+}
+
+impl CapacityRequest {
+    pub fn revision(&self) -> &Revision {
+        match self {
+            Self::Instance { revision, .. }
+            | Self::Memory { revision, .. }
+            | Self::RequestSlot { revision, .. }
+            | Self::WorkerTurn { revision, .. } => revision,
+        }
+    }
+}
+
+/// An explicit expiry never grants permission to queue.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReservationPolicy {
+    TryNow(Option<Instant>),
+    Wait(Option<Instant>),
+}
+
+impl ReservationPolicy {
+    pub fn deadline(self) -> Option<Instant> {
+        match self {
+            Self::TryNow(deadline) | Self::Wait(deadline) => deadline,
+        }
+    }
+
+    /// Closure takes precedence, including exactly at the deadline.
+    pub fn check(self, closed: bool) -> Result<(), CapacityError> {
+        if closed {
+            Err(CapacityError::Stopped)
+        } else if self.deadline().is_some_and(|at| Instant::now() >= at) {
+            Err(CapacityError::Expired)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum CapacityError {
+    #[error("resource limit reached")]
+    Exhausted,
+    #[error("reservation deadline expired")]
+    Expired,
+    #[error("capacity provider unavailable")]
+    Unavailable,
+    #[error("capacity provider closed")]
+    Stopped,
+}
+
+/// A unique, movable charge. The provider supplies a guard whose destructor
+/// returns the grant. Releasing this handle never chooses an eviction victim.
+#[must_use = "dropping the lease releases capacity"]
+pub struct CapacityLease {
+    _return: Box<dyn Send + Sync>,
+}
+
+impl CapacityLease {
+    pub fn hold(guard: impl Send + Sync + 'static) -> Self {
+        Self {
+            _return: Box::new(guard),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+pub trait ExecutionCapacity: Send + Sync + 'static {
+    /// TryNow must complete in its first poll, including refusal. Dropping a
+    /// pending Wait must not leave an outstanding charge.
+    async fn reserve(
+        &self,
+        request: CapacityRequest,
+        policy: ReservationPolicy,
+    ) -> Result<CapacityLease, CapacityError>;
+}

@@ -57,6 +57,7 @@ pub fn engine_config(
 
 /// The node's cells on one engine, and the cell hosting each registered version.
 pub struct NodeCells {
+    pub(crate) capacity: Arc<crate::capacity::LocalExecutionCapacity>,
     engine: Arc<isoplane_sandbox::wasm_sandbox::WasmSandbox>,
     preparation: Option<crate::preparation::PreparationConfig>,
     /// The shared runtimes application packages are prepared on.
@@ -108,6 +109,9 @@ impl NodeCells {
             engine_config(cfg, trust)?,
         )?);
 
+        let capacity = Arc::new(crate::capacity::LocalExecutionCapacity::new(
+            crate::capacity::CapacityLimits::server(cfg),
+        ));
         let mut cells = Vec::with_capacity(1);
         {
             let name = &cfg.host.name;
@@ -115,7 +119,7 @@ impl NodeCells {
             #[cfg(feature = "rust-guests")]
             let services = services.with_inline_response_bytes(cfg.network.inline_response_bytes);
             let services = Arc::new(services);
-            cells.push(ExecutionEngine::new(
+            cells.push(ExecutionEngine::start(
                 ExecutionConfig {
                     name: name.clone(),
 
@@ -123,6 +127,7 @@ impl NodeCells {
                     ..cfg.host.clone()
                 },
                 services,
+                capacity.clone(),
             )?);
         }
 
@@ -149,6 +154,7 @@ impl NodeCells {
 
         isoplane_sandbox::wasm_sandbox::CompilationCache::create_directory(&paths.artifacts)?;
         let me = Arc::new(NodeCells {
+            capacity,
             engine,
             preparation: cfg.preparation.clone(),
             runtimes,

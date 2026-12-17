@@ -204,6 +204,7 @@ const TEMPLATE_WARM_INTERVAL_MS: u64 = 10_000;
 /// Owns the lifetime of registered application revisions and accepted work.
 /// Callers submit invocations through [`isoplane_contracts::dispatch::InvocationDispatcher`].
 pub struct ExecutionEngine {
+    capacity: Arc<dyn isoplane_contracts::capacity::ExecutionCapacity>,
     pub cfg: ExecutionConfig,
     rt: Arc<OperationRuntime>,
     runtime: Option<tokio::runtime::Runtime>,
@@ -223,19 +224,38 @@ pub struct ExecutionEngine {
 }
 
 impl ExecutionEngine {
-    /// Starts the executor reactor and execution workers.
-    pub fn new(
+    /// Start the host's scheduling pool against its shared resource authority.
+    pub fn start(
         cfg: ExecutionConfig,
         services: Arc<ExecutionServices>,
+        capacity: Arc<dyn isoplane_contracts::capacity::ExecutionCapacity>,
     ) -> anyhow::Result<Arc<Self>> {
-        let executor = Self::build(cfg, services)?;
-
+        let executor = Self::assemble(cfg, services, capacity)?;
         executor.start_exec_pool()?;
         executor.start_idle_sweeper()?;
         Ok(executor)
     }
 
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn new(
+        cfg: ExecutionConfig,
+        services: Arc<ExecutionServices>,
+    ) -> anyhow::Result<Arc<Self>> {
+        let capacity = instances::test_capacity::TestCapacity::for_host(&cfg);
+        Self::start(cfg, services, capacity)
+    }
+
+    #[cfg(test)]
     fn build(cfg: ExecutionConfig, services: Arc<ExecutionServices>) -> anyhow::Result<Arc<Self>> {
+        let capacity = instances::test_capacity::TestCapacity::for_host(&cfg);
+        Self::assemble(cfg, services, capacity)
+    }
+
+    fn assemble(
+        cfg: ExecutionConfig,
+        services: Arc<ExecutionServices>,
+        capacity: Arc<dyn isoplane_contracts::capacity::ExecutionCapacity>,
+    ) -> anyhow::Result<Arc<Self>> {
         #[cfg(test)]
         crate::test_events::install();
         cfg.reclamation.validate()?;
@@ -275,6 +295,7 @@ impl ExecutionEngine {
         });
 
         let executor = Arc::new(ExecutionEngine {
+            capacity,
             completion_clock: RwLock::new(Arc::new(crate::execution_engine::mono_ns)),
             breaker: RouteBreaker::new(cfg.breaker),
             instances: InstanceManager::new(&cfg, &rt, index, metrics.clone()),

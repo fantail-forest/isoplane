@@ -21,3 +21,7 @@ pub mod streams;
 #[cfg(feature = "host")]
 /// Execution results independent of response delivery.
 pub mod outcome;
+
+#[cfg(feature = "host")]
+/// Resource reservations for execution and initialization.
+pub mod capacity;

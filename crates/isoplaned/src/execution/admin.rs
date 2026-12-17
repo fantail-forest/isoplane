@@ -138,7 +138,8 @@ mod tests {
         cell.register_module(
             "owner",
             activator,
-            toml::from_str("name='app'").expect("manifest"),
+            toml::from_str("name='app'\nguest_memory_bytes=134217728")
+                .expect("manifest within the test server memory limit"),
         )
         .expect("registered module");
         module

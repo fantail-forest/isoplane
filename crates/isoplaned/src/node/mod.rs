@@ -164,6 +164,7 @@ impl Node {
     /// Stops admission and cancels active transports.
     pub fn shutdown(&self) {
         self.proxy.shutdown();
+        self.execution.capacity.close();
         self.background.cancel();
     }
     /// Joins owned transport cleanup.

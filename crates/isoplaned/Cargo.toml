@@ -74,6 +74,7 @@ rust-guests = [
 ]
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 isoplaned = { path = ".", features = ["test-util", "rust-guests"] }
 isoplane-execution = { workspace = true, features = ["test-util"] }
 isoplane-sandbox = { workspace = true, features = ["test-util"] }

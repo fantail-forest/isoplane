@@ -57,8 +57,19 @@ impl ExecutionEngine {
             self.refuse_queued_starts(slot.id);
             return;
         }
-        let refusal = PlacementError::before_entry(self, &job.completion);
+        let mut refusal = PlacementError::before_entry(self, &job.completion);
         let ineligible = refusal.is_none() && !self.instances.admit_start(slot, src);
+        let request = if refusal.is_none() && !ineligible {
+            match self.instances.reserve_request(self, slot, &job.completion) {
+                Ok(grant) => Some(grant),
+                Err(error) => {
+                    refusal = Some(error);
+                    None
+                }
+            }
+        } else {
+            None
+        };
         if refusal.is_some() || ineligible {
             let shared = entry.shared.lock();
             if !joined || self.instances.release_reservation(slot.id) == 0 {
@@ -99,6 +110,7 @@ impl ExecutionEngine {
         self.instances.insert_active(
             slot.id,
             InFlight {
+                _request: request,
                 dispatch_id: job.rec.dispatch_id,
 
                 grace_deadline: None,

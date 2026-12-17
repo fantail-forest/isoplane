@@ -40,7 +40,7 @@ impl<'a> InvocationAdmission<'a> {
             .http_for(&entry, head.into())
             .ok_or(Refusal::Unavailable)?;
         let completion = engine
-            .completion_for(entry, &record)
+            .completion_for(entry, &record, work.id)
             .map_err(|_| Refusal::Unavailable)?;
         let (terminal, result) = oneshot::channel();
         let id = work.id;

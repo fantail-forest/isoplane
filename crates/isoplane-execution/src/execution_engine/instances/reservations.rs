@@ -1,92 +1,134 @@
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Arc;
+//! Serving acquisition cannot wait on capacity. Keep partial leases local
+//! through activation so every unsuccessful path rolls back in reverse order.
+use super::*;
+use futures::FutureExt;
+use isoplane_contracts::capacity::{
+    CapacityError, CapacityLease, CapacityRequest, ExecutionCapacity, ReservationPolicy,
+};
 
-#[derive(Clone, Copy)]
-pub(crate) struct InstanceLimit(pub(crate) u32);
-
-pub(crate) struct ApplicationInstances {
-    live: AtomicU32,
+/// Declaration order returns memory before removing the resident charge.
+pub(crate) struct Residency {
+    _memory: CapacityLease,
+    _instance: CapacityLease,
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("application instance limit {limit} reached")]
-pub(crate) struct InstanceLimitReached {
-    limit: u32,
-}
+#[error("instance capacity exhausted")]
+pub(crate) struct InstanceLimitReached;
 
 #[derive(Debug, thiserror::Error)]
-#[error("node memory pressure has paused activation")]
+#[error("memory capacity unavailable")]
 pub(crate) struct MemoryCapacityUnavailable;
-
-pub(crate) struct InstanceReservation {
-    application: Arc<ApplicationInstances>,
-}
-
-impl ApplicationInstances {
-    /// Counts live application instances across activations and draining work.
-    pub(crate) fn new() -> Self {
-        Self {
-            live: AtomicU32::new(0),
-        }
-    }
-
-    pub(crate) fn reserve(
-        self: &Arc<Self>,
-        limit: InstanceLimit,
-    ) -> Result<InstanceReservation, InstanceLimitReached> {
-        self.live
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                (count < limit.0).then(|| count + 1)
-            })
-            .map(|_| InstanceReservation {
-                application: self.clone(),
-            })
-            .map_err(|_| InstanceLimitReached { limit: limit.0 })
-    }
-}
-
-impl Drop for InstanceReservation {
-    fn drop(&mut self) {
-        self.application.live.fetch_sub(1, Ordering::AcqRel);
-    }
-}
 
 pub(crate) fn instance_capacity_exhausted(error: &anyhow::Error) -> bool {
     error.is::<InstanceLimitReached>()
         || error.is::<isoplane_sandbox::wasm_sandbox::PoolConcurrencyLimitError>()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+fn reserve_now(
+    provider: &dyn ExecutionCapacity,
+    request: CapacityRequest,
+    expires: Option<tokio::time::Instant>,
+) -> Result<CapacityLease, CapacityError> {
+    provider
+        .reserve(request, ReservationPolicy::TryNow(expires))
+        .now_or_never()
+        .unwrap_or(Err(CapacityError::Unavailable))
+}
 
-    #[test]
-    fn concurrent_activations_reserve_capacity_before_starting() {
-        let instances = Arc::new(ApplicationInstances::new());
-        let barrier = std::sync::Barrier::new(8);
-        std::thread::scope(|scope| {
-            let tasks: Vec<_> = (0..8)
-                .map(|_| {
-                    scope.spawn(|| {
-                        barrier.wait();
-                        let reservation = instances.reserve(InstanceLimit(3));
-                        barrier.wait();
-                        let accepted = reservation.is_ok();
-                        barrier.wait();
-                        accepted
-                    })
-                })
-                .collect();
-            assert_eq!(
-                tasks
-                    .into_iter()
-                    .map(|task| task.join().expect("admission thread"))
-                    .filter(|accepted| *accepted)
-                    .count(),
-                3,
-            );
-        });
-        assert_eq!(instances.live.load(Ordering::Acquire), 0);
-        assert!(instances.reserve(InstanceLimit(1)).is_ok());
+impl InstanceManager {
+    pub(super) fn reserve_residency(
+        &self,
+        engine: &ExecutionEngine,
+        entry: &Arc<Registration>,
+        instance: InstanceId,
+        expires: Option<tokio::time::Instant>,
+    ) -> anyhow::Result<Residency> {
+        engine.reclamation.admit()?;
+        let revision = entry.activator.module();
+        let reserve = || {
+            reserve_now(
+                engine.capacity.as_ref(),
+                CapacityRequest::Instance {
+                    revision: revision.clone(),
+                    instance,
+                },
+                expires,
+            )
+        };
+        let grant = match reserve() {
+            Err(CapacityError::Exhausted) if self.recover_room(engine, entry) => reserve(),
+            first => first,
+        };
+        let resident = match grant {
+            Err(CapacityError::Exhausted) => return Err(InstanceLimitReached.into()),
+            grant => grant?,
+        };
+        let bytes =
+            isoplane_contracts::config::memory_ceiling_bytes(entry.manifest.memory_max_bytes());
+        let memory = match reserve_now(
+            engine.capacity.as_ref(),
+            CapacityRequest::Memory {
+                revision: revision.clone(),
+                instance: Some(instance),
+                bytes,
+            },
+            expires,
+        ) {
+            Err(CapacityError::Exhausted) => return Err(MemoryCapacityUnavailable.into()),
+            grant => grant?,
+        };
+        Ok(Residency {
+            _memory: memory,
+            _instance: resident,
+        })
+    }
+
+    fn recover_room(&self, engine: &ExecutionEngine, entry: &Arc<Registration>) -> bool {
+        let limit = engine.cfg.instances_per_application;
+        if limit == 0 {
+            return false;
+        }
+        if self.discard_idle_sibling(engine, entry) {
+            return true;
+        }
+        let app = &entry.activator.module().app;
+        let count = self
+            .residents
+            .lock()
+            .values()
+            .filter(|resident| resident.module.app == *app)
+            .count();
+        count < limit as usize && engine.reclaim_idle_engine_slot()
+    }
+
+    pub(in crate::execution_engine) fn reserve_request(
+        &self,
+        engine: &ExecutionEngine,
+        slot: &ResidentInstance,
+        owner: &InvocationCompletion,
+    ) -> Result<CapacityLease, PlacementError> {
+        let request = CapacityRequest::RequestSlot {
+            revision: owner.entry.activator.module().clone(),
+            instance: slot.id,
+            invocation: owner.invocation.ok_or_else(|| {
+                PlacementError::Acquisition(anyhow::anyhow!("request slot requires an invocation"))
+            })?,
+        };
+        reserve_now(engine.capacity.as_ref(), request, owner.expiry()).map_err(PlacementError::from)
     }
 }
+
+impl From<CapacityError> for PlacementError {
+    fn from(error: CapacityError) -> Self {
+        match error {
+            CapacityError::Stopped => Self::Stopped,
+            CapacityError::Expired => Self::Expired,
+            CapacityError::Exhausted => Self::Busy,
+            CapacityError::Unavailable => Self::Acquisition(error.into()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
