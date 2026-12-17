@@ -200,6 +200,7 @@ impl UnstartedInvocation {
     }
 
     fn finish_without_entry(self, reason: TerminalReason, status: u16) {
+        drop(self.provisional);
         drop(self.upload);
         drop(self.stream);
         self.completion.select(reason, status);
@@ -223,6 +224,10 @@ impl UnstartedInvocation {
         let (reason, status) = match failure {
             PlacementError::Cancelled => (TerminalReason::RequestCancelled, 499),
             PlacementError::Expired => (TerminalReason::Expired, 503),
+            PlacementError::Selection(isoplane_contracts::lifecycle::LifecycleError::Stale) => {
+                (TerminalReason::InstanceDiscarded, 503)
+            }
+            PlacementError::Selection(_) => (TerminalReason::AcquisitionFailed, 500),
             PlacementError::HostPanic => (TerminalReason::HostPanic, 500),
             PlacementError::Stopped => (TerminalReason::Stopped, 503),
             PlacementError::Pressure => (TerminalReason::MemoryCapacityUnavailable, 503),

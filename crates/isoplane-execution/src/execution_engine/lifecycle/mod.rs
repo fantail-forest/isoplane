@@ -1,4 +1,8 @@
+//! Generation-specific registration, probing, reuse and retirement.
+mod registration;
 use super::*;
+use isoplane_contracts::identity::{CodeTier, RegistrationId};
+use isoplane_contracts::lifecycle::{LifecycleError, RevisionRegistration};
 
 use isoplane_providers::application_secret_source::HostGrant;
 
@@ -51,7 +55,8 @@ impl ExecutionEngine {
         manifest: AppManifest,
         grant: HostGrant,
     ) -> anyhow::Result<()> {
-        self.register_execution(tenant, activator, manifest, None, grant)
+        self.register_execution(tenant, activator, manifest, None, grant, false)
+            .map(drop)
     }
 
     /// Registers a local debug guest with no idle pooling, so each
@@ -61,22 +66,36 @@ impl ExecutionEngine {
     pub fn stage_debug(
         self: &Arc<Self>,
         tenant: &str,
-        activator: Arc<crate::execution_engine::first_activation::debug::DebugTemplate>,
+        activator: Arc<crate::execution_engine::instances::debug::DebugTemplate>,
         manifest: AppManifest,
         grant: HostGrant,
     ) -> anyhow::Result<()> {
         anyhow::ensure!(
             self.cfg.slice_wall_ms_cap
-                == crate::execution_engine::first_activation::debug::DEBUG_BUDGET_MS,
+                == crate::execution_engine::instances::debug::DEBUG_BUDGET_MS,
             "local debugging requires its explicit executor wall backstop"
         );
         self.register_execution(
             tenant,
             activator,
             manifest,
-            Some(crate::execution_engine::first_activation::debug::DEBUG_BUDGET_MS),
+            Some(crate::execution_engine::instances::debug::DEBUG_BUDGET_MS),
             grant,
+            false,
         )
+        .map(drop)
+    }
+
+    /// Admit a verified image, deferring the candidate's first restore to a request.
+    pub fn register_generation(
+        self: &Arc<Self>,
+        tenant: &str,
+        activator: Arc<dyn InstanceFactory>,
+        manifest: AppManifest,
+        grant: HostGrant,
+        candidate: bool,
+    ) -> anyhow::Result<RevisionRegistration> {
+        self.register_execution(tenant, activator, manifest, None, grant, candidate)
     }
 
     fn register_execution(
@@ -86,7 +105,11 @@ impl ExecutionEngine {
         manifest: AppManifest,
         debug_occupancy_ms: Option<u32>,
         grant: HostGrant,
-    ) -> anyhow::Result<()> {
+        candidate: bool,
+    ) -> anyhow::Result<RevisionRegistration> {
+        if self.shutdown.load(Ordering::Acquire) {
+            return Err(LifecycleError::Stopped.into());
+        }
         anyhow::ensure!(
             !tenant.trim().is_empty(),
             "module registration requires tenant identity"
@@ -98,6 +121,9 @@ impl ExecutionEngine {
             "manifest does not match the authorized revision"
         );
         let entry = Registration {
+            first: first_activation::FirstActivation::open(candidate),
+            work: tokio::sync::watch::Sender::new(()),
+            reuse: Mutex::new(None),
             reports: self.reports.clone(),
             closed: std::sync::atomic::AtomicBool::new(false),
             pins: tokio::sync::watch::Sender::new(()),
@@ -122,13 +148,15 @@ impl ExecutionEngine {
                 self.metrics.tenant_accounting(tenant),
             )),
         };
-        if !self.activation_paused() {
+        if !candidate && !self.activation_paused() {
             entry.pool.map_activation(entry.manifest.memory_limit())?;
         }
-        if let Some(previous) = self.lifecycle.install(module, Arc::new(entry)) {
+        let entry = Arc::new(entry);
+        let handle = entry.handle(self, CodeTier::Optimized, candidate);
+        if let Some(previous) = self.lifecycle.install(module, entry, &self.shutdown)? {
             self.instances.retire(&previous);
         }
-        Ok(())
+        Ok(handle)
     }
 
     #[cfg(any(test, feature = "test-util"))]
@@ -174,17 +202,7 @@ impl ExecutionEngine {
         if self.shutdown.load(Ordering::Acquire) {
             return Err(isoplane_contracts::dispatch::Refusal::Unavailable);
         }
-        let registration = Arc::downgrade(entry);
-        Ok(entry
-            .authority
-            .publish(entry.tenant.clone(), revision.clone(), tier, move || {
-                let entry = registration.upgrade()?;
-                let pin = entry.pins.subscribe();
-                if entry.closed.load(Ordering::Acquire) {
-                    return None;
-                }
-                Some(Arc::new((entry, pin)))
-            }))
+        Ok(entry.target(tier))
     }
 }
 
@@ -196,8 +214,16 @@ pub(super) struct DeploymentLifecycle {
     pub(super) modules: RwLock<HashMap<Revision, Arc<Registration>>>,
 }
 impl DeploymentLifecycle {
-    fn install(&self, revision: Revision, entry: Arc<Registration>) -> Option<Arc<Registration>> {
+    fn install(
+        &self,
+        revision: Revision,
+        entry: Arc<Registration>,
+        stopped: &AtomicBool,
+    ) -> Result<Option<Arc<Registration>>, LifecycleError> {
         let mut modules = self.modules.write();
+        if stopped.load(Ordering::Acquire) {
+            return Err(LifecycleError::Stopped);
+        }
         let mut generations = self.generations.write();
         if generations.len() == generations.capacity() {
             generations.retain(|_, entry| entry.strong_count() != 0);
@@ -205,21 +231,21 @@ impl DeploymentLifecycle {
         generations.insert(entry.authority.id(), Arc::downgrade(&entry));
         let previous = modules.insert(revision, entry);
         if let Some(previous) = &previous {
-            previous.closed.store(true, Ordering::Release);
+            previous.close();
         }
-        previous
+        Ok(previous)
     }
 
     fn withdraw(&self, revision: &Revision) -> Option<Arc<Registration>> {
         let mut modules = self.modules.write();
         let removed = modules.remove(revision)?;
-        removed.closed.store(true, Ordering::Release);
+        removed.close();
         Some(removed)
     }
 
     pub(super) fn stop_issuance(&self) {
         for entry in self.modules.read().values() {
-            entry.closed.store(true, Ordering::Release);
+            entry.close();
         }
     }
 

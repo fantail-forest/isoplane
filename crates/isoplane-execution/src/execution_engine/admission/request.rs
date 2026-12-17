@@ -140,6 +140,7 @@ pub(in crate::execution_engine) fn dispatch_job(
     };
     let RequestRoute::Handler { route } = target;
     Box::new(UnstartedInvocation {
+        provisional: None,
         route,
         rec,
         responder,

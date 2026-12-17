@@ -48,10 +48,8 @@ mod scheduling;
 mod state;
 
 #[cfg(feature = "local-debug")]
-pub use first_activation::debug::{DebugTemplate, DEBUG_BUDGET_MS};
-pub use first_activation::{
-    ActivationDecision, ReloadedTemplateDiffers, SandboxTemplate, TemplateReload,
-};
+pub use instances::debug::{DebugTemplate, DEBUG_BUDGET_MS};
+pub use instances::template::{ReloadedTemplateDiffers, SandboxTemplate, TemplateReload};
 pub use preparation::{PreparationIo, PreparationIoConfig};
 pub use reclamation::pressure::{
     MemoryBytes, MemoryPressureError, MemoryPressureSource, MemorySample, SystemMemoryPressure,

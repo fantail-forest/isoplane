@@ -616,6 +616,9 @@ mod queue_tests {
             crate::fakes::FakeBehaviour::done(),
         ));
         let entry = Arc::new(super::super::Registration {
+            first: crate::execution_engine::first_activation::FirstActivation::open(false),
+            work: tokio::sync::watch::Sender::new(()),
+            reuse: Mutex::new(None),
             reports: Default::default(),
             closed: std::sync::atomic::AtomicBool::new(false),
             pins: tokio::sync::watch::Sender::new(()),
@@ -652,6 +655,7 @@ mod queue_tests {
         )
         .expect("queue fixture correlation token");
         Box::new(UnstartedInvocation {
+            provisional: None,
             stream: None,
             upload: None,
 

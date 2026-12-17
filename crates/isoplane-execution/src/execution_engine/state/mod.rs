@@ -5,6 +5,9 @@ pub(super) mod scope;
 use super::*;
 
 pub(super) struct Registration {
+    pub(super) first: Arc<super::first_activation::FirstActivation>,
+    pub(super) reuse: Mutex<Option<isoplane_contracts::identity::RegistrationId>>,
+    pub(super) work: tokio::sync::watch::Sender<()>,
     pub(super) reports: accounting::ExecutionReports,
     pub(super) authority: isoplane_contracts::identity::RegistrationAuthority,
     pub(super) closed: AtomicBool,
@@ -54,6 +57,7 @@ pub(crate) struct HttpExchange {
 /// code. Moving it between the bounded queue and a reserved start carries
 /// the same upload, completion, permit and absolute deadline.
 pub(super) struct UnstartedInvocation {
+    pub(super) provisional: Option<super::instances::ProvisionalStore>,
     pub(super) route: String,
     pub(super) rec: DispatchRecord,
     pub(super) responder: super::admission::request::Responder,
@@ -90,6 +94,8 @@ pub(super) struct InstanceLease {
 /// Accepted owners cannot turn a placement failure back into an admission refusal.
 #[derive(Debug, thiserror::Error)]
 pub(super) enum PlacementError {
+    #[error("first activation did not select the deployment")]
+    Selection(#[source] isoplane_contracts::lifecycle::LifecycleError),
     #[error("host reservation panicked")]
     HostPanic,
     #[error("execution stopped")]

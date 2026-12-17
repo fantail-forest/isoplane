@@ -215,15 +215,20 @@ impl NodeCells {
         tenant: &str,
         installed: crate::installed::InstalledApplication,
     ) -> anyhow::Result<Revision> {
-        self.restore_for_activation(tenant, installed, None).await
+        self.restore_for_activation(tenant, installed, false)
+            .await
+            .map(|(revision, _)| revision)
     }
 
     pub(crate) async fn restore_for_activation(
         &self,
         tenant: &str,
         installed: crate::installed::InstalledApplication,
-        first: Option<isoplane_execution::execution_engine::ActivationDecision>,
-    ) -> anyhow::Result<Revision> {
+        candidate: bool,
+    ) -> anyhow::Result<(
+        Revision,
+        isoplane_contracts::lifecycle::RevisionRegistration,
+    )> {
         let receipt = &installed.receipt;
         self.preparation.as_ref().ok_or_else(|| {
             anyhow::anyhow!("restoration requires installed runtime configuration")
@@ -243,7 +248,7 @@ impl NodeCells {
             "installed deployment {} was prepared on SDK {sdk_version}'s runtime, which this node does not install",
             receipt.version
         );
-        self.install(tenant, installed, first).await
+        self.install(tenant, installed, candidate).await
     }
 
     /// Loads a newly prepared publication, retaining its backing lease in the activator.
@@ -252,15 +257,20 @@ impl NodeCells {
         owner: &str,
         installed: crate::installed::InstalledApplication,
     ) -> anyhow::Result<Revision> {
-        self.install(owner, installed, None).await
+        self.install(owner, installed, false)
+            .await
+            .map(|(revision, _)| revision)
     }
 
     async fn install(
         &self,
         owner: &str,
         installed: crate::installed::InstalledApplication,
-        first: Option<isoplane_execution::execution_engine::ActivationDecision>,
-    ) -> anyhow::Result<Revision> {
+        candidate: bool,
+    ) -> anyhow::Result<(
+        Revision,
+        isoplane_contracts::lifecycle::RevisionRegistration,
+    )> {
         let (receipt, lease) = installed.into_parts();
         anyhow::ensure!(owner == self.owner, "deployment belongs to another owner");
         let template = self.deployer.restore_prepared(&self.engine, &receipt)?;
@@ -298,14 +308,11 @@ impl NodeCells {
                 deployer.restore_prepared(&engine, &receipt)
             }),
         );
-        let activator = match first {
-            Some(callback) => activator.on_first_activation(callback),
-            None => activator,
-        };
-        cell.register_with_grant(tenant, Arc::new(activator), manifest, grant)?;
+        let registration =
+            cell.register_generation(tenant, Arc::new(activator), manifest, grant, candidate)?;
         self.modules.write().insert(module.clone());
         tracing::info!(app = %module.app, version = %module.version, cell = %cell.cfg.name, "prepared module registered");
-        Ok(module)
+        Ok((module, registration))
     }
 
     #[cfg(any(test, feature = "test-util"))]

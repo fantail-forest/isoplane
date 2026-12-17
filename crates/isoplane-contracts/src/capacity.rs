@@ -11,6 +11,7 @@ pub enum WorkClass {
     Start(InvocationId),
     Wake(InstanceId),
     Preparation,
+    Readiness(crate::identity::RegistrationId),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

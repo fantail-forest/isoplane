@@ -6,14 +6,58 @@ impl ExecutionEngine {
         owner.in_scope(|| self.run_owned_dispatch(job));
     }
 
-    fn run_owned_dispatch(self: &Arc<Self>, job: UnstartedInvocation) {
+    /// Consume a worker turn only for the restore. Permission to enter
+    /// the restored store is sought on a fresh turn after selection.
+    pub(in crate::execution_engine) fn restore_candidate(
+        self: &Arc<Self>,
+        mut job: UnstartedInvocation,
+        permit: first_activation::RestorePermit,
+    ) {
+        let owner = job.completion.clone();
+        if let Some(cause) = PlacementError::before_entry(self, &owner) {
+            return job.fail_placement(cause);
+        }
+        let started = Instant::now();
+        let result = owner.in_scope(|| {
+            tracing::info_span!("first_restore").in_scope(|| {
+                self.instances
+                    .restore_private(self, &owner.entry, owner.expiry())
+            })
+        });
+        let restored = match result {
+            Ok(slot) => slot,
+            Err(error) => {
+                // Pool and memory exhaustion are retryable. Only a definitive
+                // activation fault can invalidate this deployment.
+                if matches!(error, PlacementError::Activation(_)) {
+                    if let Err(stale) = permit.complete(false) {
+                        return job.fail_placement(stale);
+                    }
+                }
+                return job.fail_placement(error);
+            }
+        };
+        if let Err(stale) = permit.complete(true) {
+            drop(restored);
+            return job.fail_placement(stale);
+        }
+        self.instances
+            .note_acquired(Allocation::Restored, started.elapsed());
+        job.provisional = Some(restored);
+        self.scheduler.return_unstarted(Box::new(job));
+    }
+
+    fn run_owned_dispatch(self: &Arc<Self>, mut job: UnstartedInvocation) {
         IN_FLIGHT.replace(Some(Arc::downgrade(&job.completion)));
         let entry = job.completion.entry.clone();
-        let InstanceLease { slot, allocation } = match self.instances.acquire(self, &job.completion)
-        {
-            Ok(lease) => lease,
-            Err(cause) => return job.fail_placement(cause),
+        let lease = match job.provisional.take() {
+            Some(restored) => self.instances.publish(&entry, restored),
+            None => match self.instances.acquire(self, &job.completion) {
+                Ok(lease) => lease,
+                Err(cause) => return job.fail_placement(cause),
+            },
         };
+        let InstanceLease { slot, allocation } = lease;
         if allocation == Allocation::Joined {
             self.start_shared(&slot, &entry, job);
         } else {

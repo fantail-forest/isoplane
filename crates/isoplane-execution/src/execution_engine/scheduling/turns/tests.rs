@@ -16,6 +16,7 @@ fn job(
     let owner = executor.completion_owner(module, &rec).expect("owner");
     let (sender, response) = std::sync::mpsc::sync_channel(1);
     let job = UnstartedInvocation {
+        provisional: None,
         route: "/".into(),
         rec,
         responder: sender.into(),
@@ -576,6 +577,7 @@ fn queued_instances_are_joined_only_when_activation_cannot_serve() {
             let (sender, response) = std::sync::mpsc::sync_channel(1);
             (
                 UnstartedInvocation {
+                    provisional: None,
                     route: "/".into(),
                     rec,
                     responder: sender.into(),
@@ -680,6 +682,7 @@ fn a_queued_join_rechecks_memory_before_starting() {
             .expect("completion");
         let (sender, _) = std::sync::mpsc::sync_channel(1);
         UnstartedInvocation {
+            provisional: None,
             route: "/".into(),
             rec,
             responder: sender.into(),
@@ -865,6 +868,7 @@ fn a_wake_visit_runs_one_slice_and_requeues_remaining_completions() {
         .expect("dispatch owner");
     let (sender, response) = std::sync::mpsc::sync_channel(1);
     executor.run_dispatch(UnstartedInvocation {
+        provisional: None,
         route: "/".into(),
         rec,
         responder: sender.into(),

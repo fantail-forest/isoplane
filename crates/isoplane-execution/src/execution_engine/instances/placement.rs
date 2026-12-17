@@ -18,7 +18,7 @@ impl PlacementError {
         }
     }
 
-    fn from_acquisition(error: anyhow::Error) -> Self {
+    pub(in crate::execution_engine) fn from_acquisition(error: anyhow::Error) -> Self {
         if let Some(error) = error.downcast_ref::<isoplane_contracts::capacity::CapacityError>() {
             (*error).into()
         } else if error.is::<reservations::MemoryCapacityUnavailable>() {

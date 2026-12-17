@@ -51,6 +51,7 @@ struct KillReply {
 }
 
 struct State {
+    ownership: Option<tokio::sync::watch::Receiver<()>>,
     after_kill: Option<Box<KillReply>>,
     receipt: Option<Receipt>,
     instance: Option<InstanceId>,
@@ -97,6 +98,7 @@ impl InvocationCompletion {
     ) -> anyhow::Result<Arc<Self>> {
         let token = DispatchToken::next(&NEXT_TOKEN)?;
         let tenant = entry.tenant.clone();
+        let ownership = entry.work.subscribe();
         let module = entry.activator.module().clone();
         let span = tracing::info_span!("dispatch", tenant = %tenant, app = %module.app,
             version = %module.version, dispatch_id = record.dispatch_id, dispatch_token = token.0,
@@ -114,6 +116,7 @@ impl InvocationCompletion {
             span,
             subscriber: tracing::dispatcher::get_default(Clone::clone),
             state: Mutex::new(State {
+                ownership: Some(ownership),
                 instance: None,
                 acquired: None,
                 receipt: None,
@@ -428,6 +431,7 @@ impl InvocationCompletion {
         } else {
             state.feedback
         };
+        let _ownership = state.ownership.take();
         let receipt = state.receipt.take();
         let instance_id = state.instance;
         state.dispatch_permit.take();

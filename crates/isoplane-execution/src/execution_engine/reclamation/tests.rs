@@ -56,6 +56,7 @@ fn dispatch(
     let (responder, response) = std::sync::mpsc::sync_channel(1);
     let rec = http(id);
     executor.run_dispatch(UnstartedInvocation {
+        provisional: None,
         stream: None,
         upload: None,
 

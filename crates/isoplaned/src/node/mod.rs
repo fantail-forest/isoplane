@@ -128,7 +128,7 @@ impl Node {
                 "application `{}` policy changed; redeploy its bundle before restart",
                 app.manifest.name
             );
-            routes.push((self.register(selected, None).await?, &app.hosts));
+            routes.push((self.register(selected, false).await?.0, &app.hosts));
         }
         for (route, hosts) in routes {
             self.routes.publish(route, hosts, || {

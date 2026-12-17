@@ -1,5 +1,8 @@
 //! Common identities for prepared applications and their lifecycle.
-use crate::identity::{Revision, RuntimeVersion, SettingsIdentity};
+use crate::identity::{LocalTarget, RegistrationId, Revision, RuntimeVersion, SettingsIdentity};
+use async_trait::async_trait;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// Digest of a protected settings envelope. This is a binding to the
 /// published artifact. The settings epoch is independent of publication.
@@ -42,4 +45,227 @@ pub struct PublicationCondition {
     pub initialization: [u8; 32],
     pub settings: SettingsIdentity,
     pub record_version: u64,
+}
+
+/// Opaque evidence issued only by the authority that loaded the selection.
+/// Each authority has its own identity, even in a shared test process.
+pub struct SelectionAuthority(Arc<()>);
+
+impl SelectionAuthority {
+    pub fn issue() -> Self {
+        Self(Arc::new(()))
+    }
+    pub fn verifier(&self) -> SelectionVerifier {
+        SelectionVerifier(self.0.clone())
+    }
+
+    pub fn selected(&self, template: &TemplateReference) -> Result<SelectionProof, LifecycleError> {
+        if template.scope != TemplateScope::Installation {
+            return Err(LifecycleError::Denied);
+        }
+        Ok(SelectionProof {
+            authority: self.0.clone(),
+            template: template.clone(),
+        })
+    }
+}
+
+#[derive(Clone)]
+pub struct SelectionVerifier(Arc<()>);
+
+impl SelectionVerifier {
+    pub fn check(
+        &self,
+        proof: &SelectionProof,
+        template: &TemplateReference,
+    ) -> Result<(), LifecycleError> {
+        if !Arc::ptr_eq(&self.0, &proof.authority) {
+            return Err(LifecycleError::Denied);
+        }
+        if &proof.template != template {
+            return Err(LifecycleError::Stale);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+pub struct SelectionProof {
+    authority: Arc<()>,
+    template: TemplateReference,
+}
+
+#[derive(Clone)]
+pub enum RegistrationSource {
+    Candidate,
+    Selected(SelectionProof),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectionDecision {
+    Selected,
+    /// The write is visible and must not be rolled back on a flush warning.
+    VisibleUnconfirmed,
+    Rejected,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DrainReport {
+    pub pins: usize,
+    pub work: usize,
+    pub decision_pending: bool,
+}
+impl DrainReport {
+    pub fn is_empty(self) -> bool {
+        self == Self::default()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PreparationReport {
+    pub template: TemplateReference,
+    pub elapsed: Duration,
+    pub occupied: Option<Duration>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PublicationFailure {
+    Storage,
+    Unconfirmed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum LifecycleError {
+    #[error("operation outside the authorized deployment scope")]
+    Denied,
+    #[error("deployment or publication is no longer current")]
+    Stale,
+    #[error("unsupported runtime or executable profile")]
+    Incompatible,
+    #[error("application initialization failed")]
+    Initialization,
+    #[error("the prepared application failed verification")]
+    Verification,
+    #[error("application publication failed ({0:?})")]
+    Publication(PublicationFailure),
+    #[error("deployment service temporarily unavailable")]
+    Unavailable,
+    #[error("deployment still in use at the drain deadline ({0:?})")]
+    TimedOut(DrainReport),
+    #[error("execution stopped")]
+    Stopped,
+}
+
+/// A generation-scoped hold on reuse during provisional publication.
+/// Losing a hold resumes reuse only if no later hold or drain superseded it.
+pub struct ReuseHold(Option<Box<dyn FnOnce(SelectionDecision) + Send + Sync>>);
+impl ReuseHold {
+    pub fn new(release: impl FnOnce(SelectionDecision) + Send + Sync + 'static) -> Self {
+        Self(Some(Box::new(release)))
+    }
+    pub fn resolve(mut self, decision: SelectionDecision) {
+        if let Some(release) = self.0.take() {
+            release(decision);
+        }
+    }
+}
+impl Drop for ReuseHold {
+    fn drop(&mut self) {
+        if let Some(release) = self.0.take() {
+            release(SelectionDecision::Rejected);
+        }
+    }
+}
+
+/// The implementation binds these operations to one generation. Neither
+/// the publisher nor the ingress layer sees engine state or storage hooks.
+#[async_trait]
+pub trait RegistrationEndpoint: Send + Sync {
+    async fn first_use(&self) -> Result<(), LifecycleError>;
+    fn confirm(&self, decision: SelectionDecision) -> Result<(), LifecycleError>;
+    fn abandon(&self);
+    fn hold_reuse(&self, successor: RegistrationId) -> Result<ReuseHold, LifecycleError>;
+    fn retire(&self);
+}
+
+/// Opaque pin. A second registration may observe the same address but
+/// never inherits authority to decide or reject the candidate.
+pub struct RevisionRegistration {
+    target: LocalTarget,
+    endpoint: Arc<dyn RegistrationEndpoint>,
+    owner: bool,
+}
+impl RevisionRegistration {
+    pub fn new(target: LocalTarget, endpoint: Arc<dyn RegistrationEndpoint>, owner: bool) -> Self {
+        Self {
+            target,
+            endpoint,
+            owner,
+        }
+    }
+    pub fn id(&self) -> RegistrationId {
+        self.target.registration
+    }
+    pub fn target(&self) -> &LocalTarget {
+        &self.target
+    }
+    pub fn can_decide(&self) -> bool {
+        self.owner
+    }
+    pub fn pin(&self) -> Self {
+        Self::new(self.target.clone(), self.endpoint.clone(), false)
+    }
+    pub async fn first_use(&mut self) -> Result<(), LifecycleError> {
+        if !self.owner {
+            return Err(LifecycleError::Denied);
+        }
+        self.endpoint.first_use().await
+    }
+    pub fn confirm(&mut self, decision: SelectionDecision) -> Result<(), LifecycleError> {
+        if !self.owner {
+            return Err(LifecycleError::Denied);
+        }
+        self.endpoint.confirm(decision)
+    }
+    pub fn hold_reuse(&self, successor: RegistrationId) -> Result<ReuseHold, LifecycleError> {
+        self.endpoint.hold_reuse(successor)
+    }
+    /// Permanently close issuance without waiting for accepted owners.
+    pub fn retire(&self) {
+        self.endpoint.retire()
+    }
+}
+impl Drop for RevisionRegistration {
+    fn drop(&mut self) {
+        if self.owner {
+            self.endpoint.abandon();
+        }
+    }
+}
+
+/// The provider-bound host interface. Preparing or registering alone cannot
+/// switch traffic. A drain always addresses the exact registration generation.
+#[async_trait]
+pub trait ApplicationLifecycle: Send + Sync {
+    async fn prepare(
+        &self,
+        revision: &Revision,
+        runtime: &RuntimeVersion,
+    ) -> Result<PreparationReport, LifecycleError>;
+    async fn register(
+        &self,
+        revision: &Revision,
+        template: TemplateReference,
+        source: RegistrationSource,
+    ) -> Result<RevisionRegistration, LifecycleError>;
+    async fn check_ready(
+        &self,
+        generation: &RegistrationId,
+        deadline: Instant,
+    ) -> Result<(), LifecycleError>;
+    async fn drain(
+        &self,
+        generation: &RegistrationId,
+        deadline: Instant,
+    ) -> Result<DrainReport, LifecycleError>;
 }

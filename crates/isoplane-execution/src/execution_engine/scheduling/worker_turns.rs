@@ -10,7 +10,14 @@ use isoplane_contracts::capacity::{CapacityLease, CapacityRequest, ReservationPo
 use isoplane_contracts::identity::Revision;
 use std::sync::atomic::Ordering;
 
-type Grant = Result<CapacityLease, PlacementError>;
+use crate::execution_engine::first_activation::RestorePermit;
+
+struct TurnGrant {
+    _worker: CapacityLease,
+    restore: Option<RestorePermit>,
+}
+
+type Grant = Result<TurnGrant, PlacementError>;
 
 pub(super) struct Selection {
     pub(super) visit: Visit,
@@ -114,7 +121,7 @@ impl SliceScheduler {
         let grant = match grant {
             Some(grant) => grant,
             None => {
-                let (work, expires, cancel) = match &visit {
+                let (work, expires, cancel, gate) = match &visit {
                     Visit::Dispatch(job) => {
                         let Some(id) = job.completion.invocation else {
                             return visit.refuse(
@@ -128,9 +135,10 @@ impl SliceScheduler {
                             WorkClass::Start(id),
                             job.completion.expiry(),
                             job.completion.cancellation(),
+                            Some(job.completion.entry.first.clone()),
                         )
                     }
-                    Visit::Wake(wake) => (WorkClass::Wake(wake.slot.id), None, None),
+                    Visit::Wake(wake) => (WorkClass::Wake(wake.slot.id), None, None, None),
                 };
                 let request = CapacityRequest::WorkerTurn {
                     revision: visit.revision().clone(),
@@ -138,16 +146,35 @@ impl SliceScheduler {
                 };
                 let provider = engine.capacity.clone();
                 let reserve = async move {
-                    let grant = provider.reserve(request, ReservationPolicy::Wait(expires));
-                    let result = match cancel {
+                    let acquire = async {
+                        let restore = match gate {
+                            Some(gate) => gate.begin().await?,
+                            None => None,
+                        };
+                        let worker = provider
+                            .reserve(request, ReservationPolicy::Wait(expires))
+                            .await?;
+                        Ok(TurnGrant {
+                            _worker: worker,
+                            restore,
+                        })
+                    };
+                    let bounded = async {
+                        match expires {
+                            Some(at) => tokio::time::timeout_at(at, acquire)
+                                .await
+                                .unwrap_or(Err(PlacementError::Expired)),
+                            None => acquire.await,
+                        }
+                    };
+                    match cancel {
                         Some(cancel) => tokio::select! {
                             biased;
-                            () = cancel.cancelled() => return Err(PlacementError::Cancelled),
-                            result = grant => result,
+                            () = cancel.cancelled() => Err(PlacementError::Cancelled),
+                            result = bounded => result,
                         },
-                        None => grant.await,
-                    };
-                    result.map_err(PlacementError::from)
+                        None => bounded.await,
+                    }
                 };
                 let mut pending = Box::pin(std::panic::AssertUnwindSafe(reserve).catch_unwind());
                 // First poll handles uncontested grants without a reactor hop.
@@ -186,12 +213,15 @@ impl SliceScheduler {
                 }
             }
         };
-        let _turn = match grant {
+        let TurnGrant { _worker, restore } = match grant {
             Ok(grant) => grant,
             Err(error) => return visit.refuse(engine, error),
         };
         match visit {
-            Visit::Dispatch(job) => engine.run_dispatch(*job),
+            Visit::Dispatch(job) => match restore {
+                Some(permit) => engine.restore_candidate(*job, permit),
+                None => engine.run_dispatch(*job),
+            },
             Visit::Wake(wake) => engine.run_reserved_wake(wake),
         }
     }

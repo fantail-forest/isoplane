@@ -390,6 +390,7 @@ pub(in crate::execution_engine) mod worker_tests {
         let run = |id, upload| {
             let (responder, response) = std::sync::mpsc::sync_channel(1);
             executor.run_dispatch(UnstartedInvocation {
+                provisional: None,
                 stream: None,
                 upload,
 
@@ -802,6 +803,7 @@ pub(in crate::execution_engine) mod worker_tests {
         let job = |id: u64| {
             let (responder, answer) = std::sync::mpsc::sync_channel(1);
             let job = UnstartedInvocation {
+                provisional: None,
                 stream: None,
                 upload: None,
 

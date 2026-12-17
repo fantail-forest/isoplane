@@ -529,3 +529,189 @@ async fn panicking_observers_cannot_change_admission_or_settlement() {
     assert_eq!(accepted.finish().await.reason, TerminalReason::Success);
     engine.shutdown();
 }
+
+mod activation {
+    use super::*;
+    use crate::execution_engine::scheduling::workers::worker_tests::{manifest, services};
+    use crate::fakes::FakeActivator;
+    use isoplane_contracts::lifecycle::{
+        LifecycleError as Error, RevisionRegistration, SelectionDecision as Decision,
+    };
+    use isoplane_providers::application_secret_source::SettingsSnapshot;
+    use tokio::time::timeout;
+
+    const LIMIT: Duration = Duration::from_secs(5);
+
+    fn candidate() -> (Arc<ExecutionEngine>, RevisionRegistration) {
+        let engine = ExecutionEngine::new(
+            ExecutionConfig {
+                exec_threads: 1,
+                ..execution_config("rollout")
+            },
+            services(),
+        )
+        .unwrap();
+        let revision = Revision::new("candidate", "v1");
+        let grant = SettingsSnapshot::freeze("acme", revision.clone(), Default::default(), vec![])
+            .unwrap()
+            .authorize("acme", &revision)
+            .unwrap();
+        let registration = engine
+            .register_generation(
+                "acme",
+                Arc::new(FakeActivator::named(revision, FakeBehaviour::done())),
+                manifest("candidate"),
+                grant,
+                true,
+            )
+            .unwrap();
+        (engine, registration)
+    }
+
+    async fn invoke(engine: &ExecutionEngine, name: &str, cancel: Cancellation) -> Accepted {
+        InvocationDispatcher::dispatch(
+            engine,
+            target(engine, name),
+            work(()),
+            MatchDeadline::None,
+            cancel,
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn serving(mut accepted: Accepted) {
+        assert_eq!(accepted.reply().await.unwrap().unwrap().head.status, 200);
+        assert_eq!(accepted.finish().await.reason, TerminalReason::Success);
+    }
+
+    #[tokio::test]
+    async fn a_private_restore_waits_for_the_owner_without_blocking_a_worker() {
+        let (engine, mut registration) = candidate();
+        let id = registration.id();
+        let mut duplicate = registration.pin();
+        assert_eq!(
+            timeout(LIMIT, duplicate.first_use()).await.unwrap(),
+            Err(Error::Denied)
+        );
+        assert_eq!(duplicate.confirm(Decision::Rejected), Err(Error::Denied));
+        drop(duplicate);
+        assert_eq!(
+            engine.check_ready(&id, Instant::now()).await,
+            Err(Error::Unavailable)
+        );
+        engine
+            .check_ready(&id, Instant::now() + LIMIT)
+            .await
+            .unwrap();
+        assert!(engine.resident_ids().is_empty());
+        use futures::FutureExt;
+        assert!(
+            registration.first_use().now_or_never().is_none(),
+            "probe must not report first use"
+        );
+        let one = invoke(&engine, "candidate", Cancellation::new()).await;
+        timeout(LIMIT, registration.first_use())
+            .await
+            .unwrap()
+            .unwrap();
+        let two = invoke(&engine, "candidate", Cancellation::new()).await;
+        app(&engine, "independent", FakeBehaviour::done());
+        timeout(
+            LIMIT,
+            serving(invoke(&engine, "independent", Cancellation::new()).await),
+        )
+        .await
+        .expect("selection retained the only worker");
+        assert_eq!(
+            engine.resident_ids().len(),
+            1,
+            "private store visible before confirmation"
+        );
+        registration.confirm(Decision::VisibleUnconfirmed).unwrap();
+        registration.confirm(Decision::VisibleUnconfirmed).unwrap();
+        assert_eq!(registration.confirm(Decision::Rejected), Err(Error::Stale));
+        timeout(LIMIT, serving(one)).await.unwrap();
+        timeout(LIMIT, serving(two)).await.unwrap();
+        engine.shutdown();
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_first_client_does_not_decide_the_rollout() {
+        let (engine, mut registration) = candidate();
+        let cancel = Cancellation::new();
+        let accepted = invoke(&engine, "candidate", cancel.clone()).await;
+        timeout(LIMIT, registration.first_use())
+            .await
+            .unwrap()
+            .unwrap();
+        cancel.cancel();
+        let outcome = timeout(LIMIT, accepted.finish()).await.unwrap();
+        assert_eq!(
+            (outcome.reason, outcome.slices),
+            (TerminalReason::RequestCancelled, 0)
+        );
+        registration.confirm(Decision::Selected).unwrap();
+        timeout(
+            LIMIT,
+            serving(invoke(&engine, "candidate", Cancellation::new()).await),
+        )
+        .await
+        .unwrap();
+        engine.shutdown();
+    }
+
+    #[tokio::test]
+    async fn a_drain_fences_issuance_and_waits_for_commit_and_outstanding_rights() {
+        let (engine, mut registration) = candidate();
+        let id = registration.id();
+        let pin = target(&engine, "candidate");
+        let accepted = invoke(&engine, "candidate", Cancellation::new()).await;
+        timeout(LIMIT, registration.first_use())
+            .await
+            .unwrap()
+            .unwrap();
+        let Err(Error::TimedOut(report)) = engine.drain(&id, Instant::now()).await else {
+            panic!("outstanding commit")
+        };
+        assert!(report.decision_pending && report.work == 1 && report.pins >= 1);
+        assert!(registration.target().pin(Arc::new(())).is_none());
+        assert_eq!(
+            engine.check_ready(&id, Instant::now() + LIMIT).await,
+            Err(Error::Stale)
+        );
+        registration.confirm(Decision::Selected).unwrap();
+        timeout(LIMIT, serving(accepted)).await.unwrap();
+        app(&engine, "candidate", FakeBehaviour::done());
+        let Err(Error::TimedOut(report)) = engine.drain(&id, Instant::now()).await else {
+            panic!("outstanding pin")
+        };
+        assert!(!report.decision_pending && report.pins >= 1);
+        drop(pin);
+        assert!(engine
+            .drain(&id, Instant::now() + LIMIT)
+            .await
+            .unwrap()
+            .is_empty());
+        assert_ne!(
+            target(&engine, "candidate").registration(),
+            id,
+            "stale drain withdrew a replacement"
+        );
+        engine.shutdown();
+    }
+
+    #[tokio::test]
+    async fn losing_the_decision_owner_prevents_handler_entry() {
+        let (engine, registration) = candidate();
+        let duplicate = registration.pin();
+        drop(registration);
+        let mut accepted = invoke(&engine, "candidate", Cancellation::new()).await;
+        let _ = timeout(LIMIT, accepted.reply()).await.unwrap();
+        let outcome = timeout(LIMIT, accepted.finish()).await.unwrap();
+        assert_eq!((outcome.slices, outcome.instance), (0, None));
+        assert!(engine.resident_ids().is_empty());
+        duplicate.retire();
+        engine.shutdown();
+    }
+}

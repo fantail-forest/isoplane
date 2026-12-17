@@ -279,13 +279,26 @@ impl IdleInstances {
             drop(execution);
             return Ok((slot, Allocation::Reused));
         }
+        let slot = self.restore(make_ctx, reclaim_idle, true)?;
+        Ok((slot, Allocation::Restored))
+    }
+
+    pub(super) fn restore(
+        &self,
+        make_ctx: impl FnOnce(InstanceId) -> anyhow::Result<Arc<InstanceExecution>>,
+        reclaim_idle: impl FnOnce() -> bool,
+        consume_prefetch: bool,
+    ) -> anyhow::Result<Arc<ResidentInstance>> {
         let id =
             InstanceId::issue().ok_or_else(|| anyhow::anyhow!("instance identifiers exhausted"))?;
         let ctx = make_ctx(id)?;
         let activate = || {
-            self.activate(crate::execution_engine::state::scope::LivePlatform::boxed(
-                ctx.clone(),
-            ))
+            let bindings = crate::execution_engine::state::scope::LivePlatform::boxed(ctx.clone());
+            if consume_prefetch {
+                self.activate(bindings)
+            } else {
+                self.activator.activate(bindings)
+            }
         };
         let inst = match activate() {
             Err(error)
@@ -297,14 +310,13 @@ impl IdleInstances {
             result => result,
         }
         .context(AcquisitionOperation("activate_instance"))?;
-        anyhow::ensure!(
-            inst.memory_len() as u64 <= ctx.platform.limits.instance_memory_max,
-            "restored guest exceeds the application memory limit"
-        );
-        Ok((
-            Arc::new(ResidentInstance::new(id, ctx, inst)),
-            Allocation::Restored,
-        ))
+        if inst.memory_len() as u64 > ctx.platform.limits.instance_memory_max {
+            return Err(
+                anyhow::anyhow!("restored guest exceeds the application memory limit")
+                    .context(AcquisitionOperation("verify_instance")),
+            );
+        }
+        Ok(Arc::new(ResidentInstance::new(id, ctx, inst)))
     }
 
     /// The only way back into the pool. An instance that cannot park is

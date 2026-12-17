@@ -394,15 +394,18 @@ impl InstanceManager {
         if let Some(grants) = grants {
             *slot.ctx.admission.lock() = Some(grants);
         }
-        self.index.lock().insert(slot.id, Arc::downgrade(&slot));
+        self.track(entry, &slot);
+        Ok((slot, src))
+    }
+
+    fn track(&self, entry: &Arc<Registration>, slot: &Arc<ResidentInstance>) {
+        self.index.lock().insert(slot.id, Arc::downgrade(slot));
         let mut residents = self.residents.lock();
         residents.entry(slot.id).or_insert_with(|| Resident {
             slot: slot.clone(),
             module: entry.activator.module().clone(),
             registration: entry.clone(),
         });
-        drop(residents);
-        Ok((slot, src))
     }
 
     fn discard_idle_sibling(&self, engine: &ExecutionEngine, entry: &Arc<Registration>) -> bool {
@@ -527,6 +530,59 @@ impl InstanceManager {
         let residents = std::mem::take(&mut *self.residents.lock());
         for resident in residents.into_values() {
             resident.slot.discard();
+        }
+    }
+}
+
+#[cfg(feature = "local-debug")]
+pub(super) mod debug;
+pub(super) mod template;
+
+/// A functioning store, still private until selection. Dropping a probe,
+/// cancelled start, or superseded generation releases all residency leases.
+pub(super) struct ProvisionalStore(Option<Arc<ResidentInstance>>);
+
+impl Drop for ProvisionalStore {
+    fn drop(&mut self) {
+        if let Some(slot) = self.0.take() {
+            slot.discard();
+        }
+    }
+}
+
+impl InstanceManager {
+    pub(super) fn restore_private(
+        &self,
+        engine: &ExecutionEngine,
+        entry: &Arc<Registration>,
+        expires: Option<tokio::time::Instant>,
+    ) -> Result<ProvisionalStore, PlacementError> {
+        let slot = entry
+            .pool
+            .restore(
+                |id| {
+                    let grants = self.reserve_residency(engine, entry, id, expires)?;
+                    let ctx = self.make_ctx(engine, entry, id);
+                    *ctx.admission.lock() = Some(grants);
+                    Ok(ctx)
+                },
+                || engine.reclaim_idle_engine_slot(),
+                false,
+            )
+            .map_err(PlacementError::from_acquisition)?;
+        Ok(ProvisionalStore(Some(slot)))
+    }
+
+    pub(super) fn publish(
+        &self,
+        entry: &Arc<Registration>,
+        mut restored: ProvisionalStore,
+    ) -> InstanceLease {
+        let slot = restored.0.take().expect("one private activation");
+        self.track(entry, &slot);
+        InstanceLease {
+            slot,
+            allocation: Allocation::Restored,
         }
     }
 }

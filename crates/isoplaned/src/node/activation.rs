@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Context;
-use isoplane_contracts::identity::CodeTier;
+use isoplane_contracts::lifecycle::{RevisionRegistration, SelectionDecision};
 use isoplane_local::catalog::PublishedRoute;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -136,21 +136,23 @@ impl Node {
     pub(super) async fn register(
         &self,
         installed: InstalledApplication,
-        first: Option<isoplane_execution::execution_engine::ActivationDecision>,
-    ) -> anyhow::Result<PublishedRoute> {
-        let module = self
+        candidate: bool,
+    ) -> anyhow::Result<(PublishedRoute, RevisionRegistration)> {
+        let (module, registration) = self
             .execution
-            .restore_for_activation(&self.cfg.owner, installed, first)
+            .restore_for_activation(&self.cfg.owner, installed, candidate)
             .await?;
-        let target = self.execution.target(&module, CodeTier::Optimized)?;
-        Ok(PublishedRoute::registered(
-            target,
-            Registration {
-                cells: self.execution.clone(),
-                retirements: self.retirements.clone(),
-                runtime: tokio::runtime::Handle::current(),
-                module,
-            },
+        Ok((
+            PublishedRoute::registered(
+                registration.target().clone(),
+                Registration {
+                    cells: self.execution.clone(),
+                    retirements: self.retirements.clone(),
+                    runtime: tokio::runtime::Handle::current(),
+                    module,
+                },
+            ),
+            registration,
         ))
     }
 
@@ -223,52 +225,48 @@ impl Node {
         let execution = Arc::downgrade(&self.execution);
         let app = receipt.manifest.name.clone();
         let version = receipt.version.clone();
-        // The callback is installed before registration. No request can observe the
-        // candidate until the stage below, after the generation is bound.
-        let staged = Arc::new(std::sync::OnceLock::new());
-        let decision = staged.clone();
-        let first = Box::new(move |failure: Option<&anyhow::Error>| {
-            let routes = routes
-                .upgrade()
-                .context("daemon stopped during activation")?;
-            let result = routes.finish(&app, *decision.get().context("candidate was never published")?, || {
-                if let Some(error) = failure {
-                    anyhow::bail!("first activation failed: {error:#}");
-                }
-                match select() {
-                    Err(error @ crate::installed::InstallError::Durability { .. }) => {
-                        // Rename succeeded. Keep the running and visible on-disk selections aligned.
-                        tracing::error!(%app, %version, %error, "could not confirm selection durability");
-                    }
-                    result => result?,
-                }
-                Ok(())
-            }, |old| {
-                if let Some(cells) = execution.upgrade() {
-                    set_draining(&cells, old, false);
-                }
-            }).context("candidate is no longer staged")?;
-            match result {
-                Ok(()) => {
-                    tracing::info!(%app, %version, "first activation succeeded; selected deployment");
-                    Ok(())
-                }
-                Err(error) => {
-                    tracing::error!(%app, %version, error = %format_args!("{error:#}"), "rollout failed; restored previous routes");
-                    Err(anyhow::anyhow!("deployment activation failed"))
-                }
-            }
-        });
-        let route = self.register(installed, Some(first)).await?;
-        staged
-            .set(route.registration)
-            .expect("bind registration once");
+        let (route, mut registration) = self.register(installed, true).await?;
         let draining = self.routes.stage(route, &hosts, |previous| {
             if let Some(old) = previous {
                 set_draining(&self.execution, old, true);
             }
             Ok::<_, anyhow::Error>(())
         })?;
+        self.retirements.spawn(async move {
+            let restored=registration.first_use().await;
+            let commit=tokio::task::spawn_blocking(move || {
+                let mut decision=SelectionDecision::Rejected;
+                let result=routes.upgrade().and_then(|routes| routes.finish(&app,registration.id(),|| {
+                    restored.context("first activation failed")?;
+                    decision=match select() {
+                        Err(error @ crate::installed::InstallError::Durability {..})=>{
+                            tracing::error!(%app,%version,%error,"could not confirm selection durability");
+                            SelectionDecision::VisibleUnconfirmed
+                        }
+                        Err(error)=>return Err(anyhow::Error::from(error)),
+                        Ok(())=>SelectionDecision::Selected,
+                    };
+                    Ok(())
+                }, |old| {
+                    if let Some(cells)=execution.upgrade() {
+                        set_draining(&cells,old,false);
+                    }
+                }));
+                if restored.is_ok() {
+                    if let Err(error)=registration.confirm(decision) {
+                        tracing::error!(%app,%version,%error,"could not confirm first activation");
+                    }
+                }
+                match result {
+                    Some(Ok(()))=>tracing::info!(%app,%version,"first activation succeeded; selected deployment"),
+                    Some(Err(error))=>tracing::error!(%app,%version,%error,"rollout failed; restored previous routes"),
+                    None=>tracing::debug!(%app,%version,"activation superseded"),
+                }
+            }).await;
+            if let Err(error)=commit {
+                tracing::error!(%error,"activation task failed");
+            }
+        });
         Ok((true, draining))
     }
 }
