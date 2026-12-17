@@ -102,7 +102,7 @@ mod records;
 #[cfg(unix)]
 pub type DeploymentRecords = records::DeploymentRecords<records::installation::Installation>;
 #[cfg(unix)]
-pub(crate) use records::installation::{io as record_io, new_publication};
+pub(crate) use records::installation::{io as record_io, new_publication, StagedRecord};
 #[cfg(unix)]
 pub use records::installation::{
     DaemonLease, DeploymentLock, DeploymentPin, RecordError, MAX_SELECTION_BYTES,
@@ -122,5 +122,6 @@ pub mod archive;
 
 #[cfg(unix)]
 pub use installation::{
-    InstallationError, InstallationLease, InstallationRequest, OfflineSelection, StagedRevision,
+    InputError, InstallationError, InstallationLease, InstallationRequest, OfflineSelection,
+    StagedRevision,
 };

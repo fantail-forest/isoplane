@@ -3,7 +3,10 @@ use crate::common::{bare_config as config, preparation::Guest};
 use isoplane_contracts::capacity::{
     CapacityError, CapacityLease, CapacityRequest, ExecutionCapacity, ReservationPolicy,
 };
-use isoplane_local::{artifacts::BundleError, catalog::InstallationError};
+use isoplane_local::{
+    artifacts::BundleError,
+    catalog::{InputError, InstallationError},
+};
 use isoplane_providers::application_secret_source::SettingsSnapshot;
 use isoplane_standalone::deployment::{DeployError, InitializationFailure};
 use std::sync::Arc;
@@ -180,8 +183,10 @@ async fn source_admission_rejects_invalid_input_before_calling_preparation() {
     assert!(
         matches!(
             failure,
-            DeployError::Stage(InstallationError::Package(BundleError::Admission(
-                isoplane_sandbox::wasm_sandbox::admission::AdmissionError::Rejected(_)
+            DeployError::Stage(InstallationError::Inputs(InputError::Package(
+                BundleError::Admission(
+                    isoplane_sandbox::wasm_sandbox::admission::AdmissionError::Rejected(_)
+                )
             )))
         ),
         "source rejection must happen before the provider can refuse preparation: {failure}"

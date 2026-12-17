@@ -38,5 +38,6 @@ pub struct AdmittedPackage {
 mod selection;
 #[cfg(unix)]
 pub use selection::{
-    InstallationError, InstallationLease, InstallationRequest, OfflineSelection, StagedRevision,
+    InputError, InstallationError, InstallationLease, InstallationRequest, OfflineSelection,
+    StagedRevision,
 };

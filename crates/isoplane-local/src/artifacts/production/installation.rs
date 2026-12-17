@@ -1,51 +1,66 @@
 //! Only an authorized preparation read can issue a base. This binding
 //! retains the producer lock throughout compilation and durable staging.
 use super::{
-    ArtifactError, ArtifactWriter, BoundInputs, ExecutableLoader, LocalArtifactStore, Production,
-    Target,
+    ArtifactError, ArtifactWriter, BoundInputs, ExecutableLoader, LocalApplicationCatalog, Target,
 };
-use crate::artifacts::{release::InstalledRelease, LocalBaselineCache, RuntimeProvision};
-use isoplane_contracts::{
-    config::AppManifest,
-    identity::{Revision, RuntimeVersion},
+use crate::{
+    artifacts::{release::InstalledRelease, LocalBaselineCache, RuntimeProvision},
+    catalog::StagedRecord,
 };
+use isoplane_contracts::identity::{Revision, RuntimeVersion};
 use isoplane_providers::application_secret_source::SettingsSnapshot;
 use isoplane_sandbox::wasm_sandbox::{
     image::application::{ApplicationBase, ApplicationBundle, ApplicationPlan},
     WasmSandbox,
 };
-use std::{path::PathBuf, sync::Arc};
+use std::sync::Arc;
 
 pub(crate) struct InstallationInput {
-    pub owner: String,
-    pub registry: PathBuf,
-    pub producer: Arc<crate::catalog::DeploymentLock>,
-    pub policy: AppManifest,
-    pub engine: Arc<WasmSandbox>,
-    pub provision: RuntimeProvision,
-    pub settings: SettingsSnapshot,
-    pub bundle: ApplicationBundle,
+    record: StagedRecord,
+    engine: Arc<WasmSandbox>,
+    provision: RuntimeProvision,
+    settings: SettingsSnapshot,
+    bundle: ApplicationBundle,
 }
 
 impl InstallationInput {
+    pub(crate) fn new(
+        record: StagedRecord,
+        settings: SettingsSnapshot,
+        bundle: ApplicationBundle,
+        engine: Arc<WasmSandbox>,
+        provision: RuntimeProvision,
+    ) -> Self {
+        Self {
+            record,
+            settings,
+            bundle,
+            engine,
+            provision,
+        }
+    }
+
     pub(super) async fn bind(
         &self,
         revision: &Revision,
         runtime: &RuntimeVersion,
     ) -> Result<BoundInputs, ArtifactError> {
-        self.settings.authorize(&self.owner, revision)?;
-        if self.bundle.runtime.policy.runtime != *runtime {
+        let descriptor = self.record.descriptor();
+        let registry = self.record.registry();
+        if descriptor.condition.revision != *revision {
+            return Err(ArtifactError::Denied);
+        }
+        self.settings.authorize(&descriptor.owner, revision)?;
+        if descriptor.condition.runtime != *runtime
+            || self.bundle.runtime.policy.runtime != *runtime
+        {
             return Err(ArtifactError::Incompatible);
         }
         let base = if runtime.shared_runtime_sdk_version().is_some() {
             // SAFETY: DeploymentInstallation::begin requires a protected
             // trusted installation. This request retains the producer lock.
             let cache = unsafe {
-                LocalBaselineCache::installed(
-                    self.engine.clone(),
-                    &self.registry,
-                    self.provision.clone(),
-                )
+                LocalBaselineCache::installed(self.engine.clone(), registry, self.provision.clone())
             }?;
             let lease = cache.acquire(self.bundle.baseline()).await?;
             ApplicationBase::Shared(lease.image)
@@ -55,8 +70,8 @@ impl InstallationInput {
         let (storage, release) = match &self.provision {
             RuntimeProvision::Local(compiler) => (compiler.directory().to_owned(), None),
             RuntimeProvision::Released(authority) => (
-                self.registry.clone(),
-                Some(InstalledRelease::at(&self.registry, authority.clone())),
+                registry.to_owned(),
+                Some(InstalledRelease::at(registry, authority.clone())),
             ),
         };
         let plan = ApplicationPlan {
@@ -68,28 +83,35 @@ impl InstallationInput {
         // bound at begin. A bundle supplies no location or native bytes.
         let loader = unsafe {
             ExecutableLoader::installed(
-                &self.registry,
-                &self.owner,
+                registry,
+                &descriptor.owner,
                 self.engine.clone(),
                 isoplane_sandbox::wasm_sandbox::image::format::NativeLoad::VerifyPublication,
                 release
                     .clone()
-                    .map(|policy| (self.policy.name.clone(), policy))
+                    .map(|policy| (descriptor.policy.name.clone(), policy))
                     .into_iter()
                     .collect(),
             )
         }?;
-        let writer = ArtifactWriter::new(&self.registry, self.producer.clone(), release);
-        LocalArtifactStore::<Production>::authorized(
-            self.owner.clone(),
-            self.policy.clone(),
+        let writer = ArtifactWriter::new(registry, self.record.producer(), release);
+        let condition = plan
+            .condition(&self.settings, descriptor.condition.record_version)
+            .map_err(|_| ArtifactError::Corrupt)?;
+        let catalog = LocalApplicationCatalog::staged_revision(
+            &self.record,
+            &condition,
             self.settings.clone(),
+        )?;
+        Ok(BoundInputs {
+            catalog,
             plan,
-            Target::Installation {
+            target: Target::Installation {
                 loader: Arc::new(loader),
                 writer: Arc::new(writer),
             },
-        )
+            publication: None,
+        })
     }
 
     async fn whole(&self) -> Result<ApplicationBase, ArtifactError> {

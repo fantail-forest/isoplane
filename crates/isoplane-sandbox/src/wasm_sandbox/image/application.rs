@@ -126,6 +126,25 @@ impl ApplicationBundle {
         identity.initialization_hash = *hash.finalize().as_bytes();
         Ok(identity)
     }
+
+    /// Freeze the portable inputs before local compilation. The provider
+    /// adds the exact baseline image hash when it acquires the base.
+    pub fn staged_condition(
+        &self,
+        settings: &SettingsSnapshot,
+        record_version: u64,
+    ) -> Result<PublicationCondition, CaptureError> {
+        let identity = self.identity(settings.configuration())?;
+        Ok(PublicationCondition {
+            revision: settings.revision().clone(),
+            runtime: self.runtime.policy.runtime.clone(),
+            bundle: bundle_digest(&identity, &self.files),
+            baseline: None,
+            initialization: identity.initialization_hash,
+            settings: settings.epoch(),
+            record_version,
+        })
+    }
 }
 
 /// Pinned for at least the lifetime of the disposable store.
@@ -177,16 +196,9 @@ impl ApplicationPlan {
         settings: &SettingsSnapshot,
         record_version: u64,
     ) -> Result<PublicationCondition, CaptureError> {
-        let identity = self.bundle.identity(settings.configuration())?;
-        Ok(PublicationCondition {
-            revision: settings.revision().clone(),
-            runtime: self.bundle.runtime.policy.runtime.clone(),
-            bundle: bundle_digest(&identity, &self.bundle.files),
-            baseline: self.base.baseline_hash(),
-            initialization: identity.initialization_hash,
-            settings: settings.epoch(),
-            record_version,
-        })
+        let mut condition = self.bundle.staged_condition(settings, record_version)?;
+        condition.baseline = self.base.baseline_hash();
+        Ok(condition)
     }
 
     /// Recheck the native backing against the bytes admitted for this exact

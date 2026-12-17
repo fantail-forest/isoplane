@@ -86,7 +86,7 @@ impl LocalArtifactStore {
     #[cfg(unix)]
     pub async fn load(&self, pin: DeploymentPin) -> Result<Arc<ImageLease>, ArtifactError> {
         let loader = self.0.loader.as_ref().ok_or(ArtifactError::Denied)?;
-        self.bind(Self::readback(loader, pin).await?)
+        self.bind(Arc::new(Self::readback(loader, pin).await?))
     }
 
     #[cfg(unix)]
@@ -105,7 +105,7 @@ impl LocalArtifactStore {
 
     pub(super) fn bind_session(
         &self,
-        lease: TemplateLease<Image>,
+        lease: Arc<TemplateLease<Image>>,
     ) -> Result<Arc<TemplateLease<Image>>, ArtifactError> {
         if self.0.scope != TemplateScope::Session {
             return Err(ArtifactError::Denied);
@@ -115,7 +115,7 @@ impl LocalArtifactStore {
 
     fn bind(
         &self,
-        lease: TemplateLease<Image>,
+        lease: Arc<TemplateLease<Image>>,
     ) -> Result<Arc<TemplateLease<Image>>, ArtifactError> {
         let revision = &lease.reference.revision;
         if lease.reference.scope != self.0.scope {
@@ -137,7 +137,6 @@ impl LocalArtifactStore {
         if index.len() == index.capacity() {
             index.retain(|_, lease| lease.strong_count() != 0);
         }
-        let lease = Arc::new(lease);
         index.insert(lease.reference.revision.clone(), Arc::downgrade(&lease));
         Ok(lease)
     }

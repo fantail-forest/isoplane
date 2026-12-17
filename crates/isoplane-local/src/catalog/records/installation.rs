@@ -1,6 +1,8 @@
 use crate::catalog::{DeploymentRecords, PublicationIntent};
+use isoplane_contracts::lifecycle::PublicationCondition;
 use isoplane_contracts::lifecycle::TemplateReference;
 use isoplane_contracts::lifecycle::{RegistrationSource, SelectionAuthority, SelectionVerifier};
+use isoplane_providers::application_metadata_source::{Descriptor, RecordError as MetadataError};
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -84,7 +86,63 @@ impl Drop for ExclusiveFile {
 /// Excludes startup and other producers through the final installation handoff.
 pub struct DeploymentLock {
     _held: ExclusiveFile,
+    staged: std::sync::OnceLock<Arc<Deployment>>,
     authority: Arc<SelectionAuthority>,
+}
+
+struct Deployment {
+    initial: Descriptor,
+    bound: std::sync::OnceLock<super::BoundRevision>,
+}
+
+/// The storage capability created for a single admitted bundle. There is
+/// no access to selection or a mutable record on this path.
+pub(crate) struct StagedRecord {
+    deployment: Arc<Deployment>,
+    producer: Arc<DeploymentLock>,
+    registry: PathBuf,
+}
+
+impl StagedRecord {
+    pub(crate) fn descriptor(&self) -> &Descriptor {
+        &self.deployment.initial
+    }
+
+    pub(crate) fn registry(&self) -> &Path {
+        &self.registry
+    }
+
+    pub(crate) fn producer(&self) -> Arc<DeploymentLock> {
+        self.producer.clone()
+    }
+
+    pub(in crate::catalog) fn bind(
+        &self,
+        actual: &PublicationCondition,
+    ) -> Result<super::BoundRevision, MetadataError> {
+        let mut expected = self.descriptor().condition.clone();
+        let shared = expected.runtime.shared_runtime_sdk_version().is_some();
+        if shared != actual.baseline.is_some() {
+            return Err(MetadataError::Stale);
+        }
+        expected.baseline = actual.baseline;
+        if &expected != actual {
+            return Err(MetadataError::Stale);
+        }
+        let descriptor = Descriptor {
+            condition: expected,
+            ..self.descriptor().clone()
+        };
+        let candidate = super::DeploymentRecords::publishable(
+            descriptor,
+            isoplane_contracts::lifecycle::TemplateScope::Installation,
+        )?;
+        let record = self.deployment.bound.get_or_init(|| candidate);
+        if record.describe(&actual.revision)?.condition != *actual {
+            return Err(MetadataError::Stale);
+        }
+        Ok(record.clone())
+    }
 }
 
 /// Exclusive right to bind the operator socket in this installation.
@@ -299,6 +357,40 @@ impl DeploymentRecords {
         ))
     }
 
+    pub(in crate::catalog) fn create(
+        &self,
+        producer: Arc<DeploymentLock>,
+        descriptor: Descriptor,
+    ) -> Result<StagedRecord, MetadataError> {
+        if !Arc::ptr_eq(&self.0.authority, &producer.authority)
+            || descriptor.owner.trim().is_empty()
+        {
+            return Err(MetadataError::Denied);
+        }
+        let revision = &descriptor.condition.revision;
+        if descriptor.template.is_some()
+            || descriptor.condition.baseline.is_some()
+            || revision.app.trim().is_empty()
+            || revision.version.trim().is_empty()
+            || descriptor.policy.name != revision.app
+        {
+            return Err(MetadataError::Stale);
+        }
+        let candidate = Arc::new(Deployment {
+            initial: descriptor,
+            bound: std::sync::OnceLock::new(),
+        });
+        let winner = producer.staged.get_or_init(|| candidate.clone());
+        if winner.initial != candidate.initial {
+            return Err(MetadataError::Stale);
+        }
+        Ok(StagedRecord {
+            deployment: winner.clone(),
+            producer,
+            registry: self.0.registry.clone(),
+        })
+    }
+
     pub(crate) fn registry(&self) -> &Path {
         &self.0.registry
     }
@@ -336,6 +428,7 @@ impl DeploymentRecords {
     /// Serializes local deployment producers without blocking a serving daemon.
     pub fn deployment(&self) -> Result<DeploymentLock, RecordError> {
         Ok(DeploymentLock {
+            staged: std::sync::OnceLock::new(),
             authority: self.0.authority.clone(),
             _held: lock_file(&self.0.root.join("deploy.lock"), false)?,
         })
@@ -450,13 +543,14 @@ impl DeploymentRecords {
         Ok(bytes)
     }
 
-    pub(in crate::catalog) fn select(
+    /// A candidate is eligible for handoff only after the producer has
+    /// bound the exact read-back reference to the immutable staged record.
+    pub(in crate::catalog) fn verified(
         &self,
-        exclusive: &DaemonLease,
         owner: &str,
         pin: &DeploymentPin,
         reference: &TemplateReference,
-    ) -> Result<(), RecordError> {
+    ) -> Result<Arc<DeploymentLock>, RecordError> {
         let receipt = pin.receipt();
         let deny = || RecordError::Identity(receipt.manifest.name.clone());
         let PinAuthority::Publisher {
@@ -467,14 +561,38 @@ impl DeploymentRecords {
             return Err(deny());
         };
         let producer = producer.upgrade().ok_or_else(deny)?;
-        if owner != issued
-            || !Arc::ptr_eq(&self.0.authority, &producer.authority)
-            || !Arc::ptr_eq(&self.0.authority, &exclusive.authority)
+        if owner != issued || !Arc::ptr_eq(&self.0.authority, &producer.authority) {
+            return Err(deny());
+        }
+        let record = producer
+            .staged
+            .get()
+            .and_then(|d| d.bound.get())
+            .ok_or_else(deny)?;
+        let descriptor = record.describe(&reference.revision).map_err(|_| deny())?;
+        if descriptor.owner != owner
+            || descriptor.policy != receipt.manifest
+            || descriptor.condition != receipt.condition()
+            || descriptor.template.as_ref() != Some(reference)
             || receipt.template().as_ref().ok() != Some(reference)
         {
-            return Err(RecordError::Identity(receipt.manifest.name.clone()));
+            return Err(deny());
         }
-        self.encode(owner, receipt)?.commit()
+        Ok(producer)
+    }
+
+    pub(in crate::catalog) fn select(
+        &self,
+        exclusive: &DaemonLease,
+        owner: &str,
+        pin: &DeploymentPin,
+        reference: &TemplateReference,
+    ) -> Result<(), RecordError> {
+        if !Arc::ptr_eq(&self.0.authority, &exclusive.authority) {
+            return Err(RecordError::Identity(reference.revision.app.clone()));
+        }
+        let _producer = self.verified(owner, pin, reference)?;
+        self.encode(owner, pin.receipt())?.commit()
     }
 
     #[cfg(test)]
@@ -777,6 +895,66 @@ mod tests {
     }
 
     #[test]
+    fn an_installation_can_only_complete_the_record_it_staged() {
+        let (_root, records) = store();
+        let (_other, other) = store();
+        let producer = Arc::new(records.deployment().unwrap());
+        let (receipt, _pin, _) = publication(&records, "app", "version");
+        let mut condition = receipt.condition();
+        condition.baseline = None;
+        let descriptor = Descriptor {
+            condition,
+            owner: "owner".into(),
+            policy: receipt.manifest.clone(),
+            template: None,
+        };
+        assert!(matches!(
+            other.create(producer.clone(), descriptor.clone()),
+            Err(MetadataError::Denied)
+        ));
+        let staged = records
+            .create(producer.clone(), descriptor.clone())
+            .unwrap();
+        let second = records
+            .create(producer.clone(), descriptor.clone())
+            .unwrap();
+        assert_eq!(second.descriptor(), staged.descriptor());
+        let mut rival = descriptor.clone();
+        rival.condition.settings.0[0] ^= 1;
+        assert!(matches!(
+            records.create(producer.clone(), rival),
+            Err(MetadataError::Stale)
+        ));
+        let mut changed = receipt.condition();
+        changed.bundle[0] ^= 1;
+        assert!(matches!(staged.bind(&changed), Err(MetadataError::Stale)));
+        assert!(matches!(
+            staged.bind(&descriptor.condition),
+            Err(MetadataError::Stale)
+        ));
+        let bound = staged.bind(&receipt.condition()).unwrap();
+        let current = receipt.template().unwrap();
+        bound
+            .commit_template(receipt.condition(), current.clone())
+            .unwrap();
+        let again = second.bind(&receipt.condition()).unwrap();
+        assert_eq!(
+            again.describe(&receipt.revision()).unwrap().template,
+            Some(current)
+        );
+        let mut other_base = receipt.condition();
+        other_base.baseline.as_mut().unwrap()[0] ^= 1;
+        assert!(matches!(
+            second.bind(&other_base),
+            Err(MetadataError::Stale)
+        ));
+        drop(producer);
+        assert!(matches!(records.deployment(), Err(RecordError::Busy(_))));
+        drop((staged, second));
+        drop(records.deployment().unwrap());
+    }
+
+    #[test]
     fn offline_selection_requires_both_owners_and_the_exact_publication() {
         let (_root, records) = store();
         let (_other, foreign) = store();
@@ -786,6 +964,30 @@ mod tests {
         let reference = first.template().unwrap();
         let pin = DeploymentPin::from_publication("owner", &producer, first.clone(), lease);
         let other = foreign.daemon().unwrap();
+        assert!(records
+            .select(&exclusive, "owner", &pin, &reference)
+            .is_err());
+        let mut condition = first.condition();
+        condition.baseline = None;
+        let staged = records
+            .create(
+                producer.clone(),
+                Descriptor {
+                    owner: "owner".into(),
+                    policy: first.manifest.clone(),
+                    condition,
+                    template: None,
+                },
+            )
+            .unwrap();
+        let publication = staged.bind(&first.condition()).unwrap();
+        assert!(records
+            .select(&exclusive, "owner", &pin, &reference)
+            .is_err());
+        publication
+            .commit_template(first.condition(), reference.clone())
+            .unwrap();
+        drop(staged);
         assert!(records.select(&other, "owner", &pin, &reference).is_err());
         assert!(records
             .select(&exclusive, "other", &pin, &reference)

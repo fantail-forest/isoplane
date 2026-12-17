@@ -175,8 +175,12 @@ async fn private_staging_does_not_compile_and_an_offline_receipt_loads_after_res
         provider.executable(&revision, &runtime).await,
         Err(ArtifactError::Denied)
     ));
-    drop(provider);
     drop(lease);
+    drop(
+        site.begin()
+            .expect("a released provider must no longer keep the producer lock"),
+    );
+    drop(provider);
     let records = site.records();
     let pin = LocalApplicationCatalog::startup(&records, "owner", &["example"])
         .selected()

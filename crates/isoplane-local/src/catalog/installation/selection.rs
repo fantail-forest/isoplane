@@ -18,6 +18,7 @@ use isoplane_contracts::{
     lifecycle::{TemplateReference, TemplateScope},
 };
 use isoplane_providers::{
+    application_metadata_source::Descriptor,
     application_secret_source::{ApplicationSecretSource, SettingsSnapshot},
     artifact_manager::ArtifactError,
 };
@@ -33,10 +34,8 @@ pub enum InstallationError {
     Denied,
     #[error("another process owns the deployment lock")]
     Busy,
-    #[error("staging the application package: {0}")]
-    Package(#[from] BundleError),
-    #[error("freezing application settings: {0}")]
-    Settings(#[from] SourceError),
+    #[error("invalid deployment inputs: {0}")]
+    Inputs(#[source] InputError),
     #[error("the staged revision no longer matches its verified publication")]
     Stale,
     #[error("deployment record: {0}")]
@@ -51,10 +50,40 @@ pub enum InstallationError {
     Unavailable,
 }
 
+/// The producer can report an invalid input without printing the package,
+/// the private settings or the selection itself.
+#[derive(Debug, thiserror::Error)]
+pub enum InputError {
+    #[error("staging the application package: {0}")]
+    Package(#[source] BundleError),
+    #[error("freezing application settings: {0}")]
+    Settings(#[source] SourceError),
+    #[error("installed application record exceeds one MiB")]
+    SelectionSize,
+}
+
+impl From<SourceError> for InstallationError {
+    fn from(error: SourceError) -> Self {
+        Self::Inputs(InputError::Settings(error))
+    }
+}
+
+impl From<BundleError> for InstallationError {
+    fn from(error: BundleError) -> Self {
+        match error {
+            BundleError::Denied => Self::Denied,
+            BundleError::Conflict => Self::Stale,
+            other => Self::Inputs(InputError::Package(other)),
+        }
+    }
+}
+
 impl From<RecordError> for InstallationError {
     fn from(error: RecordError) -> Self {
         match error {
             RecordError::Busy(_) => Self::Busy,
+            RecordError::Identity(_) => Self::Stale,
+            RecordError::TooLarge(_) => Self::Inputs(InputError::SelectionSize),
             RecordError::Durability { .. } => Self::Unconfirmed(error),
             error => Self::Record(error),
         }
@@ -236,35 +265,51 @@ impl DeploymentInstallation {
         }
         *exceptions = grant.destinations().to_vec();
         let staging = lease.packages.clone();
-        let target = revision.clone();
-        let policy = request.policy;
-        let (package, policy) = tokio::task::spawn_blocking(move || {
-            staging
-                .stage(&target, &policy, package)
-                .map(|package| (package, policy))
+        let records = lease.records.clone();
+        let producer = lease.producer.clone();
+        let owner = self.owner.clone();
+        let runtime = package.runtime.clone();
+        let inputs = tokio::task::spawn_blocking(move || {
+            let package = staging.stage(settings.revision(), &request.policy, package)?;
+            let bundle = ApplicationBundle::new(
+                package.module,
+                request.engine.configuration(),
+                package.runtime,
+                &request.policy,
+                package.files,
+                Some(request.network),
+                request.limits,
+            );
+            let descriptor = Descriptor {
+                owner,
+                policy: request.policy,
+                condition: bundle
+                    .staged_condition(&settings, 1)
+                    .map_err(|_| ArtifactError::Corrupt)?,
+                template: None,
+            };
+            let record = records
+                .create(producer, descriptor)
+                .map_err(|error| match error {
+                    isoplane_providers::application_metadata_source::RecordError::Denied => {
+                        InstallationError::Denied
+                    }
+                    isoplane_providers::application_metadata_source::RecordError::Stale => {
+                        InstallationError::Stale
+                    }
+                    other => InstallationError::Artifact(other.into()),
+                })?;
+            Ok::<_, InstallationError>(InstallationInput::new(
+                record,
+                settings,
+                bundle,
+                request.engine,
+                request.provision,
+            ))
         })
         .await
         .map_err(|_| InstallationError::Unavailable)??;
-        let runtime = package.runtime;
-        let bundle = ApplicationBundle::new(
-            package.module,
-            request.engine.configuration(),
-            runtime.clone(),
-            &policy,
-            package.files,
-            Some(request.network),
-            request.limits,
-        );
-        let provider = LocalArtifactStore::producer(InstallationInput {
-            owner: self.owner.clone(),
-            registry: lease.records.registry().to_owned(),
-            producer: lease.producer.clone(),
-            settings,
-            bundle,
-            policy,
-            engine: request.engine,
-            provision: request.provision,
-        });
+        let provider = LocalArtifactStore::producer(inputs);
         Ok(StagedRevision {
             revision,
             runtime,
@@ -296,6 +341,7 @@ impl DeploymentInstallation {
                 Ok(OfflineSelection::Committed)
             }
             Err(RecordError::Busy(_)) => {
+                let _producer = lease.records.verified(&self.owner, &pin, reference)?;
                 lease
                     .live_exchange
                     .store(true, std::sync::atomic::Ordering::Release);

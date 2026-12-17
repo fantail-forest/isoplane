@@ -48,17 +48,24 @@ struct Publication {
 }
 
 enum State {
-    Pending,
-    Published(Box<Publication>),
+    #[cfg(unix)]
+    Staged(Box<InstallationInput>),
+    Open(Box<BoundInputs>),
     Released,
 }
 
-/// Possession authorizes exactly this descriptor and its pinned inputs.
-/// No selection proofs, route table or serving registrations are accessible.
+impl State {
+    fn open(&mut self) -> Result<&mut BoundInputs, ArtifactError> {
+        match self {
+            Self::Open(inputs) => Ok(inputs),
+            _ => Err(ArtifactError::Denied),
+        }
+    }
+}
+
+/// The producer owns inputs and its exclusive lock only until handoff.
+/// Keeping an exhausted capability cannot pin the next installation.
 pub struct Production {
-    initialized: tokio::sync::OnceCell<BoundInputs>,
-    #[cfg(unix)]
-    installation: Option<InstallationInput>,
     state: Mutex<State>,
 }
 
@@ -66,6 +73,7 @@ struct BoundInputs {
     catalog: LocalApplicationCatalog<RevisionMetadata>,
     plan: ApplicationPlan,
     target: Target,
+    publication: Option<Publication>,
 }
 
 #[cfg(unix)]
@@ -97,75 +105,26 @@ impl LocalArtifactStore<Production> {
             .map_err(|_| ArtifactError::Corrupt)?;
         // SAFETY: the caller established this private cache's native provenance.
         let target = Target::Project(Arc::new(unsafe { ProjectLayers::new(storage, identity) }));
-        let inputs = Self::authorized(owner, policy, settings, plan, target)?;
+        let condition = plan
+            .condition(&settings, 1)
+            .map_err(|_| ArtifactError::Corrupt)?;
+        let catalog =
+            LocalApplicationCatalog::session_revision(owner, policy, condition, settings)?;
+        let inputs = BoundInputs {
+            catalog,
+            plan,
+            target,
+            publication: None,
+        };
         Ok(Self(Production {
-            initialized: tokio::sync::OnceCell::new_with(Some(inputs)),
-            #[cfg(unix)]
-            installation: None,
-            state: Mutex::new(State::Pending),
+            state: Mutex::new(State::Open(Box::new(inputs))),
         }))
     }
 
     #[cfg(unix)]
     pub(crate) fn producer(installation: InstallationInput) -> Self {
         Self(Production {
-            initialized: tokio::sync::OnceCell::new(),
-            installation: Some(installation),
-            state: Mutex::new(State::Pending),
-        })
-    }
-
-    async fn bound(
-        &self,
-        revision: &Revision,
-        runtime: &RuntimeVersion,
-    ) -> Result<&BoundInputs, ArtifactError> {
-        let inputs = self
-            .0
-            .initialized
-            .get_or_try_init(|| async {
-                #[cfg(unix)]
-                {
-                    let staged = self.0.installation.as_ref().ok_or(ArtifactError::Denied)?;
-                    staged.bind(revision, runtime).await
-                }
-                #[cfg(not(unix))]
-                {
-                    Err(ArtifactError::Denied)
-                }
-            })
-            .await?;
-        if inputs.plan.bundle.runtime.policy.runtime != *runtime {
-            return Err(ArtifactError::Incompatible);
-        }
-        if inputs.catalog.describe(revision).await?.condition.revision != *revision {
-            return Err(ArtifactError::Denied);
-        }
-        Ok(inputs)
-    }
-
-    fn authorized(
-        owner: String,
-        policy: AppManifest,
-        settings: SettingsSnapshot,
-        plan: ApplicationPlan,
-        target: Target,
-    ) -> Result<BoundInputs, ArtifactError> {
-        // A local revision is immutable, so its creation is the only record version.
-        let condition = plan
-            .condition(&settings, 1)
-            .map_err(|_| ArtifactError::Corrupt)?;
-        let scope = match &target {
-            Target::Project(_) => TemplateScope::Session,
-            #[cfg(unix)]
-            Target::Installation { .. } => TemplateScope::Installation,
-        };
-        let catalog =
-            LocalApplicationCatalog::production(owner, policy, condition, settings, scope)?;
-        Ok(BoundInputs {
-            catalog,
-            plan,
-            target,
+            state: Mutex::new(State::Staged(Box::new(installation))),
         })
     }
 
@@ -176,16 +135,12 @@ impl LocalArtifactStore<Production> {
         &self,
         expected: &TemplateReference,
     ) -> Result<DeploymentPin, ArtifactError> {
-        if !matches!(
-            self.0.initialized.get().map(|source| &source.target),
-            Some(Target::Installation { .. })
-        ) {
+        let mut state = self.0.state.lock().await;
+        let access = state.open()?;
+        if !matches!(access.target, Target::Installation { .. }) {
             return Err(ArtifactError::Denied);
         }
-        let mut state = self.0.state.lock().await;
-        let State::Published(publication) = &mut *state else {
-            return Err(ArtifactError::Missing);
-        };
+        let publication = access.publication.as_mut().ok_or(ArtifactError::Missing)?;
         if &publication.lease.reference != expected || expected.scope != TemplateScope::Installation
         {
             return Err(ArtifactError::Conflict);
@@ -202,28 +157,17 @@ impl LocalArtifactStore<Production> {
         reader: &LocalArtifactStore,
         expected: &TemplateReference,
     ) -> Result<Arc<ImageLease>, ArtifactError> {
-        if !matches!(
-            self.0.initialized.get().map(|source| &source.target),
-            Some(Target::Project(_))
-        ) {
+        let mut state = self.0.state.lock().await;
+        let access = state.open()?;
+        if !matches!(access.target, Target::Project(_)) {
             return Err(ArtifactError::Denied);
         }
-        let mut state = self.0.state.lock().await;
-        let State::Published(publication) = &*state else {
-            return Err(ArtifactError::Missing);
-        };
+        let publication = access.publication.as_ref().ok_or(ArtifactError::Missing)?;
         let lease = &publication.lease;
         if &lease.reference != expected || expected.scope != TemplateScope::Session {
             return Err(ArtifactError::Conflict);
         }
-        let bound = reader.bind_session(ImageLease {
-            reference: expected.clone(),
-            owner: lease.owner.clone(),
-            policy: lease.policy.clone(),
-            grant: lease.grant.clone(),
-            tier: lease.tier,
-            image: lease.image.clone(),
-        })?;
+        let bound = reader.bind_session(lease.clone())?;
         *state = State::Released;
         Ok(bound)
     }
@@ -351,24 +295,24 @@ impl ArtifactManager<Image, ApplicationPlan, ApplicationCapture>
         runtime: &RuntimeVersion,
     ) -> Result<Product, ArtifactError> {
         let mut state = self.0.state.lock().await;
-        if matches!(*state, State::Released) {
-            return Err(ArtifactError::Denied);
+        // A failed or cancelled first read leaves the staged inputs available
+        // for another attempt. Successful binding releases the staging record.
+        #[cfg(unix)]
+        if let State::Staged(staged) = &*state {
+            let access = staged.bind(revision, runtime).await?;
+            *state = State::Open(Box::new(access));
         }
-        let access = self.bound(revision, runtime).await?;
+        let access = state.open()?;
         let descriptor = access.catalog.describe(revision).await?;
         if &descriptor.condition.runtime != runtime {
             return Err(ArtifactError::Incompatible);
         }
-        match &*state {
-            State::Published(publication) => {
-                if descriptor.template.as_ref() != Some(&publication.lease.reference) {
-                    return Err(ArtifactError::Corrupt);
-                }
-                publication.lease.verify(revision, runtime)?;
-                return Ok(Executable::Ready(publication.lease.clone()));
+        if let Some(publication) = &access.publication {
+            if descriptor.template.as_ref() != Some(&publication.lease.reference) {
+                return Err(ArtifactError::Corrupt);
             }
-            State::Released => return Err(ArtifactError::Denied),
-            State::Pending => {}
+            publication.lease.verify(revision, runtime)?;
+            return Ok(Executable::Ready(publication.lease.clone()));
         }
         let record = access.inputs(revision).await?;
         match &access.target {
@@ -381,7 +325,7 @@ impl ArtifactManager<Image, ApplicationPlan, ApplicationCapture>
                 if let Some((template, digest)) = hit {
                     let publication = access.session(layers, record, template, digest).await?;
                     let lease = publication.lease.clone();
-                    *state = State::Published(Box::new(publication));
+                    access.publication = Some(publication);
                     return Ok(Executable::Ready(lease));
                 }
             }
@@ -403,11 +347,8 @@ impl ArtifactManager<Image, ApplicationPlan, ApplicationCapture>
         expected: PublicationCondition,
     ) -> Result<TemplateReference, ArtifactError> {
         let mut state = self.0.state.lock().await;
-        let access = self.0.initialized.get().ok_or(ArtifactError::Denied)?;
+        let access = state.open()?;
         let descriptor = access.catalog.describe(&capture.revision).await?;
-        if matches!(*state, State::Released) {
-            return Err(ArtifactError::Denied);
-        }
         if expected != descriptor.condition || capture.runtime != expected.runtime {
             return Err(ArtifactError::Conflict);
         }
@@ -425,7 +366,7 @@ impl ArtifactManager<Image, ApplicationPlan, ApplicationCapture>
         .await
         .map_err(|_| ArtifactError::Unavailable)??;
         let digest = product.manifest_sha256().map_err(read_error)?;
-        if let State::Published(winner) = &*state {
+        if let Some(winner) = &access.publication {
             let reference = &winner.lease.reference;
             if digest != reference.manifest_sha256 {
                 return Err(ArtifactError::Conflict);
@@ -439,7 +380,7 @@ impl ArtifactManager<Image, ApplicationPlan, ApplicationCapture>
         let record = access.inputs(&capture.revision).await?;
         let publication = access.write(record, product, template, digest).await?;
         let reference = publication.lease.reference.clone();
-        *state = State::Published(Box::new(publication));
+        access.publication = Some(publication);
         Ok(reference)
     }
 }

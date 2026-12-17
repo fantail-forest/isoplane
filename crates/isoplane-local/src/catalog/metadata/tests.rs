@@ -5,12 +5,11 @@ use isoplane_providers::application_metadata_source::{LookupError, RouteKey};
 #[tokio::test]
 async fn only_the_bound_attempt_may_publish_and_identical_replay_is_idempotent() {
     let (revision, settings, condition, reference, policy) = example();
-    let catalog = LocalApplicationCatalog::production(
+    let catalog = LocalApplicationCatalog::session_revision(
         "owner".into(),
         policy,
         condition.clone(),
         settings,
-        TemplateScope::Session,
     )
     .unwrap();
     let route = RouteKey::authority("app.test");
@@ -158,7 +157,7 @@ async fn publication_during_a_settings_read_invalidates_preparation() {
         read: Default::default(),
         release: Default::default(),
     });
-    let records = DeploymentRecords::create(
+    let records = DeploymentRecords::publishable(
         Descriptor {
             owner: "owner".into(),
             policy,

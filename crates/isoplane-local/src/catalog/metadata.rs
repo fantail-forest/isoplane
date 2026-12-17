@@ -1,7 +1,7 @@
 //! A catalog scoped to a single revision. Only a preparation read
 //! crosses from the public descriptor to the private snapshot.
 use super::{
-    records::{DeploymentRecords, RevisionRecord},
+    records::{BoundRevision, DeploymentRecords},
     LocalApplicationCatalog,
 };
 use crate::settings::LocalSecretStore;
@@ -19,18 +19,18 @@ use isoplane_providers::{
 use std::sync::Arc;
 
 pub(crate) struct RevisionMetadata {
-    records: DeploymentRecords<RevisionRecord>,
+    records: BoundRevision,
     secrets: Arc<dyn ApplicationSecretSource>,
 }
 
 impl LocalApplicationCatalog<RevisionMetadata> {
-    pub(crate) fn production(
+    pub(crate) fn session_revision(
         owner: String,
         policy: AppManifest,
         condition: PublicationCondition,
         settings: SettingsSnapshot,
-        scope: TemplateScope,
     ) -> Result<Self, RecordError> {
+        let scope = TemplateScope::Session;
         settings.authorize(&owner, &condition.revision)?;
         if condition.settings != settings.epoch() {
             return Err(RecordError::Stale);
@@ -43,7 +43,26 @@ impl LocalApplicationCatalog<RevisionMetadata> {
             template: None,
         };
         Ok(Self(RevisionMetadata {
-            records: DeploymentRecords::create(descriptor, scope)?,
+            records: DeploymentRecords::publishable(descriptor, scope)?,
+            secrets: Arc::new(secrets),
+        }))
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn staged_revision(
+        staged: &super::StagedRecord,
+        condition: &PublicationCondition,
+        settings: SettingsSnapshot,
+    ) -> Result<Self, RecordError> {
+        let owner = &staged.descriptor().owner;
+        settings.authorize(owner, &condition.revision)?;
+        if condition.settings != settings.epoch() {
+            return Err(RecordError::Stale);
+        }
+        let records = staged.bind(condition)?;
+        let secrets = LocalSecretStore::frozen(owner, settings, TemplateScope::Installation);
+        Ok(Self(RevisionMetadata {
+            records,
             secrets: Arc::new(secrets),
         }))
     }

@@ -5,13 +5,15 @@ use isoplane_contracts::{
     lifecycle::{PublicationCondition, TemplateReference, TemplateScope},
 };
 use isoplane_providers::application_metadata_source::{Descriptor, RecordError};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 #[cfg(unix)]
 pub(super) mod installation;
 
 #[derive(Clone)]
 pub struct DeploymentRecords<Scope>(Scope);
+
+pub(super) type BoundRevision = Arc<DeploymentRecords<RevisionRecord>>;
 
 pub(super) struct RevisionRecord {
     initial: Descriptor,
@@ -20,10 +22,10 @@ pub(super) struct RevisionRecord {
 }
 
 impl DeploymentRecords<RevisionRecord> {
-    pub(super) fn create(
+    pub(super) fn publishable(
         descriptor: Descriptor,
         scope: TemplateScope,
-    ) -> Result<Self, RecordError> {
+    ) -> Result<BoundRevision, RecordError> {
         let revision = &descriptor.condition.revision;
         if descriptor.owner.trim().is_empty()
             || revision.app.trim().is_empty()
@@ -34,15 +36,15 @@ impl DeploymentRecords<RevisionRecord> {
         if descriptor.policy.name != revision.app || descriptor.template.is_some() {
             return Err(RecordError::Stale);
         }
-        Ok(Self(RevisionRecord {
+        Ok(Arc::new(Self(RevisionRecord {
             initial: descriptor,
             publication: Some(scope),
             winner: OnceLock::new(),
-        }))
+        })))
     }
 
     #[cfg(unix)]
-    pub(super) fn readback(mut descriptor: Descriptor) -> Result<Self, RecordError> {
+    pub(super) fn readback(mut descriptor: Descriptor) -> Result<BoundRevision, RecordError> {
         let reference = descriptor.template.take().ok_or(RecordError::Missing)?;
         if descriptor.owner.trim().is_empty()
             || reference.scope != TemplateScope::Installation
@@ -52,11 +54,11 @@ impl DeploymentRecords<RevisionRecord> {
         {
             return Err(RecordError::Corrupt);
         }
-        Ok(Self(RevisionRecord {
+        Ok(Arc::new(Self(RevisionRecord {
             initial: descriptor,
             publication: None,
             winner: OnceLock::from(reference),
-        }))
+        })))
     }
 
     fn authorize(&self, revision: &Revision) -> Result<(), RecordError> {
