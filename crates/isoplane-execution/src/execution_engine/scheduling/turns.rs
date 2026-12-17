@@ -163,8 +163,6 @@ impl ExecutionEngine {
             slot.id,
             InFlight {
                 dispatch_id: job.rec.dispatch_id,
-                module: job.module.clone(),
-                route: job.target.route(),
 
                 grace_deadline: None,
                 responder: Some(job.responder),
@@ -518,11 +516,6 @@ impl ExecutionEngine {
             slice_completion
         };
 
-        let (module, route) = self
-            .instances
-            .with_active(slot.id, did, |req| (req.module.clone(), req.route.clone()))
-            .unwrap_or_else(|| (entry.activator.module().clone(), String::new()));
-        let breaker_key = BreakerKey { module, route };
         if self.end_stream_at_boundary(slot, entry, did, Some(slice_completion)) {
             return true;
         }
@@ -594,7 +587,7 @@ impl ExecutionEngine {
                 match decide(completion, streaming_open) {
                     DispatchEnd::RetainedForStreaming => self.park_after_slice(slot, entry),
                     DispatchEnd::Disposed(d) => {
-                        self.breaker.record_success(&breaker_key);
+                        owner.disposed();
                         self.finish_with_instance_work_handover(slot, entry, did, d)
                     }
                     DispatchEnd::Parked => self.park_after_slice(slot, entry),
@@ -653,8 +646,6 @@ impl ExecutionEngine {
                             .overage_ns
                             .fetch_add(out.overage_ns, Ordering::Relaxed);
                     }
-                    self.breaker
-                        .record_kill(&breaker_key, crate::execution_engine::now_ms());
                 } else {
                     // A kill is not also a trap.
                     self.metrics.traps.fetch_add(1, Ordering::Relaxed);
@@ -986,16 +977,6 @@ impl ExecutionEngine {
     }
 
     fn fail_grace_expired(&self, slot: &Arc<ResidentInstance>, dispatch: u64) {
-        if let Some(key) = self
-            .instances
-            .with_active(slot.id, dispatch, |active| BreakerKey {
-                module: active.module.clone(),
-                route: active.route.clone(),
-            })
-        {
-            self.breaker
-                .record_kill(&key, crate::execution_engine::now_ms());
-        }
         #[cfg(any(test, feature = "test-util"))]
         self.metrics
             .cancellation_grace_kills

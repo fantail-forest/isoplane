@@ -116,7 +116,7 @@ impl<'a> InvocationAdmission<'a> {
             .breaker
             .check(&key, crate::execution_engine::now_ms())
         {
-            Ok(probe) => job.completion.hold_breaker_probe(probe),
+            Ok(ticket) => job.completion.protect(ticket),
             Err(reason) => {
                 job.completion
                     .reject(super::completion::AdmissionRejection::Breaker(reason));

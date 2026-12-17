@@ -2,6 +2,7 @@ pub(super) mod disposition;
 pub(super) mod failure;
 pub(super) mod reply;
 
+use super::route_breaker::{Feedback, RouteTicket};
 use super::*;
 use isoplane_contracts::dispatch::{Cancellation, MatchDeadline, Refusal};
 use isoplane_contracts::identity::InvocationId;
@@ -58,7 +59,15 @@ struct Receipt {
     terminal: tokio::sync::oneshot::Sender<Outcome>,
 }
 
+/// A failure to deliver after committing protection does not change the
+/// terminal result. A retry in response to this failure sees the cooldown.
+struct KillReply {
+    sender: super::admission::request::Responder,
+    response: InvocationReply,
+}
+
 struct State {
+    after_kill: Option<Box<KillReply>>,
     receipt: Option<Receipt>,
     instance: Option<InstanceId>,
     acquired: Option<&'static str>,
@@ -74,7 +83,8 @@ struct State {
     donation: Option<std::sync::Weak<crate::execution_engine::background::BackgroundWork>>,
     responded: bool,
     dispatch_permit: Option<Box<dyn Send + Sync>>,
-    breaker_probe: Option<crate::execution_engine::route_breaker::BreakerProbe>,
+    route: Option<RouteTicket>,
+    feedback: Feedback,
     acquisition_operation: Option<&'static str>,
     acquisition_error_kind: Option<&'static str>,
     io_kind: Option<std::io::ErrorKind>,
@@ -137,8 +147,10 @@ impl InvocationCompletion {
                 reactor_polls: 0,
                 donation: None,
                 responded: false,
+                after_kill: None,
                 dispatch_permit: None,
-                breaker_probe: None,
+                route: None,
+                feedback: Feedback::Neutral,
                 acquisition_operation: None,
                 acquisition_error_kind: None,
                 io_kind: None,
@@ -152,11 +164,8 @@ impl InvocationCompletion {
         self.state.lock().dispatch_permit = Some(permit);
     }
 
-    pub(super) fn hold_breaker_probe(
-        &self,
-        probe: Option<crate::execution_engine::route_breaker::BreakerProbe>,
-    ) {
-        self.state.lock().breaker_probe = probe;
+    pub(super) fn protect(&self, ticket: RouteTicket) {
+        self.state.lock().route = Some(ticket);
     }
 
     pub(super) fn arrival_order(&self) -> u64 {
@@ -199,7 +208,7 @@ impl InvocationCompletion {
     pub(super) fn reject(&self, reason: AdmissionRejection) {
         let admitted = {
             let mut state = self.state.lock();
-            state.breaker_probe.take();
+            state.route.take();
             state.admitted
         };
         if admitted && matches!(reason, AdmissionRejection::QueueUnavailable) {
@@ -255,6 +264,11 @@ impl InvocationCompletion {
 
     pub(super) fn add_slice(&self, outcome: &SliceReport) {
         let mut state = self.state.lock();
+        state.feedback = match outcome.completion {
+            Completion::BudgetKill => Feedback::Killed,
+            Completion::Done => Feedback::Completed,
+            _ => Feedback::Neutral,
+        };
         let usage = &mut state.usage;
         usage.in_slice = false;
         usage.occupancy_ns = usage.occupancy_ns.saturating_add(outcome.occupancy_ns);
@@ -328,8 +342,26 @@ impl InvocationCompletion {
             return;
         }
         state.responded = true;
+        if !state.emitted
+            && state.route.is_some()
+            && (state.feedback == Feedback::Killed
+                || matches!(
+                    state.outcome,
+                    Some((TerminalReason::CancellationGraceExpired, _))
+                ))
+        {
+            state.after_kill = Some(Box::new(KillReply {
+                sender: sender.clone(),
+                response: result,
+            }));
+            return;
+        }
         drop(state);
         answer(sender, result);
+    }
+
+    pub(super) fn disposed(&self) {
+        self.state.lock().feedback = Feedback::Completed;
     }
 
     pub(super) fn host_trap(&self, code: TrapCode) {
@@ -439,7 +471,6 @@ impl InvocationCompletion {
     pub(super) fn finish(&self) {
         let mut state = self.state.lock();
         state.finish_requested = true;
-        state.breaker_probe.take();
         if state.reactor_polls != 0 {
             return;
         }
@@ -450,6 +481,15 @@ impl InvocationCompletion {
             return;
         };
         state.emitted = true;
+        let route = state.route.take();
+        let after_kill = state.after_kill.take();
+        let feedback = if reason == TerminalReason::CancellationGraceExpired {
+            Feedback::Killed
+        } else if state.feedback == Feedback::Completed && reason != TerminalReason::Success {
+            Feedback::Neutral
+        } else {
+            state.feedback
+        };
         let receipt = state.receipt.take();
         let instance_id = state.instance;
         state.dispatch_permit.take();
@@ -502,6 +542,12 @@ impl InvocationCompletion {
         };
         let donation = state.donation.take().and_then(|pool| pool.upgrade());
         drop(state);
+        if let Some(ticket) = route {
+            ticket.settle(feedback, crate::execution_engine::now_ms());
+        }
+        if let Some(reply) = after_kill {
+            answer(&reply.sender, reply.response);
+        }
         if !usage.incomplete && !usage.in_slice {
             if let Some(pool) = donation {
                 pool.donate(Duration::from_nanos(

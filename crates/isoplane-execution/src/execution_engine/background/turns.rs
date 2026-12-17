@@ -251,8 +251,6 @@ impl ExecutionEngine {
             slot.id,
             InFlight {
                 dispatch_id: INSTANCE_WORK,
-                module: slot.ctx.platform.module.clone(),
-                route: String::new(),
                 grace_deadline: None,
                 responder: None,
                 completion: owner.clone(),

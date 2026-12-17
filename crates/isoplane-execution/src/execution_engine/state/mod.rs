@@ -35,8 +35,6 @@ pub(super) struct Resident {
 
 pub(super) struct InFlight {
     pub(super) dispatch_id: u64,
-    pub(super) module: Revision,
-    pub(super) route: String,
     /// Set when the host first sees the dispatch's cancellation request: the
     /// dispatch is killed if it is still here then.
     pub(super) grace_deadline: Option<tokio::time::Instant>,
