@@ -234,18 +234,16 @@ impl TemplatePreparation {
                 cause: LifecycleError::Verification,
             }
         })?;
-        stages.preinit_ms = Some(payload.product.preinit_ms);
-        stages.prepared_encoding_ms = Some(payload.product.compile_ms);
-        let stats = &mut payload.product.initialized;
-        let capabilities = std::mem::take(&mut stats.pal_calls);
-        let compiled = stats.compiled;
+        stages.preinit_ms = Some(payload.output().preinit_ms);
+        stages.prepared_encoding_ms = Some(payload.output().compile_ms);
+        let (capabilities, withheld) = payload.take_statistics();
+        let compiled = payload.output().initialized.compiled;
         let mut warnings = Vec::new();
-        if !stats.logs.is_empty() {
-            stats.logs.clear();
+        if withheld {
             warnings.push(PreparationWarning::GuestOutputWithheld);
         }
         let occupied = Some(Duration::from_nanos(
-            payload.product.initialized.preparation_occupancy_ns,
+            payload.output().initialized.preparation_occupancy_ns,
         ));
         let capture = Capture {
             revision: revision.clone(),

@@ -91,10 +91,7 @@ impl Initialized {
         self,
     ) -> Result<ApplicationCapture, CaptureError> {
         blocking(move || {
-            let (product, template) =
-                self.capture
-                    .encode(self.start, self.occupied, self.compiled)?;
-            Ok(ApplicationCapture { product, template })
+            ApplicationCapture::encode(self.capture, self.start, self.occupied, self.compiled)
         })
         .await
     }

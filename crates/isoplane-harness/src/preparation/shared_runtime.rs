@@ -102,17 +102,12 @@ impl Baseline {
             let captured = tempfile::tempdir().expect("a directory for captured state");
             let application = request.over(&runtime, captured.path())?;
             let identity = request.identity().expect("the application's identity");
-            // SAFETY: `application preparation` in this process produced these bytes.
-            let layer = unsafe {
-                engine.decode_builder_output_over(
-                    runtime.template(),
-                    application.product.prepared_bytes(),
-                    identity,
-                )
-            }
-            .expect("the application's layer must decode over its baseline");
+            let (output, _) = application.into_parts();
+            let layer = output
+                .decode(&engine, identity, Some(runtime.template()))
+                .expect("the application's layer must decode over its baseline");
             Ok(Application {
-                initialized: Arc::new(application.product.initialized),
+                initialized: Arc::new(output.initialized),
                 baseline: self.clone(),
                 layer: Arc::new(layer),
             })

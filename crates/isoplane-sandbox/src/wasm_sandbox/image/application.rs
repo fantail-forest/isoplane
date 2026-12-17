@@ -265,6 +265,39 @@ impl ApplicationPlan {
 /// Both representations come from one verified capture. Session publication
 /// can keep the in-memory image even if the optional cache write fails.
 pub struct ApplicationCapture {
-    pub product: CaptureOutput,
-    pub template: TemplateImage,
+    product: CaptureOutput,
+    template: TemplateImage,
+}
+
+impl ApplicationCapture {
+    /// The transport and the verified memory mapping always originate from
+    /// the same sandbox capture.
+    pub fn encode(
+        capture: super::capture::VerifiedCapture,
+        start: std::time::Instant,
+        occupied_ns: u64,
+        compiled: bool,
+    ) -> Result<Self, CaptureError> {
+        let (product, template) = capture.encode(start, occupied_ns, compiled)?;
+        Ok(Self { product, template })
+    }
+
+    pub fn output(&self) -> &CaptureOutput {
+        &self.product
+    }
+
+    /// Remove private output before transferring a capture for publication.
+    pub fn take_statistics(
+        &mut self,
+    ) -> (Vec<isoplane_contracts::lifecycle::CapabilityCount>, bool) {
+        let statistics = &mut self.product.initialized;
+        let withheld = !statistics.logs.is_empty();
+        statistics.logs.clear();
+        (std::mem::take(&mut statistics.pal_calls), withheld)
+    }
+
+    /// Transfer both products to the verified image provider.
+    pub fn into_parts(self) -> (CaptureOutput, TemplateImage) {
+        (self.product, self.template)
+    }
 }

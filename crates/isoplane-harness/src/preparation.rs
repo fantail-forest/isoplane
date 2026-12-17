@@ -189,10 +189,10 @@ fn application(
     request: &FixturePlan,
     cache: &CompilationCache,
 ) -> Result<Prepared, CaptureError> {
-    let application = request.over(baseline, cache.directory())?;
+    let (product, template) = request.over(baseline, cache.directory())?.into_parts();
     Ok(Prepared {
-        template: application.template,
-        initialized: application.product.initialized,
+        template,
+        initialized: product.initialized,
         engine: Arc::clone(baseline.engine()),
     })
 }

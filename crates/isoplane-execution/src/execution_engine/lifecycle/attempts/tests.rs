@@ -144,7 +144,7 @@ impl ArtifactManager<Arc<dyn InstanceSource>, ApplicationPlan, ApplicationCaptur
         if self.fail_publish.load(Ordering::Acquire) {
             return Err(ArtifactError::Storage);
         }
-        let template = capture.payload.template;
+        let template = capture.payload.into_parts().1;
         assert_eq!(template.memory_image_arc().to_dense()[32], 42);
         let reference = TemplateReference {
             revision: capture.revision.clone(),

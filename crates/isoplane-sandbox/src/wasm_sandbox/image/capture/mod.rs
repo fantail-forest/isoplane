@@ -53,10 +53,18 @@ pub struct Initializing {
 
 /// Only a fully verified capture reaches this type.
 pub struct VerifiedCapture {
-    pub prepared: PreparedTemplate,
-    pub restored: TemplateImage,
-    pub pal_calls: Vec<isoplane_contracts::lifecycle::CapabilityCount>,
-    pub logs: Vec<String>,
+    prepared: PreparedTemplate,
+    restored: TemplateImage,
+    pal_calls: Vec<isoplane_contracts::lifecycle::CapabilityCount>,
+    logs: Vec<String>,
+}
+
+impl VerifiedCapture {
+    /// The image restored and checked while the initializer still owned
+    /// the original store.
+    pub fn restored(&self) -> &TemplateImage {
+        &self.restored
+    }
 }
 
 impl InstanceStore<Initializing> {

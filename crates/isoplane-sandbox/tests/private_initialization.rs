@@ -126,10 +126,10 @@ fn an_initialized_state_can_be_restored_more_than_once_without_sharing_mutations
     }
     let storage = tempfile::tempdir().unwrap();
     let capture = engine.capture(store, storage.path()).unwrap();
-    let mut first = common::activate(&engine, &capture.restored);
+    let mut first = common::activate(&engine, capture.restored());
     assert_eq!(first.memory()[32], 7);
     first.memory()[32] = 31;
-    let mut second = common::activate(&engine, &capture.restored);
+    let mut second = common::activate(&engine, capture.restored());
     assert_eq!(second.memory()[32], 7);
     assert_eq!(first.memory()[32], 31);
 }

@@ -27,6 +27,24 @@ pub struct CaptureOutput {
 }
 
 impl CaptureOutput {
+    /// Verify the encoded capture for its target and exact baseline. No
+    /// caller can substitute uploaded bytes for this private transport.
+    pub fn decode(
+        &self,
+        engine: &crate::wasm_sandbox::WasmSandbox,
+        expected: super::PreparedIdentity,
+        baseline: Option<&TemplateImage>,
+    ) -> Result<super::PreparedTemplate, crate::wasm_sandbox::image::format::PreparedError> {
+        // SAFETY: only VerifiedCapture::encode can construct this immutable
+        // buffer. Its native bytes come from the sandbox's compiled module.
+        unsafe {
+            match baseline {
+                Some(base) => engine.decode_builder_output_over(base, &self.prepared, expected),
+                None => engine.decode_builder_output(&self.prepared, expected),
+            }
+        }
+    }
+
     /// Native and explicit-state transport for the matching engine's trusted decoder.
     pub fn prepared_bytes(&self) -> &[u8] {
         &self.prepared

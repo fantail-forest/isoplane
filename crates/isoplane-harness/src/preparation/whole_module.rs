@@ -97,7 +97,8 @@ impl FixtureCompiler {
         Ok(request
             .capture(base, self.0.directory(), cancel.clone())
             .await?
-            .product)
+            .into_parts()
+            .0)
     }
 
     pub async fn prepare_runtime_baseline(
@@ -124,6 +125,7 @@ impl FixtureCompiler {
         Ok(request
             .capture(base, self.0.directory(), cancel.clone())
             .await?
-            .product)
+            .into_parts()
+            .0)
     }
 }

@@ -98,7 +98,8 @@ async fn an_application_over_a_baseline_loads_to_the_memory_its_whole_initializa
     let layer = runtime
         .application(&request)
         .expect("the application must prepare over its baseline")
-        .product;
+        .into_parts()
+        .0;
     let engine = common::engine();
     let identity = request.identity().expect("the application's identity");
     let whole = load(&engine, &whole, whole_input.identity().unwrap(), None);
@@ -416,7 +417,8 @@ async fn baseline_and_layer(wasm: &[u8]) -> Layered {
     let layer = runtime
         .application(&request)
         .expect("the application must prepare over its baseline")
-        .product;
+        .into_parts()
+        .0;
     let engine = common::engine();
     let base = load(
         &engine,
