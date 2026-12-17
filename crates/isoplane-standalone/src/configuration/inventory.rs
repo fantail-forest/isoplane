@@ -1,7 +1,6 @@
 //! Verify every configured SDK before exposing any package choices.
 use super::ConfigurationError;
-use isoplane_local::catalog::archive::{RuntimeRequirement, RUNTIME_MODULE};
-use sha2::Digest;
+use isoplane_runtime_build::runtime_validation::{SdkRuntime, RUNTIME_MODULE};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -14,7 +13,7 @@ pub struct RuntimeInventory(BTreeMap<String, InstalledRuntime>);
 
 pub(crate) struct InstalledRuntime {
     release: semver::Version,
-    identity: RuntimeRequirement,
+    identity: SdkRuntime,
     path: PathBuf,
 }
 
@@ -60,7 +59,7 @@ impl RuntimeInventory {
             }
             let root = directory.join(&version);
             let record = root.join(IDENTITY);
-            let identity = RuntimeRequirement::from_json(&read(&record)?)
+            let identity = SdkRuntime::from_json(&read(&record)?)
                 .map_err(|_| InvalidInventory(format!("{} is refused", record.display())))?;
             if identity.sdk_version != version {
                 return Err(InvalidInventory(format!(
@@ -116,7 +115,7 @@ impl InstalledRuntime {
     /// package reader. Never switch releases if the original one moved.
     pub(crate) fn verified_bytes(&self) -> Result<Vec<u8>, RuntimeRead> {
         let bytes = std::fs::read(&self.path).map_err(RuntimeRead::Read)?;
-        if <[u8; 32]>::from(sha2::Sha256::digest(&bytes)) != self.identity.module_sha256 {
+        if !self.identity.matches(&bytes) {
             return Err(RuntimeRead::Changed);
         }
         Ok(bytes)

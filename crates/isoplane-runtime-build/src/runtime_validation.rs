@@ -84,3 +84,6 @@ impl RuntimeValidation {
 
 #[cfg(test)]
 mod tests;
+
+mod sdk;
+pub use sdk::{SdkError, SdkRuntime, RUNTIME_MODULE};

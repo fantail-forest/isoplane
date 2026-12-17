@@ -15,7 +15,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 async-trait.workspace = true
 isoplane-providers.workspace = true
-isoplane-runtime-build.workspace = true
+isoplane-runtime-build = { workspace=true, features=["local-debug"] }
 isoplane-contracts = { workspace = true, features = ["host"] }
 serde_json.workspace = true
 thiserror.workspace = true

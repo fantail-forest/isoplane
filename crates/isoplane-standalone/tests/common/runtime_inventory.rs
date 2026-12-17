@@ -6,7 +6,7 @@ pub fn install(directory: &Path) -> PathBuf {
     let release = inventory.join("1.0.0");
     std::fs::create_dir_all(&release).unwrap();
     let module = b"\0asm\x01\0\0\0";
-    let module_name = isoplane_local::catalog::archive::RUNTIME_MODULE;
+    let module_name = isoplane_runtime_build::runtime_validation::RUNTIME_MODULE;
     std::fs::write(release.join(module_name), module).unwrap();
     std::fs::write(
         release.join("runtime.json"),

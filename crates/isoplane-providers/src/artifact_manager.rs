@@ -146,6 +146,12 @@ pub struct BaselineRequest<S> {
     pub limits: isoplane_contracts::capacity::InitializationLimits,
 }
 
+/// A verified reusable baseline with its storage retained by the image.
+pub struct BaselineLease<I> {
+    pub image: I,
+    pub compiled: bool,
+}
+
 /// A verified reusable image and its publishable representation.
 pub struct BaselineImage<I, P> {
     pub baseline: I,

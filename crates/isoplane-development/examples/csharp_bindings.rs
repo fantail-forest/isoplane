@@ -11,7 +11,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .input_extern_file(source("session_events.rs"))
         .input_extern_file(source("process_records.rs"))
         .input_extern_file(source("runtime_cache.rs"))
-        .input_extern_file(source("local/runtime.rs"))
+        .input_extern_file(source("cache_report.rs"))
         .csharp_namespace("Isoplane.Native.Interop")
         .csharp_dll_name("isoplane_native")
         .csharp_generate_const_filter(|name| name == "ABI_VERSION")

@@ -95,36 +95,6 @@ impl Prepared {
     }
 }
 
-/// What preparing a shared runtime ahead of its first session did.
-#[repr(C)]
-pub struct RuntimePreparation {
-    /// Whether the runtime baseline was compiled, rather than found in the cache.
-    pub baseline_compiled: bool,
-    /// Whether the debug runtime was compiled, rather than found in the cache.
-    pub debug_compiled: bool,
-}
-
-/// Compiles the shared runtime `wasm` and its debug build `debug_wasm` into
-/// `project`'s runtime cache, as the first session and the first debug
-/// session of an application package on them would.
-pub fn prepare_runtime(
-    project: &Project,
-    wasm: &[u8],
-    debug_wasm: &[u8],
-) -> anyhow::Result<RuntimePreparation> {
-    let baseline_compiled =
-        baseline::prepare_runtime(project, wasm, || validate_runtime(project, wasm).map(drop))?
-            .compiled();
-    let engine = debug_engine(project)?;
-    let debug_compiled = compile_debug(project, &engine, debug_wasm)?
-        .compilation()
-        .compiled();
-    Ok(RuntimePreparation {
-        baseline_compiled,
-        debug_compiled,
-    })
-}
-
 /// Hashes a file set by its content, so that a file moving between sets
 /// changes the result and a file's time does not.
 fn hash_files(hash: &mut blake3::Hasher, files: &isoplane_sandbox::wasm_sandbox::GuestFileSystem) {
@@ -140,31 +110,15 @@ fn debug_engine(
     project: &Project,
 ) -> anyhow::Result<Arc<isoplane_sandbox::wasm_sandbox::WasmSandbox>> {
     Ok(Arc::new(isoplane_sandbox::wasm_sandbox::WasmSandbox::new(
-        isoplane_sandbox::wasm_sandbox::SandboxProfile {
-            pooling: false,
-            max_memory_bytes: isoplane_contracts::config::memory_ceiling_bytes(
-                project.manifest.memory_max_bytes(),
-            ),
-            platform_files: project.served_files()?,
-            ..Default::default()
-        },
+        crate::runtime_cache::profile(&project.manifest, project.served_files()?),
     )?))
 }
 
 fn engine_configuration(project: &Project) -> isoplane_sandbox::wasm_sandbox::SandboxProfile {
-    isoplane_sandbox::wasm_sandbox::SandboxProfile {
-        // Each local session owns its engine; a node-sized pool eagerly commits gigabytes on Windows.
-        pooling: false,
-        max_memory_bytes: isoplane_contracts::config::memory_ceiling_bytes(
-            project.manifest.memory_max_bytes(),
-        ),
-        platform_files: project.platform_files.clone(),
-        ..Default::default()
-    }
+    crate::runtime_cache::profile(&project.manifest, project.platform_files.clone())
 }
 
 struct LocalCompilation {
-    cache: isoplane_runtime_build::compilation_cache::CompilationCache,
     lease: Arc<isoplane_runtime_build::compilation_cache::retention::StorageLease>,
 }
 
@@ -173,9 +127,7 @@ fn compile_debug(
     engine: &Arc<isoplane_sandbox::wasm_sandbox::WasmSandbox>,
     wasm: &[u8],
 ) -> anyhow::Result<isoplane_runtime_build::compilation_cache::CodeLease> {
-    use isoplane_runtime_build::runtime_validation::{
-        BuildProfile, RuntimeInput, RuntimeValidation,
-    };
+    use isoplane_runtime_build::runtime_validation::BuildProfile;
     use isoplane_sandbox::wasm_sandbox::api::{ModuleInput, ModuleProfile, ModulePurpose};
     let profile = BuildProfile {
         engine: engine.clone(),
@@ -187,10 +139,15 @@ fn compile_debug(
             limits: project.manifest.validation_limits,
         },
     };
-    let input = RuntimeInput(ModuleInput::new(wasm));
-    let runtime = RuntimeValidation::for_profile(&profile).validate(input, &profile)?;
-    let cache = runtime_cache(project, &runtime.admitted().source().digest().0)?;
-    Ok(cache.cache.get_or_compile(&runtime)?)
+    let cache = crate::runtime_cache::developer_cache(
+        &project.runtime_cache_directory,
+        &project.runtime_library,
+    )?
+    .into_compiler();
+    Ok(
+        isoplane_runtime_build::baseline::BaselinePreparation::new(&cache)
+            .debug(profile, ModuleInput::new(wasm))?,
+    )
 }
 
 /// Storage for a compiled shared runtime, which holds nothing of the
@@ -216,11 +173,7 @@ fn local_compilation(
             *identity.finalize().as_bytes(),
         ),
     )?);
-    // SAFETY: only the compiler writes into this private, leased directory.
-    let cache = unsafe {
-        isoplane_runtime_build::compilation_cache::CompilationCache::from_lease(lease.clone())
-    }?;
-    Ok(LocalCompilation { cache, lease })
+    Ok(LocalCompilation { lease })
 }
 
 fn initialization_network(project: &Project) -> isoplane_prepare::InitializationNetwork {

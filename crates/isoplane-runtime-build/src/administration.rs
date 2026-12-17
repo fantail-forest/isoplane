@@ -1,7 +1,7 @@
 //! Local cache commands, separate from credentials for a deployment or
 //! for loading a native artifact.
 use crate::compilation_cache::{
-    Administrator, CacheError, CacheInventory, ClearReport, CompilationCache,
+    Administrator, CacheError, CacheInventory, ClearReport, CompilationCache, ProjectCompiler,
 };
 use std::path::{Component, Path};
 
@@ -11,6 +11,12 @@ pub enum AdminError {
     InvalidRoot,
     #[error("the selected directory is not a private compiler cache")]
     Denied,
+    #[cfg(feature = "local-debug")]
+    #[error("runtime module, SDK version or host ABI does not match the supplied SDK identity")]
+    InvalidRuntime,
+    #[cfg(feature = "local-debug")]
+    #[error("runtime preparation: {0}")]
+    Preparation(#[source] crate::baseline::BaselineBuildError),
     #[error("runtime cache operation failed: {0}")]
     Io(#[source] CacheError),
 }
@@ -25,8 +31,8 @@ impl From<CacheError> for AdminError {
 }
 
 /// Bound to one host-selected root for the lifetime of the command.
-pub struct CacheAdministration {
-    cache: CompilationCache<Administrator>,
+pub struct CacheAdministration<C = Administrator> {
+    cache: CompilationCache<C>,
 }
 
 impl CacheAdministration {
@@ -42,12 +48,57 @@ impl CacheAdministration {
         })
     }
 
+    /// Authorize building native code separately from listing or clearing.
+    ///
+    /// # Safety
+    /// The absolute root must be selected by the host, independently of
+    /// project inputs. Only this user's trusted compiler may write entries.
+    pub unsafe fn for_development(
+        self,
+        library: &Path,
+    ) -> Result<CacheAdministration<ProjectCompiler>, AdminError> {
+        // SAFETY: the caller guarantees compiler-only storage.
+        let cache = unsafe { self.cache.compiler(library) }?;
+        Ok(CacheAdministration { cache })
+    }
+
     pub fn inventory(&self) -> Result<CacheInventory, AdminError> {
         self.cache.inventory().map_err(Into::into)
     }
 
     pub fn clear(&self) -> Result<ClearReport, AdminError> {
         self.cache.clear().map_err(Into::into)
+    }
+}
+
+impl CacheAdministration<ProjectCompiler> {
+    pub fn into_compiler(self) -> CompilationCache<ProjectCompiler> {
+        self.cache
+    }
+
+    /// Check the SDK before acquiring a build lease. Ordinary and debug
+    /// compilation have separate identities and independent hit reports.
+    #[cfg(feature = "local-debug")]
+    pub async fn prepare_runtime(
+        &self,
+        pair: crate::baseline::RuntimePair<impl crate::baseline::RuntimeBaselines>,
+    ) -> Result<crate::baseline::RuntimePreparation, AdminError> {
+        use crate::baseline::{BaselineBuildError, BaselinePreparation};
+        let source = &pair.ordinary.source;
+        if !pair.identity.supports_host()
+            || source.policy.runtime.shared_runtime_sdk_version()
+                != Some(pair.identity.sdk_version.as_str())
+            || !pair.identity.matches(source.module.wasm())
+        {
+            return Err(AdminError::InvalidRuntime);
+        }
+        BaselinePreparation::new(&self.cache)
+            .prime(pair)
+            .await
+            .map_err(|error| match error {
+                BaselineBuildError::Validation(_) => AdminError::InvalidRuntime,
+                error => AdminError::Preparation(error),
+            })
     }
 }
 

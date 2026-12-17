@@ -8,6 +8,11 @@ license.workspace = true
 description = "Trusted interpreter validation, native code caching and baseline publication"
 
 [dependencies]
+sha2.workspace = true
+hex.workspace = true
+serde_json.workspace = true
+serde.workspace = true
+semver.workspace = true
 isoplane-providers.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
@@ -27,3 +32,6 @@ tracing.workspace = true
 isoplane-fixtures.workspace = true
 wat.workspace = true
 isoplane-test-support.workspace = true
+
+[features]
+local-debug = ["isoplane-sandbox/local-debug"]

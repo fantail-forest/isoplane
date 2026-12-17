@@ -21,7 +21,7 @@ mod store;
 pub use store::LocalArtifactStore;
 
 mod baseline;
-pub use baseline::{BaselineLease, LocalBaselineCache};
+pub use baseline::{BaselineLease, LocalBaselineCache, ProjectBaselines};
 
 mod production;
 mod project;

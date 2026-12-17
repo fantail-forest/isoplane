@@ -1,12 +1,11 @@
 use isoplane_contracts::guest::filesystem::{APPLICATION_PACKAGE_ROOT, HOST_ROOT};
+use isoplane_runtime_build::runtime_validation::{SdkError, SdkRuntime};
 use isoplane_sandbox::wasm_sandbox::{FileSystemError, GuestFile, GuestFileSystem};
 
 const MANIFEST: &str = "application.json";
 const ASSEMBLIES: &str = "assemblies/";
 const ASSETS: &str = "assets/";
 const RUNTIME: &str = "runtime.json";
-/// The production runtime module the SDK carries, as its `runtime.json` names it.
-pub const RUNTIME_MODULE: &str = "Isoplane.MonoRuntime.wasm";
 /// A runtime identity is a few hundred bytes; this bounds reading a hostile one.
 const RUNTIME_IDENTITY_BYTES: u64 = 64 * 1024;
 
@@ -49,9 +48,11 @@ pub enum ArchiveError {
     /// The package's manifest is larger than its limit.
     #[error("the package's {MANIFEST} is larger than {limit_bytes} bytes")]
     ManifestTooLarge { limit_bytes: u64 },
-    /// The package's runtime identity is unreadable or ambiguous.
+    #[error("a package carries exactly one small runtime identity")]
+    AmbiguousRuntime,
+    /// The SDK record is malformed or incompatible.
     #[error("the package's {RUNTIME} is refused: {0}")]
-    Runtime(#[from] RequirementError),
+    Runtime(#[from] SdkError),
     /// Two entries serve the same path, or a file where another needs a directory.
     #[error(transparent)]
     Files(#[from] FileSystemError),
@@ -63,7 +64,7 @@ pub struct ApplicationArchive {
     /// The files the host serves while preparing and running it.
     pub files: GuestFileSystem,
     /// The runtime it was built against.
-    pub runtime: RuntimeRequirement,
+    pub runtime: SdkRuntime,
 }
 
 /// What a package may hold.
@@ -132,7 +133,7 @@ pub fn decode(archive: &[u8], limits: ArchiveLimits) -> Result<ApplicationArchiv
 struct ArchiveReader {
     limits: ArchiveLimits,
     files: Vec<GuestFile>,
-    runtime: Option<RuntimeRequirement>,
+    runtime: Option<SdkRuntime>,
     has_manifest: bool,
     count: u64,
     decoded: u64,
@@ -164,9 +165,9 @@ impl ArchiveReader {
         match name.as_str() {
             RUNTIME => {
                 if self.runtime.is_some() || entry.size() > RUNTIME_IDENTITY_BYTES {
-                    return Err(RequirementError::Ambiguous.into());
+                    return Err(ArchiveError::AmbiguousRuntime);
                 }
-                self.runtime = Some(RuntimeRequirement::from_json(&contents(entry)?)?);
+                self.runtime = Some(SdkRuntime::from_json(&contents(entry)?)?);
                 return Ok(());
             }
             MANIFEST => {
@@ -211,98 +212,6 @@ fn contents(mut entry: tar::Entry<'_, impl std::io::Read>) -> Result<Vec<u8>, Ar
         ));
     }
     Ok(bytes)
-}
-
-/// The runtime ABI and compatibility requirement embedded by an SDK.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RuntimeRequirement {
-    /// The SDK release that carries the runtime.
-    pub sdk_version: String,
-    /// Runtime contract implemented by the module.
-    pub runtime_contract: semver::Version,
-    /// Runtime contract versions the SDK can use.
-    pub requires_runtime: semver::VersionReq,
-    /// Host ABI versions the runtime can use.
-    pub requires_host: semver::VersionReq,
-    /// SHA-256 of [`RUNTIME_MODULE`].
-    pub module_sha256: [u8; 32],
-}
-
-/// Why a runtime identity is refused.
-#[derive(Debug, thiserror::Error)]
-pub enum RequirementError {
-    /// Not the SDK's `runtime.json` shape.
-    #[error("not the SDK's runtime.json shape: {0}")]
-    Json(#[source] serde_json::Error),
-    /// The version could not name a directory or a release unambiguously.
-    #[error("`{0}` is not an SDK release version")]
-    Version(String),
-    /// The production runtime module is missing or its digest malformed.
-    #[error("it records no SHA-256 of {RUNTIME_MODULE}")]
-    Module,
-    /// More than one identity, or one too large to be genuine.
-    #[error("a package carries exactly one small runtime identity")]
-    Ambiguous,
-}
-
-/// The managed runtime ABI implemented by this host release.
-const HOST_ABI_VERSION: semver::Version = semver::Version::new(0, 1, 0);
-
-impl RuntimeRequirement {
-    /// Whether this host implements an ABI the shared runtime accepts.
-    pub fn supports_host(&self) -> bool {
-        self.requires_host.matches(&HOST_ABI_VERSION)
-    }
-
-    /// Reads the identity a `runtime.json` records, ignoring the provenance
-    /// it also carries.
-    pub fn from_json(bytes: &[u8]) -> Result<Self, RequirementError> {
-        #[derive(serde::Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Recorded {
-            sdk_version: String,
-            runtime_contract: semver::Version,
-            requires_runtime: semver::VersionReq,
-            requires_host: semver::VersionReq,
-            modules: std::collections::BTreeMap<String, Module>,
-        }
-        #[derive(serde::Deserialize)]
-        struct Module {
-            sha256: String,
-        }
-        let recorded: Recorded = serde_json::from_slice(bytes).map_err(RequirementError::Json)?;
-        let release = !recorded.sdk_version.is_empty()
-            && recorded.sdk_version.len() <= 128
-            && recorded
-                .sdk_version
-                .starts_with(|c: char| c.is_ascii_digit())
-            && recorded
-                .sdk_version
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'));
-        if !release {
-            return Err(RequirementError::Version(recorded.sdk_version));
-        }
-        let digest = recorded
-            .modules
-            .get(RUNTIME_MODULE)
-            .filter(|module| {
-                module
-                    .sha256
-                    .bytes()
-                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-            })
-            .and_then(|module| hex::decode(&module.sha256).ok())
-            .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
-            .ok_or(RequirementError::Module)?;
-        Ok(Self {
-            sdk_version: recorded.sdk_version,
-            runtime_contract: recorded.runtime_contract,
-            requires_runtime: recorded.requires_runtime,
-            requires_host: recorded.requires_host,
-            module_sha256: digest,
-        })
-    }
 }
 
 fn map_file(path: &str) -> Result<String, ArchiveError> {
@@ -639,9 +548,9 @@ mod tests {
                 UNBOUNDED,
             );
             let variant = match refused {
-                Err(ArchiveError::Runtime(RequirementError::Json(_))) => "Json",
-                Err(ArchiveError::Runtime(RequirementError::Version(_))) => "Version",
-                Err(ArchiveError::Runtime(RequirementError::Module)) => "Module",
+                Err(ArchiveError::Runtime(SdkError::Json(_))) => "Json",
+                Err(ArchiveError::Runtime(SdkError::Version(_))) => "Version",
+                Err(ArchiveError::Runtime(SdkError::Module)) => "Module",
                 _ => "accepted or another refusal",
             };
             assert_eq!(
@@ -657,7 +566,7 @@ mod tests {
                     &archive(&[("runtime.json", IDENTITY), ("application.json", b"{}")]),
                     UNBOUNDED
                 ),
-                Err(ArchiveError::Runtime(RequirementError::Ambiguous))
+                Err(ArchiveError::AmbiguousRuntime)
             ),
             "a package must name exactly one runtime"
         );

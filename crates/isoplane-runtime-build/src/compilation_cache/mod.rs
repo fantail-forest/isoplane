@@ -90,7 +90,16 @@ pub struct Compiler {
 }
 
 /// The administrative view cannot deserialize or supply native code.
-pub(crate) struct Administrator;
+pub struct Administrator {
+    _private: (),
+}
+
+/// A developer authorizes compilation for one per-user storage root and
+/// one build of the native host. No application files enter these keys.
+#[derive(Clone)]
+pub struct ProjectCompiler {
+    native: std::sync::Arc<blake3::Hasher>,
+}
 
 pub struct CacheInventory {
     pub budget: retention::CacheBytes,
@@ -106,7 +115,7 @@ pub struct ClearReport {
 impl CompilationCache<Administrator> {
     pub(crate) fn for_administration(directory: std::path::PathBuf) -> Self {
         Self {
-            access: Administrator,
+            access: Administrator { _private: () },
             directory,
         }
     }
@@ -145,6 +154,28 @@ impl CompilationCache<Administrator> {
             .map_err(|e| CacheError::Io(e.into()))
     }
 
+    /// # Safety
+    /// The root and its native entries must be owned by the developer.
+    /// No project or downloaded application may supply its contents.
+    pub(crate) unsafe fn compiler(
+        self,
+        library: &std::path::Path,
+    ) -> Result<CompilationCache<ProjectCompiler>, CacheError> {
+        // Never adopt another directory or create state just to inspect it.
+        self.open()?;
+        let mut native = blake3::Hasher::new();
+        let file = std::fs::File::open(library).map_err(|e| CacheError::Io(e.into()))?;
+        native
+            .update_reader(file)
+            .map_err(|e| CacheError::Io(e.into()))?;
+        Ok(CompilationCache {
+            directory: self.directory,
+            access: ProjectCompiler {
+                native: std::sync::Arc::new(native),
+            },
+        })
+    }
+
     pub(crate) fn inventory(&self) -> Result<CacheInventory, CacheError> {
         let entries = match self.open()? {
             Some(storage) => storage.entries().map_err(|e| CacheError::Io(e.into()))?,
@@ -168,6 +199,42 @@ impl CompilationCache<Administrator> {
                 failures: vec![],
             }),
         }
+    }
+}
+
+impl CompilationCache<ProjectCompiler> {
+    /// Lease the entry for this native library build and runtime identity.
+    /// Contents remain pinned through the last mapping, even after a clear.
+    pub fn lease(
+        &self,
+        artifact: &[u8; 32],
+    ) -> Result<std::sync::Arc<retention::StorageLease>, CacheError> {
+        let mut key = (*self.access.native).clone();
+        key.update(artifact);
+        let storage =
+            retention::Retention::new(self.directory.clone(), retention::RUNTIME_CACHE_BYTES)
+                .map_err(|e| CacheError::Io(e.into()))?;
+        let lease = storage
+            .lease(retention::StorageKey(*key.finalize().as_bytes()))
+            .map_err(|e| CacheError::Io(e.into()))?;
+        Ok(std::sync::Arc::new(lease))
+    }
+
+    #[cfg(feature = "local-debug")]
+    pub(crate) fn compiled_debug(
+        &self,
+        runtime: &crate::runtime_validation::ValidatedRuntime,
+    ) -> Result<CodeLease, CacheError> {
+        if runtime.profile().module.purpose
+            != isoplane_sandbox::wasm_sandbox::api::ModulePurpose::Debug
+        {
+            return Err(CacheError::Incompatible);
+        }
+        let lease = self.lease(&runtime.admitted().source().digest().0)?;
+        // SAFETY: the authorization for this compiler covers all entries
+        // under its root. The code lease retains the verified entry.
+        let cache = unsafe { CompilationCache::from_lease(lease) }.map_err(CacheError::Io)?;
+        cache.get_or_compile(runtime)
     }
 }
 

@@ -12,7 +12,6 @@ rand.workspace = true
 anyhow.workspace = true
 isoplane-runtime-build.workspace = true
 tar.workspace = true
-semver.workspace = true
 isoplane-sandbox.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true

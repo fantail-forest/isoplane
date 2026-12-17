@@ -1,3 +1,4 @@
+mod cache_report;
 mod error;
 mod interop;
 mod local;
@@ -375,7 +376,7 @@ pub unsafe extern "C" fn isoplane_runtime_prepare(
     debug_wasm: *const u8,
     debug_wasm_length: usize,
     options: *const runtime_cache::NativeRuntimeOptions,
-    prepared: *mut local::RuntimePreparation,
+    prepared: *mut cache_report::RuntimePreparation,
 ) -> NativeResult {
     boundary(|| {
         // SAFETY: the managed wrapper pins the modules, the options and the report's storage.

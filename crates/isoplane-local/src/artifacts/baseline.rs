@@ -15,9 +15,25 @@ use isoplane_sandbox::wasm_sandbox::{
 use std::{fs::File, io, path::PathBuf, sync::Arc};
 
 /// The runtime image owns both its storage and the shared creation lock.
-pub struct BaselineLease {
-    pub image: RuntimeImage,
-    pub compiled: bool,
+pub type BaselineLease = isoplane_providers::artifact_manager::BaselineLease<RuntimeImage>;
+
+/// Keep the failing build phase for the developer. A production reader
+/// sees only storage and compatibility outcomes.
+#[derive(Debug, thiserror::Error)]
+enum AcquisitionError {
+    #[error(transparent)]
+    Read(#[from] ArtifactError),
+    #[error(transparent)]
+    Build(#[from] BaselineBuildError),
+}
+
+impl From<AcquisitionError> for ArtifactError {
+    fn from(e: AcquisitionError) -> Self {
+        match e {
+            AcquisitionError::Read(e) => e,
+            AcquisitionError::Build(e) => build_error(e),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -317,7 +333,7 @@ impl LocalBaselineCache {
         entry: &Entry,
         request: &BaselineRequest,
         identity: PreparedIdentity,
-    ) -> Result<bool, ArtifactError> {
+    ) -> Result<bool, AcquisitionError> {
         if self.existing(entry, identity)?.is_some() {
             return Ok(false);
         }
@@ -364,10 +380,9 @@ impl LocalBaselineCache {
         };
         let built = BaselinePreparation::new(&compiler)
             .build(request.clone())
-            .await
-            .map_err(build_error)?;
+            .await?;
         if built.baseline.identity() != identity {
-            return Err(ArtifactError::Corrupt);
+            return Err(ArtifactError::Corrupt.into());
         }
         let compiled = built.product.initialized.compiled;
         let product = built
@@ -395,6 +410,15 @@ impl LocalBaselineCache {
     /// already have switched to a long-lived shared reader, so never wait
     /// for an exclusive lock after observing a miss.
     pub async fn acquire(&self, request: BaselineRequest) -> Result<BaselineLease, ArtifactError> {
+        self.acquire_with_diagnostics(request)
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn acquire_with_diagnostics(
+        &self,
+        request: BaselineRequest,
+    ) -> Result<BaselineLease, AcquisitionError> {
         request
             .source
             .check_engine(&self.engine)
@@ -441,12 +465,12 @@ impl LocalBaselineCache {
                     // A long-lived reader of a damaged disposable entry
                     // must not turn repair into an unbounded busy loop.
                     if damaged {
-                        return Err(ArtifactError::Unavailable);
+                        return Err(ArtifactError::Unavailable.into());
                     }
                     tokio::task::yield_now().await;
                     continue;
                 }
-                Err(fs4::TryLockError::Error(error)) => return Err(storage(error)),
+                Err(fs4::TryLockError::Error(error)) => return Err(storage(error).into()),
             }
             if !entry.current(&exclusive)? {
                 continue;
@@ -455,6 +479,9 @@ impl LocalBaselineCache {
         }
     }
 }
+
+mod projects;
+pub use projects::ProjectBaselines;
 
 #[cfg(all(test, unix))]
 mod tests;

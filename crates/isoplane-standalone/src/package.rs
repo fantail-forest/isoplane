@@ -1,6 +1,6 @@
 //! Admit a bounded application archive against a verified runtime inventory.
 use crate::configuration::{InstalledRuntime, RuntimeInventory, RuntimeRead};
-use isoplane_local::catalog::archive::RuntimeRequirement;
+use isoplane_runtime_build::runtime_validation::SdkRuntime;
 use std::path::Path;
 
 pub struct ApplicationPackageReader {
@@ -53,7 +53,9 @@ impl From<ArchiveError> for PackageError {
             Path { .. } | Unexpected { .. } | ReservedAsset { .. } => Self::InvalidPath(error),
             Files(_) => Self::Duplicate(error),
             NoManifest => Self::Manifest(error),
-            Runtime(_) | NoRuntime => Self::Runtime(RuntimeError::Requirement(error)),
+            Runtime(_) | NoRuntime | AmbiguousRuntime => {
+                Self::Runtime(RuntimeError::Requirement(error))
+            }
         }
     }
 }
@@ -112,7 +114,7 @@ impl ApplicationPackageReader {
         self.admit(isoplane_local::catalog::archive::decode(bytes, limits)?)
     }
 
-    fn select(&self, identity: &RuntimeRequirement) -> Result<&InstalledRuntime, PackageError> {
+    fn select(&self, identity: &SdkRuntime) -> Result<&InstalledRuntime, PackageError> {
         self.inventory
             .releases()
             .filter(|entry| identity.requires_runtime.matches(entry.contract()))
@@ -135,7 +137,7 @@ impl ApplicationPackageReader {
 mod tests {
     use super::*;
     use crate::configuration::{ConfigurationError, IDENTITY, INVENTORY};
-    use isoplane_local::catalog::archive::RUNTIME_MODULE;
+    use isoplane_runtime_build::runtime_validation::RUNTIME_MODULE;
     use sha2::Digest;
     fn checked(directory: &Path) -> Result<ApplicationPackageReader, ConfigurationError> {
         RuntimeInventory::load(directory).map(ApplicationPackageReader::new)
@@ -168,8 +170,8 @@ mod tests {
         root
     }
 
-    fn identity(version: &str, module: &[u8]) -> RuntimeRequirement {
-        RuntimeRequirement::from_json(identity_json(version, module).as_bytes()).expect("identity")
+    fn identity(version: &str, module: &[u8]) -> SdkRuntime {
+        SdkRuntime::from_json(identity_json(version, module).as_bytes()).expect("identity")
     }
 
     #[test]

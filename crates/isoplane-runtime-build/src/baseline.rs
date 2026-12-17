@@ -1,7 +1,7 @@
 //! Trusted runtime initialization. This worker has no authority to read
 //! an application, sign a release or publish its result.
 use crate::{
-    compilation_cache::{CacheError, CodeLease, CompilationCache},
+    compilation_cache::{CacheError, CodeLease, CompilationCache, Compiler, ProjectCompiler},
     runtime_validation::{BuildProfile, RuntimeInput, RuntimeValidation, ValidationError},
 };
 use isoplane_sandbox::wasm_sandbox::{
@@ -44,17 +44,19 @@ pub enum BaselineBuildError {
 /// The compiler scopes a single bounded offline worker. Runtime entry can
 /// never park on external IO, so one reservation covers the whole build.
 #[derive(Clone)]
-pub struct BaselinePreparation {
-    cache: CompilationCache,
+pub struct BaselinePreparation<C = Compiler> {
+    cache: CompilationCache<C>,
 }
 
-impl BaselinePreparation {
-    pub fn new(cache: &CompilationCache) -> Self {
+impl<C: Clone> BaselinePreparation<C> {
+    pub fn new(cache: &CompilationCache<C>) -> Self {
         Self {
             cache: cache.clone(),
         }
     }
+}
 
+impl BaselinePreparation {
     /// Validate and compile the chosen runtime if necessary. The native
     /// lease and all private state are retained through verification.
     pub async fn build(
@@ -196,9 +198,8 @@ impl BaselinePreparation {
             .capture(store, self.cache.directory())
             .map_err(Verification)?;
         check()?;
-        let occupied = u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX);
         let (product, template) = verified
-            .encode(start, occupied, code.compilation().compiled())
+            .encode(start, spent, code.compilation().compiled())
             .map_err(Verification)?;
         let baseline =
             RuntimeImage::loaded(engine.clone(), template, &request).map_err(Verification)?;
@@ -228,3 +229,23 @@ impl From<BaselineBuildError> for CaptureError {
         }
     }
 }
+
+/// The storage owner decides whether a baseline needs a build. It returns
+/// a pinned, verified image for the exact portable input and target profile.
+pub trait RuntimeBaselines: Send + Sync {
+    fn acquire(
+        &self,
+        cache: &CompilationCache<ProjectCompiler>,
+        request: BaselineRequest,
+    ) -> impl std::future::Future<
+        Output = Result<
+            isoplane_providers::artifact_manager::BaselineLease<RuntimeImage>,
+            BaselineBuildError,
+        >,
+    > + Send;
+}
+
+#[cfg(feature = "local-debug")]
+mod priming;
+#[cfg(feature = "local-debug")]
+pub use priming::{RuntimePair, RuntimePreparation};

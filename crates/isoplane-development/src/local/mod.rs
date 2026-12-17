@@ -1,7 +1,7 @@
 pub mod debug;
 mod runtime;
 
-pub use runtime::{prepare_runtime, Baselines, LocalApp, Prepared, RuntimePreparation};
+pub use runtime::{Baselines, LocalApp, Prepared};
 
 /// Resolved application inputs; callers own project discovery and publication.
 #[derive(Clone)]

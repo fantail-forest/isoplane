@@ -4,8 +4,6 @@ use isoplane_runtime_build::{
 use std::path::PathBuf;
 use std::time::UNIX_EPOCH;
 
-use sha2::Digest;
-
 use crate::error::Error;
 use crate::interop::{NativeManifest, NativeText};
 
@@ -123,7 +121,7 @@ pub(crate) unsafe fn prepare(
     wasm: &[u8],
     debug_wasm: &[u8],
     options: &NativeRuntimeOptions,
-) -> Result<crate::local::RuntimePreparation, Error> {
+) -> Result<crate::cache_report::RuntimePreparation, Error> {
     // SAFETY: forwarded from the caller.
     let options = unsafe { options.read()? };
     prepare_runtime(wasm, debug_wasm, options).map_err(Error::RuntimePreparation)
@@ -133,39 +131,72 @@ fn prepare_runtime(
     wasm: &[u8],
     debug_wasm: &[u8],
     options: Preparation,
-) -> anyhow::Result<crate::local::RuntimePreparation> {
-    anyhow::ensure!(
-        options.runtime_cache_directory.is_absolute(),
-        "the runtime cache directory must be absolute"
-    );
-    let identity = isoplane_local::catalog::archive::RuntimeRequirement::from_json(
-        options.runtime_identity.as_bytes(),
-    )?;
-    anyhow::ensure!(
-        <[u8; 32]>::from(sha2::Sha256::digest(wasm)) == identity.module_sha256,
-        "the runtime module is not the one its runtime.json names"
-    );
-    anyhow::ensure!(
-        identity.supports_host(),
-        "runtime requires host ABI {}",
-        identity.requires_host
-    );
-    let inputs = crate::local::Inputs {
-        manifest: options.manifest,
-        // Neither is read: a runtime has no application state or files of its own.
-        state_directory: options.runtime_cache_directory.clone(),
-        compilation_directory: options.runtime_cache_directory.clone(),
-        runtime_library: options.runtime_library,
-        runtime_cache_directory: options.runtime_cache_directory,
-        platform_files: isoplane_sandbox::wasm_sandbox::GuestFileSystem::new(vec![
-            crate::session::trust_file(options.machine_roots.as_deref())?,
-        ])?,
-        application_files: isoplane_sandbox::wasm_sandbox::GuestFileSystem::default(),
-        runtime_profile: isoplane_contracts::identity::RuntimeVersion::SharedRuntime {
-            sdk_version: identity.sdk_version,
-        },
+) -> anyhow::Result<crate::cache_report::RuntimePreparation> {
+    use isoplane_contracts::identity::RuntimeVersion;
+    use isoplane_runtime_build::{baseline::RuntimePair, runtime_validation::SdkRuntime};
+    use isoplane_sandbox::wasm_sandbox::{
+        api::ModuleInput, image::application::ApplicationBundle, GuestFileSystem,
     };
-    crate::local::prepare_runtime(&inputs, wasm, debug_wasm)
+
+    let admin = developer_cache(&options.runtime_cache_directory, &options.runtime_library)?;
+    let identity = SdkRuntime::from_json(options.runtime_identity.as_bytes())?;
+    let trust = GuestFileSystem::new(vec![crate::session::trust_file(
+        options.machine_roots.as_deref(),
+    )?])?;
+    let ordinary = ApplicationBundle::new(
+        ModuleInput::new(wasm),
+        profile(&options.manifest, trust),
+        RuntimeVersion::SharedRuntime {
+            sdk_version: identity.sdk_version.clone(),
+        },
+        &options.manifest,
+        Default::default(),
+        None,
+        Default::default(),
+    )
+    .baseline();
+    let pair = RuntimePair {
+        identity,
+        ordinary,
+        debug: ModuleInput::new(debug_wasm),
+        baselines: isoplane_local::artifacts::ProjectBaselines::default(),
+    };
+    // The CLI invokes this standalone command without running a project.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let result = runtime.block_on(admin.prepare_runtime(pair))?;
+    Ok(crate::cache_report::RuntimePreparation {
+        baseline_compiled: result.baseline_compiled,
+        debug_compiled: result.debug_compiled,
+    })
+}
+
+pub(crate) fn developer_cache(
+    root: &std::path::Path,
+    library: &std::path::Path,
+) -> Result<
+    CacheAdministration<isoplane_runtime_build::compilation_cache::ProjectCompiler>,
+    isoplane_runtime_build::administration::AdminError,
+> {
+    // SAFETY: the managed CLI selects per-user runtime storage outside the
+    // project and supplies its loaded library. Only the compiler writes there.
+    unsafe { CacheAdministration::at(root)?.for_development(library) }
+}
+
+pub(crate) fn profile(
+    manifest: &isoplane_contracts::config::AppManifest,
+    platform_files: isoplane_sandbox::wasm_sandbox::GuestFileSystem,
+) -> isoplane_sandbox::wasm_sandbox::SandboxProfile {
+    isoplane_sandbox::wasm_sandbox::SandboxProfile {
+        // A development session needs no precommitted server pool on Windows.
+        pooling: false,
+        max_memory_bytes: isoplane_contracts::config::memory_ceiling_bytes(
+            manifest.memory_max_bytes(),
+        ),
+        platform_files,
+        ..Default::default()
+    }
 }
 
 fn path(directory: &[u8]) -> Result<PathBuf, Error> {
@@ -316,3 +347,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod priming;
