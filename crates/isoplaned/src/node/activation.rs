@@ -5,17 +5,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Context;
-use isoplane_contracts::lifecycle::{RevisionRegistration, SelectionDecision};
-use isoplane_local::catalog::PublishedRoute;
+use isoplane_local::catalog::PublicationIntent;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 
 use crate::config::{AppConfig, NodeConfig};
-use crate::execution::NodeCells;
 use crate::node::Node;
 use isoplane_local::artifacts::DeploymentReceipt;
-use isoplane_local::catalog::DeploymentPin;
 
 #[derive(Deserialize, Serialize)]
 struct Activation {
@@ -116,26 +113,7 @@ pub(super) async fn activate(
     }
 }
 
-struct PublishedRegistration(RevisionRegistration);
-impl Drop for PublishedRegistration {
-    fn drop(&mut self) {
-        self.0.retire();
-    }
-}
-
 impl Node {
-    pub(super) async fn register(
-        &self,
-        installed: DeploymentPin,
-    ) -> anyhow::Result<(PublishedRoute, RevisionRegistration)> {
-        let registration = self.execution.restore_for_activation(installed).await?;
-        let route = PublishedRoute::registered(
-            registration.target().clone(),
-            PublishedRegistration(registration.pin()),
-        );
-        Ok((route, registration))
-    }
-
     pub(super) async fn serve_activations(
         self: Arc<Self>,
         listener: UnixListener,
@@ -186,74 +164,17 @@ impl Node {
         }];
         cfg.application_settings.clear();
         cfg.validate()?;
-        let store = &self.execution.records;
-        if let Some(route) = hosts
-            .first()
-            .and_then(|host| self.routes.published(host))
-            .filter(|route| route.app == receipt.manifest.name && route.version == receipt.version)
-        {
-            // The producer retries the same immutable publication if its acknowledgement was lost.
-            let pending = self.routes.is_pending(&route.app);
-            if !pending {
-                store.confirm_selection(&owner, &receipt)?;
-            }
-            return Ok((pending, route.draining()));
+        let intent = PublicationIntent {
+            owner,
+            hosts,
+            receipt,
+        };
+        if let Some(status) = self.routes.repeated(&intent)? {
+            return Ok((status.pending, status.draining));
         }
-        let installed = store.candidate(receipt.clone())?;
-        let select = store.prepare_selection(&owner, &receipt)?;
-        let routes = Arc::downgrade(&self.routes);
-        let execution = Arc::downgrade(&self.execution);
-        let app = receipt.manifest.name.clone();
-        let version = receipt.version.clone();
-        let (route, mut registration) = self.register(installed).await?;
-        let draining = self.routes.stage(route, &hosts, |previous| {
-            if let Some(old) = previous {
-                set_draining(&self.execution, old, true);
-            }
-            Ok::<_, anyhow::Error>(())
-        })?;
-        self.retirements.spawn(async move {
-            let restored=registration.first_use().await;
-            let commit=tokio::task::spawn_blocking(move || {
-                let mut decision=SelectionDecision::Rejected;
-                let result=routes.upgrade().and_then(|routes| routes.finish(&app,registration.id(),|| {
-                    restored.context("first activation failed")?;
-                    decision=match select() {
-                        Err(error @ isoplane_local::catalog::RecordError::Durability {..})=>{
-                            tracing::error!(%app,%version,%error,"could not confirm selection durability");
-                            SelectionDecision::VisibleUnconfirmed
-                        }
-                        Err(error)=>return Err(anyhow::Error::from(error)),
-                        Ok(())=>SelectionDecision::Selected,
-                    };
-                    Ok(())
-                }, |old| {
-                    if let Some(cells)=execution.upgrade() {
-                        set_draining(&cells,old,false);
-                    }
-                }));
-                if restored.is_ok() {
-                    if let Err(error)=registration.confirm(decision) {
-                        tracing::error!(%app,%version,%error,"could not confirm first activation");
-                    }
-                }
-                match result {
-                    Some(Ok(()))=>tracing::info!(%app,%version,"first activation succeeded; selected deployment"),
-                    Some(Err(error))=>tracing::error!(%app,%version,%error,"rollout failed; restored previous routes"),
-                    None=>tracing::debug!(%app,%version,"activation superseded"),
-                }
-            }).await;
-            if let Err(error)=commit {
-                tracing::error!(%error,"activation task failed");
-            }
-        });
-        Ok((true, draining))
-    }
-}
-
-fn set_draining(cells: &NodeCells, route: &PublishedRoute, draining: bool) {
-    let module = isoplane_contracts::identity::Revision::new(&route.app, &route.version);
-    for cell in cells.cells() {
-        cell.set_draining(&module, draining);
+        let pin = self.execution.records.candidate(intent.receipt.clone())?;
+        let registration = self.execution.restore_for_activation(pin).await?;
+        let status = self.routes.stage(intent, registration)?;
+        Ok((status.pending, status.draining))
     }
 }

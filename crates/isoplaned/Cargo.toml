@@ -64,7 +64,7 @@ isoplane-sandbox    = { workspace = true }
 
 [features]
 # Entry points the test suites install guests through. No shipped build enables it.
-test-util = []
+test-util = ["isoplane-local/test-util","isoplane-execution/test-util"]
 # Experimental: Rust guests are not a supported guest language yet.
 rust-guests = [
     "isoplane-contracts/rust-guests",

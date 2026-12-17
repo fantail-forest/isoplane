@@ -33,8 +33,16 @@ impl Registration {
     pub(super) fn handle(
         self: &Arc<Self>,
         engine: &Arc<ExecutionEngine>,
-        candidate: bool,
+        can_decide: bool,
     ) -> RevisionRegistration {
+        use isoplane_contracts::lifecycle::RegistrationRole;
+        let role = if can_decide {
+            RegistrationRole::Candidate
+        } else if self.candidate {
+            RegistrationRole::Observer
+        } else {
+            RegistrationRole::Selected
+        };
         RevisionRegistration::new(
             self.target(self.lease.tier),
             self.lease.reference.clone(),
@@ -42,7 +50,7 @@ impl Registration {
                 entry: self.clone(),
                 engine: Arc::downgrade(engine),
             }),
-            candidate,
+            role,
         )
     }
 
@@ -64,6 +72,9 @@ impl Registration {
 
 #[async_trait::async_trait]
 impl RegistrationEndpoint for Endpoint {
+    fn matches_policy(&self, policy: &isoplane_contracts::config::AppManifest) -> bool {
+        &self.entry.lease.policy == policy
+    }
     async fn first_use(&self) -> Result<(), LifecycleError> {
         self.entry.first.first_use().await
     }

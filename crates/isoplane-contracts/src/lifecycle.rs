@@ -181,11 +181,21 @@ impl Drop for ReuseHold {
 /// the publisher nor the ingress layer sees engine state or storage hooks.
 #[async_trait]
 pub trait RegistrationEndpoint: Send + Sync {
+    fn matches_policy(&self, policy: &crate::config::AppManifest) -> bool;
     async fn first_use(&self) -> Result<(), LifecycleError>;
     fn confirm(&self, decision: SelectionDecision) -> Result<(), LifecycleError>;
     fn abandon(&self);
     fn hold_reuse(&self, successor: RegistrationId) -> Result<ReuseHold, LifecycleError>;
     fn retire(&self);
+}
+
+/// Startup and the sole provisional decision owner are distinct. An
+/// observing candidate pin cannot promote itself through a startup path.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RegistrationRole {
+    Selected,
+    Candidate,
+    Observer,
 }
 
 /// Opaque pin. A second registration may observe the same address but
@@ -194,24 +204,27 @@ pub struct RevisionRegistration {
     template: TemplateReference,
     target: LocalTarget,
     endpoint: Arc<dyn RegistrationEndpoint>,
-    owner: bool,
+    role: RegistrationRole,
 }
 impl RevisionRegistration {
     pub fn new(
         target: LocalTarget,
         template: TemplateReference,
         endpoint: Arc<dyn RegistrationEndpoint>,
-        owner: bool,
+        role: RegistrationRole,
     ) -> Self {
         Self {
             target,
             template,
             endpoint,
-            owner,
+            role,
         }
     }
     pub fn id(&self) -> RegistrationId {
         self.target.registration
+    }
+    pub fn matches_policy(&self, policy: &crate::config::AppManifest) -> bool {
+        self.endpoint.matches_policy(policy)
     }
     pub fn template(&self) -> &TemplateReference {
         &self.template
@@ -220,24 +233,31 @@ impl RevisionRegistration {
         &self.target
     }
     pub fn can_decide(&self) -> bool {
-        self.owner
+        self.role == RegistrationRole::Candidate
+    }
+    pub fn selected(&self) -> bool {
+        self.role == RegistrationRole::Selected
     }
     pub fn pin(&self) -> Self {
         Self::new(
             self.target.clone(),
             self.template.clone(),
             self.endpoint.clone(),
-            false,
+            if self.selected() {
+                RegistrationRole::Selected
+            } else {
+                RegistrationRole::Observer
+            },
         )
     }
     pub async fn first_use(&mut self) -> Result<(), LifecycleError> {
-        if !self.owner {
+        if !self.can_decide() {
             return Err(LifecycleError::Denied);
         }
         self.endpoint.first_use().await
     }
     pub fn confirm(&mut self, decision: SelectionDecision) -> Result<(), LifecycleError> {
-        if !self.owner {
+        if !self.can_decide() {
             return Err(LifecycleError::Denied);
         }
         self.endpoint.confirm(decision)
@@ -252,7 +272,7 @@ impl RevisionRegistration {
 }
 impl Drop for RevisionRegistration {
     fn drop(&mut self) {
-        if self.owner {
+        if self.can_decide() {
             self.endpoint.abandon();
         }
     }

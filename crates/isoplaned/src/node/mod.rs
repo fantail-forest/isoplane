@@ -33,7 +33,6 @@ pub struct Node {
     pub(crate) reclamation: Arc<crate::reclamation::Coordinator>,
     /// The sandbox execution pool.
     pub execution: Arc<crate::execution::NodeCells>,
-    retirements: tokio_util::task::TaskTracker,
     ingress: crate::config::IngressCapacity,
     startup: parking_lot::Mutex<Option<std::fs::File>>,
     control: parking_lot::Mutex<Option<std::os::unix::net::UnixListener>>,
@@ -67,7 +66,9 @@ impl Node {
             destinations,
             &trust,
         )?;
-        let routes = Arc::new(RoutePublication::with_application_limit(
+        let routes = Arc::new(RoutePublication::installed(
+            cells.records.clone(),
+            &cfg.owner,
             cfg.max_applications,
         ));
         let metrics = Arc::new(IngressMetrics::new());
@@ -90,7 +91,6 @@ impl Node {
             background: tokio_util::sync::CancellationToken::new(),
             reclamation,
             execution: cells,
-            retirements: tokio_util::task::TaskTracker::new(),
             startup: parking_lot::Mutex::new(Some(startup)),
             control: parking_lot::Mutex::new(Some(control)),
             _daemon: daemon,
@@ -128,13 +128,15 @@ impl Node {
                 "application `{}` policy changed; redeploy its bundle before restart",
                 app.manifest.name
             );
-            routes.push((self.register(selected).await?.0, &app.hosts));
+            let intent = isoplane_local::catalog::PublicationIntent {
+                owner: self.cfg.owner.clone(),
+                hosts: app.hosts.clone(),
+                receipt: selected.receipt.clone(),
+            };
+            let registration = self.execution.restore_for_activation(selected).await?;
+            routes.push((intent, registration));
         }
-        for (route, hosts) in routes {
-            self.routes.publish(route, hosts, || {
-                Ok::<_, isoplane_local::catalog::RouteError>(())
-            })?;
-        }
+        self.routes.startup(routes)?;
         inventory.retire_omitted()?;
         if let Err(error) = store.collect() {
             tracing::warn!(%error, "retired application cleanup failed");
@@ -171,7 +173,7 @@ impl Node {
     /// Joins owned transport cleanup.
     pub async fn wait_for_shutdown(&self) -> anyhow::Result<()> {
         self.proxy.wait_for_shutdown().await;
-        self.routes.clear();
+        self.routes.shutdown().await;
         let execution = self.execution.clone();
         tokio::task::spawn_blocking(move || {
             for engine in execution.cells() {
@@ -179,8 +181,6 @@ impl Node {
             }
         })
         .await?;
-        self.retirements.close();
-        self.retirements.wait().await;
         let timeout =
             std::time::Duration::from_millis(self.cfg.trace_limits.flush_timeout_ms.get());
         let deadline = std::time::Instant::now()

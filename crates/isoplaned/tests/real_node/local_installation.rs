@@ -550,3 +550,84 @@ async fn exercise_streaming_replacement(full: bool) {
     );
     running.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn publication_replay_checks_the_complete_selection_and_supersession_rolls_back_all_hosts() {
+    use isoplane_local::catalog::{PublicationError, PublicationIntent, RouteStatus};
+    let directory = common::private_directory().unwrap();
+    let mut config = config(directory.path());
+    config.apps.truncate(1);
+    config.apps[0].hosts = vec!["first.test".into(), "old.test".into()];
+    let initial = isoplane_fixtures::mono_package("alpha");
+    let replacement = isoplane_fixtures::mono_package("beta");
+    deploy_bundle(&config, "quotes", &initial).await;
+    let original = selection_bytes(&config, "quotes");
+    let selected: serde_json::Value = serde_json::from_slice(&original).unwrap();
+    let mut intent = PublicationIntent {
+        owner: config.owner.clone(),
+        hosts: vec!["OLD.TEST".into(), "first.test".into()],
+        receipt: serde_json::from_value(selected["receipt"].clone()).unwrap(),
+    };
+    let running = Serving::start(config.clone()).await;
+    let routes = &running.node.routes;
+    assert_eq!(
+        routes.repeated(&intent),
+        Ok(Some(RouteStatus {
+            pending: false,
+            draining: None
+        }))
+    );
+    intent.hosts.pop();
+    assert_eq!(routes.repeated(&intent), Err(PublicationError::Stale));
+    intent.hosts.push("old.test".into());
+    assert_eq!(
+        routes.repeated(&intent),
+        Err(PublicationError::InvalidHosts)
+    );
+    intent.owner = "someone-else".into();
+    assert_eq!(routes.repeated(&intent), Err(PublicationError::Denied));
+    intent.owner = config.owner.clone();
+    intent.hosts = config.apps[0].hosts.clone();
+    intent.receipt.manifest.bindings.fetch_allowlist = Some(vec![]);
+    assert_eq!(routes.repeated(&intent), Err(PublicationError::Stale));
+
+    // The first candidate has no clients. Replacing it must release the
+    // decision waiter and transfer the original confirmed rollback set.
+    config.apps[0].hosts = vec!["pending.test".into()];
+    let pending = deploy_bundle(&config, "quotes", &replacement).await;
+    assert!(pending.activation_pending);
+    config.apps[0].hosts = vec!["last.test".into()];
+    let last = deploy_bundle(&config, "quotes", &replacement).await;
+    assert_ne!(last.deployment, pending.deployment);
+    assert!(last.activation_pending);
+    assert_eq!(
+        common::get(running.address, "pending.test", "/")
+            .await
+            .status,
+        404
+    );
+    let path = config.data_dir.join("selected");
+    let saved = config.data_dir.join("saved");
+    std::fs::rename(&path, &saved).unwrap();
+    let failure = common::get(running.address, "last.test", "/").await;
+    std::fs::rename(saved, path).unwrap();
+    assert_eq!(failure.status, 500);
+    assert_eq!(selection_bytes(&config, "quotes"), original);
+    for host in ["first.test", "old.test"] {
+        assert_eq!(
+            common::get(running.address, host, "/after").await.body,
+            "alpha:/after"
+        );
+    }
+    for host in ["pending.test", "last.test"] {
+        assert_eq!(
+            common::get(running.address, host, "/after").await.status,
+            404
+        );
+    }
+    deploy_bundle(&config, "quotes", &replacement).await;
+    tokio::time::timeout(std::time::Duration::from_secs(10), running.stop())
+        .await
+        .expect("shutdown retained an unused candidate");
+    assert_eq!(selection_bytes(&config, "quotes"), original);
+}

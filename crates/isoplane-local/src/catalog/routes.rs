@@ -27,6 +27,10 @@ pub enum RouteError {
     /// Routing requires explicit application and owner attribution.
     #[error("a route requires nonempty application, owner and deployment identities and at least one host")]
     Identity,
+    #[error("stale route registration")]
+    Stale,
+    #[error("route publication closed")]
+    Closed,
 }
 
 /// Normalize one host from an installation request or the server configuration.
@@ -34,35 +38,26 @@ pub fn configured_host(value: &str) -> Result<String, RouteError> {
     RouteKey::configured(value).ok_or_else(|| RouteError::InvalidHost(value.to_owned()))
 }
 
-/// A route and the registration retained by every request admitted to it.
-pub struct PublishedRoute {
+use isoplane_contracts::lifecycle::{ReuseHold, RevisionRegistration, SelectionDecision};
+#[cfg(unix)]
+pub(super) mod publication;
+
+struct PublishedRoute {
     target: LocalTarget,
-    _registration: Option<Box<dyn Send + Sync>>,
+    binding: Option<RevisionRegistration>,
+    #[cfg(unix)]
+    receipt: Option<crate::artifacts::DeploymentReceipt>,
     previous: std::sync::Weak<PublishedRoute>,
-}
-
-impl PublishedRoute {
-    /// Previous selection while requests still hold it.
-    pub fn draining(&self) -> Option<String> {
-        self.previous.upgrade().map(|route| route.version.clone())
-    }
-
-    /// Pins the execution registration until the last routed exchange ends.
-    pub fn registered(target: LocalTarget, registration: impl Send + Sync + 'static) -> Self {
-        Self {
-            target,
-            _registration: Some(Box::new(registration)),
-            previous: Default::default(),
-        }
-    }
 }
 
 impl From<LocalTarget> for PublishedRoute {
     fn from(target: LocalTarget) -> Self {
         Self {
             target,
-            _registration: None,
+            binding: None,
             previous: Default::default(),
+            #[cfg(unix)]
+            receipt: None,
         }
     }
 }
@@ -74,21 +69,97 @@ impl std::ops::Deref for PublishedRoute {
     }
 }
 
+impl PublishedRoute {
+    fn retire(&self) {
+        if let Some(registration) = &self.binding {
+            registration.retire();
+        }
+    }
+}
+
+type HostSet = Vec<(String, Arc<PublishedRoute>)>;
+
+/// Keep every confirmed hostname reserved for rollback. Only this
+/// predecessor can have reuse suspended across multiple pending revisions.
+struct Rollback {
+    hosts: HostSet,
+    hold: Option<ReuseHold>,
+}
+
 #[derive(Default)]
 struct Selections {
     applications: usize,
     hosts: HashMap<String, Arc<PublishedRoute>>,
-    // Reserve the complete confirmed host set until first activation settles.
-    previous: HashMap<String, Vec<(String, Arc<PublishedRoute>)>>,
+    previous: HashMap<String, Rollback>,
 }
 
-/// Only this owner decides which registrations may issue new dispatch rights.
+impl Selections {
+    fn current(&self, app: &str) -> Option<&Arc<PublishedRoute>> {
+        self.hosts.values().find(|route| route.app == app)
+    }
+
+    fn remove(&mut self, app: &str) -> HostSet {
+        self.hosts.extract_if(|_, route| route.app == app).collect()
+    }
+
+    fn check(&self, hosts: &[String], app: &str, max: Option<usize>) -> Result<(), RouteError> {
+        for host in hosts {
+            let other = self.hosts.get(host).or_else(|| {
+                self.previous
+                    .values()
+                    .flat_map(|previous| &previous.hosts)
+                    .find(|(name, _)| name == host)
+                    .map(|(_, route)| route)
+            });
+            if let Some(other) = other.filter(|other| other.app != app) {
+                return Err(RouteError::DuplicateHost {
+                    host: host.clone(),
+                    first: other.app.clone(),
+                    second: app.to_owned(),
+                });
+            }
+        }
+        if let Some(limit) = max {
+            if self.applications >= limit && self.current(app).is_none() {
+                return Err(RouteError::ApplicationLimit { limit });
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Writers serialize control commands and durable decisions. Route lookup
+/// takes only a short read lock, including acquisition of its dispatch pin.
 #[derive(Default)]
 pub(super) struct RouteTable {
     max_applications: Option<usize>,
-    writer: parking_lot::Mutex<()>,
+    writer: parking_lot::Mutex<Writer>,
     table: RwLock<Selections>,
     generation: AtomicU64,
+    #[cfg(unix)]
+    installation: Option<publication::Installation>,
+}
+
+#[derive(Default)]
+struct Writer {
+    closed: bool,
+}
+
+fn normalized(hosts: &[String]) -> Result<Vec<String>, RouteError> {
+    if hosts.is_empty() {
+        return Err(RouteError::Identity);
+    }
+    let mut unique = std::collections::HashSet::with_capacity(hosts.len());
+    hosts
+        .iter()
+        .map(|name| {
+            let key = configured_host(name)?;
+            if !unique.insert(key.clone()) {
+                return Err(RouteError::InvalidHost(name.clone()));
+            }
+            Ok(key)
+        })
+        .collect()
 }
 
 impl RouteTable {
@@ -97,131 +168,153 @@ impl RouteTable {
         let route = table.hosts.get(key.host()?)?;
         route.target.pin(route.clone())
     }
-
     pub(super) fn generation(&self) -> u64 {
         self.generation.load(Ordering::Acquire)
     }
 
-    fn replace<E: From<RouteError>>(
+    /// Validate all hosts and take the reuse hold before any reader can
+    /// observe the candidate. Supersession transfers the existing hold.
+    fn replace(
         &self,
         mut target: PublishedRoute,
-        hosts: &[String],
+        hosts: Vec<String>,
         pending: bool,
-        prepare: impl FnOnce(Option<&PublishedRoute>) -> Result<(), E>,
-    ) -> Result<Option<String>, E> {
+    ) -> Result<Option<String>, RouteError> {
         if target.app.trim().is_empty()
             || target.tenant.trim().is_empty()
             || target.version.trim().is_empty()
-            || hosts.is_empty()
         {
-            return Err(RouteError::Identity.into());
+            return Err(RouteError::Identity);
         }
-        let hosts: Vec<_> = hosts
-            .iter()
-            .map(|host| configured_host(host))
-            .collect::<Result<_, _>>()?;
-        let _writer = self.writer.lock();
+        let writer = self.writer.lock();
+        if writer.closed {
+            return Err(RouteError::Closed);
+        }
         let table = self.table.read();
-        for host in &hosts {
-            if let Some(other) = table
-                .hosts
-                .get(host)
-                .or_else(|| {
-                    table
-                        .previous
-                        .values()
-                        .flatten()
-                        .find(|(name, _)| name == host)
-                        .map(|(_, route)| route)
-                })
-                .filter(|other| other.app != target.app)
-            {
-                return Err(RouteError::DuplicateHost {
-                    host: host.clone(),
-                    first: other.app.clone(),
-                    second: target.app.clone(),
-                }
-                .into());
-            }
-        }
-        let current = table.hosts.values().find(|route| route.app == target.app);
-        let is_new = current.is_none();
-        if let Some(limit) = self.max_applications {
-            if is_new && table.applications >= limit {
-                return Err(RouteError::ApplicationLimit { limit }.into());
-            }
-        }
-        prepare(current.map(Arc::as_ref))?;
+        table.check(&hosts, &target.app, self.max_applications)?;
+        let is_new = table.current(&target.app).is_none();
+        let predecessor = match table.previous.get(&target.app) {
+            Some(rollback) => rollback.hosts.first().map(|(_, previous)| previous),
+            None => table.current(&target.app),
+        };
+        let hold = if pending {
+            predecessor
+                .and_then(|old| old.binding.as_ref())
+                .map(|binding| binding.hold_reuse(target.registration))
+                .transpose()
+                .map_err(|_| RouteError::Stale)?
+        } else {
+            None
+        };
+        target.previous = predecessor.map(Arc::downgrade).unwrap_or_default();
         drop(table);
         let mut table = self.table.write();
-        let old: Vec<_> = table
-            .hosts
-            .extract_if(|_, route| route.app == target.app)
-            .collect();
-        let draining = old.first().and_then(|(_, route)| {
-            (Arc::strong_count(route) > old.len()).then(|| route.version.clone())
+        let mut old = table.remove(&target.app);
+        let retained = table.previous.get(&target.app).map_or(&old, |r| &r.hosts);
+        let draining = retained.first().and_then(|(_, route)| {
+            (Arc::strong_count(route) > retained.len()).then(|| route.version.clone())
         });
-        target.previous = old
-            .first()
-            .map(|(_, route)| Arc::downgrade(route))
-            .unwrap_or_default();
+        let mut displaced = None;
         if pending {
-            table.previous.entry(target.app.clone()).or_insert(old);
+            if let Some(previous) = table.previous.get_mut(&target.app) {
+                previous.hold = hold;
+            } else {
+                table.previous.insert(
+                    target.app.clone(),
+                    Rollback {
+                        hosts: std::mem::take(&mut old),
+                        hold,
+                    },
+                );
+            }
         } else {
-            table.previous.remove(&target.app);
+            displaced = table.previous.remove(&target.app);
         }
-        let target = Arc::new(target);
+        let route = Arc::new(target);
         for host in hosts {
-            table.hosts.insert(host, target.clone());
+            table.hosts.insert(host, route.clone());
         }
-        self.generation.fetch_add(1, Ordering::Release);
         if is_new {
             table.applications += 1;
+        }
+        self.generation.fetch_add(1, Ordering::Release);
+        drop(table);
+        // Superseded unconfirmed candidates stop immediately, even while
+        // queued requests retain the route. Confirmed pins stay dispatchable.
+        if let Some((_, old)) = old.first() {
+            old.retire();
+        }
+        if let Some(displaced) = displaced {
+            if let Some((_, route)) = displaced.hosts.first() {
+                route.retire();
+            }
         }
         Ok(draining)
     }
 
-    /// Confirms a staged version or restores its predecessor, including its exact hostnames.
-    /// A superseded candidate cannot select itself or roll back a newer deployment.
-    pub fn finish<E>(
+    /// No lock is held while awaiting first use. Only the current candidate
+    /// can run the commit, and readers never wait on the disk flush.
+    #[cfg(any(unix, test))]
+    fn finish(
         &self,
         app: &str,
         id: RegistrationId,
-        commit: impl FnOnce() -> Result<(), E>,
-        resume: impl FnOnce(&PublishedRoute),
-    ) -> Option<Result<(), E>> {
-        let _writer = self.writer.lock();
+        commit: impl FnOnce() -> SelectionDecision,
+    ) -> Option<SelectionDecision> {
+        let writer = self.writer.lock();
         let table = self.table.read();
-        if !table.previous.contains_key(app)
+        if writer.closed
+            || !table.previous.contains_key(app)
             || !table
-                .hosts
-                .values()
-                .any(|route| route.app == app && route.registration == id)
+                .current(app)
+                .is_some_and(|current| current.registration == id)
         {
             return None;
         }
         drop(table);
-        let result = commit();
+        let decision = commit();
         let mut table = self.table.write();
         let previous = table
             .previous
             .remove(app)
-            .expect("staged under writer lock");
-        if result.is_err() {
-            if let Some((_, old)) = previous.first() {
-                resume(old);
-            } else {
+            .expect("staged under the writer lock");
+        let mut rejected = None;
+        if decision == SelectionDecision::Rejected {
+            if previous.hosts.is_empty() {
                 table.applications -= 1;
             }
-            table.hosts.retain(|_, route| route.app != app);
-            table.hosts.extend(previous);
+            rejected = Some(table.remove(app));
+            table.hosts.extend(previous.hosts);
             self.generation.fetch_add(1, Ordering::Release);
         }
-        Some(result)
+        drop(table);
+        if let Some(hold) = previous.hold {
+            hold.resolve(decision);
+        }
+        if let Some((_, candidate)) = rejected.as_ref().and_then(|routes| routes.first()) {
+            candidate.retire();
+        }
+        Some(decision)
+    }
+
+    fn close(&self) {
+        let mut writer = self.writer.lock();
+        writer.closed = true;
+        let previous = std::mem::take(&mut *self.table.write());
+        self.generation.fetch_add(1, Ordering::Release);
+        drop(writer);
+        for route in previous.hosts.values() {
+            route.retire();
+        }
+        for previous in previous.previous.values() {
+            if let Some((_, route)) = previous.hosts.first() {
+                route.retire();
+            }
+        }
     }
 }
 
-/// Control capability for staging a selection. This handle never crosses into ingress.
+/// Control capability. Ingress receives only the read catalog.
 #[derive(Default)]
 pub struct RoutePublication {
     routes: Arc<RouteTable>,
@@ -231,8 +324,6 @@ impl RoutePublication {
     pub fn new() -> Self {
         Self::default()
     }
-
-    /// Share the configured limit across confirmed and provisional selections.
     pub fn with_application_limit(limit: usize) -> Self {
         Self {
             routes: Arc::new(RouteTable {
@@ -241,60 +332,25 @@ impl RoutePublication {
             }),
         }
     }
-
-    /// Give ingress the ability to issue a pin, with no publication authority.
     pub fn catalog(&self) -> Arc<super::LocalApplicationCatalog> {
         Arc::new(super::LocalApplicationCatalog::installed(
             self.routes.clone(),
         ))
     }
-
-    /// Release registrations after stopping ingress. Already issued pins own their backing.
     pub fn clear(&self) {
-        let _writer = self.routes.writer.lock();
-        let previous = std::mem::take(&mut *self.routes.table.write());
-        self.routes.generation.fetch_add(1, Ordering::Release);
-        drop(previous);
+        self.routes.close();
     }
 
-    /// Establish a complete selection, for a host with no first-use decision.
+    /// Bind an already available target in a test listener.
+    #[cfg(any(test, feature = "test-util"))]
     pub fn insert(&self, target: LocalTarget, hosts: &[String]) -> Result<(), RouteError> {
-        self.publish(target.into(), hosts, || Ok(())).map(drop)
+        self.routes
+            .replace(target.into(), normalized(hosts)?, false)
+            .map(drop)
     }
 
-    /// Install an already confirmed revision during startup.
-    pub fn publish<E: From<RouteError>>(
-        &self,
-        target: PublishedRoute,
-        hosts: &[String],
-        commit: impl FnOnce() -> Result<(), E>,
-    ) -> Result<Option<String>, E> {
-        self.routes.replace(target, hosts, false, |_| commit())
-    }
-
-    /// Stage all hosts together and acquire the previous registration's reuse hold.
-    pub fn stage<E: From<RouteError>>(
-        &self,
-        target: PublishedRoute,
-        hosts: &[String],
-        drain: impl FnOnce(Option<&PublishedRoute>) -> Result<(), E>,
-    ) -> Result<Option<String>, E> {
-        self.routes.replace(target, hosts, true, drain)
-    }
-
-    /// Confirm the exact staged registration, or roll back to its predecessor.
-    pub fn finish<E>(
-        &self,
-        app: &str,
-        id: RegistrationId,
-        commit: impl FnOnce() -> Result<(), E>,
-        resume: impl FnOnce(&PublishedRoute),
-    ) -> Option<Result<(), E>> {
-        self.routes.finish(app, id, commit, resume)
-    }
-
-    /// Inspect the selected registration while handling a repeated command.
-    pub fn published(&self, host: &str) -> Option<Arc<PublishedRoute>> {
+    #[cfg(test)]
+    fn published(&self, host: &str) -> Option<Arc<PublishedRoute>> {
         self.routes
             .table
             .read()
@@ -302,9 +358,8 @@ impl RoutePublication {
             .get(RouteKey::authority(host).host()?)
             .cloned()
     }
-
-    /// A staged registration can receive traffic before the durable write.
-    pub fn is_pending(&self, app: &str) -> bool {
+    #[cfg(test)]
+    fn is_pending(&self, app: &str) -> bool {
         self.routes.table.read().previous.contains_key(app)
     }
 }
@@ -330,23 +385,24 @@ mod tests {
         let table = RoutePublication::with_application_limit(1);
         let hosts = vec!["a.example".into(), "other.example".into()];
         table
-            .stage(target("a", "1").into(), &hosts, |_| Ok::<_, RouteError>(()))
+            .routes
+            .replace(target("a", "1").into(), normalized(&hosts).unwrap(), true)
             .unwrap();
         assert_eq!(
             table.insert(target("b", "1"), &["b.example".into()]),
             Err(RouteError::ApplicationLimit { limit: 1 })
         );
         table
-            .stage(target("a", "2").into(), &hosts, |_| Ok::<_, RouteError>(()))
+            .routes
+            .replace(target("a", "2").into(), normalized(&hosts).unwrap(), true)
             .unwrap();
         assert_eq!(
-            table.finish(
+            table.routes.finish(
                 "a",
                 table.published("a.example").unwrap().registration,
-                || Err(()),
-                |_| {}
+                || SelectionDecision::Rejected
             ),
-            Some(Err(()))
+            Some(SelectionDecision::Rejected)
         );
         table
             .insert(target("b", "1"), &["b.example".into()])
@@ -390,24 +446,25 @@ mod tests {
             let revision = target("app", candidate);
             staged.push(revision.registration);
             table
-                .stage(revision.into(), &["new.example".into()], |_| {
-                    Ok::<_, RouteError>(())
-                })
+                .routes
+                .replace(
+                    revision.into(),
+                    normalized(&["new.example".into()]).unwrap(),
+                    true,
+                )
                 .unwrap();
         }
         assert!(table
             .insert(target("other", "v1"), &["old.example".into()])
             .is_err());
         assert!(table
-            .finish("app", staged[0], || Ok::<_, ()>(()), |_| {})
+            .routes
+            .finish("app", staged[0], || panic!("late commit"))
             .is_none());
-        let result = table.finish(
-            "app",
-            staged[1],
-            || Err("activation failed"),
-            |old| assert_eq!(old.version, "old"),
-        );
-        assert_eq!(result, Some(Err("activation failed")));
+        let result = table
+            .routes
+            .finish("app", staged[1], || SelectionDecision::Rejected);
+        assert_eq!(result, Some(SelectionDecision::Rejected));
         assert_eq!(table.published("old.example").unwrap().version, "old");
         assert!(table.published("new.example").is_none());
         assert!(!table.is_pending("app"));
@@ -439,19 +496,26 @@ mod tests {
             let candidate = target("a", version);
             staged.push(candidate.registration);
             routes
-                .stage(candidate.into(), &["a.test".into()], |_| {
-                    Ok::<_, RouteError>(())
-                })
+                .routes
+                .replace(
+                    candidate.into(),
+                    normalized(&["a.test".into()]).unwrap(),
+                    true,
+                )
                 .unwrap();
         }
         assert_eq!(
-            routes.finish("a", staged[0], || Ok::<_, ()>(()), |_| {}),
+            routes
+                .routes
+                .finish("a", staged[0], || panic!("late commit")),
             None
         );
         assert!(routes.is_pending("a"));
         assert_eq!(
-            routes.finish("a", staged[2], || Ok::<_, ()>(()), |_| {}),
-            Some(Ok(()))
+            routes
+                .routes
+                .finish("a", staged[2], || SelectionDecision::Selected),
+            Some(SelectionDecision::Selected)
         );
         assert!(!routes.is_pending("a"));
     }
@@ -465,10 +529,18 @@ mod tests {
         let key = RouteKey::authority("a.test");
         let hosts = ["a.test".to_string()];
         let lease = Arc::new(());
-        let old = PublishedRoute::registered(target("a", "old"), lease.clone());
-        routes
-            .publish(old, &hosts, || Ok::<_, RouteError>(()))
-            .unwrap();
+        let old = isoplane_contracts::identity::RegistrationAuthority::issue()
+            .unwrap()
+            .publish(
+                "owner".into(),
+                isoplane_contracts::identity::Revision::new("a", "old"),
+                CodeTier::Fast,
+                {
+                    let lease = Arc::downgrade(&lease);
+                    move || Some(lease.upgrade()?)
+                },
+            );
+        routes.insert(old, &hosts).unwrap();
         let pending = catalog.resolve(&key).unwrap();
         routes.insert(target("a", "new"), &hosts).unwrap();
         let delivery = pending.retain();

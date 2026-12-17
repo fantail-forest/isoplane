@@ -15,18 +15,6 @@ pub type ServingImage = TemplateLease<Arc<dyn InstanceSource>>;
 pub type ServingArtifacts = dyn ArtifactManager<Arc<dyn InstanceSource>>;
 
 impl ExecutionEngine {
-    /// Draining versions discard idle and returning guests while admitted work finishes.
-    /// Rollback enables ordinary warm reuse for subsequent dispatches.
-    pub fn set_draining(&self, module: &Revision, draining: bool) {
-        if let Some(entry) = self.lifecycle.modules.read().get(module) {
-            if draining {
-                self.instances.retire(entry);
-            } else {
-                entry.pool.resume();
-            }
-        }
-    }
-
     /// Removes a deployment from admission and discards its idle instances.
     /// Work already accepted by the executor owns its module entry until completion.
     #[cfg(test)]
@@ -582,5 +570,59 @@ mod tests {
         assert_eq!(response.body.as_ref(), b"instance_capacity_unavailable");
         assert!(executor.resident_ids().is_empty());
         executor.shutdown();
+    }
+    #[test]
+    fn only_the_current_reuse_hold_can_resume_the_predecessor() {
+        use isoplane_contracts::identity::RegistrationAuthority;
+        use isoplane_contracts::lifecycle::SelectionDecision;
+        let engine = executor(crate::fakes::execution_config("reuse"));
+        let revision = Revision::new("one", "v1");
+        let grant = isoplane_providers::application_secret_source::SettingsSnapshot::freeze(
+            "owner",
+            revision.clone(),
+            Default::default(),
+            vec![],
+        )
+        .unwrap()
+        .authorize("owner", &revision)
+        .unwrap();
+        let registration = engine
+            .register_generation(
+                "owner",
+                Arc::new(FakeActivator::named(
+                    revision.clone(),
+                    FakeBehaviour::done(),
+                )),
+                manifest("one"),
+                grant,
+                false,
+            )
+            .unwrap();
+        let entry = engine.lifecycle.modules.read()[&revision].clone();
+        let release = || {
+            let (slot, _) = engine
+                .instances
+                .reuse_or_restore(&engine, &entry, None)
+                .unwrap();
+            entry.pool.release(slot.clone(), warm()).unwrap();
+            if slot.state() == LifecycleTier::Discarded {
+                engine.instances.forget(&slot);
+            }
+            entry.pool.idle()
+        };
+        let successor = || RegistrationAuthority::issue().unwrap().id();
+        assert_eq!(release(), 1);
+        let first = registration.hold_reuse(successor()).unwrap();
+        assert_eq!(entry.pool.idle(), 0);
+        let second = registration.hold_reuse(successor()).unwrap();
+        drop(first);
+        assert_eq!(release(), 0, "stale hold released a later hold");
+        second.resolve(SelectionDecision::Rejected);
+        assert_eq!(release(), 1, "rollback left the predecessor retired");
+        let third = registration.hold_reuse(successor()).unwrap();
+        registration.retire();
+        drop(third);
+        assert_eq!(release(), 0, "drain is irreversible");
+        engine.shutdown();
     }
 }

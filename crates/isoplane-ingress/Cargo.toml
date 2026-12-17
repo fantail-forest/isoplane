@@ -28,7 +28,7 @@ futures = { workspace = true }
 rand = { workspace = true }
 
 [dev-dependencies]
-isoplane-local.workspace = true
+isoplane-local = { workspace=true,features=["test-util"] }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber = { workspace = true }

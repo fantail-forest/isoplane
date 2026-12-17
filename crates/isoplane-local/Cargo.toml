@@ -8,6 +8,8 @@ license.workspace = true
 description = "Local application catalog, trust material and deployment inputs"
 
 [dependencies]
+tokio.workspace = true
+tokio-util.workspace = true
 fs4.workspace = true
 tracing.workspace = true
 blake3.workspace = true
@@ -32,5 +34,7 @@ rustix.workspace = true
 
 [dev-dependencies]
 toml.workspace = true
-tokio.workspace = true
 isoplane-test-support.workspace = true
+
+[features]
+test-util = []
