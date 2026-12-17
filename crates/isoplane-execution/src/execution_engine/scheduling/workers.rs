@@ -456,7 +456,7 @@ pub(in crate::execution_engine) mod worker_tests {
             .unwrap();
         let (candidate, _) = executor
             .instances
-            .acquire_handler(&executor, &entry, None)
+            .reuse_or_restore(&executor, &entry, None)
             .expect("initial activation");
         entry
             .pool
@@ -468,11 +468,11 @@ pub(in crate::execution_engine) mod worker_tests {
         candidate.discard();
         let (replacement, source) = executor
             .instances
-            .acquire_handler(&executor, &entry, None)
+            .reuse_or_restore(&executor, &entry, None)
             .expect("fallback activation");
         assert_eq!(
             source,
-            AcquireSource::Activated,
+            Allocation::Restored,
             "a discarded idle instance requires activation"
         );
         assert!(

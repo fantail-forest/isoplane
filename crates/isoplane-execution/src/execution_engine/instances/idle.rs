@@ -42,21 +42,21 @@ pub trait InstanceFactory: Send + Sync + 'static {
 
 /// What a dispatch paid for its instance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AcquireSource {
+pub enum Allocation {
     /// A parked handler eligible for reuse.
-    WarmParked,
+    Reused,
     /// A cold activation from the template.
-    Activated,
+    Restored,
     /// An instance already running other dispatches, joined.
-    Shared,
+    Joined,
 }
 
-impl AcquireSource {
+impl Allocation {
     pub fn label(self) -> &'static str {
         match self {
-            AcquireSource::WarmParked => "warm",
-            AcquireSource::Activated => "activated",
-            AcquireSource::Shared => "shared",
+            Allocation::Reused => "warm",
+            Allocation::Restored => "activated",
+            Allocation::Joined => "shared",
         }
     }
 }
@@ -242,7 +242,7 @@ impl IdleInstances {
     pub(crate) fn acquire<F>(
         &self,
         make_ctx: F,
-    ) -> anyhow::Result<(Arc<ResidentInstance>, AcquireSource)>
+    ) -> anyhow::Result<(Arc<ResidentInstance>, Allocation)>
     where
         F: FnOnce(InstanceId) -> Arc<InstanceExecution>,
     {
@@ -257,7 +257,7 @@ impl IdleInstances {
         make_ctx: F,
         mut discard: D,
         reclaim_idle: impl FnOnce() -> bool,
-    ) -> anyhow::Result<(Arc<ResidentInstance>, AcquireSource)>
+    ) -> anyhow::Result<(Arc<ResidentInstance>, Allocation)>
     where
         F: FnOnce(InstanceId) -> anyhow::Result<Arc<InstanceExecution>>,
         D: FnMut(&Arc<ResidentInstance>),
@@ -277,7 +277,7 @@ impl IdleInstances {
                 continue;
             }
             drop(execution);
-            return Ok((slot, AcquireSource::WarmParked));
+            return Ok((slot, Allocation::Reused));
         }
         let id = InstanceId::alloc();
         let ctx = make_ctx(id)?;
@@ -302,7 +302,7 @@ impl IdleInstances {
         );
         Ok((
             Arc::new(ResidentInstance::new(id, ctx, inst)),
-            AcquireSource::Activated,
+            Allocation::Restored,
         ))
     }
 
@@ -426,7 +426,7 @@ mod tests {
     fn acquisition_prefers_warm_then_activate() {
         let p = pool();
         let (a, src) = p.acquire(ctx_for).expect("acquire");
-        assert_eq!(src, AcquireSource::Activated, "an empty pool activates");
+        assert_eq!(src, Allocation::Restored, "an empty pool activates");
         let warm_id = a.id;
         let DispatchEnd::Disposed(warm) = decide(Completion::Done, false) else {
             panic!("a completed dispatch stays warm");
@@ -434,11 +434,11 @@ mod tests {
         p.release(a, warm).expect("release");
 
         let (got, src) = p.acquire(ctx_for).expect("acquire");
-        assert_eq!(src, AcquireSource::WarmParked, "warm first");
+        assert_eq!(src, Allocation::Reused, "warm first");
         assert_eq!(got.id, warm_id, "and it is the warm instance");
 
         let (_, src) = p.acquire(ctx_for).expect("acquire");
-        assert_eq!(src, AcquireSource::Activated, "then a cold activation");
+        assert_eq!(src, Allocation::Restored, "then a cold activation");
     }
 
     #[test]

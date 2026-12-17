@@ -23,7 +23,7 @@ use isoplane_sandbox::wasm_sandbox::WasmSandbox;
 pub use accounting::statistics::ExecutionSnapshot;
 use accounting::{statistics::ExecutionMetrics, ApplicationUsage};
 use completion::disposition::{decide, evict, warm, DispatchEnd};
-use instances::idle::{AcquireSource, IdleInstances, InstanceFactory};
+use instances::idle::{Allocation, IdleInstances, InstanceFactory};
 use instances::resident::{LifecycleTier, ResidentInstance, TransitionError};
 use operations::PendingOperations;
 pub use reclamation::pressure::ReclamationConfig;
@@ -68,7 +68,10 @@ use lifecycle::DeploymentLifecycle;
 use scheduling::notifications::ScheduleNotification;
 use scheduling::workers::IN_FLIGHT;
 use scheduling::{handoff_requested, SliceScheduler, Visit, WakeItem};
-use state::{HttpExchange, InFlight, Registration, Resident, UnstartedInvocation};
+use state::{
+    HttpExchange, InFlight, InstanceLease, PlacementError, Registration, Resident,
+    UnstartedInvocation,
+};
 
 /// Test drivers can exercise individual turns and inspect accounting. The
 /// feature is unavailable in shipping builds.
@@ -274,7 +277,7 @@ impl ExecutionEngine {
         let executor = Arc::new(ExecutionEngine {
             completion_clock: RwLock::new(Arc::new(crate::execution_engine::mono_ns)),
             breaker: RouteBreaker::new(cfg.breaker),
-            instances: InstanceManager::new(&cfg, &rt, index),
+            instances: InstanceManager::new(&cfg, &rt, index, metrics.clone()),
             rt,
             runtime: Some(runtime),
             scheduler: queue,

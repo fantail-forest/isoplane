@@ -313,7 +313,7 @@ impl InvocationCompletion {
         self.state.lock().guest_trap_code = Some(code);
     }
 
-    pub(super) fn acquisition_failed(&self, error: &anyhow::Error) -> u16 {
+    fn record_acquisition_error(&self, error: &anyhow::Error) {
         let mut state = self.state.lock();
         state.acquisition_operation = error
             .downcast_ref::<crate::execution_engine::instances::idle::AcquisitionOperation>()
@@ -321,26 +321,6 @@ impl InvocationCompletion {
         state.acquisition_error_kind = error
             .is::<crate::execution_engine::ReloadedTemplateDiffers>()
             .then_some("reloaded_template_differs");
-        let exhausted = error
-            .is::<crate::execution_engine::instances::reservations::MemoryCapacityUnavailable>(
-        );
-        let instance_limit =
-            crate::execution_engine::instances::reservations::instance_capacity_exhausted(error);
-        let status = if exhausted || instance_limit {
-            503
-        } else {
-            500
-        };
-        state.outcome = Some((
-            if instance_limit {
-                TerminalReason::InstanceCapacityUnavailable
-            } else if exhausted {
-                TerminalReason::MemoryCapacityUnavailable
-            } else {
-                TerminalReason::AcquisitionFailed
-            },
-            status,
-        ));
         if let Some(error) = error
             .chain()
             .find_map(|cause| cause.downcast_ref::<std::io::Error>())
@@ -348,7 +328,6 @@ impl InvocationCompletion {
             state.io_kind = Some(error.kind());
             state.os_error = error.raw_os_error();
         }
-        status
     }
 
     pub(super) fn failure_result(&self, status: u16, code: &'static str) -> InvocationReply {

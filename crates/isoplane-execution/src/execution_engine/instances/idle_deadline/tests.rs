@@ -157,7 +157,7 @@ fn expiry_while_reserved_prevents_entry_and_cannot_claim_a_reused_instance() {
     assert_eq!(executor.idle_instances(&module), Some(1));
     let (held, source) = executor
         .instances
-        .acquire_handler(&executor, &entry, None)
+        .reuse_or_restore(&executor, &entry, None)
         .unwrap();
     assert_eq!(held.id, first.instance);
     {

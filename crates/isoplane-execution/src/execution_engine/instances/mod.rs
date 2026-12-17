@@ -1,6 +1,7 @@
 //! Placement, grace holds and exclusive reservations on live instances.
 pub(super) mod idle;
 pub(super) mod idle_deadline;
+mod placement;
 pub(super) mod reservations;
 pub(super) mod resident;
 
@@ -14,7 +15,6 @@ pub(super) struct InstanceManager {
     pub(super) activation_cache: Arc<crate::execution_engine::instances::idle::ReservedMappings>,
     requests_per_instance: std::num::NonZeroU16,
     operations: Arc<PendingOperations>,
-    #[cfg(any(test, feature = "test-util"))]
     metrics: Arc<ExecutionMetrics>,
 }
 impl InstanceManager {
@@ -22,6 +22,7 @@ impl InstanceManager {
         cfg: &ExecutionConfig,
         rt: &Arc<OperationRuntime>,
         index: Arc<Mutex<HashMap<InstanceId, Weak<ResidentInstance>>>>,
+        metrics: Arc<ExecutionMetrics>,
     ) -> Self {
         Self {
             index,
@@ -31,8 +32,7 @@ impl InstanceManager {
             activation_cache: Arc::default(),
             requests_per_instance: cfg.requests_per_instance,
             operations: rt.futures.clone(),
-            #[cfg(any(test, feature = "test-util"))]
-            metrics: rt.metrics.clone(),
+            metrics,
         }
     }
 }
@@ -89,7 +89,7 @@ pub(super) enum Join {
 }
 
 /// Where a Handler dispatch begins.
-pub(super) enum Placement {
+enum Placement {
     Joined(Arc<ResidentInstance>),
     /// None had room. `idle` is an instance taken from the pool for
     /// acquisition to try first; `held` is as for [`Join::Unavailable`].
@@ -144,7 +144,7 @@ impl InstanceManager {
 
     /// An instance to join, as [`InstanceManager::join_shared`] finds one, or else an
     /// idle instance taken from the pool in the same step.
-    pub(super) fn place(&self, entry: &Registration) -> Placement {
+    fn place(&self, entry: &Registration) -> Placement {
         let mut shared = entry.shared.lock();
         match self.join_listed(&mut shared, false) {
             Join::Joined(slot) => Placement::Joined(slot),
@@ -361,12 +361,12 @@ impl InstanceManager {
     }
 
     /// Reuses an idle instance, trying `idle` first, or activates one.
-    pub(super) fn acquire_handler(
+    pub(super) fn reuse_or_restore(
         &self,
         engine: &ExecutionEngine,
         entry: &Arc<Registration>,
         idle: Option<Arc<ResidentInstance>>,
-    ) -> anyhow::Result<(Arc<ResidentInstance>, AcquireSource)> {
+    ) -> anyhow::Result<(Arc<ResidentInstance>, Allocation)> {
         let (slot, src) = entry.pool.acquire_reserved(
             idle,
             |id| {
@@ -491,10 +491,17 @@ impl InstanceManager {
 
     /// Reservations can outlive the turn that made them eligible. A new
     /// template at its memory limit is permitted exactly one initial start.
-    pub(super) fn admit_start(&self, slot: &ResidentInstance, source: AcquireSource) -> bool {
-        if source != AcquireSource::Activated && (!slot.below_memory_limit() || slot.is_retiring())
-        {
+    pub(super) fn admit_start(&self, slot: &ResidentInstance, source: Allocation) -> bool {
+        if source != Allocation::Restored && (!slot.below_memory_limit() || slot.is_retiring()) {
             slot.retire();
+            return false;
+        }
+        if source == Allocation::Joined
+            && self
+                .active
+                .with(&slot.id, |active| active.held)
+                .unwrap_or(true)
+        {
             return false;
         }
         if !slot.idle.admit(slot.ctx.background.now()) {

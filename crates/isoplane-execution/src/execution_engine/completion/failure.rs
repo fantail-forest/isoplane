@@ -196,6 +196,10 @@ impl UnstartedInvocation {
             Refusal::Overloaded => (TerminalReason::Shed, 503),
             _ => (TerminalReason::Stopped, 503),
         };
+        self.finish_without_entry(reason, status);
+    }
+
+    fn finish_without_entry(self, reason: TerminalReason, status: u16) {
         drop(self.upload);
         drop(self.stream);
         self.completion.select(reason, status);
@@ -206,5 +210,38 @@ impl UnstartedInvocation {
             self.completion.failure_result(status, reason.label())
         };
         self.completion.answer(&self.responder, reply);
+    }
+}
+
+impl UnstartedInvocation {
+    pub(in crate::execution_engine) fn fail_placement(self, failure: PlacementError) {
+        let (reason, status) = match failure {
+            PlacementError::Cancelled => (TerminalReason::RequestCancelled, 499),
+            PlacementError::Expired => (TerminalReason::Expired, 503),
+            PlacementError::Stopped => (TerminalReason::Stopped, 503),
+            PlacementError::Pressure => (TerminalReason::MemoryCapacityUnavailable, 503),
+            PlacementError::Busy => (TerminalReason::InstanceCapacityUnavailable, 503),
+            PlacementError::Activation(error) | PlacementError::Acquisition(error) => {
+                self.completion.record_acquisition_error(&error);
+                (TerminalReason::AcquisitionFailed, 500)
+            }
+        };
+        self.finish_without_entry(reason, status);
+    }
+}
+
+impl InvocationCompletion {
+    pub(in crate::execution_engine) fn refused_entry(
+        &self,
+        engine: &Arc<ExecutionEngine>,
+        slot: &Arc<ResidentInstance>,
+    ) {
+        self.select(TerminalReason::EntryRefused, 503);
+        engine.respond(
+            slot,
+            self.dispatch_id(),
+            self.failure_result(503, "instance busy"),
+        );
+        engine.finish_and_release(slot, &self.entry, self.dispatch_id(), evict());
     }
 }

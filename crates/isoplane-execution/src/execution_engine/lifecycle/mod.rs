@@ -265,7 +265,7 @@ mod tests {
             let entry = executor.lifecycle.modules.read()[&module].clone();
             executor
                 .instances
-                .acquire_handler(&executor, &entry, None)
+                .reuse_or_restore(&executor, &entry, None)
                 .unwrap()
                 .0
         };
@@ -367,16 +367,16 @@ mod tests {
         let old = register("tenant", "app", "v1");
         let (first, _) = executor
             .instances
-            .acquire_handler(&executor, &old, None)
+            .reuse_or_restore(&executor, &old, None)
             .expect("first activation");
         let (second, _) = executor
             .instances
-            .acquire_handler(&executor, &old, None)
+            .reuse_or_restore(&executor, &old, None)
             .expect("second activation");
         let new = register("second-deployer", "app", "v2");
         let failure = executor
             .instances
-            .acquire_handler(&executor, &new, None)
+            .reuse_or_restore(&executor, &new, None)
             .err()
             .expect("another version's instances count");
         assert!(
@@ -385,14 +385,14 @@ mod tests {
         let independent = register("other-tenant", "other-app", "v1");
         assert!(executor
             .instances
-            .acquire_handler(&executor, &independent, None)
+            .reuse_or_restore(&executor, &independent, None)
             .is_ok());
         let retained_context = first.ctx.clone();
         executor.instances.forget(&first);
         old.pool.release(first, evict()).expect("evict");
         let (replacement, _) = executor
             .instances
-            .acquire_handler(&executor, &new, None)
+            .reuse_or_restore(&executor, &new, None)
             .expect("discard frees capacity");
         assert_ne!(replacement.id, retained_context.platform.instance);
         new.pool
@@ -400,19 +400,19 @@ mod tests {
             .expect("release warm");
         let (reused, source) = executor
             .instances
-            .acquire_handler(&executor, &new, None)
+            .reuse_or_restore(&executor, &new, None)
             .expect("warm reuse needs no reservation");
-        assert_eq!(source, AcquireSource::WarmParked);
+        assert_eq!(source, Allocation::Reused);
         assert_eq!(reused.id, replacement.id);
         assert!(executor
             .instances
-            .acquire_handler(&executor, &new, None)
+            .reuse_or_restore(&executor, &new, None)
             .is_err());
         executor.instances.forget(&second);
         old.pool.release(second, evict()).expect("evict");
         assert!(executor
             .instances
-            .acquire_handler(&executor, &new, None)
+            .reuse_or_restore(&executor, &new, None)
             .is_ok());
         executor.shutdown();
     }
@@ -439,12 +439,12 @@ mod tests {
         let new = register("v2");
         let (first, _) = executor
             .instances
-            .acquire_handler(&executor, &old, None)
+            .reuse_or_restore(&executor, &old, None)
             .expect("first activation");
         assert!(
             executor
                 .instances
-                .acquire_handler(&executor, &new, None)
+                .reuse_or_restore(&executor, &new, None)
                 .is_err(),
             "an acquired slot is not idle"
         );
@@ -453,14 +453,14 @@ mod tests {
             .expect("release warm");
         let (second, _) = executor
             .instances
-            .acquire_handler(&executor, &new, None)
+            .reuse_or_restore(&executor, &new, None)
             .expect("replace idle sibling");
         assert_ne!(first.id, second.id);
         assert_eq!(first.state(), LifecycleTier::Discarded);
         assert!(
             executor
                 .instances
-                .acquire_handler(&executor, &old, None)
+                .reuse_or_restore(&executor, &old, None)
                 .is_err(),
             "the cap still applies"
         );

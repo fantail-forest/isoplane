@@ -26,7 +26,7 @@ pub struct InvocationReply {
     pub trap: Option<String>,
     #[cfg(any(test, feature = "test-util"))]
     pub instance: InstanceId,
-    /// How the dispatch got its instance; see `AcquireSource::label`.
+    /// How the dispatch got its instance; see `Allocation::label`.
     #[cfg(any(test, feature = "test-util"))]
     pub acquired: &'static str,
     /// One for a dispatch that never parked, more if it awaited.

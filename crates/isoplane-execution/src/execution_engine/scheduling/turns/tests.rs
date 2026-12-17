@@ -1098,3 +1098,49 @@ fn a_fatal_background_turn_discards_a_parked_request_without_charging_it_for_the
     );
     engine.shutdown();
 }
+
+#[test]
+fn a_grace_hold_started_after_reservation_returns_the_unentered_join() {
+    let engine = executor(ExecutionConfig {
+        exec_threads: 0,
+        ..crate::fakes::execution_config("held-join")
+    });
+    let module = app(
+        &engine,
+        "held-join",
+        FakeBehaviour::program([
+            Step::Park { imports: vec![] },
+            Step::Done {
+                status: 201,
+                body: vec![],
+            },
+        ]),
+    );
+    let (first, _response, active) = job(&engine, &module, 1, None);
+    engine.run_dispatch(first);
+    let slot = engine.slot(active.instance().unwrap()).unwrap();
+    let (second, waiting, next) = job(&engine, &module, 2, None);
+    {
+        let _exclusive = slot.lock_execution();
+        engine.run_dispatch(second);
+        assert!(engine.has_starts(slot.id));
+        assert!(engine.instances.start_grace(
+            slot.id,
+            1,
+            tokio::time::Instant::now() + Duration::from_secs(3600)
+        ));
+    }
+    engine.run_queued_wake(&slot);
+    assert_eq!(engine.scheduler.depth(), 1, "one unentered join returned");
+    let Visit::Dispatch(returned) = engine.scheduler.pop(0).expect("returned to placement") else {
+        panic!("expected a dispatch")
+    };
+    assert!(Arc::ptr_eq(&next, &returned.completion));
+    assert!(next.instance().is_none());
+    assert_eq!(next.usage().slices, 0);
+    assert!(waiting.try_recv().is_err());
+    engine.run_dispatch(*returned);
+    assert_ne!(next.instance().unwrap(), slot.id);
+    engine.scheduler.job_done(0);
+    engine.shutdown();
+}

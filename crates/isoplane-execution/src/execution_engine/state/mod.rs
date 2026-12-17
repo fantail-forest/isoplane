@@ -75,3 +75,31 @@ pub(super) enum ScheduleResult {
     Stale,
     Stopped,
 }
+
+/// A single place removed from idle, freshly restored or reserved on an
+/// occupied instance. Transfer it to the start or give back its reservation.
+#[must_use]
+pub(super) struct InstanceLease {
+    pub(super) slot: Arc<ResidentInstance>,
+    pub(super) allocation: Allocation,
+}
+
+/// The failed acquisition, retained across the final bounded join attempt.
+/// Accepted owners cannot turn a placement failure back into an admission refusal.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum PlacementError {
+    #[error("execution stopped")]
+    Stopped,
+    #[error("request cancelled")]
+    Cancelled,
+    #[error("latest start reached")]
+    Expired,
+    #[error("instance capacity exhausted")]
+    Busy,
+    #[error("residency denied by memory pressure")]
+    Pressure,
+    #[error("failed to activate the application")]
+    Activation(#[source] anyhow::Error),
+    #[error("instance acquisition failed")]
+    Acquisition(#[source] anyhow::Error),
+}

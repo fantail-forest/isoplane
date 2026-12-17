@@ -8,66 +8,18 @@ impl ExecutionEngine {
 
     fn run_owned_dispatch(self: &Arc<Self>, job: UnstartedInvocation) {
         IN_FLIGHT.replace(Some(Arc::downgrade(&job.completion)));
-        let did = job.rec.dispatch_id;
         let entry = job.completion.entry.clone();
-        if let Some(cause) = job.completion.pre_entry_refusal() {
-            job.finish_unstarted(cause);
-            return;
-        }
-
-        let t0 = Instant::now();
-        let (idle, held) = match self.instances.place(&entry) {
-            instances::Placement::Acquire { idle, held } => (idle, held),
-            instances::Placement::Joined(slot) => {
-                self.start_shared(&slot, &entry, job);
-                return;
-            }
+        let InstanceLease { slot, allocation } = match self.instances.acquire(self, &job.completion)
+        {
+            Ok(lease) => lease,
+            Err(cause) => return job.fail_placement(cause),
         };
-        let acquired = tracing::info_span!("acquire")
-            .in_scope(|| self.instances.acquire_handler(self, &entry, idle));
-        let (slot, src) = match acquired {
-            Ok(v) => v,
-            Err(e) => {
-                if let instances::Join::Joined(slot) = self.instances.join_shared(&entry, true) {
-                    self.start_shared(&slot, &entry, job);
-                    return;
-                }
-                if e.is::<crate::execution_engine::instances::reservations::MemoryCapacityUnavailable>() {
-                    self.metrics.memory_refusals.fetch_add(1, Ordering::Relaxed);
-                }
-                let status = job.completion.acquisition_failed(&e);
-                job.completion.finish();
-                job.completion.answer(
-                    &job.responder,
-                    InvocationReply {
-                        status,
-                        body: if crate::execution_engine::instances::reservations::instance_capacity_exhausted(&e) {
-                            b"instance_capacity_unavailable".to_vec()
-                        } else if status == 503 {
-                            b"memory_capacity_unavailable".to_vec()
-                        } else {
-                            format!("{e:#}").into_bytes()
-                        }
-                        .into(),
-                        ..InvocationReply::shed(did)
-                    },
-                );
-                return;
-            }
-        };
-        let _execution = slot.lock_execution();
-        self.note_acquired(src, t0.elapsed());
-        if held && src == AcquireSource::Activated {
-            #[cfg(any(test, feature = "test-util"))]
-            {
-                self.metrics
-                    .activations_for_holds
-                    .fetch_add(1, Ordering::Relaxed);
-                entry.meters.record_activation_for_hold();
-            }
-            job.completion.activated_for_hold();
+        if allocation == Allocation::Joined {
+            self.start_shared(&slot, &entry, job);
+        } else {
+            let _execution = slot.lock_execution();
+            self.begin_dispatch(&slot, &entry, job, allocation);
         }
-        self.begin_dispatch(&slot, &entry, job, src);
     }
 
     fn start_shared(
@@ -77,7 +29,7 @@ impl ExecutionEngine {
         job: UnstartedInvocation,
     ) {
         match slot.try_lock_execution() {
-            Some(_execution) => self.begin_dispatch(slot, entry, job, AcquireSource::Shared),
+            Some(_execution) => self.begin_dispatch(slot, entry, job, Allocation::Joined),
             None => {
                 self.instances
                     .starts
@@ -89,23 +41,23 @@ impl ExecutionEngine {
 
     /// Begins a dispatch on `slot` and runs its first slice; the caller holds
     /// the instance's execution lock. A dispatch that joined an instance
-    /// already running others ([`AcquireSource::Shared`]) holds a reserved
+    /// already running others ([`Allocation::Joined`]) holds a reserved
     /// place there until now.
     fn begin_dispatch(
         self: &Arc<Self>,
         slot: &Arc<ResidentInstance>,
         entry: &Arc<Registration>,
         job: UnstartedInvocation,
-        src: AcquireSource,
+        src: Allocation,
     ) {
         let did = job.rec.dispatch_id;
-        let joined = src == AcquireSource::Shared;
+        let joined = src == Allocation::Joined;
         if joined && !slot.state().is_resident() {
             self.refuse_joined_start(slot.id, job);
             self.refuse_queued_starts(slot.id);
             return;
         }
-        let refusal = job.completion.pre_entry_refusal();
+        let refusal = PlacementError::before_entry(self, &job.completion);
         let ineligible = refusal.is_none() && !self.instances.admit_start(slot, src);
         if refusal.is_some() || ineligible {
             let shared = entry.shared.lock();
@@ -122,14 +74,15 @@ impl ExecutionEngine {
                 }
             }
             if let Some(cause) = refusal {
-                job.finish_unstarted(cause);
+                job.fail_placement(cause);
             } else {
                 self.scheduler.return_unstarted(Box::new(job));
             }
             return;
         }
         if joined {
-            self.note_acquired(AcquireSource::Shared, Duration::ZERO);
+            self.instances
+                .note_acquired(Allocation::Joined, Duration::ZERO);
         }
         let acquired = src.label();
         job.completion.acquired(slot.id, acquired);
@@ -216,24 +169,7 @@ impl ExecutionEngine {
             let guard = match slot.store.reserve() {
                 Ok(g) => g,
                 Err(_) => {
-                    job.completion.select(TerminalReason::EntryRefused, 503);
-                    let _completion = job.completion.settlement();
-                    self.respond(
-                        slot,
-                        did,
-                        InvocationReply {
-                            body: bytes::Bytes::from_static(b"instance busy"),
-                            ..InvocationReply::shed(did)
-                        },
-                    );
-                    let _settlement = slot
-                        .ctx
-                        .dispatch(did)
-                        .and_then(|dispatch| dispatch.scope.streams.take_reply())
-                        .map(|stream| stream.settlement());
-                    slot.ctx.end_dispatch(did);
-                    self.rt.futures.end_dispatch(slot.id, did);
-                    self.instances.remove_active(slot.id, did);
+                    job.completion.refused_entry(self, slot);
                     return;
                 }
             };
@@ -253,24 +189,6 @@ impl ExecutionEngine {
         // reentrancy rule; hand the instance to the wake lane for it.
         if !job.completion.settle(self, slot, outcome) {
             self.queue_wake(slot.clone());
-        }
-    }
-
-    /// The metrics for how a dispatch got its instance.
-    fn note_acquired(&self, src: AcquireSource, took: Duration) {
-        match src {
-            AcquireSource::WarmParked => {}
-            AcquireSource::Activated => {
-                self.metrics.activation_us.record(took.as_micros() as u64);
-                #[cfg(any(test, feature = "test-util"))]
-                self.metrics
-                    .served_activated
-                    .fetch_add(1, Ordering::Relaxed);
-            }
-            AcquireSource::Shared => {
-                #[cfg(any(test, feature = "test-util"))]
-                self.metrics.served_shared.fetch_add(1, Ordering::Relaxed);
-            }
         }
     }
 
@@ -339,7 +257,7 @@ impl ExecutionEngine {
         self.waited_for_thread(&owner, queued.elapsed());
         IN_FLIGHT.replace(Some(Arc::downgrade(&owner)));
         let entry = owner.entry.clone();
-        owner.in_scope(|| self.begin_dispatch(slot, &entry, job, AcquireSource::Shared));
+        owner.in_scope(|| self.begin_dispatch(slot, &entry, job, Allocation::Joined));
         true
     }
 
