@@ -6,9 +6,8 @@ use isoplaned::node::Node;
     reason = "shared fixture results are inspected by different integration binaries"
 )]
 pub struct Deployed {
-    pub initialized: isoplane_sandbox::wasm_sandbox::image::capture::PreparationStatistics,
     pub prepared: isoplane_local::artifacts::DeploymentReceipt,
-    pub stages: Vec<isoplaned::node::DeployStage>,
+    pub report: isoplane_contracts::lifecycle::PreparationReport,
 }
 
 #[derive(Clone)]
@@ -94,19 +93,14 @@ pub(crate) trait LocalDeployment {
     ) -> anyhow::Result<Deployed>;
 }
 
-/// Local preparation compiling into the artifact store of a node configured as `cfg`.
-pub fn provider(cfg: &isoplaned::config::NodeConfig) -> isoplane_prepare::LocalPreparation {
-    let artifacts = isoplaned::execution::NodeStoragePaths::under(&cfg.data_dir).artifacts;
-    // SAFETY: the node under test owns this cache, and only the compiler's atomic,
-    // content-addressed writer fills it.
-    let cache = unsafe {
-        isoplane_runtime_build::compilation_cache::CompilationCache::from_trusted_directory(
-            artifacts,
-        )
+impl Guest {
+    pub fn package(self) -> isoplane_local::catalog::AdmittedPackage {
+        isoplane_local::catalog::AdmittedPackage {
+            runtime: self.runtime,
+            module: isoplane_sandbox::wasm_sandbox::api::ModuleInput::new(&self.wasm),
+            files: self.files,
+        }
     }
-    .expect("the node's compilation cache");
-    isoplane_prepare::LocalPreparation::with_cache(std::sync::Arc::new(cache))
-        .expect("local preparation")
 }
 
 /// Publishes the hosts `node` configures for `app` to its registered `version`.
@@ -141,69 +135,24 @@ impl LocalDeployment for Node {
         guest: impl Into<Guest>,
         settings: isoplane_providers::application_secret_source::GuestSettings,
     ) -> anyhow::Result<Deployed> {
-        let guest = guest.into();
-        let provider = provider(&self.cfg);
-        let engine = self.execution.engine();
-        let cancellation = tokio_util::sync::CancellationToken::new();
-        let context = isoplaned::deploy::PreparationContext {
-            network: network(tenant, &manifest),
-            settings: isoplane_providers::application_secret_source::SettingsSnapshot::freeze(
-                tenant,
-                isoplane_contracts::identity::Revision::new(app, version),
-                settings,
-                vec![],
-            )?,
-            application_files: guest.files.clone(),
-            engine,
-            provider: &provider,
-            runtime: guest.runtime.clone(),
-            occupancy_ms: isoplane_prepare::preinit::DEFAULT_INITIALIZATION_OCCUPANCY_MS,
-            wall_ms: isoplane_prepare::preinit::DEFAULT_INITIALIZATION_WALL_MS,
-            log_bytes: isoplane_prepare::preinit::DEFAULT_INITIALIZATION_LOG_BYTES,
-            cancellation: &cancellation,
-        };
         manifest.name = app.to_string();
-        let prepared = self
-            .execution
-            .deployer
-            .prepare_application(
-                &manifest,
-                &guest.wasm,
-                &isoplane_providers::application_metadata_source::PreparationScope {
-                    version: isoplane_contracts::identity::DeploymentId(version.to_string()),
-                    tenant: tenant.to_string(),
-                },
-                &context,
-            )
+        let settings = isoplane_providers::application_secret_source::SettingsSnapshot::freeze(
+            tenant,
+            isoplane_contracts::identity::Revision::new(app, version),
+            settings,
+            vec![],
+        )?;
+        let (installed, report) = self
+            .prepare_fixture(&manifest, guest.into().package(), settings, None)
             .await?;
-        let (installed, initialized, stages) = prepared.into_application();
-        let receipt = installed.receipt.clone();
+        let receipt = installed.receipt().clone();
         self.execution
             .install_application(tenant, installed)
             .await?;
         route(self, app, version);
         Ok(Deployed {
             prepared: receipt,
-            stages,
-            initialized,
+            report,
         })
-    }
-}
-
-/// The same default resource policy as local execution, with the fixture's owner.
-pub fn network(tenant: &str, manifest: &AppManifest) -> isoplane_prepare::InitializationNetwork {
-    let host = isoplane_execution::execution_engine::ExecutionConfig::default();
-    isoplane_prepare::InitializationNetwork {
-        tenant: tenant.to_owned(),
-        allowlist: manifest.bindings.fetch_allowlist.clone(),
-        destinations: isoplane_prepare::InitializationDestinations::Public {
-            baseline: Default::default(),
-            exceptions: Vec::new(),
-        },
-        limits: Default::default(),
-        native_handles: host.guest_resources.native_handles,
-        open_connections: manifest.effective_limits().instance_open_connections,
-        pending_futures: manifest.effective_limits().pending_futures_per_dispatch,
-        buffered_bytes: host.buffered_future_bytes,
     }
 }

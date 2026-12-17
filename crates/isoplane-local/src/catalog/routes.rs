@@ -142,6 +142,7 @@ pub(super) struct RouteTable {
 
 #[derive(Default)]
 struct Writer {
+    starting: bool,
     closed: bool,
 }
 
@@ -187,7 +188,7 @@ impl RouteTable {
             return Err(RouteError::Identity);
         }
         let writer = self.writer.lock();
-        if writer.closed {
+        if writer.closed || writer.starting {
             return Err(RouteError::Closed);
         }
         let table = self.table.read();

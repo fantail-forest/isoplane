@@ -26,7 +26,7 @@ nat64_prefix = "64:ff9b::/96""#,
     );
     assert_eq!(
         policy.destinations,
-        isoplane_prepare::InitializationDestinations::Public {
+        isoplane_sandbox::wasm_sandbox::image::application::NetworkAuthority::Public {
             baseline: config.egress.clone(),
             exceptions: vec![endpoint]
         },
@@ -112,57 +112,4 @@ fn configured_engine_resource_limits_reach_the_execution_engine() {
         16 << 20,
         "node compiler stack must reach the engine"
     );
-}
-
-impl super::NodeCells {
-    /// Prepares raw `wasm` through this node's deployer and installs the
-    /// publication as a restored selection is installed.
-    pub(crate) async fn install_prepared(
-        &self,
-        config: &crate::config::NodeConfig,
-        version: &str,
-        manifest: &isoplane_contracts::config::AppManifest,
-        wasm: &[u8],
-    ) -> anyhow::Result<isoplane_contracts::identity::Revision> {
-        let artifacts = super::NodeStoragePaths::under(&config.data_dir).artifacts;
-        // SAFETY: the node owns this cache and writes it only through the compiler's atomic path.
-        let cache = unsafe {
-            isoplane_runtime_build::compilation_cache::CompilationCache::from_trusted_directory(
-                artifacts,
-            )
-        }?;
-        let provider = isoplane_prepare::LocalPreparation::with_cache(std::sync::Arc::new(cache))?;
-        let cancellation = tokio_util::sync::CancellationToken::new();
-        let context = crate::deploy::PreparationContext {
-            network: super::initialization_network(config, manifest, Vec::new()),
-            settings: isoplane_providers::application_secret_source::SettingsSnapshot::freeze(
-                &config.owner,
-                isoplane_contracts::identity::Revision::new(&manifest.name, version),
-                Default::default(),
-                vec![],
-            )?,
-            application_files: Default::default(),
-            engine: &self.engine,
-            provider: &provider,
-            runtime: isoplane_contracts::identity::RuntimeVersion::RawWasm,
-            occupancy_ms: isoplane_prepare::preinit::DEFAULT_INITIALIZATION_OCCUPANCY_MS,
-            wall_ms: isoplane_prepare::preinit::DEFAULT_INITIALIZATION_WALL_MS,
-            log_bytes: isoplane_prepare::preinit::DEFAULT_INITIALIZATION_LOG_BYTES,
-            cancellation: &cancellation,
-        };
-        let prepared = self
-            .deployer
-            .prepare_application(
-                manifest,
-                wasm,
-                &isoplane_providers::application_metadata_source::PreparationScope {
-                    version: isoplane_contracts::identity::DeploymentId(version.to_owned()),
-                    tenant: config.owner.clone(),
-                },
-                &context,
-            )
-            .await?;
-        self.install_application(&config.owner, prepared.into_application().0)
-            .await
-    }
 }

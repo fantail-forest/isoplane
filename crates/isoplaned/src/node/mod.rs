@@ -1,26 +1,15 @@
-mod activation;
-pub mod deploy;
-
 use crate::admin::NodeAdmin;
 use crate::config::NodeConfig;
 
+use crate::control_channel::{ControlChannel, OperatorSocket, Server};
 use isoplane_ingress::{HTTPServer, IngressMetrics};
 use isoplane_local::catalog::RoutePublication;
 use std::sync::Arc;
 
-/// One measured preparation stage.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct DeployStage {
-    /// Stage name.
-    pub name: String,
-    /// Observed elapsed milliseconds.
-    pub ms: f64,
-}
-
 /// The shared local host; applications are installed before its listener accepts traffic.
 pub struct Node {
     /// Validated operator configuration.
-    pub cfg: NodeConfig,
+    pub cfg: Arc<NodeConfig>,
     /// Exact Host routing published after installation succeeds.
     pub routes: Arc<RoutePublication>,
     /// Shared HTTP ingress and transport lifecycle.
@@ -34,9 +23,10 @@ pub struct Node {
     /// The sandbox execution pool.
     pub execution: Arc<crate::execution::NodeCells>,
     ingress: crate::config::IngressCapacity,
-    startup: parking_lot::Mutex<Option<std::fs::File>>,
+    channel: ControlChannel<Server>,
     control: parking_lot::Mutex<Option<std::os::unix::net::UnixListener>>,
-    _daemon: std::fs::File,
+    _socket: OperatorSocket,
+    startup: parking_lot::Mutex<Option<isoplane_local::catalog::StartupGuard>>,
 }
 
 impl Node {
@@ -56,21 +46,30 @@ impl Node {
             rustix::process::getrlimit(rustix::process::Resource::Nofile).current,
         )?;
         let store = isoplane_local::catalog::DeploymentRecords::open(&cfg.data_dir)?;
-        let startup = store.deployment()?;
-        let daemon = store.daemon()?;
-        let control = activation::listen(&cfg.data_dir)?;
-        let trust = cfg.trust_bundle()?;
-        let cells = crate::execution::NodeCells::build_with_destinations(
-            &cfg,
-            &crate::execution::NodeStoragePaths::under(&cfg.data_dir),
-            destinations,
-            &trust,
-        )?;
         let routes = Arc::new(RoutePublication::installed(
-            cells.records.clone(),
+            store.clone(),
             &cfg.owner,
             cfg.max_applications,
         ));
+        let startup = routes.begin_startup()?;
+        let daemon = store.daemon()?;
+        let (socket, control) = OperatorSocket::bind(&cfg.data_dir, daemon)?;
+        let trust = cfg.trust_bundle()?;
+        let cells = crate::execution::NodeCells::build_with_destinations(
+            &cfg,
+            store.clone(),
+            destinations,
+            &trust,
+        )?;
+        let cfg = Arc::new(cfg);
+        let channel = ControlChannel::server(
+            cfg.clone(),
+            store,
+            cfg.inventory()?,
+            cells.images.clone(),
+            cells.execution.clone(),
+            routes.clone(),
+        );
         let metrics = Arc::new(IngressMetrics::new());
         let proxy = HTTPServer::new(
             routes.catalog(),
@@ -97,7 +96,8 @@ impl Node {
             execution: cells,
             startup: parking_lot::Mutex::new(Some(startup)),
             control: parking_lot::Mutex::new(Some(control)),
-            _daemon: daemon,
+            _socket: socket,
+            channel,
         });
         if let Some(cell) = node.execution.cells().first() {
             node.pressure.start(
@@ -109,54 +109,21 @@ impl Node {
         Ok(node)
     }
 
+    #[cfg(any(test, feature = "test-util"))]
+    pub(crate) fn release_startup_for_fixture(&self) {
+        drop(self.startup.lock().take());
+    }
+
     /// Restores every selected application and pins its recovery files before publishing routes.
     pub async fn restore_installed(&self) -> anyhow::Result<()> {
-        let store = &self.execution.records;
-        let _startup = self
+        let mut guard = self
             .startup
             .lock()
             .take()
             .ok_or_else(|| anyhow::anyhow!("startup selection has already been consumed"))?;
-        let apps: Vec<_> = self
-            .cfg
-            .apps
-            .iter()
-            .map(|app| app.manifest.name.as_str())
-            .collect();
-        use isoplane_providers::application_metadata_source::ApplicationMetadataSource;
-        let inventory = isoplane_local::catalog::LocalApplicationCatalog::startup(
-            store,
-            &self.cfg.owner,
-            &apps,
-        );
-        let installed = inventory.selected().await.map_err(|reason| {
-            inventory
-                .failure()
-                .map_or_else(|| anyhow::Error::new(reason), anyhow::Error::new)
-        })?;
-        let mut routes = Vec::new();
-        for (app, selected) in self.cfg.apps.iter().zip(installed) {
-            anyhow::ensure!(
-                app.manifest == selected.policy,
-                "application `{}` policy changed; redeploy its bundle before restart",
-                app.manifest.name
-            );
-            let intent = isoplane_local::catalog::PublicationIntent {
-                owner: self.cfg.owner.clone(),
-                hosts: app.hosts.clone(),
-                receipt: selected.backing.receipt.clone(),
-            };
-            let registration = self
-                .execution
-                .restore_for_activation(selected.backing)
-                .await?;
-            routes.push((intent, registration));
-        }
-        self.routes.startup(routes)?;
-        store.retain_configured(&self.cfg.owner, &apps)?;
-        if let Err(error) = store.collect() {
-            tracing::warn!(%error, "retired application cleanup failed");
-        }
+        let result = self.channel.reconcile(&mut guard).await;
+        *self.startup.lock() = Some(guard);
+        result?;
         Ok(())
     }
 
@@ -176,7 +143,12 @@ impl Node {
                 self.ingress.listener,
                 self.cfg.proxy.body_idle_secs
             ),
-            self.clone().serve_activations(control)
+            async {
+                self.channel
+                    .listen(control, &self.background)
+                    .await
+                    .map_err(anyhow::Error::from)
+            }
         )?;
         Ok(())
     }

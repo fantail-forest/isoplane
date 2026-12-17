@@ -156,11 +156,7 @@ impl ApplicationBase {
     }
 
     pub fn baseline_hash(&self) -> Option<[u8; 32]> {
-        match self {
-            Self::Shared(image) => Some(image.template().hash.0),
-            #[cfg(feature = "rust-guests")]
-            Self::Whole { .. } => None,
-        }
+        self.baseline().map(|image| image.hash.0)
     }
 
     pub fn compiled(&self) -> bool {
@@ -188,13 +184,10 @@ impl ApplicationPlan {
         record_version: u64,
     ) -> Result<PublicationCondition, CaptureError> {
         let identity = self.bundle.identity(settings.configuration())?;
-        let mut hash = blake3::Hasher::new();
-        hash.update(&identity.input_hash);
-        hash.update(&self.bundle.files.content_digest());
         Ok(PublicationCondition {
             revision: settings.revision().clone(),
             runtime: self.bundle.runtime.policy.runtime.clone(),
-            bundle: *hash.finalize().as_bytes(),
+            bundle: bundle_digest(&identity, &self.bundle.files),
             baseline: self.base.baseline_hash(),
             initialization: identity.initialization_hash,
             settings: settings.epoch(),
@@ -299,5 +292,47 @@ impl ApplicationCapture {
     /// Transfer both products to the verified image provider.
     pub fn into_parts(self) -> (CaptureOutput, TemplateImage) {
         (self.product, self.template)
+    }
+}
+
+fn bundle_digest(identity: &PreparedIdentity, files: &GuestFileSystem) -> [u8; 32] {
+    let mut hash = blake3::Hasher::new();
+    hash.update(&identity.input_hash);
+    hash.update(&files.content_digest());
+    *hash.finalize().as_bytes()
+}
+
+impl TemplateImage {
+    /// The manifest identity exists only after the sandbox verifies a
+    /// prepared product. A compiled module alone has no such identity.
+    pub fn prepared_identity(&self) -> Option<PreparedIdentity> {
+        self.inner.prepared_for
+    }
+
+    /// Compare the verified manifest and the restored file tree with the
+    /// frozen descriptor. Only the provider can verify its settings grant.
+    pub fn matches_application(
+        &self,
+        condition: &PublicationCondition,
+        base: Option<&TemplateImage>,
+    ) -> bool {
+        let Some(identity) = self.inner.prepared_for else {
+            return false;
+        };
+        !self.has_initialize()
+            && base.map(|image| image.hash.0) == condition.baseline
+            && condition.runtime.digest().ok() == Some(identity.runtime_profile)
+            && condition.initialization == identity.initialization_hash
+            && condition.bundle == bundle_digest(&identity, &self.inner.application_files)
+    }
+}
+
+impl ApplicationBase {
+    pub fn baseline(&self) -> Option<&TemplateImage> {
+        match self {
+            Self::Shared(runtime) => Some(runtime.template()),
+            #[cfg(feature = "rust-guests")]
+            Self::Whole { .. } => None,
+        }
     }
 }

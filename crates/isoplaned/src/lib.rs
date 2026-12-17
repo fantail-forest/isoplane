@@ -7,7 +7,8 @@ const _: () = assert!(
 pub mod admin;
 pub mod cli;
 pub mod config;
-pub mod deploy;
+mod control_channel;
+pub mod deployment;
 pub mod execution;
 pub mod http;
 pub mod memory_pressure;
@@ -15,11 +16,10 @@ pub mod metrics;
 pub mod node;
 pub mod observation;
 pub mod package;
-pub mod preparation;
 pub use isoplane_local::trust;
 
 pub use config::{ConfigError, NodeConfig};
-pub use node::{DeployStage, Node};
+pub use node::Node;
 
 /// Process-wide execution grants and release.
 pub mod capacity;

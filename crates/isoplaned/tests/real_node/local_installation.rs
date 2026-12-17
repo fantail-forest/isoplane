@@ -62,11 +62,14 @@ fn config(directory: &std::path::Path) -> NodeConfig {
         serde_json::to_vec(&serde_json::json!({"sdkVersions":[version]})).unwrap(),
     )
     .unwrap();
-    config.preparation = Some(isoplaned::preparation::PreparationConfig {
+    config.preparation = Some(isoplaned::config::PreparationConfig {
         runtimes: Some(runtimes),
-        initialization_occupancy_ms: isoplane_prepare::preinit::DEFAULT_INITIALIZATION_OCCUPANCY_MS,
-        initialization_wall_ms: isoplane_prepare::preinit::DEFAULT_INITIALIZATION_WALL_MS,
-        initialization_log_bytes: isoplane_prepare::preinit::DEFAULT_INITIALIZATION_LOG_BYTES,
+        initialization_occupancy_ms: isoplane_contracts::capacity::InitializationLimits::default()
+            .occupancy_ms,
+        initialization_wall_ms: isoplane_contracts::capacity::InitializationLimits::default()
+            .wall_ms,
+        initialization_log_bytes: isoplane_contracts::capacity::InitializationLimits::default()
+            .log_bytes,
     });
     let mut ledger = config.apps[0].clone();
     ledger.manifest.name = "ledger".into();
@@ -204,11 +207,13 @@ async fn a_live_replacement_survives_restart_and_failed_preparation_preserves_li
         });
     let cancellation = tokio_util::sync::CancellationToken::new();
     for (app, package) in [("quotes", "alpha"), ("ledger", "beta")] {
-        let result = isoplaned::node::deploy::deploy(
-            config.clone(),
-            app,
-            &isoplane_fixtures::mono_package(package),
-            &cancellation,
+        let result = isoplaned::deployment::DeploymentProducer::deploy(
+            isoplaned::deployment::DeployRequest {
+                configuration: &config,
+                application: app,
+                bundle: &isoplane_fixtures::mono_package(package),
+                stop: &cancellation,
+            },
         )
         .await
         .unwrap();
@@ -258,11 +263,16 @@ async fn a_live_replacement_survives_restart_and_failed_preparation_preserves_li
     let before = selection_bytes(&config, "quotes");
     let invalid = directory.path().join("invalid.tar");
     std::fs::write(&invalid, b"invalid bundle").unwrap();
-    assert!(
-        isoplaned::node::deploy::deploy(config.clone(), "quotes", &invalid, &cancellation)
-            .await
-            .is_err()
-    );
+    assert!(isoplaned::deployment::DeploymentProducer::deploy(
+        isoplaned::deployment::DeployRequest {
+            configuration: &config,
+            application: "quotes",
+            bundle: &invalid,
+            stop: &cancellation
+        }
+    )
+    .await
+    .is_err());
     assert_eq!(selection_bytes(&config, "quotes"), before);
     assert_eq!(
         common::get(running.address, "quotes.isoplane.dev", "/still")
@@ -272,12 +282,12 @@ async fn a_live_replacement_survives_restart_and_failed_preparation_preserves_li
     );
 
     assert!(
-        isoplaned::node::deploy::deploy(
-            config.clone(),
-            "quotes",
-            &isoplane_fixtures::mono_package("beta"),
-            &cancellation
-        )
+        isoplaned::deployment::DeploymentProducer::deploy(isoplaned::deployment::DeployRequest {
+            configuration: &config,
+            application: "quotes",
+            bundle: &isoplane_fixtures::mono_package("beta"),
+            stop: &cancellation
+        })
         .await
         .is_err(),
         "new preparation requires its selected private source"
@@ -293,15 +303,15 @@ async fn a_live_replacement_survives_restart_and_failed_preparation_preserves_li
     let mut oversized = config.clone();
     oversized.apps[0].manifest.bindings.fetch_allowlist =
         Some(vec!["large.example:443".into(); 64 * 1024]);
-    let error = isoplaned::node::deploy::deploy(
-        oversized,
-        "quotes",
-        &isoplane_fixtures::mono_package("beta"),
-        &cancellation,
-    )
-    .await
-    .err()
-    .expect("an oversized selection must not replace the active version");
+    let error =
+        isoplaned::deployment::DeploymentProducer::deploy(isoplaned::deployment::DeployRequest {
+            configuration: &oversized,
+            application: "quotes",
+            bundle: &isoplane_fixtures::mono_package("beta"),
+            stop: &cancellation,
+        })
+        .await
+        .expect_err("an oversized selection must not replace the active version");
     assert!(
         format!("{error:#}").contains("installed application record exceeds one MiB"),
         "{error:#}"
@@ -318,12 +328,12 @@ async fn a_live_replacement_survives_restart_and_failed_preparation_preserves_li
     conflicting.apps.retain(|app| app.manifest.name == "quotes");
     conflicting.apps[0].hosts = vec!["ledger.example".into()];
     assert!(
-        isoplaned::node::deploy::deploy(
-            conflicting,
-            "quotes",
-            &isoplane_fixtures::mono_package("beta"),
-            &cancellation,
-        )
+        isoplaned::deployment::DeploymentProducer::deploy(isoplaned::deployment::DeployRequest {
+            configuration: &conflicting,
+            application: "quotes",
+            bundle: &isoplane_fixtures::mono_package("beta"),
+            stop: &cancellation
+        })
         .await
         .is_err(),
         "an app cannot claim a live sibling's host"
@@ -336,14 +346,15 @@ async fn a_live_replacement_survives_restart_and_failed_preparation_preserves_li
         "alpha:/original"
     );
 
-    let result = isoplaned::node::deploy::deploy(
-        config.clone(),
-        "quotes",
-        &isoplane_fixtures::mono_package("beta"),
-        &cancellation,
-    )
-    .await
-    .unwrap();
+    let result =
+        isoplaned::deployment::DeploymentProducer::deploy(isoplaned::deployment::DeployRequest {
+            configuration: &config,
+            application: "quotes",
+            bundle: &isoplane_fixtures::mono_package("beta"),
+            stop: &cancellation,
+        })
+        .await
+        .unwrap();
     assert!(!result.restart_required);
     assert_eq!(selection_bytes(&config, "ledger"), ledger);
     let live = common::get(running.address, "quotes.isoplane.dev", "/live").await;
@@ -398,7 +409,24 @@ async fn deploy_bundle(config: &NodeConfig, app: &str, bundle: &std::path::Path)
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    serde_json::from_slice(&output.stdout).unwrap()
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["app"], app);
+    let initialization = &value["initialization"];
+    assert!(initialization["preparation_occupancy_ns"].is_u64());
+    assert!(initialization["compiled"].is_boolean());
+    assert!(initialization["pal_calls"].is_array());
+    assert_eq!(initialization["logs"], serde_json::json!([]));
+    assert_eq!(value["reused"], false);
+    let stages = value["stages"].as_array().unwrap();
+    assert_eq!(stages.len(), 3);
+    for (stage, expected) in stages
+        .iter()
+        .zip(["preinit", "prepared_encoding", "publish"])
+    {
+        assert_eq!(stage["name"], expected);
+        assert!(stage["ms"].as_f64().is_some_and(|ms| ms >= 0.0));
+    }
+    serde_json::from_value(value).unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

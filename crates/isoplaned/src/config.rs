@@ -78,7 +78,7 @@ pub struct NodeConfig {
     /// Installed runtime location and bounded local initialization policy.
     /// Required, including `runtimes`, when applications are configured.
     #[serde(default)]
-    pub preparation: Option<crate::preparation::PreparationConfig>,
+    pub preparation: Option<PreparationConfig>,
 }
 
 fn default_max_applications() -> usize {
@@ -499,5 +499,71 @@ recover_above_percent=17
         assert_eq!(restored.host.reclamation.reclaim_below_percent, 8);
         assert_eq!(restored.host.reclamation.recover_above_percent, 17);
         assert!(NodeConfig::from_toml("owner='a'\n[host]\nmisspelled=4").is_err());
+    }
+}
+
+/// Trusted local preparation policy; initialization still runs inside the sandbox.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreparationConfig {
+    /// Initialization occupancy budget.
+    #[serde(default = "default_occupancy_ms")]
+    pub initialization_occupancy_ms: u32,
+    /// Total initialization wall deadline, including waits.
+    #[serde(default = "default_wall_ms")]
+    pub initialization_wall_ms: u32,
+    /// Maximum retained successful initialization log bytes.
+    #[serde(default = "default_log_bytes")]
+    pub initialization_log_bytes: usize,
+    /// The shared runtimes installed with this node, one directory per SDK
+    /// release beside the `inventory.json` listing them. Application packages
+    /// are prepared and restored only with this inventory. Required when the
+    /// host configures any applications; static validation does not read its files.
+    #[serde(default)]
+    pub runtimes: Option<std::path::PathBuf>,
+}
+
+impl PreparationConfig {
+    /// Refuse invalid static limits and unsupported profile declarations before starting services.
+    pub fn validate(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.initialization_occupancy_ms > 0
+                && self.initialization_wall_ms > 0
+                && self.initialization_log_bytes > 0,
+            "preparation initialization limits must be positive"
+        );
+        Ok(())
+    }
+}
+
+fn default_occupancy_ms() -> u32 {
+    isoplane_contracts::capacity::InitializationLimits::default().occupancy_ms
+}
+fn default_wall_ms() -> u32 {
+    isoplane_contracts::capacity::InitializationLimits::default().wall_ms
+}
+fn default_log_bytes() -> usize {
+    isoplane_contracts::capacity::InitializationLimits::default().log_bytes
+}
+
+impl PreparationConfig {
+    pub(crate) fn limits(&self) -> isoplane_contracts::capacity::InitializationLimits {
+        isoplane_contracts::capacity::InitializationLimits {
+            occupancy_ms: self.initialization_occupancy_ms,
+            wall_ms: self.initialization_wall_ms,
+            log_bytes: self.initialization_log_bytes,
+        }
+    }
+}
+
+impl NodeConfig {
+    pub(crate) fn inventory(
+        &self,
+    ) -> anyhow::Result<Option<crate::package::ApplicationPackageReader>> {
+        self.preparation
+            .as_ref()
+            .and_then(|policy| policy.runtimes.as_deref())
+            .map(crate::package::ApplicationPackageReader::load)
+            .transpose()
     }
 }

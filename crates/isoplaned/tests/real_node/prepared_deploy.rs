@@ -1,47 +1,34 @@
+use super::{get, guest_with_functions, manifest, serve, Node, ResponseHead};
+use crate::common::{bare_config as config, preparation::Guest};
+use isoplane_contracts::capacity::{
+    CapacityError, CapacityLease, CapacityRequest, ExecutionCapacity, ReservationPolicy,
+};
+use isoplane_local::{artifacts::BundleError, catalog::InstallationError};
+use isoplane_providers::application_secret_source::SettingsSnapshot;
+use isoplaned::deployment::{DeployError, InitializationFailure};
+use std::sync::Arc;
+
 struct Refusal;
 #[async_trait::async_trait]
-impl isoplane_prepare::Preparation for Refusal {
-    async fn prepare(
+impl ExecutionCapacity for Refusal {
+    async fn reserve(
         &self,
-        _request: &isoplane_prepare::BuildRequest,
-        _cancellation: &tokio_util::sync::CancellationToken,
-    ) -> Result<
-        isoplane_sandbox::wasm_sandbox::image::capture::CaptureOutput,
-        isoplane_prepare::PrepareError,
-    > {
-        Err(isoplane_prepare::PrepareError::Cancelled)
-    }
-
-    async fn prepare_runtime_baseline(
-        &self,
-        _request: &isoplane_sandbox::wasm_sandbox::image::runtime::BaselineRequest,
-        _cancellation: &tokio_util::sync::CancellationToken,
-    ) -> Result<
-        isoplane_sandbox::wasm_sandbox::image::capture::CaptureOutput,
-        isoplane_prepare::PrepareError,
-    > {
-        Err(isoplane_prepare::PrepareError::Cancelled)
-    }
-
-    async fn prepare_over(
-        &self,
-        _baseline: &isoplane_sandbox::wasm_sandbox::image::runtime::PublishedBaseline,
-        _request: &isoplane_prepare::BuildRequest,
-        _cancellation: &tokio_util::sync::CancellationToken,
-    ) -> Result<
-        isoplane_sandbox::wasm_sandbox::image::capture::CaptureOutput,
-        isoplane_prepare::PrepareError,
-    > {
-        Err(isoplane_prepare::PrepareError::Cancelled)
+        _: CapacityRequest,
+        _: ReservationPolicy,
+    ) -> Result<CapacityLease, CapacityError> {
+        Err(CapacityError::Stopped)
     }
 }
 
-use super::{get, guest_with_functions, manifest, serve, Node, ResponseHead};
-use crate::common::bare_config as config;
-use isoplane_contracts::identity::DeploymentId;
-use isoplane_contracts::identity::RuntimeVersion;
-use isoplane_providers::application_metadata_source::PreparationScope;
-use isoplaned::deploy::PreparationContext;
+fn snapshot() -> SettingsSnapshot {
+    SettingsSnapshot::freeze(
+        "acme",
+        isoplane_contracts::identity::Revision::new("quotes", "v1"),
+        Default::default(),
+        vec![],
+    )
+    .unwrap()
+}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn prepared_deployment_serves_initialized_state_without_repeating_initialization() {
@@ -94,65 +81,35 @@ async fn prepared_deployment_serves_initialized_state_without_repeating_initiali
             first.len()
         ),
     );
-    let provider = crate::common::preparation::provider(&node.cfg);
-    let engine = node.execution.engine();
-    let cancellation = tokio_util::sync::CancellationToken::new();
-    let context = PreparationContext {
-        network: crate::common::preparation::network("acme", &manifest("quotes")),
-        settings: snapshot,
-        application_files: isoplane_sandbox::wasm_sandbox::GuestFileSystem::default(),
-        engine,
-        provider: &provider,
-        runtime: RuntimeVersion::RawWasm,
-        occupancy_ms: 1000,
-        wall_ms: 5000,
-        log_bytes: 1024,
-        cancellation: &cancellation,
-    };
     std::fs::write(settings_file.path(), br#"{"key":"private-second"}"#)
         .expect("source changes before registration");
-    let deployed = cells
-        .deployer
-        .prepare_application(
+    let (installed, report) = node
+        .prepare_fixture(
             &manifest("quotes"),
-            &wasm,
-            &PreparationScope {
-                version: DeploymentId("v1".into()),
-                tenant: "acme".into(),
-            },
-            &context,
+            Guest::from(&wasm).package(),
+            snapshot.clone(),
+            None,
         )
         .await
-        .expect("prepared deployment through actual cell registration");
-    assert!(deployed
-        .stages
-        .iter()
-        .any(|stage| stage.name == "prepared_encoding"));
-    let (installed, _, _) = deployed.into_application();
-    let receipt = installed.receipt.clone();
+        .expect("prepare with the first snapshot");
+    assert!(report.stages.prepared_encoding_ms.is_some());
+    let receipt = installed.receipt().clone();
     cells
         .install_application("acme", installed)
         .await
         .expect("actual registration");
     crate::common::preparation::route(&node, "quotes", &receipt.version);
-    let duplicate = cells
-        .deployer
-        .prepare_application(
+    let (duplicate, _) = node
+        .prepare_fixture(
             &manifest("quotes"),
-            &wasm,
-            &PreparationScope {
-                version: DeploymentId("v1".into()),
-                tenant: "acme".into(),
-            },
-            &context,
+            Guest::from(&wasm).package(),
+            snapshot,
+            None,
         )
         .await
         .expect("duplicate candidate");
     assert!(
-        cells
-            .install_application("acme", duplicate.into_application().0)
-            .await
-            .is_err(),
+        cells.install_application("acme", duplicate).await.is_err(),
         "existing captured state refuses replacement under the same deployment identity"
     );
     let rig = serve(node, directory).await;
@@ -174,59 +131,36 @@ async fn prepared_deployment_serves_initialized_state_without_repeating_initiali
 async fn a_preparation_refusal_reaches_the_caller_without_publishing_artifacts() {
     let directory = crate::common::private_directory().expect("owned node files");
     let node = Node::build(config(directory.path())).expect("real node");
-    let cells = node.execution.clone();
-    let cancellation = tokio_util::sync::CancellationToken::new();
-    let engine = node.execution.engine();
-    let context = PreparationContext {
-        network: crate::common::preparation::network("acme", &manifest("quotes")),
-        settings: isoplane_providers::application_secret_source::SettingsSnapshot::freeze(
-            "acme",
-            isoplane_contracts::identity::Revision::new("quotes", "v1"),
-            Default::default(),
-            vec![],
-        )
-        .unwrap(),
-        application_files: isoplane_sandbox::wasm_sandbox::GuestFileSystem::default(),
-        engine,
-        provider: &Refusal,
-        runtime: RuntimeVersion::RawWasm,
-        occupancy_ms: 1000,
-        wall_ms: 5000,
-        log_bytes: 1024,
-        cancellation: &cancellation,
-    };
     let wasm = super::guest(&ResponseHead {
         status: 200,
         headers: vec![],
         body: b"must not deploy".to_vec(),
         streaming: false,
     });
-    let error = cells
-        .deployer
-        .prepare_application(
+    let failure = node
+        .prepare_fixture(
             &manifest("quotes"),
-            &wasm,
-            &PreparationScope {
-                version: DeploymentId("v1".into()),
-                tenant: "acme".into(),
-            },
-            &context,
+            Guest::from(wasm).package(),
+            snapshot(),
+            Some(Arc::new(Refusal)),
         )
         .await
         .err()
         .expect("required preparation refusal must terminate deployment");
-    assert!(
-        matches!(
-            error.downcast_ref::<isoplane_prepare::PrepareError>(),
-            Some(isoplane_prepare::PrepareError::Cancelled)
-        ),
-        "the selected provider's typed refusal must reach the deployment caller"
-    );
+    assert!(matches!(failure,DeployError::Preparation{initialization:InitializationFailure::Capacity(CapacityError::Stopped),..}),
+        "the selected capacity provider's typed refusal must reach the deployment caller: {failure}");
+    let registry = directory.path().join("registry");
+    for item in std::fs::read_dir(registry).unwrap() {
+        assert_eq!(
+            item.unwrap().file_name(),
+            "store.lock",
+            "refused preparation must not publish artifacts"
+        );
+    }
     isoplane_test_support::assert_empty_directory(
-        &directory.path().join("registry"),
-        "refused preparation must not publish artifacts",
+        &directory.path().join("selected"),
+        "refused preparation must not select a deployment",
     );
-    drop(cells);
     tokio::task::spawn_blocking(move || drop(node))
         .await
         .expect("node shutdown");
@@ -235,52 +169,77 @@ async fn a_preparation_refusal_reaches_the_caller_without_publishing_artifacts()
 #[tokio::test]
 async fn source_admission_rejects_invalid_input_before_calling_preparation() {
     let directory = crate::common::private_directory().expect("owned registry");
-    let deployer = isoplaned::deploy::Deployer::open(directory.path()).expect("registry");
-    let engine = isoplane_sandbox::wasm_sandbox::WasmSandbox::new(
-        isoplane_sandbox::wasm_sandbox::SandboxProfile {
-            max_instances: 4,
-            max_memory_bytes: 4 << 20,
-            ..Default::default()
-        },
-    )
-    .expect("engine");
-    let cancellation = tokio_util::sync::CancellationToken::new();
-    let context = PreparationContext {
-        network: crate::common::preparation::network("acme", &manifest("quotes")),
-        settings: isoplane_providers::application_secret_source::SettingsSnapshot::freeze(
-            "acme",
-            isoplane_contracts::identity::Revision::new("quotes", "v1"),
-            Default::default(),
-            vec![],
-        )
-        .unwrap(),
-        application_files: isoplane_sandbox::wasm_sandbox::GuestFileSystem::default(),
-        engine: &engine,
-        provider: &Refusal,
-        runtime: RuntimeVersion::RawWasm,
-        occupancy_ms: 1000,
-        wall_ms: 5000,
-        log_bytes: 1024,
-        cancellation: &cancellation,
-    };
-    let error = deployer
-        .prepare_application(
+    let node = Node::build(config(directory.path())).expect("real node");
+    let failure = node
+        .prepare_fixture(
             &manifest("quotes"),
-            b"not wasm",
-            &PreparationScope {
-                version: DeploymentId("v1".into()),
-                tenant: "acme".into(),
-            },
-            &context,
+            Guest::from(b"not wasm".as_slice()).package(),
+            snapshot(),
+            Some(Arc::new(Refusal)),
         )
         .await
         .err()
         .expect("invalid source must fail admission");
     assert!(
         matches!(
-            error.downcast_ref::<isoplane_sandbox::wasm_sandbox::admission::AdmissionError>(),
-            Some(isoplane_sandbox::wasm_sandbox::admission::AdmissionError::Rejected(_))
+            failure,
+            DeployError::Stage(InstallationError::Package(BundleError::Admission(
+                isoplane_sandbox::wasm_sandbox::admission::AdmissionError::Rejected(_)
+            )))
         ),
-        "source rejection must happen before the provider can return its cancellation error"
+        "source rejection must happen before the provider can refuse preparation: {failure}"
     );
+    tokio::task::spawn_blocking(move || drop(node))
+        .await
+        .expect("node shutdown");
+}
+
+#[tokio::test]
+async fn forbidden_initialization_preserves_the_import_and_completion_without_guest_output() {
+    let dir = crate::common::private_directory().unwrap();
+    let node = Node::build(config(dir.path())).unwrap();
+    let wasm = guest_with_functions(
+        &ResponseHead {
+            status: 200,
+            headers: vec![],
+            body: vec![],
+            streaming: false,
+        },
+        r#"(import "isoplane" "log_emit" (func $log (param i32 i32 i32)))
+            (import "isoplane" "future_cancel" (func $cancel (param i64)))
+            (data (i32.const 2048) "private-text")
+            (func (export "isoplane_initialize") (result i64)
+                (call $log (i32.const 1) (i32.const 2048) (i32.const 12))
+                (call $cancel (i64.const 1)) i64.const 0)"#,
+        "",
+    );
+    let error = node
+        .prepare_fixture(
+            &manifest("quotes"),
+            Guest::from(wasm).package(),
+            snapshot(),
+            None,
+        )
+        .await
+        .err()
+        .expect("forbidden import must fail");
+    assert!(!format!("{error:?} {error:#}").contains("private-text"));
+    let DeployError::Preparation {
+        failure,
+        initialization,
+    } = error
+    else {
+        panic!("wrong failure: {error}")
+    };
+    assert_eq!(
+        failure.phase,
+        isoplane_contracts::lifecycle::PreparationPhase::Preinit
+    );
+    assert!(failure.stages.preinit_ms.is_none() && failure.stages.publish_ms.is_none());
+    assert!(matches!(initialization,InitializationFailure::Forbidden{
+        import,completion:isoplane_sandbox::wasm_sandbox::Completion::Trapped
+    } if import=="future_cancel"));
+    tokio::task::spawn_blocking(move || drop(node))
+        .await
+        .unwrap();
 }

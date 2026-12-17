@@ -66,8 +66,15 @@ async fn run() -> anyhow::Result<()> {
                 }
                 cancelled.cancel();
             });
-            let result =
-                isoplaned::node::deploy::deploy(cfg, &args.app, &args.bundle, &cancellation).await;
+            let result = isoplaned::deployment::DeploymentProducer::deploy(
+                isoplaned::deployment::DeployRequest {
+                    configuration: &cfg,
+                    application: &args.app,
+                    bundle: &args.bundle,
+                    stop: &cancellation,
+                },
+            )
+            .await;
             signal.abort();
             let deployed = result?;
             println!("{}", serde_json::to_string(&deployed)?);

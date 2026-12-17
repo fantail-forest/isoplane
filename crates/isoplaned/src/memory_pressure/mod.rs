@@ -187,8 +187,24 @@ mod tests {
                 (if (i32.ne (i32.load (i32.const 8192)) (i32.const 123456)) (then unreachable))
                 (i64.shl (i64.extend_i32_u (call $response (i32.const 1024) (i32.const {}) (call $dispatch_id (local.get 1)))) (i64.const 32))))"#, response.len()))
             .expect("assemble the returned-stack continuation fixture");
+        let package = isoplane_local::catalog::AdmittedPackage {
+            runtime: isoplane_contracts::identity::RuntimeVersion::RawWasm,
+            module: isoplane_sandbox::wasm_sandbox::api::ModuleInput::new(&wasm),
+            files: Default::default(),
+        };
+        let settings = isoplane_providers::application_secret_source::SettingsSnapshot::freeze(
+            &node.cfg.owner,
+            isoplane_contracts::identity::Revision::new(&app, &version),
+            Default::default(),
+            vec![],
+        )
+        .unwrap();
+        let (installed, _) = node
+            .prepare_fixture(&manifest, package, settings, None)
+            .await
+            .unwrap();
         cells
-            .install_prepared(&node.cfg, &version, &manifest, &wasm)
+            .install_application(&node.cfg.owner, installed)
             .await
             .expect("register the real guest for memory reclamation");
         node.routes

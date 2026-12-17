@@ -1,5 +1,6 @@
 use isoplane_contracts::config::AppManifest;
-use isoplane_contracts::identity::Revision;
+use isoplane_contracts::identity::{Revision, SettingsIdentity};
+use isoplane_contracts::lifecycle::PublicationCondition;
 use isoplane_contracts::lifecycle::{SettingsDigest, TemplateReference, TemplateScope};
 
 /// An opaque directory name beneath this node's prepared-artifact registry.
@@ -32,6 +33,7 @@ impl From<ArtifactLocator> for String {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DeploymentReceipt {
+    pub(crate) inputs: StoredInputs,
     /// Immutable deployment version.
     pub version: String,
     /// Node-local artifact identity; never an arbitrary filesystem path.
@@ -53,7 +55,86 @@ impl ArtifactLocator {
     }
 }
 
+/// The protected envelope authenticates these hashes and their exact
+/// locator. In particular the base digest cannot be inferred from a path.
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct StoredInputs {
+    bundle: [u8; 32],
+    initialization: [u8; 32],
+    epoch: [u8; 32],
+    record_version: u64,
+    pub(super) baseline: Option<StoredBase>,
+}
+
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, Hash)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct StoredBase {
+    pub key: [u8; 32],
+    pub digest: [u8; 32],
+    pub image: [u8; 32],
+}
+
+impl StoredBase {
+    pub fn name(&self) -> String {
+        format!("baseline-{}", hex::encode(self.key))
+    }
+}
+
+impl std::fmt::Debug for StoredInputs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("StoredInputs(..)")
+    }
+}
+
+impl StoredInputs {
+    pub(super) fn bind(
+        expected: &PublicationCondition,
+        baseline: Option<StoredBase>,
+    ) -> Result<Self, ReceiptError> {
+        if expected.baseline != baseline.as_ref().map(|base| base.image)
+            || expected.runtime.shared_runtime_sdk_version().is_some() != baseline.is_some()
+        {
+            return Err(ReceiptError);
+        }
+        Ok(Self {
+            bundle: expected.bundle,
+            initialization: expected.initialization,
+            epoch: expected.settings.0,
+            record_version: expected.record_version,
+            baseline,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture(epoch: SettingsIdentity) -> Self {
+        Self {
+            bundle: [0; 32],
+            initialization: [1; 32],
+            epoch: epoch.0,
+            record_version: 1,
+            baseline: Some(StoredBase {
+                key: [2; 32],
+                digest: [3; 32],
+                image: [4; 32],
+            }),
+        }
+    }
+}
+
 impl DeploymentReceipt {
+    pub(crate) fn condition(&self) -> PublicationCondition {
+        PublicationCondition {
+            revision: self.revision(),
+            runtime: self.runtime_profile.clone(),
+            bundle: self.inputs.bundle,
+            initialization: self.inputs.initialization,
+            settings: SettingsIdentity(self.inputs.epoch),
+            record_version: self.inputs.record_version,
+            baseline: self.inputs.baseline.as_ref().map(|base| base.image),
+        }
+    }
+
     pub fn revision(&self) -> Revision {
         Revision::new(&self.manifest.name, &self.version)
     }

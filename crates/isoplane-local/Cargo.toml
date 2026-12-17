@@ -8,6 +8,8 @@ license.workspace = true
 description = "Local application catalog, trust material and deployment inputs"
 
 [dependencies]
+rand.workspace = true
+anyhow.workspace = true
 isoplane-runtime-build.workspace = true
 tar.workspace = true
 semver.workspace = true
@@ -42,4 +44,5 @@ toml.workspace = true
 isoplane-test-support.workspace = true
 
 [features]
+rust-guests = ["isoplane-sandbox/rust-guests", "isoplane-contracts/rust-guests"]
 test-util = []

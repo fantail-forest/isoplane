@@ -1,0 +1,209 @@
+//! The directory handle keeps the short Linux address valid across
+//! rename. Socket cleanup is subordinate to daemon ownership.
+use super::{Activation, ActivationReply, ControlChannel, ControlError};
+use serde::{de::DeserializeOwned, Serialize};
+use std::{
+    fs::{self, File},
+    io::{self, ErrorKind},
+    os::unix::fs::{FileTypeExt, MetadataExt},
+    path::{Path, PathBuf},
+};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::UnixStream;
+use tokio_util::sync::CancellationToken;
+
+struct Address {
+    _root: File,
+    path: PathBuf,
+}
+
+impl Address {
+    fn open(root: &Path) -> io::Result<Self> {
+        let directory = File::open(root)?;
+        #[cfg(target_os = "linux")]
+        let path = {
+            use std::os::fd::AsRawFd;
+            PathBuf::from(format!(
+                "/proc/self/fd/{}/deploy.sock",
+                directory.as_raw_fd()
+            ))
+        };
+        #[cfg(not(target_os = "linux"))]
+        let path = root.join("deploy.sock");
+        Ok(Self {
+            _root: directory,
+            path,
+        })
+    }
+}
+
+pub(crate) struct OperatorSocket {
+    address: Address,
+    identity: (u64, u64),
+    _daemon: File,
+}
+
+impl OperatorSocket {
+    pub(crate) fn bind(
+        root: &Path,
+        daemon: File,
+    ) -> Result<(Self, std::os::unix::net::UnixListener), ControlError> {
+        Self::open(root, daemon).map_err(ControlError::Bind)
+    }
+
+    fn open(root: &Path, daemon: File) -> io::Result<(Self, std::os::unix::net::UnixListener)> {
+        let address = Address::open(root)?;
+        let path = &address.path;
+        match fs::symlink_metadata(path) {
+            Ok(metadata) if metadata.file_type().is_socket() => fs::remove_file(path)?,
+            Ok(_) => {
+                return Err(io::Error::new(
+                    ErrorKind::AlreadyExists,
+                    "deploy.sock already exists and is not a socket",
+                ))
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        let listener = std::os::unix::net::UnixListener::bind(path)?;
+        let metadata = fs::symlink_metadata(path)?;
+        let owner = Self {
+            identity: (metadata.dev(), metadata.ino()),
+            address,
+            _daemon: daemon,
+        };
+        listener.set_nonblocking(true)?;
+        Ok((owner, listener))
+    }
+}
+
+impl Drop for OperatorSocket {
+    fn drop(&mut self) {
+        let path = &self.address.path;
+        if fs::symlink_metadata(path).is_ok_and(|file| {
+            file.file_type().is_socket() && (file.dev(), file.ino()) == self.identity
+        }) {
+            if let Err(error) = fs::remove_file(path) {
+                tracing::warn!(%error,"could not remove the owned operator socket");
+            }
+        }
+    }
+}
+
+pub(super) const MAX_MESSAGE_BYTES: usize = 2 * isoplane_local::catalog::MAX_SELECTION_BYTES;
+pub(super) type Reply = Result<ActivationReply, String>;
+
+/// Preserve the existing tuple-shaped success reply.
+fn frame(value: &impl Serialize) -> Result<Vec<u8>, ControlError> {
+    let mut bytes = vec![0; 4];
+    serde_json::to_writer(&mut bytes, value).map_err(|_| ControlError::InvalidFrame)?;
+    let len = bytes.len() - 4;
+    if len > MAX_MESSAGE_BYTES {
+        return Err(ControlError::InvalidFrame);
+    }
+    bytes[..4].copy_from_slice(
+        &u32::try_from(len)
+            .map_err(|_| ControlError::InvalidFrame)?
+            .to_be_bytes(),
+    );
+    Ok(bytes)
+}
+
+pub(super) async fn send_reply(stream: &mut UnixStream, reply: &Reply) -> Result<(), ControlError> {
+    stream
+        .write_all(&frame(reply)?)
+        .await
+        .map_err(ControlError::Unavailable)
+}
+
+pub(super) async fn receive<T: DeserializeOwned>(
+    stream: &mut UnixStream,
+) -> Result<T, ControlError> {
+    let len = stream.read_u32().await.map_err(ControlError::Unavailable)? as usize;
+    if len == 0 || len > MAX_MESSAGE_BYTES {
+        return Err(ControlError::InvalidFrame);
+    }
+    let mut bytes = vec![0; len];
+    stream
+        .read_exact(&mut bytes)
+        .await
+        .map_err(|_| ControlError::InvalidFrame)?;
+    serde_json::from_slice(&bytes).map_err(|_| ControlError::InvalidFrame)
+}
+
+pub(super) fn authorize(stream: &UnixStream) -> Result<(), ControlError> {
+    let credentials = stream.peer_cred().map_err(|_| ControlError::Denied)?;
+    if credentials.uid() != rustix::process::geteuid().as_raw() {
+        return Err(ControlError::Denied);
+    }
+    Ok(())
+}
+
+pub(crate) struct Client<'a> {
+    root: &'a Path,
+}
+
+impl<'a> ControlChannel<Client<'a>> {
+    pub(crate) fn client(root: &'a Path) -> Self {
+        Self(Client { root })
+    }
+
+    pub(crate) async fn activate(
+        &self,
+        command: Activation,
+        stop: &CancellationToken,
+    ) -> Result<ActivationReply, ControlError> {
+        self.exchange(&frame(&command)?, stop).await
+    }
+
+    async fn exchange(
+        &self,
+        bytes: &[u8],
+        stop: &CancellationToken,
+    ) -> Result<ActivationReply, ControlError> {
+        let address = Address::open(self.0.root).map_err(ControlError::Unavailable)?;
+        let try_once = || async {
+            // A partial frame cannot be dispatched. Once all bytes are
+            // written a lost reply is ambiguous, including at shutdown.
+            let mut stream = tokio::select! {
+                biased;
+                ()=stop.cancelled()=>return Err(ControlError::Shutdown),
+                sent=send(&address,bytes)=>sent?,
+            };
+            tokio::select! {
+                biased;
+                result=receive::<Reply>(&mut stream)=>result,
+                ()=stop.cancelled()=>Err(ControlError::Shutdown),
+            }
+            .map_err(|error| ControlError::Unconfirmed(Box::new(error)))
+        };
+        let reply = match try_once().await {
+            Ok(reply) => reply,
+            Err(ControlError::Shutdown) => return Err(ControlError::Shutdown),
+            Err(first) => {
+                tracing::debug!(%first,"retrying activation on a fresh connection");
+                match try_once().await {
+                    Ok(reply) => reply,
+                    Err(_) if matches!(first, ControlError::Unconfirmed(_)) => return Err(first),
+                    Err(error) => return Err(error),
+                }
+            }
+        };
+        reply.map_err(|reason| ControlError::Rejected(super::Rejection::Remote(reason)))
+    }
+}
+
+async fn send(address: &Address, bytes: &[u8]) -> Result<UnixStream, ControlError> {
+    let mut stream = UnixStream::connect(&address.path)
+        .await
+        .map_err(ControlError::Unavailable)?;
+    authorize(&stream)?;
+    stream
+        .write_all(bytes)
+        .await
+        .map_err(ControlError::Unavailable)?;
+    Ok(stream)
+}
+
+#[cfg(test)]
+mod tests;

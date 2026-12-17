@@ -1,0 +1,142 @@
+use super::*;
+use tokio::net::UnixListener;
+
+struct Endpoint {
+    listener: UnixListener,
+    _binding: OperatorSocket,
+    root: tempfile::TempDir,
+}
+
+impl Endpoint {
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let daemon = File::create(root.path().join("daemon")).unwrap();
+        let (owner, socket) = OperatorSocket::bind(root.path(), daemon).unwrap();
+        Self {
+            listener: UnixListener::from_std(socket).unwrap(),
+            _binding: owner,
+            root,
+        }
+    }
+    async fn command(&self) -> UnixStream {
+        let (mut stream, _) = self.listener.accept().await.unwrap();
+        assert_eq!(receive::<String>(&mut stream).await.unwrap(), "version-1");
+        stream
+    }
+    async fn exchange(&self, stop: &CancellationToken) -> Result<ActivationReply, ControlError> {
+        ControlChannel::client(self.root.path())
+            .exchange(&frame(&"version-1").unwrap(), stop)
+            .await
+    }
+}
+
+#[tokio::test]
+async fn lost_acknowledgement_replays_one_identical_frame_on_a_fresh_connection() {
+    let endpoint = Endpoint::new();
+    let stop = CancellationToken::new();
+    let server = async {
+        drop(endpoint.command().await);
+        let mut retry = endpoint.command().await;
+        let reply = Ok(ActivationReply {
+            pending: true,
+            draining: Some("old".into()),
+        });
+        send_reply(&mut retry, &reply).await.unwrap()
+    };
+    let (response, ()) = tokio::join!(endpoint.exchange(&stop), server);
+    let reply = response.unwrap();
+    assert!(reply.pending);
+    assert_eq!(reply.draining.as_deref(), Some("old"));
+}
+
+#[tokio::test]
+async fn a_negative_reply_is_definitive() {
+    let endpoint = Endpoint::new();
+    let stop = CancellationToken::new();
+    let server = async {
+        let mut stream = endpoint.command().await;
+        // Closing the address after the first accept makes an unintended
+        // second connection fail immediately instead of hanging this test.
+        fs::remove_file(endpoint.root.path().join("deploy.sock")).unwrap();
+        send_reply(&mut stream, &Err("bad receipt".into()))
+            .await
+            .unwrap()
+    };
+    let (result, ()) = tokio::join!(endpoint.exchange(&stop), server);
+    assert!(
+        matches!(result,Err(ControlError::Rejected(super::super::Rejection::Remote(reason))) if reason=="bad receipt")
+    );
+}
+
+#[tokio::test]
+async fn a_failed_reconnect_cannot_erase_the_first_handoff() {
+    let endpoint = Endpoint::new();
+    let stop = CancellationToken::new();
+    let server = async {
+        let stream = endpoint.command().await;
+        fs::remove_file(endpoint.root.path().join("deploy.sock")).unwrap();
+        drop(stream);
+    };
+    let (result, ()) = tokio::join!(endpoint.exchange(&stop), server);
+    assert!(matches!(result, Err(ControlError::Unconfirmed(_))));
+    assert!(matches!(
+        endpoint.exchange(&stop).await,
+        Err(ControlError::Unavailable(_))
+    ));
+}
+
+#[tokio::test]
+async fn cancellation_before_and_after_a_complete_frame_report_different_outcomes() {
+    let endpoint = Endpoint::new();
+    let stop = CancellationToken::new();
+    let server = async {
+        let _stream = endpoint.command().await;
+        stop.cancel();
+    };
+    let (result, ()) = tokio::join!(endpoint.exchange(&stop), server);
+    assert!(matches!(result, Err(ControlError::Unconfirmed(_))));
+    assert!(matches!(
+        endpoint.exchange(&stop).await,
+        Err(ControlError::Shutdown)
+    ));
+}
+
+#[tokio::test]
+async fn framing_rejects_overflow_and_truncation_and_keeps_the_reply_shape() {
+    let reply: Reply = Ok(ActivationReply {
+        pending: false,
+        draining: None,
+    });
+    assert_eq!(&frame(&reply).unwrap()[4..], br#"{"Ok":[false,null]}"#);
+    let limit = u32::try_from(MAX_MESSAGE_BYTES).unwrap();
+    for length in [0, limit + 1, u32::MAX, 5] {
+        let (mut reader, mut writer) = UnixStream::pair().unwrap();
+        writer.write_u32(length).await.unwrap();
+        drop(writer);
+        assert!(matches!(
+            receive::<Activation>(&mut reader).await,
+            Err(ControlError::InvalidFrame)
+        ));
+    }
+}
+
+#[tokio::test]
+async fn daemon_cleanup_only_unlinks_the_socket_it_bound() {
+    let endpoint = Endpoint::new();
+    let path = endpoint.root.path().join("deploy.sock");
+    fs::remove_file(&path).unwrap();
+    let replacement = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    drop(endpoint._binding);
+    assert!(path.exists());
+    drop(replacement);
+    fs::remove_file(&path).unwrap();
+    fs::write(&path, b"regular file").unwrap();
+    assert!(matches!(
+        OperatorSocket::bind(
+            endpoint.root.path(),
+            File::open(endpoint.root.path()).unwrap()
+        ),
+        Err(ControlError::Bind(_))
+    ));
+    assert_eq!(fs::read(&path).unwrap(), b"regular file");
+}

@@ -141,9 +141,9 @@ async fn a_real_guests_deployment_settings_are_consumed_at_preinit_not_at_runtim
         .await
         .expect("explicit local preparation");
     assert!(
-        rec.stages.iter().any(|s| s.name == "preinit"),
+        rec.report.stages.preinit_ms.is_some(),
         "the startup deploy ran the pipeline: {:?}",
-        rec.stages
+        rec.report.stages
     );
     let rig = serve(node, dir).await;
 

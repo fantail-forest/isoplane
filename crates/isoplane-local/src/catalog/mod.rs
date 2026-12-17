@@ -65,7 +65,9 @@ pub use records::{
 };
 
 #[cfg(unix)]
-pub use routes::publication::{PublicationError, PublicationIntent, PublicationLimit, RouteStatus};
+pub use routes::publication::{
+    PublicationError, PublicationIntent, PublicationLimit, RouteStatus, StartupGuard,
+};
 
 mod metadata;
 pub use metadata::RevisionMetadata;
@@ -73,3 +75,8 @@ pub use metadata::RevisionMetadata;
 pub use metadata::StartupInventory;
 
 pub mod archive;
+
+#[cfg(unix)]
+pub use installation::{
+    InstallationError, InstallationLease, InstallationRequest, OfflineSelection, StagedRevision,
+};

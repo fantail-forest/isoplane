@@ -112,6 +112,15 @@ struct PreparedTemplateData {
     payloads: [Vec<u8>; 3],
 }
 
+impl PreparedTemplate {
+    /// Digest of the exact manifest that publication will write. All
+    /// native and captured payload lengths and digests are covered.
+    pub fn manifest_sha256(&self) -> Result<[u8; 32]> {
+        use sha2::Digest;
+        Ok(sha2::Sha256::digest(postcard::to_allocvec(&self.data.manifest)?).into())
+    }
+}
+
 /// The payloads as byte strings, which postcard copies whole instead of element by element;
 /// the encoding is the same as three sequences of bytes.
 mod byte_payloads {
@@ -140,6 +149,14 @@ mod byte_payloads {
         )>::deserialize(deserializer)?;
         Ok([native.into_vec(), image.into_vec(), state.into_vec()])
     }
+}
+
+/// A producer must prove its persisted copy can be deserialized on
+/// restart, even if it still holds the source template in memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NativeLoad {
+    VerifyPublication,
+    ShareVerified,
 }
 
 impl WasmSandbox {
@@ -291,7 +308,7 @@ impl WasmSandbox {
         // removing it with the call's end unlinks them, which leaves the mappings intact. `base`
         // retains its own files. PreparedTemplate admits native code only from engine capture
         // or the unsafe decoder of output from the controlled local compiler.
-        unsafe { self.map_prepared(&path, manifest, &[], base) }
+        unsafe { self.map_prepared(&path, manifest, &[], base, NativeLoad::ShareVerified) }
     }
 
     /// Loads `product`, over `base` when it is a layer over one. Platforms
@@ -365,10 +382,11 @@ impl WasmSandbox {
         manifest_sha256: [u8; 32],
         runtime_profile: [u8; 32],
         prefetch: &[ReadAhead],
+        native: NativeLoad,
     ) -> Result<TemplateImage> {
         let manifest = self.catalog_manifest(directory, manifest_sha256, runtime_profile)?;
         // SAFETY: the caller upholds this function's contract, which is the mapping's.
-        unsafe { self.map_prepared(directory, manifest, prefetch, None) }
+        unsafe { self.map_prepared(directory, manifest, prefetch, None, native) }
     }
 
     /// As [`WasmSandbox::restore_prepared`], for a template captured as a
@@ -387,7 +405,15 @@ impl WasmSandbox {
     ) -> Result<TemplateImage> {
         let manifest = self.catalog_manifest(directory, manifest_sha256, runtime_profile)?;
         // SAFETY: the caller upholds this function's contract, which is the mapping's.
-        unsafe { self.map_prepared(directory, manifest, prefetch, Some(base)) }
+        unsafe {
+            self.map_prepared(
+                directory,
+                manifest,
+                prefetch,
+                Some(base),
+                NativeLoad::ShareVerified,
+            )
+        }
     }
 
     /// Maps a published local artifact matching the recorded manifest digest
@@ -405,7 +431,15 @@ impl WasmSandbox {
         let manifest = files::read_manifest_by_digest(directory, manifest_sha256)?;
         self.check_prepared(&manifest, expected)?;
         // SAFETY: the caller upholds this function's contract, which is the mapping's.
-        unsafe { self.map_prepared(directory, manifest, &[], None) }
+        unsafe {
+            self.map_prepared(
+                directory,
+                manifest,
+                &[],
+                None,
+                NativeLoad::VerifyPublication,
+            )
+        }
     }
 
     fn catalog_manifest(
@@ -455,7 +489,15 @@ impl WasmSandbox {
         let (manifest, _) = files::read_manifest_receipt(directory)?;
         self.check_prepared(&manifest, expected)?;
         // SAFETY: the caller upholds this function's contract, which is the mapping's.
-        unsafe { self.map_prepared(directory, manifest, prefetch, None) }
+        unsafe {
+            self.map_prepared(
+                directory,
+                manifest,
+                prefetch,
+                None,
+                NativeLoad::ShareVerified,
+            )
+        }
     }
 
     /// As [`WasmSandbox::load_prepared`], for a template captured as a
@@ -475,7 +517,15 @@ impl WasmSandbox {
         let (manifest, _) = files::read_manifest_receipt(directory)?;
         self.check_prepared(&manifest, expected)?;
         // SAFETY: the caller upholds this function's contract, which is the mapping's.
-        unsafe { self.map_prepared(directory, manifest, prefetch, Some(base)) }
+        unsafe {
+            self.map_prepared(
+                directory,
+                manifest,
+                prefetch,
+                Some(base),
+                NativeLoad::ShareVerified,
+            )
+        }
     }
 
     /// # Safety
@@ -486,12 +536,14 @@ impl WasmSandbox {
         manifest: Manifest,
         prefetch: &[ReadAhead],
         base: Option<&TemplateImage>,
+        native: NativeLoad,
     ) -> Result<TemplateImage> {
         let module_hash = manifest.module_hash;
         let base = matching_base(&manifest, base)?;
         let native_hash = manifest.files[0].hash;
         let held = match base {
             Some(base) => Some(base.inner.native.clone()),
+            None if native == NativeLoad::VerifyPublication => None,
             None => self.inner.natives.get(&native_hash),
         };
         let files = files::open_verified(directory, &manifest, held.is_none())?;

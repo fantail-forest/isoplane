@@ -110,37 +110,23 @@ impl RoutePublication {
         self.routes.stage(intent, registration)
     }
 
-    /// Restore the complete startup set with a single publication. Validate
-    /// the entire inventory before any admission or removal of omitted records.
-    pub fn startup(
+    pub fn restore(
         &self,
-        deployments: Vec<(PublicationIntent, RevisionRegistration)>,
+        guard: &mut StartupGuard,
+        intent: PublicationIntent,
+        registration: RevisionRegistration,
     ) -> Result<(), PublicationError> {
-        let writer = self.routes.writer.lock();
-        if writer.closed || self.routes.table.read().applications != 0 {
-            return Err(PublicationError::Unavailable);
-        }
-        let mut table = Selections::default();
-        for (intent, registration) in deployments {
-            let (_, hosts) = self.routes.validate(&intent)?;
-            Self::check(&intent, &registration)?;
-            if !registration.selected() || table.current(&intent.receipt.manifest.name).is_some() {
-                return Err(PublicationError::Stale);
-            }
-            table.check(
-                &hosts,
-                &intent.receipt.manifest.name,
-                self.routes.max_applications,
-            )?;
-            let route = Arc::new(PublishedRoute::bound(registration, intent.receipt));
-            for host in hosts {
-                table.hosts.insert(host, route.clone());
-            }
-            table.applications += 1;
-        }
-        *self.routes.table.write() = table;
-        self.routes.generation.fetch_add(1, Ordering::Release);
-        Ok(())
+        self.routes.restore(guard, intent, registration)
+    }
+
+    /// No route becomes visible before the complete set has been
+    /// validated and omitted selections have been durably retired.
+    pub fn finish_startup(
+        &self,
+        guard: &mut StartupGuard,
+        configured: &[&str],
+    ) -> Result<(), PublicationError> {
+        self.routes.finish_startup(guard, configured)
     }
 
     fn check(
@@ -206,7 +192,7 @@ impl RouteTable {
     ) -> Result<Option<RouteStatus>, PublicationError> {
         let (installation, hosts) = self.validate(intent)?;
         let writer = self.writer.lock();
-        if writer.closed {
+        if writer.closed || writer.starting {
             return Err(PublicationError::Unavailable);
         }
         let table = self.table.read();
@@ -353,3 +339,6 @@ mod tests {
         );
     }
 }
+
+mod startup;
+pub use startup::StartupGuard;

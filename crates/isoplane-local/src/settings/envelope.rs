@@ -24,8 +24,13 @@ struct Envelope {
 }
 
 fn policy(receipt: &DeploymentReceipt) -> Result<[u8; 32], SettingsError> {
-    let encoded = serde_json::to_vec(&(&receipt.manifest, &receipt.runtime_profile))
-        .map_err(|_| SettingsError::Malformed)?;
+    let encoded = serde_json::to_vec(&(
+        &receipt.manifest,
+        &receipt.runtime_profile,
+        &receipt.artifact_key,
+        &receipt.inputs,
+    ))
+    .map_err(|_| SettingsError::Malformed)?;
     Ok(*blake3::hash(&encoded).as_bytes())
 }
 
@@ -46,6 +51,9 @@ impl SettingsCapture {
         receipt: &DeploymentReceipt,
         settings: &SettingsSnapshot,
     ) -> Result<SettingsDigest, SettingsError> {
+        if settings.epoch() != receipt.condition().settings {
+            return Err(SettingsError::WrongEpoch);
+        }
         let mut configuration = Vec::new();
         settings
             .configuration()

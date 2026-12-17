@@ -24,7 +24,15 @@ fn restore(
     runtime_profile: [u8; 32],
 ) -> Result<isoplane_sandbox::wasm_sandbox::TemplateImage, PreparedError> {
     // SAFETY: as for `load`.
-    unsafe { engine.restore_prepared(path, manifest_sha256, runtime_profile, &[]) }
+    unsafe {
+        engine.restore_prepared(
+            path,
+            manifest_sha256,
+            runtime_profile,
+            &[],
+            isoplane_sandbox::wasm_sandbox::image::format::NativeLoad::ShareVerified,
+        )
+    }
 }
 
 fn identity(wasm: &[u8]) -> PreparedIdentity {
@@ -549,4 +557,28 @@ fn a_native_payload_is_verified_again_once_no_template_holds_it() {
         matches!(refused, Err(PreparedError::Invalid(_))),
         "once no template holds the native code, a changed copy must be rejected"
     );
+}
+
+#[test]
+fn publication_readback_must_verify_its_native_copy_even_while_the_source_is_held() {
+    use isoplane_sandbox::wasm_sandbox::image::format::NativeLoad;
+    let engine = test_engine();
+    let directory = published_files::tempdir().unwrap();
+    let (_, [(first, first_identity), (second, second_identity)]) =
+        sharing_artifacts(&engine, directory.path());
+    let _held = load(&engine, &first, first_identity).unwrap();
+    let digest = engine.prepared_manifest_sha256(&second).unwrap();
+    tamper(&second.join("template.cwasm"));
+    // SAFETY: only this fixture's compiler wrote the artifacts. The second
+    // copy was changed before loading and must fail digest verification.
+    let result = unsafe {
+        engine.restore_prepared(
+            &second,
+            digest,
+            second_identity.runtime_profile,
+            &[],
+            NativeLoad::VerifyPublication,
+        )
+    };
+    assert!(matches!(result, Err(PreparedError::Invalid(_))));
 }

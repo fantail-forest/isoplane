@@ -133,8 +133,8 @@ struct Selection {
 pub struct DeploymentPin {
     source: RegistrationSource,
     /// Preparation reference selected for the application.
-    pub receipt: DeploymentReceipt,
-    lease: ArtifactLease,
+    pub(super) receipt: DeploymentReceipt,
+    lease: std::sync::Arc<ArtifactLease>,
     store: Option<DeploymentRecords>,
 }
 
@@ -144,16 +144,31 @@ impl DeploymentPin {
     }
 
     /// Pin the artifact produced under an exclusive staging lease.
-    pub fn from_publication(receipt: DeploymentReceipt, lease: ArtifactLease) -> Self {
+    pub(crate) fn from_publication(receipt: DeploymentReceipt, lease: ArtifactLease) -> Self {
         Self {
             source: RegistrationSource::Candidate,
             receipt,
-            lease,
+            lease: lease.into(),
             store: None,
         }
     }
 
-    pub fn into_parts(self) -> (DeploymentReceipt, ArtifactBacking) {
+    pub fn receipt(&self) -> &DeploymentReceipt {
+        &self.receipt
+    }
+
+    /// The publisher retains its original lease through selection. This
+    /// readback pin cannot trigger retirement while it verifies staging.
+    pub(crate) fn readback(&self) -> Self {
+        Self {
+            source: RegistrationSource::Candidate,
+            receipt: self.receipt.clone(),
+            lease: self.lease.clone(),
+            store: None,
+        }
+    }
+
+    pub(crate) fn into_parts(self) -> (DeploymentReceipt, ArtifactBacking) {
         let lease = ArtifactBacking {
             _owner: self.lease,
             _cleanup: self.store.map(|store| RetiredArtifact {
@@ -170,7 +185,7 @@ impl DeploymentPin {
 /// including terminal cleanup that outlives its HTTP transport.
 pub struct ArtifactBacking {
     // Fields drop in order: the collector may claim this artifact only after the owner releases it.
-    _owner: ArtifactLease,
+    _owner: std::sync::Arc<ArtifactLease>,
     _cleanup: Option<RetiredArtifact>,
 }
 
@@ -198,6 +213,24 @@ pub struct DeploymentRecords {
 }
 
 impl DeploymentRecords {
+    /// Issued under an installation lease. The opaque deployment name
+    /// never addresses an existing selection or an artifact directory.
+    pub(super) fn create(
+        &self,
+        app: &str,
+    ) -> Result<isoplane_contracts::identity::Revision, RecordError> {
+        if app.trim().is_empty() {
+            return Err(RecordError::Identity(app.to_owned()));
+        }
+        Ok(isoplane_contracts::identity::Revision::new(
+            app,
+            hex::encode(rand::random::<[u8; 16]>()),
+        ))
+    }
+
+    pub(crate) fn registry(&self) -> &Path {
+        &self.registry
+    }
     pub fn verifier(&self) -> SelectionVerifier {
         self.authority.verifier()
     }
@@ -275,7 +308,7 @@ impl DeploymentRecords {
         Ok(DeploymentPin {
             source: RegistrationSource::Candidate,
             receipt,
-            lease,
+            lease: lease.into(),
             store: Some(self.clone()),
         })
     }
@@ -537,6 +570,9 @@ mod tests {
         let lease = ArtifactLease::create(directory.path()).unwrap();
         let path = directory.keep();
         let receipt = DeploymentReceipt {
+            inputs: crate::artifacts::StoredInputs::fixture(
+                isoplane_contracts::identity::SettingsIdentity([0; 32]),
+            ),
             version: version.into(),
             artifact_key: ArtifactLocator::try_from(
                 path.file_name().unwrap().to_str().unwrap().to_owned(),
@@ -770,5 +806,68 @@ mod tests {
             records.confirm_selection("owner", &changed),
             Err(RecordError::Identity(_))
         ));
+    }
+
+    #[test]
+    fn startup_excludes_producers_until_readiness_even_for_an_empty_inventory() {
+        use crate::catalog::{PublicationError, RoutePublication};
+        let (_root, records) = store();
+        let (receipt, pin, _) = publication(&records, "old", "v1");
+        records.select_receipt("owner", &receipt).unwrap();
+        drop(pin);
+        let routes = RoutePublication::installed(records.clone(), "owner", 5);
+        let peer = RoutePublication::installed(records.clone(), "owner", 5);
+        let producer = records.deployment().unwrap();
+        assert!(matches!(
+            routes.begin_startup(),
+            Err(PublicationError::Unavailable)
+        ));
+        drop(producer);
+        let mut guard = routes.begin_startup().unwrap();
+        assert!(matches!(records.deployment(), Err(RecordError::Busy(_))));
+        assert!(matches!(
+            peer.begin_startup(),
+            Err(PublicationError::Unavailable)
+        ));
+        assert_eq!(
+            routes.finish_startup(&mut guard, &["unregistered"]),
+            Err(PublicationError::Stale)
+        );
+        records
+            .confirm_selection("owner", &receipt)
+            .expect("a failed set must not remove omitted applications");
+        routes.finish_startup(&mut guard, &[]).unwrap();
+        assert!(matches!(
+            records.load("owner", &["old"]),
+            Err(RecordError::Missing(_))
+        ));
+        assert!(
+            matches!(records.deployment(), Err(RecordError::Busy(_))),
+            "the guard still owns startup until listeners are ready"
+        );
+        drop(guard);
+        drop(records.deployment().unwrap());
+        assert!(matches!(
+            routes.begin_startup(),
+            Err(PublicationError::Unavailable)
+        ));
+    }
+
+    #[test]
+    fn a_guard_is_bound_to_the_routes_that_acquired_it() {
+        use crate::catalog::{PublicationError, RoutePublication};
+        let (_root, records) = store();
+        let (_other, foreign) = store();
+        let routes = RoutePublication::installed(records.clone(), "owner", 1);
+        let peer = RoutePublication::installed(foreign, "owner", 1);
+        let mut guard = routes.begin_startup().unwrap();
+        let _peer_guard = peer.begin_startup().unwrap();
+        assert_eq!(
+            peer.finish_startup(&mut guard, &[]),
+            Err(PublicationError::Denied)
+        );
+        drop(guard);
+        let mut fresh = routes.begin_startup().unwrap();
+        routes.finish_startup(&mut fresh, &[]).unwrap();
     }
 }

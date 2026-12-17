@@ -109,7 +109,7 @@ fn node() -> (tempfile::TempDir, Arc<NodeCells>) {
     config.host.execution.breaker.kill_threshold = 1;
     let cells = NodeCells::build_with_destinations(
         &config,
-        &crate::execution::NodeStoragePaths::under(directory.path()),
+        isoplane_local::catalog::DeploymentRecords::open(directory.path()).unwrap(),
         Arc::new(isoplane_sandbox::wasm_sandbox::network::PublicDestinations::default()),
         &config.trust_bundle().expect("the bundled roots must load"),
     )
