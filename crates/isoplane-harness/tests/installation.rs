@@ -254,7 +254,10 @@ async fn a_delayed_live_handoff_can_pin_the_receipt_and_cannot_fall_back_to_offl
         1,
         "an unanswered exchange still needs its receipt"
     );
-    let pin = records.candidate(*receipt).unwrap();
+    let pin = isoplane_local::catalog::LocalApplicationCatalog::candidates(&records)
+        .candidate(*receipt)
+        .await
+        .unwrap();
     assert_eq!(pin.receipt().template().unwrap(), report.template);
     assert!(matches!(
         records.inventory("owner", &["example"]).selected(),

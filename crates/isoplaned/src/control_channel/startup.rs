@@ -1,6 +1,6 @@
 //! Restoration only reads installed selections. A configured application
 //! cannot fall back to an unselected candidate or to a package build.
-use super::{ApplicationLifecycle, Installation, Rejection};
+use super::{ApplicationLifecycle, ApplicationPolicy, Installation, Rejection, StartupInventory};
 use isoplane_contracts::lifecycle::RevisionRegistration;
 use isoplane_local::catalog::{
     LocalApplicationCatalog, PublicationIntent, RoutePublication, StartupGuard,
@@ -10,6 +10,8 @@ use std::{collections::VecDeque, sync::Arc};
 
 pub(super) struct StartupReconciliation {
     installed: Arc<Installation>,
+    applications: Vec<ApplicationPolicy>,
+    selected: LocalApplicationCatalog<StartupInventory>,
     lifecycle: Arc<dyn ApplicationLifecycle>,
     routes: Arc<RoutePublication>,
 }
@@ -29,26 +31,30 @@ impl Drop for Restored {
 impl StartupReconciliation {
     pub(super) fn new(
         installed: Arc<Installation>,
+        applications: Vec<ApplicationPolicy>,
+        selected: LocalApplicationCatalog<StartupInventory>,
         lifecycle: Arc<dyn ApplicationLifecycle>,
         routes: Arc<RoutePublication>,
     ) -> Self {
         Self {
             installed,
+            applications,
+            selected,
             lifecycle,
             routes,
         }
     }
-    pub(super) async fn reconcile(&self, guard: &mut StartupGuard) -> Result<usize, Rejection> {
-        let cfg = &self.installed.configuration;
-        let names: Vec<_> = cfg
-            .apps
+    pub(super) async fn reconcile(
+        &self,
+        guard: &mut StartupGuard,
+    ) -> Result<super::StartupReport, Rejection> {
+        let names: Vec<_> = self
+            .applications
             .iter()
             .map(|app| app.manifest.name.as_str())
             .collect();
-        let inventory =
-            LocalApplicationCatalog::startup(&self.installed.records, &cfg.owner, &names);
-        let selected = inventory.selected().await.map_err(|reason| {
-            inventory
+        let selected = self.selected.selected().await.map_err(|reason| {
+            self.selected
                 .failure()
                 .map_or(Rejection::Inventory(reason), Rejection::Storage)
         })?;
@@ -56,14 +62,14 @@ impl StartupReconciliation {
             return Err(Rejection::Receipt);
         }
         let mut restored = Restored::default();
-        for (app, selection) in cfg.apps.iter().zip(selected) {
+        for (app, selection) in self.applications.iter().zip(selected) {
             if app.manifest != selection.policy {
                 return Err(Rejection::Drift(app.manifest.name.clone()));
             }
             let receipt = selection.backing.receipt();
             self.installed.check_runtime(receipt)?;
             let intent = PublicationIntent {
-                owner: cfg.owner.clone(),
+                owner: self.installed.owner.clone(),
                 hosts: app.hosts.clone(),
                 receipt: receipt.clone(),
             };
@@ -82,6 +88,8 @@ impl StartupReconciliation {
             self.routes.restore(guard, intent, registration)?;
         }
         self.routes.finish_startup(guard, &names)?;
-        Ok(names.len())
+        Ok(super::StartupReport {
+            restored: names.len(),
+        })
     }
 }

@@ -1,0 +1,149 @@
+//! Real server integration fixtures with explicit, test-only inspection.
+use super::*;
+use isoplane_contracts::identity::{CodeTier, Revision};
+use isoplane_contracts::lifecycle::RevisionRegistration;
+use isoplane_local::catalog::DeploymentPin;
+
+/// Keeps test-only installation and engine inspection out of the supervisor.
+pub struct StandaloneFixture {
+    runtime: RuntimeAssembly,
+    startup: tokio::sync::Mutex<Startup>,
+}
+
+impl StandaloneFixture {
+    /// Bind an installation for tests that supply their own TCP ports.
+    pub fn build(config: CommandInputs) -> anyhow::Result<Arc<Self>> {
+        let destinations = Arc::new(config.egress.clone());
+        Self::build_with_destinations(config, destinations)
+    }
+
+    /// Supply the destination authority for a loopback fixture.
+    pub fn build_with_destinations(
+        config: CommandInputs,
+        destinations: Arc<dyn DestinationPolicy>,
+    ) -> anyhow::Result<Arc<Self>> {
+        let verified = ServerConfiguration::validate(config)?;
+        let limits = IngressCapacityPolicy::derive(&verified, getrlimit(Resource::Nofile).current)?;
+        let Bound { runtime, startup } = RuntimeAssembly::assemble(verified, limits, destinations)?;
+        Ok(Arc::new(Self {
+            runtime,
+            startup: tokio::sync::Mutex::new(startup),
+        }))
+    }
+
+    /// Reconcile the production selection records before accepting connections.
+    pub async fn restore_installed(&self) -> anyhow::Result<()> {
+        let mut startup = self.startup.lock().await;
+        self.runtime.reconcile(&mut startup).await.map(drop)
+    }
+
+    pub(crate) async fn release_startup_for_fixture(&self) {
+        drop(self.startup.lock().await.exclusion.take());
+    }
+
+    /// Run all three listeners on the normal supervisor.
+    pub async fn start(
+        self: &Arc<Self>,
+        public: TcpListener,
+        diagnostics: TcpListener,
+    ) -> anyhow::Result<tokio::task::JoinHandle<anyhow::Result<()>>> {
+        let mut startup = self.startup.lock().await;
+        let operator = startup.control()?;
+        let listeners = self
+            .runtime
+            .listen(public, diagnostics, operator, &mut startup);
+        let fixture = self.clone();
+        Ok(tokio::spawn(async move {
+            let result = fixture
+                .runtime
+                .supervise(listeners, std::future::pending())
+                .await;
+            let cleanup = fixture.runtime.shutdown().await;
+            result.and(cleanup.map_err(Into::into))
+        }))
+    }
+
+    /// Stop intake and wake the supervisor.
+    pub fn shutdown(&self) {
+        self.runtime.request_stop();
+    }
+    /// Join the shared shutdown, including workers and observation.
+    pub async fn wait_for_shutdown(&self) -> anyhow::Result<()> {
+        Ok(self.runtime.shutdown().await?)
+    }
+    /// Inspect a test engine's real instances.
+    pub fn engine(&self) -> &Arc<ExecutionEngine> {
+        &self.runtime.engine
+    }
+    /// Read the validated host input used for fixture installation.
+    pub fn settings(&self) -> &CommandInputs {
+        &self.runtime.settings
+    }
+    /// Probe route publication against a test deployment.
+    pub fn routes(&self) -> &RoutePublication {
+        &self.runtime.routes
+    }
+    /// Drive a single connection under a test tracing subscriber.
+    pub fn http(&self) -> Arc<HTTPServer> {
+        self.runtime.http.clone()
+    }
+    pub(crate) fn capacity(&self) -> Arc<LocalExecutionCapacity> {
+        self.runtime.capacity.clone()
+    }
+    pub(crate) fn sandbox(&self) -> Arc<WasmSandbox> {
+        self.runtime.sandbox.clone()
+    }
+
+    /// Publish a fixture revision on the supplied exact hostnames.
+    pub fn route(
+        &self,
+        revision: &Revision,
+        tier: CodeTier,
+        hosts: &[String],
+    ) -> anyhow::Result<()> {
+        self.routes()
+            .insert(self.engine().local_target(revision, tier)?, hosts)?;
+        Ok(())
+    }
+
+    /// A fixture has no persistent route table. It still uses the verified
+    /// artifact loader and resolves a real first restore before handler entry.
+    pub async fn install_application(
+        &self,
+        owner: &str,
+        installed: DeploymentPin,
+    ) -> anyhow::Result<Revision> {
+        anyhow::ensure!(
+            owner == self.settings().owner,
+            "deployment belongs to another owner"
+        );
+        let revision = installed.receipt().revision();
+        let mut registration = self.install(installed).await?;
+        anyhow::ensure!(registration.can_decide(), "existing deployment");
+        self.engine().reactor().spawn(async move {
+            if registration.first_use().await.is_ok() {
+                let _ = registration
+                    .confirm(isoplane_contracts::lifecycle::SelectionDecision::Selected);
+            }
+        });
+        Ok(revision)
+    }
+
+    async fn install(&self, installed: DeploymentPin) -> anyhow::Result<RevisionRegistration> {
+        let source = installed.source();
+        let image = self.runtime.images.load(installed).await?;
+        let registration = self
+            .engine()
+            .register(&image.reference.revision, image.reference.clone(), source)
+            .await?;
+        tracing::info!(revision=%image.reference.revision,"prepared deployment registered");
+        Ok(registration)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn snapshot(&self) -> observation::MetricsSnapshot {
+        self.runtime.observer.snapshot()
+    }
+}
+#[cfg(test)]
+pub(crate) mod measured;

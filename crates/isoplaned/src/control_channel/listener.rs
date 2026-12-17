@@ -1,15 +1,18 @@
+use super::OperatorSocket;
 use super::{
     socket, Activation, ActivationReply, ApplicationLifecycle, ControlError, Installation,
     Rejection,
 };
 use crate::configuration::ApplicationPolicy;
 use isoplane_contracts::dispatch::Cancellation;
+use isoplane_local::catalog::{CandidateInventory, LocalApplicationCatalog};
 use isoplane_local::catalog::{PublicationIntent, RoutePublication};
 use std::sync::Arc;
-use tokio::net::UnixListener;
 
 pub(super) struct CommandListener {
     installed: Arc<Installation>,
+    memory_ceiling: u64,
+    candidates: LocalApplicationCatalog<CandidateInventory>,
     lifecycle: Arc<dyn ApplicationLifecycle>,
     routes: Arc<RoutePublication>,
 }
@@ -17,11 +20,15 @@ pub(super) struct CommandListener {
 impl CommandListener {
     pub(super) fn new(
         installed: Arc<Installation>,
+        memory_ceiling: u64,
+        candidates: LocalApplicationCatalog<CandidateInventory>,
         lifecycle: Arc<dyn ApplicationLifecycle>,
         routes: Arc<RoutePublication>,
     ) -> Self {
         Self {
             installed,
+            memory_ceiling,
+            candidates,
             lifecycle,
             routes,
         }
@@ -29,11 +36,11 @@ impl CommandListener {
 
     pub(super) async fn listen(
         &self,
-        listener: UnixListener,
+        listener: OperatorSocket,
         stop: &Cancellation,
     ) -> Result<(), ControlError> {
         loop {
-            let (mut stream, _) = tokio::select! {
+            let mut stream = tokio::select! {
                 biased;
                 ()=stop.cancelled()=>return Ok(()),
                 accepted=isoplane_ingress::http_server::retry_accept("deployment",|| listener.accept())=>accepted,
@@ -56,8 +63,12 @@ impl CommandListener {
                 tracing::warn!(%error,"live deployment failed")
             }
             let reply = result.map_err(|error| error.to_string());
-            if let Err(error) = socket::send_reply(&mut stream, &reply).await {
-                tracing::warn!(%error,"could not acknowledge live deployment");
+            tokio::select! {
+                biased;
+                result=socket::send_reply(&mut stream,&reply)=>if let Err(error)=result {
+                    tracing::warn!(%error,"could not acknowledge live deployment");
+                },
+                ()=stop.cancelled()=>return Ok(()),
             }
         }
     }
@@ -68,19 +79,15 @@ impl CommandListener {
             hosts,
             receipt,
         } = request;
-        let cfg = &self.installed.configuration;
-        if owner != cfg.owner {
+        if owner != self.installed.owner {
             return Err(ControlError::Denied);
         }
         let app = ApplicationPolicy {
             manifest: receipt.manifest.clone(),
             hosts: hosts.clone(),
         };
-        crate::configuration::ServerConfiguration::applications(
-            &[app],
-            cfg.engine.memory_limit_mib << 20,
-        )
-        .map_err(Rejection::from)?;
+        crate::configuration::ServerConfiguration::applications(&[app], self.memory_ceiling)
+            .map_err(Rejection::from)?;
         self.installed.check_runtime(&receipt)?;
         let intent = PublicationIntent {
             owner,
@@ -91,10 +98,10 @@ impl CommandListener {
             return Ok(reply.into());
         }
         let pin = self
-            .installed
-            .records
+            .candidates
             .candidate(intent.receipt.clone())
-            .map_err(Rejection::from)?;
+            .await
+            .map_err(Rejection::Candidate)?;
         let source = pin.source();
         let image = self
             .installed

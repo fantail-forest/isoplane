@@ -6,7 +6,7 @@ use isoplane_providers::application_metadata_source::{
     ApplicationMetadataSource, LookupError, RouteKey,
 };
 use routes::RouteTable;
-pub use routes::{configured_host, RouteError, RoutePublication};
+pub use routes::{RouteError, RoutePublication};
 use std::sync::Arc;
 
 /// The project listener owns its entire address. A shared server requires an exact host.
@@ -72,7 +72,7 @@ pub use routes::publication::{
 mod metadata;
 pub use metadata::RevisionMetadata;
 #[cfg(unix)]
-pub use metadata::StartupInventory;
+pub use metadata::{CandidateInventory, StartupInventory};
 
 pub mod archive;
 

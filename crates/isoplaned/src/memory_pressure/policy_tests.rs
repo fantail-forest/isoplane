@@ -1,8 +1,6 @@
 use super::*;
-use crate::execution::NodeCells;
-use isoplane_contracts::identity::Revision;
-use isoplane_harness::fakes::{FakeActivator, FakeBehaviour};
-use isoplane_sandbox::wasm_sandbox::image::InstanceSource;
+use crate::testing::{measured::*, StandaloneFixture};
+use isoplane_harness::fakes::FakeBehaviour;
 use std::collections::VecDeque;
 
 struct MemoryReads(Mutex<VecDeque<Option<MemorySample>>>);
@@ -94,123 +92,49 @@ fn invalid_pressure_thresholds_are_refused_before_startup() {
     }
 }
 
-fn node() -> (tempfile::TempDir, Arc<NodeCells>) {
-    let mut builder = tempfile::Builder::new();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        builder.permissions(std::fs::Permissions::from_mode(0o700));
-    }
-    let directory = builder.tempdir().expect("private node directory");
-    let mut config = crate::configuration::CommandInputs::from_toml(include_str!(
-        "../../tests/fixtures/node.toml"
-    ))
-    .expect("small test engine");
-    config.data_dir = directory.path().to_owned();
-    config.host.execution = isoplane_harness::fakes::execution_config("metrics");
-    config.host.execution.breaker.kill_threshold = 1;
-    let cells = NodeCells::build_with_destinations(
-        &config,
-        isoplane_local::catalog::DeploymentRecords::open(directory.path()).unwrap(),
-        Arc::new(isoplane_sandbox::wasm_sandbox::network::PublicDestinations::default()),
-        crate::configuration::ServerConfiguration::validate(config.clone())
-            .unwrap()
-            .profile(),
-    )
-    .expect("node accounting");
-    (directory, cells)
-}
-
-fn register(
-    cell: &Arc<isoplane_execution::execution_engine::ExecutionEngine>,
-    behaviour: FakeBehaviour,
-) -> Revision {
-    register_version(cell, "v1", behaviour)
-}
-
-fn register_version(
-    cell: &Arc<isoplane_execution::execution_engine::ExecutionEngine>,
-    version: &str,
-    behaviour: FakeBehaviour,
-) -> Revision {
-    let activator = Arc::new(FakeActivator::named(
-        Revision::new("app", version),
-        behaviour,
-    ));
-    let module = activator.module().clone();
-    cell.register_module(
-        "owner",
-        activator,
-        toml::from_str("name='app'\nguest_memory_bytes=134217728")
-            .expect("manifest within the test server memory limit"),
-    )
-    .expect("registered module");
-    module
-}
-
-fn dispatch(
-    cell: &Arc<isoplane_execution::execution_engine::ExecutionEngine>,
-    module: &Revision,
-) -> isoplane_execution::execution_engine::testing::InvocationReply {
-    let request = isoplane_contracts::guest::HttpRequest {
-        method: "GET".into(),
-        url: "http://app.example/".into(),
-        path: "/".into(),
-        query: vec![],
-        headers: vec![],
-    };
-    cell.dispatch_blocking(
-        module,
-        isoplane_execution::execution_engine::testing::RequestRoute::Handler { route: "/".into() },
-        cell.http_record(module, request),
-        Duration::from_secs(10),
-    )
-    .expect("dispatch result")
-}
-
 fn monitor(
-    cells: &NodeCells,
+    fixture: &StandaloneFixture,
     samples: impl IntoIterator<Item = Option<MemorySample>>,
 ) -> MemoryPressureMonitor {
     MemoryPressureMonitor {
-        engine: Arc::downgrade(&cells.execution),
-        capacity: cells.capacity.clone(),
+        engine: Arc::downgrade(fixture.engine()),
+        capacity: fixture.capacity(),
         policy: ReclamationConfig::default(),
         pressure: Arc::new(MemoryReads(Mutex::new(samples.into_iter().collect()))),
-        stop: CancellationToken::new(),
-        tasks: TaskTracker::new(),
+        interval: Duration::from_secs(1),
         reclaiming: Default::default(),
     }
 }
 
 #[test]
 fn exhausted_memory_refuses_cold_activation_until_recovery_even_if_a_sample_fails() {
-    let (_directory, cells) = node();
-    let engine = &cells.execution;
+    let (_directory, fixture) = server();
+    let engine = fixture.engine();
     let module = register(engine, FakeBehaviour::done());
     let monitor = monitor(
-        &cells,
+        &fixture,
         [Some(sample(5)), None, Some(sample(12)), Some(sample(15))],
     );
     let stop = CancellationToken::new();
     monitor.reclaim_memory(&stop).unwrap();
-    assert!(cells.capacity.paused());
+    assert!(fixture.capacity().paused());
     assert!(monitor.reclaim_memory(&stop).is_err());
-    assert!(cells.capacity.paused());
+    assert!(fixture.capacity().paused());
     let refused = dispatch(engine, &module);
     assert_eq!(refused.status, 503);
     assert_eq!(refused.body.as_ref(), b"memory_capacity_unavailable");
     monitor.reclaim_memory(&stop).unwrap();
-    assert!(cells.capacity.paused(), "the error cleared hysteresis");
+    assert!(fixture.capacity().paused(), "the error cleared hysteresis");
     monitor.reclaim_memory(&stop).unwrap();
-    assert!(!cells.capacity.paused());
+    assert!(!fixture.capacity().paused());
     assert_eq!(dispatch(engine, &module).status, 200);
     engine.shutdown_blocking();
 }
 
 #[test]
 fn healthy_or_failed_samples_retain_ownership_and_recovery_stops_after_one_release() {
-    let (_directory, cells) = node();
-    let engine = &cells.execution;
+    let (_directory, fixture) = server();
+    let engine = fixture.engine();
     let first = register(engine, FakeBehaviour::done());
     let second = register_version(engine, "other", FakeBehaviour::done());
     for module in [&first, &second] {
@@ -222,7 +146,7 @@ fn healthy_or_failed_samples_retain_ownership_and_recovery_stops_after_one_relea
     ));
     let stop = CancellationToken::new();
     let monitor = monitor(
-        &cells,
+        &fixture,
         [Some(sample(50)), None, Some(sample(5)), Some(sample(15))],
     );
     monitor.reclaim_memory(&stop).unwrap();
@@ -230,10 +154,28 @@ fn healthy_or_failed_samples_retain_ownership_and_recovery_stops_after_one_relea
     assert!(monitor.reclaim_memory(&stop).is_err());
     assert_eq!(engine.resident_ids().len(), 2);
     monitor.reclaim_memory(&stop).unwrap();
-    assert!(!cells.capacity.paused());
+    assert!(!fixture.capacity().paused());
     assert!(!*monitor.reclaiming.lock());
     assert_eq!(engine.resident_ids().len(), 1);
     stop.cancel();
     monitor.reclaim_memory(&stop).unwrap();
     engine.shutdown_blocking();
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unsupported_host_retains_the_gate_and_ends_sampling_without_retrying() {
+    let (_directory, fixture) = server();
+    let unsupported = Arc::new(monitor(&fixture, [None]));
+    fixture.capacity().pause_starts(true);
+    let status = unsupported.run(CancellationToken::new()).await;
+    assert_eq!(
+        status,
+        SamplingStatus::Unsupported("injected unavailable sample")
+    );
+    assert!(fixture.capacity().paused());
+    let stop = CancellationToken::new();
+    stop.cancel();
+    let cancelled = Arc::new(monitor(&fixture, []));
+    assert_eq!(cancelled.run(stop).await, SamplingStatus::Stopped);
+    fixture.engine().shutdown().await;
 }

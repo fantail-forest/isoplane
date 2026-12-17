@@ -1,5 +1,5 @@
 use isoplane_contracts::config::AppManifest;
-use isoplaned::node::Node;
+use isoplaned::testing::StandaloneFixture;
 
 #[allow(
     dead_code,
@@ -104,28 +104,23 @@ impl Guest {
 }
 
 /// Publishes the hosts `node` configures for `app` to its registered `version`.
-pub fn route(node: &Node, app: &str, version: &str) {
+pub fn route(node: &StandaloneFixture, app: &str, version: &str) {
     let hosts = &node
-        .cfg
+        .settings()
         .apps
         .iter()
         .find(|configured| configured.manifest.name == app)
         .expect("a routed application is configured")
         .hosts;
-    node.routes
-        .insert(
-            node.execution
-                .target(
-                    &isoplane_contracts::identity::Revision::new(app, version),
-                    isoplane_contracts::identity::CodeTier::Optimized,
-                )
-                .expect("registered fixture"),
-            hosts,
-        )
-        .expect("fixture host routes");
+    node.route(
+        &isoplane_contracts::identity::Revision::new(app, version),
+        isoplane_contracts::identity::CodeTier::Optimized,
+        hosts,
+    )
+    .expect("fixture host routes");
 }
 
-impl LocalDeployment for Node {
+impl LocalDeployment for StandaloneFixture {
     async fn deploy_locally_with_settings(
         &self,
         app: &str,
@@ -146,9 +141,7 @@ impl LocalDeployment for Node {
             .prepare_fixture(&manifest, guest.into().package(), settings, None)
             .await?;
         let receipt = installed.receipt().clone();
-        self.execution
-            .install_application(tenant, installed)
-            .await?;
+        self.install_application(tenant, installed).await?;
         route(self, app, version);
         Ok(Deployed {
             prepared: receipt,

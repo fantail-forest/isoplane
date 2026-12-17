@@ -62,9 +62,11 @@ async fn an_actual_http_guest_completion_crosses_the_otlp_boundary() {
         manifest: toml::from_str("name = 'quotes'\nguest_memory_bytes = 134217728").unwrap(),
         hosts: vec!["quotes.isoplane.dev".into()],
     });
-    let node = tokio::task::spawn_blocking(move || isoplaned::node::Node::build(cfg).unwrap())
-        .await
-        .unwrap();
+    let node = tokio::task::spawn_blocking(move || {
+        isoplaned::testing::StandaloneFixture::build(cfg).unwrap()
+    })
+    .await
+    .unwrap();
     let head = postcard::to_allocvec(&ResponseHead {
         status: 204,
         headers: vec![],
@@ -85,24 +87,19 @@ async fn an_actual_http_guest_completion_crosses_the_otlp_boundary() {
         (func (export "isoplane_wake") (param i64 i32 i32) (result i64)
             (i64.shl (i64.extend_i32_u (call $response (i32.const 1024) (i32.const {}) (call $dispatch_id (local.get 1)))) (i64.const 32)))
         )"#, head.len())).unwrap();
-    let manifest: AppManifest = node.cfg.apps[0].manifest.clone();
+    let manifest: AppManifest = node.settings().apps[0].manifest.clone();
     node.deploy_locally("quotes", "v1", "acme", manifest, &guest)
         .await
         .unwrap();
-    node.routes
-        .insert(
-            node.execution
-                .target(
-                    &isoplane_contracts::identity::Revision::new("quotes", "v1"),
-                    isoplane_contracts::identity::CodeTier::Fast,
-                )
-                .expect("registered fixture"),
-            &["quotes.isoplane.dev".into()],
-        )
-        .unwrap();
+    node.route(
+        &isoplane_contracts::identity::Revision::new("quotes", "v1"),
+        isoplane_contracts::identity::CodeTier::Fast,
+        &["quotes.isoplane.dev".into()],
+    )
+    .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let proxy = node.proxy.clone();
+    let proxy = node.http();
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
         let service = hyper::service::service_fn(move |request| proxy.clone().handle(request));
@@ -145,13 +142,8 @@ async fn an_actual_http_guest_completion_crosses_the_otlp_boundary() {
     driver.await.unwrap().unwrap();
     server.await.unwrap();
     tokio::task::spawn_blocking(move || {
-        let cell = node
-            .execution
-            .as_ref()
-            .cells()
-            .iter()
-            .find(|cell| !cell.resident_ids().is_empty())
-            .expect("resident HTTP instance");
+        let cell = node.engine();
+        assert!(!cell.resident_ids().is_empty(), "resident HTTP instance");
         assert!(
             isoplane_test_support::wait_for(
                 || cell

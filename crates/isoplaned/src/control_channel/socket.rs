@@ -37,13 +37,14 @@ impl Address {
     }
 }
 
-pub(crate) struct OperatorSocket {
+/// The supervisor keeps the path and daemon lease even after intake stops.
+pub(crate) struct OperatorBinding {
     address: Address,
     identity: (u64, u64),
     _daemon: File,
 }
 
-impl OperatorSocket {
+impl OperatorBinding {
     pub(crate) fn bind(
         root: &Path,
         daemon: File,
@@ -77,7 +78,7 @@ impl OperatorSocket {
     }
 }
 
-impl Drop for OperatorSocket {
+impl Drop for OperatorBinding {
     fn drop(&mut self) {
         let path = &self.address.path;
         if fs::symlink_metadata(path).is_ok_and(|file| {
@@ -203,6 +204,21 @@ async fn send(address: &Address, bytes: &[u8]) -> Result<UnixStream, ControlErro
         .await
         .map_err(ControlError::Unavailable)?;
     Ok(stream)
+}
+
+/// A ready, installation-owned acceptor. Path cleanup stays with
+/// OperatorBinding until the last worker has joined.
+pub(crate) struct OperatorSocket(tokio::net::UnixListener);
+impl OperatorSocket {
+    pub(crate) fn attach(listener: std::os::unix::net::UnixListener) -> Result<Self, ControlError> {
+        tokio::net::UnixListener::from_std(listener)
+            .map(Self)
+            .map_err(ControlError::Bind)
+    }
+
+    pub(super) async fn accept(&self) -> io::Result<UnixStream> {
+        self.0.accept().await.map(|(stream, _)| stream)
+    }
 }
 
 #[cfg(test)]

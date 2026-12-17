@@ -75,3 +75,54 @@ impl ApplicationMetadataSource<DeploymentPin> for LocalApplicationCatalog<Startu
             .collect()
     }
 }
+
+/// Live admission may pin a supplied receipt but cannot enumerate,
+/// select, retire or collect any installed applications.
+pub struct CandidateInventory {
+    records: DeploymentRecords,
+}
+
+impl LocalApplicationCatalog<CandidateInventory> {
+    /// Restrict the records handle to the live admission role.
+    pub fn candidates(records: &DeploymentRecords) -> Self {
+        Self(CandidateInventory {
+            records: records.clone(),
+        })
+    }
+
+    /// Pin the opaque locator before readback. Only the verified artifact
+    /// and grant can authorize a later registration.
+    pub async fn candidate(
+        &self,
+        receipt: crate::artifacts::DeploymentReceipt,
+    ) -> Result<DeploymentPin, RecordError> {
+        let records = self.0.records.clone();
+        tokio::task::spawn_blocking(move || records.candidate(receipt))
+            .await
+            .map_err(|_| RecordError::Unavailable)?
+            .map_err(|error| {
+                use crate::protected::PrivateFileError;
+                match error {
+                    StorageError::Missing(_)
+                    | StorageError::Protection(PrivateFileError::Missing(_)) => {
+                        RecordError::Missing
+                    }
+                    StorageError::Io { source, .. }
+                        if source.kind() == std::io::ErrorKind::NotFound =>
+                    {
+                        RecordError::Missing
+                    }
+                    StorageError::Identity(_)
+                    | StorageError::Protection(PrivateFileError::Protection(_)) => {
+                        RecordError::Denied
+                    }
+                    StorageError::Record { .. }
+                    | StorageError::TooLarge(_)
+                    | StorageError::Protection(PrivateFileError::Changed(_)) => {
+                        RecordError::Corrupt
+                    }
+                    _ => RecordError::Unavailable,
+                }
+            })
+    }
+}

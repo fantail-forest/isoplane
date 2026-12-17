@@ -26,6 +26,12 @@ pub use export::{EndpointError, OtlpEndpoint};
 /// Subscriber, observer or exporter failure.
 #[derive(Debug, thiserror::Error)]
 pub enum TelemetryError {
+    #[error("telemetry export exceeded the configured shutdown deadline")]
+    ExportTimeout,
+    #[error("telemetry export worker stopped before reporting shutdown")]
+    ExportStopped,
+    #[error("cannot start telemetry shutdown: {0}")]
+    ExportWorker(std::io::Error),
     #[error("execution event flush timed out with {unsent} unprocessed")]
     Timeout { unsent: u64 },
     #[error("execution event processing stopped before flush with {unsent} unprocessed")]
@@ -51,6 +57,24 @@ pub struct ExportSession {
 }
 
 impl ExportSession {
+    /// A blocking OTLP client must not extend the process shutdown deadline.
+    /// A dedicated thread avoids an implicit unbounded join on runtime drop.
+    pub(crate) async fn finish(self, timeout: std::time::Duration) -> Result<(), TelemetryError> {
+        let (result, wait) = tokio::sync::oneshot::channel();
+        std::thread::Builder::new()
+            .name("isoplaned-final-export".into())
+            .spawn(move || {
+                if result.send(self.shutdown()).is_err() {
+                    tracing::debug!("export completed after the supervisor deadline");
+                }
+            })
+            .map_err(TelemetryError::ExportWorker)?;
+        tokio::time::timeout(timeout, wait)
+            .await
+            .map_err(|_| TelemetryError::ExportTimeout)?
+            .map_err(|_| TelemetryError::ExportStopped)?
+    }
+
     /// Flushes queued events and stops the exporter. Call outside an async reactor.
     pub fn shutdown(self) -> Result<(), TelemetryError> {
         let mut errors = Vec::new();
@@ -103,7 +127,9 @@ where
         limits,
     )?;
     if let Err(error) = tracing::dispatcher::set_global_default(subscriber) {
-        logging.shutdown()?;
+        if let Err(cleanup) = logging.shutdown() {
+            eprintln!("telemetry setup cleanup failed: {cleanup}");
+        }
         return Err(error.into());
     }
     Ok(logging)

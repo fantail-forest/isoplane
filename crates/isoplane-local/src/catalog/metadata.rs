@@ -193,7 +193,7 @@ impl ApplicationMetadataSource for LocalApplicationCatalog<RevisionMetadata> {
 #[cfg(unix)]
 mod startup;
 #[cfg(unix)]
-pub use startup::StartupInventory;
+pub use startup::{CandidateInventory, StartupInventory};
 
 #[cfg(test)]
 mod tests;

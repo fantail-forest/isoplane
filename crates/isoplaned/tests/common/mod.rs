@@ -11,7 +11,7 @@ use hyper_util::rt::TokioIo;
 use isoplane_contracts::config::AppManifest;
 use isoplane_sandbox::wasm_sandbox::network::DestinationPolicy;
 use isoplaned::configuration::{ApplicationPolicy, CommandInputs};
-use isoplaned::node::Node;
+use isoplaned::testing::StandaloneFixture;
 use tokio::net::TcpStream;
 
 mod protected;
@@ -67,33 +67,27 @@ fn seed_compiled_runtime(dir: &std::path::Path) {
 pub struct Rig {
     pub proxy: SocketAddr,
     pub admin: SocketAddr,
-    pub node: Arc<Node>,
+    pub node: Arc<StandaloneFixture>,
     _dir: tempfile::TempDir,
-    listeners: Vec<tokio::task::JoinHandle<anyhow::Result<()>>>,
+    supervisor: Option<tokio::task::JoinHandle<anyhow::Result<()>>>,
 }
 
 impl Drop for Rig {
     fn drop(&mut self) {
-        for listener in &self.listeners {
-            listener.abort();
-        }
+        self.node.shutdown();
     }
 }
 
 impl Rig {
-    /// Join cell workers without blocking the test's async executor.
+    /// Join all three listeners and the real worker cleanup.
     pub async fn shutdown(mut self) {
         self.node.shutdown();
-        for listener in self.listeners.drain(..) {
-            listener.abort();
-            match listener.await {
-                Ok(result) => result.expect("the test listener must not fail"),
-                Err(error) => assert!(
-                    error.is_cancelled(),
-                    "the test listener must stop without panicking: {error}"
-                ),
-            }
-        }
+        self.supervisor
+            .take()
+            .unwrap()
+            .await
+            .unwrap()
+            .expect("listener shutdown");
         self.node
             .wait_for_shutdown()
             .await
@@ -118,8 +112,8 @@ pub async fn start_with_policy(
     let mut cfg = config(dir.path());
     configure(&mut cfg);
     let node = match destinations {
-        Some(policy) => Node::build_with_destinations(cfg, policy),
-        None => Node::build(cfg),
+        Some(policy) => StandaloneFixture::build_with_destinations(cfg, policy),
+        None => StandaloneFixture::build(cfg),
     }
     .expect("a real node must assemble");
     node.deploy_locally("quotes", "v1", "acme", manifest("quotes"), wasm)
@@ -129,23 +123,17 @@ pub async fn start_with_policy(
 }
 
 /// `node` on ephemeral proxy and admin ports, serving the routes its deployments published.
-pub async fn serve(node: Arc<Node>, dir: tempfile::TempDir) -> Rig {
+pub async fn serve(node: Arc<StandaloneFixture>, dir: tempfile::TempDir) -> Rig {
     let p = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let a = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (proxy, admin) = (p.local_addr().unwrap(), a.local_addr().unwrap());
-    let listeners = vec![
-        tokio::spawn(node.clone().serve(p)),
-        tokio::spawn(
-            node.diagnostics(a)
-                .run(tokio_util::sync::CancellationToken::new()),
-        ),
-    ];
+    let supervisor = Some(node.start(p, a).await.unwrap());
     Rig {
         proxy,
         admin,
         node,
         _dir: dir,
-        listeners,
+        supervisor,
     }
 }
 

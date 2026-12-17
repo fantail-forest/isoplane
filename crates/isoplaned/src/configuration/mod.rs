@@ -252,8 +252,8 @@ impl ServerConfiguration {
                 .into());
             }
             for host in &app.hosts {
-                let normalized = isoplane_local::catalog::configured_host(host)
-                    .map_err(|error| FieldViolation::Routing(error.to_string()))?;
+                let normalized=isoplane_providers::application_metadata_source::RouteKey::configured(host)
+                .ok_or_else(||FieldViolation::Routing(format!("invalid host {host:?}, supply a hostname without a scheme, path or port")))?;
                 if let Some(previous) = hosts.insert(normalized, &app.manifest.name) {
                     return Err(ConfigurationError::Conflict(format!(
                         "host `{host}` is repeated by `{previous}` and `{}`",

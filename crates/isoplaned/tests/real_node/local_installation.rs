@@ -1,17 +1,17 @@
 use super::common;
-use isoplaned::{CommandInputs, Node};
+use isoplaned::{testing::StandaloneFixture, CommandInputs};
 use std::net::SocketAddr;
 use std::sync::Arc;
 
 struct Serving {
-    node: Arc<Node>,
+    node: Arc<StandaloneFixture>,
     address: SocketAddr,
     task: tokio::task::JoinHandle<anyhow::Result<()>>,
 }
 
 impl Serving {
     async fn start(config: CommandInputs) -> Self {
-        let node = tokio::task::spawn_blocking(move || Node::build(config))
+        let node = tokio::task::spawn_blocking(move || StandaloneFixture::build(config))
             .await
             .unwrap()
             .unwrap();
@@ -20,7 +20,8 @@ impl Serving {
             .expect("restore every selected application before listening");
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let task = tokio::spawn(node.clone().serve(listener));
+        let diagnostics = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let task = node.start(listener, diagnostics).await.unwrap();
         Self {
             node,
             address,
@@ -31,16 +32,7 @@ impl Serving {
         self.node.shutdown();
         self.task.await.unwrap().unwrap();
         self.node.wait_for_shutdown().await.unwrap();
-        tokio::task::spawn_blocking(move || {
-            // A cell thread finishing a job holds its cell, and with it the
-            // artifacts the next node pins, until the thread ends.
-            for cell in self.node.execution.cells() {
-                cell.shutdown_blocking();
-            }
-            drop(self.node);
-        })
-        .await
-        .unwrap();
+        drop(self.node);
     }
 }
 
@@ -225,7 +217,7 @@ async fn a_live_replacement_survives_restart_and_failed_preparation_preserves_li
     let mut incompatible = config.clone();
     incompatible.apps.pop();
     incompatible.apps[0].manifest.bindings.fetch_allowlist = Some(Vec::new());
-    let failed = tokio::task::spawn_blocking(move || Node::build(incompatible))
+    let failed = tokio::task::spawn_blocking(move || StandaloneFixture::build(incompatible))
         .await
         .unwrap()
         .unwrap();
@@ -597,7 +589,7 @@ async fn publication_replay_checks_the_complete_selection_and_supersession_rolls
         receipt: serde_json::from_value(selected["receipt"].clone()).unwrap(),
     };
     let running = Serving::start(config.clone()).await;
-    let routes = &running.node.routes;
+    let routes = running.node.routes();
     assert_eq!(
         routes.repeated(&intent),
         Ok(Some(RouteStatus {

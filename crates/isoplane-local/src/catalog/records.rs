@@ -295,7 +295,10 @@ impl DeploymentRecords {
         self.inventory(owner, apps).selected()
     }
 
-    pub fn candidate(&self, receipt: DeploymentReceipt) -> Result<DeploymentPin, RecordError> {
+    pub(super) fn candidate(
+        &self,
+        receipt: DeploymentReceipt,
+    ) -> Result<DeploymentPin, RecordError> {
         let _transaction = self.transaction()?;
         self.pin(receipt)
     }

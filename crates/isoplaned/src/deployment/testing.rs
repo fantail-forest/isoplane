@@ -3,7 +3,7 @@ use super::*;
 use isoplane_local::catalog::{AdmittedPackage, DeploymentPin};
 use isoplane_providers::application_secret_source::SettingsSnapshot;
 
-impl crate::Node {
+impl crate::testing::StandaloneFixture {
     pub async fn prepare_fixture(
         &self,
         manifest: &AppManifest,
@@ -12,16 +12,16 @@ impl crate::Node {
         capacity: Option<Arc<dyn ExecutionCapacity>>,
     ) -> Result<(DeploymentPin, PreparationReport), DeployError> {
         // Fixtures create their own routes. They never reconcile on restart.
-        self.release_startup_for_fixture();
+        self.release_startup_for_fixture().await;
         let producer = DeploymentProducer::acquire(
-            &self.cfg,
-            capacity.unwrap_or_else(|| self.execution.capacity.clone()),
+            self.settings(),
+            capacity.unwrap_or_else(|| self.capacity()),
         )?;
         let request = DeploymentProducer::request(
-            &self.cfg,
+            self.settings(),
             manifest,
-            self.execution.sandbox(),
-            self.cfg
+            self.sandbox(),
+            self.settings()
                 .preparation
                 .as_ref()
                 .map(|config| config.limits())

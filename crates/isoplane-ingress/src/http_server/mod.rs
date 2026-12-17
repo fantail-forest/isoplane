@@ -44,6 +44,22 @@ pub(crate) struct UploadDeadline {
     pub(crate) expired: tokio_util::sync::CancellationToken,
 }
 
+/// A failed listener is a process concern. Per-connection failures stay in transport.
+#[derive(Debug, thiserror::Error)]
+pub enum HttpError {
+    #[error("HTTP intake is closed")]
+    Shutdown,
+    #[error("HTTP listener failed: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+/// An already-bound application socket with its effective transport limits.
+pub struct ListenerSettings {
+    pub socket: TcpListener,
+    pub limits: ListenerLimits,
+    pub body_idle_secs: NonZeroU32,
+}
+
 /// HTTP entry point for a pre-bound listener or a host-supplied connection.
 pub struct HTTPServer {
     listener: RequestListener,
@@ -97,19 +113,27 @@ impl HTTPServer {
         self.listener.transports.wait().await;
     }
 
-    /// Serves until explicitly shut down; cancellation also stops accepted transports.
-    pub async fn serve(
+    /// Runs the listener until cancellation. A cancelled run also revokes
+    /// uploads, response bodies and all accepted transports.
+    pub async fn run(
         self: Arc<Self>,
-        listener: TcpListener,
-        limits: transport::ListenerLimits,
-        body_idle_secs: NonZeroU32,
-    ) -> anyhow::Result<()> {
+        settings: ListenerSettings,
+        stop: isoplane_contracts::dispatch::Cancellation,
+    ) -> Result<(), HttpError> {
+        if self.listener.shutdown.is_cancelled() && !stop.is_cancelled() {
+            return Err(HttpError::Shutdown);
+        }
         let _http_stop = self.listener.shutdown.clone().drop_guard();
-        let local = listener.local_addr()?;
+        let ListenerSettings {
+            socket,
+            limits,
+            body_idle_secs,
+        } = settings;
+        let local = socket.local_addr()?;
         tracing::info!(addr = %local, "serving HTTP");
         let server = self.clone();
-        transport::serve_http(
-            listener,
+        let serving = transport::serve_http(
+            socket,
             limits,
             self.listener.shutdown.clone(),
             self.listener.transports.clone(),
@@ -120,8 +144,16 @@ impl HTTPServer {
                 });
                 server.clone().handle(request)
             },
-        )
-        .await;
+        );
+        tokio::pin!(serving);
+        tokio::select! {
+            biased;
+            ()=stop.cancelled()=> {
+                self.shutdown();
+                serving.await;
+            }
+            ()=&mut serving=>{}
+        }
         self.wait_for_shutdown().await;
         Ok(())
     }

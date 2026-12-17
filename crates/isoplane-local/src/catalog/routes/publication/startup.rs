@@ -10,6 +10,14 @@ pub struct StartupGuard {
 
 impl Drop for StartupGuard {
     fn drop(&mut self) {
+        self.rollback();
+    }
+}
+
+impl StartupGuard {
+    /// Retire provisional registrations while retaining startup exclusion
+    /// through worker cleanup and removal of the owned control socket.
+    pub fn rollback(&mut self) {
         if let Some(provisional) = self.provisional.take() {
             self.table.writer.lock().starting = false;
             for route in provisional.hosts.values() {

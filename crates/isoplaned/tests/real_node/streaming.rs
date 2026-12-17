@@ -141,7 +141,7 @@ async fn dropping_a_streaming_client_releases_guest_io_and_dispatch_futures() {
             0,
             "client disconnect must release the guest's pending TCP connection"
         );
-        let cell = &rig.node.execution.as_ref().cells()[0];
+        let cell = rig.node.engine();
         while cell.futures().live_futures() != 0 {
             tokio::task::yield_now().await;
         }
@@ -200,7 +200,7 @@ async fn a_parked_application_queues_within_its_budget_after_routing() {
             .await
             .expect("response completion");
         assert_eq!(queued.await.status, StatusCode::OK);
-        let cell = &rig.node.execution.cells()[0];
+        let cell = rig.node.engine();
         while !cell.reclamation_candidates().iter().any(|candidate| {
             candidate.kind == isoplane_execution::execution_engine::testing::ReclaimKind::Idle
         }) {
@@ -224,7 +224,7 @@ async fn an_open_http_response_is_ineligible_for_eviction_while_waiting_on_guest
     tokio::time::timeout(Duration::from_secs(30), async {
         let mut client = first_chunk(rig.proxy, &gate).await;
         let (mut peer, _) = gate.accept().await.expect("the guest must await the gate");
-        let cell = rig.node.execution.as_ref().cells()[0].clone();
+        let cell = rig.node.engine().clone();
         let instance = *cell
             .resident_ids()
             .first()
@@ -280,7 +280,7 @@ async fn dropping_a_requester_before_headers_cancels_the_parked_dispatch() {
             tokio::spawn(
                 async move { common::get(address, "quotes.isoplane.dev", "/cancel").await },
             );
-        let cell = &rig.node.execution.as_ref().cells()[0];
+        let cell = rig.node.engine();
         awaiting_departure(cell).await;
         request.abort();
         assert!(
@@ -313,7 +313,7 @@ async fn depart(rig: &common::Rig, path: &'static str) -> Departure {
     let address = rig.proxy;
     let request =
         tokio::spawn(async move { common::get(address, "quotes.isoplane.dev", path).await });
-    let cell = &rig.node.execution.as_ref().cells()[0];
+    let cell = rig.node.engine();
     let parked = awaiting_departure(cell).await;
     request.abort();
     assert!(

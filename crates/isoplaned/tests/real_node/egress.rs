@@ -12,7 +12,7 @@ use isoplane_contracts::guest::invocation::ResponseHead;
 use isoplane_contracts::guest::result::ResultRecord;
 use isoplane_sandbox::wasm_sandbox::network::DestinationPolicy;
 
-use super::{common, config, get, manifest, serve, Node, Rig};
+use super::{common, config, get, manifest, serve, Rig, StandaloneFixture};
 
 fn fetching_guest(destination: SocketAddr) -> Vec<u8> {
     let request = postcard::to_allocvec(&FetchRequest {
@@ -77,8 +77,8 @@ async fn node_for(destination: SocketAddr, policy: Option<Arc<dyn DestinationPol
         crate::common::private_directory().expect("the node must own a unique directory");
     let configuration = config(directory.path());
     let node = match policy {
-        Some(policy) => Node::build_with_destinations(configuration, policy),
-        None => Node::build(configuration),
+        Some(policy) => StandaloneFixture::build_with_destinations(configuration, policy),
+        None => StandaloneFixture::build(configuration),
     }
     .expect("the real node must assemble");
     node.deploy_locally(
@@ -108,14 +108,7 @@ async fn a_default_node_refuses_private_outbound_destinations() {
         response.status, 502,
         "the guest must receive a refused fetch"
     );
-    let denied: u64 = rig
-        .node
-        .execution
-        .as_ref()
-        .cells()
-        .iter()
-        .map(|cell| cell.metrics().egress_denials)
-        .sum();
+    let denied = rig.node.engine().metrics().egress_denials;
     assert_eq!(
         denied, 1,
         "the default node must deny the private destination before transport"
@@ -177,9 +170,11 @@ async fn a_managed_network_stream_exchanges_partial_payloads_through_a_real_node
         .expect("the upstream must have an endpoint");
     let directory =
         crate::common::private_directory().expect("the native stream node must own its directory");
-    let node =
-        Node::build_with_destinations(config(directory.path()), Arc::new(OwnedEndpoint(address)))
-            .expect("the real native stream node must assemble");
+    let node = StandaloneFixture::build_with_destinations(
+        config(directory.path()),
+        Arc::new(OwnedEndpoint(address)),
+    )
+    .expect("the real native stream node must assemble");
     node.deploy_locally(
         "quotes",
         "v1",
@@ -190,7 +185,7 @@ async fn a_managed_network_stream_exchanges_partial_payloads_through_a_real_node
     .await
     .expect("the ordinary NetworkStream fixture must deploy");
     let rig = serve(node, directory).await;
-    let cell = rig.node.execution.as_ref().cells()[0].clone();
+    let cell = rig.node.engine().clone();
     let proxy = rig.proxy;
     let request = tokio::spawn(async move {
         get(

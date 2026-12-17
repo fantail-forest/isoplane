@@ -8,17 +8,18 @@ pub mod cli;
 pub mod configuration;
 mod control_channel;
 pub mod deployment;
-pub mod diagnostics;
-pub mod execution;
+mod diagnostics;
 pub mod ingress_capacity;
 pub mod memory_pressure;
-pub mod node;
+mod runtime_assembly;
+pub use runtime_assembly::serve;
+#[cfg(any(test, feature = "test-util"))]
+pub use runtime_assembly::testing;
 pub mod observation;
 pub mod package;
 pub use isoplane_local::trust;
 
 pub use configuration::CommandInputs;
-pub use node::Node;
 
 /// Process-wide execution grants and release.
 pub mod capacity;

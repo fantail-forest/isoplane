@@ -17,7 +17,7 @@ use hyper::{Request, StatusCode};
 use hyper_util::rt::TokioIo;
 
 use isoplaned::configuration::{ApplicationPolicy, CommandInputs};
-use isoplaned::node::Node;
+use isoplaned::testing::StandaloneFixture;
 use tokio::net::TcpStream;
 
 fn config(dir: &std::path::Path) -> CommandInputs {
@@ -43,42 +43,35 @@ fn config(dir: &std::path::Path) -> CommandInputs {
 struct Rig {
     proxy: SocketAddr,
     _admin: SocketAddr,
-    _node: Arc<Node>,
+    fixture: Arc<StandaloneFixture>,
+    supervisor: tokio::task::JoinHandle<anyhow::Result<()>>,
     _dir: tempfile::TempDir,
 }
 
 impl Rig {
     async fn shutdown(self) {
-        tokio::task::spawn_blocking(move || drop(self))
-            .await
-            .unwrap();
+        self.fixture.shutdown();
+        self.supervisor.await.unwrap().unwrap();
+        self.fixture.wait_for_shutdown().await.unwrap();
     }
 }
 
-async fn serve(node: Arc<Node>, dir: tempfile::TempDir) -> Rig {
-    node.routes
-        .insert(
-            node.execution
-                .target(
-                    &isoplane_contracts::identity::Revision::new("quotes", "v1"),
-                    isoplane_contracts::identity::CodeTier::Fast,
-                )
-                .expect("registered fixture"),
-            &["quotes.isoplane.dev".into()],
-        )
-        .unwrap();
+async fn serve(node: Arc<StandaloneFixture>, dir: tempfile::TempDir) -> Rig {
+    node.route(
+        &isoplane_contracts::identity::Revision::new("quotes", "v1"),
+        isoplane_contracts::identity::CodeTier::Fast,
+        &["quotes.isoplane.dev".into()],
+    )
+    .unwrap();
     let p = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let a = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (proxy, admin) = (p.local_addr().unwrap(), a.local_addr().unwrap());
-    tokio::spawn(node.clone().serve(p));
-    tokio::spawn(
-        node.diagnostics(a)
-            .run(tokio_util::sync::CancellationToken::new()),
-    );
+    let supervisor = node.start(p, a).await.unwrap();
     Rig {
         proxy,
         _admin: admin,
-        _node: node,
+        fixture: node,
+        supervisor,
         _dir: dir,
     }
 }
@@ -133,7 +126,7 @@ async fn a_real_guests_deployment_settings_are_consumed_at_preinit_not_at_runtim
         br#"{"REGION":"nz-akl"}"#,
     )
     .expect("valid settings");
-    let node = Node::build(cfg).expect("a real node must assemble");
+    let node = StandaloneFixture::build(cfg).expect("a real node must assemble");
     let rec = node
         .deploy_locally_with_settings("quotes", "v1", "acme", manifest, &wasm, settings)
         .await

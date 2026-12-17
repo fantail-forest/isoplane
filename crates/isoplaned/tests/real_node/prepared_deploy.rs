@@ -1,4 +1,4 @@
-use super::{get, guest_with_functions, manifest, serve, Node, ResponseHead};
+use super::{get, guest_with_functions, manifest, serve, ResponseHead, StandaloneFixture};
 use crate::common::{bare_config as config, preparation::Guest};
 use isoplane_contracts::capacity::{
     CapacityError, CapacityLease, CapacityRequest, ExecutionCapacity, ReservationPolicy,
@@ -56,8 +56,7 @@ async fn prepared_deployment_serves_initialized_state_without_repeating_initiali
         .snapshot(&revision)
         .await
         .expect("preparation selection");
-    let node = Node::build(cfg).expect("real node");
-    let cells = node.execution.clone();
+    let node = StandaloneFixture::build(cfg).expect("real node");
     let wasm = guest_with_functions(
         &ResponseHead {
             status: 200,
@@ -94,8 +93,7 @@ async fn prepared_deployment_serves_initialized_state_without_repeating_initiali
         .expect("prepare with the first snapshot");
     assert!(report.stages.prepared_encoding_ms.is_some());
     let receipt = installed.receipt().clone();
-    cells
-        .install_application("acme", installed)
+    node.install_application("acme", installed)
         .await
         .expect("actual registration");
     crate::common::preparation::route(&node, "quotes", &receipt.version);
@@ -109,7 +107,7 @@ async fn prepared_deployment_serves_initialized_state_without_repeating_initiali
         .await
         .expect("duplicate candidate");
     assert!(
-        cells.install_application("acme", duplicate).await.is_err(),
+        node.install_application("acme", duplicate).await.is_err(),
         "existing captured state refuses replacement under the same deployment identity"
     );
     let rig = serve(node, directory).await;
@@ -123,14 +121,13 @@ async fn prepared_deployment_serves_initialized_state_without_repeating_initiali
         response.body, "prepared deployment",
         "the installed artifact must retain the guest response"
     );
-    drop(cells);
     rig.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_preparation_refusal_reaches_the_caller_without_publishing_artifacts() {
     let directory = crate::common::private_directory().expect("owned node files");
-    let node = Node::build(config(directory.path())).expect("real node");
+    let node = StandaloneFixture::build(config(directory.path())).expect("real node");
     let wasm = super::guest(&ResponseHead {
         status: 200,
         headers: vec![],
@@ -169,7 +166,7 @@ async fn a_preparation_refusal_reaches_the_caller_without_publishing_artifacts()
 #[tokio::test]
 async fn source_admission_rejects_invalid_input_before_calling_preparation() {
     let directory = crate::common::private_directory().expect("owned registry");
-    let node = Node::build(config(directory.path())).expect("real node");
+    let node = StandaloneFixture::build(config(directory.path())).expect("real node");
     let failure = node
         .prepare_fixture(
             &manifest("quotes"),
@@ -197,7 +194,7 @@ async fn source_admission_rejects_invalid_input_before_calling_preparation() {
 #[tokio::test]
 async fn forbidden_initialization_preserves_the_import_and_completion_without_guest_output() {
     let dir = crate::common::private_directory().unwrap();
-    let node = Node::build(config(dir.path())).unwrap();
+    let node = StandaloneFixture::build(config(dir.path())).unwrap();
     let wasm = guest_with_functions(
         &ResponseHead {
             status: 200,

@@ -22,7 +22,7 @@ pub struct Rig {
     pub cell: Arc<FakeDispatcher>,
     pub routes: Arc<RoutePublication>,
     pub metrics: Arc<IngressMetrics>,
-    server: Option<tokio::task::JoinHandle<anyhow::Result<()>>>,
+    server: Option<tokio::task::JoinHandle<Result<(), isoplane_ingress::http_server::HttpError>>>,
 }
 
 pub async fn start(
@@ -51,10 +51,13 @@ pub async fn start_with_dispatcher(
         cfg,
         std::sync::Arc::new(tokio::sync::mpsc::channel(1).0),
     );
-    let server = tokio::spawn(proxy.clone().serve(
-        listener,
-        Default::default(),
-        isoplane_ingress::http_server::default_body_idle_secs(),
+    let server = tokio::spawn(proxy.clone().run(
+        isoplane_ingress::http_server::ListenerSettings {
+            socket: listener,
+            limits: Default::default(),
+            body_idle_secs: isoplane_ingress::http_server::default_body_idle_secs(),
+        },
+        isoplane_contracts::dispatch::Cancellation::new(),
     ));
     Rig {
         addr,

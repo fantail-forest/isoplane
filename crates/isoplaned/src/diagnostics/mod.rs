@@ -42,8 +42,14 @@ fn plain(status: StatusCode, body: String) -> Response<AdminBody> {
     resp
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum DiagnosticsError {
+    #[error("diagnostic listener failed: {0}")]
+    ListenerFailed(#[from] std::io::Error),
+}
+
 /// The diagnostic port owns its connection budget separately from application traffic.
-pub struct DiagnosticsServer {
+pub(crate) struct DiagnosticsServer {
     listener: TcpListener,
     limits: ListenerLimits,
     endpoint: Arc<Endpoint>,
@@ -74,12 +80,12 @@ impl DiagnosticsServer {
     }
 
     /// Lets the supervisor join transports even if the accept task unwinds.
-    pub fn connections(&self) -> TaskTracker {
+    pub(crate) fn connections(&self) -> TaskTracker {
         self.active.clone()
     }
 
     /// Serve until cancelled, then join accepted connections.
-    pub async fn run(self, stop: CancellationToken) -> anyhow::Result<()> {
+    pub(crate) async fn run(self, stop: CancellationToken) -> Result<(), DiagnosticsError> {
         let _cancel = stop.clone().drop_guard();
         let addr = self.listener.local_addr()?;
         tracing::info!(%addr, "admin/metrics listening");

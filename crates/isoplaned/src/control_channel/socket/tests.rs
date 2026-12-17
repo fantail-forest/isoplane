@@ -3,7 +3,7 @@ use tokio::net::UnixListener;
 
 struct Endpoint {
     listener: UnixListener,
-    _binding: OperatorSocket,
+    _binding: OperatorBinding,
     root: tempfile::TempDir,
 }
 
@@ -11,7 +11,7 @@ impl Endpoint {
     fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
         let daemon = File::create(root.path().join("daemon")).unwrap();
-        let (owner, socket) = OperatorSocket::bind(root.path(), daemon).unwrap();
+        let (owner, socket) = OperatorBinding::bind(root.path(), daemon).unwrap();
         Self {
             listener: UnixListener::from_std(socket).unwrap(),
             _binding: owner,
@@ -132,7 +132,7 @@ async fn daemon_cleanup_only_unlinks_the_socket_it_bound() {
     fs::remove_file(&path).unwrap();
     fs::write(&path, b"regular file").unwrap();
     assert!(matches!(
-        OperatorSocket::bind(
+        OperatorBinding::bind(
             endpoint.root.path(),
             File::open(endpoint.root.path()).unwrap()
         ),

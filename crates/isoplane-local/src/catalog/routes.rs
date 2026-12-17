@@ -34,7 +34,7 @@ pub enum RouteError {
 }
 
 /// Normalize one host from an installation request or the server configuration.
-pub fn configured_host(value: &str) -> Result<String, RouteError> {
+fn configured_host(value: &str) -> Result<String, RouteError> {
     RouteKey::configured(value).ok_or_else(|| RouteError::InvalidHost(value.to_owned()))
 }
 

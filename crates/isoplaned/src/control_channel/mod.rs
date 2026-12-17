@@ -1,12 +1,12 @@
 //! Live commands and startup use disjoint authority. The deployment
 //! process only constructs the client, never a server or a route table.
-use crate::configuration::{CommandInputs, RuntimeInventory};
+use crate::configuration::{ApplicationPolicy, RuntimeInventory};
 use isoplane_contracts::lifecycle::{ApplicationLifecycle, LifecycleError};
 use isoplane_local::{
     artifacts::{DeploymentReceipt, LocalArtifactStore},
     catalog::{
-        DeploymentRecords, PublicationError, RecordError, RoutePublication, RouteStatus,
-        StartupGuard,
+        CandidateInventory, LocalApplicationCatalog, PublicationError, RecordError,
+        RoutePublication, RouteStatus, StartupGuard, StartupInventory,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -14,7 +14,7 @@ use std::{io, sync::Arc};
 use tokio_util::sync::CancellationToken;
 
 mod socket;
-pub(crate) use socket::OperatorSocket;
+pub(crate) use socket::{OperatorBinding, OperatorSocket};
 mod listener;
 use listener::CommandListener;
 mod startup;
@@ -54,6 +54,8 @@ pub enum Rejection {
     Storage(#[from] RecordError),
     #[error(transparent)]
     Inventory(#[from] isoplane_providers::application_metadata_source::LookupError),
+    #[error("activation candidate: {0}")]
+    Candidate(isoplane_providers::application_metadata_source::RecordError),
     #[error(transparent)]
     Artifact(#[from] isoplane_providers::artifact_manager::ArtifactError),
     #[error(transparent)]
@@ -110,6 +112,11 @@ impl From<ActivationReply> for (bool, Option<String>) {
 
 pub(crate) struct ControlChannel<Role>(Role);
 
+#[derive(Debug)]
+pub(crate) struct StartupReport {
+    pub(crate) restored: usize,
+}
+
 /// Components receive a bound set of reads and explicit lifecycle and
 /// publication handles. Neither can create new deployment inputs.
 pub(crate) struct Server {
@@ -118,8 +125,7 @@ pub(crate) struct Server {
 }
 
 struct Installation {
-    configuration: Arc<CommandInputs>,
-    records: DeploymentRecords,
+    owner: String,
     inventory: Option<RuntimeInventory>,
     images: Arc<LocalArtifactStore>,
 }
@@ -147,36 +153,58 @@ impl Installation {
     }
 }
 
+/// Assembly grants two independent reads, both bound to this installation.
+pub(crate) struct OperatorInputs {
+    pub(crate) owner: String,
+    pub(crate) memory_ceiling: u64,
+    pub(crate) applications: Vec<ApplicationPolicy>,
+    pub(crate) inventory: Option<RuntimeInventory>,
+    pub(crate) selected: LocalApplicationCatalog<StartupInventory>,
+    pub(crate) candidates: LocalApplicationCatalog<CandidateInventory>,
+}
+
 impl ControlChannel<Server> {
     pub(crate) fn server(
-        configuration: Arc<CommandInputs>,
-        records: DeploymentRecords,
-        inventory: Option<RuntimeInventory>,
+        inputs: OperatorInputs,
         images: Arc<LocalArtifactStore>,
         lifecycle: Arc<dyn ApplicationLifecycle>,
         routes: Arc<RoutePublication>,
     ) -> Self {
         let installed = Arc::new(Installation {
-            configuration,
-            records,
-            inventory,
+            owner: inputs.owner,
+            inventory: inputs.inventory,
             images,
         });
         Self(Server {
-            commands: CommandListener::new(installed.clone(), lifecycle.clone(), routes.clone()),
-            startup: StartupReconciliation::new(installed, lifecycle, routes),
+            commands: CommandListener::new(
+                installed.clone(),
+                inputs.memory_ceiling,
+                inputs.candidates,
+                lifecycle.clone(),
+                routes.clone(),
+            ),
+            startup: StartupReconciliation::new(
+                installed,
+                inputs.applications,
+                inputs.selected,
+                lifecycle,
+                routes,
+            ),
         })
     }
 
-    pub(crate) async fn reconcile(&self, guard: &mut StartupGuard) -> Result<usize, ControlError> {
+    pub(crate) async fn reconcile(
+        &self,
+        guard: &mut StartupGuard,
+    ) -> Result<StartupReport, ControlError> {
         Ok(self.0.startup.reconcile(guard).await?)
     }
 
     pub(crate) async fn listen(
         &self,
-        listener: tokio::net::UnixListener,
+        socket: OperatorSocket,
         stop: &CancellationToken,
     ) -> Result<(), ControlError> {
-        self.0.commands.listen(listener, stop).await
+        self.0.commands.listen(socket, stop).await
     }
 }

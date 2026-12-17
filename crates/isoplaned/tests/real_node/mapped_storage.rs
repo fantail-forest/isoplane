@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use isoplane_test_support::{directories_under, mapped_backing};
 
-use super::{config, get, guest_with_functions, serve, Node, ResponseHead};
+use super::{config, get, guest_with_functions, serve, ResponseHead, StandaloneFixture};
 use crate::common::manifest;
 use crate::common::preparation::LocalDeployment;
 
@@ -34,7 +34,7 @@ fn baseline(data: &Path, deployed: &crate::common::preparation::Deployed) -> Pat
 }
 
 /// Deploys `name` as `acme`'s prepared application answering its own name.
-async fn deploy(node: &Node, name: &str) -> crate::common::preparation::Deployed {
+async fn deploy(node: &StandaloneFixture, name: &str) -> crate::common::preparation::Deployed {
     node.deploy_locally(
         name,
         "v1",
@@ -54,7 +54,7 @@ async fn failed_storage_beneath_one_application_fails_only_its_requests() {
     ledger.manifest.name = "ledger".into();
     ledger.hosts = vec!["ledger.isoplane.dev".into()];
     cfg.apps.push(ledger);
-    let node = Node::build(cfg).expect("real node");
+    let node = StandaloneFixture::build(cfg).expect("real node");
     let failed = baseline(directory.path(), &deploy(&node, "quotes").await);
     deploy(&node, "ledger").await;
     let rig = serve(node, directory).await;
@@ -78,7 +78,7 @@ async fn failed_storage_beneath_one_application_fails_only_its_requests() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_application_serves_again_once_its_failed_storage_reads_back() {
     let directory = crate::common::private_directory().expect("owned node files");
-    let node = Node::build(config(directory.path())).expect("real node");
+    let node = StandaloneFixture::build(config(directory.path())).expect("real node");
     let failed = baseline(directory.path(), &deploy(&node, "quotes").await);
     let original = std::fs::read(&failed).expect("read the published baseline");
     let rig = serve(node, directory).await;
@@ -87,7 +87,7 @@ async fn an_application_serves_again_once_its_failed_storage_reads_back() {
         "quotes",
         "the application must serve while its storage is intact"
     );
-    isoplane_local::catalog::DeploymentRecords::open(&rig.node.cfg.data_dir)
+    isoplane_local::catalog::DeploymentRecords::open(&rig.node.settings().data_dir)
         .unwrap()
         .collect()
         .unwrap();
