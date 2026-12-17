@@ -39,7 +39,7 @@ impl ResponseDelivery {
         trace: &mut super::trace::RequestTrace,
     ) -> Response<Body> {
         let span = tracing::Span::current();
-        let target = match self.router.resolve(&exchange.selector) {
+        let target = match self.router.resolve(&exchange.selector).await {
             Ok(target) => target,
             Err(LookupError::Unknown | LookupError::Denied) => {
                 span.record("refusal", "no_route");

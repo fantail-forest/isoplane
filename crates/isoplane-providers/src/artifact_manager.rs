@@ -29,6 +29,20 @@ pub enum ArtifactError {
     Unconfirmed,
 }
 
+impl From<crate::application_metadata_source::RecordError> for ArtifactError {
+    fn from(value: crate::application_metadata_source::RecordError) -> Self {
+        use crate::application_metadata_source::RecordError;
+        match value {
+            RecordError::Denied => Self::Denied,
+            RecordError::Missing => Self::Missing,
+            RecordError::Stale => Self::Conflict,
+            RecordError::Corrupt => Self::Corrupt,
+            RecordError::Unavailable => Self::Unavailable,
+            RecordError::Unconfirmed => Self::Unconfirmed,
+        }
+    }
+}
+
 impl From<SettingsError> for ArtifactError {
     fn from(error: SettingsError) -> Self {
         match error {

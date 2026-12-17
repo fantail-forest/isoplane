@@ -1,5 +1,10 @@
 //! Authority to resolve a selector in the caller's routing scope.
-use isoplane_contracts::identity::InvocationTarget;
+use crate::application_secret_source::{HostGrant, SettingsSnapshot};
+use isoplane_contracts::{
+    config::AppManifest,
+    identity::{InvocationTarget, Revision, RuntimeVersion},
+    lifecycle::{PublicationCondition, SelectionProof, TemplateReference},
+};
 
 /// An application selector with the optional port removed. Only a development
 /// project bound to the entire listener may serve a request with no valid host.
@@ -57,12 +62,82 @@ pub enum LookupError {
     Unavailable,
 }
 
-/// A scoped source of application metadata. Ingress receives lookup authority only.
-pub trait ApplicationMetadataSource: Send + Sync + 'static {
-    /// Pin a single revision before waiting for capacity. No settings are returned.
-    fn resolve(&self, key: &RouteKey) -> Result<InvocationTarget, LookupError>;
+/// A startup selection holds its own backing until registration takes it.
+pub struct SelectedRevision<Pin> {
+    pub revision: Revision,
+    pub policy: AppManifest,
+    pub runtime: RuntimeVersion,
+    pub template: TemplateReference,
+    pub proof: SelectionProof,
+    pub backing: Pin,
+}
+
+/// Byte identities and policy contain no private configuration values.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Descriptor {
+    pub owner: String,
+    pub policy: AppManifest,
+    pub condition: PublicationCondition,
+    pub template: Option<TemplateReference>,
+}
+
+/// The condition and the snapshot are read in the same transaction.
+pub struct PreparationRecord {
+    pub descriptor: Descriptor,
+    pub settings: SettingsSnapshot,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum RecordError {
+    #[error("metadata operation outside this authority")]
+    Denied,
+    #[error("required revision is missing")]
+    Missing,
+    #[error("invalid deployment record")]
+    Corrupt,
+    #[error("input or publication no longer current")]
+    Stale,
+    #[error("deployment metadata unavailable")]
+    Unavailable,
+    #[error("metadata write may be visible")]
+    Unconfirmed,
+}
+
+/// Roles receive only the methods bound to their scope. A route result
+/// cannot be used to obtain a deployment record or publish an image.
+#[async_trait::async_trait]
+pub trait ApplicationMetadataSource<Pin: Send + 'static = ()>: Send + Sync + 'static {
+    async fn resolve(&self, _key: &RouteKey) -> Result<InvocationTarget, LookupError> {
+        Err(LookupError::Denied)
+    }
     /// The latest observed change in routing. This value is for diagnostics only.
-    fn generation(&self) -> u64;
+    fn generation(&self) -> u64 {
+        0
+    }
+
+    async fn selected(&self) -> Result<Vec<SelectedRevision<Pin>>, LookupError> {
+        Err(LookupError::Denied)
+    }
+    async fn describe(&self, _revision: &Revision) -> Result<Descriptor, RecordError> {
+        Err(RecordError::Denied)
+    }
+    async fn preparation(&self, _revision: &Revision) -> Result<PreparationRecord, RecordError> {
+        Err(RecordError::Denied)
+    }
+    async fn host_grant(
+        &self,
+        _revision: &Revision,
+        _receipt: &TemplateReference,
+    ) -> Result<HostGrant, RecordError> {
+        Err(RecordError::Denied)
+    }
+    async fn commit_template(
+        &self,
+        _expected: PublicationCondition,
+        _reference: TemplateReference,
+    ) -> Result<(), RecordError> {
+        Err(RecordError::Denied)
+    }
 }
 
 /// Owner identity supplied by the local host.

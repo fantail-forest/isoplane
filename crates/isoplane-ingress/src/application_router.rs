@@ -26,8 +26,8 @@ impl ApplicationRouter {
         self.lookup.generation()
     }
 
-    pub(crate) fn resolve(&self, key: &RouteKey) -> Result<InvocationTarget, LookupError> {
-        self.lookup.resolve(key)
+    pub(crate) async fn resolve(&self, key: &RouteKey) -> Result<InvocationTarget, LookupError> {
+        self.lookup.resolve(key).await
     }
 
     pub(crate) async fn dispatch(

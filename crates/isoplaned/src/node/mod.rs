@@ -123,25 +123,37 @@ impl Node {
             .iter()
             .map(|app| app.manifest.name.as_str())
             .collect();
-        let inventory = store.inventory(&self.cfg.owner, &apps);
-        let installed = inventory.selected()?;
+        use isoplane_providers::application_metadata_source::ApplicationMetadataSource;
+        let inventory = isoplane_local::catalog::LocalApplicationCatalog::startup(
+            store,
+            &self.cfg.owner,
+            &apps,
+        );
+        let installed = inventory.selected().await.map_err(|reason| {
+            inventory
+                .failure()
+                .map_or_else(|| anyhow::Error::new(reason), anyhow::Error::new)
+        })?;
         let mut routes = Vec::new();
         for (app, selected) in self.cfg.apps.iter().zip(installed) {
             anyhow::ensure!(
-                app.manifest == selected.receipt.manifest,
+                app.manifest == selected.policy,
                 "application `{}` policy changed; redeploy its bundle before restart",
                 app.manifest.name
             );
             let intent = isoplane_local::catalog::PublicationIntent {
                 owner: self.cfg.owner.clone(),
                 hosts: app.hosts.clone(),
-                receipt: selected.receipt.clone(),
+                receipt: selected.backing.receipt.clone(),
             };
-            let registration = self.execution.restore_for_activation(selected).await?;
+            let registration = self
+                .execution
+                .restore_for_activation(selected.backing)
+                .await?;
             routes.push((intent, registration));
         }
         self.routes.startup(routes)?;
-        inventory.retire_omitted()?;
+        store.retain_configured(&self.cfg.owner, &apps)?;
         if let Err(error) = store.collect() {
             tracing::warn!(%error, "retired application cleanup failed");
         }

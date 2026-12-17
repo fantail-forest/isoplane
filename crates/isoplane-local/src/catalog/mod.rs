@@ -10,35 +10,43 @@ pub use routes::{configured_host, RouteError, RoutePublication};
 use std::sync::Arc;
 
 /// The project listener owns its entire address. A shared server requires an exact host.
+pub struct PublishedRoutes {
+    binding: Scope,
+}
 enum Scope {
     Project(Arc<RegistrationTarget>),
     Installed(Arc<RouteTable>),
 }
 
 /// The read side of a published route set. It carries no control handle.
-pub struct LocalApplicationCatalog(Scope);
+pub struct LocalApplicationCatalog<Access = PublishedRoutes>(Access);
 
 impl LocalApplicationCatalog {
     fn installed(routes: Arc<RouteTable>) -> Self {
-        Self(Scope::Installed(routes))
+        Self(PublishedRoutes {
+            binding: Scope::Installed(routes),
+        })
     }
 
     /// Bind a development listener to the current project revision.
     pub fn project(target: RegistrationTarget) -> Self {
-        Self(Scope::Project(Arc::new(target)))
+        Self(PublishedRoutes {
+            binding: Scope::Project(Arc::new(target)),
+        })
     }
 }
 
+#[async_trait::async_trait]
 impl ApplicationMetadataSource for LocalApplicationCatalog {
-    fn resolve(&self, key: &RouteKey) -> Result<InvocationTarget, LookupError> {
-        match &self.0 {
+    async fn resolve(&self, key: &RouteKey) -> Result<InvocationTarget, LookupError> {
+        match &self.0.binding {
             Scope::Project(target) => target.pin(target.clone()).ok_or(LookupError::Unknown),
             Scope::Installed(routes) => routes.lookup(key).ok_or(LookupError::Unknown),
         }
     }
 
     fn generation(&self) -> u64 {
-        match &self.0 {
+        match &self.0.binding {
             Scope::Project(_) => 1,
             Scope::Installed(routes) => routes.generation(),
         }
@@ -58,3 +66,8 @@ pub use records::{
 
 #[cfg(unix)]
 pub use routes::publication::{PublicationError, PublicationIntent, PublicationLimit, RouteStatus};
+
+mod metadata;
+pub use metadata::RevisionMetadata;
+#[cfg(unix)]
+pub use metadata::StartupInventory;

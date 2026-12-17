@@ -520,9 +520,9 @@ mod tests {
         assert!(!routes.is_pending("a"));
     }
 
-    #[test]
-    fn replacement_allows_dispatched_work_and_delivery_to_release_the_old_selection_independently()
-    {
+    #[tokio::test]
+    async fn replacement_allows_dispatched_work_and_delivery_to_release_the_old_selection_independently(
+    ) {
         use isoplane_providers::application_metadata_source::ApplicationMetadataSource;
         let routes = RoutePublication::new();
         let catalog = routes.catalog();
@@ -541,11 +541,11 @@ mod tests {
                 },
             );
         routes.insert(old, &hosts).unwrap();
-        let pending = catalog.resolve(&key).unwrap();
+        let pending = catalog.resolve(&key).await.unwrap();
         routes.insert(target("a", "new"), &hosts).unwrap();
         let delivery = pending.retain();
         assert_eq!(pending.version(), "old");
-        assert_eq!(catalog.resolve(&key).unwrap().version(), "new");
+        assert_eq!(catalog.resolve(&key).await.unwrap().version(), "new");
         drop(pending);
         assert_eq!(Arc::strong_count(&lease), 2);
         drop(delivery);
