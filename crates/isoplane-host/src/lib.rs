@@ -22,16 +22,12 @@ pub mod cell;
 pub mod debug;
 pub mod dispatcher;
 pub mod disposition;
-pub mod egress;
-pub mod entropy;
 // Unit-test doubles implement this compilation's host types, including its controlled clock.
 #[cfg(test)]
 extern crate self as isoplane_host;
 #[cfg(test)]
 #[path = "../../isoplane-harness/src/fakes.rs"]
 pub mod fakes;
-#[cfg(feature = "rust-guests")]
-pub mod fetcher;
 pub mod futures;
 pub mod memory_pressure;
 pub mod meters;
@@ -51,9 +47,6 @@ pub use bindings::{CellBindings, InstanceCtx};
 pub use breaker::HangBreaker;
 pub use cell::{Cell, CellConfig, DispatchResult, Services, Target};
 pub use disposition::Disposition;
-pub use egress::{DenyReason, HostEgressPolicy, Resolver};
-#[cfg(feature = "rust-guests")]
-pub use fetcher::PinnedHttpFetcher;
 pub use futures::{FutureTable, PendingCapError};
 pub use meters::Meters;
 pub use metrics::MetricsSnapshot;

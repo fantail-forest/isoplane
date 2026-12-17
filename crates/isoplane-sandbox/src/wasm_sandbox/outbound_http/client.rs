@@ -1,4 +1,4 @@
-use crate::egress::{ConnectAttempt, ConnectionPermit};
+use crate::wasm_sandbox::network::{ConnectAttempt, ConnectionPermit};
 use std::net::SocketAddr;
 
 use bytes::Bytes;
@@ -7,18 +7,18 @@ use hyper::body::Incoming;
 use hyper::{Request, Response};
 use hyper_util::rt::TokioIo;
 
-use crate::bindings::OutboundRequest;
+use super::OutboundRequest;
 use isoplane_contracts::guest::result::{BodyChunk, FutureError};
 use isoplane_contracts::streams::PinnedTarget;
 
-use crate::bindings::{Fetcher, OutboundBody, OutboundResponse, ResponseBody};
+use super::{Fetcher, OutboundBody, OutboundResponse, ResponseBody};
 
 /// Sends HTTP over the connection the instance's attempt opens.
-pub struct PinnedHttpFetcher {
+pub struct OutboundHttp {
     inline_limit: usize,
 }
 
-impl PinnedHttpFetcher {
+impl OutboundHttp {
     /// Use the node's inline response threshold.
     pub fn new(inline_limit: usize) -> Self {
         Self { inline_limit }
@@ -31,18 +31,18 @@ impl PinnedHttpFetcher {
         req: Request<Full<Bytes>>,
     ) -> Result<(Response<Incoming>, ConnectionTask), FutureError> {
         let stream = attempt.connect(addr).await.map_err(|error| match error {
-            crate::egress::ConnectionError::Denied(reason) => {
+            crate::wasm_sandbox::network::ConnectionError::Denied(reason) => {
                 FutureError::Denied(reason.to_string())
             }
-            failure @ (crate::egress::ConnectionError::Io(_)
-            | crate::egress::ConnectionError::PeerMismatch { .. }) => {
+            failure @ (crate::wasm_sandbox::network::ConnectionError::Io(_)
+            | crate::wasm_sandbox::network::ConnectionError::PeerMismatch { .. }) => {
                 FutureError::Io(format!("connect {addr}: {failure}"))
             }
         })?;
         let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
             .await
             .map_err(|e| FutureError::Io(format!("handshake: {e}")))?;
-        let task = tokio::spawn(crate::reactor_accounting::inherit(async move {
+        let task = tokio::spawn(crate::wasm_sandbox::api::task::inherit(async move {
             if let Err(e) = conn.await {
                 tracing::debug!(error = %e, "egress connection closed");
             }
@@ -64,14 +64,14 @@ impl PinnedHttpFetcher {
 }
 
 #[async_trait::async_trait]
-impl Fetcher for PinnedHttpFetcher {
+impl Fetcher for OutboundHttp {
     async fn fetch(
         &self,
         attempt: ConnectAttempt,
         target: PinnedTarget,
         req: OutboundRequest,
     ) -> Result<OutboundResponse, FutureError> {
-        let parsed = crate::egress::parse_url(&target.url)
+        let parsed = crate::wasm_sandbox::network::parse_url(&target.url)
             .map_err(|e| FutureError::Denied(e.to_string()))?;
         if parsed.scheme() == "https" {
             return Err(FutureError::Io(
@@ -184,17 +184,20 @@ impl ResponseBody for IncomingBody {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::egress::{ConnectionFactory, ConnectionOwner, DnsError, HostEgressPolicy, Resolver};
+    use crate::wasm_sandbox::network::{
+        ConnectionFactory, ConnectionOwner, DnsError, OutboundConnections, Resolver,
+    };
     use std::future::Future;
     use std::sync::Arc;
 
     const INLINE_BODY_LIMIT: usize = 256 * 1024;
 
     fn owner() -> ConnectionOwner {
-        ConnectionOwner::new("tenant".into(), crate::InstanceId(1)).expect("identified owner")
+        ConnectionOwner::new("tenant".into(), isoplane_contracts::identity::InstanceId(1))
+            .expect("identified owner")
     }
 
-    async fn attempt(egress: &Arc<HostEgressPolicy>) -> ConnectAttempt {
+    async fn attempt(egress: &Arc<OutboundConnections>) -> ConnectAttempt {
         egress
             .begin_connect(owner())
             .await
@@ -224,13 +227,14 @@ mod tests {
     #[tokio::test]
     async fn legacy_https_fetch_is_refused_before_any_host_tls_or_connection() {
         let egress = Arc::new(
-            HostEgressPolicy::new(
+            OutboundConnections::new(
                 Box::new(NoNetwork),
-                crate::egress::ConnectionLimits::uniform(8).expect("connection limits"),
+                crate::wasm_sandbox::network::ConnectionLimits::uniform(8)
+                    .expect("connection limits"),
             )
             .with_connections(Arc::new(NoNetwork)),
         );
-        let fetcher = PinnedHttpFetcher::new(INLINE_BODY_LIMIT);
+        let fetcher = OutboundHttp::new(INLINE_BODY_LIMIT);
         let url = "https://public.example/".to_string();
         let result = fetcher
             .fetch(
@@ -254,14 +258,15 @@ mod tests {
     }
     struct OnlyPeer(SocketAddr);
 
-    impl crate::egress::DestinationPolicy for OnlyPeer {
-        fn authorize(&self, address: SocketAddr) -> Result<(), crate::egress::DenyReason> {
+    impl crate::wasm_sandbox::network::DestinationPolicy for OnlyPeer {
+        fn authorize(
+            &self,
+            address: SocketAddr,
+        ) -> Result<(), crate::wasm_sandbox::network::DenyReason> {
             if address == self.0 {
                 Ok(())
             } else {
-                Err(crate::egress::DenyReason::AddressDeniedByPolicy(
-                    address.ip(),
-                ))
+                Err(crate::wasm_sandbox::network::DenyReason::AddressDeniedByPolicy(address.ip()))
             }
         }
     }
@@ -288,14 +293,15 @@ mod tests {
                 .expect("the peer HTTP exchange");
         });
         let egress = Arc::new(
-            HostEgressPolicy::new(
+            OutboundConnections::new(
                 Box::new(NoNetwork),
-                crate::egress::ConnectionLimits::uniform(8).expect("connection limits"),
+                crate::wasm_sandbox::network::ConnectionLimits::uniform(8)
+                    .expect("connection limits"),
             )
             .with_destinations(Arc::new(OnlyPeer(address))),
         );
         let response = tokio::time::timeout(std::time::Duration::from_secs(60), async {
-            let response = PinnedHttpFetcher::new(INLINE_BODY_LIMIT)
+            let response = OutboundHttp::new(INLINE_BODY_LIMIT)
                 .fetch(
                     attempt(&egress).await,
                     PinnedTarget {
@@ -396,13 +402,14 @@ mod tests {
                 .expect("the peer HTTP exchange");
         });
         let egress = Arc::new(
-            HostEgressPolicy::new(
+            OutboundConnections::new(
                 Box::new(NoNetwork),
-                crate::egress::ConnectionLimits::uniform(8).expect("connection limits"),
+                crate::wasm_sandbox::network::ConnectionLimits::uniform(8)
+                    .expect("connection limits"),
             )
             .with_destinations(Arc::new(OnlyPeer(address))),
         );
-        let fetcher = PinnedHttpFetcher::new(INLINE_BODY_LIMIT);
+        let fetcher = OutboundHttp::new(INLINE_BODY_LIMIT);
         let url = format!("http://pinned.example:{}/echo?x=1", address.port());
         let response = fetcher
             .fetch(
@@ -426,7 +433,7 @@ mod tests {
             "the small response must be returned intact"
         );
         assert_eq!(
-            egress.instance_connections(crate::InstanceId(1)),
+            egress.instance_connections(isoplane_contracts::identity::InstanceId(1)),
             0,
             "an inline response releases its connection before the fetch returns"
         );
@@ -473,17 +480,19 @@ mod tests {
                 .await
         });
         let egress = Arc::new(
-            HostEgressPolicy::new(
+            OutboundConnections::new(
                 Box::new(NoNetwork),
-                crate::egress::ConnectionLimits::new(crate::egress::ConnectionCeilings {
-                    in_progress: 1,
-                    open: 8,
-                })
+                crate::wasm_sandbox::network::ConnectionLimits::new(
+                    crate::wasm_sandbox::network::ConnectionCeilings {
+                        in_progress: 1,
+                        open: 8,
+                    },
+                )
                 .expect("connection limits"),
             )
             .with_destinations(Arc::new(OnlyPeer(address))),
         );
-        let fetcher = PinnedHttpFetcher::new(INLINE_BODY_LIMIT);
+        let fetcher = OutboundHttp::new(INLINE_BODY_LIMIT);
         let url = format!("http://pinned.example:{}/", address.port());
         let first = attempt(&egress).await;
         let fetch = tokio::spawn(async move {
@@ -523,13 +532,13 @@ mod tests {
             panic!("the attempt ends at the headers, so the next one starts");
         };
         assert_eq!(
-            egress.instance_connections(crate::InstanceId(1)),
+            egress.instance_connections(isoplane_contracts::identity::InstanceId(1)),
             2,
             "the open response body keeps its connection's permit beside the new attempt's"
         );
         drop(response);
         assert_eq!(
-            egress.instance_connections(crate::InstanceId(1)),
+            egress.instance_connections(isoplane_contracts::identity::InstanceId(1)),
             1,
             "dropping the body releases its connection's permit"
         );

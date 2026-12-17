@@ -96,7 +96,7 @@ pub struct InstanceCtx {
     dispatch_generation: AtomicU64,
     pub responses: Mutex<ResponseTable>,
     #[cfg(feature = "rust-guests")]
-    pub(super) http: Arc<super::http_scope::HttpScope>,
+    pub(super) http: Arc<isoplane_sandbox::wasm_sandbox::outbound_http::ResponseBodies>,
     #[cfg(feature = "rust-guests")]
     pub(super) spans: Mutex<super::trace_spans::TraceSpans>,
     pub(super) native_io: Mutex<super::native_io::Resources>,
@@ -212,7 +212,7 @@ impl InstanceCtx {
                 tenancy.limits.instance_memory_max,
             )),
             #[cfg(feature = "rust-guests")]
-            http: super::http_scope::HttpScope::new(),
+            http: isoplane_sandbox::wasm_sandbox::outbound_http::ResponseBodies::new(),
             #[cfg(feature = "rust-guests")]
             spans: Mutex::new(super::trace_spans::TraceSpans::default()),
             native_io: Mutex::new(super::native_io::Resources::new(

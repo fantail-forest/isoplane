@@ -1,5 +1,5 @@
-use isoplane_host::egress::DnsError;
-use isoplane_host::Resolver;
+use isoplane_sandbox::wasm_sandbox::network::DnsError;
+use isoplane_sandbox::wasm_sandbox::network::Resolver;
 
 /// A resolver a test with no name to resolve gives the reactor: reaching it
 /// is the failure.

@@ -8,13 +8,19 @@ use isoplane_contracts::guest::result::{FetchResponse, FutureError, ResultRecord
 use isoplane_host::bindings::{
     CellBindings, CellRuntime, InstanceCtx, Services, Tenancy, WakeSink,
 };
-use isoplane_host::egress::{DenyReason, DestinationPolicy, DnsError, HostEgressPolicy, Resolver};
 use isoplane_host::futures::FutureTable;
 use isoplane_host::meters::Meters;
 use isoplane_host::metrics::Metrics;
 use isoplane_host::{InstanceId, Revision};
 use isoplane_sandbox::wasm_sandbox::{GuestImport, PlatformServices};
 use tokio::sync::{mpsc, oneshot, Notify};
+use {
+    isoplane_sandbox::wasm_sandbox::network::DenyReason,
+    isoplane_sandbox::wasm_sandbox::network::DestinationPolicy,
+    isoplane_sandbox::wasm_sandbox::network::DnsError,
+    isoplane_sandbox::wasm_sandbox::network::OutboundConnections,
+    isoplane_sandbox::wasm_sandbox::network::Resolver,
+};
 
 pub async fn deadline<T>(future: impl std::future::Future<Output = T>) -> T {
     tokio::time::timeout(std::time::Duration::from_secs(30), future)
@@ -106,7 +112,7 @@ impl Server {
 
 pub fn services(address: SocketAddr) -> Arc<Services> {
     let policy = Arc::new(
-        HostEgressPolicy::new(
+        OutboundConnections::new(
             Box::new(Endpoint(address)),
             isoplane_harness::uniform_connection_limits(1),
         )

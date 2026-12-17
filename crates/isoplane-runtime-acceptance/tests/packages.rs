@@ -920,10 +920,12 @@ fn serving_cell(
 ) -> Arc<isoplane_host::cell::Cell> {
     let services = Arc::new(isoplane_host::cell::Services {
         fetcher: Arc::new(isoplane_harness::fakes::FakeFetcher::default()),
-        egress: Arc::new(isoplane_host::egress::HostEgressPolicy::new(
-            Box::new(fixed_dns::FixedDns(vec![])),
-            isoplane_harness::uniform_connection_limits(8),
-        )),
+        egress: Arc::new(
+            isoplane_sandbox::wasm_sandbox::network::OutboundConnections::new(
+                Box::new(fixed_dns::FixedDns(vec![])),
+                isoplane_harness::uniform_connection_limits(8),
+            ),
+        ),
     });
     prepared_cell(
         application,

@@ -635,19 +635,23 @@ pub struct FakeFetcher {
 }
 
 #[async_trait]
-impl isoplane_host::bindings::Fetcher for FakeFetcher {
+impl isoplane_sandbox::wasm_sandbox::outbound_http::Fetcher for FakeFetcher {
     async fn fetch(
         &self,
-        _attempt: isoplane_host::egress::ConnectAttempt,
+        _attempt: isoplane_sandbox::wasm_sandbox::network::ConnectAttempt,
         target: PinnedTarget,
-        _req: isoplane_host::bindings::OutboundRequest,
-    ) -> Result<isoplane_host::bindings::OutboundResponse, FutureError> {
+        _req: isoplane_sandbox::wasm_sandbox::outbound_http::OutboundRequest,
+    ) -> Result<isoplane_sandbox::wasm_sandbox::outbound_http::OutboundResponse, FutureError> {
         self.connected_to.lock().push(target.addr);
-        Ok(isoplane_host::bindings::OutboundResponse {
-            status: 200,
-            headers: vec![],
-            body: isoplane_host::bindings::OutboundBody::Inline(b"ok".to_vec()),
-        })
+        Ok(
+            isoplane_sandbox::wasm_sandbox::outbound_http::OutboundResponse {
+                status: 200,
+                headers: vec![],
+                body: isoplane_sandbox::wasm_sandbox::outbound_http::OutboundBody::Inline(
+                    b"ok".to_vec(),
+                ),
+            },
+        )
     }
 }
 

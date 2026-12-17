@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use parking_lot::Mutex;
 
 use super::{ConnectionOwner, DenyReason};
-use crate::InstanceId;
+use isoplane_contracts::identity::InstanceId;
 
 /// Requested per-instance outbound connection limits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,8 +75,8 @@ impl ConnectionLimits {
 
     /// The same value for both limits, so that attempts never wait before the
     /// open limit refuses them.
-    #[cfg(test)]
-    pub(crate) fn uniform(connections: u64) -> Result<Self, ConnectionLimitsError> {
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn uniform(connections: u64) -> Result<Self, ConnectionLimitsError> {
         Self::new(ConnectionCeilings {
             in_progress: connections,
             open: connections,

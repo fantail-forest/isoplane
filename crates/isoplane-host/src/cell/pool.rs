@@ -187,22 +187,26 @@ pub(super) mod cell_tests {
 
     struct NoResolver;
     #[async_trait::async_trait]
-    impl crate::Resolver for NoResolver {
+    impl isoplane_sandbox::wasm_sandbox::network::Resolver for NoResolver {
         async fn resolve(
             &self,
             _h: &str,
             _p: u16,
-        ) -> Result<Vec<std::net::SocketAddr>, crate::egress::DnsError> {
+        ) -> Result<Vec<std::net::SocketAddr>, isoplane_sandbox::wasm_sandbox::network::DnsError>
+        {
             Ok(vec![])
         }
     }
 
     pub(in crate::cell) fn services() -> Arc<Services> {
         Arc::new(Services {
-            egress: Arc::new(crate::egress::HostEgressPolicy::new(
-                Box::new(NoResolver),
-                crate::egress::ConnectionLimits::uniform(64).expect("connection limits"),
-            )),
+            egress: Arc::new(
+                isoplane_sandbox::wasm_sandbox::network::OutboundConnections::new(
+                    Box::new(NoResolver),
+                    isoplane_sandbox::wasm_sandbox::network::ConnectionLimits::uniform(64)
+                        .expect("connection limits"),
+                ),
+            ),
             fetcher: Arc::new(FakeFetcher::default()),
         })
     }

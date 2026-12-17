@@ -9,9 +9,9 @@ use isoplane_sandbox::wasm_sandbox::{Completion, SandboxProfile, WasmSandbox};
 use isoplane_harness::fakes::*;
 use isoplane_host::activator::EngineActivator;
 use isoplane_host::cell::{Cell, DispatchResult, Services, Target};
-use isoplane_host::egress::HostEgressPolicy;
-use isoplane_host::{Resolver, Revision};
+use isoplane_sandbox::wasm_sandbox::network::OutboundConnections;
 use isoplane_test_support::wait_for;
+use {isoplane_host::Revision, isoplane_sandbox::wasm_sandbox::network::Resolver};
 
 /// Large enough that the grace window takes its 10% branch rather than the
 /// floor: B = 40 ms, G = 4 ms.
@@ -24,7 +24,7 @@ impl Resolver for NoDns {
         &self,
         _h: &str,
         _p: u16,
-    ) -> Result<Vec<std::net::SocketAddr>, isoplane_host::egress::DnsError> {
+    ) -> Result<Vec<std::net::SocketAddr>, isoplane_sandbox::wasm_sandbox::network::DnsError> {
         Ok(vec![])
     }
 }
@@ -35,7 +35,7 @@ fn misbehaver_wasm() -> Vec<u8> {
 
 fn services() -> Arc<Services> {
     Arc::new(Services {
-        egress: Arc::new(HostEgressPolicy::new(
+        egress: Arc::new(OutboundConnections::new(
             Box::new(NoDns),
             isoplane_harness::uniform_connection_limits(1024),
         )),

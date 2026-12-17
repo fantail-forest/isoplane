@@ -10,11 +10,14 @@ use isoplane_sandbox::wasm_sandbox::{GuestImport, PlatformServices};
 use isoplane_harness::fakes::*;
 use isoplane_harness::logging::GuestLogs;
 use isoplane_host::bindings::{CellBindings, CellRuntime, InstanceCtx, Services, Tenancy};
-use isoplane_host::egress::HostEgressPolicy;
 use isoplane_host::futures::{FutureTable, INVALID_FUTURE};
 use isoplane_host::meters::Meters;
 use isoplane_host::metrics::Metrics;
-use isoplane_host::{InstanceId, Resolver, Revision};
+use isoplane_sandbox::wasm_sandbox::network::OutboundConnections;
+use {
+    isoplane_host::InstanceId, isoplane_host::Revision,
+    isoplane_sandbox::wasm_sandbox::network::Resolver,
+};
 
 struct Fixed(Vec<SocketAddr>);
 #[async_trait::async_trait]
@@ -23,7 +26,7 @@ impl Resolver for Fixed {
         &self,
         _h: &str,
         _p: u16,
-    ) -> Result<Vec<SocketAddr>, isoplane_host::egress::DnsError> {
+    ) -> Result<Vec<SocketAddr>, isoplane_sandbox::wasm_sandbox::network::DnsError> {
         Ok(self.0.clone())
     }
 }
@@ -56,7 +59,7 @@ fn vtable_with_resolver(
     allowlist: Option<Vec<String>>,
 ) -> Vt {
     let fetcher = Arc::new(FakeFetcher::default());
-    let egress = Arc::new(HostEgressPolicy::new(
+    let egress = Arc::new(OutboundConnections::new(
         resolver,
         isoplane_harness::uniform_connection_limits(1024),
     ));
@@ -287,8 +290,8 @@ impl Resolver for FailedDns {
         &self,
         _: &str,
         _: u16,
-    ) -> Result<Vec<SocketAddr>, isoplane_host::egress::DnsError> {
-        Err(isoplane_host::egress::DnsError::NoAddress)
+    ) -> Result<Vec<SocketAddr>, isoplane_sandbox::wasm_sandbox::network::DnsError> {
+        Err(isoplane_sandbox::wasm_sandbox::network::DnsError::NoAddress)
     }
 }
 

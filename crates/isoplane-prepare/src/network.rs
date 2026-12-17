@@ -1,11 +1,17 @@
 use isoplane_host::bindings::{PreparationIo, PreparationIoConfig};
-use isoplane_host::egress::{
-    AdditionalDestinations, ConnectionCeilings, ConnectionLimits, ConnectionOwner,
-    DestinationPolicy, HostEgressPolicy, LocalDevelopmentDestinations, PublicDestinations,
-};
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 use std::sync::Arc;
+use {
+    isoplane_sandbox::wasm_sandbox::network::AdditionalDestinations,
+    isoplane_sandbox::wasm_sandbox::network::ConnectionCeilings,
+    isoplane_sandbox::wasm_sandbox::network::ConnectionLimits,
+    isoplane_sandbox::wasm_sandbox::network::ConnectionOwner,
+    isoplane_sandbox::wasm_sandbox::network::DestinationPolicy,
+    isoplane_sandbox::wasm_sandbox::network::LocalDevelopmentDestinations,
+    isoplane_sandbox::wasm_sandbox::network::OutboundConnections,
+    isoplane_sandbox::wasm_sandbox::network::PublicDestinations,
+};
 
 /// Application outbound policy copied from its execution configuration.
 #[derive(Clone, Serialize, Deserialize)]
@@ -75,7 +81,7 @@ impl InitializationNetwork {
                 .min(self.open_connections),
         })
         .map_err(|error| crate::PrepareError::State(error.into()))?;
-        let egress = HostEgressPolicy::system(limits)
+        let egress = OutboundConnections::system(limits)
             .map_err(|error| crate::PrepareError::State(error.into()))?
             .with_destinations(self.destinations.policy());
         Ok(PreparationIo::new(

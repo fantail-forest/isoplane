@@ -99,3 +99,6 @@ fn define(linker: &mut wasmtime::Linker<StoreState>, def: &'static PalDef) -> an
     )?;
     Ok(())
 }
+
+/// Exact fills from a process-local, periodically reseeded generator.
+pub mod entropy;

@@ -3,13 +3,17 @@ use isoplane_contracts::guest::native_io::{
 };
 use isoplane_harness::Reactor;
 use isoplane_host::bindings::CellBindings;
-use isoplane_host::egress::{ConnectionFactory, ConnectionOwner, DnsError};
-use isoplane_host::{InstanceId, Resolver};
 use isoplane_sandbox::wasm_sandbox::PlatformServices;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
+use {isoplane_host::InstanceId, isoplane_sandbox::wasm_sandbox::network::Resolver};
+use {
+    isoplane_sandbox::wasm_sandbox::network::ConnectionFactory,
+    isoplane_sandbox::wasm_sandbox::network::ConnectionOwner,
+    isoplane_sandbox::wasm_sandbox::network::DnsError,
+};
 
 const PUBLIC: Ipv4Addr = Ipv4Addr::new(93, 184, 216, 34);
 

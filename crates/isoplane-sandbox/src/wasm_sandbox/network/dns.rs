@@ -176,7 +176,9 @@ impl Spawn for LookupRuntime {
                 tracing::error!(%error, "DNS background task failed");
             }
         }
-        tasks.jobs.spawn(crate::reactor_accounting::inherit(future));
+        tasks
+            .jobs
+            .spawn(crate::wasm_sandbox::api::task::inherit(future));
     }
 }
 

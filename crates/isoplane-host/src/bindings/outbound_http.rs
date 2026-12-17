@@ -17,16 +17,17 @@ impl CellBindings {
         let Some(pending) = self.ctx.responses.lock().retain_fetch(req) else {
             return self.settle_now(id, ResultRecord::Err(FutureError::BufferLimit));
         };
-        let owner =
-            match crate::egress::ConnectionOwner::new(self.ctx.tenant.clone(), self.ctx.instance) {
-                Ok(owner) => owner
-                    .with_application_limits(&self.ctx.limits)
-                    .with_exceptions(self.ctx.endpoint_exceptions.clone()),
-                Err(error) => {
-                    return self
-                        .settle_now(id, ResultRecord::Err(FutureError::Io(error.to_string())))
-                }
-            };
+        let owner = match isoplane_sandbox::wasm_sandbox::network::ConnectionOwner::new(
+            self.ctx.tenant.clone(),
+            self.ctx.instance,
+        ) {
+            Ok(owner) => owner
+                .with_application_limits(&self.ctx.limits)
+                .with_exceptions(self.ctx.endpoint_exceptions.clone()),
+            Err(error) => {
+                return self.settle_now(id, ResultRecord::Err(FutureError::Io(error.to_string())))
+            }
+        };
         let scope = self.ctx.http.clone();
         let operation = match scope.begin_fetch() {
             Ok(operation) => operation,
@@ -44,7 +45,7 @@ impl CellBindings {
                 metadata,
             } = pending;
             let svc = rt2.services.clone();
-            let denied = |deny: crate::egress::DenyReason| {
+            let denied = |deny: isoplane_sandbox::wasm_sandbox::network::DenyReason| {
                 tracing::warn!(tenant = %tenant, reason = %deny, "egress denied");
                 #[cfg(any(test, feature = "test-util"))]
                 rt2.metrics
@@ -56,7 +57,7 @@ impl CellBindings {
                 .egress
                 .check_url(
                     &req.url,
-                    crate::egress::Reach {
+                    isoplane_sandbox::wasm_sandbox::network::Reach {
                         allowlist: allowlist.as_deref(),
                         exceptions: &exceptions,
                     },
@@ -70,14 +71,14 @@ impl CellBindings {
                             .await
                             .and_then(|response| operation.response(response)),
                     ),
-                    Err(crate::egress::ConnectionError::Denied(deny)) => denied(deny),
+                    Err(isoplane_sandbox::wasm_sandbox::network::ConnectionError::Denied(deny)) => denied(deny),
                     Err(
-                        error @ (crate::egress::ConnectionError::Io(_)
-                        | crate::egress::ConnectionError::PeerMismatch { .. }),
+                        error @ (isoplane_sandbox::wasm_sandbox::network::ConnectionError::Io(_)
+                        | isoplane_sandbox::wasm_sandbox::network::ConnectionError::PeerMismatch { .. }),
                     ) => ResultRecord::Err(FutureError::Io(error.to_string())),
                 },
-                Err(crate::egress::EgressError::Denied(deny)) => denied(deny),
-                Err(crate::egress::EgressError::Dns(error)) => {
+                Err(isoplane_sandbox::wasm_sandbox::network::EgressError::Denied(deny)) => denied(deny),
+                Err(isoplane_sandbox::wasm_sandbox::network::EgressError::Dns(error)) => {
                     tracing::warn!(tenant = %tenant, %error, "outbound HTTP DNS failed");
                     ResultRecord::Err(FutureError::Io(error.to_string()))
                 }

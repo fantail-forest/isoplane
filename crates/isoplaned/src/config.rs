@@ -37,7 +37,7 @@ pub struct NodeConfig {
     pub host: isoplane_host::CellConfig,
     /// Node-wide public destination policy for initialization and execution.
     #[serde(default)]
-    pub egress: isoplane_host::egress::PublicDestinations,
+    pub egress: isoplane_sandbox::wasm_sandbox::network::PublicDestinations,
     /// Per-instance outbound connection limits and response byte budgets.
     #[serde(default)]
     pub network: isoplane_sandbox::wasm_sandbox::network::NetworkLimits,
@@ -261,7 +261,7 @@ pub enum ConfigError {
     #[error("invalid host settings: {0}")]
     InvalidHost(String),
     #[error("invalid [network] connection limits: {0}")]
-    InvalidNetwork(isoplane_host::egress::ConnectionLimitsError),
+    InvalidNetwork(isoplane_sandbox::wasm_sandbox::network::ConnectionLimitsError),
     #[error(transparent)]
     Trust(#[from] crate::trust::TrustError),
 }
@@ -391,11 +391,13 @@ impl NodeConfig {
     /// Validated outbound connection budgets.
     pub fn connection_limits(
         &self,
-    ) -> Result<isoplane_host::egress::ConnectionLimits, ConfigError> {
-        isoplane_host::egress::ConnectionLimits::new(isoplane_host::egress::ConnectionCeilings {
-            in_progress: self.network.instance_pending_connections,
-            open: self.network.instance_open_connections,
-        })
+    ) -> Result<isoplane_sandbox::wasm_sandbox::network::ConnectionLimits, ConfigError> {
+        isoplane_sandbox::wasm_sandbox::network::ConnectionLimits::new(
+            isoplane_sandbox::wasm_sandbox::network::ConnectionCeilings {
+                in_progress: self.network.instance_pending_connections,
+                open: self.network.instance_open_connections,
+            },
+        )
         .map_err(ConfigError::InvalidNetwork)
     }
 

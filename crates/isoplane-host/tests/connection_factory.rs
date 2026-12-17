@@ -2,14 +2,23 @@
 mod connection_factory;
 
 use connection_factory::RecordingConnections;
-use isoplane_host::bindings::{Fetcher, OutboundBody, ResponseBody, Services};
-use isoplane_host::egress::{
-    ConnectAttempt, ConnectionOwner, DenyReason, DestinationPolicy, DnsError, HostEgressPolicy,
-    Resolver,
-};
-use isoplane_host::{InstanceId, PinnedHttpFetcher};
 use std::net::SocketAddr;
 use std::sync::Arc;
+use {
+    isoplane_host::bindings::Services, isoplane_sandbox::wasm_sandbox::outbound_http::Fetcher,
+    isoplane_sandbox::wasm_sandbox::outbound_http::OutboundBody,
+    isoplane_sandbox::wasm_sandbox::outbound_http::ResponseBody,
+};
+use {isoplane_host::InstanceId, isoplane_sandbox::wasm_sandbox::outbound_http::OutboundHttp};
+use {
+    isoplane_sandbox::wasm_sandbox::network::ConnectAttempt,
+    isoplane_sandbox::wasm_sandbox::network::ConnectionOwner,
+    isoplane_sandbox::wasm_sandbox::network::DenyReason,
+    isoplane_sandbox::wasm_sandbox::network::DestinationPolicy,
+    isoplane_sandbox::wasm_sandbox::network::DnsError,
+    isoplane_sandbox::wasm_sandbox::network::OutboundConnections,
+    isoplane_sandbox::wasm_sandbox::network::Resolver,
+};
 
 struct NoDns;
 #[async_trait::async_trait]
@@ -28,8 +37,8 @@ impl DestinationPolicy for ExactPeer {
         }
     }
 }
-fn request() -> isoplane_host::bindings::OutboundRequest {
-    isoplane_host::bindings::OutboundRequest {
+fn request() -> isoplane_sandbox::wasm_sandbox::outbound_http::OutboundRequest {
+    isoplane_sandbox::wasm_sandbox::outbound_http::OutboundRequest {
         method: "GET".into(),
         url: "http://owned.test/".into(),
         headers: vec![],
@@ -46,7 +55,7 @@ fn owner() -> ConnectionOwner {
     ConnectionOwner::new("factory-tenant".into(), InstanceId(91))
         .expect("the test has an explicit tenant")
 }
-async fn attempt(policy: &Arc<HostEgressPolicy>) -> ConnectAttempt {
+async fn attempt(policy: &Arc<OutboundConnections>) -> ConnectAttempt {
     policy
         .begin_connect(owner())
         .await
@@ -86,7 +95,7 @@ async fn provider_server() -> (SocketAddr, tokio::task::JoinHandle<()>) {
 async fn returns_provider_inline(configure: impl FnOnce(Services) -> Services) -> bool {
     let (address, server) = provider_server().await;
     let policy = Arc::new(
-        HostEgressPolicy::new(
+        OutboundConnections::new(
             Box::new(NoDns),
             isoplane_harness::uniform_connection_limits(1),
         )
@@ -134,14 +143,14 @@ async fn http_uses_the_injected_connection_provider_with_dispatch_identity() {
     let (address, server) = provider_server().await;
     let connections = Arc::new(RecordingConnections::default());
     let policy = Arc::new(
-        HostEgressPolicy::new(
+        OutboundConnections::new(
             Box::new(NoDns),
             isoplane_harness::uniform_connection_limits(1),
         )
         .with_destinations(Arc::new(ExactPeer(address)))
         .with_connections(connections.clone()),
     );
-    let fetcher = PinnedHttpFetcher::new(1024);
+    let fetcher = OutboundHttp::new(1024);
     let response = tokio::time::timeout(
         std::time::Duration::from_secs(60),
         fetcher.fetch(attempt(&policy).await, target(address), request()),
@@ -179,13 +188,13 @@ async fn http_refuses_a_connection_provider_that_returns_a_different_peer() {
         ..Default::default()
     });
     let policy = Arc::new(
-        HostEgressPolicy::new(
+        OutboundConnections::new(
             Box::new(NoDns),
             isoplane_harness::uniform_connection_limits(1),
         )
         .with_connections(connections),
     );
-    let fetcher = PinnedHttpFetcher::new(1024);
+    let fetcher = OutboundHttp::new(1024);
     let result = tokio::time::timeout(
         std::time::Duration::from_secs(60),
         fetcher.fetch(attempt(&policy).await, target(expected), request()),
@@ -217,13 +226,13 @@ async fn http_refuses_a_connection_provider_that_returns_a_different_peer() {
 async fn http_denies_a_private_destination_before_invoking_the_connection_provider() {
     let connections = Arc::new(RecordingConnections::default());
     let policy = Arc::new(
-        HostEgressPolicy::new(
+        OutboundConnections::new(
             Box::new(NoDns),
             isoplane_harness::uniform_connection_limits(1),
         )
         .with_connections(connections.clone()),
     );
-    let fetcher = PinnedHttpFetcher::new(1024);
+    let fetcher = OutboundHttp::new(1024);
     let result = fetcher
         .fetch(
             attempt(&policy).await,
@@ -283,13 +292,13 @@ async fn streamed_response(
             .expect("the response server must complete");
     });
     let policy = Arc::new(
-        HostEgressPolicy::new(
+        OutboundConnections::new(
             Box::new(NoDns),
             isoplane_harness::uniform_connection_limits(1),
         )
         .with_destinations(Arc::new(ExactPeer(address))),
     );
-    let fetcher = PinnedHttpFetcher::new(0);
+    let fetcher = OutboundHttp::new(0);
     let mut req = request();
     req.headers.push(("te".into(), "trailers".into()));
     let response = fetcher

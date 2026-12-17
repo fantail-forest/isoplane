@@ -58,14 +58,14 @@ impl Addresses {
                 .egress
                 .resolve_name(
                     &name,
-                    crate::egress::Reach {
+                    isoplane_sandbox::wasm_sandbox::network::Reach {
                         allowlist: allowlist.as_deref(),
                         exceptions: &exceptions,
                     },
                 )
                 .await
                 .map_err(|error| match error {
-                    crate::egress::EgressError::Denied(reason) => {
+                    isoplane_sandbox::wasm_sandbox::network::EgressError::Denied(reason) => {
                         #[cfg(any(test, feature = "test-util"))]
                         completion
                             .metrics
@@ -73,10 +73,12 @@ impl Addresses {
                             .fetch_add(1, Ordering::Relaxed);
                         Error::Denied(reason.to_string())
                     }
-                    crate::egress::EgressError::Dns(error) => Error::Dns {
-                        kind: error.kind(),
-                        message: error.to_string(),
-                    },
+                    isoplane_sandbox::wasm_sandbox::network::EgressError::Dns(error) => {
+                        Error::Dns {
+                            kind: error.kind(),
+                            message: error.to_string(),
+                        }
+                    }
                 })
                 .and_then(|addresses| bounded_answer(addresses, maximum));
             if let Err(error) = &result {

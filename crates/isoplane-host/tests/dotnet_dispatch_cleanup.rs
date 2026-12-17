@@ -63,7 +63,7 @@ fn cleanup_cell_with(
     let cell = if operation == "/timer" {
         common::rig_resolving(config, "93.184.216.34:80").0
     } else {
-        let egress = isoplane_host::egress::HostEgressPolicy::new(
+        let egress = isoplane_sandbox::wasm_sandbox::network::OutboundConnections::new(
             Box::new(PendingResolver(work.clone())),
             isoplane_harness::uniform_connection_limits(32),
         )
@@ -204,12 +204,12 @@ impl PendingWork {
 
 struct PendingResolver(Arc<PendingWork>);
 #[async_trait::async_trait]
-impl isoplane_host::Resolver for PendingResolver {
+impl isoplane_sandbox::wasm_sandbox::network::Resolver for PendingResolver {
     async fn resolve(
         &self,
         name: &str,
         port: u16,
-    ) -> Result<Vec<std::net::SocketAddr>, isoplane_host::egress::DnsError> {
+    ) -> Result<Vec<std::net::SocketAddr>, isoplane_sandbox::wasm_sandbox::network::DnsError> {
         match name {
             "pending.test" => self.0.wait().await,
             "barrier.test" => self.0.started.notified().await,
@@ -225,10 +225,10 @@ impl isoplane_host::Resolver for PendingResolver {
 
 struct PendingConnection(Arc<PendingWork>);
 #[async_trait::async_trait]
-impl isoplane_host::egress::ConnectionFactory for PendingConnection {
+impl isoplane_sandbox::wasm_sandbox::network::ConnectionFactory for PendingConnection {
     async fn connect(
         &self,
-        _owner: &isoplane_host::egress::ConnectionOwner,
+        _owner: &isoplane_sandbox::wasm_sandbox::network::ConnectionOwner,
         destination: std::net::SocketAddr,
     ) -> std::io::Result<tokio::net::TcpStream> {
         assert_eq!(

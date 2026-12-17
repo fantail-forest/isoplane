@@ -5,14 +5,17 @@ use tokio::net::TcpStream;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConnectionOwner {
     tenant: String,
-    instance: crate::InstanceId,
+    instance: isoplane_contracts::identity::InstanceId,
     pub(super) open_limit: Option<u64>,
     exceptions: std::sync::Arc<[SocketAddr]>,
 }
 
 impl ConnectionOwner {
     /// Establish connection attribution, refusing an absent tenant identity.
-    pub fn new(tenant: String, instance: crate::InstanceId) -> std::io::Result<Self> {
+    pub fn new(
+        tenant: String,
+        instance: isoplane_contracts::identity::InstanceId,
+    ) -> std::io::Result<Self> {
         if tenant.trim().is_empty() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -50,7 +53,7 @@ impl ConnectionOwner {
     }
 
     /// Instance that owns this connection and its pending I/O.
-    pub fn instance(&self) -> crate::InstanceId {
+    pub fn instance(&self) -> isoplane_contracts::identity::InstanceId {
         self.instance
     }
 }
@@ -135,14 +138,17 @@ mod tests {
 
     struct OwnedPeer(SocketAddr);
 
-    impl crate::egress::DestinationPolicy for OwnedPeer {
-        fn authorize(&self, address: SocketAddr) -> Result<(), crate::egress::DenyReason> {
+    impl crate::wasm_sandbox::network::DestinationPolicy for OwnedPeer {
+        fn authorize(
+            &self,
+            address: SocketAddr,
+        ) -> Result<(), crate::wasm_sandbox::network::DenyReason> {
             if address.ip().to_canonical() == self.0.ip().to_canonical()
                 && address.port() == self.0.port()
             {
                 Ok(())
             } else {
-                Err(crate::egress::DenyReason::NotAllowlisted(
+                Err(crate::wasm_sandbox::network::DenyReason::NotAllowlisted(
                     address.to_string(),
                 ))
             }
@@ -150,7 +156,7 @@ mod tests {
     }
 
     async fn ipv4_round_trip(mapped: bool, hostname: bool) {
-        use crate::egress::{HostEgressPolicy, Resolver, SystemResolver};
+        use crate::wasm_sandbox::network::{OutboundConnections, Resolver, SystemResolver};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
             .await
@@ -176,13 +182,16 @@ mod tests {
         } else {
             resolved
         };
-        let policy = HostEgressPolicy::system(
-            crate::egress::ConnectionLimits::uniform(1).expect("connection limits"),
+        let policy = OutboundConnections::system(
+            crate::wasm_sandbox::network::ConnectionLimits::uniform(1).expect("connection limits"),
         )
         .unwrap()
         .with_destinations(std::sync::Arc::new(OwnedPeer(address)));
-        let owner =
-            ConnectionOwner::new("ipv4-qualification".into(), crate::InstanceId(1)).unwrap();
+        let owner = ConnectionOwner::new(
+            "ipv4-qualification".into(),
+            isoplane_contracts::identity::InstanceId(1),
+        )
+        .unwrap();
         let mut stream = policy.connect(&owner, destination).await.unwrap();
         let (mut peer, _) = listener.accept().await.unwrap();
         stream.write_all(b"ipv4").await.unwrap();
@@ -219,11 +228,15 @@ mod tests {
             .await
             .unwrap();
         let peer = listener.local_addr().unwrap();
-        let policy = crate::egress::HostEgressPolicy::system(
-            crate::egress::ConnectionLimits::uniform(2).expect("connection limits"),
+        let policy = crate::wasm_sandbox::network::OutboundConnections::system(
+            crate::wasm_sandbox::network::ConnectionLimits::uniform(2).expect("connection limits"),
         )
         .unwrap();
-        let stranger = ConnectionOwner::new("stranger".into(), crate::InstanceId(1)).unwrap();
+        let stranger = ConnectionOwner::new(
+            "stranger".into(),
+            isoplane_contracts::identity::InstanceId(1),
+        )
+        .unwrap();
         assert!(
             matches!(
                 policy.connect(&stranger, peer).await,
@@ -231,9 +244,12 @@ mod tests {
             ),
             "the public policy must refuse a loopback peer to an owner without an exception"
         );
-        let excepted = ConnectionOwner::new("excepted".into(), crate::InstanceId(2))
-            .unwrap()
-            .with_exceptions(std::sync::Arc::new([peer]));
+        let excepted = ConnectionOwner::new(
+            "excepted".into(),
+            isoplane_contracts::identity::InstanceId(2),
+        )
+        .unwrap()
+        .with_exceptions(std::sync::Arc::new([peer]));
         assert!(
             policy.connect(&excepted, peer).await.is_ok(),
             "an owner's exception must admit its exact peer"
@@ -284,8 +300,9 @@ mod tests {
 
     #[test]
     fn a_connection_cannot_default_an_absent_tenant_identity() {
-        let error = ConnectionOwner::new(String::new(), crate::InstanceId(1))
-            .expect_err("an unidentified connection must be refused");
+        let error =
+            ConnectionOwner::new(String::new(), isoplane_contracts::identity::InstanceId(1))
+                .expect_err("an unidentified connection must be refused");
         assert_eq!(
             error.kind(),
             std::io::ErrorKind::InvalidInput,

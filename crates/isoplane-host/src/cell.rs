@@ -10,8 +10,6 @@ use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord};
 use isoplane_contracts::guest::status::{PollStatus, TrapCode};
 use isoplane_sandbox::wasm_sandbox::{Completion, SliceBudget, SliceReport};
 
-#[cfg(feature = "rust-guests")]
-pub use crate::bindings::Fetcher;
 pub use crate::bindings::Services;
 use crate::bindings::Tenancy;
 use crate::bindings::{CellRuntime, InstanceCtx, WakeSink};

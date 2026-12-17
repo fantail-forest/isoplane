@@ -95,12 +95,14 @@ impl NodeCells {
     pub fn build_with_destinations(
         cfg: &crate::config::NodeConfig,
         paths: &NodeStoragePaths,
-        destinations: Arc<dyn isoplane_host::egress::DestinationPolicy>,
+        destinations: Arc<dyn isoplane_sandbox::wasm_sandbox::network::DestinationPolicy>,
         trust: &crate::trust::GuestTrustStore,
     ) -> anyhow::Result<Arc<Self>> {
         let egress = Arc::new(
-            isoplane_host::HostEgressPolicy::system(cfg.connection_limits()?)?
-                .with_destinations(destinations),
+            isoplane_sandbox::wasm_sandbox::network::OutboundConnections::system(
+                cfg.connection_limits()?,
+            )?
+            .with_destinations(destinations),
         );
         let engine = Arc::new(isoplane_sandbox::wasm_sandbox::WasmSandbox::new(
             engine_config(cfg, trust)?,

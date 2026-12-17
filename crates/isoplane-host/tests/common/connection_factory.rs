@@ -1,6 +1,10 @@
-use isoplane_host::egress::{ConnectionFactory, ConnectionOwner, LocalConnections};
 use parking_lot::Mutex;
 use std::net::SocketAddr;
+use {
+    isoplane_sandbox::wasm_sandbox::network::ConnectionFactory,
+    isoplane_sandbox::wasm_sandbox::network::ConnectionOwner,
+    isoplane_sandbox::wasm_sandbox::network::LocalConnections,
+};
 
 #[derive(Default)]
 pub struct RecordingConnections {

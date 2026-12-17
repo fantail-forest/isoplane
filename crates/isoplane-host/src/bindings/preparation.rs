@@ -6,18 +6,21 @@ use tokio::sync::Notify;
 
 use super::native_io::{Context, ResourceCount, ResourceLimits, Resources, Runtime};
 use super::WakeSink;
-use crate::egress::{ConnectionOwner, HostEgressPolicy};
 use crate::futures::FutureTable;
 #[cfg(any(test, feature = "test-util"))]
 use crate::metrics::Metrics;
 use crate::InstanceId;
+use {
+    isoplane_sandbox::wasm_sandbox::network::ConnectionOwner,
+    isoplane_sandbox::wasm_sandbox::network::OutboundConnections,
+};
 
 /// Caller-established authority and budgets for one initialization run.
 pub struct PreparationIoConfig {
     /// Tenant and instance attributed to all outbound connections.
     pub owner: ConnectionOwner,
     /// Host policy shared with normal application execution.
-    pub egress: Arc<HostEgressPolicy>,
+    pub egress: Arc<OutboundConnections>,
     /// Application destination restrictions, intersected with host policy.
     pub allowlist: Option<Vec<String>>,
     /// Maximum outstanding native operations.
@@ -138,13 +141,15 @@ impl Context for PreparationIo {
     fn instance(&self) -> InstanceId {
         self.config.owner.instance()
     }
-    fn reach(&self) -> crate::egress::Reach<'_> {
-        crate::egress::Reach {
+    fn reach(&self) -> isoplane_sandbox::wasm_sandbox::network::Reach<'_> {
+        isoplane_sandbox::wasm_sandbox::network::Reach {
             allowlist: self.config.allowlist.as_deref(),
             exceptions: self.config.owner.exceptions(),
         }
     }
-    fn connection_owner(&self) -> std::io::Result<crate::egress::ConnectionOwner> {
+    fn connection_owner(
+        &self,
+    ) -> std::io::Result<isoplane_sandbox::wasm_sandbox::network::ConnectionOwner> {
         Ok(self.config.owner.clone())
     }
     fn alloc(&self, import: &'static str) -> Option<u64> {
@@ -182,7 +187,7 @@ mod tests {
 
     use crate::bindings::CellBindings;
 
-    fn preparation(policy: HostEgressPolicy) -> PreparationIo {
+    fn preparation(policy: OutboundConnections) -> PreparationIo {
         PreparationIo::new(
             PreparationIoConfig {
                 owner: ConnectionOwner::new("preparation-test".into(), InstanceId(1)).unwrap(),
@@ -207,9 +212,10 @@ mod tests {
         io.call(Request::Drop { handle, kind }).unwrap();
     }
 
-    fn system_policy() -> HostEgressPolicy {
-        HostEgressPolicy::system(
-            crate::egress::ConnectionLimits::uniform(4).expect("connection limits"),
+    fn system_policy() -> OutboundConnections {
+        OutboundConnections::system(
+            isoplane_sandbox::wasm_sandbox::network::ConnectionLimits::uniform(4)
+                .expect("connection limits"),
         )
         .unwrap()
     }
@@ -560,17 +566,19 @@ mod tests {
     }
 
     struct Endpoint(std::net::SocketAddr);
-    impl crate::egress::DestinationPolicy for Endpoint {
+    impl isoplane_sandbox::wasm_sandbox::network::DestinationPolicy for Endpoint {
         fn authorize(
             &self,
             address: std::net::SocketAddr,
-        ) -> Result<(), crate::egress::DenyReason> {
+        ) -> Result<(), isoplane_sandbox::wasm_sandbox::network::DenyReason> {
             if address == self.0 {
                 Ok(())
             } else {
-                Err(crate::egress::DenyReason::NotAllowlisted(
-                    address.to_string(),
-                ))
+                Err(
+                    isoplane_sandbox::wasm_sandbox::network::DenyReason::NotAllowlisted(
+                        address.to_string(),
+                    ),
+                )
             }
         }
     }
@@ -582,8 +590,9 @@ mod tests {
             .unwrap();
         let destination = listener.local_addr().unwrap();
         let io = preparation(
-            HostEgressPolicy::system(
-                crate::egress::ConnectionLimits::uniform(4).expect("connection limits"),
+            OutboundConnections::system(
+                isoplane_sandbox::wasm_sandbox::network::ConnectionLimits::uniform(4)
+                    .expect("connection limits"),
             )
             .unwrap()
             .with_destinations(Arc::new(Endpoint(destination))),
@@ -630,8 +639,9 @@ mod tests {
     async fn preparation_obeys_application_allowlists_even_for_host_admitted_endpoints() {
         let destination = "127.0.0.1:4321".parse().unwrap();
         let mut io = preparation(
-            HostEgressPolicy::system(
-                crate::egress::ConnectionLimits::uniform(4).expect("connection limits"),
+            OutboundConnections::system(
+                isoplane_sandbox::wasm_sandbox::network::ConnectionLimits::uniform(4)
+                    .expect("connection limits"),
             )
             .unwrap()
             .with_destinations(Arc::new(Endpoint(destination))),

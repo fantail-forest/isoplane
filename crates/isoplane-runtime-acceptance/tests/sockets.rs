@@ -21,10 +21,10 @@ use peers::{
 struct RefusedConnections;
 
 #[async_trait::async_trait]
-impl isoplane_host::egress::ConnectionFactory for RefusedConnections {
+impl isoplane_sandbox::wasm_sandbox::network::ConnectionFactory for RefusedConnections {
     async fn connect(
         &self,
-        _: &isoplane_host::egress::ConnectionOwner,
+        _: &isoplane_sandbox::wasm_sandbox::network::ConnectionOwner,
         _: std::net::SocketAddr,
     ) -> std::io::Result<tokio::net::TcpStream> {
         Err(std::io::ErrorKind::ConnectionRefused.into())

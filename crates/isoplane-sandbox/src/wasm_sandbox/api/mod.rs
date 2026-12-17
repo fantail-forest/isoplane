@@ -234,3 +234,6 @@ impl Bindings {
         }
     }
 }
+
+/// Propagate execution accounting across spawned platform work.
+pub mod task;

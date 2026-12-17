@@ -9,8 +9,11 @@ use isoplane_contracts::guest::status::TrapCode;
 
 use isoplane_harness::fakes::*;
 use isoplane_host::cell::{Cell, CellConfig, Services, Target};
-use isoplane_host::egress::HostEgressPolicy;
-use isoplane_host::{Activator, Resolver, Revision};
+use isoplane_sandbox::wasm_sandbox::network::OutboundConnections;
+use {
+    isoplane_host::Activator, isoplane_host::Revision,
+    isoplane_sandbox::wasm_sandbox::network::Resolver,
+};
 
 const T: Duration = Duration::from_secs(10);
 /// A host timer that never fires during a test.
@@ -23,7 +26,7 @@ impl Resolver for Fixed {
         &self,
         _h: &str,
         _p: u16,
-    ) -> Result<Vec<std::net::SocketAddr>, isoplane_host::egress::DnsError> {
+    ) -> Result<Vec<std::net::SocketAddr>, isoplane_sandbox::wasm_sandbox::network::DnsError> {
         Ok(self.0.clone())
     }
 }
@@ -35,7 +38,7 @@ struct Rig {
 fn rig(cfg: CellConfig) -> Rig {
     let fetcher = Arc::new(FakeFetcher::default());
     let svc = Arc::new(Services {
-        egress: Arc::new(HostEgressPolicy::new(
+        egress: Arc::new(OutboundConnections::new(
             Box::new(Fixed(vec!["93.184.216.34:80".parse().unwrap()])),
             isoplane_harness::uniform_connection_limits(1024),
         )),

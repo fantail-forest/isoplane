@@ -4,8 +4,8 @@ use isoplane_contracts::config::{AppManifest, Bindings};
 
 use isoplane_harness::fakes::FakeFetcher;
 use isoplane_host::cell::{Cell, CellConfig, Services};
-use isoplane_host::egress::HostEgressPolicy;
-use isoplane_host::Resolver;
+use isoplane_sandbox::wasm_sandbox::network::OutboundConnections;
+use isoplane_sandbox::wasm_sandbox::network::Resolver;
 
 pub struct Fixed(pub Vec<std::net::SocketAddr>);
 #[async_trait::async_trait]
@@ -14,7 +14,7 @@ impl Resolver for Fixed {
         &self,
         _h: &str,
         _p: u16,
-    ) -> Result<Vec<std::net::SocketAddr>, isoplane_host::egress::DnsError> {
+    ) -> Result<Vec<std::net::SocketAddr>, isoplane_sandbox::wasm_sandbox::network::DnsError> {
         Ok(self.0.clone())
     }
 }
@@ -33,7 +33,7 @@ pub fn rig_resolving(cfg: CellConfig, addr: &str) -> (Arc<Cell>, Arc<FakeFetcher
 
 pub fn services_resolving(addr: &str) -> (Arc<Services>, Arc<FakeFetcher>) {
     let fetcher = Arc::new(FakeFetcher::default());
-    let egress = Arc::new(HostEgressPolicy::new(
+    let egress = Arc::new(OutboundConnections::new(
         Box::new(Fixed(vec![addr.parse().expect("a literal address")])),
         isoplane_harness::uniform_connection_limits(1024),
     ));

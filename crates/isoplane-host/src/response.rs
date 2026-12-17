@@ -58,7 +58,7 @@ impl Drop for ByteCharge {
 
 #[cfg(feature = "rust-guests")]
 pub(crate) struct PendingFetch {
-    pub(crate) request: super::bindings::OutboundRequest,
+    pub(crate) request: isoplane_sandbox::wasm_sandbox::outbound_http::OutboundRequest,
     pub(crate) metadata: ByteCharge,
 }
 
@@ -285,7 +285,7 @@ impl ResponseTable {
                 .sum::<usize>();
         (req.body.capacity() + metadata_bytes <= self.available_bytes()).then(|| PendingFetch {
             metadata: self.charge_bytes(metadata_bytes),
-            request: super::bindings::OutboundRequest {
+            request: isoplane_sandbox::wasm_sandbox::outbound_http::OutboundRequest {
                 method: req.method,
                 url: req.url,
                 headers: req.headers,

@@ -50,7 +50,7 @@ impl Node {
     /// Assembles services with a host-owned destination policy.
     pub fn build_with_destinations(
         cfg: NodeConfig,
-        destinations: Arc<dyn isoplane_host::egress::DestinationPolicy>,
+        destinations: Arc<dyn isoplane_sandbox::wasm_sandbox::network::DestinationPolicy>,
     ) -> anyhow::Result<Arc<Self>> {
         cfg.validate()?;
         let ingress = cfg.ingress_capacity(

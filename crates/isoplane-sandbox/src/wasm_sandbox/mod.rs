@@ -9,7 +9,9 @@ pub mod filesystem;
 mod guest;
 pub mod image;
 pub mod network;
-mod platform;
+#[cfg(feature = "rust-guests")]
+pub mod outbound_http;
+pub mod platform;
 pub mod store;
 
 pub use api::{GuestImport, PlatformServices};

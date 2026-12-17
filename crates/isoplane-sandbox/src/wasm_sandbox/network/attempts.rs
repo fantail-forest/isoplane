@@ -4,7 +4,7 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 use tokio::sync::Semaphore;
 
-use crate::InstanceId;
+use isoplane_contracts::identity::InstanceId;
 
 /// The largest pending limit the queue can represent.
 pub(super) const MAX_PENDING: u64 = Semaphore::MAX_PERMITS as u64;

@@ -2,8 +2,8 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use isoplane_harness::Reactor;
-use isoplane_host::egress::DnsError;
-use isoplane_host::{InstanceId, Resolver};
+use isoplane_sandbox::wasm_sandbox::network::DnsError;
+use {isoplane_host::InstanceId, isoplane_sandbox::wasm_sandbox::network::Resolver};
 
 /// A reactor whose name lookups go to `resolver`.
 pub fn reactor_for_dns(owner: u64, resolver: Box<dyn Resolver>) -> Reactor {

@@ -20,12 +20,12 @@ use isoplane_sandbox::wasm_sandbox::{
 use isoplane_host::bindings::{
     CellBindings, CellRuntime, InstanceCtx, Services, Tenancy, WakeSink,
 };
-use isoplane_host::egress::HostEgressPolicy;
 use isoplane_host::futures::{FutureTable, Ready};
 use isoplane_host::meters::Meters;
 use isoplane_host::metrics::Metrics;
 use isoplane_host::response::Response;
 use isoplane_host::{InstanceId, Revision};
+use isoplane_sandbox::wasm_sandbox::network::OutboundConnections;
 
 /// How long a test waits on the reactor, a peer or a resolver before it is a hung test.
 pub const WAKE_DEADLINE: Duration = Duration::from_secs(60);
@@ -34,35 +34,41 @@ pub const WAKE_DEADLINE: Duration = Duration::from_secs(60);
 ///
 /// ```compile_fail
 /// let limits = isoplane_harness::production_connection_limits();
-/// let policy = isoplane_host::egress::HostEgressPolicy::system(limits).unwrap();
+/// let policy = isoplane_sandbox::wasm_sandbox::network::OutboundConnections::system(limits).unwrap();
 /// let network = isoplane_harness::Network(policy);
 /// ```
-pub struct Network(HostEgressPolicy);
+pub struct Network(OutboundConnections);
 
 /// The node's default outbound connection limits, which [`Network`] enforces.
-pub fn production_connection_limits() -> isoplane_host::egress::ConnectionLimits {
+pub fn production_connection_limits() -> isoplane_sandbox::wasm_sandbox::network::ConnectionLimits {
     let limits = isoplane_sandbox::wasm_sandbox::network::NetworkLimits::default();
-    isoplane_host::egress::ConnectionLimits::new(isoplane_host::egress::ConnectionCeilings {
-        in_progress: limits.instance_pending_connections,
-        open: limits.instance_open_connections,
-    })
+    isoplane_sandbox::wasm_sandbox::network::ConnectionLimits::new(
+        isoplane_sandbox::wasm_sandbox::network::ConnectionCeilings {
+            in_progress: limits.instance_pending_connections,
+            open: limits.instance_open_connections,
+        },
+    )
     .expect("the production connection limits must be valid")
 }
 
 /// The same value for both connection limits, so that attempts never wait
 /// before the open limit refuses them.
-pub fn uniform_connection_limits(connections: u64) -> isoplane_host::egress::ConnectionLimits {
-    isoplane_host::egress::ConnectionLimits::new(isoplane_host::egress::ConnectionCeilings {
-        in_progress: connections,
-        open: connections,
-    })
+pub fn uniform_connection_limits(
+    connections: u64,
+) -> isoplane_sandbox::wasm_sandbox::network::ConnectionLimits {
+    isoplane_sandbox::wasm_sandbox::network::ConnectionLimits::new(
+        isoplane_sandbox::wasm_sandbox::network::ConnectionCeilings {
+            in_progress: connections,
+            open: connections,
+        },
+    )
     .expect("test connection limits must be valid")
 }
 
 impl Default for Network {
     fn default() -> Self {
         Self(
-            HostEgressPolicy::system(production_connection_limits())
+            OutboundConnections::system(production_connection_limits())
                 .expect("the production egress policy must initialize"),
         )
     }
@@ -70,8 +76,10 @@ impl Default for Network {
 
 impl Network {
     /// Uses a controlled resolver while retaining the production network budgets.
-    pub fn with_resolver(resolver: Box<dyn isoplane_host::Resolver>) -> Self {
-        Self(HostEgressPolicy::new(
+    pub fn with_resolver(
+        resolver: Box<dyn isoplane_sandbox::wasm_sandbox::network::Resolver>,
+    ) -> Self {
+        Self(OutboundConnections::new(
             resolver,
             production_connection_limits(),
         ))
@@ -80,7 +88,7 @@ impl Network {
     /// Restricts destinations to test peers or exercises a destination-policy refusal.
     pub fn with_destinations(
         mut self,
-        destinations: Arc<dyn isoplane_host::egress::DestinationPolicy>,
+        destinations: Arc<dyn isoplane_sandbox::wasm_sandbox::network::DestinationPolicy>,
     ) -> Self {
         self.0 = self.0.with_destinations(destinations);
         self
@@ -89,7 +97,7 @@ impl Network {
     /// Controls connection completion or transport buffering for networking tests.
     pub fn with_connections(
         mut self,
-        connections: Arc<dyn isoplane_host::egress::ConnectionFactory>,
+        connections: Arc<dyn isoplane_sandbox::wasm_sandbox::network::ConnectionFactory>,
     ) -> Self {
         self.0 = self.0.with_connections(connections);
         self

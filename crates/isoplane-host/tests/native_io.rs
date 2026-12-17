@@ -9,7 +9,7 @@ mod connection_factory;
 mod harness;
 use harness::{GuestRuntime, Reactor, ReturnedGuest, WAKE_DEADLINE};
 use isoplane_host::bindings::CellBindings;
-use isoplane_host::{InstanceId, Resolver};
+use {isoplane_host::InstanceId, isoplane_sandbox::wasm_sandbox::network::Resolver};
 
 struct NoDns;
 #[async_trait::async_trait]
@@ -18,7 +18,7 @@ impl Resolver for NoDns {
         &self,
         _: &str,
         _: u16,
-    ) -> Result<Vec<std::net::SocketAddr>, isoplane_host::egress::DnsError> {
+    ) -> Result<Vec<std::net::SocketAddr>, isoplane_sandbox::wasm_sandbox::network::DnsError> {
         panic!("a managed timer must not request DNS")
     }
 }
@@ -130,17 +130,19 @@ in_mono_runtime! {
 }
 
 struct ExactPeer(std::net::SocketAddr);
-impl isoplane_host::egress::DestinationPolicy for ExactPeer {
+impl isoplane_sandbox::wasm_sandbox::network::DestinationPolicy for ExactPeer {
     fn authorize(
         &self,
         peer: std::net::SocketAddr,
-    ) -> Result<(), isoplane_host::egress::DenyReason> {
+    ) -> Result<(), isoplane_sandbox::wasm_sandbox::network::DenyReason> {
         if peer == self.0 {
             Ok(())
         } else {
-            Err(isoplane_host::egress::DenyReason::NotAllowlisted(
-                peer.to_string(),
-            ))
+            Err(
+                isoplane_sandbox::wasm_sandbox::network::DenyReason::NotAllowlisted(
+                    peer.to_string(),
+                ),
+            )
         }
     }
 }
@@ -291,7 +293,7 @@ async fn socket_transfer(
             );
         }
     }
-    assert_eq!(*connections.calls.lock(), vec![(isoplane_host::egress::ConnectionOwner::new(context.tenant.clone(), owner).expect("the dispatch establishes the connection owner").with_application_limits(&context.limits), peer)],
+    assert_eq!(*connections.calls.lock(), vec![(isoplane_sandbox::wasm_sandbox::network::ConnectionOwner::new(context.tenant.clone(), owner).expect("the dispatch establishes the connection owner").with_application_limits(&context.limits), peer)],
         "managed TCP must open exactly one connection through the injected provider with its tenant and instance");
     let mut byte = [0];
     let read = tokio::time::timeout(WAKE_DEADLINE, server.read(&mut byte))
@@ -354,7 +356,7 @@ impl Resolver for PublicDns {
         &self,
         host: &str,
         port: u16,
-    ) -> Result<Vec<std::net::SocketAddr>, isoplane_host::egress::DnsError> {
+    ) -> Result<Vec<std::net::SocketAddr>, isoplane_sandbox::wasm_sandbox::network::DnsError> {
         assert_eq!(
             host, "owned.test",
             "the managed DNS name must reach the host unchanged"
@@ -425,7 +427,7 @@ impl Resolver for PendingDns {
         &self,
         _: &str,
         _: u16,
-    ) -> Result<Vec<std::net::SocketAddr>, isoplane_host::egress::DnsError> {
+    ) -> Result<Vec<std::net::SocketAddr>, isoplane_sandbox::wasm_sandbox::network::DnsError> {
         let _stopped = LookupStopped(self.stopped.clone());
         self.entered.notify_one();
         std::future::pending().await
@@ -777,8 +779,8 @@ impl Resolver for FailingDns {
         &self,
         host: &str,
         _: u16,
-    ) -> Result<Vec<std::net::SocketAddr>, isoplane_host::egress::DnsError> {
-        Err(isoplane_host::egress::DnsError::Lookup {
+    ) -> Result<Vec<std::net::SocketAddr>, isoplane_sandbox::wasm_sandbox::network::DnsError> {
+        Err(isoplane_sandbox::wasm_sandbox::network::DnsError::Lookup {
             host: host.to_owned(),
             kind: self.0,
             message: "controlled resolver failure".into(),
@@ -905,7 +907,7 @@ impl Resolver for MixedDns {
         &self,
         _: &str,
         port: u16,
-    ) -> Result<Vec<std::net::SocketAddr>, isoplane_host::egress::DnsError> {
+    ) -> Result<Vec<std::net::SocketAddr>, isoplane_sandbox::wasm_sandbox::network::DnsError> {
         Ok(vec![
             std::net::SocketAddr::from(([93, 184, 216, 34], port)),
             std::net::SocketAddr::from(([127, 0, 0, 1], port)),
@@ -978,10 +980,10 @@ impl Drop for PendingConnectionAttempt {
 }
 
 #[async_trait::async_trait]
-impl isoplane_host::egress::ConnectionFactory for PendingConnections {
+impl isoplane_sandbox::wasm_sandbox::network::ConnectionFactory for PendingConnections {
     async fn connect(
         &self,
-        _: &isoplane_host::egress::ConnectionOwner,
+        _: &isoplane_sandbox::wasm_sandbox::network::ConnectionOwner,
         _: std::net::SocketAddr,
     ) -> std::io::Result<tokio::net::TcpStream> {
         let _attempt = PendingConnectionAttempt(self.cancelled.clone());
@@ -1063,10 +1065,10 @@ async fn dropping_a_socket_cancels_its_pending_connection_provider_and_releases_
 struct HeldConnections(tokio::sync::mpsc::UnboundedSender<()>);
 
 #[async_trait::async_trait]
-impl isoplane_host::egress::ConnectionFactory for HeldConnections {
+impl isoplane_sandbox::wasm_sandbox::network::ConnectionFactory for HeldConnections {
     async fn connect(
         &self,
-        _: &isoplane_host::egress::ConnectionOwner,
+        _: &isoplane_sandbox::wasm_sandbox::network::ConnectionOwner,
         _: std::net::SocketAddr,
     ) -> std::io::Result<tokio::net::TcpStream> {
         self.0.send(()).map_err(std::io::Error::other)?;
@@ -1334,10 +1336,10 @@ async fn an_instance_at_its_open_connection_limit_is_refused_and_another_instanc
 struct RefusedConnections;
 
 #[async_trait::async_trait]
-impl isoplane_host::egress::ConnectionFactory for RefusedConnections {
+impl isoplane_sandbox::wasm_sandbox::network::ConnectionFactory for RefusedConnections {
     async fn connect(
         &self,
-        _: &isoplane_host::egress::ConnectionOwner,
+        _: &isoplane_sandbox::wasm_sandbox::network::ConnectionOwner,
         _: std::net::SocketAddr,
     ) -> std::io::Result<tokio::net::TcpStream> {
         Err(std::io::ErrorKind::ConnectionRefused.into())

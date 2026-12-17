@@ -38,18 +38,11 @@ impl Attribution {
     }
 }
 
-tokio::task_local! {
-    static CURRENT: TaskUsage;
-}
+use isoplane_sandbox::wasm_sandbox::api::task::{scoped, OperationScope, ReactorTask};
 
-/// Capture attribution before spawning a transport or resolver child task.
-pub(crate) fn inherit(future: impl Future<Output = ()>) -> impl Future<Output = ()> {
-    let usage = CURRENT.try_with(Clone::clone).ok();
-    async move {
-        match usage {
-            Some(usage) => usage.measure(future).await,
-            None => future.await,
-        }
+impl OperationScope for TaskUsage {
+    fn measured(&self, task: ReactorTask) -> ReactorTask {
+        Box::pin(self.clone().measure(task))
     }
 }
 
@@ -72,38 +65,37 @@ impl TaskUsage {
     }
 
     pub(crate) async fn measure(self, future: impl Future<Output = ()>) {
-        CURRENT
-            .scope(self.clone(), async {
-                let mut future = pin!(future);
-                let mut waiting: Option<AllowanceWait> = None;
-                poll_fn(|context| loop {
-                    if let Some(wait) = &mut waiting {
-                        if wait.as_mut().poll(context).is_pending() {
-                            return std::task::Poll::Pending;
-                        }
-                        waiting = None;
+        scoped(Arc::new(self.clone()), async {
+            let mut future = pin!(future);
+            let mut waiting: Option<AllowanceWait> = None;
+            poll_fn(|context| loop {
+                if let Some(wait) = &mut waiting {
+                    if wait.as_mut().poll(context).is_pending() {
+                        return std::task::Poll::Pending;
                     }
-                    let observer = self.attribution.begin_poll();
-                    if let Some(wait) = observer
-                        .as_ref()
-                        .and_then(|owner| owner.clone().wait_for_allowance())
-                    {
-                        if let Some(owner) = observer {
-                            owner.finished();
-                        }
-                        waiting = Some(wait);
-                        continue;
+                    waiting = None;
+                }
+                let observer = self.attribution.begin_poll();
+                if let Some(wait) = observer
+                    .as_ref()
+                    .and_then(|owner| owner.clone().wait_for_allowance())
+                {
+                    if let Some(owner) = observer {
+                        owner.finished();
                     }
-                    let _interval = PollUsage {
-                        meters: &self.meters,
-                        observer,
-                        interval: OccupancyInterval::start(),
-                    };
-                    return future.as_mut().poll(context);
-                })
-                .await;
+                    waiting = Some(wait);
+                    continue;
+                }
+                let _interval = PollUsage {
+                    meters: &self.meters,
+                    observer,
+                    interval: OccupancyInterval::start(),
+                };
+                return future.as_mut().poll(context);
             })
             .await;
+        })
+        .await;
     }
 }
 
@@ -127,6 +119,7 @@ impl Drop for PollUsage<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use isoplane_sandbox::wasm_sandbox::api::task::inherit;
     use std::task::{Context, Poll, Waker};
 
     #[derive(Default)]
@@ -159,10 +152,10 @@ mod tests {
         });
         drop(parent);
         assert_eq!(observed.0.load(std::sync::atomic::Ordering::Relaxed), 0);
-        assert!(
-            CURRENT.try_with(|_| ()).is_err(),
-            "attribution must not leak outside the poll"
-        );
+        let mut unrelated = Box::pin(inherit(std::future::pending()));
+        crate::occupancy_clock::with_readings([], || {
+            assert_eq!(unrelated.as_mut().poll(&mut context), Poll::Pending);
+        });
         let mut child = child.expect("parent created a child task");
         crate::occupancy_clock::with_readings([1_000_000, 1_000_030], || {
             assert_eq!(child.as_mut().poll(&mut context), Poll::Pending);

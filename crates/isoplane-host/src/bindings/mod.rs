@@ -1,8 +1,6 @@
 mod cancellation;
 mod dispatch;
 mod http;
-#[cfg(feature = "rust-guests")]
-mod http_scope;
 mod instance;
 mod native_io;
 mod observability;
@@ -15,8 +13,6 @@ mod runtime_configuration;
 #[cfg(feature = "rust-guests")]
 mod trace_spans;
 
-#[cfg(feature = "rust-guests")]
-pub use http_scope::{Fetcher, OutboundBody, OutboundRequest, OutboundResponse, ResponseBody};
 pub use instance::{GuestResourceLimits, InstanceCtx, Tenancy};
 pub(crate) use native_io::IdleTimers;
 pub use observability::GUEST_LOG_TARGET;
@@ -405,7 +401,7 @@ impl PlatformServices for CellBindings {
                         "entropy draw exceeds the output-buffer cap",
                     ));
                 }
-                crate::entropy::fill(out)
+                isoplane_sandbox::wasm_sandbox::platform::entropy::fill(out)
                     .map_err(|error| BindingError::Entropy(std::io::Error::other(error)))?;
 
                 Ok(out.len() as i64)
@@ -478,8 +474,9 @@ mod tests {
 
     pub(super) fn reactor_bindings() -> (Arc<crate::bindings::InstanceCtx>, Arc<Woken>) {
         let egress = Arc::new(
-            crate::egress::HostEgressPolicy::system(
-                crate::egress::ConnectionLimits::uniform(1).expect("connection limits"),
+            isoplane_sandbox::wasm_sandbox::network::OutboundConnections::system(
+                isoplane_sandbox::wasm_sandbox::network::ConnectionLimits::uniform(1)
+                    .expect("connection limits"),
             )
             .expect("egress policy"),
         );
@@ -489,7 +486,7 @@ mod tests {
     /// A reactor-backed context in dispatch 1, under `limits` and reaching
     /// what `egress` allows.
     pub(super) fn reactor_bindings_with(
-        egress: Arc<crate::egress::HostEgressPolicy>,
+        egress: Arc<isoplane_sandbox::wasm_sandbox::network::OutboundConnections>,
         limits: isoplane_contracts::config::Limits,
     ) -> (Arc<crate::bindings::InstanceCtx>, Arc<Woken>) {
         let woken = Arc::new(Woken(parking_lot::Mutex::new(Vec::new())));

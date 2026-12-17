@@ -2,8 +2,11 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use isoplane_harness::Reactor;
-use isoplane_host::egress::{DenyReason, DestinationPolicy};
-use isoplane_host::Resolver;
+use isoplane_sandbox::wasm_sandbox::network::Resolver;
+use {
+    isoplane_sandbox::wasm_sandbox::network::DenyReason,
+    isoplane_sandbox::wasm_sandbox::network::DestinationPolicy,
+};
 
 /// A destination policy admitting exactly the test's own peers.
 struct OnlyPeers(Vec<SocketAddr>);

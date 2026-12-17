@@ -3,15 +3,15 @@ use std::sync::Arc;
 use isoplane_contracts::guest::result::ResultRecord;
 
 use crate::bindings::{CellBindings, WakeSink};
-use crate::egress::HostEgressPolicy;
 use crate::futures::{FutureTable, WakeTarget};
 #[cfg(any(test, feature = "test-util"))]
 use crate::metrics::Metrics;
 use crate::InstanceId;
+use isoplane_sandbox::wasm_sandbox::network::OutboundConnections;
 
 #[derive(Clone)]
 pub(crate) struct Runtime {
-    pub egress: Arc<HostEgressPolicy>,
+    pub egress: Arc<OutboundConnections>,
     pub futures: Arc<FutureTable>,
     #[cfg(any(test, feature = "test-util"))]
     pub metrics: Arc<Metrics>,
@@ -39,8 +39,10 @@ pub(crate) trait Context {
     fn runtime(&self) -> Option<Runtime>;
     fn tenant(&self) -> &str;
     fn instance(&self) -> InstanceId;
-    fn reach(&self) -> crate::egress::Reach<'_>;
-    fn connection_owner(&self) -> std::io::Result<crate::egress::ConnectionOwner>;
+    fn reach(&self) -> isoplane_sandbox::wasm_sandbox::network::Reach<'_>;
+    fn connection_owner(
+        &self,
+    ) -> std::io::Result<isoplane_sandbox::wasm_sandbox::network::ConnectionOwner>;
     fn alloc(&self, import: &'static str) -> Option<u64>;
     /// A wake the host recreates in a later dispatch; see
     /// [`FutureTable::alloc_rearmable`].
@@ -66,17 +68,22 @@ impl Context for CellBindings {
     fn instance(&self) -> InstanceId {
         self.ctx.instance
     }
-    fn reach(&self) -> crate::egress::Reach<'_> {
-        crate::egress::Reach {
+    fn reach(&self) -> isoplane_sandbox::wasm_sandbox::network::Reach<'_> {
+        isoplane_sandbox::wasm_sandbox::network::Reach {
             allowlist: self.ctx.allowlist.as_deref(),
             exceptions: &self.ctx.endpoint_exceptions,
         }
     }
-    fn connection_owner(&self) -> std::io::Result<crate::egress::ConnectionOwner> {
+    fn connection_owner(
+        &self,
+    ) -> std::io::Result<isoplane_sandbox::wasm_sandbox::network::ConnectionOwner> {
         Ok(
-            crate::egress::ConnectionOwner::new(self.ctx.tenant.clone(), self.ctx.instance)?
-                .with_application_limits(&self.ctx.limits)
-                .with_exceptions(self.ctx.endpoint_exceptions.clone()),
+            isoplane_sandbox::wasm_sandbox::network::ConnectionOwner::new(
+                self.ctx.tenant.clone(),
+                self.ctx.instance,
+            )?
+            .with_application_limits(&self.ctx.limits)
+            .with_exceptions(self.ctx.endpoint_exceptions.clone()),
         )
     }
     fn alloc(&self, import: &'static str) -> Option<u64> {

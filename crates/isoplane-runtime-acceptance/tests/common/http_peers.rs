@@ -12,10 +12,10 @@ use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto;
 use isoplane_harness::Reactor;
-use isoplane_host::{InstanceId, Resolver};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsAcceptor;
+use {isoplane_host::InstanceId, isoplane_sandbox::wasm_sandbox::network::Resolver};
 
 use crate::admitted::admitting;
 pub use crate::tls_chains::Certificate;

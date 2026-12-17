@@ -620,11 +620,13 @@ impl isoplane_sandbox::wasm_sandbox::api::InitializationBindings for Bindings {
                 Ok(state.runtime_config.len() as i64)
             }
             "entropy_fill" if self.permits_entropy => {
-                isoplane_host::entropy::fill(output).map_err(|error| {
-                    isoplane_sandbox::wasm_sandbox::api::BindingError::Entropy(
-                        std::io::Error::other(error),
-                    )
-                })?;
+                isoplane_sandbox::wasm_sandbox::platform::entropy::fill(output).map_err(
+                    |error| {
+                        isoplane_sandbox::wasm_sandbox::api::BindingError::Entropy(
+                            std::io::Error::other(error),
+                        )
+                    },
+                )?;
                 Ok(output.len() as i64)
             }
             _ => Err(isoplane_sandbox::wasm_sandbox::api::BindingError::Unsupported(call.import)),

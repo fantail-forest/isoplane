@@ -21,10 +21,10 @@ use tokio::net::TcpStream;
 #[cfg(test)]
 use super::CellBindings;
 mod context;
-use crate::egress::ConnectionPermit;
 use crate::futures::{FutureId, FutureTable};
 use crate::InstanceId;
 pub(crate) use context::{Context, Runtime};
+use isoplane_sandbox::wasm_sandbox::network::ConnectionPermit;
 
 fn report_failure(error: &Error) {
     tracing::warn!(%error, "native I/O operation failed");
@@ -109,17 +109,19 @@ mod tests {
 
     pub(super) struct EndpointPeer(pub(super) std::net::SocketAddr);
 
-    impl crate::egress::DestinationPolicy for EndpointPeer {
+    impl isoplane_sandbox::wasm_sandbox::network::DestinationPolicy for EndpointPeer {
         fn authorize(
             &self,
             address: std::net::SocketAddr,
-        ) -> Result<(), crate::egress::DenyReason> {
+        ) -> Result<(), isoplane_sandbox::wasm_sandbox::network::DenyReason> {
             if address == self.0 {
                 Ok(())
             } else {
-                Err(crate::egress::DenyReason::NotAllowlisted(
-                    address.to_string(),
-                ))
+                Err(
+                    isoplane_sandbox::wasm_sandbox::network::DenyReason::NotAllowlisted(
+                        address.to_string(),
+                    ),
+                )
             }
         }
     }
@@ -142,15 +144,20 @@ mod tests {
             .unwrap();
         let remote = listener.local_addr().unwrap();
         let policy = Arc::new(
-            crate::egress::HostEgressPolicy::system(
-                crate::egress::ConnectionLimits::uniform(1).expect("connection limits"),
+            isoplane_sandbox::wasm_sandbox::network::OutboundConnections::system(
+                isoplane_sandbox::wasm_sandbox::network::ConnectionLimits::uniform(1)
+                    .expect("connection limits"),
             )
             .unwrap()
             .with_destinations(Arc::new(EndpointPeer(remote))),
         );
         let attempt = policy
             .begin_connect(
-                crate::egress::ConnectionOwner::new("tenant".into(), InstanceId(1)).unwrap(),
+                isoplane_sandbox::wasm_sandbox::network::ConnectionOwner::new(
+                    "tenant".into(),
+                    InstanceId(1),
+                )
+                .unwrap(),
             )
             .await
             .unwrap();
@@ -1622,7 +1629,7 @@ impl Resources {
         policy
             .check_socket(
                 destination,
-                crate::egress::Reach {
+                isoplane_sandbox::wasm_sandbox::network::Reach {
                     allowlist: if self.has_resolved_address(destination.ip()) {
                         None
                     } else {
@@ -1785,8 +1792,9 @@ mod timer_tests {
     async fn timers_past_the_dispatch_cap_arm_their_wakes_as_earlier_ones_complete() {
         let (context, woken) = reactor_bindings_with(
             Arc::new(
-                crate::egress::HostEgressPolicy::system(
-                    crate::egress::ConnectionLimits::uniform(1).expect("connection limits"),
+                isoplane_sandbox::wasm_sandbox::network::OutboundConnections::system(
+                    isoplane_sandbox::wasm_sandbox::network::ConnectionLimits::uniform(1)
+                        .expect("connection limits"),
                 )
                 .expect("egress policy"),
             ),
@@ -1860,8 +1868,9 @@ mod timer_tests {
             .expect("a loopback listener");
         let remote = listener.local_addr().expect("the listener's address");
         let egress = Arc::new(
-            crate::egress::HostEgressPolicy::system(
-                crate::egress::ConnectionLimits::uniform(1).expect("connection limits"),
+            isoplane_sandbox::wasm_sandbox::network::OutboundConnections::system(
+                isoplane_sandbox::wasm_sandbox::network::ConnectionLimits::uniform(1)
+                    .expect("connection limits"),
             )
             .expect("egress policy")
             .with_destinations(Arc::new(super::tests::EndpointPeer(remote))),

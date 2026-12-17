@@ -8,8 +8,6 @@ license.workspace = true
 description = "The cell: reactor threads, execution pool, future table, wake router, import vtable, meters, lifecycle tiers"
 
 [dependencies]
-ipnet.workspace = true
-rune-ip.workspace = true
 anyhow = { workspace = true }
 thiserror = { workspace = true }
 serde = { workspace = true }
@@ -22,33 +20,26 @@ parking_lot = { workspace = true }
 postcard = { workspace = true }
 futures = { workspace = true }
 socket2 = { workspace = true }
-hickory-resolver = { workspace = true }
 libc = { workspace = true }
-hyper = { workspace = true, optional = true }
-hyper-util = { workspace = true, optional = true }
-http-body-util = { workspace = true, optional = true }
 bytes.workspace = true
 rand = { workspace = true }
-rand_chacha.workspace = true
 scc = { workspace = true }
 serde_json = { workspace = true }
-url = { workspace = true, optional = true }
 
 [features]
 local-debug = []
 # Entry points and observations the test suites drive the cell through. No shipped build enables it.
-test-util = []
+test-util = ["isoplane-sandbox/test-util"]
 # Experimental: Rust guests are not a supported guest language yet.
 rust-guests = [
     "isoplane-contracts/rust-guests",
     "isoplane-sandbox/rust-guests",
-    "dep:hyper",
-    "dep:hyper-util",
-    "dep:http-body-util",
-    "dep:url",
 ]
 
 [dev-dependencies]
+hyper.workspace = true
+hyper-util.workspace = true
+http-body-util.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 isoplane-host = { workspace = true, features = ["local-debug", "test-util", "rust-guests"] }
 tempfile = { workspace = true }

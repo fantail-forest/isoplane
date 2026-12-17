@@ -44,14 +44,14 @@ pub trait Fetcher: Send + Sync + 'static {
     /// opens the connection, and its open permit stays with the transport.
     async fn fetch(
         &self,
-        attempt: crate::egress::ConnectAttempt,
+        attempt: crate::wasm_sandbox::network::ConnectAttempt,
         target: isoplane_contracts::streams::PinnedTarget,
         req: OutboundRequest,
     ) -> Result<OutboundResponse, FutureError>;
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) struct BodyHandle(u32);
+pub struct BodyHandle(u32);
 
 // Guest memory can retain handles across dispatches. Within this process,
 // scopes share an allocator so stale handles never alias a new response.
@@ -71,29 +71,29 @@ impl Drop for Resource {
     }
 }
 
-pub(super) struct HttpScope {
+pub struct ResponseBodies {
     resources: Mutex<Option<HashMap<BodyHandle, Resource>>>,
 }
 
-impl HttpScope {
-    pub(super) fn new() -> Arc<Self> {
+impl ResponseBodies {
+    pub fn new() -> Arc<Self> {
         Arc::new(Self {
             resources: Mutex::new(Some(HashMap::new())),
         })
     }
 
-    pub(super) fn close(&self) {
+    pub fn close(&self) {
         self.resources.lock().take();
     }
 
-    pub(super) fn is_active(&self) -> bool {
+    pub fn is_active(&self) -> bool {
         self.resources
             .lock()
             .as_ref()
             .is_some_and(|resources| !resources.is_empty())
     }
 
-    pub(super) fn begin_fetch(self: &Arc<Self>) -> Result<Operation, FutureError> {
+    pub fn begin_fetch(self: &Arc<Self>) -> Result<Operation, FutureError> {
         let mut state = self.resources.lock();
         let resources = state.as_mut().ok_or(FutureError::Cancelled)?;
         let handle = allocate_handle(&NEXT_HANDLE)?;
@@ -105,7 +105,7 @@ impl HttpScope {
         })
     }
 
-    pub(super) fn begin_read(
+    pub fn begin_read(
         self: &Arc<Self>,
         handle: u32,
     ) -> Result<(Operation, Box<dyn ResponseBody>), FutureError> {
@@ -126,7 +126,7 @@ impl HttpScope {
         ))
     }
 
-    pub(super) fn attach_task(&self, handle: BodyHandle, task: tokio::task::AbortHandle) {
+    pub fn attach_task(&self, handle: BodyHandle, task: tokio::task::AbortHandle) {
         let mut state = self.resources.lock();
         if let Some(resource) = state
             .as_mut()
@@ -141,21 +141,18 @@ impl HttpScope {
     }
 }
 
-pub(super) struct Operation {
-    scope: Arc<HttpScope>,
+pub struct Operation {
+    scope: Arc<ResponseBodies>,
     handle: BodyHandle,
     retained: bool,
 }
 
 impl Operation {
-    pub(super) fn handle(&self) -> BodyHandle {
+    pub fn handle(&self) -> BodyHandle {
         self.handle
     }
 
-    pub(super) fn response(
-        mut self,
-        response: OutboundResponse,
-    ) -> Result<FetchResponse, FutureError> {
+    pub fn response(mut self, response: OutboundResponse) -> Result<FetchResponse, FutureError> {
         let (body_handle, body_inline) = match response.body {
             OutboundBody::Inline(bytes) => (0, Some(bytes)),
             OutboundBody::Stream(body) => {
@@ -171,7 +168,7 @@ impl Operation {
         })
     }
 
-    pub(super) async fn read(
+    pub async fn read(
         mut self,
         mut body: Box<dyn ResponseBody>,
         max_len: usize,
@@ -265,7 +262,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_fetch_completing_after_its_scope_closed_drops_its_response() {
-        let scope = HttpScope::new();
+        let scope = ResponseBodies::new();
         let operation = scope
             .begin_fetch()
             .expect("the dispatch must register its fetch");
@@ -295,7 +292,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_read_completing_after_scope_closure_cannot_restore_its_body() {
-        let scope = HttpScope::new();
+        let scope = ResponseBodies::new();
         let fetch = scope
             .begin_fetch()
             .expect("the dispatch must register a fetch");
@@ -344,3 +341,6 @@ mod tests {
         );
     }
 }
+
+mod client;
+pub use client::OutboundHttp;

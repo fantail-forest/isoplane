@@ -9,13 +9,16 @@ use isoplane_contracts::guest::native_io::{ByteCount, Error, Request, Response};
 use isoplane_harness::{Network, Reactor};
 use isoplane_host::bindings::CellBindings;
 use isoplane_host::debug::DebugActivator;
-use isoplane_host::egress::{AdditionalDestinations, PublicDestinations};
 use isoplane_host::{Activator, InstanceId, Revision};
 use isoplane_sandbox::wasm_sandbox::{
     GuestFile, GuestFileSystem, GuestImport, PlatformServices, SliceBudget,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use {
+    isoplane_sandbox::wasm_sandbox::network::AdditionalDestinations,
+    isoplane_sandbox::wasm_sandbox::network::PublicDestinations,
+};
 
 #[derive(Clone, Copy, Debug)]
 enum Fragment {

@@ -312,15 +312,15 @@ impl LocalApp {
         configuration: isoplane_host::bindings::RuntimeConfiguration,
     ) -> anyhow::Result<Arc<Self>> {
         let network = isoplane_sandbox::wasm_sandbox::network::NetworkLimits::default();
-        let limits = isoplane_host::egress::ConnectionLimits::new(
-            isoplane_host::egress::ConnectionCeilings {
+        let limits = isoplane_sandbox::wasm_sandbox::network::ConnectionLimits::new(
+            isoplane_sandbox::wasm_sandbox::network::ConnectionCeilings {
                 in_progress: network.instance_pending_connections,
                 open: network.instance_open_connections,
             },
         )?;
-        let egress = isoplane_host::HostEgressPolicy::system(limits)?;
+        let egress = isoplane_sandbox::wasm_sandbox::network::OutboundConnections::system(limits)?;
         let egress = egress.with_destinations(Arc::new(
-            isoplane_host::egress::LocalDevelopmentDestinations,
+            isoplane_sandbox::wasm_sandbox::network::LocalDevelopmentDestinations,
         ));
         let egress = Arc::new(egress);
         let metrics = Arc::new(isoplane_ingress::IngressMetrics::new());

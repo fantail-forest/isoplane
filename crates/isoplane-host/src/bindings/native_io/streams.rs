@@ -184,8 +184,12 @@ impl Output {
 mod tests {
     use super::*;
     use crate::bindings::{CellRuntime, Services, WakeSink};
-    use crate::egress::{DestinationPolicy, HostEgressPolicy, Resolver};
     use crate::fakes::FakeFetcher;
+    use {
+        isoplane_sandbox::wasm_sandbox::network::DestinationPolicy,
+        isoplane_sandbox::wasm_sandbox::network::OutboundConnections,
+        isoplane_sandbox::wasm_sandbox::network::Resolver,
+    };
 
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -196,7 +200,8 @@ mod tests {
             &self,
             _: &str,
             _: u16,
-        ) -> Result<Vec<std::net::SocketAddr>, crate::egress::DnsError> {
+        ) -> Result<Vec<std::net::SocketAddr>, isoplane_sandbox::wasm_sandbox::network::DnsError>
+        {
             panic!("a numeric stream test must not resolve a name")
         }
     }
@@ -206,13 +211,15 @@ mod tests {
         fn authorize(
             &self,
             address: std::net::SocketAddr,
-        ) -> Result<(), crate::egress::DenyReason> {
+        ) -> Result<(), isoplane_sandbox::wasm_sandbox::network::DenyReason> {
             if address == self.0 {
                 Ok(())
             } else {
-                Err(crate::egress::DenyReason::NotAllowlisted(
-                    address.to_string(),
-                ))
+                Err(
+                    isoplane_sandbox::wasm_sandbox::network::DenyReason::NotAllowlisted(
+                        address.to_string(),
+                    ),
+                )
             }
         }
     }
@@ -237,9 +244,10 @@ mod tests {
             .expect("the test must control its socket's send capacity");
         let (client, peer) = tokio::join!(socket.connect(address), listener.accept());
         let policy = Arc::new(
-            HostEgressPolicy::new(
+            OutboundConnections::new(
                 Box::new(NoDns),
-                crate::egress::ConnectionLimits::uniform(1).expect("connection limits"),
+                isoplane_sandbox::wasm_sandbox::network::ConnectionLimits::uniform(1)
+                    .expect("connection limits"),
             )
             .with_destinations(Arc::new(OwnedPeer(address))),
         );
@@ -247,8 +255,11 @@ mod tests {
         // attempt only supplies the permit.
         let permit = policy
             .begin_connect(
-                crate::egress::ConnectionOwner::new("tenant".into(), InstanceId(83))
-                    .expect("fixture owner"),
+                isoplane_sandbox::wasm_sandbox::network::ConnectionOwner::new(
+                    "tenant".into(),
+                    InstanceId(83),
+                )
+                .expect("fixture owner"),
             )
             .await
             .expect("the instance must acquire its open permit")

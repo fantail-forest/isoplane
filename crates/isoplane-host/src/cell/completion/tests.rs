@@ -1116,9 +1116,9 @@ fn completion_waits_for_the_active_poll_but_not_transferred_operations_or_childr
     let task = crate::reactor_accounting::TaskUsage::new(meters.clone(), attribution.clone());
     let mut child = None;
     let mut future = Box::pin(task.measure(async {
-        child = Some(Box::pin(crate::reactor_accounting::inherit(
-            std::future::pending(),
-        )));
+        child = Some(Box::pin(
+            isoplane_sandbox::wasm_sandbox::api::task::inherit(std::future::pending()),
+        ));
         attribution.set(None);
         owner.select(TerminalReason::Success, 200);
         owner.finish();
