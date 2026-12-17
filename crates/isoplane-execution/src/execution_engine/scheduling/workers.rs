@@ -34,8 +34,7 @@ impl ExecutionEngine {
             while !stop.load(Ordering::Relaxed) {
                 std::thread::sleep(interval);
                 let Some(executor) = me.upgrade() else { return };
-                // Nothing restarts this thread, and its loss is silent:
-                // memory reclamation and template warming would stop.
+                // A warm-up fault must not disable later maintenance passes.
                 let swept = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     executor.sweep_idle()
                 }));
@@ -118,7 +117,7 @@ impl ExecutionEngine {
     }
 
     pub(in crate::execution_engine) fn stop(&self, from_drop: bool) {
-        self.shutdown.store(true, Ordering::Release);
+        self.reclamation.stop(&self.shutdown);
         self.lifecycle.stop_issuance();
         self.scheduler.close();
         let me = std::thread::current().id();

@@ -33,8 +33,8 @@ impl std::fmt::Display for IngressCapacity {
 impl NodeConfig {
     /// Calculates public listener capacity from guest limits and the process open-file limit.
     pub fn ingress_capacity(&self, nofile: Option<u64>) -> anyhow::Result<IngressCapacity> {
-        let guest_slots =
-            u64::from(self.engine.max_instances) * u64::from(self.host.requests_per_instance.get());
+        let guest_slots = u64::from(self.engine.max_instances)
+            * u64::from(self.host.execution.requests_per_instance.get());
         let descriptors = usize::try_from(nofile.unwrap_or(u64::MAX)).unwrap_or(usize::MAX);
         // Reserve diagnostics first, then leave half the remaining descriptors for the host and guest I/O.
         let public_sockets = (descriptors.saturating_sub(self.admin.limits.max_connections.get())

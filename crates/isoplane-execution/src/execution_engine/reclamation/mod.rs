@@ -1,5 +1,4 @@
 pub(super) mod maintenance;
-pub(super) mod pressure;
 
 use super::*;
 
@@ -34,40 +33,31 @@ pub struct ReclaimCandidate {
     pub kind: ReclaimKind,
 }
 
-/// Tracks the pressure hysteresis independently of per-instance occupancy.
-/// Exhaustion only suspends creation of new residents. Existing work and
-/// eligible joins can still progress.
-pub(super) struct MemoryReclamation {
-    pub(super) memory_pressure:
-        RwLock<Arc<dyn crate::execution_engine::reclamation::pressure::MemoryPressureSource>>,
-    pub(super) reclaiming: AtomicBool,
-    coordinated: AtomicBool,
-    paused: AtomicBool,
+/// One step releases a single resource. Only the host can decide whether
+/// the resulting headroom is sufficient for further starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReclaimProgress {
+    Released,
+    Exhausted,
+    Stopped,
 }
 
-impl Default for MemoryReclamation {
-    fn default() -> Self {
-        Self {
-            memory_pressure: RwLock::new(Arc::new(
-                crate::execution_engine::reclamation::pressure::SystemMemoryPressure,
-            )),
-            reclaiming: AtomicBool::new(false),
-            coordinated: AtomicBool::new(false),
-            paused: AtomicBool::new(false),
-        }
-    }
+#[derive(Default)]
+pub(super) struct MemoryReclamation {
+    /// Never overlap pressure passes or detach a batch after stop.
+    pass: Mutex<()>,
+}
+
+#[derive(Default)]
+struct ReclaimReport {
+    skipped: usize,
+    released: Option<InstanceId>,
 }
 
 impl MemoryReclamation {
-    pub(super) fn admit(
-        &self,
-    ) -> Result<(), crate::execution_engine::instances::reservations::MemoryCapacityUnavailable>
-    {
-        if self.paused.load(Ordering::Acquire) {
-            Err(crate::execution_engine::instances::reservations::MemoryCapacityUnavailable)
-        } else {
-            Ok(())
-        }
+    pub(super) fn stop(&self, stopped: &AtomicBool) {
+        let _pass = self.pass.lock();
+        stopped.store(true, Ordering::Release);
     }
 
     /// Lists candidates without taking ownership; concurrent activity can invalidate them.
@@ -166,7 +156,7 @@ impl MemoryReclamation {
                 {
                     return false;
                 }
-                let Some(places) = scheduler.reserve_returns(count) else {
+                let Ok(places) = scheduler.reserve_returns(count) else {
                     return false;
                 };
                 instances.active.remove(&id);
@@ -185,66 +175,62 @@ impl MemoryReclamation {
         true
     }
 
-    fn sweep(&self, engine: &ExecutionEngine) {
-        if self.coordinated.load(Ordering::Acquire) {
-            return;
+    /// The sample is advisory. Re-check each candidate under its instance
+    /// and queue ownership locks, returning after the first actual release.
+    fn reclaim(
+        &self,
+        instances: &InstanceManager,
+        scheduler: &SliceScheduler,
+        candidates: Vec<ReclaimCandidate>,
+    ) -> ReclaimReport {
+        let mut report = ReclaimReport::default();
+        for candidate in candidates {
+            if self.evict(instances, scheduler, candidate, "memory_pressure") {
+                report.released = Some(candidate.instance);
+                break;
+            }
+            report.skipped += 1;
         }
-        let mut candidates = None;
-        let mut checked_prefetch = false;
-        loop {
-            let sample = match self.memory_pressure.read().sample() {
-                Ok(sample) => sample,
-                Err(error) => {
-                    tracing::warn!(cell = %engine.cfg.name, %error, "cannot sample memory pressure");
-                    return;
-                }
-            };
-            let reclaim = engine
-                .cfg
-                .reclamation
-                .pressure_requested(sample, self.reclaiming.load(Ordering::Relaxed));
-            self.reclaiming.store(reclaim, Ordering::Relaxed);
-            if !reclaim {
-                engine.set_activation_paused(false);
-                return;
-            }
-            if !checked_prefetch {
-                checked_prefetch = true;
-                if engine.release_prefetched_mappings() {
-                    continue;
-                }
-            }
-            let remaining =
-                candidates.get_or_insert_with(|| self.candidates(&engine.instances).into_iter());
-            let Some(candidate) = remaining.next() else {
-                engine.set_activation_paused(true);
-                return;
-            };
-            self.evict(
-                &engine.instances,
-                &engine.scheduler,
-                candidate,
-                "memory_pressure",
-            );
+        report
+    }
+}
+
+impl InstanceManager {
+    fn reclaim_step(&self, engine: &ExecutionEngine) -> ReclaimProgress {
+        let pressure = &engine.reclamation;
+        let _pass = pressure.pass.lock();
+        if engine.shutdown.load(Ordering::Acquire) {
+            return ReclaimProgress::Stopped;
+        }
+        if self.activation_cache.release_oldest() {
+            return ReclaimProgress::Released;
+        }
+        let report = pressure.reclaim(self, &engine.scheduler, pressure.candidates(self));
+        tracing::debug!(
+            skipped = report.skipped,
+            released = report.released.is_some(),
+            "memory reclamation step"
+        );
+        if report.released.is_some() {
+            ReclaimProgress::Released
+        } else {
+            ReclaimProgress::Exhausted
         }
     }
 }
 
 impl ExecutionEngine {
-    pub fn set_activation_paused(&self, paused: bool) {
-        if self.reclamation.paused.swap(paused, Ordering::AcqRel) != paused {
-            tracing::info!(cell=%self.cfg.name,activation_paused=paused,"memory admission changed");
-        }
+    /// The host requests one safe release. It never chooses the victim or
+    /// receives a capability for a live store.
+    pub fn reclaim_step(&self) -> ReclaimProgress {
+        self.instances.reclaim_step(self)
     }
-    pub fn activation_paused(&self) -> bool {
-        self.reclamation.paused.load(Ordering::Acquire)
-    }
-    pub fn set_node_coordinated_reclamation(&self) {
-        self.reclamation.coordinated.store(true, Ordering::Release);
-    }
+
+    #[cfg(any(test, feature = "test-util"))]
     pub fn reclamation_candidates(&self) -> Vec<ReclaimCandidate> {
         self.reclamation.candidates(&self.instances)
     }
+    #[cfg(any(test, feature = "test-util"))]
     pub fn reclaim_candidate(&self, candidate: ReclaimCandidate) -> bool {
         self.reclamation.evict(
             &self.instances,
@@ -253,13 +239,11 @@ impl ExecutionEngine {
             "memory_pressure",
         )
     }
-    pub fn release_prefetched_mappings(&self) -> bool {
-        self.instances.activation_cache.release_all()
-    }
     pub(super) fn reclaim_idle_engine_slot(&self) -> bool {
-        self.reclamation_candidates()
+        self.reclamation
+            .candidates(&self.instances)
             .into_iter()
-            .take_while(|candidate| candidate.kind == ReclaimKind::Idle)
+            .take_while(|c| c.kind == ReclaimKind::Idle)
             .any(|candidate| {
                 self.reclamation.evict(
                     &self.instances,
@@ -268,8 +252,5 @@ impl ExecutionEngine {
                     "engine_capacity",
                 )
             })
-    }
-    pub(super) fn sweep_handler_pressure(&self) {
-        self.reclamation.sweep(self);
     }
 }

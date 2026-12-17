@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use super::*;
-use crate::execution_engine::reclamation::pressure::{MemoryPressureSource, SystemMemoryPressure};
+use crate::memory_pressure::sampling::{MemoryPressureSource, SystemMemoryPressure};
 
 fn files() -> BTreeMap<PathBuf, String> {
     [

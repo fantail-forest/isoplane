@@ -7,6 +7,23 @@ use std::net::SocketAddr;
 use isoplane_contracts::config::{AppManifest, DEFAULT_ADMIN_PORT, DEFAULT_PROXY_PORT};
 use serde::{Deserialize, Serialize};
 
+/// Preserve the operator's flat host keys while keeping operating-system
+/// pressure thresholds outside the portable executor.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HostPolicy {
+    #[serde(flatten)]
+    pub execution: isoplane_execution::execution_engine::ExecutionConfig,
+    pub reclamation: crate::memory_pressure::ReclamationConfig,
+}
+
+impl HostPolicy {
+    fn validate(&self) -> anyhow::Result<()> {
+        self.reclamation.validate()?;
+        self.execution.validate()
+    }
+}
+
 /// One owner's local applications, listeners, and execution policy.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -34,7 +51,7 @@ pub struct NodeConfig {
     pub engine: EngineLimits,
     /// Host execution, queue, lifecycle and per-instance resource budgets.
     #[serde(default)]
-    pub host: isoplane_execution::execution_engine::ExecutionConfig,
+    pub host: HostPolicy,
     /// Node-wide public destination policy for initialization and execution.
     #[serde(default)]
     pub egress: isoplane_sandbox::wasm_sandbox::network::PublicDestinations,
@@ -463,14 +480,24 @@ manifest = { name = "b" }
     }
     #[test]
     fn printed_configuration_preserves_operational_budgets() {
-        let mut config = NodeConfig::from_toml(r#"owner = "operator""#)
-            .expect("a configuration naming only its owner");
-        config.host.queue_depth_per_worker = 3;
+        let mut config = NodeConfig::from_toml(
+            r#"owner = "operator"
+[host]
+queue_depth_per_worker=3
+[host.reclamation]
+reclaim_below_percent=8
+recover_above_percent=17
+"#,
+        )
+        .unwrap();
         config.network.instance_open_connections = 9;
-        config.host.buffered_future_bytes = 23;
+        config.host.execution.buffered_future_bytes = 23;
         let restored = NodeConfig::from_toml(&toml::to_string(&config).unwrap()).unwrap();
-        assert_eq!(restored.host.queue_depth_per_worker, 3);
+        assert_eq!(restored.host.execution.queue_depth_per_worker, 3);
         assert_eq!(restored.network.instance_open_connections, 9);
-        assert_eq!(restored.host.buffered_future_bytes, 23);
+        assert_eq!(restored.host.execution.buffered_future_bytes, 23);
+        assert_eq!(restored.host.reclamation.reclaim_below_percent, 8);
+        assert_eq!(restored.host.reclamation.recover_above_percent, 17);
+        assert!(NodeConfig::from_toml("owner='a'\n[host]\nmisspelled=4").is_err());
     }
 }

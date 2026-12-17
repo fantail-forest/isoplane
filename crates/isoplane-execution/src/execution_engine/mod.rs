@@ -28,7 +28,6 @@ use instances::idle::{Allocation, IdleInstances};
 use instances::resident::{LifecycleTier, ResidentInstance, TransitionError};
 use isoplane_sandbox::wasm_sandbox::image::InstanceSource;
 use operations::PendingOperations;
-pub use reclamation::pressure::ReclamationConfig;
 pub use route_breaker::RouteBreakerConfig;
 use route_breaker::{BreakerKey, RouteBreaker};
 use state::index::ShardedMap;
@@ -52,10 +51,7 @@ mod state;
 #[cfg(feature = "local-debug")]
 pub use instances::debug::{DebugTemplate, DEBUG_BUDGET_MS};
 pub use preparation::{PreparationIo, PreparationIoConfig};
-pub use reclamation::pressure::{
-    MemoryBytes, MemoryPressureError, MemoryPressureSource, MemorySample, SystemMemoryPressure,
-};
-pub use reclamation::{ReclaimCandidate, ReclaimKind};
+pub use reclamation::ReclaimProgress;
 pub use scheduling::parallelism::ThreadAllocation;
 
 use admission::request::{answer, InvocationReply, RequestRoute};
@@ -83,6 +79,7 @@ pub mod testing {
     pub use super::operations::{
         PendingOperations, Ready, WakeTarget, INSTANCE_WORK, INVALID_FUTURE,
     };
+    pub use super::reclamation::{ReclaimCandidate, ReclaimKind};
     #[cfg(feature = "test-util")]
     pub use super::scheduling::with_requested_handoff;
     pub use super::state::scope::{InstanceExecution, LivePlatform, OperationRuntime, ReadySignal};
@@ -120,8 +117,6 @@ pub struct ExecutionConfig {
     pub cancellation_grace_ms: u64,
     /// Host resources retained on behalf of each guest instance.
     pub guest_resources: isoplane_sandbox::wasm_sandbox::resources::GuestResourceLimits,
-    /// Host memory pressure thresholds.
-    pub reclamation: ReclamationConfig,
     pub breaker: RouteBreakerConfig,
     pub sweep_interval_ms: u64,
     /// Stop a resident this long after the final active request finishes,
@@ -146,7 +141,6 @@ impl Default for ExecutionConfig {
             slice_wall_ms_cap: 30_000,
             cancellation_grace_ms: 5_000,
             guest_resources: Default::default(),
-            reclamation: ReclamationConfig::default(),
             breaker: RouteBreakerConfig::default(),
             sweep_interval_ms: 250,
             background_idle_limit_ms: 5 * 60 * 1000,
@@ -167,7 +161,6 @@ impl ExecutionConfig {
 
     /// Validates settings for an executor driven by its own execution workers.
     pub fn validate(&self) -> anyhow::Result<()> {
-        self.reclamation.validate()?;
         anyhow::ensure!(self.exec_threads > 0, "exec_threads must be positive");
         anyhow::ensure!(self.reactor_threads > 0, "reactor_threads must be positive");
         anyhow::ensure!(
@@ -284,7 +277,6 @@ impl ExecutionEngine {
     ) -> anyhow::Result<Arc<Self>> {
         #[cfg(test)]
         crate::test_events::install();
-        cfg.reclamation.validate()?;
         anyhow::ensure!(
             cfg.response_queue_bytes > 0,
             "response_queue_bytes must be positive"

@@ -124,7 +124,7 @@ impl NodeCells {
         let records = DeploymentRecords::open(&cfg.data_dir)?;
         let images = Arc::new(LocalArtifactStore::installed(&records));
         let execution = {
-            let name = &cfg.host.name;
+            let name = &cfg.host.execution.name;
             let services = ExecutionServices::new(egress.clone());
             #[cfg(feature = "rust-guests")]
             let services = services.with_inline_response_bytes(cfg.network.inline_response_bytes);
@@ -134,7 +134,7 @@ impl NodeCells {
                     name: name.clone(),
 
                     response_queue_bytes: cfg.response_queue_bytes,
-                    ..cfg.host.clone()
+                    ..cfg.host.execution.clone()
                 },
                 services,
                 capacity.clone(),
@@ -292,10 +292,10 @@ pub(crate) fn initialization_network(
             exceptions: allowed_destinations,
         },
         limits: cfg.network,
-        native_handles: cfg.host.guest_resources.native_handles,
+        native_handles: cfg.host.execution.guest_resources.native_handles,
         open_connections: manifest.effective_limits().instance_open_connections,
         pending_futures: manifest.effective_limits().pending_futures_per_dispatch,
-        buffered_bytes: cfg.host.buffered_future_bytes,
+        buffered_bytes: cfg.host.execution.buffered_future_bytes,
     }
 }
 

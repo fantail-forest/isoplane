@@ -165,7 +165,7 @@ impl ExecutionEngine {
                 self.metrics.tenant_accounting(tenant),
             )),
         };
-        if !candidate && !self.activation_paused() {
+        if !candidate && !self.capacity.starts_paused() {
             entry
                 .pool
                 .map_activation(entry.lease.policy.memory_limit())

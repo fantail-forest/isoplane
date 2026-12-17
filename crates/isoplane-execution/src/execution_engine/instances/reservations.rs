@@ -44,7 +44,9 @@ impl InstanceManager {
         instance: InstanceId,
         expires: Option<tokio::time::Instant>,
     ) -> anyhow::Result<Residency> {
-        engine.reclamation.admit()?;
+        if engine.capacity.starts_paused() {
+            return Err(MemoryCapacityUnavailable.into());
+        }
         let revision = entry.lease.image.module();
         let reserve = || {
             reserve_now(
@@ -57,6 +59,9 @@ impl InstanceManager {
             )
         };
         let grant = match reserve() {
+            Err(CapacityError::Exhausted) if engine.capacity.starts_paused() => {
+                return Err(MemoryCapacityUnavailable.into())
+            }
             Err(CapacityError::Exhausted) if self.recover_room(engine, entry) => reserve(),
             first => first,
         };

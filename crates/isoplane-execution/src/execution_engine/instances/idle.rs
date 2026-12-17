@@ -47,12 +47,7 @@ pub(crate) struct ReservedMappings {
 }
 
 impl ReservedMappings {
-    pub(crate) fn release_all(&self) -> bool {
-        let mappings = std::mem::take(&mut *self.mappings.lock());
-        !mappings.is_empty()
-    }
-
-    fn release_oldest(&self) -> bool {
+    pub(in crate::execution_engine) fn release_oldest(&self) -> bool {
         let mapping = self.mappings.lock().pop_first();
         mapping.is_some()
     }

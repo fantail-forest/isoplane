@@ -22,12 +22,12 @@ impl CapacityLimits {
     pub fn server(server: &crate::config::NodeConfig) -> Self {
         Self {
             instances: server.engine.max_instances,
-            instances_per_application: server.host.instances_per_application,
-            requests_per_instance: server.host.requests_per_instance.get(),
+            instances_per_application: server.host.execution.instances_per_application,
+            requests_per_instance: server.host.execution.requests_per_instance.get(),
             memory_per_instance: isoplane_contracts::config::memory_ceiling_bytes(
                 server.engine.memory_limit_mib << 20,
             ),
-            workers: server.host.exec_threads,
+            workers: server.host.execution.exec_threads,
         }
     }
 }
@@ -67,6 +67,10 @@ impl LocalExecutionCapacity {
             ledger: Mutex::default(),
             changed: Notify::new(),
         }))
+    }
+
+    pub fn paused(&self) -> bool {
+        self.0.ledger.lock().paused
     }
 
     pub fn pause_starts(&self, paused: bool) {
@@ -226,6 +230,9 @@ impl Drop for Charge {
 
 #[async_trait::async_trait]
 impl ExecutionCapacity for LocalExecutionCapacity {
+    fn starts_paused(&self) -> bool {
+        self.paused()
+    }
     async fn reserve(
         &self,
         request: CapacityRequest,

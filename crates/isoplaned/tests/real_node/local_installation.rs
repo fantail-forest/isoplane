@@ -419,7 +419,7 @@ async fn exercise_streaming_replacement(full: bool) {
     let mut config = config(directory.path());
     if full {
         config.engine.max_instances = 2;
-        config.host.requests_per_instance = std::num::NonZeroU16::new(2).unwrap();
+        config.host.execution.requests_per_instance = std::num::NonZeroU16::new(2).unwrap();
     }
     let quotes = config.apps.remove(0);
     let alpha = isoplane_fixtures::mono_package("alpha");

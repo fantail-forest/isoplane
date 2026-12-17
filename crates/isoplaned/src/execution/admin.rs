@@ -72,7 +72,7 @@ impl crate::admin::NodeAdmin for CellMetrics {
                 count: activation_count,
                 sum_us: activation_sum_us as f64,
             },
-            activation_paused: cells.iter().any(|cell| cell.activation_paused()),
+            activation_paused: self.cells.capacity.paused(),
             memory_refusals: cells
                 .iter()
                 .map(|cell| {
@@ -112,8 +112,8 @@ mod tests {
             crate::config::NodeConfig::from_toml(include_str!("../../tests/fixtures/node.toml"))
                 .expect("small test engine");
         config.data_dir = directory.path().to_owned();
-        config.host = isoplane_harness::fakes::execution_config("metrics");
-        config.host.breaker.kill_threshold = 1;
+        config.host.execution = isoplane_harness::fakes::execution_config("metrics");
+        config.host.execution.breaker.kill_threshold = 1;
         let cells = NodeCells::build_with_destinations(
             &config,
             &super::super::NodeStoragePaths::under(directory.path()),

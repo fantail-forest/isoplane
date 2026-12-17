@@ -1,9 +1,8 @@
 use crate::execution_engine::*;
 
 impl ExecutionEngine {
-    /// Reclaims memory under pressure and periodically warms live templates.
+    /// Periodically warms live templates independently of host pressure sampling.
     pub(in crate::execution_engine) fn sweep_idle(self: &Arc<Self>) {
-        self.sweep_handler_pressure();
         self.warm_templates_in_use();
     }
 

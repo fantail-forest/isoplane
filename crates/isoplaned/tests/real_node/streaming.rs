@@ -34,7 +34,7 @@ async fn start_with_config(
         |cfg| {
             configure(cfg);
             cfg.engine.max_instances = 2;
-            cfg.host.requests_per_instance = std::num::NonZeroU16::MIN;
+            cfg.host.execution.requests_per_instance = std::num::NonZeroU16::MIN;
             cfg.response_queue_bytes = 1;
         },
     )
@@ -202,7 +202,7 @@ async fn a_parked_application_queues_within_its_budget_after_routing() {
         assert_eq!(queued.await.status, StatusCode::OK);
         let cell = &rig.node.execution.cells()[0];
         while !cell.reclamation_candidates().iter().any(|candidate| {
-            candidate.kind == isoplane_execution::execution_engine::ReclaimKind::Idle
+            candidate.kind == isoplane_execution::execution_engine::testing::ReclaimKind::Idle
         }) {
             tokio::task::yield_now().await;
         }

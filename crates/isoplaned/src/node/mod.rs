@@ -30,7 +30,7 @@ pub struct Node {
     /// Ingress counters and bounded histograms.
     pub metrics: Arc<IngressMetrics>,
     pub(crate) background: tokio_util::sync::CancellationToken,
-    pub(crate) reclamation: Arc<crate::reclamation::Coordinator>,
+    pub(crate) pressure: Arc<crate::memory_pressure::MemoryPressureMonitor>,
     /// The sandbox execution pool.
     pub execution: Arc<crate::execution::NodeCells>,
     ingress: crate::config::IngressCapacity,
@@ -80,7 +80,11 @@ impl Node {
             cells.observer.clone(),
         );
         let admin = Arc::new(crate::execution::CellMetrics::new(cells.clone()));
-        let reclamation = crate::reclamation::Coordinator::new(&cells, cfg.host.reclamation);
+        let pressure = crate::memory_pressure::MemoryPressureMonitor::new(
+            &cells.execution,
+            &cells.capacity,
+            cfg.host.reclamation,
+        );
         let node = Arc::new(Self {
             cfg,
             ingress,
@@ -89,16 +93,16 @@ impl Node {
             admin,
             metrics,
             background: tokio_util::sync::CancellationToken::new(),
-            reclamation,
+            pressure,
             execution: cells,
             startup: parking_lot::Mutex::new(Some(startup)),
             control: parking_lot::Mutex::new(Some(control)),
             _daemon: daemon,
         });
         if let Some(cell) = node.execution.cells().first() {
-            node.reclamation.start(
+            node.pressure.start(
                 cell.reactor(),
-                std::time::Duration::from_millis(node.cfg.host.sweep_interval_ms),
+                std::time::Duration::from_millis(node.cfg.host.execution.sweep_interval_ms),
                 node.background.clone(),
             );
         }
@@ -173,6 +177,7 @@ impl Node {
     /// Joins owned transport cleanup.
     pub async fn wait_for_shutdown(&self) -> anyhow::Result<()> {
         self.proxy.wait_for_shutdown().await;
+        self.pressure.join().await;
         self.routes.shutdown().await;
         let execution = self.execution.clone();
         tokio::task::spawn_blocking(move || {

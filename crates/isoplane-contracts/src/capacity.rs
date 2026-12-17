@@ -103,6 +103,12 @@ impl CapacityLease {
 
 #[async_trait::async_trait]
 pub trait ExecutionCapacity: Send + Sync + 'static {
+    /// Advisory for speculative mapping and refusal classification. A
+    /// positive reservation is still required under the provider's lock.
+    fn starts_paused(&self) -> bool {
+        false
+    }
+
     /// TryNow must complete in its first poll, including refusal. Dropping a
     /// pending Wait must not leave an outstanding charge.
     async fn reserve(

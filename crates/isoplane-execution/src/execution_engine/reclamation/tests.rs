@@ -1,32 +1,7 @@
 use super::*;
-use crate::execution_engine::reclamation::pressure::{
-    MemoryBytes, MemoryPressureError, MemoryPressureSource, MemorySample,
-};
 use crate::execution_engine::scheduling::workers::worker_tests::{http, manifest, services};
 use crate::fakes::{FakeActivator, FakeBehaviour, Step};
-use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, TryRecvError};
-
-struct MemoryReads(Mutex<VecDeque<Option<MemorySample>>>);
-
-impl MemoryPressureSource for MemoryReads {
-    fn sample(&self) -> Result<MemorySample, MemoryPressureError> {
-        self.0
-            .lock()
-            .pop_front()
-            .expect("the sweep must not sample beyond the scripted recovery boundary")
-            .ok_or(MemoryPressureError::Unsupported(
-                "injected unavailable sample",
-            ))
-    }
-}
-
-fn sample(available: u64) -> MemorySample {
-    MemorySample {
-        available: MemoryBytes(available),
-        total: MemoryBytes(100),
-    }
-}
 
 fn test_executor() -> Arc<ExecutionEngine> {
     ExecutionEngine::build(
@@ -191,14 +166,12 @@ fn a_candidate_observed_before_recent_activity_cannot_reclaim_the_slot() {
 }
 
 #[test]
-fn memory_recovery_stops_the_sweep_before_an_active_dispatch_is_evicted() {
+fn a_bounded_step_releases_idle_residency_and_preserves_started_work() {
     let executor = test_executor();
     let (active, _response) = active(&executor, "active", 1);
     let idle = idle(&executor, "idle", 2);
-    *executor.reclamation.memory_pressure.write() = Arc::new(MemoryReads(Mutex::new(
-        [Some(sample(5)), Some(sample(15))].into(),
-    )));
-    executor.sweep_handler_pressure();
+    assert_eq!(executor.reclaim_step(), ReclaimProgress::Released);
+    assert_eq!(executor.reclaim_step(), ReclaimProgress::Exhausted);
     assert_eq!(
         idle.state(),
         LifecycleTier::Discarded,
@@ -209,132 +182,15 @@ fn memory_recovery_stops_the_sweep_before_an_active_dispatch_is_evicted() {
         LifecycleTier::Parked,
         "recovery must stop reclamation before touching an unfinished dispatch"
     );
-    assert!(
-        !executor.reclamation.reclaiming.load(Ordering::Relaxed),
-        "the recovery sample must clear pressure hysteresis"
-    );
     executor.shutdown();
+    assert_eq!(executor.reclaim_step(), ReclaimProgress::Stopped);
 }
 
 #[test]
-fn an_unavailable_memory_sample_leaves_resident_memory_owned() {
-    let executor = test_executor();
-    let slot = idle(&executor, "unmeasured", 1);
-    *executor.reclamation.memory_pressure.write() =
-        Arc::new(MemoryReads(Mutex::new([None].into())));
-    executor.sweep_handler_pressure();
-    assert_eq!(
-        slot.state(),
-        LifecycleTier::Parked,
-        "sampling failure must not invent memory pressure"
-    );
-}
-
-#[test]
-fn exhausted_memory_refuses_cold_activation_until_recovery() {
-    let executor = test_executor();
-    let module = register(&executor, "cold", FakeBehaviour::done());
-    *executor.reclamation.memory_pressure.write() = Arc::new(MemoryReads(Mutex::new(
-        [Some(sample(5)), Some(sample(15))].into(),
-    )));
-    executor.sweep_handler_pressure();
-    let refused = completed(&executor, &module, 1);
-    assert_eq!(refused.status, 503);
-    assert_eq!(refused.body.as_ref(), b"memory_capacity_unavailable");
-    executor.sweep_handler_pressure();
-    assert_eq!(completed(&executor, &module, 2).status, 200);
-}
-
-#[test]
-fn memory_pressure_hysteresis_uses_distinct_trigger_and_recovery_boundaries() {
-    let cfg = ReclamationConfig {
-        reclaim_below_percent: 10,
-        recover_above_percent: 20,
-    };
-    assert!(
-        cfg.pressure_requested(sample(9), false),
-        "available memory below the trigger must start reclamation"
-    );
-    assert!(
-        !cfg.pressure_requested(sample(10), false),
-        "memory exactly at the trigger must not start reclamation"
-    );
-    assert!(
-        cfg.pressure_requested(sample(19), true),
-        "reclamation must persist below the recovery threshold"
-    );
-    assert!(
-        !cfg.pressure_requested(sample(20), true),
-        "memory exactly at recovery must stop reclamation"
-    );
-}
-
-#[test]
-fn zero_effective_capacity_requires_reclamation() {
-    let cfg = ReclamationConfig::default();
-    assert!(
-        cfg.pressure_requested(
-            MemorySample {
-                available: MemoryBytes(0),
-                total: MemoryBytes(0)
-            },
-            false
-        ),
-        "zero effective capacity must remain under pressure"
-    );
-}
-
-#[test]
-fn large_memory_samples_do_not_overflow_pressure_accounting() {
-    let cfg = ReclamationConfig::default();
-    assert!(
-        !cfg.pressure_requested(
-            MemorySample {
-                available: MemoryBytes(u64::MAX),
-                total: MemoryBytes(u64::MAX)
-            },
-            false
-        ),
-        "large healthy hosts must not overflow into memory pressure"
-    );
-}
-
-#[test]
-fn invalid_pressure_thresholds_are_refused_before_startup() {
-    for (trigger, recovery) in [(10, 10), (20, 10), (0, 101)] {
-        let cfg = ReclamationConfig {
-            reclaim_below_percent: trigger,
-            recover_above_percent: recovery,
-        };
-        assert!(
-            cfg.validate().is_err(),
-            "thresholds must require increasing hysteresis within a percentage"
-        );
-    }
-}
-
-#[test]
-fn healthy_memory_does_not_evict_an_old_idle_handler() {
-    let executor = test_executor();
-    let slot = idle(&executor, "healthy", 1);
-    *executor.reclamation.memory_pressure.write() =
-        Arc::new(MemoryReads(Mutex::new([Some(sample(50))].into())));
-    executor.sweep_handler_pressure();
-    assert_eq!(
-        slot.state(),
-        LifecycleTier::Parked,
-        "age eligibility alone must not reclaim handlers without memory pressure"
-    );
-}
-
-#[test]
-fn a_node_coordinator_exclusively_owns_handler_pressure_sampling() {
+fn periodic_maintenance_cannot_request_pressure_eviction() {
     let executor = test_executor();
     let slot = idle(&executor, "coordinated", 1);
-    *executor.reclamation.memory_pressure.write() =
-        Arc::new(MemoryReads(Mutex::new(VecDeque::new())));
-    executor.set_node_coordinated_reclamation();
-    executor.sweep_handler_pressure();
+    executor.sweep_idle();
     assert_eq!(
         slot.state(),
         LifecycleTier::Parked,

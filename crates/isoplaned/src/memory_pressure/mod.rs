@@ -1,29 +1,42 @@
+//! Pressure monitoring belongs to the server. It samples the operating
+//! system and adjusts fresh admission without ever seeing a candidate list.
+mod sampling;
+pub use sampling::{
+    MemoryBytes, MemoryPressureError, MemoryPressureSource, MemorySample, ReclamationConfig,
+    SystemMemoryPressure,
+};
+
+use crate::capacity::LocalExecutionCapacity;
+use isoplane_execution::execution_engine::{ExecutionEngine, ReclaimProgress};
+use parking_lot::Mutex;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
-use isoplane_execution::execution_engine::{MemoryPressureSource, SystemMemoryPressure};
-
-/// Reclaims across cells using a single host memory sample and admission policy.
-pub(crate) struct Coordinator {
-    cells: Weak<crate::execution::NodeCells>,
+pub struct MemoryPressureMonitor {
+    engine: Weak<ExecutionEngine>,
+    capacity: Arc<LocalExecutionCapacity>,
     pressure: Arc<dyn MemoryPressureSource>,
-    policy: isoplane_execution::execution_engine::ReclamationConfig,
-    reclaiming: std::sync::atomic::AtomicBool,
+    policy: ReclamationConfig,
+    reclaiming: Mutex<bool>,
+    stop: CancellationToken,
+    tasks: TaskTracker,
 }
 
-impl Coordinator {
+impl MemoryPressureMonitor {
     pub(crate) fn new(
-        cells: &Arc<crate::execution::NodeCells>,
-        policy: isoplane_execution::execution_engine::ReclamationConfig,
+        engine: &Arc<ExecutionEngine>,
+        capacity: &Arc<LocalExecutionCapacity>,
+        policy: ReclamationConfig,
     ) -> Arc<Self> {
-        for cell in cells.cells() {
-            cell.set_node_coordinated_reclamation();
-        }
         Arc::new(Self {
-            cells: Arc::downgrade(cells),
+            engine: Arc::downgrade(engine),
+            capacity: capacity.clone(),
             pressure: Arc::new(SystemMemoryPressure),
             policy,
             reclaiming: Default::default(),
+            stop: CancellationToken::new(),
+            tasks: TaskTracker::new(),
         })
     }
 
@@ -31,99 +44,80 @@ impl Coordinator {
         self: &Arc<Self>,
         runtime: &tokio::runtime::Handle,
         interval: Duration,
-        stop: tokio_util::sync::CancellationToken,
+        stop: CancellationToken,
     ) {
         let weak = Arc::downgrade(self);
-        runtime.spawn(async move {
-            let mut ticks = tokio::time::interval(interval);
+        let shutdown = self.stop.clone();
+        self.tasks.spawn_on(async move {
+            let mut ticks=tokio::time::interval(interval);
             ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
-                tokio::select! {
-                    _ = stop.cancelled() => return,
-                    _ = ticks.tick() => {},
+                tokio::select!{
+                    biased;
+                    ()=stop.cancelled()=>return,
+                    ()=shutdown.cancelled()=>return,
+                    _=ticks.tick()=>{},
                 }
-                let Some(coordinator) = weak.upgrade() else {
-                    return;
-                };
-                let result = tokio::select! {
-                    _ = stop.cancelled() => return,
-                    result = coordinator.reclaim_memory() => result,
-                };
-                if let Err(error) = result {
-                    tracing::warn!(%error, "node memory reclamation failed");
+                let Some(monitor)=weak.upgrade() else {return;};
+                let stopping=stop.clone();
+                let pass=tokio::task::spawn_blocking(move|| monitor.reclaim_memory(&stopping)).await;
+                match pass{
+                    Ok(Ok(()))=>{},
+                    Ok(Err(error))=>tracing::warn!(%error,"host memory sample failed, retaining the current admission gate"),
+                    Err(error)=>tracing::error!(%error,"memory pressure task failed"),
                 }
             }
-        });
+        },runtime);
     }
 
+    pub(crate) async fn join(&self) {
+        self.stop.cancel();
+        self.tasks.close();
+        self.tasks.wait().await;
+    }
+
+    /// A pass ends at recovery, failure, shutdown or exhaustion. A skipped
+    /// victim releases no capacity. Every release requires a fresh sample.
     #[tracing::instrument(name = "node_memory_reclamation", skip_all)]
-    async fn reclaim_memory(&self) -> anyhow::Result<()> {
-        use std::sync::atomic::Ordering;
-        let Some(cells) = self.cells.upgrade() else {
+    fn reclaim_memory(&self, stop: &CancellationToken) -> Result<(), MemoryPressureError> {
+        let Some(mut reclaiming) = self.reclaiming.try_lock() else {
             return Ok(());
         };
-        let mut candidates = None;
-        let mut checked_prefetch = false;
-        loop {
-            let sample = self.pressure.sample()?;
-            let reclaim = self
-                .policy
-                .pressure_requested(sample, self.reclaiming.load(Ordering::Relaxed));
-            self.reclaiming.store(reclaim, Ordering::Relaxed);
-            if !reclaim {
-                for cell in cells.cells() {
-                    cell.set_activation_paused(false);
-                }
-                return Ok(());
-            }
-            if !checked_prefetch {
-                checked_prefetch = true;
-                let cells = cells.clone();
-                let freed = tokio::task::spawn_blocking(move || {
-                    let mut freed = false;
-                    for cell in cells.cells() {
-                        freed |= cell.release_prefetched_mappings();
-                    }
-                    freed
-                })
-                .await?;
-                if freed {
-                    continue;
-                }
-            }
-            let remaining = candidates.get_or_insert_with(|| {
-                let mut all: Vec<_> = cells
-                    .cells()
-                    .iter()
-                    .flat_map(|cell| {
-                        cell.reclamation_candidates()
-                            .into_iter()
-                            .map(move |candidate| (cell.clone(), candidate))
-                    })
-                    .collect();
-                all.sort_by_key(|(_, c)| (c.kind, c.last_used_ms, c.instance));
-                all.into_iter()
-            });
-            let Some((cell, candidate)) = remaining.next() else {
-                for cell in cells.cells() {
-                    cell.set_activation_paused(true);
-                }
-                return Ok(());
+        while !stop.is_cancelled() && !self.stop.is_cancelled() {
+            let Some(engine) = self.engine.upgrade() else {
+                break;
             };
-            tokio::task::spawn_blocking(move || cell.reclaim_candidate(candidate)).await?;
+            let sample = self.pressure.sample()?;
+            if stop.is_cancelled() || self.stop.is_cancelled() {
+                break;
+            }
+            *reclaiming = self.policy.pressure_requested(sample, *reclaiming);
+            if !*reclaiming {
+                self.capacity.pause_starts(false);
+                break;
+            }
+            match engine.reclaim_step() {
+                ReclaimProgress::Stopped => break,
+                ReclaimProgress::Released => continue,
+                ReclaimProgress::Exhausted => {
+                    self.capacity.pause_starts(true);
+                    break;
+                }
+            }
         }
+        Ok(())
     }
 }
 
 #[cfg(test)]
-#[path = "../tests/common/runtime_inventory.rs"]
+#[path = "../../tests/common/runtime_inventory.rs"]
 mod runtime_inventory;
 
 #[cfg(test)]
 mod tests {
     use super::runtime_inventory;
     use super::*;
-    use isoplane_execution::execution_engine::{MemoryBytes, MemoryPressureError, MemorySample};
+
     use isoplane_test_support::WAT_DISPATCH_ID;
 
     #[tokio::test]
@@ -210,8 +204,11 @@ mod tests {
             .expect("publish the fixture route");
         let cell = cells.cells().first().expect("one real cell").clone();
         let pressure = Arc::new(ControlledPressure(std::sync::atomic::AtomicU64::new(100)));
-        let coordinator = Coordinator {
-            cells: Arc::downgrade(&cells),
+        let coordinator = MemoryPressureMonitor {
+            engine: Arc::downgrade(&cell),
+            capacity: cells.capacity.clone(),
+            tasks: TaskTracker::new(),
+            stop: CancellationToken::new(),
             pressure: pressure.clone(),
             policy: node.cfg.host.reclamation,
             reclaiming: Default::default(),
@@ -247,8 +244,7 @@ mod tests {
         .await
         .expect("the HTTP guest must return and wait on one host future");
         coordinator
-            .reclaim_memory()
-            .await
+            .reclaim_memory(&CancellationToken::new())
             .expect("sample healthy memory");
         assert_eq!(
             cell.instance_state(instance),
@@ -257,10 +253,9 @@ mod tests {
         );
         pressure.0.store(0, std::sync::atomic::Ordering::SeqCst);
         coordinator
-            .reclaim_memory()
-            .await
+            .reclaim_memory(&CancellationToken::new())
             .expect("sample exhausted memory");
-        assert!(cell.activation_paused());
+        assert!(cells.capacity.paused());
         assert_eq!(cell.instance_state(instance), Some(LifecycleTier::Parked));
         cell.complete_future(future, ResultRecord::Ok(vec![]));
         let response = tokio::time::timeout(Duration::from_secs(60), request)
@@ -279,10 +274,9 @@ mod tests {
         );
         pressure.0.store(100, std::sync::atomic::Ordering::SeqCst);
         coordinator
-            .reclaim_memory()
-            .await
+            .reclaim_memory(&CancellationToken::new())
             .expect("sample recovered memory");
-        assert!(!cell.activation_paused());
+        assert!(!cells.capacity.paused());
         node.shutdown();
         serving
             .await
@@ -305,3 +299,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod policy_tests;

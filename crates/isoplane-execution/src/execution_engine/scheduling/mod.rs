@@ -197,12 +197,17 @@ struct QueuedWake {
     _waiting: tracing::Span,
 }
 
-pub(super) struct ReturnedStarts<'a> {
+pub(super) enum ReturnError {
+    Full,
+    Closed,
+}
+
+pub(super) struct ReturnReservation<'a> {
     queue: &'a SliceScheduler,
     remaining: usize,
 }
 
-impl ReturnedStarts<'_> {
+impl ReturnReservation<'_> {
     pub(super) fn publish(mut self, jobs: VecDeque<(std::time::Instant, UnstartedInvocation)>) {
         let mut state = self.queue.state.lock();
         if state.closed {
@@ -240,7 +245,7 @@ impl ReturnedStarts<'_> {
     }
 }
 
-impl Drop for ReturnedStarts<'_> {
+impl Drop for ReturnReservation<'_> {
     fn drop(&mut self) {
         if self.remaining != 0 {
             self.queue.state.lock().returning -= self.remaining;
@@ -438,13 +443,19 @@ impl SliceScheduler {
     }
 
     /// Holds room for every unstarted join before its instance is evicted.
-    pub(super) fn reserve_returns(&self, count: usize) -> Option<ReturnedStarts<'_>> {
+    pub(super) fn reserve_returns(
+        &self,
+        count: usize,
+    ) -> Result<ReturnReservation<'_>, ReturnError> {
         let mut state = self.state.lock();
-        if state.closed || self.capacity.saturating_sub(state.queued + state.returning) < count {
-            return None;
+        if state.closed {
+            return Err(ReturnError::Closed);
+        }
+        if self.capacity.saturating_sub(state.queued + state.returning) < count {
+            return Err(ReturnError::Full);
         }
         state.returning += count;
-        Some(ReturnedStarts {
+        Ok(ReturnReservation {
             queue: self,
             remaining: count,
         })
