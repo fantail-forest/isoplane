@@ -1666,6 +1666,7 @@ dependencies = [
  "isoplane-fixtures",
  "isoplane-harness",
  "isoplane-prepare",
+ "isoplane-providers",
  "isoplane-runtime-build",
  "isoplane-sandbox",
  "isoplane-test-support",

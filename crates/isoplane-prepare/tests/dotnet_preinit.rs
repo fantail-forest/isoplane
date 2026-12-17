@@ -63,7 +63,10 @@ fn refusal(
         panic!("a connection left open by initialization must refuse the template");
     };
     assert!(
-        matches!(error, isoplane_prepare::PrepareError::State(_)),
+        matches!(
+            error,
+            isoplane_prepare::PrepareError::UnsupportedResource(_)
+        ),
         "the refusal must come from capturing what initialization left: {error}"
     );
     error.to_string()

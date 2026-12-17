@@ -162,7 +162,7 @@ pub(crate) fn instantiate(
     within_memory_limit(memory.data_size(&store) as u64, &store)?;
     drop(exports_stage);
     let table_baseline = tracing::info_span!("activation_table_baseline").in_scope(|| {
-        crate::wasm_sandbox::image::capture::TableBaseline::capture(&mut store, &tables)
+        crate::wasm_sandbox::image::capture::mutable::TableBaseline::capture(&mut store, &tables)
     })?;
     store.data_mut().memory = Some(memory);
     activation.record("linear_memory_bytes", memory.data_size(&store));

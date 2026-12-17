@@ -1,18 +1,14 @@
-use std::collections::BTreeMap;
+use crate::PrepareError;
+use isoplane_sandbox::wasm_sandbox::{
+    api::{
+        ApplicationInitialization, ApplicationSource, InitializationStep, InitializationTurn,
+        PreparationId, PreparationOperations, RuntimeInitialization,
+    },
+    SliceBudget, WasmSandbox,
+};
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-
-use parking_lot::Mutex;
-use serde::{Deserialize, Serialize};
-use {
-    isoplane_runtime_build::compilation_cache::Compilation,
-    isoplane_runtime_build::compilation_cache::CompiledImage,
-    isoplane_sandbox::wasm_sandbox::Completion, isoplane_sandbox::wasm_sandbox::GuestImport,
-    isoplane_sandbox::wasm_sandbox::SliceBudget, isoplane_sandbox::wasm_sandbox::StoreBackend,
-    isoplane_sandbox::wasm_sandbox::WasmSandbox,
-};
-
-use crate::PrepareError;
 
 /// Explicit deployment configuration and capability limits supplied by preparation.
 #[derive(Clone, Serialize, Deserialize)]
@@ -95,103 +91,6 @@ pub(crate) enum CaptureMode<'a> {
     },
 }
 
-impl CaptureMode<'_> {
-    /// The initializer stages this capture runs, in order. Whole
-    /// initialization runs the runtime stage first, as a baseline does, so a
-    /// layer over a baseline ends in the state whole initialization leaves.
-    fn stages(&self) -> (Stage, Option<Stage>) {
-        match self {
-            #[cfg(all(target_os = "linux", feature = "rust-guests"))]
-            CaptureMode::Layered { .. } => (Stage::Runtime, Some(Stage::Application)),
-            CaptureMode::RuntimeBaseline { .. } => (Stage::Runtime, None),
-            CaptureMode::Over { .. } => (Stage::Application, None),
-        }
-    }
-}
-
-/// One of a guest's initializer exports.
-#[derive(Clone, Copy)]
-enum Stage {
-    /// `isoplane_initialize_runtime`, which completes at once in a guest
-    /// without it.
-    Runtime,
-    /// `isoplane_initialize`.
-    Application,
-}
-
-#[derive(Default)]
-struct InitializationUsage {
-    occupancy_ns: u64,
-    unoccupied_ns: u64,
-}
-
-/// Runs a stage through its host wakes and final collection, excluding idle waits.
-fn run_stage(
-    instance: &mut isoplane_sandbox::wasm_sandbox::UnsharedStore,
-    stage: Stage,
-    request: &Initialization,
-    host: Option<(
-        &isoplane_execution::execution_engine::PreparationIo,
-        &tokio::runtime::Runtime,
-    )>,
-    start: Instant,
-    usage: &mut InitializationUsage,
-) -> Result<isoplane_sandbox::wasm_sandbox::SliceReport, PrepareError> {
-    let budget = initialization_budget(request, usage.occupancy_ns, start.elapsed())?;
-    let mut outcome = match stage {
-        Stage::Runtime => instance.run_initialize_runtime(budget),
-        Stage::Application => instance.run_initialize(budget),
-    };
-    usage.occupancy_ns = usage.occupancy_ns.saturating_add(outcome.occupancy_ns);
-    while outcome.completion == Completion::Parked {
-        let Some((io, reactor)) = host else {
-            return Err(PrepareError::InvalidRequest(
-                "initializer is pending without an asynchronous host context",
-            ));
-        };
-        let remaining = Duration::from_millis(u64::from(request.wall_ms))
-            .checked_sub(start.elapsed())
-            .ok_or(PrepareError::Limit("initialization wall time"))?;
-        let reactor_start_ns = io.reactor_occupancy_ns();
-        let wait_start = Instant::now();
-        let completion = reactor
-            .block_on(async { tokio::time::timeout(remaining, io.next_completion()).await })
-            .map_err(|_| PrepareError::Limit("initialization wall time"))?
-            .ok_or(PrepareError::InvalidRequest(
-                "initializer is pending without a host wake source",
-            ))?;
-        let reactor_ns = io.reactor_occupancy_ns().saturating_sub(reactor_start_ns);
-        usage.occupancy_ns = usage.occupancy_ns.saturating_add(reactor_ns);
-        usage.unoccupied_ns = usage
-            .unoccupied_ns
-            .saturating_add((wait_start.elapsed().as_nanos() as u64).saturating_sub(reactor_ns));
-        // Initialization is not a dispatch.
-        outcome = instance.wake(
-            0,
-            completion.future,
-            &completion.result,
-            initialization_budget(request, usage.occupancy_ns, start.elapsed())?,
-        );
-        usage.occupancy_ns = usage.occupancy_ns.saturating_add(outcome.occupancy_ns);
-    }
-    let ran_guest_code = match stage {
-        Stage::Runtime => instance.has_initialize_runtime(),
-        Stage::Application => true,
-    };
-    if outcome.completion != Completion::Done || !ran_guest_code {
-        return Ok(outcome);
-    }
-    // Garbage left in a template is left to every instance: its first
-    // collection, which a hibernation capture runs, rewrites template pages
-    // into that instance's delta.
-    let collected = instance.run_gc_hint(
-        isoplane_contracts::guest::exports::GC_HINT_SNAPSHOT,
-        initialization_budget(request, usage.occupancy_ns, start.elapsed())?,
-    );
-    usage.occupancy_ns = usage.occupancy_ns.saturating_add(collected.occupancy_ns);
-    Ok(collected)
-}
-
 pub(crate) struct InitializationOutput {
     pub initialized: Initialized,
     /// Initialized native code and explicit state.
@@ -208,25 +107,22 @@ pub(crate) fn initialize(
     memory_limit_bytes: Option<u64>,
     capture: CaptureMode<'_>,
 ) -> Result<InitializationOutput, PrepareError> {
-    if request.runtime_config.len()
-        > isoplane_contracts::guest::imports::MAX_RUNTIME_CONFIGURATION_BYTES
-        || serde_json::from_slice::<BTreeMap<String, String>>(&request.runtime_config).is_err()
-    {
-        return Err(PrepareError::InvalidRequest(
-            "deployment settings must be a bounded JSON object of strings",
-        ));
-    }
+    let owner = PreparationId::issue()?;
+    let settings = isoplane_providers::application_secret_source::GuestSettings::from_json(
+        &request.runtime_config,
+    )
+    .map_err(|_| {
+        PrepareError::InvalidRequest("deployment settings must be a bounded JSON object of strings")
+    })?;
+    let memory_limit = memory_limit_bytes.ok_or(PrepareError::InvalidRequest(
+        "initialization requires a memory limit",
+    ))?;
     if request.occupancy_ms == 0 || request.wall_ms == 0 {
         return Err(PrepareError::InvalidRequest(
             "initialization limits must be positive",
         ));
     }
     let occupancy_start_ns = preparation_occupancy()?;
-    let CompiledImage {
-        template,
-        compilation,
-    } = load(engine, application_files, &capture)?;
-    let compiled = compilation.compiled();
     let reactor = request
         .network
         .as_ref()
@@ -237,410 +133,131 @@ pub(crate) fn initialize(
         })
         .transpose()
         .map_err(PrepareError::Io)?;
-    let initialization_start = Instant::now();
-    let mut usage = InitializationUsage::default();
-    let permits_entropy = !matches!(capture, CaptureMode::RuntimeBaseline { .. });
     let io = match (&request.network, &reactor) {
         (Some(network), Some(reactor)) => {
             let _entered = reactor.enter();
-            Some(Arc::new(network.start(reactor.handle().clone())?))
+            Some(Arc::new(network.start(reactor.handle().clone(), owner)?))
         }
         _ => None,
     };
-    let state = Arc::new(Mutex::new(Sandbox::new(request)));
-    let mut instance = engine
-        .activate_initialization(
-            &template,
-            Box::new(Bindings {
-                state: state.clone(),
-                io: io.clone(),
-                memory_limit_bytes,
-                permits_entropy,
-            }),
+    let bind = |source, identity| {
+        engine.begin_initialization(
+            ApplicationInitialization {
+                source,
+                identity,
+                memory_limit,
+                log_bytes: request.log_bytes,
+                settings,
+                files: application_files.clone(),
+                io: io.clone().map(|ops| ops as Arc<dyn PreparationOperations>),
+            },
+            owner,
         )
-        .map_err(PrepareError::State)?;
-    if matches!(capture, CaptureMode::RuntimeBaseline { .. })
-        && (!template.has_initialize() || !instance.has_initialize_runtime())
-    {
-        return Err(PrepareError::InvalidRequest(
-            "a runtime baseline requires both initialization exports",
-        ));
-    }
-    if template.has_initialize() {
-        let host = io.as_deref().zip(reactor.as_ref());
-        let (first, then) = capture.stages();
-        let mut outcome = run_stage(
-            &mut instance,
-            first,
-            request,
-            host,
-            initialization_start,
-            &mut usage,
-        )?;
-        if let Some(then) = then.filter(|_| outcome.completion == Completion::Done) {
-            outcome = run_stage(
-                &mut instance,
-                then,
-                request,
-                host,
-                initialization_start,
-                &mut usage,
-            )?;
-        }
-        initialization_budget(request, usage.occupancy_ns, initialization_start.elapsed())?;
-        if outcome.completion != Completion::Done {
-            if matches!(capture, CaptureMode::RuntimeBaseline { .. })
-                && instance.last_capability_violation().is_some()
-            {
-                return Err(PrepareError::Baseline("reached a forbidden capability"));
-            }
-            if let Some(import) = instance.last_capability_violation() {
-                return Err(PrepareError::ForbiddenCapability {
-                    completion: outcome.completion,
-                    import: import.to_string(),
-                    detail: outcome
-                        .trap
-                        .map(|trap| trap.message)
-                        .unwrap_or_else(|| "forbidden initialization capability".into()),
-                });
-            }
-            let detail = outcome
-                .trap
-                .map(|trap| trap.message)
-                .unwrap_or_else(|| "initializer did not return successfully".into());
-            return Err(PrepareError::Initialization {
-                completion: outcome.completion,
-                detail: with_guest_logs(detail, state.lock().logs.iter()),
-            });
-        }
-    } else {
-        return match capture {
-            #[cfg(all(target_os = "linux", feature = "rust-guests"))]
-            CaptureMode::Layered { wasm, identity, .. } => Ok(InitializationOutput {
-                prepared: engine
-                    .prepare_template_with_files(wasm, identity, application_files.clone())
-                    .map_err(|error| PrepareError::State(error.into()))?,
-                restored: None,
-                initialized: Initialized {
-                    preparation_occupancy_ns: preparation_occupancy()?
-                        .saturating_sub(occupancy_start_ns)
-                        .saturating_sub(usage.unoccupied_ns),
-                    pal_calls: instance
-                        .initialization_pal_calls()
-                        .map_err(PrepareError::State)?,
-                    logs: Vec::new(),
-                    // Without an initializer the original module is compiled for the template.
-                    compiled: true,
+    };
+    let (mut store, storage, compiled) = match capture {
+        CaptureMode::RuntimeBaseline {
+            code,
+            storage,
+            identity,
+        } => (
+            engine.initialize_runtime(
+                RuntimeInitialization {
+                    code: code.template().clone(),
+                    identity,
+                    memory_limit,
+                    log_bytes: request.log_bytes,
                 },
-            }),
-            CaptureMode::RuntimeBaseline { .. } | CaptureMode::Over { .. } => {
-                Err(PrepareError::InvalidRequest(
-                    "a runtime baseline needs a module with an initializer",
-                ))
-            }
-        };
-    }
-    let prepared_resources = io
-        .as_ref()
-        .map(|io| io.finish())
-        .transpose()
-        .map_err(|error| {
-            // The initializer returned successfully, so of what it logged
-            // only its warnings bear on why its state cannot be captured.
-            let state = state.lock();
-            let warnings = state.logs.iter().filter(|log| log.level >= WARNING);
-            PrepareError::State(anyhow::anyhow!(with_guest_logs(
-                format!("initialization retained native state: {error}"),
-                warnings,
-            )))
-        })?
-        .unwrap_or_default();
-    // Reinstantiation verifies captured state without invoking the initializer again.
-    let (restored_template, captured, prepared) = match capture {
+                owner,
+            )?,
+            storage,
+            code.compilation().compiled(),
+        ),
+        CaptureMode::Over {
+            base,
+            storage,
+            identity,
+        } => (
+            bind(ApplicationSource::Baseline(base), identity)?,
+            storage,
+            false,
+        ),
         #[cfg(all(target_os = "linux", feature = "rust-guests"))]
         CaptureMode::Layered {
-            identity, cache, ..
-        } => {
-            let prepared = engine
-                .prepare_initialized_template(
-                    &template,
-                    &mut instance,
-                    identity,
-                    prepared_resources.clone(),
-                )
-                .map_err(|error| PrepareError::State(error.into()))?;
-            let captured = instance
-                .capture_mutable_state()
-                .map_err(PrepareError::State)?;
-            let template = engine
-                .load_prepared_product_in(&prepared, cache.directory())
-                .map_err(|error| PrepareError::State(error.into()))?;
-            (template, captured, prepared)
-        }
-        CaptureMode::RuntimeBaseline {
-            identity, storage, ..
-        } => {
-            let prepared = engine
-                .prepare_runtime_baseline(
-                    &template,
-                    &mut instance,
-                    identity,
-                    prepared_resources.clone(),
-                )
-                .map_err(|error| PrepareError::State(error.into()))?;
-            let captured = instance
-                .capture_mutable_state()
-                .map_err(PrepareError::State)?;
-            let template = engine
-                .load_prepared_product_in(&prepared, storage)
-                .map_err(|error| PrepareError::State(error.into()))?;
-            (template, captured, prepared)
-        }
-        CaptureMode::Over {
-            ref base,
+            wasm,
+            cache,
             identity,
-            storage,
         } => {
-            let prepared = engine
-                .prepare_initialized_template_over(
-                    &template,
-                    &mut instance,
-                    identity,
-                    prepared_resources.clone(),
-                )
-                .map_err(|error| PrepareError::State(error.into()))?;
-            let captured = instance
-                .capture_mutable_state()
-                .map_err(PrepareError::State)?;
-            let template = engine
-                .load_prepared_product_over_in(base, &prepared, storage)
-                .map_err(|error| PrepareError::State(error.into()))?;
-            (template, captured, prepared)
-        }
-    };
-    let mut restored = engine
-        .activate_initialization(
-            &restored_template,
-            Box::new(Bindings {
-                state: state.clone(),
-                io: io.clone(),
-                memory_limit_bytes,
-                permits_entropy,
-            }),
-        )
-        .map_err(PrepareError::State)?;
-    if restored.memory() != instance.memory() {
-        return Err(PrepareError::InvalidRequest(
-            "captured initial memory differs from initialized memory",
-        ));
-    }
-    let restored_state = restored
-        .capture_mutable_state()
-        .map_err(PrepareError::State)?;
-    if postcard::to_allocvec(&captured).map_err(PrepareError::Encoding)?
-        != postcard::to_allocvec(&restored_state).map_err(PrepareError::Encoding)?
-    {
-        return Err(PrepareError::InvalidRequest(
-            "captured mutable state differs from initialized state",
-        ));
-    }
-    let pal_calls = instance
-        .initialization_pal_calls()
-        .map_err(PrepareError::State)?;
-    let state = state.lock();
-    let logs = state.logs.iter().map(|log| log.line.clone()).collect();
-    Ok(InitializationOutput {
-        prepared,
-        restored: Some(restored_template),
-        initialized: Initialized {
-            preparation_occupancy_ns: preparation_occupancy()?
-                .saturating_sub(occupancy_start_ns)
-                .saturating_sub(usage.unoccupied_ns),
-            pal_calls,
-            logs,
-            compiled,
-        },
-    })
-}
-
-/// The template initialization runs on, with the application's files bound,
-/// and whether its compilation ran rather than reusing the cache's.
-fn load(
-    #[cfg_attr(
-        not(all(target_os = "linux", feature = "rust-guests")),
-        expect(
-            unused_variables,
-            reason = "only a self-contained guest needs compilation"
-        )
-    )]
-    engine: &WasmSandbox,
-    application_files: &isoplane_sandbox::wasm_sandbox::GuestFileSystem,
-    capture: &CaptureMode<'_>,
-) -> Result<CompiledImage, PrepareError> {
-    let loaded = match capture {
-        #[cfg(all(target_os = "linux", feature = "rust-guests"))]
-        CaptureMode::Layered { wasm, cache, .. } => {
             let instrumented =
                 isoplane_sandbox::wasm_sandbox::admission::ModuleAdmission::expose_state(wasm)
                     .map_err(PrepareError::State)?;
-            cache
+            let loaded = cache
                 .load(engine, &instrumented)
-                .map_err(PrepareError::State)?
+                .map_err(PrepareError::State)?;
+            (
+                bind(ApplicationSource::Whole(loaded.template), identity)?,
+                cache.directory(),
+                loaded.compilation.compiled(),
+            )
         }
-        CaptureMode::RuntimeBaseline { code, .. } => {
-            return Ok(CompiledImage {
-                template: code.template().clone(),
-                compilation: code.compilation(),
-            })
-        }
-        CaptureMode::Over { base, .. } => CompiledImage {
-            template: base.clone(),
-            compilation: Compilation::Reused,
-        },
     };
-    Ok(CompiledImage {
-        template: loaded
-            .template
-            .with_application_files(application_files.clone())
-            .map_err(PrepareError::State)?,
-        compilation: loaded.compilation,
-    })
-}
-
-/// `log_emit` severities run from trace at 0 to error at 4.
-const WARNING: u64 = 3;
-
-/// A line the guest logged, at the severity it gave.
-struct GuestLog {
-    level: u64,
-    line: String,
-}
-
-/// The most a failure's detail keeps of what a guest logged.
-const DETAIL_CHARACTERS: usize = 4096;
-
-/// `detail` followed by `logs`, latest first: the result is bounded, so the
-/// latest diagnosis comes before older context.
-fn with_guest_logs<'a>(
-    mut detail: String,
-    logs: impl DoubleEndedIterator<Item = &'a GuestLog>,
-) -> String {
-    for log in logs.rev() {
-        detail.push_str("\n  guest log: ");
-        detail.push_str(log.line.trim_end());
-    }
-    detail.chars().take(DETAIL_CHARACTERS).collect()
-}
-
-struct Sandbox {
-    runtime_config: Vec<u8>,
-    logs: Vec<GuestLog>,
-    remaining_log_bytes: usize,
-}
-
-impl Sandbox {
-    fn new(request: &Initialization) -> Self {
-        Self {
-            runtime_config: request.runtime_config.clone(),
-            logs: Vec::new(),
-            remaining_log_bytes: request.log_bytes,
-        }
-    }
-}
-struct Bindings {
-    io: Option<Arc<isoplane_execution::execution_engine::PreparationIo>>,
-    state: Arc<Mutex<Sandbox>>,
-    memory_limit_bytes: Option<u64>,
-    permits_entropy: bool,
-}
-impl isoplane_sandbox::wasm_sandbox::api::InitializationBindings for Bindings {
-    fn permits_entropy(&self) -> bool {
-        self.permits_entropy
-    }
-    fn permits_io(&self) -> bool {
-        self.io.is_some()
-    }
-    fn native_io(
-        &mut self,
-        request: isoplane_contracts::guest::native_io::Request,
-    ) -> Result<
-        isoplane_contracts::guest::native_io::Response,
-        isoplane_contracts::guest::native_io::Error,
-    > {
-        self.io
-            .as_ref()
-            .ok_or_else(|| {
-                isoplane_contracts::guest::native_io::Error::Denied(
-                    "initialization I/O is disabled".into(),
-                )
-            })?
-            .call(request)
-    }
-    fn slice_clock_ms(&self) -> u64 {
-        if self.io.is_some() {
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |duration| duration.as_millis() as u64)
-        } else {
-            0
-        }
-    }
-
-    fn memory_limit_bytes(&self) -> Option<u64> {
-        self.memory_limit_bytes
-    }
-
-    fn begin_slice(&mut self) {
-        if let Some(io) = &self.io {
-            io.begin_slice();
-        }
-    }
-
-    fn call_sync(
-        &mut self,
-        call: GuestImport<'_>,
-    ) -> Result<i64, isoplane_sandbox::wasm_sandbox::api::BindingError> {
-        let mut state = self.state.lock();
-        match call.import {
-            "log_emit" => {
-                let length = call.payload.len().min(state.remaining_log_bytes);
-                if length > 0 {
-                    state.logs.push(GuestLog {
-                        level: call.scalars[0],
-                        line: String::from_utf8_lossy(&call.payload[..length]).into_owned(),
-                    });
-                    state.remaining_log_bytes -= length;
+    let started = Instant::now();
+    let mut idle_ns = 0u64;
+    let mut slices_ns = 0u64;
+    let reactor_ns = || io.as_ref().map_or(0, |io| io.reactor_occupancy_ns());
+    loop {
+        let ready;
+        let step = match store.turn()? {
+            InitializationTurn::Runtime => InitializationStep::Runtime,
+            InitializationTurn::Application => InitializationStep::Application,
+            InitializationTurn::Collect => InitializationStep::Collect,
+            InitializationTurn::Complete => break,
+            InitializationTurn::Resume => {
+                let (Some(io), Some(reactor)) = (&io, &reactor) else {
+                    return Err(PrepareError::NoWake);
+                };
+                let remaining = Duration::from_millis(u64::from(request.wall_ms))
+                    .checked_sub(started.elapsed())
+                    .ok_or(PrepareError::Deadline)?;
+                let start = preparation_occupancy()?;
+                ready = reactor
+                    .block_on(async { tokio::time::timeout(remaining, io.next_completion()).await })
+                    .map_err(|_| PrepareError::Deadline)?
+                    .ok_or(PrepareError::NoWake)?;
+                idle_ns = idle_ns.saturating_add(preparation_occupancy()?.saturating_sub(start));
+                InitializationStep::Resume {
+                    owner,
+                    operation: ready.future,
+                    result: &ready.result,
                 }
-                Ok(0)
             }
-            _ => Err(isoplane_sandbox::wasm_sandbox::api::BindingError::Unsupported(call.import)),
-        }
+        };
+        let budget = initialization_budget(
+            request,
+            slices_ns.saturating_add(reactor_ns()),
+            started.elapsed(),
+        )?;
+        let report = engine.initialize(&mut store, step, budget)?;
+        slices_ns = slices_ns.saturating_add(report.occupancy_ns);
+        initialization_budget(
+            request,
+            slices_ns.saturating_add(reactor_ns()),
+            started.elapsed(),
+        )?;
     }
-    fn call_fill(
-        &mut self,
-        call: GuestImport<'_>,
-        output: &mut [u8],
-    ) -> Result<i64, isoplane_sandbox::wasm_sandbox::api::BindingError> {
-        let state = self.state.lock();
-        match call.import {
-            "runtime_config_get" => {
-                let length = output.len().min(state.runtime_config.len());
-                output[..length].copy_from_slice(&state.runtime_config[..length]);
-                Ok(state.runtime_config.len() as i64)
-            }
-            "entropy_fill" if self.permits_entropy => {
-                isoplane_sandbox::wasm_sandbox::platform::entropy::fill(output).map_err(
-                    |error| {
-                        isoplane_sandbox::wasm_sandbox::api::BindingError::Entropy(
-                            std::io::Error::other(error),
-                        )
-                    },
-                )?;
-                Ok(output.len() as i64)
-            }
-            _ => Err(isoplane_sandbox::wasm_sandbox::api::BindingError::Unsupported(call.import)),
-        }
-    }
+    let captured = engine.capture(store, storage)?;
+    Ok(InitializationOutput {
+        prepared: captured.prepared,
+        restored: Some(captured.restored),
+        initialized: Initialized {
+            pal_calls: captured.pal_calls,
+            logs: captured.logs,
+            compiled,
+            preparation_occupancy_ns: preparation_occupancy()?
+                .saturating_sub(occupancy_start_ns)
+                .saturating_sub(idle_ns)
+                .saturating_add(reactor_ns()),
+        },
+    })
 }
 
 fn preparation_occupancy() -> Result<u64, PrepareError> {
@@ -657,7 +274,10 @@ fn initialization_budget(
     let remaining = Duration::from_millis(u64::from(request.wall_ms))
         .checked_sub(elapsed)
         .filter(|remaining| !remaining.is_zero())
-        .ok_or(PrepareError::Limit("initialization wall time"))?;
+        .ok_or(PrepareError::Deadline)?;
+    if spent_ns >= u64::from(request.occupancy_ms) * 1_000_000 {
+        return Err(PrepareError::Budget { completion: None });
+    }
     Ok(SliceBudget {
         occupancy_ms: request.occupancy_ms,
         slice_wall_ms_cap: u32::try_from(
@@ -713,7 +333,7 @@ mod budget_tests {
             assert!(
                 matches!(
                     initialization_budget(&request(), 0, elapsed),
-                    Err(PrepareError::Limit("initialization wall time"))
+                    Err(PrepareError::Deadline)
                 ),
                 "a wake or final completion cannot extend the initialization deadline"
             );

@@ -24,7 +24,7 @@ pub(crate) struct LiveState {
     pub(crate) exports: GuestInterface,
     pub(crate) globals: Vec<Global>,
     pub(crate) tables: Vec<Table>,
-    pub(crate) table_baseline: crate::wasm_sandbox::image::capture::TableBaseline,
+    pub(crate) table_baseline: crate::wasm_sandbox::image::capture::mutable::TableBaseline,
 }
 
 /// A freshly restored store. Preparation can inspect and seal it. Once bound
@@ -273,10 +273,10 @@ impl StoreBackend for UnsharedStore {
     }
 
     fn capture_mutable_state(&mut self) -> Result<CapturedState> {
-        crate::wasm_sandbox::image::capture::capture_mutable_state(self)
+        crate::wasm_sandbox::image::capture::mutable::capture_mutable_state(self)
     }
 
     fn restore_mutable_state(&mut self, img: &CapturedState) -> Result<()> {
-        crate::wasm_sandbox::image::capture::restore_mutable_state(self, img)
+        crate::wasm_sandbox::image::capture::mutable::restore_mutable_state(self, img)
     }
 }

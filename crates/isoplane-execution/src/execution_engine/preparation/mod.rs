@@ -131,6 +131,21 @@ impl PreparationIo {
     }
 }
 
+impl isoplane_sandbox::wasm_sandbox::api::PreparationOperations for PreparationIo {
+    fn owner(&self) -> InstanceId {
+        self.instance()
+    }
+    fn begin_slice(&self) {
+        Self::begin_slice(self);
+    }
+    fn call(&self, request: Request) -> Result<Response, Error> {
+        Self::call(self, request)
+    }
+    fn finish(&self) -> Result<PreparedResources, Error> {
+        Self::finish(self)
+    }
+}
+
 impl ResourceOwner for PreparationIo {
     fn runtime(&self) -> Option<OperationContext> {
         Some(OperationContext {

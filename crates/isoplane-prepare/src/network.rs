@@ -61,12 +61,10 @@ impl InitializationNetwork {
     pub(crate) fn start(
         &self,
         reactor: tokio::runtime::Handle,
+        attempt: isoplane_sandbox::wasm_sandbox::api::PreparationId,
     ) -> Result<PreparationIo, crate::PrepareError> {
-        let owner = ConnectionOwner::new(
-            self.tenant.clone(),
-            isoplane_contracts::identity::InstanceId(1),
-        )
-        .map_err(|error| crate::PrepareError::State(error.into()))?;
+        let owner = ConnectionOwner::new(self.tenant.clone(), attempt.instance())
+            .map_err(|error| crate::PrepareError::State(error.into()))?;
         let limits = ConnectionLimits::new(ConnectionCeilings {
             in_progress: self
                 .limits

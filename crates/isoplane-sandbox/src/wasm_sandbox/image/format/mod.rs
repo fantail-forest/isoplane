@@ -156,12 +156,22 @@ impl WasmSandbox {
             .load_template(template_wasm)
             .and_then(|template| template.with_application_files(application_files))
             .map_err(PreparedError::Engine)?;
+        self.prepare_unchanged(&template, identity)
+    }
+
+    /// Capture an admitted whole module without an initializer using its
+    /// verified native mapping. No second compilation is needed.
+    pub(crate) fn prepare_unchanged(
+        &self,
+        template: &TemplateImage,
+        identity: PreparedIdentity,
+    ) -> Result<PreparedTemplate> {
         let native = template
             .inner
             .module()
             .serialize()
             .map_err(|e| PreparedError::Engine(e.into()))?;
-        let state = state::State::capture(&template);
+        let state = state::State::capture(template);
         let payloads = [
             native,
             template.inner.image.encoded().to_vec(),

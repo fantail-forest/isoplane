@@ -160,9 +160,8 @@ fn an_infinite_initializer_is_killed_by_the_shared_engine_budget() {
     assert!(
         matches!(
             error,
-            PrepareError::Initialization {
-                completion: isoplane_sandbox::wasm_sandbox::Completion::BudgetKill,
-                ..
+            PrepareError::Budget {
+                completion: Some(isoplane_sandbox::wasm_sandbox::Completion::BudgetKill)
             }
         ),
         "an initializer still running past its budget must be killed, not left to trap or finish: {error}"

@@ -168,7 +168,7 @@ fn a_pending_initializer_without_a_host_wake_source_is_refused() {
     let wasm = asynchronous_guest("", "(i64.const 1)", "(i64.const 0)");
     let error = refusal(&wasm, request());
     assert!(
-        matches!(error, PrepareError::InvalidRequest(_)),
+        matches!(error, PrepareError::NoWake),
         "pending initialization without host work must fail instead of capturing incomplete state: {error}"
     );
 }
@@ -189,7 +189,7 @@ fn a_refused_capture_carries_the_guests_warnings_without_its_routine_logs() {
     );
     let error = refusal(&wasm, request());
     assert!(
-        matches!(error, PrepareError::State(_)),
+        matches!(error, PrepareError::UnsupportedResource(_)),
         "a retained socket must refuse the capture: {error}"
     );
     let detail = error.to_string();

@@ -1,5 +1,5 @@
 //! Immutable template state, native code and verified image mappings.
-pub(crate) mod capture;
+pub mod capture;
 pub mod checkpoint;
 pub(crate) mod executable;
 #[cfg(target_os = "linux")]

@@ -63,7 +63,13 @@ enum Residence {
 /// A published activation. Only the sandbox takes its backend out, for exactly
 /// one call. The atomic observations are hints for scheduling and diagnostics.
 /// Transitions and reservation decisions always use the locked state.
-pub struct InstanceStore {
+pub struct InstanceStore<State = Serving> {
+    pub(crate) content: State,
+}
+
+/// A resident guest may be entered by any scheduler thread that has
+/// reserved it. A private initializer has a distinct state and no such API.
+pub struct Serving {
     residence: Mutex<Residence>,
     resources: Arc<dyn StoreResources>,
     state_hint: AtomicU8,
@@ -76,18 +82,20 @@ impl InstanceStore {
     pub fn bind(guest: Backend, resources: Arc<dyn StoreResources>) -> Self {
         let bytes = AtomicUsize::new(guest.memory_len());
         Self {
-            residence: Mutex::new(Residence::Parked(guest)),
-            resources,
-            state_hint: AtomicU8::new(tier_as_u8(LifecycleTier::Parked)),
-            bytes,
-            parks: AtomicU64::new(0),
+            content: Serving {
+                residence: Mutex::new(Residence::Parked(guest)),
+                resources,
+                state_hint: AtomicU8::new(tier_as_u8(LifecycleTier::Parked)),
+                bytes,
+                parks: AtomicU64::new(0),
+            },
         }
     }
 
     /// Reserve before pulling a ready operation. Abandonment before entry
     /// returns the unchanged store unless another owner has discarded it.
     pub fn reserve(&self) -> Result<SlicePermit<'_>, EnterError> {
-        let mut locked = self.residence.lock();
+        let mut locked = self.content.residence.lock();
         match &*locked {
             Residence::Running => return Err(EnterError::Busy),
             Residence::Discarded => return Err(EnterError::NotResident(LifecycleTier::Discarded)),
@@ -104,30 +112,32 @@ impl InstanceStore {
     }
 
     fn publish(&self, tier: LifecycleTier) {
-        self.state_hint.store(tier_as_u8(tier), Ordering::Release);
+        self.content
+            .state_hint
+            .store(tier_as_u8(tier), Ordering::Release);
     }
 
     /// Observe the last published transition without entering the store.
     pub fn state(&self) -> LifecycleTier {
-        tier_from_u8(self.state_hint.load(Ordering::Acquire))
+        tier_from_u8(self.content.state_hint.load(Ordering::Acquire))
     }
 
     /// Size sampled at the last empty-stack boundary.
     pub fn memory_len(&self) -> usize {
-        self.bytes.load(Ordering::Acquire)
+        self.content.bytes.load(Ordering::Acquire)
     }
 
     /// Number of recorded empty-stack boundaries. A reservation alone does not count.
     pub fn parks(&self) -> u64 {
-        self.parks.load(Ordering::Relaxed)
+        self.content.parks.load(Ordering::Relaxed)
     }
 
     /// Record a park only when all guest frames have returned.
     pub fn park(&self) -> Result<(), LifecycleTier> {
-        let locked = self.residence.lock();
+        let locked = self.content.residence.lock();
         match &*locked {
             Residence::Parked(_) => {
-                self.parks.fetch_add(1, Ordering::Relaxed);
+                self.content.parks.fetch_add(1, Ordering::Relaxed);
                 Ok(())
             }
             Residence::Running => Err(LifecycleTier::Hot),
@@ -137,11 +147,11 @@ impl InstanceStore {
 
     /// Permanently revoke the store, including any backend currently on loan.
     pub fn discard(&self) {
-        let retired = std::mem::replace(&mut *self.residence.lock(), Residence::Discarded);
+        let retired = std::mem::replace(&mut *self.content.residence.lock(), Residence::Discarded);
         if !matches!(retired, Residence::Discarded) {
             self.publish(LifecycleTier::Discarded);
             drop(retired);
-            self.resources.release();
+            self.content.resources.release();
         }
     }
 }
@@ -159,10 +169,11 @@ impl Drop for SlicePermit<'_> {
             self.store.discard();
             return;
         }
-        let mut state = self.store.residence.lock();
+        let mut state = self.store.content.residence.lock();
         if matches!(*state, Residence::Running) {
             if let Some(guest) = self.guest.take() {
                 self.store
+                    .content
                     .bytes
                     .store(guest.memory_len(), Ordering::Release);
                 *state = Residence::Parked(guest);
@@ -193,7 +204,7 @@ impl WasmSandbox {
     ) -> SliceReport {
         // A worker may have reserved the store before a concurrent shutdown.
         // Linearize entry after reservation and before calling the backend.
-        if !matches!(*permit.store.residence.lock(), Residence::Running) {
+        if !matches!(*permit.store.content.residence.lock(), Residence::Running) {
             return super::entry::SliceExecutor::refuse(
                 super::TrapKind::Discarded,
                 "store revoked before guest entry".into(),
@@ -211,7 +222,7 @@ impl WasmSandbox {
                 result,
             } => guest.wake(dispatch, operation, result, budget),
         };
-        if report.completion.instance_survives() && !permit.store.resources.has_trap() {
+        if report.completion.instance_survives() && !permit.store.content.resources.has_trap() {
             permit.guest = Some(guest);
         }
         report
