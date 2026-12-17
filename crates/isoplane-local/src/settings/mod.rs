@@ -4,7 +4,7 @@ mod reader;
 
 use crate::artifacts::DeploymentReceipt;
 use isoplane_contracts::identity::Revision;
-use isoplane_contracts::lifecycle::TemplateReference;
+use isoplane_contracts::lifecycle::{TemplateReference, TemplateScope};
 pub use reader::{validate, ApplicationSettings, SourceError};
 use reader::{PrivateSource, SettingsReader};
 use std::path::Path;
@@ -41,12 +41,19 @@ impl SettingsCapture {
             input.allowed_destinations,
         )
         .map_err(|_| SourceError::Owner)?;
-        Ok(LocalSecretStore(Binding::Frozen(frozen)))
+        Ok(LocalSecretStore::frozen(
+            &self.owner,
+            frozen,
+            TemplateScope::Installation,
+        ))
     }
 }
 
 enum Binding {
-    Frozen(SettingsSnapshot),
+    Frozen {
+        settings: SettingsSnapshot,
+        session_owner: Option<String>,
+    },
     Sealed(Box<envelope::Installed>),
 }
 
@@ -54,6 +61,14 @@ enum Binding {
 pub struct LocalSecretStore(Binding);
 
 impl LocalSecretStore {
+    pub(crate) fn frozen(owner: &str, settings: SettingsSnapshot, scope: TemplateScope) -> Self {
+        Self(Binding::Frozen {
+            settings,
+            session_owner: (scope == TemplateScope::Session).then(|| owner.into()),
+        })
+    }
+
+    /// Bind one read-only grant source to the exact installed receipt.
     pub fn installed(
         owner: &str,
         registry: &Path,
@@ -68,16 +83,7 @@ impl LocalSecretStore {
 #[async_trait::async_trait]
 impl ApplicationSecretSource for LocalSecretStore {
     async fn snapshot(&self, revision: &Revision) -> Result<SettingsSnapshot, SettingsError> {
-        match &self.0 {
-            Binding::Frozen(settings) if settings.revision().app != revision.app => {
-                Err(SettingsError::Denied)
-            }
-            Binding::Frozen(settings) if settings.revision() != revision => {
-                Err(SettingsError::WrongEpoch)
-            }
-            Binding::Frozen(settings) => Ok(settings.clone()),
-            Binding::Sealed(_) => Err(SettingsError::Denied),
-        }
+        SettingsReader::read(&self.0, revision)
     }
 
     async fn host_grant(
@@ -85,9 +91,6 @@ impl ApplicationSecretSource for LocalSecretStore {
         revision: &Revision,
         receipt: &TemplateReference,
     ) -> Result<HostGrant, SettingsError> {
-        match &self.0 {
-            Binding::Sealed(binding) => SettingsReader::host_grant(binding, revision, receipt),
-            Binding::Frozen(_) => Err(SettingsError::Denied),
-        }
+        SettingsReader::host_grant(&self.0, revision, receipt)
     }
 }

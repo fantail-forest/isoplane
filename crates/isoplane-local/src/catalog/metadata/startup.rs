@@ -2,6 +2,7 @@ use super::*;
 use crate::catalog::{DeploymentPin, DeploymentRecords, RecordError as StorageError};
 use isoplane_contracts::lifecycle::RegistrationSource;
 use isoplane_providers::application_metadata_source::{LookupError, SelectedRevision};
+use parking_lot::Mutex;
 
 pub struct StartupInventory {
     records: DeploymentRecords,
@@ -55,7 +56,7 @@ impl ApplicationMetadataSource<DeploymentPin> for LocalApplicationCatalog<Startu
                     return Err(LookupError::Denied);
                 };
                 let template = pin
-                    .receipt
+                    .receipt()
                     .template()
                     .map_err(|_| LookupError::Unavailable)?;
                 inventory
@@ -65,7 +66,7 @@ impl ApplicationMetadataSource<DeploymentPin> for LocalApplicationCatalog<Startu
                     .map_err(|_| LookupError::Denied)?;
                 Ok(SelectedRevision {
                     revision: template.revision.clone(),
-                    policy: pin.receipt.manifest.clone(),
+                    policy: pin.receipt().manifest.clone(),
                     runtime: template.runtime.clone(),
                     template,
                     proof,

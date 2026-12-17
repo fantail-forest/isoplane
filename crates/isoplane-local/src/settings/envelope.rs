@@ -51,6 +51,7 @@ impl SettingsCapture {
         receipt: &DeploymentReceipt,
         settings: &SettingsSnapshot,
     ) -> Result<SettingsDigest, SettingsError> {
+        settings.authorize(owner, &receipt.revision())?;
         if settings.epoch() != receipt.condition().settings {
             return Err(SettingsError::WrongEpoch);
         }
@@ -105,21 +106,19 @@ impl Installed {
             policy: policy(receipt)?,
         })
     }
-}
 
-impl SettingsReader {
-    pub(super) fn host_grant(
-        bound: &Installed,
+    pub(super) fn verify(
+        &self,
         revision: &Revision,
         receipt: &TemplateReference,
     ) -> Result<HostGrant, SettingsError> {
-        if bound.reference.revision.app != revision.app {
+        if self.reference.revision.app != revision.app {
             return Err(SettingsError::Denied);
         }
-        if &bound.reference != receipt || &receipt.revision != revision {
+        if &self.reference != receipt || &receipt.revision != revision {
             return Err(SettingsError::WrongEpoch);
         }
-        let encoded = protected::read(&bound.path, MAX_BYTES + 1).map_err(classify)?;
+        let encoded = protected::read(&self.path, MAX_BYTES + 1).map_err(classify)?;
         if encoded.len() > MAX_BYTES {
             return Err(SettingsError::Malformed);
         }
@@ -127,18 +126,18 @@ impl SettingsReader {
             serde_json::from_slice(&encoded).map_err(|_| SettingsError::Malformed)?;
         let configuration = GuestSettings::from_json(&envelope.configuration)
             .map_err(|_| SettingsError::Malformed)?;
-        if envelope.tenant != bound.owner || envelope.application != revision.app {
+        if envelope.tenant != self.owner || envelope.application != revision.app {
             return Err(SettingsError::Denied);
         }
         if blake3::hash(&encoded).as_bytes() != &receipt.settings.0
             || envelope.version != revision.version
-            || envelope.policy != bound.policy
+            || envelope.policy != self.policy
             || envelope.manifest_sha256 != hex::encode(receipt.manifest_sha256)
         {
             return Err(SettingsError::WrongEpoch);
         }
         let snapshot = SettingsSnapshot::freeze(
-            &bound.owner,
+            &self.owner,
             revision.clone(),
             configuration,
             envelope.allowed_destinations,
@@ -146,7 +145,7 @@ impl SettingsReader {
         if snapshot.epoch().0 != envelope.epoch {
             return Err(SettingsError::WrongEpoch);
         }
-        snapshot.authorize_installed(&bound.owner, receipt)
+        snapshot.authorize_installed(&self.owner, receipt)
     }
 }
 

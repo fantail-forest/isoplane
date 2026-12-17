@@ -187,7 +187,7 @@ impl DeploymentInstallation {
         request: InstallationRequest,
     ) -> Result<StagedRevision, InstallationError> {
         self.check(lease)?;
-        let revision = lease.records.create(&request.policy.name)?;
+        let revision = lease.records.reserve(&request.policy.name)?;
         let settings = self
             .freeze(&revision)?
             .snapshot(&revision)

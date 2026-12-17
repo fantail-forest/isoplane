@@ -87,12 +87,17 @@ impl ApplicationMetadataSource for LocalApplicationCatalog {
 mod installation;
 pub use installation::{AdmittedPackage, DeploymentInstallation};
 
+mod records;
+
+/// Access to the selected applications of a protected local installation.
 #[cfg(unix)]
-pub(crate) mod records;
+pub type DeploymentRecords = records::DeploymentRecords<records::installation::Installation>;
 #[cfg(unix)]
-pub use records::{
-    new_publication, DaemonLease, DeploymentLock, DeploymentPin, DeploymentRecords, RecordError,
-    SelectionInventory, MAX_SELECTION_BYTES,
+pub(crate) use records::installation::io as record_io;
+#[cfg(unix)]
+pub use records::installation::{
+    new_publication, DaemonLease, DeploymentLock, DeploymentPin, RecordError, SelectionInventory,
+    MAX_SELECTION_BYTES,
 };
 
 #[cfg(unix)]
@@ -101,7 +106,7 @@ pub use routes::publication::{
 };
 
 mod metadata;
-pub use metadata::RevisionMetadata;
+pub(crate) use metadata::RevisionMetadata;
 #[cfg(unix)]
 pub use metadata::{CandidateInventory, StartupInventory};
 

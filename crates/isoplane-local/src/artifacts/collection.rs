@@ -1,6 +1,6 @@
 //! Reclaim retired application layers after a durable selection read.
 use super::ArtifactLease;
-use crate::catalog::{records::io, RecordError};
+use crate::catalog::{record_io as io, RecordError};
 use std::collections::HashSet;
 use std::path::Path;
 

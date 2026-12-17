@@ -1,3 +1,4 @@
+use super::{Binding, HostGrant, Revision, SettingsError, SettingsSnapshot, TemplateReference};
 use isoplane_providers::application_secret_source::{
     valid_destination, GuestSettings, InvalidSettings,
 };
@@ -78,6 +79,41 @@ pub(super) struct SettingsReader {
 }
 
 impl SettingsReader {
+    pub(super) fn read(
+        binding: &Binding,
+        revision: &Revision,
+    ) -> Result<SettingsSnapshot, SettingsError> {
+        let Binding::Frozen { settings, .. } = binding else {
+            return Err(SettingsError::Denied);
+        };
+        if settings.revision().app != revision.app {
+            return Err(SettingsError::Denied);
+        }
+        if settings.revision() != revision {
+            return Err(SettingsError::WrongEpoch);
+        }
+        Ok(settings.clone())
+    }
+
+    pub(super) fn host_grant(
+        binding: &Binding,
+        revision: &Revision,
+        receipt: &TemplateReference,
+    ) -> Result<HostGrant, SettingsError> {
+        match binding {
+            Binding::Sealed(installed) => installed.verify(revision, receipt),
+            Binding::Frozen {
+                session_owner: Some(owner),
+                settings,
+            } => {
+                let grant = settings.authorize(owner, revision)?;
+                grant.verify(owner, receipt)?;
+                Ok(grant)
+            }
+            Binding::Frozen { .. } => Err(SettingsError::Denied),
+        }
+    }
+
     pub(super) fn configured(
         owner: String,
         entries: Vec<ApplicationSettings>,

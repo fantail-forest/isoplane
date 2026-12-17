@@ -1,5 +1,5 @@
 //! Authority to resolve a selector in the caller's routing scope.
-use crate::application_secret_source::SettingsSnapshot;
+use crate::application_secret_source::{SettingsError, SettingsSnapshot};
 use isoplane_contracts::identity::HostGrant;
 use isoplane_contracts::{
     config::AppManifest,
@@ -102,6 +102,18 @@ pub enum RecordError {
     Unavailable,
     #[error("metadata write may be visible")]
     Unconfirmed,
+}
+
+impl From<SettingsError> for RecordError {
+    fn from(error: SettingsError) -> Self {
+        match error {
+            SettingsError::Denied | SettingsError::UnsafePermissions => Self::Denied,
+            SettingsError::Missing => Self::Missing,
+            SettingsError::Malformed => Self::Corrupt,
+            SettingsError::WrongEpoch => Self::Stale,
+            SettingsError::Unavailable => Self::Unavailable,
+        }
+    }
 }
 
 /// Roles receive only the methods bound to their scope. A route result

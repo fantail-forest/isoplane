@@ -48,14 +48,7 @@ impl From<crate::application_metadata_source::RecordError> for ArtifactError {
 
 impl From<SettingsError> for ArtifactError {
     fn from(error: SettingsError) -> Self {
-        match error {
-            SettingsError::Denied => Self::Denied,
-            SettingsError::Missing => Self::Missing,
-            SettingsError::UnsafePermissions
-            | SettingsError::Malformed
-            | SettingsError::WrongEpoch => Self::Corrupt,
-            SettingsError::Unavailable => Self::Unavailable,
-        }
+        crate::application_metadata_source::RecordError::from(error).into()
     }
 }
 
@@ -79,7 +72,14 @@ impl<I> TemplateLease<I> {
         if self.reference.revision != *revision || self.policy.name != revision.app {
             return Err(ArtifactError::Corrupt);
         }
-        self.grant.verify(&self.owner, &self.reference)?;
+        // No concurrent write can explain a mismatched grant inside a
+        // completed lease. Fail verification of the returned artifact.
+        self.grant
+            .verify(&self.owner, &self.reference)
+            .map_err(|error| match error {
+                SettingsError::WrongEpoch => ArtifactError::Corrupt,
+                other => other.into(),
+            })?;
         if &self.reference.runtime != runtime {
             return Err(ArtifactError::Incompatible);
         }
@@ -166,6 +166,47 @@ pub struct BaselineImage<I, P> {
 mod tests {
     use super::*;
     use isoplane_contracts::lifecycle::{SettingsDigest, TemplateScope};
+
+    #[test]
+    fn settings_failures_retain_the_recovery_action_through_metadata() {
+        use crate::application_metadata_source::RecordError;
+        for (source, record, artifact) in [
+            (
+                SettingsError::Missing,
+                RecordError::Missing,
+                ArtifactError::Missing,
+            ),
+            (
+                SettingsError::Denied,
+                RecordError::Denied,
+                ArtifactError::Denied,
+            ),
+            (
+                SettingsError::UnsafePermissions,
+                RecordError::Denied,
+                ArtifactError::Denied,
+            ),
+            (
+                SettingsError::Malformed,
+                RecordError::Corrupt,
+                ArtifactError::Corrupt,
+            ),
+            (
+                SettingsError::WrongEpoch,
+                RecordError::Stale,
+                ArtifactError::Conflict,
+            ),
+            (
+                SettingsError::Unavailable,
+                RecordError::Unavailable,
+                ArtifactError::Unavailable,
+            ),
+        ] {
+            assert_eq!(RecordError::from(source), record);
+            assert_eq!(ArtifactError::from(record), artifact);
+            assert_eq!(ArtifactError::from(source), artifact);
+        }
+    }
 
     #[test]
     fn registration_rejects_a_grant_from_another_capture_of_the_same_revision() {
