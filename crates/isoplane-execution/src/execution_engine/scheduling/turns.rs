@@ -105,7 +105,7 @@ impl ExecutionEngine {
                     self.instances.release_to_pool(entry, slot);
                     drop(shared);
                     if slot.state() != LifecycleTier::Discarded {
-                        self.watch_idle_timers(slot, entry);
+                        self.instances.watch_idle_timers(slot, entry);
                     }
                 }
             }

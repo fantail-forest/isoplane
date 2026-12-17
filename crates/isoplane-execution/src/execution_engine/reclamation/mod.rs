@@ -1,9 +1,9 @@
 //! Orders pressure victims and accounts for the memory they actually
 //! released. Selection never grants permission to detach an instance.
 use super::instances::eviction::ReclaimCandidate;
+use super::state::tasks::TaskScope;
 use isoplane_contracts::identity::InstanceId;
 use parking_lot::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(test)]
 mod tests;
@@ -73,7 +73,7 @@ impl MemoryReclamation {
         &self,
         mut candidates: Vec<ReclaimCandidate<'_>>,
         needed_bytes: u64,
-        stopped: &AtomicBool,
+        tasks: &TaskScope,
         cause: &'static str,
     ) -> ReclaimReport {
         let _pass = self.pass.lock();
@@ -83,7 +83,7 @@ impl MemoryReclamation {
         };
         Self::prioritize(&mut candidates);
         for candidate in candidates {
-            if stopped.load(Ordering::Acquire) {
+            if tasks.stopped() {
                 break;
             }
             let Some(bytes) = candidate.try_release(cause) else {

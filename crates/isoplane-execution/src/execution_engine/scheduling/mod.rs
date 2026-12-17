@@ -197,23 +197,20 @@ struct QueuedWake {
     _waiting: tracing::Span,
 }
 
-pub(super) enum ReturnError {
-    Full,
-    Closed,
-}
+use super::state::{ReserveReturns, ReturnError};
 
-pub(super) struct ReturnReservation<'a> {
-    queue: &'a SliceScheduler,
+struct ReturnReservation {
+    queue: Arc<SliceScheduler>,
     remaining: usize,
 }
 
-impl ReturnReservation<'_> {
+impl ReturnReservation {
     pub(super) fn publish(mut self, jobs: VecDeque<(std::time::Instant, UnstartedInvocation)>) {
         let mut state = self.queue.state.lock();
         if state.closed {
             drop(state);
             for (_, job) in jobs {
-                super::ExecutionEngine::cancel_queued_dispatch(job);
+                job.finish_unstarted(Refusal::Unavailable);
             }
             return;
         }
@@ -245,7 +242,7 @@ impl ReturnReservation<'_> {
     }
 }
 
-impl Drop for ReturnReservation<'_> {
+impl Drop for ReturnReservation {
     fn drop(&mut self) {
         if self.remaining != 0 {
             self.queue.state.lock().returning -= self.remaining;
@@ -443,10 +440,16 @@ impl SliceScheduler {
     }
 
     /// Holds room for every unstarted join before its instance is evicted.
-    pub(super) fn reserve_returns(
-        &self,
-        count: usize,
-    ) -> Result<ReturnReservation<'_>, ReturnError> {
+    pub(super) fn return_port(self: &Arc<Self>) -> ReserveReturns {
+        let queue = Arc::downgrade(self);
+        Box::new(move |count| {
+            let queue = queue.upgrade().ok_or(ReturnError::Closed)?;
+            let places = queue.reserve_returns(count)?;
+            Ok(Box::new(move |jobs| places.publish(jobs)))
+        })
+    }
+
+    fn reserve_returns(self: &Arc<Self>, count: usize) -> Result<ReturnReservation, ReturnError> {
         let mut state = self.state.lock();
         if state.closed {
             return Err(ReturnError::Closed);
@@ -456,7 +459,7 @@ impl SliceScheduler {
         }
         state.returning += count;
         Ok(ReturnReservation {
-            queue: self,
+            queue: self.clone(),
             remaining: count,
         })
     }
@@ -467,12 +470,7 @@ impl SliceScheduler {
             return ScheduleResult::Stopped;
         }
         let ctx = &item.slot.ctx;
-        if ctx.background.requested.load(Ordering::Acquire)
-            || ctx
-                .rt
-                .as_ref()
-                .is_some_and(|rt| rt.futures.has_background_ready(item.slot.id))
-        {
+        if ctx.background.ready() {
             ctx.background.queued();
         }
         let Some(reservation) = item.slot.reserve_wake() else {

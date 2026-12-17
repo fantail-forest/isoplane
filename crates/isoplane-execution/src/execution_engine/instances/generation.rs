@@ -118,7 +118,7 @@ impl InstanceManager {
         successor: RegistrationId,
         retire: impl FnOnce(&Arc<Registration>) + Send + Sync + 'static,
     ) -> Result<ReuseHold, LifecycleError> {
-        if self.stopped.load(Ordering::Acquire) {
+        if self.tasks.stopped() {
             return Err(LifecycleError::Stopped);
         }
         let mut hold = entry.placement.reuse.lock();
@@ -201,7 +201,7 @@ impl InstanceManager {
         deadline: Instant,
     ) -> Result<(), LifecycleError> {
         let validate = || {
-            if self.stopped.load(Ordering::Acquire) {
+            if self.tasks.stopped() {
                 return Err(LifecycleError::Stopped);
             }
             if entry.is_closed() {

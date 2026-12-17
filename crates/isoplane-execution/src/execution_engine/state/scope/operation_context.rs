@@ -5,7 +5,7 @@ use isoplane_sandbox::wasm_sandbox::{
     api::{ExecutionControl, InvocationControl, OperationContext, OperationId, OperationOwner},
     platform::{DispatchScope, InstancePlatform},
 };
-use std::sync::{atomic::Ordering, Arc};
+use std::sync::Arc;
 
 impl InvocationControl for InvocationState {
     fn id(&self) -> u64 {
@@ -46,7 +46,7 @@ impl ExecutionControl for InstanceExecution {
         if let Some(rt) = &self.rt {
             rt.metrics
                 .pending_cap_rejections
-                .fetch_add(1, Ordering::Relaxed);
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
     }
     fn entering(&self) {
@@ -72,10 +72,7 @@ impl ExecutionControl for InstanceExecution {
 
     fn request_turn(&self, dispatch: u64) -> u64 {
         if dispatch == crate::execution_engine::operations::INSTANCE_WORK {
-            self.background.requested.store(true, Ordering::Release);
-            if let Some(rt) = self.rt.as_ref() {
-                rt.wake.signal(self.platform.instance);
-            }
+            self.background.request_turn();
             return 0;
         }
         if dispatch == 0 || self.dispatch(dispatch).is_none() {

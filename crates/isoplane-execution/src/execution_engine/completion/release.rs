@@ -117,10 +117,7 @@ impl ExecutionEngine {
         let mut abandoned_guest_work = false;
         if let Some(r) = &req {
             if last_request {
-                slot.idle.begin(
-                    slot.ctx.background.now()
-                        + Duration::from_millis(self.cfg.background_idle_limit_ms),
-                );
+                self.instances.last_request_ended(slot);
             }
             if did != crate::execution_engine::operations::INSTANCE_WORK {
                 r.completion.donate_to(&slot.ctx.background);
@@ -178,8 +175,7 @@ impl ExecutionEngine {
             if slot.state() == LifecycleTier::Discarded {
                 self.instances.forget(slot);
             } else {
-                self.watch_idle_timers(slot, entry);
-                self.schedule_remaining(slot);
+                self.instances.watch_idle_timers(slot, entry);
             }
             return true;
         }

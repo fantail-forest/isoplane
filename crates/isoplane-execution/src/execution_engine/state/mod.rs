@@ -115,3 +115,14 @@ impl PlacementRequest {
         }
     }
 }
+
+/// A pressure victim can ask for a whole batch of places. Publishing or
+/// dropping the returned right resolves that reservation exactly once.
+pub(super) type StartBatch = VecDeque<(Instant, UnstartedInvocation)>;
+pub(super) enum ReturnError {
+    Full,
+    Closed,
+}
+pub(super) type ReservedReturns = Box<dyn FnOnce(StartBatch) + Send>;
+pub(super) type ReserveReturns =
+    Box<dyn Fn(usize) -> Result<ReservedReturns, ReturnError> + Send + Sync>;

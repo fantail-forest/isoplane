@@ -1,23 +1,16 @@
 //! Sample without retaining a resident. A ticket grants one attempt to
 //! revalidate the exact generation and park boundary under the entry guard.
 use super::*;
-use crate::execution_engine::{
-    reclamation::{ReclaimKind, ReclaimSample},
-    scheduling::{ReturnError, ReturnReservation},
-};
+use crate::execution_engine::reclamation::{ReclaimKind, ReclaimSample};
 
 pub(in crate::execution_engine) struct ReclaimCandidate<'a> {
     owner: &'a InstanceManager,
     sample: ReclaimSample,
 }
 
-impl<'a> ReclaimCandidate<'a> {
+impl ReclaimCandidate<'_> {
     pub(in crate::execution_engine) fn sample(&self) -> ReclaimSample {
         self.sample
-    }
-
-    fn reserve_returns(&self, count: usize) -> Result<ReturnReservation<'a>, ReturnError> {
-        self.owner.returns.reserve_returns(count)
     }
 
     /// The execution guard excludes a new start. The registration guard
@@ -60,7 +53,7 @@ impl<'a> ReclaimCandidate<'a> {
                     return None;
                 }
                 // Failure here leaves every reservation and job with the store.
-                let places = self.reserve_returns(count).ok()?;
+                let places = (instances.returns)(count).ok()?;
                 let jobs = instances.starts.remove(&id)?;
                 instances.active.remove(&id);
                 Some((places, jobs))
@@ -76,7 +69,7 @@ impl<'a> ReclaimCandidate<'a> {
             event = "instance_transition", tenant = %entry.lease.owner, app = %module.app,
             version = %module.version, instance = id.0, previous = "parked", current = "discarded", cause);
         if let Some((places, jobs)) = returning {
-            places.publish(jobs);
+            places(jobs);
         }
         Some(bytes)
     }
@@ -142,7 +135,7 @@ impl InstanceManager {
     }
 
     pub(in crate::execution_engine) fn reclaim_step(&self) -> ReclaimProgress {
-        if self.stopped.load(Ordering::Acquire) {
+        if self.tasks.stopped() {
             return ReclaimProgress::Stopped;
         }
         if self.activation_cache.release_oldest() {
@@ -150,7 +143,7 @@ impl InstanceManager {
         }
         let report = self
             .pressure
-            .reclaim(self.candidates(), 0, &self.stopped, "memory_pressure");
+            .reclaim(self.candidates(), 0, &self.tasks, "memory_pressure");
         tracing::debug!(
             skipped = report.skipped,
             released = report.released,
@@ -160,7 +153,7 @@ impl InstanceManager {
         );
         if report.released != 0 {
             ReclaimProgress::Released
-        } else if self.stopped.load(Ordering::Acquire) {
+        } else if self.tasks.stopped() {
             ReclaimProgress::Stopped
         } else {
             ReclaimProgress::Exhausted
@@ -174,7 +167,7 @@ impl InstanceManager {
             .filter(|candidate| candidate.sample.kind == ReclaimKind::Idle)
             .collect();
         self.pressure
-            .reclaim(idle, 0, &self.stopped, "engine_capacity")
+            .reclaim(idle, 0, &self.tasks, "engine_capacity")
             .released
             != 0
     }
@@ -196,7 +189,7 @@ impl InstanceManager {
             sample,
         };
         self.pressure
-            .reclaim(vec![candidate], 0, &self.stopped, "memory_pressure")
+            .reclaim(vec![candidate], 0, &self.tasks, "memory_pressure")
             .released
             != 0
     }

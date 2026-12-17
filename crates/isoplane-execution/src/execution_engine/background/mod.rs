@@ -74,8 +74,9 @@ pub(crate) struct BackgroundWork {
     instance: InstanceId,
     wake: Option<Arc<dyn ReadySignal>>,
     reactor: Option<tokio::runtime::Handle>,
-    pub(crate) requested: AtomicBool,
-    pub(crate) refill_watch: AtomicBool,
+    requested: AtomicBool,
+    pending: Option<std::sync::Weak<crate::execution_engine::operations::PendingOperations>>,
+    refill_watch: AtomicBool,
     active_polls: AtomicUsize,
     changed: tokio::sync::Notify,
 }
@@ -92,6 +93,7 @@ impl BackgroundWork {
             wake: runtime.map(|runtime| runtime.wake.clone()),
             reactor: runtime.map(|runtime| runtime.reactor.clone()),
             requested: AtomicBool::new(false),
+            pending: runtime.map(|rt| Arc::downgrade(&rt.futures)),
             refill_watch: AtomicBool::new(false),
             active_polls: AtomicUsize::new(0),
             changed: tokio::sync::Notify::new(),
@@ -113,6 +115,81 @@ impl BackgroundWork {
 
     pub(crate) fn has_work(&self) -> bool {
         self.requested.load(Ordering::Acquire) || self.active_polls.load(Ordering::Acquire) > 0
+    }
+
+    pub(in crate::execution_engine) fn request(&self) {
+        self.requested.store(true, Ordering::Release);
+    }
+
+    pub(in crate::execution_engine) fn ready(&self) -> bool {
+        self.requested.load(Ordering::Acquire)
+            || self
+                .pending
+                .as_ref()
+                .and_then(std::sync::Weak::upgrade)
+                .is_some_and(|table| table.has_background_ready(self.instance))
+    }
+
+    pub(in crate::execution_engine) fn begin_turn(&self) {
+        self.requested.store(false, Ordering::Release);
+        self.ran_background(true);
+    }
+
+    fn notify(&self) {
+        if let Some(wake) = &self.wake {
+            wake.signal(self.instance);
+        }
+    }
+
+    /// A guest can request a turn while the instance is hot. Wake
+    /// coalescing keeps the callback out of the current slice.
+    pub(in crate::execution_engine) fn request_turn(&self) {
+        self.request();
+        self.notify();
+    }
+
+    /// Refill waits live with the allowance. One observer per instance can
+    /// arm a timer, and a donation wakes it without waiting for the timer.
+    pub(in crate::execution_engine) fn schedule(
+        self: &Arc<Self>,
+        tasks: &crate::execution_engine::state::tasks::TaskScope,
+    ) {
+        if !self.ready() || self.credit.lock().retired || tasks.stopped() {
+            return;
+        }
+        if self.allowance().is_ok() {
+            self.notify();
+            return;
+        }
+        if self.refill_watch.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let work = self.clone();
+        tasks.spawn(async move {
+            work.wait_for_credit().await;
+            work.refill_watch.store(false, Ordering::Release);
+            if !work.credit.lock().retired && work.ready() {
+                work.notify();
+            }
+        });
+    }
+
+    async fn wait_for_credit(&self) {
+        loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if self.credit.lock().retired {
+                return;
+            }
+            let Err(at) = self.allowance() else {
+                return;
+            };
+            tokio::select! {
+                () = tokio::time::sleep_until(at) => {},
+                () = changed => {},
+            }
+        }
     }
 
     pub(crate) fn allowance(&self) -> Result<Duration, Instant> {
@@ -177,10 +254,8 @@ impl BackgroundWork {
         credit.resume_if_ready(self.now());
         drop(credit);
         self.changed.notify_waiters();
-        if self.requested.load(Ordering::Acquire) || self.refill_watch.load(Ordering::Acquire) {
-            if let Some(wake) = &self.wake {
-                wake.signal(self.instance);
-            }
+        if self.requested.load(Ordering::Acquire) && self.allowance().is_ok() {
+            self.notify();
         }
     }
 
@@ -213,23 +288,13 @@ impl crate::execution_engine::accounting::reactor::Observer for BackgroundWork {
         self: Arc<Self>,
     ) -> Option<crate::execution_engine::accounting::reactor::AllowanceWait> {
         self.allowance().err()?;
-        Some(Box::pin(async move {
-            loop {
-                let changed = self.changed.notified();
-                tokio::pin!(changed);
-                changed.as_mut().enable();
-                let Err(at) = self.allowance() else {
-                    return;
-                };
-                tokio::select! {
-                    () = tokio::time::sleep_until(at) => {},
-                    () = changed => {},
-                }
-            }
-        }))
+        Some(Box::pin(async move { self.wait_for_credit().await }))
     }
 
     fn started(&self) -> bool {
+        if self.credit.lock().retired {
+            return false;
+        }
         self.active_polls.fetch_add(1, Ordering::AcqRel);
         true
     }

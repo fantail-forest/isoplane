@@ -210,6 +210,7 @@ pub struct ExecutionEngine {
     admission: admission::InvocationAdmission,
     metrics: Arc<ExecutionMetrics>,
     shutdown: Arc<AtomicBool>,
+    tasks: state::tasks::TaskScope,
     cleanup: tokio_util::task::TaskTracker,
     termination: tokio::sync::watch::Sender<Option<ShutdownStatus>>,
     #[cfg(test)]
@@ -312,6 +313,13 @@ impl ExecutionEngine {
             reactor: runtime.handle().clone(),
         });
 
+        let cleanup = tokio_util::task::TaskTracker::new();
+        let tasks = state::tasks::TaskScope::new(
+            queue.stopping.clone(),
+            shutdown.clone(),
+            cleanup.clone(),
+            rt.reactor.clone(),
+        );
         let instances = InstanceManager::new(
             &cfg,
             rt.clone(),
@@ -321,8 +329,8 @@ impl ExecutionEngine {
                 capacity: capacity.clone(),
                 images: images.clone(),
             },
-            shutdown.clone(),
-            queue.clone(),
+            tasks.clone(),
+            queue.return_port(),
         );
         let lifecycle = DeploymentLifecycle::new(
             instances.clone(),
@@ -333,15 +341,12 @@ impl ExecutionEngine {
         );
         let completion_clock: Arc<RwLock<accounting::CompletionClock>> =
             Arc::new(RwLock::new(Arc::new(mono_ns)));
-        let cleanup = tokio_util::task::TaskTracker::new();
-        let tasks =
-            state::tasks::TaskScope::new(shutdown.clone(), cleanup.clone(), rt.reactor.clone());
         let admission = admission::InvocationAdmission::new(
             &cfg,
             lifecycle.clone(),
             queue.clone(),
             metrics.clone(),
-            tasks,
+            tasks.clone(),
             completion_clock.clone(),
         );
         let executor = Arc::new_cyclic(|handle| ExecutionEngine {
@@ -357,6 +362,7 @@ impl ExecutionEngine {
             lifecycle,
             metrics,
             shutdown,
+            tasks,
             cleanup,
             termination: tokio::sync::watch::channel(None).0,
             #[cfg(test)]

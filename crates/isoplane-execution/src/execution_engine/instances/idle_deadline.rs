@@ -86,7 +86,11 @@ impl IdleDeadline {
     }
 }
 
-impl ExecutionEngine {
+impl InstanceManager {
+    pub(in crate::execution_engine) fn last_request_ended(&self, slot: &ResidentInstance) {
+        slot.idle.begin(slot.ctx.background.now() + self.idle_limit);
+    }
+
     /// Install exactly one watcher. Its stop is independent of the presence
     /// of timers, retained operations, refill debt and background activity.
     pub(in crate::execution_engine) fn watch_idle_timers(
@@ -95,19 +99,19 @@ impl ExecutionEngine {
         entry: &Arc<Registration>,
     ) {
         let has_host_work = slot.ctx.background.has_work()
-            || self.rt.futures.pending_total(slot.id) > 0
-            || self.rt.futures.has_background_ready(slot.id);
+            || self.runtime.futures.pending_total(slot.id) > 0
+            || self.runtime.futures.has_background_ready(slot.id);
         #[cfg(feature = "rust-guests")]
         let has_host_work = has_host_work || slot.ctx.platform.has_outbound_http();
         let timers = slot.ctx.idle_timers();
         if has_host_work || timers.is_some() {
             slot.ctx.report_background();
         }
+        slot.ctx.background.schedule(&self.tasks);
         let mut state = slot.idle.0.lock();
         let window = state.get_or_insert_with(|| Window {
             // A cancelled first start can return a freshly restored store.
-            stop_at: slot.ctx.background.now()
-                + Duration::from_millis(self.cfg.background_idle_limit_ms),
+            stop_at: slot.ctx.background.now() + self.idle_limit,
             watch: None,
         });
         let stop_at = window.stop_at;
@@ -117,57 +121,46 @@ impl ExecutionEngine {
             }),
             stop_at,
         );
-        let executor = Arc::downgrade(self);
+        let manager = Arc::downgrade(self);
         let watched = Arc::downgrade(slot);
         let entry = Arc::downgrade(entry);
         let generation = Arc::new(());
         let check = generation.clone();
-        let task = self.cleanup.spawn_on(
-            async move {
-                if let IdleStep::Wake { at, .. } = step {
-                    tokio::time::sleep_until(at).await;
-                    let (Some(executor), Some(slot)) = (executor.upgrade(), watched.upgrade())
-                    else {
-                        return;
-                    };
-                    let due = {
-                        let current = slot.idle.0.lock();
-                        if !current
-                            .as_ref()
-                            .and_then(|w| w.watch.as_ref())
-                            .is_some_and(|watch| Arc::ptr_eq(&watch.generation, &check))
-                        {
-                            return;
-                        }
-                        let due = slot.ctx.background.now() < stop_at;
-                        if due {
-                            slot.ctx.background.requested.store(true, Ordering::Release);
-                        }
-                        due
-                    };
-                    if due {
-                        executor.schedule_remaining(&slot);
-                    }
-                }
-                tokio::time::sleep_until(stop_at).await;
-                let (Some(executor), Some(slot), Some(entry)) =
-                    (executor.upgrade(), watched.upgrade(), entry.upgrade())
-                else {
+        let task = self.tasks.spawn(async move {
+            if let IdleStep::Wake { at, .. } = step {
+                tokio::time::sleep_until(at).await;
+                let (Some(manager), Some(slot)) = (manager.upgrade(), watched.upgrade()) else {
                     return;
                 };
-                let reactor = executor.rt.reactor.clone();
-                let cleanup = executor.cleanup.token();
-                reactor.spawn_blocking(move || {
-                    let _cleanup = cleanup;
-                    executor.expire_idle(&entry, &slot, &check);
-                });
-            },
-            &self.rt.reactor,
-        );
-        window.watch = Some(Watch {
-            generation,
-            task: task.abort_handle(),
+                let due = {
+                    let current = slot.idle.0.lock();
+                    if !current
+                        .as_ref()
+                        .and_then(|w| w.watch.as_ref())
+                        .is_some_and(|watch| Arc::ptr_eq(&watch.generation, &check))
+                    {
+                        return;
+                    }
+                    let due = slot.ctx.background.now() < stop_at;
+                    if due {
+                        slot.ctx.background.request();
+                    }
+                    due
+                };
+                if due {
+                    slot.ctx.background.schedule(&manager.tasks);
+                }
+            }
+            tokio::time::sleep_until(stop_at).await;
+            let (Some(manager), Some(slot), Some(entry)) =
+                (manager.upgrade(), watched.upgrade(), entry.upgrade())
+            else {
+                return;
+            };
+            let tasks = manager.tasks.clone();
+            tasks.blocking(move || manager.expire_idle(&entry, &slot, &check));
         });
+        window.watch = Some(Watch { generation, task });
     }
 
     fn expire_idle(
@@ -204,8 +197,8 @@ impl ExecutionEngine {
             app = %module.app, version = %module.version,
             instance = slot.id.0, previous = slot.state().as_str(), current = "discarded",
             cause = "no_request_for_background");
-        self.rt.futures.release_instance(slot.id);
-        self.instances.forget(&slot);
+        self.runtime.futures.release_instance(slot.id);
+        self.forget(&slot);
         slot.discard();
     }
 }

@@ -32,7 +32,7 @@ impl InstanceManager {
         let entry = &request.entry;
         let revision = entry.lease.image.module();
         let target = &request.target;
-        if self.stopped.load(Ordering::Acquire) {
+        if self.tasks.stopped() {
             return Err(PlacementError::Stopped);
         }
         if request.cancel.is_cancelled() {

@@ -71,9 +71,10 @@ pub(super) struct InstanceManager {
     guest_resources: isoplane_sandbox::wasm_sandbox::resources::GuestResourceLimits,
     runtime: Arc<OperationRuntime>,
     capacity: Arc<dyn isoplane_contracts::capacity::ExecutionCapacity>,
-    stopped: Arc<AtomicBool>,
+    tasks: state::tasks::TaskScope,
+    idle_limit: Duration,
     metrics: Arc<ExecutionMetrics>,
-    returns: Arc<SliceScheduler>,
+    returns: state::ReserveReturns,
     pressure: reclamation::MemoryReclamation,
     templates_warmed_ms: AtomicU64,
 }
@@ -85,8 +86,8 @@ impl InstanceManager {
         residents: Arc<Residents>,
         metrics: Arc<ExecutionMetrics>,
         providers: PlacementProviders,
-        stopped: Arc<AtomicBool>,
-        returns: Arc<SliceScheduler>,
+        tasks: state::tasks::TaskScope,
+        returns: state::ReserveReturns,
     ) -> Arc<Self> {
         Arc::new(Self {
             residents,
@@ -103,7 +104,8 @@ impl InstanceManager {
             runtime,
             capacity: providers.capacity,
             images: providers.images,
-            stopped,
+            tasks,
+            idle_limit: Duration::from_millis(cfg.background_idle_limit_ms),
             metrics,
             returns,
             pressure: Default::default(),

@@ -12,11 +12,6 @@ enum BackgroundEntry {
 }
 
 impl ExecutionEngine {
-    fn background_ready(&self, slot: &ResidentInstance) -> bool {
-        slot.ctx.background.requested.load(Ordering::Acquire)
-            || self.rt.futures.has_background_ready(slot.id)
-    }
-
     pub(in crate::execution_engine) fn schedule_remaining(
         self: &Arc<Self>,
         slot: &Arc<ResidentInstance>,
@@ -27,44 +22,7 @@ impl ExecutionEngine {
         if self.has_starts(slot.id) || self.has_runnable(slot) {
             self.queue_wake(slot.clone());
         }
-        if !self.background_ready(slot) {
-            return;
-        }
-        match slot.ctx.background.allowance() {
-            Ok(_) => self.queue_wake(slot.clone()),
-            Err(at) => {
-                if slot
-                    .ctx
-                    .background
-                    .refill_watch
-                    .swap(true, Ordering::AcqRel)
-                {
-                    return;
-                }
-                slot.ctx.report_background();
-                let executor = Arc::downgrade(self);
-                let watched = Arc::downgrade(slot);
-                let stopping = self.scheduler.stopping.clone();
-                self.cleanup.spawn_on(
-                    async move {
-                        tokio::select! {
-                            () = tokio::time::sleep_until(at) => {},
-                            () = stopping.cancelled() => return,
-                        }
-                        let (Some(executor), Some(slot)) = (executor.upgrade(), watched.upgrade())
-                        else {
-                            return;
-                        };
-                        slot.ctx
-                            .background
-                            .refill_watch
-                            .store(false, Ordering::Release);
-                        executor.schedule_remaining(&slot);
-                    },
-                    &self.rt.reactor,
-                );
-            }
-        }
+        slot.ctx.background.schedule(&self.tasks);
     }
 
     /// The caller owns the execution lock, including pool acquisition and release.
@@ -72,7 +30,7 @@ impl ExecutionEngine {
         self: &Arc<Self>,
         slot: &Arc<ResidentInstance>,
     ) -> bool {
-        if !self.background_ready(slot) || slot.state() != LifecycleTier::Parked {
+        if !slot.ctx.background.ready() || slot.state() != LifecycleTier::Parked {
             return false;
         }
         let Ok(allowance) = slot.ctx.background.allowance() else {
@@ -104,11 +62,7 @@ impl ExecutionEngine {
         owner.acquired(slot.id, "background");
         self.waited_for_thread(&owner, slot.ctx.background.take_thread_wait());
         self.metrics.dispatches.fetch_add(1, Ordering::Relaxed);
-        slot.ctx
-            .background
-            .requested
-            .store(false, Ordering::Release);
-        slot.ctx.background.ran_background(true);
+        slot.ctx.background.begin_turn();
         let dispatch = slot
             .ctx
             .start_dispatch(crate::execution_engine::now_ms(), INSTANCE_WORK);
@@ -171,7 +125,7 @@ impl ExecutionEngine {
             }
             if slot.idle.expired(slot.ctx.background.now()) {
                 drop(shared);
-                self.stop_idle(entry, slot.clone());
+                self.instances.stop_idle(entry, slot.clone());
                 return BackgroundEntry::Stopped;
             }
         }
@@ -240,7 +194,7 @@ mod tests {
                 ),
                 "the instance must be idle before request {id}"
             );
-            slot.ctx.background.requested.store(true, Ordering::Release);
+            slot.ctx.background.request();
             executor.schedule_remaining(&slot);
             let result = request(id);
             assert_eq!(
@@ -293,7 +247,7 @@ mod tests {
             let slot = executor
                 .slot(response.recv().expect("response").instance)
                 .expect("warm instance");
-            slot.ctx.background.requested.store(true, Ordering::Release);
+            slot.ctx.background.request();
             let _execution = slot.lock_execution();
             assert!(executor.run_background(&slot));
             assert_eq!(

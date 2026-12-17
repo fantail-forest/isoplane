@@ -232,7 +232,7 @@ fn background_work_remains_chargeable_to_the_original_registration() {
     assert_eq!(slot.state(), LifecycleTier::Parked);
     {
         let _execution = slot.lock_execution();
-        slot.ctx.background.requested.store(true, Ordering::Release);
+        slot.ctx.background.request();
         assert!(executor.run_background(&slot));
         assert!(matches!(response.try_recv(), Err(TryRecvError::Empty)));
         executor.end_instance(

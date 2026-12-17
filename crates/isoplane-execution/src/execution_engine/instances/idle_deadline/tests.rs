@@ -32,7 +32,7 @@ fn retained_non_timer_work_arms_the_idle_stop() {
         .expect("retained operation");
     slot.idle.begin(slot.ctx.background.now());
     let entry = executor.lifecycle.current(&module).unwrap();
-    executor.watch_idle_timers(&slot, &entry);
+    executor.instances.watch_idle_timers(&slot, &entry);
     assert!(wait_for(
         || executor.slot(slot.id).is_none(),
         Duration::from_secs(10)
@@ -153,7 +153,7 @@ fn expiry_while_reserved_prevents_entry_and_cannot_claim_a_reused_instance() {
     let second = request(2);
     assert_eq!(first.instance, second.instance);
     assert!(!Arc::ptr_eq(&old, &watch()));
-    executor.expire_idle(&entry, &slot, &old);
+    executor.instances.expire_idle(&entry, &slot, &old);
     assert_eq!(executor.idle_instances(&module), Some(1));
     let (held, source) = executor.instances.reuse_or_restore(&entry, None).unwrap();
     assert_eq!(held.id, first.instance);

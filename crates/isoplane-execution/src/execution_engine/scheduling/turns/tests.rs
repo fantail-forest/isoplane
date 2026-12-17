@@ -1023,7 +1023,7 @@ fn a_grace_kill_opens_only_the_responsible_routes_breaker() {
         assert!(executor
             .instances
             .start_grace(slot.id, 2, tokio::time::Instant::now()));
-        slot.ctx.background.requested.store(true, Ordering::Release);
+        slot.ctx.background.request();
     }
     executor.queue_wake(slot.clone());
     assert_eq!(
@@ -1087,7 +1087,7 @@ fn a_fatal_background_turn_discards_a_parked_request_without_charging_it_for_the
     let (job, response, owner) = job(&engine, &module, 7, None);
     engine.run_dispatch(job);
     let slot = engine.slot(owner.instance().unwrap()).unwrap();
-    slot.ctx.background.requested.store(true, Ordering::Release);
+    slot.ctx.background.request();
     {
         let _execution = slot.lock_execution();
         assert!(engine.run_background(&slot));
