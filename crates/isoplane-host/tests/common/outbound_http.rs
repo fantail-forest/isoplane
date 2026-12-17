@@ -4,7 +4,7 @@ use std::sync::Arc;
 use bytes::Bytes;
 use hyper::body::Frame;
 
-use isoplane_abi::result::{FetchResponse, FutureError, ResultRecord};
+use isoplane_contracts::guest::result::{FetchResponse, FutureError, ResultRecord};
 use isoplane_engine::{HostBindings, ImportCall};
 use isoplane_host::bindings::{
     CellBindings, CellRuntime, InstanceCtx, Services, Tenancy, WakeSink,
@@ -13,7 +13,7 @@ use isoplane_host::egress::{DenyReason, DestinationPolicy, DnsError, HostEgressP
 use isoplane_host::futures::FutureTable;
 use isoplane_host::meters::Meters;
 use isoplane_host::metrics::Metrics;
-use isoplane_host::{InstanceId, ModuleId};
+use isoplane_host::{InstanceId, Revision};
 use tokio::sync::{mpsc, oneshot, Notify};
 
 pub async fn deadline<T>(future: impl std::future::Future<Output = T>) -> T {
@@ -142,9 +142,9 @@ impl Rig {
         let ctx = Arc::new(InstanceCtx::new(
             instance,
             Tenancy {
-                module: ModuleId::new("http-owner", "v1"),
+                module: Revision::new("http-owner", "v1"),
                 tenant: tenant.into(),
-                limits: isoplane_abi::config::Limits::default(),
+                limits: isoplane_contracts::config::Limits::default(),
                 allowlist: None,
             },
             Arc::new(Meters::new()),
@@ -160,7 +160,7 @@ impl Rig {
     }
 
     pub fn fetch(&mut self) -> u64 {
-        let payload = postcard::to_allocvec(&isoplane_abi::calls::FetchRequest {
+        let payload = postcard::to_allocvec(&isoplane_contracts::guest::calls::FetchRequest {
             method: "GET".into(),
             url: "http://upstream.test/".into(),
             headers: vec![],
@@ -217,7 +217,7 @@ pub fn register(
     cell.register_module(
         "tenant",
         activator,
-        isoplane_abi::config::AppManifest {
+        isoplane_contracts::config::AppManifest {
             guest_memory_bytes: None,
             resource_limits: Default::default(),
             validation_limits: Default::default(),
@@ -244,7 +244,7 @@ pub fn cell(
     register(&cell, activator);
     let record = cell.http_record(
         &module,
-        isoplane_abi::dispatch::HttpRequest {
+        isoplane_contracts::guest::invocation::HttpRequest {
             method: "GET".into(),
             url: "https://app.test/".into(),
             path: "/".into(),

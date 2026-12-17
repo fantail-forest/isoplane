@@ -27,9 +27,9 @@ pub use runtime_configuration::{RuntimeConfiguration, RuntimeConfigurationError}
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use isoplane_abi::imports::{self, ImportKind};
-use isoplane_abi::result::*;
-use isoplane_abi::status::TrapCode;
+use isoplane_contracts::guest::imports::{self, ImportKind};
+use isoplane_contracts::guest::result::*;
+use isoplane_contracts::guest::status::TrapCode;
 use isoplane_engine::{HostBindings, ImportCall};
 
 use crate::futures::INVALID_FUTURE;
@@ -188,7 +188,7 @@ pub(super) fn from_typed<T: serde::Serialize>(r: Result<T, FutureError>) -> Resu
 impl HostBindings for CellBindings {
     fn restore_prepared_resources(
         &mut self,
-        prepared: &isoplane_abi::native_io::PreparedResources,
+        prepared: &isoplane_contracts::guest::native_io::PreparedResources,
     ) -> Result<(), isoplane_engine::bindings::BindingError> {
         let now = native_io::Context::runtime(self)
             .map_or_else(tokio::time::Instant::now, |runtime| {
@@ -206,35 +206,40 @@ impl HostBindings for CellBindings {
 
     fn native_io(
         &mut self,
-        request: isoplane_abi::native_io::Request,
-    ) -> Result<isoplane_abi::native_io::Response, isoplane_abi::native_io::Error> {
+        request: isoplane_contracts::guest::native_io::Request,
+    ) -> Result<
+        isoplane_contracts::guest::native_io::Response,
+        isoplane_contracts::guest::native_io::Error,
+    > {
         let starts_work = match &request {
-            isoplane_abi::native_io::Request::Timer(duration) => duration.0 != 0,
-            isoplane_abi::native_io::Request::Ready(_)
-            | isoplane_abi::native_io::Request::ErrorMessage(_)
-            | isoplane_abi::native_io::Request::ErrorCode(_)
-            | isoplane_abi::native_io::Request::SocketAddress { .. }
-            | isoplane_abi::native_io::Request::NoDelay { .. }
-            | isoplane_abi::native_io::Request::KeepAlive { .. }
-            | isoplane_abi::native_io::Request::BufferSize { .. }
-            | isoplane_abi::native_io::Request::Shutdown { .. }
-            | isoplane_abi::native_io::Request::Poll(_)
-            | isoplane_abi::native_io::Request::Drop { .. } => false,
-            isoplane_abi::native_io::Request::Network
-            | isoplane_abi::native_io::Request::Resolve { .. }
-            | isoplane_abi::native_io::Request::NextAddress(_)
-            | isoplane_abi::native_io::Request::CreateTcp(_)
-            | isoplane_abi::native_io::Request::Connect { .. }
-            | isoplane_abi::native_io::Request::FinishConnect(_)
-            | isoplane_abi::native_io::Request::Read { .. }
-            | isoplane_abi::native_io::Request::TrySend { .. }
-            | isoplane_abi::native_io::Request::Subscribe(_) => true,
+            isoplane_contracts::guest::native_io::Request::Timer(duration) => duration.0 != 0,
+            isoplane_contracts::guest::native_io::Request::Ready(_)
+            | isoplane_contracts::guest::native_io::Request::ErrorMessage(_)
+            | isoplane_contracts::guest::native_io::Request::ErrorCode(_)
+            | isoplane_contracts::guest::native_io::Request::SocketAddress { .. }
+            | isoplane_contracts::guest::native_io::Request::NoDelay { .. }
+            | isoplane_contracts::guest::native_io::Request::KeepAlive { .. }
+            | isoplane_contracts::guest::native_io::Request::BufferSize { .. }
+            | isoplane_contracts::guest::native_io::Request::Shutdown { .. }
+            | isoplane_contracts::guest::native_io::Request::Poll(_)
+            | isoplane_contracts::guest::native_io::Request::Drop { .. } => false,
+            isoplane_contracts::guest::native_io::Request::Network
+            | isoplane_contracts::guest::native_io::Request::Resolve { .. }
+            | isoplane_contracts::guest::native_io::Request::NextAddress(_)
+            | isoplane_contracts::guest::native_io::Request::CreateTcp(_)
+            | isoplane_contracts::guest::native_io::Request::Connect { .. }
+            | isoplane_contracts::guest::native_io::Request::FinishConnect(_)
+            | isoplane_contracts::guest::native_io::Request::Read { .. }
+            | isoplane_contracts::guest::native_io::Request::TrySend { .. }
+            | isoplane_contracts::guest::native_io::Request::Subscribe(_) => true,
         };
         let owner = self.native_dispatch().ok_or_else(|| {
-            isoplane_abi::native_io::Error::Denied("native I/O dispatch has ended".into())
+            isoplane_contracts::guest::native_io::Error::Denied(
+                "native I/O dispatch has ended".into(),
+            )
         })?;
         if starts_work && self.work_cancelled(&owner) {
-            return Err(isoplane_abi::native_io::Error::Denied(
+            return Err(isoplane_contracts::guest::native_io::Error::Denied(
                 "dispatch is cancelled".into(),
             ));
         }
@@ -293,12 +298,12 @@ impl HostBindings for CellBindings {
             native_io::DEADLINE_IMPORT => {
                 // The count includes the future allocated above.
                 let timers = self.ctx.native_io.lock().timers(self);
-                if timers > isoplane_abi::native_io::MAX_TIMERS {
+                if timers > isoplane_contracts::guest::native_io::MAX_TIMERS {
                     return self.settle_now(
                         id,
                         ResultRecord::Err(FutureError::Denied(format!(
                             "an instance holds at most {} timers",
-                            isoplane_abi::native_io::MAX_TIMERS
+                            isoplane_contracts::guest::native_io::MAX_TIMERS
                         ))),
                     );
                 }
@@ -461,7 +466,7 @@ mod tests {
     use super::*;
     use crate::InstanceId;
 
-    use isoplane_abi::imports::IMPORTS;
+    use isoplane_contracts::guest::imports::IMPORTS;
 
     pub(super) struct Woken(pub(super) parking_lot::Mutex<Vec<InstanceId>>);
 
@@ -478,18 +483,20 @@ mod tests {
             )
             .expect("egress policy"),
         );
-        reactor_bindings_with(egress, isoplane_abi::config::Limits::default())
+        reactor_bindings_with(egress, isoplane_contracts::config::Limits::default())
     }
 
     /// A reactor-backed context in dispatch 1, under `limits` and reaching
     /// what `egress` allows.
     pub(super) fn reactor_bindings_with(
         egress: Arc<crate::egress::HostEgressPolicy>,
-        limits: isoplane_abi::config::Limits,
+        limits: isoplane_contracts::config::Limits,
     ) -> (Arc<crate::bindings::InstanceCtx>, Arc<Woken>) {
         let woken = Arc::new(Woken(parking_lot::Mutex::new(Vec::new())));
-        let mut context =
-            crate::fakes::instance_ctx(InstanceId(7), isoplane_abi::config::Limits::default());
+        let mut context = crate::fakes::instance_ctx(
+            InstanceId(7),
+            isoplane_contracts::config::Limits::default(),
+        );
         context.limits = limits;
         context.rt = Some(Arc::new(crate::bindings::CellRuntime {
             services: Arc::new(crate::cell::Services {
@@ -508,7 +515,7 @@ mod tests {
     pub(super) fn ctx() -> Arc<InstanceCtx> {
         Arc::new(crate::fakes::instance_ctx(
             InstanceId(1),
-            isoplane_abi::config::Limits::default(),
+            isoplane_contracts::config::Limits::default(),
         ))
     }
 
@@ -625,11 +632,11 @@ mod tests {
     fn independent_contexts_receive_distinct_live_entropy_draws() {
         let a = Arc::new(crate::fakes::instance_ctx(
             InstanceId(1),
-            isoplane_abi::config::Limits::default(),
+            isoplane_contracts::config::Limits::default(),
         ));
         let z = Arc::new(crate::fakes::instance_ctx(
             InstanceId(2),
-            isoplane_abi::config::Limits::default(),
+            isoplane_contracts::config::Limits::default(),
         ));
         let mut ba = CellBindings::new(a);
         let mut bz = CellBindings::new(z);

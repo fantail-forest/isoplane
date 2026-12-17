@@ -131,7 +131,7 @@ impl Cell {
     #[cfg(any(test, feature = "test-util"))]
     pub fn dispatch_blocking(
         &self,
-        module: &ModuleId,
+        module: &Revision,
         target: Target,
         rec: DispatchRecord,
         timeout: Duration,
@@ -142,7 +142,7 @@ impl Cell {
     #[cfg(any(test, feature = "test-util"))]
     pub(crate) fn dispatch_with_stream(
         &self,
-        module: &ModuleId,
+        module: &Revision,
         target: Target,
         rec: DispatchRecord,
         timeout: Duration,
@@ -164,7 +164,7 @@ impl Cell {
     #[cfg(any(test, feature = "test-util"))]
     pub(crate) fn dispatch_with_http(
         &self,
-        module: &ModuleId,
+        module: &Revision,
         target: Target,
         rec: DispatchRecord,
         timeout: Duration,
@@ -181,7 +181,7 @@ impl Cell {
 
     pub(crate) async fn dispatch_http_async(
         &self,
-        module: &ModuleId,
+        module: &Revision,
         target: Target,
         rec: DispatchRecord,
         http: Option<super::HttpDispatch>,
@@ -193,7 +193,7 @@ impl Cell {
     #[cfg(any(test, feature = "test-util"))]
     fn dispatch_with_resources(
         &self,
-        module: &ModuleId,
+        module: &Revision,
         target: Target,
         rec: DispatchRecord,
         timeout: Duration,
@@ -207,7 +207,7 @@ impl Cell {
 
     fn enqueue_dispatch(
         &self,
-        module: &ModuleId,
+        module: &Revision,
         target: Target,
         rec: DispatchRecord,
         resources: Option<DispatchResources>,
@@ -268,7 +268,7 @@ impl Cell {
 
     async fn dispatch_resources_async(
         &self,
-        module: &ModuleId,
+        module: &Revision,
         target: Target,
         rec: DispatchRecord,
         resources: Option<DispatchResources>,
@@ -290,7 +290,7 @@ impl Cell {
     #[cfg(any(test, feature = "test-util"))]
     pub fn submit(
         &self,
-        module: &ModuleId,
+        module: &Revision,
         target: Target,
         rec: DispatchRecord,
     ) -> crate::Result<std::sync::mpsc::Receiver<DispatchResult>> {
@@ -307,7 +307,7 @@ impl Cell {
     #[cfg(any(test, feature = "test-util"))]
     pub fn submit_with(
         &self,
-        module: &ModuleId,
+        module: &Revision,
         target: Target,
         rec: DispatchRecord,
         responder: std::sync::mpsc::SyncSender<DispatchResult>,
@@ -319,7 +319,7 @@ impl Cell {
     #[cfg(any(test, feature = "test-util"))]
     pub async fn dispatch(
         self: &Arc<Self>,
-        module: &ModuleId,
+        module: &Revision,
         target: Target,
         rec: DispatchRecord,
         timeout: Duration,
@@ -334,13 +334,17 @@ impl Cell {
 
     /// Delivers a host future's result through the cell runtime.
     #[cfg(any(test, feature = "test-util"))]
-    pub fn complete_future(&self, id: u64, result: isoplane_abi::result::ResultRecord) {
+    pub fn complete_future(
+        &self,
+        id: u64,
+        result: isoplane_contracts::guest::result::ResultRecord,
+    ) {
         self.rt.settle_future(id, result);
     }
 
-    pub(crate) fn occupancy_budget_ms(&self, module: &ModuleId) -> u32 {
+    pub(crate) fn occupancy_budget_ms(&self, module: &Revision) -> u32 {
         self.modules.read().get(module).map_or(
-            isoplane_abi::config::Limits::default().occupancy_ms_per_dispatch,
+            isoplane_contracts::config::Limits::default().occupancy_ms_per_dispatch,
             |m| {
                 m.debug_occupancy_ms
                     .unwrap_or(m.manifest.effective_limits().occupancy_ms_per_dispatch)
@@ -348,14 +352,18 @@ impl Cell {
         )
     }
 
-    pub(crate) fn pending_futures_limit(&self, module: &ModuleId) -> u32 {
+    pub(crate) fn pending_futures_limit(&self, module: &Revision) -> u32 {
         self.modules.read().get(module).map_or(
-            isoplane_abi::config::Limits::default().pending_futures_per_dispatch,
+            isoplane_contracts::config::Limits::default().pending_futures_per_dispatch,
             |m| m.manifest.effective_limits().pending_futures_per_dispatch,
         )
     }
 
-    pub fn http_record(&self, module: &ModuleId, req: isoplane_abi::HttpRequest) -> DispatchRecord {
+    pub fn http_record(
+        &self,
+        module: &Revision,
+        req: isoplane_contracts::guest::HttpRequest,
+    ) -> DispatchRecord {
         let occupancy_budget_ms = self.occupancy_budget_ms(module);
         DispatchRecord {
             dispatch_id: self.next_dispatch.fetch_add(1, Ordering::Relaxed),
@@ -417,7 +425,10 @@ mod tests {
             .rt
             .futures
             .pending_of_dispatch(slot.id, 1, "clock_deadline_in")[0];
-        cell.complete_future(future, isoplane_abi::result::ResultRecord::Ok(vec![]));
+        cell.complete_future(
+            future,
+            isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
+        );
         let Job::Wake(wake) = cell.queue.pop(0).expect("queued completion") else {
             panic!("expected wake");
         };

@@ -1,4 +1,4 @@
-use isoplane_abi::imports::{Sig, Ty};
+use isoplane_contracts::guest::imports::{Sig, Ty};
 
 /// Where the functions lay out a packet. The guests these tests build keep
 /// their own data below it.

@@ -3,13 +3,13 @@ use std::time::Duration;
 
 use isoplane_test_support::wait_for;
 
-use isoplane_abi::dispatch::{DispatchRecord, HttpRequest};
-use isoplane_abi::result::ResultRecord;
+use isoplane_contracts::guest::invocation::{DispatchRecord, HttpRequest};
+use isoplane_contracts::guest::result::ResultRecord;
 use isoplane_engine::Completion;
 
 use isoplane_harness::fakes::*;
 use isoplane_host::cell::{Cell, CellConfig, Target};
-use isoplane_host::{Activator, ModuleId};
+use isoplane_host::{Activator, Revision};
 
 mod common;
 use common::manifest;
@@ -23,7 +23,7 @@ fn rig(cfg: CellConfig) -> Rig {
     Rig { cell }
 }
 
-fn http(cell: &Cell, module: &ModuleId, path: &str) -> DispatchRecord {
+fn http(cell: &Cell, module: &Revision, path: &str) -> DispatchRecord {
     cell.http_record(
         module,
         HttpRequest {
@@ -50,7 +50,7 @@ fn a_budget_killed_spinner_does_not_block_another_tenants_wake() {
     });
 
     let spinner = Arc::new(FakeActivator::named(
-        ModuleId::new("spinner", "v1"),
+        Revision::new("spinner", "v1"),
         FakeBehaviour::program([Step::HardKill]),
     ));
     let spin_mod = spinner.module().clone();
@@ -70,7 +70,7 @@ fn a_budget_killed_spinner_does_not_block_another_tenants_wake() {
         },
     ];
     let victim = Arc::new(FakeActivator::named(
-        ModuleId::new("victim", "v1"),
+        Revision::new("victim", "v1"),
         FakeBehaviour::program(round_trip.iter().cloned().chain(round_trip.iter().cloned())),
     ));
     let victim_mod = victim.module().clone();
@@ -125,7 +125,7 @@ fn a_budget_killed_spinner_does_not_block_another_tenants_wake() {
 }
 
 /// One park-then-wake round trip for the victim tenant.
-fn wake_once(r: &Rig, module: &ModuleId) {
+fn wake_once(r: &Rig, module: &Revision) {
     let before: std::collections::HashSet<u64> =
         r.cell.futures().live_future_ids().into_iter().collect();
     let rec = http(&r.cell, module, "/wake");
@@ -175,7 +175,7 @@ fn the_breaker_fails_a_repeat_offender_fast_without_entering_the_guest() {
         ..isoplane_harness::fakes::cell_config("breaker")
     });
     let act = Arc::new(FakeActivator::named(
-        ModuleId::new("hangs", "v1"),
+        Revision::new("hangs", "v1"),
         FakeBehaviour::program([Step::HardKill]),
     ));
     let module = act.module().clone();
@@ -253,7 +253,7 @@ fn many_dispatches_share_one_channel_and_stay_matchable() {
     });
 
     let slow = Arc::new(FakeActivator::named(
-        ModuleId::new("slow", "v1"),
+        Revision::new("slow", "v1"),
         FakeBehaviour::program([
             Step::Park {
                 imports: vec![("clock_deadline_in", 250)],
@@ -270,7 +270,7 @@ fn many_dispatches_share_one_channel_and_stay_matchable() {
         .unwrap();
 
     let fast = Arc::new(FakeActivator::named(
-        ModuleId::new("fast", "v1"),
+        Revision::new("fast", "v1"),
         FakeBehaviour::program([Step::Done {
             status: 200,
             body: b"fast".to_vec(),
@@ -361,7 +361,7 @@ fn a_shed_submission_says_so_rather_than_going_quiet() {
     let (entered, observed) = std::sync::mpsc::channel();
     let (release, released) = std::sync::mpsc::channel();
     let act = Arc::new(FakeActivator::named(
-        ModuleId::new("spin", "v1"),
+        Revision::new("spin", "v1"),
         FakeBehaviour::program([Step::Hold {
             entered,
             release: Arc::new(parking_lot::Mutex::new(released)),
@@ -452,7 +452,7 @@ fn a_shed_submission_says_so_rather_than_going_quiet() {
 fn async_dispatch_completes_while_the_blocking_pool_is_occupied() {
     let r = rig(isoplane_harness::fakes::cell_config("async-dispatch"));
     let guest = Arc::new(FakeActivator::named(
-        ModuleId::new("async-dispatch", "v1"),
+        Revision::new("async-dispatch", "v1"),
         FakeBehaviour::program([
             Step::Park {
                 imports: vec![("clock_deadline_in", 0)],

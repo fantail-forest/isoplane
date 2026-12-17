@@ -4,14 +4,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use isoplane_abi::dispatch::{DispatchKind, DispatchRecord, HttpRequest};
-use isoplane_abi::native_io::{ByteCount, Error, Request, Response};
+use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord, HttpRequest};
+use isoplane_contracts::guest::native_io::{ByteCount, Error, Request, Response};
 use isoplane_engine::{HostBindings, ImportCall, OccupancyBudget, PlatformFile, PlatformFiles};
 use isoplane_harness::{Network, Reactor};
 use isoplane_host::bindings::CellBindings;
 use isoplane_host::debug::DebugActivator;
 use isoplane_host::egress::{AdditionalDestinations, PublicDestinations};
-use isoplane_host::{Activator, InstanceId, ModuleId};
+use isoplane_host::{Activator, InstanceId, Revision};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -159,7 +159,7 @@ pub(super) async fn exchange(listener: &TcpListener) {
 pub(super) fn debug_activator(package: &str, endpoint: SocketAddr) -> Arc<DebugActivator> {
     let mut files = super::package(package);
     files.push(PlatformFile {
-        path: isoplane_abi::filesystem::DEBUG_AGENT_PATH.into(),
+        path: isoplane_contracts::guest::filesystem::DEBUG_AGENT_PATH.into(),
         bytes: endpoint.to_string().into_bytes().into(),
         modified_ns: 0,
     });
@@ -172,7 +172,7 @@ pub(super) fn debug_activator(package: &str, endpoint: SocketAddr) -> Arc<DebugA
     let template = engine
         .load_template(&isoplane_fixtures::mono_debug_runtime())
         .unwrap();
-    Arc::new(DebugActivator::new(engine, ModuleId::new("debug-transport", "v1"), template).unwrap())
+    Arc::new(DebugActivator::new(engine, Revision::new("debug-transport", "v1"), template).unwrap())
 }
 
 /// A reactor whose guest may connect to the debugger at `endpoint`, with its

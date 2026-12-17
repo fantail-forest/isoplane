@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 /// The unit hibernation diffs in.
-pub const PAGE: usize = isoplane_abi::PAGE_SIZE;
+pub const PAGE: usize = isoplane_contracts::guest::PAGE_SIZE;
 const COALESCE_GAP: usize = 32;
 const MAGIC: &[u8; 8] = b"ISOPSPR1";
 const HEADER_BYTES: usize = 32;

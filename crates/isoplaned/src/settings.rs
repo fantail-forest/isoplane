@@ -118,7 +118,7 @@ impl RuntimeSettingsSource for LocalFiles {
             Some(path) => {
                 let bytes = isoplane_control::private_files::read(
                     path,
-                    isoplane_abi::imports::MAX_RUNTIME_CONFIGURATION_BYTES + 1,
+                    isoplane_contracts::guest::imports::MAX_RUNTIME_CONFIGURATION_BYTES + 1,
                 )?;
                 RuntimeConfiguration::from_json(&bytes).map_err(|source| {
                     SettingsError::Configuration {
@@ -210,7 +210,7 @@ mod tests {
         assert!(!error.to_string().contains("private-value"));
         std::fs::write(
             file.path(),
-            vec![b' '; isoplane_abi::imports::MAX_RUNTIME_CONFIGURATION_BYTES + 1],
+            vec![b' '; isoplane_contracts::guest::imports::MAX_RUNTIME_CONFIGURATION_BYTES + 1],
         )
         .unwrap();
         assert!(matches!(

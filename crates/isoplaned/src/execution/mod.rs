@@ -4,9 +4,9 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
-use isoplane_abi::host::Dispatcher;
+use isoplane_contracts::dispatch::Dispatcher;
 use isoplane_host::cell::Services;
-use isoplane_host::ModuleId;
+use isoplane_host::Revision;
 use isoplane_host::{Cell, CellConfig, EngineActivator};
 use parking_lot::RwLock;
 
@@ -33,7 +33,7 @@ pub fn engine_config(
         perf_jitdump: cfg.engine.perf_jitdump,
         max_instances: cfg.engine.max_instances,
         total_tables: cfg.engine.total_tables,
-        max_memory_bytes: isoplane_abi::config::memory_ceiling_bytes(
+        max_memory_bytes: isoplane_contracts::config::memory_ceiling_bytes(
             cfg.engine.memory_limit_mib << 20,
         ),
         guard_size_bytes: cfg.engine.guard_mib << 20,
@@ -56,7 +56,7 @@ pub struct NodeCells {
     cells: Vec<Arc<Cell>>,
     owner: String,
     /// Exact deployments registered in this process.
-    modules: RwLock<HashSet<ModuleId>>,
+    modules: RwLock<HashSet<Revision>>,
     registration: parking_lot::Mutex<()>,
     /// Controlled local artifact preparation and restoration for this host.
     pub deployer: Arc<crate::deploy::Deployer>,
@@ -156,7 +156,7 @@ impl NodeCells {
     }
 
     fn cell_for(&self, app: &str, version: &str) -> anyhow::Result<Arc<Cell>> {
-        let module = ModuleId::new(app, version);
+        let module = Revision::new(app, version);
         anyhow::ensure!(
             self.modules.read().contains(&module),
             "deployment `{module}` is not registered on this host"
@@ -167,7 +167,7 @@ impl NodeCells {
             .ok_or_else(|| anyhow::anyhow!("host execution pool is absent"))
     }
 
-    pub(crate) fn retire(&self, module: &ModuleId) {
+    pub(crate) fn retire(&self, module: &Revision) {
         let _registration = self.registration.lock();
         if self.modules.write().remove(module) {
             for cell in &self.cells {
@@ -181,7 +181,7 @@ impl NodeCells {
         &self,
         tenant: &str,
         installed: crate::installed::InstalledApplication,
-    ) -> anyhow::Result<ModuleId> {
+    ) -> anyhow::Result<Revision> {
         self.restore_for_activation(tenant, installed, None).await
     }
 
@@ -190,7 +190,7 @@ impl NodeCells {
         tenant: &str,
         installed: crate::installed::InstalledApplication,
         first: Option<isoplane_host::activator::FirstActivation>,
-    ) -> anyhow::Result<ModuleId> {
+    ) -> anyhow::Result<Revision> {
         let receipt = &installed.receipt;
         self.preparation.as_ref().ok_or_else(|| {
             anyhow::anyhow!("restoration requires installed runtime configuration")
@@ -218,7 +218,7 @@ impl NodeCells {
         &self,
         owner: &str,
         installed: crate::installed::InstalledApplication,
-    ) -> anyhow::Result<ModuleId> {
+    ) -> anyhow::Result<Revision> {
         self.install(owner, installed, None).await
     }
 
@@ -227,11 +227,11 @@ impl NodeCells {
         owner: &str,
         installed: crate::installed::InstalledApplication,
         first: Option<isoplane_host::activator::FirstActivation>,
-    ) -> anyhow::Result<ModuleId> {
+    ) -> anyhow::Result<Revision> {
         let (receipt, lease) = installed.into_parts();
         anyhow::ensure!(owner == self.owner, "deployment belongs to another owner");
         let template = self.deployer.restore_prepared(&self.engine, &receipt)?;
-        let module = ModuleId::new(&receipt.manifest.name, &receipt.version);
+        let module = Revision::new(&receipt.manifest.name, &receipt.version);
         let manifest = receipt.manifest.clone();
         let tenant = owner;
         let settings = self.deployer.runtime_settings(tenant, &receipt).await?;
@@ -294,9 +294,9 @@ impl NodeCells {
 impl Dispatcher for NodeCells {
     async fn dispatch_http_upload(
         &self,
-        target: &isoplane_abi::host::RouteTarget,
-        upload: isoplane_abi::host::HttpUpload,
-    ) -> anyhow::Result<isoplane_abi::host::HttpExchange> {
+        target: &isoplane_contracts::dispatch::RouteTarget,
+        upload: isoplane_contracts::streams::HttpUpload,
+    ) -> anyhow::Result<isoplane_contracts::streams::HttpExchange> {
         self.cell_for(&target.app, &target.version)?
             .dispatch_http_upload(target, upload)
             .await
@@ -305,7 +305,7 @@ impl Dispatcher for NodeCells {
 
 pub(crate) fn initialization_network(
     cfg: &crate::config::NodeConfig,
-    manifest: &isoplane_abi::config::AppManifest,
+    manifest: &isoplane_contracts::config::AppManifest,
     allowed_destinations: Vec<std::net::SocketAddr>,
 ) -> isoplane_prepare::InitializationNetwork {
     isoplane_prepare::InitializationNetwork {

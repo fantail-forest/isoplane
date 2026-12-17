@@ -228,7 +228,7 @@ in_mono_runtime! {
 
     fn prepared_background_work_waits_for_startup_and_runs_afterwards(runtime: GuestRuntime) {
         let (mut instance, recorder) = cloned_instance(runtime);
-        let ready = isoplane_abi::result::ResultRecord::Ok(Vec::new());
+        let ready = isoplane_contracts::guest::result::ResultRecord::Ok(Vec::new());
         let background = u64::MAX;
         let wake = instance.wake(background, 0, &ready, budget());
         assert_eq!(wake.completion, Completion::Done);

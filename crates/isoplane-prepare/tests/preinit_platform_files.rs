@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use isoplane_abi::filesystem::{Operation, IMPORTS};
+use isoplane_contracts::guest::filesystem::{Operation, IMPORTS};
 use isoplane_engine::{PlatformFile, PlatformFiles};
 use isoplane_harness::preparation;
 

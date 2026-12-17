@@ -7,7 +7,7 @@ pub use runtime::{prepare_runtime, Baselines, LocalApp, Prepared, RuntimePrepara
 #[derive(Clone)]
 pub struct Inputs {
     /// Application capabilities and resource limits.
-    pub manifest: isoplane_abi::config::AppManifest,
+    pub manifest: isoplane_contracts::config::AppManifest,
     /// Private local persistent state and preparation cache.
     pub state_directory: std::path::PathBuf,
     /// The loaded native implementation, included in the preparation identity.

@@ -5,15 +5,15 @@ use std::mem::size_of;
 use std::sync::Arc;
 use std::time::Duration;
 
-use isoplane_abi::config::GuestMemoryBytes;
-use isoplane_abi::dispatch::{HttpRequest, ResponseHead};
+use isoplane_contracts::config::GuestMemoryBytes;
+use isoplane_contracts::guest::invocation::{HttpRequest, ResponseHead};
 use isoplane_engine::{Completion, EngineConfig, IsoplaneEngine};
 use isoplane_host::bindings::GuestResourceLimits;
 use isoplane_host::cell::{Cell, CellConfig, DispatchResult, Target};
-use isoplane_host::{EngineActivator, ModuleId};
+use isoplane_host::{EngineActivator, Revision};
 use isoplane_test_support::wait_for;
 
-fn rig(program: &str, resources: GuestResourceLimits) -> (Arc<Cell>, ModuleId) {
+fn rig(program: &str, resources: GuestResourceLimits) -> (Arc<Cell>, Revision) {
     let wasm = wat::parse_str(program).expect("hostile module assembles");
     let engine = Arc::new(
         IsoplaneEngine::new(EngineConfig {
@@ -23,7 +23,7 @@ fn rig(program: &str, resources: GuestResourceLimits) -> (Arc<Cell>, ModuleId) {
         })
         .expect("real engine"),
     );
-    let module = ModuleId::new("host-buffers", "v1");
+    let module = Revision::new("host-buffers", "v1");
     let activator = Arc::new(
         engine
             .load_template(&wasm)
@@ -44,7 +44,7 @@ fn rig(program: &str, resources: GuestResourceLimits) -> (Arc<Cell>, ModuleId) {
     (cell, module)
 }
 
-fn dispatch(cell: &Cell, module: &ModuleId) -> DispatchResult {
+fn dispatch(cell: &Cell, module: &Revision) -> DispatchResult {
     let record = cell.http_record(
         module,
         HttpRequest {

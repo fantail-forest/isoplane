@@ -61,7 +61,7 @@ pub(crate) struct TemplateInner {
     /// diff. Its own `Arc` so the cell's activator holds it by refcount.
     pub image: Arc<crate::image::MemoryImage>,
     pub memory_pages: u32,
-    pub prepared_resources: isoplane_abi::native_io::PreparedResources,
+    pub prepared_resources: isoplane_contracts::guest::native_io::PreparedResources,
     /// Exported mutable globals in module index order, with their template
     /// values, so capture and restore agree on an ordering without names in
     /// the delta.
@@ -288,8 +288,10 @@ pub(crate) fn structural_check(wasm: &[u8]) -> Result<()> {
                     if let wasmparser::TypeRef::Memory(_) = imp.ty {
                         memories += 1;
                     }
-                    let declared = isoplane_abi::imports::is_declared(imp.module, imp.name)
-                        || isoplane_abi::pal::lookup(imp.module, imp.name).is_some();
+                    let declared =
+                        isoplane_contracts::guest::imports::is_declared(imp.module, imp.name)
+                            || isoplane_contracts::guest::pal::lookup(imp.module, imp.name)
+                                .is_some();
                     if !declared {
                         bail!(
                             "V1: undeclared import `{}::{}`; neither `isoplane:platform` nor the \

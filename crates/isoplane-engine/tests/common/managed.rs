@@ -14,13 +14,19 @@ pub fn probe_files(name: &str) -> PlatformFiles {
 }
 
 impl Recorder {
-    pub fn take_ready(&self, dispatch: u64) -> Option<(u64, isoplane_abi::result::ResultRecord)> {
+    pub fn take_ready(
+        &self,
+        dispatch: u64,
+    ) -> Option<(u64, isoplane_contracts::guest::result::ResultRecord)> {
         let mut slices = self.ready_slices.lock();
         if let Some(index) = slices.iter().position(|(owner, _)| *owner == dispatch) {
             let (_, future) = slices
                 .remove(index)
                 .expect("the matching slice is in the queue");
-            return Some((future, isoplane_abi::result::ResultRecord::Ok(Vec::new())));
+            return Some((
+                future,
+                isoplane_contracts::guest::result::ResultRecord::Ok(Vec::new()),
+            ));
         }
         self.response_writes
             .lock()
@@ -28,7 +34,7 @@ impl Recorder {
             .map(|(future, bytes)| {
                 (
                     future,
-                    isoplane_abi::result::ResultRecord::Ok(
+                    isoplane_contracts::guest::result::ResultRecord::Ok(
                         postcard::to_allocvec(&bytes).expect("write byte count"),
                     ),
                 )

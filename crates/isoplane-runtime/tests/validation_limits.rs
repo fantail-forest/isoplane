@@ -1,11 +1,11 @@
-use isoplane_abi::config::ValidationLimits;
+use isoplane_contracts::config::ValidationLimits;
 use isoplane_runtime::validator::{validate_with_limits, ViolationCode};
 
 fn resource_refused(wat: &str, limits: &ValidationLimits) -> bool {
     let wasm = wat::parse_str(wat).expect("the structural fixture must assemble");
     validate_with_limits(
         &wasm,
-        isoplane_abi::config::GuestMemoryBytes::default(),
+        isoplane_contracts::config::GuestMemoryBytes::default(),
         None,
         limits,
     )

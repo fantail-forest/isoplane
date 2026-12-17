@@ -1,16 +1,16 @@
 mod common;
 
-use isoplane_abi::dispatch::HttpRequest;
-use isoplane_abi::result::ResultRecord;
+use isoplane_contracts::guest::invocation::HttpRequest;
+use isoplane_contracts::guest::result::ResultRecord;
 use isoplane_engine::{Completion, EngineConfig, IsoplaneEngine};
 use isoplane_host::debug::{DebugActivator, DEBUG_BUDGET_MS};
-use isoplane_host::{Cell, CellConfig, LifecycleTier, ModuleId, Target};
+use isoplane_host::{Cell, CellConfig, LifecycleTier, Revision, Target};
 use std::sync::Arc;
 use std::time::Duration;
 
 struct Rig {
     cell: Arc<Cell>,
-    module: ModuleId,
+    module: Revision,
 }
 impl Drop for Rig {
     fn drop(&mut self) {
@@ -46,7 +46,7 @@ fn rig(park: bool) -> Rig {
         })
         .expect("the real engine must start"),
     );
-    let module = ModuleId::new("debug-cell", "v1");
+    let module = Revision::new("debug-cell", "v1");
     let activator = Arc::new(
         DebugActivator::new(
             engine.clone(),
@@ -192,7 +192,7 @@ fn debug_registration_refuses_a_production_wall_backstop() {
         })
         .expect("the registration engine must start"),
     );
-    let module = ModuleId::new("debug-registration", "v1");
+    let module = Revision::new("debug-registration", "v1");
     let activator = Arc::new(
         DebugActivator::new(
             engine.clone(),

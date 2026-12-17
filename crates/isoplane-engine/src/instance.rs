@@ -3,9 +3,9 @@ use std::time::Instant;
 
 use wasmtime::{Global, Memory, Store, Table, TypedFunc};
 
-use isoplane_abi::dispatch::DispatchRecord;
-use isoplane_abi::result::ResultRecord;
-use isoplane_abi::status::PollStatus;
+use isoplane_contracts::guest::invocation::DispatchRecord;
+use isoplane_contracts::guest::result::ResultRecord;
+use isoplane_contracts::guest::status::PollStatus;
 
 use crate::budget::{ExecutionLimit, GraceEnd, OccupancyBudget, OccupancyMeasurement, TrapKind};
 use crate::call::{call_entry, classify, trap_code_of_kind, trap_kind_of_code};

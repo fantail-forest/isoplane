@@ -2,8 +2,8 @@ use isoplane_harness::logging::GuestLogs;
 use std::io::Read;
 use std::sync::{Arc, OnceLock};
 
-use isoplane_abi::config::ValidationLimits;
-use isoplane_abi::filesystem::APPLICATION_PACKAGE_ROOT;
+use isoplane_contracts::config::ValidationLimits;
+use isoplane_contracts::guest::filesystem::APPLICATION_PACKAGE_ROOT;
 use isoplane_engine::{Completion, IsoplaneEngine, PlatformFile, PlatformFiles};
 use isoplane_harness::preparation::shared_runtime::{self, Application};
 use isoplane_harness::{engine_configuration, ReturnedGuest};
@@ -29,7 +29,7 @@ pub mod tls_material;
 /// Limits used when reading package fixtures.
 fn limits() -> PackageLimits {
     PackageLimits {
-        bytes: isoplane_abi::config::Limits::default().package_bytes,
+        bytes: isoplane_contracts::config::Limits::default().package_bytes,
         files: ValidationLimits::DEFAULT.max_package_files,
         manifest_bytes: ValidationLimits::DEFAULT.max_package_manifest_bytes,
     }
@@ -90,8 +90,8 @@ fn network() -> InitializationNetwork {
         },
         limits: Default::default(),
         native_handles: host.guest_resources.native_handles,
-        open_connections: isoplane_abi::config::Limits::default().instance_open_connections,
-        pending_futures: isoplane_abi::config::Limits::default().pending_futures_per_dispatch,
+        open_connections: isoplane_contracts::config::Limits::default().instance_open_connections,
+        pending_futures: isoplane_contracts::config::Limits::default().pending_futures_per_dispatch,
         buffered_bytes: host.buffered_future_bytes,
     }
 }
@@ -436,7 +436,7 @@ async fn an_aspnet_request_that_calls_out_through_a_factory_client_leaves_its_in
             Box::new(fixed_dns::FixedDns(vec![peer.address.ip()])),
         ),
     );
-    let module = isoplane_host::ModuleId::new("http-pooling", "v1");
+    let module = isoplane_host::Revision::new("http-pooling", "v1");
     let services = reactor.runtime().services.clone();
     let cell = prepared_cell(
         &application,
@@ -446,7 +446,7 @@ async fn an_aspnet_request_that_calls_out_through_a_factory_client_leaves_its_in
     );
     let mut instance = None;
     for dispatch in 1..=2u64 {
-        let request = isoplane_abi::dispatch::HttpRequest {
+        let request = isoplane_contracts::guest::invocation::HttpRequest {
             method: "GET".into(),
             url: "https://web.test/outbound".into(),
             path: "/outbound".into(),
@@ -915,7 +915,7 @@ fn alpha_initialized_by(initializer: &str) -> Application {
 /// `background_idle_limit_ms` without a request. Its resolver answers every name with no address.
 fn serving_cell(
     application: &Application,
-    module: &isoplane_host::ModuleId,
+    module: &isoplane_host::Revision,
     background_idle_limit_ms: u64,
 ) -> Arc<isoplane_host::cell::Cell> {
     let services = Arc::new(isoplane_host::cell::Services {
@@ -938,7 +938,7 @@ fn serving_cell(
 
 fn prepared_cell(
     application: &Application,
-    module: &isoplane_host::ModuleId,
+    module: &isoplane_host::Revision,
     config: isoplane_host::CellConfig,
     services: Arc<isoplane_host::cell::Services>,
 ) -> Arc<isoplane_host::cell::Cell> {
@@ -956,7 +956,7 @@ fn prepared_cell(
             template,
             module.clone(),
         )),
-        isoplane_abi::config::AppManifest {
+        isoplane_contracts::config::AppManifest {
             guest_memory_bytes: None,
             resource_limits: Default::default(),
             validation_limits: Default::default(),
@@ -971,9 +971,9 @@ fn prepared_cell(
 /// Asks `module` for `/beats`, answered by whichever instance the cell picks.
 async fn ask_for_beats(
     cell: &Arc<isoplane_host::cell::Cell>,
-    module: &isoplane_host::ModuleId,
+    module: &isoplane_host::Revision,
 ) -> isoplane_host::DispatchResult {
-    let request = isoplane_abi::dispatch::HttpRequest {
+    let request = isoplane_contracts::guest::invocation::HttpRequest {
         method: "GET".into(),
         url: "https://alpha.test/beats".into(),
         path: "/beats".into(),
@@ -1007,12 +1007,12 @@ async fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
 
 fn alpha_request(
     cell: &isoplane_host::cell::Cell,
-    module: &isoplane_host::ModuleId,
+    module: &isoplane_host::Revision,
     path: &str,
-) -> isoplane_abi::dispatch::DispatchRecord {
+) -> isoplane_contracts::guest::invocation::DispatchRecord {
     cell.http_record(
         module,
-        isoplane_abi::dispatch::HttpRequest {
+        isoplane_contracts::guest::invocation::HttpRequest {
             method: "GET".into(),
             url: format!("https://alpha.test{path}"),
             path: path.into(),
@@ -1024,7 +1024,7 @@ fn alpha_request(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_request_that_unblocks_another_on_its_instance_leaves_it_to_resume_in_its_own_slice() {
-    let module = isoplane_host::ModuleId::new("alpha", "v1");
+    let module = isoplane_host::Revision::new("alpha", "v1");
     let cell = serving_cell(&prepared_package("alpha"), &module, 300_000);
     let gate = |path: &str| isoplane_host::cell::Target::Handler { route: path.into() };
 
@@ -1098,7 +1098,7 @@ async fn a_request_that_unblocks_another_on_its_instance_leaves_it_to_resume_in_
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn streaming_responses_use_the_captured_or_scheduled_request_owner() {
-    let module = isoplane_host::ModuleId::new("alpha", "v1");
+    let module = isoplane_host::Revision::new("alpha", "v1");
     let cell = serving_cell(
         &alpha_initialized_by("StartHeartbeatAsync"),
         &module,
@@ -1132,7 +1132,7 @@ async fn streaming_responses_use_the_captured_or_scheduled_request_owner() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn idle_timers_run_by_default_without_counting_http_requests_and_stop_after_inactivity() {
-    let module = isoplane_host::ModuleId::new("alpha", "v1");
+    let module = isoplane_host::Revision::new("alpha", "v1");
     let cell = serving_cell(&alpha_initialized_by("StartHeartbeatAsync"), &module, 1_000);
     let meters = cell.meters(&module).expect("the module has meters");
 
@@ -1385,7 +1385,7 @@ fn debug_boot(agent: Option<&str>) -> isoplane_engine::DispatchOutcome {
     let mut files = package("alpha");
     if let Some(agent) = agent {
         files.push(PlatformFile {
-            path: isoplane_abi::filesystem::DEBUG_AGENT_PATH.into(),
+            path: isoplane_contracts::guest::filesystem::DEBUG_AGENT_PATH.into(),
             bytes: agent.as_bytes().into(),
             modified_ns: 0,
         });
@@ -1444,7 +1444,7 @@ fn a_runtime_that_runs_out_of_memory_in_start_up_reports_its_own_diagnosis() {
         sdk_version: "0.0.0-test".into(),
     };
     request.guest_memory_bytes =
-        Some(isoplane_abi::config::GuestMemoryBytes::new(64 << 20).expect("a page multiple"));
+        Some(isoplane_contracts::config::GuestMemoryBytes::new(64 << 20).expect("a page multiple"));
     let failure = isoplane_prepare::RuntimeBaseline::prepare(
         &request.baseline(),
         &isoplane_fixtures::compiled_runtime_cache(),

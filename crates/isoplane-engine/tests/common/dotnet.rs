@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use super::bindings::{Recorder, TestBindings};
-use isoplane_abi::dispatch::{DispatchKind, DispatchRecord, HttpRequest};
+use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord, HttpRequest};
 use isoplane_engine::{
     Completion, DispatchOutcome, Instance, InstanceOps, IsoplaneEngine, OccupancyBudget, Template,
 };
@@ -225,7 +225,7 @@ impl Request {
                 outcome = instance.wake(
                     record.dispatch_id,
                     future,
-                    &isoplane_abi::result::ResultRecord::Ok(chunk),
+                    &isoplane_contracts::guest::result::ResultRecord::Ok(chunk),
                     budget(),
                 );
                 continue;
@@ -244,7 +244,7 @@ impl Request {
             outcome = instance.wake(
                 dispatch,
                 future,
-                &isoplane_abi::result::ResultRecord::Ok(Vec::new()),
+                &isoplane_contracts::guest::result::ResultRecord::Ok(Vec::new()),
                 budget(),
             );
         }

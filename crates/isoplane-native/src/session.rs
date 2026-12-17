@@ -43,7 +43,7 @@ struct Update {
 
 /// What a local session runs and where it keeps its files.
 pub(crate) struct Options {
-    manifest: isoplane_abi::config::AppManifest,
+    manifest: isoplane_contracts::config::AppManifest,
     state_directory: PathBuf,
     runtime_library: PathBuf,
     compilation_directory: PathBuf,
@@ -157,7 +157,7 @@ impl Options {
         let mut files = vec![trust_file(self.machine_roots.as_deref())?];
         if let Some(endpoint) = self.debug_endpoint {
             files.push(isoplane_engine::PlatformFile {
-                path: isoplane_abi::filesystem::DEBUG_AGENT_PATH.into(),
+                path: isoplane_contracts::guest::filesystem::DEBUG_AGENT_PATH.into(),
                 bytes: endpoint.to_string().into_bytes().into(),
                 modified_ns: 0,
             });
@@ -300,7 +300,7 @@ impl Session {
             Ipv4Addr::LOCALHOST,
             options
                 .port
-                .unwrap_or(isoplane_abi::config::DEFAULT_PROXY_PORT),
+                .unwrap_or(isoplane_contracts::config::DEFAULT_PROXY_PORT),
         ))
         .await?;
         let address = listener.local_addr()?;

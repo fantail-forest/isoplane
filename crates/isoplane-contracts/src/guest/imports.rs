@@ -4,7 +4,7 @@ pub const HOST_MODULE: &str = "isoplane";
 /// Serving capabilities initialization may also use.
 pub const RUNTIME_INIT_CAPABILITIES: &[&str] = &["clock_now_coarse"];
 
-pub use crate::exports;
+pub use crate::guest::exports;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ty {

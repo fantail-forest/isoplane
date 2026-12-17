@@ -10,7 +10,7 @@ description = "Local preparation admission and protected files"
 [dependencies]
 thiserror = { workspace = true }
 serde = { workspace = true }
-isoplane-abi = { workspace = true, features = ["host"] }
+isoplane-contracts = { workspace = true, features = ["host"] }
 isoplane-runtime = { workspace = true }
 rustix.workspace = true
 libc.workspace = true
@@ -19,7 +19,7 @@ zstd = { workspace = true, optional = true }
 
 [features]
 # Experimental: Rust guests are not a supported guest language yet.
-rust-guests = ["isoplane-abi/rust-guests", "isoplane-runtime/rust-guests", "dep:zstd"]
+rust-guests = ["isoplane-contracts/rust-guests", "isoplane-runtime/rust-guests", "dep:zstd"]
 
 [dev-dependencies]
 isoplane-control = { workspace = true, features = ["rust-guests"] }

@@ -11,7 +11,7 @@ pub struct GuestMemoryBytes(u64);
 /// A memory ceiling outside the platform's addressable, page-aligned range.
 #[derive(Debug, Clone, Copy, thiserror::Error)]
 #[error("guest memory must be a positive multiple of {page_bytes} bytes, at most {maximum_bytes} bytes",
-    page_bytes = crate::WASM_PAGE_SIZE,
+    page_bytes = crate::guest::WASM_PAGE_SIZE,
     maximum_bytes = WASM32_MEMORY_MAX_BYTES)]
 pub struct InvalidGuestMemory;
 
@@ -29,7 +29,7 @@ impl GuestMemoryBytes {
     pub fn new(bytes: u64) -> Result<Self, InvalidGuestMemory> {
         if bytes == 0
             || bytes > WASM32_MEMORY_MAX_BYTES
-            || !bytes.is_multiple_of(crate::WASM_PAGE_SIZE as u64)
+            || !bytes.is_multiple_of(crate::guest::WASM_PAGE_SIZE as u64)
         {
             return Err(InvalidGuestMemory);
         }
@@ -46,7 +46,7 @@ impl GuestMemoryBytes {
 /// Past the limit itself the instance takes no new dispatches and is retired
 /// once those it has finish, so the margin lets them finish rather than fail.
 pub fn memory_ceiling_bytes(limit_bytes: u64) -> u64 {
-    let page = crate::WASM_PAGE_SIZE as u64;
+    let page = crate::guest::WASM_PAGE_SIZE as u64;
     let ceiling = limit_bytes.saturating_add(limit_bytes / 4);
     ceiling
         .div_ceil(page)

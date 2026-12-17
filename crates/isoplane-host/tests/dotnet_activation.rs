@@ -1,21 +1,21 @@
 use isoplane_harness::logging::GuestLogs;
 mod common;
 
-use isoplane_abi::dispatch::HttpRequest;
+use isoplane_contracts::guest::invocation::HttpRequest;
 use isoplane_engine::{IsoplaneEngine, PlatformFile, PlatformFiles};
 use isoplane_host::activator::EngineActivator;
 use isoplane_host::bindings::RuntimeConfiguration;
 use isoplane_host::cell::{Cell, Target};
-use isoplane_host::ModuleId;
+use isoplane_host::Revision;
 use std::sync::Arc;
 use std::time::Duration;
 
-fn activation_cell(settings: &[u8]) -> (Arc<Cell>, ModuleId) {
+fn activation_cell(settings: &[u8]) -> (Arc<Cell>, Revision) {
     let engine = Arc::new(
         IsoplaneEngine::new(isoplane_fixtures::engine_config(4))
             .expect("the managed activation engine must start"),
     );
-    let module = ModuleId::new("managed-activation", "v1");
+    let module = Revision::new("managed-activation", "v1");
     let files = isoplane_fixtures::managed_probe("isoplane_guest_dotnet_activation")
         .into_iter()
         .map(|file| PlatformFile {

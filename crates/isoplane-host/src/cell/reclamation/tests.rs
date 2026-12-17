@@ -39,15 +39,15 @@ fn test_cell() -> Arc<Cell> {
     .expect("the synchronous reclamation test cell must initialize")
 }
 
-fn register(cell: &Arc<Cell>, name: &str, behaviour: FakeBehaviour) -> ModuleId {
-    let activator = Arc::new(FakeActivator::named(ModuleId::new(name, "v1"), behaviour));
+fn register(cell: &Arc<Cell>, name: &str, behaviour: FakeBehaviour) -> Revision {
+    let activator = Arc::new(FakeActivator::named(Revision::new(name, "v1"), behaviour));
     let module = activator.module().clone();
     cell.register_module("acme", activator, manifest(name))
         .expect("reclamation fixture module must register");
     module
 }
 
-fn dispatch(cell: &Arc<Cell>, module: &ModuleId, id: u64) -> Receiver<DispatchResult> {
+fn dispatch(cell: &Arc<Cell>, module: &Revision, id: u64) -> Receiver<DispatchResult> {
     let (responder, response) = std::sync::mpsc::sync_channel(1);
     let rec = http(id);
     cell.run_dispatch(DispatchJob {
@@ -64,7 +64,7 @@ fn dispatch(cell: &Arc<Cell>, module: &ModuleId, id: u64) -> Receiver<DispatchRe
     response
 }
 
-fn completed(cell: &Arc<Cell>, module: &ModuleId, id: u64) -> DispatchResult {
+fn completed(cell: &Arc<Cell>, module: &Revision, id: u64) -> DispatchResult {
     dispatch(cell, module, id)
         .try_recv()
         .expect("a synchronous completed dispatch must answer")

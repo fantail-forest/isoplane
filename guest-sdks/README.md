@@ -13,7 +13,7 @@ for, and the Rust SDK matters because it is what keeps the contract honest.
 
 Both use the host contract defined by the same ABI crate. The platform runtime
 provides the managed exports; Rust fixtures build their own. In both cases,
-`crates/isoplane-abi` is compiled into the host and read by both — so the encoding
+`crates/isoplane-contracts` is compiled into the host and read by both — so the encoding
 on the two sides of the sandbox boundary is one implementation rather than
 several readings of a document.
 
@@ -21,7 +21,7 @@ several readings of a document.
 
 Both SDKs live here. `rust/` additionally *belongs to* the **`guests/`** Cargo
 workspace — a different question from where the directory is. It wants that
-workspace's size-tuned wasm32 release profile and its `isoplane-abi` features,
+workspace's size-tuned wasm32 release profile and its `isoplane-contracts` features,
 which are the ones the guests linking it are built with; the root workspace
 builds host crates for the native target and has neither.
 

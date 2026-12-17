@@ -25,7 +25,7 @@ impl IsoplaneEngine {
     pub fn map_activation(
         &self,
         template: &Template,
-        memory_limit_bytes: isoplane_abi::config::GuestMemoryBytes,
+        memory_limit_bytes: isoplane_contracts::config::GuestMemoryBytes,
     ) -> Result<Option<Box<dyn DormantInstance>>> {
         if !self.inner.cfg.pooling || !supported(template) {
             return Ok(None);

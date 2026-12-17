@@ -1,4 +1,4 @@
-use isoplane_abi::status::PollStatus;
+use isoplane_contracts::guest::status::PollStatus;
 
 use crate::Completion;
 

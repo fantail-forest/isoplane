@@ -1,4 +1,4 @@
-use isoplane_abi::config::GuestMemoryBytes;
+use isoplane_contracts::config::GuestMemoryBytes;
 use isoplane_control::validator;
 #[path = "common/managed.rs"]
 mod managed;
@@ -8,7 +8,7 @@ async fn the_dotnet_template_activates_without_running_the_runtime_start_up() {
     let wasm = isoplane_fixtures::mono_runtime();
     validator::validate_with_limits(
         &wasm,
-        isoplane_abi::config::GuestMemoryBytes::default(),
+        isoplane_contracts::config::GuestMemoryBytes::default(),
         Some(GuestMemoryBytes::WASM32_MAX),
         &Default::default(),
     )

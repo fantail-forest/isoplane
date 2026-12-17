@@ -1463,7 +1463,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 
 [[package]]
-name = "isoplane-abi"
+name = "isoplane-cache"
+version = "0.1.0"
+dependencies = [
+ "file-id",
+ "fs4",
+ "isoplane-test-support",
+ "parking_lot",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tracing",
+]
+
+[[package]]
+name = "isoplane-contracts"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -1479,24 +1492,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "isoplane-cache"
-version = "0.1.0"
-dependencies = [
- "file-id",
- "fs4",
- "isoplane-test-support",
- "parking_lot",
- "tempfile",
- "thiserror 2.0.20",
- "tracing",
-]
-
-[[package]]
 name = "isoplane-control"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "isoplane-abi",
+ "isoplane-contracts",
  "isoplane-control",
  "isoplane-engine",
  "isoplane-fixtures",
@@ -1524,8 +1524,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "blake3",
- "isoplane-abi",
  "isoplane-cache",
+ "isoplane-contracts",
  "isoplane-engine",
  "isoplane-fixtures",
  "isoplane-test-support",
@@ -1552,7 +1552,7 @@ dependencies = [
 name = "isoplane-fixtures"
 version = "0.1.0"
 dependencies = [
- "isoplane-abi",
+ "isoplane-contracts",
  "isoplane-engine",
  "isoplane-test-support",
  "tar",
@@ -1565,8 +1565,8 @@ dependencies = [
  "anyhow",
  "async-trait",
  "fs4",
- "isoplane-abi",
  "isoplane-cache",
+ "isoplane-contracts",
  "isoplane-engine",
  "isoplane-fixtures",
  "isoplane-hibernate",
@@ -1592,7 +1592,7 @@ dependencies = [
  "anyhow",
  "crc32fast",
  "fs4",
- "isoplane-abi",
+ "isoplane-contracts",
  "isoplane-engine",
  "isoplane-test-support",
  "nix 0.30.1",
@@ -1617,7 +1617,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "ipnet",
- "isoplane-abi",
+ "isoplane-contracts",
  "isoplane-engine",
  "isoplane-fixtures",
  "isoplane-harness",
@@ -1654,8 +1654,8 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
- "isoplane-abi",
  "isoplane-cache",
+ "isoplane-contracts",
  "isoplane-engine",
  "isoplane-fixtures",
  "isoplane-host",
@@ -1696,7 +1696,7 @@ dependencies = [
  "blake3",
  "fs4",
  "hex",
- "isoplane-abi",
+ "isoplane-contracts",
  "isoplane-engine",
  "isoplane-fixtures",
  "isoplane-harness",
@@ -1731,7 +1731,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
- "isoplane-abi",
+ "isoplane-contracts",
  "parking_lot",
  "rand 0.9.5",
  "serde",
@@ -1749,7 +1749,7 @@ name = "isoplane-runtime"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "isoplane-abi",
+ "isoplane-contracts",
  "isoplane-fixtures",
  "serde",
  "tempfile",
@@ -1772,7 +1772,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
- "isoplane-abi",
+ "isoplane-contracts",
  "isoplane-engine",
  "isoplane-fixtures",
  "isoplane-harness",
@@ -1830,7 +1830,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
- "isoplane-abi",
+ "isoplane-contracts",
  "isoplane-control",
  "isoplane-engine",
  "isoplane-fixtures",

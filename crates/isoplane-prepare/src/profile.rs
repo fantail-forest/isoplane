@@ -40,10 +40,12 @@ impl RuntimeProfile {
                 reason = "only a module that carries its application is held to the application's limit"
             )
         )]
-        application: Option<isoplane_abi::config::GuestMemoryBytes>,
-    ) -> Option<isoplane_abi::config::GuestMemoryBytes> {
+        application: Option<isoplane_contracts::config::GuestMemoryBytes>,
+    ) -> Option<isoplane_contracts::config::GuestMemoryBytes> {
         match self {
-            Self::SharedRuntime { .. } => Some(isoplane_abi::config::GuestMemoryBytes::WASM32_MAX),
+            Self::SharedRuntime { .. } => {
+                Some(isoplane_contracts::config::GuestMemoryBytes::WASM32_MAX)
+            }
             #[cfg(feature = "rust-guests")]
             Self::RawWasm => application,
         }

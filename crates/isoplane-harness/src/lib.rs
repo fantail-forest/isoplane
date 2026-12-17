@@ -9,8 +9,8 @@ use compiled_guest::engine_serving;
 use std::sync::Arc;
 use std::time::Duration;
 
-use isoplane_abi::dispatch::{DispatchKind, DispatchRecord, HttpRequest};
-use isoplane_abi::result::ResultRecord;
+use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord, HttpRequest};
+use isoplane_contracts::guest::result::ResultRecord;
 use isoplane_engine::prepared::PreparedTemplate;
 use isoplane_engine::{
     Completion, DispatchOutcome, Instance, InstanceImage, InstanceOps, IsoplaneEngine,
@@ -25,7 +25,7 @@ use isoplane_host::futures::{FutureTable, Ready};
 use isoplane_host::meters::Meters;
 use isoplane_host::metrics::Metrics;
 use isoplane_host::response::Response;
-use isoplane_host::{InstanceId, ModuleId};
+use isoplane_host::{InstanceId, Revision};
 
 /// How long a test waits on the reactor, a peer or a resolver before it is a hung test.
 pub const WAKE_DEADLINE: Duration = Duration::from_secs(60);
@@ -197,10 +197,10 @@ fn context(owner: InstanceId, runtime: Arc<CellRuntime>) -> Arc<InstanceCtx> {
     Arc::new(InstanceCtx::new(
         owner,
         Tenancy {
-            module: ModuleId::new("returned-guest", "v1"),
+            module: Revision::new("returned-guest", "v1"),
             tenant: "returned-guest-test".into(),
-            limits: isoplane_abi::config::Limits {
-                instance_memory_max: isoplane_abi::config::DEFAULT_MEMORY_LIMIT_BYTES,
+            limits: isoplane_contracts::config::Limits {
+                instance_memory_max: isoplane_contracts::config::DEFAULT_MEMORY_LIMIT_BYTES,
                 ..Default::default()
             },
             allowlist: None,
@@ -478,7 +478,10 @@ impl ReturnedGuest {
         let mut reservation = storage
             .reserve(isoplane_hibernate::snapshot::SnapshotBytes(bytes))
             .expect("reserve backing for the parked guest");
-        let binding = isoplane_hibernate::Binding::new(self.template.hash, isoplane_abi::ABI_REV);
+        let binding = isoplane_hibernate::Binding::new(
+            self.template.hash,
+            isoplane_contracts::guest::ABI_REV,
+        );
         isoplane_hibernate::local::save(
             reservation.as_mut(),
             binding,
@@ -617,7 +620,8 @@ impl ReturnedGuest {
     }
 
     fn response_of(&self, what: &str, outcome: DispatchOutcome) -> Response {
-        let isoplane_abi::status::PollStatus::Done { response } = outcome.status else {
+        let isoplane_contracts::guest::status::PollStatus::Done { response } = outcome.status
+        else {
             panic!(
                 "{what} must complete: {outcome:?}; logs: {:?}",
                 self.context.logs()
@@ -773,7 +777,7 @@ mod completion_tests {
                 .expect("rejected result"),
             (
                 shed,
-                ResultRecord::Err(isoplane_abi::result::FutureError::BufferLimit)
+                ResultRecord::Err(isoplane_contracts::guest::result::FutureError::BufferLimit)
             )
         );
     }
@@ -792,7 +796,7 @@ mod completion_tests {
                 owner,
                 1,
                 "sleep",
-                isoplane_abi::config::Limits::default().pending_futures_per_dispatch,
+                isoplane_contracts::config::Limits::default().pending_futures_per_dispatch,
             )
             .expect("the test dispatch must have a free future slot")
     }

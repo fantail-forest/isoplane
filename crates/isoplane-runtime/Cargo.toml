@@ -10,12 +10,12 @@ description = "Shared guest admission and host bindings, without deployment or n
 [dependencies]
 anyhow = { workspace = true }
 serde = { workspace = true }
-isoplane-abi = { workspace = true, features = ["host"] }
+isoplane-contracts = { workspace = true, features = ["host"] }
 wasmparser = { workspace = true }
 
 [features]
 # Experimental: Rust guests are not a supported guest language yet.
-rust-guests = ["isoplane-abi/rust-guests"]
+rust-guests = ["isoplane-contracts/rust-guests"]
 
 [dev-dependencies]
 tempfile = { workspace = true }

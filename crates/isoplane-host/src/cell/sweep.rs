@@ -18,7 +18,7 @@ impl Cell {
         if now_ms.saturating_sub(last_ms) < TEMPLATE_WARM_INTERVAL_MS {
             return;
         }
-        let in_use: std::collections::HashSet<ModuleId> = self
+        let in_use: std::collections::HashSet<Revision> = self
             .residents
             .lock()
             .values()

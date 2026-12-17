@@ -95,10 +95,10 @@ fn an_application_on_a_shared_runtime_is_held_to_its_memory_limit_during_initial
         "(if (i32.ne (memory.grow (i32.const 2)) (i32.const -1)) (then unreachable))
         (if (i32.ne (memory.grow (i32.const 1)) (i32.const 2)) (then unreachable))",
     );
-    let three_pages = 3 * isoplane_abi::WASM_PAGE_SIZE as u64;
+    let three_pages = 3 * isoplane_contracts::guest::WASM_PAGE_SIZE as u64;
     let request = isoplane_prepare::BuildRequest {
         guest_memory_bytes: Some(
-            isoplane_abi::config::GuestMemoryBytes::new(three_pages).expect("a memory limit"),
+            isoplane_contracts::config::GuestMemoryBytes::new(three_pages).expect("a memory limit"),
         ),
         ..preparation::request(&wasm, engine_config(), request())
     };
@@ -310,7 +310,7 @@ fn initialization_identity_changes_with_the_declared_trust_snapshot() {
         application_files: isoplane_engine::PlatformFiles::default(),
         engine: engine_config(),
         runtime: isoplane_prepare::RuntimeProfile::RawWasm,
-        memory_limit: isoplane_abi::config::GuestMemoryBytes::default(),
+        memory_limit: isoplane_contracts::config::GuestMemoryBytes::default(),
         initialization: request(),
         module: isoplane_prepare::Module::new(&wasm),
     };
@@ -342,7 +342,7 @@ fn initialization_identity_binds_application_content_independently_of_the_runtim
         application_files: isoplane_engine::PlatformFiles::default(),
         engine: engine_config(),
         runtime: isoplane_prepare::RuntimeProfile::RawWasm,
-        memory_limit: isoplane_abi::config::GuestMemoryBytes::default(),
+        memory_limit: isoplane_contracts::config::GuestMemoryBytes::default(),
         initialization: request(),
         module: isoplane_prepare::Module::new(&wasm),
     };
@@ -440,7 +440,7 @@ fn malformed_preparation_settings_are_refused_without_exposing_values() {
 fn oversized_preparation_settings_are_refused_without_exposing_values() {
     let mut settings = br#"{"token":"private-value"}"#.to_vec();
     settings.resize(
-        isoplane_abi::imports::MAX_RUNTIME_CONFIGURATION_BYTES + 1,
+        isoplane_contracts::guest::imports::MAX_RUNTIME_CONFIGURATION_BYTES + 1,
         b' ',
     );
     serde_json::from_slice::<BTreeMap<String, String>>(&settings)

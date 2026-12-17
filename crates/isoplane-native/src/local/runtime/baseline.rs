@@ -65,7 +65,7 @@ impl Baselines {
             reused,
             "local preparation over the runtime baseline ready"
         );
-        let module = isoplane_host::ModuleId::new(&project.manifest.name, version);
+        let module = isoplane_host::Revision::new(&project.manifest.name, version);
         let activator = std::sync::Arc::new(isoplane_host::EngineActivator::new(
             std::sync::Arc::clone(baseline.engine()),
             template,

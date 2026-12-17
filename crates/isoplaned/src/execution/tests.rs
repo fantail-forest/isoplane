@@ -11,7 +11,7 @@ nat64_prefix = "64:ff9b::/96""#,
     config.network.instance_open_connections = 2;
     config.host.guest_resources.native_handles = 7;
     config.host.buffered_future_bytes = 4096;
-    let manifest: isoplane_abi::config::AppManifest = toml::from_str(
+    let manifest: isoplane_contracts::config::AppManifest = toml::from_str(
             "name='app'\n[bindings]\nfetch_allowlist=['db.example:5432']\n[resource_limits]\npending_futures_per_dispatch=2",
         ).expect("application policy");
     let endpoint = "127.0.0.1:5432".parse().expect("local database endpoint");
@@ -121,9 +121,9 @@ impl super::NodeCells {
         &self,
         config: &crate::config::NodeConfig,
         version: &str,
-        manifest: &isoplane_abi::config::AppManifest,
+        manifest: &isoplane_contracts::config::AppManifest,
         wasm: &[u8],
-    ) -> anyhow::Result<isoplane_host::ModuleId> {
+    ) -> anyhow::Result<isoplane_host::Revision> {
         let artifacts = super::NodeStoragePaths::under(&config.data_dir).artifacts;
         // SAFETY: the node owns this cache and writes it only through the compiler's atomic path.
         let cache =

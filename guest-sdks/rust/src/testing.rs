@@ -100,9 +100,12 @@ pub(crate) fn stub_call(name: &'static str, args: &[i64]) -> i64 {
             blob.len() as i64
         });
     }
-    if isoplane_abi::imports::lookup(name)
-        .is_some_and(|import| matches!(import.kind, isoplane_abi::imports::ImportKind::Future))
-    {
+    if isoplane_contracts::guest::imports::lookup(name).is_some_and(|import| {
+        matches!(
+            import.kind,
+            isoplane_contracts::guest::imports::ImportKind::Future
+        )
+    }) {
         NEXT_ID.with(|c| {
             let v = c.get();
             c.set(v + 1);

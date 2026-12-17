@@ -12,9 +12,6 @@ const _: () = if let Some(artifact) = option_env!("ISOPLANE_RELEASE_ARTIFACT") {
     );
 };
 
-use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
-
 pub mod activator;
 mod admission;
 mod background;
@@ -65,47 +62,7 @@ pub use slot::{CallGuard, LifecycleTier};
 
 pub type Result<T> = anyhow::Result<T>;
 
-/// A deployed module version identifying its template and hang breaker.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ModuleId {
-    pub app: String,
-    pub version: String,
-}
-
-impl ModuleId {
-    pub fn new(app: impl Into<String>, version: impl Into<String>) -> Self {
-        Self {
-            app: app.into(),
-            version: version.into(),
-        }
-    }
-}
-
-impl fmt::Display for ModuleId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}@{}", self.app, self.version)
-    }
-}
-
-/// Process-local identity allocated for an application instance.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
-)]
-pub struct InstanceId(pub u64);
-
-impl fmt::Display for InstanceId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "i{}", self.0)
-    }
-}
-
-static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
-
-impl InstanceId {
-    pub fn alloc() -> Self {
-        InstanceId(NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed))
-    }
-}
+pub use isoplane_contracts::identity::{InstanceId, Revision};
 
 /// Coarse wall clock in milliseconds. Guests never see it; they get the frozen
 /// slice clock, so no timer is constructible in-guest.

@@ -9,7 +9,7 @@ use http_body_util::BodyExt;
 use hyper::body::Incoming;
 use hyper::header::{HeaderValue, RETRY_AFTER};
 use hyper::{Request, Response, StatusCode};
-use isoplane_abi::host::Dispatcher;
+use isoplane_contracts::dispatch::Dispatcher;
 use tokio::net::TcpListener;
 use tracing::Instrument;
 

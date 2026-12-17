@@ -335,7 +335,7 @@ pub fn guest_with_log(body: &str, message: &str) -> Vec<u8> {
 }
 
 fn guest_module(body: &str, message: Option<&str>) -> Vec<u8> {
-    let response = isoplane_abi::dispatch::ResponseHead {
+    let response = isoplane_contracts::guest::invocation::ResponseHead {
         status: 200,
         headers: vec![],
         body: body.as_bytes().to_vec(),

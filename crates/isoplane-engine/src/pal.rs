@@ -2,9 +2,9 @@ pub(crate) mod filesystem;
 pub(crate) mod native_io;
 pub mod platform_files;
 
-use isoplane_abi::imports::Ty;
-use isoplane_abi::native_io::canonical::MAX_ARGUMENTS;
-use isoplane_abi::pal::{PalDef, PAL_IMPORTS};
+use isoplane_contracts::guest::imports::Ty;
+use isoplane_contracts::guest::native_io::canonical::MAX_ARGUMENTS;
+use isoplane_contracts::guest::pal::{PalDef, PAL_IMPORTS};
 
 use crate::state::StoreState;
 
@@ -29,11 +29,14 @@ impl StoreState {
     /// Performs nonblocking native I/O through the host bindings.
     fn native_io(
         &mut self,
-        request: isoplane_abi::native_io::Request,
-    ) -> Result<isoplane_abi::native_io::Response, isoplane_abi::native_io::Error> {
+        request: isoplane_contracts::guest::native_io::Request,
+    ) -> Result<
+        isoplane_contracts::guest::native_io::Response,
+        isoplane_contracts::guest::native_io::Error,
+    > {
         self.bindings
             .as_mut()
-            .ok_or(isoplane_abi::native_io::Error::Unsupported(
+            .ok_or(isoplane_contracts::guest::native_io::Error::Unsupported(
                 "native I/O without host bindings",
             ))?
             .native_io(request)

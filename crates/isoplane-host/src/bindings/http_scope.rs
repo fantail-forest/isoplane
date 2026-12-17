@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
-use isoplane_abi::result::{BodyChunk, FetchResponse, FutureError};
+use isoplane_contracts::guest::result::{BodyChunk, FetchResponse, FutureError};
 use parking_lot::Mutex;
 
 /// An outbound HTTP response before its body is assigned a guest handle.
@@ -33,7 +33,7 @@ pub trait ResponseBody: Send + 'static {
 }
 
 /// Decoded outbound request whose body retains its instance byte charge.
-pub type OutboundRequest = isoplane_abi::calls::FetchRequest<bytes::Bytes>;
+pub type OutboundRequest = isoplane_contracts::guest::calls::FetchRequest<bytes::Bytes>;
 
 /// Sends an outbound request and transfers ownership of its response body.
 #[async_trait::async_trait]
@@ -45,7 +45,7 @@ pub trait Fetcher: Send + Sync + 'static {
     async fn fetch(
         &self,
         attempt: crate::egress::ConnectAttempt,
-        target: isoplane_abi::host::PinnedTarget,
+        target: isoplane_contracts::dispatch::PinnedTarget,
         req: OutboundRequest,
     ) -> Result<OutboundResponse, FutureError>;
 }

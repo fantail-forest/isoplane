@@ -4,8 +4,8 @@ mod common;
 mod filesystem;
 use common::{activate, guest, test_engine, DONE};
 use filesystem::{call, dispatch, RET, ROOT};
-use isoplane_abi::filesystem::{Operation, IMPORTS};
-use isoplane_abi::imports::Ty;
+use isoplane_contracts::guest::filesystem::{Operation, IMPORTS};
+use isoplane_contracts::guest::imports::Ty;
 use isoplane_engine::{Completion, InstanceOps, OccupancyBudget};
 
 /// The paths the tests below name, at the addresses they use.
@@ -215,7 +215,7 @@ fn filesystem_handles_survive_capture_in_guest_memory_alone() {
     let result = restored.wake(
         1,
         1,
-        &isoplane_abi::result::ResultRecord::Ok(vec![]),
+        &isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
         OccupancyBudget::default(),
     );
     assert_eq!(

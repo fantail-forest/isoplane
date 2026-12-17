@@ -249,8 +249,8 @@ fn the_initializer_preserves_filesystem_adapter_results() {
       (func (export "isoplane_handle") (param i32 i32) (result i64) (i64.const 0))
       (func (export "isoplane_wake") (param i64 i32 i32) (result i64) (i64.const 0))
     )"#,
-        directories = isoplane_abi::filesystem::Operation::Directories as u32,
-        stat = isoplane_abi::filesystem::Operation::Stat as u32
+        directories = isoplane_contracts::guest::filesystem::Operation::Directories as u32,
+        stat = isoplane_contracts::guest::filesystem::Operation::Stat as u32
     ))
     .expect("filesystem initialization fixture must compile");
     let initialized =

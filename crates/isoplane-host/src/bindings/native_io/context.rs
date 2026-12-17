@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use isoplane_abi::result::ResultRecord;
+use isoplane_contracts::guest::result::ResultRecord;
 
 use crate::bindings::{CellBindings, WakeSink};
 use crate::egress::HostEgressPolicy;

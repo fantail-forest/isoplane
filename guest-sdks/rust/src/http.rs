@@ -1,11 +1,11 @@
-use isoplane_abi::dispatch::ResponseHead;
+use isoplane_contracts::guest::invocation::ResponseHead;
 use serde::Serialize;
 
 use crate::abi;
 use crate::error::Result;
 use crate::future::{decode_unit, HostFuture};
 
-pub use isoplane_abi::dispatch::HttpRequest as Request;
+pub use isoplane_contracts::guest::invocation::HttpRequest as Request;
 
 pub trait RequestExt {
     fn query_get(&self, key: &str) -> Option<&str>;

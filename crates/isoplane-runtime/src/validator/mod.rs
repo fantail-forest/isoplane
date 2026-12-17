@@ -70,9 +70,9 @@ pub const ENGINE_FEATURES: WasmFeatures = {
 /// artifact in one round trip.
 pub fn validate_with_limits(
     wasm: &[u8],
-    memory_limit: isoplane_abi::config::GuestMemoryBytes,
-    memory: Option<isoplane_abi::config::GuestMemoryBytes>,
-    limits: &isoplane_abi::config::ValidationLimits,
+    memory_limit: isoplane_contracts::config::GuestMemoryBytes,
+    memory: Option<isoplane_contracts::config::GuestMemoryBytes>,
+    limits: &isoplane_contracts::config::ValidationLimits,
 ) -> std::result::Result<ValidationReport, Vec<Violation>> {
     validate_for_execution(wasm, memory_limit, memory, false, limits)
 }
@@ -80,19 +80,19 @@ pub fn validate_with_limits(
 /// Validates a local debugger artifact with operator-selected limits.
 pub fn validate_local_debug_with_limits(
     wasm: &[u8],
-    memory_limit: isoplane_abi::config::GuestMemoryBytes,
-    memory: Option<isoplane_abi::config::GuestMemoryBytes>,
-    limits: &isoplane_abi::config::ValidationLimits,
+    memory_limit: isoplane_contracts::config::GuestMemoryBytes,
+    memory: Option<isoplane_contracts::config::GuestMemoryBytes>,
+    limits: &isoplane_contracts::config::ValidationLimits,
 ) -> std::result::Result<ValidationReport, Vec<Violation>> {
     validate_for_execution(wasm, memory_limit, memory, true, limits)
 }
 
 fn validate_for_execution(
     wasm: &[u8],
-    memory_limit: isoplane_abi::config::GuestMemoryBytes,
-    memory: Option<isoplane_abi::config::GuestMemoryBytes>,
+    memory_limit: isoplane_contracts::config::GuestMemoryBytes,
+    memory: Option<isoplane_contracts::config::GuestMemoryBytes>,
     local_debug: bool,
-    limits: &isoplane_abi::config::ValidationLimits,
+    limits: &isoplane_contracts::config::ValidationLimits,
 ) -> std::result::Result<ValidationReport, Vec<Violation>> {
     let mut v = Vec::new();
     let mut report = ValidationReport::default();
@@ -110,7 +110,7 @@ fn validate_for_execution(
         Ok(scan) => {
             if scan.local_debug != local_debug {
                 v.push(Violation::about(ViolationCode::LocalDebugArtifact,
-                    isoplane_abi::LOCAL_DEBUG_SECTION,
+                    isoplane_contracts::guest::LOCAL_DEBUG_SECTION,
                     if scan.local_debug {
                         "local debugger artifacts cannot be deployed or prepared; publish without local debugging"
                     } else {
@@ -125,7 +125,7 @@ fn validate_for_execution(
                 &scan,
                 memory.map_or(
                     memory_limit.get(),
-                    isoplane_abi::config::GuestMemoryBytes::get,
+                    isoplane_contracts::config::GuestMemoryBytes::get,
                 ),
                 memory.is_some(),
                 &mut v,

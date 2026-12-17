@@ -4,20 +4,20 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::Duration;
 
-use isoplane_abi::dispatch::HttpRequest;
+use isoplane_contracts::guest::invocation::HttpRequest;
 use isoplane_engine::{Completion, IsoplaneEngine};
 use isoplane_host::cell::{Cell, DispatchResult, Target};
 use isoplane_host::slot::LifecycleTier;
-use isoplane_host::{EngineActivator, InstanceId, ModuleId};
+use isoplane_host::{EngineActivator, InstanceId, Revision};
 use isoplane_test_support::wait_for;
 
 /// Long enough that a waiting dispatch is still waiting when the test checks.
 const WAIT_MS: &str = "30000";
 
-fn rig() -> (Arc<Cell>, ModuleId) {
+fn rig() -> (Arc<Cell>, Revision) {
     let engine =
         Arc::new(IsoplaneEngine::new(isoplane_fixtures::engine_config(16)).expect("engine"));
-    let module = ModuleId::new("quotes-api", "v1");
+    let module = Revision::new("quotes-api", "v1");
     let activator = engine
         .load_template(&isoplane_fixtures::rust("quotes-api"))
         .map(|template| EngineActivator::new(engine, template, module.clone()))
@@ -33,10 +33,10 @@ fn rig() -> (Arc<Cell>, ModuleId) {
 
 fn request(
     cell: &Cell,
-    module: &ModuleId,
+    module: &Revision,
     path: &str,
     query: Vec<(String, String)>,
-) -> isoplane_abi::dispatch::DispatchRecord {
+) -> isoplane_contracts::guest::invocation::DispatchRecord {
     cell.http_record(
         module,
         HttpRequest {
@@ -50,7 +50,7 @@ fn request(
 }
 
 /// Starts a dispatch that waits on a host timer for [`WAIT_MS`].
-fn waiting(cell: &Cell, module: &ModuleId) -> Receiver<DispatchResult> {
+fn waiting(cell: &Cell, module: &Revision) -> Receiver<DispatchResult> {
     let record = request(cell, module, "/park", vec![("ms".into(), WAIT_MS.into())]);
     cell.submit(
         module,

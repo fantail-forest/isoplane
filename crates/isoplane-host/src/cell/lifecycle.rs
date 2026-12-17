@@ -183,7 +183,7 @@ impl Cell {
         let observer: Arc<dyn crate::reactor_accounting::Observer> = job.completion.clone();
         dispatch.reactor_attribution.set(Some(&observer));
         dispatch.set_cancel_future(job.rec.cancel_future);
-        if let isoplane_abi::dispatch::DispatchKind::Http(_) = &job.rec.kind {
+        if let isoplane_contracts::guest::invocation::DispatchKind::Http(_) = &job.rec.kind {
             *dispatch.request_body.lock() = Some(job.upload.clone().unwrap_or_else(|| {
                 crate::bindings::request_body::RequestBodyScope::new(None, false)
             }));
@@ -718,8 +718,8 @@ impl Cell {
         {
             self.rt.settle_future(
                 read,
-                isoplane_abi::result::ResultRecord::Err(
-                    isoplane_abi::result::FutureError::Cancelled,
+                isoplane_contracts::guest::result::ResultRecord::Err(
+                    isoplane_contracts::guest::result::FutureError::Cancelled,
                 ),
             );
         }
@@ -851,8 +851,8 @@ impl Cell {
         if let Some(cancel) = dispatch.take_undelivered_cancellation() {
             self.rt.settle_future(
                 cancel,
-                isoplane_abi::result::ResultRecord::Err(
-                    isoplane_abi::result::FutureError::Cancelled,
+                isoplane_contracts::guest::result::ResultRecord::Err(
+                    isoplane_contracts::guest::result::FutureError::Cancelled,
                 ),
             );
         }
@@ -1149,7 +1149,7 @@ mod tests {
 
     fn job(
         cell: &Arc<Cell>,
-        module: &ModuleId,
+        module: &Revision,
         did: u64,
         stream: Option<Arc<crate::response_transport::ResponseTransport>>,
     ) -> (DispatchJob, Answer, Arc<DispatchCompletion>) {
@@ -1170,7 +1170,7 @@ mod tests {
 
     /// Runs a dispatch to its park, has its requester leave before any
     /// response headers, and runs the wake that tells the guest.
-    fn wake_after_the_requester_leaves(cell: &Arc<Cell>, module: &ModuleId) -> (Arc<Slot>, Answer) {
+    fn wake_after_the_requester_leaves(cell: &Arc<Cell>, module: &Revision) -> (Arc<Slot>, Answer) {
         use futures::FutureExt;
         let stream = crate::response_transport::ResponseTransport::new(1);
         let (job, response, owner) = job(cell, module, 1, Some(stream.clone()));
@@ -1302,7 +1302,7 @@ mod tests {
     /// which stays open until the test lets go of the step's `release`.
     fn hold_the_last_slice(
         cell: &Arc<Cell>,
-        module: &ModuleId,
+        module: &Revision,
         did: u64,
         entered: &std::sync::mpsc::Receiver<()>,
     ) -> (std::thread::JoinHandle<()>, Arc<Slot>, Answer) {
@@ -1327,7 +1327,7 @@ mod tests {
     /// from outside, then lets the slice return.
     fn discard_during_the_last_slice(
         cell: &Arc<Cell>,
-        module: &ModuleId,
+        module: &Revision,
         did: u64,
         entered: &std::sync::mpsc::Receiver<()>,
         release: std::sync::mpsc::Sender<()>,
@@ -1355,7 +1355,7 @@ mod tests {
 
     /// Asserts that nothing of an ended instance remains in the cell or its
     /// pool.
-    fn assert_instance_fully_released(cell: &Arc<Cell>, module: &ModuleId, slot: &Arc<Slot>) {
+    fn assert_instance_fully_released(cell: &Arc<Cell>, module: &Revision, slot: &Arc<Slot>) {
         assert!(
             !cell.active.contains_key(&slot.id),
             "no dispatch or reserved place stays on the lost instance"
@@ -1380,7 +1380,7 @@ mod tests {
             ..crate::fakes::cell_config("discarded-with-joins")
         });
         let (step, entered, release) = hold();
-        let module = ModuleId::new(events.app(), "v1");
+        let module = Revision::new(events.app(), "v1");
         // One instance at most, so the second join queues behind the first
         // rather than activating an instance of its own.
         let manifest = manifest("discarded-with-joins");
@@ -1666,7 +1666,7 @@ mod tests {
                 instances_per_application: limit,
                 ..crate::fakes::cell_config("join-fallback")
             });
-            let module = ModuleId::new("join-fallback", "v1");
+            let module = Revision::new("join-fallback", "v1");
             let manifest = manifest("join-fallback");
 
             cell.register_module(
@@ -1713,7 +1713,10 @@ mod tests {
                 .rt
                 .futures
                 .pending_of_dispatch(slot.id, 1, "clock_deadline_in")[0];
-            cell.complete_future(future, isoplane_abi::result::ResultRecord::Ok(vec![]));
+            cell.complete_future(
+                future,
+                isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
+            );
             assert!(cell.has_runnable(&slot));
             let (second, second_response, second_owner) = make_job(2);
             cell.run_dispatch(second);
@@ -1753,16 +1756,18 @@ mod tests {
         let engine = Arc::new(
             isoplane_engine::IsoplaneEngine::new(isoplane_engine::EngineConfig {
                 max_instances: 2,
-                max_memory_bytes: 4 * isoplane_abi::WASM_PAGE_SIZE as u64,
+                max_memory_bytes: 4 * isoplane_contracts::guest::WASM_PAGE_SIZE as u64,
                 ..Default::default()
             })
             .expect("engine"),
         );
-        let module = ModuleId::new("join-recheck", "v1");
+        let module = Revision::new("join-recheck", "v1");
         let mut manifest = crate::cell::pool::cell_tests::manifest("join-recheck");
         manifest.guest_memory_bytes = Some(
-            isoplane_abi::config::GuestMemoryBytes::new(2 * isoplane_abi::WASM_PAGE_SIZE as u64)
-                .expect("two pages"),
+            isoplane_contracts::config::GuestMemoryBytes::new(
+                2 * isoplane_contracts::guest::WASM_PAGE_SIZE as u64,
+            )
+            .expect("two pages"),
         );
         cell.register_module(
             "tenant",
@@ -1801,7 +1806,7 @@ mod tests {
             let result = guard.instance().wake(
                 1,
                 0,
-                &isoplane_abi::result::ResultRecord::Ok(vec![]),
+                &isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
                 OccupancyBudget::default(),
             );
             assert_eq!(result.completion, Completion::Parked);
@@ -1885,7 +1890,10 @@ mod tests {
         let [first, second] = futures[..] else {
             panic!("two pending operations expected")
         };
-        cell.complete_future(first, isoplane_abi::result::ResultRecord::Ok(vec![]));
+        cell.complete_future(
+            first,
+            isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
+        );
         assert_eq!(cell.queue.depth(), 1);
         let execution = slot.lock_execution();
         let other = app(&cell, "unrelated", FakeBehaviour::done());
@@ -1899,7 +1907,10 @@ mod tests {
                 .status,
             200
         );
-        cell.complete_future(second, isoplane_abi::result::ResultRecord::Ok(vec![]));
+        cell.complete_future(
+            second,
+            isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
+        );
         assert_eq!(cell.queue.depth(), 0, "the owner retains one deferred wake");
         drop(execution);
         assert_eq!(
@@ -1954,8 +1965,10 @@ mod tests {
         assert_eq!(futures.len(), 2);
         let execution = slot.lock_execution();
         for future in futures {
-            cell.rt
-                .settle_future(future, isoplane_abi::result::ResultRecord::Ok(vec![]));
+            cell.rt.settle_future(
+                future,
+                isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
+            );
         }
         assert_eq!(cell.queue.depth(), 0, "notifications wait with the owner");
         drop(execution);

@@ -52,7 +52,7 @@ hex = { workspace = true }
 sha2 = { workspace = true }
 rustls = { workspace = true }
 rustls-pki-types = { workspace = true }
-isoplane-abi = { workspace = true, features = ["host"] }
+isoplane-contracts = { workspace = true, features = ["host"] }
 isoplane-proxy = { workspace = true }
 
 isoplane-control   = { workspace = true }
@@ -68,7 +68,7 @@ isoplane-runtime = { workspace = true }
 test-util = []
 # Experimental: Rust guests are not a supported guest language yet.
 rust-guests = [
-    "isoplane-abi/rust-guests",
+    "isoplane-contracts/rust-guests",
     "isoplane-engine/rust-guests",
     "isoplane-host/rust-guests",
     "isoplane-prepare/rust-guests",

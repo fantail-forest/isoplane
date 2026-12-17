@@ -95,16 +95,16 @@ pub struct NativeManifest {
 impl NativeManifest {
     /// # Safety
     /// As for `NativeText::read`.
-    pub(crate) unsafe fn read(&self) -> Result<isoplane_abi::config::AppManifest, Error> {
+    pub(crate) unsafe fn read(&self) -> Result<isoplane_contracts::config::AppManifest, Error> {
         let limits = self.limits;
-        Ok(isoplane_abi::config::AppManifest {
+        Ok(isoplane_contracts::config::AppManifest {
             // SAFETY: forwarded from the caller.
             name: unsafe { self.name.read()? }.into(),
             bindings: Default::default(),
             guest_memory_bytes: set(limits.guest_memory_bytes)
-                .map(isoplane_abi::config::GuestMemoryBytes::new)
+                .map(isoplane_contracts::config::GuestMemoryBytes::new)
                 .transpose()?,
-            resource_limits: isoplane_abi::config::ResourceLimitOverrides {
+            resource_limits: isoplane_contracts::config::ResourceLimitOverrides {
                 occupancy_ms_per_dispatch: set(limits.occupancy_ms_per_dispatch),
                 instance_open_connections: set(limits.instance_open_connections),
                 pending_futures_per_dispatch: set(limits.pending_futures_per_dispatch),

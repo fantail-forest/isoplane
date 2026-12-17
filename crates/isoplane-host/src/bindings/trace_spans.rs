@@ -132,7 +132,7 @@ mod tests {
             .lock()
             .create(
                 1,
-                isoplane_abi::dispatch::ResponseHead {
+                isoplane_contracts::guest::invocation::ResponseHead {
                     status: 200,
                     headers: vec![],
                     body: b"retained".to_vec(),

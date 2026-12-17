@@ -1,6 +1,6 @@
 use core::fmt;
 
-use isoplane_abi::result::FutureError;
+use isoplane_contracts::guest::result::FutureError;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IsoplaneError {

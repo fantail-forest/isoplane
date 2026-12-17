@@ -70,7 +70,7 @@ pub struct EngineConfig {
     pub total_tables: Option<u32>,
     /// Per-instance linear-memory capacity: the most memory any instance may
     /// grow to, which must cover the ceiling of the largest memory limit the
-    /// engine serves (see [`isoplane_abi::config::memory_ceiling_bytes`]).
+    /// engine serves (see [`isoplane_contracts::config::memory_ceiling_bytes`]).
     pub max_memory_bytes: u64,
     /// Maximum metadata bytes retained by one pooled core instance.
     pub max_core_instance_size_bytes: usize,
@@ -102,18 +102,19 @@ impl Default for EngineConfig {
     fn default() -> Self {
         Self {
             perf_jitdump: false,
-            max_instances: isoplane_abi::config::DEFAULT_MAX_INSTANCES,
+            max_instances: isoplane_contracts::config::DEFAULT_MAX_INSTANCES,
             total_tables: None,
-            max_memory_bytes: isoplane_abi::config::memory_ceiling_bytes(
-                isoplane_abi::config::DEFAULT_MEMORY_LIMIT_BYTES,
+            max_memory_bytes: isoplane_contracts::config::memory_ceiling_bytes(
+                isoplane_contracts::config::DEFAULT_MEMORY_LIMIT_BYTES,
             ),
-            max_core_instance_size_bytes: isoplane_abi::config::DEFAULT_CORE_INSTANCE_SIZE_BYTES,
-            table_elements: isoplane_abi::config::DEFAULT_TABLE_ELEMENTS,
-            max_tables_per_module: isoplane_abi::config::DEFAULT_TABLES_PER_MODULE,
-            compiler_stack_bytes: isoplane_abi::config::DEFAULT_COMPILER_STACK_BYTES,
-            max_wasm_stack_bytes: isoplane_abi::config::DEFAULT_WASM_STACK_BYTES,
+            max_core_instance_size_bytes:
+                isoplane_contracts::config::DEFAULT_CORE_INSTANCE_SIZE_BYTES,
+            table_elements: isoplane_contracts::config::DEFAULT_TABLE_ELEMENTS,
+            max_tables_per_module: isoplane_contracts::config::DEFAULT_TABLES_PER_MODULE,
+            compiler_stack_bytes: isoplane_contracts::config::DEFAULT_COMPILER_STACK_BYTES,
+            max_wasm_stack_bytes: isoplane_contracts::config::DEFAULT_WASM_STACK_BYTES,
             pooling: true,
-            guard_size_bytes: isoplane_abi::config::DEFAULT_MEMORY_GUARD_BYTES,
+            guard_size_bytes: isoplane_contracts::config::DEFAULT_MEMORY_GUARD_BYTES,
             platform_files: PlatformFiles::default(),
         }
     }

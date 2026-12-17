@@ -3,9 +3,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
-use isoplane_abi::dispatch::ResponseHead;
-use isoplane_abi::host::{HttpBody, HttpExchange, HttpResponseBody, ResponseDisposition};
-use isoplane_abi::result::FutureError;
+use isoplane_contracts::guest::invocation::ResponseHead;
+use isoplane_contracts::guest::result::FutureError;
+use isoplane_contracts::streams::{HttpBody, HttpExchange, HttpResponseBody, ResponseDisposition};
 use parking_lot::Mutex;
 use tokio::sync::Notify;
 

@@ -3,11 +3,11 @@ use std::time::Duration;
 
 use isoplane_test_support::wait_for;
 
-use isoplane_abi::dispatch::{DispatchRecord, HttpRequest};
+use isoplane_contracts::guest::invocation::{DispatchRecord, HttpRequest};
 
 use isoplane_harness::fakes::*;
 use isoplane_host::cell::{Cell, CellConfig, Target};
-use isoplane_host::{Activator, ModuleId};
+use isoplane_host::{Activator, Revision};
 
 mod common;
 use common::manifest;
@@ -21,7 +21,7 @@ fn rig(cfg: CellConfig) -> Rig {
     Rig { cell }
 }
 
-fn http(cell: &Cell, module: &ModuleId, path: &str) -> DispatchRecord {
+fn http(cell: &Cell, module: &Revision, path: &str) -> DispatchRecord {
     cell.http_record(
         module,
         HttpRequest {
@@ -40,7 +40,7 @@ const T: Duration = Duration::from_secs(10);
 fn sequential_dispatches_are_counted_and_pay_for_one_activation() {
     let r = rig(isoplane_harness::fakes::cell_config("metrics"));
     let act = Arc::new(FakeActivator::named(
-        ModuleId::new("m", "v1"),
+        Revision::new("m", "v1"),
         FakeBehaviour::done(),
     ));
     let module = act.module().clone();
@@ -86,7 +86,7 @@ fn each_application_is_charged_for_its_own_dispatches() {
     let app = |name: &str, slice_occupancy_ns: u64| {
         let mut behaviour = FakeBehaviour::done();
         behaviour.slice_occupancy = Some(Duration::from_nanos(slice_occupancy_ns));
-        let activator = Arc::new(FakeActivator::named(ModuleId::new(name, "v1"), behaviour));
+        let activator = Arc::new(FakeActivator::named(Revision::new(name, "v1"), behaviour));
         let module = activator.module().clone();
         r.cell
             .register_module("acme", activator, manifest(name))

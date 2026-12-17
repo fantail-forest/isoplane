@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use isoplane_abi::result::{FutureError, ResultRecord};
+use isoplane_contracts::guest::result::{FutureError, ResultRecord};
 
 use super::runtime::CellRuntime;
 use super::{from_typed, CellBindings};
@@ -87,7 +87,7 @@ impl CellBindings {
             Some(Ok(present)) => i64::from(present),
             Some(Err(_)) | None => {
                 self.ctx
-                    .latch_trap(isoplane_abi::status::TrapCode::CapabilityViolation);
+                    .latch_trap(isoplane_contracts::guest::status::TrapCode::CapabilityViolation);
                 0
             }
         }
@@ -174,7 +174,7 @@ impl CellBindings {
                         responses.take(handle);
                         tracing::warn!(instance = %self.ctx.instance, ?error, "response start refused");
                         self.ctx
-                            .latch_trap(isoplane_abi::status::TrapCode::Protocol);
+                            .latch_trap(isoplane_contracts::guest::status::TrapCode::Protocol);
                         return 0;
                     }
                 }
@@ -188,9 +188,11 @@ impl CellBindings {
         let code = match error {
             ResponseError::Malformed(_)
             | ResponseError::NoSuchHandle
-            | ResponseError::AlreadyFinished => isoplane_abi::status::TrapCode::Protocol,
+            | ResponseError::AlreadyFinished => {
+                isoplane_contracts::guest::status::TrapCode::Protocol
+            }
             ResponseError::BufferLimit | ResponseError::HandleLimit => {
-                isoplane_abi::status::TrapCode::OutOfMemory
+                isoplane_contracts::guest::status::TrapCode::OutOfMemory
             }
         };
         tracing::warn!(tenant = %self.ctx.tenant, instance = %self.ctx.instance,
@@ -212,7 +214,7 @@ impl CellBindings {
 mod tests {
     use super::super::tests::{call, ctx};
     use super::*;
-    use isoplane_abi::dispatch::ResponseHead;
+    use isoplane_contracts::guest::invocation::ResponseHead;
     use isoplane_engine::HostBindings;
 
     #[test]
@@ -248,7 +250,7 @@ mod tests {
         );
         assert_eq!(
             context.take_trap(),
-            Some(isoplane_abi::status::TrapCode::OutOfMemory)
+            Some(isoplane_contracts::guest::status::TrapCode::OutOfMemory)
         );
     }
 
@@ -318,7 +320,7 @@ mod tests {
         );
         assert_eq!(
             context.take_trap(),
-            Some(isoplane_abi::status::TrapCode::Protocol)
+            Some(isoplane_contracts::guest::status::TrapCode::Protocol)
         );
     }
 
@@ -377,7 +379,7 @@ mod tests {
     async fn upload_bytes_and_response_write_completions_follow_the_resource_owner() {
         struct Upload(Option<Vec<u8>>);
         #[async_trait::async_trait]
-        impl isoplane_abi::host::HttpBody for Upload {
+        impl isoplane_contracts::streams::HttpBody for Upload {
             async fn read(&mut self) -> anyhow::Result<Option<Vec<u8>>> {
                 Ok(self.0.take())
             }

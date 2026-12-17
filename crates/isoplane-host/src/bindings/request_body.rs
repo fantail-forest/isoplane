@@ -2,8 +2,8 @@
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use isoplane_abi::host::HttpBody;
-use isoplane_abi::result::FutureError;
+use isoplane_contracts::guest::result::FutureError;
+use isoplane_contracts::streams::HttpBody;
 use parking_lot::Mutex;
 
 struct Reader {
@@ -234,7 +234,7 @@ mod tests {
     #[tokio::test]
     async fn abandoned_reads_preserve_the_source_and_undelivered_bytes() {
         use crate::futures::FutureTable;
-        use isoplane_abi::result::ResultRecord;
+        use isoplane_contracts::guest::result::ResultRecord;
         let scope = RequestBodyScope::new(
             Some(Box::new(Chunks(VecDeque::from([b"ABCD".to_vec()])))),
             true,

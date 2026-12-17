@@ -7,9 +7,9 @@ use crate::owned_endpoint::OwnedEndpoint;
 use bytes::Bytes;
 use http_body_util::Full;
 use hyper_util::rt::TokioIo;
-use isoplane_abi::calls::FetchRequest;
-use isoplane_abi::dispatch::ResponseHead;
-use isoplane_abi::result::ResultRecord;
+use isoplane_contracts::guest::calls::FetchRequest;
+use isoplane_contracts::guest::invocation::ResponseHead;
+use isoplane_contracts::guest::result::ResultRecord;
 use isoplane_host::egress::DestinationPolicy;
 
 use super::{common, config, get, manifest, serve, Node, Rig};
@@ -35,7 +35,7 @@ fn fetching_guest(destination: SocketAddr) -> Vec<u8> {
     let failure = response(502);
     let ok_tag =
         postcard::to_allocvec(&ResultRecord::Ok(vec![])).expect("result tag must encode")[0];
-    let pending = isoplane_abi::status::PollStatus::Pending.encode();
+    let pending = isoplane_contracts::guest::status::PollStatus::Pending.encode();
     wat::parse_str(format!(
         r#"(module
           (import "isoplane" "http_fetch" (func $fetch (param i32 i32) (result i64)))
@@ -270,7 +270,7 @@ async fn parked_stream(cell: &isoplane_host::Cell, previous_parks: u64) -> u64 {
             if let Some(slot) = cell.slot(*owner) {
                 let parks = slot.parks();
                 if parks > previous_parks
-                    && slot.state() == isoplane_abi::config::LifecycleTier::Parked
+                    && slot.state() == isoplane_contracts::config::LifecycleTier::Parked
                     && !cell.futures().has_ready(*owner)
                     && cell.futures().pending_total(*owner) == 2
                 {

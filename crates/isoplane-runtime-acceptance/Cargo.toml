@@ -26,7 +26,7 @@ socket2 = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 tokio-rustls = { workspace = true }
 tokio-tungstenite = { workspace = true }
-isoplane-abi = { workspace = true, features = ["host"] }
+isoplane-contracts = { workspace = true, features = ["host"] }
 isoplane-engine = { workspace = true, features = ["test-util"] }
 isoplane-test-support = { workspace = true }
 isoplane-fixtures = { workspace = true }

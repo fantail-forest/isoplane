@@ -3,7 +3,7 @@ use std::sync::Arc;
 use anyhow::Context;
 use wasmtime::{CallHook, Extern, Store, UpdateDeadline};
 
-use isoplane_abi::imports::exports as guest_exports;
+use isoplane_contracts::guest::imports::exports as guest_exports;
 
 use crate::bindings::{Bindings, HostBindings, InitializationBindings};
 use crate::instance::Live;

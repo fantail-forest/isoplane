@@ -4,7 +4,7 @@ pub use ingress::IngressCapacity;
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
 
-use isoplane_abi::config::{AppManifest, DEFAULT_ADMIN_PORT, DEFAULT_PROXY_PORT};
+use isoplane_contracts::config::{AppManifest, DEFAULT_ADMIN_PORT, DEFAULT_PROXY_PORT};
 use serde::{Deserialize, Serialize};
 
 /// One owner's local applications, listeners, and execution policy.
@@ -69,7 +69,7 @@ fn default_max_applications() -> usize {
 }
 
 fn default_response_queue_bytes() -> usize {
-    isoplane_abi::host::DEFAULT_RESPONSE_QUEUE_BYTES
+    isoplane_contracts::streams::DEFAULT_RESPONSE_QUEUE_BYTES
 }
 
 /// The engine sizing a real node's cells share. The pooling allocator
@@ -114,28 +114,28 @@ pub struct EngineLimits {
 }
 
 fn default_wasm_stack_bytes() -> usize {
-    isoplane_abi::config::DEFAULT_WASM_STACK_BYTES
+    isoplane_contracts::config::DEFAULT_WASM_STACK_BYTES
 }
 fn default_compiler_stack_bytes() -> usize {
-    isoplane_abi::config::DEFAULT_COMPILER_STACK_BYTES
+    isoplane_contracts::config::DEFAULT_COMPILER_STACK_BYTES
 }
 fn default_core_instance_bytes() -> usize {
-    isoplane_abi::config::DEFAULT_CORE_INSTANCE_SIZE_BYTES
+    isoplane_contracts::config::DEFAULT_CORE_INSTANCE_SIZE_BYTES
 }
 fn default_table_elements() -> usize {
-    isoplane_abi::config::DEFAULT_TABLE_ELEMENTS
+    isoplane_contracts::config::DEFAULT_TABLE_ELEMENTS
 }
 fn default_tables_per_module() -> u32 {
-    isoplane_abi::config::DEFAULT_TABLES_PER_MODULE
+    isoplane_contracts::config::DEFAULT_TABLES_PER_MODULE
 }
 fn default_max_instances() -> u32 {
-    isoplane_abi::config::DEFAULT_MAX_INSTANCES
+    isoplane_contracts::config::DEFAULT_MAX_INSTANCES
 }
 fn default_memory_limit_mib() -> u64 {
-    isoplane_abi::config::GuestMemoryBytes::default().get() >> 20
+    isoplane_contracts::config::GuestMemoryBytes::default().get() >> 20
 }
 fn default_guard_mib() -> u64 {
-    isoplane_abi::config::DEFAULT_MEMORY_GUARD_BYTES >> 20
+    isoplane_contracts::config::DEFAULT_MEMORY_GUARD_BYTES >> 20
 }
 
 impl EngineLimits {
@@ -156,7 +156,7 @@ impl EngineLimits {
             .memory_limit_mib
             .checked_mul(1 << 20)
             .ok_or_else(|| ConfigError::InvalidEngine("memory_limit_mib overflows bytes".into()))?;
-        isoplane_abi::config::GuestMemoryBytes::new(memory)
+        isoplane_contracts::config::GuestMemoryBytes::new(memory)
             .map_err(|error| ConfigError::InvalidEngine(error.to_string()))?;
         self.guard_mib
             .checked_mul(1 << 20)

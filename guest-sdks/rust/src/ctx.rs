@@ -1,6 +1,6 @@
 use core::future::Future;
 
-use isoplane_abi::dispatch::DispatchRecord;
+use isoplane_contracts::guest::invocation::DispatchRecord;
 
 use crate::future::{decode_unit, HostFuture};
 use crate::rt;

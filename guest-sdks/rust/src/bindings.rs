@@ -1,5 +1,5 @@
-use isoplane_abi::calls::*;
-use isoplane_abi::result::{BodyChunk, FetchResponse};
+use isoplane_contracts::guest::calls::*;
+use isoplane_contracts::guest::result::{BodyChunk, FetchResponse};
 
 use crate::abi;
 use crate::error::{IsoplaneError, Result};
@@ -110,7 +110,7 @@ pub enum Level {
     Error = 4,
 }
 
-/// CONTRACT GAP: `isoplane-abi` defines no log record type, so the payload here is
+/// CONTRACT GAP: `isoplane-contracts` defines no log record type, so the payload here is
 /// the raw UTF-8 message. See guests/README.md.
 pub fn log(level: Level, msg: &str) {
     let b = msg.as_bytes();

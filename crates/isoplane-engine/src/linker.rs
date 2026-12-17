@@ -1,4 +1,4 @@
-use isoplane_abi::imports::{
+use isoplane_contracts::guest::imports::{
     ImportDef, ImportKind, Ty, HOST_MODULE, IMPORTS, MAX_ABORT_MESSAGE_BYTES, MAX_IN_BUFFER_BYTES,
     MAX_OUT_BUFFER_BYTES,
 };
@@ -162,7 +162,7 @@ fn invoke(c: &mut Caller<'_, StoreState>, def: &'static ImportDef, raw: &[u64]) 
 
     let scalars = layout::scalars_of(def, raw);
 
-    use isoplane_abi::imports::BufSpec;
+    use isoplane_contracts::guest::imports::BufSpec;
     match def.buf {
         BufSpec::None => call_value(c.data_mut(), def, scalars, &[]),
         BufSpec::In(i) => {

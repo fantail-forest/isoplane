@@ -1,4 +1,4 @@
-/* Generated from isoplane_abi::native_io::canonical. */
+/* Generated from isoplane_contracts::guest::native_io::canonical. */
 #define ISOPLANE_SEND_PENDING UINT64_C(18446744073709551615)
 #define ISOPLANE_SEND_FAILED UINT64_C(18446744073709551614)
 #define ISOPLANE_SEND_IS_FAILURE(result) ((uint64_t)(result) <= ISOPLANE_SEND_FAILED && (uint64_t)(result) > ISOPLANE_SEND_FAILED - UINT64_C(64))

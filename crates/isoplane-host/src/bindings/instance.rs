@@ -2,15 +2,15 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use isoplane_abi::config::Limits;
-use isoplane_abi::status::TrapCode;
+use isoplane_contracts::config::Limits;
+use isoplane_contracts::guest::status::TrapCode;
 use parking_lot::Mutex;
 
 use super::dispatch::DispatchState;
 use super::CellRuntime;
 use crate::meters::Meters;
 use crate::response::ResponseTable;
-use crate::{InstanceId, ModuleId};
+use crate::{InstanceId, Revision};
 
 /// How many dispatches an instance has begun: a later dispatch has a greater
 /// generation.
@@ -20,7 +20,7 @@ pub(crate) struct DispatchGeneration(pub(super) u64);
 /// The instance owner, module and resolved resource bounds.
 #[derive(Debug, Clone)]
 pub struct Tenancy {
-    pub module: ModuleId,
+    pub module: Revision,
     pub tenant: String,
     pub limits: Limits,
     pub allowlist: Option<Vec<String>>,
@@ -66,7 +66,7 @@ pub struct InstanceCtx {
     pub(crate) background: Arc<crate::background::Background>,
     pub(crate) admission: Mutex<Option<crate::admission::InstanceReservation>>,
     pub instance: InstanceId,
-    pub module: ModuleId,
+    pub module: Revision,
     pub tenant: String,
     pub limits: Limits,
     pub(crate) requests_per_instance: std::num::NonZeroU16,

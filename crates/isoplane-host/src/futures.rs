@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use parking_lot::Mutex;
 
-use isoplane_abi::result::{FutureError, ResultRecord};
+use isoplane_contracts::guest::result::{FutureError, ResultRecord};
 
 use crate::InstanceId;
 
@@ -152,7 +152,7 @@ impl Default for Owned {
             closed: false,
             entry_limit: retained_entry_limit(
                 crate::bindings::GuestResourceLimits::default().native_handles,
-                isoplane_abi::config::Limits::default().pending_futures_per_dispatch,
+                isoplane_contracts::config::Limits::default().pending_futures_per_dispatch,
                 crate::DEFAULT_REQUESTS_PER_INSTANCE,
             ),
             retained_entries: 0,

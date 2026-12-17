@@ -2,15 +2,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use isoplane_abi::dispatch::DispatchRecord;
-use isoplane_abi::native_io::{Error, Request, Response};
-use isoplane_abi::result::ResultRecord;
+use isoplane_contracts::guest::invocation::DispatchRecord;
+use isoplane_contracts::guest::native_io::{Error, Request, Response};
+use isoplane_contracts::guest::result::ResultRecord;
 use isoplane_engine::{
     Completion, DispatchOutcome, HostBindings, ImportCall, Instance, InstanceImage, InstanceOps,
     IsoplaneEngine, OccupancyBudget, OccupancyMeasurement,
 };
 
-use crate::{Activator, EngineActivator, ModuleId};
+use crate::{Activator, EngineActivator, Revision};
 
 /// Guest execution backstop for local debugging.
 pub const DEBUG_BUDGET_MS: u32 = u32::MAX;
@@ -37,7 +37,7 @@ impl DebugActivator {
     /// its initializer to run.
     pub fn new(
         engine: Arc<IsoplaneEngine>,
-        module: ModuleId,
+        module: Revision,
         template: isoplane_engine::Template,
     ) -> Result<Self, DebugError> {
         let inner = EngineActivator::new(engine, template, module);
@@ -56,7 +56,7 @@ impl DebugActivator {
 }
 
 impl Activator for DebugActivator {
-    fn module(&self) -> &ModuleId {
+    fn module(&self) -> &Revision {
         self.engine.module()
     }
     fn warm_page_cache(&self) -> anyhow::Result<()> {
@@ -254,8 +254,8 @@ impl InstanceOps for DebugInstance {
 
 fn unsupported(message: &'static str) -> DispatchOutcome {
     DispatchOutcome {
-        status: isoplane_abi::status::PollStatus::Trapped {
-            code: isoplane_abi::status::TrapCode::CapabilityViolation,
+        status: isoplane_contracts::guest::status::PollStatus::Trapped {
+            code: isoplane_contracts::guest::status::TrapCode::CapabilityViolation,
         },
         completion: Completion::Trapped,
         occupancy_ns: 0,
@@ -276,7 +276,7 @@ mod tests {
     use super::*;
     use crate::{CellBindings, InstanceId};
 
-    use isoplane_abi::dispatch::{DispatchKind, HttpRequest};
+    use isoplane_contracts::guest::invocation::{DispatchKind, HttpRequest};
 
     fn activator(initialize: Option<&str>) -> Result<DebugActivator, DebugError> {
         activator_with_wake(initialize, "")
@@ -313,7 +313,7 @@ mod tests {
         let template = engine
             .load_template(&wasm)
             .expect("the debug fixture must compile");
-        DebugActivator::new(engine, ModuleId::new("debug", "v1"), template)
+        DebugActivator::new(engine, Revision::new("debug", "v1"), template)
     }
 
     fn instance(initialize: &str) -> Box<dyn InstanceOps + Send> {
@@ -324,7 +324,7 @@ mod tests {
     fn activate(activator: DebugActivator) -> Box<dyn InstanceOps + Send> {
         let ctx = Arc::new(crate::fakes::instance_ctx(
             InstanceId(1),
-            isoplane_abi::config::Limits::default(),
+            isoplane_contracts::config::Limits::default(),
         ));
         ctx.begin_dispatch(1, 1);
         activator
@@ -520,7 +520,7 @@ mod tests {
     fn debug_bindings_preserve_the_application_memory_ceiling() {
         let context = Arc::new(crate::fakes::instance_ctx(
             crate::InstanceId(1),
-            isoplane_abi::config::Limits::default(),
+            isoplane_contracts::config::Limits::default(),
         ));
         let bindings = DebugBindings(
             Box::new(crate::bindings::CellBindings::new(context)),
@@ -528,7 +528,7 @@ mod tests {
         );
         assert_eq!(
             bindings.memory_limit_bytes(),
-            Some(isoplane_abi::config::Limits::default().instance_memory_max),
+            Some(isoplane_contracts::config::Limits::default().instance_memory_max),
             "debugging must retain the application's memory limit"
         );
     }
@@ -547,7 +547,9 @@ mod tests {
             );
             self.calls += 1;
             if self.malformed {
-                return Ok(Response::Handle(isoplane_abi::native_io::ResourceHandle(1)));
+                return Ok(Response::Handle(
+                    isoplane_contracts::guest::native_io::ResourceHandle(1),
+                ));
             }
             Ok(Response::Ready(self.calls > 1))
         }
@@ -572,7 +574,7 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
         );
         let result = bindings.native_io(Request::Poll(vec![
-            isoplane_abi::native_io::ResourceHandle(1),
+            isoplane_contracts::guest::native_io::ResourceHandle(1),
         ]));
         assert!(
             matches!(result, Ok(Response::ReadyIndexes(indexes)) if indexes == vec![0]),
@@ -590,7 +592,7 @@ mod tests {
             Arc::new(AtomicBool::new(true)),
         );
         let result = bindings.native_io(Request::Poll(vec![
-            isoplane_abi::native_io::ResourceHandle(1),
+            isoplane_contracts::guest::native_io::ResourceHandle(1),
         ]));
         assert!(
             matches!(
@@ -631,7 +633,7 @@ mod tests {
         assert!(
             matches!(
                 bindings.native_io(Request::Poll(vec![
-                    isoplane_abi::native_io::ResourceHandle(1)
+                    isoplane_contracts::guest::native_io::ResourceHandle(1)
                 ])),
                 Err(Error::Unsupported(_))
             ),

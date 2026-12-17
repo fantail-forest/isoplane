@@ -81,7 +81,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "isoplane-abi"
+name = "isoplane-contracts"
 version = "0.1.0"
 dependencies = [
  "postcard",
@@ -95,7 +95,7 @@ dependencies = [
 name = "isoplane-guest"
 version = "0.1.0"
 dependencies = [
- "isoplane-abi",
+ "isoplane-contracts",
  "postcard",
  "serde",
  "serde_json",
@@ -126,7 +126,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 name = "misbehaver"
 version = "0.1.0"
 dependencies = [
- "isoplane-abi",
+ "isoplane-contracts",
  "isoplane-guest",
 ]
 
@@ -325,7 +325,7 @@ dependencies = [
 name = "undeclared-import"
 version = "0.1.0"
 dependencies = [
- "isoplane-abi",
+ "isoplane-contracts",
  "isoplane-guest",
 ]
 

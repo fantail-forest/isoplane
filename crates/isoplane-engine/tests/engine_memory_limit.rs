@@ -7,7 +7,7 @@ mod initialization_bindings;
 
 use bindings::{Recorder, TestBindings};
 use initialization_bindings::InitializationTestBindings;
-use isoplane_abi::WASM_PAGE_SIZE;
+use isoplane_contracts::guest::WASM_PAGE_SIZE;
 use isoplane_engine::{Completion, EngineConfig, InstanceOps, IsoplaneEngine, OccupancyBudget};
 
 fn observed_limit(

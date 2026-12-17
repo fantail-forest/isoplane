@@ -1,7 +1,7 @@
 use crate::common::{activate, guest, DONE};
-use isoplane_abi::dispatch::{DispatchKind, DispatchRecord, HttpRequest};
-use isoplane_abi::filesystem::{Operation, IMPORTS};
-use isoplane_abi::imports::Ty;
+use isoplane_contracts::guest::filesystem::{Operation, IMPORTS};
+use isoplane_contracts::guest::imports::Ty;
+use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord, HttpRequest};
 use isoplane_engine::{Completion, InstanceOps, IsoplaneEngine, OccupancyBudget};
 
 /// The preopened root descriptor, stored by the module prologue.

@@ -2,7 +2,7 @@ use core::future::Future;
 
 use isoplane_guest::{Ctx, Handler, Request, Response};
 
-// NOT in `isoplane_abi::imports::IMPORTS`. Right module, wrong field.
+// NOT in `isoplane_contracts::guest::imports::IMPORTS`. Right module, wrong field.
 #[cfg(not(feature = "foreign-module"))]
 #[link(wasm_import_module = "isoplane")]
 unsafe extern "C" {

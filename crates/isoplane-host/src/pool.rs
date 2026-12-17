@@ -9,7 +9,7 @@ use parking_lot::Mutex;
 use crate::bindings::InstanceCtx;
 use crate::disposition::{Disposition, DispositionKind};
 use crate::slot::{Slot, TransitionError};
-use crate::{InstanceId, ModuleId};
+use crate::{InstanceId, Revision};
 
 /// Host operation that failed while acquiring an instance, safe to record in telemetry.
 #[derive(Debug, thiserror::Error)]
@@ -23,11 +23,11 @@ pub trait Activator: Send + Sync + 'static {
     /// Pre-map one captured instance at registration when supported.
     fn map_activation(
         &self,
-        _memory_limit_bytes: isoplane_abi::config::GuestMemoryBytes,
+        _memory_limit_bytes: isoplane_contracts::config::GuestMemoryBytes,
     ) -> anyhow::Result<Option<Box<dyn isoplane_engine::DormantInstance>>> {
         Ok(None)
     }
-    fn module(&self) -> &ModuleId;
+    fn module(&self) -> &Revision;
     /// Brings the template's working set into the page cache, so instances
     /// activated from it fault in memory rather than storage. An activator
     /// with no template files has nothing to warm.
@@ -153,7 +153,7 @@ impl InstancePool {
 
     pub(crate) fn map_activation(
         &self,
-        memory_limit_bytes: isoplane_abi::config::GuestMemoryBytes,
+        memory_limit_bytes: isoplane_contracts::config::GuestMemoryBytes,
     ) -> anyhow::Result<()> {
         match self.activator.map_activation(memory_limit_bytes) {
             Ok(Some(mapping)) => {
@@ -342,7 +342,7 @@ mod tests {
     fn ctx_for(id: InstanceId) -> Arc<InstanceCtx> {
         Arc::new(crate::fakes::instance_ctx(
             id,
-            isoplane_abi::config::Limits::default(),
+            isoplane_contracts::config::Limits::default(),
         ))
     }
 

@@ -4,12 +4,12 @@ use std::time::Duration;
 
 use isoplane_test_support::wait_for;
 
-use isoplane_abi::dispatch::{DispatchRecord, HttpRequest};
+use isoplane_contracts::guest::invocation::{DispatchRecord, HttpRequest};
 use isoplane_engine::Completion;
 
 use isoplane_harness::fakes::*;
 use isoplane_host::cell::{Cell, CellConfig, Target};
-use isoplane_host::{Activator, ModuleId};
+use isoplane_host::{Activator, Revision};
 
 mod common;
 use common::manifest;
@@ -23,7 +23,7 @@ fn rig(cfg: CellConfig) -> Rig {
     Rig { cell }
 }
 
-fn http(cell: &Cell, module: &ModuleId, path: &str) -> DispatchRecord {
+fn http(cell: &Cell, module: &Revision, path: &str) -> DispatchRecord {
     cell.http_record(
         module,
         HttpRequest {
@@ -50,7 +50,7 @@ fn the_pending_futures_cap_refuses_the_extra_operation_and_keeps_the_instance_se
     let limit = 6;
 
     let act = Arc::new(FakeActivator::named(
-        ModuleId::new("greedy", "v1"),
+        Revision::new("greedy", "v1"),
         FakeBehaviour::program([
             Step::Park {
                 imports: (0..limit + 3)
@@ -128,7 +128,7 @@ fn the_pending_futures_cap_refuses_the_extra_operation_and_keeps_the_instance_se
     assert_eq!(r.cell.metrics().traps, 0, "a cap refusal is not a trap");
 
     let ok = Arc::new(FakeActivator::named(
-        ModuleId::new("higher-limit-app", "v1"),
+        Revision::new("higher-limit-app", "v1"),
         FakeBehaviour::program([Step::Park {
             imports: (0..limit + 3)
                 .map(|_| ("clock_deadline_in", PARK_MS))
@@ -172,7 +172,7 @@ fn the_pending_futures_cap_refuses_the_extra_operation_and_keeps_the_instance_se
 fn response_completion_hands_work_to_background_without_holding_the_request_open() {
     let r = rig(isoplane_harness::fakes::cell_config("handover"));
     let act = Arc::new(FakeActivator::named(
-        ModuleId::new("handover", "v1"),
+        Revision::new("handover", "v1"),
         FakeBehaviour::program([
             Step::RespondLeaving {
                 imports: vec![("clock_deadline_in", PARK_MS)],
@@ -213,8 +213,10 @@ fn response_completion_hands_work_to_background_without_holding_the_request_open
     );
     assert_eq!(r.cell.futures().live_futures(), 1);
     let future = r.cell.futures().live_future_ids()[0];
-    r.cell
-        .complete_future(future, isoplane_abi::result::ResultRecord::Ok(vec![]));
+    r.cell.complete_future(
+        future,
+        isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
+    );
     assert!(
         wait_for(
             || r.cell.metrics_raw().dispatch_us.count() == 2
@@ -248,7 +250,7 @@ fn response_completion_hands_work_to_background_without_holding_the_request_open
 fn entering_grace_wakes_the_dispatch_cancellation_future() {
     let rig = rig(isoplane_harness::fakes::cell_config("cancellation"));
     let activator = Arc::new(FakeActivator::named(
-        ModuleId::new("cancellation", "v1"),
+        Revision::new("cancellation", "v1"),
         FakeBehaviour::program([
             Step::EnterGrace,
             Step::Done {
@@ -281,7 +283,7 @@ fn entering_grace_wakes_the_dispatch_cancellation_future() {
 fn operator_budgets_reach_the_dispatch_and_pending_future_table() {
     let r = rig(isoplane_harness::fakes::cell_config("operator-budgets"));
     let act = Arc::new(FakeActivator::named(
-        ModuleId::new("bounded", "v1"),
+        Revision::new("bounded", "v1"),
         FakeBehaviour::program([Step::Park {
             imports: vec![("clock_deadline_in", PARK_MS); 3],
         }]),

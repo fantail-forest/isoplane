@@ -10,11 +10,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use streams::{Input, Output};
 
-use isoplane_abi::native_io::{
+use isoplane_contracts::guest::native_io::{
     AddressFamily, ByteCount, Error, KeepAlive, KeepAliveChange, Request, ResourceHandle,
     ResourceKind, Response, SocketBuffer,
 };
-use isoplane_abi::result::ResultRecord;
+use isoplane_contracts::guest::result::ResultRecord;
 use parking_lot::Mutex;
 use tokio::net::TcpStream;
 
@@ -242,7 +242,7 @@ mod tests {
 
     #[tokio::test]
     async fn keep_alive_requested_on_a_connected_socket_reaches_the_host_socket_clamped() {
-        use isoplane_abi::native_io::{DurationNanos, ProbeCount};
+        use isoplane_contracts::guest::native_io::{DurationNanos, ProbeCount};
         let Connected {
             mut resources,
             bindings,
@@ -338,7 +338,7 @@ mod tests {
 
     #[test]
     fn keep_alive_requested_before_connecting_is_held_for_the_connection() {
-        use isoplane_abi::native_io::DurationNanos;
+        use isoplane_contracts::guest::native_io::DurationNanos;
         let (mut resources, bindings) = resources(1);
         assert!(resources.idle_timers().is_none());
         let socket = created(&mut resources, &bindings);
@@ -762,8 +762,8 @@ pub(crate) const DEADLINE_IMPORT: &str = "clock_deadline_in";
 ///
 /// SECURITY: side-channel mitigation. No timer is finer than the clock the
 /// guest reads, or comparing timers would measure below the clock's quantum.
-fn quantized(duration: isoplane_abi::native_io::DurationNanos) -> std::time::Duration {
-    let quantum_ns = isoplane_abi::pal::CLOCK_QUANTUM_NS as u64;
+fn quantized(duration: isoplane_contracts::guest::native_io::DurationNanos) -> std::time::Duration {
+    let quantum_ns = isoplane_contracts::guest::pal::CLOCK_QUANTUM_NS as u64;
     std::time::Duration::from_nanos(duration.0.div_ceil(quantum_ns).saturating_mul(quantum_ns))
 }
 
@@ -784,7 +784,8 @@ fn arm_timer(
     runtime: &Runtime,
     bindings: &dyn Context,
 ) -> Result<Option<ReactorWork>, Error> {
-    let Some(future) = bindings.alloc_rearmable(isoplane_abi::native_io::canonical::POLL_IMPORT)
+    let Some(future) =
+        bindings.alloc_rearmable(isoplane_contracts::guest::native_io::canonical::POLL_IMPORT)
     else {
         return Ok(None);
     };
@@ -816,7 +817,7 @@ enum Resource {
 /// What a failed stream operation leaves behind for the guest to inspect.
 struct StreamFailure {
     message: String,
-    code: isoplane_abi::native_io::network_error::NetworkErrorCode,
+    code: isoplane_contracts::guest::native_io::network_error::NetworkErrorCode,
 }
 
 /// Retained by InstanceCtx across Store destruction and released with its owner.
@@ -826,7 +827,7 @@ pub(crate) struct Resources {
     /// SECURITY: everything the guest observes of timers is judged against
     /// this, never the live clock; see [`Timer::ready_in`].
     slice: Option<tokio::time::Instant>,
-    prepared: Option<isoplane_abi::native_io::PreparedResources>,
+    prepared: Option<isoplane_contracts::guest::native_io::PreparedResources>,
     limits: ResourceLimits,
     entries: BTreeMap<ResourceHandle, Resource>,
     network: Option<ResourceHandle>,
@@ -848,7 +849,7 @@ impl Resources {
     }
 
     /// The timers the instance holds against
-    /// [`isoplane_abi::native_io::MAX_TIMERS`]: its native timers and, for a
+    /// [`isoplane_contracts::guest::native_io::MAX_TIMERS`]: its native timers and, for a
     /// Rust guest, its pending `clock_deadline_in` futures.
     #[cfg_attr(
         not(feature = "rust-guests"),
@@ -935,7 +936,7 @@ impl Resources {
     pub(crate) fn prepared(
         &self,
         now: tokio::time::Instant,
-    ) -> Result<isoplane_abi::native_io::PreparedResources, Error> {
+    ) -> Result<isoplane_contracts::guest::native_io::PreparedResources, Error> {
         let mut retained = BTreeMap::<&'static str, usize>::new();
         let mut ready_pollables = Vec::new();
         let mut pending_timers = Vec::new();
@@ -944,15 +945,15 @@ impl Resources {
                 Resource::Network => continue,
                 Resource::Timer(timer) => {
                     match timer.deadline.filter(|&deadline| deadline > now) {
-                        Some(deadline) => {
-                            pending_timers.push(isoplane_abi::native_io::PreparedTimer {
+                        Some(deadline) => pending_timers.push(
+                            isoplane_contracts::guest::native_io::PreparedTimer {
                                 handle,
                                 remaining_ms: u64::try_from(
                                     (deadline - now).as_nanos().div_ceil(1_000_000),
                                 )
                                 .unwrap_or(u64::MAX),
-                            })
-                        }
+                            },
+                        ),
                         None => ready_pollables.push(handle),
                     }
                     continue;
@@ -985,7 +986,7 @@ impl Resources {
             );
             return Err(Error::InvalidState(kind));
         }
-        Ok(isoplane_abi::native_io::PreparedResources {
+        Ok(isoplane_contracts::guest::native_io::PreparedResources {
             next_handle: self.next,
             network: self.network,
             ready_pollables,
@@ -997,7 +998,7 @@ impl Resources {
     /// the reactor's clock.
     pub(crate) fn restore_prepared(
         &mut self,
-        prepared: &isoplane_abi::native_io::PreparedResources,
+        prepared: &isoplane_contracts::guest::native_io::PreparedResources,
         now: tokio::time::Instant,
     ) -> Result<(), Error> {
         if let Some(previous) = &self.prepared {
@@ -1331,7 +1332,7 @@ impl Resources {
             }
             Request::Timer(duration) => {
                 self.reserve(ResourceCount(1))?;
-                if self.timers(bindings) >= isoplane_abi::native_io::MAX_TIMERS {
+                if self.timers(bindings) >= isoplane_contracts::guest::native_io::MAX_TIMERS {
                     return Err(Error::ResourceLimit);
                 }
                 let timer = if duration.0 == 0 {
@@ -1720,7 +1721,7 @@ impl Resources {
 #[cfg(test)]
 mod timer_tests {
     use super::*;
-    use isoplane_abi::native_io::DurationNanos;
+    use isoplane_contracts::guest::native_io::DurationNanos;
 
     fn resources(handles: usize) -> (Resources, CellBindings) {
         (
@@ -1743,10 +1744,10 @@ mod timer_tests {
 
     use super::super::tests::{reactor_bindings, reactor_bindings_with};
 
-    fn capped(pending_futures_per_dispatch: u32) -> isoplane_abi::config::Limits {
-        isoplane_abi::config::Limits {
+    fn capped(pending_futures_per_dispatch: u32) -> isoplane_contracts::config::Limits {
+        isoplane_contracts::config::Limits {
             pending_futures_per_dispatch,
-            ..isoplane_abi::config::Limits::default()
+            ..isoplane_contracts::config::Limits::default()
         }
     }
 
@@ -2123,7 +2124,7 @@ mod timer_tests {
                 .pending_of_dispatch(
                     context.instance,
                     crate::futures::INSTANCE_WORK,
-                    isoplane_abi::native_io::canonical::POLL_IMPORT
+                    isoplane_contracts::guest::native_io::canonical::POLL_IMPORT
                 )
                 .len(),
             1
@@ -2212,7 +2213,7 @@ mod timer_tests {
     /// reactor to stay so.
     fn unready(resources: &mut Resources, bindings: &CellBindings) -> ResourceHandle {
         let socket = match resources.call(
-            Request::CreateTcp(isoplane_abi::native_io::AddressFamily::V4),
+            Request::CreateTcp(isoplane_contracts::guest::native_io::AddressFamily::V4),
             bindings,
         ) {
             Ok(Response::Handle(handle)) => handle,
@@ -2275,7 +2276,7 @@ mod timer_tests {
                 scalars: [1_000, 0, 0],
             })
         };
-        for _ in 1..isoplane_abi::native_io::MAX_TIMERS {
+        for _ in 1..isoplane_contracts::guest::native_io::MAX_TIMERS {
             bindings
                 .native_io(Request::Timer(DurationNanos(0)))
                 .expect("a native timer within the limit");

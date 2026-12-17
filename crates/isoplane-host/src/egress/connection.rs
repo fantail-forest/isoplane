@@ -28,7 +28,7 @@ impl ConnectionOwner {
     }
 
     /// Applies the application's connection cap in addition to the host network ceiling.
-    pub fn with_application_limits(mut self, limits: &isoplane_abi::config::Limits) -> Self {
+    pub fn with_application_limits(mut self, limits: &isoplane_contracts::config::Limits) -> Self {
         self.open_limit = Some(limits.instance_open_connections);
         self
     }
@@ -74,7 +74,7 @@ pub enum ConnectionError {
     },
 }
 
-impl From<ConnectionError> for isoplane_abi::native_io::Error {
+impl From<ConnectionError> for isoplane_contracts::guest::native_io::Error {
     fn from(error: ConnectionError) -> Self {
         match error {
             ConnectionError::Denied(reason) => Self::Denied(reason.to_string()),

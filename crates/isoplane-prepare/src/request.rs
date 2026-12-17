@@ -36,11 +36,11 @@ pub struct BuildRequest {
     /// Provenance established by the trusted publisher.
     pub runtime: RuntimeProfile,
     /// Soft memory allowance when no explicit guest-memory override is supplied.
-    pub memory_limit: isoplane_abi::config::GuestMemoryBytes,
+    pub memory_limit: isoplane_contracts::config::GuestMemoryBytes,
     /// Independently authorized guest memory ceiling.
-    pub guest_memory_bytes: Option<isoplane_abi::config::GuestMemoryBytes>,
+    pub guest_memory_bytes: Option<isoplane_contracts::config::GuestMemoryBytes>,
     /// Structural module bounds supplied by the consuming operator.
-    pub validation_limits: isoplane_abi::config::ValidationLimits,
+    pub validation_limits: isoplane_contracts::config::ValidationLimits,
     /// Private initialization inputs and budgets, including deployment secrets.
     pub initialization: Initialization,
     /// The module preparation initializes.

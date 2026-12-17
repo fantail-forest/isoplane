@@ -15,7 +15,7 @@ async-trait = { workspace = true }
 postcard = { workspace = true }
 serde = { workspace = true }
 isoplane-cache.workspace = true
-isoplane-abi = { workspace = true, features = ["host", "rust-guests"] }
+isoplane-contracts = { workspace = true, features = ["host", "rust-guests"] }
 isoplane-fixtures = { workspace = true }
 isoplane-engine = { workspace = true, features = ["test-util", "rust-guests"] }
 isoplane-host = { workspace = true, features = ["test-util", "rust-guests"] }

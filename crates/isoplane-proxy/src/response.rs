@@ -6,7 +6,7 @@ use http_body_util::{BodyExt, Full, StreamBody};
 use hyper::body::{Body as HttpBodyTrait, Frame, SizeHint};
 use hyper::header::{HeaderName, HeaderValue, CONTENT_LENGTH};
 use hyper::{Method, Response, StatusCode};
-use isoplane_abi::host::{HttpExchange, HttpResponseBody, ResponseDisposition};
+use isoplane_contracts::streams::{HttpExchange, HttpResponseBody, ResponseDisposition};
 
 use crate::headers::strip_connection_headers;
 use crate::server::Body;
@@ -182,7 +182,7 @@ mod tests {
     struct CompleteBody(Option<Vec<u8>>);
 
     #[async_trait::async_trait]
-    impl isoplane_abi::host::HttpBody for CompleteBody {
+    impl isoplane_contracts::streams::HttpBody for CompleteBody {
         fn remaining_bytes(&self) -> Option<u64> {
             Some(self.0.as_ref().map_or(0, |body| body.len() as u64))
         }
@@ -208,7 +208,7 @@ mod tests {
             acknowledged: tokio::sync::oneshot::Receiver<()>,
         }
         #[async_trait::async_trait]
-        impl isoplane_abi::host::HttpBody for AwaitEnd {
+        impl isoplane_contracts::streams::HttpBody for AwaitEnd {
             async fn read(&mut self) -> anyhow::Result<Option<Vec<u8>>> {
                 panic!("CONNECT framing must not consume a forbidden response body");
             }

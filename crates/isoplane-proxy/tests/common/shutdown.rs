@@ -1,7 +1,7 @@
 use async_trait::async_trait;
-use isoplane_abi::host::{
-    Dispatcher, HttpBody, HttpExchange, HttpResponseBody, HttpUpload, ResponseDisposition,
-    RouteTarget,
+use isoplane_contracts::dispatch::{Dispatcher, RouteTarget};
+use isoplane_contracts::streams::{
+    HttpBody, HttpExchange, HttpResponseBody, HttpUpload, ResponseDisposition,
 };
 use tokio_util::sync::CancellationToken;
 

@@ -36,7 +36,10 @@ fn activate(runtime: GuestRuntime, first_byte: u8) -> (Instance, Recorder) {
 
 fn probe(path: &str) -> Request {
     Request::get(path)
-        .query("count", isoplane_abi::imports::MAX_OUT_BUFFER_BYTES + 1)
+        .query(
+            "count",
+            isoplane_contracts::guest::imports::MAX_OUT_BUFFER_BYTES + 1,
+        )
         .now_ms(1_700_000_000_000)
 }
 
@@ -126,7 +129,7 @@ in_mono_runtime! {
             assert!(!new.is_empty(), "a large managed draw must reseed from the host");
             let text = String::from_utf8_lossy(&body).to_string();
             assert!(
-                text.starts_with(&format!("{}:", isoplane_abi::imports::MAX_OUT_BUFFER_BYTES + 1)),
+                text.starts_with(&format!("{}:", isoplane_contracts::guest::imports::MAX_OUT_BUFFER_BYTES + 1)),
                 "the whole buffer must be filled: {text}"
             );
         }

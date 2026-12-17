@@ -3,12 +3,12 @@ use std::time::Duration;
 
 use isoplane_test_support::wait_for;
 
-use isoplane_abi::dispatch::{DispatchRecord, HttpRequest};
-use isoplane_abi::result::{FutureError, ResultRecord};
+use isoplane_contracts::guest::invocation::{DispatchRecord, HttpRequest};
+use isoplane_contracts::guest::result::{FutureError, ResultRecord};
 
 use isoplane_harness::fakes::*;
 use isoplane_host::cell::{Cell, CellConfig, Target};
-use isoplane_host::{Activator, ModuleId};
+use isoplane_host::{Activator, Revision};
 
 mod common;
 use common::manifest;
@@ -23,7 +23,7 @@ fn rig_resolving(cfg: CellConfig, addr: &str) -> Rig {
     Rig { cell, fetcher }
 }
 
-fn http(cell: &Cell, module: &ModuleId, path: &str) -> DispatchRecord {
+fn http(cell: &Cell, module: &Revision, path: &str) -> DispatchRecord {
     cell.http_record(
         module,
         HttpRequest {
@@ -43,7 +43,7 @@ fn a_guest_cannot_fetch_a_private_address() {
         "169.254.169.254:80",
     );
     let act = Arc::new(FakeActivator::named(
-        ModuleId::new("prober", "v1"),
+        Revision::new("prober", "v1"),
         FakeBehaviour::program([Step::Fetch {
             url: "http://169.254.169.254/latest/meta-data/".into(),
             times: 1,
@@ -91,7 +91,7 @@ fn an_endpoint_exception_lets_only_its_own_application_reach_a_private_peer() {
     );
     let fetching = |name: &str| {
         Arc::new(FakeActivator::named(
-            ModuleId::new(name, "v1"),
+            Revision::new(name, "v1"),
             FakeBehaviour::program([Step::Fetch {
                 url: "http://10.0.0.5/".into(),
                 times: 1,

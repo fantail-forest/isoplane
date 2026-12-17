@@ -10,7 +10,7 @@ use isoplane_prepare::{BuildRequest, Preparation, RuntimeProfile};
 use tokio_util::sync::CancellationToken;
 
 fn file_imports() -> String {
-    use isoplane_abi::filesystem::{Operation, IMPORTS};
+    use isoplane_contracts::guest::filesystem::{Operation, IMPORTS};
     let mut imports = String::from(packets::FILESYSTEM_IMPORT);
     for (operation, name) in [
         (Operation::Directories, "directories"),
@@ -67,7 +67,7 @@ async fn preserves_application_state(provider: &dyn Preparation) {
         .expect("application files"),
         engine: engine.configuration(),
         runtime: RuntimeProfile::RawWasm,
-        memory_limit: isoplane_abi::config::GuestMemoryBytes::default(),
+        memory_limit: isoplane_contracts::config::GuestMemoryBytes::default(),
         initialization: common::request(),
         module: isoplane_prepare::Module::new(&wasm),
     };
@@ -125,7 +125,7 @@ async fn layered_preparation_accepts_a_guest_without_an_initializer() {
         application_files: files.clone(),
         engine: engine.configuration(),
         runtime: RuntimeProfile::RawWasm,
-        memory_limit: isoplane_abi::config::GuestMemoryBytes::default(),
+        memory_limit: isoplane_contracts::config::GuestMemoryBytes::default(),
         initialization: common::request(),
         module: isoplane_prepare::Module::new(&wasm),
     };

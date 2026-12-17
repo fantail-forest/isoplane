@@ -183,7 +183,7 @@ fn run_stage(
     // collection, which a hibernation capture runs, rewrites template pages
     // into that instance's delta.
     let collected = instance.run_gc_hint(
-        isoplane_abi::exports::GC_HINT_SNAPSHOT,
+        isoplane_contracts::guest::exports::GC_HINT_SNAPSHOT,
         initialization_budget(request, usage.occupancy_ns, start.elapsed())?,
     );
     usage.occupancy_ns = usage.occupancy_ns.saturating_add(collected.occupancy_ns);
@@ -206,7 +206,8 @@ pub(crate) fn initialize(
     memory_limit_bytes: Option<u64>,
     capture: CaptureMode<'_>,
 ) -> Result<InitializationOutput, PrepareError> {
-    if request.runtime_config.len() > isoplane_abi::imports::MAX_RUNTIME_CONFIGURATION_BYTES
+    if request.runtime_config.len()
+        > isoplane_contracts::guest::imports::MAX_RUNTIME_CONFIGURATION_BYTES
         || serde_json::from_slice::<BTreeMap<String, String>>(&request.runtime_config).is_err()
     {
         return Err(PrepareError::InvalidRequest(
@@ -551,12 +552,17 @@ impl isoplane_engine::bindings::InitializationBindings for Bindings {
     }
     fn native_io(
         &mut self,
-        request: isoplane_abi::native_io::Request,
-    ) -> Result<isoplane_abi::native_io::Response, isoplane_abi::native_io::Error> {
+        request: isoplane_contracts::guest::native_io::Request,
+    ) -> Result<
+        isoplane_contracts::guest::native_io::Response,
+        isoplane_contracts::guest::native_io::Error,
+    > {
         self.io
             .as_ref()
             .ok_or_else(|| {
-                isoplane_abi::native_io::Error::Denied("initialization I/O is disabled".into())
+                isoplane_contracts::guest::native_io::Error::Denied(
+                    "initialization I/O is disabled".into(),
+                )
             })?
             .call(request)
     }

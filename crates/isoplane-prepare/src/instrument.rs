@@ -101,7 +101,7 @@ fn has_initializer(wasm: &[u8]) -> anyhow::Result<bool> {
             Payload::ExportSection(reader) => {
                 for export in reader {
                     let export = export?;
-                    found |= export.name == isoplane_abi::imports::exports::INITIALIZE
+                    found |= export.name == isoplane_contracts::guest::imports::exports::INITIALIZE
                         && export.kind == ExternalKind::Func;
                 }
             }

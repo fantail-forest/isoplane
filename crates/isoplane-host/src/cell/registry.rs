@@ -22,12 +22,12 @@ pub(super) struct ModuleEntry {
 /// The cell's bookkeeping for one resident instance.
 pub(super) struct Resident {
     pub(super) slot: Arc<Slot>,
-    pub(super) module: ModuleId,
+    pub(super) module: Revision,
 }
 
 pub(super) struct ActiveDispatch {
     pub(super) dispatch_id: u64,
-    pub(super) module: ModuleId,
+    pub(super) module: Revision,
     pub(super) route: String,
     /// Set when the host first sees the dispatch's cancellation request: the
     /// dispatch is killed if it is still here then.
@@ -330,7 +330,7 @@ impl Cell {
     pub fn set_runtime_configuration(
         &self,
         tenant: &str,
-        module: &ModuleId,
+        module: &Revision,
         configuration: crate::bindings::RuntimeConfiguration,
     ) -> Result<(), crate::bindings::RuntimeConfigurationError> {
         use crate::bindings::RuntimeConfigurationError;
@@ -347,7 +347,7 @@ impl Cell {
 
     /// Draining versions discard idle and returning guests while admitted work finishes.
     /// Rollback enables ordinary warm reuse for subsequent dispatches.
-    pub fn set_draining(&self, module: &ModuleId, draining: bool) {
+    pub fn set_draining(&self, module: &Revision, draining: bool) {
         if let Some(entry) = self.modules.read().get(module) {
             if draining {
                 entry.pool.retire();
@@ -372,7 +372,7 @@ impl Cell {
 
     /// Removes a deployment from admission and discards its idle instances.
     /// Work already accepted by the cell owns its module entry until completion.
-    pub fn retire_module(&self, module: &ModuleId) {
+    pub fn retire_module(&self, module: &Revision) {
         let entry = self.modules.write().remove(module);
         if let Some(entry) = entry {
             entry.pool.retire();
@@ -495,7 +495,7 @@ impl Cell {
     }
 
     #[cfg(any(test, feature = "test-util"))]
-    pub fn meters(&self, module: &ModuleId) -> Option<Arc<Meters>> {
+    pub fn meters(&self, module: &Revision) -> Option<Arc<Meters>> {
         self.modules.read().get(module).map(|m| m.meters.clone())
     }
 
@@ -601,7 +601,7 @@ impl Cell {
         self.residents.lock().get(&id).map(|r| r.slot.clone())
     }
 
-    pub fn module_tenant(&self, module: &ModuleId) -> Option<String> {
+    pub fn module_tenant(&self, module: &Revision) -> Option<String> {
         self.modules.read().get(module).map(|m| m.tenant.clone())
     }
 
@@ -627,7 +627,7 @@ mod tests {
         use isoplane_engine::{HostBindings, ImportCall};
         let cell = cell(crate::fakes::cell_config("settings"));
         let activate = |version: &str, settings: &[u8]| {
-            let module = ModuleId::new("app", version);
+            let module = Revision::new("app", version);
             cell.register_module(
                 "owner",
                 Arc::new(FakeActivator::named(module.clone(), FakeBehaviour::done())),
@@ -647,7 +647,7 @@ mod tests {
         let second = br#"{"key":"second"}"#;
         let old = activate("v1", first);
         let new = activate("v2", second);
-        cell.retire_module(&ModuleId::new("app", "v1"));
+        cell.retire_module(&Revision::new("app", "v1"));
         for (slot, expected) in [(old, first.as_slice()), (new, second.as_slice())] {
             let mut actual = [0; 64];
             let size = crate::bindings::CellBindings::new(slot.ctx.clone())
@@ -680,13 +680,13 @@ mod tests {
             cell.register_module(
                 tenant,
                 Arc::new(FakeActivator::named(
-                    ModuleId::new(app, "v1"),
+                    Revision::new(app, "v1"),
                     FakeBehaviour::done(),
                 )),
                 manifest(app),
             )
         };
-        let module = ModuleId::new("replaced", "v1");
+        let module = Revision::new("replaced", "v1");
         register("first", "replaced").expect("first registration");
         let response = cell
             .submit(&module, Target::Handler { route: "/".into() }, http(1))
@@ -718,7 +718,7 @@ mod tests {
             ..crate::fakes::cell_config("app-cap")
         });
         let register = |tenant: &str, app: &str, version: &str| {
-            let module = ModuleId::new(app, version);
+            let module = Revision::new(app, version);
             let manifest = manifest(app);
             cell.register_module(
                 tenant,
@@ -769,7 +769,7 @@ mod tests {
             ..crate::fakes::cell_config("split-cap")
         });
         let register = |version| {
-            let module = ModuleId::new("app", version);
+            let module = Revision::new("app", version);
             let limits = manifest("app");
             cell.register_module(
                 "tenant",
@@ -807,7 +807,7 @@ mod tests {
             instances_per_application: 0,
             ..crate::fakes::cell_config("app-refusal")
         });
-        let module = ModuleId::new("app", "v1");
+        let module = Revision::new("app", "v1");
         let manifest = manifest("app");
         cell.register_module(
             "tenant",

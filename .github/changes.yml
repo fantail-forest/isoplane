@@ -19,7 +19,7 @@ docs:
   - *root
   - *cargo
   - 'docs/userdocs/**'
-  - 'crates/isoplane-abi/**'
+  - 'crates/isoplane-contracts/**'
   - 'crates/isoplane-test-support/**'
   - 'guest-sdks/dotnet/**'
   - 'tools/ApiReference/**'

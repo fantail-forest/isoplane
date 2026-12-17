@@ -1,5 +1,5 @@
 use super::{ResourceKind, SocketBuffer};
-use crate::imports::{Sig, Ty};
+use crate::guest::imports::{Sig, Ty};
 
 /// Outbound socket operations, authorized by the host for every connection.
 pub const SOCKET_IMPORT: &str = "socket_call";
@@ -1036,7 +1036,8 @@ pub const MAX_ARGUMENTS: usize = {
 /// Generate native wrappers from the signatures the engine's packet dispatch
 /// checks. They expect the declarations of `isoplane_imports.h` before them.
 pub fn native_wrappers() -> String {
-    let mut output = String::from("/* Generated from isoplane_abi::native_io::canonical. */\n");
+    let mut output =
+        String::from("/* Generated from isoplane_contracts::guest::native_io::canonical. */\n");
     output.push_str(&format!("#define ISOPLANE_SEND_PENDING UINT64_C({SEND_PENDING})\n#define ISOPLANE_SEND_FAILED UINT64_C({SEND_FAILED})\n"));
     output.push_str(&format!("#define ISOPLANE_SEND_IS_FAILURE(result) ((uint64_t)(result) <= ISOPLANE_SEND_FAILED && (uint64_t)(result) > ISOPLANE_SEND_FAILED - UINT64_C({SEND_FAILURE_CODES}))\n"));
     output.push_str("#define ISOPLANE_SEND_FAILURE_CODE(result) ((uint8_t)(ISOPLANE_SEND_FAILED - (uint64_t)(result)))\n");

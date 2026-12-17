@@ -4,8 +4,9 @@ use std::sync::Arc;
 use http_body_util::BodyExt;
 use hyper::body::{Body as HyperBody, Incoming};
 use hyper::{Request, Response, StatusCode};
-use isoplane_abi::dispatch::HttpRequest;
-use isoplane_abi::host::{HttpBody, HttpUpload, RouteTarget};
+use isoplane_contracts::dispatch::RouteTarget;
+use isoplane_contracts::guest::invocation::HttpRequest;
+use isoplane_contracts::streams::{HttpBody, HttpUpload};
 
 use crate::headers::strip_connection_headers;
 use crate::request::parse_query;

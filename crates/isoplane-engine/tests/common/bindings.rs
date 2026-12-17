@@ -10,7 +10,8 @@ use isoplane_engine::{HostBindings, ImportCall};
 pub struct Recorder {
     pub calls: Arc<parking_lot::Mutex<Vec<String>>>,
     pub runtime_configuration: Arc<parking_lot::Mutex<Option<Vec<u8>>>>,
-    pub responses: Arc<parking_lot::Mutex<Vec<isoplane_abi::dispatch::ResponseHead>>>,
+    pub responses:
+        Arc<parking_lot::Mutex<Vec<isoplane_contracts::guest::invocation::ResponseHead>>>,
     pub response_writes: Arc<parking_lot::Mutex<std::collections::VecDeque<(u64, u32)>>>,
     pub ready_slices: Arc<parking_lot::Mutex<std::collections::VecDeque<(u64, u64)>>>,
     pub reject_next_response: Arc<AtomicBool>,

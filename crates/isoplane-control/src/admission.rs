@@ -1,4 +1,4 @@
-use isoplane_abi::config::{AppManifest, GuestMemoryBytes};
+use isoplane_contracts::config::{AppManifest, GuestMemoryBytes};
 use serde::{Deserialize, Serialize};
 
 use crate::validator::{self, ValidationReport, Violation};

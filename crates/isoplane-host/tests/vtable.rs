@@ -2,9 +2,9 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use isoplane_abi::calls::FetchRequest;
+use isoplane_contracts::guest::calls::FetchRequest;
 
-use isoplane_abi::result::{FetchResponse, FutureError, ResultRecord};
+use isoplane_contracts::guest::result::{FetchResponse, FutureError, ResultRecord};
 use isoplane_engine::{HostBindings, ImportCall};
 
 use isoplane_harness::fakes::*;
@@ -14,7 +14,7 @@ use isoplane_host::egress::HostEgressPolicy;
 use isoplane_host::futures::{FutureTable, INVALID_FUTURE};
 use isoplane_host::meters::Meters;
 use isoplane_host::metrics::Metrics;
-use isoplane_host::{InstanceId, ModuleId, Resolver};
+use isoplane_host::{InstanceId, Resolver, Revision};
 
 struct Fixed(Vec<SocketAddr>);
 #[async_trait::async_trait]
@@ -37,7 +37,7 @@ struct Vt {
 }
 
 fn vtable(
-    limits: isoplane_abi::config::Limits,
+    limits: isoplane_contracts::config::Limits,
     resolve_to: &str,
     allowlist: Option<Vec<String>>,
 ) -> Vt {
@@ -51,7 +51,7 @@ fn vtable(
 }
 
 fn vtable_with_resolver(
-    limits: isoplane_abi::config::Limits,
+    limits: isoplane_contracts::config::Limits,
     resolver: Box<dyn Resolver>,
     allowlist: Option<Vec<String>>,
 ) -> Vt {
@@ -77,7 +77,7 @@ fn vtable_with_resolver(
     let ctx = Arc::new(InstanceCtx::new(
         InstanceId(1),
         Tenancy {
-            module: ModuleId::new("app", "v1"),
+            module: Revision::new("app", "v1"),
             tenant: "acme".into(),
             limits,
             allowlist,
@@ -122,7 +122,11 @@ async fn settle(v: &Vt, id: u64) -> ResultRecord {
 
 #[tokio::test]
 async fn fetch_to_a_private_address_is_denied_through_the_future() {
-    let mut v = vtable(isoplane_abi::config::Limits::default(), "10.0.0.5:80", None);
+    let mut v = vtable(
+        isoplane_contracts::config::Limits::default(),
+        "10.0.0.5:80",
+        None,
+    );
     let id = v.bindings.call_future(ImportCall {
         import: "http_fetch",
         payload: &fetch_payload("http://internal.example/"),
@@ -144,7 +148,7 @@ async fn fetch_to_a_private_address_is_denied_through_the_future() {
 #[tokio::test]
 async fn the_fetch_connects_to_the_pinned_address() {
     let mut v = vtable(
-        isoplane_abi::config::Limits::default(),
+        isoplane_contracts::config::Limits::default(),
         "93.184.216.34:80",
         None,
     );
@@ -169,7 +173,7 @@ async fn the_fetch_connects_to_the_pinned_address() {
 #[tokio::test]
 async fn a_host_off_the_allowlist_is_refused() {
     let mut v = vtable(
-        isoplane_abi::config::Limits::default(),
+        isoplane_contracts::config::Limits::default(),
         "93.184.216.34:80",
         Some(vec!["api.example.com".into()]),
     );
@@ -188,7 +192,7 @@ async fn a_host_off_the_allowlist_is_refused() {
 async fn logging_enforces_the_dispatch_byte_limit() {
     isoplane_harness::logging::LogCapture::global();
     let mut v = vtable(
-        isoplane_abi::config::Limits::default(),
+        isoplane_contracts::config::Limits::default(),
         "93.184.216.34:80",
         None,
     );
@@ -219,7 +223,7 @@ async fn logging_enforces_the_dispatch_byte_limit() {
 #[tokio::test]
 async fn completions_signal_the_wake_router() {
     let mut v = vtable(
-        isoplane_abi::config::Limits::default(),
+        isoplane_contracts::config::Limits::default(),
         "93.184.216.34:80",
         None,
     );
@@ -248,12 +252,12 @@ async fn completions_signal_the_wake_router() {
 #[tokio::test]
 async fn live_entropy_draws_differ_across_calls_and_instances() {
     let mut a = vtable(
-        isoplane_abi::config::Limits::default(),
+        isoplane_contracts::config::Limits::default(),
         "93.184.216.34:80",
         None,
     );
     let mut b = vtable(
-        isoplane_abi::config::Limits::default(),
+        isoplane_contracts::config::Limits::default(),
         "93.184.216.34:80",
         None,
     );
@@ -291,7 +295,7 @@ impl Resolver for FailedDns {
 #[tokio::test]
 async fn an_http_dns_failure_is_io_and_does_not_count_as_a_policy_denial() {
     let mut v = vtable_with_resolver(
-        isoplane_abi::config::Limits::default(),
+        isoplane_contracts::config::Limits::default(),
         Box::new(FailedDns),
         None,
     );
@@ -327,7 +331,7 @@ async fn an_http_dns_failure_is_io_and_does_not_count_as_a_policy_denial() {
 #[tokio::test]
 async fn cancelling_a_future_through_the_import_cannot_affect_another_instance() {
     let mut owner = vtable(
-        isoplane_abi::config::Limits::default(),
+        isoplane_contracts::config::Limits::default(),
         "93.184.216.34:80",
         None,
     );
@@ -338,7 +342,7 @@ async fn cancelling_a_future_through_the_import_cannot_affect_another_instance()
     });
     let mut other_context = isoplane_harness::fakes::instance_ctx(
         InstanceId(2),
-        isoplane_abi::config::Limits::default(),
+        isoplane_contracts::config::Limits::default(),
     );
     other_context.rt = owner.ctx.rt.clone();
     let mut other = CellBindings::new(Arc::new(other_context));
@@ -359,7 +363,7 @@ async fn cancelling_a_future_through_the_import_cannot_affect_another_instance()
 #[tokio::test]
 async fn aggregate_future_pressure_refuses_allocation_without_trapping_other_requests() {
     let mut v = vtable(
-        isoplane_abi::config::Limits::default(),
+        isoplane_contracts::config::Limits::default(),
         "93.184.216.34:80",
         None,
     );

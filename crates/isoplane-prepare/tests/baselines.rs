@@ -23,7 +23,7 @@ fn request(wasm: &[u8]) -> BuildRequest {
         engine: common::engine_config(),
         application_files: Default::default(),
         runtime: RuntimeProfile::RawWasm,
-        memory_limit: isoplane_abi::config::GuestMemoryBytes::default(),
+        memory_limit: isoplane_contracts::config::GuestMemoryBytes::default(),
         guest_memory_bytes: None,
         validation_limits: Default::default(),
         initialization: common::request(),
@@ -181,7 +181,7 @@ async fn an_application_is_refused_over_a_baseline_prepared_for_other_limits() {
     let runtime = baseline(&request).await.expect("the baseline");
     let other = BuildRequest {
         guest_memory_bytes: Some(
-            isoplane_abi::config::GuestMemoryBytes::new(2 << 20).expect("a memory limit"),
+            isoplane_contracts::config::GuestMemoryBytes::new(2 << 20).expect("a memory limit"),
         ),
         ..request
     };
@@ -428,7 +428,7 @@ async fn each_initializer_stage_collects_the_guests_garbage_before_its_capture()
     );
     assert_eq!(
         word(&layer, 304),
-        u32::from(isoplane_abi::exports::GC_HINT_SNAPSHOT),
+        u32::from(isoplane_contracts::guest::exports::GC_HINT_SNAPSHOT),
         "preparation must request snapshot pressure from the guest collector"
     );
 }

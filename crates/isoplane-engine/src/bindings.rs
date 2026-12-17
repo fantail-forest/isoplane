@@ -1,7 +1,7 @@
 /// One invocation of a declared import.
 #[derive(Debug)]
 pub struct ImportCall<'a> {
-    /// A name from [`isoplane_abi::imports::IMPORTS`]; the linker defines nothing
+    /// A name from [`isoplane_contracts::guest::imports::IMPORTS`]; the linker defines nothing
     /// else.
     pub import: &'static str,
     /// The guest input borrowed for this call. Empty for imports that take only scalars.
@@ -17,9 +17,9 @@ pub trait HostBindings: Send + 'static {
     /// resources when rebinding the same template after Store destruction.
     fn restore_prepared_resources(
         &mut self,
-        resources: &isoplane_abi::native_io::PreparedResources,
+        resources: &isoplane_contracts::guest::native_io::PreparedResources,
     ) -> Result<(), BindingError> {
-        if resources == &isoplane_abi::native_io::PreparedResources::default() {
+        if resources == &isoplane_contracts::guest::native_io::PreparedResources::default() {
             Ok(())
         } else {
             Err(BindingError::Unsupported("prepared native resources"))
@@ -36,9 +36,12 @@ pub trait HostBindings: Send + 'static {
     /// Hosts without native readiness support refuse the operation explicitly.
     fn native_io(
         &mut self,
-        _request: isoplane_abi::native_io::Request,
-    ) -> Result<isoplane_abi::native_io::Response, isoplane_abi::native_io::Error> {
-        Err(isoplane_abi::native_io::Error::Unsupported(
+        _request: isoplane_contracts::guest::native_io::Request,
+    ) -> Result<
+        isoplane_contracts::guest::native_io::Response,
+        isoplane_contracts::guest::native_io::Error,
+    > {
+        Err(isoplane_contracts::guest::native_io::Error::Unsupported(
             "native I/O host binding",
         ))
     }
@@ -112,9 +115,12 @@ pub trait InitializationBindings: Send + 'static {
     /// Execute a nonblocking native operation under preparation's outbound policy.
     fn native_io(
         &mut self,
-        _request: isoplane_abi::native_io::Request,
-    ) -> Result<isoplane_abi::native_io::Response, isoplane_abi::native_io::Error> {
-        Err(isoplane_abi::native_io::Error::Denied(
+        _request: isoplane_contracts::guest::native_io::Request,
+    ) -> Result<
+        isoplane_contracts::guest::native_io::Response,
+        isoplane_contracts::guest::native_io::Error,
+    > {
+        Err(isoplane_contracts::guest::native_io::Error::Denied(
             "initialization I/O is disabled".into(),
         ))
     }
@@ -158,7 +164,7 @@ impl Bindings {
     }
     pub fn restore_prepared_resources(
         &mut self,
-        resources: &isoplane_abi::native_io::PreparedResources,
+        resources: &isoplane_contracts::guest::native_io::PreparedResources,
     ) -> Result<(), BindingError> {
         match self {
             Self::Runtime(bindings) => bindings.restore_prepared_resources(resources),
@@ -195,8 +201,11 @@ impl Bindings {
     }
     pub fn native_io(
         &mut self,
-        request: isoplane_abi::native_io::Request,
-    ) -> Result<isoplane_abi::native_io::Response, isoplane_abi::native_io::Error> {
+        request: isoplane_contracts::guest::native_io::Request,
+    ) -> Result<
+        isoplane_contracts::guest::native_io::Response,
+        isoplane_contracts::guest::native_io::Error,
+    > {
         match self {
             Self::Runtime(bindings) => bindings.native_io(request),
             Self::Initialization(bindings) => bindings.native_io(request),

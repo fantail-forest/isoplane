@@ -134,7 +134,7 @@ pub fn request(application_files: PlatformFiles, platform_files: PlatformFiles) 
         runtime: RuntimeProfile::SharedRuntime {
             sdk_version: isoplane_fixtures::release_version(),
         },
-        memory_limit: isoplane_abi::config::GuestMemoryBytes::default(),
+        memory_limit: isoplane_contracts::config::GuestMemoryBytes::default(),
         guest_memory_bytes: None,
         validation_limits: Default::default(),
         initialization: Initialization::new(b"{}".to_vec()),

@@ -4,7 +4,7 @@ mod dispatch;
 
 use common::*;
 use dispatch::http_dispatch;
-use isoplane_abi::result::ResultRecord;
+use isoplane_contracts::guest::result::ResultRecord;
 use isoplane_engine::{Completion, GraceEnd, InstanceOps, OccupancyBudget, TrapKind};
 
 fn read_u64(m: &[u8], off: usize) -> u64 {
@@ -281,7 +281,7 @@ fn the_wall_clock_backstop_trips_independently_of_occupancy_measurement() {
 #[test]
 fn an_abort_keeps_only_the_bounded_diagnostic_prefix() {
     let engine = test_engine();
-    let cap = isoplane_abi::imports::MAX_ABORT_MESSAGE_BYTES;
+    let cap = isoplane_contracts::guest::imports::MAX_ABORT_MESSAGE_BYTES;
     let wasm = guest(
         4,
         &import("abort", "(param i32 i32)", ""),

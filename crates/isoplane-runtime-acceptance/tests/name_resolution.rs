@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use common::{guest, GuestRuntime};
 use fixed_dns::FixedDns;
-use isoplane_abi::native_io::DnsFailure;
+use isoplane_contracts::guest::native_io::DnsFailure;
 use isoplane_engine::Completion;
 use isoplane_harness::WAKE_DEADLINE;
 use no_egress::reactor_without_egress;

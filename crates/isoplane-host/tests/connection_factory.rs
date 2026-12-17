@@ -36,8 +36,8 @@ fn request() -> isoplane_host::bindings::OutboundRequest {
         body: Default::default(),
     }
 }
-fn target(address: SocketAddr) -> isoplane_abi::host::PinnedTarget {
-    isoplane_abi::host::PinnedTarget {
+fn target(address: SocketAddr) -> isoplane_contracts::dispatch::PinnedTarget {
+    isoplane_contracts::dispatch::PinnedTarget {
         url: "http://owned.test/".into(),
         addr: address,
     }
@@ -193,7 +193,10 @@ async fn http_refuses_a_connection_provider_that_returns_a_different_peer() {
     .await
     .expect("a substituted connection must be refused before the test deadline");
     assert!(
-        matches!(result, Err(isoplane_abi::result::FutureError::Io(_))),
+        matches!(
+            result,
+            Err(isoplane_contracts::guest::result::FutureError::Io(_))
+        ),
         "a provider cannot substitute an unchecked HTTP peer"
     );
     let (mut peer, _) = listener
@@ -229,7 +232,10 @@ async fn http_denies_a_private_destination_before_invoking_the_connection_provid
         )
         .await;
     assert!(
-        matches!(result, Err(isoplane_abi::result::FutureError::Denied(_))),
+        matches!(
+            result,
+            Err(isoplane_contracts::guest::result::FutureError::Denied(_))
+        ),
         "the factory boundary must reject forbidden addresses before opening sockets"
     );
     assert!(

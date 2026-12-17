@@ -2,8 +2,8 @@
 
 use std::path::Path;
 
-use isoplane_abi::dispatch::{DispatchKind, DispatchRecord};
-use isoplane_abi::result::ResultRecord;
+use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord};
+use isoplane_contracts::guest::result::ResultRecord;
 use isoplane_engine::prepared::PreparedIdentity;
 use isoplane_engine::{
     Completion, EngineConfig, HostBindings, ImportCall, InstanceOps, IsoplaneEngine,
@@ -74,7 +74,7 @@ fn template(engine: &IsoplaneEngine, directory: &Path) -> Template {
 
 #[test]
 fn a_disk_delta_restores_the_final_grown_page_and_globals_into_retained_and_fresh_mappings() {
-    let ceiling_bytes = 2 * isoplane_abi::WASM_PAGE_SIZE as u64;
+    let ceiling_bytes = 2 * isoplane_contracts::guest::WASM_PAGE_SIZE as u64;
     let engine = IsoplaneEngine::new(EngineConfig {
         max_instances: 2,
         max_memory_bytes: ceiling_bytes,
@@ -107,7 +107,7 @@ fn a_disk_delta_restores_the_final_grown_page_and_globals_into_retained_and_fres
     .unwrap();
     let storage = LocalSnapshotStorage::new(directory.path()).unwrap();
     let mut reservation = storage.reserve(SnapshotBytes(capacity)).unwrap();
-    let binding = Binding::new(template.hash, isoplane_abi::ABI_REV);
+    let binding = Binding::new(template.hash, isoplane_contracts::guest::ABI_REV);
     let image = instance.capture_mutable_state().unwrap();
     let changed = instance.changed_ranges();
     save(

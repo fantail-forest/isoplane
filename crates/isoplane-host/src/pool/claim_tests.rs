@@ -14,7 +14,7 @@ fn acquire(pool: &InstancePool) -> Arc<Slot> {
     pool.acquire(|id| {
         Arc::new(crate::fakes::instance_ctx(
             id,
-            isoplane_abi::config::Limits::default(),
+            isoplane_contracts::config::Limits::default(),
         ))
     })
     .expect("test pool activation must succeed")

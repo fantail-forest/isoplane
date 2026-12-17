@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use isoplane_abi::imports::MAX_RUNTIME_CONFIGURATION_BYTES;
+use isoplane_contracts::guest::imports::MAX_RUNTIME_CONFIGURATION_BYTES;
 
 /// Validated UTF-8 JSON configuration. Values may be captured in prepared artifacts.
 #[derive(Clone)]

@@ -7,7 +7,7 @@ pub mod local;
 pub mod snapshot;
 
 /// The page unit shared with the guest/host contract.
-pub use isoplane_abi::PAGE_SIZE as PAGE;
+pub use isoplane_contracts::guest::PAGE_SIZE as PAGE;
 
 /// The module and ABI revision a saved local snapshot belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

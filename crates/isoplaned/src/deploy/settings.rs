@@ -4,7 +4,7 @@ use super::{Deployer, PreparedReceipt};
 use crate::settings::RuntimeSettings;
 
 const FILE: &str = "runtime-settings.json";
-const MAX_BYTES: usize = 8 * isoplane_abi::imports::MAX_RUNTIME_CONFIGURATION_BYTES;
+const MAX_BYTES: usize = 8 * isoplane_contracts::guest::imports::MAX_RUNTIME_CONFIGURATION_BYTES;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

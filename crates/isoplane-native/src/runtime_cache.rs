@@ -76,7 +76,7 @@ pub(crate) fn clear(directory: &[u8]) -> Result<Cleared, Error> {
 /// What a shared runtime is compiled for: the settings a session of an
 /// application package on it would compile it with.
 struct Preparation {
-    manifest: isoplane_abi::config::AppManifest,
+    manifest: isoplane_contracts::config::AppManifest,
     runtime_library: PathBuf,
     runtime_cache_directory: PathBuf,
     machine_roots: Option<PathBuf>,

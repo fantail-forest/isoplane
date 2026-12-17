@@ -128,7 +128,7 @@ mod tests {
 
     #[tokio::test]
     async fn memory_pressure_pauses_activation_while_a_started_http_request_can_resume() {
-        use isoplane_abi::result::ResultRecord;
+        use isoplane_contracts::guest::result::ResultRecord;
         use isoplane_host::LifecycleTier;
 
         let mut directory_builder = tempfile::Builder::new();
@@ -145,10 +145,10 @@ mod tests {
         let version = "v1".to_owned();
         let tenant = config.owner.clone();
         let hostname = "app.example".to_owned();
-        let manifest: isoplane_abi::config::AppManifest =
+        let manifest: isoplane_contracts::config::AppManifest =
             serde_json::from_value(serde_json::json!({
                 "name": app,
-                "guest_memory_bytes": 2 * isoplane_abi::WASM_PAGE_SIZE,
+                "guest_memory_bytes": 2 * isoplane_contracts::guest::WASM_PAGE_SIZE,
             }))
             .expect("fixture manifest must describe its memory ceiling");
         config.preparation = Some(toml::from_str("").unwrap());
@@ -166,15 +166,16 @@ mod tests {
         // This test drives reclamation itself, under a pressure it controls.
         node.background.cancel();
         let cells = node.execution.clone();
-        let response = postcard::to_allocvec(&isoplane_abi::dispatch::ResponseHead {
-            status: 200,
-            headers: vec![],
-            body: b"resumed".to_vec(),
-            streaming: false,
-        })
-        .expect("encode the fixture HTTP response");
+        let response =
+            postcard::to_allocvec(&isoplane_contracts::guest::invocation::ResponseHead {
+                status: 200,
+                headers: vec![],
+                body: b"resumed".to_vec(),
+                streaming: false,
+            })
+            .expect("encode the fixture HTTP response");
         let escaped = isoplane_test_support::wat_bytes(&response);
-        let pending = isoplane_abi::status::PollStatus::Pending.encode();
+        let pending = isoplane_contracts::guest::status::PollStatus::Pending.encode();
         let wasm = wat::parse_str(format!(r#"(module
             (import "isoplane" "clock_deadline_in" (func $timer (param i64) (result i64)))
             (import "isoplane" "resp_new" (func $response (param i32 i32 i64) (result i32)))
@@ -199,11 +200,11 @@ mod tests {
             .expect("register the real guest for memory reclamation");
         node.routes
             .insert(
-                isoplane_abi::host::RouteTarget {
+                isoplane_contracts::dispatch::RouteTarget {
                     app: app.clone(),
                     tenant: tenant.clone(),
                     version: version.clone(),
-                    tier: isoplane_abi::host::CodeTier::Fast,
+                    tier: isoplane_contracts::dispatch::CodeTier::Fast,
                 },
                 std::slice::from_ref(&hostname),
             )

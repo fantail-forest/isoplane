@@ -325,7 +325,7 @@ mod tests {
                 .expect("entry");
         }
         let archive = builder.into_inner().expect("archive");
-        let mut manifest: isoplane_abi::config::AppManifest =
+        let mut manifest: isoplane_contracts::config::AppManifest =
             toml::from_str("name = \"app\"").expect("a minimal manifest");
         manifest.validation_limits.max_package_files = 4;
         assert!(
@@ -364,7 +364,7 @@ mod tests {
     fn a_package_is_held_to_the_configured_size() {
         let root = installation(&["1.0.0"]);
         let runtimes = Runtimes::load(root.path()).expect("loads");
-        let manifest: isoplane_abi::config::AppManifest =
+        let manifest: isoplane_contracts::config::AppManifest =
             toml::from_str("name = \"app\"").expect("an application manifest");
         let limits = isoplane_prepare::package::PackageLimits::of(&manifest);
         let maximum_package_bytes = 50 << 20;

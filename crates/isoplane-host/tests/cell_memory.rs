@@ -1,10 +1,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use isoplane_abi::config::GuestMemoryBytes;
+use isoplane_contracts::config::GuestMemoryBytes;
 use isoplane_engine::{Completion, EngineConfig, IsoplaneEngine};
 use isoplane_host::cell::Target;
-use isoplane_host::{EngineActivator, ModuleId};
+use isoplane_host::{EngineActivator, Revision};
 use isoplane_test_support::wait_for;
 
 mod common;
@@ -42,7 +42,7 @@ fn dispatch_growth(
             })
             .expect("engine accepts memory capacity"),
         );
-        let module = ModuleId::new("memory-budget", "v1");
+        let module = Revision::new("memory-budget", "v1");
         let activator = Arc::new(
             engine
                 .load_template(&wasm)
@@ -58,7 +58,7 @@ fn dispatch_growth(
             .map(|bytes| GuestMemoryBytes::new(bytes).expect("override is a valid memory size"));
         cell.register_module("tenant", activator, manifest)
             .expect("application registers");
-        let request = isoplane_abi::HttpRequest {
+        let request = isoplane_contracts::guest::HttpRequest {
             method: "GET".into(),
             url: "http://app.example/".into(),
             path: "/".into(),
@@ -99,35 +99,35 @@ fn dispatch_growth(
 
 #[test]
 fn a_guest_without_a_declared_maximum_cannot_grow_past_its_limits_ceiling() {
-    let limit = isoplane_abi::config::Limits::default().instance_memory_max;
-    let ceiling = isoplane_abi::config::memory_ceiling_bytes(limit);
+    let limit = isoplane_contracts::config::Limits::default().instance_memory_max;
+    let ceiling = isoplane_contracts::config::memory_ceiling_bytes(limit);
     // The engine could hold twice the application's limit, so only the ceiling refuses.
     dispatch_growth(None, 2 * limit, ceiling / PAGE, -1, 0);
 }
 
 #[test]
 fn a_guest_may_grow_past_its_limit_up_to_its_ceiling_and_its_instance_is_retired() {
-    let limit = isoplane_abi::config::Limits::default().instance_memory_max;
-    let ceiling = isoplane_abi::config::memory_ceiling_bytes(limit);
+    let limit = isoplane_contracts::config::Limits::default().instance_memory_max;
+    let ceiling = isoplane_contracts::config::memory_ceiling_bytes(limit);
     dispatch_growth(None, 2 * limit, ceiling / PAGE - 1, 1, 1);
 }
 
 #[test]
 fn an_operator_memory_override_allows_growth_above_the_default_budget() {
-    let ceiling = isoplane_abi::config::Limits::default().instance_memory_max;
+    let ceiling = isoplane_contracts::config::Limits::default().instance_memory_max;
     dispatch_growth(Some(2 * ceiling), 2 * ceiling, ceiling / PAGE, 1, 0);
 }
 
 #[test]
 fn the_engine_capacity_still_bounds_a_larger_application_override() {
-    let ceiling = isoplane_abi::config::Limits::default().instance_memory_max;
+    let ceiling = isoplane_contracts::config::Limits::default().instance_memory_max;
     dispatch_growth(Some(2 * ceiling), ceiling, ceiling / PAGE, -1, 0);
 }
 
 #[test]
 fn a_template_larger_than_the_application_budget_is_refused_at_activation() {
     // One page more than the configured application limit allows, within the engine.
-    let ceiling = isoplane_abi::config::Limits::default().instance_memory_max;
+    let ceiling = isoplane_contracts::config::Limits::default().instance_memory_max;
     let wasm = wat::parse_str(format!(
         r#"(module
         (memory (export "memory") {})
@@ -151,7 +151,7 @@ fn a_template_larger_than_the_application_budget_is_refused_at_activation() {
             .expect("template fits the engine capacity");
         let context = Arc::new(isoplane_harness::fakes::instance_ctx(
             isoplane_host::InstanceId(1),
-            isoplane_abi::config::Limits::default(),
+            isoplane_contracts::config::Limits::default(),
         ));
         assert!(
             engine
@@ -184,7 +184,7 @@ fn a_dispatch_does_not_join_an_instance_at_its_memory_limit() {
     cell.register_module("tenant", activator, manifest)
         .expect("application registers");
     let submit = || {
-        let request = isoplane_abi::HttpRequest {
+        let request = isoplane_contracts::guest::HttpRequest {
             method: "GET".into(),
             url: "http://app.example/".into(),
             path: "/".into(),

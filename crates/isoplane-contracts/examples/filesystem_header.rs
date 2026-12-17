@@ -3,8 +3,8 @@ fn main() -> std::io::Result<()> {
     std::fs::write(
         concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../guest-sdks/dotnet/native/isoplane_local_debug.h"
+            "/../../guest-sdks/dotnet/native/isoplane_filesystem.h"
         ),
-        isoplane_abi::local_debug_header(),
+        isoplane_contracts::guest::filesystem::native_wrappers(),
     )
 }

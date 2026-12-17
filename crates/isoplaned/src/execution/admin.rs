@@ -89,7 +89,7 @@ mod tests {
     use super::*;
     use crate::admin::NodeAdmin;
     use isoplane_harness::fakes::{FakeActivator, FakeBehaviour, Step};
-    use isoplane_host::{Activator, ModuleId};
+    use isoplane_host::{Activator, Revision};
     use std::time::Duration;
 
     fn node() -> (tempfile::TempDir, Arc<NodeCells>) {
@@ -115,7 +115,7 @@ mod tests {
         (directory, cells)
     }
 
-    fn register(cell: &Arc<isoplane_host::Cell>, behaviour: FakeBehaviour) -> ModuleId {
+    fn register(cell: &Arc<isoplane_host::Cell>, behaviour: FakeBehaviour) -> Revision {
         register_version(cell, "v1", behaviour)
     }
 
@@ -123,9 +123,9 @@ mod tests {
         cell: &Arc<isoplane_host::Cell>,
         version: &str,
         behaviour: FakeBehaviour,
-    ) -> ModuleId {
+    ) -> Revision {
         let activator = Arc::new(FakeActivator::named(
-            ModuleId::new("app", version),
+            Revision::new("app", version),
             behaviour,
         ));
         let module = activator.module().clone();
@@ -140,9 +140,9 @@ mod tests {
 
     fn dispatch(
         cell: &Arc<isoplane_host::Cell>,
-        module: &ModuleId,
+        module: &Revision,
     ) -> isoplane_host::DispatchResult {
-        let request = isoplane_abi::HttpRequest {
+        let request = isoplane_contracts::guest::HttpRequest {
             method: "GET".into(),
             url: "http://app.example/".into(),
             path: "/".into(),

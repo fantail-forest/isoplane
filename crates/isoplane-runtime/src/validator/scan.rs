@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use isoplane_abi::imports::{Sig, Ty};
+use isoplane_contracts::guest::imports::{Sig, Ty};
 use wasmparser::{
     CompositeInnerType, Export, ExternalKind, FuncType, Import, KnownCustom, MemoryType, Name,
     Parser, Payload, TypeRef, ValType,
@@ -124,7 +124,7 @@ pub(super) fn scan(wasm: &[u8]) -> anyhow::Result<Scan<'_>> {
                 s.code_entries += 1;
             }
             Payload::CustomSection(c) => {
-                s.local_debug |= c.name() == isoplane_abi::LOCAL_DEBUG_SECTION;
+                s.local_debug |= c.name() == isoplane_contracts::guest::LOCAL_DEBUG_SECTION;
                 if let KnownCustom::Name(names) = c.as_known() {
                     s.global_names = global_names(names);
                 }

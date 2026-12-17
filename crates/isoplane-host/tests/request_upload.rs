@@ -1,18 +1,18 @@
 use isoplane_test_support::WAT_DISPATCH_ID;
 mod common;
 
-use isoplane_abi::dispatch::HttpRequest;
-use isoplane_abi::result::{FutureError, ResultRecord, WakeRecord};
+use isoplane_contracts::guest::invocation::HttpRequest;
+use isoplane_contracts::guest::result::{FutureError, ResultRecord, WakeRecord};
 use isoplane_engine::{Completion, EngineConfig, IsoplaneEngine};
 use isoplane_host::cell::Target;
-use isoplane_host::{EngineActivator, ModuleId};
+use isoplane_host::{EngineActivator, Revision};
 use std::sync::Arc;
 use std::time::Duration;
 
 #[test]
 fn request_body_reads_reject_zero_and_negative_sizes_through_the_real_import() {
     for max_bytes in [0, -1] {
-        let module = ModuleId::new("read-size", "v1");
+        let module = Revision::new("read-size", "v1");
         let (cell, _) = common::rig_resolving(
             isoplane_harness::fakes::cell_config("read-size"),
             "93.184.216.34:80",
@@ -97,14 +97,14 @@ impl Drop for UnreadUpload {
     }
 }
 #[async_trait::async_trait]
-impl isoplane_abi::host::HttpBody for UnreadUpload {
+impl isoplane_contracts::streams::HttpBody for UnreadUpload {
     async fn read(&mut self) -> anyhow::Result<Option<Vec<u8>>> {
         panic!("an early response must not drain unread upload content")
     }
 }
 
 fn response_cell(imports: &str, before_response: &str) -> Arc<isoplane_host::Cell> {
-    use isoplane_abi::dispatch::ResponseHead;
+    use isoplane_contracts::guest::invocation::ResponseHead;
     let head = postcard::to_allocvec(&ResponseHead {
         status: 204,
         headers: vec![],
@@ -132,7 +132,7 @@ fn response_cell(imports: &str, before_response: &str) -> Arc<isoplane_host::Cel
         })
         .expect("real engine"),
     );
-    let module = ModuleId::new("early-upload", "v1");
+    let module = Revision::new("early-upload", "v1");
     let activator = Arc::new(
         engine
             .load_template(&wasm)
@@ -150,7 +150,8 @@ fn response_cell(imports: &str, before_response: &str) -> Arc<isoplane_host::Cel
 
 #[tokio::test]
 async fn an_early_response_releases_the_unread_upload_at_dispatch_settlement() {
-    use isoplane_abi::host::{CodeTier, Dispatcher, HttpUpload, RouteTarget};
+    use isoplane_contracts::dispatch::{CodeTier, Dispatcher, RouteTarget};
+    use isoplane_contracts::streams::HttpUpload;
     let cell = response_cell("", "");
     let (dropped, disposal) = tokio::sync::oneshot::channel();
     let mut response = cell
@@ -210,7 +211,7 @@ async fn an_early_response_releases_the_unread_upload_at_dispatch_settlement() {
 
 struct UploadChunks(std::collections::VecDeque<Vec<u8>>);
 #[async_trait::async_trait]
-impl isoplane_abi::host::HttpBody for UploadChunks {
+impl isoplane_contracts::streams::HttpBody for UploadChunks {
     async fn read(&mut self) -> anyhow::Result<Option<Vec<u8>>> {
         Ok(self.0.pop_front())
     }
@@ -218,7 +219,8 @@ impl isoplane_abi::host::HttpBody for UploadChunks {
 
 #[tokio::test]
 async fn a_metadata_only_guest_distinguishes_unknown_length_empty_uploads_from_bodyless_requests() {
-    use isoplane_abi::host::{CodeTier, Dispatcher, HttpUpload, RouteTarget};
+    use isoplane_contracts::dispatch::{CodeTier, Dispatcher, RouteTarget};
+    use isoplane_contracts::streams::HttpUpload;
     for can_have_body in [true, false] {
         let cell = response_cell(
             r#"(import "isoplane" "req_body_can_have_body" (func $has_body (param i64) (result i32)))"#,

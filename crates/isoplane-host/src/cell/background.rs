@@ -116,7 +116,10 @@ impl Cell {
             };
             let ready = self.rt.futures.take_background_ready(slot.id);
             let (future, result) = ready.map_or(
-                (0, isoplane_abi::result::ResultRecord::Ok(Vec::new())),
+                (
+                    0,
+                    isoplane_contracts::guest::result::ResultRecord::Ok(Vec::new()),
+                ),
                 |ready| (ready.future, ready.result),
             );
             owner.begin_slice();
@@ -251,7 +254,7 @@ mod tests {
     use super::*;
     use crate::cell::pool::cell_tests::{app, cell, http};
     use crate::fakes::{FakeBehaviour, Step};
-    use isoplane_abi::status::PollStatus;
+    use isoplane_contracts::guest::status::PollStatus;
 
     #[test]
     fn a_request_arriving_as_its_idle_instance_starts_background_work_is_served_there() {

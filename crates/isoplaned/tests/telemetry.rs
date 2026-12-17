@@ -23,8 +23,8 @@ use otlp::{field, Collector};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_actual_http_guest_completion_crosses_the_otlp_boundary() {
-    use isoplane_abi::config::AppManifest;
-    use isoplane_abi::dispatch::ResponseHead;
+    use isoplane_contracts::config::AppManifest;
+    use isoplane_contracts::guest::invocation::ResponseHead;
 
     let mut collector = Collector::<ExportLogsServiceRequest>::start(StatusCode::OK).await;
     let mut traces = Collector::<ExportTraceServiceRequest>::start(StatusCode::OK).await;
@@ -67,11 +67,11 @@ async fn an_actual_http_guest_completion_crosses_the_otlp_boundary() {
         .unwrap();
     node.routes
         .insert(
-            isoplane_abi::host::RouteTarget {
+            isoplane_contracts::dispatch::RouteTarget {
                 app: "quotes".into(),
                 tenant: "acme".into(),
                 version: "v1".into(),
-                tier: isoplane_abi::host::CodeTier::Fast,
+                tier: isoplane_contracts::dispatch::CodeTier::Fast,
             },
             &["quotes.isoplane.dev".into()],
         )

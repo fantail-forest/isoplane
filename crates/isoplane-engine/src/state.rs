@@ -191,7 +191,7 @@ impl StoreState {
 
     pub(crate) fn unbound(cfg: &EngineConfig, memory_limit: u64) -> Self {
         let mut limits = Limits::new(cfg);
-        limits.ceiling_bytes = isoplane_abi::config::memory_ceiling_bytes(memory_limit)
+        limits.ceiling_bytes = isoplane_contracts::config::memory_ceiling_bytes(memory_limit)
             .min(cfg.max_memory_bytes) as usize;
         limits.memory_limit_bytes = memory_limit.min(cfg.max_memory_bytes) as usize;
         Self {
@@ -264,7 +264,7 @@ impl StoreState {
                 .as_ref()
                 .is_some_and(|bindings| bindings.permits_initialization_entropy());
         }
-        isoplane_abi::imports::RUNTIME_INIT_CAPABILITIES.contains(&name)
+        isoplane_contracts::guest::imports::RUNTIME_INIT_CAPABILITIES.contains(&name)
             || (matches!(name, "socket_call" | "poll_call")
                 && self
                     .bindings

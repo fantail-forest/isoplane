@@ -1,14 +1,14 @@
 #![forbid(unsafe_code)]
 use anyhow::{ensure, Context, Result};
 
-use isoplane_abi::dispatch::{DispatchKind, DispatchRecord, HttpRequest};
+use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord, HttpRequest};
 use isoplane_engine::prepared::PreparedIdentity;
 use isoplane_engine::{
     Completion, DormantInstance, EngineConfig, HostBindings, InstanceOps, IsoplaneEngine,
     OccupancyBudget, Template,
 };
 use isoplane_host::bindings::{CellBindings, InstanceCtx, Tenancy};
-use isoplane_host::{InstanceId, ModuleId};
+use isoplane_host::{InstanceId, Revision};
 use std::path::Path;
 use std::sync::{Arc, Barrier};
 use std::time::Instant;
@@ -23,7 +23,7 @@ fn initialization_budget() -> OccupancyBudget {
 
 fn request_budget() -> OccupancyBudget {
     OccupancyBudget {
-        occupancy_ms: isoplane_abi::config::Limits::default().occupancy_ms_per_dispatch,
+        occupancy_ms: isoplane_contracts::config::Limits::default().occupancy_ms_per_dispatch,
         slice_wall_ms_cap: isoplane_host::CellConfig::default().slice_wall_ms_cap,
         spent_ns: 0,
     }
@@ -33,9 +33,9 @@ fn bindings(id: usize) -> Box<dyn HostBindings> {
     CellBindings::boxed(Arc::new(InstanceCtx::new(
         InstanceId(id as u64),
         Tenancy {
-            module: ModuleId::new(format!("unique-{id}"), "v1"),
+            module: Revision::new(format!("unique-{id}"), "v1"),
             tenant: "mapping-experiment".into(),
-            limits: isoplane_abi::config::Limits::default(),
+            limits: isoplane_contracts::config::Limits::default(),
             allowlist: None,
         },
         Arc::new(isoplane_host::meters::Meters::new()),
@@ -190,7 +190,7 @@ pub(super) fn measure() -> Result<()> {
     for guest in &mut guests {
         guest.mapped = engine.map_activation(
             &guest.template,
-            isoplane_abi::config::GuestMemoryBytes::new(128 << 20)?,
+            isoplane_contracts::config::GuestMemoryBytes::new(128 << 20)?,
         )?;
     }
     let mapping_ms = start.elapsed().as_secs_f64() * 1000.;

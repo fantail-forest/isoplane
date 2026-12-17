@@ -5,7 +5,7 @@ pub fn engine_config() -> EngineConfig {
     EngineConfig {
         max_instances: 4,
         // The ceiling of a 4 MiB memory limit.
-        max_memory_bytes: isoplane_abi::config::memory_ceiling_bytes(4 << 20),
+        max_memory_bytes: isoplane_contracts::config::memory_ceiling_bytes(4 << 20),
         guard_size_bytes: 2 << 20,
         ..EngineConfig::default()
     }

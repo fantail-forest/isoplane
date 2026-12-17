@@ -3,7 +3,7 @@
 pub const DEFAULT_INSTANCE_PENDING_CONNECTIONS: u64 = 6;
 
 /// Default for [`NetworkLimits::instance_open_connections`].
-pub use isoplane_abi::config::DEFAULT_INSTANCE_OPEN_CONNECTIONS;
+pub use isoplane_contracts::config::DEFAULT_INSTANCE_OPEN_CONNECTIONS;
 
 /// Limits used when constructing the host's egress policy.
 ///
@@ -32,7 +32,7 @@ impl Default for NetworkLimits {
             instance_pending_connections: DEFAULT_INSTANCE_PENDING_CONNECTIONS,
             instance_open_connections: DEFAULT_INSTANCE_OPEN_CONNECTIONS,
             #[cfg(feature = "rust-guests")]
-            inline_response_bytes: isoplane_abi::config::DEFAULT_INLINE_RESPONSE_BYTES,
+            inline_response_bytes: isoplane_contracts::config::DEFAULT_INLINE_RESPONSE_BYTES,
         }
     }
 }

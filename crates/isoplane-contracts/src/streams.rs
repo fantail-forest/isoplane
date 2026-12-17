@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 
-use super::Result;
-use crate::dispatch::HttpRequest;
+use crate::guest::invocation::HttpRequest;
+use anyhow::Result;
 
 /// Default queued-response high-water mark in bytes, independent of total response size.
 pub const DEFAULT_RESPONSE_QUEUE_BYTES: usize = 256 * 1024;

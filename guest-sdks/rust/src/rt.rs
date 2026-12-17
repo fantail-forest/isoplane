@@ -4,9 +4,9 @@ use core::future::Future;
 use core::pin::Pin;
 use core::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
 
-use isoplane_abi::dispatch::DispatchRecord;
-use isoplane_abi::result::{ResultRecord, WakeRecord};
-use isoplane_abi::status::{PollStatus, TrapCode};
+use isoplane_contracts::guest::invocation::DispatchRecord;
+use isoplane_contracts::guest::result::{ResultRecord, WakeRecord};
+use isoplane_contracts::guest::status::{PollStatus, TrapCode};
 
 use std::alloc::{alloc as raw_alloc, dealloc as raw_dealloc};
 use std::collections::{BTreeMap, VecDeque};

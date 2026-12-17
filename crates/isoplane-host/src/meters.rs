@@ -116,7 +116,7 @@ impl Meters {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use isoplane_abi::status::PollStatus;
+    use isoplane_contracts::guest::status::PollStatus;
     use isoplane_engine::Completion;
 
     fn outcome(occupancy_ns: u64, wall_ns: u64) -> DispatchOutcome {

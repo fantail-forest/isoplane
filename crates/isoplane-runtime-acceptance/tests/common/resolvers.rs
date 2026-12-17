@@ -14,7 +14,7 @@ pub fn reactor_for_dns(owner: u64, resolver: Box<dyn Resolver>) -> Reactor {
 }
 
 /// A resolver failing every name the same way.
-pub struct FailingDns(pub isoplane_abi::native_io::DnsFailure);
+pub struct FailingDns(pub isoplane_contracts::guest::native_io::DnsFailure);
 
 #[async_trait::async_trait]
 impl Resolver for FailingDns {

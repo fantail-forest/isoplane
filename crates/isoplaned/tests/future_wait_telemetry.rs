@@ -1,6 +1,6 @@
 use hyper::StatusCode;
 
-use isoplane_abi::result::ResultRecord;
+use isoplane_contracts::guest::result::ResultRecord;
 use isoplane_host::futures::{FutureTable, WakeTarget};
 use isoplane_host::InstanceId;
 use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;

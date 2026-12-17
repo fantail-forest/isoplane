@@ -8,7 +8,7 @@ use crate::bindings::InstanceCtx;
 use crate::InstanceId;
 
 /// Lifecycle state shared with the host interface.
-pub use isoplane_abi::config::LifecycleTier;
+pub use isoplane_contracts::config::LifecycleTier;
 
 /// The byte encoding for `state_hint`; private so the order never becomes
 /// contract surface.
@@ -289,13 +289,13 @@ impl Slot {
     }
 
     /// Records demand from requests without treating other dispatches as demand.
-    pub(crate) fn record_dispatch(&self, record: &isoplane_abi::DispatchRecord) {
+    pub(crate) fn record_dispatch(&self, record: &isoplane_contracts::guest::DispatchRecord) {
         match record.kind {
-            isoplane_abi::DispatchKind::Http(_) => {
+            isoplane_contracts::guest::DispatchKind::Http(_) => {
                 self.last_used_ms
                     .fetch_max(record.now_ms, Ordering::Relaxed);
             }
-            isoplane_abi::DispatchKind::Background => {}
+            isoplane_contracts::guest::DispatchKind::Background => {}
         }
     }
 
@@ -365,7 +365,7 @@ mod tests {
     fn ctx_for(id: InstanceId) -> Arc<InstanceCtx> {
         Arc::new(crate::fakes::instance_ctx(
             id,
-            isoplane_abi::config::Limits::default(),
+            isoplane_contracts::config::Limits::default(),
         ))
     }
 
@@ -373,26 +373,29 @@ mod tests {
         InstancePool::new(Arc::new(FakeActivator::new(FakeBehaviour::default())), 16)
     }
 
-    fn pollable(slot: &Slot) -> isoplane_abi::native_io::ResourceHandle {
+    fn pollable(slot: &Slot) -> isoplane_contracts::guest::native_io::ResourceHandle {
         use isoplane_engine::HostBindings;
         let mut bindings = crate::bindings::CellBindings::new(slot.ctx.clone());
         match bindings
-            .native_io(isoplane_abi::native_io::Request::Timer(
-                isoplane_abi::native_io::DurationNanos(0),
+            .native_io(isoplane_contracts::guest::native_io::Request::Timer(
+                isoplane_contracts::guest::native_io::DurationNanos(0),
             ))
             .expect("the slot must allocate an instance-owned pollable")
         {
-            isoplane_abi::native_io::Response::Handle(handle) => handle,
+            isoplane_contracts::guest::native_io::Response::Handle(handle) => handle,
             response => panic!("pollable allocation returned an unexpected result: {response:?}"),
         }
     }
 
-    fn assert_pollable_released(slot: &Slot, handle: isoplane_abi::native_io::ResourceHandle) {
+    fn assert_pollable_released(
+        slot: &Slot,
+        handle: isoplane_contracts::guest::native_io::ResourceHandle,
+    ) {
         use isoplane_engine::HostBindings;
         let mut bindings = crate::bindings::CellBindings::new(slot.ctx.clone());
         assert!(
-            matches!(bindings.native_io(isoplane_abi::native_io::Request::Ready(handle)),
-            Err(isoplane_abi::native_io::Error::InvalidHandle(received)) if received == handle),
+            matches!(bindings.native_io(isoplane_contracts::guest::native_io::Request::Ready(handle)),
+            Err(isoplane_contracts::guest::native_io::Error::InvalidHandle(received)) if received == handle),
             "a released slot must not retain a previous native pollable handle"
         );
     }

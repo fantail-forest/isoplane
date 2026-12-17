@@ -1,10 +1,6 @@
 use async_trait::async_trait;
 
-mod http;
-pub use http::{
-    HttpBody, HttpExchange, HttpResponseBody, HttpUpload, ResponseDisposition,
-    DEFAULT_RESPONSE_QUEUE_BYTES,
-};
+use crate::streams::{HttpExchange, HttpUpload};
 
 pub type Result<T> = anyhow::Result<T>;
 

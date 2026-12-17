@@ -5,6 +5,6 @@ fn main() -> std::io::Result<()> {
             env!("CARGO_MANIFEST_DIR"),
             "/../../guest-sdks/dotnet/native/isoplane_native_io.h"
         ),
-        isoplane_abi::native_io::canonical::native_wrappers(),
+        isoplane_contracts::guest::native_io::canonical::native_wrappers(),
     )
 }

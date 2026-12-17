@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use isoplane_harness::fakes::*;
 use isoplane_host::cell::{Cell, CellConfig};
-use isoplane_host::ModuleId;
+use isoplane_host::Revision;
 
 mod common;
 use common::manifest;
@@ -20,7 +20,7 @@ fn rig(cfg: CellConfig) -> Rig {
 fn runtime_configuration_requires_the_registered_module_owner() {
     use isoplane_host::bindings::{RuntimeConfiguration, RuntimeConfigurationError};
     let rig = rig(isoplane_harness::fakes::cell_config("configuration"));
-    let module = ModuleId::new("app", "v1");
+    let module = Revision::new("app", "v1");
     assert!(
         matches!(
             rig.cell

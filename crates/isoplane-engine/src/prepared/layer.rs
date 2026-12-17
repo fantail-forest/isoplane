@@ -43,7 +43,7 @@ impl IsoplaneEngine {
         template: &Template,
         instance: &mut Instance,
         identity: PreparedIdentity,
-        resources: isoplane_abi::native_io::PreparedResources,
+        resources: isoplane_contracts::guest::native_io::PreparedResources,
     ) -> Result<PreparedTemplate> {
         self.capture_layer(
             template,
@@ -62,7 +62,7 @@ impl IsoplaneEngine {
         template: &Template,
         instance: &mut Instance,
         identity: PreparedIdentity,
-        resources: isoplane_abi::native_io::PreparedResources,
+        resources: isoplane_contracts::guest::native_io::PreparedResources,
     ) -> Result<PreparedTemplate> {
         self.capture_layer(
             template,
@@ -82,7 +82,7 @@ impl IsoplaneEngine {
         base: &Template,
         instance: &mut Instance,
         identity: PreparedIdentity,
-        resources: isoplane_abi::native_io::PreparedResources,
+        resources: isoplane_contracts::guest::native_io::PreparedResources,
     ) -> Result<PreparedTemplate> {
         self.capture_layer(base, instance, identity, resources, Capture::Over)
     }
@@ -92,7 +92,7 @@ impl IsoplaneEngine {
         template: &Template,
         instance: &mut Instance,
         identity: PreparedIdentity,
-        resources: isoplane_abi::native_io::PreparedResources,
+        resources: isoplane_contracts::guest::native_io::PreparedResources,
         capture: Capture,
     ) -> Result<PreparedTemplate> {
         if !Arc::ptr_eq(&template.inner, &instance.template)

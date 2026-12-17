@@ -4,7 +4,7 @@ use std::sync::Arc;
 use anyhow::{bail, Context};
 use wasmtime::Store;
 
-use isoplane_abi::imports::exports as guest_exports;
+use isoplane_contracts::guest::imports::exports as guest_exports;
 
 use crate::bindings::{HostBindings, ImportCall};
 use crate::snapshot;
@@ -170,11 +170,11 @@ impl IsoplaneEngine {
                 self.inner.fingerprint
             );
         }
-        if meta.abi_rev != isoplane_abi::ABI_REV {
+        if meta.abi_rev != isoplane_contracts::guest::ABI_REV {
             bail!(
                 "template artifact is ABI rev {} but this engine is rev {}",
                 meta.abi_rev,
-                isoplane_abi::ABI_REV
+                isoplane_contracts::guest::ABI_REV
             );
         }
         Ok(())
@@ -187,7 +187,7 @@ impl IsoplaneEngine {
             "{}-{}-abi{}-format{}",
             ModuleHash::of(template_wasm).hex(),
             self.inner.fingerprint,
-            isoplane_abi::ABI_REV,
+            isoplane_contracts::guest::ABI_REV,
             template::ARTIFACT_FORMAT
         )
     }
@@ -326,7 +326,7 @@ impl IsoplaneEngine {
 
         Ok(Template {
             hash,
-            abi_rev: isoplane_abi::ABI_REV,
+            abi_rev: isoplane_contracts::guest::ABI_REV,
             inner: Arc::new(TemplateInner {
                 retained_storage: Vec::new(),
                 #[cfg(target_os = "linux")]
@@ -616,7 +616,7 @@ mod tests {
             cwasm: native,
         } = engine.precompile(&wasm).expect("local compilation");
         let mut metadata: template::ArtifactMeta = postcard::from_bytes(&meta).unwrap();
-        metadata.abi_rev = isoplane_abi::ABI_REV - 1;
+        metadata.abi_rev = isoplane_contracts::guest::ABI_REV - 1;
         let previous = postcard::to_allocvec(&metadata).unwrap();
         let unversioned_key = format!(
             "{}-{}",

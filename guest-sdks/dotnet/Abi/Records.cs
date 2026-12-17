@@ -3,7 +3,7 @@ using System;
 namespace Isoplane.Abi;
 
 /// <summary>
-/// <c>isoplane-abi::dispatch::DispatchRecord</c>. Its encoded fields and their
+/// <c>isoplane-contracts::dispatch::DispatchRecord</c>. Its encoded fields and their
 /// decoder are generated from the Rust definition.
 /// </summary>
 public sealed partial class DispatchRecord

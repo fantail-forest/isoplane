@@ -7,7 +7,7 @@ use http_body_util::{BodyExt, Full};
 use hyper::{HeaderMap, Request, StatusCode};
 use hyper_util::rt::TokioIo;
 
-use isoplane_abi::host::{CodeTier, Dispatcher, RouteTarget};
+use isoplane_contracts::dispatch::{CodeTier, Dispatcher, RouteTarget};
 pub mod fake;
 
 use fake::FakeCell;

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Context;
-use isoplane_abi::host::{CodeTier, RouteTarget};
+use isoplane_contracts::dispatch::{CodeTier, RouteTarget};
 use isoplane_proxy::routes::{PublishedRoute, RouteResolver};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -120,7 +120,7 @@ struct Registration {
     cells: Arc<NodeCells>,
     retirements: tokio_util::task::TaskTracker,
     runtime: tokio::runtime::Handle,
-    module: isoplane_host::ModuleId,
+    module: isoplane_host::Revision,
 }
 
 impl Drop for Registration {
@@ -272,7 +272,7 @@ impl Node {
 }
 
 fn set_draining(cells: &NodeCells, route: &PublishedRoute, draining: bool) {
-    let module = isoplane_host::ModuleId::new(&route.app, &route.version);
+    let module = isoplane_host::Revision::new(&route.app, &route.version);
     for cell in cells.cells() {
         cell.set_draining(&module, draining);
     }

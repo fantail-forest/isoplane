@@ -1,11 +1,12 @@
 use async_trait::async_trait;
-use isoplane_abi::dispatch::HttpRequest;
-use isoplane_abi::host::{Dispatcher, HttpExchange, HttpUpload, RouteTarget};
+use isoplane_contracts::dispatch::{Dispatcher, RouteTarget};
+use isoplane_contracts::guest::invocation::HttpRequest;
+use isoplane_contracts::streams::{HttpExchange, HttpUpload};
 use tracing::instrument::WithSubscriber;
 use tracing::Instrument;
 
 use crate::cell::{Cell, Target};
-use crate::ModuleId;
+use crate::Revision;
 
 impl Cell {
     async fn run_http_exchange(
@@ -81,8 +82,8 @@ impl Cell {
         transport.exchange().await
     }
 
-    fn module_for(&self, target: &RouteTarget) -> anyhow::Result<ModuleId> {
-        let module = ModuleId::new(&target.app, &target.version);
+    fn module_for(&self, target: &RouteTarget) -> anyhow::Result<Revision> {
+        let module = Revision::new(&target.app, &target.version);
         let tenant = self.module_tenant(&module).ok_or_else(|| {
             anyhow::anyhow!(
                 "cell `{}` has no template for {module}; \

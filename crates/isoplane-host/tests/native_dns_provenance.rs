@@ -1,4 +1,6 @@
-use isoplane_abi::native_io::{AddressFamily, Error, Request, ResourceHandle, Response};
+use isoplane_contracts::guest::native_io::{
+    AddressFamily, Error, Request, ResourceHandle, Response,
+};
 use isoplane_engine::HostBindings;
 use isoplane_harness::Reactor;
 use isoplane_host::bindings::CellBindings;

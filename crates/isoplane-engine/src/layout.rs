@@ -1,4 +1,4 @@
-use isoplane_abi::imports::{BufSpec, ImportDef};
+use isoplane_contracts::guest::imports::{BufSpec, ImportDef};
 
 /// Non-buffer parameters, in declaration order, widened to `u64`.
 pub(crate) fn scalars_of(def: &ImportDef, raw: &[u64]) -> [u64; 3] {
@@ -31,7 +31,7 @@ pub(crate) fn ptr_index(def: &ImportDef) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use isoplane_abi::imports::{lookup, Ty, IMPORTS};
+    use isoplane_contracts::guest::imports::{lookup, Ty, IMPORTS};
 
     fn def(name: &str) -> &'static ImportDef {
         lookup(name).expect("the import is in the table")

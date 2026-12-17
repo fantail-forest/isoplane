@@ -1,11 +1,11 @@
 [package]
 publish = false
-name = "isoplane-abi"
+name = "isoplane-contracts"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "The isoplane:platform@1 contract: dispatch/result records, poll status, the canonical import table, and application resource limits."
+description = "Guest protocol, identities, invocation and lifecycle contracts shared by the host and its adapters"
 
 [dependencies]
 serde = { workspace = true }

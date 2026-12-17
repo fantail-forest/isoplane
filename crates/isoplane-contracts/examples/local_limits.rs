@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 fn main() {
-    let limits = isoplane_abi::config::Limits::default();
+    let limits = isoplane_contracts::config::Limits::default();
     println!("| Resource | Local default |\n| --- | --- |");
     println!(
         "| Soft memory per instance | {} MiB ({} bytes) |",

@@ -28,7 +28,7 @@ pub enum DnsError {
         /// Name requested by the caller.
         host: String,
         /// Portable classification supplied by the resolver implementation.
-        kind: isoplane_abi::native_io::DnsFailure,
+        kind: isoplane_contracts::guest::native_io::DnsFailure,
         /// Backend diagnostic retained without exposing its implementation through the resolver trait.
         message: String,
     },
@@ -36,8 +36,8 @@ pub enum DnsError {
 
 impl DnsError {
     /// Resolver failure classification, independent of destination policy and DNS backend.
-    pub fn kind(&self) -> isoplane_abi::native_io::DnsFailure {
-        use isoplane_abi::native_io::DnsFailure;
+    pub fn kind(&self) -> isoplane_contracts::guest::native_io::DnsFailure {
+        use isoplane_contracts::guest::native_io::DnsFailure;
         match self {
             Self::NoAddress => DnsFailure::NotFound,
             Self::Configuration(_) | Self::Hosts(_) => DnsFailure::Permanent,
@@ -46,10 +46,12 @@ impl DnsError {
     }
 }
 
-fn classify(error: &hickory_resolver::net::NetError) -> isoplane_abi::native_io::DnsFailure {
+fn classify(
+    error: &hickory_resolver::net::NetError,
+) -> isoplane_contracts::guest::native_io::DnsFailure {
     use hickory_resolver::net::{DnsError as SemanticError, NetError};
     use hickory_resolver::proto::op::ResponseCode;
-    use isoplane_abi::native_io::DnsFailure;
+    use isoplane_contracts::guest::native_io::DnsFailure;
     match error {
         NetError::Timeout => DnsFailure::Timeout,
         NetError::Dns(SemanticError::ResponseCode(ResponseCode::ServFail)) => DnsFailure::Temporary,
@@ -310,7 +312,7 @@ mod tests {
         let error = refused_lookup(hickory_resolver::proto::op::ResponseCode::NXDomain).await;
         assert_eq!(
             error.kind(),
-            isoplane_abi::native_io::DnsFailure::NotFound,
+            isoplane_contracts::guest::native_io::DnsFailure::NotFound,
             "NXDOMAIN must remain a missing name instead of a policy denial: {error}"
         );
     }
@@ -320,7 +322,7 @@ mod tests {
         let error = refused_lookup(hickory_resolver::proto::op::ResponseCode::ServFail).await;
         assert_eq!(
             error.kind(),
-            isoplane_abi::native_io::DnsFailure::Temporary,
+            isoplane_contracts::guest::native_io::DnsFailure::Temporary,
             "SERVFAIL must remain a temporary resolver failure: {error}"
         );
     }
@@ -343,7 +345,7 @@ mod tests {
             .expect_err("an unanswered DNS query must time out");
         assert_eq!(
             error.kind(),
-            isoplane_abi::native_io::DnsFailure::Timeout,
+            isoplane_contracts::guest::native_io::DnsFailure::Timeout,
             "resolver expiry must retain its timeout classification: {error}"
         );
     }

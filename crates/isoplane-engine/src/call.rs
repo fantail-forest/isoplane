@@ -1,6 +1,6 @@
 use wasmtime::error::Context as WtContext;
 
-use isoplane_abi::status::{PollStatus, TrapCode};
+use isoplane_contracts::guest::status::{PollStatus, TrapCode};
 
 use crate::budget::TrapKind;
 use crate::instance::{Entry, Live};
@@ -18,7 +18,7 @@ pub(crate) fn call_entry(live: &mut Live, entry: Entry<'_>) -> wasmtime::Result<
             Ok(f.call(&mut live.store, (ptr, len))? as u64)
         }
         Entry::Wake(dispatch, future, res) => {
-            let record = isoplane_abi::result::WakeRecord {
+            let record = isoplane_contracts::guest::result::WakeRecord {
                 dispatch,
                 result: res.clone(),
             };

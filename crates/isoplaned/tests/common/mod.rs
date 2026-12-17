@@ -8,7 +8,7 @@ use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::{Request, StatusCode};
 use hyper_util::rt::TokioIo;
-use isoplane_abi::config::AppManifest;
+use isoplane_contracts::config::AppManifest;
 use isoplane_host::egress::DestinationPolicy;
 use isoplaned::config::{AppConfig, NodeConfig};
 use isoplaned::node::Node;

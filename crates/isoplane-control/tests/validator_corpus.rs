@@ -1,4 +1,4 @@
-use isoplane_abi::config::ValidationLimits;
+use isoplane_contracts::config::ValidationLimits;
 use isoplane_control::validator::{self, ViolationCode as V};
 
 #[path = "common/validate.rs"]
@@ -27,7 +27,7 @@ fn a_clean_module_validates_and_reports_its_optional_exports() {
     let wasm = parse(&clean_wat());
     let report = validate::validate(
         &wasm,
-        isoplane_abi::config::GuestMemoryBytes::new(128 << 20).unwrap(),
+        isoplane_contracts::config::GuestMemoryBytes::new(128 << 20).unwrap(),
     )
     .expect("clean module must validate");
 
@@ -43,7 +43,7 @@ fn v1_undeclared_import() {
             r#"(import "isoplane" "resp_write"           (func $write (param i32 i32 i32) (result i64)))"#,
             r#"(import "isoplane" "resp_write_all"       (func $write (param i32 i32 i32) (result i64)))"#,
         ),
-        isoplane_abi::config::GuestMemoryBytes::new(128 << 20).unwrap(),
+        isoplane_contracts::config::GuestMemoryBytes::new(128 << 20).unwrap(),
         V::V1UndeclaredImport,
     );
     assert_violates(
@@ -52,7 +52,7 @@ fn v1_undeclared_import() {
             r#"(import "isoplane" "log_emit"         (func $log   (param i32 i32 i32)))"#,
             r#"(import "wasi_snapshot_preview1" "fd_write" (func $log (param i32 i32 i32)))"#,
         ),
-        isoplane_abi::config::GuestMemoryBytes::new(128 << 20).unwrap(),
+        isoplane_contracts::config::GuestMemoryBytes::new(128 << 20).unwrap(),
         V::V1UndeclaredImport,
     );
     // There is no dynamic-linking escape hatch: an env/GOT-style import is
@@ -66,7 +66,7 @@ fn v1_undeclared_import() {
                 r#"(import "env" "__indirect_function_table" (table 1 funcref))
   (import "isoplane" "log_emit"         (func $log   (param i32 i32 i32)))"#,
             ),
-        isoplane_abi::config::GuestMemoryBytes::new(128 << 20).unwrap(),
+        isoplane_contracts::config::GuestMemoryBytes::new(128 << 20).unwrap(),
         V::V1UndeclaredImport,
     );
 }
@@ -79,7 +79,7 @@ fn v1_right_name_wrong_signature() {
             r#"(import "isoplane" "resp_write"           (func $write (param i32 i32 i32) (result i64)))"#,
             r#"(import "isoplane" "resp_write"           (func $write (param i32) (result i64)))"#,
         ),
-        isoplane_abi::config::GuestMemoryBytes::new(128 << 20).unwrap(),
+        isoplane_contracts::config::GuestMemoryBytes::new(128 << 20).unwrap(),
         V::V1SignatureMismatch,
     );
     assert_violates(
@@ -90,7 +90,7 @@ fn v1_right_name_wrong_signature() {
                 r#"(import "isoplane" "resp_write"           (func $write (param i32 i32 i32) (result i32)))"#,
             )
             .replace("(drop (call $write (i32.const 0) (i32.const 0) (i32.const 0)))", ""),
-        isoplane_abi::config::GuestMemoryBytes::new(128 << 20).unwrap(),
+        isoplane_contracts::config::GuestMemoryBytes::new(128 << 20).unwrap(),
         V::V1SignatureMismatch,
     );
     // Imported memories and globals are not admitted guest capabilities.
@@ -102,7 +102,7 @@ fn v1_right_name_wrong_signature() {
                 r#"(import "isoplane" "clock_now_coarse" (global $now i64))"#,
             )
             .replace("(drop (call $now))", ""),
-        isoplane_abi::config::GuestMemoryBytes::new(128 << 20).unwrap(),
+        isoplane_contracts::config::GuestMemoryBytes::new(128 << 20).unwrap(),
         V::V1SignatureMismatch,
     );
 }
@@ -116,7 +116,7 @@ fn v1_missing_exports() {
     println!("fixture `missing-handle-and-wake`:");
     let got = codes(
         &parse(wat),
-        isoplane_abi::config::GuestMemoryBytes::new(128 << 20).unwrap(),
+        isoplane_contracts::config::GuestMemoryBytes::new(128 << 20).unwrap(),
     );
     assert_eq!(
         got.iter().filter(|c| **c == V::V1MissingExport).count(),
@@ -134,7 +134,7 @@ fn v1_missing_exports() {
                 r#"(func (export "memory") (param i32) (result i32) (i32.const 0))
   (func (export "isoplane_alloc")"#,
             ),
-        isoplane_abi::config::GuestMemoryBytes::new(128 << 20).unwrap(),
+        isoplane_contracts::config::GuestMemoryBytes::new(128 << 20).unwrap(),
         V::V1MissingExport,
     );
 }
@@ -151,7 +151,7 @@ fn v1_hidden_mutable_global() {
   (func $count (global.set $served (i64.add (global.get $served) (i64.const 1))))
   (func $use",
         ),
-        isoplane_abi::config::GuestMemoryBytes::new(128 << 20).unwrap(),
+        isoplane_contracts::config::GuestMemoryBytes::new(128 << 20).unwrap(),
         V::V1MissingExport,
     );
 }
@@ -164,7 +164,7 @@ fn v1_export_with_the_wrong_signature() {
             r#"(func (export "isoplane_handle") (param i32 i32) (result i64) (i64.const 1))"#,
             r#"(func (export "isoplane_handle") (param i32 i32) (result i32) (i32.const 1))"#,
         ),
-        isoplane_abi::config::GuestMemoryBytes::new(128 << 20).unwrap(),
+        isoplane_contracts::config::GuestMemoryBytes::new(128 << 20).unwrap(),
         V::V1SignatureMismatch,
     );
     assert_violates(
@@ -173,7 +173,7 @@ fn v1_export_with_the_wrong_signature() {
             r#"(func (export "isoplane_wake") (param i64 i32 i32) (result i64) (i64.const 1))"#,
             r#"(func (export "isoplane_wake") (param i64) (result i64) (i64.const 1))"#,
         ),
-        isoplane_abi::config::GuestMemoryBytes::new(128 << 20).unwrap(),
+        isoplane_contracts::config::GuestMemoryBytes::new(128 << 20).unwrap(),
         V::V1SignatureMismatch,
     );
 }
@@ -188,7 +188,7 @@ fn v2_atomics_and_threads() {
        (i32.atomic.rmw.add (i32.const 0) (i32.const 1)))
   (func $use"#,
         ),
-        isoplane_abi::config::GuestMemoryBytes::new(128 << 20).unwrap(),
+        isoplane_contracts::config::GuestMemoryBytes::new(128 << 20).unwrap(),
         V::V2ForbiddenFeature,
     );
     assert_violates(
@@ -199,7 +199,7 @@ fn v2_atomics_and_threads() {
        (memory.atomic.wait32 (i32.const 0) (i32.const 0) (i64.const -1)))
   (func $use"#,
         ),
-        isoplane_abi::config::GuestMemoryBytes::new(128 << 20).unwrap(),
+        isoplane_contracts::config::GuestMemoryBytes::new(128 << 20).unwrap(),
         V::V2ForbiddenFeature,
     );
     assert_violates(
@@ -210,7 +210,7 @@ fn v2_atomics_and_threads() {
        (memory.atomic.notify (i32.const 0) (i32.const 1)))
   (func $use"#,
         ),
-        isoplane_abi::config::GuestMemoryBytes::new(128 << 20).unwrap(),
+        isoplane_contracts::config::GuestMemoryBytes::new(128 << 20).unwrap(),
         V::V2ForbiddenFeature,
     );
 }
@@ -227,7 +227,7 @@ fn v2_relaxed_simd_and_exceptions() {
                            (v128.const i32x4 0 0 0 0)))
   (func $use"#,
         ),
-        isoplane_abi::config::GuestMemoryBytes::new(128 << 20).unwrap(),
+        isoplane_contracts::config::GuestMemoryBytes::new(128 << 20).unwrap(),
         V::V2ForbiddenFeature,
     );
     assert_violates(
@@ -238,7 +238,7 @@ fn v2_relaxed_simd_and_exceptions() {
   (func $throws (block $handler (try_table (catch_all $handler) (throw $e))))
   (func $use"#,
         ),
-        isoplane_abi::config::GuestMemoryBytes::new(128 << 20).unwrap(),
+        isoplane_contracts::config::GuestMemoryBytes::new(128 << 20).unwrap(),
         V::V2ForbiddenFeature,
     );
     // Deterministic SIMD is *permitted* — V2 is a scalpel, not a ban on SIMD.
@@ -251,7 +251,7 @@ fn v2_relaxed_simd_and_exceptions() {
     assert!(
         validate::validate(
             &parse(&ok),
-            isoplane_abi::config::GuestMemoryBytes::new(128 << 20).unwrap()
+            isoplane_contracts::config::GuestMemoryBytes::new(128 << 20).unwrap()
         )
         .is_ok(),
         "deterministic SIMD must still validate"
@@ -267,7 +267,7 @@ fn v2_tail_calls_and_stack_switching_are_off() {
             r#"(func $tc (result i64) (return_call $now))
   (func $use"#,
         ),
-        isoplane_abi::config::GuestMemoryBytes::new(128 << 20).unwrap(),
+        isoplane_contracts::config::GuestMemoryBytes::new(128 << 20).unwrap(),
         V::V2ForbiddenFeature,
     );
 }
@@ -280,7 +280,7 @@ fn v3_memory_shape() {
             r#"(memory (export "memory") 17 2048)"#,
             r#"(memory (export "memory") 17 2048) (memory 1 1)"#,
         ),
-        isoplane_abi::config::GuestMemoryBytes::new(128 << 20).unwrap(),
+        isoplane_contracts::config::GuestMemoryBytes::new(128 << 20).unwrap(),
         V::V3MemoryShape,
     );
     assert_violates(
@@ -289,7 +289,7 @@ fn v3_memory_shape() {
             r#"(memory (export "memory") 17 2048)"#,
             r#"(memory (export "memory") 17 2048 shared)"#,
         ),
-        isoplane_abi::config::GuestMemoryBytes::new(128 << 20).unwrap(),
+        isoplane_contracts::config::GuestMemoryBytes::new(128 << 20).unwrap(),
         V::V3MemoryShape,
     );
     assert_violates(
@@ -298,7 +298,7 @@ fn v3_memory_shape() {
             r#"(memory (export "memory") 17 2048)"#,
             r#"(import "isoplane" "memory" (memory 17 2048))"#,
         ),
-        isoplane_abi::config::GuestMemoryBytes::new(128 << 20).unwrap(),
+        isoplane_contracts::config::GuestMemoryBytes::new(128 << 20).unwrap(),
         V::V1UndeclaredImport,
     );
     // 2049 pages = 128 MiB + 64 KiB: one page over the 128 MiB ceiling.
@@ -308,7 +308,7 @@ fn v3_memory_shape() {
             r#"(memory (export "memory") 17 2048)"#,
             r#"(memory (export "memory") 17 2049)"#,
         ),
-        isoplane_abi::config::GuestMemoryBytes::new(128 << 20).unwrap(),
+        isoplane_contracts::config::GuestMemoryBytes::new(128 << 20).unwrap(),
         V::V3MemoryShape,
     );
     // The same module is admitted only when its declared maximum fits the configured ceiling.
@@ -318,13 +318,13 @@ fn v3_memory_shape() {
     );
     assert!(validate::validate(
         &parse(&at_larger_ceiling),
-        isoplane_abi::config::GuestMemoryBytes::new(512 << 20).unwrap()
+        isoplane_contracts::config::GuestMemoryBytes::new(512 << 20).unwrap()
     )
     .is_ok());
     assert_violates(
         "512 MiB module under a 128 MiB ceiling",
         &at_larger_ceiling,
-        isoplane_abi::config::GuestMemoryBytes::new(128 << 20).unwrap(),
+        isoplane_contracts::config::GuestMemoryBytes::new(128 << 20).unwrap(),
         V::V3MemoryShape,
     );
     // A minimum above the ceiling could never be instantiated at all.
@@ -334,7 +334,7 @@ fn v3_memory_shape() {
             r#"(memory (export "memory") 17 2048)"#,
             r#"(memory (export "memory") 4096 4096)"#,
         ),
-        isoplane_abi::config::GuestMemoryBytes::new(128 << 20).unwrap(),
+        isoplane_contracts::config::GuestMemoryBytes::new(128 << 20).unwrap(),
         V::V3MemoryShape,
     );
 }
@@ -355,7 +355,7 @@ fn v4_function_count_bomb() {
     );
     let got = codes(
         &parse(&wat),
-        isoplane_abi::config::GuestMemoryBytes::new(128 << 20).unwrap(),
+        isoplane_contracts::config::GuestMemoryBytes::new(128 << 20).unwrap(),
     );
     assert!(got.contains(&V::V4ResourceBomb), "got {got:?}");
 }
@@ -373,7 +373,7 @@ fn v4_locals_bomb() {
     println!("fixture `locals-bomb` ({n} locals):");
     let got = codes(
         &parse(&wat),
-        isoplane_abi::config::GuestMemoryBytes::new(128 << 20).unwrap(),
+        isoplane_contracts::config::GuestMemoryBytes::new(128 << 20).unwrap(),
     );
     assert!(got.contains(&V::V4ResourceBomb), "got {got:?}");
 }
@@ -386,7 +386,7 @@ fn v4_table_bomb() {
             REQUIRED_EXPORTS,
             &format!("{REQUIRED_EXPORTS}\n  (table 2000000 funcref)"),
         ),
-        isoplane_abi::config::GuestMemoryBytes::new(128 << 20).unwrap(),
+        isoplane_contracts::config::GuestMemoryBytes::new(128 << 20).unwrap(),
         V::V4ResourceBomb,
     );
 }
@@ -413,7 +413,7 @@ fn v4_huge_custom_section() {
     );
     let got = codes(
         &wasm,
-        isoplane_abi::config::GuestMemoryBytes::new(128 << 20).unwrap(),
+        isoplane_contracts::config::GuestMemoryBytes::new(128 << 20).unwrap(),
     );
     assert!(got.contains(&V::V4ResourceBomb), "got {got:?}");
 }
@@ -438,7 +438,7 @@ fn v1_component_upload_is_rejected() {
     println!("fixture `component`:");
     let got = codes(
         &component,
-        isoplane_abi::config::GuestMemoryBytes::new(128 << 20).unwrap(),
+        isoplane_contracts::config::GuestMemoryBytes::new(128 << 20).unwrap(),
     );
     assert_eq!(got, vec![V::V1UndeclaredImport], "got {got:?}");
 }
@@ -449,7 +449,7 @@ fn malformed_binary_is_rejected_as_malformed() {
     wasm.truncate(wasm.len() - 5);
     match validate::validate(
         &wasm,
-        isoplane_abi::config::GuestMemoryBytes::new(128 << 20).unwrap(),
+        isoplane_contracts::config::GuestMemoryBytes::new(128 << 20).unwrap(),
     ) {
         Ok(_) => panic!("corrupt module validated"),
         Err(vs) => {
@@ -502,7 +502,7 @@ fn debug_wasm(wat: &str) -> Vec<u8> {
         "(module",
         &format!(
             "(module (@custom \"{}\")",
-            isoplane_abi::LOCAL_DEBUG_SECTION
+            isoplane_contracts::guest::LOCAL_DEBUG_SECTION
         ),
         1,
     );
@@ -515,7 +515,7 @@ fn a_local_debug_artifact_is_rejected_by_normal_admission() {
     assert!(
         codes(
             &wasm,
-            isoplane_abi::config::GuestMemoryBytes::new(128 << 20).unwrap()
+            isoplane_contracts::config::GuestMemoryBytes::new(128 << 20).unwrap()
         )
         .contains(&V::LocalDebugArtifact),
         "normal deployment must refuse a local debugger artifact"
@@ -523,7 +523,7 @@ fn a_local_debug_artifact_is_rejected_by_normal_admission() {
     assert!(
         validator::validate_local_debug_with_limits(
             &wasm,
-            isoplane_abi::config::GuestMemoryBytes::new(128 << 20).unwrap(),
+            isoplane_contracts::config::GuestMemoryBytes::new(128 << 20).unwrap(),
             None,
             &Default::default()
         )
@@ -539,7 +539,7 @@ fn explicit_debug_validation_still_rejects_forbidden_imports() {
     ));
     let errors = validator::validate_local_debug_with_limits(
         &wasm,
-        isoplane_abi::config::GuestMemoryBytes::new(128 << 20).unwrap(),
+        isoplane_contracts::config::GuestMemoryBytes::new(128 << 20).unwrap(),
         None,
         &Default::default(),
     )
@@ -556,7 +556,7 @@ fn explicit_debug_validation_still_rejects_forbidden_imports() {
 fn explicit_debug_validation_requires_a_marked_artifact() {
     let errors = validator::validate_local_debug_with_limits(
         &parse(&clean_wat()),
-        isoplane_abi::config::GuestMemoryBytes::new(128 << 20).unwrap(),
+        isoplane_contracts::config::GuestMemoryBytes::new(128 << 20).unwrap(),
         None,
         &Default::default(),
     )
@@ -572,12 +572,12 @@ fn explicit_debug_validation_requires_a_marked_artifact() {
 #[test]
 fn a_memory_override_accepts_a_larger_bounded_module_without_relaxing_capabilities() {
     let budget =
-        isoplane_abi::config::GuestMemoryBytes::new(512 << 20).expect("valid memory budget");
+        isoplane_contracts::config::GuestMemoryBytes::new(512 << 20).expect("valid memory budget");
     let source = clean_wat().replace("17 2048", "17 8192");
     assert!(
         validate::validate(
             &parse(&source),
-            isoplane_abi::config::GuestMemoryBytes::new(128 << 20).unwrap()
+            isoplane_contracts::config::GuestMemoryBytes::new(128 << 20).unwrap()
         )
         .is_err(),
         "the standard default must continue to refuse a 512 MiB maximum"
@@ -585,7 +585,7 @@ fn a_memory_override_accepts_a_larger_bounded_module_without_relaxing_capabiliti
     assert!(
         validator::validate_with_limits(
             &parse(&source),
-            isoplane_abi::config::GuestMemoryBytes::new(128 << 20).unwrap(),
+            isoplane_contracts::config::GuestMemoryBytes::new(128 << 20).unwrap(),
             Some(budget),
             &Default::default()
         )
@@ -595,7 +595,7 @@ fn a_memory_override_accepts_a_larger_bounded_module_without_relaxing_capabiliti
     let hostile = source.replace("\"clock_now_coarse\"", "\"undeclared_clock\"");
     let failures = validator::validate_with_limits(
         &parse(&hostile),
-        isoplane_abi::config::GuestMemoryBytes::new(128 << 20).unwrap(),
+        isoplane_contracts::config::GuestMemoryBytes::new(128 << 20).unwrap(),
         Some(budget),
         &Default::default(),
     )
@@ -610,12 +610,13 @@ fn a_memory_override_accepts_a_larger_bounded_module_without_relaxing_capabiliti
 
 #[test]
 fn an_explicit_memory_budget_refuses_unbounded_or_larger_memory() {
-    let budget = isoplane_abi::config::GuestMemoryBytes::new(128 << 20).expect("valid budget");
+    let budget =
+        isoplane_contracts::config::GuestMemoryBytes::new(128 << 20).expect("valid budget");
     for memory in ["17", "17 2049", "2049 2049"] {
         let source = clean_wat().replace("17 2048", memory);
         let failures = validator::validate_with_limits(
             &parse(&source),
-            isoplane_abi::config::GuestMemoryBytes::new(128 << 20).unwrap(),
+            isoplane_contracts::config::GuestMemoryBytes::new(128 << 20).unwrap(),
             Some(budget),
             &Default::default(),
         )
@@ -631,13 +632,13 @@ fn an_explicit_memory_budget_refuses_unbounded_or_larger_memory() {
 
 #[test]
 fn local_debug_validation_applies_only_the_authorized_memory_override() {
-    let budget = isoplane_abi::config::GuestMemoryBytes::new(512 << 20).unwrap();
+    let budget = isoplane_contracts::config::GuestMemoryBytes::new(512 << 20).unwrap();
     let source = clean_wat().replace("17 2048", "17 8192");
     let wasm = debug_wasm(&source);
     assert!(
         validator::validate_local_debug_with_limits(
             &wasm,
-            isoplane_abi::config::GuestMemoryBytes::new(128 << 20).unwrap(),
+            isoplane_contracts::config::GuestMemoryBytes::new(128 << 20).unwrap(),
             None,
             &Default::default()
         )
@@ -647,7 +648,7 @@ fn local_debug_validation_applies_only_the_authorized_memory_override() {
     assert!(
         validator::validate_local_debug_with_limits(
             &wasm,
-            isoplane_abi::config::GuestMemoryBytes::new(128 << 20).unwrap(),
+            isoplane_contracts::config::GuestMemoryBytes::new(128 << 20).unwrap(),
             Some(budget),
             &Default::default()
         )
@@ -657,7 +658,7 @@ fn local_debug_validation_applies_only_the_authorized_memory_override() {
     let hostile = debug_wasm(&source.replace("clock_now_coarse", "undeclared_clock"));
     let errors = validator::validate_local_debug_with_limits(
         &hostile,
-        isoplane_abi::config::GuestMemoryBytes::new(128 << 20).unwrap(),
+        isoplane_contracts::config::GuestMemoryBytes::new(128 << 20).unwrap(),
         Some(budget),
         &Default::default(),
     )
@@ -680,7 +681,7 @@ fn optional_initialization_requires_the_canonical_poll_result_signature() {
         let wasm = parse(&format!("(module {REQUIRED_EXPORTS} {definition})"));
         let violations = validate::validate(
             &wasm,
-            isoplane_abi::config::GuestMemoryBytes::new(128 << 20).unwrap(),
+            isoplane_contracts::config::GuestMemoryBytes::new(128 << 20).unwrap(),
         )
         .expect_err("malformed optional initialization signatures must fail admission");
         assert_eq!(
@@ -701,7 +702,7 @@ fn optional_initialization_requires_the_canonical_poll_result_signature() {
     assert!(
         validate::validate(
             &wasm,
-            isoplane_abi::config::GuestMemoryBytes::new(128 << 20).unwrap()
+            isoplane_contracts::config::GuestMemoryBytes::new(128 << 20).unwrap()
         )
         .expect("canonical initializer")
         .has_initialize(),
@@ -711,14 +712,14 @@ fn optional_initialization_requires_the_canonical_poll_result_signature() {
 
 #[test]
 fn optional_exports_cannot_disguise_nonfunction_objects_as_guest_entrypoints() {
-    for name in isoplane_abi::exports::OPTIONAL {
+    for name in isoplane_contracts::guest::exports::OPTIONAL {
         let wasm = parse(&format!(
             r#"(module {REQUIRED_EXPORTS}
             (global (export "{name}") i32 (i32.const 0)))"#
         ));
         let violations = validate::validate(
             &wasm,
-            isoplane_abi::config::GuestMemoryBytes::new(128 << 20).unwrap(),
+            isoplane_contracts::config::GuestMemoryBytes::new(128 << 20).unwrap(),
         )
         .expect_err("an optional entrypoint must be a function when present");
         assert_eq!(

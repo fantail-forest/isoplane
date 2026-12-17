@@ -1,9 +1,9 @@
 mod common;
 
-use isoplane_abi::dispatch::HttpRequest;
+use isoplane_contracts::guest::invocation::HttpRequest;
 use isoplane_engine::{Completion, EngineConfig, IsoplaneEngine};
 use isoplane_host::cell::{DispatchResult, Target};
-use isoplane_host::{EngineActivator, ModuleId};
+use isoplane_host::{EngineActivator, Revision};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -39,7 +39,7 @@ fn dispatch(handle: &str, wake: &str) -> DispatchResult {
         })
         .expect("real engine"),
     );
-    let module = ModuleId::new("timer-side-channels", "v1");
+    let module = Revision::new("timer-side-channels", "v1");
     let activator = Arc::new(
         engine
             .load_template(&wasm)
@@ -128,7 +128,7 @@ fn arming(count: u32) -> DispatchResult {
 
 #[test]
 fn an_instance_holds_at_most_sixteen_timers() {
-    let limit = isoplane_abi::native_io::MAX_TIMERS as u32;
+    let limit = isoplane_contracts::guest::native_io::MAX_TIMERS as u32;
     let within = arming(limit);
     assert_eq!(
         (within.completion, within.status),
@@ -171,7 +171,7 @@ fn no_import_exposes_the_remaining_budget() {
             .map(|template| EngineActivator::new(
                 engine,
                 template,
-                ModuleId::new("budget-reader", "v1")
+                Revision::new("budget-reader", "v1")
             ))
             .is_err(),
         "a module importing budget_remaining_ns must be refused"

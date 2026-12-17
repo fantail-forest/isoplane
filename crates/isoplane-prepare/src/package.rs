@@ -1,4 +1,4 @@
-use isoplane_abi::filesystem::{APPLICATION_PACKAGE_ROOT, HOST_ROOT};
+use isoplane_contracts::guest::filesystem::{APPLICATION_PACKAGE_ROOT, HOST_ROOT};
 use isoplane_engine::{PlatformFile, PlatformFiles, PlatformFilesError};
 
 const MANIFEST: &str = "application.json";
@@ -75,7 +75,7 @@ pub struct PackageLimits {
 
 impl PackageLimits {
     /// The limits `manifest`'s application is held to.
-    pub fn of(manifest: &isoplane_abi::config::AppManifest) -> Self {
+    pub fn of(manifest: &isoplane_contracts::config::AppManifest) -> Self {
         Self {
             bytes: manifest.effective_limits().package_bytes,
             files: manifest.validation_limits.max_package_files,

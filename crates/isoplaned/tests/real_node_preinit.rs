@@ -58,11 +58,11 @@ impl Rig {
 async fn serve(node: Arc<Node>, dir: tempfile::TempDir) -> Rig {
     node.routes
         .insert(
-            isoplane_abi::host::RouteTarget {
+            isoplane_contracts::dispatch::RouteTarget {
                 app: "quotes".into(),
                 tenant: "acme".into(),
                 version: "v1".into(),
-                tier: isoplane_abi::host::CodeTier::Fast,
+                tier: isoplane_contracts::dispatch::CodeTier::Fast,
             },
             &["quotes.isoplane.dev".into()],
         )
@@ -130,7 +130,7 @@ async fn a_real_guests_deployment_settings_are_consumed_at_preinit_not_at_runtim
     let dir = private_files::directory().expect("a temporary directory");
     let cfg = config(dir.path());
     let wasm = std::fs::read(path).expect("the guest fixture is built");
-    let manifest: isoplane_abi::config::AppManifest =
+    let manifest: isoplane_contracts::config::AppManifest =
         toml::from_str("name = 'quotes'").expect("valid manifest");
     let settings =
         isoplane_host::bindings::RuntimeConfiguration::from_json(br#"{"REGION":"nz-akl"}"#)

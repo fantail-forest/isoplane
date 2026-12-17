@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
-use isoplane_abi::pal::{self, PalDef};
-use isoplane_abi::{config::ValidationLimits, imports};
+use isoplane_contracts::guest::pal::{self, PalDef};
+use isoplane_contracts::{config::ValidationLimits, guest::imports};
 use wasmparser::{Export, ExternalKind, Import, TypeRef};
 
 use super::report::{ValidationReport, Violation, ViolationCode};
@@ -265,8 +265,8 @@ pub(super) fn check_memory(
     require_maximum: bool,
     v: &mut Vec<Violation>,
 ) {
-    let ceiling_pages = ceiling_bytes / isoplane_abi::WASM_PAGE_SIZE as u64;
-    let pages_per_mib = (1 << 20) / isoplane_abi::WASM_PAGE_SIZE as u64;
+    let ceiling_pages = ceiling_bytes / isoplane_contracts::guest::WASM_PAGE_SIZE as u64;
+    let pages_per_mib = (1 << 20) / isoplane_contracts::guest::WASM_PAGE_SIZE as u64;
 
     if s.memories.len() != 1 {
         v.push(Violation::new(
@@ -396,7 +396,7 @@ mod tests {
 
     fn validate(
         wasm: &[u8],
-        memory_limit: isoplane_abi::config::GuestMemoryBytes,
+        memory_limit: isoplane_contracts::config::GuestMemoryBytes,
     ) -> Result<ValidationReport, Vec<Violation>> {
         validate_with_limits(wasm, memory_limit, None, &Default::default())
     }
@@ -414,17 +414,20 @@ mod tests {
     }
 
     fn missing_global_exports(wasm: &[u8]) -> Vec<(ViolationCode, Option<String>)> {
-        validate(wasm, isoplane_abi::config::GuestMemoryBytes::default())
-            .err()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|v| {
-                v.subject
-                    .as_deref()
-                    .is_some_and(|s| s.starts_with("global "))
-            })
-            .map(|v| (v.code, v.subject))
-            .collect()
+        validate(
+            wasm,
+            isoplane_contracts::config::GuestMemoryBytes::default(),
+        )
+        .err()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|v| {
+            v.subject
+                .as_deref()
+                .is_some_and(|s| s.starts_with("global "))
+        })
+        .map(|v| (v.code, v.subject))
+        .collect()
     }
 
     #[test]
@@ -437,8 +440,11 @@ mod tests {
         ] {
             let wasm = wat::parse_str(format!("(module {tables})"))
                 .expect("the oversized table fixture must assemble");
-            let violations = validate(&wasm, isoplane_abi::config::GuestMemoryBytes::default())
-                .expect_err("oversized table64 sizes must be rejected");
+            let violations = validate(
+                &wasm,
+                isoplane_contracts::config::GuestMemoryBytes::default(),
+            )
+            .expect_err("oversized table64 sizes must be rejected");
             assert_eq!(
                 violations
                     .iter()
@@ -465,7 +471,7 @@ mod tests {
             .expect("the oversized memory fixture must assemble");
         let violations = validate(
             &wasm,
-            isoplane_abi::config::GuestMemoryBytes::new(128 << 20).unwrap(),
+            isoplane_contracts::config::GuestMemoryBytes::new(128 << 20).unwrap(),
         )
         .expect_err("an oversized memory64 maximum must be rejected");
         assert_eq!(
@@ -491,8 +497,11 @@ mod tests {
     #[test]
     fn an_unexported_mutable_global_is_rejected_by_name() {
         let wasm = guest("(global $counter (mut i64) (i64.const 0))");
-        let violations = validate(&wasm, isoplane_abi::config::GuestMemoryBytes::default())
-            .expect_err("an unexported mutable global must be rejected");
+        let violations = validate(
+            &wasm,
+            isoplane_contracts::config::GuestMemoryBytes::default(),
+        )
+        .expect_err("an unexported mutable global must be rejected");
         assert_eq!(
             violations
                 .iter()
@@ -510,15 +519,21 @@ mod tests {
     #[test]
     fn an_exported_mutable_global_is_admitted() {
         let wasm = guest(r#"(global $counter (export "counter") (mut i64) (i64.const 0))"#);
-        validate(&wasm, isoplane_abi::config::GuestMemoryBytes::default())
-            .expect("an exported mutable global is restorable");
+        validate(
+            &wasm,
+            isoplane_contracts::config::GuestMemoryBytes::default(),
+        )
+        .expect("an exported mutable global is restorable");
     }
 
     #[test]
     fn an_unexported_immutable_global_is_admitted() {
         let wasm = guest("(global $limit i64 (i64.const 0))");
-        validate(&wasm, isoplane_abi::config::GuestMemoryBytes::default())
-            .expect("an immutable global holds no state");
+        validate(
+            &wasm,
+            isoplane_contracts::config::GuestMemoryBytes::default(),
+        )
+        .expect("an immutable global holds no state");
     }
 
     #[test]

@@ -8,7 +8,7 @@ mod mapped_storage;
 mod prepared_deploy;
 
 use common::{config, get, manifest, serve, start_with, Rig};
-use isoplane_abi::dispatch::ResponseHead;
+use isoplane_contracts::guest::invocation::ResponseHead;
 use isoplaned::node::Node;
 
 /// A guest that answers every dispatch with one canned response, its

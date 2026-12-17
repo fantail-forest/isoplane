@@ -107,7 +107,7 @@ in_mono_runtime! {
         for dispatch in 2..=3 {
             context.begin_dispatch(101, dispatch);
             let outcome = guest.start("/timer/observe");
-            let isoplane_abi::status::PollStatus::Done { response } = outcome.status else {
+            let isoplane_contracts::guest::status::PollStatus::Done { response } = outcome.status else {
                 panic!(
                     "the later dispatch must complete: {outcome:?}; logs: {:?}",
                     context.logs()
@@ -306,7 +306,7 @@ async fn socket_transfer(
 
 #[tokio::test(start_paused = true)]
 async fn dropping_a_native_timer_removes_its_host_work_without_entering_managed_code() {
-    use isoplane_abi::native_io::{DurationNanos, Request, Response};
+    use isoplane_contracts::guest::native_io::{DurationNanos, Request, Response};
     use isoplane_engine::HostBindings;
     let owner = InstanceId::alloc();
     let reactor = Reactor::with_network(
@@ -332,7 +332,7 @@ async fn dropping_a_native_timer_removes_its_host_work_without_entering_managed_
     bindings
         .native_io(Request::Drop {
             handle: timer,
-            kind: isoplane_abi::native_io::ResourceKind::Pollable,
+            kind: isoplane_contracts::guest::native_io::ResourceKind::Pollable,
         })
         .expect("the owner must dispose its timer without a slice");
     tokio::time::advance(Duration::from_secs(1)).await;
@@ -770,7 +770,7 @@ in_mono_runtime! {
     }
 }
 
-struct FailingDns(isoplane_abi::native_io::DnsFailure);
+struct FailingDns(isoplane_contracts::guest::native_io::DnsFailure);
 #[async_trait::async_trait]
 impl Resolver for FailingDns {
     async fn resolve(
@@ -852,7 +852,7 @@ in_mono_runtime! {
     async fn managed_dns_reports_a_missing_name_without_counting_a_denial(runtime: GuestRuntime) {
         managed_dns_error(
             runtime,
-            Box::new(FailingDns(isoplane_abi::native_io::DnsFailure::NotFound)),
+            Box::new(FailingDns(isoplane_contracts::guest::native_io::DnsFailure::NotFound)),
             b"HostNotFound",
             0,
         )
@@ -863,7 +863,7 @@ in_mono_runtime! {
     async fn managed_dns_reports_a_retryable_resolver_failure_without_counting_a_denial(runtime: GuestRuntime) {
         managed_dns_error(
             runtime,
-            Box::new(FailingDns(isoplane_abi::native_io::DnsFailure::Temporary)),
+            Box::new(FailingDns(isoplane_contracts::guest::native_io::DnsFailure::Temporary)),
             b"TryAgain",
             0,
         )
@@ -874,7 +874,7 @@ in_mono_runtime! {
     async fn managed_dns_reports_a_resolver_timeout_without_counting_a_denial(runtime: GuestRuntime) {
         managed_dns_error(
             runtime,
-            Box::new(FailingDns(isoplane_abi::native_io::DnsFailure::Timeout)),
+            Box::new(FailingDns(isoplane_contracts::guest::native_io::DnsFailure::Timeout)),
             b"TimedOut",
             0,
         )
@@ -885,7 +885,7 @@ in_mono_runtime! {
     async fn managed_dns_reports_a_permanent_resolver_failure_without_counting_a_denial(runtime: GuestRuntime) {
         managed_dns_error(
             runtime,
-            Box::new(FailingDns(isoplane_abi::native_io::DnsFailure::Permanent)),
+            Box::new(FailingDns(isoplane_contracts::guest::native_io::DnsFailure::Permanent)),
             b"NoRecovery",
             0,
         )
@@ -915,7 +915,7 @@ impl Resolver for MixedDns {
 
 #[tokio::test]
 async fn a_native_tcp_policy_refusal_counts_once_without_starting_owned_work() {
-    use isoplane_abi::native_io::{AddressFamily, Error, Request, Response};
+    use isoplane_contracts::guest::native_io::{AddressFamily, Error, Request, Response};
     use isoplane_engine::HostBindings;
     let owner = InstanceId::alloc();
     let reactor = Reactor::with_network(
@@ -992,7 +992,7 @@ impl isoplane_host::egress::ConnectionFactory for PendingConnections {
 
 #[tokio::test]
 async fn dropping_a_socket_cancels_its_pending_connection_provider_and_releases_quota() {
-    use isoplane_abi::native_io::{AddressFamily, Request, ResourceKind, Response};
+    use isoplane_contracts::guest::native_io::{AddressFamily, Request, ResourceKind, Response};
     use isoplane_engine::HostBindings;
     let started = Arc::new(tokio::sync::Notify::new());
     let cancelled = Arc::new(tokio::sync::Notify::new());
@@ -1076,7 +1076,7 @@ impl isoplane_host::egress::ConnectionFactory for HeldConnections {
 
 #[tokio::test]
 async fn connects_beyond_the_instances_pending_limit_wait_instead_of_failing() {
-    use isoplane_abi::native_io::{AddressFamily, Request, ResourceKind, Response};
+    use isoplane_contracts::guest::native_io::{AddressFamily, Request, ResourceKind, Response};
     use isoplane_engine::HostBindings;
     let pending_limit = isoplane_harness::production_connection_limits()
         .ceilings()
@@ -1172,12 +1172,12 @@ async fn connects_beyond_the_instances_pending_limit_wait_instead_of_failing() {
 /// One instance's native sockets, driven through the host binding as a guest drives them.
 struct NativeSockets {
     bindings: CellBindings,
-    network: isoplane_abi::native_io::ResourceHandle,
+    network: isoplane_contracts::guest::native_io::ResourceHandle,
 }
 
 impl NativeSockets {
     fn new(reactor: &Reactor) -> Self {
-        use isoplane_abi::native_io::{Request, Response};
+        use isoplane_contracts::guest::native_io::{Request, Response};
         use isoplane_engine::HostBindings;
         reactor.context.begin_slice(1, 1);
         let mut bindings = CellBindings::new(reactor.context.clone());
@@ -1192,10 +1192,13 @@ impl NativeSockets {
         &mut self,
         destination: std::net::SocketAddr,
     ) -> (
-        isoplane_abi::native_io::ResourceHandle,
-        Result<isoplane_abi::native_io::Response, isoplane_abi::native_io::Error>,
+        isoplane_contracts::guest::native_io::ResourceHandle,
+        Result<
+            isoplane_contracts::guest::native_io::Response,
+            isoplane_contracts::guest::native_io::Error,
+        >,
     ) {
-        use isoplane_abi::native_io::{AddressFamily, Error, Request, Response};
+        use isoplane_contracts::guest::native_io::{AddressFamily, Error, Request, Response};
         use isoplane_engine::HostBindings;
         let Ok(Response::Handle(socket)) = self
             .bindings
@@ -1225,19 +1228,19 @@ impl NativeSockets {
 
     fn drop_handle(
         &mut self,
-        handle: isoplane_abi::native_io::ResourceHandle,
-        kind: isoplane_abi::native_io::ResourceKind,
+        handle: isoplane_contracts::guest::native_io::ResourceHandle,
+        kind: isoplane_contracts::guest::native_io::ResourceKind,
     ) {
         use isoplane_engine::HostBindings;
         self.bindings
-            .native_io(isoplane_abi::native_io::Request::Drop { handle, kind })
+            .native_io(isoplane_contracts::guest::native_io::Request::Drop { handle, kind })
             .expect("an owned handle must be disposable");
     }
 }
 
 #[tokio::test]
 async fn an_instance_at_its_open_connection_limit_is_refused_and_another_instance_is_not() {
-    use isoplane_abi::native_io::{Error, ResourceKind, Response};
+    use isoplane_contracts::guest::native_io::{Error, ResourceKind, Response};
     let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
         .await
         .expect("the owned peer must bind");
@@ -1343,7 +1346,9 @@ impl isoplane_host::egress::ConnectionFactory for RefusedConnections {
 
 #[tokio::test]
 async fn a_failed_connection_retains_readable_and_configurable_socket_options() {
-    use isoplane_abi::native_io::{AddressFamily, Error, Request, ResourceKind, Response};
+    use isoplane_contracts::guest::native_io::{
+        AddressFamily, Error, Request, ResourceKind, Response,
+    };
     use isoplane_engine::HostBindings;
     let owner = InstanceId::alloc();
     let reactor = Reactor::with_network(

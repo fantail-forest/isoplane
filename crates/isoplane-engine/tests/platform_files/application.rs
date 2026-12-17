@@ -2,7 +2,7 @@ use super::{common, filesystem, published_files};
 
 use common::{activate, small_engine_config};
 use filesystem::{call, dispatch, ROOT};
-use isoplane_abi::filesystem::Operation;
+use isoplane_contracts::guest::filesystem::Operation;
 use isoplane_engine::prepared::PreparedIdentity;
 use isoplane_engine::{
     Completion, EngineConfig, Instance, InstanceOps, IsoplaneEngine, OccupancyBudget, PlatformFile,

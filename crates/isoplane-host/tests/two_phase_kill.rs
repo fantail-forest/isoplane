@@ -2,15 +2,15 @@ use isoplane_harness::logging::GuestLogs;
 use std::sync::Arc;
 use std::time::Duration;
 
-use isoplane_abi::config::{AppManifest, Bindings};
-use isoplane_abi::dispatch::HttpRequest;
+use isoplane_contracts::config::{AppManifest, Bindings};
+use isoplane_contracts::guest::invocation::HttpRequest;
 use isoplane_engine::{Completion, EngineConfig, IsoplaneEngine};
 
 use isoplane_harness::fakes::*;
 use isoplane_host::activator::EngineActivator;
 use isoplane_host::cell::{Cell, DispatchResult, Services, Target};
 use isoplane_host::egress::HostEgressPolicy;
-use isoplane_host::{ModuleId, Resolver};
+use isoplane_host::{Resolver, Revision};
 use isoplane_test_support::wait_for;
 
 /// Large enough that the grace window takes its 10% branch rather than the
@@ -53,7 +53,7 @@ fn manifest(name: &str) -> AppManifest {
     }
 }
 
-fn rig() -> (Arc<Cell>, ModuleId) {
+fn rig() -> (Arc<Cell>, Revision) {
     let engine = Arc::new(
         IsoplaneEngine::new(EngineConfig {
             max_instances: 64,
@@ -63,7 +63,7 @@ fn rig() -> (Arc<Cell>, ModuleId) {
         })
         .expect("engine"),
     );
-    let module = ModuleId::new("misbehaver", "v1");
+    let module = Revision::new("misbehaver", "v1");
     let act = engine
         .load_template(&misbehaver_wasm())
         .map(|template| EngineActivator::new(engine, template, module.clone()))
@@ -71,7 +71,7 @@ fn rig() -> (Arc<Cell>, ModuleId) {
     cell_with(Arc::new(act))
 }
 
-fn cell_with(act: Arc<dyn isoplane_host::Activator>) -> (Arc<Cell>, ModuleId) {
+fn cell_with(act: Arc<dyn isoplane_host::Activator>) -> (Arc<Cell>, Revision) {
     isoplane_harness::logging::LogCapture::global();
     let module = act.module().clone();
     let cell = Cell::new(
@@ -90,7 +90,7 @@ fn evicted(cell: &Cell, instance: isoplane_host::InstanceId) -> bool {
     wait_for(|| cell.slot(instance).is_none(), Duration::from_secs(10))
 }
 
-fn get(cell: &Cell, module: &ModuleId, path: &str) -> DispatchResult {
+fn get(cell: &Cell, module: &Revision, path: &str) -> DispatchResult {
     let mut rec = cell.http_record(
         module,
         HttpRequest {
@@ -152,7 +152,7 @@ fn conformance_1_a_killed_instance_is_evicted_and_never_called_again() {
 #[test]
 fn a_budget_exit_is_measured_and_its_instance_serves_the_next_dispatch_warm() {
     let (cell, module) = cell_with(Arc::new(FakeActivator::named(
-        ModuleId::new("misbehaver", "v1"),
+        Revision::new("misbehaver", "v1"),
         FakeBehaviour::program([Step::BudgetExit { overage_ns: 123 }]),
     )));
     let out = get(&cell, &module, "/cooperative");
@@ -243,7 +243,7 @@ fn the_hang_breaker_counts_only_budget_kills() {
         (Step::HardKill, 0, 3, 3),
     ] {
         let (cell, module) = cell_with(Arc::new(FakeActivator::named(
-            ModuleId::new("misbehaver", "v1"),
+            Revision::new("misbehaver", "v1"),
             FakeBehaviour::program(vec![step; 6]),
         )));
         let completions: Vec<_> = (0..6)

@@ -1,0 +1,19 @@
+#![forbid(unsafe_code)]
+
+//! Shared guest encodings and the contracts between host components.
+//! Only guest encodings and resource policy are linked into WebAssembly.
+
+/// Deployment declarations and resource limits shared by the toolchain and host.
+pub mod config;
+/// Canonical guest protocol used by the linker, validator and SDK generators.
+pub mod guest;
+
+#[cfg(feature = "host")]
+/// Work submission and refusal.
+pub mod dispatch;
+#[cfg(feature = "host")]
+/// Stable application revision and runtime instance identities.
+pub mod identity;
+#[cfg(feature = "host")]
+/// Lazy upload and response streams. Transports stay with ingress.
+pub mod streams;

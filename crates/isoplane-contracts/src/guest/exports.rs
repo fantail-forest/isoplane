@@ -19,11 +19,11 @@ pub const MEMORY: &str = "memory";
 pub const REQUIRED: &[&str] = &[ALLOC, HANDLE, WAKE, MEMORY];
 pub const OPTIONAL: &[&str] = &[GC_HINT, INITIALIZE, INITIALIZE_RUNTIME, FS_ALLOC, FS_FREE];
 
-use crate::imports::{Sig, Ty::I32, Ty::I64};
+use crate::guest::imports::{Sig, Ty::I32, Ty::I64};
 
 /// `(ptr, len)` pairs address a postcard-encoded `DispatchRecord` or
 /// `ResultRecord` in guest memory; `isoplane_handle` and `isoplane_wake` return a
-/// packed [`crate::status::PollStatus`].
+/// packed [`crate::guest::status::PollStatus`].
 pub const SIG_ALLOC: Sig = Sig {
     params: &[I32, I32],
     results: &[I32],

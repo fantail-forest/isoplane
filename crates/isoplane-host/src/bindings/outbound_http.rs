@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use isoplane_abi::calls::FetchRequest;
-use isoplane_abi::result::{FutureError, ResultRecord};
+use isoplane_contracts::guest::calls::FetchRequest;
+use isoplane_contracts::guest::result::{FutureError, ResultRecord};
 
 use super::runtime::CellRuntime;
 use super::{from_typed, CellBindings};

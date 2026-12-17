@@ -1,4 +1,4 @@
-use crate::imports::{Sig, Ty};
+use crate::guest::imports::{Sig, Ty};
 
 /// The directory the host reserves for files it serves on an application's
 /// behalf. None of the application's own content is served beneath it.
@@ -97,14 +97,15 @@ pub const MAX_ARGUMENTS: usize = {
 /// declarations of `isoplane_imports.h` and `isoplane_exports.h` before them.
 pub fn native_wrappers() -> String {
     use std::fmt::Write;
-    let mut output = String::from("/* Generated from isoplane_abi::filesystem::IMPORTS. */\n");
+    let mut output =
+        String::from("/* Generated from isoplane_contracts::guest::filesystem::IMPORTS. */\n");
     output.push_str(&format!(
         "int32_t {}(int32_t size) {{ return (int32_t)(uintptr_t)malloc((uint32_t)size); }}\n",
-        crate::exports::FS_ALLOC
+        crate::guest::exports::FS_ALLOC
     ));
     output.push_str(&format!(
         "void {}(int32_t pointer) {{ free((void *)(uintptr_t)(uint32_t)pointer); }}\n",
-        crate::exports::FS_FREE
+        crate::guest::exports::FS_FREE
     ));
     for definition in IMPORTS {
         let signature = definition.sig;

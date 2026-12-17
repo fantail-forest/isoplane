@@ -5,12 +5,12 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use parking_lot::Mutex;
 
-use isoplane_abi::calls::*;
-use isoplane_abi::dispatch::DispatchRecord;
-use isoplane_abi::host::PinnedTarget;
-use isoplane_abi::result::*;
-use isoplane_abi::status::{PollStatus, TrapCode};
-use isoplane_abi::PAGE_SIZE;
+use isoplane_contracts::dispatch::PinnedTarget;
+use isoplane_contracts::guest::calls::*;
+use isoplane_contracts::guest::invocation::DispatchRecord;
+use isoplane_contracts::guest::result::*;
+use isoplane_contracts::guest::status::{PollStatus, TrapCode};
+use isoplane_contracts::guest::PAGE_SIZE;
 use isoplane_engine::budget::{TrapInfo, TrapKind};
 use isoplane_engine::{
     Completion, DispatchOutcome, HostBindings, ImportCall, InstanceImage, InstanceOps,
@@ -19,7 +19,7 @@ use isoplane_engine::{
 
 use isoplane_host::meters::OccupancyInterval;
 use isoplane_host::pool::Activator;
-use isoplane_host::ModuleId;
+use isoplane_host::Revision;
 
 /// A small cell configuration for tests: few threads and a short sweep.
 pub fn cell_config(name: &str) -> isoplane_host::cell::CellConfig {
@@ -35,12 +35,12 @@ pub fn cell_config(name: &str) -> isoplane_host::cell::CellConfig {
 /// An instance context with no cell behind it, for tests of the slot machinery.
 pub fn instance_ctx(
     instance: isoplane_host::InstanceId,
-    limits: isoplane_abi::config::Limits,
+    limits: isoplane_contracts::config::Limits,
 ) -> isoplane_host::bindings::InstanceCtx {
     isoplane_host::bindings::InstanceCtx::new(
         instance,
         isoplane_host::bindings::Tenancy {
-            module: ModuleId::new("test", "v1"),
+            module: Revision::new("test", "v1"),
             tenant: "t".into(),
             limits,
             allowlist: None,
@@ -219,7 +219,7 @@ impl FakeInstance {
 
         let status = match step {
             Step::Done { status, body } => {
-                let head = isoplane_abi::dispatch::ResponseHead {
+                let head = isoplane_contracts::guest::invocation::ResponseHead {
                     status,
                     headers: vec![],
                     body: if self.behaviour.lazy_init_probe {
@@ -315,7 +315,7 @@ impl FakeInstance {
                 }
                 let h = self.respond(
                     dispatch,
-                    isoplane_abi::dispatch::ResponseHead {
+                    isoplane_contracts::guest::invocation::ResponseHead {
                         status: 200,
                         headers: vec![],
                         body: b"responded".to_vec(),
@@ -330,7 +330,7 @@ impl FakeInstance {
                     .unwrap_or_default();
                 let h = self.respond(
                     dispatch,
-                    isoplane_abi::dispatch::ResponseHead {
+                    isoplane_contracts::guest::invocation::ResponseHead {
                         status: 200,
                         headers: vec![],
                         body,
@@ -354,7 +354,7 @@ impl FakeInstance {
                 }
                 let response = self.respond(
                     dispatch,
-                    isoplane_abi::dispatch::ResponseHead {
+                    isoplane_contracts::guest::invocation::ResponseHead {
                         status: 200,
                         headers: vec![],
                         body: vec![],
@@ -441,7 +441,11 @@ impl FakeInstance {
     }
 
     /// `resp_new` then `resp_finish` through the vtable, returning the handle.
-    fn respond(&mut self, dispatch: u64, head: isoplane_abi::dispatch::ResponseHead) -> u32 {
+    fn respond(
+        &mut self,
+        dispatch: u64,
+        head: isoplane_contracts::guest::invocation::ResponseHead,
+    ) -> u32 {
         let payload = enc(&head);
         let h = self.bindings.call_sync(ImportCall {
             import: "resp_new",
@@ -529,7 +533,7 @@ impl InstanceOps for FakeInstance {
     fn capture_mutable_state(&mut self) -> anyhow::Result<InstanceImage> {
         Ok(InstanceImage {
             globals: self.image.globals.clone(),
-            memory_pages: (self.memory.len() / isoplane_abi::WASM_PAGE_SIZE) as u32,
+            memory_pages: (self.memory.len() / isoplane_contracts::guest::WASM_PAGE_SIZE) as u32,
         })
     }
     fn restore_mutable_state(&mut self, img: &InstanceImage) -> anyhow::Result<()> {
@@ -541,7 +545,7 @@ impl InstanceOps for FakeInstance {
 /// A fake template whose memory image is a deterministic pattern, so a page
 /// diff means something.
 pub struct FakeActivator {
-    module: ModuleId,
+    module: Revision,
     template: Arc<Vec<u8>>,
     behaviour: FakeBehaviour,
     pub activations: AtomicU64,
@@ -560,9 +564,9 @@ pub struct Wake {
 
 impl FakeActivator {
     pub fn new(behaviour: FakeBehaviour) -> Self {
-        Self::named(ModuleId::new("fake", "v1"), behaviour)
+        Self::named(Revision::new("fake", "v1"), behaviour)
     }
-    pub fn named(module: ModuleId, behaviour: FakeBehaviour) -> Self {
+    pub fn named(module: Revision, behaviour: FakeBehaviour) -> Self {
         let bytes = if behaviour.memory_bytes == 0 {
             4 * PAGE_SIZE
         } else {
@@ -593,7 +597,7 @@ impl FakeActivator {
 }
 
 impl Activator for FakeActivator {
-    fn module(&self) -> &ModuleId {
+    fn module(&self) -> &Revision {
         &self.module
     }
     fn warm_page_cache(&self) -> anyhow::Result<()> {

@@ -39,14 +39,17 @@ fn every_module_build_sh_writes_draws_the_verdict_recorded_for_it() {
             continue;
         }
         let wasm = isoplane_fixtures::rust(name);
-        let std_v = verdict(&wasm, isoplane_abi::config::GuestMemoryBytes::default());
+        let std_v = verdict(
+            &wasm,
+            isoplane_contracts::config::GuestMemoryBytes::default(),
+        );
         let mut want_sorted: Vec<String> = want.iter().map(|(c, s)| format!("{c:?} {s}")).collect();
         want_sorted.sort();
         let mut got_sorted = std_v.clone();
         got_sorted.sort();
         if got_sorted != want_sorted {
             problems.push(format!(
-                "{name}.wasm on isoplane_abi::config::GuestMemoryBytes::default()\n     wanted: {}\n        got: {}",
+                "{name}.wasm on isoplane_contracts::config::GuestMemoryBytes::default()\n     wanted: {}\n        got: {}",
                 render(&want_sorted),
                 render(&got_sorted)
             ));
@@ -63,7 +66,7 @@ fn every_module_build_sh_writes_draws_the_verdict_recorded_for_it() {
 
 /// A module's violations as sortable `"<code> <subject>"` strings; an accepted
 /// module yields none.
-fn verdict(wasm: &[u8], memory: isoplane_abi::config::GuestMemoryBytes) -> Vec<String> {
+fn verdict(wasm: &[u8], memory: isoplane_contracts::config::GuestMemoryBytes) -> Vec<String> {
     validator::validate_with_limits(wasm, memory, None, &Default::default()).map_or_else(
         |vs| {
             vs.iter()
@@ -120,7 +123,7 @@ mod prepared {
         let wasm = isoplane_fixtures::rust("quotes-api");
         let report = validator::validate_with_limits(
             &wasm,
-            isoplane_abi::config::GuestMemoryBytes::default(),
+            isoplane_contracts::config::GuestMemoryBytes::default(),
             None,
             &Default::default(),
         )

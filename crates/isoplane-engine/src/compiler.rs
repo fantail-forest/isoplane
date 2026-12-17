@@ -50,7 +50,7 @@ fn workers(
 mod tests {
     use super::*;
 
-    const COMPILER_STACK_BYTES: usize = isoplane_abi::config::DEFAULT_COMPILER_STACK_BYTES;
+    const COMPILER_STACK_BYTES: usize = isoplane_contracts::config::DEFAULT_COMPILER_STACK_BYTES;
 
     #[test]
     fn different_stack_budgets_use_different_worker_pools() {

@@ -1,6 +1,6 @@
 use anyhow::{bail, ensure, Result};
-use isoplane_abi::filesystem::{Definition, Operation, IMPORTS, MAX_ARGUMENTS};
-use isoplane_abi::imports::MAX_OUT_BUFFER_BYTES;
+use isoplane_contracts::guest::filesystem::{Definition, Operation, IMPORTS, MAX_ARGUMENTS};
+use isoplane_contracts::guest::imports::MAX_OUT_BUFFER_BYTES;
 
 use super::platform_files::{LookupError, Node, NodeKind, PlatformFile, PlatformFiles};
 use crate::state::StoreState;
@@ -450,7 +450,7 @@ impl Memory for CallerMemory<'_, '_> {
     fn allocate(&mut self, size_bytes: u32) -> Result<u32> {
         if let Some(function) = self
             .0
-            .get_export(isoplane_abi::exports::FS_ALLOC)
+            .get_export(isoplane_contracts::guest::exports::FS_ALLOC)
             .and_then(wasmtime::Extern::into_func)
         {
             return Ok(function
@@ -469,7 +469,7 @@ impl Memory for CallerMemory<'_, '_> {
     fn free(&mut self, pointer: u32, size_bytes: u32) -> Result<()> {
         if let Some(function) = self
             .0
-            .get_export(isoplane_abi::exports::FS_FREE)
+            .get_export(isoplane_contracts::guest::exports::FS_FREE)
             .and_then(wasmtime::Extern::into_func)
         {
             function

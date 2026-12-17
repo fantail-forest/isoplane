@@ -366,7 +366,7 @@ in_mono_runtime! {
 
     #[tokio::test]
     async fn an_unresolvable_name_is_a_request_exception_over_the_dns_error(runtime: GuestRuntime) {
-        let reactor = reactor_for_dns(16, Box::new(FailingDns(isoplane_abi::native_io::DnsFailure::NotFound)));
+        let reactor = reactor_for_dns(16, Box::new(FailingDns(isoplane_contracts::guest::native_io::DnsFailure::NotFound)));
         reactor.context.begin_slice(CLOCK_2030_MS, 1);
         let mut guest = guest(&reactor, runtime);
         let text = guest.answer(&reactor, "/http/get/nowhere.test/80", 16).await;

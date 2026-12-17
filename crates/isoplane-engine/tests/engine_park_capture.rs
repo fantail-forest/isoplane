@@ -3,8 +3,8 @@ mod common;
 mod managed;
 
 use common::*;
-use isoplane_abi::result::ResultRecord;
-use isoplane_abi::status::PollStatus;
+use isoplane_contracts::guest::result::ResultRecord;
+use isoplane_contracts::guest::status::PollStatus;
 use isoplane_engine::{Completion, DispatchOutcome, Instance, InstanceOps, OccupancyBudget};
 
 fn read_u32(m: &[u8], off: usize) -> u32 {
@@ -15,8 +15,8 @@ fn read_u32(m: &[u8], off: usize) -> u32 {
 const PENDING: &str = "(i64.const 1)";
 
 /// A `DispatchRecord` with nothing interesting in it.
-fn http_dispatch(id: u64) -> isoplane_abi::dispatch::DispatchRecord {
-    use isoplane_abi::dispatch::*;
+fn http_dispatch(id: u64) -> isoplane_contracts::guest::invocation::DispatchRecord {
+    use isoplane_contracts::guest::invocation::*;
     DispatchRecord {
         dispatch_id: id,
         kind: DispatchKind::Http(HttpRequest {
@@ -184,7 +184,7 @@ fn aspnet_request_scopes_remain_isolated_after_restoring_guest_state() {
         .activate(template, Box::new(TestBindings::new(recorder.clone())))
         .expect("ASP.NET instance");
     let mut request = http_dispatch(1);
-    if let isoplane_abi::dispatch::DispatchKind::Http(http) = &mut request.kind {
+    if let isoplane_contracts::guest::invocation::DispatchKind::Http(http) = &mut request.kind {
         http.path = "/scope".into();
         http.url = "http://example.test/scope".into();
     }
@@ -247,7 +247,7 @@ fn aspnet_cancellation_after_restore_disposes_the_request_scope() {
         .expect("the cancellation guest must activate");
     let mut request = http_dispatch(1);
     request.cancel_future = 42;
-    if let isoplane_abi::dispatch::DispatchKind::Http(http) = &mut request.kind {
+    if let isoplane_contracts::guest::invocation::DispatchKind::Http(http) = &mut request.kind {
         http.path = "/cancel".into();
         http.url = "http://example.test/cancel".into();
     }
@@ -281,7 +281,7 @@ fn aspnet_cancellation_after_restore_disposes_the_request_scope() {
     let result = restored.wake(
         1,
         42,
-        &ResultRecord::Err(isoplane_abi::result::FutureError::Cancelled),
+        &ResultRecord::Err(isoplane_contracts::guest::result::FutureError::Cancelled),
         budget,
     );
     let result = acknowledge_response_writes(
@@ -306,7 +306,7 @@ fn aspnet_cancellation_after_restore_disposes_the_request_scope() {
         499,
         "the restored request must observe cancellation through RequestAborted"
     );
-    if let isoplane_abi::dispatch::DispatchKind::Http(http) = &mut request.kind {
+    if let isoplane_contracts::guest::invocation::DispatchKind::Http(http) = &mut request.kind {
         http.path = "/scope".into();
         http.url = "http://example.test/scope".into();
     }

@@ -147,7 +147,7 @@ fn a_pre_mapped_guest_still_enforces_its_activation_memory_limit() {
     let mapped = engine
         .map_activation(
             &template,
-            isoplane_abi::config::GuestMemoryBytes::new(4 << 20).expect("valid ceiling"),
+            isoplane_contracts::config::GuestMemoryBytes::new(4 << 20).expect("valid ceiling"),
         )
         .expect("map")
         .expect("mapped guest");
@@ -316,7 +316,7 @@ fn simultaneous_layer_instances_keep_private_writes_isolated() {
 #[cfg(target_os = "linux")]
 #[test]
 fn preparing_growth_preserves_the_guest_heap_and_captured_state() {
-    use isoplane_abi::config::GuestMemoryBytes;
+    use isoplane_contracts::config::GuestMemoryBytes;
     use std::os::unix::fs::FileExt;
 
     let engine = IsoplaneEngine::new(isoplane_engine::EngineConfig {

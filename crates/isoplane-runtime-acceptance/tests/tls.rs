@@ -133,8 +133,10 @@ async fn each_instance_starts_its_own_tls_session_cache() {
             },
             limits: Default::default(),
             native_handles: host.guest_resources.native_handles,
-            open_connections: isoplane_abi::config::Limits::default().instance_open_connections,
-            pending_futures: isoplane_abi::config::Limits::default().pending_futures_per_dispatch,
+            open_connections: isoplane_contracts::config::Limits::default()
+                .instance_open_connections,
+            pending_futures: isoplane_contracts::config::Limits::default()
+                .pending_futures_per_dispatch,
             buffered_bytes: host.buffered_future_bytes,
         });
         request.initialization.runtime_config =

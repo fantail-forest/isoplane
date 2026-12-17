@@ -1,5 +1,5 @@
 use super::*;
-use isoplane_abi::native_io::ByteCount;
+use isoplane_contracts::guest::native_io::ByteCount;
 use std::future::Future;
 
 pub(super) struct Input {
@@ -46,7 +46,9 @@ fn watch(
         .runtime()
         .ok_or(Error::Unsupported("stream operation without reactor"))?
         .clone();
-    let Some(future) = bindings.alloc(isoplane_abi::native_io::canonical::SOCKET_IMPORT) else {
+    let Some(future) =
+        bindings.alloc(isoplane_contracts::guest::native_io::canonical::SOCKET_IMPORT)
+    else {
         return Ok(None);
     };
     let completion = runtime.clone();
@@ -93,7 +95,7 @@ impl Input {
     ) -> Result<Response, Error> {
         let length = usize::try_from(length.0)
             .unwrap_or(usize::MAX)
-            .min(isoplane_abi::imports::MAX_OUT_BUFFER_BYTES);
+            .min(isoplane_contracts::guest::imports::MAX_OUT_BUFFER_BYTES);
         if length == 0 {
             return Ok(Response::Bytes(Vec::new()));
         }
@@ -252,8 +254,10 @@ mod tests {
             .expect("the instance must acquire its open permit")
             .established();
         let wake = Arc::new(Wake(tokio::sync::Notify::new()));
-        let mut context =
-            crate::fakes::instance_ctx(InstanceId(83), isoplane_abi::config::Limits::default());
+        let mut context = crate::fakes::instance_ctx(
+            InstanceId(83),
+            isoplane_contracts::config::Limits::default(),
+        );
         context.rt = Some(Arc::new(CellRuntime {
             services: Arc::new(Services {
                 egress: policy,

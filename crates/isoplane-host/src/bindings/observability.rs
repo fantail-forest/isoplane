@@ -11,7 +11,7 @@ impl CellBindings {
     pub(super) fn log_emit(&self, payload: &[u8], scalars: [u64; 3]) -> i64 {
         let Ok(level @ 0..=4) = u8::try_from(scalars[0]) else {
             self.ctx
-                .latch_trap(isoplane_abi::status::TrapCode::Protocol);
+                .latch_trap(isoplane_contracts::guest::status::TrapCode::Protocol);
             return 0;
         };
         let n = u32::try_from(payload.len()).unwrap_or(u32::MAX);
@@ -61,7 +61,7 @@ mod tests {
         Arc::new(InstanceCtx::new(
             crate::InstanceId::alloc(),
             Tenancy {
-                module: crate::ModuleId::new(events.app(), "v1"),
+                module: crate::Revision::new(events.app(), "v1"),
                 tenant: "t".into(),
                 limits: Default::default(),
                 allowlist: None,
@@ -137,7 +137,7 @@ mod tests {
             bindings.call_sync(call("log_emit", b"invalid severity", [level, 0, 0]));
             assert_eq!(
                 context.take_trap(),
-                Some(isoplane_abi::status::TrapCode::Protocol),
+                Some(isoplane_contracts::guest::status::TrapCode::Protocol),
                 "an invalid log severity cannot wrap into a supported level"
             );
             assert!(

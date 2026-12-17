@@ -16,4 +16,4 @@ foreign-module = []
 
 [dependencies]
 isoplane-guest = { workspace = true }
-isoplane-abi   = { workspace = true }
+isoplane-contracts   = { workspace = true }

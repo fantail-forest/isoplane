@@ -4,8 +4,8 @@ use common::*;
 use isoplane_engine::{Completion, InstanceOps, OccupancyBudget};
 
 /// A `DispatchRecord` with nothing interesting in it.
-fn http_dispatch(id: u64) -> isoplane_abi::dispatch::DispatchRecord {
-    use isoplane_abi::dispatch::*;
+fn http_dispatch(id: u64) -> isoplane_contracts::guest::invocation::DispatchRecord {
+    use isoplane_contracts::guest::invocation::*;
     DispatchRecord {
         dispatch_id: id,
         kind: DispatchKind::Http(HttpRequest {
@@ -51,13 +51,13 @@ fn a_module_with_wasi_imports_instantiates_through_the_pal_adapter() {
 
 mod native_readiness {
     use super::common::{guest, test_engine, DONE};
-    use isoplane_abi::dispatch::{DispatchKind, DispatchRecord, HttpRequest};
-    use isoplane_abi::native_io::{Request, ResourceHandle, Response};
+    use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord, HttpRequest};
+    use isoplane_contracts::guest::native_io::{Request, ResourceHandle, Response};
     use isoplane_engine::{Completion, HostBindings, ImportCall, InstanceOps, OccupancyBudget};
 
     #[derive(Default)]
     struct ReadyHost {
-        send: Option<Result<u64, isoplane_abi::native_io::Error>>,
+        send: Option<Result<u64, isoplane_contracts::guest::native_io::Error>>,
     }
     impl HostBindings for ReadyHost {
         fn begin_slice(&mut self) {}
@@ -74,16 +74,16 @@ mod native_readiness {
         fn native_io(
             &mut self,
             request: Request,
-        ) -> Result<Response, isoplane_abi::native_io::Error> {
+        ) -> Result<Response, isoplane_contracts::guest::native_io::Error> {
             if let Some(result) = &self.send {
                 assert!(
                     matches!(request, Request::TrySend { ref pollables, ref bytes }
                     if pollables == &[ResourceHandle(7)] && bytes == b"abc"),
                     "the send bridge must preserve pollables and payload"
                 );
-                return result
-                    .clone()
-                    .map(|count| Response::Capacity(isoplane_abi::native_io::ByteCount(count)));
+                return result.clone().map(|count| {
+                    Response::Capacity(isoplane_contracts::guest::native_io::ByteCount(count))
+                });
             }
             Ok(Response::Handle(ResourceHandle(1)))
         }
@@ -95,7 +95,7 @@ mod native_readiness {
     const ZEROED: u32 = 65536;
 
     fn operation(symbol: &str) -> u32 {
-        isoplane_abi::native_io::canonical::DEFINITIONS
+        isoplane_contracts::guest::native_io::canonical::DEFINITIONS
             .iter()
             .find(|definition| definition.symbol == symbol)
             .unwrap_or_else(|| panic!("the canonical contract defines {symbol}"))
@@ -150,12 +150,12 @@ mod native_readiness {
     }
 
     fn send_operation() -> u32 {
-        isoplane_abi::native_io::canonical::DEFINITIONS
+        isoplane_contracts::guest::native_io::canonical::DEFINITIONS
             .iter()
             .find(|definition| {
                 matches!(
                     definition.action,
-                    isoplane_abi::native_io::canonical::Action::TrySendWithErrorCode
+                    isoplane_contracts::guest::native_io::canonical::Action::TrySendWithErrorCode
                 )
             })
             .expect("the canonical contract defines the detailed send bridge")
@@ -163,7 +163,7 @@ mod native_readiness {
             .0
     }
 
-    fn send_bridge(answer: Result<u64, isoplane_abi::native_io::Error>) -> i64 {
+    fn send_bridge(answer: Result<u64, isoplane_contracts::guest::native_io::Error>) -> i64 {
         let engine = test_engine();
         let wasm = guest(2,
             r#"(import "isoplane" "socket_call" (func $socket (param i32 i32 i32) (result i64)))"#,
@@ -191,7 +191,7 @@ mod native_readiness {
 
     #[test]
     fn the_send_bridge_preserves_distinct_network_failures() {
-        use isoplane_abi::native_io::network_error::NetworkErrorCode;
+        use isoplane_contracts::guest::native_io::network_error::NetworkErrorCode;
         for (kind, code) in [
             (
                 std::io::ErrorKind::ConnectionReset,
@@ -206,10 +206,11 @@ mod native_readiness {
                 NetworkErrorCode::AccessDenied,
             ),
         ] {
-            let error = isoplane_abi::native_io::Error::from(std::io::Error::from(kind));
+            let error =
+                isoplane_contracts::guest::native_io::Error::from(std::io::Error::from(kind));
             let encoded = send_bridge(Err(error)) as u64;
             assert_eq!(
-                isoplane_abi::native_io::canonical::SEND_FAILED.checked_sub(encoded),
+                isoplane_contracts::guest::native_io::canonical::SEND_FAILED.checked_sub(encoded),
                 Some(code as u64),
                 "the send bridge must carry the actual network error for {kind:?}"
             );
@@ -219,7 +220,7 @@ mod native_readiness {
     #[test]
     fn the_send_bridge_distinguishes_pending_from_partial_success() {
         assert_eq!(
-            send_bridge(Err(isoplane_abi::native_io::Error::WouldBlock)),
+            send_bridge(Err(isoplane_contracts::guest::native_io::Error::WouldBlock)),
             -1,
             "a send the socket cannot take yet must return the pending sentinel"
         );
@@ -241,12 +242,12 @@ mod native_readiness {
 
     #[test]
     fn readiness_permission_cannot_create_a_network_resource() {
-        let operation = isoplane_abi::native_io::canonical::DEFINITIONS
+        let operation = isoplane_contracts::guest::native_io::canonical::DEFINITIONS
             .iter()
             .find(|definition| {
                 matches!(
                     definition.action,
-                    isoplane_abi::native_io::canonical::Action::Network
+                    isoplane_contracts::guest::native_io::canonical::Action::Network
                 )
             })
             .expect("the native contract must define network creation");
@@ -259,7 +260,7 @@ mod native_readiness {
 
     #[test]
     fn a_native_send_cannot_allocate_an_unbounded_pollable_list() {
-        let limit = isoplane_abi::imports::MAX_OUT_BUFFER_BYTES / 4;
+        let limit = isoplane_contracts::guest::imports::MAX_OUT_BUFFER_BYTES / 4;
         let send = |pollables: usize| {
             capability_packet(
                 "socket_call",
@@ -283,7 +284,7 @@ mod native_readiness {
 
     #[test]
     fn a_native_dns_name_cannot_exceed_the_host_buffer_budget() {
-        let limit = isoplane_abi::imports::MAX_OUT_BUFFER_BYTES;
+        let limit = isoplane_contracts::guest::imports::MAX_OUT_BUFFER_BYTES;
         let resolve = |length: usize| {
             capability_packet(
                 "socket_call",
@@ -396,7 +397,7 @@ mod native_readiness {
 
     #[test]
     fn a_native_poll_list_cannot_exceed_the_host_buffer_budget() {
-        let limit = isoplane_abi::imports::MAX_OUT_BUFFER_BYTES / 4;
+        let limit = isoplane_contracts::guest::imports::MAX_OUT_BUFFER_BYTES / 4;
         let poll = |pollables: usize| {
             packet(
                 operation("poll_poll"),

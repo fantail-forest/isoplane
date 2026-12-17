@@ -19,7 +19,7 @@ use std::sync::Arc;
 use tracing::Instrument;
 
 #[cfg(feature = "rust-guests")]
-use isoplane_abi::host::PinnedTarget;
+use isoplane_contracts::dispatch::PinnedTarget;
 
 /// What one application may reach through the node's egress policy.
 #[derive(Clone, Copy, Debug, Default)]
@@ -443,7 +443,7 @@ mod tests {
             self.0.fetch_add(1, Ordering::Relaxed);
             Err(DnsError::Lookup {
                 host: host.to_owned(),
-                kind: isoplane_abi::native_io::DnsFailure::Temporary,
+                kind: isoplane_contracts::guest::native_io::DnsFailure::Temporary,
                 message: "DNS server returned SERVFAIL".into(),
             })
         }
@@ -475,7 +475,7 @@ mod tests {
             .resolve_name("allowed.test", only(&["allowed.test".into()]))
             .await;
         assert!(
-            matches!(result, Err(EgressError::Dns(error)) if error.kind() == isoplane_abi::native_io::DnsFailure::Temporary),
+            matches!(result, Err(EgressError::Dns(error)) if error.kind() == isoplane_contracts::guest::native_io::DnsFailure::Temporary),
             "SERVFAIL for an allowed name must remain a retryable resolver failure"
         );
         assert_eq!(
@@ -881,7 +881,7 @@ mod tests {
     async fn application_connection_caps_are_bounded_by_the_host_and_include_pending_attempts() {
         for (application_limit, effective_limit) in [(1, 1), (3, 2)] {
             let policy = limited(2, 2);
-            let limits = isoplane_abi::config::Limits {
+            let limits = isoplane_contracts::config::Limits {
                 instance_open_connections: application_limit,
                 ..Default::default()
             };

@@ -13,13 +13,13 @@ tasks:
     desc: Generate the C headers and the C# types the SDK takes from the host interface
     deps: [':initialize']
     cmds:
-      - '{{.DEVELOPMENT_COMMAND}}cargo run --quiet --locked -p isoplane-abi --example clock_header'
-      - '{{.DEVELOPMENT_COMMAND}}cargo run --quiet --locked -p isoplane-abi --example csharp_contract'
-      - '{{.DEVELOPMENT_COMMAND}}cargo run --quiet --locked -p isoplane-abi --example exports_header'
-      - '{{.DEVELOPMENT_COMMAND}}cargo run --quiet --locked -p isoplane-abi --example filesystem_header'
-      - '{{.DEVELOPMENT_COMMAND}}cargo run --quiet --locked -p isoplane-abi --example imports_header'
-      - '{{.DEVELOPMENT_COMMAND}}cargo run --quiet --locked -p isoplane-abi --example local_debug_header'
-      - '{{.DEVELOPMENT_COMMAND}}cargo run --quiet --locked -p isoplane-abi --example native_io_header'
+      - '{{.DEVELOPMENT_COMMAND}}cargo run --quiet --locked -p isoplane-contracts --example clock_header'
+      - '{{.DEVELOPMENT_COMMAND}}cargo run --quiet --locked -p isoplane-contracts --example csharp_contract'
+      - '{{.DEVELOPMENT_COMMAND}}cargo run --quiet --locked -p isoplane-contracts --example exports_header'
+      - '{{.DEVELOPMENT_COMMAND}}cargo run --quiet --locked -p isoplane-contracts --example filesystem_header'
+      - '{{.DEVELOPMENT_COMMAND}}cargo run --quiet --locked -p isoplane-contracts --example imports_header'
+      - '{{.DEVELOPMENT_COMMAND}}cargo run --quiet --locked -p isoplane-contracts --example local_debug_header'
+      - '{{.DEVELOPMENT_COMMAND}}cargo run --quiet --locked -p isoplane-contracts --example native_io_header'
 
   native-bindings:
     desc: Generate the C# declarations of the native library's C interface

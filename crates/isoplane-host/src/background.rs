@@ -195,7 +195,7 @@ impl Background {
         self.credit.lock().consumed_ns
     }
 
-    pub(crate) fn report(&self, tenant: &str, module: &crate::ModuleId, retained_connections: u64) {
+    pub(crate) fn report(&self, tenant: &str, module: &crate::Revision, retained_connections: u64) {
         let credit = self.credit.lock();
         tracing::info!(event = "background_accounting", tenant, app = %module.app,
             version = %module.version, instance = self.instance.0, retained_connections,

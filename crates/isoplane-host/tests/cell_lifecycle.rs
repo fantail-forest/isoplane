@@ -1,11 +1,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use isoplane_abi::dispatch::{DispatchRecord, HttpRequest};
+use isoplane_contracts::guest::invocation::{DispatchRecord, HttpRequest};
 
 use isoplane_harness::fakes::*;
 use isoplane_host::cell::{Cell, CellConfig, Target};
-use isoplane_host::{Activator, ModuleId};
+use isoplane_host::{Activator, Revision};
 
 mod common;
 use common::manifest;
@@ -19,7 +19,7 @@ fn rig(cfg: CellConfig) -> Rig {
     Rig { cell }
 }
 
-fn http(cell: &Cell, module: &ModuleId, path: &str) -> DispatchRecord {
+fn http(cell: &Cell, module: &Revision, path: &str) -> DispatchRecord {
     cell.http_record(
         module,
         HttpRequest {
@@ -58,7 +58,7 @@ async fn dropping_a_cell_from_an_async_task_cancels_its_reactor_tasks() {
 fn a_reused_instance_keeps_its_residue() {
     let r = rig(isoplane_harness::fakes::cell_config("residue"));
     let act = Arc::new(FakeActivator::named(
-        ModuleId::new("reuse-app", "v1"),
+        Revision::new("reuse-app", "v1"),
         FakeBehaviour::done().with_lazy_init_probe(),
     ));
     let module = act.module().clone();
@@ -103,7 +103,7 @@ fn clones_of_one_template_never_share_entropy() {
         ..isoplane_harness::fakes::cell_config("entropy")
     });
     let act = Arc::new(FakeActivator::named(
-        ModuleId::new("rng", "v1"),
+        Revision::new("rng", "v1"),
         FakeBehaviour::program(vec![Step::Entropy { bytes: 32 }; 50]),
     ));
     let module = act.module().clone();

@@ -67,9 +67,9 @@ pub fn activate(engine: &IsoplaneEngine, template: &Template) -> Instance {
 
 /// Runs one background dispatch in `instance` and returns how it completed.
 pub fn dispatch(instance: &mut Instance) -> Completion {
-    let record = isoplane_abi::dispatch::DispatchRecord {
+    let record = isoplane_contracts::guest::invocation::DispatchRecord {
         dispatch_id: 1,
-        kind: isoplane_abi::dispatch::DispatchKind::Background,
+        kind: isoplane_contracts::guest::invocation::DispatchKind::Background,
         cancel_future: 0,
         occupancy_budget_ms: 1000,
         pending_futures_limit: 64,
@@ -112,7 +112,7 @@ pub fn request(wasm: &[u8], engine: EngineConfig, initialization: Initialization
         runtime: RuntimeProfile::SharedRuntime {
             sdk_version: "test".into(),
         },
-        memory_limit: isoplane_abi::config::GuestMemoryBytes::default(),
+        memory_limit: isoplane_contracts::config::GuestMemoryBytes::default(),
         guest_memory_bytes: None,
         validation_limits: Default::default(),
         initialization,

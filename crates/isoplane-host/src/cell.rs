@@ -5,9 +5,9 @@ use std::time::{Duration, Instant};
 
 use parking_lot::{Mutex, RwLock};
 
-use isoplane_abi::config::AppManifest;
-use isoplane_abi::dispatch::{DispatchKind, DispatchRecord};
-use isoplane_abi::status::{PollStatus, TrapCode};
+use isoplane_contracts::config::AppManifest;
+use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord};
+use isoplane_contracts::guest::status::{PollStatus, TrapCode};
 use isoplane_engine::{Completion, DispatchOutcome, OccupancyBudget};
 
 #[cfg(feature = "rust-guests")]
@@ -46,7 +46,7 @@ pub use dispatch_api::{DispatchResult, Target};
 
 use dispatch_api::{answer, ends_the_instance};
 
-use crate::{InstanceId, ModuleId};
+use crate::{InstanceId, Revision};
 use completion::{DispatchCompletion, TerminalReason};
 use pool::IN_FLIGHT;
 use queue::{Delivery, DispatchJob, Job, WakeItem, WorkQueue};
@@ -106,7 +106,7 @@ impl Default for CellConfig {
             queue_depth_per_worker: 64,
             max_idle_per_module: 64,
             buffered_future_bytes: 256 * 1024,
-            response_queue_bytes: isoplane_abi::host::DEFAULT_RESPONSE_QUEUE_BYTES,
+            response_queue_bytes: isoplane_contracts::streams::DEFAULT_RESPONSE_QUEUE_BYTES,
             slice_wall_ms_cap: 30_000,
             cancellation_grace_ms: 5_000,
             guest_resources: Default::default(),
@@ -173,7 +173,7 @@ pub struct Cell {
     runtime: Option<tokio::runtime::Runtime>,
     queue: Arc<WorkQueue>,
     index: Arc<Mutex<HashMap<InstanceId, Weak<Slot>>>>,
-    modules: RwLock<HashMap<ModuleId, Arc<ModuleEntry>>>,
+    modules: RwLock<HashMap<Revision, Arc<ModuleEntry>>>,
     activation_cache: Arc<crate::pool::ActivationCache>,
     applications: Mutex<HashMap<String, Weak<crate::admission::ApplicationInstances>>>,
     residents: Mutex<HashMap<InstanceId, Resident>>,
@@ -307,7 +307,7 @@ impl Cell {
     /// moment the guest returns but acquirable only once `finish_and_release`
     /// pools it, and the response leaves before that.
     #[cfg(any(test, feature = "test-util"))]
-    pub fn idle_instances(&self, module: &ModuleId) -> Option<usize> {
+    pub fn idle_instances(&self, module: &Revision) -> Option<usize> {
         self.modules.read().get(module).map(|e| e.pool.idle())
     }
 

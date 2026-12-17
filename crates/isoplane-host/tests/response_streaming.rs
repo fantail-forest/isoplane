@@ -7,19 +7,18 @@ use isoplane_test_support::WAT_DISPATCH_ID;
 use std::sync::Arc;
 use std::time::Duration;
 
-use isoplane_abi::dispatch::{HttpRequest, ResponseHead};
-use isoplane_abi::host::{
-    CodeTier, Dispatcher, HttpExchange, HttpUpload, ResponseDisposition, RouteTarget,
-};
+use isoplane_contracts::dispatch::{CodeTier, Dispatcher, RouteTarget};
+use isoplane_contracts::guest::invocation::{HttpRequest, ResponseHead};
+use isoplane_contracts::streams::{HttpExchange, HttpUpload, ResponseDisposition};
 use isoplane_engine::{EngineConfig, IsoplaneEngine};
 use isoplane_host::cell::{Cell, CellConfig};
-use isoplane_host::{EngineActivator, ModuleId};
+use isoplane_host::{EngineActivator, Revision};
 
 /// A request without content.
 struct NoUpload;
 
 #[async_trait::async_trait]
-impl isoplane_abi::host::HttpBody for NoUpload {
+impl isoplane_contracts::streams::HttpBody for NoUpload {
     async fn read(&mut self) -> anyhow::Result<Option<Vec<u8>>> {
         Ok(None)
     }
@@ -83,7 +82,7 @@ async fn response_program_with(
         })
         .expect("real engine"),
     );
-    let module = ModuleId::new("response", "v1");
+    let module = Revision::new("response", "v1");
     let activator = Arc::new(
         engine
             .load_template(&wasm)
@@ -139,7 +138,7 @@ async fn dispatch_admission_follows_guest_completion_with_an_unread_response() {
             if let Some(id) = timers.first() { break *id; }
             tokio::task::yield_now().await;
         };
-        cell.complete_future(timer, isoplane_abi::result::ResultRecord::Ok(vec![]));
+        cell.complete_future(timer, isoplane_contracts::guest::result::ResultRecord::Ok(vec![]));
         released.await.expect_err("dispatch completion must drop the admission permit");
         assert_eq!(response.body.read().await.unwrap(), Some(b"A".to_vec()));
         cell.shutdown();
@@ -220,7 +219,7 @@ async fn suppressing_a_response_body_keeps_leftover_work_running() {
             .futures()
             .pending_of_dispatch(instance, dispatch, "clock_deadline_in");
         assert_eq!(timers.len(), 1);
-        cell.complete_future(timers[0], isoplane_abi::result::ResultRecord::Ok(vec![]));
+        cell.complete_future(timers[0], isoplane_contracts::guest::result::ResultRecord::Ok(vec![]));
         while cell.metrics_raw().dispatch_us.count() == 0 {
             tokio::task::yield_now().await;
         }

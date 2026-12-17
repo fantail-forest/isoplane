@@ -119,7 +119,7 @@ pub(super) struct DispatchCompletion {
     token: DispatchToken,
     pub(super) entry: Arc<ModuleEntry>,
     tenant: String,
-    module: ModuleId,
+    module: Revision,
     dispatch_id: u64,
     kind: &'static str,
     pub(super) is_http: bool,
@@ -560,7 +560,7 @@ impl Drop for CompletionSettlement {
 impl Cell {
     pub(super) fn completion_owner(
         &self,
-        module: &ModuleId,
+        module: &Revision,
         record: &DispatchRecord,
     ) -> crate::Result<Arc<DispatchCompletion>> {
         let entry = self

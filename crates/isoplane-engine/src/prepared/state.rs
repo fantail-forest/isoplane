@@ -12,7 +12,7 @@ pub(super) struct State {
     pub(super) prefetch: Vec<super::ReadAhead>,
     pub(super) application_files: crate::PlatformFiles,
     pub(super) memory_pages: u32,
-    pub(super) prepared_resources: isoplane_abi::native_io::PreparedResources,
+    pub(super) prepared_resources: isoplane_contracts::guest::native_io::PreparedResources,
     pub(super) mut_globals: Vec<TemplateGlobal>,
     pub(super) tables: Vec<TemplateTable>,
     pub(super) table_nullness: Vec<Vec<bool>>,

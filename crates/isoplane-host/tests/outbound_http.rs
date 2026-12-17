@@ -5,7 +5,7 @@ use bytes::Bytes;
 use common::{deadline, services, Rig, Server};
 use futures::FutureExt;
 use hyper::body::Frame;
-use isoplane_abi::result::{BodyChunk, FutureError, ResultRecord};
+use isoplane_contracts::guest::result::{BodyChunk, FutureError, ResultRecord};
 use isoplane_host::InstanceId;
 
 #[tokio::test]
@@ -25,7 +25,7 @@ async fn an_unread_response_holds_its_connection_permit_until_eof() {
         let pending = rig.fetch();
         assert!(
             matches!(
-                rig.result::<isoplane_abi::result::FetchResponse>(pending)
+                rig.result::<isoplane_contracts::guest::result::FetchResponse>(pending)
                     .now_or_never(),
                 Some(Err(FutureError::BufferLimit))
             ),
@@ -44,7 +44,7 @@ async fn an_unread_response_holds_its_connection_permit_until_eof() {
         let refused = rig.fetch();
         assert!(
             matches!(
-                rig.result::<isoplane_abi::result::FetchResponse>(refused)
+                rig.result::<isoplane_contracts::guest::result::FetchResponse>(refused)
                     .await,
                 Err(FutureError::Denied(_))
             ),
@@ -241,7 +241,7 @@ async fn completing_a_cell_dispatch_preserves_its_body_until_instance_discard() 
         let mut server = Server::start().await;
         let svc = services(server.address);
         let activator = std::sync::Arc::new(isoplane_harness::fakes::FakeActivator::named(
-            isoplane_host::ModuleId::new("outbound-end", "v1"),
+            isoplane_host::Revision::new("outbound-end", "v1"),
             isoplane_harness::fakes::FakeBehaviour::program([
                 isoplane_harness::fakes::Step::Fetch {
                     url: "http://upstream.test/".into(),
@@ -286,7 +286,7 @@ async fn a_discarded_slot_releases_its_body_while_its_context_remains_reachable(
         let mut server = Server::start().await;
         let svc = services(server.address);
         let activator = std::sync::Arc::new(isoplane_harness::fakes::FakeActivator::named(
-            isoplane_host::ModuleId::new("outbound-discard", "v1"),
+            isoplane_host::Revision::new("outbound-discard", "v1"),
             isoplane_harness::fakes::FakeBehaviour::program([
                 isoplane_harness::fakes::Step::Fetch {
                     url: "http://upstream.test/".into(),
@@ -355,7 +355,7 @@ async fn a_pending_fetch_survives_handover_and_request_state_cleanup() {
         let ResultRecord::Ok(bytes) = ready.result else {
             panic!("fetch must succeed after handover")
         };
-        let head: isoplane_abi::result::FetchResponse =
+        let head: isoplane_contracts::guest::result::FetchResponse =
             postcard::from_bytes(&bytes).expect("response head");
         exchange
             .frames

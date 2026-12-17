@@ -73,8 +73,8 @@ pub fn engine_configuration(files: PlatformFiles) -> EngineConfig {
     };
     assert_eq!(
         config.max_memory_bytes,
-        isoplane_abi::config::memory_ceiling_bytes(
-            isoplane_abi::config::DEFAULT_MEMORY_LIMIT_BYTES
+        isoplane_contracts::config::memory_ceiling_bytes(
+            isoplane_contracts::config::DEFAULT_MEMORY_LIMIT_BYTES
         ),
         "returned guests' engine holds their application's memory ceiling"
     );
@@ -99,7 +99,9 @@ mod tests {
         let reactor = crate::Reactor::new(isoplane_host::InstanceId(1));
         let engine = super::engine_configuration(Default::default());
         assert_eq!(
-            isoplane_abi::config::memory_ceiling_bytes(reactor.context.limits.instance_memory_max),
+            isoplane_contracts::config::memory_ceiling_bytes(
+                reactor.context.limits.instance_memory_max
+            ),
             engine.max_memory_bytes,
             "fixture tenancy must fit the engine profile Task compiled"
         );

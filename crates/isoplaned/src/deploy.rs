@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use isoplane_abi::config::AppManifest;
+use isoplane_contracts::config::AppManifest;
 use isoplane_control::DeployOptions;
 
 mod baseline;
@@ -207,9 +207,9 @@ impl Deployer {
             Producer::SharedRuntime => {
                 anyhow::ensure!(
                     report.has_initialize()
-                        && report
-                            .optional_exports
-                            .contains(&isoplane_abi::imports::exports::INITIALIZE_RUNTIME),
+                        && report.optional_exports.contains(
+                            &isoplane_contracts::guest::imports::exports::INITIALIZE_RUNTIME
+                        ),
                     "installed runtime needs runtime and application initialization exports"
                 );
                 let held = self.baseline(&request, context).await?;

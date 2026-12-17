@@ -3,7 +3,7 @@ use core::marker::PhantomData;
 use core::pin::Pin;
 use core::task::{Context, Poll};
 
-use isoplane_abi::result::ResultRecord;
+use isoplane_contracts::guest::result::ResultRecord;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 

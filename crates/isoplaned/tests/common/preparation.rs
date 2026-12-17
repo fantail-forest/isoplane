@@ -1,4 +1,4 @@
-use isoplane_abi::config::AppManifest;
+use isoplane_contracts::config::AppManifest;
 use isoplaned::node::Node;
 
 #[allow(
@@ -115,11 +115,11 @@ pub fn route(node: &Node, app: &str, version: &str) {
         .hosts;
     node.routes
         .insert(
-            isoplane_abi::host::RouteTarget {
+            isoplane_contracts::dispatch::RouteTarget {
                 app: app.to_owned(),
                 tenant: node.cfg.owner.clone(),
                 version: version.to_owned(),
-                tier: isoplane_abi::host::CodeTier::Optimized,
+                tier: isoplane_contracts::dispatch::CodeTier::Optimized,
             },
             hosts,
         )

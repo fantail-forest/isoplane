@@ -1,6 +1,8 @@
 use std::time::Duration;
 
-use isoplane_abi::native_io::{DurationNanos, Error, KeepAlive, KeepAliveChange, ProbeCount};
+use isoplane_contracts::guest::native_io::{
+    DurationNanos, Error, KeepAlive, KeepAliveChange, ProbeCount,
+};
 use tokio::net::TcpStream;
 
 const NANOS_PER_SEC: u64 = 1_000_000_000;

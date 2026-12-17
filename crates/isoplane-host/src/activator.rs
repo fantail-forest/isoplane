@@ -3,13 +3,13 @@ use std::sync::Arc;
 use isoplane_engine::{HostBindings, Instance, InstanceOps, IsoplaneEngine, Template};
 
 use crate::pool::Activator;
-use crate::ModuleId;
+use crate::Revision;
 
 /// A reload produced a different template for the registered module.
 #[derive(Debug, thiserror::Error)]
 #[error("reloading module {module} produced a different template")]
 pub struct ReloadedTemplateDiffers {
-    pub module: ModuleId,
+    pub module: Revision,
 }
 
 /// Loads a module's template again from controlled local compiler output.
@@ -28,13 +28,13 @@ enum FirstAttempt {
 pub struct EngineActivator {
     engine: Arc<IsoplaneEngine>,
     template: parking_lot::RwLock<Arc<Template>>,
-    module: ModuleId,
+    module: Revision,
     reload: Option<TemplateReload>,
     first: Option<parking_lot::Mutex<FirstAttempt>>,
 }
 
 impl EngineActivator {
-    pub fn new(engine: Arc<IsoplaneEngine>, template: Template, module: ModuleId) -> Self {
+    pub fn new(engine: Arc<IsoplaneEngine>, template: Template, module: Revision) -> Self {
         Self {
             engine,
             template: parking_lot::RwLock::new(Arc::new(template)),
@@ -50,7 +50,7 @@ impl EngineActivator {
     pub fn reloading(
         engine: Arc<IsoplaneEngine>,
         template: Template,
-        module: ModuleId,
+        module: Revision,
         reload: TemplateReload,
     ) -> Self {
         Self {
@@ -99,7 +99,7 @@ impl EngineActivator {
 impl Activator for EngineActivator {
     fn map_activation(
         &self,
-        memory_limit_bytes: isoplane_abi::config::GuestMemoryBytes,
+        memory_limit_bytes: isoplane_contracts::config::GuestMemoryBytes,
     ) -> crate::Result<Option<Box<dyn isoplane_engine::DormantInstance>>> {
         if self.first.is_some() {
             return Ok(None);
@@ -107,7 +107,7 @@ impl Activator for EngineActivator {
         self.engine
             .map_activation(&*self.current()?, memory_limit_bytes)
     }
-    fn module(&self) -> &ModuleId {
+    fn module(&self) -> &Revision {
         &self.module
     }
     fn warm_page_cache(&self) -> anyhow::Result<()> {
@@ -233,7 +233,7 @@ mod tests {
         let activator = EngineActivator::reloading(
             engine.clone(),
             template,
-            ModuleId::new("reloaded", "v1"),
+            Revision::new("reloaded", "v1"),
             Box::new(move || other.load_template(&guest(2))),
         );
         let activator = activator.on_first_activation(Box::new(|failure| {

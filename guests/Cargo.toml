@@ -18,7 +18,7 @@ isoplane-guest = { path = "../guest-sdks/rust" }
 # The contract. Built from the same source as the host side, so the encoding
 # on both sides of the sandbox boundary is one implementation, not two.
 # `rust-guests` adds the imports and records only a Rust guest uses.
-isoplane-abi   = { path = "../crates/isoplane-abi", default-features = false, features = ["rust-guests"] }
+isoplane-contracts   = { path = "../crates/isoplane-contracts", default-features = false, features = ["rust-guests"] }
 serde      = { version = "1", features = ["derive"] }
 serde_json = { version = "1" }
 postcard   = { version = "1", features = ["alloc"] }

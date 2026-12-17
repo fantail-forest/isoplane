@@ -1,4 +1,4 @@
-/* Generated from isoplane_abi::filesystem::IMPORTS. */
+/* Generated from isoplane_contracts::guest::filesystem::IMPORTS. */
 int32_t isoplane_fs_alloc(int32_t size) { return (int32_t)(uintptr_t)malloc((uint32_t)size); }
 void isoplane_fs_free(int32_t pointer) { free((void *)(uintptr_t)(uint32_t)pointer); }
 void __wasm_import_filesystem_preopens_get_directories(int32_t a0) { const uint64_t args[] = { (uint32_t)a0 }; isoplane_filesystem_call(0, (int32_t)(uintptr_t)args, 1); }

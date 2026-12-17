@@ -4,9 +4,9 @@ pub use baseline::Baselines;
 
 use std::sync::Arc;
 
-use isoplane_abi::config::AppManifest;
-use isoplane_abi::host::RouteTarget;
-use isoplane_host::{Cell, CellConfig, EngineActivator, ModuleId};
+use isoplane_contracts::config::AppManifest;
+use isoplane_contracts::dispatch::RouteTarget;
+use isoplane_host::{Cell, CellConfig, EngineActivator, Revision};
 
 use super::Inputs as Project;
 
@@ -79,7 +79,7 @@ impl Prepared {
             compiled = compilation.compiled(),
             "local debug runtime compilation ready"
         );
-        let module = ModuleId::new(&manifest.name, &version);
+        let module = Revision::new(&manifest.name, &version);
         let activator = Arc::new(isoplane_host::debug::DebugActivator::new(
             engine, module, template,
         )?);
@@ -139,7 +139,7 @@ fn debug_engine(project: &Project) -> anyhow::Result<Arc<isoplane_engine::Isopla
     Ok(Arc::new(isoplane_engine::IsoplaneEngine::new(
         isoplane_engine::EngineConfig {
             pooling: false,
-            max_memory_bytes: isoplane_abi::config::memory_ceiling_bytes(
+            max_memory_bytes: isoplane_contracts::config::memory_ceiling_bytes(
                 project.manifest.memory_max_bytes(),
             ),
             platform_files: project.served_files()?,
@@ -152,7 +152,7 @@ fn engine_configuration(project: &Project) -> isoplane_engine::EngineConfig {
     isoplane_engine::EngineConfig {
         // Each local session owns its engine; a node-sized pool eagerly commits gigabytes on Windows.
         pooling: false,
-        max_memory_bytes: isoplane_abi::config::memory_ceiling_bytes(
+        max_memory_bytes: isoplane_contracts::config::memory_ceiling_bytes(
             project.manifest.memory_max_bytes(),
         ),
         platform_files: project.platform_files.clone(),
@@ -233,7 +233,7 @@ fn validate_runtime(
             report.has_initialize()
                 && report
                     .optional_exports
-                    .contains(&isoplane_abi::imports::exports::INITIALIZE_RUNTIME),
+                    .contains(&isoplane_contracts::guest::imports::exports::INITIALIZE_RUNTIME),
             "the installed runtime requires both runtime and application initialization exports"
         );
     }
@@ -345,14 +345,14 @@ impl LocalApp {
         }
         cell.set_runtime_configuration(
             &prepared.tenant,
-            &ModuleId::new(&prepared.manifest.name, &prepared.version),
+            &Revision::new(&prepared.manifest.name, &prepared.version),
             configuration,
         )?;
         let target = RouteTarget {
             app: prepared.manifest.name,
             tenant: prepared.tenant,
             version: prepared.version,
-            tier: isoplane_abi::host::CodeTier::Fast,
+            tier: isoplane_contracts::dispatch::CodeTier::Fast,
         };
         let routes = Arc::new(AppRoute(Arc::new(target.into())));
         let proxy = isoplane_proxy::Proxy::new(routes, cell.clone(), metrics, cfg);
@@ -451,8 +451,8 @@ mod storage_tests {
                         (then unreachable))
                     i64.const 0)
                 (func (export "isoplane_wake") (param i64 i32 i32) (result i64) i64.const 1))"#,
-                over_limit_pages = isoplane_abi::config::memory_ceiling_bytes(limit)
-                    / isoplane_abi::WASM_PAGE_SIZE as u64
+                over_limit_pages = isoplane_contracts::config::memory_ceiling_bytes(limit)
+                    / isoplane_contracts::guest::WASM_PAGE_SIZE as u64
                     - 2048,
             ))
             .unwrap();
@@ -467,7 +467,7 @@ mod storage_tests {
             let mut context = InstanceCtx::new(
                 isoplane_host::InstanceId(1),
                 Tenancy {
-                    module: ModuleId::new("app", "test"),
+                    module: Revision::new("app", "test"),
                     tenant: "test".into(),
                     limits: project.manifest.effective_limits(),
                     allowlist: None,
@@ -481,7 +481,10 @@ mod storage_tests {
                 .unwrap();
             let outcome = instance.run_initialize(OccupancyBudget::default());
             assert_eq!(outcome.completion, Completion::Done, "{outcome:?}");
-            assert_eq!(instance.memory().len(), 2049 * isoplane_abi::WASM_PAGE_SIZE);
+            assert_eq!(
+                instance.memory().len(),
+                2049 * isoplane_contracts::guest::WASM_PAGE_SIZE
+            );
             project.runtime_profile = isoplane_prepare::RuntimeProfile::RawWasm;
             assert!(
                 validate(&project, &wasm, false).is_err(),

@@ -4,11 +4,11 @@ use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::Duration;
 
-use isoplane_abi::dispatch::HttpRequest;
+use isoplane_contracts::guest::invocation::HttpRequest;
 use isoplane_harness::fakes::{FakeActivator, FakeBehaviour, Step};
 use isoplane_host::cell::{Cell, CellConfig, DispatchResult, Target};
 use isoplane_host::slot::LifecycleTier;
-use isoplane_host::{Activator, InstanceId, ModuleId};
+use isoplane_host::{Activator, InstanceId, Revision};
 use isoplane_test_support::wait_for;
 
 const GRACE_MS: u64 = 200;
@@ -17,11 +17,11 @@ const GRACE_MS: u64 = 200;
 /// looks.
 const WAIT_MS: u64 = 60_000;
 
-fn rig(program: Vec<Step>) -> (Arc<Cell>, ModuleId) {
+fn rig(program: Vec<Step>) -> (Arc<Cell>, Revision) {
     rig_with_grace(program, GRACE_MS)
 }
 
-fn rig_with_grace(program: Vec<Step>, grace_ms: u64) -> (Arc<Cell>, ModuleId) {
+fn rig_with_grace(program: Vec<Step>, grace_ms: u64) -> (Arc<Cell>, Revision) {
     let (cell, _) = common::rig_resolving(
         CellConfig {
             cancellation_grace_ms: grace_ms,
@@ -36,7 +36,7 @@ fn rig_with_grace(program: Vec<Step>, grace_ms: u64) -> (Arc<Cell>, ModuleId) {
     (cell, module)
 }
 
-fn submit(cell: &Cell, module: &ModuleId) -> Receiver<DispatchResult> {
+fn submit(cell: &Cell, module: &Revision) -> Receiver<DispatchResult> {
     let record = cell.http_record(
         module,
         HttpRequest {

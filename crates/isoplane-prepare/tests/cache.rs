@@ -37,7 +37,7 @@ fn request(wasm: &[u8]) -> BuildRequest {
         application_files: isoplane_engine::PlatformFiles::default(),
         engine: common::engine_config(),
         runtime: RuntimeProfile::RawWasm,
-        memory_limit: isoplane_abi::config::GuestMemoryBytes::default(),
+        memory_limit: isoplane_contracts::config::GuestMemoryBytes::default(),
         initialization: common::request(),
         module: isoplane_prepare::Module::new(wasm),
     }
@@ -222,7 +222,7 @@ fn preparation_identity_binds_the_independent_memory_authorization() {
     let mut input = request(&wasm);
     let before = input.identity().expect("original identity");
     input.guest_memory_bytes =
-        Some(isoplane_abi::config::GuestMemoryBytes::new(512 << 20).expect("valid budget"));
+        Some(isoplane_contracts::config::GuestMemoryBytes::new(512 << 20).expect("valid budget"));
     assert_ne!(
         before,
         input.identity().expect("new identity"),
@@ -230,7 +230,7 @@ fn preparation_identity_binds_the_independent_memory_authorization() {
     );
     assert_eq!(
         input.memory_limit,
-        isoplane_abi::config::GuestMemoryBytes::default(),
+        isoplane_contracts::config::GuestMemoryBytes::default(),
         "declaration authorization must preserve the explicit soft memory limit"
     );
 }
@@ -241,7 +241,7 @@ async fn preparation_rejects_memory_authorization_above_worker_capacity() {
     let mut input = request(&wasm);
     input.engine.max_memory_bytes = 128 << 20;
     input.guest_memory_bytes =
-        Some(isoplane_abi::config::GuestMemoryBytes::new(512 << 20).expect("valid budget"));
+        Some(isoplane_contracts::config::GuestMemoryBytes::new(512 << 20).expect("valid budget"));
     let (_directory, provider) = setup();
     let result = provider.prepare(&input, &CancellationToken::new()).await;
     assert!(
@@ -269,8 +269,8 @@ async fn structural_admission_policy_binds_preparation_identity_and_is_enforced(
 
 #[tokio::test]
 async fn initialization_without_a_memory_maximum_obeys_the_application_budget() {
-    let budget_bytes = isoplane_abi::config::Limits::default().instance_memory_max;
-    let ceiling_pages = isoplane_abi::config::memory_ceiling_bytes(budget_bytes) / (64 << 10);
+    let budget_bytes = isoplane_contracts::config::Limits::default().instance_memory_max;
+    let ceiling_pages = isoplane_contracts::config::memory_ceiling_bytes(budget_bytes) / (64 << 10);
     let wasm = wat::parse_str(format!(
         r#"(module
         (memory (export "memory") 1)
@@ -283,7 +283,7 @@ async fn initialization_without_a_memory_maximum_obeys_the_application_budget() 
     .expect("bounded initialization fixture assembles");
     let mut input = request(&wasm);
     input.engine.max_memory_bytes = 2 * budget_bytes;
-    input.memory_limit = isoplane_abi::config::GuestMemoryBytes::default();
+    input.memory_limit = isoplane_contracts::config::GuestMemoryBytes::default();
     let (_directory, provider) = setup();
     assert!(
         provider.prepare(&input, &CancellationToken::new()).await.is_ok(),
@@ -310,8 +310,8 @@ async fn a_module_that_carries_its_application_may_declare_only_the_memory_it_is
         "a declared gibibyte must be refused under the default memory limit before the module runs"
     );
     input.guest_memory_bytes =
-        Some(isoplane_abi::config::GuestMemoryBytes::new(1 << 30).expect("valid budget"));
-    input.engine.max_memory_bytes = isoplane_abi::config::memory_ceiling_bytes(1 << 30);
+        Some(isoplane_contracts::config::GuestMemoryBytes::new(1 << 30).expect("valid budget"));
+    input.engine.max_memory_bytes = isoplane_contracts::config::memory_ceiling_bytes(1 << 30);
     assert!(
         provider
             .prepare(&input, &CancellationToken::new())
@@ -326,7 +326,7 @@ fn preparation_identity_binds_the_fallback_memory_budget() {
     let wasm = wasm(42);
     let mut input = request(&wasm);
     let before = input.identity().expect("original identity");
-    input.memory_limit = isoplane_abi::config::GuestMemoryBytes::new(128 << 20).unwrap();
+    input.memory_limit = isoplane_contracts::config::GuestMemoryBytes::new(128 << 20).unwrap();
     assert_ne!(
         before,
         input.identity().expect("changed memory identity"),

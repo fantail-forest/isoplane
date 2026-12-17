@@ -275,7 +275,7 @@ pub fn managed_probe(name: &str) -> Vec<ProbeFile> {
             Some(ProbeFile {
                 path: format!(
                     "{}/{}",
-                    isoplane_abi::filesystem::APPLICATION_PACKAGE_ROOT,
+                    isoplane_contracts::guest::filesystem::APPLICATION_PACKAGE_ROOT,
                     path.display()
                 ),
                 bytes,

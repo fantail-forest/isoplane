@@ -1,4 +1,4 @@
-use isoplane_abi::config::GuestMemoryBytes;
+use isoplane_contracts::config::GuestMemoryBytes;
 use isoplane_control::validator::{self, ValidationReport, Violation, ViolationCode as V};
 
 /// The four exports every deployable module must have, with the
@@ -20,7 +20,7 @@ pub fn validate(wasm: &[u8], memory: GuestMemoryBytes) -> Result<ValidationRepor
     validator::validate_with_limits(wasm, memory, None, &Default::default())
 }
 
-pub fn codes(wasm: &[u8], memory: isoplane_abi::config::GuestMemoryBytes) -> Vec<V> {
+pub fn codes(wasm: &[u8], memory: isoplane_contracts::config::GuestMemoryBytes) -> Vec<V> {
     match validate(wasm, memory) {
         Ok(_) => vec![],
         Err(vs) => {
@@ -39,7 +39,7 @@ pub fn codes(wasm: &[u8], memory: isoplane_abi::config::GuestMemoryBytes) -> Vec
 pub fn assert_violates(
     name: &str,
     wat: &str,
-    memory: isoplane_abi::config::GuestMemoryBytes,
+    memory: isoplane_contracts::config::GuestMemoryBytes,
     want: V,
 ) {
     println!("fixture `{name}`:");

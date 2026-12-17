@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use common::{activate, small_engine_config, test_engine, DONE};
 use filesystem::{call, dispatch, RET, ROOT};
-use isoplane_abi::filesystem::Operation;
-use isoplane_abi::imports::MAX_OUT_BUFFER_BYTES;
+use isoplane_contracts::guest::filesystem::Operation;
+use isoplane_contracts::guest::imports::MAX_OUT_BUFFER_BYTES;
 use isoplane_engine::{
     Completion, EngineConfig, InstanceOps, IsoplaneEngine, OccupancyBudget, PlatformFile,
     PlatformFiles,
@@ -845,7 +845,7 @@ fn file_descriptors_and_directory_cursors_survive_capture_in_guest_memory_alone(
     let result = restored.wake(
         1,
         1,
-        &isoplane_abi::result::ResultRecord::Ok(vec![]),
+        &isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
         OccupancyBudget::default(),
     );
     assert_eq!(

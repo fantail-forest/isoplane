@@ -1,6 +1,6 @@
 /// A `DispatchRecord` with nothing interesting in it.
-pub fn http_dispatch(id: u64) -> isoplane_abi::dispatch::DispatchRecord {
-    use isoplane_abi::dispatch::*;
+pub fn http_dispatch(id: u64) -> isoplane_contracts::guest::invocation::DispatchRecord {
+    use isoplane_contracts::guest::invocation::*;
     DispatchRecord {
         dispatch_id: id,
         kind: DispatchKind::Http(HttpRequest {

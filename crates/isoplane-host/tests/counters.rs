@@ -3,14 +3,14 @@ use std::time::Duration;
 
 use isoplane_test_support::wait_for;
 
-use isoplane_abi::config::{AppManifest, Bindings};
-use isoplane_abi::dispatch::{DispatchRecord, HttpRequest};
-use isoplane_abi::status::TrapCode;
+use isoplane_contracts::config::{AppManifest, Bindings};
+use isoplane_contracts::guest::invocation::{DispatchRecord, HttpRequest};
+use isoplane_contracts::guest::status::TrapCode;
 
 use isoplane_harness::fakes::*;
 use isoplane_host::cell::{Cell, CellConfig, Services, Target};
 use isoplane_host::egress::HostEgressPolicy;
-use isoplane_host::{Activator, ModuleId, Resolver};
+use isoplane_host::{Activator, Resolver, Revision};
 
 const T: Duration = Duration::from_secs(10);
 /// A host timer that never fires during a test.
@@ -56,7 +56,7 @@ fn manifest(name: &str) -> AppManifest {
     }
 }
 
-fn http(cell: &Cell, module: &ModuleId, path: &str) -> DispatchRecord {
+fn http(cell: &Cell, module: &Revision, path: &str) -> DispatchRecord {
     cell.http_record(
         module,
         HttpRequest {
@@ -69,8 +69,8 @@ fn http(cell: &Cell, module: &ModuleId, path: &str) -> DispatchRecord {
     )
 }
 
-fn app(r: &Rig, name: &str, behaviour: FakeBehaviour) -> ModuleId {
-    let act = Arc::new(FakeActivator::named(ModuleId::new(name, "v1"), behaviour));
+fn app(r: &Rig, name: &str, behaviour: FakeBehaviour) -> Revision {
+    let act = Arc::new(FakeActivator::named(Revision::new(name, "v1"), behaviour));
     let module = act.module().clone();
     r.cell.register_module("acme", act, manifest(name)).unwrap();
     module
@@ -187,8 +187,10 @@ fn a_completion_for_an_instance_that_is_gone_is_counted_rather_than_dropped_in_s
         0,
         "nothing has been dropped yet"
     );
-    r.cell
-        .complete_future(fid, isoplane_abi::result::ResultRecord::Ok(vec![]));
+    r.cell.complete_future(
+        fid,
+        isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
+    );
 
     let m = r.cell.metrics();
     assert_eq!(
@@ -238,8 +240,10 @@ fn a_deliverable_completion_moves_wakes_and_not_the_drop_count() {
         .into_iter()
         .next()
         .expect("one pending future");
-    r.cell
-        .complete_future(fid, isoplane_abi::result::ResultRecord::Ok(vec![]));
+    r.cell.complete_future(
+        fid,
+        isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
+    );
     let out = rx
         .recv_timeout(T)
         .expect("the woken dispatch never answered");

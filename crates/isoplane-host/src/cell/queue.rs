@@ -2,14 +2,14 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use isoplane_abi::dispatch::DispatchRecord;
+use isoplane_contracts::guest::invocation::DispatchRecord;
 use parking_lot::{Condvar, Mutex};
 
 #[cfg(test)]
 use super::DispatchResult;
 use super::Target;
 use crate::slot::Slot;
-use crate::ModuleId;
+use crate::Revision;
 
 pub(super) enum Job {
     Dispatch(Box<DispatchJob>),
@@ -51,7 +51,7 @@ impl From<Target> for Delivery {
 }
 
 pub(super) struct DispatchJob {
-    pub(super) module: ModuleId,
+    pub(super) module: Revision,
     pub(super) target: Delivery,
     pub(super) rec: DispatchRecord,
     pub(super) responder: super::dispatch_api::Responder,
@@ -536,15 +536,17 @@ mod queue_tests {
         responder: std::sync::mpsc::SyncSender<DispatchResult>,
         dispatch_id: u64,
     ) -> Box<DispatchJob> {
-        let rec = isoplane_abi::dispatch::DispatchRecord {
+        let rec = isoplane_contracts::guest::invocation::DispatchRecord {
             dispatch_id,
-            kind: isoplane_abi::dispatch::DispatchKind::Http(isoplane_abi::HttpRequest {
-                method: "GET".into(),
-                url: "/".into(),
-                path: "/".into(),
-                query: vec![],
-                headers: vec![],
-            }),
+            kind: isoplane_contracts::guest::invocation::DispatchKind::Http(
+                isoplane_contracts::guest::HttpRequest {
+                    method: "GET".into(),
+                    url: "/".into(),
+                    path: "/".into(),
+                    query: vec![],
+                    headers: vec![],
+                },
+            ),
             cancel_future: 0,
             occupancy_budget_ms: 30_000,
             pending_futures_limit: 64,
@@ -558,7 +560,7 @@ mod queue_tests {
             shared: Mutex::new(Vec::new()),
             tenant: "queue-test".into(),
             debug_occupancy_ms: None,
-            manifest: isoplane_abi::config::AppManifest {
+            manifest: isoplane_contracts::config::AppManifest {
                 guest_memory_bytes: None,
                 resource_limits: Default::default(),
                 validation_limits: Default::default(),
@@ -581,7 +583,7 @@ mod queue_tests {
         Box::new(DispatchJob {
             stream: None,
             upload: None,
-            module: ModuleId::new("test", "v1"),
+            module: Revision::new("test", "v1"),
             target: Target::Handler { route: "/".into() }.into(),
             rec,
             responder: responder.into(),
@@ -601,7 +603,7 @@ mod queue_tests {
             .acquire(|id| {
                 Arc::new(crate::fakes::instance_ctx(
                     id,
-                    isoplane_abi::config::Limits::default(),
+                    isoplane_contracts::config::Limits::default(),
                 ))
             })
             .expect("a slot");

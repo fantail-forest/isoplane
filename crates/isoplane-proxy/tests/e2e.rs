@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use common::fake::FakeCell;
 use common::*;
-use isoplane_abi::host::CodeTier;
+use isoplane_contracts::dispatch::CodeTier;
 use isoplane_proxy::ShedConfig;
 
 #[tokio::test]
@@ -118,7 +118,7 @@ async fn one_ingress_port_routes_independent_applications_by_their_expected_host
     let routes = standard_routes();
     routes
         .insert(
-            isoplane_abi::host::RouteTarget {
+            isoplane_contracts::dispatch::RouteTarget {
                 app: "orders".into(),
                 tenant: "acme".into(),
                 version: "orders-current".into(),

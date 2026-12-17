@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use isoplane_abi::native_io::{Error, PreparedResources, Request, Response};
+use isoplane_contracts::guest::native_io::{Error, PreparedResources, Request, Response};
 use parking_lot::Mutex;
 use tokio::sync::Notify;
 
@@ -173,8 +173,10 @@ impl Drop for PreparationIo {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use isoplane_abi::native_io::{AddressFamily, DurationNanos, ResourceHandle, ResourceKind};
-    use isoplane_abi::result::ResultRecord;
+    use isoplane_contracts::guest::native_io::{
+        AddressFamily, DurationNanos, ResourceHandle, ResourceKind,
+    };
+    use isoplane_contracts::guest::result::ResultRecord;
     use isoplane_engine::HostBindings;
     use tokio::io::AsyncReadExt;
 
@@ -216,8 +218,10 @@ mod tests {
     /// template's captured resources are restored.
     fn activated(native_handles: usize) -> (CellBindings, Arc<FutureTable>) {
         let futures = Arc::new(FutureTable::new(1024));
-        let mut context =
-            crate::fakes::instance_ctx(InstanceId(2), isoplane_abi::config::Limits::default());
+        let mut context = crate::fakes::instance_ctx(
+            InstanceId(2),
+            isoplane_contracts::config::Limits::default(),
+        );
         context.rt = Some(Arc::new(crate::bindings::CellRuntime {
             services: Arc::new(crate::bindings::Services {
                 egress: Arc::new(system_policy()),
@@ -272,7 +276,7 @@ mod tests {
             .expect("step 1: capture must accept a pending timer");
         assert_eq!(
             prepared.pending_timers,
-            vec![isoplane_abi::native_io::PreparedTimer {
+            vec![isoplane_contracts::guest::native_io::PreparedTimer {
                 handle: timer,
                 remaining_ms: 600,
             }],
@@ -419,7 +423,7 @@ mod tests {
     async fn preparation_refuses_capture_with_an_undelivered_completion() {
         let io = preparation(system_policy());
         let future = io
-            .alloc(isoplane_abi::native_io::canonical::POLL_IMPORT)
+            .alloc(isoplane_contracts::guest::native_io::canonical::POLL_IMPORT)
             .unwrap();
         io.runtime
             .settle_future(future, ResultRecord::Ok(Vec::new()));

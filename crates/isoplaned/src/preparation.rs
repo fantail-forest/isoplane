@@ -37,7 +37,7 @@ impl PreparationConfig {
 /// Prepares and verifies one portable application without acquiring any serving resources.
 pub(crate) async fn prepare(
     cfg: &crate::config::NodeConfig,
-    manifest: &isoplane_abi::config::AppManifest,
+    manifest: &isoplane_contracts::config::AppManifest,
     bytes: &[u8],
     options: isoplane_control::DeployOptions,
     cancellation: &tokio_util::sync::CancellationToken,

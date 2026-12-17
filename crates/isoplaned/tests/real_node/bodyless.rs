@@ -4,7 +4,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use http_body_util::Full;
 use hyper::{Method, Request, StatusCode};
-use isoplane_abi::dispatch::ResponseHead;
+use isoplane_contracts::guest::invocation::ResponseHead;
 
 use super::common;
 

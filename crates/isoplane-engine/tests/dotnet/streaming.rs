@@ -1,7 +1,7 @@
 use std::sync::atomic::Ordering;
 
 use crate::dotnet::{budget, fixture, Fixture, GuestRuntime, Request};
-use isoplane_abi::result::ResultRecord;
+use isoplane_contracts::guest::result::ResultRecord;
 use isoplane_engine::{Completion, InstanceOps};
 
 fn streaming(runtime: GuestRuntime) -> &'static Fixture {

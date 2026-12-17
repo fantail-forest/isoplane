@@ -2,9 +2,9 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use async_trait::async_trait;
 
-use isoplane_abi::host::{
-    CodeTier, Dispatcher, HttpBody, HttpExchange, HttpResponseBody, HttpUpload,
-    ResponseDisposition, RouteTarget,
+use isoplane_contracts::dispatch::{CodeTier, Dispatcher, RouteTarget};
+use isoplane_contracts::streams::{
+    HttpBody, HttpExchange, HttpResponseBody, HttpUpload, ResponseDisposition,
 };
 
 pub struct FakeCell {

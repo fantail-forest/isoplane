@@ -1,4 +1,4 @@
-use isoplane_abi::native_io::{ByteCount, Error, SocketBuffer};
+use isoplane_contracts::guest::native_io::{ByteCount, Error, SocketBuffer};
 use tokio::net::TcpStream;
 
 /// A smaller buffer moves a tenant's bytes in smaller segments, each costing

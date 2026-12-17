@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use isoplane_abi::config::{AppManifest, Bindings};
+use isoplane_contracts::config::{AppManifest, Bindings};
 
 use isoplane_harness::fakes::FakeFetcher;
 use isoplane_host::cell::{Cell, CellConfig, Services};

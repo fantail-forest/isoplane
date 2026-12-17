@@ -4,8 +4,8 @@ mod common;
 #[path = "common/packets.rs"]
 mod packets;
 
-use isoplane_abi::imports::Ty;
-use isoplane_abi::native_io::canonical::DEFINITIONS;
+use isoplane_contracts::guest::imports::Ty;
+use isoplane_contracts::guest::native_io::canonical::DEFINITIONS;
 use isoplane_harness::preparation::{self, staged_guest, Prepared};
 use isoplane_prepare::{Initialization, InitializationNetwork, PrepareError};
 
@@ -39,7 +39,7 @@ fn request() -> Initialization {
         },
         limits: Default::default(),
         native_handles: 16,
-        open_connections: isoplane_abi::config::DEFAULT_INSTANCE_OPEN_CONNECTIONS,
+        open_connections: isoplane_contracts::config::DEFAULT_INSTANCE_OPEN_CONNECTIONS,
         pending_futures: 4,
         buffered_bytes: 1024,
     });
@@ -48,7 +48,7 @@ fn request() -> Initialization {
 
 /// The WASI import the shared runtime declares for the operation `symbol`.
 fn wasi_import(symbol: &str, name: &str) -> String {
-    let import = isoplane_abi::pal::PAL_IMPORTS
+    let import = isoplane_contracts::guest::pal::PAL_IMPORTS
         .iter()
         .find(|import| import.operation.symbol == symbol)
         .unwrap();
@@ -122,12 +122,14 @@ async fn layered_preparation_captures_the_completed_async_initializer() {
     let engine = common::engine();
     let wasm = timer_guest();
     let build = isoplane_prepare::BuildRequest {
-        guest_memory_bytes: Some(isoplane_abi::config::GuestMemoryBytes::new(4 << 20).unwrap()),
+        guest_memory_bytes: Some(
+            isoplane_contracts::config::GuestMemoryBytes::new(4 << 20).unwrap(),
+        ),
         validation_limits: Default::default(),
         application_files: Default::default(),
         engine: engine.configuration(),
         runtime: isoplane_prepare::RuntimeProfile::RawWasm,
-        memory_limit: isoplane_abi::config::GuestMemoryBytes::default(),
+        memory_limit: isoplane_contracts::config::GuestMemoryBytes::default(),
         initialization: request(),
         module: isoplane_prepare::Module::new(&wasm),
     };
@@ -232,7 +234,7 @@ fn preparation_reports_egress_denial_through_the_canonical_socket_interface() {
     );
     assert_eq!(
         memory[129],
-        isoplane_abi::native_io::network_error::NetworkErrorCode::AccessDenied as u8,
+        isoplane_contracts::guest::native_io::network_error::NetworkErrorCode::AccessDenied as u8,
         "the canonical error must identify the egress policy refusal"
     );
 }
@@ -301,7 +303,7 @@ fn an_allowed_initialization_connection_finishes_and_closes_before_capture() {
         .expect("activation must restore the template's native handle state");
     assert_eq!(
         resources.network,
-        Some(isoplane_abi::native_io::ResourceHandle(1)),
+        Some(isoplane_contracts::guest::native_io::ResourceHandle(1)),
         "the surviving guest network handle must retain its captured identity"
     );
     assert_eq!(
@@ -312,13 +314,15 @@ fn an_allowed_initialization_connection_finishes_and_closes_before_capture() {
 
 /// Records the native resource state an activation restores from its template.
 struct RestoredResources(
-    std::sync::Arc<parking_lot::Mutex<Option<isoplane_abi::native_io::PreparedResources>>>,
+    std::sync::Arc<
+        parking_lot::Mutex<Option<isoplane_contracts::guest::native_io::PreparedResources>>,
+    >,
 );
 
 impl isoplane_engine::bindings::HostBindings for RestoredResources {
     fn restore_prepared_resources(
         &mut self,
-        resources: &isoplane_abi::native_io::PreparedResources,
+        resources: &isoplane_contracts::guest::native_io::PreparedResources,
     ) -> Result<(), isoplane_engine::bindings::BindingError> {
         *self.0.lock() = Some(resources.clone());
         Ok(())

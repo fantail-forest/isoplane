@@ -167,11 +167,14 @@ impl isoplane_engine::bindings::InitializationBindings for NativeInitialization 
     }
     fn native_io(
         &mut self,
-        _request: isoplane_abi::native_io::Request,
-    ) -> Result<isoplane_abi::native_io::Response, isoplane_abi::native_io::Error> {
+        _request: isoplane_contracts::guest::native_io::Request,
+    ) -> Result<
+        isoplane_contracts::guest::native_io::Response,
+        isoplane_contracts::guest::native_io::Error,
+    > {
         self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok(isoplane_abi::native_io::Response::Handle(
-            isoplane_abi::native_io::ResourceHandle(1),
+        Ok(isoplane_contracts::guest::native_io::Response::Handle(
+            isoplane_contracts::guest::native_io::ResourceHandle(1),
         ))
     }
     fn call_sync(
@@ -245,7 +248,7 @@ fn offline_initialization_reads_the_frozen_coarse_clock() {
 }
 
 fn check_raw_native_initialization(permits_io: bool, permitted: bool) {
-    use isoplane_abi::native_io::canonical::{Action, DEFINITIONS};
+    use isoplane_contracts::guest::native_io::canonical::{Action, DEFINITIONS};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     let operation = |wanted: fn(&Action) -> bool| {

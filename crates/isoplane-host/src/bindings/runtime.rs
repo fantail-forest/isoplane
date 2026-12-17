@@ -26,7 +26,7 @@ impl Services {
             egress,
             #[cfg(feature = "rust-guests")]
             fetcher: Arc::new(crate::PinnedHttpFetcher::new(
-                isoplane_abi::config::DEFAULT_INLINE_RESPONSE_BYTES,
+                isoplane_contracts::config::DEFAULT_INLINE_RESPONSE_BYTES,
             )),
         }
     }
@@ -53,7 +53,7 @@ pub struct CellRuntime {
 impl CellRuntime {
     /// The one completion path, for the vtable's own futures and for
     /// `Cell::complete_future`.
-    pub fn settle_future(&self, id: u64, res: isoplane_abi::result::ResultRecord) {
+    pub fn settle_future(&self, id: u64, res: isoplane_contracts::guest::result::ResultRecord) {
         let WakeTarget::Instance(owner) = self.futures.complete(id, res) else {
             return;
         };

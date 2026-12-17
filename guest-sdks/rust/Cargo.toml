@@ -2,7 +2,7 @@
 name = "isoplane-guest"
 # Cargo finds a workspace root by walking up, which from here reaches the repo
 # root, whose `members` list does not include this crate. Naming `guests` gives
-# this crate the size-tuned release profile and the `isoplane-abi` features
+# this crate the size-tuned release profile and the `isoplane-contracts` features
 # (`default-features = false`, `rust-guests`) of the guests that link it.
 workspace = "../../guests"
 version.workspace = true
@@ -17,13 +17,13 @@ description = "The Isoplane Rust guest SDK: the isoplane scheduler (a single-thr
 crate-type = ["rlib"]
 
 [dependencies]
-isoplane-abi = { workspace = true }
+isoplane-contracts = { workspace = true }
 serde    = { workspace = true }
 postcard = { workspace = true }
 serde_json = { workspace = true, optional = true }
 
 [build-dependencies]
-isoplane-abi = { workspace = true }
+isoplane-contracts = { workspace = true }
 
 [features]
 default = []

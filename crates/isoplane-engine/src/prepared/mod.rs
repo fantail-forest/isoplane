@@ -172,7 +172,7 @@ impl IsoplaneEngine {
                 manifest: Manifest {
                     magic: MAGIC,
                     format: FORMAT,
-                    abi_rev: isoplane_abi::ABI_REV,
+                    abi_rev: isoplane_contracts::guest::ABI_REV,
                     engine: self.inner.fingerprint.clone(),
                     identity,
                     module_hash: template.hash.0,
@@ -559,7 +559,7 @@ impl IsoplaneEngine {
         if manifest.magic != MAGIC || manifest.format != FORMAT {
             return Err(PreparedError::Incompatible("schema"));
         }
-        if manifest.abi_rev != isoplane_abi::ABI_REV {
+        if manifest.abi_rev != isoplane_contracts::guest::ABI_REV {
             return Err(PreparedError::Incompatible("ABI"));
         }
         if manifest.engine != self.inner.fingerprint {

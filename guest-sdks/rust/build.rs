@@ -1,10 +1,10 @@
-//! Declares the host imports from `isoplane_abi::imports::IMPORTS`, as one
+//! Declares the host imports from `isoplane_contracts::guest::imports::IMPORTS`, as one
 //! `isoplane_imports!` invocation that `abi.rs` includes.
 
 use std::error::Error;
 use std::fmt::Write;
 
-use isoplane_abi::imports::{BufSpec, Ty, HOST_MODULE, IMPORTS};
+use isoplane_contracts::guest::imports::{BufSpec, Ty, HOST_MODULE, IMPORTS};
 
 fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo::rerun-if-changed=build.rs");

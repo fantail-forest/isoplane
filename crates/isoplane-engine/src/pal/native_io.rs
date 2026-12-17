@@ -1,8 +1,8 @@
 use anyhow::{bail, ensure, Context, Result};
-use isoplane_abi::native_io::canonical::{
+use isoplane_contracts::guest::native_io::canonical::{
     Action, Definition, KeepAliveSetting, DEFINITIONS, MAX_ARGUMENTS,
 };
-use isoplane_abi::native_io::{
+use isoplane_contracts::guest::native_io::{
     AddressFamily, ByteCount, DurationNanos, Error, KeepAlive, KeepAliveChange, ProbeCount,
     Request, ResourceHandle, Response,
 };
@@ -92,7 +92,7 @@ pub(crate) fn call(
         Action::Resolve => {
             let length = usize::try_from(scalar(2)?)?;
             ensure!(
-                length <= isoplane_abi::imports::MAX_OUT_BUFFER_BYTES,
+                length <= isoplane_contracts::guest::imports::MAX_OUT_BUFFER_BYTES,
                 "native DNS name exceeds host buffer limit"
             );
             let mut bytes = vec![0; length];
@@ -136,7 +136,7 @@ pub(crate) fn call(
         Action::TrySendWithErrorCode => {
             let count = usize::try_from(scalar(1)?)?;
             ensure!(
-                count <= isoplane_abi::imports::MAX_OUT_BUFFER_BYTES / 4,
+                count <= isoplane_contracts::guest::imports::MAX_OUT_BUFFER_BYTES / 4,
                 "native send pollables exceed host buffer limit"
             );
             let pointer = u32::try_from(scalar(0)?)?;
@@ -149,8 +149,8 @@ pub(crate) fn call(
                 CallerMemory(caller).read(address, &mut bytes)?;
                 pollables.push(ResourceHandle(u32::from_le_bytes(bytes)));
             }
-            let length =
-                usize::try_from(scalar(3)?)?.min(isoplane_abi::imports::MAX_OUT_BUFFER_BYTES);
+            let length = usize::try_from(scalar(3)?)?
+                .min(isoplane_contracts::guest::imports::MAX_OUT_BUFFER_BYTES);
             let mut bytes = vec![0; length];
             CallerMemory(caller).read(u32::try_from(scalar(2)?)?, &mut bytes)?;
             Request::TrySend { pollables, bytes }
@@ -173,7 +173,7 @@ pub(crate) fn call(
         Action::Poll => {
             let count = usize::try_from(scalar(1)?)?;
             ensure!(
-                count <= isoplane_abi::imports::MAX_OUT_BUFFER_BYTES / 4,
+                count <= isoplane_contracts::guest::imports::MAX_OUT_BUFFER_BYTES / 4,
                 "native poll list exceeds host buffer limit"
             );
             let pointer = u32::try_from(scalar(0)?)?;
@@ -346,9 +346,11 @@ pub(crate) fn call(
             }
             if matches!(definition.action, Action::TrySendWithErrorCode) {
                 return Ok(if matches!(error, Error::WouldBlock) {
-                    isoplane_abi::native_io::canonical::SEND_PENDING
+                    isoplane_contracts::guest::native_io::canonical::SEND_PENDING
                 } else {
-                    isoplane_abi::native_io::canonical::send_failure(error.network_error_code())
+                    isoplane_contracts::guest::native_io::canonical::send_failure(
+                        error.network_error_code(),
+                    )
                 });
             }
             let offset = match definition.action {

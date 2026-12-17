@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use isoplane_abi::host::RouteTarget;
+use isoplane_contracts::dispatch::RouteTarget;
 use parking_lot::RwLock;
 
 /// Resolves a request using host-owned application identity.
@@ -316,7 +316,7 @@ impl<T: RouteResolver + ?Sized> RouteResolver for Arc<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use isoplane_abi::host::CodeTier;
+    use isoplane_contracts::dispatch::CodeTier;
 
     fn target(app: &str, version: &str) -> RouteTarget {
         RouteTarget {

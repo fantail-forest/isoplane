@@ -244,7 +244,7 @@ fn assert_entropy_failure(reported_bytes: Option<i64>) {
 #[test]
 fn an_oversized_input_is_refused_before_accessing_guest_memory() {
     let engine = test_engine();
-    let length = isoplane_abi::imports::MAX_IN_BUFFER_BYTES + 1;
+    let length = isoplane_contracts::guest::imports::MAX_IN_BUFFER_BYTES + 1;
     let wasm = guest(
         4,
         &import("http_fetch", "(param i32 i32)", "(result i64)"),
@@ -261,15 +261,15 @@ fn an_oversized_input_is_refused_before_accessing_guest_memory() {
 
 #[test]
 fn response_writes_can_use_an_instance_budget_larger_than_the_general_import_limit() {
-    let len = isoplane_abi::imports::MAX_IN_BUFFER_BYTES + 1;
-    let pages = (len + 8192).div_ceil(isoplane_abi::WASM_PAGE_SIZE);
+    let len = isoplane_contracts::guest::imports::MAX_IN_BUFFER_BYTES + 1;
+    let pages = (len + 8192).div_ceil(isoplane_contracts::guest::WASM_PAGE_SIZE);
     let engine = isoplane_engine::IsoplaneEngine::new(isoplane_engine::EngineConfig {
         pooling: false,
-        max_memory_bytes: (pages * isoplane_abi::WASM_PAGE_SIZE) as u64,
+        max_memory_bytes: (pages * isoplane_contracts::guest::WASM_PAGE_SIZE) as u64,
         ..small_engine_config()
     })
     .unwrap();
-    let head = isoplane_abi::ResponseHead {
+    let head = isoplane_contracts::guest::ResponseHead {
         status: 200,
         headers: vec![],
         body: vec![],

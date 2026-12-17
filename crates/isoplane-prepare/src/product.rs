@@ -37,7 +37,7 @@ pub(crate) fn produce(
         &request.application_files,
         Some(request.guest_memory_bytes.map_or(
             request.memory_limit.get(),
-            isoplane_abi::config::GuestMemoryBytes::get,
+            isoplane_contracts::config::GuestMemoryBytes::get,
         )),
         capture,
     )?;
@@ -61,7 +61,8 @@ pub(crate) fn produce(
 
 pub(crate) fn validate(request: &BuildRequest) -> Result<PreparedIdentity, PrepareError> {
     let ceiling_fits = request.guest_memory_bytes.is_none_or(|limit| {
-        isoplane_abi::config::memory_ceiling_bytes(limit.get()) <= request.engine.max_memory_bytes
+        isoplane_contracts::config::memory_ceiling_bytes(limit.get())
+            <= request.engine.max_memory_bytes
     });
     if !ceiling_fits {
         return Err(PrepareError::Input(anyhow::anyhow!(

@@ -4,13 +4,13 @@ use std::sync::{Arc, Weak};
 
 use parking_lot::Mutex;
 
-use crate::ModuleId;
+use crate::Revision;
 
-/// The key a breaker cools per. Version is part of `ModuleId`, so a deploy
+/// The key a breaker cools per. Version is part of `Revision`, so a deploy
 /// produces a key that has never tripped.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct BreakerKey {
-    pub module: ModuleId,
+    pub module: Revision,
     pub route: String,
 }
 
@@ -167,7 +167,7 @@ mod tests {
 
     fn key(route: &str) -> BreakerKey {
         BreakerKey {
-            module: ModuleId::new("app", "v1"),
+            module: Revision::new("app", "v1"),
             route: route.into(),
         }
     }
@@ -240,7 +240,7 @@ mod tests {
         assert!(
             b.check(
                 &BreakerKey {
-                    module: ModuleId::new("other", "v1"),
+                    module: Revision::new("other", "v1"),
                     route: "/spin".into()
                 },
                 100
@@ -301,7 +301,7 @@ mod tests {
             b.record_kill(&v1, t);
         }
         let v2 = BreakerKey {
-            module: ModuleId::new("app", "v2"),
+            module: Revision::new("app", "v2"),
             route: "/spin".into(),
         };
         assert!(

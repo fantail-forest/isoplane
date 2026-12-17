@@ -17,7 +17,7 @@ serde_json.workspace = true
 postcard.workspace = true
 blake3.workspace = true
 parking_lot.workspace = true
-isoplane-abi = { workspace = true, features = ["host"] }
+isoplane-contracts = { workspace = true, features = ["host"] }
 isoplane-engine.workspace = true
 isoplane-host.workspace = true
 isoplane-runtime.workspace = true
@@ -37,7 +37,7 @@ tokio-util.workspace = true
 test-util = []
 # Experimental: Rust guests are not a supported guest language yet.
 rust-guests = [
-    "isoplane-abi/rust-guests",
+    "isoplane-contracts/rust-guests",
     "isoplane-engine/rust-guests",
     "isoplane-host/rust-guests",
     "isoplane-runtime/rust-guests",

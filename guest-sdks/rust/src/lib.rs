@@ -22,14 +22,14 @@ pub use future::{join2, join3, join_all, select2, Either, HostFuture};
 pub use http::{Request, RequestExt, Response, ResponseStream};
 pub use init::LazyInit;
 
-pub use isoplane_abi;
-pub use isoplane_abi::result::FutureError;
+pub use isoplane_contracts;
+pub use isoplane_contracts::guest::result::FutureError;
 
 /// Items the `export_*!` macros need to name. Not a stable surface.
 #[doc(hidden)]
 pub mod __rexport {
-    pub use isoplane_abi::dispatch::DispatchKind;
-    pub use isoplane_abi::status::TrapCode;
+    pub use isoplane_contracts::guest::invocation::DispatchKind;
+    pub use isoplane_contracts::guest::status::TrapCode;
 
     pub fn into_handle(r: crate::Response) -> u32 {
         r.into_handle()

@@ -182,7 +182,7 @@ pub(super) mod cell_tests {
     use super::*;
     use crate::fakes::*;
     use crate::test_events::Events;
-    use isoplane_abi::config::{AppManifest, Bindings};
+    use isoplane_contracts::config::{AppManifest, Bindings};
     use isoplane_test_support::wait_for;
 
     struct NoResolver;
@@ -220,7 +220,7 @@ pub(super) mod cell_tests {
     pub(in crate::cell) fn http(id: u64) -> DispatchRecord {
         DispatchRecord {
             dispatch_id: id,
-            kind: DispatchKind::Http(isoplane_abi::HttpRequest {
+            kind: DispatchKind::Http(isoplane_contracts::guest::HttpRequest {
                 method: "GET".into(),
                 url: "http://app.example/go".into(),
                 path: "/go".into(),
@@ -234,8 +234,8 @@ pub(super) mod cell_tests {
         }
     }
 
-    pub(in crate::cell) fn app(cell: &Arc<Cell>, name: &str, behaviour: FakeBehaviour) -> ModuleId {
-        let act = Arc::new(FakeActivator::named(ModuleId::new(name, "v1"), behaviour));
+    pub(in crate::cell) fn app(cell: &Arc<Cell>, name: &str, behaviour: FakeBehaviour) -> Revision {
+        let act = Arc::new(FakeActivator::named(Revision::new(name, "v1"), behaviour));
         let module = act.module().clone();
         cell.register_module("acme", act, manifest(name))
             .expect("register");
@@ -250,7 +250,7 @@ pub(super) mod cell_tests {
     fn the_sweeper_warms_a_template_only_while_its_module_has_instances() {
         let cell = cell(crate::fakes::cell_config("template-warm"));
         let act = Arc::new(FakeActivator::named(
-            ModuleId::new("warm", "v1"),
+            Revision::new("warm", "v1"),
             FakeBehaviour::done(),
         ));
         let module = act.module().clone();
@@ -294,7 +294,7 @@ pub(super) mod cell_tests {
         });
 
         let events = Events::new("bad");
-        let bad = ModuleId::new(events.app(), "v1");
+        let bad = Revision::new(events.app(), "v1");
         cell.register_module(
             "acme",
             super::super::completion::tests::panic_activator(bad.clone()),
@@ -364,7 +364,7 @@ pub(super) mod cell_tests {
             ..crate::fakes::cell_config("busy-upload")
         });
         let act = Arc::new(FakeActivator::named(
-            ModuleId::new(events.app(), "v1"),
+            Revision::new(events.app(), "v1"),
             FakeBehaviour::done(),
         ));
         let module = act.module().clone();
@@ -399,7 +399,7 @@ pub(super) mod cell_tests {
         assert!(
             matches!(
                 upload.can_have_body(),
-                Err(isoplane_abi::result::FutureError::Cancelled)
+                Err(isoplane_contracts::guest::result::FutureError::Cancelled)
             ),
             "entry refusal must close the attached upload even while its context is retained"
         );

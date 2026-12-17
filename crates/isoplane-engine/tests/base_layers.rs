@@ -137,7 +137,7 @@ fn distinct_layers_keep_their_mappings_and_release_private_pages_across_eviction
         let mapped = engine
             .map_activation(
                 &template,
-                isoplane_abi::config::GuestMemoryBytes::new(4 << 20).expect("valid ceiling"),
+                isoplane_contracts::config::GuestMemoryBytes::new(4 << 20).expect("valid ceiling"),
             )
             .expect("pre-map")
             .expect("layer supports retention");

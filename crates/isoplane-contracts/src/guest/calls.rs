@@ -1,6 +1,6 @@
 //! Postcard-encoded argument payloads for the buffer-passing imports.
 
-use crate::dispatch::{MAX_GUEST_HEADERS, MAX_GUEST_HEADER_BYTES};
+use crate::guest::invocation::{MAX_GUEST_HEADERS, MAX_GUEST_HEADER_BYTES};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

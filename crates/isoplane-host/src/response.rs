@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 
-use isoplane_abi::dispatch::{ResponseHead, MAX_GUEST_HEADERS, MAX_GUEST_HEADER_BYTES};
+use isoplane_contracts::guest::invocation::{
+    ResponseHead, MAX_GUEST_HEADERS, MAX_GUEST_HEADER_BYTES,
+};
 use serde::de::{DeserializeSeed, Error, SeqAccess, Visitor};
 
 /// A response retained until its dispatch completes or its requester takes it.
@@ -271,7 +273,7 @@ impl ResponseTable {
     #[cfg(feature = "rust-guests")]
     pub(crate) fn retain_fetch(
         &mut self,
-        req: isoplane_abi::calls::FetchRequest,
+        req: isoplane_contracts::guest::calls::FetchRequest,
     ) -> Option<PendingFetch> {
         let metadata_bytes = req.method.capacity()
             + req.url.capacity()
@@ -485,7 +487,7 @@ mod tests {
         fn default() -> Self {
             Self::new(
                 crate::bindings::GuestResourceLimits::default().response_handles,
-                isoplane_abi::config::Limits::default().instance_memory_max,
+                isoplane_contracts::config::Limits::default().instance_memory_max,
             )
         }
     }
@@ -503,7 +505,7 @@ mod tests {
     #[test]
     fn pending_fetches_hold_byte_capacity_until_the_transport_drops_the_body() {
         let mut table = ResponseTable::new(4, 4);
-        let request = || isoplane_abi::calls::FetchRequest {
+        let request = || isoplane_contracts::guest::calls::FetchRequest {
             method: String::new(),
             url: String::new(),
             headers: vec![],

@@ -1,4 +1,4 @@
-use isoplane_abi::imports;
+use isoplane_contracts::guest::imports;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViolationCode {

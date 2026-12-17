@@ -93,7 +93,7 @@ impl isoplane_engine::InstanceOps for PanicsOnDispatch {
                 outcome.wall_ns = 0;
                 outcome.occupancy_measurement = isoplane_engine::OccupancyMeasurement::NotExecuted;
                 outcome.completion = Completion::Trapped;
-                outcome.status = isoplane_abi::status::PollStatus::Trapped {
+                outcome.status = isoplane_contracts::guest::status::PollStatus::Trapped {
                     code: TrapCode::Unknown,
                 };
                 outcome.trap = Some(isoplane_engine::TrapInfo {
@@ -109,7 +109,7 @@ impl isoplane_engine::InstanceOps for PanicsOnDispatch {
         &mut self,
         _d: u64,
         _f: u64,
-        _r: &isoplane_abi::result::ResultRecord,
+        _r: &isoplane_contracts::guest::result::ResultRecord,
         _b: OccupancyBudget,
     ) -> isoplane_engine::DispatchOutcome {
         panic!("a host assertion fired underneath a wake");
@@ -145,12 +145,12 @@ impl isoplane_engine::InstanceOps for PanicsOnDispatch {
 }
 
 struct PanicActivator {
-    module: ModuleId,
+    module: Revision,
     fault: FaultPoint,
 }
 
 impl Activator for PanicActivator {
-    fn module(&self) -> &ModuleId {
+    fn module(&self) -> &Revision {
         &self.module
     }
     fn activate(
@@ -192,7 +192,7 @@ impl Activator for PanicActivator {
     }
 }
 
-pub(in crate::cell) fn panic_activator(module: ModuleId) -> Arc<dyn Activator> {
+pub(in crate::cell) fn panic_activator(module: Revision) -> Arc<dyn Activator> {
     Arc::new(PanicActivator {
         module,
         fault: FaultPoint::Dispatch,
@@ -256,7 +256,10 @@ fn completion_events_keep_queue_and_park_wall_separate_from_hot_occupancy() {
             .into_iter()
             .next()
             .expect("owned timer");
-        cell.complete_future(future, isoplane_abi::result::ResultRecord::Ok(vec![]));
+        cell.complete_future(
+            future,
+            isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
+        );
         cell.run_queued_wake(&slot);
         if end == 400 {
             assert!(
@@ -345,7 +348,10 @@ fn a_parked_dispatch_completes_once_as_a_guest_trap_only_when_it_trapped() {
             slot.ctx.latch_trap(TrapCode::CapabilityViolation);
         }
         let future = cell.futures().live_guest_future_ids()[0];
-        cell.complete_future(future, isoplane_abi::result::ResultRecord::Ok(vec![]));
+        cell.complete_future(
+            future,
+            isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
+        );
         cell.run_queued_wake(&slot);
         let result = response
             .recv_timeout(Duration::from_secs(10))
@@ -427,7 +433,7 @@ fn recorded_fault(
         ..crate::fakes::cell_config("recorded-fault")
     });
     let events = Events::new("recorded-fault");
-    let module = ModuleId::new(events.app(), "v1");
+    let module = Revision::new(events.app(), "v1");
     cell.register_module(
         "acme",
         Arc::new(PanicActivator {
@@ -549,16 +555,16 @@ fn real_completion_cell(
     events: &Events,
     wasm: Vec<u8>,
     slice_wall_ms_cap: u32,
-) -> (Arc<Cell>, ModuleId) {
+) -> (Arc<Cell>, Revision) {
     let engine = Arc::new(
         isoplane_engine::IsoplaneEngine::new(isoplane_engine::EngineConfig {
             pooling: false,
-            max_memory_bytes: 2 * isoplane_abi::WASM_PAGE_SIZE as u64,
+            max_memory_bytes: 2 * isoplane_contracts::guest::WASM_PAGE_SIZE as u64,
             ..Default::default()
         })
         .expect("real completion engine"),
     );
-    let module = ModuleId::new(events.app(), "v1");
+    let module = Revision::new(events.app(), "v1");
     let activator = Arc::new(
         engine
             .load_template(&wasm)
@@ -694,7 +700,7 @@ fn real_zero_wall_backstop_reports_execution_wall_limit() {
 }
 
 async fn ended_real_guest_response(transport_failure: bool) {
-    let head = postcard::to_allocvec(&isoplane_abi::dispatch::ResponseHead {
+    let head = postcard::to_allocvec(&isoplane_contracts::guest::invocation::ResponseHead {
         status: 200,
         headers: vec![],
         body: b"open".to_vec(),
@@ -883,7 +889,10 @@ fn shutdown_ends_parked_owners_and_late_futures_cannot_complete_them_again() {
         503,
         "shutdown must answer its parked requester"
     );
-    cell.complete_future(future, isoplane_abi::result::ResultRecord::Ok(vec![]));
+    cell.complete_future(
+        future,
+        isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
+    );
     assert_eq!(
         events.completed(1).len(),
         1,

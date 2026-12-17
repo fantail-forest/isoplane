@@ -1,6 +1,6 @@
 use super::*;
 
-use isoplane_abi::status::PollStatus;
+use isoplane_contracts::guest::status::PollStatus;
 use isoplane_engine::ExecutionLimit;
 
 fn guest(reactor: &Reactor, wake_status: PollStatus) -> ReturnedGuest {
@@ -23,7 +23,7 @@ fn ready(reactor: &Reactor) {
             reactor.context.instance,
             reactor.context.dispatch_id(),
             "sleep",
-            isoplane_abi::config::Limits::default().pending_futures_per_dispatch,
+            isoplane_contracts::config::Limits::default().pending_futures_per_dispatch,
         )
         .expect("allocate the controlled completion");
     reactor

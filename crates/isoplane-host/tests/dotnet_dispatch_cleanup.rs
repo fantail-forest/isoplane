@@ -3,12 +3,12 @@ mod common;
 #[path = "common/managed.rs"]
 mod managed;
 
-use isoplane_abi::dispatch::HttpRequest;
+use isoplane_contracts::guest::invocation::HttpRequest;
 use isoplane_engine::IsoplaneEngine;
 use isoplane_fixtures::GuestRuntime;
 use isoplane_host::activator::EngineActivator;
 use isoplane_host::cell::{Cell, CellConfig, Target};
-use isoplane_host::ModuleId;
+use isoplane_host::Revision;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -31,7 +31,7 @@ fn cleanup_cell(
     runtime: GuestRuntime,
     work: Arc<PendingWork>,
     operation: &str,
-) -> (Arc<Cell>, ModuleId) {
+) -> (Arc<Cell>, Revision) {
     cleanup_cell_with(
         isoplane_harness::fakes::cell_config("managed-cleanup"),
         runtime,
@@ -45,11 +45,11 @@ fn cleanup_cell_with(
     runtime: GuestRuntime,
     work: Arc<PendingWork>,
     operation: &str,
-) -> (Arc<Cell>, ModuleId) {
+) -> (Arc<Cell>, Revision) {
     isoplane_harness::logging::LogCapture::global();
     let GuestRuntime::Mono = runtime;
     let (engine, template) = shared_runtime();
-    let module = ModuleId::new("managed-cleanup", "v1");
+    let module = Revision::new("managed-cleanup", "v1");
     let template = template
         .clone()
         .with_application_files(managed::files("isoplane_guest_dotnet_native_io"))
@@ -80,7 +80,7 @@ fn cleanup_cell_with(
 
 async fn dispatch_at_idle(
     cell: &Arc<Cell>,
-    module: &ModuleId,
+    module: &Revision,
     path: &str,
 ) -> isoplane_host::DispatchResult {
     let result = dispatch_request(cell, module, path);
@@ -90,7 +90,7 @@ async fn dispatch_at_idle(
 
 fn dispatch_request(
     cell: &Arc<Cell>,
-    module: &ModuleId,
+    module: &Revision,
     operation: &str,
 ) -> isoplane_host::DispatchResult {
     let path = format!("/cleanup{operation}");
@@ -116,7 +116,7 @@ fn dispatch_request(
     result
 }
 
-async fn wait_until_idle(cell: &Arc<Cell>, module: &ModuleId) {
+async fn wait_until_idle(cell: &Arc<Cell>, module: &Revision) {
     // The response precedes release into the warm pool. Observe that boundary
     // before inspecting cleanup or dispatching onto the same instance again.
     tokio::time::timeout(Duration::from_secs(60), async {
@@ -346,7 +346,8 @@ async fn managed_request_failures_leave_other_requests_and_instance_state_intact
                 }
             );
             if status == 500 {
-                use isoplane_abi::host::{CodeTier, Dispatcher, HttpUpload, RouteTarget};
+                use isoplane_contracts::dispatch::{CodeTier, Dispatcher, RouteTarget};
+                use isoplane_contracts::streams::HttpUpload;
                 let mut response = cell
                     .dispatch_http_upload(
                         &RouteTarget {
@@ -673,9 +674,9 @@ async fn an_idle_interpreted_socket_does_not_prevent_clean_guest_reuse() {
     check_idle_socket_reuse(GuestRuntime::Mono).await;
 }
 
-fn upload_cell() -> (Arc<Cell>, ModuleId) {
+fn upload_cell() -> (Arc<Cell>, Revision) {
     let (engine, template) = shared_runtime();
-    let module = ModuleId::new("managed-upload", "v1");
+    let module = Revision::new("managed-upload", "v1");
     let template = template
         .clone()
         .with_application_files(managed::files("isoplane_guest_dotnet_upload"))
@@ -697,7 +698,7 @@ fn upload_cell() -> (Arc<Cell>, ModuleId) {
 /// An upload whose next bytes never arrive.
 struct StalledUpload;
 #[async_trait::async_trait]
-impl isoplane_abi::host::HttpBody for StalledUpload {
+impl isoplane_contracts::streams::HttpBody for StalledUpload {
     async fn read(&mut self) -> anyhow::Result<Option<Vec<u8>>> {
         std::future::pending().await
     }
@@ -706,7 +707,7 @@ impl isoplane_abi::host::HttpBody for StalledUpload {
 struct UploadChunk(Option<Vec<u8>>);
 
 #[async_trait::async_trait]
-impl isoplane_abi::host::HttpBody for UploadChunk {
+impl isoplane_contracts::streams::HttpBody for UploadChunk {
     async fn read(&mut self) -> anyhow::Result<Option<Vec<u8>>> {
         Ok(self.0.take())
     }
@@ -715,7 +716,7 @@ impl isoplane_abi::host::HttpBody for UploadChunk {
 /// An upload with no bytes.
 struct EmptyUpload;
 #[async_trait::async_trait]
-impl isoplane_abi::host::HttpBody for EmptyUpload {
+impl isoplane_contracts::streams::HttpBody for EmptyUpload {
     async fn read(&mut self) -> anyhow::Result<Option<Vec<u8>>> {
         Ok(None)
     }
@@ -724,7 +725,7 @@ impl isoplane_abi::host::HttpBody for EmptyUpload {
 struct AnnouncedStall(Option<tokio::sync::oneshot::Sender<()>>);
 
 #[async_trait::async_trait]
-impl isoplane_abi::host::HttpBody for AnnouncedStall {
+impl isoplane_contracts::streams::HttpBody for AnnouncedStall {
     async fn read(&mut self) -> anyhow::Result<Option<Vec<u8>>> {
         if let Some(entered) = self.0.take() {
             entered
@@ -779,9 +780,10 @@ async fn slow_uploads_leave_buffer_space_for_available_data_on_the_same_instance
 async fn upload(
     cell: &Arc<Cell>,
     path: &str,
-    body: Box<dyn isoplane_abi::host::HttpBody>,
+    body: Box<dyn isoplane_contracts::streams::HttpBody>,
 ) -> String {
-    use isoplane_abi::host::{CodeTier, Dispatcher, HttpUpload, RouteTarget};
+    use isoplane_contracts::dispatch::{CodeTier, Dispatcher, RouteTarget};
+    use isoplane_contracts::streams::HttpUpload;
     let target = RouteTarget {
         app: "managed-upload".into(),
         version: "v1".into(),
@@ -835,7 +837,7 @@ async fn a_request_body_read_left_after_the_response_fails_instead_of_waiting_fo
 struct ObservedUploadDrop(Option<tokio::sync::oneshot::Sender<()>>);
 
 #[async_trait::async_trait]
-impl isoplane_abi::host::HttpBody for ObservedUploadDrop {
+impl isoplane_contracts::streams::HttpBody for ObservedUploadDrop {
     async fn read(&mut self) -> anyhow::Result<Option<Vec<u8>>> {
         std::future::pending().await
     }

@@ -1,4 +1,4 @@
-use isoplane_abi::config::GuestMemoryBytes;
+use isoplane_contracts::config::GuestMemoryBytes;
 use isoplane_control::validator::{self, ViolationCode};
 use isoplane_engine::IsoplaneEngine;
 
@@ -11,7 +11,7 @@ fn the_mono_module_the_validator_admits_links_through_the_platform_adapter() {
     let wasm = isoplane_fixtures::mono_runtime();
     validator::validate_with_limits(
         &wasm,
-        isoplane_abi::config::GuestMemoryBytes::default(),
+        isoplane_contracts::config::GuestMemoryBytes::default(),
         Some(GuestMemoryBytes::WASM32_MAX),
         &Default::default(),
     )
@@ -30,7 +30,7 @@ fn an_undeclared_mono_platform_interface_is_refused_by_admission_and_execution()
     let mutated = rename_import(&wasm, "wasi:io/poll@0.2.0", "wasi:io/poll@0.9.0");
     let violations = validator::validate_with_limits(
         &mutated,
-        isoplane_abi::config::GuestMemoryBytes::default(),
+        isoplane_contracts::config::GuestMemoryBytes::default(),
         Some(GuestMemoryBytes::WASM32_MAX),
         &Default::default(),
     )
@@ -58,7 +58,9 @@ fn platform_imports(wasm: &[u8]) -> Vec<String> {
         };
         for import in section.into_imports() {
             let import = import.expect("an admitted module's imports decode");
-            if let Some(definition) = isoplane_abi::pal::lookup(import.module, import.name) {
+            if let Some(definition) =
+                isoplane_contracts::guest::pal::lookup(import.module, import.name)
+            {
                 names.push(definition.full_name());
             }
         }
@@ -72,13 +74,13 @@ fn only_the_debug_mono_module_carries_the_local_debug_marker() {
         local_debug_markers(&isoplane_fixtures::mono_debug_runtime()),
         1,
         "the debug runtime must be linked with one {} section, which restricts it to a local debugger session",
-        isoplane_abi::LOCAL_DEBUG_SECTION
+        isoplane_contracts::guest::LOCAL_DEBUG_SECTION
     );
     assert_eq!(
         local_debug_markers(&isoplane_fixtures::mono_runtime()),
         0,
         "the production runtime must carry no {} section, which would keep it from being deployed",
-        isoplane_abi::LOCAL_DEBUG_SECTION
+        isoplane_contracts::guest::LOCAL_DEBUG_SECTION
     );
 }
 
@@ -89,7 +91,7 @@ fn local_debug_markers(wasm: &[u8]) -> usize {
             matches!(
                 payload.as_ref().expect("the runtime module must parse"),
                 wasmparser::Payload::CustomSection(section)
-                    if section.name() == isoplane_abi::LOCAL_DEBUG_SECTION
+                    if section.name() == isoplane_contracts::guest::LOCAL_DEBUG_SECTION
             )
         })
         .count()
