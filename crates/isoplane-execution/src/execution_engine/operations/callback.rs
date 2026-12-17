@@ -62,15 +62,54 @@ impl Callback {
                 .read_sync(&ticket.id.0, |_, entry| entry.ticket == Some(ticket))
                 .unwrap_or(false)
     }
-    fn notify(receiver: &dyn ReadySignal, target: WakeTarget) -> CompletionStatus {
-        match target {
-            WakeTarget::Instance(owner) => {
-                receiver.signal(owner);
-                CompletionStatus::Accepted
+}
+
+impl PendingOperations {
+    /// Only the first producer signals. A refused wake gives the payload
+    /// and its rollback guard back immediately, even on a late completion.
+    pub(in crate::execution_engine) fn publish(
+        &self,
+        receiver: &dyn ReadySignal,
+        id: u64,
+        target: WakeTarget,
+    ) -> CompletionStatus {
+        use crate::execution_engine::state::{ReadyWork, ScheduleResult};
+        let instance = match target {
+            WakeTarget::Orphan => return CompletionStatus::Stale,
+            WakeTarget::Duplicate => return CompletionStatus::Duplicate,
+            WakeTarget::Instance(instance) => instance,
+        };
+        let Some(ticket) = self.entries.read_sync(&id, |_, entry| entry.ticket) else {
+            // A concurrent visit may already have consumed the work.
+            return CompletionStatus::Accepted;
+        };
+        let id = OperationId(id);
+        match receiver.wake(ReadyWork::Operation {
+            instance,
+            id,
+            ticket,
+        }) {
+            ScheduleResult::Queued | ScheduleResult::Coalesced => CompletionStatus::Accepted,
+            ScheduleResult::Stopped | ScheduleResult::Stale => {
+                self.cancel_owned(instance, id);
+                CompletionStatus::Stale
             }
-            WakeTarget::Orphan => CompletionStatus::Stale,
-            WakeTarget::Duplicate => CompletionStatus::Duplicate,
         }
+    }
+
+    pub(in crate::execution_engine) fn deliverable(
+        &self,
+        instance: InstanceId,
+        id: OperationId,
+        ticket: Option<OperationTicket>,
+    ) -> bool {
+        self.entries
+            .read_sync(&id.0, |_, entry| {
+                entry.owner.instance() == instance
+                    && entry.ticket == ticket
+                    && entry.state == State::Ready
+            })
+            .unwrap_or(false)
     }
 }
 
@@ -85,10 +124,11 @@ impl ReadReservation for Grant {
         self.space.bytes()
     }
     fn complete(self: Box<Self>, value: OperationValue) -> CompletionStatus {
+        let id = self.space.future.0;
         let target = self
             .table
             .complete_read(value.result, self.space, value.delivery);
-        Callback::notify(&*self.receiver, target)
+        self.table.publish(&*self.receiver, id, target)
     }
 }
 
@@ -135,7 +175,11 @@ impl OperationCompletion for Callback {
         if !self.accepts(ticket) {
             return CompletionStatus::Stale;
         }
-        Self::notify(&*self.receiver, self.table.complete(ticket.id.0, result))
+        self.table.publish(
+            &*self.receiver,
+            ticket.id.0,
+            self.table.complete(ticket.id.0, result),
+        )
     }
     async fn reserve_read(
         &self,
@@ -190,8 +234,12 @@ mod tests {
     #[derive(Default)]
     struct Receiver(Mutex<Vec<InstanceId>>);
     impl ReadySignal for Receiver {
-        fn signal(&self, owner: InstanceId) {
-            self.0.lock().push(owner);
+        fn wake(
+            &self,
+            ready: crate::execution_engine::state::ReadyWork,
+        ) -> crate::execution_engine::state::ScheduleResult {
+            self.0.lock().push(ready.instance());
+            crate::execution_engine::state::ScheduleResult::Queued
         }
     }
     fn result() -> ResultRecord {
@@ -376,5 +424,53 @@ mod tests {
         assert_eq!(*signals.0.lock(), [instance]);
         let retry = port.reserve(Task, "upload").unwrap();
         assert_eq!(port.reserve_read(retry, 2).await.unwrap().bytes(), 2);
+    }
+
+    #[test]
+    fn a_refused_wake_releases_only_its_own_payload() {
+        use crate::execution_engine::state::{ReadyWork, ScheduleResult};
+        struct Reply(ScheduleResult);
+        impl ReadySignal for Reply {
+            fn wake(&self, ready: ReadyWork) -> ScheduleResult {
+                assert!(matches!(
+                    ready,
+                    ReadyWork::Operation {
+                        ticket: Some(_),
+                        ..
+                    }
+                ));
+                self.0
+            }
+        }
+        for decision in [ScheduleResult::Stale, ScheduleResult::Stopped] {
+            let table = Arc::new(PendingOperations::new(2));
+            let instance = InstanceId::issue().unwrap();
+            let scope = OperationOwner::Dispatch {
+                instance,
+                dispatch: 1,
+            };
+            let waiting = table
+                .bind(scope, 2, Arc::new(Reply(ScheduleResult::Coalesced)))
+                .unwrap();
+            let first = waiting.reserve(Task, "first").unwrap();
+            assert_eq!(waiting.complete(first, result()), Accepted);
+            let refused = table.bind(scope, 2, Arc::new(Reply(decision))).unwrap();
+            let stale = refused.reserve(Task, "second").unwrap();
+            assert_eq!(refused.complete(stale, result()), Stale);
+            assert_eq!(refused.discard(stale), Stale);
+            let kept = table.take_ready(instance).unwrap();
+            assert_eq!(kept.future, first.id.0);
+            assert_eq!(kept.result, result());
+            assert_eq!(
+                table
+                    .existing(instance)
+                    .unwrap()
+                    .inner
+                    .lock()
+                    .buffered_bytes,
+                1
+            );
+            assert!(!table.has_ready(instance));
+        }
     }
 }

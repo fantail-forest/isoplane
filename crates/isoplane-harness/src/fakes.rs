@@ -662,7 +662,11 @@ pub struct RecordingWake {
 }
 
 impl isoplane_execution::execution_engine::testing::ReadySignal for RecordingWake {
-    fn signal(&self, owner: isoplane_contracts::identity::InstanceId) {
-        self.signalled.lock().push(owner);
+    fn wake(
+        &self,
+        ready: isoplane_execution::execution_engine::testing::ReadyWork,
+    ) -> isoplane_execution::execution_engine::testing::ScheduleResult {
+        self.signalled.lock().push(ready.instance());
+        isoplane_execution::execution_engine::testing::ScheduleResult::Queued
     }
 }

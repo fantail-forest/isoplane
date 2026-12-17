@@ -32,8 +32,12 @@ pub struct PreparationIoConfig {
 struct PreparationWake(Notify);
 
 impl ReadySignal for PreparationWake {
-    fn signal(&self, _owner: InstanceId) {
+    fn wake(
+        &self,
+        _: crate::execution_engine::state::ReadyWork,
+    ) -> crate::execution_engine::state::ScheduleResult {
         self.0.notify_one();
+        crate::execution_engine::state::ScheduleResult::Queued
     }
 }
 
@@ -95,12 +99,12 @@ impl PreparationIo {
     pub async fn next_completion(&self) -> Option<crate::execution_engine::operations::Ready> {
         loop {
             let notified = self.wake.0.notified();
-            if let Some(ready) = self.operations.take_ready(self.instance()) {
+            if let Some(ready) = self.operations.take_initialization(self.instance()) {
                 return Some(ready);
             }
             if self.pending_count() == 0 {
                 // A completion may arrive between the first ready check and the pending check.
-                return self.operations.take_ready(self.instance());
+                return self.operations.take_initialization(self.instance());
             }
             notified.await;
         }

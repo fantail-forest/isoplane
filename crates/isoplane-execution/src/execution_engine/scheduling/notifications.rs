@@ -12,7 +12,8 @@ pub(in crate::execution_engine) struct ScheduleNotification {
 use super::super::state::ScheduleResult;
 
 impl ScheduleNotification {
-    pub(super) fn wake(&self, owner: InstanceId) -> ScheduleResult {
+    fn enqueue(&self, work: state::ReadyWork) -> ScheduleResult {
+        let owner = work.instance();
         // Closure takes priority over a stale registration. Instance IDs
         // are unique, and only the owner index can supply a reservation.
         let Some(queue) = self.queue.upgrade() else {
@@ -25,16 +26,35 @@ impl ScheduleNotification {
             .index
             .upgrade()
             .and_then(|residents| residents.locate(owner));
-        match slot {
-            Some(slot) if slot.state().is_resident() => queue.push_wake(WakeItem { slot }),
-            _ => ScheduleResult::Stale,
+        let Some(slot) = slot.filter(|slot| slot.state().is_resident()) else {
+            return ScheduleResult::Stale;
+        };
+        let current = match work {
+            state::ReadyWork::Operation {
+                instance,
+                id,
+                ticket,
+            } => slot
+                .ctx
+                .rt
+                .as_ref()
+                .is_some_and(|runtime| runtime.futures.deliverable(instance, id, ticket)),
+            state::ReadyWork::Grace { dispatch, .. } => slot.ctx.dispatch(dispatch).is_some(),
+            state::ReadyWork::Background(_) => !slot.idle.expired(slot.ctx.background.now()),
+        };
+        if current {
+            queue.push_wake(WakeItem { slot })
+        } else {
+            ScheduleResult::Stale
         }
     }
 }
 
 impl ReadySignal for ScheduleNotification {
-    fn signal(&self, owner: InstanceId) {
-        match self.wake(owner) {
+    fn wake(&self, work: state::ReadyWork) -> ScheduleResult {
+        let owner = work.instance();
+        let result = self.enqueue(work);
+        match result {
             ScheduleResult::Queued | ScheduleResult::Coalesced => {
                 #[cfg(any(test, feature = "test-util"))]
                 self.metrics.wakes.fetch_add(1, Ordering::Relaxed);
@@ -45,5 +65,6 @@ impl ReadySignal for ScheduleNotification {
                 tracing::debug!(instance=%owner,"completion owner has left the scheduler");
             }
         }
+        result
     }
 }

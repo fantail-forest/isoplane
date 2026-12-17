@@ -73,20 +73,23 @@ impl SliceScheduler {
         dispatch.reactor_attribution.set(Some(&observer));
         IN_FLIGHT.replace(Some(Arc::downgrade(&owner)));
         owner.in_scope(|| {
-            let ready = self.operations.take_background_ready(slot.id);
-            let (future, result) = ready.map_or(
-                (
-                    0,
-                    isoplane_contracts::guest::result::ResultRecord::Ok(Vec::new()),
-                ),
-                |ready| (ready.future, ready.result),
-            );
+            let ready = self
+                .operations
+                .next(slot.id, operations::Selection::Background)
+                .and_then(|ticket| match self.operations.take(&guard, &ticket) {
+                    operations::OperationRead::Ready(ready) => Some(ready),
+                    operations::OperationRead::Stale | operations::OperationRead::Pending => None,
+                });
+            let empty = isoplane_contracts::guest::result::ResultRecord::Ok(Vec::new());
+            let (future, result) = ready
+                .as_ref()
+                .map_or((0, &empty), |item| (item.future, &item.result));
             owner.begin_slice();
             let outcome = self.enter(
                 guard,
                 SliceEntry::Background {
                     operation: future,
-                    result: &result,
+                    result,
                 },
                 budget,
             );

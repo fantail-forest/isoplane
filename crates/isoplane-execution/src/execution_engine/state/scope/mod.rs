@@ -39,8 +39,12 @@ mod tests {
     pub(super) struct Woken(pub(super) parking_lot::Mutex<Vec<InstanceId>>);
 
     impl crate::execution_engine::state::scope::ReadySignal for Woken {
-        fn signal(&self, owner: InstanceId) {
-            self.0.lock().push(owner);
+        fn wake(
+            &self,
+            ready: crate::execution_engine::state::ReadyWork,
+        ) -> crate::execution_engine::state::ScheduleResult {
+            self.0.lock().push(ready.instance());
+            crate::execution_engine::state::ScheduleResult::Queued
         }
     }
 

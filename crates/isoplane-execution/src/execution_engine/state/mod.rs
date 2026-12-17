@@ -50,7 +50,7 @@ impl UnstartedInvocation {
 /// The producer has retained the result separately. Coalescing never
 /// discards it or allocates a second place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ScheduleResult {
+pub enum ScheduleResult {
     Queued,
     Coalesced,
     Stale,
@@ -182,3 +182,29 @@ pub(super) enum ReturnError {
 pub(super) type ReservedReturns = Box<dyn FnOnce(StartBatch) + Send>;
 pub(super) type ReserveReturns =
     Box<dyn Fn(usize) -> Result<ReservedReturns, ReturnError> + Send + Sync>;
+
+/// A wake carries no result ownership. The operation remains in its
+/// generation until a matching store claims delivery or the owner closes.
+pub enum ReadyWork {
+    Operation {
+        instance: InstanceId,
+        id: isoplane_sandbox::wasm_sandbox::api::OperationId,
+        ticket: Option<isoplane_sandbox::wasm_sandbox::api::OperationTicket>,
+    },
+    Grace {
+        instance: InstanceId,
+        dispatch: u64,
+    },
+    Background(BackgroundTurn),
+}
+
+pub struct BackgroundTurn(pub(in crate::execution_engine) InstanceId);
+
+impl ReadyWork {
+    pub fn instance(&self) -> InstanceId {
+        match self {
+            Self::Operation { instance, .. } | Self::Grace { instance, .. } => *instance,
+            Self::Background(turn) => turn.0,
+        }
+    }
+}

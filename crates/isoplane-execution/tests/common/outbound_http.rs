@@ -124,8 +124,12 @@ pub fn services(address: SocketAddr) -> Arc<ExecutionServices> {
 #[derive(Default)]
 struct Wake(Notify);
 impl ReadySignal for Wake {
-    fn signal(&self, _: InstanceId) {
+    fn wake(
+        &self,
+        _: isoplane_execution::execution_engine::testing::ReadyWork,
+    ) -> isoplane_execution::execution_engine::testing::ScheduleResult {
         self.0.notify_one();
+        isoplane_execution::execution_engine::testing::ScheduleResult::Queued
     }
 }
 

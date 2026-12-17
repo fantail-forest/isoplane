@@ -68,12 +68,12 @@ impl InvocationCompletion {
 
     fn cancel_operation(&self, id: u64) {
         use isoplane_contracts::guest::result::{FutureError, ResultRecord};
-        if let operations::WakeTarget::Instance(owner) = self
-            .operations
-            .complete(id, ResultRecord::Err(FutureError::Cancelled))
-        {
-            self.wake.signal(owner);
-        }
+        self.operations.publish(
+            &*self.wake,
+            id,
+            self.operations
+                .complete(id, ResultRecord::Err(FutureError::Cancelled)),
+        );
     }
 }
 

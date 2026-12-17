@@ -15,6 +15,8 @@ use isoplane_sandbox::wasm_sandbox::api::{
     OperationKind, OperationOwner, OperationTicket,
 };
 mod callback;
+mod delivery;
+pub(super) use delivery::{OperationRead, Selection};
 /// The owner whose retained or pending future limit refused allocation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PendingCapScope {
@@ -629,65 +631,6 @@ impl PendingOperations {
             task.abort();
         }
         status
-    }
-
-    /// Takes a request result without executing instance work under that request.
-    pub fn take_ready(&self, owner: InstanceId) -> Option<Ready> {
-        self.take_ready_scope(owner, false)
-    }
-
-    /// Takes one instance result for a background slice.
-    pub fn take_background_ready(&self, owner: InstanceId) -> Option<Ready> {
-        self.take_ready_scope(owner, true)
-    }
-
-    fn take_ready_scope(&self, owner: InstanceId, background: bool) -> Option<Ready> {
-        let arc = self.existing(owner)?;
-        let mut o = arc.inner.lock();
-        let mut index = 0;
-        while let Some(&id) = o.ready.get(index) {
-            let Some(dispatch) = self.entries.read_sync(&id, |_, e| e.dispatch) else {
-                o.ready.remove(index);
-                continue;
-            };
-            if (dispatch == INSTANCE_WORK) != background {
-                index += 1;
-                continue;
-            }
-            o.ready.remove(index);
-            let Some((_, mut entry)) = self.entries.remove_sync(&id) else {
-                continue;
-            };
-            // Transfer the result charge through guest delivery. A simultaneous
-            // read must not reuse it while the bytes still belong to this slice.
-            let result = entry.result.take();
-            o.removed(&entry);
-            arc.space_available.notify_waiters();
-            let Some(result) = result else {
-                continue;
-            };
-            let charge = ReadSpace {
-                future: OperationId(id),
-                owner: arc.clone(),
-                bytes: result.heap_bytes(),
-            };
-            if let Some(delivery) = &mut entry.delivery {
-                delivery.get_mut().delivered();
-            }
-            let ready_at = entry.ready_at;
-            return Some(Ready {
-                _charge: charge,
-                future: id,
-                dispatch,
-                result,
-                waited: if background {
-                    None
-                } else {
-                    ready_at.map(|at| at.elapsed())
-                },
-            });
-        }
-        None
     }
 
     #[cfg(any(test, feature = "test-util"))]

@@ -84,6 +84,7 @@ pub mod testing {
     #[cfg(feature = "test-util")]
     pub use super::scheduling::with_requested_handoff;
     pub use super::state::scope::{InstanceExecution, LivePlatform, OperationRuntime, ReadySignal};
+    pub use super::state::{BackgroundTurn, ReadyWork, ScheduleResult};
 }
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]

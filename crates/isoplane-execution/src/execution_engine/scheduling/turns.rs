@@ -272,9 +272,8 @@ impl SliceScheduler {
             .completion
             .settle(InstanceLease::turn(slot, &job.completion), Ok(outcome))
             != BoundaryAction::Discard
-            && self.has_runnable(slot)
         {
-            self.queue_wake(slot.clone());
+            self.schedule_remaining(slot);
         }
     }
 
@@ -404,14 +403,20 @@ impl SliceScheduler {
                     return true;
                 }
             };
-            let Some(ready) = self.operations.take_ready(slot.id) else {
-                // The first wake's loop drained every completion it can run.
+            let Some(ticket) = self
+                .operations
+                .next(slot.id, operations::Selection::Foreground)
+            else {
                 return true;
             };
-            let Some(owner) = self.instances.owner(slot.id, ready.dispatch) else {
-                tracing::debug!(instance = %slot.id, dispatch = ready.dispatch,
-                    "dropped a result for a dispatch that has ended");
+            let Some(owner) = self.instances.owner(slot.id, ticket.dispatch()) else {
+                self.operations.abandon(ticket);
                 continue;
+            };
+            let ready = match self.operations.take(&guard, &ticket) {
+                operations::OperationRead::Ready(ready) => ready,
+                operations::OperationRead::Pending => return true,
+                operations::OperationRead::Stale => continue,
             };
             IN_FLIGHT.replace(Some(Arc::downgrade(&owner)));
             return owner.in_scope(|| self.run_woken_slice(&slot, guard, ready, &owner));

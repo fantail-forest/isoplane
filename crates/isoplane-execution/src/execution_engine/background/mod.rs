@@ -135,7 +135,13 @@ impl BackgroundWork {
 
     fn notify(&self) {
         if let Some(wake) = &self.wake {
-            wake.signal(self.instance);
+            use crate::execution_engine::state::{BackgroundTurn, ScheduleResult};
+            if matches!(
+                wake.schedule_background(BackgroundTurn(self.instance)),
+                ScheduleResult::Stale | ScheduleResult::Stopped
+            ) {
+                self.requested.store(false, Ordering::Release);
+            }
         }
     }
 
@@ -143,7 +149,9 @@ impl BackgroundWork {
     /// coalescing keeps the callback out of the current slice.
     pub(in crate::execution_engine) fn request_turn(&self) {
         self.request();
-        self.notify();
+        if self.allowance().is_ok() {
+            self.notify();
+        }
     }
 
     /// Refill waits live with the allowance. One observer per instance can

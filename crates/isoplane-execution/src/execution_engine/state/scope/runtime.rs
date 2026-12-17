@@ -2,13 +2,16 @@ use std::sync::Arc;
 
 #[cfg(any(test, feature = "test-util"))]
 use crate::execution_engine::accounting::statistics::ExecutionMetrics;
-use crate::execution_engine::operations::{PendingOperations, WakeTarget};
-use isoplane_contracts::identity::InstanceId;
+use crate::execution_engine::operations::PendingOperations;
+use crate::execution_engine::state::{BackgroundTurn, ReadyWork, ScheduleResult};
 use isoplane_sandbox::wasm_sandbox::network::OutboundConnections;
 
 /// How a completed host future gets back to an execution-pool thread.
 pub trait ReadySignal: Send + Sync + 'static {
-    fn signal(&self, owner: InstanceId);
+    fn wake(&self, ready: ReadyWork) -> ScheduleResult;
+    fn schedule_background(&self, turn: BackgroundTurn) -> ScheduleResult {
+        self.wake(ReadyWork::Background(turn))
+    }
 }
 
 /// Host-selected services available to guest operations.
@@ -58,9 +61,7 @@ impl OperationRuntime {
     /// The one completion path, for the vtable's own futures and for
     /// `ExecutionEngine::complete_future`.
     pub fn settle_future(&self, id: u64, res: isoplane_contracts::guest::result::ResultRecord) {
-        let WakeTarget::Instance(owner) = self.futures.complete(id, res) else {
-            return;
-        };
-        self.wake.signal(owner);
+        self.futures
+            .publish(self.wake.as_ref(), id, self.futures.complete(id, res));
     }
 }

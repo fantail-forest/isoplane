@@ -29,7 +29,10 @@ impl InvocationCompletion {
                 .upgrade()
                 .is_some_and(|instances| instances.owner(instance, did).is_some())
             {
-                wake.signal(instance);
+                wake.wake(state::ReadyWork::Grace {
+                    instance,
+                    dispatch: did,
+                });
             }
         });
     }

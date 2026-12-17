@@ -855,18 +855,34 @@ mod queue_tests {
             slot.clone(),
             job().completion.registration().clone(),
         );
+        use crate::execution_engine::{
+            state::{BackgroundTurn, ReadyWork},
+            ReadySignal,
+        };
         let signal = ScheduleNotification {
             queue: Arc::downgrade(&queue),
             index: Arc::downgrade(&index),
             metrics: Arc::new(super::super::ExecutionMetrics::new()),
         };
-        assert_eq!(signal.wake(slot.id), ScheduleResult::Queued);
-        assert_eq!(signal.wake(slot.id), ScheduleResult::Coalesced);
+        assert_eq!(
+            signal.wake(ReadyWork::Background(BackgroundTurn(slot.id))),
+            ScheduleResult::Queued
+        );
+        assert_eq!(
+            signal.wake(ReadyWork::Background(BackgroundTurn(slot.id))),
+            ScheduleResult::Coalesced
+        );
         assert_eq!(queue.depth(), 1);
         drop(index);
-        assert_eq!(signal.wake(slot.id), ScheduleResult::Stale);
+        assert_eq!(
+            signal.wake(ReadyWork::Background(BackgroundTurn(slot.id))),
+            ScheduleResult::Stale
+        );
         queue.close();
-        assert_eq!(signal.wake(slot.id), ScheduleResult::Stopped);
+        assert_eq!(
+            signal.wake(ReadyWork::Background(BackgroundTurn(slot.id))),
+            ScheduleResult::Stopped
+        );
     }
 
     #[test]

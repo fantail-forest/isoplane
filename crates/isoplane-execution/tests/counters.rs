@@ -174,10 +174,9 @@ fn a_trapped_instance_is_evicted() {
     r.cell.shutdown_blocking();
 }
 
-/// The counter says the drop was seen; `has_ready` says it stranded a real
-/// result.
+/// A lost owner still counts a dropped wake and releases its payload.
 #[test]
-fn a_completion_for_an_instance_that_is_gone_is_counted_rather_than_dropped_in_silence() {
+fn an_unreachable_completion_is_counted_and_released() {
     let r = rig(isoplane_harness::fakes::execution_config("wake-dropped"));
     // Never resident, so the wake router cannot reach it.
     let ghost = isoplane_contracts::identity::InstanceId::issue().unwrap();
@@ -204,10 +203,10 @@ fn a_completion_for_an_instance_that_is_gone_is_counted_rather_than_dropped_in_s
     );
     assert_eq!(m.wakes, 0, "no wake was enqueued, so none may be counted");
     assert!(
-        r.cell.futures().has_ready(ghost),
-        "the completion was written into the table before the wake was dropped, so the result \
-         is stranded"
+        !r.cell.futures().has_ready(ghost),
+        "a failed notification must release the payload"
     );
+    assert_eq!(r.cell.futures().live_futures(), 0);
     r.cell.shutdown_blocking();
 }
 

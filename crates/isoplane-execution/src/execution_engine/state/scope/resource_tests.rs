@@ -1272,8 +1272,12 @@ mod readiness {
 
     struct Wake(tokio::sync::Notify);
     impl ReadySignal for Wake {
-        fn signal(&self, _: InstanceId) {
+        fn wake(
+            &self,
+            _: crate::execution_engine::state::ReadyWork,
+        ) -> crate::execution_engine::state::ScheduleResult {
             self.0.notify_one();
+            crate::execution_engine::state::ScheduleResult::Queued
         }
     }
 
@@ -1460,7 +1464,10 @@ mod readiness {
     }
 
     impl ReadySignal for HeldWake {
-        fn signal(&self, _: InstanceId) {
+        fn wake(
+            &self,
+            _: crate::execution_engine::state::ReadyWork,
+        ) -> crate::execution_engine::state::ScheduleResult {
             let release = self.release.lock().take();
             self.signalled.notify_one();
             if let Some(release) = release {
@@ -1470,6 +1477,7 @@ mod readiness {
                     "the test must explicitly release the settled watcher before the hang deadline",
                 );
             }
+            crate::execution_engine::state::ScheduleResult::Queued
         }
     }
 
