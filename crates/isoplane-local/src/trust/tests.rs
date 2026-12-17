@@ -60,20 +60,32 @@ fn a_local_development_bundle_serves_the_machine_roots_before_the_shipped_ones()
 }
 
 #[test]
-fn a_local_development_bundle_refuses_a_malformed_machine_export() {
-    let malformed = b"-----BEGIN CERTIFICATE-----\nnot base64!\n-----END CERTIFICATE-----\n";
-    assert!(
-        matches!(
-            machine_export(malformed),
-            Err(TrustError::InvalidBundle(
-                CertificateError::InvalidCertificate {
-                    bundle: TrustSource::LocalDevelopment,
-                    entry: 1,
-                    ..
-                }
-            ))
-        ),
-        "a damaged export must be reported, not served"
+fn a_local_development_bundle_skips_a_machine_root_that_cannot_be_parsed() {
+    let start = SHIPPED_PEM
+        .windows(BEGIN_CERTIFICATE.len())
+        .position(|window| window == BEGIN_CERTIFICATE)
+        .expect("the shipped bundle holds a certificate");
+    let end = SHIPPED_PEM
+        .windows(END_CERTIFICATE.len())
+        .position(|window| window == END_CERTIFICATE)
+        .expect("the certificate ends")
+        + END_CERTIFICATE.len();
+    let usable = &SHIPPED_PEM[start..end];
+    let mut export =
+        b"-----BEGIN CERTIFICATE-----\nnot base64!\n-----END CERTIFICATE-----\n".to_vec();
+    export.extend_from_slice(usable);
+    export.push(b'\n');
+    let bundle = machine_export(&export).expect("one damaged root must not refuse the rest");
+    let served = [usable, b"\n", SHIPPED_PEM].concat();
+    assert_eq!(
+        bundle.file.bytes.as_ref(),
+        served.as_slice(),
+        "only the usable machine root is served, ahead of the shipped ones"
+    );
+    assert_eq!(
+        bundle.identity(),
+        <[u8; 32]>::from(Sha256::digest(&served)),
+        "the identity covers the certificates actually served"
     );
 }
 
@@ -329,24 +341,31 @@ fn machine_export(pem: &[u8]) -> Result<GuestTrust, TrustError> {
 }
 
 #[test]
-fn a_machine_export_must_supply_a_real_certificate_before_it_is_joined_to_shipped_roots() {
+fn a_machine_export_holding_no_certificate_entry_is_refused() {
     assert!(matches!(
         machine_export(b""),
         Err(TrustError::InvalidBundle(
             CertificateError::NoCertificates { .. }
         ))
     ));
-    assert!(matches!(
-        machine_export(
-            b"-----BEGIN CERTIFICATE-----
+}
+
+#[test]
+fn a_machine_export_with_no_usable_root_leaves_the_shipped_bundle() {
+    let shipped = GuestTrustStore::load(TrustInputs::Standalone {
+        bundle: None,
+        sha256: None,
+    })
+    .expect("the shipped bundle loads");
+    let bundle = machine_export(
+        b"-----BEGIN CERTIFICATE-----
 QUJD
 -----END CERTIFICATE-----
-"
-        ),
-        Err(TrustError::InvalidBundle(
-            CertificateError::InvalidCertificate { .. }
-        ))
-    ));
+",
+    )
+    .expect("an unparseable machine root is skipped");
+    assert_eq!(bundle.file.bytes.as_ref(), SHIPPED_PEM);
+    assert_eq!(bundle.identity(), shipped.identity());
 }
 
 #[test]

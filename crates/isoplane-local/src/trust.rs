@@ -153,10 +153,12 @@ impl GuestTrustStore {
     #[cfg(any(test, feature = "development"))]
     fn machine(path: PathBuf) -> Result<GuestTrust, TrustError> {
         let shipped = Self::shipped()?;
-        let mut pem = read(&path)?;
         // Check the export separately so the shipped roots cannot mask
-        // an empty or malformed override. Only the guest verifies peers.
-        validate_certificates(&pem, &TrustSource::LocalDevelopment)?;
+        // an empty override. Only the guest verifies peers.
+        let mut pem = machine_roots(read(&path)?)?;
+        if pem.is_empty() {
+            return Ok(shipped);
+        }
         if !pem.ends_with(b"\n") {
             pem.push(b'\n');
         }
@@ -164,6 +166,60 @@ impl GuestTrustStore {
         let digest = Sha256::digest(&pem).into();
         Ok(GuestTrust::verified(pem, digest, None))
     }
+}
+
+#[cfg(any(test, feature = "development"))]
+const BEGIN_CERTIFICATE: &[u8] = b"-----BEGIN CERTIFICATE-----";
+#[cfg(any(test, feature = "development"))]
+const END_CERTIFICATE: &[u8] = b"-----END CERTIFICATE-----";
+
+/// The export as written when each of its certificates parses, otherwise
+/// only the entries that do. A machine's store can hold a root this host
+/// cannot parse, and one such root must not cost the developer the rest.
+#[cfg(any(test, feature = "development"))]
+fn machine_roots(export: Vec<u8>) -> Result<Vec<u8>, TrustError> {
+    let mut roots = rustls::RootCertStore::empty();
+    let mut accepted = Vec::new();
+    let mut entries = 0;
+    let mut skipped = false;
+    let mut rest = export.as_slice();
+    while let Some(start) = find(rest, BEGIN_CERTIFICATE) {
+        entries += 1;
+        let body = &rest[start + BEGIN_CERTIFICATE.len()..];
+        // An entry without an end marker runs to the next entry.
+        let next = find(body, BEGIN_CERTIFICATE).unwrap_or(body.len());
+        let end =
+            find(&body[..next], END_CERTIFICATE).map_or(next, |end| end + END_CERTIFICATE.len());
+        let entry = &rest[start..start + BEGIN_CERTIFICATE.len() + end];
+        let parsed = CertificateDer::from_pem_slice(entry)
+            .map_err(|error| error.to_string())
+            .and_then(|certificate| roots.add(certificate).map_err(|error| error.to_string()));
+        match parsed {
+            Ok(()) => {
+                accepted.extend_from_slice(entry);
+                accepted.push(b'\n');
+            }
+            Err(error) => {
+                skipped = true;
+                tracing::warn!(entry = entries, %error, "skipped a machine root that cannot be parsed");
+            }
+        }
+        rest = &body[end..];
+    }
+    if entries == 0 {
+        return Err(CertificateError::NoCertificates {
+            bundle: TrustSource::LocalDevelopment,
+        }
+        .into());
+    }
+    Ok(if skipped { accepted } else { export })
+}
+
+#[cfg(any(test, feature = "development"))]
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
 }
 
 fn read(path: &Path) -> Result<Vec<u8>, TrustError> {
