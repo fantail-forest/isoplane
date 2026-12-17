@@ -1,6 +1,5 @@
 use super::*;
 use crate::protected::{self, PrivateFileError};
-use isoplane_contracts::lifecycle::SettingsDigest;
 use isoplane_providers::application_secret_source::GuestSettings;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -44,15 +43,47 @@ fn classify(error: PrivateFileError) -> SettingsError {
     }
 }
 
+/// This borrow pins the publication and its exact manifest until the
+/// envelope digest has been installed in the pending receipt.
+#[cfg(unix)]
+pub(crate) struct SealTarget<'a> {
+    owner: &'a str,
+    publication: &'a crate::artifacts::ArtifactLease,
+    receipt: &'a mut DeploymentReceipt,
+}
+
+#[cfg(unix)]
+impl<'a> SealTarget<'a> {
+    pub(crate) fn new(
+        owner: &'a str,
+        publication: &'a crate::artifacts::ArtifactLease,
+        receipt: &'a mut DeploymentReceipt,
+    ) -> Self {
+        Self {
+            owner,
+            publication,
+            receipt,
+        }
+    }
+}
+
+#[cfg(unix)]
 impl SettingsCapture {
     pub(crate) fn seal(
-        directory: &Path,
-        owner: &str,
-        receipt: &DeploymentReceipt,
         settings: &SettingsSnapshot,
+        target: SealTarget<'_>,
     ) -> Result<SettingsDigest, SettingsError> {
+        let SealTarget {
+            owner,
+            publication,
+            receipt,
+        } = target;
         settings.authorize(owner, &receipt.revision())?;
-        if settings.epoch() != receipt.condition().settings {
+        let directory = publication.directory();
+        if settings.epoch() != receipt.condition().settings
+            || !receipt.settings_digest.is_empty()
+            || directory.file_name() != Some(std::ffi::OsStr::new(receipt.artifact_key.as_str()))
+        {
             return Err(SettingsError::WrongEpoch);
         }
         let mut configuration = Vec::new();
@@ -76,6 +107,7 @@ impl SettingsCapture {
         }
         let digest = SettingsDigest(*blake3::hash(&encoded).as_bytes());
         protected::write_new(&directory.join(FILE), &encoded).map_err(classify)?;
+        receipt.settings_digest = hex::encode(digest.0);
         Ok(digest)
     }
 }

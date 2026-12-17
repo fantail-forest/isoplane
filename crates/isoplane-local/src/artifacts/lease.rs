@@ -11,12 +11,16 @@ fn active() -> &'static Mutex<HashSet<PathBuf>> {
 }
 
 /// Protects a preparation directory from cleanup in this process and other processes.
-pub struct ArtifactLease {
+pub(crate) struct ArtifactLease {
     file: Option<File>,
     directory: PathBuf,
 }
 
 impl ArtifactLease {
+    pub(crate) fn directory(&self) -> &Path {
+        &self.directory
+    }
+
     /// Create the ownership marker in a newly allocated preparation directory.
     /// Fails if the marker already exists or another process claims it first.
     pub fn create(directory: &Path) -> io::Result<Self> {

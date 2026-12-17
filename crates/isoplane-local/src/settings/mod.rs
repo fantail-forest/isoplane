@@ -1,5 +1,9 @@
 //! Source access, capture and activation are distinct capabilities.
 mod envelope;
+#[cfg(unix)]
+pub(crate) use envelope::SealTarget;
+#[cfg(unix)]
+pub(crate) use isoplane_contracts::lifecycle::SettingsDigest;
 mod reader;
 
 use crate::artifacts::DeploymentReceipt;

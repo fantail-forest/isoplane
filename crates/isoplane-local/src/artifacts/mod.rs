@@ -5,11 +5,11 @@ pub(crate) use receipt::StoredInputs;
 pub use receipt::{ArtifactLocator, DeploymentReceipt, ReceiptError};
 #[cfg(unix)]
 mod writer;
-#[cfg(all(test, unix))]
-pub(crate) use writer::ArtifactWriter;
 
+#[cfg(unix)]
 mod lease;
-pub use lease::ArtifactLease;
+#[cfg(unix)]
+pub(crate) use lease::ArtifactLease;
 #[cfg(unix)]
 mod collection;
 #[cfg(unix)]

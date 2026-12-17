@@ -1,5 +1,5 @@
 use super::*;
-use crate::artifacts::ArtifactWriter;
+use crate::artifacts::ArtifactLease;
 use crate::catalog::DeploymentInstallation;
 fn bytes(settings: &GuestSettings) -> Vec<u8> {
     let mut bytes = vec![];
@@ -51,11 +51,27 @@ async fn restored_artifacts_keep_their_private_settings_until_a_new_preparation_
         },
         manifest: serde_json::from_value(serde_json::json!({"name":"app"})).unwrap(),
     };
-    ArtifactWriter::seal_settings(&artifact, "owner", &mut receipt, &initial).unwrap();
+    let lease = ArtifactLease::create(&artifact).unwrap();
+    let mut unrelated = receipt.clone();
+    unrelated.artifact_key = "artifact-other".to_owned().try_into().unwrap();
+    assert!(matches!(
+        SettingsCapture::seal(&initial, SealTarget::new("owner", &lease, &mut unrelated)),
+        Err(SettingsError::WrongEpoch)
+    ));
+    assert!(matches!(
+        SettingsCapture::seal(&initial, SealTarget::new("other", &lease, &mut receipt)),
+        Err(SettingsError::Denied)
+    ));
+    assert!(!artifact.join(FILE).exists());
+    let mut duplicate = receipt.clone();
+    let digest =
+        SettingsCapture::seal(&initial, SealTarget::new("owner", &lease, &mut receipt)).unwrap();
+    assert_eq!(digest, receipt.template().unwrap().settings);
     assert!(
-        ArtifactWriter::seal_settings(&artifact, "owner", &mut receipt, &initial).is_err(),
+        SettingsCapture::seal(&initial, SealTarget::new("owner", &lease, &mut duplicate)).is_err(),
         "never overwrite an existing envelope"
     );
+    drop(lease);
     let reference = receipt.template().unwrap();
     assert!(matches!(
         frozen.host_grant(&revision, &reference).await,

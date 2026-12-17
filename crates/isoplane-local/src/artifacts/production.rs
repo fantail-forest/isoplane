@@ -314,8 +314,12 @@ impl BoundInputs {
                 let plan = self.plan.clone();
                 let expected = record.descriptor.condition.clone();
                 let pin = tokio::task::spawn_blocking(move || {
-                    let staged = writer.stage(product, &plan, &record)?;
-                    writer.finish(staged, &record)
+                    let mut staged = writer.stage(product, &plan, &record.descriptor)?;
+                    let digest = crate::settings::SettingsCapture::seal(
+                        &record.settings,
+                        staged.seal_target(),
+                    )?;
+                    writer.finish(staged, digest)
                 })
                 .await
                 .map_err(|_| ArtifactError::Unavailable)??;

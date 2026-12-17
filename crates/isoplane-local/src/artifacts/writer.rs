@@ -9,12 +9,10 @@ use super::{
 use crate::{
     catalog::{new_publication, DeploymentPin},
     protected,
-    settings::SettingsCapture,
+    settings::{SealTarget, SettingsDigest},
 };
 use isoplane_providers::{
-    application_metadata_source::PreparationRecord,
-    application_secret_source::{SettingsError, SettingsSnapshot},
-    artifact_manager::ArtifactError,
+    application_metadata_source::Descriptor, artifact_manager::ArtifactError,
 };
 use isoplane_sandbox::wasm_sandbox::image::{
     application::ApplicationPlan, format::PreparedTemplate,
@@ -38,9 +36,17 @@ pub(crate) struct Producer {
 }
 
 pub(super) struct StagedCapture {
+    owner: String,
+    producer: std::sync::Arc<crate::catalog::DeploymentLock>,
     receipt: DeploymentReceipt,
     lock: ArtifactLease,
     directory: tempfile::TempDir,
+}
+
+impl StagedCapture {
+    pub(super) fn seal_target(&mut self) -> SealTarget<'_> {
+        SealTarget::new(&self.owner, &self.lock, &mut self.receipt)
+    }
 }
 
 impl ArtifactWriter {
@@ -88,10 +94,12 @@ impl ArtifactWriter {
         &self,
         artifact: PreparedTemplate,
         plan: &ApplicationPlan,
-        record: &PreparationRecord,
+        descriptor: &Descriptor,
     ) -> Result<StagedCapture, ArtifactError> {
-        let descriptor = &record.descriptor;
-        let expected = &descriptor.condition;
+        let expected: &isoplane_contracts::lifecycle::PublicationCondition = &descriptor.condition;
+        if descriptor.template.is_some() || descriptor.policy.name != expected.revision.app {
+            return Err(ArtifactError::Conflict);
+        }
         let inputs =
             StoredInputs::bind(expected, self.base(plan)?).map_err(|_| ArtifactError::Corrupt)?;
         let (directory, lock) =
@@ -128,29 +136,27 @@ impl ArtifactWriter {
             inputs,
         };
         Ok(StagedCapture {
+            owner: descriptor.owner.clone(),
+            producer: self.authority.producer.clone(),
             directory,
             receipt,
             lock,
         })
     }
 
-    /// Seal the settings only against the manifest digest read from disk.
+    /// Consume only the sealed image issued by this producer. Neither
+    /// the writer nor the activation path receives private source access.
     pub(super) fn finish(
         &self,
-        mut staged: StagedCapture,
-        record: &PreparationRecord,
+        staged: StagedCapture,
+        digest: SettingsDigest,
     ) -> Result<DeploymentPin, ArtifactError> {
-        if staged.directory.path().parent() != Some(&self.registry)
-            || staged.receipt.condition() != record.descriptor.condition
+        if !std::sync::Arc::ptr_eq(&staged.producer, &self.authority.producer)
+            || staged.directory.path().parent() != Some(&self.registry)
+            || staged.receipt.settings_digest != hex::encode(digest.0)
         {
             return Err(ArtifactError::Conflict);
         }
-        Self::seal_settings(
-            staged.directory.path(),
-            &record.descriptor.owner,
-            &mut staged.receipt,
-            &record.settings,
-        )?;
         File::open(staged.directory.path())
             .and_then(|parent| parent.sync_all())
             .map_err(storage)?;
@@ -161,25 +167,80 @@ impl ArtifactWriter {
         // handoff only lease-aware collection may remove this directory.
         let _published = staged.directory.keep();
         Ok(DeploymentPin::from_publication(
-            &record.descriptor.owner,
-            &self.authority.producer,
+            &staged.owner,
+            &staged.producer,
             staged.receipt,
             staged.lock,
         ))
     }
+}
 
-    pub(crate) fn seal_settings(
-        directory: &Path,
-        owner: &str,
-        receipt: &mut DeploymentReceipt,
-        settings: &SettingsSnapshot,
-    ) -> Result<(), SettingsError> {
-        if directory.file_name() != Some(std::ffi::OsStr::new(receipt.artifact_key.as_str())) {
-            return Err(SettingsError::WrongEpoch);
-        }
-        settings.authorize(owner, &receipt.revision())?;
-        let digest = SettingsCapture::seal(directory, owner, receipt, settings)?;
-        receipt.settings_digest = hex::encode(digest.0);
-        Ok(())
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{catalog::DeploymentRecords, settings::SettingsCapture};
+    use isoplane_contracts::identity::{Revision, RuntimeVersion};
+    use isoplane_providers::application_secret_source::SettingsSnapshot;
+    use std::sync::Arc;
+
+    #[test]
+    fn settings_digest_cannot_be_swapped_between_two_staging_leases() {
+        let root = tempfile::tempdir().unwrap();
+        let records = DeploymentRecords::open(&root.path().join("private")).unwrap();
+        let owner = Arc::new(records.deployment().unwrap());
+        protected::directory(records.registry()).unwrap();
+        let writer = ArtifactWriter::new(records.registry(), owner.clone(), None);
+        let settings = SettingsSnapshot::freeze(
+            "owner",
+            Revision::new("app", "one"),
+            Default::default(),
+            vec![],
+        )
+        .unwrap();
+        let make = || {
+            let (directory, lock) = new_publication(records.registry()).unwrap();
+            let receipt = DeploymentReceipt {
+                inputs: StoredInputs::fixture(settings.epoch()),
+                manifest: toml::from_str("name='app'").unwrap(),
+                version: "one".into(),
+                runtime_profile: RuntimeVersion::SharedRuntime {
+                    sdk_version: "1.0".into(),
+                },
+                artifact_key: directory
+                    .path()
+                    .file_name()
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .to_owned()
+                    .try_into()
+                    .unwrap(),
+                manifest_sha256: "01".repeat(32),
+                settings_digest: String::new(),
+            };
+            let mut staged = StagedCapture {
+                directory,
+                lock,
+                receipt,
+                owner: "owner".into(),
+                producer: owner.clone(),
+            };
+            let digest = SettingsCapture::seal(&settings, staged.seal_target()).unwrap();
+            (staged, digest)
+        };
+        let (first, first_digest) = make();
+        let (other, other_digest) = make();
+        assert_ne!(first_digest, other_digest);
+        let abandoned = other.directory.path().to_owned();
+        assert!(matches!(
+            writer.finish(other, first_digest),
+            Err(ArtifactError::Conflict)
+        ));
+        assert!(!abandoned.exists());
+        let candidate = writer.finish(first, first_digest).unwrap();
+        assert_eq!(
+            candidate.receipt().template().unwrap().settings,
+            first_digest
+        );
     }
 }
