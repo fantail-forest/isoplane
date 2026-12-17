@@ -44,7 +44,7 @@ tasks:
       - 'test "{{OS}}" = linux || { echo "Run task release:shared on Linux first." >&2; exit 1; }'
       - task: ':setup:licenses'
       - 'mkdir -p "{{.NOTICES}}"'
-      - 'cargo about generate --locked --fail --manifest-path crates/isoplane-native/Cargo.toml --target x86_64-unknown-linux-gnu --target aarch64-apple-darwin --target x86_64-pc-windows-msvc --format json --output-file "{{.NOTICES}}/rust-dependencies.json"'
+      - 'cargo about generate --locked --fail --manifest-path crates/isoplane-development/Cargo.toml --target x86_64-unknown-linux-gnu --target aarch64-apple-darwin --target x86_64-pc-windows-msvc --format json --output-file "{{.NOTICES}}/rust-dependencies.json"'
       - 'jq ".solution.projects" Isoplane.Build.slnf > "{{.NOTICES}}/managed-projects.json"'
       # The allowed list makes a dependency under a license with no text here fail the build.
       - cmd: '"{{.USER_HOME}}/.dotnet/tools/nuget-license" -ji "{{.NOTICES}}/managed-projects.json" -t -mapping licenses/third-party/license-urls.json -a "MIT;Apache-2.0;Microsoft-NET-Library;Microsoft-VSCodeDebugProtocol" -o JsonPretty -fo "{{.NOTICES}}/managed-dependencies.json"'

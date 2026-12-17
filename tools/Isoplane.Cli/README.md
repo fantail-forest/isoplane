@@ -1,6 +1,6 @@
 # Isoplane CLI
 
-The package includes the managed CLI and `isoplane-native` support library.
+The package includes the managed CLI and `isoplane-development` support library.
 Native code validates modules and runs local dev/debug sessions through the host;
 project discovery, builds, watching and output are managed.
 Application builds use the .NET SDK and restore the shared WASM runtime from NuGet.

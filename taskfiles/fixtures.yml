@@ -347,13 +347,13 @@ tasks:
     sources:
       - '{{.PACKAGES}}/*.nupkg'
       - '{{.ROOT_DIR}}/.build/{{.PLATFORM}}/packages/*.nupkg'
-      - '{{.ROOT_DIR}}/crates/isoplane-native/tests/fixtures/**/*'
+      - '{{.ROOT_DIR}}/crates/isoplane-development/tests/fixtures/**/*'
       - '{{.ROOT_DIR}}/global.json'
       - '{{.ROOT_DIR}}/Directory.Build.props'
       - '{{.ROOT_DIR}}/taskfiles/fixtures.yml'
-      - exclude: 'crates/isoplane-native/tests/fixtures/**/{obj,bin,.isoplane}/**/*'
+      - exclude: 'crates/isoplane-development/tests/fixtures/**/{obj,bin,.isoplane}/**/*'
       # Revisions the debugger driver reads from the repository, not from the prepared copy.
-      - exclude: 'crates/isoplane-native/tests/fixtures/**/*.cs.in'
+      - exclude: 'crates/isoplane-development/tests/fixtures/**/*.cs.in'
     generates:
       - '{{.TEST_DOTNET}}/prepared'
     cmds:
@@ -408,7 +408,7 @@ tasks:
         </configuration>
         EOF
       - '{{.CLI_INSTALL}} Isoplane.Cli --version {{.VERSION}} --tool-path "{{.TEST_DOTNET}}/tool" --configfile "{{.TEST_DOTNET}}/nuget.config"'
-      - cp -R crates/isoplane-native/tests/fixtures "{{.TEST_DOTNET}}/fixtures"
+      - cp -R crates/isoplane-development/tests/fixtures "{{.TEST_DOTNET}}/fixtures"
       - |
         "{{.PYTHON}}" - "{{.TEST_DOTNET}}/fixtures/library/payload.bin" <<'EOF'
         import sys

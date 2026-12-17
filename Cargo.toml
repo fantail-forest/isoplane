@@ -10,7 +10,7 @@ members = [
     "crates/isoplane-local",
     "crates/isoplane-ingress",
     "crates/isoplane-standalone",
-    "crates/isoplane-native",
+    "crates/isoplane-development",
     "crates/isoplane-fixtures",
     "crates/isoplane-test-support",
     "crates/isoplane-runtime-acceptance",

@@ -26,7 +26,7 @@ tasks:
     deps: [':initialize']
     cmds:
       # This example writes tools/Isoplane.Native/NativeMethods.g.cs itself.
-      - '{{.DEVELOPMENT_COMMAND}}cargo run --quiet --locked -p isoplane-native --example csharp_bindings'
+      - '{{.DEVELOPMENT_COMMAND}}cargo run --quiet --locked -p isoplane-development --example csharp_bindings'
 
   reference:
     desc: Generate the customer reference pages from the SDK, the CLI and the build files

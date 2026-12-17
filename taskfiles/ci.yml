@@ -34,18 +34,18 @@ tasks:
     deps: [':native']
     cmds:
       - task: ':test:unit'
-        vars: {CLI_ARGS: '--locked -p isoplane-native'}
+        vars: {CLI_ARGS: '--locked -p isoplane-development'}
       - task: ':lint'
-        vars: {CLI_ARGS: '--locked -p isoplane-native'}
+        vars: {CLI_ARGS: '--locked -p isoplane-development'}
       - task: ':lint:shipped'
-        vars: {CLI_ARGS: '--locked', SHIPPED: isoplane-native}
+        vars: {CLI_ARGS: '--locked', SHIPPED: isoplane-development}
 
   integration:host:
     desc: Run host and runtime acceptance tests against the application archives task fixtures:shared wrote
     cmds:
       - task: ':runtime'
       - task: ':test:rust:prepared'
-        vars: {CLI_ARGS: '--locked --workspace --exclude isoplane-native'}
+        vars: {CLI_ARGS: '--locked --workspace --exclude isoplane-development'}
 
   integration:runtime:
     desc: Run the shared runtime's acceptance tests on the current operating system, against archives task fixtures:shared wrote
@@ -71,7 +71,7 @@ tasks:
   integration:release:
     desc: Exercise the prepared Linux SDK release on clean customer machines
     cmds:
-      - '{{.DEVELOPMENT_COMMAND}}cargo test --locked -p isoplane-native --test release_journey'
+      - '{{.DEVELOPMENT_COMMAND}}cargo test --locked -p isoplane-development --test release_journey'
 
   node:
     desc: Package the Linux node and bundle the two apps for its service journey using the prepared release

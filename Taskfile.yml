@@ -137,7 +137,7 @@ tasks:
     desc: Lint the shipped packages as a release builds them, without their tests
     deps: [initialize]
     vars:
-      SHIPPED: '{{if .SHIPPED}}{{.SHIPPED}}{{else}}isoplane-native{{if eq OS "linux"}} isoplane-standalone{{end}}{{end}}'
+      SHIPPED: '{{if .SHIPPED}}{{.SHIPPED}}{{else}}isoplane-development{{if eq OS "linux"}} isoplane-standalone{{end}}{{end}}'
     cmds:
       # Without the tests, and so without the `test-util` and `rust-guests` features the
       # tests turn on: code only those features reach is dead here.

@@ -9,15 +9,15 @@ tasks:
       CARGO_TARGET_DIR: '{{.NATIVE_TARGET}}'
       CARGO_BUILD_BUILD_DIR: '{{.NATIVE_TARGET}}'
     cmds:
-      - '{{.DEVELOPMENT_COMMAND}}cargo build --locked -p isoplane-native'
+      - '{{.DEVELOPMENT_COMMAND}}cargo build --locked -p isoplane-development'
 
   release:
     desc: Build optimized native CLI support for this platform
     run: once
     deps: [':initialize']
     env:
-      ISOPLANE_RELEASE_ARTIFACT: isoplane-native
+      ISOPLANE_RELEASE_ARTIFACT: isoplane-development
       CARGO_TARGET_DIR: '{{.NATIVE_TARGET}}'
       CARGO_BUILD_BUILD_DIR: '{{.NATIVE_TARGET}}'
     cmds:
-      - '{{.DEVELOPMENT_COMMAND}}cargo build --locked --release -p isoplane-native'
+      - '{{.DEVELOPMENT_COMMAND}}cargo build --locked --release -p isoplane-development'

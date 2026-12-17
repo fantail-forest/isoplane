@@ -1,13 +1,15 @@
 [package]
 publish = false
-name = "isoplane-native"
+name = "isoplane-development"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Native platform support for managed Isoplane development tools"
+description = "Loopback project sessions, reload, debugging and native bindings for Isoplane tooling"
 
 [lib]
+# The managed CLI and installed packages load this name on all supported hosts.
+name = "isoplane_native"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
@@ -62,7 +64,7 @@ win32job.workspace = true
 isoplane-execution = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true
 csbindgen.workspace = true
-isoplane-native = { path = ".", features = ["rust-guests"] }
+isoplane-development = { path = ".", features = ["rust-guests"] }
 isoplane-sandbox = { workspace = true, features = ["test-util"] }
 postcard = { workspace = true }
 http-body-util.workspace = true

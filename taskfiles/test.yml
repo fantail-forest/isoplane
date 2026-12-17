@@ -237,14 +237,14 @@ tasks:
     desc: Run SDK and CLI integration tests using prepared packages
     deps: [':initialize', ':cli:stage', ':fixtures:feed:prepared', ':fixtures:runtime:prepared', ':fixtures:projects:prepared', ':fixtures:package:prepared', ':test:debugger:environment', ':test:managed:host:prepared']
     cmds:
-      - '{{.DEVELOPMENT_COMMAND}}cargo test -p isoplane-native {{.CLI_ARGS}}'
+      - '{{.DEVELOPMENT_COMMAND}}cargo test -p isoplane-development {{.CLI_ARGS}}'
 
   debugger:prepared:
     internal: true
     desc: Run selected native debugger integration tests
     deps: [':initialize', ':cli:stage', ':test:debugger:environment', ':fixtures:feed:prepared', ':fixtures:runtime:prepared', ':fixtures:projects:prepared', ':fixtures:package:debugger:prepared', ':fixtures:package:debugger-optimized:prepared', ':fixtures:debugger:hotreload:package:prepared', ':test:managed:host:prepared']
     cmds:
-      - '{{.DEVELOPMENT_COMMAND}}cargo test -p isoplane-native --test installed_dev {{.CLI_ARGS}}'
+      - '{{.DEVELOPMENT_COMMAND}}cargo test -p isoplane-development --test installed_dev {{.CLI_ARGS}}'
 
   managed:prepared:
     internal: true

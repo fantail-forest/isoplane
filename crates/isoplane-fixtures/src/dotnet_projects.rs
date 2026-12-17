@@ -23,7 +23,7 @@ pub fn release_version() -> String {
 }
 
 /// A copy in `destination/app` of the handler application in
-/// `crates/isoplane-native/tests/fixtures/handler`, with the library it references in
+/// `crates/isoplane-development/tests/fixtures/handler`, with the library it references in
 /// `destination/library`. `Handler.cs` lists the routes; any other path answers
 /// "Hello from Isoplane!".
 pub fn handler_project(destination: &Path) -> PathBuf {
@@ -38,7 +38,7 @@ pub fn handler_project(destination: &Path) -> PathBuf {
 }
 
 /// A copy in `destination/app` of the handler application in
-/// `crates/isoplane-native/tests/fixtures/gated`, which answers "working publication" and logs
+/// `crates/isoplane-development/tests/fixtures/gated`, which answers "working publication" and logs
 /// `managed-session-guest-log`. Its build fails while the project holds a file named
 /// `omit-publication`, and waits on `wait-build.sh` while it holds `hold-publication`.
 pub fn gated_project(destination: &Path) -> PathBuf {
