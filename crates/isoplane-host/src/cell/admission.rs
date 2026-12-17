@@ -1,0 +1,180 @@
+use super::dispatch_api::{dispatch_job, DispatchResources, Responder};
+use super::*;
+use isoplane_contracts::dispatch::{
+    Accepted, Cancellation, Invocation, InvocationDispatcher, MatchDeadline, Refusal,
+};
+use isoplane_contracts::identity::InvocationTarget;
+use tokio::sync::oneshot;
+use tracing::{instrument::WithSubscriber, Instrument};
+
+pub(super) struct InvocationAdmission<'a> {
+    engine: &'a Cell,
+}
+
+impl<'a> InvocationAdmission<'a> {
+    pub(super) fn new(engine: &'a Cell) -> Self {
+        Self { engine }
+    }
+
+    fn admit(
+        &self,
+        target: InvocationTarget,
+        work: Invocation,
+        deadline: MatchDeadline,
+        cancel: Cancellation,
+    ) -> Result<Accepted, Refusal> {
+        let engine = self.engine;
+        let revision = Revision::new(&target.app, &target.version);
+        let owner = engine.module_tenant(&revision);
+        if owner
+            .as_ref()
+            .is_some_and(|actual| actual != &target.tenant)
+        {
+            return Err(Refusal::Forbidden);
+        }
+        if cancel.is_cancelled() {
+            return Err(Refusal::Cancelled);
+        }
+        if deadline.expired() {
+            return Err(Refusal::Expired);
+        }
+        if owner.is_none() {
+            return Err(Refusal::StaleTarget);
+        }
+        let route = work.request.path.clone();
+        let record = engine.http_record(&revision, work.request);
+        let completion = engine
+            .completion_owner(&revision, &record)
+            .map_err(|_| Refusal::StaleTarget)?;
+        if completion.entry.tenant != target.tenant {
+            return Err(Refusal::Forbidden);
+        }
+        let (terminal, result) = oneshot::channel();
+        let id = completion.observe(cancel.clone(), deadline, terminal);
+        let dispatch_id = record.dispatch_id;
+        let transport =
+            crate::response_transport::ResponseTransport::new(engine.cfg.response_queue_bytes);
+        let body = if work.can_have_body && work.body.remaining_bytes() != Some(0) {
+            Some(work.body)
+        } else {
+            None
+        };
+        let upload = crate::bindings::request_body::RequestBodyScope::new(body, work.can_have_body);
+        let (answer, receiver) = oneshot::channel();
+        let job = dispatch_job(
+            &revision,
+            Target::Handler { route },
+            record,
+            Some(DispatchResources::Http(HttpDispatch {
+                dispatch_permit: work.dispatch_permit,
+                response: transport.clone(),
+                upload: Some(upload),
+            })),
+            Responder::Async(Arc::new(Mutex::new(Some(answer)))),
+            completion,
+        );
+        self.enqueue(job)?;
+        let output = transport.clone();
+        let guard = cancel.clone().drop_guard();
+        engine.reactor().spawn(
+            async move {
+                let mut receiver = receiver;
+                let response = tokio::select! {
+                    result=&mut receiver=>result,
+                    ()=cancel.cancelled()=>{output.cancel();receiver.await},
+                };
+                output.deliver(dispatch_id, response);
+            }
+            .instrument(tracing::Span::current())
+            .with_current_subscriber(),
+        );
+        Ok(Accepted::new(
+            id,
+            async move {
+                let reply = transport.exchange().await?;
+                guard.disarm();
+                Ok(reply)
+            },
+            result,
+        ))
+    }
+
+    pub(super) fn enqueue(&self, job: Box<DispatchJob>) -> Result<(), Refusal> {
+        let key = BreakerKey {
+            module: job.module.clone(),
+            route: job.target.route(),
+        };
+        match self.engine.breaker.check(&key, crate::now_ms()) {
+            Ok(probe) => job.completion.hold_breaker_probe(probe),
+            Err(reason) => {
+                job.completion
+                    .reject(super::completion::AdmissionRejection::Breaker(reason));
+                self.engine
+                    .metrics
+                    .breaker_rejections
+                    .fetch_add(1, Ordering::Relaxed);
+                answer(
+                    &job.responder,
+                    DispatchResult::breaker_rejected(job.rec.dispatch_id, reason),
+                );
+                return Err(match reason {
+                    crate::breaker::BreakerRejection::Open => Refusal::BreakerOpen,
+                    crate::breaker::BreakerRejection::Capacity => Refusal::BreakerCapacity,
+                });
+            }
+        }
+        self.schedule(job)
+    }
+
+    pub(super) fn schedule(&self, job: Box<DispatchJob>) -> Result<(), Refusal> {
+        let (shed, decision) = match self.engine.queue.push_dispatch(job) {
+            Ok(None) => return Ok(()),
+            Ok(Some(displaced)) => (displaced, Ok(())),
+            Err((reason, refused)) => (refused, Err(reason)),
+        };
+        shed.completion
+            .reject(super::completion::AdmissionRejection::QueueUnavailable);
+        #[cfg(any(test, feature = "test-util"))]
+        self.engine.metrics.shed.fetch_add(1, Ordering::Relaxed);
+        answer(&shed.responder, DispatchResult::shed(shed.rec.dispatch_id));
+        decision
+    }
+}
+
+#[async_trait::async_trait]
+impl InvocationDispatcher for Cell {
+    async fn dispatch(
+        &self,
+        target: InvocationTarget,
+        work: Invocation,
+        deadline: MatchDeadline,
+        cancel: Cancellation,
+    ) -> Result<Accepted, Refusal> {
+        InvocationAdmission::new(self).admit(target, work, deadline, cancel)
+    }
+}
+
+impl DispatchJob {
+    pub(super) fn finish_unstarted(self, cause: Refusal) {
+        let (reason, status) = if cause == Refusal::Cancelled {
+            (TerminalReason::RequestCancelled, 499)
+        } else {
+            (TerminalReason::Expired, 503)
+        };
+        self.completion.select(reason, status);
+        self.completion.finish();
+        self.completion.answer(
+            &self.responder,
+            DispatchResult {
+                status,
+                headers: Vec::new(),
+                body: bytes::Bytes::new(),
+                trap: Some(reason.label().into()),
+                ..DispatchResult::shed(self.rec.dispatch_id)
+            },
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests;

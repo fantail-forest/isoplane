@@ -1,4 +1,7 @@
 use super::*;
+use isoplane_contracts::dispatch::{Cancellation, MatchDeadline, Refusal};
+use isoplane_contracts::identity::InvocationId;
+use isoplane_contracts::outcome::Outcome;
 
 static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
 
@@ -22,56 +25,7 @@ pub(super) enum AdmissionRejection {
 
 pub(super) type CompletionClock = Arc<dyn Fn() -> Option<u64> + Send + Sync>;
 
-#[derive(Clone, Copy)]
-pub(super) enum TerminalReason {
-    Success,
-    GuestTrap,
-    RequestFailed,
-    BackgroundFailed,
-    BackgroundCancelled,
-    OccupancyLimit,
-    WallLimit,
-    RequestCancelled,
-    TransportFailure,
-    AcquisitionFailed,
-    MemoryCapacityUnavailable,
-    InstanceCapacityUnavailable,
-    EntryRefused,
-    QueueUnavailable,
-    HostPanic,
-    OccupancyClockUnavailable,
-    CellStopped,
-    /// Another dispatch on the same instance ended it.
-    InstanceDiscarded,
-    /// It had not finished when the grace after its cancellation ran out.
-    CancellationGraceExpired,
-}
-
-impl TerminalReason {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Success => "success",
-            Self::GuestTrap => "guest_trap",
-            Self::RequestFailed => "request_failed",
-            Self::BackgroundFailed => "background_failed",
-            Self::BackgroundCancelled => "background_cancelled",
-            Self::OccupancyLimit => "occupancy_limit",
-            Self::WallLimit => "execution_wall_limit",
-            Self::RequestCancelled => "request_cancelled",
-            Self::TransportFailure => "transport_failure",
-            Self::AcquisitionFailed => "acquisition_failed",
-            Self::MemoryCapacityUnavailable => "memory_capacity_unavailable",
-            Self::InstanceCapacityUnavailable => "instance_capacity_unavailable",
-            Self::EntryRefused => "entry_refused",
-            Self::QueueUnavailable => "queue_unavailable",
-            Self::HostPanic => "host_panic",
-            Self::OccupancyClockUnavailable => "occupancy_clock_unavailable",
-            Self::CellStopped => "cell_stopped",
-            Self::InstanceDiscarded => "instance_discarded",
-            Self::CancellationGraceExpired => "cancellation_grace_expired",
-        }
-    }
-}
+pub(super) use isoplane_contracts::outcome::TerminalReason;
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Usage {
@@ -92,7 +46,14 @@ pub(super) struct Usage {
     trap_kind: Option<isoplane_engine::TrapKind>,
 }
 
+struct Receipt {
+    cancel: Cancellation,
+    deadline: MatchDeadline,
+    terminal: tokio::sync::oneshot::Sender<Outcome>,
+}
+
 struct State {
+    receipt: Option<Receipt>,
     instance: Option<InstanceId>,
     acquired: Option<&'static str>,
     admitted: bool,
@@ -160,6 +121,7 @@ impl DispatchCompletion {
             state: Mutex::new(State {
                 instance: None,
                 acquired: None,
+                receipt: None,
                 admitted: false,
                 activated_for_hold: false,
                 usage: Usage::default(),
@@ -190,6 +152,32 @@ impl DispatchCompletion {
 
     pub(super) fn arrival_order(&self) -> u64 {
         self.token.0
+    }
+
+    pub(super) fn observe(
+        &self,
+        cancel: Cancellation,
+        deadline: MatchDeadline,
+        terminal: tokio::sync::oneshot::Sender<Outcome>,
+    ) -> InvocationId {
+        self.state.lock().receipt = Some(Receipt {
+            cancel,
+            deadline,
+            terminal,
+        });
+        InvocationId(self.token.0)
+    }
+
+    pub(super) fn pre_entry_refusal(&self) -> Option<Refusal> {
+        let state = self.state.lock();
+        let receipt = state.receipt.as_ref()?;
+        if receipt.cancel.is_cancelled() {
+            Some(Refusal::Cancelled)
+        } else if receipt.deadline.expired() {
+            Some(Refusal::Expired)
+        } else {
+            None
+        }
     }
 
     pub(super) fn admitted(&self) {
@@ -435,6 +423,8 @@ impl DispatchCompletion {
             return;
         };
         state.emitted = true;
+        let receipt = state.receipt.take();
+        let instance_id = state.instance;
         state.dispatch_permit.take();
         let usage = state.usage;
         let instance = state.instance.map(|id| id.0);
@@ -465,6 +455,8 @@ impl DispatchCompletion {
                 }
             }
             TerminalReason::OccupancyLimit
+            | TerminalReason::Expired
+            | TerminalReason::Indeterminate
             | TerminalReason::InstanceCapacityUnavailable
             | TerminalReason::MemoryCapacityUnavailable
             | TerminalReason::WallLimit
@@ -511,6 +503,21 @@ impl DispatchCompletion {
             overage_ns = usage.overage_ns, grace_end = usage.grace_end.map(|phase| phase.as_str()),
             "dispatch completed"
         ));
+        if let Some(receipt) = receipt {
+            let outcome = Outcome {
+                invocation: InvocationId(self.token.0),
+                instance: instance_id,
+                reason,
+                occupied_ns: (!usage.incomplete && !usage.in_slice).then_some(usage.occupancy_ns),
+                slices: usage.slices,
+            };
+            if receipt.terminal.send(outcome).is_err() {
+                tracing::trace!(
+                    dispatch_id = self.dispatch_id,
+                    "terminal result reader released"
+                );
+            }
+        }
     }
 
     pub(super) fn settlement(self: &Arc<Self>) -> CompletionSettlement {

@@ -7,9 +7,11 @@ use isoplane_test_support::WAT_DISPATCH_ID;
 use std::sync::Arc;
 use std::time::Duration;
 
-use isoplane_contracts::dispatch::{CodeTier, Dispatcher, RouteTarget};
+use isoplane_contracts::dispatch::Invocation;
+use isoplane_contracts::dispatch::InvocationDispatcher;
 use isoplane_contracts::guest::invocation::{HttpRequest, ResponseHead};
-use isoplane_contracts::streams::{HttpExchange, HttpUpload, ResponseDisposition};
+use isoplane_contracts::identity::{CodeTier, InvocationTarget};
+use isoplane_contracts::streams::{Reply, ResponseDisposition};
 use isoplane_engine::{EngineConfig, IsoplaneEngine};
 use isoplane_host::cell::{Cell, CellConfig};
 use isoplane_host::{EngineActivator, Revision};
@@ -24,7 +26,7 @@ impl isoplane_contracts::streams::HttpBody for NoUpload {
     }
 }
 
-async fn response(after_finish: &str) -> (Arc<Cell>, HttpExchange) {
+async fn response(after_finish: &str) -> (Arc<Cell>, Reply) {
     response_program(
         &format!(
             "(call $finish (call $start (i32.const 1024) (i32.const {{head_len}}) (call $dispatch_id (local.get 0)))) {after_finish}"
@@ -34,7 +36,7 @@ async fn response(after_finish: &str) -> (Arc<Cell>, HttpExchange) {
     .await
 }
 
-async fn response_program(handle: &str, wake: &str) -> (Arc<Cell>, HttpExchange) {
+async fn response_program(handle: &str, wake: &str) -> (Arc<Cell>, Reply) {
     response_program_with(
         isoplane_harness::fakes::cell_config("response-boundary"),
         Box::new(()),
@@ -49,7 +51,7 @@ async fn response_program_with(
     dispatch_permit: Box<dyn Send + Sync>,
     handle: &str,
     wake: &str,
-) -> (Arc<Cell>, HttpExchange) {
+) -> (Arc<Cell>, Reply) {
     let head = postcard::to_allocvec(&ResponseHead {
         status: 200,
         headers: vec![],
@@ -92,30 +94,36 @@ async fn response_program_with(
     let (cell, _) = common::rig_resolving(config, "93.184.216.34:80");
     cell.register_module("owner", activator, common::manifest("response"))
         .expect("register response guest");
-    let target = RouteTarget {
+    let target = InvocationTarget {
         app: "response".into(),
         version: "v1".into(),
         tenant: "owner".into(),
         tier: CodeTier::Fast,
     };
-    let exchange = cell
-        .dispatch_http_upload(
-            &target,
-            HttpUpload {
-                dispatch_permit,
-                request: HttpRequest {
-                    method: "GET".into(),
-                    url: "http://app.example/".into(),
-                    path: "/".into(),
-                    query: vec![],
-                    headers: vec![],
-                },
-                body: Box::new(NoUpload),
-                can_have_body: false,
+    let exchange = InvocationDispatcher::dispatch(
+        cell.as_ref(),
+        target,
+        Invocation {
+            dispatch_permit,
+            request: HttpRequest {
+                method: "GET".into(),
+                url: "http://app.example/".into(),
+                path: "/".into(),
+                query: vec![],
+                headers: vec![],
             },
-        )
-        .await
-        .expect("response headers");
+            body: Box::new(NoUpload),
+            can_have_body: false,
+        },
+        Default::default(),
+        Default::default(),
+    )
+    .await
+    .expect("dispatch admitted")
+    .reply()
+    .await
+    .expect("reply stream")
+    .expect("response headers");
     (cell, exchange)
 }
 

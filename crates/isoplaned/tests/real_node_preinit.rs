@@ -58,11 +58,11 @@ impl Rig {
 async fn serve(node: Arc<Node>, dir: tempfile::TempDir) -> Rig {
     node.routes
         .insert(
-            isoplane_contracts::dispatch::RouteTarget {
+            isoplane_contracts::identity::InvocationTarget {
                 app: "quotes".into(),
                 tenant: "acme".into(),
                 version: "v1".into(),
-                tier: isoplane_contracts::dispatch::CodeTier::Fast,
+                tier: isoplane_contracts::identity::CodeTier::Fast,
             },
             &["quotes.isoplane.dev".into()],
         )

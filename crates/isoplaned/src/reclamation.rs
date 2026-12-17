@@ -200,11 +200,11 @@ mod tests {
             .expect("register the real guest for memory reclamation");
         node.routes
             .insert(
-                isoplane_contracts::dispatch::RouteTarget {
+                isoplane_contracts::identity::InvocationTarget {
                     app: app.clone(),
                     tenant: tenant.clone(),
                     version: version.clone(),
-                    tier: isoplane_contracts::dispatch::CodeTier::Fast,
+                    tier: isoplane_contracts::identity::CodeTier::Fast,
                 },
                 std::slice::from_ref(&hostname),
             )

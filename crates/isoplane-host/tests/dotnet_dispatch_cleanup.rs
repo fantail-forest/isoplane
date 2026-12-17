@@ -346,25 +346,32 @@ async fn managed_request_failures_leave_other_requests_and_instance_state_intact
                 }
             );
             if status == 500 {
-                use isoplane_contracts::dispatch::{CodeTier, Dispatcher, RouteTarget};
-                use isoplane_contracts::streams::HttpUpload;
-                let mut response = cell
-                    .dispatch_http_upload(
-                        &RouteTarget {
-                            app: module.app.clone(),
-                            version: module.version.clone(),
-                            tenant: "tenant".into(),
-                            tier: CodeTier::Fast,
-                        },
-                        HttpUpload {
-                            dispatch_permit: Box::new(()),
-                            request: request(path),
-                            body: Box::new(EmptyUpload),
-                            can_have_body: false,
-                        },
-                    )
-                    .await
-                    .expect("a handler failure must produce an HTTP response");
+                use isoplane_contracts::dispatch::Invocation;
+                use isoplane_contracts::dispatch::InvocationDispatcher;
+                use isoplane_contracts::identity::{CodeTier, InvocationTarget};
+                let mut response = InvocationDispatcher::dispatch(
+                    cell.as_ref(),
+                    InvocationTarget {
+                        app: module.app.clone(),
+                        version: module.version.clone(),
+                        tenant: "tenant".into(),
+                        tier: CodeTier::Fast,
+                    },
+                    Invocation {
+                        dispatch_permit: Box::new(()),
+                        request: request(path),
+                        body: Box::new(EmptyUpload),
+                        can_have_body: false,
+                    },
+                    Default::default(),
+                    Default::default(),
+                )
+                .await
+                .expect("dispatch admitted")
+                .reply()
+                .await
+                .expect("reply stream")
+                .expect("a handler failure must produce an HTTP response");
                 assert_eq!(response.status, 500);
                 assert_eq!(
                     response
@@ -782,9 +789,10 @@ async fn upload(
     path: &str,
     body: Box<dyn isoplane_contracts::streams::HttpBody>,
 ) -> String {
-    use isoplane_contracts::dispatch::{CodeTier, Dispatcher, RouteTarget};
-    use isoplane_contracts::streams::HttpUpload;
-    let target = RouteTarget {
+    use isoplane_contracts::dispatch::Invocation;
+    use isoplane_contracts::dispatch::InvocationDispatcher;
+    use isoplane_contracts::identity::{CodeTier, InvocationTarget};
+    let target = InvocationTarget {
         app: "managed-upload".into(),
         version: "v1".into(),
         tenant: "tenant".into(),
@@ -797,18 +805,24 @@ async fn upload(
         query: vec![],
         headers: vec![],
     };
-    let mut response = cell
-        .dispatch_http_upload(
-            &target,
-            HttpUpload {
-                dispatch_permit: Box::new(()),
-                request,
-                body,
-                can_have_body: true,
-            },
-        )
-        .await
-        .expect("the upload dispatch must answer");
+    let mut response = InvocationDispatcher::dispatch(
+        cell.as_ref(),
+        target,
+        Invocation {
+            dispatch_permit: Box::new(()),
+            request,
+            body,
+            can_have_body: true,
+        },
+        Default::default(),
+        Default::default(),
+    )
+    .await
+    .expect("dispatch admitted")
+    .reply()
+    .await
+    .expect("reply stream")
+    .expect("the upload dispatch must answer");
     assert_eq!(response.status, 200, "{path} must complete normally");
     let mut text = Vec::new();
     while let Some(chunk) = response.body.read().await.expect("the response body") {

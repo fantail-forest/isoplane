@@ -1,6 +1,6 @@
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
-use isoplane_contracts::dispatch::CodeTier;
+use isoplane_contracts::identity::CodeTier;
 use parking_lot::Mutex;
 
 /// A bounded-memory lifetime distribution over microseconds, with four buckets

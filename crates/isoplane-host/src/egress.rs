@@ -19,7 +19,7 @@ use std::sync::Arc;
 use tracing::Instrument;
 
 #[cfg(feature = "rust-guests")]
-use isoplane_contracts::dispatch::PinnedTarget;
+use isoplane_contracts::streams::PinnedTarget;
 
 /// What one application may reach through the node's egress policy.
 #[derive(Clone, Copy, Debug, Default)]

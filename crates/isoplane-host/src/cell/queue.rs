@@ -11,6 +11,9 @@ use super::Target;
 use crate::slot::Slot;
 use crate::Revision;
 
+type Submission =
+    Result<Option<Box<DispatchJob>>, (isoplane_contracts::dispatch::Refusal, Box<DispatchJob>)>;
+
 pub(super) enum Job {
     Dispatch(Box<DispatchJob>),
     /// A host future completed for this instance; deliver it.
@@ -358,15 +361,20 @@ impl WorkQueue {
         }
     }
 
-    /// Returns the unstarted dispatch to shed, including displaced borrowed capacity.
-    pub(super) fn push_dispatch(&self, j: Box<DispatchJob>) -> Result<(), Box<DispatchJob>> {
+    /// A refusal returns the submitted job. A successful enqueue may
+    /// displace a different owner for settlement outside the lock.
+    pub(super) fn push_dispatch(&self, j: Box<DispatchJob>) -> Submission {
+        use isoplane_contracts::dispatch::Refusal;
         let mut state = self.state.lock();
+        if let Some(cause) = j.completion.pre_entry_refusal() {
+            return Err((cause, j));
+        }
         if state.closed {
-            return Err(j);
+            return Err((Refusal::Unavailable, j));
         }
         let displaced = if state.queued + state.returning >= self.capacity {
             let Some(displaced) = state.lend_queue_slot(&j.module.app) else {
-                return Err(j);
+                return Err((Refusal::Overloaded, j));
             };
             Some(displaced)
         } else {
@@ -387,7 +395,7 @@ impl WorkQueue {
         self.update_handoff(&mut state);
         drop(state);
         self.available.notify_one();
-        displaced.map_or(Ok(()), Err)
+        Ok(displaced)
     }
 
     /// Holds room for every unstarted join before its instance is evicted.
@@ -684,7 +692,9 @@ mod queue_tests {
         assert!(q.push_dispatch(job()).is_ok());
         let mut newcomer = job();
         newcomer.module.app = "new".into();
-        let displaced = q.push_dispatch(newcomer).expect_err("a borrowed slot");
+        let Ok(Some(displaced)) = q.push_dispatch(newcomer) else {
+            panic!("the newcomer must be admitted and the donor identified")
+        };
         assert_ne!(displaced.module.app, "new");
         q.job_done(0);
         let Some(Job::Dispatch(next)) = q.pop(0) else {

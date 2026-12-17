@@ -7,7 +7,8 @@ use http_body_util::{BodyExt, Full};
 use hyper::{HeaderMap, Request, StatusCode};
 use hyper_util::rt::TokioIo;
 
-use isoplane_contracts::dispatch::{CodeTier, Dispatcher, RouteTarget};
+use isoplane_contracts::dispatch::InvocationDispatcher;
+use isoplane_contracts::identity::{CodeTier, InvocationTarget};
 pub mod fake;
 
 use fake::FakeCell;
@@ -31,7 +32,7 @@ pub async fn start_with_dispatcher(
     cell: Arc<FakeCell>,
     routes: Arc<LocalRouteTable>,
     cfg: ShedConfig,
-    dispatcher: Arc<dyn Dispatcher>,
+    dispatcher: Arc<dyn InvocationDispatcher>,
 ) -> Rig {
     let metrics = Arc::new(ProxyMetrics::new());
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
@@ -77,8 +78,8 @@ impl Drop for Rig {
     }
 }
 
-pub fn quotes_target(version: &str, tier: CodeTier) -> RouteTarget {
-    RouteTarget {
+pub fn quotes_target(version: &str, tier: CodeTier) -> InvocationTarget {
+    InvocationTarget {
         app: "quotes".into(),
         tenant: "acme".into(),
         version: version.into(),

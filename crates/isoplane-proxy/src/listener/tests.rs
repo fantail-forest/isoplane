@@ -110,12 +110,12 @@ async fn probe_peer(proxy: Arc<crate::Proxy>) -> hyper::StatusCode {
 
 #[tokio::test]
 async fn a_delivery_slot_is_released_on_flush_while_the_connection_stays_open() {
-    use isoplane_contracts::dispatch::{CodeTier, RouteTarget};
+    use isoplane_contracts::identity::{CodeTier, InvocationTarget};
     let routes = crate::LocalRouteTable::new();
     for (app, host) in [("app", "test"), ("peer", "peer.example")] {
         routes
             .insert(
-                RouteTarget {
+                InvocationTarget {
                     app: app.into(),
                     version: "v1".into(),
                     tenant: "tenant".into(),

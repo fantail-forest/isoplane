@@ -8,8 +8,8 @@ use hyper::{Request, Response};
 use hyper_util::rt::TokioIo;
 
 use crate::bindings::OutboundRequest;
-use isoplane_contracts::dispatch::PinnedTarget;
 use isoplane_contracts::guest::result::{BodyChunk, FutureError};
+use isoplane_contracts::streams::PinnedTarget;
 
 use crate::bindings::{Fetcher, OutboundBody, OutboundResponse, ResponseBody};
 

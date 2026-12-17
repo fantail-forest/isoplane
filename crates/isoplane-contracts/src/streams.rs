@@ -1,6 +1,5 @@
 use async_trait::async_trait;
 
-use crate::guest::invocation::HttpRequest;
 use anyhow::Result;
 
 /// Default queued-response high-water mark in bytes, independent of total response size.
@@ -35,7 +34,7 @@ pub trait HttpResponseBody: HttpBody {
 }
 
 /// Response metadata available before its body finishes.
-pub struct HttpExchange {
+pub struct Reply {
     /// Final HTTP response status.
     pub status: u16,
     /// Repeated application headers, validated by the proxy before transmission.
@@ -44,15 +43,10 @@ pub struct HttpExchange {
     pub body: Box<dyn HttpResponseBody>,
 }
 
-/// Request metadata and an owned upload, kept outside the serialized guest record.
-pub struct HttpUpload {
-    /// Admission owned by the dispatcher until guest execution settles, including cancellation.
-    pub dispatch_permit: Box<dyn Send + Sync>,
-    /// The request line and headers the guest receives in its dispatch record.
-    pub request: HttpRequest,
-    /// The request body, which the guest reads through `req_body_read`.
-    /// Dropping it releases the client transport.
-    pub body: Box<dyn HttpBody>,
-    /// Whether HTTP framing permits request content, including unknown-length uploads.
-    pub can_have_body: bool,
+/// The address an egress check pinned for one outbound fetch.
+#[cfg(feature = "rust-guests")]
+#[derive(Debug, Clone)]
+pub struct PinnedTarget {
+    pub url: String,
+    pub addr: std::net::SocketAddr,
 }

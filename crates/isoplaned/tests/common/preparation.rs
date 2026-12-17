@@ -115,11 +115,11 @@ pub fn route(node: &Node, app: &str, version: &str) {
         .hosts;
     node.routes
         .insert(
-            isoplane_contracts::dispatch::RouteTarget {
+            isoplane_contracts::identity::InvocationTarget {
                 app: app.to_owned(),
                 tenant: node.cfg.owner.clone(),
                 version: version.to_owned(),
-                tier: isoplane_contracts::dispatch::CodeTier::Optimized,
+                tier: isoplane_contracts::identity::CodeTier::Optimized,
             },
             hosts,
         )

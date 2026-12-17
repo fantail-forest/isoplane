@@ -6,16 +6,8 @@ pub enum Target {
     Handler { route: String },
 }
 
-enum DispatchResources {
+pub(super) enum DispatchResources {
     Http(super::HttpDispatch),
-}
-
-impl Target {
-    pub(super) fn route(&self) -> String {
-        match self {
-            Target::Handler { route } => route.clone(),
-        }
-    }
 }
 
 #[derive(Debug)]
@@ -57,7 +49,10 @@ impl DispatchResult {
             slices: 0,
         }
     }
-    fn breaker_rejected(dispatch_id: u64, reason: crate::breaker::BreakerRejection) -> Self {
+    pub(super) fn breaker_rejected(
+        dispatch_id: u64,
+        reason: crate::breaker::BreakerRejection,
+    ) -> Self {
         let reason = match reason {
             crate::breaker::BreakerRejection::Open => "breaker_open",
             crate::breaker::BreakerRejection::Capacity => "breaker_capacity",
@@ -125,6 +120,32 @@ pub(super) fn answer(tx: &Responder, result: DispatchResult) {
     }
 }
 
+pub(super) fn dispatch_job(
+    module: &Revision,
+    target: Target,
+    rec: DispatchRecord,
+    resources: Option<DispatchResources>,
+    responder: Responder,
+    completion: Arc<DispatchCompletion>,
+) -> Box<DispatchJob> {
+    let (stream, upload) = match resources {
+        Some(DispatchResources::Http(http)) => {
+            completion.hold_dispatch_permit(http.dispatch_permit);
+            (Some(http.response), http.upload)
+        }
+        None => (None, None),
+    };
+    Box::new(DispatchJob {
+        module: module.clone(),
+        target: target.into(),
+        rec,
+        responder,
+        stream,
+        upload,
+        completion,
+    })
+}
+
 impl Cell {
     /// Blocks until the response is final: a dispatch that parks and is later
     /// woken keeps this call outstanding.
@@ -179,6 +200,7 @@ impl Cell {
         )
     }
 
+    #[cfg(test)]
     pub(crate) async fn dispatch_http_async(
         &self,
         module: &Revision,
@@ -205,6 +227,7 @@ impl Cell {
             .map_err(|_| anyhow::anyhow!("dispatch did not complete within {timeout:?}"))
     }
 
+    #[cfg(any(test, feature = "test-util"))]
     fn enqueue_dispatch(
         &self,
         module: &Revision,
@@ -213,59 +236,22 @@ impl Cell {
         resources: Option<DispatchResources>,
         responder: Responder,
     ) -> crate::Result<()> {
-        let http = resources.map(|DispatchResources::Http(http)| http);
-        let completion = self.completion_owner(module, &rec)?;
-        let (stream, upload) = match http {
-            Some(http) => {
-                completion.hold_dispatch_permit(http.dispatch_permit);
-                (Some(http.response), http.upload)
-            }
-            None => (None, None),
-        };
-        let route = target.route();
-        let now = crate::now_ms();
-        let key = BreakerKey {
-            module: module.clone(),
-            route: route.clone(),
-        };
-        let dispatch_id = rec.dispatch_id;
-        match self.breaker.check(&key, now) {
-            Ok(probe) => completion.hold_breaker_probe(probe),
-            Err(reason) => {
-                completion.reject(super::completion::AdmissionRejection::Breaker(reason));
-                self.metrics
-                    .breaker_rejections
-                    .fetch_add(1, Ordering::Relaxed);
-                answer(
-                    &responder,
-                    DispatchResult::breaker_rejected(dispatch_id, reason),
-                );
-                return Ok(());
-            }
+        let owner = self.completion_owner(module, &rec)?;
+        let job = dispatch_job(module, target, rec, resources, responder, owner);
+        // The synchronous test submission observes refusal on its responder.
+        if let Err(reason) = super::admission::InvocationAdmission::new(self).enqueue(job) {
+            tracing::debug!(?reason, "submission refused");
         }
-        let job = Box::new(DispatchJob {
-            module: module.clone(),
-            target: target.into(),
-            rec,
-            responder,
-            stream,
-            upload,
-            completion,
-        });
-        self.queue_dispatch(job);
         Ok(())
     }
 
     pub(super) fn queue_dispatch(&self, job: Box<DispatchJob>) {
-        if let Err(job) = self.queue.push_dispatch(job) {
-            job.completion
-                .reject(super::completion::AdmissionRejection::QueueUnavailable);
-            #[cfg(any(test, feature = "test-util"))]
-            self.metrics.shed.fetch_add(1, Ordering::Relaxed);
-            answer(&job.responder, DispatchResult::shed(job.rec.dispatch_id));
+        if let Err(reason) = super::admission::InvocationAdmission::new(self).schedule(job) {
+            tracing::debug!(?reason, "unable to requeue accepted invocation");
         }
     }
 
+    #[cfg(any(test, feature = "test-util"))]
     async fn dispatch_resources_async(
         &self,
         module: &Revision,

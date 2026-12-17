@@ -17,3 +17,7 @@ pub mod identity;
 #[cfg(feature = "host")]
 /// Lazy upload and response streams. Transports stay with ingress.
 pub mod streams;
+
+#[cfg(feature = "host")]
+/// Execution results independent of response delivery.
+pub mod outcome;

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Context;
-use isoplane_contracts::dispatch::{CodeTier, RouteTarget};
+use isoplane_contracts::identity::{CodeTier, InvocationTarget};
 use isoplane_proxy::routes::{PublishedRoute, RouteResolver};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -142,7 +142,7 @@ impl Node {
             .execution
             .restore_for_activation(&self.cfg.owner, installed, first)
             .await?;
-        let target = RouteTarget {
+        let target = InvocationTarget {
             tenant: self.cfg.owner.clone(),
             app: module.app.clone(),
             version: module.version.clone(),

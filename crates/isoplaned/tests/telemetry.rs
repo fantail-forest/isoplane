@@ -67,11 +67,11 @@ async fn an_actual_http_guest_completion_crosses_the_otlp_boundary() {
         .unwrap();
     node.routes
         .insert(
-            isoplane_contracts::dispatch::RouteTarget {
+            isoplane_contracts::identity::InvocationTarget {
                 app: "quotes".into(),
                 tenant: "acme".into(),
                 version: "v1".into(),
-                tier: isoplane_contracts::dispatch::CodeTier::Fast,
+                tier: isoplane_contracts::identity::CodeTier::Fast,
             },
             &["quotes.isoplane.dev".into()],
         )

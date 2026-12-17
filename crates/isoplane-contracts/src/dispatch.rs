@@ -1,42 +1,120 @@
+use crate::guest::invocation::HttpRequest;
+use crate::identity::{InvocationId, InvocationTarget};
+use crate::outcome::{Outcome, TerminalReason};
+use crate::streams::{HttpBody, Reply};
 use async_trait::async_trait;
+use std::future::Future;
+use std::pin::Pin;
+use std::time::Instant;
+use tokio::sync::oneshot;
+pub use tokio_util::sync::CancellationToken as Cancellation;
 
-use crate::streams::{HttpExchange, HttpUpload};
-
-pub type Result<T> = anyhow::Result<T>;
-
-/// The address an egress check pinned for one outbound fetch.
-#[cfg(feature = "rust-guests")]
-#[derive(Debug, Clone)]
-pub struct PinnedTarget {
-    pub url: String,
-    pub addr: std::net::SocketAddr,
+/// Request metadata and an owned upload, kept outside the serialized guest record.
+pub struct Invocation {
+    /// Admission owned by the dispatcher until guest execution settles, including cancellation.
+    pub dispatch_permit: Box<dyn Send + Sync>,
+    /// The request line and headers the guest receives in its dispatch record.
+    pub request: HttpRequest,
+    /// The request body, which the guest reads through `req_body_read`.
+    /// Dropping it releases the client transport.
+    pub body: Box<dyn HttpBody>,
+    /// Whether HTTP framing permits request content, including unknown-length uploads.
+    pub can_have_body: bool,
 }
 
-/// Dispatches HTTP requests to the application execution layer.
+/// Latest permitted start, independent of execution and transport budgets.
+#[derive(Clone, Copy, Debug, Default)]
+pub enum MatchDeadline {
+    #[default]
+    None,
+    At(Instant),
+}
+
+impl MatchDeadline {
+    /// Standalone HTTP has no placement deadline.
+    pub fn expired(self) -> bool {
+        matches!(self,Self::At(limit) if Instant::now()>=limit)
+    }
+}
+
+/// The engine did not accept this submission. No guest code ran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum Refusal {
+    #[error("caller is not authorized for the target")]
+    Forbidden,
+    #[error("caller cancelled before admission")]
+    Cancelled,
+    #[error("latest start elapsed")]
+    Expired,
+    #[error("registration no longer available")]
+    StaleTarget,
+    #[error("route breaker open")]
+    BreakerOpen,
+    #[error("route breaker tracking limit reached")]
+    BreakerCapacity,
+    #[error("execution queue full")]
+    Overloaded,
+    #[error("engine unavailable before admission")]
+    Unavailable,
+}
+
+/// Submit the one attempt authorized by a resolved target.
 #[async_trait]
-pub trait Dispatcher: Send + Sync + 'static {
-    /// Delivers a request with its owned upload and starts the response, whose
-    /// body may arrive incrementally.
-    async fn dispatch_http_upload(
+pub trait InvocationDispatcher: Send + Sync + 'static {
+    /// Transfer the payload and work permit. Success is the admission decision,
+    /// even if placement subsequently fails or the caller disconnects.
+    async fn dispatch(
         &self,
-        target: &RouteTarget,
-        upload: HttpUpload,
-    ) -> Result<HttpExchange>;
+        target: InvocationTarget,
+        work: Invocation,
+        deadline: MatchDeadline,
+        cancel: Cancellation,
+    ) -> Result<Accepted, Refusal>;
 }
 
-/// A resolved route: which app version this request dispatch runs against, and under
-/// what policy.
-#[derive(Debug, Clone)]
-pub struct RouteTarget {
-    pub app: String,
-    pub version: String,
-    pub tenant: String,
-    pub tier: CodeTier,
+type ReplyReader = Pin<Box<dyn Future<Output = anyhow::Result<Reply>> + Send>>;
+
+/// Admission receipt with independent response and terminal receivers.
+#[must_use = "dropping an unread receipt cancels delivery"]
+pub struct Accepted {
+    id: InvocationId,
+    response: Option<ReplyReader>,
+    outcome: oneshot::Receiver<Outcome>,
 }
 
-/// Which compiled artifact a version is served from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CodeTier {
-    Fast,
-    Optimized,
+impl Accepted {
+    /// Keep the sender with the execution owner through final accounting.
+    pub fn new(
+        id: InvocationId,
+        response: impl Future<Output = anyhow::Result<Reply>> + Send + 'static,
+        outcome: oneshot::Receiver<Outcome>,
+    ) -> Self {
+        Self {
+            id,
+            response: Some(Box::pin(response)),
+            outcome,
+        }
+    }
+    /// Identifies this attempt independently of the selected revision.
+    pub fn id(&self) -> InvocationId {
+        self.id
+    }
+    /// Take the reply once. Dropping the reader before delivery cancels the request.
+    pub async fn reply(&mut self) -> anyhow::Result<Option<Reply>> {
+        match self.response.take() {
+            Some(read) => read.await.map(Some),
+            None => Ok(None),
+        }
+    }
+    /// Await final accounting, releasing an unclaimed response first.
+    pub async fn finish(mut self) -> Outcome {
+        self.response.take();
+        self.outcome.await.unwrap_or(Outcome {
+            invocation: self.id,
+            instance: None,
+            reason: TerminalReason::Indeterminate,
+            occupied_ns: None,
+            slices: 0,
+        })
+    }
 }

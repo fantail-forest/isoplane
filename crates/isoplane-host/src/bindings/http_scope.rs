@@ -45,7 +45,7 @@ pub trait Fetcher: Send + Sync + 'static {
     async fn fetch(
         &self,
         attempt: crate::egress::ConnectAttempt,
-        target: isoplane_contracts::dispatch::PinnedTarget,
+        target: isoplane_contracts::streams::PinnedTarget,
         req: OutboundRequest,
     ) -> Result<OutboundResponse, FutureError>;
 }

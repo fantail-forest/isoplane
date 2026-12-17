@@ -150,33 +150,40 @@ fn response_cell(imports: &str, before_response: &str) -> Arc<isoplane_host::Cel
 
 #[tokio::test]
 async fn an_early_response_releases_the_unread_upload_at_dispatch_settlement() {
-    use isoplane_contracts::dispatch::{CodeTier, Dispatcher, RouteTarget};
-    use isoplane_contracts::streams::HttpUpload;
+    use isoplane_contracts::dispatch::Invocation;
+    use isoplane_contracts::dispatch::InvocationDispatcher;
+    use isoplane_contracts::identity::{CodeTier, InvocationTarget};
     let cell = response_cell("", "");
     let (dropped, disposal) = tokio::sync::oneshot::channel();
-    let mut response = cell
-        .dispatch_http_upload(
-            &RouteTarget {
-                app: "early-upload".into(),
-                version: "v1".into(),
-                tenant: "owner".into(),
-                tier: CodeTier::Fast,
+    let mut response = InvocationDispatcher::dispatch(
+        cell.as_ref(),
+        InvocationTarget {
+            app: "early-upload".into(),
+            version: "v1".into(),
+            tenant: "owner".into(),
+            tier: CodeTier::Fast,
+        },
+        Invocation {
+            dispatch_permit: Box::new(()),
+            request: HttpRequest {
+                method: "POST".into(),
+                url: "http://upload.test/".into(),
+                path: "/".into(),
+                query: vec![],
+                headers: vec![],
             },
-            HttpUpload {
-                dispatch_permit: Box::new(()),
-                request: HttpRequest {
-                    method: "POST".into(),
-                    url: "http://upload.test/".into(),
-                    path: "/".into(),
-                    query: vec![],
-                    headers: vec![],
-                },
-                body: Box::new(UnreadUpload(Some(dropped))),
-                can_have_body: true,
-            },
-        )
-        .await
-        .expect("early response headers");
+            body: Box::new(UnreadUpload(Some(dropped))),
+            can_have_body: true,
+        },
+        Default::default(),
+        Default::default(),
+    )
+    .await
+    .expect("dispatch admitted")
+    .reply()
+    .await
+    .expect("reply stream")
+    .expect("early response headers");
     assert_eq!(
         response.status, 204,
         "the guest can respond without consuming the upload"
@@ -219,8 +226,9 @@ impl isoplane_contracts::streams::HttpBody for UploadChunks {
 
 #[tokio::test]
 async fn a_metadata_only_guest_distinguishes_unknown_length_empty_uploads_from_bodyless_requests() {
-    use isoplane_contracts::dispatch::{CodeTier, Dispatcher, RouteTarget};
-    use isoplane_contracts::streams::HttpUpload;
+    use isoplane_contracts::dispatch::Invocation;
+    use isoplane_contracts::dispatch::InvocationDispatcher;
+    use isoplane_contracts::identity::{CodeTier, InvocationTarget};
     for can_have_body in [true, false] {
         let cell = response_cell(
             r#"(import "isoplane" "req_body_can_have_body" (func $has_body (param i64) (result i32)))"#,
@@ -229,29 +237,35 @@ async fn a_metadata_only_guest_distinguishes_unknown_length_empty_uploads_from_b
                 u8::from(can_have_body)
             ),
         );
-        let mut response = cell
-            .dispatch_http_upload(
-                &RouteTarget {
-                    app: "early-upload".into(),
-                    version: "v1".into(),
-                    tenant: "owner".into(),
-                    tier: CodeTier::Fast,
+        let mut response = InvocationDispatcher::dispatch(
+            cell.as_ref(),
+            InvocationTarget {
+                app: "early-upload".into(),
+                version: "v1".into(),
+                tenant: "owner".into(),
+                tier: CodeTier::Fast,
+            },
+            Invocation {
+                dispatch_permit: Box::new(()),
+                request: HttpRequest {
+                    method: "POST".into(),
+                    url: "http://upload.test/".into(),
+                    path: "/".into(),
+                    query: vec![],
+                    headers: vec![],
                 },
-                HttpUpload {
-                    dispatch_permit: Box::new(()),
-                    request: HttpRequest {
-                        method: "POST".into(),
-                        url: "http://upload.test/".into(),
-                        path: "/".into(),
-                        query: vec![],
-                        headers: vec![],
-                    },
-                    body: Box::new(UploadChunks(Default::default())),
-                    can_have_body,
-                },
-            )
-            .await
-            .expect("a guest that only asks about framing must be answered");
+                body: Box::new(UploadChunks(Default::default())),
+                can_have_body,
+            },
+            Default::default(),
+            Default::default(),
+        )
+        .await
+        .expect("dispatch admitted")
+        .reply()
+        .await
+        .expect("reply stream")
+        .expect("a guest that only asks about framing must be answered");
         assert_eq!(
             response.status, 204,
             "the guest must distinguish empty unknown-length content from a bodyless request"

@@ -6,7 +6,7 @@ use http_body_util::{BodyExt, Full, StreamBody};
 use hyper::body::{Body as HttpBodyTrait, Frame, SizeHint};
 use hyper::header::{HeaderName, HeaderValue, CONTENT_LENGTH};
 use hyper::{Method, Response, StatusCode};
-use isoplane_contracts::streams::{HttpExchange, HttpResponseBody, ResponseDisposition};
+use isoplane_contracts::streams::{HttpResponseBody, Reply, ResponseDisposition};
 
 use crate::headers::strip_connection_headers;
 use crate::server::Body;
@@ -101,7 +101,7 @@ impl<G: Unpin> HttpBodyTrait for GuardedBody<G> {
     }
 }
 
-pub(crate) async fn guest_stream_response(method: &Method, reply: HttpExchange) -> Response<Body> {
+pub(crate) async fn guest_stream_response(method: &Method, reply: Reply) -> Response<Body> {
     let response = match guest_head(reply.status, &reply.headers) {
         Ok(response) => response,
         Err(()) => return host_response(StatusCode::BAD_GATEWAY, &[]),
@@ -169,7 +169,7 @@ mod tests {
     ) -> Response<Body> {
         guest_stream_response(
             method,
-            HttpExchange {
+            Reply {
                 status,
                 headers: headers.to_vec(),
                 body: Box::new(CompleteBody(Some(body))),
@@ -228,7 +228,7 @@ mod tests {
         }
         let (requested, mut request) = tokio::sync::oneshot::channel();
         let (acknowledge, acknowledged) = tokio::sync::oneshot::channel();
-        let reply = HttpExchange {
+        let reply = Reply {
             status: 200,
             headers: vec![],
             body: Box::new(AwaitEnd {

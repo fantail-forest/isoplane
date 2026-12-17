@@ -5,7 +5,7 @@ pub use baseline::Baselines;
 use std::sync::Arc;
 
 use isoplane_contracts::config::AppManifest;
-use isoplane_contracts::dispatch::RouteTarget;
+use isoplane_contracts::identity::InvocationTarget;
 use isoplane_host::{Cell, CellConfig, EngineActivator, Revision};
 
 use super::Inputs as Project;
@@ -348,11 +348,11 @@ impl LocalApp {
             &Revision::new(&prepared.manifest.name, &prepared.version),
             configuration,
         )?;
-        let target = RouteTarget {
+        let target = InvocationTarget {
             app: prepared.manifest.name,
             tenant: prepared.tenant,
             version: prepared.version,
-            tier: isoplane_contracts::dispatch::CodeTier::Fast,
+            tier: isoplane_contracts::identity::CodeTier::Fast,
         };
         let routes = Arc::new(AppRoute(Arc::new(target.into())));
         let proxy = isoplane_proxy::Proxy::new(routes, cell.clone(), metrics, cfg);

@@ -1,12 +1,14 @@
+use isoplane_contracts::dispatch::{Cancellation, MatchDeadline, Refusal};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 
 use http_body_util::BodyExt;
 use hyper::body::{Body as HyperBody, Incoming};
 use hyper::{Request, Response, StatusCode};
-use isoplane_contracts::dispatch::RouteTarget;
+use isoplane_contracts::dispatch::Invocation;
 use isoplane_contracts::guest::invocation::HttpRequest;
-use isoplane_contracts::streams::{HttpBody, HttpUpload};
+use isoplane_contracts::identity::InvocationTarget;
+use isoplane_contracts::streams::HttpBody;
 
 use crate::headers::strip_connection_headers;
 use crate::request::parse_query;
@@ -17,7 +19,7 @@ impl Proxy {
     pub(crate) async fn dispatch_http(
         self: &Arc<Self>,
         req: Request<Incoming>,
-        target: &RouteTarget,
+        target: &InvocationTarget,
         permit: crate::shed::DispatchPermit,
     ) -> Response<Body> {
         let (mut parts, body) = req.into_parts();
@@ -41,9 +43,9 @@ impl Proxy {
         };
         match self
             .dispatcher
-            .dispatch_http_upload(
-                target,
-                HttpUpload {
+            .dispatch(
+                target.clone(),
+                Invocation {
                     dispatch_permit: Box::new(permit),
                     request: hreq,
                     body: Box::new(UploadBody {
@@ -52,16 +54,41 @@ impl Proxy {
                     }),
                     can_have_body,
                 },
+                MatchDeadline::None,
+                Cancellation::new(),
             )
             .await
         {
-            Ok(reply) => guest_stream_response(&parts.method, reply).await,
-            Err(e) => {
-                self.metrics.requests_failed.fetch_add(1, Relaxed);
-                tracing::warn!(error = %format_args!("{e:#}"), app = %target.app, "dispatch failed");
-                host_response(StatusCode::BAD_GATEWAY, &[])
-            }
+            Ok(mut accepted) => match accepted.reply().await {
+                Ok(Some(reply)) => guest_stream_response(&parts.method, reply).await,
+                Ok(None) | Err(_) => {
+                    self.metrics.requests_failed.fetch_add(1, Relaxed);
+                    host_response(StatusCode::BAD_GATEWAY, &[])
+                }
+            },
+            Err(refusal) => refusal_response(refusal),
         }
+    }
+}
+
+fn refusal_response(reason: Refusal) -> Response<Body> {
+    use hyper::header::{HeaderValue, RETRY_AFTER};
+    tracing::Span::current().record("refusal", tracing::field::debug(reason));
+    match reason {
+        Refusal::Forbidden => host_response(StatusCode::NOT_FOUND, &[]),
+        Refusal::Overloaded => host_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &[(RETRY_AFTER, HeaderValue::from_static("1"))],
+        ),
+        Refusal::Cancelled => host_response(
+            StatusCode::from_u16(499).expect("499 is a valid status"),
+            &[],
+        ),
+        Refusal::BreakerOpen
+        | Refusal::BreakerCapacity
+        | Refusal::Expired
+        | Refusal::StaleTarget
+        | Refusal::Unavailable => host_response(StatusCode::SERVICE_UNAVAILABLE, &[]),
     }
 }
 

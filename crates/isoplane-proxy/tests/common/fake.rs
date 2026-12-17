@@ -2,10 +2,10 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use async_trait::async_trait;
 
-use isoplane_contracts::dispatch::{CodeTier, Dispatcher, RouteTarget};
-use isoplane_contracts::streams::{
-    HttpBody, HttpExchange, HttpResponseBody, HttpUpload, ResponseDisposition,
-};
+use isoplane_contracts::dispatch::Invocation;
+use isoplane_contracts::dispatch::InvocationDispatcher;
+use isoplane_contracts::identity::{CodeTier, InvocationTarget};
+use isoplane_contracts::streams::{HttpBody, HttpResponseBody, Reply, ResponseDisposition};
 
 pub struct FakeCell {
     http_dispatches: AtomicU64,
@@ -30,15 +30,28 @@ impl FakeCell {
 }
 
 #[async_trait]
-impl Dispatcher for FakeCell {
-    async fn dispatch_http_upload(
+impl InvocationDispatcher for FakeCell {
+    async fn dispatch(
         &self,
-        target: &RouteTarget,
-        mut upload: HttpUpload,
-    ) -> anyhow::Result<HttpExchange> {
+        target: InvocationTarget,
+        mut upload: Invocation,
+        deadline: isoplane_contracts::dispatch::MatchDeadline,
+        cancel: isoplane_contracts::dispatch::Cancellation,
+    ) -> Result<isoplane_contracts::dispatch::Accepted, isoplane_contracts::dispatch::Refusal> {
+        if cancel.is_cancelled() {
+            return Err(isoplane_contracts::dispatch::Refusal::Cancelled);
+        }
+        if deadline.expired() {
+            return Err(isoplane_contracts::dispatch::Refusal::Expired);
+        }
         let req = upload.request;
         let mut uploaded = Vec::new();
-        while let Some(chunk) = upload.body.read().await? {
+        while let Some(chunk) = upload
+            .body
+            .read()
+            .await
+            .map_err(|_| isoplane_contracts::dispatch::Refusal::Cancelled)?
+        {
             uploaded.extend(chunk);
         }
         self.http_dispatches.fetch_add(1, Relaxed);
@@ -52,19 +65,19 @@ impl Dispatcher for FakeCell {
             "headers": req.headers,
             "body": uploaded,
         });
-        Ok(complete(
+        Ok(accepted(complete(
             200,
             vec![
                 ("content-type".into(), "application/json".into()),
                 ("x-isoplane-version".into(), target.version.clone()),
             ],
             body.to_string().into_bytes(),
-        ))
+        )))
     }
 }
 
-fn complete(status: u16, headers: Vec<(String, String)>, body: Vec<u8>) -> HttpExchange {
-    HttpExchange {
+fn complete(status: u16, headers: Vec<(String, String)>, body: Vec<u8>) -> Reply {
+    Reply {
         status,
         headers,
         body: Box::new(CompleteBody(Some(body))),
@@ -90,4 +103,23 @@ impl HttpResponseBody for CompleteBody {
     async fn finish(self: Box<Self>, _: ResponseDisposition) -> anyhow::Result<()> {
         Ok(())
     }
+}
+
+pub fn accepted(reply: Reply) -> isoplane_contracts::dispatch::Accepted {
+    use isoplane_contracts::{
+        dispatch::Accepted,
+        identity::InvocationId,
+        outcome::{Outcome, TerminalReason},
+    };
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let invocation = InvocationId(1);
+    tx.send(Outcome {
+        invocation,
+        reason: TerminalReason::Success,
+        instance: None,
+        occupied_ns: Some(0),
+        slices: 1,
+    })
+    .unwrap();
+    Accepted::new(invocation, async move { Ok(reply) }, rx)
 }

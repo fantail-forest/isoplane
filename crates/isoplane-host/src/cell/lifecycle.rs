@@ -20,6 +20,10 @@ impl Cell {
         IN_FLIGHT.replace(Some(Arc::downgrade(&job.completion)));
         let did = job.rec.dispatch_id;
         let entry = job.completion.entry.clone();
+        if let Some(cause) = job.completion.pre_entry_refusal() {
+            job.finish_unstarted(cause);
+            return;
+        }
 
         let t0 = Instant::now();
         let (idle, held) = match self.place(&entry) {
@@ -111,9 +115,10 @@ impl Cell {
             self.refuse_queued_starts(slot.id);
             return;
         }
-        if joined && !slot.has_memory_for_join() {
+        let refusal = job.completion.pre_entry_refusal();
+        if refusal.is_some() || (joined && !slot.has_memory_for_join()) {
             let shared = entry.shared.lock();
-            if self.release_reservation(slot.id) == 0 {
+            if !joined || self.release_reservation(slot.id) == 0 {
                 if slot.is_retiring() {
                     drop(shared);
                     self.evict_instance(slot);
@@ -125,7 +130,11 @@ impl Cell {
                     }
                 }
             }
-            self.queue_dispatch(Box::new(job));
+            if let Some(cause) = refusal {
+                job.finish_unstarted(cause);
+            } else {
+                self.queue_dispatch(Box::new(job));
+            }
             return;
         }
         if joined {

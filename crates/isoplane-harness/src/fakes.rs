@@ -5,12 +5,12 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use parking_lot::Mutex;
 
-use isoplane_contracts::dispatch::PinnedTarget;
 use isoplane_contracts::guest::calls::*;
 use isoplane_contracts::guest::invocation::DispatchRecord;
 use isoplane_contracts::guest::result::*;
 use isoplane_contracts::guest::status::{PollStatus, TrapCode};
 use isoplane_contracts::guest::PAGE_SIZE;
+use isoplane_contracts::streams::PinnedTarget;
 use isoplane_engine::budget::{TrapInfo, TrapKind};
 use isoplane_engine::{
     Completion, DispatchOutcome, HostBindings, ImportCall, InstanceImage, InstanceOps,

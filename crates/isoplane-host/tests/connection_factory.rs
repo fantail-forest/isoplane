@@ -36,8 +36,8 @@ fn request() -> isoplane_host::bindings::OutboundRequest {
         body: Default::default(),
     }
 }
-fn target(address: SocketAddr) -> isoplane_contracts::dispatch::PinnedTarget {
-    isoplane_contracts::dispatch::PinnedTarget {
+fn target(address: SocketAddr) -> isoplane_contracts::streams::PinnedTarget {
+    isoplane_contracts::streams::PinnedTarget {
         url: "http://owned.test/".into(),
         addr: address,
     }

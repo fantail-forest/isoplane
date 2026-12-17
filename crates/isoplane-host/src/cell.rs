@@ -25,6 +25,7 @@ use crate::pool::{AcquireSource, Activator, InstancePool};
 use crate::sharded_map::ShardedMap;
 use crate::slot::{EnterError, LifecycleTier, Slot, TransitionError};
 
+mod admission;
 mod background;
 mod completion;
 mod dispatch_api;
@@ -165,10 +166,6 @@ const TEMPLATE_WARM_INTERVAL_MS: u64 = 10_000;
 
 pub struct Cell {
     pub cfg: CellConfig,
-    /// Weak, like the exec threads' reference: a cell that keeps itself alive
-    /// leaks its threads in every embedding. `Dispatcher` methods take `&self`
-    /// and hand the dispatch to a blocking task, which needs an owned `Arc`.
-    me: std::sync::OnceLock<Weak<Cell>>,
     rt: Arc<CellRuntime>,
     runtime: Option<tokio::runtime::Runtime>,
     queue: Arc<WorkQueue>,
@@ -241,7 +238,6 @@ impl Cell {
         });
 
         let cell = Arc::new(Cell {
-            me: std::sync::OnceLock::new(),
             completion_clock: RwLock::new(Arc::new(crate::mono_ns)),
             breaker: HangBreaker::new(cfg.breaker),
             rt,
@@ -268,16 +264,7 @@ impl Cell {
             cfg,
         });
 
-        cell.me
-            .set(Arc::downgrade(&cell))
-            .expect("the self-reference is set once, here, on a fresh OnceLock");
         Ok(cell)
-    }
-
-    /// `None` only while the cell is being dropped, when a late dispatch is
-    /// refused rather than served.
-    pub(crate) fn me(&self) -> Option<Arc<Cell>> {
-        self.me.get().and_then(Weak::upgrade)
     }
 
     pub fn metrics(&self) -> MetricsSnapshot {

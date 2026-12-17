@@ -1,0 +1,158 @@
+use super::*;
+use crate::cell::pool::cell_tests::{app, cell, http};
+use crate::fakes::{cell_config, FakeBehaviour};
+use isoplane_contracts::identity::CodeTier;
+use isoplane_contracts::streams::HttpBody;
+
+struct Empty;
+
+#[async_trait::async_trait]
+impl HttpBody for Empty {
+    async fn read(&mut self) -> anyhow::Result<Option<Vec<u8>>> {
+        panic!("a bodyless invocation cannot read an upload")
+    }
+}
+
+fn work(permit: impl Send + Sync + 'static) -> Invocation {
+    let DispatchKind::Http(request) = http(1).kind else {
+        panic!("HTTP fixture")
+    };
+    Invocation {
+        dispatch_permit: Box::new(permit),
+        request,
+        body: Box::new(Empty),
+        can_have_body: false,
+    }
+}
+
+fn target(name: &str) -> InvocationTarget {
+    InvocationTarget {
+        app: name.into(),
+        version: "v1".into(),
+        tenant: "acme".into(),
+        tier: CodeTier::Fast,
+    }
+}
+
+fn engine() -> Arc<Cell> {
+    let engine = cell(CellConfig {
+        exec_threads: 0,
+        queue_depth_per_worker: 2,
+        ..cell_config("receipts")
+    });
+    app(&engine, "first", FakeBehaviour::done());
+    app(&engine, "second", FakeBehaviour::done());
+    engine
+}
+
+#[tokio::test]
+async fn displacing_a_waiter_accepts_the_newcomer_and_settles_only_the_displaced_owner() {
+    let engine = engine();
+    let first = InvocationDispatcher::dispatch(
+        engine.as_ref(),
+        target("first"),
+        work(()),
+        MatchDeadline::None,
+        Cancellation::new(),
+    )
+    .await
+    .unwrap();
+    let (permit, mut released) = oneshot::channel::<()>();
+    let displaced = InvocationDispatcher::dispatch(
+        engine.as_ref(),
+        target("first"),
+        work(permit),
+        MatchDeadline::None,
+        Cancellation::new(),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        released.try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    ));
+    let (refused, mut returned) = oneshot::channel::<()>();
+    assert!(matches!(
+        InvocationDispatcher::dispatch(
+            engine.as_ref(),
+            target("first"),
+            work(refused),
+            MatchDeadline::None,
+            Cancellation::new()
+        )
+        .await,
+        Err(Refusal::Overloaded)
+    ));
+    assert!(matches!(
+        returned.try_recv(),
+        Err(oneshot::error::TryRecvError::Closed)
+    ));
+    let newcomer = InvocationDispatcher::dispatch(
+        engine.as_ref(),
+        target("second"),
+        work(()),
+        MatchDeadline::None,
+        Cancellation::new(),
+    )
+    .await
+    .unwrap();
+    let id = displaced.id();
+    assert!(matches!(
+        released.try_recv(),
+        Err(oneshot::error::TryRecvError::Closed)
+    ));
+    let outcome = displaced.finish().await;
+    assert_eq!(outcome.invocation, id);
+    assert_eq!(outcome.reason, TerminalReason::QueueUnavailable);
+    assert_eq!((outcome.instance, outcome.slices), (None, 0));
+    engine.shutdown();
+    for accepted in [first, newcomer] {
+        let id = accepted.id();
+        let outcome = accepted.finish().await;
+        assert_eq!(outcome.invocation, id);
+        assert_eq!(outcome.reason, TerminalReason::CellStopped);
+    }
+}
+
+#[tokio::test]
+async fn only_cancellation_after_acceptance_has_a_terminal_result() {
+    let engine = engine();
+    let cancel = Cancellation::new();
+    let expired = MatchDeadline::At(Instant::now());
+    assert!(matches!(
+        InvocationDispatcher::dispatch(
+            engine.as_ref(),
+            target("first"),
+            work(()),
+            expired,
+            cancel.clone()
+        )
+        .await,
+        Err(Refusal::Expired)
+    ));
+    let pending = InvocationDispatcher::dispatch(
+        engine.as_ref(),
+        target("first"),
+        work(()),
+        MatchDeadline::None,
+        cancel.clone(),
+    )
+    .await
+    .unwrap();
+    cancel.cancel();
+    assert!(matches!(
+        InvocationDispatcher::dispatch(engine.as_ref(), target("first"), work(()), expired, cancel)
+            .await,
+        Err(Refusal::Cancelled)
+    ));
+    let Some(Job::Dispatch(job)) = engine.queue.pop(0) else {
+        panic!("missing accepted invocation")
+    };
+    engine.run_dispatch(*job);
+    engine.queue.job_done(0);
+    let outcome = pending.finish().await;
+    assert_eq!(outcome.reason, TerminalReason::RequestCancelled);
+    assert_eq!((outcome.instance, outcome.slices), (None, 0));
+    assert!(engine.resident_ids().is_empty());
+    engine.shutdown();
+}

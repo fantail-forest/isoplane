@@ -9,7 +9,7 @@ use http_body_util::BodyExt;
 use hyper::body::Incoming;
 use hyper::header::{HeaderValue, RETRY_AFTER};
 use hyper::{Request, Response, StatusCode};
-use isoplane_contracts::dispatch::Dispatcher;
+use isoplane_contracts::dispatch::InvocationDispatcher;
 use tokio::net::TcpListener;
 use tracing::Instrument;
 
@@ -33,7 +33,7 @@ pub(crate) struct UploadDeadline {
 
 pub struct Proxy {
     pub routes: Arc<dyn RouteResolver>,
-    pub dispatcher: Arc<dyn Dispatcher>,
+    pub dispatcher: Arc<dyn InvocationDispatcher>,
     pub metrics: Arc<ProxyMetrics>,
     admission: Arc<AdmissionControl>,
     shutdown: tokio_util::sync::CancellationToken,
@@ -54,7 +54,7 @@ impl Drop for ResponseMeasurement {
 impl Proxy {
     pub fn new(
         routes: Arc<dyn RouteResolver>,
-        dispatcher: Arc<dyn Dispatcher>,
+        dispatcher: Arc<dyn InvocationDispatcher>,
         metrics: Arc<ProxyMetrics>,
         shed: ShedConfig,
     ) -> Arc<Self> {

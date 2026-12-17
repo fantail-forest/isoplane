@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
-use isoplane_contracts::dispatch::Dispatcher;
+use isoplane_contracts::dispatch::InvocationDispatcher;
 use isoplane_host::cell::Services;
 use isoplane_host::Revision;
 use isoplane_host::{Cell, CellConfig, EngineActivator};
@@ -291,15 +291,18 @@ impl NodeCells {
 
 /// Exact registered deployment dispatch through the shared execution pool.
 #[async_trait::async_trait]
-impl Dispatcher for NodeCells {
-    async fn dispatch_http_upload(
+impl InvocationDispatcher for NodeCells {
+    async fn dispatch(
         &self,
-        target: &isoplane_contracts::dispatch::RouteTarget,
-        upload: isoplane_contracts::streams::HttpUpload,
-    ) -> anyhow::Result<isoplane_contracts::streams::HttpExchange> {
-        self.cell_for(&target.app, &target.version)?
-            .dispatch_http_upload(target, upload)
-            .await
+        target: isoplane_contracts::identity::InvocationTarget,
+        work: isoplane_contracts::dispatch::Invocation,
+        deadline: isoplane_contracts::dispatch::MatchDeadline,
+        cancel: isoplane_contracts::dispatch::Cancellation,
+    ) -> Result<isoplane_contracts::dispatch::Accepted, isoplane_contracts::dispatch::Refusal> {
+        let engine = self
+            .cell_for(&target.app, &target.version)
+            .map_err(|_| isoplane_contracts::dispatch::Refusal::StaleTarget)?;
+        InvocationDispatcher::dispatch(engine.as_ref(), target, work, deadline, cancel).await
     }
 }
 

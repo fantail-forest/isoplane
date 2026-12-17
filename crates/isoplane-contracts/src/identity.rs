@@ -42,3 +42,30 @@ impl InstanceId {
         InstanceId(NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed))
     }
 }
+
+/// A resolved route: which app version this request dispatch runs against, and under
+/// what policy.
+#[derive(Debug, Clone)]
+pub struct InvocationTarget {
+    pub app: String,
+    pub version: String,
+    pub tenant: String,
+    pub tier: CodeTier,
+}
+
+/// Which compiled artifact a version is served from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodeTier {
+    Fast,
+    Optimized,
+}
+
+/// A single submission, unique across engines in this process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct InvocationId(pub u64);
+
+/// Values can be correlated without interpreting their representation.
+pub trait OpaqueId: Eq + std::hash::Hash + Clone {}
+impl OpaqueId for InvocationId {}
+impl OpaqueId for Revision {}
+impl OpaqueId for InstanceId {}

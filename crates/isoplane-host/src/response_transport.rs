@@ -5,7 +5,7 @@ use std::sync::{Arc, OnceLock};
 use async_trait::async_trait;
 use isoplane_contracts::guest::invocation::ResponseHead;
 use isoplane_contracts::guest::result::FutureError;
-use isoplane_contracts::streams::{HttpBody, HttpExchange, HttpResponseBody, ResponseDisposition};
+use isoplane_contracts::streams::{HttpBody, HttpResponseBody, Reply, ResponseDisposition};
 use parking_lot::Mutex;
 use tokio::sync::Notify;
 
@@ -240,7 +240,7 @@ impl ResponseTransport {
         self.notify_change(notify_owner);
     }
 
-    fn cancel(&self) {
+    pub(crate) fn cancel(&self) {
         let mut state = self.state.lock();
         // Letting go of a response it already has ends nothing: work the
         // dispatch left running after its response carries on.
@@ -265,7 +265,7 @@ impl ResponseTransport {
         }
     }
 
-    pub(crate) async fn exchange(self: &Arc<Self>) -> anyhow::Result<HttpExchange> {
+    pub(crate) async fn exchange(self: &Arc<Self>) -> anyhow::Result<Reply> {
         let reader = StreamingBody {
             transport: self.clone(),
         };
@@ -276,7 +276,7 @@ impl ResponseTransport {
             {
                 let state = self.state.lock();
                 if let Some(StartedHead { status, headers }) = &state.head {
-                    return Ok(HttpExchange {
+                    return Ok(Reply {
                         status: *status,
                         headers: headers.clone(),
                         body: Box::new(reader),

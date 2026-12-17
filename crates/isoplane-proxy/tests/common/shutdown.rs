@@ -1,8 +1,8 @@
 use async_trait::async_trait;
-use isoplane_contracts::dispatch::{Dispatcher, RouteTarget};
-use isoplane_contracts::streams::{
-    HttpBody, HttpExchange, HttpResponseBody, HttpUpload, ResponseDisposition,
-};
+use isoplane_contracts::dispatch::Invocation;
+use isoplane_contracts::dispatch::InvocationDispatcher;
+use isoplane_contracts::identity::InvocationTarget;
+use isoplane_contracts::streams::{HttpBody, HttpResponseBody, Reply, ResponseDisposition};
 use tokio_util::sync::CancellationToken;
 
 pub struct BlockedResponse {
@@ -37,24 +37,26 @@ impl HttpResponseBody for PendingBody {
 }
 
 #[async_trait]
-impl Dispatcher for BlockedResponse {
-    async fn dispatch_http_upload(
+impl InvocationDispatcher for BlockedResponse {
+    async fn dispatch(
         &self,
-        target: &RouteTarget,
-        upload: HttpUpload,
-    ) -> anyhow::Result<HttpExchange> {
+        target: InvocationTarget,
+        upload: Invocation,
+        deadline: isoplane_contracts::dispatch::MatchDeadline,
+        cancel: isoplane_contracts::dispatch::Cancellation,
+    ) -> Result<isoplane_contracts::dispatch::Accepted, isoplane_contracts::dispatch::Refusal> {
         if target.app == "news" {
             return super::common::fake::FakeCell::new()
-                .dispatch_http_upload(target, upload)
+                .dispatch(target, upload, deadline, cancel)
                 .await;
         }
-        Ok(HttpExchange {
+        Ok(super::common::fake::accepted(Reply {
             status: 200,
             headers: vec![],
             body: Box::new(PendingBody {
                 polled: self.polled.clone(),
                 dropped: self.dropped.clone(),
             }),
-        })
+        }))
     }
 }

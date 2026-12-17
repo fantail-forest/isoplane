@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use isoplane_contracts::dispatch::RouteTarget;
+use isoplane_contracts::identity::InvocationTarget;
 use parking_lot::RwLock;
 
 /// Resolves a request using host-owned application identity.
@@ -68,7 +68,7 @@ pub fn configured_host(value: &str) -> Result<String, RouteError> {
 
 /// A route and the registration retained by every request admitted to it.
 pub struct PublishedRoute {
-    target: RouteTarget,
+    target: InvocationTarget,
     _registration: Option<Box<dyn Send + Sync>>,
     previous: std::sync::Weak<PublishedRoute>,
 }
@@ -80,7 +80,7 @@ impl PublishedRoute {
     }
 
     /// Pins the execution registration until the last routed exchange ends.
-    pub fn registered(target: RouteTarget, registration: impl Send + Sync + 'static) -> Self {
+    pub fn registered(target: InvocationTarget, registration: impl Send + Sync + 'static) -> Self {
         Self {
             target,
             _registration: Some(Box::new(registration)),
@@ -89,8 +89,8 @@ impl PublishedRoute {
     }
 }
 
-impl From<RouteTarget> for PublishedRoute {
-    fn from(target: RouteTarget) -> Self {
+impl From<InvocationTarget> for PublishedRoute {
+    fn from(target: InvocationTarget) -> Self {
         Self {
             target,
             _registration: None,
@@ -100,8 +100,8 @@ impl From<RouteTarget> for PublishedRoute {
 }
 
 impl std::ops::Deref for PublishedRoute {
-    type Target = RouteTarget;
-    fn deref(&self) -> &RouteTarget {
+    type Target = InvocationTarget;
+    fn deref(&self) -> &InvocationTarget {
         &self.target
     }
 }
@@ -146,7 +146,7 @@ impl LocalRouteTable {
     }
 
     /// Installs one complete application route selection, replacing its previous selection.
-    pub fn insert(&self, target: RouteTarget, hosts: &[String]) -> Result<(), RouteError> {
+    pub fn insert(&self, target: InvocationTarget, hosts: &[String]) -> Result<(), RouteError> {
         self.publish(target.into(), hosts, || Ok(())).map(|_| ())
     }
 
@@ -316,10 +316,10 @@ impl<T: RouteResolver + ?Sized> RouteResolver for Arc<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use isoplane_contracts::dispatch::CodeTier;
+    use isoplane_contracts::identity::CodeTier;
 
-    fn target(app: &str, version: &str) -> RouteTarget {
-        RouteTarget {
+    fn target(app: &str, version: &str) -> InvocationTarget {
+        InvocationTarget {
             app: app.into(),
             tenant: "owner".into(),
             version: version.into(),
