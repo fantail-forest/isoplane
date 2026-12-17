@@ -77,7 +77,7 @@ impl ResponseBodies {
                 }
             };
             drop(metadata);
-            completion.complete(res);
+            completion.settle(OperationValue::network(res));
         });
         scope.attach_task(handle, task);
         launch.id()
@@ -119,10 +119,7 @@ impl ResponseBodies {
                     error @ ResultRecord::Err(_) => error,
                 }
             };
-            space.complete(OperationValue {
-                result,
-                delivery: None,
-            });
+            space.complete(OperationValue::network(result));
         });
         scope.attach_task(resource, task);
         launch.id()

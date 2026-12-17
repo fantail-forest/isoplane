@@ -8,13 +8,16 @@ use isoplane_contracts::guest::result::{FutureError, ResultRecord};
 
 use isoplane_contracts::identity::InstanceId;
 
-pub use isoplane_contracts::guest::invocation::{INSTANCE_WORK, INVALID_FUTURE};
+pub use isoplane_contracts::guest::invocation::INSTANCE_WORK;
+#[cfg(any(test, feature = "test-util"))]
+pub use isoplane_contracts::guest::invocation::INVALID_FUTURE;
 
 use isoplane_sandbox::wasm_sandbox::api::{
-    CompletionStatus, OperationCompletion, OperationError, OperationGeneration, OperationId,
-    OperationKind, OperationOwner, OperationTicket,
+    CompletionStatus, ControlSignal, OperationError, OperationGeneration, OperationId,
+    OperationKind, OperationOwner, OperationResult, OperationTicket,
 };
 mod callback;
+pub(super) use callback::OperationAuthority;
 mod delivery;
 mod retention;
 pub(super) use delivery::{OperationRead, Selection};
@@ -55,7 +58,9 @@ enum State {
     Ready,
 }
 
-use isoplane_sandbox::wasm_sandbox::api::{OperationValue, ReadReservation, ResultDelivery};
+#[cfg(test)]
+use isoplane_sandbox::wasm_sandbox::api::OperationValue;
+use isoplane_sandbox::wasm_sandbox::api::{ReadReservation, ResultDelivery};
 
 struct Launch {
     dispatch: u64,
@@ -65,13 +70,22 @@ struct Launch {
     scope: Option<(OperationOwner, OperationGeneration)>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EntryKind {
+    Guest(OperationKind),
+    Control {
+        signal: ControlSignal,
+        generation: OperationGeneration,
+    },
+}
+
 struct Entry {
     owner: Arc<OwnedOperations>,
     dispatch: u64,
     import: &'static str,
 
     /// Only the engine creates control registrations, without a guest kind.
-    kind: Option<OperationKind>,
+    kind: EntryKind,
     ticket: Option<OperationTicket>,
     state: State,
     result: Option<ResultRecord>,
@@ -105,11 +119,11 @@ impl Entry {
     /// Work the guest is waiting on. A dispatch's cancellation belongs to the
     /// host, and a re-armable wake's condition outlives it.
     fn is_guest_work(&self) -> bool {
-        self.kind == Some(OperationKind::Task)
+        self.kind == EntryKind::Guest(OperationKind::Task)
     }
 
     fn is_control(&self) -> bool {
-        self.kind.is_none()
+        matches!(self.kind, EntryKind::Control { .. })
     }
 
     fn finish_wait(&mut self, outcome: &'static str) {
@@ -130,10 +144,20 @@ impl Entry {
     }
 }
 
+/// The two reserved control slots are independent of ordinary operation
+/// capacity. A continuation can rearm after delivery. The implicit cancellation
+/// ID written to the dispatch record is fixed for the whole generation.
+#[derive(Debug)]
+struct OwnerGeneration {
+    id: OperationGeneration,
+    continuation: Option<OperationId>,
+    cancellation: Option<OperationId>,
+}
+
 #[derive(Debug)]
 struct Owned {
     closed: bool,
-    generations: HashMap<OperationOwner, OperationGeneration>,
+    generations: HashMap<OperationOwner, OwnerGeneration>,
     entry_limit: u32,
     retained_entries: u32,
     buffered_bytes: usize,
@@ -177,8 +201,28 @@ pub(crate) fn retained_entry_limit(
 
 impl Owned {
     fn removed(&mut self, entry: &Entry) {
-        if !entry.is_control() {
-            self.retained_entries -= 1;
+        match entry.kind {
+            EntryKind::Guest(_) => self.retained_entries -= 1,
+            EntryKind::Control {
+                signal: ControlSignal::Continuation,
+                generation,
+            } => {
+                let owner = OperationOwner::Dispatch {
+                    instance: entry.owner.instance(),
+                    dispatch: entry.dispatch,
+                };
+                if let Some(bound) = self
+                    .generations
+                    .get_mut(&owner)
+                    .filter(|bound| bound.id == generation)
+                {
+                    bound.continuation = None;
+                }
+            }
+            EntryKind::Control {
+                signal: ControlSignal::Cancellation | ControlSignal::Background,
+                ..
+            } => {}
         }
         self.buffered_bytes -= entry.result.as_ref().map_or(0, ResultRecord::heap_bytes);
     }
@@ -250,12 +294,23 @@ impl PendingOperations {
             return false;
         };
         let mut owned = arc.inner.lock();
-        let Some((_, mut entry)) = self
-            .entries
-            .remove_if_sync(&id.0, |entry| Arc::ptr_eq(&entry.owner, &arc))
-        else {
+        let Some(mut entry) = self.remove_owned(&arc, &mut owned, id) else {
             return false;
         };
+        drop(owned);
+        entry.cancel_task();
+        true
+    }
+
+    fn remove_owned(
+        &self,
+        arc: &Arc<OwnedOperations>,
+        owned: &mut Owned,
+        id: OperationId,
+    ) -> Option<Entry> {
+        let (_, entry) = self
+            .entries
+            .remove_if_sync(&id.0, |entry| Arc::ptr_eq(&entry.owner, arc))?;
         if entry.state == State::Pending && !entry.is_control() {
             if let Some(count) = owned.per_dispatch.get_mut(&entry.dispatch) {
                 *count = count.saturating_sub(1);
@@ -265,8 +320,7 @@ impl PendingOperations {
         owned.ready.retain(|candidate| *candidate != id.0);
         owned.removed(&entry);
         arc.space_available.notify_waiters();
-        entry.cancel_task();
-        true
+        Some(entry)
     }
 
     /// Lock order in this file: an `OwnedOperations` lock is never acquired
@@ -417,7 +471,7 @@ impl PendingOperations {
                     generation,
                     kind,
                 }),
-                kind: Some(kind),
+                kind: EntryKind::Guest(kind),
                 state: State::Pending,
                 result: None,
                 delivery: None,
@@ -447,36 +501,55 @@ impl PendingOperations {
         }
     }
 
-    /// The dispatch's implicit cancellation future. Not charged to the
-    /// per-dispatch cap, which limits the guest's fan-out and not the
-    /// platform's bookkeeping, so it cannot fail.
-    pub fn alloc_cancellation(&self, owner: InstanceId, dispatch: u64) -> u64 {
-        self.alloc_control(owner, dispatch, "ctx_cancel")
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn alloc_cancellation(&self, instance: InstanceId, dispatch: u64) -> u64 {
+        self.test_control(instance, dispatch, ControlSignal::Cancellation)
     }
-
-    /// Coalesces cooperative continuation requests independently of the guest operation cap.
-    pub(crate) fn alloc_slice_request(&self, owner: InstanceId, dispatch: u64) -> u64 {
-        self.alloc_control(owner, dispatch, "dispatch_ready")
+    #[cfg(test)]
+    fn alloc_slice_request(&self, instance: InstanceId, dispatch: u64) -> u64 {
+        self.test_control(instance, dispatch, ControlSignal::Continuation)
     }
-
-    fn alloc_control(&self, owner: InstanceId, dispatch: u64, import: &'static str) -> u64 {
-        let arc = self.owned_of(owner);
-        let mut owned = arc.inner.lock();
-        if owned.closed {
-            return INVALID_FUTURE;
-        }
-        if let Some(id) = owned.pending.iter().chain(owned.ready.iter()).find(|id| {
-            self.entries
-                .read_sync(*id, |_, entry| {
-                    entry.is_control() && entry.dispatch == dispatch && entry.import == import
-                })
-                .unwrap_or(false)
-        }) {
-            return *id;
-        }
-        let Some(id) = self.issue() else {
+    #[cfg(any(test, feature = "test-util"))]
+    fn test_control(&self, instance: InstanceId, dispatch: u64, signal: ControlSignal) -> u64 {
+        let account = self.owned_of(instance);
+        let mut owned = account.inner.lock();
+        let target = OperationOwner::Dispatch { instance, dispatch };
+        let Some(generation) = callback::generation(&mut owned, target) else {
             return INVALID_FUTURE;
         };
+        self.alloc_control(&account, &mut owned, dispatch, signal, generation)
+            .unwrap_or(INVALID_FUTURE)
+    }
+
+    /// Only engine-issued, generation-bound control requests may occupy these
+    /// slots. The import name is a diagnostic and conveys no authority.
+    fn alloc_control(
+        &self,
+        arc: &Arc<OwnedOperations>,
+        owned: &mut Owned,
+        dispatch: u64,
+        signal: ControlSignal,
+        generation: OperationGeneration,
+    ) -> Option<u64> {
+        let owner = OperationOwner::Dispatch {
+            instance: arc.instance(),
+            dispatch,
+        };
+        let bound = owned
+            .generations
+            .get_mut(&owner)
+            .filter(|bound| bound.id == generation)?;
+        let (import, slot) = match signal {
+            ControlSignal::Continuation => ("dispatch_ready", &mut bound.continuation),
+            ControlSignal::Cancellation => ("ctx_cancel", &mut bound.cancellation),
+            ControlSignal::Background => return None,
+        };
+        if let Some(id) = *slot {
+            return Some(id.0);
+        }
+        let id = self.issue()?;
+        *slot = Some(OperationId(id));
+        let kind = EntryKind::Control { signal, generation };
         owned.pending.insert(id);
         self.insert_new(
             id,
@@ -485,7 +558,7 @@ impl PendingOperations {
                 dispatch,
                 import,
                 ticket: None,
-                kind: None,
+                kind,
                 state: State::Pending,
                 result: None,
                 delivery: None,
@@ -494,7 +567,7 @@ impl PendingOperations {
                 ready_at: None,
             },
         );
-        id
+        Some(id)
     }
 
     /// Makes the result deliverable; the caller enqueues the wake.
@@ -746,29 +819,33 @@ impl PendingOperations {
         }
     }
 
-    /// Instance death: every future the instance held is reclaimed. A whole
-    /// table scan by owner pointer, off the dispatch path.
+    /// Retire just this account. No cross-instance scan and no task abort or
+    /// read rollback while holding an owner or bucket lock.
     pub fn release_instance(&self, owner: InstanceId) {
-        let Some(arc) = self.by_instance.remove_sync(&owner).map(|(_, a)| a) else {
+        let Some(account) = self.by_instance.remove_sync(&owner).map(|(_, a)| a) else {
             return;
         };
-        arc.inner.lock().closed = true;
-        arc.space_available.notify_waiters();
-        // Aborting a task can drop what it holds on another thread at once, so
-        // abort only after the entries are gone: whoever observes the drop
-        // then sees the future released too.
-        let mut tasks = Vec::new();
-        self.entries.retain_sync(|_, entry| {
-            if Arc::ptr_eq(&entry.owner, &arc) {
-                entry.finish_wait("cancelled");
-                tasks.extend(entry.task.take());
-                false
-            } else {
-                true
-            }
-        });
-        for task in tasks {
-            task.abort();
+        let (pending, ready) = {
+            let mut state = account.inner.lock();
+            state.closed = true;
+            state.generations.clear();
+            (
+                std::mem::take(&mut state.pending),
+                std::mem::take(&mut state.ready),
+            )
+        };
+        account.space_available.notify_waiters();
+        let removed: Vec<_> = pending
+            .into_iter()
+            .chain(ready)
+            .filter_map(|id| {
+                self.entries
+                    .remove_if_sync(&id, |entry| Arc::ptr_eq(&entry.owner, &account))
+                    .map(|(_, entry)| entry)
+            })
+            .collect();
+        for mut entry in removed {
+            entry.cancel_task()
         }
     }
 

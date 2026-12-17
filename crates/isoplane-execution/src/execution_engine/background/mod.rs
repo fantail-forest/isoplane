@@ -134,7 +134,7 @@ impl BackgroundWork {
         self.ran_background(true);
     }
 
-    fn notify(&self) {
+    fn notify(&self) -> bool {
         if let Some(wake) = &self.wake {
             use crate::execution_engine::state::{BackgroundTurn, ScheduleResult};
             if matches!(
@@ -142,17 +142,25 @@ impl BackgroundWork {
                 ScheduleResult::Stale | ScheduleResult::Stopped
             ) {
                 self.requested.store(false, Ordering::Release);
+                return false;
             }
         }
+        true
     }
 
     /// A guest can request a turn while the instance is hot. Wake
     /// coalescing keeps the callback out of the current slice.
-    pub(in crate::execution_engine) fn request_turn(&self) {
-        self.request();
-        if self.allowance().is_ok() {
-            self.notify();
+    pub(in crate::execution_engine) fn request_turn(&self) -> bool {
+        {
+            let credit = self.credit.lock();
+            if credit.retired {
+                return false;
+            }
+            if self.requested.swap(true, Ordering::AcqRel) {
+                return true;
+            }
         }
+        self.allowance().is_err() || self.notify()
     }
 
     /// Refill waits live with the allowance. One observer per instance can
@@ -256,6 +264,7 @@ impl BackgroundWork {
 
     pub(crate) fn retire(&self) {
         self.credit.lock().retired = true;
+        self.requested.store(false, Ordering::Release);
         self.changed.notify_waiters();
     }
 

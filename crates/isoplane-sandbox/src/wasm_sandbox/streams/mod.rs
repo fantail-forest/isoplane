@@ -88,7 +88,7 @@ impl RequestStreams {
                 }
                 Ok(bytes) => bytes,
                 Err(error) => {
-                    completion.complete(ResultRecord::Err(error));
+                    completion.settle(OperationValue::stream(ResultRecord::Err(error)));
                     return;
                 }
             };
@@ -100,14 +100,14 @@ impl RequestStreams {
                     return;
                 }
             };
-            let result = match read.consume(grant.bytes()) {
-                Ok(bytes) => ResultRecord::Ok(bytes),
-                Err(error) => ResultRecord::Err(error),
-            };
-            grant.complete(OperationValue {
-                result,
-                delivery: Some(Box::new(read)),
-            });
+            let value = read
+                .consume(grant.bytes())
+                .map(|bytes| OperationValue {
+                    bytes,
+                    delivery: Some(Box::new(read)),
+                })
+                .map_err(Into::into);
+            grant.complete(value);
         });
         source.attach_task(task);
         operation.id()
@@ -140,7 +140,7 @@ impl RequestStreams {
             let completion = operation.clone();
             operation.spawn(async move {
                 let result = write.send().await.map(|count| count as u32);
-                completion.complete(encode(result));
+                completion.settle(OperationValue::stream(encode(result)));
             });
             return operation.id();
         }
@@ -150,7 +150,7 @@ impl RequestStreams {
             Err(error) => ResultRecord::Err(FutureError::Io(format!("resp_write: {error}"))),
         };
         drop(table);
-        operation.complete(result)
+        operation.settle(OperationValue::stream(result))
     }
 
     /// Admit the bounded head in the handle table before publishing any bytes.

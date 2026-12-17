@@ -40,6 +40,7 @@ use state::scope::{InstanceExecution, OperationRuntime, ReadySignal};
 mod accounting;
 mod admission;
 mod background;
+mod callbacks;
 mod completion;
 mod first_activation;
 mod instances;

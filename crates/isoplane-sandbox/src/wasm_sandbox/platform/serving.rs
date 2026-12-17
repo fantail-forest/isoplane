@@ -5,7 +5,7 @@ use isoplane_contracts::guest::imports::{self, ImportKind};
 use isoplane_contracts::guest::result::*;
 use isoplane_contracts::guest::status::TrapCode;
 
-use crate::wasm_sandbox::api::Operation;
+use crate::wasm_sandbox::api::{ControlSignal, Operation, SignalResult};
 use crate::wasm_sandbox::api::{
     ExecutionControl, InvocationControl, OperationContext, ResourceOwner,
 };
@@ -33,10 +33,6 @@ impl<E: ExecutionControl> ServingPlatform<E> {
     pub fn execution(&self) -> &Arc<E> {
         &self.execution
     }
-    #[cfg(feature = "test-util")]
-    pub fn execution_mut(&mut self) -> &mut Arc<E> {
-        &mut self.execution
-    }
 
     fn work_cancelled(&self, owner: &E::Work) -> bool {
         owner.cancelled() || self.execution.current().cancelled()
@@ -47,6 +43,24 @@ impl<E: ExecutionControl> ServingPlatform<E> {
             0 => Some(self.execution.current()),
             INSTANCE_WORK => Some(self.execution.retained()),
             owner => self.execution.dispatch(owner),
+        }
+    }
+
+    fn request_turn(&self, dispatch: u64) -> u64 {
+        let (target, signal) = match dispatch {
+            0 => return INVALID_FUTURE,
+            INSTANCE_WORK => (self.execution.retained(), ControlSignal::Background),
+            id => match self.execution.dispatch(id) {
+                Some(owner) => (owner, ControlSignal::Continuation),
+                None => return INVALID_FUTURE,
+            },
+        };
+        let Some(ctx) = self.execution.context_for(&target) else {
+            return INVALID_FUTURE;
+        };
+        match ctx.operations.signal(signal) {
+            SignalResult::ControlId(id) => id.0,
+            SignalResult::BackgroundRequested | SignalResult::Inactive => INVALID_FUTURE,
         }
     }
 
@@ -162,7 +176,7 @@ impl<E: ExecutionControl> PlatformServices for ServingPlatform<E> {
             }
         };
         if def.name == "dispatch_ready" {
-            return self.execution.request_turn(call.scalars[0]);
+            return self.request_turn(call.scalars[0]);
         }
         let owner = match def.name {
             "req_body_read" => self.execution.dispatch(call.scalars[1]),
@@ -292,7 +306,9 @@ impl<E: ExecutionControl> PlatformServices for ServingPlatform<E> {
             "clock_now_coarse" => ctx.slice_clock_ms() as i64,
 
             "future_cancel" => {
-                self.execution.discard(call.scalars[0].into());
+                if let Some(ctx) = self.execution.context_for(&self.execution.current()) {
+                    ctx.operations.discard_id(call.scalars[0].into());
+                }
                 0
             }
             "req_body_can_have_body" => self.req_body_can_have_body(call.scalars[0]),

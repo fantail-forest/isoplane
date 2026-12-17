@@ -46,7 +46,7 @@ fn watch(
         .runtime()
         .ok_or(Error::Unsupported("stream operation without reactor"))?
         .clone();
-    let Ok(ticket) = runtime.operations.reserve(
+    let Ok(ticket) = runtime.operations.register(
         OperationKind::Task,
         isoplane_contracts::guest::native_io::canonical::SOCKET_IMPORT,
     ) else {
@@ -57,9 +57,10 @@ fn watch(
     let task = runtime.spawn(tracing::Instrument::instrument(
         async move {
             operation.await;
-            completion
-                .operations
-                .complete(ticket, ResultRecord::Ok(Vec::new()));
+            completion.operations.ready(
+                ticket,
+                crate::wasm_sandbox::api::OperationValue::from_record(ResultRecord::Ok(Vec::new())),
+            );
         },
         span,
     ));

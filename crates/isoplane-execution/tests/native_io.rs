@@ -928,6 +928,7 @@ async fn a_native_tcp_policy_refusal_counts_once_without_starting_owned_work() {
         owner,
         isoplane_harness::Network::with_resolver(Box::new(NoDns)),
     );
+    reactor.context.begin_dispatch(0, 1);
     let mut bindings = LivePlatform::new(reactor.context.clone());
     let Response::Handle(network) = bindings
         .native_io(Request::Network)

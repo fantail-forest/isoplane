@@ -58,8 +58,8 @@ pub struct OperationRuntime {
 }
 
 impl OperationRuntime {
-    /// The one completion path, for the vtable's own futures and for
-    /// `ExecutionEngine::complete_future`.
+    /// Direct injection is restricted to controlled test fixtures.
+    #[cfg(any(test, feature = "test-util"))]
     pub fn settle_future(&self, id: u64, res: isoplane_contracts::guest::result::ResultRecord) {
         self.futures
             .publish(self.wake.as_ref(), id, self.futures.complete(id, res));

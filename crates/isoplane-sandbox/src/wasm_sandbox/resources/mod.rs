@@ -195,7 +195,7 @@ fn arm_timer(
     deadline: tokio::time::Instant,
     runtime: &OperationContext,
 ) -> Result<Option<ReactorWork>, Error> {
-    let Ok(ticket) = runtime.operations.reserve(
+    let Ok(ticket) = runtime.operations.register(
         OperationKind::RearmablePoll,
         isoplane_contracts::guest::native_io::canonical::POLL_IMPORT,
     ) else {
@@ -204,9 +204,10 @@ fn arm_timer(
     let completion = runtime.clone();
     let task = runtime.spawn(async move {
         tokio::time::sleep_until(deadline).await;
-        completion
-            .operations
-            .complete(ticket, ResultRecord::Ok(Vec::new()));
+        completion.operations.ready(
+            ticket,
+            crate::wasm_sandbox::api::OperationValue::from_record(ResultRecord::Ok(Vec::new())),
+        );
     });
     Ok(Some(ReactorWork::attach(runtime, ticket, task)))
 }
@@ -1102,7 +1103,7 @@ impl GuestResourceTable {
         let buffer_sizes = socket.buffer_sizes.clone();
         let Ok(ticket) = runtime
             .operations
-            .reserve(OperationKind::Task, "socket_call")
+            .register(OperationKind::Task, "socket_call")
         else {
             if let Some(Resource::Socket(socket)) = self.entries.get_mut(&handle) {
                 socket.deferred = Some(destination);
@@ -1150,7 +1151,7 @@ impl GuestResourceTable {
                     tracing::warn!(%tenant, %instance, %destination, %error, "outbound TCP connect failed");
                 }
             }
-            completion.operations.complete(ticket, ResultRecord::Ok(Vec::new()));
+            completion.operations.ready(ticket, crate::wasm_sandbox::api::OperationValue::from_record(ResultRecord::Ok(Vec::new())));
         });
         if let Some(Resource::Socket(socket)) = self.entries.get_mut(&handle) {
             socket.task = Some(ReactorWork::attach(&runtime, ticket, task));

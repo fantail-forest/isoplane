@@ -182,13 +182,13 @@ impl SliceScheduler {
         let acquired = src.label();
         job.completion.acquired(slot.id, acquired);
         let budget = job.completion.next_budget();
-        // The cancellation future is allocated before the guest is entered,
-        // because the epoch callback that completes it runs with the guest on
-        // the stack.
+        // Bind execution and the implicit control slot to the same generation
+        // before the first guest instruction or disconnect notification.
         let mut job = job;
-        job.rec.cancel_future = self
-            .operations
-            .alloc_cancellation(slot.id, job.rec.dispatch_id);
+        let dispatch = slot
+            .ctx
+            .start_dispatch(crate::execution_engine::now_ms(), did);
+        job.rec.cancel_future = dispatch.arm_cancellation();
 
         self.instances.insert_active(
             slot.id,
@@ -218,13 +218,9 @@ impl SliceScheduler {
             .dispatches
             .fetch_add(1, Ordering::Relaxed);
 
-        let dispatch = slot
-            .ctx
-            .start_dispatch(crate::execution_engine::now_ms(), job.rec.dispatch_id);
         let observer: Arc<dyn crate::execution_engine::accounting::reactor::Observer> =
             job.completion.clone();
         dispatch.reactor_attribution.set(&observer);
-        dispatch.set_cancel_future(job.rec.cancel_future);
         if let isoplane_contracts::guest::invocation::DispatchKind::Http(_) = &job.rec.kind {
             dispatch
                 .scope

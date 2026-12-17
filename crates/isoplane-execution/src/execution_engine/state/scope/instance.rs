@@ -16,6 +16,12 @@ use isoplane_sandbox::wasm_sandbox::platform::ApplicationPolicy;
 use isoplane_sandbox::wasm_sandbox::resources::GuestResourceLimits;
 use isoplane_sandbox::wasm_sandbox::{platform::InstancePlatform, resources::IdleTimers};
 
+#[derive(Default)]
+struct Dispatches {
+    active: HashMap<u64, Arc<InvocationState>>,
+    closed: bool,
+}
+
 /// Execution's active scopes and accounting for one physical instance.
 pub struct InstanceExecution {
     pub(crate) background: Arc<crate::execution_engine::background::BackgroundWork>,
@@ -26,7 +32,7 @@ pub struct InstanceExecution {
     pub rt: Option<Arc<OperationRuntime>>,
 
     /// The dispatches in progress on this instance.
-    dispatches: Mutex<HashMap<u64, Arc<InvocationState>>>,
+    dispatches: Mutex<Dispatches>,
     /// The dispatch the current or most recent slice runs.
     current: Mutex<Arc<InvocationState>>,
     /// Current during initialization and between dispatches.
@@ -58,20 +64,21 @@ impl InstanceExecution {
         self.current().cancellation().begin_slice();
     }
 
-    /// The current dispatch's cancellation future, exactly once per requested
-    /// cancellation, after the slice it was requested in has ended.
-    pub(crate) fn take_undelivered_cancellation(&self) -> Option<u64> {
-        self.current().take_undelivered_cancellation()
-    }
-
     /// The timers an idle instance is woken for, when its template opted in.
     pub(crate) fn idle_timers(&self) -> Option<IdleTimers> {
         self.platform.native_io.lock().idle_timers()
     }
 
     pub(crate) fn release_native_resources(&self) {
+        // No new operation authority after this transition, including for
+        // retained work that has no active dispatch entry.
+        let active = {
+            let mut dispatches = self.dispatches.lock();
+            dispatches.closed = true;
+            dispatches.active.values().cloned().collect::<Vec<_>>()
+        };
         self.platform.revoke();
-        for dispatch in self.dispatches.lock().values() {
+        for dispatch in active {
             dispatch.close();
         }
     }
@@ -108,13 +115,13 @@ impl InstanceExecution {
         requests_per_instance: std::num::NonZeroU16,
     ) -> Self {
         let instance = platform.instance;
-        let no_dispatch = InvocationState::new(0);
+        let no_dispatch = InvocationState::new(0, None);
         let background = Arc::new(crate::execution_engine::background::BackgroundWork::new(
             instance,
             rt.as_deref(),
         ));
         let background_io =
-            InvocationState::new(crate::execution_engine::operations::INSTANCE_WORK);
+            InvocationState::new(crate::execution_engine::operations::INSTANCE_WORK, None);
         let observer: Arc<dyn crate::execution_engine::accounting::reactor::Observer> =
             background.clone();
         background_io.reactor_attribution.set(&observer);
@@ -125,7 +132,7 @@ impl InstanceExecution {
             requests_per_instance,
             meters,
             rt,
-            dispatches: Mutex::new(HashMap::new()),
+            dispatches: Mutex::default(),
             current: Mutex::new(no_dispatch.clone()),
             no_dispatch,
         }
@@ -146,12 +153,35 @@ impl InstanceExecution {
 
     fn dispatch_state(&self, dispatch: u64) -> Arc<InvocationState> {
         let mut dispatches = self.dispatches.lock();
-        if let Some(state) = dispatches.get(&dispatch) {
+        if dispatches.closed {
+            return self.no_dispatch.clone();
+        }
+        if let Some(state) = dispatches.active.get(&dispatch) {
             return state.clone();
         }
-        let state = InvocationState::new(dispatch);
-        dispatches.insert(dispatch, state.clone());
+        let state = InvocationState::new(dispatch, self.open_callbacks(dispatch));
+        dispatches.active.insert(dispatch, state.clone());
         state
+    }
+
+    /// Look up the exact live dispatch. Dispatch numbers can recur, and a
+    /// retained callback must never grant launch rights after retirement.
+    pub(super) fn callbacks_for(
+        &self,
+        owner: &InvocationState,
+    ) -> Option<Arc<crate::execution_engine::callbacks::CompletionPort>> {
+        let dispatches = self.dispatches.lock();
+        if dispatches.closed {
+            return None;
+        }
+        if std::ptr::eq(owner, &*self.background_io) {
+            return self.open_callbacks(crate::execution_engine::operations::INSTANCE_WORK);
+        }
+        let live = dispatches.active.get(&owner.id())?;
+        if !std::ptr::eq(owner, &**live) {
+            return None;
+        }
+        live.operations()
     }
 
     /// Enters a bodyless HTTP request in a harness that selects slices directly.
@@ -179,7 +209,7 @@ impl InstanceExecution {
 
     /// Ends a dispatch's state, closing what it held open.
     pub(crate) fn end_dispatch(&self, dispatch: u64) {
-        let ended = self.dispatches.lock().remove(&dispatch);
+        let ended = self.dispatches.lock().active.remove(&dispatch);
         if let Some(state) = &ended {
             let background: Arc<dyn crate::execution_engine::accounting::reactor::Observer> =
                 self.background.clone();
@@ -195,7 +225,7 @@ impl InstanceExecution {
 
     /// A dispatch in progress on this instance.
     pub(crate) fn dispatch(&self, dispatch: u64) -> Option<Arc<InvocationState>> {
-        self.dispatches.lock().get(&dispatch).cloned()
+        self.dispatches.lock().active.get(&dispatch).cloned()
     }
 
     /// The dispatch the current slice runs.

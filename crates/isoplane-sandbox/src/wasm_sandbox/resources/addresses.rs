@@ -40,7 +40,7 @@ impl Addresses {
             .runtime()
             .ok_or(Error::Unsupported("DNS without reactor"))?
             .clone();
-        let Ok(ticket) = runtime.operations.reserve(
+        let Ok(ticket) = runtime.operations.register(
             OperationKind::Task,
             isoplane_contracts::guest::native_io::canonical::SOCKET_IMPORT,
         ) else {
@@ -87,9 +87,10 @@ impl Addresses {
                 }
                 *state = State::Ready(result);
             }
-            completion
-                .operations
-                .complete(ticket, ResultRecord::Ok(Vec::new()));
+            completion.operations.ready(
+                ticket,
+                crate::wasm_sandbox::api::OperationValue::from_record(ResultRecord::Ok(Vec::new())),
+            );
         });
         self.task = Some(ReactorWork::attach(&runtime, ticket, task));
         Ok(())

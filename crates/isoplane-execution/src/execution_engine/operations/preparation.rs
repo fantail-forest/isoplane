@@ -172,10 +172,12 @@ impl ResourceOwner for PreparationIo {
     fn runtime(&self) -> Option<OperationContext> {
         Some(OperationContext {
             egress: self.config.egress.clone(),
-            operations: self.operations.bind(
+            operations: crate::execution_engine::callbacks::CompletionPort::new(
+                &self.operations,
                 OperationOwner::Initialization(self.instance()),
                 self.config.pending_futures,
                 self.wake.clone(),
+                None,
             )?,
             reactor: self.reactor.clone(),
             usage: Arc::new(self.usage.clone()),
@@ -561,6 +563,7 @@ mod tests {
                 ..Default::default()
             },
         );
+        context.begin_dispatch(0, 1);
         (LivePlatform::new(Arc::new(context)), futures)
     }
 
@@ -749,12 +752,17 @@ mod tests {
         let io = preparation(system_policy());
         let completion = io.runtime().unwrap().operations;
         let ticket = completion
-            .reserve(
+            .register(
                 isoplane_sandbox::wasm_sandbox::api::OperationKind::Task,
                 isoplane_contracts::guest::native_io::canonical::POLL_IMPORT,
             )
             .unwrap();
-        completion.complete(ticket, ResultRecord::Ok(Vec::new()));
+        completion.ready(
+            ticket,
+            isoplane_sandbox::wasm_sandbox::api::OperationValue::from_record(ResultRecord::Ok(
+                Vec::new(),
+            )),
+        );
         assert!(
             io.finish().is_err(),
             "capture must not abandon a completion the guest has not consumed"

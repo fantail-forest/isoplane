@@ -1,5 +1,5 @@
 //! Callbacks required by the serving platform. They cannot re-enter Wasm.
-use super::{OperationContext, OperationId};
+use super::OperationContext;
 use crate::wasm_sandbox::platform::{DispatchScope, InstancePlatform};
 use std::sync::Arc;
 
@@ -21,8 +21,6 @@ pub trait ExecutionControl: Send + Sync + 'static {
     fn retained(&self) -> Arc<Self::Work>;
     fn context_for(&self, owner: &Self::Work) -> Option<OperationContext>;
     fn handoff_requested(&self) -> bool;
-    fn request_turn(&self, id: u64) -> u64;
-    fn discard(&self, id: OperationId);
     fn launch_refused(&self);
     fn entering(&self);
     fn grace(&self);

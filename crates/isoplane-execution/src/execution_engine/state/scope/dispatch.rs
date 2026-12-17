@@ -1,4 +1,5 @@
-use std::sync::atomic::{AtomicU64, Ordering};
+use crate::execution_engine::callbacks::CompletionPort;
+use isoplane_sandbox::wasm_sandbox::api::{ControlSignal, OperationCompletion};
 use std::sync::Arc;
 
 use super::cancellation::Cancellation;
@@ -9,17 +10,17 @@ pub struct InvocationState {
     cancellation: Cancellation,
     /// The dispatch's implicit cancellation future; the host cancels by
     /// completing it, never by entering the instance.
-    cancel_future: AtomicU64,
+    operations: Option<Arc<CompletionPort>>,
     pub(crate) reactor_attribution: crate::execution_engine::accounting::reactor::Attribution,
 }
 
 impl InvocationState {
-    pub(super) fn new(id: u64) -> Arc<Self> {
+    pub(super) fn new(id: u64, operations: Option<Arc<CompletionPort>>) -> Arc<Self> {
         Arc::new(Self {
             id,
             scope: isoplane_sandbox::wasm_sandbox::platform::DispatchScope::new(id),
             cancellation: Cancellation::default(),
-            cancel_future: AtomicU64::new(0),
+            operations,
             reactor_attribution: crate::execution_engine::accounting::reactor::Attribution::default(
             ),
         })
@@ -29,12 +30,15 @@ impl InvocationState {
         self.id
     }
 
-    pub(crate) fn set_cancel_future(&self, id: u64) {
-        self.cancel_future.store(id, Ordering::Relaxed);
+    pub(super) fn operations(&self) -> Option<Arc<CompletionPort>> {
+        self.operations.clone()
     }
 
-    pub(crate) fn cancel_future(&self) -> u64 {
-        self.cancel_future.load(Ordering::Relaxed)
+    pub(crate) fn arm_cancellation(&self) -> u64 {
+        self.operations
+            .as_ref()
+            .and_then(|port| port.cancellation_id())
+            .map_or(0, |id| id.0)
     }
 
     /// Requests cancellation; the guest sees it from the dispatch's next
@@ -47,11 +51,14 @@ impl InvocationState {
         self.cancellation.is_requested()
     }
 
-    /// Once a slice has ended, the cancellation future to complete if the
-    /// request has not yet reached the guest.
-    pub(crate) fn take_undelivered_cancellation(&self) -> Option<u64> {
-        (self.cancellation.take_undelivered() && self.cancel_future() != 0)
-            .then(|| self.cancel_future())
+    /// Publish cancellation only after the running slice has released its
+    /// observation of the previous value, or immediately while parked.
+    pub(crate) fn deliver_cancellation(&self) {
+        if self.cancellation.take_undelivered() {
+            if let Some(port) = &self.operations {
+                port.signal(ControlSignal::Cancellation);
+            }
+        }
     }
 
     pub(super) fn cancellation(&self) -> &Cancellation {

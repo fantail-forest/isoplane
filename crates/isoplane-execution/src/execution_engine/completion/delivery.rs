@@ -116,9 +116,7 @@ impl InvocationCompletion {
         // The guest may be parked with nothing else to wake it, and no slice
         // is running, so the request reaches it now rather than at the end of
         // a slice.
-        if let Some(cancel) = dispatch.take_undelivered_cancellation() {
-            self.cancel_operation(cancel);
-        }
+        dispatch.deliver_cancellation();
         drop(dispatch);
         match completion {
             Some(Completion::Done | Completion::Cancelled | Completion::Failed) => {

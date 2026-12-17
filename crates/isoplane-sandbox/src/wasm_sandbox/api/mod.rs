@@ -149,8 +149,8 @@ pub mod task;
 
 mod operation;
 pub use operation::{
-    CompletionStatus, OperationCompletion, OperationError, OperationGeneration, OperationId,
-    OperationKind, OperationOwner, OperationTicket,
+    CompletionStatus, ControlSignal, OperationCompletion, OperationError, OperationGeneration,
+    OperationId, OperationKind, OperationOwner, OperationResult, OperationTicket, SignalResult,
 };
 
 mod context;

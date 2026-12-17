@@ -1,8 +1,7 @@
 use super::{dispatch::InvocationState, InstanceExecution};
-use crate::execution_engine::operations::INVALID_FUTURE;
-use isoplane_contracts::guest::result::{FutureError, ResultRecord};
+use crate::execution_engine::{callbacks::CompletionPort, operations::INSTANCE_WORK};
 use isoplane_sandbox::wasm_sandbox::{
-    api::{ExecutionControl, InvocationControl, OperationContext, OperationId, OperationOwner},
+    api::{ExecutionControl, InvocationControl, OperationContext, OperationOwner},
     platform::{DispatchScope, InstancePlatform},
 };
 use std::sync::Arc;
@@ -36,11 +35,6 @@ impl ExecutionControl for InstanceExecution {
     fn handoff_requested(&self) -> bool {
         crate::execution_engine::handoff_requested()
     }
-    fn discard(&self, id: OperationId) {
-        if let Some(rt) = &self.rt {
-            rt.futures.cancel_owned(self.platform.instance, id);
-        }
-    }
     fn launch_refused(&self) {
         #[cfg(any(test, feature = "test-util"))]
         if let Some(rt) = &self.rt {
@@ -64,33 +58,11 @@ impl ExecutionControl for InstanceExecution {
         self.release_futures();
     }
     fn returned(&self) {
-        if let Some(cancel) = self.take_undelivered_cancellation() {
-            if let Some(rt) = &self.rt {
-                rt.settle_future(cancel, ResultRecord::Err(FutureError::Cancelled));
-            }
-        }
+        self.current().deliver_cancellation();
     }
     #[cfg(feature = "rust-guests")]
     fn fetcher(&self) -> Option<Arc<dyn isoplane_sandbox::wasm_sandbox::outbound_http::Fetcher>> {
         Some(self.rt.as_ref()?.services.fetcher.clone())
-    }
-
-    fn request_turn(&self, dispatch: u64) -> u64 {
-        if dispatch == crate::execution_engine::operations::INSTANCE_WORK {
-            self.background.request_turn();
-            return 0;
-        }
-        if dispatch == 0 || self.dispatch(dispatch).is_none() {
-            return 0;
-        }
-        let Some(rt) = self.rt.as_ref() else {
-            return INVALID_FUTURE;
-        };
-        let id = rt
-            .futures
-            .alloc_slice_request(self.platform.instance, dispatch);
-        rt.settle_future(id, ResultRecord::Ok(Vec::new()));
-        id
     }
 
     /// Called mid-slice from the epoch callback, so it only requests: the
@@ -110,26 +82,7 @@ impl ExecutionControl for InstanceExecution {
 
     fn context_for(&self, owner: &super::dispatch::InvocationState) -> Option<OperationContext> {
         let runtime = self.rt.as_ref()?;
-        let instance = self.platform.instance;
-        let dispatch = owner.id();
-        let operation_owner = if dispatch == crate::execution_engine::operations::INSTANCE_WORK {
-            OperationOwner::Retained(instance)
-        } else {
-            OperationOwner::Dispatch { instance, dispatch }
-        };
-        runtime.futures.set_entry_limit(
-            instance,
-            crate::execution_engine::operations::retained_entry_limit(
-                self.platform.guest_resources.native_handles,
-                self.platform.limits.pending_futures_per_dispatch,
-                self.requests_per_instance,
-            ),
-        );
-        let operations = runtime.futures.bind(
-            operation_owner,
-            self.pending_futures_limit(dispatch),
-            runtime.wake.clone(),
-        )?;
+        let operations = self.callbacks_for(owner)?;
         #[cfg(any(test, feature = "test-util"))]
         let metrics = runtime.metrics.clone();
         Some(OperationContext {
@@ -146,5 +99,32 @@ impl ExecutionControl for InstanceExecution {
             #[cfg(not(any(test, feature = "test-util")))]
             on_denial: None,
         })
+    }
+}
+
+impl InstanceExecution {
+    pub(super) fn open_callbacks(&self, dispatch: u64) -> Option<Arc<CompletionPort>> {
+        let runtime = self.rt.as_ref()?;
+        let instance = self.platform.instance;
+        let operation_owner = if dispatch == INSTANCE_WORK {
+            OperationOwner::Retained(instance)
+        } else {
+            OperationOwner::Dispatch { instance, dispatch }
+        };
+        runtime.futures.set_entry_limit(
+            instance,
+            crate::execution_engine::operations::retained_entry_limit(
+                self.platform.guest_resources.native_handles,
+                self.platform.limits.pending_futures_per_dispatch,
+                self.requests_per_instance,
+            ),
+        );
+        CompletionPort::new(
+            &runtime.futures,
+            operation_owner,
+            self.pending_futures_limit(dispatch),
+            runtime.wake.clone(),
+            (dispatch == INSTANCE_WORK).then(|| Arc::downgrade(&self.background)),
+        )
     }
 }

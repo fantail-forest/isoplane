@@ -67,16 +67,6 @@ impl InvocationCompletion {
     pub(super) fn use_clock(&self, clock: CompletionClock) {
         *self.clock.write() = clock;
     }
-
-    fn cancel_operation(&self, id: u64) {
-        use isoplane_contracts::guest::result::{FutureError, ResultRecord};
-        self.operations.publish(
-            &*self.wake,
-            id,
-            self.operations
-                .complete(id, ResultRecord::Err(FutureError::Cancelled)),
-        );
-    }
 }
 
 pub(super) enum AdmissionRejection {

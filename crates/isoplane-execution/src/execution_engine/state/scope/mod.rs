@@ -98,6 +98,94 @@ mod tests {
         (Arc::new(context), woken)
     }
 
+    #[tokio::test]
+    async fn a_retired_dispatch_cannot_rebind_to_a_replacement_with_the_same_number() {
+        use isoplane_sandbox::wasm_sandbox::api::ExecutionControl;
+        let (owner, woken) = reactor_bindings();
+        let first = owner.current();
+        let id = first.id();
+        assert!(owner.context_for(&first).is_some());
+        owner.end_dispatch(id);
+        owner
+            .rt
+            .as_ref()
+            .unwrap()
+            .futures
+            .end_dispatch(owner.platform.instance, id);
+        let second = owner.start_dispatch(50, id);
+        assert!(owner.context_for(&second).is_some());
+        assert!(
+            owner.context_for(&first).is_none(),
+            "a stale owner must not issue callbacks for its successor"
+        );
+        assert!(woken.0.lock().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_full_dispatch_can_yield_to_itself_or_a_live_peer_without_charging_an_operation() {
+        let (execution, woken) = reactor_bindings();
+        let mut platform = LivePlatform::new(execution.clone());
+        let owner = execution.platform.instance;
+        let table = &execution.rt.as_ref().unwrap().futures;
+        let next = execution.start_dispatch(51, 2);
+        let limit = execution.pending_futures_limit(2);
+        for _ in 0..limit {
+            table.alloc(owner, 2, "blocked", limit).unwrap();
+        }
+        let mut signal =
+            |dispatch| platform.call_future(call("dispatch_ready", &[], [dispatch, 0, 0]));
+        let current = signal(2);
+        assert_ne!(current, 0);
+        assert_eq!(signal(2), current);
+        let peer = signal(1);
+        assert_ne!(peer, 0);
+        assert_ne!(current, peer);
+        assert_eq!(signal(7), 0, "an inactive target gets no wake");
+        assert_eq!(*woken.0.lock(), [owner, owner]);
+        assert_eq!(table.pending_total(owner), limit as usize);
+        for (dispatch, id) in [(2, current), (1, peer)] {
+            let result = table.take_ready(owner).unwrap();
+            assert_eq!((result.dispatch, result.future), (dispatch, id));
+        }
+        assert!(table.take_ready(owner).is_none());
+        let again = signal(next.id());
+        assert_ne!(again, 0);
+        assert_ne!(
+            again, current,
+            "taking a continuation frees the control slot"
+        );
+        table.release_instance(owner);
+    }
+
+    #[tokio::test]
+    async fn revocation_cannot_reopen_background_work_or_the_disposed_operation_account() {
+        use isoplane_sandbox::wasm_sandbox::api::{
+            ControlSignal, ExecutionControl, OperationError, OperationKind, SignalResult,
+        };
+        let (execution, _) = reactor_bindings();
+        let retained = execution.retained();
+        let old = execution.context_for(&retained).unwrap();
+        assert_eq!(
+            old.operations.signal(ControlSignal::Background),
+            SignalResult::BackgroundRequested
+        );
+        execution.release();
+        assert_eq!(
+            old.operations.signal(ControlSignal::Background),
+            SignalResult::Inactive
+        );
+        assert_eq!(
+            old.operations.register(OperationKind::Task, "late"),
+            Err(OperationError::Cancelled)
+        );
+        assert!(
+            execution.context_for(&retained).is_none(),
+            "retirement forbids minting a new operation owner"
+        );
+        assert!(execution.context_for(&execution.current()).is_none());
+        assert!(!execution.background.has_work());
+    }
+
     pub(super) fn ctx() -> Arc<InstanceExecution> {
         Arc::new(crate::fakes::instance_ctx(
             InstanceId(1),

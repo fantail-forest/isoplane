@@ -56,7 +56,8 @@ impl PendingOperations {
             let state = owner.inner.lock();
             let generation = state
                 .generations
-                .get(&OperationOwner::Dispatch { instance, dispatch });
+                .get(&OperationOwner::Dispatch { instance, dispatch })
+                .map(|generation| &generation.id);
             for &id in state.pending.iter().chain(state.ready.iter()) {
                 let eligible = self.entries.read_sync(&id, |_, entry| {
                     entry.dispatch == dispatch

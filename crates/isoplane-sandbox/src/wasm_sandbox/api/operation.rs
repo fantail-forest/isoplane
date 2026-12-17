@@ -1,6 +1,9 @@
 //! The execution owner injects a callback bound to one live scope.
 //! Guest code sees only the operation number. It cannot construct a ticket.
-use isoplane_contracts::{guest::result::ResultRecord, identity::InstanceId};
+use isoplane_contracts::{
+    guest::result::{FutureError, ResultRecord},
+    identity::InstanceId,
+};
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::task::AbortHandle;
 
@@ -70,26 +73,91 @@ pub enum CompletionStatus {
     Stale,
 }
 
-/// Launch failed before starting a task. No wake will follow.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+/// An error before registration produces no wake. Once registered, failures
+/// carry their cause to the owning guest using its existing result encoding.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum OperationError {
     #[error("operation scope was revoked")]
     Cancelled,
     #[error("operation allowance exhausted")]
     Quota,
+    #[error("result exceeds byte allowance")]
+    BufferLimit,
+    #[error("operation denied: {0}")]
+    Denied(String),
+    #[error("request stream failed: {0}")]
+    Stream(String),
+    #[cfg(feature = "rust-guests")]
+    #[error("outbound network failed: {0}")]
+    Network(String),
+    #[error("host operation failed: {0}")]
+    HostFailure(String),
+    #[cfg(feature = "rust-guests")]
+    #[error("body no longer available")]
+    NotFound,
+}
+
+impl From<FutureError> for OperationError {
+    fn from(error: FutureError) -> Self {
+        match error {
+            FutureError::Cancelled => Self::Cancelled,
+            FutureError::BufferLimit => Self::BufferLimit,
+            FutureError::Denied(reason) => Self::Denied(reason),
+            FutureError::Io(reason) => Self::HostFailure(reason),
+            #[cfg(feature = "rust-guests")]
+            FutureError::NotFound => Self::NotFound,
+        }
+    }
+}
+
+impl From<OperationError> for FutureError {
+    fn from(error: OperationError) -> Self {
+        match error {
+            OperationError::Cancelled => Self::Cancelled,
+            OperationError::Quota | OperationError::BufferLimit => Self::BufferLimit,
+            OperationError::Denied(reason) => Self::Denied(reason),
+            OperationError::HostFailure(reason) | OperationError::Stream(reason) => {
+                Self::Io(reason)
+            }
+            #[cfg(feature = "rust-guests")]
+            OperationError::Network(reason) => Self::Io(reason),
+            #[cfg(feature = "rust-guests")]
+            OperationError::NotFound => Self::NotFound,
+        }
+    }
+}
+
+/// Addressed to the trusted owner of a completion port. Control events never
+/// draw from the guest launch allowance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControlSignal {
+    Continuation,
+    Cancellation,
+    Background,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignalResult {
+    ControlId(OperationId),
+    BackgroundRequested,
+    Inactive,
 }
 
 /// Execution owns registration, attachment, result retention and wake delivery.
 /// None of these calls may enter the guest. Control signals use separate capacity.
 #[async_trait::async_trait]
 pub trait OperationCompletion: Send + Sync + 'static {
-    fn reserve(
+    fn register(
         &self,
         kind: OperationKind,
         import: &'static str,
     ) -> Result<OperationTicket, OperationError>;
     fn attach(&self, ticket: OperationTicket, task: AbortHandle) -> CompletionStatus;
-    fn complete(&self, ticket: OperationTicket, result: ResultRecord) -> CompletionStatus;
+    fn ready(&self, ticket: OperationTicket, result: OperationResult) -> CompletionStatus;
+    fn signal(&self, signal: ControlSignal) -> SignalResult;
+    /// A guest can release a number on this live instance. Host tasks must
+    /// present the full original ticket to discard their own result.
+    fn discard_id(&self, id: OperationId) -> CompletionStatus;
     /// Wait only after input is available. The grant may be smaller than requested.
     async fn reserve_read(
         &self,
@@ -111,15 +179,45 @@ pub trait ResultDelivery: Send {
 
 /// The payload and any reversible change made while producing it.
 pub struct OperationValue {
-    pub result: ResultRecord,
+    pub bytes: Vec<u8>,
     pub delivery: Option<Box<dyn ResultDelivery>>,
+}
+
+pub type OperationResult = Result<OperationValue, OperationError>;
+
+impl OperationValue {
+    /// Keep the provider cause until execution commits the result to its ABI.
+    pub(in crate::wasm_sandbox) fn stream(record: ResultRecord) -> OperationResult {
+        match record {
+            ResultRecord::Err(FutureError::Io(reason)) => Err(OperationError::Stream(reason)),
+            other => Self::from_record(other),
+        }
+    }
+
+    #[cfg(feature = "rust-guests")]
+    pub(in crate::wasm_sandbox) fn network(record: ResultRecord) -> OperationResult {
+        match record {
+            ResultRecord::Err(FutureError::Io(reason)) => Err(OperationError::Network(reason)),
+            other => Self::from_record(other),
+        }
+    }
+
+    pub fn from_record(record: ResultRecord) -> OperationResult {
+        match record {
+            ResultRecord::Ok(bytes) => Ok(Self {
+                bytes,
+                delivery: None,
+            }),
+            ResultRecord::Err(error) => Err(error.into()),
+        }
+    }
 }
 
 /// A single byte grant. Completing consumes it, so it cannot be transferred
 /// to a different ticket or used for more than one read.
 pub trait ReadReservation: Send {
     fn bytes(&self) -> usize;
-    fn complete(self: Box<Self>, value: OperationValue) -> CompletionStatus;
+    fn complete(self: Box<Self>, value: OperationResult) -> CompletionStatus;
 }
 
 /// The sandbox end of a launched operation. All reports use its original ticket.
@@ -133,14 +231,17 @@ impl Operation {
         context: super::OperationContext,
         import: &'static str,
     ) -> Result<Self, OperationError> {
-        let ticket = context.operations.reserve(OperationKind::Task, import)?;
+        let ticket = context.operations.register(OperationKind::Task, import)?;
         Ok(Self { context, ticket })
     }
     pub fn id(&self) -> u64 {
         self.ticket.id.0
     }
     pub fn complete(&self, result: ResultRecord) -> u64 {
-        self.context.operations.complete(self.ticket, result);
+        self.settle(OperationValue::from_record(result))
+    }
+    pub(in crate::wasm_sandbox) fn settle(&self, result: OperationResult) -> u64 {
+        self.context.operations.ready(self.ticket, result);
         self.id()
     }
     pub fn spawn(
@@ -155,14 +256,10 @@ impl Operation {
         &self,
         available: usize,
     ) -> Result<Box<dyn ReadReservation>, isoplane_contracts::guest::result::FutureError> {
-        use isoplane_contracts::guest::result::FutureError;
         self.context
             .operations
             .reserve_read(self.ticket, available)
             .await
-            .map_err(|error| match error {
-                OperationError::Quota => FutureError::BufferLimit,
-                OperationError::Cancelled => FutureError::Cancelled,
-            })
+            .map_err(FutureError::from)
     }
 }

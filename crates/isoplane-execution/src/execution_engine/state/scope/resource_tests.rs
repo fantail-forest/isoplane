@@ -943,7 +943,9 @@ mod timer_tests {
             "step 1: their wakes end with the dispatch"
         );
 
+        context.end_dispatch(1);
         tokio::time::advance(std::time::Duration::from_millis(20)).await;
+        context.begin_dispatch(20, 2);
         assert!(
             ready(&mut resources, soon, &bindings),
             "step 2: a timer is due once its deadline passes, though its wake ended"
@@ -1282,6 +1284,12 @@ mod readiness {
     }
 
     async fn connected() -> (ConnectedPeer, TcpStream, LivePlatform, Arc<Wake>) {
+        connected_with(Arc::new(Wake(tokio::sync::Notify::new()))).await
+    }
+
+    async fn connected_with<W: ReadySignal>(
+        wake: Arc<W>,
+    ) -> (ConnectedPeer, TcpStream, LivePlatform, Arc<W>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("the owned stream peer must bind");
@@ -1314,7 +1322,6 @@ mod readiness {
             .await
             .expect("the instance must acquire its open permit")
             .established();
-        let wake = Arc::new(Wake(tokio::sync::Notify::new()));
         let mut context = crate::fakes::instance_ctx(
             InstanceId(83),
             isoplane_contracts::config::Limits::default(),
@@ -1481,27 +1488,20 @@ mod readiness {
         }
     }
 
-    fn hold_first_wake(
-        bindings: &mut LivePlatform,
-    ) -> (Arc<HeldWake>, std::sync::mpsc::SyncSender<()>) {
+    fn hold_first_wake() -> (Arc<HeldWake>, std::sync::mpsc::SyncSender<()>) {
         let (release, receiver) = std::sync::mpsc::sync_channel(0);
         let wake = Arc::new(HeldWake {
             signalled: tokio::sync::Notify::new(),
             release: Mutex::new(Some(receiver)),
         });
-        let context = Arc::get_mut(bindings.execution_mut())
-            .expect("the newly connected fixture owns its context exclusively");
-        let runtime = Arc::get_mut(context.rt.as_mut().expect("test runtime"))
-            .expect("the new context exclusively owns its runtime");
-        runtime.wake = wake.clone();
         (wake, release)
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_delivered_readiness_wake_can_rearm_before_its_old_task_returns() {
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            let (state, mut peer, mut bindings, _) = connected().await;
-            let (wake, release) = hold_first_wake(&mut bindings);
+            let (wake,release)=hold_first_wake();
+            let (state,mut peer,bindings,wake)=connected_with(wake).await;
             let mut input = state.input();
             assert!(matches!(input.read(ByteCount(1), &bindings), Ok(Response::Bytes(bytes)) if bytes.is_empty()), "the first read must wait for the real peer");
             let old = input.watcher().expect("first watcher");
@@ -1544,8 +1544,8 @@ mod readiness {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_delivered_output_wake_can_rearm_before_its_old_task_returns() {
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            let (state, mut peer, mut bindings, _) = connected().await;
-            let (wake, release) = hold_first_wake(&mut bindings);
+            let (wake,release)=hold_first_wake();
+            let (state,mut peer,bindings,wake)=connected_with(wake).await;
             let mut output = state.output();
             let first_bytes = fill_output(&mut output, &bindings);
             let old = output.watcher().expect("first output watcher");
