@@ -1439,7 +1439,7 @@ fn refusal_message(outcome: &isoplane_sandbox::wasm_sandbox::SliceReport) -> Str
         .unwrap_or_else(|| panic!("the debug runtime must refuse to boot: {outcome:?}"));
     assert_eq!(
         trap.kind,
-        isoplane_sandbox::wasm_sandbox::TrapKind::GuestPanic,
+        isoplane_sandbox::wasm_sandbox::GuestTrap::GuestPanic,
         "the refusal must be the runtime's own abort: {trap:?}"
     );
     trap.message.clone()

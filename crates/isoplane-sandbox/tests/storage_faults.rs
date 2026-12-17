@@ -9,7 +9,7 @@ use common::*;
 use dispatch::http_dispatch;
 use isoplane_sandbox::wasm_sandbox::image::format::PreparedIdentity;
 use isoplane_sandbox::wasm_sandbox::{
-    BackingFault, Completion, RemainingBudget, StoreBackend, TemplateImage, TrapKind, WasmSandbox,
+    BackingFault, Completion, GuestTrap, RemainingBudget, StoreBackend, TemplateImage, WasmSandbox,
 };
 use isoplane_test_support::mapped_backing::truncate;
 use isoplane_test_support::ChildTest;
@@ -82,7 +82,7 @@ fn a_guest_reading_failed_template_storage_traps_as_a_storage_fault() {
     let outcome = instance.gc_hint(0);
     assert_eq!(
         outcome.trap.map(|trap| trap.kind),
-        Some(TrapKind::StorageFault),
+        Some(GuestTrap::StorageFault),
         "a guest read of failed storage must fail its own call, as the platform's fault"
     );
 }
@@ -95,7 +95,7 @@ fn host_code_writing_into_failed_template_storage_fails_the_dispatch() {
     let outcome = instance.dispatch(&http_dispatch(1), RemainingBudget::default());
     assert_eq!(
         outcome.trap.map(|trap| trap.kind),
-        Some(TrapKind::StorageFault),
+        Some(GuestTrap::StorageFault),
         "copying a dispatch into failed storage must fail that dispatch, not the process"
     );
 }

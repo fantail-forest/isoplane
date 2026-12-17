@@ -2,9 +2,11 @@ use std::time::Instant;
 
 use wasmtime::{Memory, ResourceLimiter};
 
-use crate::wasm_sandbox::api::{Bindings, PlatformServices};
-use crate::wasm_sandbox::filesystem::tree::GuestFileSystem;
 use crate::wasm_sandbox::SandboxProfile;
+use {
+    crate::wasm_sandbox::api::PlatformServices,
+    crate::wasm_sandbox::platform::PlatformAbstractionLayer,
+};
 
 /// Why the engine terminated a dispatch. Recorded in the store rather than
 /// inferred from the error chain, so classification is exact.
@@ -141,8 +143,7 @@ impl ResourceLimiter for Limits {
 
 pub(crate) struct StoreState {
     /// Detached when an evicted store retains only its mappings.
-    pub bindings: Option<Bindings>,
-    pub init_pal_calls: std::collections::BTreeMap<&'static str, u32>,
+    platform: Option<PlatformAbstractionLayer>,
     pub memory: Option<Memory>,
     /// The coarse clock, frozen for the slice. With no threads, no shared
     /// memory and no fine clock, the guest has no timing primitive to build a
@@ -160,32 +161,24 @@ pub(crate) struct StoreState {
     /// set; the hard deadline ignores it.
     #[cfg(feature = "rust-guests")]
     pub unsafe_to_trap: bool,
-    /// The import that violated capability policy.
-    pub violation: Option<&'static str>,
     pub limits: Limits,
-    /// Reused across import calls so the copy-out path does not allocate.
-    pub scratch: Vec<u8>,
-    /// This Store's host platform files and immutable application content.
-    pub platform_files: GuestFileSystem,
 }
 
 impl StoreState {
     pub(crate) fn new(bindings: Box<dyn PlatformServices>, cfg: &SandboxProfile) -> Self {
-        Self::with_bindings(Bindings::Runtime(bindings), cfg)
+        Self::with_platform(
+            PlatformAbstractionLayer::runtime(bindings, cfg.platform_files.clone()),
+            cfg,
+        )
     }
 
-    pub(crate) fn with_bindings(bindings: Bindings, cfg: &SandboxProfile) -> Self {
-        let memory_limit = match &bindings {
-            Bindings::Runtime(runtime) => {
-                runtime.memory_limit_bytes().unwrap_or(cfg.max_memory_bytes)
-            }
-            Bindings::Initialization(bindings) => bindings
-                .memory_limit_bytes()
-                .unwrap_or(cfg.max_memory_bytes),
-        };
+    pub(super) fn with_platform(bindings: PlatformAbstractionLayer, cfg: &SandboxProfile) -> Self {
+        let memory_limit = bindings
+            .memory_limit_bytes()
+            .unwrap_or(cfg.max_memory_bytes);
         let mut state = Self::unbound(cfg, memory_limit);
         state.limits.initializing = bindings.is_init_sandbox();
-        state.bindings = Some(bindings);
+        state.platform = Some(bindings);
         state
     }
 
@@ -195,8 +188,7 @@ impl StoreState {
             .min(cfg.max_memory_bytes) as usize;
         limits.memory_limit_bytes = memory_limit.min(cfg.max_memory_bytes) as usize;
         Self {
-            bindings: None,
-            init_pal_calls: std::collections::BTreeMap::new(),
+            platform: None,
             memory: None,
             clock_ms: 0,
             wasm_depth: 0,
@@ -205,17 +197,14 @@ impl StoreState {
             grace_at_ns: None,
             #[cfg(feature = "rust-guests")]
             unsafe_to_trap: false,
-            violation: None,
             limits,
-            scratch: Vec::new(),
-            platform_files: cfg.platform_files.clone(),
         }
     }
 
     pub(crate) fn check_occupancy(&mut self, now_ns: u64) -> Result<(), BudgetExceeded> {
         let occupancy_ns = self.meter.dispatch_occupancy_ns(now_ns);
         if occupancy_ns >= self.meter.hard_ns() {
-            self.kill = Some(Kill::OccupancyHard);
+            self.kill.get_or_insert(Kill::OccupancyHard);
             return Err(BudgetExceeded {
                 occupancy_ns,
                 budget_ns: self.meter.occupancy_budget_ns,
@@ -227,7 +216,7 @@ impl StoreState {
         #[cfg(feature = "rust-guests")]
         let grace_is_due = grace_is_due && !self.unsafe_to_trap;
         if grace_is_due {
-            if let Some(bindings) = self.bindings.as_mut() {
+            if let Some(bindings) = self.platform.as_mut() {
                 bindings.enter_grace();
                 self.grace_at_ns = Some(occupancy_ns);
             }
@@ -246,30 +235,21 @@ impl StoreState {
         {
             self.unsafe_to_trap = false;
         }
-        self.violation = None;
         self.limits.oom = false;
     }
 
-    pub(crate) fn is_init_sandbox(&self) -> bool {
-        self.bindings
-            .as_ref()
-            .map(|b| b.is_init_sandbox())
-            .unwrap_or(false)
+    pub(in crate::wasm_sandbox) fn platform(&self) -> Option<&PlatformAbstractionLayer> {
+        self.platform.as_ref()
     }
 
-    pub(crate) fn init_runtime_capability(&self, name: &str) -> bool {
-        if name == "entropy_fill" {
-            return self
-                .bindings
-                .as_ref()
-                .is_some_and(|bindings| bindings.permits_initialization_entropy());
-        }
-        isoplane_contracts::guest::imports::RUNTIME_INIT_CAPABILITIES.contains(&name)
-            || (matches!(name, "socket_call" | "poll_call")
-                && self
-                    .bindings
-                    .as_ref()
-                    .is_some_and(|bindings| bindings.permits_initialization_io()))
+    pub(in crate::wasm_sandbox) fn platform_mut(
+        &mut self,
+    ) -> Option<&mut PlatformAbstractionLayer> {
+        self.platform.as_mut()
+    }
+
+    pub(in crate::wasm_sandbox) fn detach(&mut self) {
+        self.platform = None;
     }
 }
 
@@ -292,34 +272,6 @@ pub(crate) struct BudgetExceeded {
 #[error("wall-clock backstop tripped after {wall_ns} ns")]
 pub(crate) struct WallCapExceeded {
     pub wall_ns: u64,
-}
-
-/// An import the guest may not call in its current phase.
-#[derive(Debug, thiserror::Error)]
-#[error(
-    "capability violation: import `{import}` is not reachable here (initializing: {init_sandbox})"
-)]
-pub(crate) struct CapabilityViolation {
-    pub import: &'static str,
-    pub init_sandbox: bool,
-}
-
-#[derive(Debug, thiserror::Error)]
-#[error("guest aborted: {message}")]
-pub(crate) struct GuestAbort {
-    pub message: String,
-}
-
-#[derive(Debug, thiserror::Error)]
-#[error("isoplane_alloc({size}) returned 0: guest heap exhausted")]
-pub(crate) struct AllocFailed {
-    pub size: usize,
-}
-
-#[derive(Debug, thiserror::Error)]
-#[error("reentrant call into an instance with {depth} wasm frames already on the stack")]
-pub(crate) struct Reentrancy {
-    pub depth: i32,
 }
 
 #[cfg(test)]

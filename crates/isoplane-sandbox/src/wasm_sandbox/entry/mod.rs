@@ -1,19 +1,14 @@
 //! One call with a frozen clock and the budget supplied by the scheduler.
 pub(crate) mod clock;
-mod faults;
 pub(crate) mod watchdog;
 
 use crate::wasm_sandbox::api::{
-    BudgetEnd, Completion, EntryError, ExecutionLimit, Metering, RemainingBudget, SliceEntry,
-    SliceReport, TrapInfo, TrapKind,
+    BudgetEnd, Completion, EntryError, ExecutionLimit, GuestFailure, GuestTrap, Metering,
+    RemainingBudget, SliceEntry, SliceReport,
 };
 use crate::wasm_sandbox::guest::GuestInterface;
-use crate::wasm_sandbox::store::{
-    context::{Meter, Reentrancy},
-    InstanceStore, StoreGuard, UnsharedStore,
-};
+use crate::wasm_sandbox::store::{context::Meter, InstanceStore, StoreGuard, UnsharedStore};
 use clock::interval_occupancy_ns;
-use faults::{classify, trap_code_of_kind, trap_kind_of_code};
 use isoplane_contracts::guest::invocation::DispatchRecord;
 use isoplane_contracts::guest::result::ResultRecord;
 use isoplane_contracts::guest::status::PollStatus;
@@ -106,7 +101,7 @@ impl SliceExecutor {
     ) -> SliceReport {
         if permit.guard.revoked() {
             return Self::refuse(
-                TrapKind::Discarded,
+                GuestTrap::Discarded,
                 "store revoked before guest entry".into(),
             );
         }
@@ -117,18 +112,16 @@ impl SliceExecutor {
         report
     }
 
-    pub(super) fn refuse(kind: TrapKind, why: String) -> SliceReport {
+    pub(super) fn refuse(kind: GuestTrap, why: String) -> SliceReport {
         SliceReport {
-            status: PollStatus::Trapped {
-                code: trap_code_of_kind(kind),
-            },
+            status: PollStatus::Trapped { code: kind.code() },
             completion: Completion::Trapped,
             occupancy_ns: 0,
             memory_high_water_bytes: 0,
             occupancy_measurement: Metering::NotExecuted,
             execution_limit: None,
             wall_ns: 0,
-            trap: Some(TrapInfo { kind, message: why }),
+            trap: Some(GuestFailure { kind, message: why }),
             grace_end: None,
             overage_ns: 0,
         }
@@ -143,7 +136,7 @@ impl SliceExecutor {
     ) -> SliceReport {
         match clock::occupancy_nanos() {
             Ok(start) => Self::execute(store, entry, budget, start),
-            Err(error) => Self::refuse(TrapKind::OccupancyClockUnavailable, error.to_string()),
+            Err(error) => Self::refuse(GuestTrap::ClockFailure, error.to_string()),
         }
     }
 
@@ -155,7 +148,7 @@ impl SliceExecutor {
     ) -> SliceReport {
         if let Some(why) = store.discarded {
             return Self::refuse(
-                TrapKind::Discarded,
+                GuestTrap::Discarded,
                 format!(
                     "`{}` called on a discarded instance, discarded because {why}",
                     entry.export_name()
@@ -165,25 +158,14 @@ impl SliceExecutor {
         let engine = store.engine.clone();
         let live = &mut store.live;
 
-        // A reentrant call would corrupt the meter and the frozen clock.
-        let depth = live.store.data().wasm_depth;
-        if depth != 0 {
-            let e: anyhow::Error = Reentrancy { depth }.into();
-            return Self::refuse(TrapKind::Other, format!("{e}"));
+        if let Err(error) = GuestInterface::check_entry(live) {
+            return Self::refuse(error.kind, error.message);
         }
 
-        let clock_ms = live
-            .store
-            .data_mut()
-            .bindings
-            .as_mut()
-            .map(|b| {
-                // SECURITY: fixes what the guest observes for the whole slice;
-                // see `PlatformServices::begin_slice`.
-                b.begin_slice();
-                b.slice_clock_ms()
-            })
-            .unwrap_or(0);
+        let Some(platform) = live.store.data_mut().platform_mut() else {
+            return Self::refuse(GuestTrap::Discarded, "unbound store".into());
+        };
+        let clock_ms = platform.begin_slice();
 
         let meter = Meter {
             occupancy0_ns: 0,
@@ -214,7 +196,7 @@ impl SliceExecutor {
         );
         live.store.set_epoch_deadline(meter.check_ticks);
 
-        let raw = GuestInterface::enter(live, entry);
+        let returned = GuestInterface::enter(live, entry);
 
         // Classification and teardown are outside the slice's occupancy meter.
         let occupancy_end_ns = interval_occupancy_ns(occupancy_start_ns);
@@ -227,60 +209,19 @@ impl SliceExecutor {
         live.store.set_epoch_deadline(u64::MAX / 2);
         drop(hot);
 
-        let (status, trap) = match raw {
-            Ok(v) => {
-                let status = PollStatus::decode(v);
-                let trap = match status {
-                    PollStatus::Trapped { code } => Some(TrapInfo {
-                        kind: trap_kind_of_code(code),
-                        message: format!("guest returned trapped({code:?})"),
-                    }),
-                    _ => None,
-                };
-                (status, trap)
-            }
-            Err(e) => {
-                let info = classify(live, &e);
-                (
-                    PollStatus::Trapped {
-                        code: trap_code_of_kind(info.kind),
-                    },
-                    Some(info),
-                )
-            }
-        };
-
-        // Host code that read failed storage beneath this instance saw zeros in
-        // its place, so whatever the slice returned was computed from memory the
-        // instance does not hold.
-        #[cfg(target_os = "linux")]
-        let (status, trap) = if live
-            .storage
-            .as_ref()
-            .is_some_and(crate::wasm_sandbox::image::fault::Watch::faulted)
-        {
-            (
-                PollStatus::Trapped {
-                    code: trap_code_of_kind(TrapKind::StorageFault),
-                },
-                Some(TrapInfo {
-                    kind: TrapKind::StorageFault,
-                    message: "host code read this instance's memory after the template storage \
-                              beneath it failed"
-                        .to_string(),
-                }),
-            )
-        } else {
-            (status, trap)
-        };
+        let (status, trap) = returned.classify(live);
         if trap
             .as_ref()
-            .is_some_and(|trap| trap.kind == TrapKind::StorageFault)
+            .is_some_and(|trap| trap.kind == GuestTrap::StorageFault)
         {
             store.template.fail_storage();
         }
 
-        let violation = live.store.data().violation;
+        let violation = live
+            .store
+            .data()
+            .platform()
+            .and_then(|platform| platform.violation());
         let grace_at_ns = live.store.data().grace_at_ns;
 
         // A `BudgetExceeded` trap comes only from the hard deadline. A slice
@@ -289,7 +230,7 @@ impl SliceExecutor {
         // carries `spent_ns`, so it is not classified yet.
         let hard_kill = matches!(
             trap.as_ref().map(|t| t.kind),
-            Some(TrapKind::BudgetExceeded)
+            Some(GuestTrap::Occupancy | GuestTrap::Wall)
         );
         let dispatch_occupancy_ns = budget.spent_ns.saturating_add(occupancy_ns);
         // Crossing B counts as grace whether or not the epoch callback fired
@@ -297,7 +238,7 @@ impl SliceExecutor {
         // `grace_at_ns` would report it as an ordinary `done` with unmeasured
         // overage.
         let in_grace = grace_at_ns.is_some() || dispatch_occupancy_ns >= budget.budget_ns();
-        if let Some(bindings) = live.store.data_mut().bindings.as_mut() {
+        if let Some(bindings) = live.store.data_mut().platform_mut() {
             // A slice can cross B between epoch ticks, so grace is entered here
             // when no tick entered it. A kill has nothing left to cancel.
             if in_grace && grace_at_ns.is_none() && !hard_kill {

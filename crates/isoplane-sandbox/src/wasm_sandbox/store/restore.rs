@@ -3,11 +3,14 @@ use std::sync::Arc;
 use anyhow::Context;
 use wasmtime::{CallHook, Store, UpdateDeadline};
 
-use crate::wasm_sandbox::api::{Bindings, InitializationBindings, PlatformServices};
 use crate::wasm_sandbox::image::{ImageBacking, TemplateGlobal, TemplateTable};
 use crate::wasm_sandbox::store::context::{Kill, StoreState, WallCapExceeded};
 use crate::wasm_sandbox::store::LiveState;
 use crate::wasm_sandbox::{Result, SandboxRuntime, TemplateImage, UnsharedStore, WasmSandbox};
+use {
+    crate::wasm_sandbox::api::InitializationBindings, crate::wasm_sandbox::api::PlatformServices,
+    crate::wasm_sandbox::platform::PlatformAbstractionLayer,
+};
 
 impl WasmSandbox {
     /// Map the template copy-on-write and bind `b` as this instance's import
@@ -20,7 +23,10 @@ impl WasmSandbox {
         if t.inner.storage_failed() {
             return Err(crate::wasm_sandbox::BackingFault.into());
         }
-        self.activate_with(t, Bindings::Runtime(b))
+        self.activate_with(
+            t,
+            PlatformAbstractionLayer::runtime(b, t.inner.filesystem_files.clone()),
+        )
     }
 
     /// Activate for restricted preparation without host resource authority.
@@ -29,12 +35,19 @@ impl WasmSandbox {
         t: &TemplateImage,
         b: Box<dyn InitializationBindings>,
     ) -> Result<UnsharedStore> {
-        self.activate_with(t, Bindings::Initialization(b))
+        self.activate_with(
+            t,
+            PlatformAbstractionLayer::initializing(b, t.inner.filesystem_files.clone()),
+        )
     }
 
-    fn activate_with(&self, t: &TemplateImage, mut bindings: Bindings) -> Result<UnsharedStore> {
+    fn activate_with(
+        &self,
+        t: &TemplateImage,
+        mut bindings: PlatformAbstractionLayer,
+    ) -> Result<UnsharedStore> {
         bindings.restore_prepared_resources(&t.inner.prepared_resources)?;
-        let data = StoreState::with_bindings(bindings, &self.inner.cfg);
+        let data = StoreState::with_platform(bindings, &self.inner.cfg);
         let live = instantiate(&self.inner, &t.inner, data)?;
         Ok(UnsharedStore {
             engine: self.inner.clone(),
@@ -52,7 +65,7 @@ impl WasmSandbox {
 pub(crate) fn instantiate(
     engine: &Arc<SandboxRuntime>,
     t: &Arc<ImageBacking>,
-    mut data: StoreState,
+    data: StoreState,
 ) -> Result<LiveState> {
     if t.storage_failed() {
         return Err(crate::wasm_sandbox::BackingFault.into());
@@ -64,7 +77,6 @@ pub(crate) fn instantiate(
         tables = t.tables.len(),
     );
     let _activation = activation.enter();
-    data.platform_files = t.filesystem_files.clone();
     let mut store =
         tracing::info_span!("activation_store").in_scope(|| Store::new(&engine.wasmtime, data));
     store.limiter(|d| &mut d.limits);
@@ -91,7 +103,7 @@ pub(crate) fn instantiate(
         if let Some(w) = m.wall0 {
             let wall = w.elapsed().as_nanos() as u64;
             if wall >= m.slice_wall_cap_ns {
-                ctx.data_mut().kill = Some(Kill::Wall);
+                ctx.data_mut().kill.get_or_insert(Kill::Wall);
                 return Err(WallCapExceeded { wall_ns: wall }.into());
             }
         }

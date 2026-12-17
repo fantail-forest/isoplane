@@ -2,7 +2,7 @@ use anyhow::ensure;
 #[cfg(target_os = "linux")]
 use anyhow::Context;
 
-use crate::wasm_sandbox::api::Bindings;
+use crate::wasm_sandbox::platform::PlatformAbstractionLayer;
 use crate::wasm_sandbox::store::context::StoreState;
 use crate::wasm_sandbox::{
     PlatformServices, Result, StoreBackend, TemplateImage, UnsharedStore, WasmSandbox,
@@ -97,8 +97,7 @@ pub(crate) fn evict(instance: UnsharedStore) -> Option<Box<dyn ReservedMapping>>
 fn discard_pages(instance: &mut UnsharedStore) -> Result<()> {
     let live = &mut instance.live;
     discard_linear_pages(live)?;
-    live.store.data_mut().bindings = None;
-    live.store.data_mut().scratch = Vec::new();
+    live.store.data_mut().detach();
     Ok(())
 }
 
@@ -141,10 +140,11 @@ impl ReservedMapping for Mapped {
         if instance.template.storage_failed() {
             return Err(crate::wasm_sandbox::BackingFault.into());
         }
-        let mut bindings = Bindings::Runtime(bindings);
+        let mut bindings =
+            PlatformAbstractionLayer::runtime(bindings, instance.template.filesystem_files.clone());
         bindings.restore_prepared_resources(&instance.template.prepared_resources)?;
         let live = &mut instance.live;
-        let mut data = StoreState::with_bindings(bindings, &instance.engine.cfg);
+        let mut data = StoreState::with_platform(bindings, &instance.engine.cfg);
         let retained = &live.store.data().limits;
         data.limits.ceiling_bytes = data.limits.ceiling_bytes.min(retained.ceiling_bytes);
         data.limits.memory_limit_bytes = data
@@ -156,7 +156,6 @@ impl ReservedMapping for Mapped {
             "retained memory exceeds the instance's memory limit"
         );
         data.memory = Some(live.memory);
-        data.platform_files = instance.template.filesystem_files.clone();
         *live.store.data_mut() = data;
         crate::wasm_sandbox::store::restore::restore_globals(
             &mut live.store,

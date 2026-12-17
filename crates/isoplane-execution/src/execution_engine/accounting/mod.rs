@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use isoplane_sandbox::wasm_sandbox::{
-    BudgetEnd, ExecutionLimit, Metering, RemainingBudget, SliceReport, TrapKind,
+    BudgetEnd, ExecutionLimit, GuestTrap, Metering, RemainingBudget, SliceReport,
 };
 
 pub use aggregate::ApplicationUsage;
@@ -68,7 +68,7 @@ pub(super) struct Usage {
     pub(super) overage_ns: u64,
     pub(super) limit: Option<ExecutionLimit>,
     pub(super) grace_end: Option<BudgetEnd>,
-    pub(super) trap_kind: Option<TrapKind>,
+    pub(super) trap_kind: Option<GuestTrap>,
 }
 
 impl Usage {

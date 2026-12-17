@@ -1,12 +1,11 @@
 //! Bind the supported guest lifecycle and translate one host invocation.
-pub(crate) mod imports;
-pub(crate) mod layout;
+mod imports;
+mod status;
+use crate::wasm_sandbox::abi::{AbiFault, GuestFailure, GuestTrap};
+use status::GuestStatus;
 
 use crate::wasm_sandbox::entry::Entry;
-use crate::wasm_sandbox::store::{
-    context::{AllocFailed, StoreState},
-    LiveState,
-};
+use crate::wasm_sandbox::store::{context::StoreState, LiveState};
 use crate::wasm_sandbox::Result;
 
 use isoplane_contracts::guest::imports::exports as guest_exports;
@@ -123,7 +122,24 @@ impl GuestInterface {
         self.f_initialize_runtime.is_some()
     }
 
-    pub(crate) fn enter(live: &mut LiveState, entry: Entry<'_>) -> wasmtime::Result<u64> {
+    pub(super) fn check_entry(live: &LiveState) -> std::result::Result<(), GuestFailure> {
+        let depth = live.store.data().wasm_depth;
+        if depth != 0 {
+            return Err(GuestFailure {
+                kind: GuestTrap::Reentrant,
+                message: format!("entry with {depth} guest frames still on the stack"),
+            });
+        }
+        Ok(())
+    }
+
+    /// Decode the packed word in the same adapter that owns the exports.
+    /// The caller can stop the meter before asking for a trap diagnostic.
+    pub(super) fn enter(live: &mut LiveState, entry: Entry<'_>) -> GuestStatus {
+        GuestStatus::decode(Self::call(live, entry))
+    }
+
+    fn call(live: &mut LiveState, entry: Entry<'_>) -> wasmtime::Result<u64> {
         match entry {
             Entry::Handle(rec) => {
                 use wasmtime::error::Context;
@@ -168,26 +184,17 @@ impl GuestInterface {
 /// Host-to-guest data enters via `isoplane_alloc` plus a copy; the guest owns the
 /// allocation.
 fn handoff(live: &mut LiveState, bytes: &[u8]) -> wasmtime::Result<(i32, i32)> {
-    use wasmtime::error::Context;
     let len = i32::try_from(bytes.len())
-        .map_err(wasmtime::Error::new)
-        .context("record too large for the guest ABI")?;
+        .map_err(|_| AbiFault::InvalidMemory("record too large for the guest ABI"))?;
     let alloc = live.exports.f_alloc.clone();
     let ptr = alloc.call(&mut live.store, (len, 8))?;
     if ptr == 0 {
-        return Err(AllocFailed { size: bytes.len() }.into());
+        return Err(AbiFault::Allocation(bytes.len()).into());
     }
     let mem = live.memory;
     let data = mem.data_mut(&mut live.store);
     let start = ptr as u32 as usize;
-    let end = wasmtime::error::Context::context(
-        start.checked_add(bytes.len()),
-        "isoplane_alloc pointer overflow",
-    )?;
-    wasmtime::error::Context::context(
-        data.get_mut(start..end),
-        "isoplane_alloc returned a pointer outside linear memory",
-    )?
-    .copy_from_slice(bytes);
+    let target = super::abi::region(start, bytes.len(), data.len())?;
+    data[target].copy_from_slice(bytes);
     Ok((ptr, len))
 }

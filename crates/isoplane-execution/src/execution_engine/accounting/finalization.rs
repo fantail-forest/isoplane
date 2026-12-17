@@ -97,7 +97,7 @@ impl ExecutionAccounting {
         let classify_trap = || match usage.trap_kind {
             Some(kind) => (
                 Some(kind.tenant_code()),
-                kind != isoplane_sandbox::wasm_sandbox::TrapKind::Other,
+                kind != isoplane_sandbox::wasm_sandbox::GuestTrap::Wasm,
             ),
             None if state.guest_trap_code.is_some() => (Some("host_import_trap"), true),
             None => (Some("unclassified_guest_trap"), false),

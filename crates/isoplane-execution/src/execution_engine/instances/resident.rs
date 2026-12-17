@@ -391,9 +391,9 @@ mod tests {
     #[test]
     fn revocation_after_reservation_prevents_entry() {
         use {
-            isoplane_sandbox::wasm_sandbox::Metering,
+            isoplane_sandbox::wasm_sandbox::GuestTrap, isoplane_sandbox::wasm_sandbox::Metering,
             isoplane_sandbox::wasm_sandbox::RemainingBudget,
-            isoplane_sandbox::wasm_sandbox::SliceEntry, isoplane_sandbox::wasm_sandbox::TrapKind,
+            isoplane_sandbox::wasm_sandbox::SliceEntry,
             isoplane_sandbox::wasm_sandbox::WasmSandbox,
         };
         let guest = Arc::new(FakeActivator::new(FakeBehaviour::done()));
@@ -415,7 +415,7 @@ mod tests {
             "revocation must precede the guest call"
         );
         assert_eq!(report.occupancy_measurement, Metering::NotExecuted);
-        assert_eq!(report.trap.unwrap().kind, TrapKind::Discarded);
+        assert_eq!(report.trap.unwrap().kind, GuestTrap::Discarded);
     }
 
     #[test]

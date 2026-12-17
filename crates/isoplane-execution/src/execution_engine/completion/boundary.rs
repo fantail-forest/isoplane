@@ -227,7 +227,14 @@ impl InvocationCompletion {
                 let msg = out
                     .trap
                     .as_ref()
-                    .map(|t| format!("{}: {}", t.kind.tenant_code(), t.message))
+                    .map(|trap| {
+                        let code = trap.kind.tenant_code();
+                        if killed {
+                            format!("{code}: execution stopped without unwinding")
+                        } else {
+                            code.to_owned()
+                        }
+                    })
                     .or_else(|| latched_msg.map(|c| format!("capability_violation: {c}")))
                     .unwrap_or_else(|| "trap".into());
                 let status = if killed { 503 } else { 500 };
@@ -270,7 +277,7 @@ impl InvocationCompletion {
             Completion::Trapped => {
                 self.metrics.traps.fetch_add(1, Ordering::Relaxed);
                 if report.trap.is_some_and(|trap| {
-                    trap.kind == isoplane_sandbox::wasm_sandbox::TrapKind::OccupancyClockUnavailable
+                    trap.kind == isoplane_sandbox::wasm_sandbox::GuestTrap::ClockFailure
                 }) {
                     (TerminalReason::OccupancyClockUnavailable, 500)
                 } else {

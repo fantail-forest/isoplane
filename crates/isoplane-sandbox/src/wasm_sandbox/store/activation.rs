@@ -28,7 +28,7 @@ impl<E: super::super::api::ExecutionControl> StoreResources for E {
         self.platform().belongs_to(lease)
     }
     fn bindings(self: Arc<Self>) -> Box<dyn super::super::PlatformServices> {
-        super::super::platform::PlatformAbstractionLayer::boxed(self)
+        super::super::platform::ServingPlatform::boxed(self)
     }
     fn has_trap(&self) -> bool {
         self.platform().has_trap()

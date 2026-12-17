@@ -8,13 +8,12 @@ use isoplane_contracts::guest::native_io::{
 };
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
 
-use crate::wasm_sandbox::filesystem::{CallerMemory, Memory};
-use crate::wasm_sandbox::store::context::StoreState;
+use crate::wasm_sandbox::abi::{AbiFault, ImportContext, Memory};
 
 /// Decode a bounded packet and enforce the capability declared by its caller.
-pub(crate) fn packet(
-    caller: &mut wasmtime::Caller<'_, StoreState>,
-    capability: &str,
+pub(super) fn packet(
+    ctx: &mut ImportContext<'_>,
+    capability: &'static str,
     operation: u32,
     pointer: u32,
     count: u32,
@@ -22,37 +21,68 @@ pub(crate) fn packet(
     let definition = DEFINITIONS
         .iter()
         .find(|definition| definition.id.0 == operation)
-        .context("unknown native I/O operation")?;
-    ensure!(
-        definition.capability == capability,
-        "native I/O packet attempted a different capability"
-    );
-    ensure!(
-        count as usize == definition.sig.params.len(),
-        "native I/O argument count differs from its canonical signature"
-    );
+        .ok_or(AbiFault::InvalidStatus("unknown native I/O operation"))?;
+    if definition.capability != capability {
+        return Err(AbiFault::Capability {
+            import: definition.capability,
+        }
+        .into());
+    }
+    if count as usize != definition.sig.params.len() {
+        return Err(AbiFault::InvalidStatus(
+            "native I/O argument count differs from its canonical signature",
+        )
+        .into());
+    }
+    ctx.check(pointer, count as usize * 8)?;
     let mut arguments = [0; MAX_ARGUMENTS];
     for (index, argument) in arguments.iter_mut().take(count as usize).enumerate() {
         let address = pointer
             .checked_add((index * 8) as u32)
             .context("native I/O packet address overflow")?;
         let mut bytes = [0; 8];
-        CallerMemory(caller).read(address, &mut bytes)?;
+        ctx.read(address, &mut bytes)?;
         *argument = u64::from_le_bytes(bytes);
     }
-    call(caller, definition, &arguments[..count as usize])
+    call(ctx, definition, &arguments[..count as usize])
+}
+
+/// The complete canonical return area is part of the request. Validate the
+/// larger of success and error before a resource is created, read or changed.
+fn result_size(action: Action) -> Option<usize> {
+    Some(match action {
+        Action::KeepAlive(setting) => 2 * keep_alive_value_offset(setting),
+        Action::BufferSize(_) => 16,
+        Action::SetKeepAlive(_)
+        | Action::SetBufferSize(_)
+        | Action::Connect
+        | Action::Shutdown
+        | Action::ErrorCode => 2,
+        Action::CreateTcp | Action::Resolve | Action::ErrorMessage | Action::Poll => 8,
+        Action::FinishConnect | Action::Read => 12,
+        Action::NextAddress => 22,
+        Action::SocketAddress { .. } => 36,
+        Action::Reject { error_offset, .. } => error_offset + 1,
+        Action::NoDelay
+        | Action::Network
+        | Action::TrySendWithErrorCode
+        | Action::Subscribe
+        | Action::Timer { .. }
+        | Action::Ready
+        | Action::Drop(_)
+        | Action::Trap => return None,
+    })
 }
 
 /// Execute a canonical call synchronously, without suspending the slice.
-pub(crate) fn call(
-    caller: &mut wasmtime::Caller<'_, StoreState>,
+pub(super) fn call(
+    ctx: &mut ImportContext<'_>,
     definition: &Definition,
     arguments: &[u64],
 ) -> Result<u64> {
-    caller
-        .data_mut()
-        .check_native_capability(definition.capability)
-        .map_err(anyhow::Error::from)?;
+    if let Some(length) = result_size(definition.action) {
+        ctx.check(return_pointer(arguments)?, length)?;
+    }
     let scalar = |index: usize| {
         arguments
             .get(index)
@@ -96,7 +126,7 @@ pub(crate) fn call(
                 "native DNS name exceeds host buffer limit"
             );
             let mut bytes = vec![0; length];
-            CallerMemory(caller).read(u32::try_from(scalar(1)?)?, &mut bytes)?;
+            ctx.read(u32::try_from(scalar(1)?)?, &mut bytes)?;
             Request::Resolve {
                 network: handle(0)?,
                 name: String::from_utf8(bytes)?,
@@ -146,20 +176,20 @@ pub(crate) fn call(
                     .checked_add((index * 4) as u32)
                     .context("native send pollable address overflow")?;
                 let mut bytes = [0; 4];
-                CallerMemory(caller).read(address, &mut bytes)?;
+                ctx.read(address, &mut bytes)?;
                 pollables.push(ResourceHandle(u32::from_le_bytes(bytes)));
             }
             let length = usize::try_from(scalar(3)?)?
                 .min(isoplane_contracts::guest::imports::MAX_OUT_BUFFER_BYTES);
             let mut bytes = vec![0; length];
-            CallerMemory(caller).read(u32::try_from(scalar(2)?)?, &mut bytes)?;
+            ctx.read(u32::try_from(scalar(2)?)?, &mut bytes)?;
             Request::TrySend { pollables, bytes }
         }
         Action::Subscribe => Request::Subscribe(handle(0)?),
         Action::Timer { absolute } => {
             let nanos = scalar(0)?;
             let duration = if absolute {
-                nanos.saturating_sub(caller.data().clock_ms.saturating_mul(1_000_000))
+                nanos.saturating_sub(ctx.clock_ms().saturating_mul(1_000_000))
             } else {
                 nanos
             };
@@ -183,18 +213,18 @@ pub(crate) fn call(
                     .checked_add((index * 4) as u32)
                     .context("native poll address overflow")?;
                 let mut bytes = [0; 4];
-                CallerMemory(caller).read(address, &mut bytes)?;
+                ctx.read(address, &mut bytes)?;
                 handles.push(ResourceHandle(u32::from_le_bytes(bytes)));
             }
             Request::Poll(handles)
         }
         Action::Reject { error_offset, code } => {
-            write_error(&mut CallerMemory(caller), arguments, error_offset, code)?;
+            write_error(ctx, arguments, error_offset, code)?;
             return Ok(0);
         }
         Action::Trap => bail!("unsupported native operation {}", definition.symbol),
     };
-    let result = caller.data_mut().native_io(request);
+    let result = ctx.platform()?.native_io(request);
     match result {
         Ok(Response::NoDelay(enabled)) => Ok(u64::from(enabled)),
         Ok(Response::KeepAlive(effective)) => {
@@ -206,7 +236,7 @@ pub(crate) fn call(
             } else {
                 2
             };
-            CallerMemory(caller).write(return_pointer(arguments)?, &record[..length])?;
+            ctx.write(return_pointer(arguments)?, &record[..length])?;
             Ok(0)
         }
         Ok(Response::BufferSize(size)) => {
@@ -219,12 +249,12 @@ pub(crate) fn call(
             } else {
                 2
             };
-            CallerMemory(caller).write(return_pointer(arguments)?, &record[..length])?;
+            ctx.write(return_pointer(arguments)?, &record[..length])?;
             Ok(0)
         }
         Ok(Response::Done) => {
             if matches!(definition.action, Action::Connect | Action::Shutdown) {
-                CallerMemory(caller).write(return_pointer(arguments)?, &[0, 0])?;
+                ctx.write(return_pointer(arguments)?, &[0, 0])?;
             }
             Ok(0)
         }
@@ -232,7 +262,7 @@ pub(crate) fn call(
             if matches!(definition.action, Action::CreateTcp | Action::Resolve) {
                 let mut bytes = [0; 8];
                 bytes[4..].copy_from_slice(&handle.0.to_le_bytes());
-                CallerMemory(caller).write(return_pointer(arguments)?, &bytes)?;
+                ctx.write(return_pointer(arguments)?, &bytes)?;
                 Ok(0)
             } else {
                 Ok(u64::from(handle.0))
@@ -242,7 +272,7 @@ pub(crate) fn call(
             let mut bytes = [0; 12];
             bytes[4..8].copy_from_slice(&input.0.to_le_bytes());
             bytes[8..12].copy_from_slice(&output.0.to_le_bytes());
-            CallerMemory(caller).write(return_pointer(arguments)?, &bytes)?;
+            ctx.write(return_pointer(arguments)?, &bytes)?;
             Ok(0)
         }
         Ok(Response::Ready(ready)) => Ok(u64::from(ready)),
@@ -261,7 +291,7 @@ pub(crate) fn call(
                     record[32..].copy_from_slice(&address.scope_id().to_le_bytes());
                 }
             }
-            CallerMemory(caller).write(return_pointer(arguments)?, &record)?;
+            ctx.write(return_pointer(arguments)?, &record)?;
             Ok(0)
         }
         Ok(Response::Address(address)) => {
@@ -279,16 +309,16 @@ pub(crate) fn call(
                     }
                 }
             }
-            CallerMemory(caller).write(return_pointer(arguments)?, &record)?;
+            ctx.write(return_pointer(arguments)?, &record)?;
             Ok(0)
         }
         Ok(Response::Bytes(bytes)) => {
             let pointer = if bytes.is_empty() {
                 0
             } else {
-                let pointer = CallerMemory(caller).allocate(u32::try_from(bytes.len())?)?;
+                let pointer = ctx.allocate(u32::try_from(bytes.len())?)?;
                 ensure!(pointer != 0, "native stream result allocation failed");
-                CallerMemory(caller).write(pointer, &bytes)?;
+                ctx.write(pointer, &bytes)?;
                 pointer
             };
             let mut record = [0; 12];
@@ -300,7 +330,7 @@ pub(crate) fn call(
             record[offset..offset + 4].copy_from_slice(&pointer.to_le_bytes());
             record[offset + 4..offset + 8]
                 .copy_from_slice(&u32::try_from(bytes.len())?.to_le_bytes());
-            CallerMemory(caller).write(return_pointer(arguments)?, &record[..offset + 8])?;
+            ctx.write(return_pointer(arguments)?, &record[..offset + 8])?;
             Ok(0)
         }
         Ok(Response::Capacity(capacity)) => Ok(capacity.0),
@@ -309,12 +339,12 @@ pub(crate) fn call(
             let mut record = [0; 12];
             record[0] = 1;
             record[4] = 1;
-            CallerMemory(caller).write(return_pointer(arguments)?, &record)?;
+            ctx.write(return_pointer(arguments)?, &record)?;
             Ok(0)
         }
         Ok(Response::ErrorCode(code)) => {
             // option<error-code>: the discriminant, then the code.
-            CallerMemory(caller).write(return_pointer(arguments)?, &[1, code as u8])?;
+            ctx.write(return_pointer(arguments)?, &[1, code as u8])?;
             Ok(0)
         }
         Ok(Response::StreamError(handle)) => {
@@ -323,7 +353,7 @@ pub(crate) fn call(
             let mut record = [0; 12];
             record[0] = 1;
             record[8..].copy_from_slice(&handle.0.to_le_bytes());
-            CallerMemory(caller).write(return_pointer(arguments)?, &record)?;
+            ctx.write(return_pointer(arguments)?, &record)?;
             Ok(0)
         }
         Ok(Response::ReadyIndexes(indexes)) => {
@@ -331,13 +361,13 @@ pub(crate) fn call(
                 .iter()
                 .flat_map(|index| index.to_le_bytes())
                 .collect();
-            let pointer = CallerMemory(caller).allocate(u32::try_from(bytes.len())?)?;
+            let pointer = ctx.allocate(u32::try_from(bytes.len())?)?;
             ensure!(pointer != 0, "native poll result allocation failed");
-            CallerMemory(caller).write(pointer, &bytes)?;
+            ctx.write(pointer, &bytes)?;
             let mut record = [0; 8];
             record[..4].copy_from_slice(&pointer.to_le_bytes());
             record[4..].copy_from_slice(&u32::try_from(indexes.len())?.to_le_bytes());
-            CallerMemory(caller).write(return_pointer(arguments)?, &record)?;
+            ctx.write(return_pointer(arguments)?, &record)?;
             Ok(0)
         }
         Err(error) => {
@@ -380,7 +410,7 @@ pub(crate) fn call(
                 | Action::Trap => return Err(error.into()),
             };
             let code = error.network_error_code();
-            write_error(&mut CallerMemory(caller), arguments, offset, code as u8)?;
+            write_error(ctx, arguments, offset, code as u8)?;
             Ok(0)
         }
     }
@@ -429,9 +459,11 @@ fn write_keep_alive_value(
 }
 
 fn return_pointer(arguments: &[u64]) -> Result<u32> {
-    Ok(u32::try_from(
-        *arguments.last().context("native result pointer missing")?,
-    )?)
+    let raw = arguments
+        .last()
+        .ok_or(AbiFault::InvalidStatus("native result pointer missing"))?;
+    u32::try_from(*raw)
+        .map_err(|_| AbiFault::InvalidMemory("native result address overflow").into())
 }
 
 fn write_error(memory: &mut impl Memory, arguments: &[u64], offset: usize, code: u8) -> Result<()> {

@@ -13,12 +13,12 @@ use isoplane_contracts::guest::invocation::{INSTANCE_WORK, INVALID_FUTURE};
 use isoplane_contracts::identity::InstanceId;
 
 /// One per instance, moved into the engine at activation.
-pub struct PlatformAbstractionLayer<E: ExecutionControl> {
+pub struct ServingPlatform<E: ExecutionControl> {
     execution: Arc<E>,
     native_owner: u64,
 }
 
-impl<E: ExecutionControl> PlatformAbstractionLayer<E> {
+impl<E: ExecutionControl> ServingPlatform<E> {
     pub fn new(ctx: Arc<E>) -> Self {
         Self {
             execution: ctx,
@@ -79,7 +79,7 @@ impl<E: ExecutionControl> PlatformAbstractionLayer<E> {
     }
 }
 
-impl<E: ExecutionControl> PlatformServices for PlatformAbstractionLayer<E> {
+impl<E: ExecutionControl> PlatformServices for ServingPlatform<E> {
     fn restore_prepared_resources(
         &mut self,
         prepared: &isoplane_contracts::guest::native_io::PreparedResources,
@@ -352,7 +352,7 @@ impl<E: ExecutionControl> PlatformServices for PlatformAbstractionLayer<E> {
     }
 }
 
-impl<E: ExecutionControl> ResourceOwner for PlatformAbstractionLayer<E> {
+impl<E: ExecutionControl> ResourceOwner for ServingPlatform<E> {
     fn runtime(&self) -> Option<OperationContext> {
         self.execution.context_for(&*self.native_dispatch()?)
     }
@@ -378,7 +378,7 @@ impl<E: ExecutionControl> ResourceOwner for PlatformAbstractionLayer<E> {
     }
 }
 
-impl<E: ExecutionControl> PlatformAbstractionLayer<E> {
+impl<E: ExecutionControl> ServingPlatform<E> {
     pub(super) fn req_body_can_have_body(&self, owner: u64) -> i64 {
         if let Some(present) = self
             .execution
@@ -441,7 +441,7 @@ impl<E: ExecutionControl> PlatformAbstractionLayer<E> {
 /// The tracing target of the record each guest log line becomes.
 pub const GUEST_LOG_TARGET: &str = module_path!();
 
-impl<E: ExecutionControl> PlatformAbstractionLayer<E> {
+impl<E: ExecutionControl> ServingPlatform<E> {
     /// Log occupancy is already on the dispatch's meter; the byte cap bounds
     /// volume.
     pub(super) fn log_emit(&self, payload: &[u8], scalars: [u64; 3]) -> i64 {
@@ -490,7 +490,7 @@ impl<E: ExecutionControl> PlatformAbstractionLayer<E> {
 }
 
 #[cfg(feature = "rust-guests")]
-impl<E: ExecutionControl> PlatformAbstractionLayer<E> {
+impl<E: ExecutionControl> ServingPlatform<E> {
     fn trace_span_begin(&self, payload: &[u8]) -> i64 {
         let dispatch = self.execution.current();
         if let Some(id) = self.execution.platform().spans.lock().begin(

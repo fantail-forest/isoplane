@@ -12,8 +12,8 @@ use crate::wasm_sandbox::{
         InitializationTurn, PreparationId, PreparationOperations,
     },
     store::InstanceStore,
-    Completion, ExecutionLimit, GuestFileSystem, RemainingBudget, SliceReport, StoreBackend,
-    TemplateImage, TrapKind, UnsharedStore, WasmSandbox,
+    Completion, ExecutionLimit, GuestFileSystem, GuestTrap, RemainingBudget, SliceReport,
+    StoreBackend, TemplateImage, UnsharedStore, WasmSandbox,
 };
 use bindings::Bindings;
 use isoplane_providers::application_secret_source::GuestSettings;
@@ -310,7 +310,7 @@ impl Initializing {
         if report
             .trap
             .as_ref()
-            .is_some_and(|trap| trap.kind == TrapKind::StorageFault)
+            .is_some_and(|trap| trap.kind == GuestTrap::StorageFault)
         {
             return CaptureError::StorageFault;
         }

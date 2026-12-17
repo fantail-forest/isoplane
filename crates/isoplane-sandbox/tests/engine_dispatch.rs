@@ -183,6 +183,10 @@ fn an_out_of_bounds_import_buffer_traps_rather_than_reading_host_memory() {
     let mut i = activate(&e, &t);
     let out = i.dispatch(&http_dispatch(1), RemainingBudget::default());
     let trap = out.trap.expect("a buffer outside linear memory must trap");
+    assert_eq!(
+        trap.kind,
+        isoplane_sandbox::wasm_sandbox::GuestTrap::InvalidMemory
+    );
     assert!(
         trap.message.contains("outside"),
         "the trap must say the buffer was outside linear memory: {trap:?}"
@@ -294,4 +298,78 @@ fn response_writes_can_use_an_instance_budget_larger_than_the_general_import_lim
     let result = instance.dispatch(&http_dispatch(1), RemainingBudget::default());
     assert_eq!(result.completion, Completion::Done, "{:?}", result.trap);
     assert_eq!(rec.responses.lock()[0].body.len(), len);
+}
+
+#[test]
+fn an_invalid_fill_range_fails_before_drawing_entropy() {
+    let engine = test_engine();
+    let wasm = guest(
+        4,
+        &import("entropy_fill", "(param i32 i32)", ""),
+        "",
+        "(call $entropy_fill (i32.const 262140) (i32.const 8)) (i64.const 0)",
+        DONE,
+    );
+    let image = engine.load_template(&wasm).unwrap();
+    let recorder = Recorder::default();
+    let mut live = engine
+        .open_fixture(&image, Box::new(TestBindings::new(recorder.clone())))
+        .unwrap();
+    let result = live.dispatch(&http_dispatch(1), RemainingBudget::default());
+    assert_eq!(result.completion, Completion::Trapped);
+    assert!(
+        recorder.calls.lock().is_empty(),
+        "a refused output cannot consume a service or mutate its state"
+    );
+}
+
+#[test]
+fn an_unknown_poll_tag_preserves_its_trap_payload_at_guest_return() {
+    use isoplane_contracts::guest::status::{PollStatus, TrapCode};
+    let engine = test_engine();
+    for (code, expected) in [
+        (1, TrapCode::Panic),
+        (2, TrapCode::OutOfMemory),
+        (4, TrapCode::Protocol),
+        (99, TrapCode::Unknown),
+    ] {
+        let word = ((code as u64) << 32) | 97;
+        let image = engine
+            .load_template(&guest(1, "", "", &format!("i64.const {word}"), DONE))
+            .unwrap();
+        let mut live = activate(&engine, &image);
+        let report = live.dispatch(&http_dispatch(1), RemainingBudget::default());
+        assert_eq!(report.status, PollStatus::Trapped { code: expected });
+        assert_eq!(report.completion, Completion::Trapped);
+        assert!(!live.is_capture_eligible());
+    }
+}
+
+#[test]
+fn a_refused_allocation_and_an_invalid_range_have_distinct_causes() {
+    use isoplane_sandbox::wasm_sandbox::GuestTrap;
+    let engine = test_engine();
+    for (pointer, kind) in [
+        (0, GuestTrap::OutOfMemory),
+        (65535, GuestTrap::InvalidMemory),
+        (-1, GuestTrap::InvalidMemory),
+    ] {
+        let wasm = wat::parse_str(format!(
+            r#"(module
+            (memory (export "memory") 1 1)
+            (func (export "isoplane_alloc") (param i32 i32) (result i32) i32.const {pointer})
+            (func (export "isoplane_handle") (param i32 i32) (result i64) unreachable)
+            (func (export "isoplane_wake") (param i64 i32 i32) (result i64) unreachable))"#
+        ))
+        .unwrap();
+        let image = engine.load_template(&wasm).unwrap();
+        let mut live = activate(&engine, &image);
+        let report = live.dispatch(&http_dispatch(1), RemainingBudget::default());
+        assert_eq!(
+            report.trap.unwrap().kind,
+            kind,
+            "allocator returned {pointer}"
+        );
+        assert!(!live.is_capture_eligible());
+    }
 }

@@ -1,30 +1,135 @@
-pub(crate) mod canonical;
+//! Store-local authority for every guest import, including direct WASI calls.
+mod canonical;
+mod invoke;
+pub(super) use invoke::{HostCall, HostResult};
 
-use isoplane_contracts::guest::imports::Ty;
-use isoplane_contracts::guest::native_io::canonical::MAX_ARGUMENTS;
-use isoplane_contracts::guest::pal::{PalDef, PAL_IMPORTS};
+use crate::wasm_sandbox::{
+    api::{BindingError, GuestImport, InitializationBindings, PlatformServices},
+    filesystem::tree::GuestFileSystem,
+};
+use isoplane_contracts::{guest::imports::RUNTIME_INIT_CAPABILITIES, lifecycle::CapabilityCount};
+use std::collections::BTreeMap;
 
-use crate::wasm_sandbox::store::context::StoreState;
+/// Dropping this object leaves no capabilities on a retained mapping.
+pub(super) struct PlatformAbstractionLayer {
+    services: Services,
+    files: GuestFileSystem,
+    scratch: Vec<u8>,
+    counts: BTreeMap<&'static str, u32>,
+    violation: Option<&'static str>,
+}
 
-impl StoreState {
-    /// Refuses, before its side effect, a native I/O call that initialization
-    /// may not make, and counts the ones it may.
-    fn check_native_capability(&mut self, import: &'static str) -> wasmtime::Result<()> {
-        if self.is_init_sandbox() && !self.init_runtime_capability(import) {
-            self.violation = Some(import);
-            return Err(crate::wasm_sandbox::store::context::CapabilityViolation {
-                import,
-                init_sandbox: true,
-            }
-            .into());
+enum Services {
+    Runtime(Box<dyn PlatformServices>),
+    Initialization(Box<dyn InitializationBindings>),
+}
+
+impl PlatformAbstractionLayer {
+    pub fn runtime(services: Box<dyn PlatformServices>, files: GuestFileSystem) -> Self {
+        Self::new(Services::Runtime(services), files)
+    }
+
+    pub fn initializing(services: Box<dyn InitializationBindings>, files: GuestFileSystem) -> Self {
+        Self::new(Services::Initialization(services), files)
+    }
+
+    fn new(services: Services, files: GuestFileSystem) -> Self {
+        Self {
+            services,
+            files,
+            scratch: Vec::new(),
+            counts: BTreeMap::new(),
+            violation: None,
         }
-        if self.is_init_sandbox() {
-            *self.init_pal_calls.entry(import).or_default() += 1;
+    }
+
+    pub fn memory_limit_bytes(&self) -> Option<u64> {
+        match &self.services {
+            Services::Runtime(runtime) => runtime.memory_limit_bytes(),
+            Services::Initialization(initializer) => initializer.memory_limit_bytes(),
         }
+    }
+
+    pub fn initialization_calls(&self) -> Vec<CapabilityCount> {
+        self.counts
+            .iter()
+            .map(|(import, calls)| CapabilityCount {
+                import: import.to_string(),
+                calls: *calls,
+            })
+            .collect()
+    }
+
+    pub fn violation(&self) -> Option<&'static str> {
+        self.violation
+    }
+
+    /// Check the phase before touching guest memory. Both ways to invoke a
+    /// native operation pass through here exactly once.
+    fn authorize(
+        &mut self,
+        name: &'static str,
+        init_visible: bool,
+    ) -> Result<(), crate::wasm_sandbox::abi::AbiFault> {
+        let Services::Initialization(initializer) = &self.services else {
+            return Ok(());
+        };
+        if init_visible {
+            return Ok(());
+        }
+        let permitted = match name {
+            "entropy_fill" => initializer.permits_entropy(),
+            "socket_call" | "poll_call" => initializer.permits_io(),
+            _ => RUNTIME_INIT_CAPABILITIES.contains(&name),
+        };
+        if !permitted {
+            self.violation.get_or_insert(name);
+            return Err(crate::wasm_sandbox::abi::AbiFault::Capability { import: name });
+        }
+        let count = self.counts.entry(name).or_default();
+        *count = count.saturating_add(1);
         Ok(())
     }
 
-    /// Performs nonblocking native I/O through the host bindings.
+    pub fn restore_prepared_resources(
+        &mut self,
+        resources: &isoplane_contracts::guest::native_io::PreparedResources,
+    ) -> Result<(), BindingError> {
+        match &mut self.services {
+            Services::Runtime(bindings) => bindings.restore_prepared_resources(resources),
+            Services::Initialization(_) => Ok(()),
+        }
+    }
+
+    pub fn is_init_sandbox(&self) -> bool {
+        matches!(self.services, Services::Initialization(_))
+    }
+    fn slice_clock_ms(&self) -> u64 {
+        match &self.services {
+            Services::Runtime(bindings) => bindings.slice_clock_ms(),
+            Services::Initialization(bindings) => bindings.slice_clock_ms(),
+        }
+    }
+    pub fn begin_slice(&mut self) -> u64 {
+        self.violation = None;
+        match &mut self.services {
+            Services::Runtime(bindings) => bindings.begin_slice(),
+            Services::Initialization(bindings) => bindings.begin_slice(),
+        }
+        self.slice_clock_ms()
+    }
+    pub fn end_slice(&mut self) {
+        match &mut self.services {
+            Services::Runtime(bindings) => bindings.end_slice(),
+            Services::Initialization(_) => {}
+        }
+    }
+    pub fn enter_grace(&mut self) {
+        match &mut self.services {
+            Services::Runtime(bindings) => bindings.enter_grace(),
+            Services::Initialization(_) => {}
+        }
+    }
     fn native_io(
         &mut self,
         request: isoplane_contracts::guest::native_io::Request,
@@ -32,68 +137,29 @@ impl StoreState {
         isoplane_contracts::guest::native_io::Response,
         isoplane_contracts::guest::native_io::Error,
     > {
-        self.bindings
-            .as_mut()
-            .ok_or(isoplane_contracts::guest::native_io::Error::Unsupported(
-                "native I/O without host bindings",
-            ))?
-            .native_io(request)
+        match &mut self.services {
+            Services::Runtime(bindings) => bindings.native_io(request),
+            Services::Initialization(bindings) => bindings.native_io(request),
+        }
     }
-}
-
-/// Defines every import in the table on `linker`.
-/// Every adapter entry completes synchronously before control returns to the
-/// guest. An entry that produces a result delivers it as its import's
-/// canonical signature says: as the Wasm result, or written into guest memory
-/// at the return pointer the guest passed.
-/// During grace the bindings behind [`StoreState::native_io`] decide which
-/// native I/O requests a cancelled dispatch may still make.
-pub(crate) fn install(linker: &mut wasmtime::Linker<StoreState>) -> anyhow::Result<()> {
-    for def in PAL_IMPORTS {
-        define(linker, def)?;
+    fn call_future(&mut self, call: GuestImport<'_>) -> Result<u64, BindingError> {
+        match &mut self.services {
+            Services::Runtime(bindings) => Ok(bindings.call_future(call)),
+            Services::Initialization(_) => Err(BindingError::Unsupported(call.import)),
+        }
     }
-    Ok(())
-}
-
-fn define(linker: &mut wasmtime::Linker<StoreState>, def: &'static PalDef) -> anyhow::Result<()> {
-    let signature = def.sig();
-    let value_type = |ty: &Ty| match ty {
-        Ty::I32 => wasmtime::ValType::I32,
-        Ty::I64 => wasmtime::ValType::I64,
-    };
-    let ty = wasmtime::FuncType::new(
-        linker.engine(),
-        signature.params.iter().map(value_type),
-        signature.results.iter().map(value_type),
-    );
-    linker.func_new(
-        def.module,
-        def.func,
-        ty,
-        move |mut caller, args, results| {
-            let mut scalars = [0u64; MAX_ARGUMENTS];
-            for ((slot, value), param) in scalars.iter_mut().zip(args).zip(signature.params) {
-                *slot = match param {
-                    Ty::I32 => value.i32().expect(
-                        "wasmtime type-checks each argument against `ty`, built from `param`",
-                    ) as u32 as u64,
-                    Ty::I64 => value.i64().expect(
-                        "wasmtime type-checks each argument against `ty`, built from `param`",
-                    ) as u64,
-                };
-            }
-            let value = canonical::call(&mut caller, def.operation, &scalars[..args.len()])
-                .map_err(wasmtime::Error::from_anyhow)?;
-            if let Some(result) = results.first_mut() {
-                *result = match signature.results[0] {
-                    Ty::I32 => wasmtime::Val::I32(value as i32),
-                    Ty::I64 => wasmtime::Val::I64(value as i64),
-                };
-            }
-            Ok(())
-        },
-    )?;
-    Ok(())
+    fn call_sync(&mut self, call: GuestImport<'_>) -> Result<i64, BindingError> {
+        match &mut self.services {
+            Services::Runtime(bindings) => Ok(bindings.call_sync(call)),
+            Services::Initialization(bindings) => bindings.call_sync(call),
+        }
+    }
+    fn call_fill(&mut self, call: GuestImport<'_>, out: &mut [u8]) -> Result<i64, BindingError> {
+        match &mut self.services {
+            Services::Runtime(bindings) => bindings.call_fill(call, out),
+            Services::Initialization(bindings) => bindings.call_fill(call, out),
+        }
+    }
 }
 
 /// Exact fills from a process-local, periodically reseeded generator.
@@ -105,4 +171,4 @@ pub use state::{ApplicationPolicy, DispatchScope, InstancePlatform};
 mod traces;
 
 mod serving;
-pub use serving::{PlatformAbstractionLayer, GUEST_LOG_TARGET};
+pub use serving::{ServingPlatform, GUEST_LOG_TARGET};

@@ -1359,3 +1359,35 @@ fn a_provisional_bodyless_reply_cannot_hide_a_later_guest_failure() {
     assert_eq!(owner.outcome(), Some(("guest_trap", 500)));
     engine.shutdown_blocking();
 }
+
+#[test]
+fn an_abort_returns_only_its_safe_classification_to_the_serving_path() {
+    let events = Events::new("private-abort");
+    let (engine, module) = real_completion_cell(
+        &events,
+        real_completion_wasm(
+            r#"(import "isoplane" "abort" (func $abort (param i32 i32)))"#,
+            r#"(data (i32.const 1024) "abort-private")"#,
+            "i32.const 1024 i32.const 13 call $abort unreachable",
+        ),
+        30_000,
+    );
+    let reply = engine
+        .dispatch_blocking(
+            &module,
+            RequestRoute::Handler { route: "/".into() },
+            http(55),
+            Duration::from_secs(10),
+        )
+        .expect("abort is terminal");
+    engine.shutdown_blocking();
+    assert_eq!(reply.status, 500);
+    assert_eq!(reply.trap.as_deref(), Some("guest_panic"));
+    assert_eq!(reply.body.as_ref(), b"guest_panic");
+    let records = events.completed(1);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["error_kind"], "guest_panic");
+    assert!(!serde_json::to_string(&records)
+        .unwrap()
+        .contains("abort-private"));
+}

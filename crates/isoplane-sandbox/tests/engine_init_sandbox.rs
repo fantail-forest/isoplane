@@ -4,7 +4,7 @@ mod initialization_bindings;
 
 use common::*;
 use initialization_bindings::InitializationTestBindings;
-use isoplane_sandbox::wasm_sandbox::{Completion, RemainingBudget, StoreBackend, TrapKind};
+use isoplane_sandbox::wasm_sandbox::{Completion, GuestTrap, RemainingBudget, StoreBackend};
 
 fn read_u32(m: &[u8], off: usize) -> u32 {
     u32::from_le_bytes(m[off..off + 4].try_into().expect("4 bytes"))
@@ -59,7 +59,7 @@ fn the_init_sandbox_traps_on_a_forbidden_import_and_names_it() {
         .expect("an initializer that cancels a future must trap in the init sandbox");
     assert_eq!(
         trap.kind,
-        TrapKind::CapabilityViolation,
+        GuestTrap::Capability,
         "cancelling a future at init is a capability violation: {trap:?}"
     );
     assert_eq!(
@@ -294,7 +294,11 @@ fn check_raw_native_initialization(permits_io: bool, permitted: bool) {
             )
             .expect("initialization context");
         let outcome = instance.run_initialize(budget(10_000));
+        let counted = instance.initialization_pal_calls().unwrap();
         if permitted {
+            assert_eq!(counted.len(), 1, "exactly one capability for {imports}");
+            assert_eq!(counted[0].import, capability);
+            assert_eq!(counted[0].calls, 1, "one call through {imports}");
             assert_eq!(
                 outcome.completion,
                 Completion::Done,
@@ -307,9 +311,10 @@ fn check_raw_native_initialization(permits_io: bool, permitted: bool) {
                 "authorized raw native capability must reach the host binding"
             );
         } else {
+            assert!(counted.is_empty(), "a refused call reached no capability");
             assert_eq!(
                 outcome.trap.expect("capability rejection").kind,
-                TrapKind::CapabilityViolation,
+                GuestTrap::Capability,
                 "raw native imports must obey initialization capability restrictions"
             );
             assert_eq!(
@@ -334,4 +339,54 @@ fn initialization_with_network_authority_permits_raw_native_capabilities() {
 #[test]
 fn offline_initialization_refuses_network_and_timer_capabilities() {
     check_raw_native_initialization(false, false);
+}
+
+#[test]
+fn native_effects_require_authority_and_a_complete_result_window() {
+    use isoplane_contracts::guest::native_io::canonical::{Action, DEFINITIONS};
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    let create = DEFINITIONS
+        .iter()
+        .find(|op| matches!(op.action, Action::CreateTcp))
+        .unwrap()
+        .id
+        .0;
+    let engine = test_engine();
+    let imports = import("socket_call", "(param i32 i32 i32)", "(result i64)");
+    let body = format!(
+        r#"(func (export "isoplane_initialize") (result i64)
+         (i64.store (i32.const 64) (i64.const 0))
+         (i64.store (i32.const 72) (i64.extend_i32_u (i32.sub (i32.shl (memory.size) (i32.const 16)) (i32.const 4))))
+         (drop (call $socket_call (i32.const {create}) (i32.const 64) (i32.const 2)))
+         i64.const 0)"#
+    );
+    let template = engine
+        .load_template(&guest(4, &imports, &body, DONE, DONE))
+        .unwrap();
+    for (permits_io, kind) in [
+        (false, GuestTrap::Capability),
+        (true, GuestTrap::InvalidMemory),
+    ] {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut store = engine
+            .activate_initialization(
+                &template,
+                Box::new(NativeInitialization {
+                    permits_io,
+                    calls: calls.clone(),
+                }),
+            )
+            .unwrap();
+        let report = store.run_initialize(budget(10_000));
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "a failed call cannot create a socket"
+        );
+        assert_eq!(report.trap.unwrap().kind, kind);
+        assert!(!store.is_capture_eligible());
+    }
 }

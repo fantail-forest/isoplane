@@ -6,7 +6,7 @@ use common::*;
 use dispatch::http_dispatch;
 use isoplane_contracts::guest::result::ResultRecord;
 use isoplane_sandbox::wasm_sandbox::{
-    BudgetEnd, Completion, RemainingBudget, StoreBackend, TrapKind,
+    BudgetEnd, Completion, GuestTrap, RemainingBudget, StoreBackend,
 };
 
 fn read_u64(m: &[u8], off: usize) -> u64 {
@@ -50,7 +50,7 @@ fn an_uncooperative_spinner_is_hard_killed_and_discarded() {
     let trap = out.trap.as_ref().expect("a spinner must trap");
     assert_eq!(
         trap.kind,
-        TrapKind::BudgetExceeded,
+        GuestTrap::Occupancy,
         "the trap must be classified as a budget kill: {trap:?}"
     );
     assert_eq!(
@@ -119,7 +119,7 @@ fn a_discarded_instance_refuses_the_next_call() {
     let trap = refused.trap.expect("the refusal is reported as a trap");
     assert_eq!(
         trap.kind,
-        TrapKind::Discarded,
+        GuestTrap::Discarded,
         "the refusal says the instance was discarded: {trap:?}"
     );
     assert_eq!(
@@ -130,7 +130,7 @@ fn a_discarded_instance_refuses_the_next_call() {
     let woke = i.wake(1, 1, &ResultRecord::Ok(vec![]), b);
     assert_eq!(
         woke.trap.map(|t| t.kind),
-        Some(TrapKind::Discarded),
+        Some(GuestTrap::Discarded),
         "a wake into a discarded instance is refused too"
     );
 }
@@ -190,12 +190,12 @@ fn a_guest_abort_is_a_guest_panic_not_a_sandbox_violation() {
     let trap = out.trap.expect("abort traps");
     assert_eq!(
         trap.kind,
-        TrapKind::GuestPanic,
+        GuestTrap::GuestPanic,
         "abort is the guest's own fault: {trap:?}"
     );
     assert!(
         trap.message.contains("boom!"),
-        "the abort message reaches telemetry: {}",
+        "the bounded diagnostic remains available to the sandbox: {}",
         trap.message
     );
     assert!(
@@ -219,7 +219,7 @@ fn a_bounds_violation_is_classified_as_a_sandbox_trap() {
     let out = i.dispatch(&http_dispatch(1), RemainingBudget::default());
     assert_eq!(
         out.trap.as_ref().map(|t| t.kind),
-        Some(TrapKind::Sandbox),
+        Some(GuestTrap::SandboxFault),
         "an out-of-bounds load is a sandbox trap: {:?}",
         out.trap
     );
@@ -246,7 +246,7 @@ fn a_failed_isoplane_alloc_is_out_of_memory() {
     let out = i.dispatch(&http_dispatch(1), RemainingBudget::default());
     assert_eq!(
         out.trap.as_ref().map(|t| t.kind),
-        Some(TrapKind::OutOfMemory),
+        Some(GuestTrap::OutOfMemory),
         "an allocator that returns 0 is out of memory: {:?}",
         out.trap
     );
@@ -270,7 +270,7 @@ fn the_wall_clock_backstop_trips_independently_of_occupancy_measurement() {
     let trap = out.trap.as_ref().expect("the backstop must trip");
     assert_eq!(
         trap.kind,
-        TrapKind::BudgetExceeded,
+        GuestTrap::Wall,
         "the tenant sees the same abrupt termination: {trap:?}"
     );
     assert!(
@@ -300,7 +300,7 @@ fn an_abort_keeps_only_the_bounded_diagnostic_prefix() {
     instance.memory()[8192 + cap..8192 + cap + 4].copy_from_slice(b"TAIL");
     let outcome = instance.dispatch(&http_dispatch(1), RemainingBudget::default());
     let trap = outcome.trap.expect("abort traps");
-    assert_eq!(trap.kind, TrapKind::GuestPanic);
+    assert_eq!(trap.kind, GuestTrap::GuestPanic);
     assert!(trap.message.contains(&"x".repeat(cap)));
     assert!(!trap.message.contains("TAIL"));
 }

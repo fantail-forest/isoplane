@@ -144,97 +144,6 @@ pub trait InitializationBindings: Send + 'static {
     fn call_fill(&mut self, call: GuestImport<'_>, out: &mut [u8]) -> Result<i64, BindingError>;
 }
 
-pub(crate) enum Bindings {
-    Runtime(Box<dyn PlatformServices>),
-    Initialization(Box<dyn InitializationBindings>),
-}
-
-impl Bindings {
-    pub fn permits_initialization_entropy(&self) -> bool {
-        match self {
-            Self::Runtime(_) => false,
-            Self::Initialization(bindings) => bindings.permits_entropy(),
-        }
-    }
-    pub fn permits_initialization_io(&self) -> bool {
-        match self {
-            Self::Runtime(_) => false,
-            Self::Initialization(bindings) => bindings.permits_io(),
-        }
-    }
-    pub fn restore_prepared_resources(
-        &mut self,
-        resources: &isoplane_contracts::guest::native_io::PreparedResources,
-    ) -> Result<(), BindingError> {
-        match self {
-            Self::Runtime(bindings) => bindings.restore_prepared_resources(resources),
-            Self::Initialization(_) => Ok(()),
-        }
-    }
-
-    pub fn is_init_sandbox(&self) -> bool {
-        matches!(self, Self::Initialization(_))
-    }
-    pub fn slice_clock_ms(&self) -> u64 {
-        match self {
-            Self::Runtime(bindings) => bindings.slice_clock_ms(),
-            Self::Initialization(bindings) => bindings.slice_clock_ms(),
-        }
-    }
-    pub fn begin_slice(&mut self) {
-        match self {
-            Self::Runtime(bindings) => bindings.begin_slice(),
-            Self::Initialization(bindings) => bindings.begin_slice(),
-        }
-    }
-    pub fn end_slice(&mut self) {
-        match self {
-            Self::Runtime(bindings) => bindings.end_slice(),
-            Self::Initialization(_) => {}
-        }
-    }
-    pub fn enter_grace(&mut self) {
-        match self {
-            Self::Runtime(bindings) => bindings.enter_grace(),
-            Self::Initialization(_) => {}
-        }
-    }
-    pub fn native_io(
-        &mut self,
-        request: isoplane_contracts::guest::native_io::Request,
-    ) -> Result<
-        isoplane_contracts::guest::native_io::Response,
-        isoplane_contracts::guest::native_io::Error,
-    > {
-        match self {
-            Self::Runtime(bindings) => bindings.native_io(request),
-            Self::Initialization(bindings) => bindings.native_io(request),
-        }
-    }
-    pub fn call_future(&mut self, call: GuestImport<'_>) -> Result<u64, BindingError> {
-        match self {
-            Self::Runtime(bindings) => Ok(bindings.call_future(call)),
-            Self::Initialization(_) => Err(BindingError::Unsupported(call.import)),
-        }
-    }
-    pub fn call_sync(&mut self, call: GuestImport<'_>) -> Result<i64, BindingError> {
-        match self {
-            Self::Runtime(bindings) => Ok(bindings.call_sync(call)),
-            Self::Initialization(bindings) => bindings.call_sync(call),
-        }
-    }
-    pub fn call_fill(
-        &mut self,
-        call: GuestImport<'_>,
-        out: &mut [u8],
-    ) -> Result<i64, BindingError> {
-        match self {
-            Self::Runtime(bindings) => bindings.call_fill(call, out),
-            Self::Initialization(bindings) => bindings.call_fill(call, out),
-        }
-    }
-}
-
 /// Propagate execution accounting across spawned platform work.
 pub mod task;
 
@@ -272,10 +181,11 @@ mod debug;
 pub use debug::{DebugCapability, DebugFault, DebugModule, DebugStop, DEBUG_BUDGET_MS};
 
 mod activation;
+pub use super::abi::{GuestFailure, GuestTrap};
 mod slice;
 pub use super::entry::SlicePermit;
 pub use activation::{ActivationError, ExecutableLease, StoreRequest};
 pub use slice::{
     BudgetEnd, Completion, EntryError, ExecutionLimit, Metering, RemainingBudget, SliceEntry,
-    SliceReport, TrapInfo, TrapKind,
+    SliceReport,
 };

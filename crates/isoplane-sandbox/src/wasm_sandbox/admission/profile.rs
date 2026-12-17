@@ -82,7 +82,7 @@ pub(crate) fn build_engine(cfg: &SandboxProfile) -> Result<Engine> {
         c.cranelift_flag_set("enable_table_access_spectre_mitigation", "true");
     }
 
-    // Trap messages feed `TrapKind` classification and tenant-facing
+    // Trap messages feed `GuestTrap` classification and tenant-facing
     // telemetry.
     c.wasm_backtrace_max_frames(std::num::NonZeroUsize::new(32));
     c.native_unwind_info(true);

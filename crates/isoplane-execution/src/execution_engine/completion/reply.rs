@@ -10,9 +10,8 @@ pub(crate) fn deliver(
             // Only a completed guest dispatch owns its response body. A guest may
             // intentionally return any HTTP status, including a 5xx.
             if result.completion != isoplane_sandbox::wasm_sandbox::Completion::Done {
-                tracing::warn!(dispatch_id,
-                            status = result.status, reason = ?result.trap,
-                            "HTTP dispatch did not complete");
+                // The invocation owner publishes the classified failure.
+                // Transport diagnostics cannot include guest abort text.
                 result.body = bytes::Bytes::new();
                 result
                     .headers

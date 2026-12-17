@@ -2,6 +2,7 @@
 use std::sync::Arc;
 use wasmtime::Linker;
 
+mod abi;
 pub mod admission;
 pub mod api;
 pub mod entry;
@@ -17,8 +18,8 @@ pub mod store;
 pub mod streams;
 
 pub use api::{
-    BudgetEnd, Completion, EntryError, ExecutionLimit, Metering, RemainingBudget, SliceEntry,
-    SlicePermit, SliceReport, TrapInfo, TrapKind,
+    BudgetEnd, Completion, EntryError, ExecutionLimit, GuestFailure, GuestTrap, Metering,
+    RemainingBudget, SliceEntry, SlicePermit, SliceReport,
 };
 pub use api::{GuestImport, PlatformServices};
 pub use entry::clock::try_occupancy_nanos;
@@ -134,7 +135,7 @@ impl WasmSandbox {
         image::fault::install()?;
         let wasmtime = admission::profile::build_engine(&cfg)?;
         admission::profile::assert_feature_set(&wasmtime)?;
-        let linker = guest::imports::build_linker(&wasmtime).map_err(anyhow::Error::from)?;
+        let linker = guest::GuestInterface::link(&wasmtime).map_err(anyhow::Error::from)?;
         let watchdog = entry::watchdog::Watchdog::start(wasmtime.clone())?;
         let fingerprint = admission::profile::engine_fingerprint(&wasmtime, &cfg);
         Ok(Self {

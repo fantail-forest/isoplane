@@ -273,7 +273,7 @@ impl InvocationOwner {
         };
         self.accounting.charge(&mut state.record, outcome);
         if outcome.trap.as_ref().is_some_and(|trap| {
-            trap.kind == isoplane_sandbox::wasm_sandbox::TrapKind::OccupancyClockUnavailable
+            trap.kind == isoplane_sandbox::wasm_sandbox::GuestTrap::ClockFailure
         }) {
             state.outcome = Some((TerminalReason::OccupancyClockUnavailable, 500));
         }

@@ -49,17 +49,12 @@ use isoplane_contracts::lifecycle::CapabilityCount;
 impl UnsharedStore {
     /// Runtime capabilities answered during initialization, counted at the engine boundary.
     pub fn initialization_pal_calls(&self) -> Result<Vec<CapabilityCount>> {
-        Ok(self
-            .live
+        self.live
             .store
             .data()
-            .init_pal_calls
-            .iter()
-            .map(|(import, calls)| CapabilityCount {
-                import: import.to_string(),
-                calls: *calls,
-            })
-            .collect())
+            .platform()
+            .map(|platform| platform.initialization_calls())
+            .ok_or_else(|| anyhow::anyhow!("unbound store"))
     }
 
     /// The import that tripped capability policy on the last call, if any.
@@ -139,7 +134,7 @@ pub trait StoreBackend {
         match crate::wasm_sandbox::entry::clock::occupancy_nanos() {
             Ok(started_ns) => self.enter(entry, budget, started_ns),
             Err(error) => SliceExecutor::refuse(
-                crate::wasm_sandbox::TrapKind::OccupancyClockUnavailable,
+                crate::wasm_sandbox::GuestTrap::ClockFailure,
                 error.to_string(),
             ),
         }

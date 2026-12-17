@@ -4,7 +4,7 @@ use isoplane_contracts::guest::filesystem::{Definition, Operation, IMPORTS, MAX_
 use isoplane_contracts::guest::imports::MAX_OUT_BUFFER_BYTES;
 
 use self::tree::{GuestFile, GuestFileSystem, LookupError, Node, NodeKind};
-use crate::wasm_sandbox::store::context::StoreState;
+use crate::wasm_sandbox::abi::Memory;
 
 const DESCRIPTOR: u32 = 0x77534601;
 const DIRECTORY_STREAM: u32 = 0x77534602;
@@ -28,22 +28,9 @@ const DESCRIPTOR_FLAG_WRITE: u32 = 2;
 const DESCRIPTOR_FLAG_MUTATE_DIRECTORY: u32 = 32;
 const NANOS_PER_SECOND: u64 = 1_000_000_000;
 
-/// Guest memory access for both the execution engine and the initializer.
-/// Allocation and deallocation invoke the guest's allocator, never a host resource table.
-pub trait Memory {
-    /// Copy bytes from guest memory, rejecting out-of-bounds addresses.
-    fn read(&mut self, pointer: u32, bytes: &mut [u8]) -> Result<()>;
-    /// Copy bytes into guest memory, rejecting out-of-bounds addresses.
-    fn write(&mut self, pointer: u32, bytes: &[u8]) -> Result<()>;
-    /// Allocate guest memory aligned to at least four bytes.
-    fn allocate(&mut self, size_bytes: u32) -> Result<u32>;
-    /// Release an allocation of `size_bytes` through the guest allocator.
-    fn free(&mut self, pointer: u32, size_bytes: u32) -> Result<()>;
-}
-
 /// Execute an SDK wrapper's operation and canonical scalar arguments.
 /// Unknown operations, malformed packets and invalid memory trap.
-pub fn packet(
+pub(super) fn packet(
     files: &GuestFileSystem,
     memory: &mut impl Memory,
     operation: u32,
@@ -424,70 +411,6 @@ fn call(
         }
     }
     memory.write(retptr, &result[..size])
-}
-
-/// Memory adapter for the execution engine's Wasmtime caller.
-pub(crate) struct CallerMemory<'a, 'b>(pub &'a mut wasmtime::Caller<'b, StoreState>);
-
-impl CallerMemory<'_, '_> {
-    fn memory(&mut self) -> Result<wasmtime::Memory> {
-        self.0
-            .get_export("memory")
-            .and_then(wasmtime::Extern::into_memory)
-            .ok_or_else(|| anyhow::anyhow!("filesystem guest has no exported memory"))
-    }
-}
-
-impl Memory for CallerMemory<'_, '_> {
-    fn read(&mut self, pointer: u32, bytes: &mut [u8]) -> Result<()> {
-        self.memory()?.read(&*self.0, pointer as usize, bytes)?;
-        Ok(())
-    }
-    fn write(&mut self, pointer: u32, bytes: &[u8]) -> Result<()> {
-        self.memory()?
-            .write(&mut *self.0, pointer as usize, bytes)?;
-        Ok(())
-    }
-    fn allocate(&mut self, size_bytes: u32) -> Result<u32> {
-        if let Some(function) = self
-            .0
-            .get_export(isoplane_contracts::guest::exports::FS_ALLOC)
-            .and_then(wasmtime::Extern::into_func)
-        {
-            return Ok(function
-                .typed::<i32, i32>(&*self.0)?
-                .call(&mut *self.0, size_bytes as i32)? as u32);
-        }
-        let function = self
-            .0
-            .get_export("cabi_realloc")
-            .and_then(wasmtime::Extern::into_func)
-            .ok_or_else(|| anyhow::anyhow!("filesystem guest has no allocator export"))?;
-        Ok(function
-            .typed::<(i32, i32, i32, i32), i32>(&*self.0)?
-            .call(&mut *self.0, (0, 0, 4, size_bytes as i32))? as u32)
-    }
-    fn free(&mut self, pointer: u32, size_bytes: u32) -> Result<()> {
-        if let Some(function) = self
-            .0
-            .get_export(isoplane_contracts::guest::exports::FS_FREE)
-            .and_then(wasmtime::Extern::into_func)
-        {
-            function
-                .typed::<i32, ()>(&*self.0)?
-                .call(&mut *self.0, pointer as i32)?;
-            return Ok(());
-        }
-        let function = self
-            .0
-            .get_export("cabi_realloc")
-            .and_then(wasmtime::Extern::into_func)
-            .ok_or_else(|| anyhow::anyhow!("filesystem guest has no allocator export"))?;
-        function
-            .typed::<(i32, i32, i32, i32), i32>(&*self.0)?
-            .call(&mut *self.0, (pointer as i32, size_bytes as i32, 4, 0))?;
-        Ok(())
-    }
 }
 
 #[cfg(test)]

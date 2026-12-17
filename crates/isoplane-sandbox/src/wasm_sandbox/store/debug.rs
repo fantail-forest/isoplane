@@ -367,8 +367,8 @@ fn unsupported(message: &'static str) -> SliceReport {
         occupancy_measurement: Metering::NotExecuted,
         execution_limit: None,
         wall_ns: 0,
-        trap: Some(crate::wasm_sandbox::TrapInfo {
-            kind: crate::wasm_sandbox::TrapKind::CapabilityViolation,
+        trap: Some(crate::wasm_sandbox::GuestFailure {
+            kind: crate::wasm_sandbox::GuestTrap::Capability,
             message: message.into(),
         }),
         grace_end: None,

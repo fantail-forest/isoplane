@@ -316,7 +316,7 @@ mod tests {
         );
         assert_eq!(
             trap.kind,
-            crate::wasm_sandbox::TrapKind::OccupancyClockUnavailable,
+            crate::wasm_sandbox::GuestTrap::ClockFailure,
             "a missing clock must preserve its typed host-fault reason"
         );
         assert!(

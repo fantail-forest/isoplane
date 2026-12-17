@@ -1,3 +1,4 @@
+use super::GuestFailure;
 use isoplane_contracts::guest::status::PollStatus;
 
 use isoplane_contracts::guest::{invocation::DispatchRecord, result::ResultRecord};
@@ -172,56 +173,12 @@ pub struct SliceReport {
     pub execution_limit: Option<ExecutionLimit>,
     /// Elapsed time for diagnostics, separate from occupied-worker time.
     pub wall_ns: u64,
-    pub trap: Option<TrapInfo>,
+    pub trap: Option<GuestFailure>,
     /// `Some` when this slice ended a dispatch that entered grace.
     pub grace_end: Option<BudgetEnd>,
     /// Worker occupancy burned past B, broken out so the meter can report it apart
     /// from the budget.
     pub overage_ns: u64,
-}
-
-#[derive(Debug, Clone)]
-pub struct TrapInfo {
-    pub kind: TrapKind,
-    pub message: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TrapKind {
-    /// The kill at B+G. An exit inside grace is a return, not a trap.
-    BudgetExceeded,
-    /// Guest called `abort` or panicked.
-    GuestPanic,
-    /// Bounds check, bad indirect call, unreachable.
-    Sandbox,
-    /// Linear memory could not grow within the configured memory ceiling.
-    OutOfMemory,
-    /// An undeclared import, or a forbidden one inside the init sandbox.
-    CapabilityViolation,
-    /// A call into an instance a previous kill or trap discarded.
-    Discarded,
-    /// A host occupancy clock read failed, so execution could not enforce its budget.
-    OccupancyClockUnavailable,
-    /// Storage beneath the instance's mapped template failed a read: the
-    /// platform's fault, not the guest's.
-    StorageFault,
-    Other,
-}
-
-impl TrapKind {
-    pub fn tenant_code(self) -> &'static str {
-        match self {
-            TrapKind::BudgetExceeded => "budget_exceeded",
-            TrapKind::GuestPanic => "guest_panic",
-            TrapKind::Sandbox => "sandbox_violation",
-            TrapKind::OutOfMemory => "out_of_memory",
-            TrapKind::CapabilityViolation => "capability_violation",
-            TrapKind::Discarded => "discarded",
-            TrapKind::OccupancyClockUnavailable => "occupancy_clock_unavailable",
-            TrapKind::StorageFault => "storage_fault",
-            TrapKind::Other => "trap",
-        }
-    }
 }
 
 #[cfg(test)]

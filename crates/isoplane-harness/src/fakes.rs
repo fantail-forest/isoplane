@@ -15,7 +15,7 @@ use isoplane_sandbox::wasm_sandbox::{
     CapturedState, Completion, GuestImport, PlatformServices, RemainingBudget, SliceReport,
     StoreBackend,
 };
-use {isoplane_sandbox::wasm_sandbox::TrapInfo, isoplane_sandbox::wasm_sandbox::TrapKind};
+use {isoplane_sandbox::wasm_sandbox::GuestFailure, isoplane_sandbox::wasm_sandbox::GuestTrap};
 
 use isoplane_contracts::identity::Revision;
 use isoplane_execution::execution_engine::testing::OccupancyInterval;
@@ -404,8 +404,8 @@ impl FakeInstance {
                     occupancy_measurement: isoplane_sandbox::wasm_sandbox::Metering::Complete,
                     execution_limit: None,
                     wall_ns: wall.elapsed().as_nanos() as u64,
-                    trap: Some(TrapInfo {
-                        kind: TrapKind::BudgetExceeded,
+                    trap: Some(GuestFailure {
+                        kind: GuestTrap::Occupancy,
                         message: "occupancy budget exceeded at the B+G hard deadline; terminated \
                                   without unwinding"
                             .into(),
@@ -432,8 +432,8 @@ impl FakeInstance {
             ),
             wall_ns: wall.elapsed().as_nanos() as u64,
             trap: match status {
-                PollStatus::Trapped { .. } => Some(TrapInfo {
-                    kind: TrapKind::GuestPanic,
+                PollStatus::Trapped { .. } => Some(GuestFailure {
+                    kind: GuestTrap::GuestPanic,
                     message: "fake guest trapped".into(),
                 }),
                 _ => None,
