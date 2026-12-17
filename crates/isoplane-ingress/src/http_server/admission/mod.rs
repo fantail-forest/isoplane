@@ -6,7 +6,7 @@ mod tests;
 
 use crate::metrics::IngressMetrics;
 use isoplane_contracts::{
-    dispatch::{Cancellation, MatchDeadline},
+    dispatch::{Cancellation, MatchDeadline, WorkPermit},
     identity::InvocationTarget,
 };
 use parking_lot::Mutex;
@@ -53,8 +53,8 @@ pub(super) struct HttpPermits {
 }
 
 impl HttpPermits {
-    pub(super) fn split(self) -> (Box<dyn Send + Sync>, OwnedSemaphorePermit) {
-        (Box::new(self.work), self.delivery)
+    pub(super) fn split(self) -> (WorkPermit, OwnedSemaphorePermit) {
+        (self.work, self.delivery)
     }
 }
 
@@ -86,7 +86,7 @@ impl Interest {
     }
 }
 
-type Grant = Result<WorkPermit, HttpAdmissionError>;
+type Grant = Result<WorkCharge, HttpAdmissionError>;
 
 struct WorkCapacity {
     backlog: Mutex<Backlog>,
@@ -95,12 +95,12 @@ struct WorkCapacity {
 
 /// The channel carries the place itself. A receiver dropped after grant
 /// returns it exactly like a dispatcher that refused the invocation.
-struct WorkPermit {
+struct WorkCharge {
     capacity: Arc<WorkCapacity>,
     app: Option<Application>,
 }
 
-impl Drop for WorkPermit {
+impl Drop for WorkCharge {
     fn drop(&mut self) {
         if let Some(app) = self.app.take() {
             self.capacity.release(app);
@@ -135,8 +135,8 @@ impl Drop for Pending {
 }
 
 impl WorkCapacity {
-    fn permit(self: &Arc<Self>, app: Application) -> WorkPermit {
-        WorkPermit {
+    fn permit(self: &Arc<Self>, app: Application) -> WorkCharge {
+        WorkCharge {
             capacity: self.clone(),
             app: Some(app),
         }
@@ -253,6 +253,9 @@ impl RequestAdmission {
                 .unwrap_or(HttpAdmissionError::Overloaded)
         })?;
         interest.check(&self.work.stop)?;
-        Ok(HttpPermits { work, delivery })
+        Ok(HttpPermits {
+            work: WorkPermit::hold(target, Box::new(work)),
+            delivery,
+        })
     }
 }

@@ -7,6 +7,59 @@ use std::sync::{
 use tokio::runtime::Handle;
 use tokio_util::task::TaskTracker;
 
+/// Owns the reactor and joins tracked work. Component scopes can launch
+/// and track tasks without acquiring shutdown authority.
+pub(in crate::execution_engine) struct Reactor {
+    runtime: Option<tokio::runtime::Runtime>,
+    handle: Handle,
+    cleanup: TaskTracker,
+}
+
+impl Reactor {
+    pub(in crate::execution_engine) fn start(threads: usize, name: &str) -> std::io::Result<Self> {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(threads)
+            .thread_name(format!("{name}-reactor"))
+            .enable_all()
+            .build()?;
+        Ok(Self {
+            handle: runtime.handle().clone(),
+            runtime: Some(runtime),
+            cleanup: TaskTracker::new(),
+        })
+    }
+
+    pub(in crate::execution_engine) fn handle(&self) -> &Handle {
+        &self.handle
+    }
+
+    pub(in crate::execution_engine) fn scope(
+        &self,
+        stopping: Cancellation,
+        stopped: Arc<AtomicBool>,
+    ) -> TaskScope {
+        TaskScope::new(stopping, stopped, self.cleanup.clone(), self.handle.clone())
+    }
+
+    pub(in crate::execution_engine) async fn join(&self) {
+        self.cleanup.close();
+        self.wait().await;
+    }
+
+    pub(in crate::execution_engine) async fn wait(&self) {
+        self.cleanup.wait().await;
+    }
+}
+
+impl Drop for Reactor {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.runtime.take() {
+            // The last engine reference can be released by a reactor task.
+            runtime.shutdown_background();
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(in crate::execution_engine) struct TaskScope {
     stopping: Cancellation,

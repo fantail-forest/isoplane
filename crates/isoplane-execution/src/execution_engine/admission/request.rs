@@ -129,10 +129,7 @@ pub(super) fn dispatch_job(
     completion: Arc<InvocationOwner>,
 ) -> Box<UnstartedInvocation> {
     let (stream, upload) = match resources {
-        Some(http) => {
-            completion.hold_dispatch_permit(http.dispatch_permit);
-            (Some(http.response), http.upload)
-        }
+        Some(http) => (Some(http.response), http.upload),
         None => (None, None),
     };
     Box::new(UnstartedInvocation {
@@ -175,7 +172,6 @@ impl ExecutionEngine {
             rec,
             timeout,
             stream.map(|response| HttpExchange {
-                dispatch_permit: Box::new(()),
                 response,
                 upload: None,
             }),

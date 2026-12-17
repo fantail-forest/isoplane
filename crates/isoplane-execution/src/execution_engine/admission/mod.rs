@@ -1,9 +1,10 @@
 pub(super) mod request;
 
+use super::completion::Receipt;
 use super::*;
 use crate::execution_engine::admission::request::{dispatch_job, Responder};
 use isoplane_contracts::dispatch::{Accepted, Cancellation, Invocation, MatchDeadline, Refusal};
-use isoplane_contracts::identity::{InvocationId, LocalTarget};
+use isoplane_contracts::identity::LocalTarget;
 #[cfg(test)]
 use isoplane_contracts::{dispatch::InvocationDispatcher, identity::InvocationTarget};
 use tokio::sync::oneshot;
@@ -16,6 +17,7 @@ pub(super) struct InvocationAdmission {
     scheduler: Arc<SliceScheduler>,
     breaker: Arc<RouteBreaker>,
     metrics: Arc<ExecutionMetrics>,
+    reports: accounting::ExecutionReports,
     tasks: state::tasks::TaskScope,
     clock: Arc<RwLock<accounting::CompletionClock>>,
     wall_cap: u32,
@@ -31,11 +33,13 @@ impl InvocationAdmission {
         metrics: Arc<ExecutionMetrics>,
         tasks: state::tasks::TaskScope,
         clock: Arc<RwLock<accounting::CompletionClock>>,
+        reports: accounting::ExecutionReports,
     ) -> Self {
         Self {
             lifecycle,
             scheduler,
             metrics,
+            reports,
             tasks,
             clock,
             breaker: RouteBreaker::new(cfg.breaker),
@@ -54,7 +58,7 @@ impl InvocationAdmission {
         &self,
         entry: Arc<Registration>,
         record: &DispatchRecord,
-        invocation: InvocationId,
+        receipt: Receipt,
     ) -> anyhow::Result<Arc<InvocationOwner>> {
         let module = entry.revision();
         anyhow::ensure!(
@@ -73,12 +77,34 @@ impl InvocationAdmission {
                 slice_wall_ms_cap: self.wall_cap,
                 spent_ns: 0,
             },
-            Some(invocation),
+            Some(receipt),
             self.clock.read().clone(),
         )
     }
 
     pub(super) async fn admit(
+        &self,
+        target: LocalTarget,
+        work: Invocation,
+        deadline: MatchDeadline,
+        cancel: Cancellation,
+    ) -> Result<Accepted, Refusal> {
+        let revision = Revision::new(target.app(), target.version());
+        let registration = target.registration();
+        let invocation = work.id;
+        let accepted = self.submit(target, work, deadline, cancel);
+        self.reports.publish(
+            registration,
+            revision,
+            isoplane_contracts::observation::ExecutionPhase::Admission {
+                invocation,
+                decision: accepted.as_ref().map(|_| ()).map_err(|reason| *reason),
+            },
+        );
+        accepted
+    }
+
+    fn submit(
         &self,
         target: LocalTarget,
         work: Invocation,
@@ -104,12 +130,12 @@ impl InvocationAdmission {
         let record = self
             .http_for(&entry, head.into())
             .ok_or(Refusal::Unavailable)?;
-        let completion = self
-            .completion_for(entry, &record, work.id)
-            .map_err(|_| Refusal::Unavailable)?;
         let (terminal, result) = oneshot::channel();
         let id = work.id;
-        completion.observe(id, cancel.clone(), deadline, terminal, target);
+        let receipt = Receipt::new(id, target, work.permit, deadline, cancel.clone(), terminal);
+        let completion = self
+            .completion_for(entry, &record, receipt)
+            .map_err(|_| Refusal::Unavailable)?;
         let dispatch_id = record.dispatch_id;
         let transport =
             isoplane_sandbox::wasm_sandbox::streams::ReplyStream::new(self.response_bytes);
@@ -122,7 +148,6 @@ impl InvocationAdmission {
         let job = dispatch_job(
             record,
             Some(HttpExchange {
-                dispatch_permit: work.permit,
                 response: transport.clone(),
                 upload: Some(upload),
             }),
@@ -161,20 +186,27 @@ impl InvocationAdmission {
         match self.breaker.check(key) {
             Ok(ticket) => job.completion.protect(ticket),
             Err(reason) => {
-                let rejection = super::completion::AdmissionRejection::Breaker(reason);
-                let code = rejection.code();
-                job.completion.reject(rejection);
                 self.metrics
                     .breaker_rejections
                     .fetch_add(1, Ordering::Relaxed);
-                answer(
-                    &job.responder,
-                    InvocationReply::breaker_rejected(job.rec.dispatch_id, code),
+                InvocationCompletion::reject_submission(
+                    *job,
+                    super::completion::AdmissionRejection::Breaker(reason),
                 );
                 return Err(reason);
             }
         }
-        self.scheduler.enqueue(job)
+        // Validate the granted permit after the route check. The queue
+        // rechecks the right and cancellation at its commit point.
+        if let Some(reason) = job.completion.pre_entry_refusal() {
+            InvocationCompletion::reject_submission(
+                *job,
+                super::completion::AdmissionRejection::Queue(reason),
+            );
+            return Err(reason);
+        }
+        self.scheduler
+            .enqueue(scheduling::ScheduledInvocation::waiting(job))
     }
 }
 

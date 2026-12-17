@@ -95,7 +95,7 @@ impl SliceScheduler {
 
     /// The submission is consumed on either decision. A successful slot
     /// loan makes only the displaced invocation eligible for settlement.
-    pub(super) fn enqueue(&self, job: Box<UnstartedInvocation>) -> Result<(), Refusal> {
+    pub(super) fn enqueue(&self, job: ScheduledInvocation) -> Result<(), Refusal> {
         match self.ready.push_dispatch(job) {
             Ok(victim) => {
                 if let Some(job) = victim {
@@ -104,13 +104,13 @@ impl SliceScheduler {
                 Ok(())
             }
             Err((reason, job)) => {
-                job.completion
-                    .reject(super::completion::AdmissionRejection::QueueUnavailable);
                 #[cfg(any(test, feature = "test-util"))]
-                self.ready.metrics.shed.fetch_add(1, Ordering::Relaxed);
-                job.completion.answer(
-                    &job.responder,
-                    super::InvocationReply::shed(job.rec.dispatch_id),
+                if reason == Refusal::Overloaded {
+                    self.ready.metrics.shed.fetch_add(1, Ordering::Relaxed);
+                }
+                InvocationCompletion::reject_submission(
+                    *job,
+                    super::completion::AdmissionRejection::Queue(reason),
                 );
                 Err(reason)
             }
@@ -120,7 +120,7 @@ impl SliceScheduler {
     /// A reserved start has already passed admission. It has no second
     /// breaker check, charge or refusal channel.
     pub(super) fn return_unstarted(&self, job: Box<UnstartedInvocation>) {
-        match self.ready.push_dispatch(job) {
+        match self.ready.push_dispatch(ScheduledInvocation::waiting(job)) {
             Ok(None) => (),
             Ok(Some(job)) | Err((Refusal::Overloaded, job)) => self.shed(*job),
             Err((cause, job)) => InvocationCompletion::finish_unstarted(*job, cause.into()),
@@ -211,7 +211,7 @@ impl RunnableSet {
         queue
     }
 
-    fn lend_queue_slot(&mut self, newcomer: &str) -> Option<Box<UnstartedInvocation>> {
+    fn lend_queue_slot(&mut self, newcomer: &str) -> Option<ScheduledInvocation> {
         let (held, running) = self
             .apps
             .get(newcomer)
@@ -236,7 +236,7 @@ impl RunnableSet {
             }
         }
         self.queued -= 1;
-        Some(displaced.job)
+        Some(displaced)
     }
 }
 
@@ -281,9 +281,23 @@ pub fn with_requested_handoff<R>(probe: impl Fn() -> bool + 'static, run: impl F
     run()
 }
 
-struct ScheduledInvocation {
+/// One transferable, unstarted owner. The waiting span begins before
+/// the queue commit and ends when the job leaves this queue.
+pub(super) struct ScheduledInvocation {
     job: Box<UnstartedInvocation>,
     _waiting: tracing::Span,
+}
+
+impl ScheduledInvocation {
+    pub(super) fn waiting(job: Box<UnstartedInvocation>) -> Self {
+        let waiting = job
+            .completion
+            .in_scope(|| tracing::info_span!("dispatch_queue"));
+        Self {
+            job,
+            _waiting: waiting,
+        }
+    }
 }
 
 struct QueuedWake {
@@ -300,32 +314,26 @@ struct QueuePlaces {
 
 impl QueuePlaces {
     pub(super) fn publish(mut self, jobs: super::state::StartBatch) {
+        let scheduled = jobs
+            .into_iter()
+            .map(|start| ScheduledInvocation::waiting(Box::new(start.job)))
+            .collect::<Vec<_>>();
         let mut state = self.queue.state.lock();
         if state.closed {
             drop(state);
-            for super::state::WaitingStart { job, .. } in jobs {
-                InvocationCompletion::stop_unstarted(job);
+            for item in scheduled {
+                InvocationCompletion::stop_unstarted(*item.job);
             }
             return;
         }
-        for super::state::WaitingStart { job, .. } in jobs {
-            let waiting = job
-                .completion
-                .in_scope(|| tracing::info_span!("dispatch_queue"));
-            let dispatches = &mut state.queue_for(&job.revision().app).dispatches;
+        for item in scheduled {
+            let dispatches = &mut state.queue_for(&item.job.revision().app).dispatches;
+            let arrival = item.job.completion.arrival_order();
             let index = dispatches
                 .iter()
-                .position(|other| {
-                    other.job.completion.arrival_order() > job.completion.arrival_order()
-                })
+                .position(|other| other.job.completion.arrival_order() > arrival)
                 .unwrap_or(dispatches.len());
-            dispatches.insert(
-                index,
-                ScheduledInvocation {
-                    job: Box::new(job),
-                    _waiting: waiting,
-                },
-            );
+            dispatches.insert(index, item);
             self.remaining -= 1;
             state.returning -= 1;
             state.queued += 1;
@@ -461,38 +469,31 @@ impl ReadyQueue {
 
     /// A refusal returns the submitted job. A successful enqueue may
     /// displace a different owner for settlement outside the lock.
-    fn push_dispatch(&self, j: Box<UnstartedInvocation>) -> Submission {
-        use isoplane_contracts::dispatch::Refusal;
+    fn push_dispatch(&self, scheduled: ScheduledInvocation) -> Submission {
         let mut state = self.state.lock();
-        if let Some(cause) = j.completion.pre_entry_refusal() {
-            return Err((cause, j));
+        if let Some(cause) = scheduled.job.completion.pre_entry_refusal() {
+            return Err((cause, scheduled.job));
         }
         if state.closed {
-            return Err((Refusal::Unavailable, j));
+            return Err((Refusal::Unavailable, scheduled.job));
         }
         let displaced = if state.queued + state.returning >= self.capacity {
-            let Some(displaced) = state.lend_queue_slot(&j.revision().app) else {
-                return Err((Refusal::Overloaded, j));
+            let Some(displaced) = state.lend_queue_slot(&scheduled.job.revision().app) else {
+                return Err((Refusal::Overloaded, scheduled.job));
             };
             Some(displaced)
         } else {
             None
         };
-        let waiting = j
-            .completion
-            .in_scope(|| tracing::info_span!("dispatch_queue"));
         state
-            .queue_for(&j.revision().app)
+            .queue_for(&scheduled.job.revision().app)
             .dispatches
-            .push_back(ScheduledInvocation {
-                job: j,
-                _waiting: waiting,
-            });
+            .push_back(scheduled);
         state.queued += 1;
         self.update_handoff(&mut state);
         drop(state);
         self.available.notify_one();
-        Ok(displaced)
+        Ok(displaced.map(|victim| victim.job))
     }
 
     /// Holds room for every unstarted join before its instance is evicted.
@@ -692,11 +693,16 @@ mod queue_tests {
                 .authorize("queue-test", &Revision::new(app, "v1"))
                 .unwrap(),
             ));
+        let target = entry
+            .target(isoplane_contracts::identity::CodeTier::Fast)
+            .pin(Arc::new(()))
+            .unwrap();
+        let receipt = super::super::completion::Receipt::fixture(target).unwrap();
         let completion = super::super::InvocationOwner::new(
             entry,
             &rec,
             isoplane_sandbox::wasm_sandbox::RemainingBudget::default(),
-            isoplane_contracts::identity::InvocationId::issue(),
+            Some(receipt),
             Arc::new(crate::execution_engine::mono_ns),
         )
         .expect("queue fixture correlation token");
@@ -762,12 +768,13 @@ mod queue_tests {
         let q = ReadyQueue::new(4, 1);
         for i in 0..4 {
             assert!(
-                q.push_dispatch(job()).is_ok(),
+                q.push_dispatch(ScheduledInvocation::waiting(job())).is_ok(),
                 "job {i} is inside the depth"
             );
         }
         assert!(
-            q.push_dispatch(job()).is_err(),
+            q.push_dispatch(ScheduledInvocation::waiting(job()))
+                .is_err(),
             "the fifth dispatch on a lane of depth four must be handed back"
         );
         assert!(
@@ -776,7 +783,7 @@ mod queue_tests {
         );
         q.job_done(0);
         assert!(
-            q.push_dispatch(job()).is_ok(),
+            q.push_dispatch(ScheduledInvocation::waiting(job())).is_ok(),
             "the shed is a depth limit, not a one-way door"
         );
         q.close();
@@ -785,8 +792,15 @@ mod queue_tests {
     #[test]
     fn a_wake_is_never_shed() {
         let q = Arc::new(ReadyQueue::new(1, 1));
-        assert!(q.push_dispatch(job()).is_ok(), "the one slot");
-        assert!(q.push_dispatch(job()).is_err(), "the lane is full");
+        assert!(
+            q.push_dispatch(ScheduledInvocation::waiting(job())).is_ok(),
+            "the one slot"
+        );
+        assert!(
+            q.push_dispatch(ScheduledInvocation::waiting(job()))
+                .is_err(),
+            "the lane is full"
+        );
         let slot = a_slot();
         q.push_wake(wake_of(&slot));
         assert!(
@@ -799,11 +813,11 @@ mod queue_tests {
     #[test]
     fn a_newcomer_borrows_a_full_queue_slot_and_receives_the_next_worker() {
         let q = ReadyQueue::new(1, 1);
-        assert!(q.push_dispatch(job()).is_ok());
+        assert!(q.push_dispatch(ScheduledInvocation::waiting(job())).is_ok());
         let _running = q.pop(0).unwrap();
-        assert!(q.push_dispatch(job()).is_ok());
+        assert!(q.push_dispatch(ScheduledInvocation::waiting(job())).is_ok());
         let newcomer = job_on(std::sync::mpsc::sync_channel(1).0, 1, "new");
-        let Ok(Some(displaced)) = q.push_dispatch(newcomer) else {
+        let Ok(Some(displaced)) = q.push_dispatch(ScheduledInvocation::waiting(newcomer)) else {
             panic!("the newcomer must be admitted and the donor identified")
         };
         assert_ne!(displaced.revision().app, "new");
@@ -818,13 +832,15 @@ mod queue_tests {
     fn a_sole_application_uses_every_worker_and_only_a_waiting_peer_requests_a_handoff() {
         let q = ReadyQueue::new(4, 4);
         for worker in 0..4 {
-            assert!(q.push_dispatch(job()).is_ok());
+            assert!(q.push_dispatch(ScheduledInvocation::waiting(job())).is_ok());
             assert!(matches!(q.pop(worker), Some(Visit::Dispatch(_))));
         }
-        assert!(q.push_dispatch(job()).is_ok());
+        assert!(q.push_dispatch(ScheduledInvocation::waiting(job())).is_ok());
         assert!(q.state.lock().handoff.is_none());
         let newcomer = job_on(std::sync::mpsc::sync_channel(1).0, 1, "peer");
-        assert!(q.push_dispatch(newcomer).is_ok());
+        assert!(q
+            .push_dispatch(ScheduledInvocation::waiting(newcomer))
+            .is_ok());
         let worker = q.state.lock().handoff.expect("a contended worker");
         assert_ne!(q.handoffs[worker].load(Ordering::Relaxed), 0);
         q.job_done(worker);
@@ -906,7 +922,7 @@ mod queue_tests {
     fn continued_wakes_requeue_behind_a_waiting_dispatch_without_losing_notifications() {
         let slot = a_slot();
         let q = Arc::new(ReadyQueue::new(8, 1));
-        assert!(q.push_dispatch(job()).is_ok());
+        assert!(q.push_dispatch(ScheduledInvocation::waiting(job())).is_ok());
         q.push_wake(wake_of(&slot));
         assert!(matches!(q.pop(0), Some(Visit::Wake(_))));
         q.push_wake(wake_of(&slot));
@@ -925,7 +941,10 @@ mod queue_tests {
     fn a_wake_is_popped_before_a_dispatch() {
         let slot = a_slot();
         let q = Arc::new(ReadyQueue::new(8, 1));
-        assert!(q.push_dispatch(job()).is_ok(), "the dispatch");
+        assert!(
+            q.push_dispatch(ScheduledInvocation::waiting(job())).is_ok(),
+            "the dispatch"
+        );
         q.push_wake(wake_of(&slot));
         assert!(
             matches!(q.pop(0), Some(Visit::Wake(_))),
@@ -965,7 +984,10 @@ mod queue_tests {
     #[test]
     fn a_dispatch_admitted_before_the_close_is_still_served() {
         let q = ReadyQueue::new(8, 1);
-        assert!(q.push_dispatch(job()).is_ok(), "admitted");
+        assert!(
+            q.push_dispatch(ScheduledInvocation::waiting(job())).is_ok(),
+            "admitted"
+        );
         q.close();
         assert!(
             matches!(q.pop(0), Some(Visit::Dispatch(_))),
@@ -973,7 +995,8 @@ mod queue_tests {
         );
         assert!(q.pop(0).is_none(), "and then the lane reports closure");
         assert!(
-            q.push_dispatch(job()).is_err(),
+            q.push_dispatch(ScheduledInvocation::waiting(job()))
+                .is_err(),
             "a dispatch after the close is handed back as a shed"
         );
     }

@@ -342,7 +342,9 @@ fn pressure_returns_unstarted_joins_in_order_only_when_the_queue_can_hold_them()
     assert!(executor
         .scheduler
         .ready()
-        .push_dispatch(Box::new(extra))
+        .push_dispatch(
+            crate::execution_engine::scheduling::ScheduledInvocation::waiting(Box::new(extra))
+        )
         .is_ok());
     assert!(!executor.reclaim_candidate(candidate));
     assert_eq!(executor.instances.waiting_starts(slot.id), Some(2));
@@ -814,7 +816,9 @@ fn a_worker_serves_another_request_while_a_reserved_wake_waits_for_its_instance(
     assert!(executor
         .scheduler
         .ready()
-        .push_dispatch(Box::new(unrelated))
+        .push_dispatch(
+            crate::execution_engine::scheduling::ScheduledInvocation::waiting(Box::new(unrelated))
+        )
         .is_ok());
     executor
         .scheduler

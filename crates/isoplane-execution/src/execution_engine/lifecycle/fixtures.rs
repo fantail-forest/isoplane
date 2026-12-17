@@ -159,10 +159,6 @@ impl ExecutionEngine {
         module: &Revision,
         record: &DispatchRecord,
     ) -> anyhow::Result<Arc<InvocationOwner>> {
-        use isoplane_contracts::{
-            dispatch::{Cancellation, MatchDeadline},
-            identity::InvocationId,
-        };
         let entry = self
             .lifecycle
             .current(module)
@@ -171,16 +167,7 @@ impl ExecutionEngine {
             .target(entry.generation.tier())
             .pin(Arc::new(()))
             .ok_or_else(|| anyhow::anyhow!("the registered test deployment closed"))?;
-        let invocation = InvocationId::issue()
-            .ok_or_else(|| anyhow::anyhow!("test invocation identifiers exhausted"))?;
-        let completion = self.admission.completion_for(entry, record, invocation)?;
-        completion.observe(
-            invocation,
-            Cancellation::new(),
-            MatchDeadline::None,
-            tokio::sync::oneshot::channel().0,
-            pin.into_local(),
-        );
-        Ok(completion)
+        let receipt = completion::Receipt::fixture(pin)?;
+        self.admission.completion_for(entry, record, receipt)
     }
 }

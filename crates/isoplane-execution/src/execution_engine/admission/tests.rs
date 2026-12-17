@@ -13,7 +13,18 @@ impl BodyReader for Empty {
     }
 }
 
-fn work(permit: impl Send + Sync + 'static) -> Invocation {
+async fn submit(
+    dispatcher: &ExecutionEngine,
+    target: InvocationTarget,
+    permit: impl Send + Sync + 'static,
+    deadline: MatchDeadline,
+    cancel: Cancellation,
+) -> Result<Accepted, Refusal> {
+    let invocation = work(&target, permit);
+    InvocationDispatcher::dispatch(dispatcher, target, invocation, deadline, cancel).await
+}
+
+fn work(target: &InvocationTarget, permit: impl Send + Sync + 'static) -> Invocation {
     let DispatchKind::Http(request) = http(1).kind else {
         panic!("HTTP fixture")
     };
@@ -24,7 +35,7 @@ fn work(permit: impl Send + Sync + 'static) -> Invocation {
             possible: false,
             reader: Box::new(Empty),
         },
-        Box::new(permit),
+        isoplane_contracts::dispatch::WorkPermit::hold(target, Box::new(permit)),
     )
 }
 
@@ -50,21 +61,22 @@ fn engine() -> Arc<ExecutionEngine> {
 #[tokio::test]
 async fn displacing_a_waiter_accepts_the_newcomer_and_settles_only_the_displaced_owner() {
     let engine = engine();
-    let first = InvocationDispatcher::dispatch(
+    let first = submit(
         engine.as_ref(),
         target(&engine, "first"),
-        work(()),
+        (),
         MatchDeadline::None,
         Cancellation::new(),
     )
     .await
     .unwrap();
     let (permit, mut released) = oneshot::channel::<()>();
-    let work_to_displace = work(permit);
+    let destination = target(&engine, "first");
+    let work_to_displace = work(&destination, permit);
     let attempt = work_to_displace.id;
     let displaced = InvocationDispatcher::dispatch(
         engine.as_ref(),
-        target(&engine, "first"),
+        destination,
         work_to_displace,
         MatchDeadline::None,
         Cancellation::new(),
@@ -77,10 +89,10 @@ async fn displacing_a_waiter_accepts_the_newcomer_and_settles_only_the_displaced
     ));
     let (refused, mut returned) = oneshot::channel::<()>();
     assert!(matches!(
-        InvocationDispatcher::dispatch(
+        submit(
             engine.as_ref(),
             target(&engine, "first"),
-            work(refused),
+            refused,
             MatchDeadline::None,
             Cancellation::new()
         )
@@ -91,10 +103,10 @@ async fn displacing_a_waiter_accepts_the_newcomer_and_settles_only_the_displaced
         returned.try_recv(),
         Err(oneshot::error::TryRecvError::Closed)
     ));
-    let newcomer = InvocationDispatcher::dispatch(
+    let newcomer = submit(
         engine.as_ref(),
         target(&engine, "second"),
-        work(()),
+        (),
         MatchDeadline::None,
         Cancellation::new(),
     )
@@ -125,20 +137,20 @@ async fn only_cancellation_after_acceptance_has_a_terminal_result() {
     let cancel = Cancellation::new();
     let expired = MatchDeadline::At(Instant::now());
     assert!(matches!(
-        InvocationDispatcher::dispatch(
+        submit(
             engine.as_ref(),
             target(&engine, "first"),
-            work(()),
+            (),
             expired,
             cancel.clone()
         )
         .await,
         Err(Refusal::Expired)
     ));
-    let pending = InvocationDispatcher::dispatch(
+    let pending = submit(
         engine.as_ref(),
         target(&engine, "first"),
-        work(()),
+        (),
         MatchDeadline::None,
         cancel.clone(),
     )
@@ -146,10 +158,10 @@ async fn only_cancellation_after_acceptance_has_a_terminal_result() {
     .unwrap();
     cancel.cancel();
     assert!(matches!(
-        InvocationDispatcher::dispatch(
+        submit(
             engine.as_ref(),
             target(&engine, "first"),
-            work(()),
+            (),
             expired,
             cancel
         )
@@ -189,10 +201,10 @@ async fn an_old_dispatch_right_cannot_name_a_new_registration_of_the_same_revisi
     assert_ne!(old.registration(), new.registration());
     for (pin, status) in [(old, 200), (new, 409)] {
         let generation = pin.registration();
-        let mut accepted = InvocationDispatcher::dispatch(
+        let mut accepted = submit(
             engine.as_ref(),
             pin,
-            work(()),
+            (),
             MatchDeadline::None,
             Cancellation::new(),
         )
@@ -219,10 +231,10 @@ async fn a_right_cannot_cross_engines_or_reuse_the_instance_work_id() {
     let a = engine();
     let b = engine();
     let dispatch = |pin| {
-        InvocationDispatcher::dispatch(
+        submit(
             b.as_ref(),
             pin,
-            work(()),
+            (),
             MatchDeadline::None,
             Cancellation::new(),
         )
@@ -246,10 +258,10 @@ async fn cancelling_a_reserved_start_cannot_be_misreported_as_load_shedding() {
     let engine = engine();
     let cancel = Cancellation::new();
     let (permit, mut released) = oneshot::channel::<()>();
-    let accepted = InvocationDispatcher::dispatch(
+    let accepted = submit(
         engine.as_ref(),
         target(&engine, "first"),
-        work(permit),
+        permit,
         MatchDeadline::None,
         cancel.clone(),
     )
@@ -340,10 +352,10 @@ async fn blocked_turn(
     provider: &Contended,
     cancel: Cancellation,
 ) -> Accepted {
-    let owner = InvocationDispatcher::dispatch(
+    let owner = submit(
         engine.as_ref(),
         target(engine, "first"),
-        work(()),
+        (),
         MatchDeadline::None,
         cancel,
     )
@@ -359,10 +371,10 @@ async fn blocked_turn(
 async fn a_pending_worker_grant_does_not_block_the_only_thread_or_debit_twice() {
     let (engine, provider) = contended(2);
     let mut first = blocked_turn(&engine, &provider, Cancellation::new()).await;
-    let mut second = InvocationDispatcher::dispatch(
+    let mut second = submit(
         engine.as_ref(),
         target(&engine, "second"),
-        work(()),
+        (),
         MatchDeadline::None,
         Cancellation::new(),
     )
@@ -432,7 +444,7 @@ async fn observations_follow_receipts_and_report_refusals_without_a_terminal() {
     app(&engine, "first", FakeBehaviour::done());
     let destination = target(&engine, "first");
     let registration = destination.registration();
-    let refused = work(());
+    let refused = work(&destination, ());
     let denied = refused.id;
     assert!(matches!(
         InvocationDispatcher::dispatch(
@@ -445,10 +457,10 @@ async fn observations_follow_receipts_and_report_refusals_without_a_terminal() {
         .await,
         Err(Refusal::Expired)
     ));
-    let mut accepted = InvocationDispatcher::dispatch(
+    let mut accepted = submit(
         engine.as_ref(),
         target(&engine, "first"),
-        work(()),
+        (),
         MatchDeadline::None,
         Cancellation::new(),
     )
@@ -525,10 +537,10 @@ async fn panicking_observers_cannot_change_admission_or_settlement() {
     )
     .unwrap();
     app(&engine, "first", FakeBehaviour::done());
-    let mut accepted = InvocationDispatcher::dispatch(
+    let mut accepted = submit(
         engine.as_ref(),
         target(&engine, "first"),
-        work(()),
+        (),
         MatchDeadline::None,
         Cancellation::new(),
     )
@@ -579,10 +591,10 @@ mod activation {
     }
 
     async fn invoke(engine: &ExecutionEngine, name: &str, cancel: Cancellation) -> Accepted {
-        InvocationDispatcher::dispatch(
+        submit(
             engine,
             target(engine, name),
-            work(()),
+            (),
             MatchDeadline::None,
             cancel,
         )
@@ -718,10 +730,10 @@ mod activation {
         let earlier = target(&engine, "candidate");
         drop(registration);
         assert!(duplicate.target().pin(Arc::new(())).is_none());
-        let mut accepted = InvocationDispatcher::dispatch(
+        let mut accepted = submit(
             engine.as_ref(),
             earlier,
-            work(()),
+            (),
             MatchDeadline::None,
             Cancellation::new(),
         )
@@ -758,17 +770,17 @@ async fn concurrent_stops_join_the_last_poll_even_when_the_initiator_is_dropped(
         assert!(futures::poll!(&mut first).is_pending());
     }
     assert!(matches!(
-        InvocationDispatcher::dispatch(
+        submit(
             engine.as_ref(),
             issued,
-            work(()),
+            (),
             MatchDeadline::None,
             Cancellation::new()
         )
         .await,
         Err(Refusal::Unavailable)
     ));
-    tokio::time::timeout(Duration::from_secs(10), engine.cleanup.wait())
+    tokio::time::timeout(Duration::from_secs(10), engine.reactor.wait())
         .await
         .expect("dropping the first waiter stranded the join");
     let mut second = Box::pin(engine.shutdown());
@@ -800,10 +812,10 @@ async fn worker_failure_is_shared_with_concurrent_and_late_stop_callers() {
 async fn a_named_resident_is_never_redirected_after_eviction() {
     let engine = engine();
     let dispatch = |pin| {
-        InvocationDispatcher::dispatch(
+        submit(
             engine.as_ref(),
             pin,
-            work(()),
+            (),
             MatchDeadline::None,
             Cancellation::new(),
         )
@@ -887,10 +899,10 @@ async fn cancelling_during_slot_reservation_cannot_renew_an_idle_window() {
     .unwrap();
     let revision = app(&engine, "first", FakeBehaviour::done());
     let dispatch = |signal| {
-        InvocationDispatcher::dispatch(
+        submit(
             engine.as_ref(),
             target(&engine, "first"),
-            work(()),
+            (),
             MatchDeadline::None,
             signal,
         )
@@ -965,10 +977,10 @@ async fn terminal_reporting_follows_store_release_and_precedes_return_of_the_per
     .unwrap();
     *observer.host.lock() = Arc::downgrade(&engine);
     app(&engine, "first", FakeBehaviour::done());
-    let accepted = InvocationDispatcher::dispatch(
+    let accepted = submit(
         engine.as_ref(),
         target(&engine, "first"),
-        work(permit),
+        permit,
         MatchDeadline::None,
         Cancellation::new(),
     )
@@ -1002,10 +1014,10 @@ async fn a_full_start_backlog_cannot_block_a_wake_for_an_already_parked_request(
             },
         ]),
     );
-    let mut parked = InvocationDispatcher::dispatch(
+    let mut parked = submit(
         engine.as_ref(),
         target(&engine, "parked"),
-        work(()),
+        (),
         MatchDeadline::None,
         Cancellation::new(),
     )
@@ -1044,4 +1056,57 @@ async fn a_full_start_backlog_cannot_block_a_wake_for_an_already_parked_request(
         (outcome.reason, outcome.slices),
         (TerminalReason::Success, 2)
     );
+}
+
+#[tokio::test]
+async fn a_work_permit_cannot_be_retargeted_even_within_the_same_registration() {
+    let engine = engine();
+    let original = target(&engine, "first");
+    for name in ["first", "second"] {
+        let (permit, mut released) = oneshot::channel::<()>();
+        let attempt = work(&original, permit);
+        let destination = target(&engine, name);
+        let decision = InvocationDispatcher::dispatch(
+            engine.as_ref(),
+            destination,
+            attempt,
+            MatchDeadline::None,
+            Cancellation::new(),
+        )
+        .await;
+        assert!(
+            matches!(decision, Err(Refusal::Capacity)),
+            "a permit belongs to one lookup"
+        );
+        assert!(matches!(
+            released.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        ));
+        assert_eq!(engine.scheduler.ready().depth(), 0);
+    }
+    let cancelled = Cancellation::new();
+    cancelled.cancel();
+    assert!(matches!(
+        InvocationDispatcher::dispatch(
+            engine.as_ref(),
+            target(&engine, "second"),
+            work(&original, ()),
+            MatchDeadline::None,
+            cancelled
+        )
+        .await,
+        Err(Refusal::Cancelled)
+    ));
+    assert!(matches!(
+        InvocationDispatcher::dispatch(
+            engine.as_ref(),
+            target(&engine, "second"),
+            work(&original, ()),
+            MatchDeadline::At(Instant::now()),
+            Cancellation::new()
+        )
+        .await,
+        Err(Refusal::Expired)
+    ));
+    assert_eq!(engine.shutdown().await, ShutdownStatus::Stopped);
 }

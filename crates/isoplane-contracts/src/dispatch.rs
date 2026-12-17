@@ -1,4 +1,4 @@
-use crate::identity::{InvocationId, InvocationTarget};
+use crate::identity::{DispatchBinding, InvocationId, InvocationTarget, LocalTarget};
 use crate::outcome::{Outcome, TerminalReason};
 use crate::streams::{HttpHead, Reply, StreamError, Upload};
 use async_trait::async_trait;
@@ -8,12 +8,34 @@ use std::time::Instant;
 use tokio::sync::oneshot;
 pub use tokio_util::sync::CancellationToken as Cancellation;
 
+/// One source admission charge for one lookup. Moving the permit transfers
+/// the release obligation. Neither the charge nor its binding can be cloned.
+#[must_use = "dropping the permit returns work capacity to the source"]
+pub struct WorkPermit {
+    lookup: DispatchBinding,
+    _charge: Box<dyn Send + Sync>,
+}
+
+impl WorkPermit {
+    pub fn hold(target: &InvocationTarget, charge: Box<dyn Send + Sync>) -> Self {
+        Self {
+            lookup: target.binding(),
+            _charge: charge,
+        }
+    }
+
+    /// A different lookup cannot spend the charge, even for the same revision.
+    pub fn covers(&self, target: &LocalTarget) -> bool {
+        target.matches(&self.lookup)
+    }
+}
+
 /// Source-neutral work and its single execution permit.
 pub struct Invocation {
     /// Stable through lookup, matching, guest entry and terminal accounting.
     pub id: InvocationId,
     /// Released by the execution owner at settlement or by refusal.
-    pub permit: Box<dyn Send + Sync>,
+    pub permit: WorkPermit,
     pub payload: Payload,
 }
 
@@ -24,12 +46,7 @@ pub enum Payload {
 
 impl Invocation {
     /// Transfer the HTTP input, never the client's response transport.
-    pub fn http(
-        id: InvocationId,
-        head: HttpHead,
-        upload: Upload,
-        permit: Box<dyn Send + Sync>,
-    ) -> Self {
+    pub fn http(id: InvocationId, head: HttpHead, upload: Upload, permit: WorkPermit) -> Self {
         Self {
             id,
             permit,

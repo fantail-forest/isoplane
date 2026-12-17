@@ -379,12 +379,15 @@ async fn managed_request_failures_leave_other_requests_and_instance_state_intact
                 use isoplane_contracts::dispatch::Invocation;
                 use isoplane_contracts::dispatch::InvocationDispatcher;
                 use isoplane_contracts::identity::CodeTier;
+                let target = cell
+                    .local_target(&module, CodeTier::Fast)
+                    .unwrap()
+                    .pin(Arc::new(()))
+                    .unwrap();
+                let permit = isoplane_contracts::dispatch::WorkPermit::hold(&target, Box::new(()));
                 let mut response = InvocationDispatcher::dispatch(
                     cell.as_ref(),
-                    cell.local_target(&module, CodeTier::Fast)
-                        .unwrap()
-                        .pin(Arc::new(()))
-                        .unwrap(),
+                    target,
                     Invocation::http(
                         isoplane_contracts::identity::InvocationId::issue().unwrap(),
                         request(path).into(),
@@ -392,7 +395,7 @@ async fn managed_request_failures_leave_other_requests_and_instance_state_intact
                             possible: false,
                             reader: Box::new(EmptyUpload),
                         },
-                        Box::new(()),
+                        permit,
                     ),
                     Default::default(),
                     Default::default(),
@@ -841,6 +844,7 @@ async fn upload(
         query: vec![],
         headers: vec![],
     };
+    let permit = isoplane_contracts::dispatch::WorkPermit::hold(&target, Box::new(()));
     let mut response = InvocationDispatcher::dispatch(
         cell.as_ref(),
         target,
@@ -851,7 +855,7 @@ async fn upload(
                 possible: true,
                 reader: body,
             },
-            Box::new(()),
+            permit,
         ),
         Default::default(),
         Default::default(),

@@ -271,8 +271,7 @@ impl EngineSource {
 /// Callers submit invocations through [`isoplane_contracts::dispatch::InvocationDispatcher`].
 pub struct ExecutionEngine {
     handle: Weak<ExecutionEngine>,
-    reports: accounting::ExecutionReports,
-    runtime: Option<tokio::runtime::Runtime>,
+    reactor: state::tasks::Reactor,
     scheduler: Arc<SliceScheduler>,
     instances: Arc<InstanceManager>,
     lifecycle: Arc<DeploymentLifecycle>,
@@ -280,7 +279,6 @@ pub struct ExecutionEngine {
     completion: Arc<InvocationCompletion>,
     metrics: Arc<ExecutionMetrics>,
     shutdown: Arc<AtomicBool>,
-    cleanup: tokio_util::task::TaskTracker,
     termination: tokio::sync::watch::Sender<Option<ShutdownStatus>>,
 }
 
@@ -398,11 +396,7 @@ impl ExecutionEngine {
             cfg.response_queue_bytes > 0,
             "response_queue_bytes must be positive"
         );
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(cfg.reactor_threads)
-            .thread_name(format!("{}-reactor", cfg.name))
-            .enable_all()
-            .build()?;
+        let reactor = state::tasks::Reactor::start(cfg.reactor_threads, &cfg.name)?;
 
         let metrics = Arc::new(ExecutionMetrics::new());
         let queue = Arc::new(scheduling::ReadyQueue::for_host(
@@ -425,18 +419,12 @@ impl ExecutionEngine {
             services,
             futures.clone(),
             wake.clone(),
-            runtime.handle().clone(),
+            reactor.handle().clone(),
             #[cfg(any(test, feature = "test-util"))]
             metrics.clone(),
         ));
 
-        let cleanup = tokio_util::task::TaskTracker::new();
-        let tasks = state::tasks::TaskScope::new(
-            queue.cancellation(),
-            shutdown.clone(),
-            cleanup.clone(),
-            runtime.handle().clone(),
-        );
+        let tasks = reactor.scope(queue.cancellation(), shutdown.clone());
         let images = source.reader();
         let instances = InstanceManager::new(
             &cfg,
@@ -484,19 +472,18 @@ impl ExecutionEngine {
             metrics.clone(),
             tasks,
             completion_clock,
+            reports,
         );
         let executor = Arc::new_cyclic(|handle| ExecutionEngine {
             handle: handle.clone(),
-            reports,
+            reactor,
             admission,
             completion,
             instances,
-            runtime: Some(runtime),
             scheduler,
             lifecycle,
             metrics,
             shutdown,
-            cleanup,
             termination: tokio::sync::watch::channel(None).0,
         });
 
@@ -546,21 +533,15 @@ impl ExecutionEngine {
     pub fn futures(&self) -> &Arc<PendingOperations> {
         self.completion.operations()
     }
+    #[cfg(any(test, feature = "test-util"))]
     pub fn reactor(&self) -> &tokio::runtime::Handle {
-        self.runtime
-            .as_ref()
-            .expect("runtime is taken only during drop")
-            .handle()
+        self.reactor.handle()
     }
 }
 
 impl Drop for ExecutionEngine {
     fn drop(&mut self) {
         self.stop_on_drop();
-        if let Some(rt) = self.runtime.take() {
-            // The last executor reference can be released by an async callback.
-            rt.shutdown_background();
-        }
     }
 }
 
@@ -639,21 +620,8 @@ impl isoplane_contracts::dispatch::InvocationDispatcher for ExecutionEngine {
         deadline: isoplane_contracts::dispatch::MatchDeadline,
         cancel: isoplane_contracts::dispatch::Cancellation,
     ) -> Result<isoplane_contracts::dispatch::Accepted, isoplane_contracts::dispatch::Refusal> {
-        let revision = Revision::new(target.app(), target.version());
-        let registration = target.registration();
-        let invocation = work.id;
-        let accepted = self
-            .admission
+        self.admission
             .admit(target.into_local(), work, deadline, cancel)
-            .await;
-        self.reports.publish(
-            registration,
-            revision,
-            isoplane_contracts::observation::ExecutionPhase::Admission {
-                invocation,
-                decision: accepted.as_ref().map(|_| ()).map_err(|reason| *reason),
-            },
-        );
-        accepted
+            .await
     }
 }

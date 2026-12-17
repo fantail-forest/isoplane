@@ -166,6 +166,12 @@ pub struct InvocationTarget {
 }
 
 impl InvocationTarget {
+    /// Each successful lookup creates a distinct allocation enclosing its
+    /// backing leases, including for repeated lookups of one registration.
+    pub(crate) fn binding(&self) -> DispatchBinding {
+        DispatchBinding(Arc::downgrade(&self.local.backing))
+    }
+
     /// Retain backing independently of the execution permit.
     pub fn retain(&self) -> Arc<dyn Send + Sync> {
         self.local.backing.clone()
@@ -204,7 +210,14 @@ pub struct LocalTarget {
     backing: Arc<dyn Send + Sync>,
 }
 
+/// Correlate a charge with a lookup without extending its registration pin.
+pub(crate) struct DispatchBinding(std::sync::Weak<dyn Send + Sync>);
+
 impl LocalTarget {
+    pub(crate) fn matches(&self, binding: &DispatchBinding) -> bool {
+        binding.0.ptr_eq(&Arc::downgrade(&self.backing))
+    }
+
     pub fn app(&self) -> &str {
         &self.address.app
     }

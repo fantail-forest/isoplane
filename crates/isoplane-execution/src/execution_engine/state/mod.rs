@@ -20,7 +20,6 @@ pub(super) struct InFlight {
 }
 
 pub(crate) struct HttpExchange {
-    pub(crate) dispatch_permit: Box<dyn Send + Sync>,
     pub(crate) response: Arc<isoplane_sandbox::wasm_sandbox::streams::ReplyStream>,
     pub(crate) upload: Option<Arc<isoplane_sandbox::wasm_sandbox::streams::UploadReader>>,
 }

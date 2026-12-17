@@ -23,7 +23,7 @@ impl ExecutionEngine {
                 self.termination.send_replace(Some(ShutdownStatus::Failed));
                 return ShutdownStatus::Failed;
             };
-            self.reactor().spawn(async move {
+            self.reactor.handle().spawn(async move {
                 let stopped = std::panic::AssertUnwindSafe(engine.join_cleanup())
                     .catch_unwind()
                     .await
@@ -70,8 +70,7 @@ impl ExecutionEngine {
         let Ok(result) = tokio::task::spawn_blocking(move || engine.stop_workers()).await else {
             return ShutdownStatus::Failed;
         };
-        self.cleanup.close();
-        self.cleanup.wait().await;
+        self.reactor.join().await;
         // A final reactor poll can outlive its worker. Wait until the
         // terminal receipt and usage observation have both been published.
         self.lifecycle.settled().await;

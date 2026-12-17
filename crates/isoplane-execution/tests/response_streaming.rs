@@ -104,6 +104,7 @@ async fn response_program_with(
         .unwrap()
         .pin(Arc::new(()))
         .unwrap();
+    let permit = isoplane_contracts::dispatch::WorkPermit::hold(&target, dispatch_permit);
     let exchange = InvocationDispatcher::dispatch(
         cell.as_ref(),
         target,
@@ -121,7 +122,7 @@ async fn response_program_with(
                 possible: false,
                 reader: Box::new(NoUpload),
             },
-            dispatch_permit,
+            permit,
         ),
         Default::default(),
         Default::default(),

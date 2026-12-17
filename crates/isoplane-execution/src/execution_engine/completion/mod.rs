@@ -87,13 +87,18 @@ impl InvocationCompletion {
 }
 
 pub(super) enum AdmissionRejection {
-    QueueUnavailable,
+    Queue(Refusal),
     Breaker(Refusal),
 }
 impl AdmissionRejection {
     pub(super) fn code(&self) -> &'static str {
         match self {
-            Self::QueueUnavailable => "queue_unavailable",
+            Self::Queue(Refusal::Capacity) => "capacity",
+            Self::Queue(Refusal::Cancelled) => "request_cancelled",
+            Self::Queue(Refusal::Expired) => "expired",
+            Self::Queue(Refusal::Forbidden) => "forbidden",
+            Self::Queue(Refusal::StaleTarget) => "stale_target",
+            Self::Queue(_) => "queue_unavailable",
             Self::Breaker(Refusal::BreakerOpen) => "breaker_open",
             Self::Breaker(Refusal::BreakerCapacity) => "breaker_capacity",
             Self::Breaker(_) => "breaker_unavailable",
@@ -105,12 +110,51 @@ use super::accounting::{CompletionClock, ExecutionAccounting, ExecutionRecord, U
 
 pub(super) use isoplane_contracts::outcome::TerminalReason;
 
-struct Receipt {
+/// Construct the admission rights together. An HTTP owner never exists
+/// without its original charge, target and terminal destination.
+pub(super) struct Receipt {
     invocation: InvocationId,
+    permit: isoplane_contracts::dispatch::WorkPermit,
     target: Arc<isoplane_contracts::identity::LocalTarget>,
     cancel: Cancellation,
     deadline: MatchDeadline,
     terminal: tokio::sync::oneshot::Sender<Outcome>,
+}
+
+impl Receipt {
+    pub(super) fn new(
+        invocation: InvocationId,
+        target: isoplane_contracts::identity::LocalTarget,
+        permit: isoplane_contracts::dispatch::WorkPermit,
+        deadline: MatchDeadline,
+        cancel: Cancellation,
+        terminal: tokio::sync::oneshot::Sender<Outcome>,
+    ) -> Self {
+        Self {
+            invocation,
+            target: Arc::new(target),
+            permit,
+            deadline,
+            cancel,
+            terminal,
+        }
+    }
+
+    #[cfg(any(test, feature = "test-util"))]
+    pub(super) fn fixture(
+        target: isoplane_contracts::identity::InvocationTarget,
+    ) -> anyhow::Result<Self> {
+        let permit = isoplane_contracts::dispatch::WorkPermit::hold(&target, Box::new(()));
+        Ok(Self::new(
+            InvocationId::issue()
+                .ok_or_else(|| anyhow::anyhow!("test invocation identifiers exhausted"))?,
+            target.into_local(),
+            permit,
+            MatchDeadline::None,
+            Cancellation::new(),
+            tokio::sync::oneshot::channel().0,
+        ))
+    }
 }
 
 /// A failure to deliver after committing protection does not change the
@@ -128,7 +172,6 @@ struct State {
     outcome: Option<(TerminalReason, u16)>,
     donation: Option<std::sync::Weak<crate::execution_engine::background::BackgroundWork>>,
     responded: bool,
-    dispatch_permit: Option<Box<dyn Send + Sync>>,
     route: Option<RouteTicket>,
     feedback: RouteOutcome,
 }
@@ -147,9 +190,10 @@ impl InvocationOwner {
         entry: Arc<Registration>,
         record: &DispatchRecord,
         budget: RemainingBudget,
-        invocation: Option<InvocationId>,
+        receipt: Option<Receipt>,
         clock: CompletionClock,
     ) -> anyhow::Result<Arc<Self>> {
+        let invocation = receipt.as_ref().map(|receipt| receipt.invocation);
         let accounting =
             ExecutionAccounting::start(entry.accounting(), record, invocation, budget, clock)?;
         let ownership = entry.retain_work();
@@ -159,21 +203,16 @@ impl InvocationOwner {
             is_http: matches!(record.kind, DispatchKind::Http(_)),
             state: Mutex::new(State {
                 ownership: Some(ownership),
-                receipt: None,
+                receipt,
                 record: ExecutionRecord::default(),
                 outcome: None,
                 donation: None,
                 responded: false,
                 after_kill: None,
-                dispatch_permit: None,
                 route: None,
                 feedback: RouteOutcome::Neutral,
             }),
         }))
-    }
-
-    pub(super) fn hold_dispatch_permit(&self, permit: Box<dyn Send + Sync>) {
-        self.state.lock().dispatch_permit = Some(permit);
     }
 
     pub(super) fn protect(&self, ticket: RouteTicket) {
@@ -192,23 +231,6 @@ impl InvocationOwner {
         self.accounting.arrival()
     }
 
-    pub(super) fn observe(
-        &self,
-        invocation: InvocationId,
-        cancel: Cancellation,
-        deadline: MatchDeadline,
-        terminal: tokio::sync::oneshot::Sender<Outcome>,
-        target: isoplane_contracts::identity::LocalTarget,
-    ) {
-        self.state.lock().receipt = Some(Receipt {
-            invocation,
-            target: Arc::new(target),
-            cancel,
-            deadline,
-            terminal,
-        });
-    }
-
     pub(super) fn placement(&self) -> Result<PlacementRequest, PlacementError> {
         let state = self.state.lock();
         let receipt = state.receipt.as_ref().ok_or(PlacementError::Stale)?;
@@ -221,13 +243,23 @@ impl InvocationOwner {
         })
     }
 
+    /// Recheck the exact local right under the submission lock. A drain
+    /// closes issuance, but cannot withdraw an already issued pin.
     pub(super) fn pre_entry_refusal(&self) -> Option<Refusal> {
         let state = self.state.lock();
-        let receipt = state.receipt.as_ref()?;
-        if receipt.cancel.is_cancelled() {
+        let Some(receipt) = state.receipt.as_ref() else {
+            return Some(Refusal::Capacity);
+        };
+        if self.entry.tenant() != receipt.target.tenant() {
+            Some(Refusal::Forbidden)
+        } else if receipt.cancel.is_cancelled() {
             Some(Refusal::Cancelled)
         } else if receipt.deadline.expired() {
             Some(Refusal::Expired)
+        } else if self.entry.id() != receipt.target.registration() {
+            Some(Refusal::StaleTarget)
+        } else if !receipt.permit.covers(&receipt.target) {
+            Some(Refusal::Capacity)
         } else {
             None
         }
@@ -235,10 +267,15 @@ impl InvocationOwner {
 
     /// Only an invocation refused before commit reaches this path.
     pub(super) fn reject(&self, reason: AdmissionRejection) {
-        let mut state = self.state.lock();
-        state.route.take();
-        state.ownership.take();
-        drop(state);
+        let rights = {
+            let mut state = self.state.lock();
+            (
+                state.route.take(),
+                state.ownership.take(),
+                state.receipt.take(),
+            )
+        };
+        drop(rights);
         self.accounting.refused(reason.code());
     }
 
@@ -451,7 +488,6 @@ impl InvocationOwner {
         let after_kill = state.after_kill.take();
         let _ownership = state.ownership.take();
         let receipt = state.receipt.take();
-        let permit = state.dispatch_permit.take();
         let recipient = state.donation.take();
         drop(state);
 
@@ -468,13 +504,15 @@ impl InvocationOwner {
         ) {
             pool.donate(credit);
         }
-        drop(permit);
-        if let (Some(receipt), Some(outcome)) = (receipt, measured.into_outcome()) {
-            if receipt.terminal.send(outcome).is_err() {
-                tracing::trace!(
-                    dispatch_id = self.dispatch_id(),
-                    "terminal result reader released"
-                );
+        if let Some(receipt) = receipt {
+            drop(receipt.permit);
+            if let Some(outcome) = measured.into_outcome() {
+                if receipt.terminal.send(outcome).is_err() {
+                    tracing::trace!(
+                        dispatch_id = self.dispatch_id(),
+                        "terminal result reader released"
+                    );
+                }
             }
         }
     }

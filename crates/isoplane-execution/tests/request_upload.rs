@@ -160,15 +160,18 @@ async fn an_early_response_releases_the_unread_upload_at_dispatch_settlement() {
     use isoplane_contracts::identity::CodeTier;
     let cell = response_cell("", "");
     let (dropped, disposal) = tokio::sync::oneshot::channel();
-    let mut response = InvocationDispatcher::dispatch(
-        cell.as_ref(),
-        cell.local_target(
+    let target = cell
+        .local_target(
             &isoplane_contracts::identity::Revision::new("early-upload", "v1"),
             CodeTier::Fast,
         )
         .unwrap()
         .pin(Arc::new(()))
-        .unwrap(),
+        .unwrap();
+    let permit = isoplane_contracts::dispatch::WorkPermit::hold(&target, Box::new(()));
+    let mut response = InvocationDispatcher::dispatch(
+        cell.as_ref(),
+        target,
         Invocation::http(
             isoplane_contracts::identity::InvocationId::issue().unwrap(),
             (HttpRequest {
@@ -183,7 +186,7 @@ async fn an_early_response_releases_the_unread_upload_at_dispatch_settlement() {
                 possible: true,
                 reader: Box::new(UnreadUpload(Some(dropped))),
             },
-            Box::new(()),
+            permit,
         ),
         Default::default(),
         Default::default(),
@@ -247,15 +250,18 @@ async fn a_metadata_only_guest_distinguishes_unknown_length_empty_uploads_from_b
                 u8::from(can_have_body)
             ),
         );
-        let mut response = InvocationDispatcher::dispatch(
-            cell.as_ref(),
-            cell.local_target(
+        let target = cell
+            .local_target(
                 &isoplane_contracts::identity::Revision::new("early-upload", "v1"),
                 CodeTier::Fast,
             )
             .unwrap()
             .pin(Arc::new(()))
-            .unwrap(),
+            .unwrap();
+        let permit = isoplane_contracts::dispatch::WorkPermit::hold(&target, Box::new(()));
+        let mut response = InvocationDispatcher::dispatch(
+            cell.as_ref(),
+            target,
             Invocation::http(
                 isoplane_contracts::identity::InvocationId::issue().unwrap(),
                 (HttpRequest {
@@ -270,7 +276,7 @@ async fn a_metadata_only_guest_distinguishes_unknown_length_empty_uploads_from_b
                     possible: can_have_body,
                     reader: Box::new(UploadChunks(Default::default())),
                 },
-                Box::new(()),
+                permit,
             ),
             Default::default(),
             Default::default(),
