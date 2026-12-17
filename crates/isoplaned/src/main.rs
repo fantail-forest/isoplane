@@ -94,7 +94,7 @@ async fn run() -> anyhow::Result<()> {
             }
             let logging_cfg = cfg.clone();
             let logging = tokio::task::spawn_blocking(move || {
-                isoplaned::logs::init_with_limits(
+                isoplaned::observation::init_with_limits(
                     !args.plain_logs,
                     std::io::stderr,
                     &logging_cfg.node,
@@ -138,9 +138,13 @@ async fn run_node(cfg: NodeConfig) -> anyhow::Result<()> {
         serve_node(node.clone(), proxy, diagnostics, termination()).await
     }.await;
     node.shutdown();
-    node.wait_for_shutdown().await?;
-    tokio::task::spawn_blocking(move || drop(node)).await?;
-    result
+    let completion = node.wait_for_shutdown().await;
+    let joined = tokio::task::spawn_blocking(move || drop(node)).await;
+    // Always finish shutdown. A prior serving fault is the primary error.
+    result?;
+    completion?;
+    joined?;
+    Ok(())
 }
 
 async fn serve_node(

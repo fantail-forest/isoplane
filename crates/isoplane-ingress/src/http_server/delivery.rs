@@ -33,7 +33,11 @@ impl ResponseDelivery {
         }
     }
 
-    pub(super) async fn deliver(&self, exchange: Exchange) -> Response<Body> {
+    pub(super) async fn deliver(
+        &self,
+        exchange: Exchange,
+        trace: &mut super::trace::RequestTrace,
+    ) -> Response<Body> {
         let span = tracing::Span::current();
         let target = match self.router.resolve(&exchange.selector) {
             Ok(target) => target,
@@ -48,16 +52,19 @@ impl ResponseDelivery {
                 return host_response(StatusCode::SERVICE_UNAVAILABLE, &[]);
             }
         };
+        trace.resolved(&target);
         span.record("app", target.app());
         span.record("version", target.version());
         span.record("tier", tracing::field::debug(target.tier()));
         let Some(admission) = self.admission.admit(target.app()).await else {
+            trace.admission(false);
             span.record("refusal", "overloaded");
             return host_response(
                 StatusCode::SERVICE_UNAVAILABLE,
                 &[(RETRY_AFTER, HeaderValue::from_static("1"))],
             );
         };
+        trace.admission(true);
         self.metrics.note_tier(target.tier());
         let delivery = Delivery::new(exchange.flush, admission.delivery);
         let pin = target.retain();

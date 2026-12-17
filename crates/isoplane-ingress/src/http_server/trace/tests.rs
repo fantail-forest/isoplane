@@ -74,6 +74,8 @@ async fn observe(end: End) -> Fields {
 }
 
 async fn observe_body(end: End) -> Fields {
+    let (reports, mut events) = mpsc::channel(4);
+    let reports = Arc::new(reports);
     let (closed, mut observed) = mpsc::unbounded_channel();
     let subscriber = tracing_subscriber::registry().with(Closed(closed));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -93,7 +95,7 @@ async fn observe_body(end: End) -> Fields {
                             .expect("receiver lock")
                             .take()
                             .expect("one request");
-                        let trace = RequestTrace::new(&request);
+                        let trace = RequestTrace::new(&request, reports.clone());
                         let body = StreamBody::new(futures::stream::unfold(
                             receiver,
                             |mut receiver| async move {
@@ -198,6 +200,21 @@ async fn observe_body(end: End) -> Fields {
         .await
         .expect("server shutdown deadline")
         .expect("server task");
+    let ExecutionEvent::Http(received) = events.try_recv().expect("received") else {
+        panic!("expected HTTP event")
+    };
+    let ExecutionEvent::Http(delivered) = events.try_recv().expect("delivered") else {
+        panic!("expected HTTP event")
+    };
+    assert_eq!(received.phase, HttpPhase::Received);
+    assert!(received.target.is_none() && delivered.target.is_none());
+    assert_eq!(delivered.request, received.request);
+    let HttpPhase::Delivery { committed, outcome } = delivered.phase else {
+        panic!("missing HTTP outcome")
+    };
+    assert_eq!(committed, Some(200));
+    assert_eq!(outcome.label(), fields.0["outcome"]);
+    assert!(events.try_recv().is_err(), "one terminal per HTTP exchange");
     assert_ne!(
         fields.0["request_id"], "ffffffffffffffffffffffffffffffff",
         "public ingress must replace forged correlation"

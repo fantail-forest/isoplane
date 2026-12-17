@@ -326,6 +326,7 @@ fn contended() -> (Arc<ExecutionEngine>, Arc<Contended>) {
         },
         services(),
         capacity.clone(),
+        crate::execution_engine::accounting::ExecutionReports::default().0,
     )
     .unwrap();
     app(&engine, "first", FakeBehaviour::done());
@@ -407,4 +408,124 @@ async fn cancelled_or_stopped_waiters_never_enter_the_guest() {
         assert_eq!((outcome.instance, outcome.slices), (None, 0));
         engine.shutdown();
     }
+}
+
+#[tokio::test]
+async fn observations_follow_receipts_and_report_refusals_without_a_terminal() {
+    use crate::execution_engine::scheduling::workers::worker_tests::services;
+    use isoplane_contracts::observation::{ExecutionEvent, ExecutionPhase, ExecutionWork};
+    let (sender, mut events) = tokio::sync::mpsc::channel(8);
+    let config = ExecutionConfig {
+        exec_threads: 0,
+        ..execution_config("observed")
+    };
+    let capacity = instances::test_capacity::TestCapacity::for_host(&config);
+    let engine = ExecutionEngine::assemble(
+        config,
+        services(),
+        capacity,
+        accounting::ExecutionReports(Arc::new(sender)),
+    )
+    .unwrap();
+    app(&engine, "first", FakeBehaviour::done());
+    let destination = target(&engine, "first");
+    let registration = destination.registration();
+    let refused = work(());
+    let denied = refused.id;
+    assert!(matches!(
+        InvocationDispatcher::dispatch(
+            engine.as_ref(),
+            destination,
+            refused,
+            MatchDeadline::At(Instant::now()),
+            Cancellation::new()
+        )
+        .await,
+        Err(Refusal::Expired)
+    ));
+    let mut accepted = InvocationDispatcher::dispatch(
+        engine.as_ref(),
+        target(&engine, "first"),
+        work(()),
+        MatchDeadline::None,
+        Cancellation::new(),
+    )
+    .await
+    .unwrap();
+    let id = accepted.id();
+    let Some(Visit::Dispatch(job)) = engine.scheduler.pop(0) else {
+        panic!("expected a dispatch")
+    };
+    engine.run_dispatch(*job);
+    engine.scheduler.job_done(0);
+    assert_eq!(accepted.reply().await.unwrap().unwrap().head.status, 200);
+    let outcome = accepted.finish().await;
+    let mut next = || {
+        let ExecutionEvent::Work(event) = events.try_recv().expect("missing report") else {
+            panic!("unexpected ingress event")
+        };
+        assert_eq!(event.registration, registration);
+        assert_eq!(event.revision, Revision::new("first", "v1"));
+        event.phase
+    };
+    assert_eq!(
+        next(),
+        ExecutionPhase::Admission {
+            invocation: denied,
+            decision: Err(Refusal::Expired)
+        }
+    );
+    assert_eq!(
+        next(),
+        ExecutionPhase::Admission {
+            invocation: id,
+            decision: Ok(())
+        }
+    );
+    let ExecutionPhase::Terminal(measurement) = next() else {
+        panic!("missing final measurement")
+    };
+    assert_eq!(measurement.work, ExecutionWork::Invocation(id));
+    assert_eq!(
+        (
+            measurement.instance,
+            measurement.occupied_ns,
+            measurement.reason
+        ),
+        (outcome.instance, outcome.occupied_ns, outcome.reason)
+    );
+    assert_eq!(measurement.slices, 1);
+    assert!(events.try_recv().is_err());
+    engine.shutdown();
+}
+
+#[tokio::test]
+async fn panicking_observers_cannot_change_admission_or_settlement() {
+    use crate::execution_engine::scheduling::workers::worker_tests::services;
+    use isoplane_contracts::observation::*;
+    struct Broken;
+    impl ExecutionObserver for Broken {
+        fn try_record(&self, _event: ExecutionEvent) -> Result<(), ObservationError> {
+            panic!("injected telemetry failure")
+        }
+    }
+    let config = ExecutionConfig {
+        exec_threads: 1,
+        ..execution_config("observer-panic")
+    };
+    let capacity = instances::test_capacity::TestCapacity::for_host(&config);
+    let engine = ExecutionEngine::start(config, services(), capacity, Arc::new(Broken)).unwrap();
+    app(&engine, "first", FakeBehaviour::done());
+    let mut accepted = InvocationDispatcher::dispatch(
+        engine.as_ref(),
+        target(&engine, "first"),
+        work(()),
+        MatchDeadline::None,
+        Cancellation::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(accepted.reply().await.unwrap().unwrap().head.status, 200);
+    assert_eq!(accepted.finish().await.reason, TerminalReason::Success);
+    engine.shutdown();
 }

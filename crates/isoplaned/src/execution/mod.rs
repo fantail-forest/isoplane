@@ -57,6 +57,7 @@ pub fn engine_config(
 
 /// The node's cells on one engine, and the cell hosting each registered version.
 pub struct NodeCells {
+    pub(crate) observer: Arc<crate::observation::LocalExecutionObserver>,
     pub(crate) capacity: Arc<crate::capacity::LocalExecutionCapacity>,
     engine: Arc<isoplane_sandbox::wasm_sandbox::WasmSandbox>,
     preparation: Option<crate::preparation::PreparationConfig>,
@@ -112,6 +113,9 @@ impl NodeCells {
         let capacity = Arc::new(crate::capacity::LocalExecutionCapacity::new(
             crate::capacity::CapacityLimits::server(cfg),
         ));
+        let observer = Arc::new(crate::observation::LocalExecutionObserver::new(
+            Default::default(),
+        )?);
         let mut cells = Vec::with_capacity(1);
         {
             let name = &cfg.host.name;
@@ -128,6 +132,7 @@ impl NodeCells {
                 },
                 services,
                 capacity.clone(),
+                observer.clone(),
             )?);
         }
 
@@ -154,6 +159,7 @@ impl NodeCells {
 
         isoplane_sandbox::wasm_sandbox::CompilationCache::create_directory(&paths.artifacts)?;
         let me = Arc::new(NodeCells {
+            observer,
             capacity,
             engine,
             preparation: cfg.preparation.clone(),

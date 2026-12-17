@@ -139,6 +139,58 @@ pub fn render(node: &str, proxy: &IngressMetrics, snap: NodeSnapshot) -> String 
                 .collect(),
         ),
         family(
+            "isoplane_http_delivery_total",
+            "Request delivery including failures after committing a status",
+            proto::MetricType::COUNTER,
+            [
+                ("complete", snap.execution.http_delivered),
+                ("cancelled", snap.execution.http_cancelled),
+                ("body_error", snap.execution.http_body_errors),
+            ]
+            .into_iter()
+            .map(|(outcome, n)| counter(&[("node", node), ("outcome", outcome)], n as f64))
+            .collect(),
+        ),
+        family(
+            "isoplane_execution_admission_total",
+            "Execution admissions by decision",
+            proto::MetricType::COUNTER,
+            [
+                ("accepted", snap.execution.accepted),
+                ("refused", snap.execution.refused),
+            ]
+            .into_iter()
+            .map(|(decision, n)| counter(&[("node", node), ("decision", decision)], n as f64))
+            .collect(),
+        ),
+        family(
+            "isoplane_execution_outcomes_total",
+            "Settled work by execution outcome, independent of HTTP delivery",
+            proto::MetricType::COUNTER,
+            [
+                ("success", snap.execution.succeeded),
+                ("failure", snap.execution.failed),
+                ("cancelled", snap.execution.cancelled),
+                ("budget_exit", snap.execution.budget_exits),
+                ("kill", snap.execution.killed),
+            ]
+            .into_iter()
+            .map(|(outcome, n)| counter(&[("node", node), ("outcome", outcome)], n as f64))
+            .collect(),
+        ),
+        family(
+            "isoplane_execution_incomplete_total",
+            "Settled work with a missing measurement",
+            proto::MetricType::COUNTER,
+            vec![counter(&node_labels, snap.execution.incomplete as f64)],
+        ),
+        family(
+            "isoplane_execution_events_dropped_total",
+            "Execution events dropped by observer intake",
+            proto::MetricType::COUNTER,
+            vec![counter(&node_labels, snap.execution.dropped as f64)],
+        ),
+        family(
             "isoplane_cell_dispatches_total",
             "Dispatches observed inside the cell",
             proto::MetricType::COUNTER,
@@ -274,6 +326,7 @@ mod tests {
 
     fn snap() -> NodeSnapshot {
         NodeSnapshot {
+            execution: Default::default(),
             dispatches_total: 12,
             activation_paused: true,
             memory_refusals: 9,

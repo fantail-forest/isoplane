@@ -2,6 +2,8 @@
 //! Completion serializes updates with the terminal decision. No response or
 //! route state participates in measuring the invocation.
 mod aggregate;
+mod reporting;
+pub(super) use reporting::ExecutionReports;
 pub(super) mod clock;
 mod grace;
 pub(super) mod reactor;

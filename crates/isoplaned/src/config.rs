@@ -47,13 +47,13 @@ pub struct NodeConfig {
     pub response_queue_bytes: usize,
     /// Full OTLP HTTP/protobuf endpoint for structured dispatch events. Unset disables export.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub otlp_logs_endpoint: Option<crate::logs::OtlpEndpoint>,
+    pub otlp_logs_endpoint: Option<crate::observation::OtlpEndpoint>,
     /// Full OTLP HTTP/protobuf endpoint for lifecycle spans. Unset disables trace export.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub otlp_traces_endpoint: Option<crate::logs::OtlpEndpoint>,
+    pub otlp_traces_endpoint: Option<crate::observation::OtlpEndpoint>,
     /// Per-process limits; incomplete and over-limit traces are discarded in full.
     #[serde(default)]
-    pub trace_limits: crate::logs::TraceLimits,
+    pub trace_limits: crate::observation::TraceLimits,
     /// The public TLS root bundle guests read at
     /// `/etc/ssl/certs/ca-certificates.crt`.
     #[serde(default)]

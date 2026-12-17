@@ -100,6 +100,7 @@ impl ExecutionEngine {
         );
         let module = activator.module().clone();
         let entry = Registration {
+            reports: self.reports.clone(),
             closed: std::sync::atomic::AtomicBool::new(false),
             pins: tokio::sync::watch::Sender::new(()),
             authority: isoplane_contracts::identity::RegistrationAuthority::issue()

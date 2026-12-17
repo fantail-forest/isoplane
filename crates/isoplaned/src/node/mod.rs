@@ -76,6 +76,7 @@ impl Node {
             cells.clone(),
             metrics.clone(),
             ingress.requests,
+            cells.observer.clone(),
         );
         let admin = Arc::new(crate::execution::CellMetrics::new(cells.clone()));
         let reclamation = crate::reclamation::Coordinator::new(&cells, cfg.host.reclamation);
@@ -171,8 +172,21 @@ impl Node {
     pub async fn wait_for_shutdown(&self) -> anyhow::Result<()> {
         self.proxy.wait_for_shutdown().await;
         self.routes.clear();
+        let execution = self.execution.clone();
+        tokio::task::spawn_blocking(move || {
+            for engine in execution.cells() {
+                engine.shutdown();
+            }
+        })
+        .await?;
         self.retirements.close();
         self.retirements.wait().await;
+        let timeout =
+            std::time::Duration::from_millis(self.cfg.trace_limits.flush_timeout_ms.get());
+        let deadline = std::time::Instant::now()
+            .checked_add(timeout)
+            .ok_or_else(|| anyhow::anyhow!("observation flush deadline out of range"))?;
+        self.execution.observer.flush(deadline).await?;
         Ok(())
     }
 }

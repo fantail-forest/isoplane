@@ -25,3 +25,7 @@ pub mod outcome;
 #[cfg(feature = "host")]
 /// Resource reservations for execution and initialization.
 pub mod capacity;
+
+#[cfg(feature = "host")]
+/// Redacted execution telemetry and bounded intake.
+pub mod observation;

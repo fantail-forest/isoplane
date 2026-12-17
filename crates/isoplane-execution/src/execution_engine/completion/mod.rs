@@ -490,10 +490,31 @@ impl InvocationCompletion {
             pool.donate(unused);
         }
         let total_wall_ns = self.total_wall_ns();
+        use isoplane_contracts::observation::{
+            ExecutionMeasurement, ExecutionPhase, ExecutionWork,
+        };
+        let work = self.invocation.map_or(
+            ExecutionWork::Background(self.token.0),
+            ExecutionWork::Invocation,
+        );
+        self.entry.reports.publish(
+            self.entry.authority.id(),
+            self.module.clone(),
+            ExecutionPhase::Terminal(ExecutionMeasurement {
+                work,
+                instance: instance_id,
+                reason,
+                budget: usage.grace_end,
+                occupied_ns: usage.occupied_ns(),
+                elapsed_ns: total_wall_ns,
+                slices: usage.slices,
+            }),
+        );
         self.in_scope(|| tracing::info!(
             event = "dispatch_completed", tenant = %self.tenant,
             app = %self.module.app, version = %self.module.version,
             dispatch_token = self.token.0, dispatch_id = self.dispatch_id, dispatch_kind = self.kind,
+            invocation = self.invocation.map(|id| id.to_string()), registration = ?self.entry.authority.id(),
             instance, acquired, activated_for_hold, outcome = reason.label(), status,
             error_kind, error_classification_complete, acquisition_operation, io_kind, os_error, guest_trap_code,
             occupancy_scope = "dispatch_slices_and_reactor_polls", activation_occupancy_included = false,

@@ -25,6 +25,7 @@ use http_body_util::BodyExt;
 use hyper::body::Incoming;
 use hyper::{Request, Response, StatusCode};
 use isoplane_contracts::dispatch::InvocationDispatcher;
+use isoplane_contracts::observation::ExecutionObserver;
 use isoplane_providers::application_metadata_source::ApplicationMetadataSource;
 use listener::RequestListener;
 use reply::host_response;
@@ -47,6 +48,7 @@ pub(crate) struct UploadDeadline {
 /// HTTP entry point for a pre-bound listener or a host-supplied connection.
 pub struct HTTPServer {
     listener: RequestListener,
+    observer: Arc<dyn ExecutionObserver>,
     delivery: ResponseDelivery,
     metrics: Arc<IngressMetrics>,
 }
@@ -69,6 +71,7 @@ impl HTTPServer {
         dispatcher: Arc<dyn InvocationDispatcher>,
         metrics: Arc<IngressMetrics>,
         limits: AdmissionLimits,
+        observer: Arc<dyn ExecutionObserver>,
     ) -> Arc<Self> {
         let delivery = ResponseDelivery::new(
             ApplicationRouter::new(lookup, dispatcher),
@@ -77,6 +80,7 @@ impl HTTPServer {
         );
         Arc::new(Self {
             listener: RequestListener::default(),
+            observer,
             delivery,
             metrics,
         })
@@ -128,7 +132,7 @@ impl HTTPServer {
         self: Arc<Self>,
         req: Request<Incoming>,
     ) -> Result<Response<Body>, hyper::Error> {
-        let trace = trace::RequestTrace::new(&req);
+        let mut trace = trace::RequestTrace::new(&req, self.observer.clone());
         if self.listener.shutdown.is_cancelled() {
             trace.span().record("refusal", "shutting_down");
             return Ok(trace
@@ -150,14 +154,13 @@ impl HTTPServer {
                 .response(host_response(StatusCode::SERVICE_UNAVAILABLE, &[]))
                 .map(BodyExt::boxed_unsync));
         };
-        trace
-            .span()
-            .record("invocation", tracing::field::display(id));
+        trace.identify(id);
         let exchange = self.listener.receive(id, req);
+        let span = trace.span();
         let resp = self
             .delivery
-            .deliver(exchange)
-            .instrument(trace.span())
+            .deliver(exchange, &mut trace)
+            .instrument(span)
             .await;
         self.metrics.committed[usize::from(resp.status().as_u16() / 100).min(5)]
             .fetch_add(1, Relaxed);

@@ -49,6 +49,7 @@ fn exercise(
         },
         services(),
         provider,
+        Default::default(),
     )
     .unwrap();
     let module = app(&engine, "lease-test", behaviour);

@@ -58,8 +58,14 @@ impl crate::admin::NodeAdmin for CellMetrics {
             .map(|cell| cell.metrics_raw().activation_us.sum())
             .sum::<u128>();
         crate::admin::NodeSnapshot {
+            execution: self.cells.observer.snapshot(),
             dispatches_total: m.dispatches,
-            occupancy_ms_total: m.tenant_occupancy_ns.values().sum::<u64>() as f64 / 1e6,
+            occupancy_ms_total: m
+                .tenant_occupancy_ns
+                .values()
+                .copied()
+                .fold(0, u64::saturating_add) as f64
+                / 1e6,
             activation: crate::admin::Latency {
                 p50_us: m.activation_p50_us,
                 p99_us: m.activation_p99_us,

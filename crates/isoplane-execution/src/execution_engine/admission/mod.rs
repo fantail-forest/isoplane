@@ -137,7 +137,19 @@ impl InvocationDispatcher for ExecutionEngine {
         deadline: MatchDeadline,
         cancel: Cancellation,
     ) -> Result<Accepted, Refusal> {
-        InvocationAdmission::new(self).admit(target, work, deadline, cancel)
+        let revision = Revision::new(target.app(), target.version());
+        let registration = target.registration();
+        let invocation = work.id;
+        let accepted = InvocationAdmission::new(self).admit(target, work, deadline, cancel);
+        self.reports.publish(
+            registration,
+            revision,
+            isoplane_contracts::observation::ExecutionPhase::Admission {
+                invocation,
+                decision: accepted.as_ref().map(|_| ()).map_err(|reason| *reason),
+            },
+        );
+        accepted
     }
 }
 

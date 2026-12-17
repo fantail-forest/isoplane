@@ -4,6 +4,12 @@ use std::task::{Context, Poll};
 use bytes::Buf;
 use hyper::body::{Body, Frame, SizeHint};
 use hyper::{Method, Request, Response, StatusCode};
+use isoplane_contracts::identity::{InvocationId, InvocationTarget, RegistrationId, Revision};
+use isoplane_contracts::observation::{
+    DeliveryOutcome, ExecutionEvent, ExecutionObserver, HttpEvent, HttpPhase,
+};
+use std::sync::Arc;
+use std::time::Instant;
 
 /// Host-generated correlation identity, separate from the trace ID.
 #[derive(Clone, Copy, Debug)]
@@ -18,19 +24,71 @@ impl std::fmt::Display for RequestId {
 /// Owns a local request span until its response body ends, fails, or is dropped.
 pub struct RequestTrace {
     span: tracing::Span,
+    observer: Arc<dyn ExecutionObserver>,
+    request: RequestId,
+    started: Instant,
+    target: Option<(Revision, RegistrationId)>,
+    invocation: Option<InvocationId>,
+    committed: Option<u16>,
     finished: bool,
     head_request: bool,
 }
 
 impl RequestTrace {
-    pub(crate) fn new<B>(request: &Request<B>) -> Self {
+    pub(crate) fn new<B>(request: &Request<B>, observer: Arc<dyn ExecutionObserver>) -> Self {
         let id = RequestId(rand::random());
-        Self {
-            span: tracing::info_span!(parent: None, "request", request_id = %id, invocation = tracing::field::Empty,
+        let trace = Self {
+            observer,
+            request: id,
+            started: Instant::now(),
+            invocation: None,
+            target: None,
+            committed: None,
+            span: tracing::info_span!(parent: None, "request", request_id = %id, invocation = tracing::field::Empty, registration = tracing::field::Empty,
                 app = tracing::field::Empty, version = tracing::field::Empty, tier = tracing::field::Empty,
                 refusal = tracing::field::Empty, status = tracing::field::Empty, outcome = tracing::field::Empty),
             finished: false,
             head_request: request.method() == Method::HEAD,
+        };
+        trace.report(HttpPhase::Received);
+        trace
+    }
+
+    pub(super) fn identify(&mut self, id: InvocationId) {
+        self.invocation = Some(id);
+        self.span.record("invocation", tracing::field::display(id));
+    }
+
+    pub(super) fn resolved(&mut self, target: &InvocationTarget) {
+        self.target = Some((
+            Revision::new(target.app(), target.version()),
+            target.registration(),
+        ));
+        self.span
+            .record("registration", tracing::field::debug(target.registration()));
+    }
+
+    pub(super) fn admission(&self, accepted: bool) {
+        self.report(HttpPhase::Admission { accepted });
+    }
+
+    fn report(&self, phase: HttpPhase) {
+        let event = ExecutionEvent::Http(HttpEvent {
+            request: self.request.0,
+            invocation: self.invocation,
+            target: self.target.clone(),
+            observed: Instant::now(),
+            elapsed_ns: self.started.elapsed().as_nanos().try_into().ok(),
+            phase,
+        });
+        // The observer owns drop accounting. A reporter fault, even during
+        // body destruction, cannot affect the response or trigger a retry.
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.observer.try_record(event)
+        }))
+        .is_err()
+        {
+            tracing::error!("HTTP observation failed");
         }
     }
 
@@ -40,7 +98,8 @@ impl RequestTrace {
     }
 
     /// Retain this request through response framing, including early body cancellation.
-    pub fn response<B: Body + Unpin>(self, response: Response<B>) -> Response<TracedBody<B>> {
+    pub fn response<B: Body + Unpin>(mut self, response: Response<B>) -> Response<TracedBody<B>> {
+        self.committed = Some(response.status().as_u16());
         self.span.record("status", response.status().as_u16());
         let bodyless = self.head_request
             || response.status().is_informational()
@@ -59,9 +118,14 @@ impl RequestTrace {
         })
     }
 
-    fn finish(&mut self, outcome: &'static str) {
+    fn finish(&mut self, outcome: DeliveryOutcome) {
         if !self.finished {
             self.finished = true;
+            self.report(HttpPhase::Delivery {
+                committed: self.committed,
+                outcome,
+            });
+            let outcome = outcome.label();
             self.span.record("outcome", outcome);
             self.span
                 .in_scope(|| tracing::info!(event = "http_request_complete", outcome));
@@ -72,7 +136,7 @@ impl RequestTrace {
 
 impl Drop for RequestTrace {
     fn drop(&mut self) {
-        self.finish("cancelled");
+        self.finish(DeliveryOutcome::Cancelled);
     }
 }
 
@@ -97,15 +161,15 @@ impl<B: Body + Unpin> Body for TracedBody<B> {
             .span
             .in_scope(|| Pin::new(&mut this.inner).poll_frame(cx));
         match &result {
-            Poll::Ready(Some(Err(_))) => this.trace.finish("body_error"),
-            Poll::Ready(None) => this.trace.finish("complete"),
+            Poll::Ready(Some(Err(_))) => this.trace.finish(DeliveryOutcome::BodyError),
+            Poll::Ready(None) => this.trace.finish(DeliveryOutcome::Complete),
             Poll::Ready(Some(Ok(frame))) => {
                 if let (Some(remaining), Some(data)) = (&mut this.remaining_bytes, frame.data_ref())
                 {
                     *remaining = remaining.saturating_sub(data.remaining() as u64);
                 }
                 if this.remaining_bytes == Some(0) || this.inner.is_end_stream() {
-                    this.trace.finish("complete");
+                    this.trace.finish(DeliveryOutcome::Complete);
                 }
             }
             Poll::Pending => {}
@@ -125,7 +189,7 @@ impl<B: Body + Unpin> Body for TracedBody<B> {
 impl<B: Body + Unpin> Drop for TracedBody<B> {
     fn drop(&mut self) {
         if self.remaining_bytes == Some(0) || self.inner.is_end_stream() {
-            self.trace.finish("complete");
+            self.trace.finish(DeliveryOutcome::Complete);
         }
     }
 }

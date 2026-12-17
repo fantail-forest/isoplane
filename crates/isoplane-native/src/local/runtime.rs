@@ -338,7 +338,34 @@ impl LocalApp {
             config.slice_wall_ms_cap = isoplane_execution::execution_engine::DEBUG_BUDGET_MS;
         }
         let capacity = Arc::new(super::capacity::ProjectCapacity::new(&config));
-        let cell = ExecutionEngine::start(config, services, capacity)?;
+        let (reports, mut events) =
+            tokio::sync::mpsc::channel::<isoplane_contracts::observation::ExecutionEvent>(256);
+        let reports = Arc::new(reports);
+        let cell = ExecutionEngine::start(config, services, capacity, reports.clone())?;
+        let subscriber = tracing::dispatcher::get_default(Clone::clone);
+        cell.reactor().spawn(async move {
+            use isoplane_contracts::observation::ExecutionPhase;
+            while let Some(event) = events.recv().await {
+                let isoplane_contracts::observation::ExecutionEvent::Work(event) = event else {
+                    // HTTP already has a session-local completion span.
+                    continue;
+                };
+                tracing::dispatcher::with_default(&subscriber, || match event.phase {
+                    ExecutionPhase::Terminal(measurement) => {
+                        tracing::debug!(app=%event.revision.app,
+                        work=?measurement.work,outcome=measurement.reason.label(),
+                        occupied_ns=measurement.occupied_ns,"development execution settled")
+                    }
+                    ExecutionPhase::Admission {
+                        invocation,
+                        decision: Err(cause),
+                    } => tracing::debug!(%invocation, %cause,"development request refused"),
+                    ExecutionPhase::Admission {
+                        decision: Ok(()), ..
+                    } => {}
+                });
+            }
+        });
         let debug = match &prepared.activator {
             PreparedActivator::Debug(activator) => Some(activator.clone()),
             PreparedActivator::Ordinary(_) => None,
@@ -363,7 +390,7 @@ impl LocalApp {
         let routes = Arc::new(isoplane_local::catalog::LocalApplicationCatalog::project(
             target,
         ));
-        let proxy = isoplane_ingress::HTTPServer::new(routes, cell.clone(), metrics, cfg);
+        let proxy = isoplane_ingress::HTTPServer::new(routes, cell.clone(), metrics, cfg, reports);
         let app = Arc::new(Self { cell, proxy, debug });
         Ok(app)
     }

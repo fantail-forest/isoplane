@@ -18,6 +18,8 @@ pub struct Latency {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct NodeSnapshot {
+    #[serde(default)]
+    pub execution: crate::observation::MetricsSnapshot,
     pub dispatches_total: u64,
     /// Measured occupancy: monotonic time over active worker intervals, summed over tenants.
     pub occupancy_ms_total: f64,

@@ -2,7 +2,7 @@ use hyper::StatusCode;
 use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
 use opentelemetry_proto::tonic::common::v1::any_value::Value;
 
-use super::{build, EndpointError, LogError, OtlpEndpoint};
+use super::{build, EndpointError, OtlpEndpoint, TelemetryError};
 
 #[path = "../../tests/common/otlp.rs"]
 mod otlp;
@@ -188,7 +188,7 @@ async fn a_refused_final_batch_is_reported_as_export_failure() {
         .unwrap();
     let payload = collector.receive().await;
     assert!(
-        matches!(result, Err(LogError::Shutdown(_))),
+        matches!(result, Err(TelemetryError::Shutdown(_))),
         "a collector rejection must not be reported as successful final export: {result:?}"
     );
     assert!(

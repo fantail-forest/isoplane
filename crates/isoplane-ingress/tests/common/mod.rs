@@ -44,7 +44,13 @@ pub async fn start_with_dispatcher(
         .await
         .expect("route setup");
     let addr = listener.local_addr().expect("route setup");
-    let proxy = HTTPServer::new(routes.catalog(), dispatcher, metrics.clone(), cfg);
+    let proxy = HTTPServer::new(
+        routes.catalog(),
+        dispatcher,
+        metrics.clone(),
+        cfg,
+        std::sync::Arc::new(tokio::sync::mpsc::channel(1).0),
+    );
     let server = tokio::spawn(proxy.clone().serve(
         listener,
         Default::default(),

@@ -30,14 +30,14 @@ async fn an_actual_http_guest_completion_crosses_the_otlp_boundary() {
     let mut traces = Collector::<ExportTraceServiceRequest>::start(StatusCode::OK).await;
     let trace_endpoint = traces
         .endpoint
-        .parse::<isoplaned::logs::OtlpEndpoint>()
+        .parse::<isoplaned::observation::OtlpEndpoint>()
         .unwrap();
     let endpoint = collector
         .endpoint
-        .parse::<isoplaned::logs::OtlpEndpoint>()
+        .parse::<isoplaned::observation::OtlpEndpoint>()
         .unwrap();
     let logging = tokio::task::spawn_blocking(move || {
-        isoplaned::logs::init_with_limits(
+        isoplaned::observation::init_with_limits(
             true,
             std::io::sink,
             "real-export-node",

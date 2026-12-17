@@ -5,6 +5,7 @@ pub(super) mod scope;
 use super::*;
 
 pub(super) struct Registration {
+    pub(super) reports: accounting::ExecutionReports,
     pub(super) authority: isoplane_contracts::identity::RegistrationAuthority,
     pub(super) closed: AtomicBool,
     /// The fence closes issuance before waiting for the last right to leave.

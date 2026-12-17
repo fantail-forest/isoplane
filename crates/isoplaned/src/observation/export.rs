@@ -88,7 +88,7 @@ pub(super) fn trace_provider(
     resource: Resource,
     endpoint: &OtlpEndpoint,
     limits: super::TraceLimits,
-) -> Result<opentelemetry_sdk::trace::SdkTracerProvider, super::LogError> {
+) -> Result<opentelemetry_sdk::trace::SdkTracerProvider, super::TelemetryError> {
     install_crypto_provider();
     let mut exporter = opentelemetry_otlp::SpanExporter::builder()
         .with_http()

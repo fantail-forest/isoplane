@@ -1,3 +1,16 @@
+//! Local execution metrics, diagnostic logs and complete trace export.
+//! Only fixed categories enter metrics. Request-specific data stays in
+//! the tracing pipeline, which has separate collection and console filters.
+mod events;
+
+pub use events::MetricsSnapshot;
+use events::Outcomes;
+use isoplane_contracts::observation::{ExecutionEvent, ExecutionObserver, ObservationError};
+use parking_lot::{Mutex, RwLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{mpsc, Arc};
+use std::time::Instant;
+
 use opentelemetry::trace::TracerProvider as _;
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::prelude::*;
@@ -8,9 +21,15 @@ mod export;
 pub use complete_traces::TraceLimits;
 pub use export::{EndpointError, OtlpEndpoint};
 
-/// Logging setup or exporter shutdown failure.
+/// Subscriber, observer or exporter failure.
 #[derive(Debug, thiserror::Error)]
-pub enum LogError {
+pub enum TelemetryError {
+    #[error("execution event flush timed out with {unsent} unprocessed")]
+    Timeout { unsent: u64 },
+    #[error("execution event processing stopped before flush with {unsent} unprocessed")]
+    Flush { unsent: u64 },
+    #[error("cannot start the observation worker: {0}")]
+    Observer(std::io::Error),
     #[error("could not start trace exporter thread: {0}")]
     TraceThread(#[from] std::io::Error),
     #[error("could not construct OTLP exporter: {0}")]
@@ -22,14 +41,14 @@ pub enum LogError {
 }
 
 /// Owns shutdown of the optional batch exporters.
-pub struct Logging {
+pub struct ExportSession {
     provider: Option<opentelemetry_sdk::logs::SdkLoggerProvider>,
     trace_provider: Option<opentelemetry_sdk::trace::SdkTracerProvider>,
 }
 
-impl Logging {
+impl ExportSession {
     /// Flushes queued events and stops the exporter. Call outside an async reactor.
-    pub fn shutdown(self) -> Result<(), LogError> {
+    pub fn shutdown(self) -> Result<(), TelemetryError> {
         let mut errors = Vec::new();
         if let Some(provider) = self.provider {
             // Force-flush preserves export errors; batch shutdown only acknowledges worker exit.
@@ -47,7 +66,7 @@ impl Logging {
             );
         }
         if !errors.is_empty() {
-            return Err(LogError::Shutdown(errors));
+            return Err(TelemetryError::Shutdown(errors));
         }
         Ok(())
     }
@@ -63,7 +82,7 @@ pub fn init_with_limits<W>(
     endpoint: Option<&OtlpEndpoint>,
     traces_endpoint: Option<&OtlpEndpoint>,
     limits: TraceLimits,
-) -> Result<Logging, LogError>
+) -> Result<ExportSession, TelemetryError>
 where
     W: for<'writer> MakeWriter<'writer> + Send + Sync + 'static,
 {
@@ -94,7 +113,7 @@ fn build_with_limits<W>(
     traces_endpoint: Option<&OtlpEndpoint>,
     filter: tracing_subscriber::EnvFilter,
     limits: TraceLimits,
-) -> Result<(Logging, tracing::Dispatch), LogError>
+) -> Result<(ExportSession, tracing::Dispatch), TelemetryError>
 where
     W: for<'writer> MakeWriter<'writer> + Send + Sync + 'static,
 {
@@ -154,7 +173,7 @@ where
             )),
     );
     Ok((
-        Logging {
+        ExportSession {
             provider,
             trace_provider,
         },
@@ -163,7 +182,6 @@ where
 }
 
 #[cfg(test)]
-#[path = "logs/export_tests.rs"]
 mod export_tests;
 
 #[cfg(test)]
@@ -174,7 +192,7 @@ fn build<W>(
     endpoint: Option<&OtlpEndpoint>,
     traces_endpoint: Option<&OtlpEndpoint>,
     filter: tracing_subscriber::EnvFilter,
-) -> Result<(Logging, tracing::Dispatch), LogError>
+) -> Result<(ExportSession, tracing::Dispatch), TelemetryError>
 where
     W: for<'writer> MakeWriter<'writer> + Send + Sync + 'static,
 {
@@ -261,3 +279,108 @@ mod tests {
         }
     }
 }
+
+/// Bounded independently from the listener and operation queues.
+#[derive(Clone, Copy)]
+pub struct ExportLimits {
+    pub events: std::num::NonZeroUsize,
+    pub recent_terminals: std::num::NonZeroUsize,
+}
+
+impl Default for ExportLimits {
+    fn default() -> Self {
+        Self {
+            events: std::num::NonZeroUsize::new(4096).expect("4096 is positive"),
+            recent_terminals: std::num::NonZeroUsize::new(8192).expect("8192 is positive"),
+        }
+    }
+}
+
+pub struct LocalExecutionObserver {
+    input: RwLock<Option<mpsc::SyncSender<ExecutionEvent>>>,
+    dropped: AtomicU64,
+    pending: Arc<AtomicU64>,
+    totals: Arc<Mutex<MetricsSnapshot>>,
+    drained: tokio::sync::watch::Receiver<bool>,
+}
+
+impl LocalExecutionObserver {
+    pub fn new(limits: ExportLimits) -> Result<Self, TelemetryError> {
+        let (sender, receiver) = mpsc::sync_channel(limits.events.get());
+        let (complete, drained) = tokio::sync::watch::channel(false);
+        let totals = Arc::new(Mutex::new(MetricsSnapshot::default()));
+        let worker = totals.clone();
+        let pending = Arc::new(AtomicU64::new(0));
+        let unprocessed = pending.clone();
+        std::thread::Builder::new()
+            .name("isoplaned-observation".into())
+            .spawn(move || {
+                let mut outcomes = Outcomes::new(limits.recent_terminals.get());
+                for event in receiver {
+                    outcomes.add(event, &mut worker.lock());
+                    unprocessed.fetch_sub(1, Ordering::Release);
+                }
+                complete.send_replace(true);
+            })
+            .map_err(TelemetryError::Observer)?;
+        Ok(Self {
+            input: RwLock::new(Some(sender)),
+            totals,
+            dropped: AtomicU64::new(0),
+            pending,
+            drained,
+        })
+    }
+
+    fn enqueue(&self, event: ExecutionEvent) -> Result<(), ObservationError> {
+        // The only writer seals intake. A concurrent seal wins over Full.
+        let input = self.input.try_read().ok_or(ObservationError::Closed)?;
+        let sender = input.as_ref().ok_or(ObservationError::Closed)?;
+        // Count before publishing. The consumer may finish before try_send returns.
+        self.pending.fetch_add(1, Ordering::Release);
+        sender.try_send(event).map_err(|error| {
+            self.pending.fetch_sub(1, Ordering::Release);
+            match error {
+                mpsc::TrySendError::Full(_) => ObservationError::Full,
+                mpsc::TrySendError::Disconnected(_) => ObservationError::Closed,
+            }
+        })
+    }
+
+    /// Called after execution joins and before shutting down the exporters.
+    /// A timeout never opens intake or removes events from a later flush.
+    pub async fn flush(&self, deadline: Instant) -> Result<(), TelemetryError> {
+        self.input.write().take();
+        let mut drained = self.drained.clone();
+        tokio::time::timeout_at(deadline.into(), drained.wait_for(|done| *done))
+            .await
+            .map_err(|_| TelemetryError::Timeout {
+                unsent: self.pending.load(Ordering::Acquire),
+            })?
+            .map_err(|_| TelemetryError::Flush {
+                unsent: self.pending.load(Ordering::Acquire),
+            })?;
+        Ok(())
+    }
+
+    pub fn snapshot(&self) -> MetricsSnapshot {
+        let mut result = *self.totals.lock();
+        result.dropped = self.dropped.load(Ordering::Relaxed);
+        result
+    }
+}
+
+impl ExecutionObserver for LocalExecutionObserver {
+    fn try_record(&self, event: ExecutionEvent) -> Result<(), ObservationError> {
+        self.enqueue(event).inspect_err(|_| {
+            self.dropped
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
+                    old.checked_add(1)
+                })
+                .unwrap_or(u64::MAX);
+        })
+    }
+}
+
+#[cfg(test)]
+mod intake_tests;

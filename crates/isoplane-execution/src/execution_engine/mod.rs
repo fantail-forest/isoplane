@@ -205,6 +205,7 @@ const TEMPLATE_WARM_INTERVAL_MS: u64 = 10_000;
 /// Callers submit invocations through [`isoplane_contracts::dispatch::InvocationDispatcher`].
 pub struct ExecutionEngine {
     capacity: Arc<dyn isoplane_contracts::capacity::ExecutionCapacity>,
+    reports: accounting::ExecutionReports,
     pub cfg: ExecutionConfig,
     rt: Arc<OperationRuntime>,
     runtime: Option<tokio::runtime::Runtime>,
@@ -229,8 +230,14 @@ impl ExecutionEngine {
         cfg: ExecutionConfig,
         services: Arc<ExecutionServices>,
         capacity: Arc<dyn isoplane_contracts::capacity::ExecutionCapacity>,
+        observer: Arc<dyn isoplane_contracts::observation::ExecutionObserver>,
     ) -> anyhow::Result<Arc<Self>> {
-        let executor = Self::assemble(cfg, services, capacity)?;
+        let executor = Self::assemble(
+            cfg,
+            services,
+            capacity,
+            accounting::ExecutionReports(observer),
+        )?;
         executor.start_exec_pool()?;
         executor.start_idle_sweeper()?;
         Ok(executor)
@@ -242,19 +249,25 @@ impl ExecutionEngine {
         services: Arc<ExecutionServices>,
     ) -> anyhow::Result<Arc<Self>> {
         let capacity = instances::test_capacity::TestCapacity::for_host(&cfg);
-        Self::start(cfg, services, capacity)
+        Self::start(
+            cfg,
+            services,
+            capacity,
+            accounting::ExecutionReports::default().0,
+        )
     }
 
     #[cfg(test)]
     fn build(cfg: ExecutionConfig, services: Arc<ExecutionServices>) -> anyhow::Result<Arc<Self>> {
         let capacity = instances::test_capacity::TestCapacity::for_host(&cfg);
-        Self::assemble(cfg, services, capacity)
+        Self::assemble(cfg, services, capacity, Default::default())
     }
 
     fn assemble(
         cfg: ExecutionConfig,
         services: Arc<ExecutionServices>,
         capacity: Arc<dyn isoplane_contracts::capacity::ExecutionCapacity>,
+        reports: accounting::ExecutionReports,
     ) -> anyhow::Result<Arc<Self>> {
         #[cfg(test)]
         crate::test_events::install();
@@ -296,6 +309,7 @@ impl ExecutionEngine {
 
         let executor = Arc::new(ExecutionEngine {
             capacity,
+            reports,
             completion_clock: RwLock::new(Arc::new(crate::execution_engine::mono_ns)),
             breaker: RouteBreaker::new(cfg.breaker),
             instances: InstanceManager::new(&cfg, &rt, index, metrics.clone()),

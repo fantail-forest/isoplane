@@ -136,6 +136,7 @@ async fn a_delivery_slot_is_released_on_flush_while_the_connection_stays_open() 
             max_in_flight: 1,
             max_queued: 0,
         },
+        std::sync::Arc::new(tokio::sync::mpsc::channel(1).0),
     );
     let (mut peer, stream) = duplex(64);
     peer.write_all(b"GET / HTTP/1.1\r\nHost: test\r\n\r\n")

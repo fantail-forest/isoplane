@@ -1,0 +1,93 @@
+use super::*;
+use isoplane_contracts::identity::{InvocationId, RegistrationAuthority, RegistrationId, Revision};
+use isoplane_contracts::observation::{
+    ExecutionMeasurement, ExecutionPhase, ExecutionWork, WorkEvent,
+};
+use isoplane_contracts::outcome::{BudgetEnd, TerminalReason};
+use std::time::Duration;
+
+fn sample(
+    registration: RegistrationId,
+    work: ExecutionWork,
+    budget: Option<BudgetEnd>,
+) -> ExecutionEvent {
+    ExecutionEvent::Work(WorkEvent {
+        registration,
+        revision: Revision::new("example", "v1"),
+        observed: Instant::now(),
+        phase: ExecutionPhase::Terminal(ExecutionMeasurement {
+            work,
+            instance: None,
+            reason: TerminalReason::Success,
+            budget,
+            occupied_ns: None,
+            elapsed_ns: Some(17),
+            slices: 1,
+        }),
+    })
+}
+
+#[tokio::test]
+async fn an_overflow_and_a_closed_offer_count_once_even_if_final_flush_times_out() {
+    let (input, _stalled) = mpsc::sync_channel(1);
+    let (_worker, drained) = tokio::sync::watch::channel(false);
+    let observer = LocalExecutionObserver {
+        input: RwLock::new(Some(input)),
+        dropped: AtomicU64::new(0),
+        pending: Arc::new(AtomicU64::new(0)),
+        totals: Default::default(),
+        drained,
+    };
+    let event = sample(
+        RegistrationAuthority::issue().unwrap().id(),
+        ExecutionWork::Background(4),
+        None,
+    );
+    observer.try_record(event.clone()).unwrap();
+    assert_eq!(
+        observer.try_record(event.clone()),
+        Err(ObservationError::Full)
+    );
+    assert_eq!(observer.snapshot().dropped, 1);
+    assert!(matches!(
+        observer.flush(Instant::now()).await,
+        Err(TelemetryError::Timeout { unsent: 1 })
+    ));
+    assert_eq!(observer.try_record(event), Err(ObservationError::Closed));
+    let snapshot = observer.snapshot();
+    assert_eq!((snapshot.dropped, snapshot.succeeded), (2, 0));
+}
+
+#[tokio::test]
+async fn flush_preserves_incomplete_work_and_deduplicates_within_a_generation() {
+    let observer = LocalExecutionObserver::new(Default::default()).unwrap();
+    let work = ExecutionWork::Invocation(InvocationId::issue().unwrap());
+    let registration = RegistrationAuthority::issue().unwrap().id();
+    let first = sample(registration, work, Some(BudgetEnd::Exited));
+    observer.try_record(first.clone()).unwrap();
+    observer.try_record(first).unwrap();
+    let another = sample(
+        RegistrationAuthority::issue().unwrap().id(),
+        work,
+        Some(BudgetEnd::Killed),
+    );
+    observer.try_record(another).unwrap();
+    observer
+        .try_record(sample(registration, ExecutionWork::Background(17), None))
+        .unwrap();
+    for _ in 0..2 {
+        observer
+            .flush(Instant::now() + Duration::from_secs(5))
+            .await
+            .unwrap();
+        let summary = observer.snapshot();
+        assert_eq!(
+            (summary.succeeded, summary.failed, summary.incomplete),
+            (1, 0, 3)
+        );
+        assert_eq!(
+            (summary.budget_exits, summary.killed, summary.dropped),
+            (1, 1, 0)
+        );
+    }
+}
