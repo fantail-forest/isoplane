@@ -9,7 +9,6 @@ description = "Local sandbox initialization and prepared application production"
 
 [dependencies]
 semver.workspace = true
-fs4.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 serde.workspace = true

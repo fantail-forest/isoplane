@@ -87,7 +87,7 @@ async fn an_application_serves_again_once_its_failed_storage_reads_back() {
         "quotes",
         "the application must serve while its storage is intact"
     );
-    isoplaned::installed::InstalledApplications::open(&rig.node.cfg.data_dir)
+    isoplane_local::catalog::DeploymentRecords::open(&rig.node.cfg.data_dir)
         .unwrap()
         .collect()
         .unwrap();

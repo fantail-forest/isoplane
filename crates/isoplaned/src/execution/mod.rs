@@ -213,7 +213,7 @@ impl NodeCells {
     pub async fn restore_application(
         &self,
         tenant: &str,
-        installed: crate::installed::InstalledApplication,
+        installed: isoplane_local::catalog::DeploymentPin,
     ) -> anyhow::Result<Revision> {
         self.restore_for_activation(tenant, installed, false)
             .await
@@ -223,7 +223,7 @@ impl NodeCells {
     pub(crate) async fn restore_for_activation(
         &self,
         tenant: &str,
-        installed: crate::installed::InstalledApplication,
+        installed: isoplane_local::catalog::DeploymentPin,
         candidate: bool,
     ) -> anyhow::Result<(
         Revision,
@@ -255,7 +255,7 @@ impl NodeCells {
     pub async fn install_application(
         &self,
         owner: &str,
-        installed: crate::installed::InstalledApplication,
+        installed: isoplane_local::catalog::DeploymentPin,
     ) -> anyhow::Result<Revision> {
         self.install(owner, installed, false)
             .await
@@ -265,7 +265,7 @@ impl NodeCells {
     async fn install(
         &self,
         owner: &str,
-        installed: crate::installed::InstalledApplication,
+        installed: isoplane_local::catalog::DeploymentPin,
         candidate: bool,
     ) -> anyhow::Result<(
         Revision,

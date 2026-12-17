@@ -47,3 +47,11 @@ impl ApplicationMetadataSource for LocalApplicationCatalog {
 
 mod installation;
 pub use installation::DeploymentInstallation;
+
+#[cfg(unix)]
+pub(crate) mod records;
+#[cfg(unix)]
+pub use records::{
+    new_publication, DeploymentPin, DeploymentRecords, RecordError, SelectionInventory,
+    MAX_SELECTION_BYTES,
+};

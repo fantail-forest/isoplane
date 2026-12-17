@@ -36,7 +36,7 @@ pub async fn deploy(
         .ok_or_else(|| anyhow::anyhow!("application `{app}` is not configured"))?
         .manifest
         .clone();
-    let store = crate::installed::InstalledApplications::open(&cfg.data_dir)?;
+    let store = isoplane_local::catalog::DeploymentRecords::open(&cfg.data_dir)?;
     let _producer = store.deployment()?;
     let limits = isoplane_prepare::package::PackageLimits::of(&manifest);
     // Bound the input allocation separately from decoded payload bytes, allowing PAX headers,
@@ -73,10 +73,10 @@ pub async fn deploy(
         );
         let (restart_required, activation_pending, draining) = match store.daemon() {
             Ok(_offline) => {
-                store.select(&owner, &prepared)?;
+                store.select_receipt(&owner, &prepared.receipt)?;
                 (true, false, None)
             }
-            Err(crate::installed::InstallError::Busy(_)) => {
+            Err(isoplane_local::catalog::RecordError::Busy(_)) => {
                 // The producer lock excludes startup and competing collectors throughout handoff.
                 drop(prepared.lease);
                 let (pending, draining) =

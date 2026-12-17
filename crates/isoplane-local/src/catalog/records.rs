@@ -1,19 +1,20 @@
+use isoplane_contracts::lifecycle::{RegistrationSource, SelectionAuthority, SelectionVerifier};
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use isoplane_local::protected;
-use isoplane_prepare::PreparationOwner;
+use crate::artifacts::{ArtifactCollection, ArtifactLease};
+use crate::protected;
 use serde::{Deserialize, Serialize};
 
-use isoplane_local::artifacts::DeploymentReceipt;
+use crate::artifacts::DeploymentReceipt;
 
-pub(crate) const MAX_SELECTION_BYTES: usize = 1024 * 1024;
+pub const MAX_SELECTION_BYTES: usize = 1024 * 1024;
 
 /// A local installation could not be read, selected or reclaimed.
 #[derive(Debug, thiserror::Error)]
-pub enum InstallError {
+pub enum RecordError {
     /// Local files do not meet the operator storage protection requirements.
     #[error(transparent)]
     Protection(#[from] protected::PrivateFileError),
@@ -57,15 +58,15 @@ pub enum InstallError {
     },
 }
 
-fn io(operation: &'static str, path: &Path, source: std::io::Error) -> InstallError {
-    InstallError::Io {
+pub(crate) fn io(operation: &'static str, path: &Path, source: std::io::Error) -> RecordError {
+    RecordError::Io {
         operation,
         path: path.to_owned(),
         source,
     }
 }
 
-fn lock_file(path: &Path, wait: bool) -> Result<File, InstallError> {
+fn lock_file(path: &Path, wait: bool) -> Result<File, RecordError> {
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     {
@@ -81,7 +82,7 @@ fn lock_file(path: &Path, wait: bool) -> Result<File, InstallError> {
         match fs4::FileExt::try_lock(&file) {
             Ok(()) => {}
             Err(fs4::TryLockError::WouldBlock) => {
-                return Err(InstallError::Busy(path.display().to_string()));
+                return Err(RecordError::Busy(path.display().to_string()));
             }
             Err(fs4::TryLockError::Error(error)) => {
                 return Err(io("locking", path, error));
@@ -96,7 +97,7 @@ struct Transaction {
     _file: File,
 }
 
-fn transaction(registry: &Path) -> Result<Transaction, InstallError> {
+fn transaction(registry: &Path) -> Result<Transaction, RecordError> {
     static LOCAL: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
     let local = LOCAL.lock();
     Ok(Transaction {
@@ -105,9 +106,7 @@ fn transaction(registry: &Path) -> Result<Transaction, InstallError> {
     })
 }
 
-pub(crate) fn new_publication(
-    registry: &Path,
-) -> Result<(tempfile::TempDir, PreparationOwner), InstallError> {
+pub fn new_publication(registry: &Path) -> Result<(tempfile::TempDir, ArtifactLease), RecordError> {
     let _transaction = transaction(registry)?;
     let mut builder = tempfile::Builder::new();
     builder.prefix("artifact-");
@@ -118,7 +117,7 @@ pub(crate) fn new_publication(
     let directory = builder
         .tempdir_in(registry)
         .map_err(|error| io("creating publication", registry, error))?;
-    let owner = PreparationOwner::create(directory.path())
+    let owner = ArtifactLease::create(directory.path())
         .map_err(|error| io("owning publication", directory.path(), error))?;
     Ok((directory, owner))
 }
@@ -131,25 +130,31 @@ struct Selection {
 }
 
 /// The selected artifact and the lease keeping its recovery pathname available.
-pub struct InstalledApplication {
+pub struct DeploymentPin {
+    source: RegistrationSource,
     /// Preparation reference selected for the application.
     pub receipt: DeploymentReceipt,
-    lease: PreparationOwner,
-    store: Option<InstalledApplications>,
+    lease: ArtifactLease,
+    store: Option<DeploymentRecords>,
 }
 
-impl InstalledApplication {
-    #[cfg(any(test, feature = "test-util"))]
-    pub(crate) fn new(receipt: DeploymentReceipt, lease: PreparationOwner) -> Self {
+impl DeploymentPin {
+    pub fn source(&self) -> RegistrationSource {
+        self.source.clone()
+    }
+
+    /// Pin the artifact produced under an exclusive staging lease.
+    pub fn from_publication(receipt: DeploymentReceipt, lease: ArtifactLease) -> Self {
         Self {
+            source: RegistrationSource::Candidate,
             receipt,
             lease,
             store: None,
         }
     }
 
-    pub(crate) fn into_parts(self) -> (DeploymentReceipt, ExecutionLease) {
-        let lease = ExecutionLease {
+    pub fn into_parts(self) -> (DeploymentReceipt, ArtifactBacking) {
+        let lease = ArtifactBacking {
             _owner: self.lease,
             _cleanup: self.store.map(|store| RetiredArtifact {
                 app: self.receipt.manifest.name.clone(),
@@ -163,16 +168,16 @@ impl InstalledApplication {
 
 /// The activator keeps the recovery directory pinned through the last execution,
 /// including terminal cleanup that outlives its HTTP transport.
-pub(crate) struct ExecutionLease {
+pub struct ArtifactBacking {
     // Fields drop in order: the collector may claim this artifact only after the owner releases it.
-    _owner: PreparationOwner,
+    _owner: ArtifactLease,
     _cleanup: Option<RetiredArtifact>,
 }
 
 struct RetiredArtifact {
     app: String,
     key: String,
-    store: InstalledApplications,
+    store: DeploymentRecords,
 }
 
 impl Drop for RetiredArtifact {
@@ -185,20 +190,25 @@ impl Drop for RetiredArtifact {
 
 /// One current selection per application; retired artifacts have no historical records.
 #[derive(Clone)]
-pub struct InstalledApplications {
+pub struct DeploymentRecords {
+    authority: std::sync::Arc<SelectionAuthority>,
     root: PathBuf,
     selected: PathBuf,
     registry: PathBuf,
 }
 
-impl InstalledApplications {
+impl DeploymentRecords {
+    pub fn verifier(&self) -> SelectionVerifier {
+        self.authority.verifier()
+    }
     /// Opens protected local state, creating empty directories when absent.
-    pub fn open(root: &Path) -> Result<Self, InstallError> {
+    pub fn open(root: &Path) -> Result<Self, RecordError> {
         protected::directory(root)?;
         let selected = root.join("selected");
         let registry = root.join("registry");
         protected::directory(&selected)?;
         Ok(Self {
+            authority: std::sync::Arc::new(SelectionAuthority::issue()),
             root: root.to_owned(),
             selected,
             registry,
@@ -206,20 +216,20 @@ impl InstalledApplications {
     }
 
     /// Excludes another daemon using the same application state until dropped.
-    pub fn daemon(&self) -> Result<File, InstallError> {
+    pub fn daemon(&self) -> Result<File, RecordError> {
         self.exclusive("daemon.lock", false)
     }
 
     /// Serializes local deployment producers without blocking a serving daemon.
-    pub fn deployment(&self) -> Result<File, InstallError> {
+    pub fn deployment(&self) -> Result<File, RecordError> {
         self.exclusive("deploy.lock", false)
     }
 
-    fn exclusive(&self, name: &str, wait: bool) -> Result<File, InstallError> {
+    fn exclusive(&self, name: &str, wait: bool) -> Result<File, RecordError> {
         lock_file(&self.root.join(name), wait)
     }
 
-    fn transaction(&self) -> Result<Transaction, InstallError> {
+    fn transaction(&self) -> Result<Transaction, RecordError> {
         transaction(&self.registry)
     }
 
@@ -228,54 +238,42 @@ impl InstalledApplications {
             .join(format!("{}.json", blake3::hash(app.as_bytes()).to_hex()))
     }
 
-    fn read(&self, path: &Path) -> Result<Selection, InstallError> {
+    fn read(&self, path: &Path) -> Result<Selection, RecordError> {
         let bytes = protected::read(path, MAX_SELECTION_BYTES + 1)?;
         if bytes.len() > MAX_SELECTION_BYTES {
-            return Err(InstallError::TooLarge(path.to_owned()));
+            return Err(RecordError::TooLarge(path.to_owned()));
         }
-        serde_json::from_slice(&bytes).map_err(|source| InstallError::Record {
+        serde_json::from_slice(&bytes).map_err(|source| RecordError::Record {
             path: path.to_owned(),
             source,
         })
     }
 
-    /// Reads and pins a complete startup selection before cleanup can retire its files.
-    pub fn load(
-        &self,
-        owner: &str,
-        apps: &[&str],
-    ) -> Result<Vec<InstalledApplication>, InstallError> {
-        let _transaction = self.transaction()?;
-        apps.iter()
-            .map(|app| {
-                let selection = match self.read(&self.path(app)) {
-                    Err(InstallError::Protection(protected::PrivateFileError::Missing(_))) => {
-                        return Err(InstallError::Missing((*app).to_owned()));
-                    }
-                    result => result?,
-                };
-                if selection.owner != owner || selection.receipt.manifest.name != *app {
-                    return Err(InstallError::Identity((*app).to_owned()));
-                }
-                self.pin(selection.receipt)
-            })
-            .collect()
+    pub fn inventory<'a>(&'a self, owner: &'a str, apps: &'a [&'a str]) -> SelectionInventory<'a> {
+        SelectionInventory {
+            records: self,
+            owner,
+            apps,
+        }
     }
 
-    pub(crate) fn candidate(
-        &self,
-        receipt: DeploymentReceipt,
-    ) -> Result<InstalledApplication, InstallError> {
+    #[cfg(test)]
+    fn load(&self, owner: &str, apps: &[&str]) -> Result<Vec<DeploymentPin>, RecordError> {
+        self.inventory(owner, apps).selected()
+    }
+
+    pub fn candidate(&self, receipt: DeploymentReceipt) -> Result<DeploymentPin, RecordError> {
         let _transaction = self.transaction()?;
         self.pin(receipt)
     }
 
-    fn pin(&self, receipt: DeploymentReceipt) -> Result<InstalledApplication, InstallError> {
+    fn pin(&self, receipt: DeploymentReceipt) -> Result<DeploymentPin, RecordError> {
         let directory = self.artifact(&receipt);
-        let lease = PreparationOwner::try_acquire(&directory)
+        let lease = ArtifactLease::try_acquire(&directory)
             .map_err(|e| io("pinning installed artifact", &directory, e))?
-            .ok_or_else(|| InstallError::Busy(directory.display().to_string()))?;
-        Ok(InstalledApplication {
+            .ok_or_else(|| RecordError::Busy(directory.display().to_string()))?;
+        Ok(DeploymentPin {
+            source: RegistrationSource::Candidate,
             receipt,
             lease,
             store: Some(self.clone()),
@@ -287,20 +285,16 @@ impl InstalledApplications {
             .join(String::from(receipt.artifact_key.clone()))
     }
 
-    pub(crate) fn confirm_selection(
+    pub fn confirm_selection(
         &self,
         owner: &str,
         receipt: &DeploymentReceipt,
-    ) -> Result<(), InstallError> {
+    ) -> Result<(), RecordError> {
         let _transaction = self.transaction()?;
         let app = &receipt.manifest.name;
         let current = self.read(&self.path(app))?;
-        if current.owner != owner
-            || current.receipt.version != receipt.version
-            || current.receipt.manifest.name != *app
-            || current.receipt.artifact_key != receipt.artifact_key
-        {
-            return Err(InstallError::Identity(app.clone()));
+        if current.owner != owner || &current.receipt != receipt {
+            return Err(RecordError::Identity(app.clone()));
         }
         self.flush_selections()
     }
@@ -309,46 +303,38 @@ impl InstalledApplications {
         &self,
         owner: &str,
         receipt: &DeploymentReceipt,
-    ) -> Result<Vec<u8>, InstallError> {
+    ) -> Result<Vec<u8>, RecordError> {
         let path = self.path(&receipt.manifest.name);
         let selection = Selection {
             owner: owner.to_owned(),
             receipt: receipt.clone(),
         };
-        let bytes = serde_json::to_vec(&selection).map_err(|source| InstallError::Record {
+        let bytes = serde_json::to_vec(&selection).map_err(|source| RecordError::Record {
             path: path.clone(),
             source,
         })?;
         if bytes.len() > MAX_SELECTION_BYTES {
-            return Err(InstallError::TooLarge(path));
+            return Err(RecordError::TooLarge(path));
         }
         Ok(bytes)
     }
 
-    /// Atomically selects a publication while its producer still owns its backing files.
-    pub fn select(
-        &self,
-        owner: &str,
-        prepared: &crate::deploy::PreparedInstallation,
-    ) -> Result<(), InstallError> {
-        self.select_receipt(owner, &prepared.receipt)
-    }
-
-    pub(crate) fn select_receipt(
+    /// Select a complete receipt while holding the producer lease.
+    pub fn select_receipt(
         &self,
         owner: &str,
         receipt: &DeploymentReceipt,
-    ) -> Result<(), InstallError> {
+    ) -> Result<(), RecordError> {
         self.prepare_selection(owner, receipt)?()
     }
 
     /// Encode and validate once at deployment. Publish these same bytes only after
     /// the candidate activates; until then the previous selection stays durable.
-    pub(crate) fn prepare_selection(
+    pub fn prepare_selection(
         &self,
         owner: &str,
         receipt: &DeploymentReceipt,
-    ) -> Result<impl FnOnce() -> Result<(), InstallError> + Send + use<>, InstallError> {
+    ) -> Result<impl FnOnce() -> Result<(), RecordError> + Send + use<>, RecordError> {
         let bytes = self.selection_bytes(owner, receipt)?;
         let owner = owner.to_owned();
         let app = receipt.manifest.name.clone();
@@ -356,17 +342,17 @@ impl InstalledApplications {
         Ok(move || store.select_bytes(&owner, &app, &bytes))
     }
 
-    fn select_bytes(&self, owner: &str, app: &str, bytes: &[u8]) -> Result<(), InstallError> {
+    fn select_bytes(&self, owner: &str, app: &str, bytes: &[u8]) -> Result<(), RecordError> {
         let _transaction = self.transaction()?;
         if owner.trim().is_empty() || app.trim().is_empty() {
-            return Err(InstallError::Identity(app.to_owned()));
+            return Err(RecordError::Identity(app.to_owned()));
         }
         let path = self.path(app);
         match self.read(&path) {
             Ok(old) if old.owner != owner || old.receipt.manifest.name != app => {
-                return Err(InstallError::Identity(app.to_owned()));
+                return Err(RecordError::Identity(app.to_owned()));
             }
-            Ok(_) | Err(InstallError::Protection(protected::PrivateFileError::Missing(_))) => {}
+            Ok(_) | Err(RecordError::Protection(protected::PrivateFileError::Missing(_))) => {}
             Err(error) => return Err(error),
         }
         let mut temporary = tempfile::NamedTempFile::new_in(&self.selected)
@@ -383,14 +369,14 @@ impl InstalledApplications {
             .map_err(|e| io("selecting application", &path, e.error))?;
         File::open(&self.selected)
             .and_then(|directory| directory.sync_all())
-            .map_err(|source| InstallError::Durability {
+            .map_err(|source| RecordError::Durability {
                 app: app.to_owned(),
                 source,
             })
     }
 
     /// Retires applications removed from a successfully restored host configuration.
-    pub fn retain_configured(&self, owner: &str, apps: &[&str]) -> Result<(), InstallError> {
+    pub fn retain_configured(&self, owner: &str, apps: &[&str]) -> Result<(), RecordError> {
         let _transaction = self.transaction()?;
         let mut obsolete = Vec::new();
         for entry in std::fs::read_dir(&self.selected)
@@ -408,7 +394,7 @@ impl InstalledApplications {
             let selection = self.read(&path)?;
             let app = &selection.receipt.manifest.name;
             if selection.owner != owner || self.path(app) != path {
-                return Err(InstallError::Identity(app.clone()));
+                return Err(RecordError::Identity(app.clone()));
             }
             if !apps.contains(&app.as_str()) {
                 obsolete.push(path);
@@ -423,7 +409,7 @@ impl InstalledApplications {
             .map_err(|e| io("flushing selections", &self.selected, e))
     }
 
-    fn flush_selections(&self) -> Result<(), InstallError> {
+    fn flush_selections(&self) -> Result<(), RecordError> {
         File::open(&self.selected)
             .and_then(|directory| directory.sync_all())
             .map_err(|e| {
@@ -437,7 +423,7 @@ impl InstalledApplications {
 
     /// Removes only unselected app artifacts whose producer and execution leases have ended.
     /// Shared runtime baselines and the uninitialized compiler cache remain reusable.
-    pub fn collect(&self) -> Result<(), InstallError> {
+    pub fn collect(&self) -> Result<(), RecordError> {
         let _transaction = self.transaction()?;
         self.flush_selections()?;
         let mut selected = HashSet::new();
@@ -453,99 +439,102 @@ impl InstalledApplications {
             {
                 let selection = self.read(&path)?;
                 if self.path(&selection.receipt.manifest.name) != path {
-                    return Err(InstallError::Identity(selection.receipt.manifest.name));
+                    return Err(RecordError::Identity(selection.receipt.manifest.name));
                 }
                 selected.insert(String::from(selection.receipt.artifact_key));
             }
         }
-        for entry in std::fs::read_dir(&self.registry)
-            .map_err(|e| io("reading artifacts", &self.registry, e))?
-        {
-            let entry = entry.map_err(|e| io("reading artifact", &self.registry, e))?;
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else { continue };
-            if !name.starts_with("artifact-") || selected.contains(name) {
-                continue;
-            }
-            self.remove_if_unowned(&entry.path())?;
-        }
-        Ok(())
+        ArtifactCollection::at(&self.registry).collect(&selected)
     }
 
-    fn collect_retired(&self, app: &str, key: &str) -> Result<(), InstallError> {
+    fn collect_retired(&self, app: &str, key: &str) -> Result<(), RecordError> {
         let _transaction = self.transaction()?;
         match self.read(&self.path(app)) {
             Ok(selection) => {
                 if selection.receipt.manifest.name != app {
-                    return Err(InstallError::Identity(app.to_owned()));
+                    return Err(RecordError::Identity(app.to_owned()));
                 }
                 if String::from(selection.receipt.artifact_key) == key {
                     return Ok(());
                 }
             }
-            Err(InstallError::Protection(protected::PrivateFileError::Missing(_))) => {}
+            Err(RecordError::Protection(protected::PrivateFileError::Missing(_))) => {}
             Err(error) => return Err(error),
         }
-        if key.starts_with("artifact-") {
-            self.flush_selections()?;
-            self.remove_if_unowned(&self.registry.join(key))?;
-        }
-        Ok(())
+        self.flush_selections()?;
+        ArtifactCollection::at(&self.registry).retired(key)
+    }
+}
+
+/// The complete configured inventory, resolved under one selection transaction.
+/// Resolving a candidate by receipt never mints a startup proof.
+pub struct SelectionInventory<'a> {
+    records: &'a DeploymentRecords,
+    owner: &'a str,
+    apps: &'a [&'a str],
+}
+impl SelectionInventory<'_> {
+    pub fn selected(&self) -> Result<Vec<DeploymentPin>, RecordError> {
+        let _transaction = self.records.transaction()?;
+        self.apps
+            .iter()
+            .map(|app| {
+                let selection = match self.records.read(&self.records.path(app)) {
+                    Err(RecordError::Protection(protected::PrivateFileError::Missing(_))) => {
+                        return Err(RecordError::Missing((*app).to_owned()));
+                    }
+                    result => result?,
+                };
+                if selection.owner != self.owner || selection.receipt.manifest.name != *app {
+                    return Err(RecordError::Identity((*app).to_owned()));
+                }
+                let template = selection
+                    .receipt
+                    .template()
+                    .map_err(|_| RecordError::Identity((*app).to_owned()))?;
+                let proof = self
+                    .records
+                    .authority
+                    .selected(&template)
+                    .map_err(|_| RecordError::Identity((*app).to_owned()))?;
+                let mut pin = self.records.pin(selection.receipt)?;
+                pin.source = RegistrationSource::Selected(proof);
+                Ok(pin)
+            })
+            .collect()
     }
 
-    fn remove_if_unowned(&self, directory: &Path) -> Result<(), InstallError> {
-        let lease = match PreparationOwner::try_acquire(directory) {
-            Ok(lease) => lease,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                if !directory
-                    .try_exists()
-                    .map_err(|e| io("checking retired artifact", directory, e))?
-                {
-                    return Ok(());
-                }
-                // Allocation and marker creation share this transaction. A directory
-                // without a marker was abandoned before the producer claimed it.
-                Some(
-                    PreparationOwner::create(directory)
-                        .map_err(|error| io("claiming abandoned publication", directory, error))?,
-                )
-            }
-            Err(error) => return Err(io("claiming retired artifact", directory, error)),
-        };
-        if let Some(_lease) = lease {
-            std::fs::remove_dir_all(directory)
-                .map_err(|e| io("removing retired artifact", directory, e))?;
-        }
-        Ok(())
+    pub fn retire_omitted(&self) -> Result<(), RecordError> {
+        self.records.retain_configured(self.owner, self.apps)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use isoplane_local::artifacts::ArtifactLocator;
+    use crate::artifacts::ArtifactLocator;
 
-    fn store() -> (tempfile::TempDir, InstalledApplications) {
+    fn store() -> (tempfile::TempDir, DeploymentRecords) {
         use std::os::unix::fs::PermissionsExt;
         let root = tempfile::Builder::new()
             .permissions(std::fs::Permissions::from_mode(0o700))
             .tempdir()
             .unwrap();
-        let store = InstalledApplications::open(root.path()).unwrap();
+        let store = DeploymentRecords::open(root.path()).unwrap();
         protected::directory(&store.registry).unwrap();
         (root, store)
     }
 
     fn publication(
-        store: &InstalledApplications,
+        store: &DeploymentRecords,
         app: &str,
         version: &str,
-    ) -> (DeploymentReceipt, PreparationOwner, PathBuf) {
+    ) -> (DeploymentReceipt, ArtifactLease, PathBuf) {
         let directory = tempfile::Builder::new()
             .prefix("artifact-")
             .tempdir_in(&store.registry)
             .unwrap();
-        let lease = PreparationOwner::create(directory.path()).unwrap();
+        let lease = ArtifactLease::create(directory.path()).unwrap();
         let path = directory.keep();
         let receipt = DeploymentReceipt {
             version: version.into(),
@@ -555,7 +544,9 @@ mod tests {
             .unwrap(),
             manifest_sha256: "00".repeat(32),
             settings_digest: "11".repeat(32),
-            runtime_profile: isoplane_contracts::identity::RuntimeVersion::RawWasm,
+            runtime_profile: isoplane_contracts::identity::RuntimeVersion::SharedRuntime {
+                sdk_version: "1.0.0".into(),
+            },
             manifest: toml::from_str(&format!("name = {app:?}")).unwrap(),
         };
         (receipt, lease, path)
@@ -617,7 +608,7 @@ mod tests {
         assert_eq!(std::fs::read(store.path("one")).unwrap(), before);
         assert!(matches!(
             store.load("owner", &["two"]),
-            Err(InstallError::Missing(_))
+            Err(RecordError::Missing(_))
         ));
     }
 
@@ -631,10 +622,10 @@ mod tests {
         let (next, producer, next_path) = publication(&store, "one", "next");
         assert!(matches!(
             store.select_receipt("owner", &next),
-            Err(InstallError::Record { .. })
+            Err(RecordError::Record { .. })
         ));
         drop(producer);
-        assert!(matches!(store.collect(), Err(InstallError::Record { .. })));
+        assert!(matches!(store.collect(), Err(RecordError::Record { .. })));
         assert!(first_path.exists() && next_path.exists());
         assert_eq!(std::fs::read(store.path("one")).unwrap(), b"broken record");
     }
@@ -647,14 +638,14 @@ mod tests {
         let before = std::fs::read(store.path("one")).unwrap();
         assert!(matches!(
             store.select_receipt("other", &receipt),
-            Err(InstallError::Identity(_))
+            Err(RecordError::Identity(_))
         ));
         assert_eq!(std::fs::read(store.path("one")).unwrap(), before);
         let mut oversized = before;
         oversized.resize(1024 * 1024, b' ');
         oversized.push(b'x');
         std::fs::write(store.path("one"), oversized).unwrap();
-        assert!(matches!(store.collect(), Err(InstallError::TooLarge(_))));
+        assert!(matches!(store.collect(), Err(RecordError::TooLarge(_))));
     }
 
     #[test]
@@ -691,7 +682,7 @@ mod tests {
         let next = sized(next, 1024 * 1024 + 1);
         assert!(matches!(
             store.select_receipt("owner", &next),
-            Err(InstallError::TooLarge(_))
+            Err(RecordError::TooLarge(_))
         ));
         assert_eq!(std::fs::read(store.path("one")).unwrap(), before);
         assert_eq!(std::fs::read(store.path("two")).unwrap(), sibling_before);
@@ -717,7 +708,7 @@ mod tests {
         assert!(path.exists());
         assert!(matches!(
             store.load("owner", &["one"]),
-            Err(InstallError::Missing(_))
+            Err(RecordError::Missing(_))
         ));
         drop(running);
         store.collect().unwrap();
@@ -739,5 +730,45 @@ mod tests {
         drop(owner);
         store.collect().unwrap();
         assert!(!path.exists());
+    }
+    #[test]
+    fn durable_selection_is_bound_to_the_full_receipt_and_issuing_installation() {
+        use isoplane_contracts::lifecycle::LifecycleError;
+        let (root, records) = store();
+        let (receipt, producer, _) = publication(&records, "app", "v1");
+        records.select_receipt("owner", &receipt).unwrap();
+        drop(producer);
+        let candidate = records.candidate(receipt.clone()).unwrap();
+        assert!(matches!(candidate.source(), RegistrationSource::Candidate));
+        drop(candidate);
+        let selected = records.inventory("owner", &["app"]).selected().unwrap();
+        let RegistrationSource::Selected(proof) = selected[0].source() else {
+            panic!("startup did not supply proof")
+        };
+        let image = receipt.template().unwrap();
+        let verifier = records.verifier();
+        verifier.check(&proof, &image).unwrap();
+        let unrelated = DeploymentRecords::open(root.path()).unwrap();
+        assert_eq!(
+            unrelated.verifier().check(&proof, &image),
+            Err(LifecycleError::Denied)
+        );
+        let mut other = receipt.clone();
+        other.settings_digest = "af".repeat(32);
+        assert_eq!(
+            verifier.check(&proof, &other.template().unwrap()),
+            Err(LifecycleError::Stale)
+        );
+        records.confirm_selection("owner", &receipt).unwrap();
+        assert!(matches!(
+            records.confirm_selection("owner", &other),
+            Err(RecordError::Identity(_))
+        ));
+        let mut changed = receipt;
+        changed.manifest.bindings.fetch_allowlist = Some(vec![]);
+        assert!(matches!(
+            records.confirm_selection("owner", &changed),
+            Err(RecordError::Identity(_))
+        ));
     }
 }

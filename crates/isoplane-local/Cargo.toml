@@ -8,6 +8,8 @@ license.workspace = true
 description = "Local application catalog, trust material and deployment inputs"
 
 [dependencies]
+fs4.workspace = true
+tracing.workspace = true
 blake3.workspace = true
 async-trait.workspace = true
 tempfile.workspace = true
@@ -29,5 +31,6 @@ libc.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]
+toml.workspace = true
 tokio.workspace = true
 isoplane-test-support.workspace = true

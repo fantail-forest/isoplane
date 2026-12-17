@@ -34,3 +34,10 @@ impl<'a> ArtifactWriter<'a> {
         Ok(())
     }
 }
+
+mod lease;
+pub use lease::ArtifactLease;
+#[cfg(unix)]
+mod collection;
+#[cfg(unix)]
+pub use collection::ArtifactCollection;

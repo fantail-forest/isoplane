@@ -1597,6 +1597,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "blake3",
+ "fs4",
  "hex",
  "httpdate",
  "isoplane-contracts",
@@ -1613,6 +1614,8 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.20",
  "tokio",
+ "toml",
+ "tracing",
 ]
 
 [[package]]
@@ -1667,7 +1670,6 @@ dependencies = [
  "anyhow",
  "async-trait",
  "blake3",
- "fs4",
  "hex",
  "isoplane-contracts",
  "isoplane-execution",

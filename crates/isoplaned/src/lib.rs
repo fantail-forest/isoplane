@@ -20,7 +20,6 @@ pub use isoplane_local::trust;
 
 pub use config::{ConfigError, NodeConfig};
 pub use node::{DeployStage, Node};
-pub mod installed;
 
 /// Process-wide execution grants and release.
 pub mod capacity;

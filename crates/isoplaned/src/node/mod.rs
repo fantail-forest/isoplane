@@ -56,7 +56,7 @@ impl Node {
         let ingress = cfg.ingress_capacity(
             rustix::process::getrlimit(rustix::process::Resource::Nofile).current,
         )?;
-        let store = crate::installed::InstalledApplications::open(&cfg.data_dir)?;
+        let store = isoplane_local::catalog::DeploymentRecords::open(&cfg.data_dir)?;
         let startup = store.deployment()?;
         let daemon = store.daemon()?;
         let control = activation::listen(&cfg.data_dir)?;
@@ -107,7 +107,7 @@ impl Node {
 
     /// Restores every selected application and pins its recovery files before publishing routes.
     pub async fn restore_installed(&self) -> anyhow::Result<()> {
-        let store = crate::installed::InstalledApplications::open(&self.cfg.data_dir)?;
+        let store = isoplane_local::catalog::DeploymentRecords::open(&self.cfg.data_dir)?;
         let _startup = self
             .startup
             .lock()
@@ -119,12 +119,12 @@ impl Node {
             .iter()
             .map(|app| app.manifest.name.as_str())
             .collect();
-        let installed = store.load(&self.cfg.owner, &apps)?;
+        let inventory = store.inventory(&self.cfg.owner, &apps);
+        let installed = inventory.selected()?;
         let mut routes = Vec::new();
         for (app, selected) in self.cfg.apps.iter().zip(installed) {
             anyhow::ensure!(
-                serde_json::to_value(&app.manifest)?
-                    == serde_json::to_value(&selected.receipt.manifest)?,
+                app.manifest == selected.receipt.manifest,
                 "application `{}` policy changed; redeploy its bundle before restart",
                 app.manifest.name
             );
@@ -135,7 +135,7 @@ impl Node {
                 Ok::<_, isoplane_local::catalog::RouteError>(())
             })?;
         }
-        store.retain_configured(&self.cfg.owner, &apps)?;
+        inventory.retire_omitted()?;
         if let Err(error) = store.collect() {
             tracing::warn!(%error, "retired application cleanup failed");
         }

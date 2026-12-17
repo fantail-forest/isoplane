@@ -29,7 +29,7 @@ impl From<ArtifactLocator> for String {
 }
 
 /// Immutable local preparation output selected for an application.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DeploymentReceipt {
     /// Immutable deployment version.

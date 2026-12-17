@@ -84,7 +84,7 @@ impl Producer {
 pub struct PreparedInstallation {
     /// The exact immutable output to select.
     pub receipt: DeploymentReceipt,
-    pub(crate) lease: isoplane_prepare::PreparationOwner,
+    pub(crate) lease: isoplane_local::artifacts::ArtifactLease,
     /// Actual initialization observations.
     pub initialized: isoplane_prepare::Initialized,
     /// Measured producer stages.
@@ -97,12 +97,12 @@ impl PreparedInstallation {
     pub fn into_application(
         self,
     ) -> (
-        crate::installed::InstalledApplication,
+        isoplane_local::catalog::DeploymentPin,
         isoplane_prepare::Initialized,
         Vec<crate::node::DeployStage>,
     ) {
         (
-            crate::installed::InstalledApplication::new(self.receipt, self.lease),
+            isoplane_local::catalog::DeploymentPin::from_publication(self.receipt, self.lease),
             self.initialized,
             self.stages,
         )
@@ -111,7 +111,7 @@ impl PreparedInstallation {
 
 /// A published artifact directory, still owned until its caller keeps it.
 struct Published {
-    lock: isoplane_prepare::PreparationOwner,
+    lock: isoplane_local::artifacts::ArtifactLease,
     publication: tempfile::TempDir,
     receipt: DeploymentReceipt,
     publication_ms: f64,
@@ -313,7 +313,7 @@ impl Deployer {
         context: &PreparationContext<'_>,
         baseline: Option<&str>,
     ) -> anyhow::Result<Published> {
-        let (publication, publication_lock) = crate::installed::new_publication(&self.root)?;
+        let (publication, publication_lock) = isoplane_local::catalog::new_publication(&self.root)?;
         if let Some(name) = baseline {
             isoplane_local::protected::write_new(
                 &publication.path().join(BASELINE_FILE),

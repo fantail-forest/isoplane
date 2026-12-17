@@ -13,9 +13,9 @@ use tokio::net::{UnixListener, UnixStream};
 
 use crate::config::{AppConfig, NodeConfig};
 use crate::execution::NodeCells;
-use crate::installed::{InstalledApplication, InstalledApplications};
 use crate::node::Node;
 use isoplane_local::artifacts::DeploymentReceipt;
+use isoplane_local::catalog::{DeploymentPin, DeploymentRecords};
 
 #[derive(Deserialize, Serialize)]
 struct Activation {
@@ -67,7 +67,7 @@ async fn send(stream: &mut UnixStream, value: &impl Serialize) -> anyhow::Result
     Ok(())
 }
 
-const MAX_MESSAGE_BYTES: usize = 2 * crate::installed::MAX_SELECTION_BYTES;
+const MAX_MESSAGE_BYTES: usize = 2 * isoplane_local::catalog::MAX_SELECTION_BYTES;
 
 async fn receive<T: DeserializeOwned>(stream: &mut UnixStream) -> anyhow::Result<T> {
     let length = stream.read_u32().await? as usize;
@@ -135,7 +135,7 @@ impl Drop for Registration {
 impl Node {
     pub(super) async fn register(
         &self,
-        installed: InstalledApplication,
+        installed: DeploymentPin,
         candidate: bool,
     ) -> anyhow::Result<(PublishedRoute, RevisionRegistration)> {
         let (module, registration) = self
@@ -206,7 +206,7 @@ impl Node {
         }];
         cfg.application_settings.clear();
         cfg.validate()?;
-        let store = InstalledApplications::open(&cfg.data_dir)?;
+        let store = DeploymentRecords::open(&cfg.data_dir)?;
         if let Some(route) = hosts
             .first()
             .and_then(|host| self.routes.published(host))
@@ -239,7 +239,7 @@ impl Node {
                 let result=routes.upgrade().and_then(|routes| routes.finish(&app,registration.id(),|| {
                     restored.context("first activation failed")?;
                     decision=match select() {
-                        Err(error @ crate::installed::InstallError::Durability {..})=>{
+                        Err(error @ isoplane_local::catalog::RecordError::Durability {..})=>{
                             tracing::error!(%app,%version,%error,"could not confirm selection durability");
                             SelectionDecision::VisibleUnconfirmed
                         }

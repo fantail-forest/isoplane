@@ -11,12 +11,12 @@ fn active() -> &'static Mutex<HashSet<PathBuf>> {
 }
 
 /// Protects a preparation directory from cleanup in this process and other processes.
-pub struct PreparationOwner {
+pub struct ArtifactLease {
     file: Option<File>,
     directory: PathBuf,
 }
 
-impl PreparationOwner {
+impl ArtifactLease {
     /// Create the ownership marker in a newly allocated preparation directory.
     /// Fails if the marker already exists or another process claims it first.
     pub fn create(directory: &Path) -> io::Result<Self> {
@@ -54,7 +54,7 @@ impl PreparationOwner {
     }
 }
 
-impl Drop for PreparationOwner {
+impl Drop for ArtifactLease {
     fn drop(&mut self) {
         let mut active = active().lock();
         if let Some(file) = self.file.take() {
@@ -74,12 +74,12 @@ mod tests {
     #[test]
     fn a_released_owner_can_be_replaced_while_a_child_process_holds_its_lock_file() {
         let directory = tempfile::tempdir().unwrap();
-        let owner = PreparationOwner::create(directory.path()).unwrap();
+        let owner = ArtifactLease::create(directory.path()).unwrap();
         // What a forked child holds until it executes: the same open file, and so the same lock.
         let inherited = owner.file.as_ref().unwrap().try_clone().unwrap();
         drop(owner);
         assert!(
-            PreparationOwner::try_acquire(directory.path()).unwrap().is_some(),
+            ArtifactLease::try_acquire(directory.path()).unwrap().is_some(),
             "a released preparation must be claimable while another holder of its lock file is open"
         );
         drop(inherited);
@@ -88,12 +88,12 @@ mod tests {
     #[test]
     fn cleanup_cannot_claim_a_live_preparation_in_the_same_process() {
         let directory = tempfile::tempdir().unwrap();
-        let owner = PreparationOwner::create(directory.path()).unwrap();
-        assert!(PreparationOwner::try_acquire(directory.path())
+        let owner = ArtifactLease::create(directory.path()).unwrap();
+        assert!(ArtifactLease::try_acquire(directory.path())
             .unwrap()
             .is_none());
         drop(owner);
-        assert!(PreparationOwner::try_acquire(directory.path())
+        assert!(ArtifactLease::try_acquire(directory.path())
             .unwrap()
             .is_some());
     }

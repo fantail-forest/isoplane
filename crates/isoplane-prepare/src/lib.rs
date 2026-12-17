@@ -9,10 +9,8 @@ const _: () = assert!(
 
 mod initialize;
 mod network;
-mod ownership;
 pub mod package;
 pub use network::{InitializationDestinations, InitializationNetwork};
-pub use ownership::PreparationOwner;
 
 pub use initialize::{Initialization, Initialized};
 
