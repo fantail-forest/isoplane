@@ -174,7 +174,7 @@ async fn an_old_dispatch_right_cannot_name_a_new_registration_of_the_same_revisi
     let revision = Revision::new("first", "v1");
     let previous = engine.local_target(&revision, CodeTier::Fast).unwrap();
     let old = previous.pin(Arc::new(())).unwrap();
-    let entry = Arc::downgrade(&engine.lifecycle.modules.read()[&revision]);
+    let entry = Arc::downgrade(&engine.lifecycle.current(&revision).unwrap());
     engine.retire_module(&revision);
     assert!(previous.pin(Arc::new(())).is_none());
     app(
@@ -201,7 +201,7 @@ async fn an_old_dispatch_right_cannot_name_a_new_registration_of_the_same_revisi
         let Some(Visit::Dispatch(job)) = engine.scheduler.pop(0) else {
             panic!("expected a dispatch")
         };
-        assert_eq!(job.completion.entry.authority.id(), generation);
+        assert_eq!(job.completion.entry.id(), generation);
         engine.run_dispatch(*job);
         engine.scheduler.job_done(0);
         assert_eq!(accepted.reply().await.unwrap().unwrap().head.status, status);
@@ -742,7 +742,7 @@ async fn concurrent_stops_join_the_last_poll_even_when_the_initiator_is_dropped(
     assert!(owner.started());
     owner.select(TerminalReason::Stopped, 503);
     owner.finish();
-    assert_eq!(entry.work.receiver_count(), 1);
+    assert_eq!(entry.work_count(), 1);
 
     {
         let mut first = Box::pin(engine.shutdown());
@@ -773,7 +773,7 @@ async fn concurrent_stops_join_the_last_poll_even_when_the_initiator_is_dropped(
     .await
     .expect("cleanup was abandoned");
     assert_eq!(joined, (ShutdownStatus::Stopped, ShutdownStatus::Stopped));
-    assert_eq!(entry.work.receiver_count(), 0);
+    assert_eq!(entry.work_count(), 0);
     assert_eq!(engine.shutdown().await, ShutdownStatus::Stopped);
 }
 

@@ -111,13 +111,13 @@ impl ExecutionEngine {
             None
         };
         if refusal.is_some() || ineligible {
-            let shared = entry.shared.lock();
+            let shared = self.instances.placement(entry);
             if !joined || self.instances.release_reservation(slot.id) == 0 {
                 if slot.is_retiring() {
                     drop(shared);
                     self.evict_instance(slot);
                 } else {
-                    self.release_to_pool(entry, slot);
+                    self.instances.release_to_pool(entry, slot);
                     drop(shared);
                     if slot.state() != LifecycleTier::Discarded {
                         self.watch_idle_timers(slot, entry);

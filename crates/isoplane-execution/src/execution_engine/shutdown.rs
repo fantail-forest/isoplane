@@ -131,10 +131,7 @@ impl ExecutionEngine {
                 }
                 self.rt.futures.release_instance(id);
             });
-        let entries: Vec<_> = self.lifecycle.modules.read().values().cloned().collect();
-        for entry in entries {
-            entry.pool.retire();
-        }
+        self.lifecycle.release_mappings();
         self.instances.stop();
         result
     }

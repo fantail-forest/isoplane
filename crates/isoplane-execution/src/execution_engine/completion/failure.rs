@@ -1,38 +1,6 @@
 use crate::execution_engine::*;
 
 impl ExecutionEngine {
-    /// Counts and reports a lifecycle transition a slot refused.
-    pub(in crate::execution_engine) fn note_refused_transition(
-        &self,
-        tenant: &str,
-        refused: TransitionError,
-    ) {
-        self.metrics
-            .refused_transitions
-            .fetch_add(1, Ordering::Relaxed);
-        tracing::warn!(
-            cell = %self.cfg.name, tenant, instance = %refused.instance,
-            from = %refused.from, to = %refused.to,
-            "an instance refused a lifecycle transition"
-        );
-    }
-
-    /// Returns an instance to its pool warm. An instance the pool could not
-    /// park was discarded there, so the executor lets go of it as well.
-    pub(in crate::execution_engine) fn release_to_pool(
-        &self,
-        entry: &Registration,
-        slot: &Arc<ResidentInstance>,
-    ) {
-        if let Err(refused) = entry.pool.release(slot.clone(), warm()) {
-            self.note_refused_transition(&entry.lease.owner, refused);
-        }
-        if slot.state() == LifecycleTier::Discarded {
-            self.rt.futures.release_instance(slot.id);
-            self.instances.forget(slot);
-        }
-    }
-
     /// Ends an instance that refused to park after a slice: the dispatches
     /// still on it and the starts queued for it fail, and it leaves the executor
     /// and its pool.
@@ -42,7 +10,8 @@ impl ExecutionEngine {
         entry: &Arc<Registration>,
         refused: TransitionError,
     ) {
-        self.note_refused_transition(&entry.lease.owner, refused);
+        self.instances
+            .note_refused_transition(&entry.lease.owner, refused);
         self.end_instance(
             slot,
             TerminalReason::InstanceDiscarded,

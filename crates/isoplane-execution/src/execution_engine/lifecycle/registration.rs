@@ -1,5 +1,4 @@
 use super::*;
-use isoplane_contracts::capacity::{CapacityError, CapacityRequest, ReservationPolicy, WorkClass};
 use isoplane_contracts::identity::LocalTarget;
 use isoplane_contracts::lifecycle::{
     DrainReport, RegistrationEndpoint, ReuseHold, SelectionDecision,
@@ -9,7 +8,7 @@ use isoplane_contracts::lifecycle::{
 /// access to scheduling, storage or any other registration.
 struct Endpoint {
     entry: Arc<Registration>,
-    engine: Weak<ExecutionEngine>,
+    lifecycle: Weak<DeploymentLifecycle>,
 }
 
 impl Registration {
@@ -32,7 +31,7 @@ impl Registration {
 
     pub(super) fn handle(
         self: &Arc<Self>,
-        engine: &Arc<ExecutionEngine>,
+        lifecycle: &Arc<DeploymentLifecycle>,
         can_decide: bool,
     ) -> RevisionRegistration {
         use isoplane_contracts::lifecycle::RegistrationRole;
@@ -48,20 +47,29 @@ impl Registration {
             self.lease.reference.clone(),
             Arc::new(Endpoint {
                 entry: self.clone(),
-                engine: Arc::downgrade(engine),
+                lifecycle: Arc::downgrade(lifecycle),
             }),
             role,
         )
     }
 
     pub(super) fn close(&self) {
-        let mut hold = self.reuse.lock();
         self.closed.store(true, Ordering::Release);
         self.first.withdraw();
-        *hold = None;
+        self.placement.close_holds();
     }
 
-    fn remaining(&self) -> DrainReport {
+    pub(in crate::execution_engine) async fn fence(&self) {
+        self.first.fence().await;
+        self.pins.closed().await;
+        self.work.closed().await;
+    }
+
+    pub(in crate::execution_engine) fn close_issuance(&self) {
+        self.closed.store(true, Ordering::Release);
+    }
+
+    pub(in crate::execution_engine) fn remaining(&self) -> DrainReport {
         DrainReport {
             pins: self.pins.receiver_count(),
             work: self.work.receiver_count(),
@@ -88,60 +96,31 @@ impl RegistrationEndpoint for Endpoint {
         }
     }
     fn retire(&self) {
-        if let Some(engine) = self.engine.upgrade() {
-            engine.retire_generation(&self.entry);
+        if let Some(lifecycle) = self.lifecycle.upgrade() {
+            lifecycle.retire_generation(&self.entry);
         }
     }
 
     fn hold_reuse(&self, successor: RegistrationId) -> Result<ReuseHold, LifecycleError> {
-        let engine = self.engine.upgrade().ok_or(LifecycleError::Stopped)?;
-        if engine.shutdown.load(Ordering::Acquire) {
-            return Err(LifecycleError::Stopped);
-        }
-        let entry = self.entry.clone();
-        let mut hold = entry.reuse.lock();
-        if entry.closed.load(Ordering::Acquire) || entry.authority.id() == successor {
-            return Err(LifecycleError::Stale);
-        }
-        if *hold == Some(successor) {
-            return Err(LifecycleError::Stale);
-        }
-        *hold = Some(successor);
-        engine.instances.retire(&entry);
-        drop(hold);
-        let engine = self.engine.clone();
-        Ok(ReuseHold::new(move |decision| {
-            let mut current = entry.reuse.lock();
-            if *current != Some(successor) {
-                return;
-            }
-            if decision == SelectionDecision::Rejected {
-                *current = None;
-                entry.pool.resume();
-            } else {
-                // Prevent another hold from being issued between accepting
-                // the successor and removing this entry from the index.
-                entry.closed.store(true, Ordering::Release);
-                drop(current);
-                if let Some(engine) = engine.upgrade() {
-                    engine.retire_generation(&entry);
+        let lifecycle = self.lifecycle.upgrade().ok_or(LifecycleError::Stopped)?;
+        let retire = self.lifecycle.clone();
+        lifecycle
+            .instances
+            .hold_reuse(self.entry.clone(), successor, move |entry| {
+                if let Some(lifecycle) = retire.upgrade() {
+                    lifecycle.retire_generation(entry);
                 }
-            }
-        }))
+            })
     }
 }
 
-impl ExecutionEngine {
-    fn generation(&self, generation: &RegistrationId) -> Option<Arc<Registration>> {
-        self.lifecycle
-            .generations
-            .read()
-            .get(generation)
-            .and_then(Weak::upgrade)
+impl DeploymentLifecycle {
+    pub(super) fn generation(&self, generation: &RegistrationId) -> Option<Arc<Registration>> {
+        self.issued.read().get(generation).and_then(Weak::upgrade)
     }
 
-    fn retire_generation(&self, entry: &Arc<Registration>) {
-        let mut modules = self.lifecycle.modules.write();
+    pub(super) fn retire_generation(&self, entry: &Arc<Registration>) {
+        let mut modules = self.current.write();
         let revision = entry.lease.image.module();
         if modules
             .get(revision)
@@ -152,79 +131,5 @@ impl ExecutionEngine {
             drop(modules);
             self.instances.retire(entry);
         }
-    }
-
-    /// Close issuance before observing the deadline. An existing dispatch
-    /// right may become accepted work, so always wait for pins first.
-    pub(super) async fn drain_generation(
-        &self,
-        generation: &RegistrationId,
-        deadline: Instant,
-    ) -> Result<DrainReport, LifecycleError> {
-        let Some(entry) = self.generation(generation) else {
-            return Ok(DrainReport::default());
-        };
-        self.retire_generation(&entry);
-        let wait = async {
-            entry.first.fence().await;
-            entry.pins.closed().await;
-            entry.work.closed().await;
-        };
-        if Instant::now() < deadline {
-            let _ = tokio::time::timeout_at(deadline.into(), wait).await;
-        }
-        let report = entry.remaining();
-        if !report.is_empty() {
-            return Err(LifecycleError::TimedOut(report));
-        }
-        Ok(report)
-    }
-
-    /// Check one private restore. The result is never used for a request or
-    /// for selecting a deployment. A failed probe cannot poison first use.
-    pub(super) async fn probe(
-        &self,
-        generation: &RegistrationId,
-        deadline: Instant,
-    ) -> Result<(), LifecycleError> {
-        let validate = || {
-            if self.shutdown.load(Ordering::Acquire) {
-                return Err(LifecycleError::Stopped);
-            }
-            let entry = self.generation(generation).ok_or(LifecycleError::Stale)?;
-            if entry.closed.load(Ordering::Acquire) {
-                return Err(LifecycleError::Stale);
-            }
-            if Instant::now() >= deadline {
-                return Err(LifecycleError::Unavailable);
-            }
-            Ok(entry)
-        };
-        let entry = validate()?;
-        let pin = entry.work.subscribe();
-        validate()?;
-        let expires = Some(deadline.into());
-        let request = CapacityRequest::WorkerTurn {
-            revision: entry.lease.image.module().clone(),
-            work: WorkClass::Readiness(*generation),
-        };
-        let worker = self
-            .capacity
-            .reserve(request, ReservationPolicy::TryNow(expires))
-            .await
-            .map_err(|e| match e {
-                CapacityError::Stopped => LifecycleError::Stopped,
-                _ => LifecycleError::Unavailable,
-            })?;
-        validate()?;
-        let result = self.instances.restore_private(&entry, expires).map(drop);
-        drop(worker);
-        drop(pin);
-        validate()?;
-        result.map_err(|e| match e {
-            PlacementError::Activation(_) => LifecycleError::Verification,
-            PlacementError::Stopped => LifecycleError::Stopped,
-            _ => LifecycleError::Unavailable,
-        })
     }
 }

@@ -163,14 +163,10 @@ impl ExecutionEngine {
         record: &DispatchRecord,
         budget: SliceBudget,
     ) -> BackgroundEntry {
-        let mut shared = entry.shared.lock();
+        let mut shared = self.instances.placement(entry);
         let idle = !self.instances.occupied(slot.id);
         if idle {
-            if entry
-                .pool
-                .take_idle(slot.id, |slot| slot.state() == LifecycleTier::Parked)
-                .is_none()
-            {
+            if !shared.take_idle(slot.id) {
                 return BackgroundEntry::Unavailable;
             }
             if slot.idle.expired(slot.ctx.background.now()) {
@@ -190,7 +186,7 @@ impl ExecutionEngine {
             Err(error) => {
                 tracing::error!(instance = %slot.id, %error, "background execution could not acquire accounting");
                 if idle {
-                    self.release_to_pool(entry, slot);
+                    self.instances.release_to_pool(entry, slot);
                 }
                 return BackgroundEntry::Unavailable;
             }
@@ -206,7 +202,7 @@ impl ExecutionEngine {
             },
             false,
         );
-        InstanceManager::list_shared(&mut shared, slot);
+        shared.offer(slot);
         BackgroundEntry::Began(owner)
     }
 }

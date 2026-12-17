@@ -10,7 +10,9 @@ pub(super) mod test_capacity;
 use super::*;
 
 pub(super) mod eviction;
+mod generation;
 mod maintenance;
+pub(super) use generation::GenerationPool;
 mod occupancy;
 
 /// One directory owns all live residents. A notification carries only
@@ -46,13 +48,25 @@ impl Residents {
     }
 }
 
+/// Only read and resource authority. The instance owner cannot prepare
+/// an application on a cache miss.
+pub(super) struct PlacementProviders {
+    pub(super) capacity: Arc<dyn isoplane_contracts::capacity::ExecutionCapacity>,
+    pub(super) images: Option<Arc<ServingArtifacts>>,
+}
+
 pub(super) struct InstanceManager {
+    images: Option<Arc<ServingArtifacts>>,
     residents: Arc<Residents>,
     active: ShardedMap<InstanceId, Occupants>,
     starts: ShardedMap<InstanceId, VecDeque<(Instant, UnstartedInvocation)>>,
     activation_cache: Arc<idle::ReservedMappings>,
     requests_per_instance: std::num::NonZeroU16,
     instances_per_application: u32,
+    max_idle: usize,
+    #[cfg(feature = "local-debug")]
+    wall_cap: u32,
+    name: String,
     guest_resources: isoplane_sandbox::wasm_sandbox::resources::GuestResourceLimits,
     runtime: Arc<OperationRuntime>,
     capacity: Arc<dyn isoplane_contracts::capacity::ExecutionCapacity>,
@@ -69,7 +83,7 @@ impl InstanceManager {
         runtime: Arc<OperationRuntime>,
         residents: Arc<Residents>,
         metrics: Arc<ExecutionMetrics>,
-        capacity: Arc<dyn isoplane_contracts::capacity::ExecutionCapacity>,
+        providers: PlacementProviders,
         stopped: Arc<AtomicBool>,
         returns: Arc<SliceScheduler>,
     ) -> Arc<Self> {
@@ -80,19 +94,20 @@ impl InstanceManager {
             activation_cache: Arc::default(),
             requests_per_instance: cfg.requests_per_instance,
             instances_per_application: cfg.instances_per_application,
+            max_idle: cfg.max_idle_per_module,
+            #[cfg(feature = "local-debug")]
+            wall_cap: cfg.slice_wall_ms_cap,
+            name: cfg.name.clone(),
             guest_resources: cfg.guest_resources,
             runtime,
-            capacity,
+            capacity: providers.capacity,
+            images: providers.images,
             stopped,
             metrics,
             returns,
             pressure: Default::default(),
             templates_warmed_ms: AtomicU64::new(0),
         })
-    }
-
-    pub(super) fn pool(&self, image: &Arc<ServingImage>, capacity: usize) -> IdleInstances {
-        IdleInstances::with_cache(image.image.clone(), capacity, self.activation_cache.clone())
     }
 }
 
@@ -125,17 +140,17 @@ impl InstanceManager {
     /// for another, with a place reserved for it, so the instance is not
     /// released before the dispatch begins. Instances are tried oldest first.
     pub(super) fn join_shared(&self, entry: &Registration, allow_queued: bool) -> Join {
-        self.join_listed(&mut entry.shared.lock(), allow_queued)
+        self.join_listed(&mut entry.placement.shared.lock(), allow_queued)
     }
 
     /// An instance to join, as [`InstanceManager::join_shared`] finds one, or else an
     /// idle instance taken from the pool in the same step.
     fn place(&self, entry: &Registration) -> Placement {
-        let mut shared = entry.shared.lock();
+        let mut shared = entry.placement.shared.lock();
         match self.join_listed(&mut shared, false) {
             Join::Joined(slot) => Placement::Joined(slot),
             Join::Unavailable { held } => Placement::Acquire {
-                idle: entry.pool.pop_idle(),
+                idle: entry.placement.pool.pop_idle(),
                 held,
             },
         }
@@ -228,13 +243,10 @@ impl InstanceManager {
 
     /// Offers an instance that has begun a dispatch to later dispatches.
     pub(super) fn share(&self, entry: &Registration, slot: &Arc<ResidentInstance>) {
-        Self::list_shared(&mut entry.shared.lock(), slot);
+        Self::list_shared(&mut entry.placement.shared.lock(), slot);
     }
 
-    pub(super) fn list_shared(
-        shared: &mut Vec<Weak<ResidentInstance>>,
-        slot: &Arc<ResidentInstance>,
-    ) {
+    fn list_shared(shared: &mut Vec<Weak<ResidentInstance>>, slot: &Arc<ResidentInstance>) {
         if !shared
             .iter()
             .any(|candidate| std::ptr::eq(candidate.as_ptr(), Arc::as_ptr(slot)))
@@ -288,7 +300,7 @@ impl InstanceManager {
         expires: Option<tokio::time::Instant>,
     ) -> anyhow::Result<(Arc<ResidentInstance>, Allocation)> {
         let mut grants = None;
-        let (slot, src) = entry.pool.acquire_reserved(
+        let (slot, src) = entry.placement.pool.acquire_reserved(
             idle,
             |id| {
                 grants = Some(self.reserve_residency(entry, id, expires)?);
@@ -336,7 +348,7 @@ impl InstanceManager {
             if self.occupied(slot.id) {
                 continue;
             }
-            if let Some(idle) = sibling.pool.take_idle(slot.id, |slot| {
+            if let Some(idle) = sibling.placement.pool.take_idle(slot.id, |slot| {
                 matches!(slot.state(), LifecycleTier::Parked)
             }) {
                 self.forget(&slot);
@@ -364,7 +376,7 @@ impl InstanceManager {
     /// reservations and drains. A subsequent registration of the same
     /// revision has a different idle set and cannot inherit its work.
     pub(super) fn retire(&self, entry: &Arc<Registration>) {
-        entry.pool.retire();
+        entry.placement.pool.retire();
         let residents: Vec<_> = self
             .residents
             .entries
@@ -455,6 +467,7 @@ impl InstanceManager {
         expires: Option<tokio::time::Instant>,
     ) -> Result<ProvisionalStore, PlacementError> {
         let slot = entry
+            .placement
             .pool
             .restore(
                 |id| {

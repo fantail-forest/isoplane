@@ -13,9 +13,9 @@ impl InstanceManager {
         let mut entries = HashMap::new();
         for resident in self.residents.entries.lock().values() {
             let registration = &resident.registration;
-            if !registration.closed.load(Ordering::Acquire) {
+            if !registration.is_closed() {
                 entries
-                    .entry(registration.authority.id())
+                    .entry(registration.id())
                     .or_insert_with(|| registration.lease.clone());
             }
         }

@@ -135,7 +135,7 @@ impl SliceScheduler {
                             WorkClass::Start(id),
                             job.completion.expiry(),
                             job.completion.cancellation(),
-                            Some(job.completion.entry.first.clone()),
+                            Some(job.completion.entry.first_activation()),
                         )
                     }
                     Visit::Wake(wake) => (WorkClass::Wake(wake.slot.id), None, None, None),

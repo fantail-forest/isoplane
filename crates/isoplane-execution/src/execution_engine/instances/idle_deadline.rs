@@ -180,8 +180,9 @@ impl ExecutionEngine {
         if !slot.idle.current(generation) || !slot.idle.expired(slot.ctx.background.now()) {
             return;
         }
-        let shared = entry.shared.lock();
+        let shared = entry.placement.shared.lock();
         let Some(idle) = entry
+            .placement
             .pool
             .take_idle(slot.id, |slot| slot.state() == LifecycleTier::Parked)
         else {

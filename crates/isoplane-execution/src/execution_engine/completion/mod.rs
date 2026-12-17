@@ -98,7 +98,7 @@ impl InvocationCompletion {
     ) -> anyhow::Result<Arc<Self>> {
         let token = DispatchToken::next(&NEXT_TOKEN)?;
         let tenant = entry.lease.owner.clone();
-        let ownership = entry.work.subscribe();
+        let ownership = entry.retain_work();
         let module = entry.lease.image.module().clone();
         let span = tracing::info_span!("dispatch", tenant = %tenant, app = %module.app,
             version = %module.version, dispatch_id = record.dispatch_id, dispatch_token = token.0,
@@ -505,7 +505,7 @@ impl InvocationCompletion {
             ExecutionWork::Invocation,
         );
         self.entry.reports.publish(
-            self.entry.authority.id(),
+            self.entry.id(),
             self.module.clone(),
             ExecutionPhase::Terminal(ExecutionMeasurement {
                 work,
@@ -521,7 +521,7 @@ impl InvocationCompletion {
             event = "dispatch_completed", tenant = %self.tenant,
             app = %self.module.app, version = %self.module.version,
             dispatch_token = self.token.0, dispatch_id = self.dispatch_id, dispatch_kind = self.kind,
-            invocation = self.invocation.map(|id| id.to_string()), registration = ?self.entry.authority.id(),
+            invocation = self.invocation.map(|id| id.to_string()), registration = ?self.entry.id(),
             instance, acquired, activated_for_hold, outcome = reason.label(), status,
             error_kind, error_classification_complete, acquisition_operation, io_kind, os_error, guest_trap_code,
             occupancy_scope = "dispatch_slices_and_reactor_polls", activation_occupancy_included = false,
@@ -598,10 +598,7 @@ impl ExecutionEngine {
     ) -> anyhow::Result<Arc<InvocationCompletion>> {
         let entry = self
             .lifecycle
-            .modules
-            .read()
-            .get(module)
-            .cloned()
+            .current(module)
             .ok_or_else(|| anyhow::anyhow!("module `{module}` is not registered"))?;
         self.completion_for(
             entry,

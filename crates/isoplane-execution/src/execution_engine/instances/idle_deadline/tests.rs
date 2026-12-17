@@ -31,7 +31,7 @@ fn retained_non_timer_work_arms_the_idle_stop() {
         )
         .expect("retained operation");
     slot.idle.begin(slot.ctx.background.now());
-    let entry = executor.lifecycle.modules.read()[&module].clone();
+    let entry = executor.lifecycle.current(&module).unwrap();
     executor.watch_idle_timers(&slot, &entry);
     assert!(wait_for(
         || executor.slot(slot.id).is_none(),
@@ -135,7 +135,7 @@ fn expiry_while_reserved_prevents_entry_and_cannot_claim_a_reused_instance() {
     };
     let first = request(1);
     let slot = executor.slot(first.instance).unwrap();
-    let entry = executor.lifecycle.modules.read()[&module].clone();
+    let entry = executor.lifecycle.current(&module).unwrap();
     let watch = || {
         let _execution = slot.lock_execution();
         slot.idle

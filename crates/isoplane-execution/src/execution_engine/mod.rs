@@ -52,7 +52,7 @@ mod state;
 
 #[cfg(feature = "local-debug")]
 pub use instances::debug::{DebugTemplate, DEBUG_BUDGET_MS};
-pub use preparation::{PreparationIo, PreparationIoConfig};
+pub use operations::preparation::{PreparationIo, PreparationIoConfig};
 pub use reclamation::ReclaimProgress;
 pub use scheduling::parallelism::ThreadAllocation;
 
@@ -60,15 +60,12 @@ use admission::request::{answer, InvocationReply, RequestRoute};
 use completion::{InvocationCompletion, TerminalReason};
 use instances::{InstanceManager, Removal};
 use isoplane_contracts::identity::{InstanceId, Revision};
-use lifecycle::DeploymentLifecycle;
-pub use lifecycle::{ServingArtifacts, ServingImage};
+use lifecycle::{DeploymentLifecycle, Registration};
 use scheduling::notifications::ScheduleNotification;
 use scheduling::workers::IN_FLIGHT;
 use scheduling::{handoff_requested, SliceScheduler, Visit, WakeItem};
-use state::{
-    HttpExchange, InFlight, InstanceLease, PlacementError, Registration, Resident,
-    UnstartedInvocation,
-};
+pub use state::artifacts::{ServingArtifacts, ServingImage};
+use state::{HttpExchange, InFlight, InstanceLease, PlacementError, Resident, UnstartedInvocation};
 
 /// Test drivers can exercise individual turns and inspect accounting. The
 /// feature is unavailable in shipping builds.
@@ -205,7 +202,7 @@ pub struct ExecutionEngine {
     runtime: Option<tokio::runtime::Runtime>,
     scheduler: Arc<SliceScheduler>,
     instances: Arc<InstanceManager>,
-    lifecycle: DeploymentLifecycle,
+    lifecycle: Arc<DeploymentLifecycle>,
     completion_clock: RwLock<accounting::CompletionClock>,
     breaker: RouteBreaker,
     metrics: Arc<ExecutionMetrics>,
@@ -313,25 +310,36 @@ impl ExecutionEngine {
             reactor: runtime.handle().clone(),
         });
 
+        let instances = InstanceManager::new(
+            &cfg,
+            rt.clone(),
+            residents,
+            metrics.clone(),
+            instances::PlacementProviders {
+                capacity: capacity.clone(),
+                images: images.clone(),
+            },
+            shutdown.clone(),
+            queue.clone(),
+        );
+        let lifecycle = DeploymentLifecycle::new(
+            instances.clone(),
+            reports.clone(),
+            metrics.clone(),
+            shutdown.clone(),
+            images,
+        );
         let executor = Arc::new_cyclic(|handle| ExecutionEngine {
             handle: handle.clone(),
             capacity: capacity.clone(),
             reports,
             completion_clock: RwLock::new(Arc::new(crate::execution_engine::mono_ns)),
             breaker: RouteBreaker::new(cfg.breaker),
-            instances: InstanceManager::new(
-                &cfg,
-                rt.clone(),
-                residents,
-                metrics.clone(),
-                capacity,
-                shutdown.clone(),
-                queue.clone(),
-            ),
+            instances,
             rt,
             runtime: Some(runtime),
             scheduler: queue,
-            lifecycle: DeploymentLifecycle::new(images),
+            lifecycle,
             metrics,
             next_dispatch: AtomicU64::new(1),
             shutdown,
@@ -375,11 +383,7 @@ impl ExecutionEngine {
     /// pools it, and the response leaves before that.
     #[cfg(any(test, feature = "test-util"))]
     pub fn idle_instances(&self, module: &Revision) -> Option<usize> {
-        self.lifecycle
-            .modules
-            .read()
-            .get(module)
-            .map(|e| e.pool.idle())
+        self.lifecycle.current(module).map(|e| e.placement.idle())
     }
 
     #[cfg(any(test, feature = "test-util"))]
@@ -421,3 +425,48 @@ pub fn mono_ns() -> Option<u64> {
 /// Maximum simultaneous request dispatches sharing one instance.
 pub(crate) const DEFAULT_REQUESTS_PER_INSTANCE: std::num::NonZeroU16 =
     std::num::NonZeroU16::new(8).expect("8 is positive");
+
+#[async_trait::async_trait]
+impl isoplane_contracts::lifecycle::ApplicationLifecycle for ExecutionEngine {
+    async fn prepare(
+        &self,
+        revision: &Revision,
+        runtime: &isoplane_contracts::identity::RuntimeVersion,
+    ) -> Result<
+        isoplane_contracts::lifecycle::PreparationReport,
+        isoplane_contracts::lifecycle::LifecycleError,
+    > {
+        self.lifecycle.prepare(revision, runtime).await
+    }
+
+    async fn register(
+        &self,
+        revision: &Revision,
+        template: isoplane_contracts::lifecycle::TemplateReference,
+        source: isoplane_contracts::lifecycle::RegistrationSource,
+    ) -> Result<
+        isoplane_contracts::lifecycle::RevisionRegistration,
+        isoplane_contracts::lifecycle::LifecycleError,
+    > {
+        self.lifecycle.register(revision, template, source).await
+    }
+
+    async fn drain(
+        &self,
+        generation: &isoplane_contracts::identity::RegistrationId,
+        deadline: Instant,
+    ) -> Result<
+        isoplane_contracts::lifecycle::DrainReport,
+        isoplane_contracts::lifecycle::LifecycleError,
+    > {
+        self.lifecycle.drain(generation, deadline).await
+    }
+
+    async fn check_ready(
+        &self,
+        generation: &isoplane_contracts::identity::RegistrationId,
+        deadline: Instant,
+    ) -> Result<(), isoplane_contracts::lifecycle::LifecycleError> {
+        self.lifecycle.check_ready(generation, deadline).await
+    }
+}

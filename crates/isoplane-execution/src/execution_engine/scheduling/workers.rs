@@ -387,19 +387,13 @@ pub(in crate::execution_engine) mod worker_tests {
         executor
             .register_module("acme", act, manifest(&module.app))
             .expect("register");
-        let entry = executor
-            .lifecycle
-            .modules
-            .read()
-            .get(&module)
-            .cloned()
-            .unwrap();
+        let entry = executor.lifecycle.current(&module).unwrap();
         let (candidate, _) = executor
             .instances
             .reuse_or_restore(&entry, None)
             .expect("initial activation");
         entry
-            .pool
+            .placement
             .release(
                 candidate.clone(),
                 crate::execution_engine::completion::disposition::warm(),
@@ -726,13 +720,7 @@ pub(in crate::execution_engine) mod worker_tests {
             "the first dispatch must park"
         );
         let slot = parked().expect("parked instance");
-        let entry = executor
-            .lifecycle
-            .modules
-            .read()
-            .get(&module)
-            .cloned()
-            .expect("entry");
+        let entry = executor.lifecycle.current(&module).expect("entry");
 
         let job = |id: u64| {
             let (responder, answer) = std::sync::mpsc::sync_channel(1);

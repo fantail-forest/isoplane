@@ -4,29 +4,6 @@ pub(super) mod scope;
 
 use super::*;
 
-pub(super) struct Registration {
-    pub(super) lease: Arc<ServingImage>,
-    pub(super) candidate: bool,
-    pub(super) first: Arc<super::first_activation::FirstActivation>,
-    pub(super) reuse: Mutex<Option<isoplane_contracts::identity::RegistrationId>>,
-    pub(super) work: tokio::sync::watch::Sender<()>,
-    pub(super) reports: accounting::ExecutionReports,
-    pub(super) authority: isoplane_contracts::identity::RegistrationAuthority,
-    pub(super) closed: AtomicBool,
-    /// The fence closes issuance before waiting for the last right to leave.
-    pub(super) pins: tokio::sync::watch::Sender<()>,
-    /// Instances that have had dispatches in progress, which a new dispatch
-    /// may join; pruned as they are found to have none. Background work takes
-    /// an instance from the idle pool and lists it here under this lock,
-    /// finished work returns it under it, and a dispatch searches both under
-    /// it, so a dispatch arriving meanwhile finds the instance instead of
-    /// activating another.
-    pub(super) shared: Mutex<Vec<Weak<ResidentInstance>>>,
-    pub(super) debug_occupancy_ms: Option<u32>,
-    pub(super) pool: IdleInstances,
-    pub(super) meters: Arc<ApplicationUsage>,
-}
-
 /// The executor's bookkeeping for one resident instance.
 pub(super) struct Resident {
     pub(super) slot: Arc<ResidentInstance>,
@@ -111,3 +88,5 @@ pub(super) enum PlacementError {
     #[error("instance acquisition failed")]
     Acquisition(#[source] anyhow::Error),
 }
+
+pub(super) mod artifacts;

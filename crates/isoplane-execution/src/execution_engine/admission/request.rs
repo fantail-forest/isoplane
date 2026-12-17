@@ -364,7 +364,7 @@ impl ExecutionEngine {
     ) -> DispatchRecord {
         // Some test guests embed the dispatch ID in their Wasm assertions
         // and therefore construct a record before compiling or registering.
-        let entry = self.lifecycle.modules.read().get(module).cloned();
+        let entry = self.lifecycle.current(module);
         match entry {
             Some(entry) => self.http_for(&entry, req),
             None => self.http_with_limits(Default::default(), None, req),

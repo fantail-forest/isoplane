@@ -3,60 +3,15 @@
 use super::*;
 use isoplane_contracts::{
     identity::RuntimeVersion,
-    lifecycle::{
-        ApplicationLifecycle, DrainReport, PreparationReport, RegistrationSource, TemplateReference,
-    },
+    lifecycle::{DrainReport, PreparationReport, RegistrationSource, TemplateReference},
 };
-use isoplane_providers::artifact_manager::{ArtifactError, Executable};
-
-pub(super) fn read_error(error: ArtifactError) -> LifecycleError {
-    match error {
-        ArtifactError::Denied => LifecycleError::Denied,
-        ArtifactError::Conflict => LifecycleError::Stale,
-        ArtifactError::Incompatible => LifecycleError::Incompatible,
-        ArtifactError::Missing | ArtifactError::Corrupt => LifecycleError::Verification,
-        ArtifactError::Unavailable | ArtifactError::Storage => LifecycleError::Unavailable,
-        ArtifactError::Unconfirmed => LifecycleError::Publication(
-            isoplane_contracts::lifecycle::PublicationFailure::Unconfirmed,
-        ),
-    }
-}
-
 impl DeploymentLifecycle {
-    fn reader(&self) -> Result<&ServingArtifacts, LifecycleError> {
-        self.images.as_deref().ok_or(LifecycleError::Denied)
-    }
-
-    async fn ready(
-        &self,
-        revision: &Revision,
-        runtime: &RuntimeVersion,
-    ) -> Result<Arc<ServingImage>, LifecycleError> {
-        match self
-            .reader()?
-            .executable(revision, runtime)
-            .await
-            .map_err(read_error)?
-        {
-            Executable::Ready(lease) => {
-                lease.verify(revision, runtime).map_err(read_error)?;
-                if lease.image.module() != revision {
-                    return Err(LifecycleError::Verification);
-                }
-                Ok(lease)
-            }
-            Executable::Unprepared => Err(LifecycleError::Verification),
-            Executable::Inputs(inputs) => match inputs.bundle {},
-        }
-    }
-
     fn existing(
-        &self,
-        engine: &Arc<ExecutionEngine>,
+        self: &Arc<Self>,
         reference: &TemplateReference,
         candidate: bool,
     ) -> Result<Option<RevisionRegistration>, LifecycleError> {
-        let modules = self.modules.read();
+        let modules = self.current.read();
         let Some(current) = modules.get(&reference.revision) else {
             return Ok(None);
         };
@@ -67,44 +22,39 @@ impl DeploymentLifecycle {
         {
             return Err(LifecycleError::Stale);
         }
-        Ok(Some(current.handle(engine, false)))
+        Ok(Some(current.handle(self, false)))
     }
 }
 
-#[async_trait::async_trait]
-impl ApplicationLifecycle for ExecutionEngine {
+impl DeploymentLifecycle {
     /// On a serving host, preparation can only observe an already published
     /// image. It can never turn a miss into an initialization request.
-    async fn prepare(
+    pub(in crate::execution_engine) async fn prepare(
         &self,
         revision: &Revision,
         runtime: &RuntimeVersion,
     ) -> Result<PreparationReport, LifecycleError> {
-        let start = Instant::now();
         if self.shutdown.load(Ordering::Acquire) {
             return Err(LifecycleError::Stopped);
         }
-        let lease = self.lifecycle.ready(revision, runtime).await?;
-        Ok(PreparationReport {
-            template: lease.reference.clone(),
-            elapsed: start.elapsed(),
-            occupied: None,
-        })
+        let result = self.templates.prepare(revision, runtime).await?;
+        if self.shutdown.load(Ordering::Acquire) {
+            return Err(LifecycleError::Stopped);
+        }
+        Ok(result)
     }
 
-    async fn register(
-        &self,
+    pub(in crate::execution_engine) async fn register(
+        self: &Arc<Self>,
         revision: &Revision,
         template: TemplateReference,
         source: RegistrationSource,
     ) -> Result<RevisionRegistration, LifecycleError> {
-        let lifecycle = &self.lifecycle;
-        let reader = lifecycle.reader()?;
         let candidate = match source {
             RegistrationSource::Candidate => true,
             RegistrationSource::Selected(proof) => {
-                reader
-                    .verifier()
+                self.selection
+                    .as_ref()
                     .ok_or(LifecycleError::Denied)?
                     .check(&proof, &template)?;
                 false
@@ -116,40 +66,41 @@ impl ApplicationLifecycle for ExecutionEngine {
         if revision != &template.revision {
             return Err(LifecycleError::Stale);
         }
-        let engine = self.handle.upgrade().ok_or(LifecycleError::Stopped)?;
-        if let Some(pin) = lifecycle.existing(&engine, &template, candidate)? {
+        if let Some(pin) = self.existing(&template, candidate)? {
             return Ok(pin);
         }
-        let lease = lifecycle.ready(revision, &template.runtime).await?;
-        if lease.reference != template {
-            return Err(LifecycleError::Stale);
-        }
+        let lease = self.instances.executable(revision, &template).await?;
         // A concurrent lookup may have completed during verification. Only
         // one publisher can allocate an id or prefetch a private mapping.
-        let _exclusive = lifecycle.register.lock();
+        let _exclusive = self.register.lock();
         if self.shutdown.load(Ordering::Acquire) {
             return Err(LifecycleError::Stopped);
         }
-        if let Some(pin) = lifecycle.existing(&engine, &template, candidate)? {
+        if let Some(pin) = self.existing(&template, candidate)? {
             return Ok(pin);
         }
-        engine.admit_image(lease, candidate)
+        self.admit_image(lease, candidate)
     }
 
-    async fn check_ready(
+    pub(in crate::execution_engine) async fn check_ready(
         &self,
         generation: &RegistrationId,
         deadline: Instant,
     ) -> Result<(), LifecycleError> {
-        self.probe(generation, deadline).await
+        let entry = self.generation(generation).ok_or(LifecycleError::Stale)?;
+        self.instances.check_ready(&entry, deadline).await
     }
 
-    async fn drain(
+    pub(in crate::execution_engine) async fn drain(
         &self,
         generation: &RegistrationId,
         deadline: Instant,
     ) -> Result<DrainReport, LifecycleError> {
-        self.drain_generation(generation, deadline).await
+        let Some(entry) = self.generation(generation) else {
+            return Ok(DrainReport::default());
+        };
+        self.retire_generation(&entry);
+        self.instances.drain(&entry, deadline).await
     }
 }
 
@@ -158,8 +109,10 @@ mod tests {
     use super::*;
     use crate::execution_engine::scheduling::workers::worker_tests::{manifest, services};
     use crate::fakes::{execution_config, FakeActivator, FakeBehaviour};
+    use isoplane_contracts::lifecycle::ApplicationLifecycle;
     use isoplane_contracts::lifecycle::{SelectionAuthority, SelectionVerifier, TemplateScope};
     use isoplane_providers::application_secret_source::SettingsSnapshot;
+    use isoplane_providers::artifact_manager::{ArtifactError, ArtifactManager, Executable};
     use std::sync::atomic::AtomicUsize;
 
     struct RacingReader {

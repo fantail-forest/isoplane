@@ -159,7 +159,7 @@ impl ExecutionEngine {
         did: u64,
         d: crate::execution_engine::completion::disposition::Disposition,
     ) -> bool {
-        let shared = entry.shared.lock();
+        let shared = self.instances.placement(entry);
         let EndedDispatch {
             dispatch: _ended,
             remaining,
@@ -173,7 +173,7 @@ impl ExecutionEngine {
         let keeps_instance = d.is_warm();
         if remaining == 0 && keeps_instance {
             self.rt.futures.release_idle(slot.id);
-            self.release_to_pool(entry, slot);
+            self.instances.release_to_pool(entry, slot);
             drop(shared);
             if slot.state() == LifecycleTier::Discarded {
                 self.instances.forget(slot);

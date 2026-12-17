@@ -379,7 +379,7 @@ fn starts_queued_after_their_instance_ended_are_all_refused_by_its_next_wake() {
     });
     let (step, entered, release) = hold();
     let module = app(&executor, "late-joins", FakeBehaviour::program([step]));
-    let entry = executor.lifecycle.modules.read()[&module].clone();
+    let entry = executor.lifecycle.current(&module).unwrap();
 
     let (running, slot, last) = hold_the_last_slice(&executor, &module, 1, &entered);
     let late = [2, 3].map(|did| {
@@ -692,7 +692,7 @@ fn a_queued_join_rechecks_memory_before_starting() {
     let slot = executor
         .slot(executor.resident_ids()[0])
         .expect("first instance");
-    let entry = executor.lifecycle.modules.read()[&module].clone();
+    let entry = executor.lifecycle.current(&module).unwrap();
     let execution = slot.lock_execution();
     assert!(slot.below_memory_limit());
     executor.run_dispatch(make_job(2));
@@ -946,7 +946,13 @@ fn only_request_dispatches_refresh_instance_demand() {
     let slot = executor.slot(result.instance).expect("request instance");
     assert_eq!(slot.last_used_ms(), 10);
     assert!(wait_for(
-        || executor.lifecycle.modules.read()[&module].pool.idle() == 1,
+        || executor
+            .lifecycle
+            .current(&module)
+            .unwrap()
+            .placement
+            .idle()
+            == 1,
         Duration::from_secs(10),
     ));
     let mut timer = http(2);

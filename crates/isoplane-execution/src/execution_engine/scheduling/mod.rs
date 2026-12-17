@@ -626,19 +626,8 @@ mod queue_tests {
             Revision::new(app, "v1"),
             crate::fakes::FakeBehaviour::done(),
         ));
-        let entry = Arc::new(super::super::Registration {
-            first: crate::execution_engine::first_activation::FirstActivation::open(false),
-            work: tokio::sync::watch::Sender::new(()),
-            reuse: Mutex::new(None),
-            reports: Default::default(),
-            closed: std::sync::atomic::AtomicBool::new(false),
-            pins: tokio::sync::watch::Sender::new(()),
-            authority: isoplane_contracts::identity::RegistrationAuthority::issue().unwrap(),
-            shared: Mutex::new(Vec::new()),
-            debug_occupancy_ms: None,
-            candidate: false,
-            pool: IdleInstances::new(activator.clone(), 1),
-            lease: super::super::ExecutionEngine::fixture_image(
+        let entry =
+            super::super::Registration::fixture(super::super::ExecutionEngine::fixture_image(
                 "queue-test",
                 activator,
                 isoplane_contracts::config::AppManifest {
@@ -657,9 +646,7 @@ mod queue_tests {
                 .unwrap()
                 .authorize("queue-test", &Revision::new(app, "v1"))
                 .unwrap(),
-            ),
-            meters: Arc::new(crate::execution_engine::accounting::ApplicationUsage::new()),
-        });
+            ));
         let completion = super::super::InvocationCompletion::new(
             entry,
             &rec,

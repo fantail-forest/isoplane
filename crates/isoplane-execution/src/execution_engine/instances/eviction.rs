@@ -32,8 +32,8 @@ impl<'a> ReclaimCandidate<'a> {
             (resident.slot.clone(), resident.registration.clone())
         };
         let _execution = slot.try_lock_execution()?;
-        let shared = entry.shared.lock();
-        if self.sample.generation != entry.authority.id()
+        let shared = entry.placement.shared.lock();
+        if self.sample.generation != entry.id()
             || self.sample.parks != slot.parks()
             || slot.state() != LifecycleTier::Parked
             || slot.last_used_ms() != self.sample.last_used_ms
@@ -46,7 +46,7 @@ impl<'a> ReclaimCandidate<'a> {
                 if instances.occupied(id) {
                     return None;
                 }
-                _claim = entry.pool.claim_idle(id)?;
+                _claim = entry.placement.pool.claim_idle(id)?;
                 None
             }
             ReclaimKind::Queued { first_request } => {
@@ -123,7 +123,7 @@ impl InstanceManager {
                 };
                 let sample = ReclaimSample {
                     instance: slot.id,
-                    generation: resident.registration.authority.id(),
+                    generation: resident.registration.id(),
                     kind,
                     waiting,
                     last_used_ms: slot.last_used_ms(),

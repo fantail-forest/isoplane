@@ -1,0 +1,274 @@
+//! Per-generation placement and reuse. Withdrawing a publication closes
+//! issuance. Accepted pins still own the image and can finish their work.
+use super::*;
+use isoplane_contracts::{
+    capacity::{CapacityError, CapacityRequest, ReservationPolicy, WorkClass},
+    identity::RegistrationId,
+    lifecycle::{DrainReport, LifecycleError, ReuseHold, SelectionDecision},
+};
+
+pub(in crate::execution_engine) struct GenerationPool {
+    pub(super) pool: IdleInstances,
+    pub(super) shared: Mutex<Vec<Weak<ResidentInstance>>>,
+    reuse: Mutex<Option<RegistrationId>>,
+}
+
+impl GenerationPool {
+    fn new(pool: IdleInstances) -> Self {
+        Self {
+            pool,
+            shared: Mutex::default(),
+            reuse: Mutex::new(None),
+        }
+    }
+
+    pub(in crate::execution_engine) fn close_holds(&self) {
+        *self.reuse.lock() = None;
+    }
+
+    #[cfg(test)]
+    pub(in crate::execution_engine) fn fixture(image: &ServingImage) -> Self {
+        Self::new(IdleInstances::new(image.image.clone(), 1))
+    }
+
+    #[cfg(test)]
+    pub(in crate::execution_engine) fn release(
+        &self,
+        slot: Arc<ResidentInstance>,
+        disposition: completion::disposition::Disposition,
+    ) -> Result<(), TransitionError> {
+        self.pool.release(slot, disposition)
+    }
+
+    #[cfg(any(test, feature = "test-util"))]
+    pub(in crate::execution_engine) fn idle(&self) -> usize {
+        self.pool.idle()
+    }
+}
+
+impl InstanceManager {
+    /// Pin a verified executable for this registration. Verification
+    /// precedes any first use. Existing pins survive a later publication.
+    pub(in crate::execution_engine) async fn executable(
+        &self,
+        revision: &Revision,
+        reference: &isoplane_contracts::lifecycle::TemplateReference,
+    ) -> Result<Arc<ServingImage>, LifecycleError> {
+        use crate::execution_engine::state::artifacts::read_error;
+        use isoplane_providers::artifact_manager::Executable;
+        let reader = self.images.as_ref().ok_or(LifecycleError::Denied)?;
+        let image = match reader
+            .executable(revision, &reference.runtime)
+            .await
+            .map_err(read_error)?
+        {
+            Executable::Ready(lease) => lease,
+            Executable::Unprepared => return Err(LifecycleError::Verification),
+            Executable::Inputs(inputs) => match inputs.bundle {},
+        };
+        image
+            .verify(revision, &reference.runtime)
+            .map_err(read_error)?;
+        if image.image.module() != revision {
+            return Err(LifecycleError::Verification);
+        }
+        if &image.reference != reference {
+            return Err(LifecycleError::Stale);
+        }
+        Ok(image)
+    }
+
+    #[cfg(feature = "local-debug")]
+    pub(in crate::execution_engine) fn wall_cap(&self) -> u32 {
+        self.wall_cap
+    }
+
+    pub(in crate::execution_engine) fn open_generation(
+        &self,
+        image: &ServingImage,
+        debug: bool,
+    ) -> GenerationPool {
+        GenerationPool::new(IdleInstances::with_cache(
+            image.image.clone(),
+            if debug { 0 } else { self.max_idle },
+            self.activation_cache.clone(),
+        ))
+    }
+
+    /// A prefetched mapping is speculative. It cannot bypass the mandatory
+    /// residency reservation at entry, or trigger first-use confirmation.
+    pub(in crate::execution_engine) fn prefetch(
+        &self,
+        entry: &Registration,
+    ) -> Result<(), LifecycleError> {
+        if !self.capacity.starts_paused() {
+            entry
+                .placement
+                .pool
+                .map_activation(entry.lease.policy.memory_limit())
+                .map_err(|_| LifecycleError::Verification)?;
+        }
+        Ok(())
+    }
+
+    /// Only the current successor can reopen reuse or retire the generation.
+    pub(in crate::execution_engine) fn hold_reuse(
+        &self,
+        entry: Arc<Registration>,
+        successor: RegistrationId,
+        retire: impl FnOnce(&Arc<Registration>) + Send + Sync + 'static,
+    ) -> Result<ReuseHold, LifecycleError> {
+        if self.stopped.load(Ordering::Acquire) {
+            return Err(LifecycleError::Stopped);
+        }
+        let mut hold = entry.placement.reuse.lock();
+        if entry.is_closed() || entry.id() == successor || *hold == Some(successor) {
+            return Err(LifecycleError::Stale);
+        }
+        *hold = Some(successor);
+        self.retire(&entry);
+        drop(hold);
+        Ok(ReuseHold::new(move |decision| {
+            let mut current = entry.placement.reuse.lock();
+            if *current != Some(successor) || entry.is_closed() {
+                return;
+            }
+            if decision == SelectionDecision::Rejected {
+                *current = None;
+                entry.placement.pool.resume();
+            } else {
+                entry.close_issuance();
+                drop(current);
+                retire(&entry);
+            }
+        }))
+    }
+
+    /// A pre-fence pin may become a request. Wait on issued rights before
+    /// observing the final work count so a handoff cannot escape the drain.
+    pub(in crate::execution_engine) async fn drain(
+        &self,
+        entry: &Registration,
+        deadline: Instant,
+    ) -> Result<DrainReport, LifecycleError> {
+        if Instant::now() < deadline {
+            let _ = tokio::time::timeout_at(deadline.into(), entry.fence()).await;
+        }
+        let report = entry.remaining();
+        if !report.is_empty() {
+            return Err(LifecycleError::TimedOut(report));
+        }
+        Ok(report)
+    }
+
+    /// Counts and reports a lifecycle transition a slot refused.
+    pub(in crate::execution_engine) fn note_refused_transition(
+        &self,
+        tenant: &str,
+        refused: TransitionError,
+    ) {
+        self.metrics
+            .refused_transitions
+            .fetch_add(1, Ordering::Relaxed);
+        tracing::warn!(
+            cell = %self.name, tenant, instance = %refused.instance,
+            from = %refused.from, to = %refused.to,
+            "an instance refused a lifecycle transition"
+        );
+    }
+
+    /// Returns an instance to its pool warm. An instance the pool could not
+    /// park was discarded there, so the executor lets go of it as well.
+    pub(in crate::execution_engine) fn release_to_pool(
+        &self,
+        entry: &Registration,
+        slot: &Arc<ResidentInstance>,
+    ) {
+        if let Err(refused) = entry.placement.pool.release(slot.clone(), warm()) {
+            self.note_refused_transition(&entry.lease.owner, refused);
+        }
+        if slot.state() == LifecycleTier::Discarded {
+            self.runtime.futures.release_instance(slot.id);
+            self.forget(slot);
+        }
+    }
+
+    /// Check one private restore. The result is never used for a request or
+    /// for selecting a deployment. A failed probe cannot poison first use.
+    pub(in crate::execution_engine) async fn check_ready(
+        &self,
+        entry: &Arc<Registration>,
+        deadline: Instant,
+    ) -> Result<(), LifecycleError> {
+        let validate = || {
+            if self.stopped.load(Ordering::Acquire) {
+                return Err(LifecycleError::Stopped);
+            }
+            if entry.is_closed() {
+                return Err(LifecycleError::Stale);
+            }
+            if Instant::now() >= deadline {
+                return Err(LifecycleError::Unavailable);
+            }
+            Ok(())
+        };
+        validate()?;
+        let pin = entry.retain_work();
+        validate()?;
+        let expires = Some(deadline.into());
+        let request = CapacityRequest::WorkerTurn {
+            revision: entry.lease.image.module().clone(),
+            work: WorkClass::Readiness(entry.id()),
+        };
+        let worker = self
+            .capacity
+            .reserve(request, ReservationPolicy::TryNow(expires))
+            .await
+            .map_err(|e| match e {
+                CapacityError::Stopped => LifecycleError::Stopped,
+                _ => LifecycleError::Unavailable,
+            })?;
+        validate()?;
+        let result = self.restore_private(entry, expires).map(drop);
+        drop(worker);
+        drop(pin);
+        validate()?;
+        result.map_err(|e| match e {
+            PlacementError::Activation(_) => LifecycleError::Verification,
+            PlacementError::Stopped => LifecycleError::Stopped,
+            _ => LifecycleError::Unavailable,
+        })
+    }
+}
+
+/// Serializes the last active request leaving with a new start finding
+/// shared or idle state. Callers cannot edit either collection.
+pub(in crate::execution_engine) struct PlacementGuard<'a> {
+    entry: &'a Registration,
+    shared: parking_lot::MutexGuard<'a, Vec<Weak<ResidentInstance>>>,
+}
+
+impl PlacementGuard<'_> {
+    pub(in crate::execution_engine) fn take_idle(&self, id: InstanceId) -> bool {
+        self.entry
+            .placement
+            .pool
+            .take_idle(id, |slot| slot.state() == LifecycleTier::Parked)
+            .is_some()
+    }
+    pub(in crate::execution_engine) fn offer(&mut self, slot: &Arc<ResidentInstance>) {
+        InstanceManager::list_shared(&mut self.shared, slot);
+    }
+}
+
+impl InstanceManager {
+    pub(in crate::execution_engine) fn placement<'a>(
+        &self,
+        entry: &'a Registration,
+    ) -> PlacementGuard<'a> {
+        PlacementGuard {
+            entry,
+            shared: entry.placement.shared.lock(),
+        }
+    }
+}
