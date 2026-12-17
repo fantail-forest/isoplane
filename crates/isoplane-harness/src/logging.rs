@@ -1,7 +1,7 @@
 use std::io::{self, Write};
 use std::sync::{Arc, OnceLock};
 
-use isoplane_host::bindings::InstanceCtx;
+use isoplane_execution::execution_engine::testing::InstanceExecution;
 use parking_lot::Mutex;
 use serde::Deserialize;
 use tracing_subscriber::{fmt::MakeWriter, prelude::*};
@@ -109,7 +109,7 @@ pub trait GuestLogs {
     fn logs(&self) -> Vec<GuestLog>;
 }
 
-impl GuestLogs for InstanceCtx {
+impl GuestLogs for InstanceExecution {
     fn logs(&self) -> Vec<GuestLog> {
         let instance = self.platform.instance.to_string();
         LogCapture::global()

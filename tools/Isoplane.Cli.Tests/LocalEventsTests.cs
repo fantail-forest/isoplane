@@ -105,7 +105,7 @@ public sealed class LocalEventsTests
         [
             new SessionEvent.Ready("shop", "http://127.0.0.1:5000"), new SessionEvent.Reloaded("shop", "http://127.0.0.1:5000"),
             new SessionEvent.DebuggerDetached("shop", "http://127.0.0.1:5000"), new SessionEvent.ReloadFailed("the module does not validate"),
-            new SessionEvent.ApplicationLog(0, "{\"message\":{},\"severity\":false}"), new SessionEvent.Diagnostic("INFO isoplane_host::cell: activated instance=7"),
+            new SessionEvent.ApplicationLog(0, "{\"message\":{},\"severity\":false}"), new SessionEvent.Diagnostic("INFO isoplane_execution::execution_engine: activated instance=7"),
             new SessionEvent.BuildFailed("error CS1002: ; expected"), new SessionEvent.ReloadPending(),
             new SessionEvent.DebuggerReady("127.0.0.1:4711", "/sdk/runtime.wasm", "/app/application.tar", "mono"),
         ];
@@ -119,7 +119,7 @@ public sealed class LocalEventsTests
             """{"event":"debugger_detached","app":"shop","url":"http://127.0.0.1:5000"}""",
             """{"event":"reload_failed","detail":"the module does not validate"}""",
             """{"event":"application_log","level":0,"fields":"{\"message\":{},\"severity\":false}"}""",
-            """{"event":"diagnostic","text":"INFO isoplane_host::cell: activated instance=7"}""",
+            """{"event":"diagnostic","text":"INFO isoplane_execution::execution_engine: activated instance=7"}""",
             """{"event":"build_failed","detail":"error CS1002: ; expected"}""",
             """{"event":"reload_pending"}""",
             """{"event":"debugger_ready","endpoint":"127.0.0.1:4711","module":"/sdk/runtime.wasm","package":"/app/application.tar","runtime":"mono"}""",

@@ -33,7 +33,7 @@ pub enum TerminalReason {
     QueueUnavailable,
     HostPanic,
     OccupancyClockUnavailable,
-    CellStopped,
+    Stopped,
     /// Another dispatch on the same instance ended it.
     InstanceDiscarded,
     /// It had not finished when the grace after its cancellation ran out.
@@ -62,7 +62,7 @@ impl TerminalReason {
             Self::QueueUnavailable => "queue_unavailable",
             Self::HostPanic => "host_panic",
             Self::OccupancyClockUnavailable => "occupancy_clock_unavailable",
-            Self::CellStopped => "cell_stopped",
+            Self::Stopped => "cell_stopped",
             Self::InstanceDiscarded => "instance_discarded",
             Self::CancellationGraceExpired => "cancellation_grace_expired",
         }

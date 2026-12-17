@@ -56,7 +56,7 @@ rustls-pki-types = { workspace = true }
 isoplane-contracts = { workspace = true, features = ["host"] }
 isoplane-ingress = { workspace = true }
 
-isoplane-host      = { workspace = true }
+isoplane-execution      = { workspace = true }
 isoplane-prepare   = { workspace = true }
 tempfile       = { workspace = true }
 isoplane-sandbox    = { workspace = true }
@@ -69,13 +69,13 @@ test-util = []
 rust-guests = [
     "isoplane-contracts/rust-guests",
     "isoplane-sandbox/rust-guests",
-    "isoplane-host/rust-guests",
+    "isoplane-execution/rust-guests",
     "isoplane-prepare/rust-guests",
 ]
 
 [dev-dependencies]
 isoplaned = { path = ".", features = ["test-util", "rust-guests"] }
-isoplane-host = { workspace = true, features = ["test-util"] }
+isoplane-execution = { workspace = true, features = ["test-util"] }
 isoplane-sandbox = { workspace = true, features = ["test-util"] }
 postcard = { workspace = true }
 isoplane-harness = { workspace = true }

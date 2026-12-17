@@ -264,7 +264,10 @@ async fn a_managed_network_stream_exchanges_partial_payloads_through_a_real_node
     rig.shutdown().await;
 }
 
-async fn parked_stream(cell: &isoplane_host::Cell, previous_parks: u64) -> u64 {
+async fn parked_stream(
+    cell: &isoplane_execution::execution_engine::ExecutionEngine,
+    previous_parks: u64,
+) -> u64 {
     loop {
         if let [owner] = cell.resident_ids().as_slice() {
             if let Some(slot) = cell.slot(*owner) {

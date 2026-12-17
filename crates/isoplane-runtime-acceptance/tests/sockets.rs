@@ -147,7 +147,7 @@ in_mono_runtime! {
     async fn a_refused_connection_is_reported_inline_as_connection_refused(runtime: GuestRuntime) {
         let refused = std::net::SocketAddr::from(([127, 0, 0, 1], 1));
         let reactor = isoplane_harness::Reactor::with_network(
-            isoplane_host::InstanceId::alloc(),
+            isoplane_contracts::identity::InstanceId::alloc(),
             admitted::admitting(vec![refused], Box::new(no_dns::NoDns))
                 .with_connections(std::sync::Arc::new(RefusedConnections)),
         );
@@ -476,7 +476,7 @@ in_mono_runtime! {
 in_mono_runtime! {
     #[tokio::test]
     async fn listening_and_datagram_sockets_are_refused_with_socket_errors(runtime: GuestRuntime) {
-        let reactor = isoplane_harness::Reactor::new(isoplane_host::InstanceId::alloc());
+        let reactor = isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId::alloc());
         reactor.context.begin_slice(1, 1);
         let mut guest = guest(&reactor, runtime);
         assert_eq!(
@@ -956,7 +956,7 @@ async fn configured_tcp_client(runtime: GuestRuntime, mode: &str, ipv6: bool) {
     }
     let mut reactor = if mode == "dns" {
         isoplane_harness::Reactor::with_network(
-            isoplane_host::InstanceId::alloc(),
+            isoplane_contracts::identity::InstanceId::alloc(),
             admitted::admitting(
                 admitted,
                 Box::new(fixed_dns::FixedDns(vec![

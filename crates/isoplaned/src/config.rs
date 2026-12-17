@@ -34,7 +34,7 @@ pub struct NodeConfig {
     pub engine: EngineLimits,
     /// Host execution, queue, lifecycle and per-instance resource budgets.
     #[serde(default)]
-    pub host: isoplane_host::CellConfig,
+    pub host: isoplane_execution::execution_engine::ExecutionConfig,
     /// Node-wide public destination policy for initialization and execution.
     #[serde(default)]
     pub egress: isoplane_sandbox::wasm_sandbox::network::PublicDestinations,

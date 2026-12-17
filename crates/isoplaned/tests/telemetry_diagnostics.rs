@@ -102,7 +102,7 @@ async fn exercise_collector(case: &str) {
     })
     .await
     .unwrap();
-    tracing::info!(target: "isoplane_host::cell::completion", event = "dispatch_completed",
+    tracing::info!(target: "isoplane_execution::execution_engine::completion", event = "dispatch_completed",
         tenant = "test-tenant", app = "test-app", version = "test-version",
         "dispatch completed");
     let shutdown = tokio::task::spawn_blocking(move || logging.shutdown())
@@ -208,7 +208,8 @@ async fn exercise_trace_collector(partial: bool) {
     })
     .await
     .unwrap();
-    tracing::info_span!(target: "isoplane_host::cell", "guest_slice").in_scope(|| {});
+    tracing::info_span!(target: "isoplane_execution::execution_engine", "guest_slice")
+        .in_scope(|| {});
     let shutdown = tokio::task::spawn_blocking(move || logging.shutdown())
         .await
         .unwrap();

@@ -5,9 +5,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use isoplane_contracts::dispatch::InvocationDispatcher;
-use isoplane_host::cell::Services;
-use isoplane_host::Revision;
-use isoplane_host::{Cell, CellConfig, EngineActivator};
+use isoplane_contracts::identity::Revision;
+use isoplane_execution::execution_engine::ExecutionServices;
+use isoplane_execution::execution_engine::{ExecutionConfig, ExecutionEngine, SandboxTemplate};
 use parking_lot::RwLock;
 
 pub use admin::CellMetrics;
@@ -61,7 +61,7 @@ pub struct NodeCells {
     preparation: Option<crate::preparation::PreparationConfig>,
     /// The shared runtimes application packages are prepared on.
     runtimes: Option<crate::runtimes::Runtimes>,
-    cells: Vec<Arc<Cell>>,
+    cells: Vec<Arc<ExecutionEngine>>,
     owner: String,
     /// Exact deployments registered in this process.
     modules: RwLock<HashSet<Revision>>,
@@ -111,12 +111,12 @@ impl NodeCells {
         let mut cells = Vec::with_capacity(1);
         {
             let name = &cfg.host.name;
-            let services = Services::new(egress.clone());
+            let services = ExecutionServices::new(egress.clone());
             #[cfg(feature = "rust-guests")]
             let services = services.with_inline_response_bytes(cfg.network.inline_response_bytes);
             let services = Arc::new(services);
-            cells.push(Cell::new(
-                CellConfig {
+            cells.push(ExecutionEngine::new(
+                ExecutionConfig {
                     name: name.clone(),
 
                     response_queue_bytes: cfg.response_queue_bytes,
@@ -161,7 +161,7 @@ impl NodeCells {
         Ok(me)
     }
 
-    pub fn cells(&self) -> &[Arc<Cell>] {
+    pub fn cells(&self) -> &[Arc<ExecutionEngine>] {
         &self.cells
     }
 
@@ -176,7 +176,7 @@ impl NodeCells {
             .local_target(revision, tier)?)
     }
 
-    fn cell_for(&self, app: &str, version: &str) -> anyhow::Result<Arc<Cell>> {
+    fn cell_for(&self, app: &str, version: &str) -> anyhow::Result<Arc<ExecutionEngine>> {
         let module = Revision::new(app, version);
         anyhow::ensure!(
             self.modules.read().contains(&module),
@@ -210,7 +210,7 @@ impl NodeCells {
         &self,
         tenant: &str,
         installed: crate::installed::InstalledApplication,
-        first: Option<isoplane_host::activator::FirstActivation>,
+        first: Option<isoplane_execution::execution_engine::ActivationDecision>,
     ) -> anyhow::Result<Revision> {
         let receipt = &installed.receipt;
         self.preparation.as_ref().ok_or_else(|| {
@@ -247,7 +247,7 @@ impl NodeCells {
         &self,
         owner: &str,
         installed: crate::installed::InstalledApplication,
-        first: Option<isoplane_host::activator::FirstActivation>,
+        first: Option<isoplane_execution::execution_engine::ActivationDecision>,
     ) -> anyhow::Result<Revision> {
         let (receipt, lease) = installed.into_parts();
         anyhow::ensure!(owner == self.owner, "deployment belongs to another owner");
@@ -277,7 +277,7 @@ impl NodeCells {
         );
         let deployer = self.deployer.clone();
         let engine = self.engine.clone();
-        let activator = EngineActivator::reloading(
+        let activator = SandboxTemplate::reloading(
             self.engine.clone(),
             template,
             module.clone(),

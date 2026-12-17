@@ -1,0 +1,369 @@
+//! Invocation admission, guest scheduling and deployment lifecycle for one host.
+//!
+//! Only an accepted invocation can reach the live scheduler. Admission and
+//! delivery use separate ownership from terminal execution. Registration
+//! identity stays pinned through placement, completion and reclamation.
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
+
+use parking_lot::{Mutex, RwLock};
+
+use isoplane_contracts::config::AppManifest;
+use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord};
+use isoplane_contracts::guest::status::{PollStatus, TrapCode};
+use isoplane_sandbox::wasm_sandbox::{Completion, SliceBudget, SliceReport};
+
+use isoplane_sandbox::wasm_sandbox::platform::ApplicationPolicy;
+use isoplane_sandbox::wasm_sandbox::store::{EnterError, GuestCall, SlicePermit};
+#[cfg(test)]
+use isoplane_sandbox::wasm_sandbox::WasmSandbox;
+
+pub use accounting::statistics::ExecutionSnapshot;
+use accounting::{statistics::ExecutionMetrics, ExecutionAccounting};
+use completion::disposition::{decide, evict, warm, DispatchEnd};
+use instances::idle::{AcquireSource, IdleInstances, InstanceFactory};
+use instances::resident::{LifecycleTier, ResidentInstance, TransitionError};
+use operations::PendingOperations;
+pub use reclamation::pressure::ReclamationConfig;
+pub use route_breaker::RouteBreakerConfig;
+use route_breaker::{BreakerKey, RouteBreaker};
+use state::index::ShardedMap;
+pub use state::scope::ExecutionServices;
+use state::scope::{InstanceExecution, OperationRuntime, ReadySignal};
+
+mod accounting;
+mod admission;
+mod background;
+mod completion;
+mod first_activation;
+mod instances;
+mod lifecycle;
+mod operations;
+mod preparation;
+mod reclamation;
+mod route_breaker;
+mod scheduling;
+mod state;
+
+#[cfg(feature = "local-debug")]
+pub use first_activation::debug::{DebugTemplate, DEBUG_BUDGET_MS};
+pub use first_activation::{
+    ActivationDecision, ReloadedTemplateDiffers, SandboxTemplate, TemplateReload,
+};
+pub use lifecycle::SettingsBindingError;
+pub use preparation::{PreparationIo, PreparationIoConfig};
+pub use reclamation::pressure::{
+    MemoryBytes, MemoryPressureError, MemoryPressureSource, MemorySample, SystemMemoryPressure,
+};
+pub use reclamation::{ReclaimCandidate, ReclaimKind};
+pub use scheduling::parallelism::ThreadAllocation;
+
+use admission::request::{answer, InvocationReply, RequestRoute};
+use completion::{InvocationCompletion, TerminalReason};
+use instances::{InstanceManager, Removal};
+use isoplane_contracts::identity::{InstanceId, Revision};
+use lifecycle::DeploymentLifecycle;
+use scheduling::notifications::ScheduleNotification;
+use scheduling::workers::IN_FLIGHT;
+use scheduling::{
+    handoff_requested, AcceptedInvocation, HttpExchange, ReplyChannel, SliceScheduler, Visit,
+    WakeItem,
+};
+use state::{InFlight, Registration, Resident};
+
+/// Test drivers can exercise individual turns and inspect accounting. The
+/// feature is unavailable in shipping builds.
+#[cfg(any(test, feature = "test-util"))]
+pub mod testing {
+    pub use super::accounting::{
+        statistics::ExecutionMetrics, ExecutionAccounting, OccupancyInterval,
+    };
+    pub use super::admission::request::{InvocationReply, RequestRoute};
+    pub use super::instances::idle::InstanceFactory;
+    pub use super::operations::{
+        PendingOperations, Ready, WakeTarget, INSTANCE_WORK, INVALID_FUTURE,
+    };
+    #[cfg(feature = "test-util")]
+    pub use super::scheduling::with_requested_handoff;
+    pub use super::state::scope::{InstanceExecution, LivePlatform, OperationRuntime, ReadySignal};
+}
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+/// Per-host limits, scheduling policy and operating budgets.
+pub struct ExecutionConfig {
+    #[serde(skip)]
+    pub name: String,
+    /// Maximum live instances for each application across its versions.
+    pub instances_per_application: u32,
+    /// Maximum concurrent HTTP request dispatches sharing one guest instance.
+    pub requests_per_instance: std::num::NonZeroU16,
+    /// The bound on concurrently Hot dispatches.
+    pub exec_threads: usize,
+    /// Async workers serving guest I/O and wake sources.
+    pub reactor_threads: usize,
+    /// Queued dispatch capacity contributed by each execution thread to the shared backlog.
+    pub queue_depth_per_worker: usize,
+    pub max_idle_per_module: usize,
+    /// Per-instance byte cap for undelivered future payloads and read reservations.
+    /// Reads wait for capacity; zero refuses nonempty results. Transport buffers
+    /// and the guest heap are excluded.
+    pub buffered_future_bytes: usize,
+    /// High-water mark for queued HTTP response bytes; writes wait for readers.
+    /// This does not limit the total size of a response.
+    #[serde(skip)]
+    pub response_queue_bytes: usize,
+    /// Elapsed-time backstop for one slice, independent of occupancy.
+    pub slice_wall_ms_cap: u32,
+    /// How long a dispatch has to finish once its cancellation is requested,
+    /// by its CPU budget or its client going away, before the host kills it,
+    /// evicting its instance and failing every dispatch on it.
+    pub cancellation_grace_ms: u64,
+    /// Host resources retained on behalf of each guest instance.
+    pub guest_resources: isoplane_sandbox::wasm_sandbox::resources::GuestResourceLimits,
+    /// Host memory pressure thresholds.
+    pub reclamation: ReclamationConfig,
+    pub breaker: RouteBreakerConfig,
+    pub sweep_interval_ms: u64,
+    /// Idle time after the last active HTTP request finishes before an instance
+    /// retaining background work or connections is stopped.
+    pub background_idle_limit_ms: u64,
+}
+
+impl Default for ExecutionConfig {
+    fn default() -> Self {
+        let threads =
+            crate::execution_engine::scheduling::parallelism::ThreadAllocation::production();
+        Self {
+            name: "cell-0".into(),
+            instances_per_application: 16,
+            requests_per_instance: crate::execution_engine::DEFAULT_REQUESTS_PER_INSTANCE,
+            exec_threads: threads.execution,
+            reactor_threads: threads.reactor,
+            queue_depth_per_worker: 64,
+            max_idle_per_module: 64,
+            buffered_future_bytes: 256 * 1024,
+            response_queue_bytes: isoplane_contracts::streams::DEFAULT_RESPONSE_QUEUE_BYTES,
+            slice_wall_ms_cap: 30_000,
+            cancellation_grace_ms: 5_000,
+            guest_resources: Default::default(),
+            reclamation: ReclamationConfig::default(),
+            breaker: RouteBreakerConfig::default(),
+            sweep_interval_ms: 250,
+            background_idle_limit_ms: 5 * 60 * 1000,
+        }
+    }
+}
+
+impl ExecutionConfig {
+    /// Local development and full-host tests use the local CPU allocation.
+    pub fn local() -> Self {
+        let threads = crate::execution_engine::scheduling::parallelism::ThreadAllocation::local();
+        Self {
+            exec_threads: threads.execution,
+            reactor_threads: threads.reactor,
+            ..Self::default()
+        }
+    }
+
+    /// Validates settings for an executor driven by its own execution workers.
+    pub fn validate(&self) -> anyhow::Result<()> {
+        self.reclamation.validate()?;
+        anyhow::ensure!(self.exec_threads > 0, "exec_threads must be positive");
+        anyhow::ensure!(self.reactor_threads > 0, "reactor_threads must be positive");
+        anyhow::ensure!(
+            self.queue_depth_per_worker > 0,
+            "queue_depth_per_worker must be positive"
+        );
+        anyhow::ensure!(
+            self.sweep_interval_ms > 0,
+            "sweep_interval_ms must be positive"
+        );
+        anyhow::ensure!(
+            self.background_idle_limit_ms > 0,
+            "background_idle_limit_ms must be positive"
+        );
+        anyhow::ensure!(
+            self.cancellation_grace_ms > 0,
+            "cancellation_grace_ms must be positive"
+        );
+        Ok(())
+    }
+}
+
+/// Shards for `ExecutionEngine::active`, above the default pool size so two threads are
+/// not guaranteed to share one.
+const ACTIVE_SHARDS: usize = 256;
+
+/// How often the sweeper re-warms the page cache of templates in use. Warming
+/// a resident 76 MB template file took about 55 us, against 5.5 ms to read it,
+/// so this costs next to nothing, and catches an eviction within the interval.
+const TEMPLATE_WARM_INTERVAL_MS: u64 = 10_000;
+
+/// Owns the lifetime of registered application revisions and accepted work.
+/// Callers submit invocations through [`isoplane_contracts::dispatch::InvocationDispatcher`].
+pub struct ExecutionEngine {
+    pub cfg: ExecutionConfig,
+    rt: Arc<OperationRuntime>,
+    runtime: Option<tokio::runtime::Runtime>,
+    scheduler: Arc<SliceScheduler>,
+    instances: InstanceManager,
+    lifecycle: DeploymentLifecycle,
+    completion_clock: RwLock<completion::CompletionClock>,
+    reclamation: reclamation::MemoryReclamation,
+    /// When the sweeper last re-warmed the templates in use.
+    templates_warmed_ms: AtomicU64,
+    breaker: RouteBreaker,
+    metrics: Arc<ExecutionMetrics>,
+    next_dispatch: AtomicU64,
+    shutdown: Arc<AtomicBool>,
+    #[cfg(test)]
+    caught_panics: AtomicU64,
+}
+
+impl ExecutionEngine {
+    /// Starts the executor reactor and execution workers.
+    pub fn new(
+        cfg: ExecutionConfig,
+        services: Arc<ExecutionServices>,
+    ) -> anyhow::Result<Arc<Self>> {
+        let executor = Self::build(cfg, services)?;
+
+        executor.start_exec_pool()?;
+        executor.start_idle_sweeper()?;
+        Ok(executor)
+    }
+
+    fn build(cfg: ExecutionConfig, services: Arc<ExecutionServices>) -> anyhow::Result<Arc<Self>> {
+        #[cfg(test)]
+        crate::test_events::install();
+        cfg.reclamation.validate()?;
+        anyhow::ensure!(
+            cfg.response_queue_bytes > 0,
+            "response_queue_bytes must be positive"
+        );
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(cfg.reactor_threads)
+            .thread_name(format!("{}-reactor", cfg.name))
+            .enable_all()
+            .build()?;
+
+        let metrics = Arc::new(ExecutionMetrics::new());
+        let queue = Arc::new(SliceScheduler::new(
+            cfg.queue_depth_per_worker,
+            cfg.exec_threads,
+        ));
+        let index: Arc<Mutex<HashMap<InstanceId, Weak<ResidentInstance>>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let futures = Arc::new(PendingOperations::new(cfg.buffered_future_bytes));
+
+        let rt = Arc::new(OperationRuntime {
+            services,
+            futures,
+            #[cfg(any(test, feature = "test-util"))]
+            metrics: metrics.clone(),
+            wake: Arc::new(ScheduleNotification {
+                queue: queue.clone(),
+                index: index.clone(),
+                #[cfg(any(test, feature = "test-util"))]
+                metrics: metrics.clone(),
+            }),
+            reactor: runtime.handle().clone(),
+        });
+
+        let executor = Arc::new(ExecutionEngine {
+            completion_clock: RwLock::new(Arc::new(crate::execution_engine::mono_ns)),
+            breaker: RouteBreaker::new(cfg.breaker),
+            instances: InstanceManager::new(&cfg, &rt, index),
+            rt,
+            runtime: Some(runtime),
+            scheduler: queue,
+            lifecycle: DeploymentLifecycle::default(),
+            reclamation: reclamation::MemoryReclamation::default(),
+            templates_warmed_ms: AtomicU64::new(0),
+            metrics,
+            next_dispatch: AtomicU64::new(1),
+            shutdown: Arc::new(AtomicBool::new(false)),
+            #[cfg(test)]
+            caught_panics: AtomicU64::new(0),
+            cfg,
+        });
+
+        Ok(executor)
+    }
+
+    pub fn metrics(&self) -> ExecutionSnapshot {
+        self.refresh_gauges();
+        self.metrics.snapshot()
+    }
+
+    /// The live counters rather than a snapshot.
+    pub fn metrics_raw(&self) -> &Arc<ExecutionMetrics> {
+        &self.metrics
+    }
+
+    fn refresh_gauges(&self) {
+        let (mut parked, mut hot) = (0u64, 0u64);
+        for r in self.instances.residents.lock().values() {
+            match r.slot.state() {
+                LifecycleTier::Hot => hot += 1,
+                LifecycleTier::Parked => parked += 1,
+                LifecycleTier::Discarded => {}
+            }
+        }
+        self.metrics.parked.store(parked, Ordering::Relaxed);
+        self.metrics.hot.store(hot, Ordering::Relaxed);
+    }
+
+    /// Warm instances waiting for a dispatch. An instance is Parked from the
+    /// moment the guest returns but acquirable only once `finish_and_release`
+    /// pools it, and the response leaves before that.
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn idle_instances(&self, module: &Revision) -> Option<usize> {
+        self.lifecycle
+            .modules
+            .read()
+            .get(module)
+            .map(|e| e.pool.idle())
+    }
+
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn futures(&self) -> &Arc<PendingOperations> {
+        &self.rt.futures
+    }
+    pub fn reactor(&self) -> &tokio::runtime::Handle {
+        &self.rt.reactor
+    }
+}
+
+impl Drop for ExecutionEngine {
+    fn drop(&mut self) {
+        self.stop(true);
+        if let Some(rt) = self.runtime.take() {
+            // The last executor reference can be released by an async callback.
+            rt.shutdown_background();
+        }
+    }
+}
+
+/// Coarse wall clock in milliseconds. Guests never see it; they get the frozen
+/// slice clock, so no timer is constructible in-guest.
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Native monotonic nanoseconds, with no per-process origin subtracted.
+/// `None` is a failed read; every
+/// consumer subtracts on unsigned times, so a read flattened to zero would
+/// produce a duration near 2^64 rather than a missing one.
+pub fn mono_ns() -> Option<u64> {
+    accounting::try_read_mono_ns()
+}
+
+/// Maximum simultaneous request dispatches sharing one instance.
+pub(crate) const DEFAULT_REQUESTS_PER_INSTANCE: std::num::NonZeroU16 =
+    std::num::NonZeroU16::new(8).expect("8 is positive");

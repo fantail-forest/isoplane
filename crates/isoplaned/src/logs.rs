@@ -122,8 +122,14 @@ where
         opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge::new(provider)
             .with_filter(
                 tracing_subscriber::filter::Targets::new()
-                    .with_target("isoplane_host::cell::completion", tracing::Level::INFO)
-                    .with_target("isoplane_host::cell::transition", tracing::Level::INFO),
+                    .with_target(
+                        "isoplane_execution::execution_engine::completion",
+                        tracing::Level::INFO,
+                    )
+                    .with_target(
+                        "isoplane_execution::execution_engine::transition",
+                        tracing::Level::INFO,
+                    ),
             )
     });
     let trace_provider = traces_endpoint
@@ -186,8 +192,8 @@ where
 #[cfg(test)]
 mod tests {
     use super::build;
+    use isoplane_execution::execution_engine::testing::LivePlatform;
     use isoplane_harness::logging::LogCapture;
-    use isoplane_host::bindings::ServingPlatform;
     use isoplane_sandbox::wasm_sandbox::{GuestImport, PlatformServices};
     use std::sync::Arc;
 
@@ -206,12 +212,12 @@ mod tests {
             )
             .expect("diagnostic subscriber");
             let context = Arc::new(isoplane_harness::fakes::instance_ctx(
-                isoplane_host::InstanceId::alloc(),
+                isoplane_contracts::identity::InstanceId::alloc(),
                 Default::default(),
             ));
             context.begin_dispatch(400, 42);
             tracing::dispatcher::with_default(&dispatch, || {
-                let mut bindings = ServingPlatform::new(context.clone());
+                let mut bindings = LivePlatform::new(context.clone());
                 bindings.call_sync(GuestImport {
                     import: "log_emit",
                     payload: payload.as_bytes(),

@@ -1,8 +1,8 @@
 use hyper::StatusCode;
 
 use isoplane_contracts::guest::result::ResultRecord;
-use isoplane_host::futures::{FutureTable, WakeTarget};
-use isoplane_host::InstanceId;
+use isoplane_contracts::identity::InstanceId;
+use isoplane_execution::execution_engine::testing::{PendingOperations, WakeTarget};
 use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
 use opentelemetry_proto::tonic::common::v1::any_value::Value;
 
@@ -28,7 +28,7 @@ async fn host_future_waits_export_one_terminal_outcome() {
     .expect("logging task");
     for outcome in ["ready", "cancelled", "discarded"] {
         tracing::info_span!(target: "isoplane_test", "operation", outcome).in_scope(|| {
-            let table = FutureTable::new(1024);
+            let table = PendingOperations::new(1024);
             let owner = InstanceId(1);
             let id = table
                 .alloc(owner, 1, "test_operation", 4)

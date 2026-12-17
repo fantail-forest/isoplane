@@ -77,7 +77,7 @@ task generate                                      # Regenerate every committed 
 task test -- -- --skip a_prepared_release_ # Rust suite without the installation journey
 task test                                          # Requires a prepared release for the installation journey
 task test:unit -- -p isoplane-sandbox               # One crate's library tests, without fixtures
-task test:rust -- -p isoplane-host --test cell_dispatch # One integration test binary, with Rust fixtures
+task test:rust -- -p isoplane-execution --test execution_dispatch # One integration test binary, with Rust fixtures
 task test:managed:standard -- --filter "FullyQualifiedName~NativeSessionTests" # Selected managed tests
 task exec -- cargo <args>                          # Any other Cargo command; plain cargo fails by design
 

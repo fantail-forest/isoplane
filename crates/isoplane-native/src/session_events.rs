@@ -292,13 +292,13 @@ mod tests {
         let subscriber = events.subscriber("info").expect("a filter");
         tracing::dispatcher::with_default(&subscriber, || {
             tracing::info!(target: isoplane_sandbox::wasm_sandbox::platform::GUEST_LOG_TARGET, level = 3u8, fields = %"{\"message\":\"hi\"}", "guest log");
-            tracing::info!(target: "isoplane_host::cell", instance = 7, "activated");
+            tracing::info!(target: "isoplane_execution::execution_engine", instance = 7, "activated");
         });
         assert_eq!(
             *log.lock(),
             [
                 "application log 3: {\"message\":\"hi\"}",
-                "diagnostic: INFO isoplane_host::cell: activated instance=7",
+                "diagnostic: INFO isoplane_execution::execution_engine: activated instance=7",
             ],
             "the application's line keeps its severity and text, and a host record is formatted once"
         );

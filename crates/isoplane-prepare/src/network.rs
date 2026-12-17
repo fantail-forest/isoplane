@@ -1,17 +1,11 @@
-use isoplane_host::bindings::{PreparationIo, PreparationIoConfig};
+use isoplane_execution::execution_engine::{PreparationIo, PreparationIoConfig};
+use isoplane_sandbox::wasm_sandbox::network::{
+    AdditionalDestinations, ConnectionCeilings, ConnectionLimits, ConnectionOwner,
+    DestinationPolicy, LocalDevelopmentDestinations, OutboundConnections, PublicDestinations,
+};
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 use std::sync::Arc;
-use {
-    isoplane_sandbox::wasm_sandbox::network::AdditionalDestinations,
-    isoplane_sandbox::wasm_sandbox::network::ConnectionCeilings,
-    isoplane_sandbox::wasm_sandbox::network::ConnectionLimits,
-    isoplane_sandbox::wasm_sandbox::network::ConnectionOwner,
-    isoplane_sandbox::wasm_sandbox::network::DestinationPolicy,
-    isoplane_sandbox::wasm_sandbox::network::LocalDevelopmentDestinations,
-    isoplane_sandbox::wasm_sandbox::network::OutboundConnections,
-    isoplane_sandbox::wasm_sandbox::network::PublicDestinations,
-};
 
 /// Application outbound policy copied from its execution configuration.
 #[derive(Clone, Serialize, Deserialize)]
@@ -68,8 +62,11 @@ impl InitializationNetwork {
         &self,
         reactor: tokio::runtime::Handle,
     ) -> Result<PreparationIo, crate::PrepareError> {
-        let owner = ConnectionOwner::new(self.tenant.clone(), isoplane_host::InstanceId(1))
-            .map_err(|error| crate::PrepareError::State(error.into()))?;
+        let owner = ConnectionOwner::new(
+            self.tenant.clone(),
+            isoplane_contracts::identity::InstanceId(1),
+        )
+        .map_err(|error| crate::PrepareError::State(error.into()))?;
         let limits = ConnectionLimits::new(ConnectionCeilings {
             in_progress: self
                 .limits

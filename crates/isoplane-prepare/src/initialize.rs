@@ -128,7 +128,7 @@ fn run_stage(
     stage: Stage,
     request: &Initialization,
     host: Option<(
-        &isoplane_host::bindings::PreparationIo,
+        &isoplane_execution::execution_engine::PreparationIo,
         &tokio::runtime::Runtime,
     )>,
     start: Instant,
@@ -539,7 +539,7 @@ impl Sandbox {
     }
 }
 struct Bindings {
-    io: Option<Arc<isoplane_host::bindings::PreparationIo>>,
+    io: Option<Arc<isoplane_execution::execution_engine::PreparationIo>>,
     state: Arc<Mutex<Sandbox>>,
     memory_limit_bytes: Option<u64>,
     permits_entropy: bool,

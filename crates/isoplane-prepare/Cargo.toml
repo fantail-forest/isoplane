@@ -19,7 +19,7 @@ blake3.workspace = true
 parking_lot.workspace = true
 isoplane-contracts = { workspace = true, features = ["host"] }
 isoplane-sandbox.workspace = true
-isoplane-host.workspace = true
+isoplane-execution.workspace = true
 wasmparser.workspace = true
 tokio.workspace = true
 tar.workspace = true
@@ -37,11 +37,11 @@ test-util = []
 rust-guests = [
     "isoplane-contracts/rust-guests",
     "isoplane-sandbox/rust-guests",
-    "isoplane-host/rust-guests",
+    "isoplane-execution/rust-guests",
 ]
 
 [dev-dependencies]
-isoplane-host = { workspace = true, features = ["test-util","rust-guests"] }
+isoplane-execution = { workspace = true, features = ["test-util","rust-guests"] }
 isoplane-test-support.workspace = true
 rustls-pki-types.workspace = true
 sha1.workspace = true

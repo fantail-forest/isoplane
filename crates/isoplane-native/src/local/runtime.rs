@@ -5,14 +5,17 @@ pub use baseline::Baselines;
 use std::sync::Arc;
 
 use isoplane_contracts::config::AppManifest;
-use isoplane_host::{Cell, CellConfig, EngineActivator, Revision};
+use {
+    isoplane_contracts::identity::Revision,
+    isoplane_execution::execution_engine::{ExecutionConfig, ExecutionEngine, SandboxTemplate},
+};
 
 use super::Inputs as Project;
 
 #[derive(Clone)]
 enum PreparedActivator {
-    Ordinary(Arc<EngineActivator>),
-    Debug(Arc<isoplane_host::debug::DebugActivator>),
+    Ordinary(Arc<SandboxTemplate>),
+    Debug(Arc<isoplane_execution::execution_engine::DebugTemplate>),
 }
 
 /// Validated guest code ready to register with local services.
@@ -79,7 +82,7 @@ impl Prepared {
             "local debug runtime compilation ready"
         );
         let module = Revision::new(&manifest.name, &version);
-        let activator = Arc::new(isoplane_host::debug::DebugActivator::new(
+        let activator = Arc::new(isoplane_execution::execution_engine::DebugTemplate::new(
             engine, module, template,
         )?);
         Ok(Self {
@@ -207,7 +210,7 @@ fn local_compilation(
 }
 
 fn initialization_network(project: &Project) -> isoplane_prepare::InitializationNetwork {
-    let host = CellConfig::default();
+    let host = ExecutionConfig::default();
     isoplane_prepare::InitializationNetwork {
         tenant: project.tenant(),
         allowlist: project.manifest.bindings.fetch_allowlist.clone(),
@@ -282,10 +285,10 @@ fn validate(
 /// A local application using the shared cell, proxy and persistent host services.
 pub struct LocalApp {
     /// Owns guest dispatch and resource cleanup.
-    pub cell: Arc<Cell>,
+    pub cell: Arc<ExecutionEngine>,
     /// Routes local HTTP through the shared request pipeline.
     pub proxy: Arc<isoplane_ingress::HTTPServer>,
-    debug: Option<Arc<isoplane_host::debug::DebugActivator>>,
+    debug: Option<Arc<isoplane_execution::execution_engine::DebugTemplate>>,
 }
 
 impl LocalApp {
@@ -325,15 +328,16 @@ impl LocalApp {
         let egress = Arc::new(egress);
         let metrics = Arc::new(isoplane_ingress::IngressMetrics::new());
         let cfg = isoplane_ingress::AdmissionLimits::default();
-        let services = Arc::new(isoplane_host::cell::Services::new(egress.clone()));
-        let mut config = CellConfig {
+        let services =
+            Arc::new(isoplane_execution::execution_engine::ExecutionServices::new(egress.clone()));
+        let mut config = ExecutionConfig {
             name: prepared.manifest.name.clone(),
-            ..CellConfig::local()
+            ..ExecutionConfig::local()
         };
         if matches!(prepared.activator, PreparedActivator::Debug(_)) {
-            config.slice_wall_ms_cap = isoplane_host::debug::DEBUG_BUDGET_MS;
+            config.slice_wall_ms_cap = isoplane_execution::execution_engine::DEBUG_BUDGET_MS;
         }
-        let cell = Cell::new(config, services)?;
+        let cell = ExecutionEngine::new(config, services)?;
         let debug = match &prepared.activator {
             PreparedActivator::Debug(activator) => Some(activator.clone()),
             PreparedActivator::Ordinary(_) => None,
@@ -417,7 +421,7 @@ mod storage_tests {
     fn shared_runtime_growth_obeys_local_application_limits_above_the_default() {
         use isoplane_sandbox::wasm_sandbox::{Completion, SliceBudget, StoreBackend, WasmSandbox};
         use {
-            isoplane_host::bindings::InstanceCtx, isoplane_host::bindings::ServingPlatform,
+            isoplane_execution::execution_engine::testing::{InstanceExecution, LivePlatform},
             isoplane_sandbox::wasm_sandbox::platform::ApplicationPolicy,
         };
 
@@ -456,8 +460,8 @@ mod storage_tests {
             })
             .unwrap();
             let template = engine.load_template(&wasm).unwrap();
-            let mut context = InstanceCtx::new(
-                isoplane_host::InstanceId(1),
+            let mut context = InstanceExecution::new(
+                isoplane_contracts::identity::InstanceId(1),
                 ApplicationPolicy {
                     module: Revision::new("app", "test"),
                     tenant: "test".into(),
@@ -469,7 +473,7 @@ mod storage_tests {
             );
             context.platform.limits = project.manifest.effective_limits();
             let mut instance = engine
-                .activate(&template, ServingPlatform::boxed(Arc::new(context)))
+                .activate(&template, LivePlatform::boxed(Arc::new(context)))
                 .unwrap();
             let outcome = instance.run_initialize(SliceBudget::default());
             assert_eq!(outcome.completion, Completion::Done, "{outcome:?}");

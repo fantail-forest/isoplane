@@ -1,0 +1,54 @@
+[package]
+publish = false
+name = "isoplane-execution"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Admission, execution, scheduling and deployment lifecycle for registered Isoplane revisions"
+
+[dependencies]
+isoplane-providers.workspace = true
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+serde = { workspace = true }
+tracing = { workspace = true }
+isoplane-contracts = { workspace = true, features = ["host"] }
+isoplane-sandbox = { workspace = true }
+async-trait = { workspace = true }
+tokio = { workspace = true }
+parking_lot = { workspace = true }
+postcard = { workspace = true }
+futures = { workspace = true }
+libc = { workspace = true }
+bytes.workspace = true
+rand = { workspace = true }
+scc = { workspace = true }
+serde_json = { workspace = true }
+
+[features]
+local-debug = []
+# Entry points and observations the test suites drive the engine through. No shipped build enables it.
+test-util = ["isoplane-sandbox/test-util"]
+# Experimental: Rust guests are not a supported guest language yet.
+rust-guests = [
+    "isoplane-contracts/rust-guests",
+    "isoplane-sandbox/rust-guests",
+]
+
+[dev-dependencies]
+socket2.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+http-body-util.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+isoplane-execution = { workspace = true, features = ["local-debug", "test-util", "rust-guests"] }
+tempfile = { workspace = true }
+tracing-subscriber = { workspace = true }
+wat = { workspace = true }
+isoplane-fixtures = { workspace = true }
+isoplane-test-support = { workspace = true }
+isoplane-harness = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true }

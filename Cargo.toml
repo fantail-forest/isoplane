@@ -5,7 +5,7 @@ members = [
     "crates/isoplane-providers",
     "crates/isoplane-sandbox",
     "crates/isoplane-cache",
-    "crates/isoplane-host",
+    "crates/isoplane-execution",
     "crates/isoplane-prepare",
     "crates/isoplane-local",
     "crates/isoplane-ingress",
@@ -39,7 +39,7 @@ portable-pty = "0.9.0"
 isoplane-contracts       = { path = "crates/isoplane-contracts" }
 isoplane-cache     = { path = "crates/isoplane-cache" }
 isoplane-sandbox    = { path = "crates/isoplane-sandbox" }
-isoplane-host      = { path = "crates/isoplane-host" }
+isoplane-execution      = { path = "crates/isoplane-execution" }
 isoplane-local     = { path = "crates/isoplane-local" }
 isoplane-prepare   = { path = "crates/isoplane-prepare" }
 isoplane-ingress     = { path = "crates/isoplane-ingress" }

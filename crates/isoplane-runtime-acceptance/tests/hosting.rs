@@ -4,7 +4,7 @@ mod common;
 use common::{guest, GuestRuntime};
 
 async fn answer(runtime: GuestRuntime, owner: u64, path: &str) -> String {
-    let reactor = isoplane_harness::Reactor::new(isoplane_host::InstanceId(owner));
+    let reactor = isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId(owner));
     reactor.context.begin_slice(1, 1);
     let mut guest = guest(&reactor, runtime);
     guest.answer(&reactor, path, 1).await

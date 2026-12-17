@@ -123,7 +123,7 @@ impl super::NodeCells {
         version: &str,
         manifest: &isoplane_contracts::config::AppManifest,
         wasm: &[u8],
-    ) -> anyhow::Result<isoplane_host::Revision> {
+    ) -> anyhow::Result<isoplane_contracts::identity::Revision> {
         let artifacts = super::NodeStoragePaths::under(&config.data_dir).artifacts;
         // SAFETY: the node owns this cache and writes it only through the compiler's atomic path.
         let cache = unsafe {

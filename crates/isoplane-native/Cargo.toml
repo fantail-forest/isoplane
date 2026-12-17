@@ -19,7 +19,7 @@ thiserror.workspace = true
 
 anyhow.workspace = true
 isoplane-sandbox = {workspace = true,features = ["local-debug"]}
-isoplane-host = { workspace = true, features = ["local-debug"] }
+isoplane-execution = { workspace = true, features = ["local-debug"] }
 isoplane-prepare.workspace = true
 isoplane-ingress.workspace = true
 isoplane-local.workspace = true
@@ -40,7 +40,7 @@ libc.workspace = true
 rust-guests = [
     "isoplane-contracts/rust-guests",
     "isoplane-sandbox/rust-guests",
-    "isoplane-host/rust-guests",
+    "isoplane-execution/rust-guests",
     "isoplane-prepare/rust-guests",
 ]
 
@@ -58,6 +58,7 @@ windows-sys.workspace = true
 win32job.workspace = true
 
 [dev-dependencies]
+isoplane-execution = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true
 csbindgen.workspace = true
 isoplane-native = { path = ".", features = ["rust-guests"] }

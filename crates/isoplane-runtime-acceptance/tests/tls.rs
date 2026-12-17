@@ -23,8 +23,8 @@ mod trust_bundle;
 use admitted::{admitting, released};
 use common::{guest, GuestRuntime};
 use fixed_dns::FixedDns;
+use isoplane_contracts::identity::InstanceId;
 use isoplane_harness::{Reactor, ReturnedGuest, WAKE_DEADLINE};
-use isoplane_host::InstanceId;
 use isoplane_sandbox::wasm_sandbox::Completion;
 use isoplane_sandbox::wasm_sandbox::GuestFileSystem;
 use material_peer::{Crl, Issuers, MaterialPeer, Ocsp, RetrievalLeaf, Sentinel};
@@ -119,7 +119,7 @@ async fn each_instance_starts_its_own_tls_session_cache() {
                 modified_ns: 0,
             })
             .collect();
-        let host = isoplane_host::CellConfig::default();
+        let host = isoplane_execution::execution_engine::ExecutionConfig::default();
         let mut request = shared_runtime::request(
             GuestFileSystem::new(files).expect("valid application files"),
             GuestFileSystem::default(),
@@ -153,7 +153,7 @@ async fn each_instance_starts_its_own_tls_session_cache() {
 
         for _ in 0..2 {
             // Preparation uses the wall clock. A jump forward could expire a shared ticket.
-            let reactor = reactor_at(vec![peer], isoplane_host::now_ms());
+            let reactor = reactor_at(vec![peer], isoplane_execution::execution_engine::now_ms());
             let mut guest = ReturnedGuest::application(&application, &reactor);
             let route = format!("/tls/echo/{}/{}/01", peer.ip(), peer.port());
             for expected_resumed in [false, true] {

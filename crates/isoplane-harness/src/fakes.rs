@@ -17,13 +17,13 @@ use isoplane_sandbox::wasm_sandbox::{
     StoreBackend,
 };
 
-use isoplane_host::meters::OccupancyInterval;
-use isoplane_host::pool::Activator;
-use isoplane_host::Revision;
+use isoplane_contracts::identity::Revision;
+use isoplane_execution::execution_engine::testing::InstanceFactory;
+use isoplane_execution::execution_engine::testing::OccupancyInterval;
 
 /// A small cell configuration for tests: few threads and a short sweep.
-pub fn cell_config(name: &str) -> isoplane_host::cell::CellConfig {
-    isoplane_host::cell::CellConfig {
+pub fn execution_config(name: &str) -> isoplane_execution::execution_engine::ExecutionConfig {
+    isoplane_execution::execution_engine::ExecutionConfig {
         name: name.into(),
         exec_threads: 4,
         reactor_threads: 2,
@@ -34,10 +34,10 @@ pub fn cell_config(name: &str) -> isoplane_host::cell::CellConfig {
 
 /// An instance context with no cell behind it, for tests of the slot machinery.
 pub fn instance_ctx(
-    instance: isoplane_host::InstanceId,
+    instance: isoplane_contracts::identity::InstanceId,
     limits: isoplane_contracts::config::Limits,
-) -> isoplane_host::bindings::InstanceCtx {
-    isoplane_host::bindings::InstanceCtx::new(
+) -> isoplane_execution::execution_engine::testing::InstanceExecution {
+    isoplane_execution::execution_engine::testing::InstanceExecution::new(
         instance,
         isoplane_sandbox::wasm_sandbox::platform::ApplicationPolicy {
             module: Revision::new("test", "v1"),
@@ -45,7 +45,7 @@ pub fn instance_ctx(
             limits,
             allowlist: None,
         },
-        Arc::new(isoplane_host::meters::Meters::new()),
+        Arc::new(isoplane_execution::execution_engine::testing::ExecutionAccounting::new()),
         None,
     )
 }
@@ -240,7 +240,7 @@ impl FakeInstance {
                         payload: &payload,
                         scalars: [scalar, 0, 0],
                     });
-                    if fid == isoplane_host::futures::INVALID_FUTURE {
+                    if fid == isoplane_execution::execution_engine::testing::INVALID_FUTURE {
                         break;
                     }
                 }
@@ -596,7 +596,7 @@ impl FakeActivator {
     }
 }
 
-impl Activator for FakeActivator {
+impl InstanceFactory for FakeActivator {
     fn module(&self) -> &Revision {
         &self.module
     }
@@ -655,14 +655,14 @@ impl isoplane_sandbox::wasm_sandbox::outbound_http::Fetcher for FakeFetcher {
     }
 }
 
-/// A [`isoplane_host::bindings::WakeSink`] that records, for tests without a cell.
+/// A [`isoplane_execution::execution_engine::testing::ReadySignal`] that records, for tests without a cell.
 #[derive(Default)]
 pub struct RecordingWake {
-    pub signalled: Mutex<Vec<isoplane_host::InstanceId>>,
+    pub signalled: Mutex<Vec<isoplane_contracts::identity::InstanceId>>,
 }
 
-impl isoplane_host::bindings::WakeSink for RecordingWake {
-    fn signal(&self, owner: isoplane_host::InstanceId) {
+impl isoplane_execution::execution_engine::testing::ReadySignal for RecordingWake {
+    fn signal(&self, owner: isoplane_contracts::identity::InstanceId) {
         self.signalled.lock().push(owner);
     }
 }

@@ -1,5 +1,5 @@
+use isoplane_contracts::identity::InstanceId;
 use isoplane_harness::Reactor;
-use isoplane_host::InstanceId;
 
 use crate::no_dns::NoDns;
 

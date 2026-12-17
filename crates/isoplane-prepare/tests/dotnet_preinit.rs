@@ -30,7 +30,7 @@ async fn the_dotnet_template_activates_without_running_the_runtime_start_up() {
         !template.has_initialize(),
         "prepared activation must have no initializer to rerun"
     );
-    let reactor = isoplane_harness::Reactor::new(isoplane_host::InstanceId(1));
+    let reactor = isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId(1));
     let mut guest = isoplane_harness::ReturnedGuest::application(&out, &reactor);
     assert_eq!(guest.answer(&reactor, "/trust/at-boot", 4).await, "roots=0 ",
         "the first dispatch must observe application state already captured with an empty trust bundle");
@@ -70,7 +70,7 @@ fn refusal(
 }
 
 fn local_network() -> isoplane_prepare::InitializationNetwork {
-    let host = isoplane_host::CellConfig::default();
+    let host = isoplane_execution::execution_engine::ExecutionConfig::default();
     isoplane_prepare::InitializationNetwork {
         tenant: "fixture-tenant".into(),
         allowlist: None,

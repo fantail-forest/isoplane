@@ -6,7 +6,7 @@ use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper::{Request, Response, StatusCode};
-use isoplane_host::{InstanceId, LifecycleTier};
+use isoplane_contracts::{config::LifecycleTier, identity::InstanceId};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -201,11 +201,9 @@ async fn a_parked_application_queues_within_its_budget_after_routing() {
             .expect("response completion");
         assert_eq!(queued.await.status, StatusCode::OK);
         let cell = &rig.node.execution.cells()[0];
-        while !cell
-            .reclamation_candidates()
-            .iter()
-            .any(|candidate| candidate.kind == isoplane_host::cell::ReclaimKind::Idle)
-        {
+        while !cell.reclamation_candidates().iter().any(|candidate| {
+            candidate.kind == isoplane_execution::execution_engine::ReclaimKind::Idle
+        }) {
             tokio::task::yield_now().await;
         }
         let peer_response = common::get(rig.proxy, "peer.example", "/").await;
@@ -255,7 +253,9 @@ async fn an_open_http_response_is_ineligible_for_eviction_while_waiting_on_guest
 /// Waits for an instance whose dispatch has run and parked waiting on nothing but its
 /// requester leaving. A slot is Parked from creation, so only its count of parks tells a
 /// finished slice from one that has not started.
-async fn awaiting_departure(cell: &isoplane_host::Cell) -> InstanceId {
+async fn awaiting_departure(
+    cell: &isoplane_execution::execution_engine::ExecutionEngine,
+) -> InstanceId {
     let futures = cell.futures();
     loop {
         if let Some(id) = cell.resident_ids().into_iter().find(|id| {

@@ -76,7 +76,7 @@ fn package_file(files: &[GuestFile], relative: &str) -> Vec<u8> {
 }
 
 fn network() -> InitializationNetwork {
-    let host = isoplane_host::CellConfig::default();
+    let host = isoplane_execution::execution_engine::ExecutionConfig::default();
     InitializationNetwork {
         tenant: "returned-guest-test".into(),
         allowlist: None,
@@ -108,7 +108,12 @@ fn request(files: Vec<GuestFile>) -> BuildRequest {
 /// the response body.
 async fn answer_across_a_delta(files: Vec<GuestFile>, path: &str) -> String {
     let application = prepare_on_the_shared_runtime(files);
-    answer_on_an_instance(&application, isoplane_host::InstanceId::alloc(), path).await
+    answer_on_an_instance(
+        &application,
+        isoplane_contracts::identity::InstanceId::alloc(),
+        path,
+    )
+    .await
 }
 
 fn prepare_on_the_shared_runtime(files: Vec<GuestFile>) -> Application {
@@ -140,7 +145,7 @@ fn prepared_package(name: &'static str) -> Application {
 async fn answer_package(name: &'static str, path: &str) -> String {
     answer_on_an_instance(
         &prepared_package(name),
-        isoplane_host::InstanceId::alloc(),
+        isoplane_contracts::identity::InstanceId::alloc(),
         path,
     )
     .await
@@ -150,7 +155,7 @@ async fn answer_package(name: &'static str, path: &str) -> String {
 /// it as [`answer_across_a_delta`] does.
 async fn answer_on_an_instance(
     application: &Application,
-    instance: isoplane_host::InstanceId,
+    instance: isoplane_contracts::identity::InstanceId,
     path: &str,
 ) -> String {
     let reactor = isoplane_harness::Reactor::new(instance);
@@ -281,7 +286,7 @@ async fn logged_with(calls: &str) -> Vec<(u8, String)> {
             .expect("the settings serialize");
     let application = shared_runtime::prepare(&request)
         .unwrap_or_else(|error| panic!("the web package calling {calls} must prepare: {error}"));
-    let reactor = isoplane_harness::Reactor::new(isoplane_host::InstanceId::alloc());
+    let reactor = isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId::alloc());
     reactor.context.begin_slice(1, 1);
     let guest = ReturnedGuest::application(&application, &reactor);
     let body = finish_across_a_delta(guest, &reactor, "/log").await;
@@ -426,18 +431,18 @@ async fn an_aspnet_request_that_calls_out_through_a_factory_client_leaves_its_in
         });
     let warmed = peer.connections();
     let reactor = isoplane_harness::Reactor::with_network(
-        isoplane_host::InstanceId::alloc(),
+        isoplane_contracts::identity::InstanceId::alloc(),
         admitted::admitting(
             vec![peer.address],
             Box::new(fixed_dns::FixedDns(vec![peer.address.ip()])),
         ),
     );
-    let module = isoplane_host::Revision::new("http-pooling", "v1");
+    let module = isoplane_contracts::identity::Revision::new("http-pooling", "v1");
     let services = reactor.runtime().services.clone();
     let cell = prepared_cell(
         &application,
         &module,
-        isoplane_harness::fakes::cell_config("http-pooling"),
+        isoplane_harness::fakes::execution_config("http-pooling"),
         services.clone(),
     );
     let mut instance = None;
@@ -452,7 +457,7 @@ async fn an_aspnet_request_that_calls_out_through_a_factory_client_leaves_its_in
         let response = cell
             .dispatch(
                 &module,
-                isoplane_host::cell::Target::Handler {
+                isoplane_execution::execution_engine::testing::RequestRoute::Handler {
                     route: "/outbound".into(),
                 },
                 cell.http_record(&module, request),
@@ -518,7 +523,8 @@ impl SessionVisitor {
             serde_json::to_vec(&settings).expect("the settings serialize");
         let application = shared_runtime::prepare(&request)
             .unwrap_or_else(|error| panic!("the session package must prepare: {error}"));
-        let reactor = isoplane_harness::Reactor::new(isoplane_host::InstanceId::alloc());
+        let reactor =
+            isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId::alloc());
         let guest = ReturnedGuest::application(&application, &reactor);
         Self {
             guest,
@@ -697,9 +703,18 @@ async fn packages_over_one_runtime_baseline_each_answer_across_a_delta() {
     let beta = baseline
         .prepare_application(&request(package("beta")))
         .expect("beta must prepare");
-    let alpha =
-        answer_on_an_instance(&alpha, isoplane_host::InstanceId::alloc(), "/greeting").await;
-    let beta = answer_on_an_instance(&beta, isoplane_host::InstanceId::alloc(), "/beta").await;
+    let alpha = answer_on_an_instance(
+        &alpha,
+        isoplane_contracts::identity::InstanceId::alloc(),
+        "/greeting",
+    )
+    .await;
+    let beta = answer_on_an_instance(
+        &beta,
+        isoplane_contracts::identity::InstanceId::alloc(),
+        "/beta",
+    )
+    .await;
     assert_eq!(
         alpha, "alpha:/greeting",
         "alpha's layer must answer with its own handler over the shared baseline"
@@ -832,7 +847,7 @@ async fn answer_at(
 
 #[tokio::test(start_paused = true)]
 async fn the_rate_limiter_middleware_starts_and_limits_an_instances_requests() {
-    let reactor = isoplane_harness::Reactor::new(isoplane_host::InstanceId::alloc());
+    let reactor = isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId::alloc());
     reactor.context.begin_slice(1, 1);
     let mut guest = ReturnedGuest::application(&prepared_package("web"), &reactor);
     assert_eq!(
@@ -869,7 +884,7 @@ async fn timers_initialization_leaves_running_count_from_activation() {
         .expect("the clock is after the epoch")
         .as_millis() as u64
         + 5 * 60 * 60 * 1000;
-    let reactor = isoplane_harness::Reactor::new(isoplane_host::InstanceId::alloc());
+    let reactor = isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId::alloc());
     reactor.context.begin_slice(activated_ms, 1);
     let mut guest = ReturnedGuest::application(&application, &reactor);
     assert_eq!(
@@ -878,14 +893,16 @@ async fn timers_initialization_leaves_running_count_from_activation() {
         "step 1: a 30 s timer set during initialization must not be due on activation"
     );
 
-    reactor
-        .context
-        .begin_dispatch(activated_ms + 61, isoplane_host::futures::INSTANCE_WORK);
+    reactor.context.begin_dispatch(
+        activated_ms + 61,
+        isoplane_execution::execution_engine::testing::INSTANCE_WORK,
+    );
     assert_eq!(guest.poll().completion, Completion::Done);
     tokio::time::advance(std::time::Duration::from_secs(30)).await;
-    reactor
-        .context
-        .begin_slice(activated_ms + 30_100, isoplane_host::futures::INSTANCE_WORK);
+    reactor.context.begin_slice(
+        activated_ms + 30_100,
+        isoplane_execution::execution_engine::testing::INSTANCE_WORK,
+    );
     assert_eq!(guest.poll().completion, Completion::Done);
     assert_eq!(
         answer_at(&mut guest, &reactor, "/beats", activated_ms + 30_100, 2).await,
@@ -915,10 +932,10 @@ fn alpha_initialized_by(initializer: &str) -> Application {
 /// `background_idle_limit_ms` without a request. Its resolver answers every name with no address.
 fn serving_cell(
     application: &Application,
-    module: &isoplane_host::Revision,
+    module: &isoplane_contracts::identity::Revision,
     background_idle_limit_ms: u64,
-) -> Arc<isoplane_host::cell::Cell> {
-    let services = Arc::new(isoplane_host::cell::Services {
+) -> Arc<isoplane_execution::execution_engine::ExecutionEngine> {
+    let services = Arc::new(isoplane_execution::execution_engine::ExecutionServices {
         fetcher: Arc::new(isoplane_harness::fakes::FakeFetcher::default()),
         egress: Arc::new(
             isoplane_sandbox::wasm_sandbox::network::OutboundConnections::new(
@@ -930,9 +947,9 @@ fn serving_cell(
     prepared_cell(
         application,
         module,
-        isoplane_host::CellConfig {
+        isoplane_execution::execution_engine::ExecutionConfig {
             background_idle_limit_ms,
-            ..isoplane_harness::fakes::cell_config("timer-wakes")
+            ..isoplane_harness::fakes::execution_config("timer-wakes")
         },
         services,
     )
@@ -940,20 +957,21 @@ fn serving_cell(
 
 fn prepared_cell(
     application: &Application,
-    module: &isoplane_host::Revision,
-    config: isoplane_host::CellConfig,
-    services: Arc<isoplane_host::cell::Services>,
-) -> Arc<isoplane_host::cell::Cell> {
+    module: &isoplane_contracts::identity::Revision,
+    config: isoplane_execution::execution_engine::ExecutionConfig,
+    services: Arc<isoplane_execution::execution_engine::ExecutionServices>,
+) -> Arc<isoplane_execution::execution_engine::ExecutionEngine> {
     isoplane_harness::logging::LogCapture::global();
     let engine = Arc::new(
         WasmSandbox::new(engine_configuration(GuestFileSystem::default()))
             .expect("the serving engine must initialize"),
     );
     let template = application.load(&engine);
-    let cell = isoplane_host::cell::Cell::new(config, services).expect("the cell must start");
+    let cell = isoplane_execution::execution_engine::ExecutionEngine::new(config, services)
+        .expect("the cell must start");
     cell.register_module(
         "tenant",
-        Arc::new(isoplane_host::activator::EngineActivator::new(
+        Arc::new(isoplane_execution::execution_engine::SandboxTemplate::new(
             engine,
             template,
             module.clone(),
@@ -972,9 +990,9 @@ fn prepared_cell(
 
 /// Asks `module` for `/beats`, answered by whichever instance the cell picks.
 async fn ask_for_beats(
-    cell: &Arc<isoplane_host::cell::Cell>,
-    module: &isoplane_host::Revision,
-) -> isoplane_host::DispatchResult {
+    cell: &Arc<isoplane_execution::execution_engine::ExecutionEngine>,
+    module: &isoplane_contracts::identity::Revision,
+) -> isoplane_execution::execution_engine::testing::InvocationReply {
     let request = isoplane_contracts::guest::invocation::HttpRequest {
         method: "GET".into(),
         url: "https://alpha.test/beats".into(),
@@ -985,7 +1003,7 @@ async fn ask_for_beats(
     let result = cell
         .dispatch(
             module,
-            isoplane_host::cell::Target::Handler {
+            isoplane_execution::execution_engine::testing::RequestRoute::Handler {
                 route: "/beats".into(),
             },
             cell.http_record(module, request),
@@ -1008,8 +1026,8 @@ async fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
 }
 
 fn alpha_request(
-    cell: &isoplane_host::cell::Cell,
-    module: &isoplane_host::Revision,
+    cell: &isoplane_execution::execution_engine::ExecutionEngine,
+    module: &isoplane_contracts::identity::Revision,
     path: &str,
 ) -> isoplane_contracts::guest::invocation::DispatchRecord {
     cell.http_record(
@@ -1026,9 +1044,11 @@ fn alpha_request(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_request_that_unblocks_another_on_its_instance_leaves_it_to_resume_in_its_own_slice() {
-    let module = isoplane_host::Revision::new("alpha", "v1");
+    let module = isoplane_contracts::identity::Revision::new("alpha", "v1");
     let cell = serving_cell(&prepared_package("alpha"), &module, 300_000);
-    let gate = |path: &str| isoplane_host::cell::Target::Handler { route: path.into() };
+    let gate = |path: &str| isoplane_execution::execution_engine::testing::RequestRoute::Handler {
+        route: path.into(),
+    };
 
     let waiting = cell
         .submit(
@@ -1044,7 +1064,8 @@ async fn a_request_that_unblocks_another_on_its_instance_leaves_it_to_resume_in_
                 .first()
                 .and_then(|id| cell.slot(*id))
                 .is_some_and(|slot| {
-                    slot.state() == isoplane_host::LifecycleTier::Parked && slot.parks() > 0
+                    slot.state() == isoplane_contracts::config::LifecycleTier::Parked
+                        && slot.parks() > 0
                 })
         },
     )
@@ -1100,7 +1121,7 @@ async fn a_request_that_unblocks_another_on_its_instance_leaves_it_to_resume_in_
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn streaming_responses_use_the_captured_or_scheduled_request_owner() {
-    let module = isoplane_host::Revision::new("alpha", "v1");
+    let module = isoplane_contracts::identity::Revision::new("alpha", "v1");
     let cell = serving_cell(
         &alpha_initialized_by("StartHeartbeatAsync"),
         &module,
@@ -1110,7 +1131,9 @@ async fn streaming_responses_use_the_captured_or_scheduled_request_owner() {
         let response = cell
             .dispatch(
                 &module,
-                isoplane_host::cell::Target::Handler { route: path.into() },
+                isoplane_execution::execution_engine::testing::RequestRoute::Handler {
+                    route: path.into(),
+                },
                 alpha_request(&cell, &module, path),
                 std::time::Duration::from_secs(60),
             )
@@ -1134,7 +1157,7 @@ async fn streaming_responses_use_the_captured_or_scheduled_request_owner() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn idle_timers_run_by_default_without_counting_http_requests_and_stop_after_inactivity() {
-    let module = isoplane_host::Revision::new("alpha", "v1");
+    let module = isoplane_contracts::identity::Revision::new("alpha", "v1");
     let cell = serving_cell(&alpha_initialized_by("StartHeartbeatAsync"), &module, 1_000);
     let meters = cell.meters(&module).expect("the module has meters");
 
@@ -1145,7 +1168,8 @@ async fn idle_timers_run_by_default_without_counting_http_requests_and_stop_afte
             cell.slot(first.instance).is_some_and(|slot| {
                 slot.ctx.logs().iter().any(|log| {
                     log.fields.contains("heartbeat")
-                        && log.dispatch == isoplane_host::futures::INSTANCE_WORK
+                        && log.dispatch
+                            == isoplane_execution::execution_engine::testing::INSTANCE_WORK
                 })
             })
         },
@@ -1159,7 +1183,7 @@ async fn idle_timers_run_by_default_without_counting_http_requests_and_stop_afte
         .logs()
         .iter()
         .any(|log| log.fields.contains("heartbeat")
-            && log.dispatch == isoplane_host::futures::INSTANCE_WORK));
+            && log.dispatch == isoplane_execution::execution_engine::testing::INSTANCE_WORK));
     assert_eq!(
         meters.dispatches(),
         1,
@@ -1316,7 +1340,7 @@ async fn sqlites_generator_is_reseeded_in_each_activation() {
     // template holds its seeded state.
     let prepared = prepared_package("sqlite");
     let mut draws = Vec::new();
-    for instance in [7301, 7302].map(isoplane_host::InstanceId) {
+    for instance in [7301, 7302].map(isoplane_contracts::identity::InstanceId) {
         let answer = answer_on_an_instance(&prepared, instance, "/random").await;
         let draw: i64 = answer.parse().unwrap_or_else(|error| {
             panic!("SELECT random() must answer an integer, not {answer:?}: {error}")
@@ -1332,7 +1356,7 @@ async fn sqlites_generator_is_reseeded_in_each_activation() {
 /// The first dispatch of `path` on the prepared `diagnostics` package, and
 /// what the guest logged.
 fn diagnose(path: &str) -> (isoplane_sandbox::wasm_sandbox::SliceReport, Vec<String>) {
-    let reactor = isoplane_harness::Reactor::new(isoplane_host::InstanceId::alloc());
+    let reactor = isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId::alloc());
     reactor.context.begin_slice(1, 1);
     let mut guest = ReturnedGuest::application(&prepared_package("diagnostics"), &reactor);
     let outcome = guest.start(path);
@@ -1392,7 +1416,7 @@ fn debug_boot(agent: Option<&str>) -> isoplane_sandbox::wasm_sandbox::SliceRepor
             modified_ns: 0,
         });
     }
-    let reactor = isoplane_harness::Reactor::new(isoplane_host::InstanceId::alloc());
+    let reactor = isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId::alloc());
     reactor.context.begin_slice(1, 1);
     let mut guest = ReturnedGuest::new(&isoplane_fixtures::mono_debug_runtime(), &reactor);
     guest.serve_platform_files(GuestFileSystem::new(files).expect("valid debug session files"));
@@ -1478,7 +1502,8 @@ async fn whole_and_layered_preparation_preserve_the_same_initialized_application
     // SAFETY: LocalPreparation in this process produced these bytes.
     let whole = unsafe { engine.decode_builder_output(whole.prepared_bytes(), identity) }
         .expect("the whole template must decode");
-    let whole_reactor = isoplane_harness::Reactor::new(isoplane_host::InstanceId::alloc());
+    let whole_reactor =
+        isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId::alloc());
     whole_reactor.context.begin_slice(1, 1);
     let whole = finish_across_a_delta(
         ReturnedGuest::prepared(whole, &whole_reactor),
@@ -1522,7 +1547,7 @@ async fn initialization_crypto_draws_are_fresh_while_activations_copy_captured_v
         for _ in 0..2 {
             let body = answer_on_an_instance(
                 &application,
-                isoplane_host::InstanceId::alloc(),
+                isoplane_contracts::identity::InstanceId::alloc(),
                 "/randomness",
             )
             .await;

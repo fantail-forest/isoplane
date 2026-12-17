@@ -2,7 +2,7 @@
 use anyhow::{ensure, Context, Result};
 
 use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord, HttpRequest};
-use isoplane_host::{InstanceId, Revision};
+use isoplane_contracts::identity::{InstanceId, Revision};
 use isoplane_sandbox::wasm_sandbox::image::format::PreparedIdentity;
 use isoplane_sandbox::wasm_sandbox::{
     Completion, PlatformServices, ReservedMapping, SandboxProfile, SliceBudget, StoreBackend,
@@ -12,7 +12,7 @@ use std::path::Path;
 use std::sync::{Arc, Barrier};
 use std::time::Instant;
 use {
-    isoplane_host::bindings::InstanceCtx, isoplane_host::bindings::ServingPlatform,
+    isoplane_execution::execution_engine::testing::{InstanceExecution, LivePlatform},
     isoplane_sandbox::wasm_sandbox::platform::ApplicationPolicy,
 };
 
@@ -27,13 +27,14 @@ fn initialization_budget() -> SliceBudget {
 fn request_budget() -> SliceBudget {
     SliceBudget {
         occupancy_ms: isoplane_contracts::config::Limits::default().occupancy_ms_per_dispatch,
-        slice_wall_ms_cap: isoplane_host::CellConfig::default().slice_wall_ms_cap,
+        slice_wall_ms_cap: isoplane_execution::execution_engine::ExecutionConfig::default()
+            .slice_wall_ms_cap,
         spent_ns: 0,
     }
 }
 
 fn bindings(id: usize) -> Box<dyn PlatformServices> {
-    ServingPlatform::boxed(Arc::new(InstanceCtx::new(
+    LivePlatform::boxed(Arc::new(InstanceExecution::new(
         InstanceId(id as u64),
         ApplicationPolicy {
             module: Revision::new(format!("unique-{id}"), "v1"),
@@ -41,7 +42,7 @@ fn bindings(id: usize) -> Box<dyn PlatformServices> {
             limits: isoplane_contracts::config::Limits::default(),
             allowlist: None,
         },
-        Arc::new(isoplane_host::meters::Meters::new()),
+        Arc::new(isoplane_execution::execution_engine::testing::ExecutionAccounting::new()),
         None,
     )))
 }

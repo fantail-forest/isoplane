@@ -12,7 +12,7 @@ const UNSUPPORTED: &str = "PlatformNotSupportedException";
 /// Runs each scenario as its own dispatch and compares every outcome at once,
 /// so a failure shows the whole primitive's table.
 fn assert_outcomes(runtime: GuestRuntime, instance: u64, expected: &[(&str, &str)]) {
-    let reactor = Reactor::new(isoplane_host::InstanceId(instance));
+    let reactor = Reactor::new(isoplane_contracts::identity::InstanceId(instance));
     let mut guest = guest(&reactor, runtime);
     let actual: Vec<(&str, String)> = expected
         .iter()

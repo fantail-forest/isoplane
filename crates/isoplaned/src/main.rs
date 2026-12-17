@@ -44,7 +44,7 @@ fn raise_and_log_open_file_limit() {
 
 fn main() -> anyhow::Result<()> {
     tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(isoplane_host::threads::ThreadAllocation::production().outer)
+        .worker_threads(isoplane_execution::execution_engine::ThreadAllocation::production().outer)
         .enable_all()
         .build()?
         .block_on(run())

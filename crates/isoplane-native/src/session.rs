@@ -264,7 +264,7 @@ impl Session {
         let subscriber = events.subscriber(&options.log_filter)?;
         let worker_subscriber = subscriber.clone();
         let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(isoplane_host::threads::ThreadAllocation::local().outer)
+            .worker_threads(isoplane_execution::execution_engine::ThreadAllocation::local().outer)
             .on_thread_start(move || {
                 SESSION_SUBSCRIBER.with_borrow_mut(|guard| {
                     *guard = Some(tracing::dispatcher::set_default(&worker_subscriber));

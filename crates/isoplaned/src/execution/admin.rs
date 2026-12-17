@@ -15,8 +15,8 @@ impl CellMetrics {
 
     /// Counters summed across cells, quantiles at their maximum, tenants
     /// merged. `None` for a node with no cells.
-    fn merged(&self) -> Option<isoplane_host::MetricsSnapshot> {
-        let mut acc: Option<isoplane_host::MetricsSnapshot> = None;
+    fn merged(&self) -> Option<isoplane_execution::execution_engine::ExecutionSnapshot> {
+        let mut acc: Option<isoplane_execution::execution_engine::ExecutionSnapshot> = None;
         for c in self.cells.cells() {
             let s = c.metrics();
             acc = Some(match acc {
@@ -89,8 +89,11 @@ mod tests {
     use super::*;
     use crate::admin::NodeAdmin;
     use isoplane_harness::fakes::{FakeActivator, FakeBehaviour, Step};
-    use isoplane_host::{Activator, Revision};
     use std::time::Duration;
+    use {
+        isoplane_contracts::identity::Revision,
+        isoplane_execution::execution_engine::testing::InstanceFactory,
+    };
 
     fn node() -> (tempfile::TempDir, Arc<NodeCells>) {
         let mut builder = tempfile::Builder::new();
@@ -103,7 +106,7 @@ mod tests {
             crate::config::NodeConfig::from_toml(include_str!("../../tests/fixtures/node.toml"))
                 .expect("small test engine");
         config.data_dir = directory.path().to_owned();
-        config.host = isoplane_harness::fakes::cell_config("metrics");
+        config.host = isoplane_harness::fakes::execution_config("metrics");
         config.host.breaker.kill_threshold = 1;
         let cells = NodeCells::build_with_destinations(
             &config,
@@ -115,12 +118,15 @@ mod tests {
         (directory, cells)
     }
 
-    fn register(cell: &Arc<isoplane_host::Cell>, behaviour: FakeBehaviour) -> Revision {
+    fn register(
+        cell: &Arc<isoplane_execution::execution_engine::ExecutionEngine>,
+        behaviour: FakeBehaviour,
+    ) -> Revision {
         register_version(cell, "v1", behaviour)
     }
 
     fn register_version(
-        cell: &Arc<isoplane_host::Cell>,
+        cell: &Arc<isoplane_execution::execution_engine::ExecutionEngine>,
         version: &str,
         behaviour: FakeBehaviour,
     ) -> Revision {
@@ -139,9 +145,9 @@ mod tests {
     }
 
     fn dispatch(
-        cell: &Arc<isoplane_host::Cell>,
+        cell: &Arc<isoplane_execution::execution_engine::ExecutionEngine>,
         module: &Revision,
-    ) -> isoplane_host::DispatchResult {
+    ) -> isoplane_execution::execution_engine::testing::InvocationReply {
         let request = isoplane_contracts::guest::HttpRequest {
             method: "GET".into(),
             url: "http://app.example/".into(),
@@ -151,7 +157,9 @@ mod tests {
         };
         cell.dispatch_blocking(
             module,
-            isoplane_host::cell::Target::Handler { route: "/".into() },
+            isoplane_execution::execution_engine::testing::RequestRoute::Handler {
+                route: "/".into(),
+            },
             cell.http_record(module, request),
             Duration::from_secs(10),
         )

@@ -6,18 +6,18 @@ use std::time::Duration;
 
 use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord, HttpRequest};
 use isoplane_contracts::guest::native_io::{ByteCount, Error, Request, Response};
+use isoplane_execution::execution_engine::testing::LivePlatform;
+use isoplane_execution::execution_engine::DebugTemplate;
 use isoplane_harness::{Network, Reactor};
-use isoplane_host::bindings::ServingPlatform;
-use isoplane_host::debug::DebugActivator;
-use isoplane_host::{Activator, InstanceId, Revision};
+use isoplane_sandbox::wasm_sandbox::network::{AdditionalDestinations, PublicDestinations};
 use isoplane_sandbox::wasm_sandbox::{
     GuestFile, GuestFileSystem, GuestImport, PlatformServices, SliceBudget,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use {
-    isoplane_sandbox::wasm_sandbox::network::AdditionalDestinations,
-    isoplane_sandbox::wasm_sandbox::network::PublicDestinations,
+    isoplane_contracts::identity::{InstanceId, Revision},
+    isoplane_execution::execution_engine::testing::InstanceFactory,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -27,7 +27,7 @@ enum Fragment {
 }
 
 struct FragmentedReads {
-    inner: ServingPlatform,
+    inner: LivePlatform,
     fragment: Fragment,
     received_bytes: usize,
     injected: Arc<AtomicBool>,
@@ -82,7 +82,7 @@ impl PlatformServices for FragmentedReads {
     }
 }
 
-pub(super) struct StopOnDrop(pub(super) Arc<DebugActivator>);
+pub(super) struct StopOnDrop(pub(super) Arc<DebugTemplate>);
 
 impl Drop for StopOnDrop {
     fn drop(&mut self) {
@@ -161,7 +161,7 @@ pub(super) async fn exchange(listener: &TcpListener) {
 
 /// The debug runtime serving the `package` fixture under a debug session
 /// whose debugger listens at `endpoint`.
-pub(super) fn debug_activator(package: &str, endpoint: SocketAddr) -> Arc<DebugActivator> {
+pub(super) fn debug_activator(package: &str, endpoint: SocketAddr) -> Arc<DebugTemplate> {
     let mut files = super::package(package);
     files.push(GuestFile {
         path: isoplane_contracts::guest::filesystem::DEBUG_AGENT_PATH.into(),
@@ -177,7 +177,7 @@ pub(super) fn debug_activator(package: &str, endpoint: SocketAddr) -> Arc<DebugA
     let template = engine
         .load_template(&isoplane_fixtures::mono_debug_runtime())
         .unwrap();
-    Arc::new(DebugActivator::new(engine, Revision::new("debug-transport", "v1"), template).unwrap())
+    Arc::new(DebugTemplate::new(engine, Revision::new("debug-transport", "v1"), template).unwrap())
 }
 
 /// A reactor whose guest may connect to the debugger at `endpoint`, with its
@@ -227,7 +227,7 @@ async fn partial_debugger_headers_and_delayed_payloads_preserve_packet_boundarie
         let reactor = debug_reactor(endpoint);
         let injected = Arc::new(AtomicBool::new(false));
         let bindings = FragmentedReads {
-            inner: ServingPlatform::new(reactor.context.clone()),
+            inner: LivePlatform::new(reactor.context.clone()),
             fragment,
             received_bytes: 0,
             injected: injected.clone(),

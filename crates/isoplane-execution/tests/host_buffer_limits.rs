@@ -1,0 +1,242 @@
+use isoplane_test_support::WAT_DISPATCH_ID;
+mod common;
+
+use std::mem::size_of;
+use std::sync::Arc;
+use std::time::Duration;
+
+use isoplane_contracts::config::GuestMemoryBytes;
+use isoplane_contracts::guest::invocation::{HttpRequest, ResponseHead};
+use isoplane_execution::execution_engine::{
+    testing::{InvocationReply, RequestRoute},
+    ExecutionConfig, ExecutionEngine,
+};
+use isoplane_sandbox::wasm_sandbox::resources::GuestResourceLimits;
+use isoplane_sandbox::wasm_sandbox::{Completion, SandboxProfile, WasmSandbox};
+use isoplane_test_support::wait_for;
+use {
+    isoplane_contracts::identity::Revision, isoplane_execution::execution_engine::SandboxTemplate,
+};
+
+fn rig(program: &str, resources: GuestResourceLimits) -> (Arc<ExecutionEngine>, Revision) {
+    let wasm = wat::parse_str(program).expect("hostile module assembles");
+    let engine = Arc::new(
+        WasmSandbox::new(SandboxProfile {
+            pooling: false,
+            max_memory_bytes: 2 * 65536,
+            ..Default::default()
+        })
+        .expect("real engine"),
+    );
+    let module = Revision::new("host-buffers", "v1");
+    let activator = Arc::new(
+        engine
+            .load_template(&wasm)
+            .map(|template| SandboxTemplate::new(engine, template, module.clone()))
+            .expect("hostile guest passes the real validator"),
+    );
+    let (cell, _) = common::rig_resolving(
+        ExecutionConfig {
+            guest_resources: resources,
+            ..isoplane_harness::fakes::execution_config("host-buffers")
+        },
+        "93.184.216.34:80",
+    );
+    let mut manifest = common::manifest("host-buffers");
+    manifest.guest_memory_bytes = Some(GuestMemoryBytes::new(65536).expect("one-page allowance"));
+    cell.register_module("owner", activator, manifest)
+        .expect("register hostile guest");
+    (cell, module)
+}
+
+fn dispatch(cell: &ExecutionEngine, module: &Revision) -> InvocationReply {
+    let record = cell.http_record(
+        module,
+        HttpRequest {
+            method: "GET".into(),
+            url: "http://app.example/".into(),
+            path: "/".into(),
+            query: vec![],
+            headers: vec![],
+        },
+    );
+    cell.dispatch_blocking(
+        module,
+        RequestRoute::Handler { route: "/".into() },
+        record,
+        Duration::from_secs(10),
+    )
+    .expect("hostile dispatch completes without hanging")
+}
+
+#[test]
+fn repeated_trace_names_and_empty_spans_are_bounded_and_released_between_warm_requests() {
+    for (name_len, resources) in [
+        (
+            3,
+            GuestResourceLimits {
+                trace_spans: 8,
+                trace_name_bytes: 6,
+                ..Default::default()
+            },
+        ),
+        (
+            0,
+            GuestResourceLimits {
+                trace_spans: 2,
+                trace_name_bytes: 1024,
+                ..Default::default()
+            },
+        ),
+    ] {
+        let (cell, module) = rig(
+            &format!(
+                r#"(module
+            (import "isoplane" "trace_span_begin" (func $begin (param i32 i32) (result i32)))
+            (memory (export "memory") 1 1)
+            (data (i32.const 1024) "abc")
+            (func (export "isoplane_alloc") (param i32 i32) (result i32) (i32.const 4096))
+            (func (export "isoplane_handle") (param i32 i32) (result i64)
+                (local $n i32)
+                (loop $again
+                    (if (i32.eqz (call $begin (i32.const 1024) (i32.const {name_len}))) (then unreachable))
+                    (local.set $n (i32.add (local.get $n) (i32.const 1)))
+                    (br_if $again (i32.lt_u (local.get $n) (i32.const 2))))
+                (if (call $begin (i32.const 1024) (i32.const {name_len})) (then unreachable))
+                (i64.const 0))
+            (func (export "isoplane_wake") (param i64 i32 i32) (result i64) (i64.const 0)))"#
+            ),
+            resources,
+        );
+        let mut instance = None;
+        for _ in 0..4 {
+            let result = dispatch(&cell, &module);
+            assert_eq!(
+                result.completion,
+                Completion::Done,
+                "the third span is refused, and each warm request gets fresh capacity"
+            );
+            if let Some(previous) = instance {
+                assert_eq!(
+                    result.instance, previous,
+                    "cleanup occurs on the same warm instance"
+                );
+            }
+            instance = Some(result.instance);
+            assert!(
+                wait_for(
+                    || cell.idle_instances(&module) == Some(1),
+                    Duration::from_secs(10)
+                ),
+                "the completed instance never returned to its warm pool"
+            );
+        }
+        cell.shutdown();
+    }
+}
+
+#[test]
+fn repeating_a_small_response_write_cannot_exceed_the_effective_application_buffer_ceiling() {
+    let head = postcard::to_allocvec(&ResponseHead {
+        status: 200,
+        headers: vec![],
+        body: vec![],
+        streaming: false,
+    })
+    .expect("encode response head");
+    let encoded = isoplane_test_support::wat_bytes(&head);
+    let (cell, module) = rig(
+        &format!(
+            r#"(module
+        (import "isoplane" "resp_new" (func $new (param i32 i32 i64) (result i32)))
+        (import "isoplane" "resp_write" (func $write (param i32 i32 i32) (result i64)))
+        (import "isoplane" "resp_finish" (func $finish (param i32)))
+        {WAT_DISPATCH_ID}
+        (memory (export "memory") 1 1)
+        (data (i32.const 1024) "{encoded}")
+        (func (export "isoplane_alloc") (param i32 i32) (result i32) (i32.const 4096))
+        (func (export "isoplane_handle") (param i32 i32) (result i64)
+            (local $response i32) (local $n i32)
+            (local.set $response (call $new (i32.const 1024) (i32.const {head_len}) (call $dispatch_id (local.get 0))))
+            (loop $again
+                (drop (call $write (local.get $response) (i32.const 8192) (i32.const 4096)))
+                (local.set $n (i32.add (local.get $n) (i32.const 1)))
+                (br_if $again (i32.lt_u (local.get $n) (i32.const 24))))
+            (call $finish (local.get $response))
+            (i64.shl (i64.extend_i32_u (local.get $response)) (i64.const 32)))
+        (func (export "isoplane_wake") (param i64 i32 i32) (result i64) (i64.const 0)))"#,
+            head_len = head.len()
+        ),
+        GuestResourceLimits::default(),
+    );
+    let result = dispatch(&cell, &module);
+    assert_eq!(
+        result.completion,
+        Completion::Done,
+        "a buffered write refusal does not trap the instance"
+    );
+    let accepted_bytes =
+        ((65536 - size_of::<isoplane_sandbox::wasm_sandbox::streams::handles::Response>()) / 4096)
+            * 4096;
+    assert_eq!(result.body.len(), accepted_bytes, "the same 4KiB guest buffer cannot create 96KiB of retained host body under a 64KiB allowance");
+    let slot = cell.slot(result.instance).expect("the producing instance");
+    let mut responses = slot.ctx.platform.responses.lock();
+    let next_response = || ResponseHead {
+        status: 200,
+        headers: vec![],
+        body: vec![0; 4096],
+        streaming: false,
+    };
+    assert_eq!(
+        responses.create(2, next_response()),
+        Err(isoplane_sandbox::wasm_sandbox::streams::handles::ResponseError::BufferLimit),
+        "the requester still holds the first body"
+    );
+    drop(result);
+    let handle = responses
+        .create(2, next_response())
+        .expect("dropping the result returns capacity to its producer");
+    responses.take(handle).unwrap();
+    drop(responses);
+    cell.shutdown();
+}
+
+#[test]
+fn repeated_response_heads_exhaust_the_configured_handle_count() {
+    let head = postcard::to_allocvec(&ResponseHead {
+        status: 200,
+        headers: vec![],
+        body: vec![],
+        streaming: false,
+    })
+    .expect("encode response head");
+    let encoded = isoplane_test_support::wat_bytes(&head);
+    let (cell, module) = rig(
+        &format!(
+            r#"(module
+        (import "isoplane" "resp_new" (func $new (param i32 i32 i64) (result i32)))
+        {WAT_DISPATCH_ID}
+        (memory (export "memory") 1 1)
+        (data (i32.const 1024) "{encoded}")
+        (func (export "isoplane_alloc") (param i32 i32) (result i32) (i32.const 4096))
+        (func (export "isoplane_handle") (param i32 i32) (result i64)
+            (drop (call $new (i32.const 1024) (i32.const {head_len}) (call $dispatch_id (local.get 0))))
+            (drop (call $new (i32.const 1024) (i32.const {head_len}) (call $dispatch_id (local.get 0))))
+            (drop (call $new (i32.const 1024) (i32.const {head_len}) (call $dispatch_id (local.get 0))))
+            (i64.const 0))
+        (func (export "isoplane_wake") (param i64 i32 i32) (result i64) (i64.const 0)))"#,
+            head_len = head.len()
+        ),
+        GuestResourceLimits {
+            response_handles: 2,
+            ..Default::default()
+        },
+    );
+    let result = dispatch(&cell, &module);
+    assert_eq!(
+        result.completion,
+        Completion::Trapped,
+        "synchronous response allocation failure is contained as a guest trap"
+    );
+    cell.shutdown();
+}

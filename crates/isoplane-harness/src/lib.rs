@@ -17,16 +17,18 @@ use isoplane_sandbox::wasm_sandbox::{
     TemplateImage, UnsharedStore, WasmSandbox,
 };
 
-use isoplane_host::futures::{FutureTable, Ready};
-use isoplane_host::meters::Meters;
-use isoplane_host::metrics::Metrics;
-use isoplane_host::{InstanceId, Revision};
+use isoplane_contracts::identity::{InstanceId, Revision};
+use isoplane_execution::execution_engine::testing::ExecutionAccounting;
+use isoplane_execution::execution_engine::testing::ExecutionMetrics;
+use isoplane_execution::execution_engine::testing::{PendingOperations, Ready};
 use isoplane_sandbox::wasm_sandbox::network::OutboundConnections;
 use isoplane_sandbox::wasm_sandbox::streams::handles::Response;
 use {
-    isoplane_host::bindings::CellRuntime, isoplane_host::bindings::InstanceCtx,
-    isoplane_host::bindings::Services, isoplane_host::bindings::ServingPlatform,
-    isoplane_host::bindings::WakeSink, isoplane_sandbox::wasm_sandbox::platform::ApplicationPolicy,
+    isoplane_execution::execution_engine::{
+        testing::{InstanceExecution, LivePlatform, OperationRuntime, ReadySignal},
+        ExecutionServices,
+    },
+    isoplane_sandbox::wasm_sandbox::platform::ApplicationPolicy,
 };
 
 /// How long a test waits on the reactor, a peer or a resolver before it is a hung test.
@@ -108,7 +110,7 @@ impl Network {
 
 struct Wake(tokio::sync::Notify);
 
-impl WakeSink for Wake {
+impl ReadySignal for Wake {
     fn signal(&self, _: InstanceId) {
         self.0.notify_one();
     }
@@ -117,9 +119,9 @@ impl WakeSink for Wake {
 /// One instance's host resources with production limits and a real reactor.
 pub struct Reactor {
     /// The instance's host context: resources and responses.
-    pub context: Arc<InstanceCtx>,
+    pub context: Arc<InstanceExecution>,
     /// The future table the reactor completes host work into.
-    pub futures: Arc<FutureTable>,
+    pub futures: Arc<PendingOperations>,
     wake: Arc<Wake>,
     platform_files: GuestFileSystem,
 }
@@ -147,14 +149,14 @@ impl Reactor {
     ) -> Self {
         logging::LogCapture::global();
         let egress = Arc::new(network.0);
-        let futures = Arc::new(FutureTable::new(
-            isoplane_host::CellConfig::default().buffered_future_bytes,
+        let futures = Arc::new(PendingOperations::new(
+            isoplane_execution::execution_engine::ExecutionConfig::default().buffered_future_bytes,
         ));
         let wake = Arc::new(Wake(tokio::sync::Notify::new()));
-        let runtime = Arc::new(CellRuntime {
-            services: Arc::new(Services::new(egress)),
+        let runtime = Arc::new(OperationRuntime {
+            services: Arc::new(ExecutionServices::new(egress)),
             futures: futures.clone(),
-            metrics: Arc::new(Metrics::new()),
+            metrics: Arc::new(ExecutionMetrics::new()),
             wake: wake.clone(),
             reactor: tokio::runtime::Handle::current(),
         });
@@ -184,7 +186,7 @@ impl Reactor {
     }
 
     /// The runtime this reactor's context carries.
-    pub fn runtime(&self) -> &CellRuntime {
+    pub fn runtime(&self) -> &OperationRuntime {
         self.context
             .rt
             .as_ref()
@@ -208,8 +210,8 @@ impl Reactor {
     }
 }
 
-fn context(owner: InstanceId, runtime: Arc<CellRuntime>) -> Arc<InstanceCtx> {
-    Arc::new(InstanceCtx::new(
+fn context(owner: InstanceId, runtime: Arc<OperationRuntime>) -> Arc<InstanceExecution> {
+    Arc::new(InstanceExecution::new(
         owner,
         ApplicationPolicy {
             module: Revision::new("returned-guest", "v1"),
@@ -220,7 +222,7 @@ fn context(owner: InstanceId, runtime: Arc<CellRuntime>) -> Arc<InstanceCtx> {
             },
             allowlist: None,
         },
-        Arc::new(Meters::new()),
+        Arc::new(ExecutionAccounting::new()),
         Some(runtime),
     ))
 }
@@ -295,7 +297,7 @@ pub struct ReturnedGuest {
     template: TemplateImage,
     source: Source,
     platform_files: GuestFileSystem,
-    context: Arc<InstanceCtx>,
+    context: Arc<InstanceExecution>,
     snapshot: Option<(CapturedState, Vec<u8>)>,
     dispatch_budget: SliceBudget,
 }
@@ -522,7 +524,7 @@ impl ReturnedGuest {
                 .spawn(|| {
                     let mut instance = self
                         .engine
-                        .activate(&self.template, ServingPlatform::boxed(self.context.clone()))
+                        .activate(&self.template, LivePlatform::boxed(self.context.clone()))
                         .expect("the guest must activate on another worker");
                     instance
                         .restore_mutable_state(saved.image())
@@ -666,7 +668,7 @@ impl ReturnedGuest {
     fn activate(&mut self) -> UnsharedStore {
         let mut instance = self
             .engine
-            .activate(&self.template, ServingPlatform::boxed(self.context.clone()))
+            .activate(&self.template, LivePlatform::boxed(self.context.clone()))
             .expect("the guest must activate");
         if let Some((image, memory)) = self.snapshot.take() {
             instance
@@ -687,7 +689,7 @@ impl ReturnedGuest {
                 .spawn(|| {
                     let mut instance = self
                         .engine
-                        .activate(&self.template, ServingPlatform::boxed(self.context.clone()))
+                        .activate(&self.template, LivePlatform::boxed(self.context.clone()))
                         .expect("the guest must activate on another worker");
                     instance
                         .restore_mutable_state(&image)
@@ -735,16 +737,17 @@ fn capture(
     })
 }
 
-fn budget(context: &InstanceCtx) -> SliceBudget {
+fn budget(context: &InstanceExecution) -> SliceBudget {
     SliceBudget {
         occupancy_ms: context.platform.limits.occupancy_ms_per_dispatch,
-        slice_wall_ms_cap: isoplane_host::CellConfig::default().slice_wall_ms_cap,
+        slice_wall_ms_cap: isoplane_execution::execution_engine::ExecutionConfig::default()
+            .slice_wall_ms_cap,
         spent_ns: 0,
     }
 }
 
 async fn next_completion(
-    futures: &FutureTable,
+    futures: &PendingOperations,
     owner: InstanceId,
     wake: &tokio::sync::Notify,
 ) -> Ready {
@@ -765,7 +768,7 @@ mod occupancy_tests;
 mod completion_tests {
     use super::*;
 
-    use isoplane_host::futures::WakeTarget;
+    use isoplane_execution::execution_engine::testing::WakeTarget;
     use std::future::Future;
     use std::task::{Context, Poll, Waker};
 
@@ -773,7 +776,8 @@ mod completion_tests {
     async fn the_harness_enforces_the_live_buffer_limit() {
         let owner = InstanceId(1);
         let reactor = Reactor::new(owner);
-        let limit = isoplane_host::CellConfig::default().buffered_future_bytes;
+        let limit =
+            isoplane_execution::execution_engine::ExecutionConfig::default().buffered_future_bytes;
         let retained = alloc(&reactor.futures, owner);
         let shed = alloc(&reactor.futures, owner);
         reactor
@@ -801,7 +805,7 @@ mod completion_tests {
         );
     }
 
-    fn complete(table: &FutureTable, owner: InstanceId, id: u64) {
+    fn complete(table: &PendingOperations, owner: InstanceId, id: u64) {
         assert_eq!(
             table.complete(id, ResultRecord::Ok(vec![7])),
             WakeTarget::Instance(owner),
@@ -809,7 +813,7 @@ mod completion_tests {
         );
     }
 
-    fn alloc(table: &FutureTable, owner: InstanceId) -> u64 {
+    fn alloc(table: &PendingOperations, owner: InstanceId) -> u64 {
         table
             .alloc(
                 owner,
@@ -822,7 +826,9 @@ mod completion_tests {
 
     #[test]
     fn coalesced_notifications_do_not_hide_a_second_ready_completion() {
-        let table = FutureTable::new(isoplane_host::CellConfig::default().buffered_future_bytes);
+        let table = PendingOperations::new(
+            isoplane_execution::execution_engine::ExecutionConfig::default().buffered_future_bytes,
+        );
         let owner = InstanceId(1);
         let wake = tokio::sync::Notify::new();
         let first = alloc(&table, owner);
@@ -846,7 +852,9 @@ mod completion_tests {
 
     #[test]
     fn a_cancelled_completion_notification_does_not_disrupt_the_next_completion() {
-        let table = FutureTable::new(isoplane_host::CellConfig::default().buffered_future_bytes);
+        let table = PendingOperations::new(
+            isoplane_execution::execution_engine::ExecutionConfig::default().buffered_future_bytes,
+        );
         let owner = InstanceId(1);
         let wake = tokio::sync::Notify::new();
         let cancelled = alloc(&table, owner);

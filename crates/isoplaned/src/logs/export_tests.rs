@@ -28,13 +28,13 @@ async fn nested_stages_keep_their_dispatch_parent_across_worker_threads() {
     .unwrap();
     let owner = tracing::dispatcher::with_default(
         &dispatch,
-        || tracing::info_span!(target: "isoplane_host::cell::completion", "dispatch", app = "todo", instance = tracing::field::Empty),
+        || tracing::info_span!(target: "isoplane_execution::execution_engine::completion", "dispatch", app = "todo", instance = tracing::field::Empty),
     );
     std::thread::spawn(move || {
         tracing::dispatcher::with_default(&dispatch, || {
             owner.in_scope(|| {
                 let _stage =
-                    tracing::info_span!(target: "isoplane_host::cell", "guest_slice").entered();
+                    tracing::info_span!(target: "isoplane_execution::execution_engine", "guest_slice").entered();
                 tracing::info!(target: "isoplane_sdk", "guest payload must not become a trace event");
             });
             owner.record("instance", "instance-7");
@@ -102,7 +102,7 @@ async fn dispatch_fields_reach_otlp_when_the_diagnostic_log_filter_is_off() {
     .await
     .unwrap();
     tracing::dispatcher::with_default(&dispatch, || {
-        tracing::info!(target: "isoplane_host::cell::completion", event = "dispatch_completed",
+        tracing::info!(target: "isoplane_execution::execution_engine::completion", event = "dispatch_completed",
             tenant = "tenant-a", app = "app-a", version = "v7", occupancy_ns = 33_u64,
             occupancy_complete = false, dispatch_token = u64::MAX, "dispatch completed");
         tracing::error!(target: "unrelated", "this diagnostic must not enter the dispatch exporter");
@@ -181,7 +181,7 @@ async fn a_refused_final_batch_is_reported_as_export_failure() {
     .await
     .unwrap();
     tracing::dispatcher::with_default(&dispatch, || {
-        tracing::warn!(target: "isoplane_host::cell::completion", event = "dispatch_rejected", tenant = "tenant-a");
+        tracing::warn!(target: "isoplane_execution::execution_engine::completion", event = "dispatch_rejected", tenant = "tenant-a");
     });
     let result = tokio::task::spawn_blocking(move || logging.shutdown())
         .await

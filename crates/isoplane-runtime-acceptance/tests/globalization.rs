@@ -7,7 +7,7 @@ use isoplane_sandbox::wasm_sandbox::Completion;
 const ON_THE_ELEVENTH_MS: u64 = 1_789_100_000_000;
 
 async fn answer(runtime: GuestRuntime, owner: u64, path: &str) -> String {
-    let reactor = isoplane_harness::Reactor::new(isoplane_host::InstanceId(owner));
+    let reactor = isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId(owner));
     reactor.context.begin_slice(ON_THE_ELEVENTH_MS, 1);
     let mut guest = guest(&reactor, runtime);
     guest.answer(&reactor, path, 1).await
@@ -151,7 +151,7 @@ in_mono_runtime! {
 in_mono_runtime! {
     #[tokio::test(start_paused = true)]
     async fn a_named_culture_remains_usable_after_a_hibernation_delta(runtime: GuestRuntime) {
-        let reactor = isoplane_harness::Reactor::new(isoplane_host::InstanceId(333));
+        let reactor = isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId(333));
         reactor.context.begin_slice(1, 1);
         let mut guest = guest(&reactor, runtime);
         let outcome = guest.start("/globalization/culture-after-park");

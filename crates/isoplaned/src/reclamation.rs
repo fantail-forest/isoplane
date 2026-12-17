@@ -1,20 +1,20 @@
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use isoplane_host::memory_pressure::{MemoryPressureSource, SystemMemoryPressure};
+use isoplane_execution::execution_engine::{MemoryPressureSource, SystemMemoryPressure};
 
 /// Reclaims across cells using a single host memory sample and admission policy.
 pub(crate) struct Coordinator {
     cells: Weak<crate::execution::NodeCells>,
     pressure: Arc<dyn MemoryPressureSource>,
-    policy: isoplane_host::memory_pressure::ReclamationConfig,
+    policy: isoplane_execution::execution_engine::ReclamationConfig,
     reclaiming: std::sync::atomic::AtomicBool,
 }
 
 impl Coordinator {
     pub(crate) fn new(
         cells: &Arc<crate::execution::NodeCells>,
-        policy: isoplane_host::memory_pressure::ReclamationConfig,
+        policy: isoplane_execution::execution_engine::ReclamationConfig,
     ) -> Arc<Self> {
         for cell in cells.cells() {
             cell.set_node_coordinated_reclamation();
@@ -123,13 +123,13 @@ mod runtime_inventory;
 mod tests {
     use super::runtime_inventory;
     use super::*;
-    use isoplane_host::memory_pressure::{MemoryBytes, MemoryPressureError, MemorySample};
+    use isoplane_execution::execution_engine::{MemoryBytes, MemoryPressureError, MemorySample};
     use isoplane_test_support::WAT_DISPATCH_ID;
 
     #[tokio::test]
     async fn memory_pressure_pauses_activation_while_a_started_http_request_can_resume() {
+        use isoplane_contracts::config::LifecycleTier;
         use isoplane_contracts::guest::result::ResultRecord;
-        use isoplane_host::LifecycleTier;
 
         let mut directory_builder = tempfile::Builder::new();
         {

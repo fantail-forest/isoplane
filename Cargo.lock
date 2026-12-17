@@ -1493,42 +1493,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "isoplane-fixtures"
-version = "0.1.0"
-dependencies = [
- "isoplane-contracts",
- "isoplane-sandbox",
- "isoplane-test-support",
- "tar",
-]
-
-[[package]]
-name = "isoplane-harness"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "fs4",
- "isoplane-cache",
- "isoplane-contracts",
- "isoplane-fixtures",
- "isoplane-host",
- "isoplane-prepare",
- "isoplane-sandbox",
- "parking_lot",
- "postcard",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tokio-util",
- "tracing",
- "tracing-subscriber",
- "wat",
-]
-
-[[package]]
-name = "isoplane-host"
+name = "isoplane-execution"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -1539,9 +1504,9 @@ dependencies = [
  "hyper",
  "hyper-util",
  "isoplane-contracts",
+ "isoplane-execution",
  "isoplane-fixtures",
  "isoplane-harness",
- "isoplane-host",
  "isoplane-providers",
  "isoplane-sandbox",
  "isoplane-test-support",
@@ -1560,6 +1525,41 @@ dependencies = [
  "tracing-subscriber",
  "wat",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "isoplane-fixtures"
+version = "0.1.0"
+dependencies = [
+ "isoplane-contracts",
+ "isoplane-sandbox",
+ "isoplane-test-support",
+ "tar",
+]
+
+[[package]]
+name = "isoplane-harness"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "fs4",
+ "isoplane-cache",
+ "isoplane-contracts",
+ "isoplane-execution",
+ "isoplane-fixtures",
+ "isoplane-prepare",
+ "isoplane-sandbox",
+ "parking_lot",
+ "postcard",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+ "wat",
 ]
 
 [[package]]
@@ -1622,8 +1622,8 @@ dependencies = [
  "hyper-util",
  "isoplane-cache",
  "isoplane-contracts",
+ "isoplane-execution",
  "isoplane-fixtures",
- "isoplane-host",
  "isoplane-ingress",
  "isoplane-local",
  "isoplane-native",
@@ -1663,9 +1663,9 @@ dependencies = [
  "fs4",
  "hex",
  "isoplane-contracts",
+ "isoplane-execution",
  "isoplane-fixtures",
  "isoplane-harness",
- "isoplane-host",
  "isoplane-prepare",
  "isoplane-sandbox",
  "isoplane-test-support",
@@ -1711,9 +1711,9 @@ dependencies = [
  "hyper",
  "hyper-util",
  "isoplane-contracts",
+ "isoplane-execution",
  "isoplane-fixtures",
  "isoplane-harness",
- "isoplane-host",
  "isoplane-prepare",
  "isoplane-sandbox",
  "isoplane-test-support",
@@ -1804,9 +1804,9 @@ dependencies = [
  "hyper",
  "hyper-util",
  "isoplane-contracts",
+ "isoplane-execution",
  "isoplane-fixtures",
  "isoplane-harness",
- "isoplane-host",
  "isoplane-ingress",
  "isoplane-local",
  "isoplane-prepare",

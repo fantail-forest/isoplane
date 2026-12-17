@@ -120,7 +120,7 @@ struct Registration {
     cells: Arc<NodeCells>,
     retirements: tokio_util::task::TaskTracker,
     runtime: tokio::runtime::Handle,
-    module: isoplane_host::Revision,
+    module: isoplane_contracts::identity::Revision,
 }
 
 impl Drop for Registration {
@@ -136,7 +136,7 @@ impl Node {
     pub(super) async fn register(
         &self,
         installed: InstalledApplication,
-        first: Option<isoplane_host::activator::FirstActivation>,
+        first: Option<isoplane_execution::execution_engine::ActivationDecision>,
     ) -> anyhow::Result<PublishedRoute> {
         let module = self
             .execution
@@ -274,7 +274,7 @@ impl Node {
 }
 
 fn set_draining(cells: &NodeCells, route: &PublishedRoute, draining: bool) {
-    let module = isoplane_host::Revision::new(&route.app, &route.version);
+    let module = isoplane_contracts::identity::Revision::new(&route.app, &route.version);
     for cell in cells.cells() {
         cell.set_draining(&module, draining);
     }

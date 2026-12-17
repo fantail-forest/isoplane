@@ -1,7 +1,7 @@
 pub mod common;
 
+use isoplane_execution::execution_engine::testing::INSTANCE_WORK;
 use isoplane_harness::logging::LogCapture;
-use isoplane_host::futures::INSTANCE_WORK;
 use std::time::Duration;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -185,7 +185,7 @@ impl LocalDeployment for Node {
 
 /// The same default resource policy as local execution, with the fixture's owner.
 pub fn network(tenant: &str, manifest: &AppManifest) -> isoplane_prepare::InitializationNetwork {
-    let host = isoplane_host::CellConfig::default();
+    let host = isoplane_execution::execution_engine::ExecutionConfig::default();
     isoplane_prepare::InitializationNetwork {
         tenant: tenant.to_owned(),
         allowlist: manifest.bindings.fetch_allowlist.clone(),

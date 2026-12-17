@@ -8,7 +8,7 @@ use isoplane_sandbox::wasm_sandbox::Completion;
 in_mono_runtime! {
     #[tokio::test(start_paused = true)]
     async fn a_delay_parks_the_guest_on_one_host_timer_and_resumes_on_its_wake(runtime: GuestRuntime) {
-        let reactor = isoplane_harness::Reactor::new(isoplane_host::InstanceId::alloc());
+        let reactor = isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId::alloc());
         reactor.context.begin_slice(1, 1);
         let mut guest = guest(&reactor, runtime);
         let outcome = guest.start("/loop/delay/50");
@@ -48,7 +48,7 @@ in_mono_runtime! {
 in_mono_runtime! {
     #[tokio::test]
     async fn concurrent_delays_share_one_park_and_the_queues_one_host_timer(runtime: GuestRuntime) {
-        let reactor = isoplane_harness::Reactor::new(isoplane_host::InstanceId::alloc());
+        let reactor = isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId::alloc());
         reactor.context.begin_slice(1, 1);
         let mut guest = guest(&reactor, runtime);
         let outcome = guest.start("/loop/delays/3");
@@ -90,7 +90,7 @@ in_mono_runtime! {
 in_mono_runtime! {
     #[tokio::test(start_paused = true)]
     async fn a_parked_delay_survives_a_hibernation_delta_round_trip(runtime: GuestRuntime) {
-        let reactor = isoplane_harness::Reactor::new(isoplane_host::InstanceId::alloc());
+        let reactor = isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId::alloc());
         reactor.context.begin_slice(1, 1);
         let mut guest = guest(&reactor, runtime);
         let outcome = guest.start("/loop/delay/50");
@@ -116,7 +116,7 @@ in_mono_runtime! {
 in_mono_runtime! {
     #[tokio::test]
     async fn sequential_awaits_each_take_their_own_wake(runtime: GuestRuntime) {
-        let reactor = isoplane_harness::Reactor::new(isoplane_host::InstanceId::alloc());
+        let reactor = isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId::alloc());
         reactor.context.begin_slice(1, 1);
         let mut guest = guest(&reactor, runtime);
         let mut outcome = guest.start("/loop/sequence/5");
@@ -144,7 +144,7 @@ in_mono_runtime! {
 in_mono_runtime! {
     #[tokio::test(start_paused = true)]
     async fn cancelling_a_delay_releases_its_registration_and_resumes_with_cancellation(runtime: GuestRuntime) {
-        let reactor = isoplane_harness::Reactor::new(isoplane_host::InstanceId::alloc());
+        let reactor = isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId::alloc());
         reactor.context.begin_slice(1, 1);
         let mut guest = guest(&reactor, runtime);
         let outcome = guest.start("/loop/cancel/50");
@@ -183,7 +183,7 @@ in_mono_runtime! {
 in_mono_runtime! {
     #[tokio::test]
     async fn queued_thread_pool_work_runs_before_the_guest_parks(runtime: GuestRuntime) {
-        let reactor = isoplane_harness::Reactor::new(isoplane_host::InstanceId::alloc());
+        let reactor = isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId::alloc());
         reactor.context.begin_slice(1, 1);
         let mut guest = guest(&reactor, runtime);
         let outcome = guest.start("/loop/ready-work");
@@ -206,7 +206,7 @@ in_mono_runtime! {
 in_mono_runtime! {
     #[tokio::test]
     async fn a_yield_completes_through_ready_wakes_without_a_timer(runtime: GuestRuntime) {
-        let reactor = isoplane_harness::Reactor::new(isoplane_host::InstanceId::alloc());
+        let reactor = isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId::alloc());
         reactor.context.begin_slice(1, 1);
         let mut guest = guest(&reactor, runtime);
         let outcome = guest.run(&reactor, "/loop/yield", 8).await;
@@ -228,11 +228,11 @@ in_mono_runtime! {
     #[tokio::test]
     async fn a_worker_handoff_defers_ready_task_continuations(runtime: GuestRuntime) {
         for route in ["/loop/completed-await/captured", "/loop/completed-await/pool"] {
-            let reactor = isoplane_harness::Reactor::new(isoplane_host::InstanceId::alloc());
+            let reactor = isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId::alloc());
             reactor.context.begin_slice(1, 1);
             let mut guest = guest(&reactor, runtime);
             let context = reactor.context.clone();
-            let parked = isoplane_host::cell::with_requested_handoff(
+            let parked = isoplane_execution::execution_engine::testing::with_requested_handoff(
                 move || context.logs().iter().any(|entry| entry.fields.contains("await checkpoint")),
                 || guest.start(route),
             );
@@ -246,7 +246,7 @@ in_mono_runtime! {
 
 /// How many wakes `path` needs to finish after its first slice parks.
 async fn wakes_to_finish(runtime: GuestRuntime, path: &str, answer: &str) -> usize {
-    let reactor = isoplane_harness::Reactor::new(isoplane_host::InstanceId::alloc());
+    let reactor = isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId::alloc());
     reactor.context.begin_slice(1, 1);
     let mut guest = guest(&reactor, runtime);
     let outcome = guest.start(path);
@@ -289,8 +289,8 @@ in_mono_runtime! {
 in_mono_runtime! {
     #[tokio::test(start_paused = true)]
     async fn request_timers_progress_while_retained_timer_work_is_withheld(runtime: GuestRuntime) {
-        use isoplane_host::futures::INSTANCE_WORK;
-        let reactor = isoplane_harness::Reactor::new(isoplane_host::InstanceId::alloc());
+        use isoplane_execution::execution_engine::testing::INSTANCE_WORK;
+        let reactor = isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId::alloc());
         reactor.context.begin_dispatch(1, 1);
         let mut guest = guest(&reactor, runtime);
         let outcome = guest.start("/loop/abandon");
@@ -363,7 +363,7 @@ in_mono_runtime! {
     /// the alternative to an exception is a trap or a hang.
     #[tokio::test]
     async fn every_synchronous_wait_on_host_backed_work_fails_explicitly(runtime: GuestRuntime) {
-        let reactor = isoplane_harness::Reactor::new(isoplane_host::InstanceId::alloc());
+        let reactor = isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId::alloc());
         let mut guest = guest(&reactor, runtime);
         for (index, (path, what)) in [
             ("/loop/sync-wait", "Task.Wait"),
@@ -403,7 +403,7 @@ in_mono_runtime! {
     /// Refusing a wait on completed work would break ordinary code.
     #[tokio::test]
     async fn waiting_on_completed_work_is_not_blocking(runtime: GuestRuntime) {
-        let reactor = isoplane_harness::Reactor::new(isoplane_host::InstanceId::alloc());
+        let reactor = isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId::alloc());
         reactor.context.begin_slice(1, 1);
         let mut guest = guest(&reactor, runtime);
         let answer = guest.answer(&reactor, "/loop/completed-wait", 1).await;
@@ -412,7 +412,7 @@ in_mono_runtime! {
 }
 
 async fn replacement_timer_resumes(runtime: GuestRuntime, path: &str) {
-    let reactor = isoplane_harness::Reactor::new(isoplane_host::InstanceId::alloc());
+    let reactor = isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId::alloc());
     reactor.context.begin_slice(1, 1);
     let mut guest = guest(&reactor, runtime);
     let outcome = guest.start(path);
@@ -469,7 +469,7 @@ in_mono_runtime! {
 
     #[tokio::test(start_paused = true)]
     async fn a_delay_can_be_armed_after_the_cancelled_deadline_has_passed(runtime: GuestRuntime) {
-        let reactor = isoplane_harness::Reactor::new(isoplane_host::InstanceId::alloc());
+        let reactor = isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId::alloc());
         reactor.context.begin_slice(1, 1);
         let mut guest = guest(&reactor, runtime);
         let outcome = guest.start("/loop/cancel-only");
@@ -505,7 +505,7 @@ in_mono_runtime! {
 }
 
 async fn scheduling_survives_delta(runtime: GuestRuntime, scenario: &str) {
-    let reactor = isoplane_harness::Reactor::new(isoplane_host::InstanceId::alloc());
+    let reactor = isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId::alloc());
     reactor.context.begin_slice(1, 1);
     let mut guest = guest(&reactor, runtime);
     let outcome = guest.start(&format!("/loop/{scenario}"));
