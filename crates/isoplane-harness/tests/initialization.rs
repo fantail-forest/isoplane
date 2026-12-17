@@ -1,23 +1,23 @@
 mod common;
 use common::{engine, engine_config, request};
 use isoplane_harness::preparation::{self, staged_guest, staged_guest_with_handle, Prepared};
-use isoplane_prepare::{Initialization, PrepareError};
+use isoplane_harness::preparation::{CaptureError, FixtureSettings};
 use std::collections::BTreeMap;
 
 /// Prepares `wasm` the way a node prepares an application on a shared runtime.
-fn prepare(wasm: &[u8], initialization: Initialization) -> Result<Prepared, PrepareError> {
+fn prepare(wasm: &[u8], initialization: FixtureSettings) -> Result<Prepared, CaptureError> {
     preparation::prepare(&preparation::request(wasm, engine_config(), initialization))
 }
 
 /// What preparing `wasm`'s runtime stage as a baseline refused. A module
 /// whose state preparation cannot capture is refused there.
-fn baseline_refusal(wasm: &[u8]) -> PrepareError {
+fn baseline_refusal(wasm: &[u8]) -> CaptureError {
     preparation::baseline_refusal(&preparation::request(wasm, engine_config(), request()))
 }
 
 /// What preparing `wasm`'s application stage refused, its runtime stage
 /// having prepared as a baseline.
-fn refusal(wasm: &[u8], initialization: Initialization) -> PrepareError {
+fn refusal(wasm: &[u8], initialization: FixtureSettings) -> CaptureError {
     preparation::application_refusal(&preparation::request(wasm, engine_config(), initialization))
 }
 
@@ -44,7 +44,7 @@ fn initialization_failure_preserves_the_diagnosis_before_a_generic_final_log() {
         (call $log (i32.const 3) (i32.const 128) (i32.const 21)) unreachable"#,
     );
     let error = refusal(&wasm, request());
-    let PrepareError::Initialization {
+    let CaptureError::Initialization {
         completion: isoplane_sandbox::wasm_sandbox::Completion::Trapped,
         detail,
     } = error
@@ -96,7 +96,7 @@ fn an_application_on_a_shared_runtime_is_held_to_its_memory_limit_during_initial
         (if (i32.ne (memory.grow (i32.const 1)) (i32.const 2)) (then unreachable))",
     );
     let three_pages = 3 * isoplane_contracts::guest::WASM_PAGE_SIZE as u64;
-    let request = isoplane_prepare::BuildRequest {
+    let request = isoplane_harness::preparation::FixturePlan {
         guest_memory_bytes: Some(
             isoplane_contracts::config::GuestMemoryBytes::new(three_pages).expect("a memory limit"),
         ),
@@ -123,7 +123,7 @@ fn a_forbidden_import_ends_initialization_with_the_guests_trap_and_is_named() {
     assert!(
         matches!(
             error,
-            PrepareError::ForbiddenCapability {
+            CaptureError::ForbiddenCapability {
                 ref import,
                 completion: isoplane_sandbox::wasm_sandbox::Completion::Trapped,
                 ..
@@ -160,7 +160,7 @@ fn an_infinite_initializer_is_killed_by_the_shared_engine_budget() {
     assert!(
         matches!(
             error,
-            PrepareError::Budget {
+            CaptureError::Budget {
                 completion: Some(isoplane_sandbox::wasm_sandbox::Completion::BudgetKill)
             }
         ),
@@ -177,7 +177,7 @@ fn a_table_mutation_is_refused_before_preparation_can_lose_it() {
     );
     let error = baseline_refusal(&wasm);
     assert!(
-        matches!(error, PrepareError::State(_)),
+        matches!(error, CaptureError::State(_)),
         "mutable table state must not be silently omitted from a template: {error}"
     );
 }
@@ -191,7 +191,7 @@ fn wasm_start_code_cannot_execute_before_the_initializer_budget_is_armed() {
     );
     let error = baseline_refusal(&wasm);
     assert!(
-        matches!(error, PrepareError::State(_)),
+        matches!(error, CaptureError::State(_)),
         "unbudgeted wasm start functions must be refused before instantiation: {error}"
     );
 }
@@ -304,7 +304,7 @@ fn engine_configuration_rejects_unvalidated_platform_file_paths() {
 #[test]
 fn initialization_identity_changes_with_the_declared_trust_snapshot() {
     let wasm = staged_guest("", "", "");
-    let mut request = isoplane_prepare::BuildRequest {
+    let mut request = isoplane_harness::preparation::FixturePlan {
         guest_memory_bytes: None,
         validation_limits: Default::default(),
         application_files: isoplane_sandbox::wasm_sandbox::GuestFileSystem::default(),
@@ -337,7 +337,7 @@ fn initialization_identity_changes_with_the_declared_trust_snapshot() {
 #[test]
 fn initialization_identity_binds_application_content_independently_of_the_runtime() {
     let wasm = staged_guest("", "", "");
-    let mut request = isoplane_prepare::BuildRequest {
+    let mut request = isoplane_harness::preparation::FixturePlan {
         guest_memory_bytes: None,
         validation_limits: Default::default(),
         application_files: isoplane_sandbox::wasm_sandbox::GuestFileSystem::default(),
@@ -385,7 +385,7 @@ async fn a_module_without_initialization_retains_its_runtime_table_operations() 
         (func (export "isoplane_wake") (param i64 i32 i32) (result i64) (i64.const 0)))"#,
     )
     .expect("valid runtime table mutation");
-    let request = isoplane_prepare::BuildRequest {
+    let request = isoplane_harness::preparation::FixturePlan {
         runtime: isoplane_contracts::identity::RuntimeVersion::RawWasm,
         ..preparation::request(&wasm, engine_config(), request())
     };
@@ -415,8 +415,8 @@ fn preparation_captures_its_settings_and_changes_identity_when_they_change() {
     ] {
         inputs.runtime_config = settings.to_vec();
         identities.push(
-            inputs
-                .digest(*blake3::hash(&wasm).as_bytes())
+            preparation::request(&wasm, engine_config(), inputs.clone())
+                .identity()
                 .expect("settings identity"),
         );
         let prepared =
@@ -455,7 +455,7 @@ fn assert_refused_without_exposing_private_value(settings: Vec<u8>) {
     inputs.runtime_config = settings;
     let error = refusal(&staged_guest("", "", "unreachable"), inputs);
     assert!(
-        matches!(error, PrepareError::InvalidRequest(_)),
+        matches!(error, CaptureError::InvalidRequest(_)),
         "the settings must be refused before the application's initializer runs: {error:?}"
     );
     let reported = format!("{error} {error:?}");

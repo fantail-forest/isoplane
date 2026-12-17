@@ -122,6 +122,7 @@ impl PreparationIo {
 
     /// Wait for the next completion, or return None when no work remains.
     pub async fn next_completion(&self) -> Option<crate::execution_engine::operations::Ready> {
+        let _parked = self.polls.park();
         loop {
             let notified = self.wake.0.notified();
             if let Some(ready) = self.operations.take_initialization(self.instance()) {
@@ -213,6 +214,7 @@ impl PreparationIo {
         if std::mem::replace(&mut self.polls.state.lock().closed, true) {
             return;
         }
+        self.polls.runnable.notify_waiters();
         self.resources.lock().revoke();
         self.operations
             .release_instance(self.config.owner.instance());
@@ -229,6 +231,7 @@ impl Drop for PreparationIo {
 #[derive(Default)]
 struct PollState {
     active: usize,
+    parked: bool,
     closed: bool,
     missing: bool,
 }
@@ -237,9 +240,30 @@ struct PollState {
 struct PreparationPolls {
     state: Mutex<PollState>,
     idle: Notify,
+    runnable: Notify,
 }
 
 impl Observer for PreparationPolls {
+    fn wait_for_allowance(
+        self: Arc<Self>,
+    ) -> Option<crate::execution_engine::accounting::reactor::AllowanceWait> {
+        if self.state.lock().parked {
+            return None;
+        }
+        Some(Box::pin(async move {
+            loop {
+                let notified = self.runnable.notified();
+                {
+                    let state = self.state.lock();
+                    if state.parked || state.closed {
+                        return;
+                    }
+                }
+                notified.await;
+            }
+        }))
+    }
+
     fn started(&self) -> bool {
         let mut state = self.state.lock();
         if state.closed {
@@ -264,7 +288,23 @@ impl Observer for PreparationPolls {
     }
 }
 
+/// Only a parked initializer advances native work. A fast DNS response
+/// must not change what the initializer can capture in its issuing turn.
+struct Parked<'a>(&'a PreparationPolls);
+
+impl Drop for Parked<'_> {
+    fn drop(&mut self) {
+        self.0.state.lock().parked = false;
+    }
+}
+
 impl PreparationPolls {
+    fn park(&self) -> Parked<'_> {
+        self.state.lock().parked = true;
+        self.runnable.notify_waiters();
+        Parked(self)
+    }
+
     async fn settle(&self) {
         loop {
             let idle = self.idle.notified();
@@ -455,6 +495,7 @@ mod tests {
         assert_eq!(delivery.dispatch, 0);
         assert_eq!(first.take_usage().occupied_ns, 0);
         let measure = || {
+            let _parked = ops.polls.park();
             let mut poll = Box::pin(ops.usage.clone().measure(async {}));
             crate::execution_engine::accounting::clock::with_readings([50, 90], || {
                 assert!(poll
@@ -895,9 +936,10 @@ mod tests {
             destination,
         })
         .unwrap();
-        let (mut peer, _) = listener.accept().await.unwrap();
+        let (peer, ready) = tokio::join!(listener.accept(), io.next_completion());
+        let (mut peer, _) = peer.unwrap();
         assert!(
-            io.next_completion().await.is_some(),
+            ready.is_some(),
             "the real connection must complete through preparation's reactor"
         );
         let Response::Streams { input, output } = io.call(Request::FinishConnect(socket)).unwrap()

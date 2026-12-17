@@ -75,6 +75,29 @@ use state::{
 /// feature is unavailable in shipping builds.
 #[cfg(any(test, feature = "test-util"))]
 pub mod testing {
+    /// Exercise the actual initializer and its reactor in isolation. Tests
+    /// can vary the policy independently of the deployment manifest.
+    pub async fn capture(
+        plan: isoplane_sandbox::wasm_sandbox::image::application::ApplicationPlan,
+        settings: isoplane_providers::application_secret_source::GuestSettings,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> Result<
+        isoplane_sandbox::wasm_sandbox::image::application::ApplicationCapture,
+        isoplane_sandbox::wasm_sandbox::api::CaptureError,
+    > {
+        let authority = super::instances::test_capacity::TestCapacity::for_host(
+            &super::ExecutionConfig::default(),
+        );
+        super::preparation::TemplatePreparation::initialize(
+            authority,
+            super::Revision::new("fixture", "private"),
+            plan,
+            settings,
+            cancel,
+        )
+        .await
+    }
+
     pub use super::accounting::{
         statistics::ExecutionMetrics, ApplicationUsage, OccupancyInterval,
     };

@@ -1,17 +1,17 @@
 mod common;
 
+use isoplane_harness::preparation::CaptureError;
 use isoplane_harness::preparation::{
     self, activate, dispatch, staged_guest, staged_guest_with_handle, Prepared,
 };
-use isoplane_prepare::PrepareError;
 use isoplane_sandbox::wasm_sandbox::{Completion, StoreBackend};
 
-fn request(wasm: &[u8]) -> isoplane_prepare::BuildRequest {
+fn request(wasm: &[u8]) -> isoplane_harness::preparation::FixturePlan {
     preparation::request(wasm, common::engine_config(), common::request())
 }
 
 /// Prepares `wasm` the way a node prepares an application on a shared runtime.
-fn prepare(wasm: &[u8]) -> Result<Prepared, PrepareError> {
+fn prepare(wasm: &[u8]) -> Result<Prepared, CaptureError> {
     preparation::prepare(&request(wasm))
 }
 
@@ -90,7 +90,7 @@ fn dropping_passive_state_remains_explicitly_unsupported() {
     let wasm = staged_guest(r#"(data $payload "payload")"#, "", "(data.drop $payload)");
     let error = preparation::baseline_refusal(&request(&wasm));
     assert!(
-        matches!(error, PrepareError::State(_)),
+        matches!(error, CaptureError::State(_)),
         "unrepresented data.drop state must still refuse preparation: {error}"
     );
 }

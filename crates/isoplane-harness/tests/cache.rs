@@ -9,12 +9,12 @@ use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 use {
     isoplane_contracts::identity::RuntimeVersion,
-    isoplane_prepare::{BuildRequest, LocalPreparation, Preparation},
+    isoplane_harness::preparation::{FixtureCompiler, FixturePlan},
 };
 
 const CACHE_SUBDIRECTORY: &str = "cache";
 
-fn setup() -> (tempfile::TempDir, LocalPreparation) {
+fn setup() -> (tempfile::TempDir, FixtureCompiler) {
     let directory = tempfile::tempdir().expect("owned compiler cache");
     // SAFETY: this unique empty directory is written only by the cache's atomic compiler path.
     let cache = unsafe {
@@ -23,7 +23,7 @@ fn setup() -> (tempfile::TempDir, LocalPreparation) {
         )
     }
     .expect("owned cache");
-    let provider = LocalPreparation::with_cache(Arc::new(cache)).expect("cached local provider");
+    let provider = FixtureCompiler::new(Arc::new(cache));
     (directory, provider)
 }
 fn wasm(value: u32) -> Vec<u8> {
@@ -33,8 +33,8 @@ fn wasm(value: u32) -> Vec<u8> {
         &format!("(call $entropy (i32.const 64) (i32.const 16)) (drop (call $settings (i32.const 128) (i32.const 32))) (global.set $state (i32.const {value}))"),
     )
 }
-fn request(wasm: &[u8]) -> BuildRequest {
-    BuildRequest {
+fn request(wasm: &[u8]) -> FixturePlan {
+    FixturePlan {
         guest_memory_bytes: None,
         validation_limits: Default::default(),
         application_files: isoplane_sandbox::wasm_sandbox::GuestFileSystem::default(),
@@ -209,7 +209,7 @@ async fn malformed_cache_metadata_is_refused_without_recompilation() {
         .err()
         .expect("corrupt metadata must fail closed");
     assert!(
-        matches!(error, isoplane_prepare::PrepareError::State(_)),
+        matches!(error, isoplane_harness::preparation::CaptureError::State(_)),
         "a malformed cache entry must refuse initialization: {error}"
     );
     assert_eq!(
@@ -248,7 +248,10 @@ async fn preparation_rejects_memory_authorization_above_worker_capacity() {
     let (_directory, provider) = setup();
     let result = provider.prepare(&input, &CancellationToken::new()).await;
     assert!(
-        matches!(result, Err(isoplane_prepare::PrepareError::Input(_))),
+        matches!(
+            result,
+            Err(isoplane_harness::preparation::CaptureError::Input(_))
+        ),
         "an incompatible worker must refuse preparation before executing the guest"
     );
 }
@@ -266,7 +269,7 @@ async fn structural_admission_policy_binds_preparation_identity_and_is_enforced(
     );
     let (_directory, provider) = setup();
     let result = provider.prepare(&input, &CancellationToken::new()).await;
-    assert!(matches!(result, Err(isoplane_prepare::PrepareError::Input(_))),
+    assert!(matches!(result, Err(isoplane_harness::preparation::CaptureError::Input(_))),
         "the preparation worker must reject functions forbidden by the supplied policy before initialization");
 }
 
@@ -309,7 +312,10 @@ async fn a_module_that_carries_its_application_may_declare_only_the_memory_it_is
     let (_directory, provider) = setup();
     let refused = provider.prepare(&input, &CancellationToken::new()).await;
     assert!(
-        matches!(refused, Err(isoplane_prepare::PrepareError::Input(_))),
+        matches!(
+            refused,
+            Err(isoplane_harness::preparation::CaptureError::Input(_))
+        ),
         "a declared gibibyte must be refused under the default memory limit before the module runs"
     );
     input.guest_memory_bytes =
@@ -356,6 +362,6 @@ async fn cancellation_before_preparation_refuses_to_enter_the_initializer() {
     let result = provider.prepare(&request(&wasm), &cancellation).await;
     assert!(matches!(
         result,
-        Err(isoplane_prepare::PrepareError::Cancelled)
+        Err(isoplane_harness::preparation::CaptureError::Cancelled)
     ));
 }

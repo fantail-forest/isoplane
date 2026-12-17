@@ -3,8 +3,8 @@ use std::sync::{Arc, OnceLock};
 
 use isoplane_sandbox::wasm_sandbox::image::format::PreparedTemplate;
 use {
+    super::{CaptureError, FixturePlan, FixtureSettings},
     isoplane_contracts::identity::RuntimeVersion,
-    isoplane_prepare::{BuildRequest, Initialization, PrepareError},
     isoplane_sandbox::wasm_sandbox::{
         api::ModuleInput,
         image::{
@@ -91,7 +91,7 @@ impl Baseline {
     /// Prepares `request`'s application as a layer over this baseline.
     /// Returns the error from preparing the layer; a baseline that does not
     /// load for `request`'s engine panics.
-    pub fn prepare_application(&self, request: &BuildRequest) -> Result<Application, PrepareError> {
+    pub fn prepare_application(&self, request: &FixturePlan) -> Result<Application, CaptureError> {
         on_its_own_thread(|| {
             let engine = Arc::new(
                 WasmSandbox::new(request.engine.clone()).expect("the request's engine must start"),
@@ -135,11 +135,8 @@ fn runtime() -> &'static ModuleInput {
 /// runtime Task built, for a node serving `platform_files` on the engine
 /// [`crate::engine_configuration`] describes: the default limits and
 /// initialization budgets, no settings and no network.
-pub fn request(
-    application_files: GuestFileSystem,
-    platform_files: GuestFileSystem,
-) -> BuildRequest {
-    BuildRequest {
+pub fn request(application_files: GuestFileSystem, platform_files: GuestFileSystem) -> FixturePlan {
+    FixturePlan {
         engine: crate::engine_configuration(platform_files),
         application_files,
         runtime: RuntimeVersion::SharedRuntime {
@@ -148,7 +145,7 @@ pub fn request(
         memory_limit: isoplane_contracts::config::GuestMemoryBytes::default(),
         guest_memory_bytes: None,
         validation_limits: Default::default(),
-        initialization: Initialization::new(b"{}".to_vec()),
+        initialization: FixtureSettings::new(b"{}".to_vec()),
         module: runtime().clone(),
     }
 }
@@ -156,13 +153,13 @@ pub fn request(
 /// Prepares `request`'s application as a layer over the shared runtime's
 /// baseline, which every request deriving the same one shares. Returns the
 /// error from preparing the layer; a fixture that cannot be set up panics.
-pub fn prepare(request: &BuildRequest) -> Result<Application, PrepareError> {
+pub fn prepare(request: &FixturePlan) -> Result<Application, CaptureError> {
     shared_baseline(request).prepare_application(request)
 }
 
 /// The baseline `request` derives, prepared by the first caller that wants
 /// it from the compilation Task made of the runtime.
-fn shared_baseline(request: &BuildRequest) -> Baseline {
+fn shared_baseline(request: &FixturePlan) -> Baseline {
     type Key = ([u8; 32], [u8; 32], [u8; 32]);
     type Baselines = parking_lot::Mutex<HashMap<Key, Arc<OnceLock<Baseline>>>>;
     static BASELINES: OnceLock<Baselines> = OnceLock::new();

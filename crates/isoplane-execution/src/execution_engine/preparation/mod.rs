@@ -73,6 +73,7 @@ fn validate(
     let profile = &plan.bundle.runtime.policy;
     if policy.name != revision.app
         || &profile.runtime != runtime
+        || plan.base.baseline_hash().is_some() != runtime.shared_runtime_sdk_version().is_some()
         || policy.memory_limit() != profile.memory_limit
         || policy.guest_memory_bytes != profile.guest_memory_bytes
         || policy.validation_limits != profile.limits

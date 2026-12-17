@@ -6,7 +6,7 @@ mod guest;
 use isoplane_harness::preparation::{load, staged_guest};
 use {
     isoplane_contracts::identity::RuntimeVersion,
-    isoplane_prepare::{BuildRequest, PrepareError, PreparedApplication},
+    isoplane_harness::preparation::{ApplicationCapture, CaptureError, FixturePlan},
 };
 use {
     isoplane_runtime_build::compilation_cache::CompilationCache,
@@ -22,11 +22,13 @@ const RUNTIME: &str = "(i64.store (i32.const 100) (i64.const 0x656d69746e7572))"
 const APPLICATION: &str = "(global.set $state (i32.const 42))
     (i64.store (i32.const 70000) (i64.const 0x6170706c))";
 
-fn request(wasm: &[u8]) -> BuildRequest {
-    BuildRequest {
+fn request(wasm: &[u8]) -> FixturePlan {
+    FixturePlan {
         engine: common::engine_config(),
         application_files: Default::default(),
-        runtime: RuntimeVersion::RawWasm,
+        runtime: RuntimeVersion::SharedRuntime {
+            sdk_version: "fixture".into(),
+        },
         memory_limit: isoplane_contracts::config::GuestMemoryBytes::default(),
         guest_memory_bytes: None,
         validation_limits: Default::default(),
@@ -44,7 +46,7 @@ struct Baseline {
 }
 
 impl Baseline {
-    fn application(&self, request: &BuildRequest) -> Result<PreparedApplication, PrepareError> {
+    fn application(&self, request: &FixturePlan) -> Result<ApplicationCapture, CaptureError> {
         request.over(&self.prepared.baseline, self.directory.path())
     }
 }
@@ -58,7 +60,7 @@ fn temporary_cache() -> (tempfile::TempDir, CompilationCache) {
     (directory, cache)
 }
 
-async fn baseline(request: &BuildRequest) -> Result<Baseline, PrepareError> {
+async fn baseline(request: &FixturePlan) -> Result<Baseline, CaptureError> {
     let (directory, cache) = temporary_cache();
     let prepared = BaselinePreparation::new(&cache)
         .build(request.baseline())
@@ -69,7 +71,7 @@ async fn baseline(request: &BuildRequest) -> Result<Baseline, PrepareError> {
     })
 }
 
-fn refusal_of(result: Result<Baseline, PrepareError>) -> PrepareError {
+fn refusal_of(result: Result<Baseline, CaptureError>) -> CaptureError {
     match result {
         Ok(_) => panic!("the runtime baseline must be refused"),
         Err(error) => error,
@@ -79,12 +81,15 @@ fn refusal_of(result: Result<Baseline, PrepareError>) -> PrepareError {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn an_application_over_a_baseline_loads_to_the_memory_its_whole_initialization_leaves() {
-    use isoplane_prepare::Preparation;
     let wasm = staged_guest(ENTROPY, RUNTIME, APPLICATION);
     let request = request(&wasm);
     let preparation = isoplane_harness::preparation::local_preparation();
+    let whole_input = FixturePlan {
+        runtime: RuntimeVersion::RawWasm,
+        ..request.clone()
+    };
     let whole = preparation
-        .prepare(&request, &tokio_util::sync::CancellationToken::new())
+        .prepare(&whole_input, &tokio_util::sync::CancellationToken::new())
         .await
         .expect("the whole initialization must prepare");
     let runtime = baseline(&request)
@@ -96,7 +101,7 @@ async fn an_application_over_a_baseline_loads_to_the_memory_its_whole_initializa
         .product;
     let engine = common::engine();
     let identity = request.identity().expect("the application's identity");
-    let whole = load(&engine, &whole, identity, None);
+    let whole = load(&engine, &whole, whole_input.identity().unwrap(), None);
     let base = load(
         &engine,
         &runtime.prepared.product,
@@ -120,7 +125,7 @@ async fn a_module_without_a_runtime_stage_cannot_produce_a_baseline() {
     let wasm = guest::guest(ENTROPY, "");
     let refusal = refusal_of(baseline(&request(&wasm)).await);
     assert!(
-        matches!(refusal, PrepareError::InvalidRequest(_)),
+        matches!(refusal, CaptureError::InvalidRequest(_)),
         "an absent runtime stage must not produce an uninitialized baseline: {refusal}"
     );
 }
@@ -138,7 +143,7 @@ async fn a_module_without_an_application_initializer_cannot_produce_a_baseline()
     .expect("runtime-only fixture");
     let refusal = refusal_of(baseline(&request(&wasm)).await);
     assert!(
-        matches!(refusal, PrepareError::InvalidRequest(_)),
+        matches!(refusal, CaptureError::InvalidRequest(_)),
         "a runtime without an application initializer must not produce a deployable baseline: {refusal}"
     );
 }
@@ -148,7 +153,7 @@ async fn a_runtime_stage_that_draws_entropy_is_refused_as_a_baseline() {
     let wasm = staged_guest(ENTROPY, "(call $entropy (i32.const 64) (i32.const 16))", "");
     let refusal = refusal_of(baseline(&request(&wasm)).await);
     assert!(
-        matches!(refusal, PrepareError::Baseline(_)),
+        matches!(refusal, CaptureError::Baseline(_)),
         "entropy drawn into a baseline would be shared by every application on it: {refusal}"
     );
 }
@@ -173,7 +178,7 @@ fn a_second_baseline_reuses_the_compilation_the_first_left_in_its_cache() {
     );
 }
 
-async fn layer_refusal(runtime: &Baseline, request: &BuildRequest) -> PrepareError {
+async fn layer_refusal(runtime: &Baseline, request: &FixturePlan) -> CaptureError {
     match runtime.application(request) {
         Ok(_) => panic!("the layer must be refused"),
         Err(error) => error,
@@ -185,7 +190,7 @@ async fn an_application_is_refused_over_a_baseline_prepared_for_other_limits() {
     let wasm = staged_guest(ENTROPY, RUNTIME, APPLICATION);
     let request = request(&wasm);
     let runtime = baseline(&request).await.expect("the baseline");
-    let other = BuildRequest {
+    let other = FixturePlan {
         guest_memory_bytes: Some(
             isoplane_contracts::config::GuestMemoryBytes::new(2 << 20).expect("a memory limit"),
         ),
@@ -193,7 +198,7 @@ async fn an_application_is_refused_over_a_baseline_prepared_for_other_limits() {
     };
     let refusal = layer_refusal(&runtime, &other).await;
     assert!(
-        matches!(refusal, PrepareError::Input(_)),
+        matches!(refusal, CaptureError::Input(_)),
         "a layer must be prepared over the baseline its own runtime, engine and limits derive: {refusal}"
     );
 }
@@ -205,7 +210,7 @@ mod published {
     use isoplane_sandbox::wasm_sandbox::WasmSandbox;
     use tokio_util::sync::CancellationToken;
     use {
-        isoplane_prepare::Preparation,
+        isoplane_harness::preparation::FixtureCompiler,
         isoplane_sandbox::wasm_sandbox::image::runtime::PublishedBaseline,
     };
 
@@ -219,9 +224,9 @@ mod published {
     /// Nothing may change the files in `directory` while the returned
     /// baseline, the template or anything prepared or loaded over them exists.
     async unsafe fn published_baseline(
-        preparation: &dyn Preparation,
+        preparation: &FixtureCompiler,
         engine: &WasmSandbox,
-        request: &BuildRequest,
+        request: &FixturePlan,
         directory: &std::path::Path,
     ) -> (PublishedBaseline, TemplateImage) {
         let product = preparation
@@ -239,7 +244,7 @@ mod published {
         let digest = engine
             .prepared_manifest_sha256(directory)
             .expect("the published manifest digest");
-        // SAFETY: this test's LocalPreparation produced the baseline, and this
+        // SAFETY: this test's FixtureCompiler produced the baseline, and this
         // function's caller keeps the files in `directory` unchanged.
         (
             unsafe { PublishedBaseline::new(directory.to_path_buf(), digest) },
@@ -258,7 +263,7 @@ mod published {
         // nothing in it once the baseline is published there.
         let (published, base) = unsafe {
             published_baseline(
-                &*preparation,
+                &preparation,
                 &engine,
                 &request,
                 &directory.path().join("base"),
@@ -269,13 +274,17 @@ mod published {
             .prepare_over(&published, &request, &CancellationToken::new())
             .await
             .expect("the application must prepare over the published baseline");
+        let whole_input = FixturePlan {
+            runtime: RuntimeVersion::RawWasm,
+            ..request.clone()
+        };
         let whole = preparation
-            .prepare(&request, &CancellationToken::new())
+            .prepare(&whole_input, &CancellationToken::new())
             .await
             .expect("the whole initialization must prepare");
         let identity = request.identity().expect("the application's identity");
         let layer = load(&engine, &layer, identity, Some(&base));
-        let whole = load(&engine, &whole, identity, None);
+        let whole = load(&engine, &whole, whole_input.identity().unwrap(), None);
         assert_eq!(
             layer.memory_image_arc().to_dense(),
             whole.memory_image_arc().to_dense(),
@@ -293,14 +302,14 @@ mod published {
         // nothing in it once the baseline is published there.
         let (_published, _base) = unsafe {
             published_baseline(
-                &*preparation,
+                &preparation,
                 &common::engine(),
                 &request,
                 &directory.path().join("base"),
             )
         }
         .await;
-        // SAFETY: this test's LocalPreparation produced the baseline, which
+        // SAFETY: this test's FixtureCompiler produced the baseline, which
         // the test leaves unchanged in its own directory.
         let other = unsafe { PublishedBaseline::new(directory.path().join("base"), [0; 32]) };
         match preparation
@@ -309,7 +318,7 @@ mod published {
         {
             Ok(_) => panic!("a baseline without its recorded digest must be refused"),
             Err(error) => assert!(
-                matches!(error, PrepareError::Input(_)),
+                matches!(error, CaptureError::Input(_)),
                 "a baseline with a different supplied manifest digest must be refused before its native code loads: {error}"
             ),
         }
@@ -325,7 +334,7 @@ mod published {
         // nothing in it once the baseline is published there.
         let (published, _base) = unsafe {
             published_baseline(
-                &*preparation,
+                &preparation,
                 &common::engine(),
                 &request,
                 &directory.path().join("base"),
@@ -342,7 +351,7 @@ mod published {
             panic!("an application must not prepare under an engine that cannot be constructed")
         };
         assert!(
-            matches!(over, PrepareError::Engine(_)),
+            matches!(over, CaptureError::Engine(_)),
             "over a valid published baseline, an engine that cannot be constructed must not be reported as a bad baseline: {over:?}"
         );
         let Err(baseline) = preparation
@@ -352,7 +361,7 @@ mod published {
             panic!("a baseline must not prepare under an engine that cannot be constructed")
         };
         assert!(
-            matches!(baseline, PrepareError::Engine(_)),
+            matches!(baseline, CaptureError::Engine(_)),
             "preparing the baseline must report the same cause: {baseline:?}"
         );
     }
@@ -454,7 +463,7 @@ async fn a_guest_that_traps_while_collecting_fails_its_preparation() {
     assert!(
         matches!(
             failure,
-            PrepareError::Initialization {
+            CaptureError::Initialization {
                 completion: isoplane_sandbox::wasm_sandbox::Completion::Trapped,
                 ..
             }

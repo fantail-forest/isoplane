@@ -98,8 +98,8 @@ mod prepared {
             max_instances: 4,
             ..Default::default()
         };
-        let initialization = isoplane_prepare::Initialization::new(b"{}".to_vec());
-        let request = isoplane_prepare::BuildRequest {
+        let initialization = isoplane_harness::preparation::FixtureSettings::new(b"{}".to_vec());
+        let request = isoplane_harness::preparation::FixturePlan {
             runtime: isoplane_contracts::identity::RuntimeVersion::RawWasm,
             ..preparation::request(wasm, engine, initialization)
         };

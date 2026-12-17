@@ -12,7 +12,7 @@ tasks:
         vars: {CLI_ARGS: '--locked --workspace'}
       - task: ':test:guests'
       - '{{.DEVELOPMENT_COMMAND}}cargo test --locked -p isoplane-sandbox --test validator_corpus --test validator_wasi_pal'
-      - '{{.DEVELOPMENT_COMMAND}}cargo test --locked -p isoplane-prepare --test real_guests'
+      - '{{.DEVELOPMENT_COMMAND}}cargo test --locked -p isoplane-harness --test real_guests'
       - '{{.DEVELOPMENT_COMMAND}}cargo test --locked -p isoplane-sandbox --test engine_validation --test engine_init_sandbox --test engine_budget --test engine_memory_limit'
 
   managed:
@@ -52,7 +52,7 @@ tasks:
     cmds:
       - task: ':fixtures:compiled-runtime'
       - '{{.DEVELOPMENT_COMMAND}}cargo test --locked -p isoplane-runtime-acceptance'
-      - '{{.DEVELOPMENT_COMMAND}}cargo test --locked -p isoplane-prepare --test dotnet_preinit --test dotnet_trust_rotation'
+      - '{{.DEVELOPMENT_COMMAND}}cargo test --locked -p isoplane-harness --test dotnet_preinit --test dotnet_trust_rotation'
 
   integration:sdk:
     desc: Exercise managed, installed SDK, editor and PostgreSQL journeys on Linux

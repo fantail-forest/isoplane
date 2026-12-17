@@ -1,4 +1,4 @@
-use isoplane_prepare::Initialization;
+use isoplane_harness::preparation::FixtureSettings;
 use isoplane_sandbox::wasm_sandbox::{SandboxProfile, WasmSandbox};
 
 pub fn engine_config() -> SandboxProfile {
@@ -19,8 +19,8 @@ pub fn engine() -> WasmSandbox {
     WasmSandbox::new(engine_config()).expect("the preparation engine must initialize")
 }
 
-pub fn request() -> Initialization {
-    Initialization {
+pub fn request() -> FixtureSettings {
+    FixtureSettings {
         network: None,
         runtime_config: b"{}".to_vec(),
         occupancy_ms: 1000,

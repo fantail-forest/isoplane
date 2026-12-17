@@ -1,5 +1,5 @@
 use isoplane_harness::preparation::{self, Prepared};
-use isoplane_prepare::{BuildRequest, Initialization, PrepareError};
+use isoplane_harness::preparation::{CaptureError, FixturePlan, FixtureSettings};
 use isoplane_sandbox::wasm_sandbox::SandboxProfile;
 
 /// Builds a table from drawn entropy, writes a high-memory marker and draws
@@ -64,16 +64,16 @@ const HIGH_MARKER: usize = 4120;
 
 /// The request for `wasm` as an application on a shared runtime, under the
 /// default initialization budgets.
-fn request(wasm: &[u8]) -> BuildRequest {
+fn request(wasm: &[u8]) -> FixturePlan {
     let engine = SandboxProfile {
         max_instances: 4,
         ..SandboxProfile::default()
     };
-    preparation::request(wasm, engine, Initialization::new(b"{}".to_vec()))
+    preparation::request(wasm, engine, FixtureSettings::new(b"{}".to_vec()))
 }
 
 /// Prepares `wasm` the way a node prepares an application on a shared runtime.
-fn prepare(wasm: &[u8]) -> Result<Prepared, PrepareError> {
+fn prepare(wasm: &[u8]) -> Result<Prepared, CaptureError> {
     preparation::prepare(&request(wasm))
 }
 
@@ -217,7 +217,7 @@ fn a_timer_during_initialization_fails_the_deploy_and_is_named() {
     assert!(
         matches!(
             err,
-            PrepareError::ForbiddenCapability {
+            CaptureError::ForbiddenCapability {
                 ref import,
                 ..
             } if import == "clock_deadline_in"

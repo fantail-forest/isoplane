@@ -9,7 +9,7 @@ mod packets;
 use tokio_util::sync::CancellationToken;
 use {
     isoplane_contracts::identity::RuntimeVersion,
-    isoplane_prepare::{BuildRequest, Preparation},
+    isoplane_harness::preparation::{FixtureCompiler, FixturePlan},
 };
 
 fn file_imports() -> String {
@@ -51,13 +51,13 @@ fn read_file() -> &'static str {
        (i32.store8 (i32.const 100) (i32.load8_u (i32.load (i32.const 1304))))"#
 }
 
-async fn preserves_application_state(provider: &dyn Preparation) {
+async fn preserves_application_state(provider: &FixtureCompiler) {
     let wasm = guest::guest(
         &file_imports(),
         &format!("(global.set $state (i32.const 42)) {}", read_file()),
     );
     let engine = common::engine();
-    let request = BuildRequest {
+    let request = FixturePlan {
         guest_memory_bytes: None,
         validation_limits: Default::default(),
         application_files: isoplane_sandbox::wasm_sandbox::GuestFileSystem::new(vec![
@@ -101,7 +101,7 @@ async fn preserves_application_state(provider: &dyn Preparation) {
 
 #[tokio::test]
 async fn local_preparation_reads_application_files_and_removes_the_initializer() {
-    preserves_application_state(&*isoplane_harness::preparation::local_preparation()).await;
+    preserves_application_state(&isoplane_harness::preparation::local_preparation()).await;
 }
 
 #[tokio::test]
@@ -124,7 +124,7 @@ async fn layered_preparation_accepts_a_guest_without_an_initializer() {
         },
     ])
     .expect("application asset");
-    let request = BuildRequest {
+    let request = FixturePlan {
         guest_memory_bytes: None,
         validation_limits: Default::default(),
         application_files: files.clone(),

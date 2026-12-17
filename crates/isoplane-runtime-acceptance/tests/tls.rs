@@ -106,7 +106,7 @@ async fn session_resumed(events: &mut UnboundedReceiver<PeerEvent>) -> bool {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn each_instance_starts_its_own_tls_session_cache() {
     use isoplane_harness::preparation::shared_runtime;
-    use isoplane_prepare::{InitializationDestinations, InitializationNetwork};
+    use isoplane_harness::preparation::{NetworkAuthority, PreparationNetwork};
     use rustls::version;
 
     for version in [&version::TLS12, &version::TLS13] {
@@ -127,10 +127,10 @@ async fn each_instance_starts_its_own_tls_session_cache() {
             GuestFileSystem::new(files).expect("valid application files"),
             GuestFileSystem::default(),
         );
-        request.initialization.network = Some(InitializationNetwork {
+        request.initialization.network = Some(PreparationNetwork {
             tenant: "tls-session-test".into(),
             allowlist: None,
-            destinations: InitializationDestinations::Public {
+            destinations: NetworkAuthority::Public {
                 baseline: Default::default(),
                 exceptions: vec![peer],
             },

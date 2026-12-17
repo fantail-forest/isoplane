@@ -11,7 +11,7 @@ use isoplane_sandbox::wasm_sandbox::{Completion, GuestFile, GuestFileSystem, Was
 use isoplane_test_support::hex_bytes as hex;
 use {
     isoplane_contracts::identity::RuntimeVersion,
-    isoplane_prepare::{BuildRequest, InitializationNetwork, PrepareError},
+    isoplane_harness::preparation::{CaptureError, FixturePlan, PreparationNetwork},
 };
 
 #[path = "common/admitted.rs"]
@@ -78,12 +78,12 @@ fn package_file(files: &[GuestFile], relative: &str) -> Vec<u8> {
         .to_vec()
 }
 
-fn network() -> InitializationNetwork {
+fn network() -> PreparationNetwork {
     let host = isoplane_execution::execution_engine::ExecutionConfig::default();
-    InitializationNetwork {
+    PreparationNetwork {
         tenant: "returned-guest-test".into(),
         allowlist: None,
-        destinations: isoplane_prepare::InitializationDestinations::Public {
+        destinations: isoplane_harness::preparation::NetworkAuthority::Public {
             baseline: Default::default(),
             exceptions: Vec::new(),
         },
@@ -97,7 +97,7 @@ fn network() -> InitializationNetwork {
 
 /// The request for `files` as a package on the shared runtime, whose
 /// initialization may reach public destinations.
-fn request(files: Vec<GuestFile>) -> BuildRequest {
+fn request(files: Vec<GuestFile>) -> FixturePlan {
     let mut request = shared_runtime::request(
         GuestFileSystem::new(files).expect("package paths are valid application files"),
         GuestFileSystem::default(),
@@ -194,7 +194,7 @@ fn refusal(files: Vec<GuestFile>) -> String {
         Ok(_) => panic!("preparation must refuse the package"),
         Err(error) => {
             assert!(
-                matches!(error, PrepareError::Initialization { .. }),
+                matches!(error, CaptureError::Initialization { .. }),
                 "a package refusal must end initialization, not admission: {error:?}"
             );
             error.to_string()
@@ -415,13 +415,13 @@ async fn an_aspnet_packages_systemd_console_logger_sends_entries_over_the_thresh
 
 /// The web package prepared with its `Peer` setting naming `peer`, which its
 /// initialization reaches as a local development session's does.
-fn calling_request(peer: std::net::SocketAddr) -> BuildRequest {
+fn calling_request(peer: std::net::SocketAddr) -> FixturePlan {
     let mut request = request(package("web"));
     request.initialization.runtime_config =
         serde_json::to_vec(&serde_json::json!({ "Peer": format!("http://{peer}") }))
             .expect("the settings serialize");
     if let Some(network) = request.initialization.network.as_mut() {
-        network.destinations = isoplane_prepare::InitializationDestinations::LocalDevelopment;
+        network.destinations = isoplane_harness::preparation::NetworkAuthority::LocalDevelopment;
     }
     request
 }
@@ -1498,17 +1498,17 @@ fn a_runtime_that_runs_out_of_memory_in_start_up_reports_its_own_diagnosis() {
 #[cfg(target_os = "linux")]
 #[tokio::test(start_paused = true)]
 async fn whole_and_layered_preparation_preserve_the_same_initialized_application_state() {
-    use isoplane_prepare::Preparation as _;
+    // Hold the installed runtime profile constant across both layouts.
     let request = request(package("beta"));
     let engine = WasmSandbox::new(request.engine.clone()).expect("the preparation engine");
-    let whole =
-        isoplane_prepare::LocalPreparation::with_cache(isoplane_fixtures::compiled_runtime_cache())
-            .expect("local preparation")
-            .prepare(&request, &tokio_util::sync::CancellationToken::new())
-            .await
-            .expect("beta must prepare whole");
+    let whole = isoplane_harness::preparation::FixtureCompiler::new(
+        isoplane_fixtures::compiled_runtime_cache(),
+    )
+    .prepare(&request, &tokio_util::sync::CancellationToken::new())
+    .await
+    .expect("beta must prepare whole");
     let identity = request.identity().expect("the preparation identity");
-    // SAFETY: LocalPreparation in this process produced these bytes.
+    // SAFETY: FixtureCompiler in this process produced these bytes.
     let whole = unsafe { engine.decode_builder_output(whole.prepared_bytes(), identity) }
         .expect("the whole template must decode");
     let whole_reactor =

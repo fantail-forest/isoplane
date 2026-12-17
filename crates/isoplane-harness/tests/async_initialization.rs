@@ -7,10 +7,10 @@ mod packets;
 use isoplane_contracts::guest::imports::Ty;
 use isoplane_contracts::guest::native_io::canonical::DEFINITIONS;
 use isoplane_harness::preparation::{self, staged_guest, Prepared};
-use isoplane_prepare::{Initialization, InitializationNetwork, PrepareError};
+use isoplane_harness::preparation::{CaptureError, FixtureSettings, PreparationNetwork};
 
 /// Prepares `wasm` the way a node prepares an application on a shared runtime.
-fn prepare(wasm: &[u8], initialization: Initialization) -> Result<Prepared, PrepareError> {
+fn prepare(wasm: &[u8], initialization: FixtureSettings) -> Result<Prepared, CaptureError> {
     preparation::prepare(&preparation::request(
         wasm,
         common::engine_config(),
@@ -20,7 +20,7 @@ fn prepare(wasm: &[u8], initialization: Initialization) -> Result<Prepared, Prep
 
 /// What preparing `wasm`'s application stage refused, its runtime stage
 /// having prepared as a baseline.
-fn refusal(wasm: &[u8], initialization: Initialization) -> PrepareError {
+fn refusal(wasm: &[u8], initialization: FixtureSettings) -> CaptureError {
     preparation::application_refusal(&preparation::request(
         wasm,
         common::engine_config(),
@@ -28,12 +28,12 @@ fn refusal(wasm: &[u8], initialization: Initialization) -> PrepareError {
     ))
 }
 
-fn request() -> Initialization {
+fn request() -> FixtureSettings {
     let mut request = common::request();
-    request.network = Some(InitializationNetwork {
+    request.network = Some(PreparationNetwork {
         tenant: "async-initialization-test".into(),
         allowlist: None,
-        destinations: isoplane_prepare::InitializationDestinations::Public {
+        destinations: isoplane_harness::preparation::NetworkAuthority::Public {
             baseline: Default::default(),
             exceptions: Vec::new(),
         },
@@ -121,7 +121,7 @@ fn timer_guest() -> Vec<u8> {
 async fn layered_preparation_captures_the_completed_async_initializer() {
     let engine = common::engine();
     let wasm = timer_guest();
-    let build = isoplane_prepare::BuildRequest {
+    let build = isoplane_harness::preparation::FixturePlan {
         guest_memory_bytes: Some(
             isoplane_contracts::config::GuestMemoryBytes::new(4 << 20).unwrap(),
         ),
@@ -133,7 +133,6 @@ async fn layered_preparation_captures_the_completed_async_initializer() {
         initialization: request(),
         module: isoplane_sandbox::wasm_sandbox::api::ModuleInput::new(&wasm),
     };
-    use isoplane_prepare::Preparation;
     let product = isoplane_harness::preparation::local_preparation()
         .prepare(&build, &tokio_util::sync::CancellationToken::new()).await.expect(
         "layered capture and fresh-instance state verification must succeed after the timer wake",
@@ -168,7 +167,7 @@ fn a_pending_initializer_without_a_host_wake_source_is_refused() {
     let wasm = asynchronous_guest("", "(i64.const 1)", "(i64.const 0)");
     let error = refusal(&wasm, request());
     assert!(
-        matches!(error, PrepareError::NoWake),
+        matches!(error, CaptureError::NoWake),
         "pending initialization without host work must fail instead of capturing incomplete state: {error}"
     );
 }
@@ -189,7 +188,7 @@ fn a_refused_capture_carries_the_guests_warnings_without_its_routine_logs() {
     );
     let error = refusal(&wasm, request());
     assert!(
-        matches!(error, PrepareError::UnsupportedResource(_)),
+        matches!(error, CaptureError::UnsupportedResource(_)),
         "a retained socket must refuse the capture: {error}"
     );
     let detail = error.to_string();
@@ -247,7 +246,7 @@ fn an_allowed_initialization_connection_finishes_and_closes_before_capture() {
     let destination = listener.local_addr().unwrap();
     let mut request = request();
     request.network.as_mut().unwrap().destinations =
-        isoplane_prepare::InitializationDestinations::Public {
+        isoplane_harness::preparation::NetworkAuthority::Public {
             baseline: Default::default(),
             exceptions: vec![destination],
         };

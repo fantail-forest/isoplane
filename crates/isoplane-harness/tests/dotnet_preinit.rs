@@ -43,7 +43,10 @@ fn a_failed_managed_application_initializer_refuses_pre_initialization() {
         panic!("a failed application initializer must fail deployment");
     };
     assert!(
-        matches!(error, isoplane_prepare::PrepareError::Initialization { .. }),
+        matches!(
+            error,
+            isoplane_harness::preparation::CaptureError::Initialization { .. }
+        ),
         "the deployment must fail while initializing the application: {error}"
     );
 }
@@ -51,7 +54,7 @@ fn a_failed_managed_application_initializer_refuses_pre_initialization() {
 /// What a fixture leaves open, as the detail of the refused preparation.
 fn refusal(
     runtime_config: &str,
-    network: Option<isoplane_prepare::InitializationNetwork>,
+    network: Option<isoplane_harness::preparation::PreparationNetwork>,
 ) -> String {
     let result = managed::prepare_configured(
         "isoplane_guest_dotnet_failing_boot",
@@ -65,19 +68,19 @@ fn refusal(
     assert!(
         matches!(
             error,
-            isoplane_prepare::PrepareError::UnsupportedResource(_)
+            isoplane_harness::preparation::CaptureError::UnsupportedResource(_)
         ),
         "the refusal must come from capturing what initialization left: {error}"
     );
     error.to_string()
 }
 
-fn local_network() -> isoplane_prepare::InitializationNetwork {
+fn local_network() -> isoplane_harness::preparation::PreparationNetwork {
     let host = isoplane_execution::execution_engine::ExecutionConfig::default();
-    isoplane_prepare::InitializationNetwork {
+    isoplane_harness::preparation::PreparationNetwork {
         tenant: "fixture-tenant".into(),
         allowlist: None,
-        destinations: isoplane_prepare::InitializationDestinations::LocalDevelopment,
+        destinations: isoplane_harness::preparation::NetworkAuthority::LocalDevelopment,
         limits: Default::default(),
         native_handles: host.guest_resources.native_handles,
         open_connections: 8,

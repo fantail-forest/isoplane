@@ -4,7 +4,6 @@ use isoplane_sandbox::wasm_sandbox::image::format::PreparedIdentity;
 use isoplane_sandbox::wasm_sandbox::image::state::GlobalValue;
 use {
     isoplane_contracts::identity::RuntimeVersion,
-    isoplane_prepare::{BuildRequest, Initialization, PrepareError},
     isoplane_sandbox::wasm_sandbox::image::{
         capture::{CaptureOutput, PreparationStatistics},
         runtime::RuntimeImage,
@@ -18,11 +17,17 @@ use {
     },
 };
 
+mod inputs;
+pub use inputs::{FixturePlan, FixtureSettings};
+pub use isoplane_sandbox::wasm_sandbox::{
+    api::CaptureError,
+    image::application::{ApplicationCapture, NetworkAuthority, PreparationNetwork},
+};
 pub mod shared_runtime;
 #[cfg(target_os = "linux")]
 mod whole_module;
 #[cfg(target_os = "linux")]
-pub use whole_module::{local_preparation, prepare_whole_module, LocalProvider};
+pub use whole_module::{local_preparation, prepare_whole_module, FixtureCompiler, LocalProvider};
 
 /// A prepared template.
 pub struct Prepared {
@@ -111,9 +116,9 @@ impl isoplane_sandbox::wasm_sandbox::api::InitializationBindings for NoImports {
 pub fn request(
     wasm: &[u8],
     engine: SandboxProfile,
-    initialization: Initialization,
-) -> BuildRequest {
-    BuildRequest {
+    initialization: FixtureSettings,
+) -> FixturePlan {
+    FixturePlan {
         engine,
         application_files: Default::default(),
         runtime: RuntimeVersion::SharedRuntime {
@@ -131,7 +136,7 @@ pub fn request(
 /// as a baseline and its application stage as a layer over it. Returns what
 /// either stage's preparation refused; [`baseline_refusal`] and
 /// [`application_refusal`] say which.
-pub fn prepare(request: &BuildRequest) -> Result<Prepared, PrepareError> {
+pub fn prepare(request: &FixturePlan) -> Result<Prepared, CaptureError> {
     let (directory, cache) = temporary_cache();
     let mut prepared = application(&baseline(request, &cache)?, request, &cache)?;
     prepared.template.retain_storage(Arc::new(directory));
@@ -140,7 +145,7 @@ pub fn prepare(request: &BuildRequest) -> Result<Prepared, PrepareError> {
 
 /// What preparing the runtime stage of `request`'s module as a baseline
 /// refused.
-pub fn baseline_refusal(request: &BuildRequest) -> PrepareError {
+pub fn baseline_refusal(request: &FixturePlan) -> CaptureError {
     let (_directory, cache) = temporary_cache();
     match baseline(request, &cache) {
         Ok(_) => panic!("the runtime stage must be refused as a baseline"),
@@ -150,7 +155,7 @@ pub fn baseline_refusal(request: &BuildRequest) -> PrepareError {
 
 /// What preparing the application stage of `request`'s module refused, over
 /// the baseline its runtime stage prepared as.
-pub fn application_refusal(request: &BuildRequest) -> PrepareError {
+pub fn application_refusal(request: &FixturePlan) -> CaptureError {
     let (_directory, cache) = temporary_cache();
     let baseline = baseline(request, &cache).unwrap_or_else(|error| {
         panic!("the runtime stage must prepare as a baseline before the application stage can be refused: {error}")
@@ -171,10 +176,7 @@ fn temporary_cache() -> (tempfile::TempDir, CompilationCache) {
     (directory, cache)
 }
 
-fn baseline(
-    request: &BuildRequest,
-    cache: &CompilationCache,
-) -> Result<RuntimeImage, PrepareError> {
+fn baseline(request: &FixturePlan, cache: &CompilationCache) -> Result<RuntimeImage, CaptureError> {
     Ok(
         isoplane_runtime_build::baseline::BaselinePreparation::new(cache)
             .build_blocking(request.baseline())?
@@ -184,9 +186,9 @@ fn baseline(
 
 fn application(
     baseline: &RuntimeImage,
-    request: &BuildRequest,
+    request: &FixturePlan,
     cache: &CompilationCache,
-) -> Result<Prepared, PrepareError> {
+) -> Result<Prepared, CaptureError> {
     let application = request.over(baseline, cache.directory())?;
     Ok(Prepared {
         template: application.template,

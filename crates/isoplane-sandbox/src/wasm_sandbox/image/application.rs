@@ -240,9 +240,11 @@ impl ApplicationPlan {
                     engine: sandbox.configuration(),
                     ..source.clone()
                 };
-                if shared
-                    || backing.identity().map_err(CaptureError::Encoding)?
-                        != source.identity().map_err(CaptureError::Encoding)?
+                // TemplatePreparation requires a base for an installed runtime.
+                // The sandbox can also initialize that code from its first
+                // instruction to compare both capture layouts.
+                if backing.identity().map_err(CaptureError::Encoding)?
+                    != source.identity().map_err(CaptureError::Encoding)?
                     || code.hash != super::ModuleHash::of(module.compiler_input())
                     || code.inner.prepared_for.is_some()
                     || !wasmtime::Engine::same(

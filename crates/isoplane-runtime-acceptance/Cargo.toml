@@ -33,7 +33,6 @@ isoplane-sandbox = { workspace = true, features = ["test-util"] }
 isoplane-test-support = { workspace = true }
 isoplane-fixtures = { workspace = true }
 isoplane-harness = { workspace = true }
-isoplane-prepare = { workspace = true, features = ["rust-guests"] }
 serde_json = { workspace = true }
 tempfile = { workspace = true }
 tokio-util = { workspace = true }

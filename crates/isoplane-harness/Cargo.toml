@@ -8,6 +8,7 @@ license.workspace = true
 description = "Test support for returned guest execution, host resources, injected networking and templates prepared the way the product prepares them"
 
 [dependencies]
+isoplane-providers.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 anyhow = { workspace = true }
@@ -19,7 +20,6 @@ isoplane-contracts = { workspace = true, features = ["host", "rust-guests"] }
 isoplane-fixtures = { workspace = true }
 isoplane-sandbox = { workspace = true, features = ["test-util", "rust-guests"] }
 isoplane-execution = { workspace = true, features = ["test-util", "rust-guests"] }
-isoplane-prepare = { workspace = true, features = ["rust-guests"] }
 tempfile = { workspace = true }
 tokio-util = { workspace = true }
 wat = { workspace = true }
@@ -27,3 +27,8 @@ tokio = { workspace = true }
 fs4 = { workspace = true }
 parking_lot.workspace = true
 serde_json = { workspace = true }
+
+[dev-dependencies]
+sha1.workspace = true
+rustls-pki-types.workspace = true
+isoplane-test-support.workspace = true
