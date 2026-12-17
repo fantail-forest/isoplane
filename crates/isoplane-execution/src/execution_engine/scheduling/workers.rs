@@ -418,7 +418,7 @@ pub(in crate::execution_engine) mod worker_tests {
             .reuse_or_restore(&entry, None)
             .expect("initial activation");
         entry
-            .placement
+            .generation()
             .release(
                 candidate.clone(),
                 crate::execution_engine::completion::disposition::warm(),

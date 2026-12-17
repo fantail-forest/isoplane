@@ -961,7 +961,7 @@ fn only_request_dispatches_refresh_instance_demand() {
             .lifecycle
             .current(&module)
             .unwrap()
-            .placement
+            .generation()
             .idle()
             == 1,
         Duration::from_secs(10),

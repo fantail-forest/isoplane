@@ -34,7 +34,7 @@ impl Residents {
             slot.id,
             Resident {
                 slot,
-                module: registration.lease.image.module().clone(),
+                module: registration.revision().clone(),
                 registration,
             },
         );
@@ -53,11 +53,11 @@ impl Residents {
 /// an application on a cache miss.
 pub(super) struct PlacementProviders {
     pub(super) capacity: Arc<dyn isoplane_contracts::capacity::ExecutionCapacity>,
-    pub(super) images: Option<Arc<ServingArtifacts>>,
+    pub(super) source: EngineSource,
 }
 
 pub(super) struct InstanceManager {
-    images: Option<Arc<ServingArtifacts>>,
+    source: EngineSource,
     residents: Arc<Residents>,
     active: ShardedMap<InstanceId, Occupants>,
     starts: ShardedMap<InstanceId, state::StartBatch>,
@@ -100,7 +100,7 @@ impl InstanceManager {
             guest_resources: cfg.guest_resources,
             runtime,
             capacity: providers.capacity,
-            images: providers.images,
+            source: providers.source,
             tasks,
             idle_limit: Duration::from_millis(cfg.background_idle_limit_ms),
             metrics,
@@ -141,17 +141,17 @@ impl InstanceManager {
     /// for another, with a place reserved for it, so the instance is not
     /// released before the dispatch begins. Instances are tried oldest first.
     pub(super) fn join_shared(&self, entry: &Registration, allow_queued: bool) -> Join {
-        self.join_listed(&mut entry.placement.shared.lock(), allow_queued, None)
+        self.join_listed(&mut entry.generation().shared.lock(), allow_queued, None)
     }
 
     /// An instance to join, as [`InstanceManager::join_shared`] finds one, or else an
     /// idle instance taken from the pool in the same step.
     fn place(&self, entry: &Registration) -> Placement {
-        let mut shared = entry.placement.shared.lock();
+        let mut shared = entry.generation().shared.lock();
         match self.join_listed(&mut shared, false, None) {
             Join::Joined(slot) => Placement::Joined(slot),
             Join::Unavailable { held } => Placement::Acquire {
-                idle: entry.placement.pool.pop_idle(),
+                idle: entry.generation().pool.pop_idle(),
                 held,
             },
         }
@@ -247,7 +247,7 @@ impl InstanceManager {
 
     /// Offers an instance that has begun a dispatch to later dispatches.
     pub(super) fn share(&self, entry: &Registration, slot: &Arc<ResidentInstance>) {
-        Self::list_shared(&mut entry.placement.shared.lock(), slot);
+        Self::list_shared(&mut entry.generation().shared.lock(), slot);
     }
 
     fn list_shared(shared: &mut Vec<Weak<ResidentInstance>>, slot: &Arc<ResidentInstance>) {
@@ -271,14 +271,20 @@ impl InstanceManager {
         let platform = isoplane_sandbox::wasm_sandbox::platform::InstancePlatform::activate(
             id,
             ApplicationPolicy {
-                module: entry.lease.image.module().clone(),
-                tenant: entry.lease.owner.clone(),
-                limits: entry.lease.policy.effective_limits(),
-                allowlist: entry.lease.policy.bindings.fetch_allowlist.clone(),
+                module: entry.revision().clone(),
+                tenant: entry.tenant().to_owned(),
+                limits: entry.limits(),
+                allowlist: entry
+                    .generation()
+                    .executable
+                    .policy
+                    .bindings
+                    .fetch_allowlist
+                    .clone(),
             },
             self.guest_resources,
-            entry.lease.grant.clone(),
-            &entry.lease.reference,
+            entry.generation().executable.grant.clone(),
+            entry.generation().template(),
         )?;
         Ok(Arc::new(InstanceExecution::on_platform(
             platform,
@@ -306,7 +312,7 @@ impl InstanceManager {
         expires: Option<tokio::time::Instant>,
     ) -> anyhow::Result<(Arc<ResidentInstance>, Allocation)> {
         let mut grants = None;
-        let (slot, src) = entry.placement.pool.acquire_reserved(
+        let (slot, src) = entry.generation().pool.acquire_reserved(
             idle,
             |id| {
                 grants = Some(self.reserve_residency(entry, id, expires)?);
@@ -328,7 +334,7 @@ impl InstanceManager {
             self.metrics.observe_residence(&slot.store);
             Resident {
                 slot: slot.clone(),
-                module: entry.lease.image.module().clone(),
+                module: entry.revision().clone(),
                 registration: entry.clone(),
             }
         });
@@ -345,7 +351,7 @@ impl InstanceManager {
             .values()
             .filter(|resident| {
                 !Arc::ptr_eq(&resident.registration, entry)
-                    && resident.module.app == entry.lease.image.module().app
+                    && resident.module.app == entry.revision().app
             })
             .map(|resident| (resident.registration.clone(), resident.slot.clone()))
             .collect();
@@ -357,7 +363,7 @@ impl InstanceManager {
             if self.occupied(slot.id) {
                 continue;
             }
-            if let Some(idle) = sibling.placement.pool.take_idle(slot.id, |slot| {
+            if let Some(idle) = sibling.generation().pool.take_idle(slot.id, |slot| {
                 matches!(slot.state(), LifecycleTier::Parked)
             }) {
                 self.forget(&slot);
@@ -385,7 +391,7 @@ impl InstanceManager {
     /// reservations and drains. A subsequent registration of the same
     /// revision has a different idle set and cannot inherit its work.
     pub(super) fn retire(&self, entry: &Arc<Registration>) {
-        entry.placement.pool.retire();
+        entry.generation().pool.retire();
         let residents: Vec<_> = self
             .residents
             .entries
@@ -415,7 +421,7 @@ impl InstanceManager {
         self.metrics
             .memory_limit_retirements
             .fetch_add(1, Ordering::Relaxed);
-        tracing::info!(tenant=%entry.lease.owner,instance=%slot.id,
+        tracing::info!(tenant=%entry.tenant(),instance=%slot.id,
             memory_mib=slot.store.memory_len()>>20,limit_mib=slot.ctx.platform.limits.instance_memory_max>>20,
             "instance reached its memory limit and will retire after active requests");
     }
@@ -473,7 +479,7 @@ impl InstanceManager {
         expires: Option<tokio::time::Instant>,
     ) -> Result<ProvisionalStore, PlacementError> {
         let slot = entry
-            .placement
+            .generation()
             .pool
             .restore(
                 |id| {

@@ -50,7 +50,7 @@ fn exercise(
         services(),
         provider,
         Default::default(),
-        None,
+        EngineSource::Isolated,
     )
     .unwrap();
     let module = app(&engine, "lease-test", behaviour);

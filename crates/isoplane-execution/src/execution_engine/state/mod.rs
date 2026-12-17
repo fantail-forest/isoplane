@@ -40,7 +40,7 @@ pub(super) struct UnstartedInvocation {
 
 impl UnstartedInvocation {
     pub(super) fn revision(&self) -> &Revision {
-        self.completion.registration().lease.image.module()
+        self.completion.registration().revision()
     }
 }
 

@@ -18,8 +18,8 @@ impl Registration {
     ) -> RegistrationTarget {
         let registration = Arc::downgrade(self);
         self.authority.publish(
-            self.lease.owner.clone(),
-            self.lease.reference.revision.clone(),
+            self.tenant().to_owned(),
+            self.revision().clone(),
             tier,
             move || {
                 let entry = registration.upgrade()?;
@@ -40,14 +40,14 @@ impl Registration {
         use isoplane_contracts::lifecycle::RegistrationRole;
         let role = if can_decide {
             RegistrationRole::Candidate
-        } else if self.candidate {
+        } else if self.mode == RegistrationMode::Candidate {
             RegistrationRole::Observer
         } else {
             RegistrationRole::Selected
         };
         RevisionRegistration::new(
-            self.target(self.lease.tier),
-            self.lease.reference.clone(),
+            self.target(self.generation.tier()),
+            self.generation.template().clone(),
             Arc::new(Endpoint {
                 entry: self.clone(),
                 lifecycle: Arc::downgrade(lifecycle),
@@ -59,7 +59,7 @@ impl Registration {
     pub(super) fn close(&self) {
         self.closed.store(true, Ordering::Release);
         self.first.withdraw();
-        self.placement.close_holds();
+        self.generation.close_holds();
     }
 
     pub(in crate::execution_engine) async fn fence(&self) {
@@ -84,7 +84,7 @@ impl Registration {
 #[async_trait::async_trait]
 impl RegistrationEndpoint for Endpoint {
     fn matches_policy(&self, policy: &isoplane_contracts::config::AppManifest) -> bool {
-        &self.entry.lease.policy == policy
+        self.entry.generation.matches_policy(policy)
     }
     async fn first_use(&self) -> Result<(), LifecycleError> {
         self.entry.first.first_use().await
@@ -129,7 +129,7 @@ impl DeploymentLifecycle {
 
     pub(super) fn retire_generation(&self, entry: &Arc<Registration>) {
         let mut modules = self.serving.current.write();
-        let revision = entry.lease.image.module();
+        let revision = entry.revision();
         if modules
             .get(revision)
             .is_some_and(|current| Arc::ptr_eq(current, entry))

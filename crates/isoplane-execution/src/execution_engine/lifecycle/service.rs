@@ -12,11 +12,11 @@ impl DeploymentLifecycle {
         let Some(current) = modules.get(&reference.revision) else {
             return Ok(None);
         };
-        if current.debug_occupancy_ms.is_some() {
+        if current.debug_backstop().is_some() {
             return Err(LifecycleError::Denied);
         }
-        if current.candidate != candidate
-            || &current.lease.reference != reference
+        if current.mode != RegistrationMode::from_candidate(candidate)
+            || current.generation.template() != reference
             || current.closed.load(Ordering::Acquire)
             || current.first.rejected()
         {
@@ -53,7 +53,7 @@ impl DeploymentLifecycle {
         if let Some(pin) = self.existing(&template, candidate)? {
             return Ok(pin);
         }
-        let lease = self
+        let generation = self
             .serving
             .instances
             .executable(revision, &template)
@@ -67,7 +67,7 @@ impl DeploymentLifecycle {
         if let Some(pin) = self.existing(&template, candidate)? {
             return Ok(pin);
         }
-        self.admit_image(lease, RegistrationMode::from_candidate(candidate))
+        self.publish_generation(generation, RegistrationMode::from_candidate(candidate))
     }
 
     pub(in crate::execution_engine) async fn check_ready(
@@ -165,7 +165,7 @@ mod tests {
             services(),
             instances::test_capacity::TestCapacity::for_host(&cfg),
             Default::default(),
-            Some(reader.clone()),
+            EngineSource::Registered(reader.clone()),
         )
         .unwrap();
         let other = SelectionAuthority::issue().selected(&template).unwrap();

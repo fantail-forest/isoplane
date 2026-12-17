@@ -327,7 +327,7 @@ fn contended() -> (Arc<ExecutionEngine>, Arc<Contended>) {
         services(),
         capacity.clone(),
         crate::execution_engine::accounting::ExecutionReports::default().0,
-        None,
+        EngineSource::Isolated,
     )
     .unwrap();
     app(&engine, "first", FakeBehaviour::done());
@@ -426,7 +426,7 @@ async fn observations_follow_receipts_and_report_refusals_without_a_terminal() {
         services(),
         capacity,
         accounting::ExecutionReports(Arc::new(sender)),
-        None,
+        EngineSource::Isolated,
     )
     .unwrap();
     app(&engine, "first", FakeBehaviour::done());
@@ -516,8 +516,14 @@ async fn panicking_observers_cannot_change_admission_or_settlement() {
         ..execution_config("observer-panic")
     };
     let capacity = instances::test_capacity::TestCapacity::for_host(&config);
-    let engine =
-        ExecutionEngine::launch(config, services(), capacity, Arc::new(Broken), None).unwrap();
+    let engine = ExecutionEngine::launch(
+        config,
+        services(),
+        capacity,
+        Arc::new(Broken),
+        EngineSource::Isolated,
+    )
+    .unwrap();
     app(&engine, "first", FakeBehaviour::done());
     let mut accepted = InvocationDispatcher::dispatch(
         engine.as_ref(),
@@ -876,7 +882,7 @@ async fn cancelling_during_slot_reservation_cannot_renew_an_idle_window() {
         services(),
         provider.clone(),
         Default::default(),
-        None,
+        EngineSource::Isolated,
     )
     .unwrap();
     let revision = app(&engine, "first", FakeBehaviour::done());
@@ -954,7 +960,7 @@ async fn terminal_reporting_follows_store_release_and_precedes_return_of_the_per
         services(),
         capacity,
         accounting::ExecutionReports(observer.clone()),
-        None,
+        EngineSource::Isolated,
     )
     .unwrap();
     *observer.host.lock() = Arc::downgrade(&engine);

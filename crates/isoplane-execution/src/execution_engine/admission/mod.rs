@@ -56,9 +56,9 @@ impl InvocationAdmission {
         record: &DispatchRecord,
         invocation: InvocationId,
     ) -> anyhow::Result<Arc<InvocationOwner>> {
-        let module = entry.lease.image.module();
+        let module = entry.revision();
         anyhow::ensure!(
-            !entry.lease.owner.trim().is_empty(),
+            !entry.tenant().trim().is_empty(),
             "module `{module}` has no tenant identity"
         );
         anyhow::ensure!(

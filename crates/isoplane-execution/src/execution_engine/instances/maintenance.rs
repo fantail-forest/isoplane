@@ -57,7 +57,7 @@ impl InstanceManager {
             if !registration.is_closed() {
                 entries
                     .entry(registration.id())
-                    .or_insert_with(|| registration.lease.clone());
+                    .or_insert_with(|| registration.generation().executable.clone());
             }
         }
         if entries.is_empty() {

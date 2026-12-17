@@ -41,15 +41,14 @@ use super::*;
 use isoplane_contracts::identity::{CodeTier, RegistrationId};
 use isoplane_contracts::lifecycle::{LifecycleError, RevisionRegistration};
 
-use super::state::artifacts::read_error;
 #[cfg(any(test, feature = "test-util"))]
 use isoplane_contracts::identity::HostGrant;
 
 /// Immutable binding and issuance fence for a single generation. A
 /// published target retains this binding through replacement or drain.
 pub(super) struct Registration {
-    pub(super) lease: Arc<ServingImage>,
-    candidate: bool,
+    generation: instances::GenerationPool,
+    mode: RegistrationMode,
     first: Arc<super::first_activation::FirstActivation>,
     work: tokio::sync::watch::Sender<()>,
     accounting: Arc<accounting::GenerationAccounting>,
@@ -57,11 +56,29 @@ pub(super) struct Registration {
     closed: AtomicBool,
     /// The fence closes issuance before waiting for the last right to leave.
     pins: tokio::sync::watch::Sender<()>,
-    pub(super) debug_occupancy_ms: Option<u32>,
-    pub(super) placement: instances::GenerationPool,
 }
 
 impl Registration {
+    pub(super) fn tenant(&self) -> &str {
+        self.generation.tenant()
+    }
+
+    pub(super) fn revision(&self) -> &Revision {
+        &self.generation.template().revision
+    }
+
+    pub(super) fn limits(&self) -> isoplane_contracts::config::Limits {
+        self.generation.limits()
+    }
+
+    pub(super) fn debug_backstop(&self) -> Option<u32> {
+        self.mode.backstop()
+    }
+
+    pub(super) fn generation(&self) -> &instances::GenerationPool {
+        &self.generation
+    }
+
     pub(super) fn accounting(&self) -> Arc<accounting::GenerationAccounting> {
         self.accounting.clone()
     }
@@ -101,8 +118,6 @@ pub(super) struct Registrations {
     reports: accounting::ExecutionReports,
     metrics: Arc<ExecutionMetrics>,
     selection: Option<isoplane_contracts::lifecycle::SelectionVerifier>,
-    #[cfg(feature = "local-debug")]
-    dedicated_debug: bool,
     register: Mutex<()>,
     current: RwLock<HashMap<Revision, Arc<Registration>>>,
     // Weak references keep an outstanding pin usable after withdrawal
@@ -116,7 +131,6 @@ impl DeploymentLifecycle {
         reports: accounting::ExecutionReports,
         metrics: Arc<ExecutionMetrics>,
         shutdown: Arc<AtomicBool>,
-        #[cfg(feature = "local-debug")] wall_cap: u32,
         images: Option<Arc<ServingArtifacts>>,
     ) -> Arc<Self> {
         Arc::new(Self {
@@ -128,8 +142,6 @@ impl DeploymentLifecycle {
                 reports,
                 metrics,
                 selection: images.as_ref().and_then(|provider| provider.verifier()),
-                #[cfg(feature = "local-debug")]
-                dedicated_debug: images.is_none() && wall_cap == DEBUG_BUDGET_MS,
                 register: Mutex::new(()),
                 current: RwLock::default(),
                 issued: RwLock::default(),
@@ -151,30 +163,21 @@ impl DeploymentLifecycle {
         }
     }
 
-    fn admit_image(
+    fn publish_generation(
         self: &Arc<Self>,
-        lease: Arc<ServingImage>,
+        generation: instances::GenerationPool,
         mode: RegistrationMode,
     ) -> Result<RevisionRegistration, LifecycleError> {
         if self.shutdown.load(Ordering::Acquire) {
             return Err(LifecycleError::Stopped);
         }
-        let tenant = &lease.owner;
-        let module = lease.image.module().clone();
-        lease
-            .verify(&module, &lease.reference.runtime)
-            .map_err(read_error)?;
+        let tenant = generation.tenant();
+        let module = generation.template().revision.clone();
         let candidate = mode == RegistrationMode::Candidate;
-        let debug_occupancy_ms = mode.backstop();
-        #[cfg(feature = "local-debug")]
-        if lease.image.requires_debug_session() != debug_occupancy_ms.is_some() {
-            return Err(LifecycleError::Denied);
-        }
         let authority = isoplane_contracts::identity::RegistrationAuthority::issue()
             .ok_or(LifecycleError::Unavailable)?;
         let entry = Registration {
-            lease: lease.clone(),
-            candidate,
+            mode,
             first: first_activation::FirstActivation::open(candidate),
             work: tokio::sync::watch::Sender::new(()),
             accounting: accounting::GenerationAccounting::new(
@@ -187,11 +190,7 @@ impl DeploymentLifecycle {
             closed: std::sync::atomic::AtomicBool::new(false),
             pins: tokio::sync::watch::Sender::new(()),
             authority,
-            debug_occupancy_ms,
-            placement: self
-                .serving
-                .instances
-                .open_generation(&lease, debug_occupancy_ms.is_some()),
+            generation,
         };
         if mode == RegistrationMode::Selected {
             self.serving.instances.prefetch(&entry)?;
@@ -267,14 +266,14 @@ impl DeploymentLifecycle {
             .and_then(Weak::upgrade);
         let revision = Revision::new(target.app(), target.version());
         match generation {
-            Some(entry) if entry.lease.owner != target.tenant() => Err(Refusal::Forbidden),
-            Some(entry) if entry.lease.image.module() == &revision => Ok(Some(entry)),
+            Some(entry) if entry.tenant() != target.tenant() => Err(Refusal::Forbidden),
+            Some(entry) if entry.revision() == &revision => Ok(Some(entry)),
             _ if self
                 .serving
                 .current
                 .read()
                 .get(&revision)
-                .is_some_and(|current| current.lease.owner != target.tenant()) =>
+                .is_some_and(|current| current.tenant() != target.tenant()) =>
             {
                 Err(Refusal::Forbidden)
             }

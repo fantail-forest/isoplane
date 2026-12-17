@@ -54,8 +54,9 @@ impl ExecutionEngine {
         candidate: bool,
     ) -> anyhow::Result<RevisionRegistration> {
         let image = Self::fixture_image(tenant, activator, manifest, grant);
+        let generation = self.instances.stage_fixture(image)?;
         self.lifecycle
-            .admit_image(image, RegistrationMode::from_candidate(candidate))
+            .publish_generation(generation, RegistrationMode::from_candidate(candidate))
             .map_err(Into::into)
     }
 
@@ -144,10 +145,8 @@ impl Registration {
             closed: AtomicBool::new(false),
             pins: tokio::sync::watch::Sender::new(()),
             authority,
-            debug_occupancy_ms: None,
-            candidate: false,
-            placement: instances::GenerationPool::fixture(&lease),
-            lease,
+            mode: RegistrationMode::Selected,
+            generation: instances::GenerationPool::fixture(lease),
         })
     }
 }
@@ -167,7 +166,7 @@ impl ExecutionEngine {
             .current(module)
             .ok_or_else(|| anyhow::anyhow!("module `{module}` is not registered"))?;
         let pin = entry
-            .target(entry.lease.tier)
+            .target(entry.generation.tier())
             .pin(Arc::new(()))
             .ok_or_else(|| anyhow::anyhow!("the registered test deployment closed"))?;
         let invocation = InvocationId::issue()

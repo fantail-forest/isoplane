@@ -76,6 +76,12 @@ use state::{
 /// feature is unavailable in shipping builds.
 #[cfg(any(test, feature = "test-util"))]
 pub mod testing {
+    pub fn capacity(
+        cfg: &super::ExecutionConfig,
+    ) -> std::sync::Arc<dyn isoplane_contracts::capacity::ExecutionCapacity> {
+        super::instances::test_capacity::TestCapacity::for_host(cfg)
+    }
+
     /// Exercise the actual initializer and its reactor in isolation. Tests
     /// can vary the policy independently of the deployment manifest.
     pub async fn capture(
@@ -221,6 +227,39 @@ const ACTIVE_SHARDS: usize = 256;
 /// so this costs next to nothing, and catches an eviction within the interval.
 const TEMPLATE_WARM_INTERVAL_MS: u64 = 10_000;
 
+/// Only the dedicated debugger constructor can select raw activation.
+/// Backstops and worker counts configure execution, never authority.
+enum EngineSource {
+    Registered(Arc<ServingArtifacts>),
+    #[cfg(feature = "local-debug")]
+    Debug,
+    #[cfg(any(test, feature = "test-util"))]
+    Isolated,
+}
+
+impl EngineSource {
+    fn reader(&self) -> Option<Arc<ServingArtifacts>> {
+        match self {
+            Self::Registered(images) => Some(images.clone()),
+            #[cfg(feature = "local-debug")]
+            Self::Debug => None,
+            #[cfg(any(test, feature = "test-util"))]
+            Self::Isolated => None,
+        }
+    }
+
+    fn debug_only(&self) -> bool {
+        #[cfg(feature = "local-debug")]
+        {
+            matches!(self, Self::Debug)
+        }
+        #[cfg(not(feature = "local-debug"))]
+        {
+            false
+        }
+    }
+}
+
 /// Owns the lifetime of registered application revisions and accepted work.
 /// Callers submit invocations through [`isoplane_contracts::dispatch::InvocationDispatcher`].
 pub struct ExecutionEngine {
@@ -257,7 +296,14 @@ impl ExecutionEngine {
         observer: Arc<dyn isoplane_contracts::observation::ExecutionObserver>,
         images: Arc<ServingArtifacts>,
     ) -> anyhow::Result<Arc<Self>> {
-        Self::launch(cfg, services, capacity, observer, Some(images))
+        cfg.validate()?;
+        Self::launch(
+            cfg,
+            services,
+            capacity,
+            observer,
+            EngineSource::Registered(images),
+        )
     }
 
     /// A debugger owns a dedicated pool with no installation or artifact
@@ -270,7 +316,8 @@ impl ExecutionEngine {
         observer: Arc<dyn isoplane_contracts::observation::ExecutionObserver>,
     ) -> anyhow::Result<Arc<Self>> {
         cfg.slice_wall_ms_cap = DEBUG_BUDGET_MS;
-        Self::launch(cfg, services, capacity, observer, None)
+        cfg.validate()?;
+        Self::launch(cfg, services, capacity, observer, EngineSource::Debug)
     }
 
     #[cfg(feature = "local-debug")]
@@ -279,7 +326,7 @@ impl ExecutionEngine {
         capability: DebugCapability,
         module: DebugModule,
     ) -> Result<DebugRegistration, isoplane_contracts::lifecycle::LifecycleError> {
-        self.lifecycle.register_debug(capability, module)
+        self.lifecycle.stage_debug(capability, module)
     }
 
     fn launch(
@@ -287,18 +334,21 @@ impl ExecutionEngine {
         services: Arc<ExecutionServices>,
         capacity: Arc<dyn isoplane_contracts::capacity::ExecutionCapacity>,
         observer: Arc<dyn isoplane_contracts::observation::ExecutionObserver>,
-        images: Option<Arc<ServingArtifacts>>,
+        source: EngineSource,
     ) -> anyhow::Result<Arc<Self>> {
-        let sweep = Duration::from_millis(cfg.sweep_interval_ms.max(1));
+        let sweep =
+            (!source.debug_only()).then(|| Duration::from_millis(cfg.sweep_interval_ms.max(1)));
         let executor = Self::assemble(
             cfg,
             services,
             capacity,
             accounting::ExecutionReports(observer),
-            images,
+            source,
         )?;
         executor.scheduler.start_workers()?;
-        executor.instances.start_maintenance(sweep)?;
+        if let Some(interval) = sweep {
+            executor.instances.start_maintenance(interval)?;
+        }
         Ok(executor)
     }
 
@@ -313,14 +363,20 @@ impl ExecutionEngine {
             services,
             capacity,
             accounting::ExecutionReports::default().0,
-            None,
+            EngineSource::Isolated,
         )
     }
 
     #[cfg(test)]
     fn build(cfg: ExecutionConfig, services: Arc<ExecutionServices>) -> anyhow::Result<Arc<Self>> {
         let capacity = instances::test_capacity::TestCapacity::for_host(&cfg);
-        Self::assemble(cfg, services, capacity, Default::default(), None)
+        Self::assemble(
+            cfg,
+            services,
+            capacity,
+            Default::default(),
+            EngineSource::Isolated,
+        )
     }
 
     fn assemble(
@@ -328,7 +384,7 @@ impl ExecutionEngine {
         services: Arc<ExecutionServices>,
         capacity: Arc<dyn isoplane_contracts::capacity::ExecutionCapacity>,
         reports: accounting::ExecutionReports,
-        images: Option<Arc<ServingArtifacts>>,
+        source: EngineSource,
     ) -> anyhow::Result<Arc<Self>> {
         #[cfg(test)]
         crate::test_events::install();
@@ -373,6 +429,7 @@ impl ExecutionEngine {
             cleanup.clone(),
             rt.reactor.clone(),
         );
+        let images = source.reader();
         let instances = InstanceManager::new(
             &cfg,
             rt.clone(),
@@ -380,7 +437,7 @@ impl ExecutionEngine {
             metrics.clone(),
             instances::PlacementProviders {
                 capacity: capacity.clone(),
-                images: images.clone(),
+                source,
             },
             tasks.clone(),
             queue.return_port(),
@@ -390,8 +447,6 @@ impl ExecutionEngine {
             reports.clone(),
             metrics.clone(),
             shutdown.clone(),
-            #[cfg(feature = "local-debug")]
-            cfg.slice_wall_ms_cap,
             images,
         );
         let completion_clock: Arc<RwLock<accounting::CompletionClock>> =
@@ -474,7 +529,9 @@ impl ExecutionEngine {
     /// pools it, and the response leaves before that.
     #[cfg(any(test, feature = "test-util"))]
     pub fn idle_instances(&self, module: &Revision) -> Option<usize> {
-        self.lifecycle.current(module).map(|e| e.placement.idle())
+        self.lifecycle
+            .current(module)
+            .map(|e| e.generation().idle())
     }
 
     #[cfg(any(test, feature = "test-util"))]

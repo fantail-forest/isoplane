@@ -30,7 +30,7 @@ pub(in crate::execution_engine) enum StartDecision {
 impl InstanceManager {
     fn check(&self, request: &PlacementRequest) -> Result<(), PlacementError> {
         let entry = &request.entry;
-        let revision = entry.lease.image.module();
+        let revision = entry.revision();
         let target = &request.target;
         if self.tasks.stopped() {
             return Err(PlacementError::Stopped);
@@ -42,7 +42,7 @@ impl InstanceManager {
             return Err(PlacementError::Expired);
         }
         if entry.id() != target.registration()
-            || entry.lease.owner != target.tenant()
+            || entry.tenant() != target.tenant()
             || revision.app != target.app()
             || revision.version != target.version()
         {
@@ -135,12 +135,12 @@ impl InstanceManager {
         {
             return Err(PlacementError::Stale);
         }
-        let mut shared = entry.placement.shared.lock();
+        let mut shared = entry.generation().shared.lock();
         if let Join::Joined(slot) = self.join_listed(&mut shared, true, Some(id)) {
             return Ok(InstanceLease::reserved(slot, Allocation::Joined, false));
         }
         if let Some(slot) = entry
-            .placement
+            .generation()
             .pool
             .take_idle(id, |slot| slot.state() == LifecycleTier::Parked)
         {

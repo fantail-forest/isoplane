@@ -190,7 +190,7 @@ impl SliceScheduler {
         // join before then would find the instance idle and drop it. A local
         // debugger instance runs initialization inside its one dispatch, and
         // accepts no other.
-        if entry.debug_occupancy_ms.is_none() {
+        if entry.debug_backstop().is_none() {
             self.instances.share(entry, slot);
         }
 

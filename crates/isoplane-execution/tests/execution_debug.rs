@@ -132,13 +132,16 @@ fn program(park: bool) -> DebugModule {
 
 fn rig(park: bool) -> Rig {
     let module = Revision::new("debug-cell", "v1");
-    let (cell, _) = common::rig_resolving(
-        ExecutionConfig {
-            slice_wall_ms_cap: DEBUG_BUDGET_MS,
-            ..isoplane_harness::fakes::execution_config("debug-cell")
-        },
-        "93.184.216.34:80",
-    );
+    let cfg = isoplane_harness::fakes::execution_config("debug");
+    let capacity = isoplane_execution::execution_engine::testing::capacity(&cfg);
+    let (services, _) = common::services_resolving("93.184.216.34:80");
+    let cell = ExecutionEngine::start_debug(
+        cfg,
+        services,
+        capacity,
+        Arc::new(tokio::sync::mpsc::channel(1).0),
+    )
+    .unwrap();
     let debug = cell
         .register_debug(capability(ENDPOINT).unwrap(), program(park))
         .expect("register an approved guest");
@@ -327,5 +330,51 @@ fn debug_registration_binds_to_one_admitted_source_and_unpooled_sandbox() {
     assert!(matches!(
         pooled.debug_module(&admission, pooled.load_template(&wasm1).unwrap()),
         Err(DebugFault::Incompatible)
+    ));
+}
+
+#[tokio::test]
+async fn a_debug_generation_denies_ordinary_readiness_activation() {
+    use isoplane_contracts::lifecycle::ApplicationLifecycle;
+    let rig = rig(false);
+    let id = rig
+        .debug
+        .as_ref()
+        .unwrap()
+        .target()
+        .pin(Arc::new(()))
+        .unwrap()
+        .registration();
+    assert!(
+        matches!(
+            rig.cell
+                .check_ready(&id, std::time::Instant::now() + Duration::from_secs(10))
+                .await,
+            Err(LifecycleError::Denied)
+        ),
+        "a private probe cannot open an unaccounted debug store"
+    );
+    assert!(rig.cell.resident_ids().is_empty());
+    assert!(rig
+        .debug
+        .as_ref()
+        .unwrap()
+        .target()
+        .pin(Arc::new(()))
+        .is_some());
+}
+
+#[test]
+fn a_matching_wall_limit_does_not_grant_debug_authority() {
+    let (engine, _) = common::rig_resolving(
+        ExecutionConfig {
+            slice_wall_ms_cap: DEBUG_BUDGET_MS,
+            ..isoplane_harness::fakes::execution_config("ordinary")
+        },
+        "93.184.216.34:80",
+    );
+    assert!(matches!(
+        engine.register_debug(capability(ENDPOINT).unwrap(), program(false)),
+        Err(LifecycleError::Denied)
     ));
 }

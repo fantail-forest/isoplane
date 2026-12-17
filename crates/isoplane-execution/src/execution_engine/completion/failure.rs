@@ -11,7 +11,7 @@ impl InvocationCompletion {
         refused: TransitionError,
     ) {
         self.instances
-            .note_refused_transition(&entry.lease.owner, refused);
+            .note_refused_transition(entry.tenant(), refused);
         self.end_instance(
             slot,
             TerminalReason::InstanceDiscarded,

@@ -150,13 +150,13 @@ fn application_admission_counts_versions_and_releases_discarded_instances() {
         .is_ok());
     let retained_context = first.ctx.clone();
     executor.instances.forget(&first);
-    old.placement.release(first, evict()).expect("evict");
+    old.generation().release(first, evict()).expect("evict");
     let (replacement, _) = executor
         .instances
         .reuse_or_restore(&new, None)
         .expect("discard frees capacity");
     assert_ne!(replacement.id, retained_context.platform.instance);
-    new.placement
+    new.generation()
         .release(replacement.clone(), warm())
         .expect("release warm");
     let (reused, source) = executor
@@ -167,7 +167,7 @@ fn application_admission_counts_versions_and_releases_discarded_instances() {
     assert_eq!(reused.id, replacement.id);
     assert!(executor.instances.reuse_or_restore(&new, None).is_err());
     executor.instances.forget(&second);
-    old.placement.release(second, evict()).expect("evict");
+    old.generation().release(second, evict()).expect("evict");
     assert!(executor.instances.reuse_or_restore(&new, None).is_ok());
     executor.shutdown_blocking();
 }
@@ -200,7 +200,7 @@ fn a_live_version_can_replace_an_idle_sibling_at_the_application_cap() {
         executor.instances.reuse_or_restore(&new, None).is_err(),
         "an acquired slot is not idle"
     );
-    old.placement
+    old.generation()
         .release(first.clone(), warm())
         .expect("release warm");
     let (second, _) = executor
@@ -274,16 +274,16 @@ fn only_the_current_reuse_hold_can_resume_the_predecessor() {
     let entry = engine.lifecycle.current(&revision).unwrap();
     let release = || {
         let (slot, _) = engine.instances.reuse_or_restore(&entry, None).unwrap();
-        entry.placement.release(slot.clone(), warm()).unwrap();
+        entry.generation().release(slot.clone(), warm()).unwrap();
         if slot.state() == LifecycleTier::Discarded {
             engine.instances.forget(&slot);
         }
-        entry.placement.idle()
+        entry.generation().idle()
     };
     let successor = || RegistrationAuthority::issue().unwrap().id();
     assert_eq!(release(), 1);
     let first = registration.hold_reuse(successor()).unwrap();
-    assert_eq!(entry.placement.idle(), 0);
+    assert_eq!(entry.generation().idle(), 0);
     let second = registration.hold_reuse(successor()).unwrap();
     drop(first);
     assert_eq!(release(), 0, "stale hold released a later hold");

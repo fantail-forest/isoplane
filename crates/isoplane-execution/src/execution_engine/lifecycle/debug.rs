@@ -2,7 +2,7 @@
 //! The guard owns both the route and the right to interrupt host waits.
 use super::*;
 use isoplane_contracts::identity::RegistrationTarget;
-use isoplane_sandbox::wasm_sandbox::api::{DebugFault, DebugStop};
+use isoplane_sandbox::wasm_sandbox::api::DebugStop;
 
 #[must_use = "dropping the registration closes the debug session"]
 pub struct DebugRegistration {
@@ -27,7 +27,7 @@ impl Drop for DebugRegistration {
 }
 
 impl DeploymentLifecycle {
-    pub(in crate::execution_engine) fn register_debug(
+    pub(in crate::execution_engine) fn stage_debug(
         self: &Arc<Self>,
         capability: DebugCapability,
         module: DebugModule,
@@ -36,19 +36,14 @@ impl DeploymentLifecycle {
         if self.shutdown.load(Ordering::Acquire) {
             return Err(LifecycleError::Stopped);
         }
-        if !self.serving.dedicated_debug || !self.serving.current.read().is_empty() {
+        if !self.serving.current.read().is_empty() {
             return Err(LifecycleError::Denied);
         }
-        let authorized = module.bind(capability).map_err(|error| match error {
-            DebugFault::Endpoint | DebugFault::Denied => LifecycleError::Denied,
-            DebugFault::Incompatible | DebugFault::MissingInitialize => {
-                LifecycleError::Incompatible
-            }
-        })?;
-        let registration = self.admit_image(Arc::new(authorized.image), RegistrationMode::Debug)?;
+        let (generation, interrupt) = self.serving.instances.stage_debug(capability, module)?;
+        let registration = self.publish_generation(generation, RegistrationMode::Debug)?;
         Ok(DebugRegistration {
             registration,
-            interrupt: authorized.interrupt,
+            interrupt,
         })
     }
 }

@@ -54,7 +54,7 @@ impl InvocationCompletion {
             return false;
         };
         tracing::warn!(
-            tenant = %entry.lease.owner, instance = %slot.id,
+            tenant = %entry.tenant(), instance = %slot.id,
             dispatches = ?expired.iter().map(|(id, _)| *id).chain([*last]).collect::<Vec<_>>(),
             grace_ms = self.grace.as_millis() as u64,
             "dispatch still in progress after the grace for its cancellation: killing its instance"

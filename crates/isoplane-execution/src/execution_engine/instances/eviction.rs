@@ -25,7 +25,7 @@ impl ReclaimCandidate<'_> {
             (resident.slot.clone(), resident.registration.clone())
         };
         let _execution = slot.try_lock_execution()?;
-        let shared = entry.placement.shared.lock();
+        let shared = entry.generation().shared.lock();
         if self.sample.generation != entry.id()
             || self.sample.parks != slot.parks()
             || slot.state() != LifecycleTier::Parked
@@ -39,7 +39,7 @@ impl ReclaimCandidate<'_> {
                 if instances.occupied(id) {
                     return None;
                 }
-                _claim = entry.placement.pool.claim_idle(id)?;
+                _claim = entry.generation().pool.claim_idle(id)?;
                 None
             }
             ReclaimKind::Queued { first_request } => {
@@ -64,9 +64,9 @@ impl ReclaimCandidate<'_> {
         drop(shared);
         slot.discard();
         instances.forget(&slot);
-        let module = entry.lease.image.module();
+        let module = entry.revision();
         tracing::info!(target: isoplane_contracts::observation::TRANSITION_TARGET,
-            event = "instance_transition", tenant = %entry.lease.owner, app = %module.app,
+            event = "instance_transition", tenant = %entry.tenant(), app = %module.app,
             version = %module.version, instance = id.0, previous = "parked", current = "discarded", cause);
         if let Some((places, jobs)) = returning {
             places(jobs);

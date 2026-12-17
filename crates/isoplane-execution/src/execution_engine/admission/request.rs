@@ -350,11 +350,7 @@ impl super::InvocationAdmission {
         entry: &Registration,
         req: isoplane_contracts::guest::HttpRequest,
     ) -> Option<DispatchRecord> {
-        self.http_with_limits(
-            entry.lease.policy.effective_limits(),
-            entry.debug_occupancy_ms,
-            req,
-        )
+        self.http_with_limits(entry.limits(), entry.debug_backstop(), req)
     }
 
     fn http_with_limits(

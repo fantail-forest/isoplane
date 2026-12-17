@@ -8,18 +8,46 @@ use isoplane_contracts::{
 };
 
 pub(in crate::execution_engine) struct GenerationPool {
+    // This pin and its grant never leave the instance manager.
+    pub(super) executable: Arc<ServingImage>,
     pub(super) pool: IdleInstances,
     pub(super) shared: Mutex<Vec<Weak<ResidentInstance>>>,
     reuse: Mutex<Option<RegistrationId>>,
 }
 
 impl GenerationPool {
-    fn new(pool: IdleInstances) -> Self {
+    fn new(pool: IdleInstances, executable: Arc<ServingImage>) -> Self {
         Self {
+            executable,
             pool,
             shared: Mutex::default(),
             reuse: Mutex::new(None),
         }
+    }
+
+    pub(in crate::execution_engine) fn tenant(&self) -> &str {
+        &self.executable.owner
+    }
+
+    pub(in crate::execution_engine) fn template(
+        &self,
+    ) -> &isoplane_contracts::lifecycle::TemplateReference {
+        &self.executable.reference
+    }
+
+    pub(in crate::execution_engine) fn tier(&self) -> isoplane_contracts::identity::CodeTier {
+        self.executable.tier
+    }
+
+    pub(in crate::execution_engine) fn matches_policy(
+        &self,
+        policy: &isoplane_contracts::config::AppManifest,
+    ) -> bool {
+        self.executable.policy == *policy
+    }
+
+    pub(in crate::execution_engine) fn limits(&self) -> isoplane_contracts::config::Limits {
+        self.executable.policy.effective_limits()
     }
 
     pub(in crate::execution_engine) fn close_holds(&self) {
@@ -27,8 +55,8 @@ impl GenerationPool {
     }
 
     #[cfg(test)]
-    pub(in crate::execution_engine) fn fixture(image: &ServingImage) -> Self {
-        Self::new(IdleInstances::new(image.image.clone(), 1))
+    pub(in crate::execution_engine) fn fixture(image: Arc<ServingImage>) -> Self {
+        Self::new(IdleInstances::new(image.image.clone(), 1), image)
     }
 
     #[cfg(test)]
@@ -53,10 +81,10 @@ impl InstanceManager {
         &self,
         revision: &Revision,
         reference: &isoplane_contracts::lifecycle::TemplateReference,
-    ) -> Result<Arc<ServingImage>, LifecycleError> {
+    ) -> Result<GenerationPool, LifecycleError> {
         use crate::execution_engine::state::artifacts::read_error;
         use isoplane_providers::artifact_manager::Executable;
-        let reader = self.images.as_ref().ok_or(LifecycleError::Denied)?;
+        let reader = self.source.reader().ok_or(LifecycleError::Denied)?;
         let image = match reader
             .executable(revision, &reference.runtime)
             .await
@@ -66,27 +94,87 @@ impl InstanceManager {
             Executable::Unprepared => return Err(LifecycleError::Verification),
             Executable::Inputs(inputs) => match inputs.bundle {},
         };
+        let generation = self.stage(image, revision, &reference.runtime, false)?;
+        if generation.template() != reference {
+            return Err(LifecycleError::Stale);
+        }
+        Ok(generation)
+    }
+
+    #[cfg(feature = "local-debug")]
+    pub(in crate::execution_engine) fn stage_debug(
+        &self,
+        capability: DebugCapability,
+        module: DebugModule,
+    ) -> Result<
+        (
+            GenerationPool,
+            isoplane_sandbox::wasm_sandbox::api::DebugStop,
+        ),
+        LifecycleError,
+    > {
+        use isoplane_sandbox::wasm_sandbox::api::DebugFault;
+        if !self.source.debug_only() {
+            return Err(LifecycleError::Denied);
+        }
+        let authorized = module.bind(capability).map_err(|error| match error {
+            DebugFault::Endpoint | DebugFault::Denied => LifecycleError::Denied,
+            DebugFault::Incompatible | DebugFault::MissingInitialize => {
+                LifecycleError::Incompatible
+            }
+        })?;
+        let image = Arc::new(authorized.image);
+        let generation = self.stage(
+            image.clone(),
+            image.image.module(),
+            &image.reference.runtime,
+            true,
+        )?;
+        Ok((generation, authorized.interrupt))
+    }
+
+    #[cfg(any(test, feature = "test-util"))]
+    pub(in crate::execution_engine) fn stage_fixture(
+        &self,
+        image: Arc<ServingImage>,
+    ) -> Result<GenerationPool, LifecycleError> {
+        if self.source.debug_only() {
+            return Err(LifecycleError::Denied);
+        }
+        self.stage(
+            image.clone(),
+            image.image.module(),
+            &image.reference.runtime,
+            false,
+        )
+    }
+
+    /// No admission, scheduling or completion code receives executable
+    /// bytes or settings. Confine the verified lease to this generation.
+    fn stage(
+        &self,
+        image: Arc<ServingImage>,
+        revision: &Revision,
+        runtime: &isoplane_contracts::identity::RuntimeVersion,
+        debug: bool,
+    ) -> Result<GenerationPool, LifecycleError> {
         image
-            .verify(revision, &reference.runtime)
-            .map_err(read_error)?;
+            .verify(revision, runtime)
+            .map_err(crate::execution_engine::state::artifacts::read_error)?;
         if image.image.module() != revision {
             return Err(LifecycleError::Verification);
         }
-        if &image.reference != reference {
-            return Err(LifecycleError::Stale);
+        #[cfg(feature = "local-debug")]
+        if image.image.requires_debug_session() != debug {
+            return Err(LifecycleError::Denied);
         }
-        Ok(image)
-    }
-
-    pub(in crate::execution_engine) fn open_generation(
-        &self,
-        image: &ServingImage,
-        debug: bool,
-    ) -> GenerationPool {
-        GenerationPool::new(IdleInstances::with_cache(
-            image.image.clone(),
-            if debug { 0 } else { self.max_idle },
-            self.activation_cache.clone(),
+        Ok(GenerationPool::new(
+            IdleInstances::with_cache(
+                image.image.clone(),
+                if debug { 0 } else { self.max_idle },
+                self.activation_cache.clone(),
+            ),
+            image,
         ))
     }
 
@@ -98,9 +186,9 @@ impl InstanceManager {
     ) -> Result<(), LifecycleError> {
         if !self.capacity.starts_paused() {
             entry
-                .placement
+                .generation()
                 .pool
-                .map_activation(entry.lease.policy.memory_limit())
+                .map_activation(entry.generation().executable.policy.memory_limit())
                 .map_err(|_| LifecycleError::Verification)?;
         }
         Ok(())
@@ -116,7 +204,7 @@ impl InstanceManager {
         if self.tasks.stopped() {
             return Err(LifecycleError::Stopped);
         }
-        let mut hold = entry.placement.reuse.lock();
+        let mut hold = entry.generation().reuse.lock();
         if entry.is_closed() || entry.id() == successor || *hold == Some(successor) {
             return Err(LifecycleError::Stale);
         }
@@ -124,13 +212,13 @@ impl InstanceManager {
         self.retire(&entry);
         drop(hold);
         Ok(ReuseHold::new(move |decision| {
-            let mut current = entry.placement.reuse.lock();
+            let mut current = entry.generation().reuse.lock();
             if *current != Some(successor) || entry.is_closed() {
                 return;
             }
             if decision == SelectionDecision::Rejected {
                 *current = None;
-                entry.placement.pool.resume();
+                entry.generation().pool.resume();
             } else {
                 entry.close_issuance();
                 drop(current);
@@ -175,8 +263,8 @@ impl InstanceManager {
     /// Returns an instance to its pool warm. An instance the pool could not
     /// park was discarded there, so the executor lets go of it as well.
     fn release_to_pool(&self, entry: &Registration, slot: &Arc<ResidentInstance>) {
-        if let Err(refused) = entry.placement.pool.release(slot.clone(), warm()) {
-            self.note_refused_transition(&entry.lease.owner, refused);
+        if let Err(refused) = entry.generation().pool.release(slot.clone(), warm()) {
+            self.note_refused_transition(entry.tenant(), refused);
         }
         if slot.state() == LifecycleTier::Discarded {
             self.runtime.futures.release_instance(slot.id);
@@ -198,6 +286,9 @@ impl InstanceManager {
             if entry.is_closed() {
                 return Err(LifecycleError::Stale);
             }
+            if self.source.debug_only() {
+                return Err(LifecycleError::Denied);
+            }
             if Instant::now() >= deadline {
                 return Err(LifecycleError::Unavailable);
             }
@@ -208,7 +299,7 @@ impl InstanceManager {
         validate()?;
         let expires = Some(deadline.into());
         let request = CapacityRequest::WorkerTurn {
-            revision: entry.lease.image.module().clone(),
+            revision: entry.revision().clone(),
             work: WorkClass::Readiness(entry.id()),
         };
         let worker = self
@@ -242,7 +333,7 @@ struct PlacementGuard<'a> {
 impl PlacementGuard<'_> {
     fn take_idle(&self, id: InstanceId, permit: &SlicePermit<'_>) -> bool {
         self.entry
-            .placement
+            .generation()
             .pool
             .take_idle(id, |slot| permit.permits(slot.id))
             .is_some()
@@ -256,7 +347,7 @@ impl InstanceManager {
     fn placement<'a>(&self, entry: &'a Registration) -> PlacementGuard<'a> {
         PlacementGuard {
             entry,
-            shared: entry.placement.shared.lock(),
+            shared: entry.generation().shared.lock(),
         }
     }
 }

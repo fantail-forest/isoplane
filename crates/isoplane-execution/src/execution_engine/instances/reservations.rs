@@ -46,7 +46,7 @@ impl InstanceManager {
         if self.capacity.starts_paused() {
             return Err(MemoryCapacityUnavailable.into());
         }
-        let revision = entry.lease.image.module();
+        let revision = entry.revision();
         let reserve = || {
             reserve_now(
                 self.capacity.as_ref(),
@@ -68,8 +68,9 @@ impl InstanceManager {
             Err(CapacityError::Exhausted) => return Err(InstanceLimitReached.into()),
             grant => grant?,
         };
-        let bytes =
-            isoplane_contracts::config::memory_ceiling_bytes(entry.lease.policy.memory_max_bytes());
+        let bytes = isoplane_contracts::config::memory_ceiling_bytes(
+            entry.generation().executable.policy.memory_max_bytes(),
+        );
         let memory = match reserve_now(
             self.capacity.as_ref(),
             CapacityRequest::Memory {
@@ -96,7 +97,7 @@ impl InstanceManager {
         if self.discard_idle_sibling(entry) {
             return true;
         }
-        let app = &entry.lease.image.module().app;
+        let app = &entry.revision().app;
         let count = self
             .residents
             .entries
@@ -113,7 +114,7 @@ impl InstanceManager {
         placement: &PlacementRequest,
     ) -> Result<CapacityLease, PlacementError> {
         let request = CapacityRequest::RequestSlot {
-            revision: placement.entry.lease.image.module().clone(),
+            revision: placement.entry.revision().clone(),
             instance: slot.id,
             invocation: placement.invocation,
         };

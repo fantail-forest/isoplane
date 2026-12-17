@@ -173,9 +173,9 @@ impl InstanceManager {
         if !slot.idle.current(generation) || !slot.idle.expired(slot.ctx.background.now()) {
             return;
         }
-        let shared = entry.placement.shared.lock();
+        let shared = entry.generation().shared.lock();
         let Some(idle) = entry
-            .placement
+            .generation()
             .pool
             .take_idle(slot.id, |slot| slot.state() == LifecycleTier::Parked)
         else {
@@ -191,9 +191,9 @@ impl InstanceManager {
         entry: &Arc<Registration>,
         slot: Arc<ResidentInstance>,
     ) {
-        let module = entry.lease.image.module();
+        let module = entry.revision();
         tracing::info!(target: isoplane_contracts::observation::TRANSITION_TARGET,
-            event = "instance_transition", tenant = %entry.lease.owner,
+            event = "instance_transition", tenant = %entry.tenant(),
             app = %module.app, version = %module.version,
             instance = slot.id.0, previous = slot.state().as_str(), current = "discarded",
             cause = "no_request_for_background");
