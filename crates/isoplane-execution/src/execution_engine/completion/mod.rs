@@ -6,7 +6,7 @@ mod grace;
 mod release;
 pub(super) mod reply;
 
-use super::route_breaker::{Feedback, RouteTicket};
+use super::route_breaker::{RouteOutcome, RouteTicket};
 use super::*;
 use isoplane_contracts::dispatch::{Cancellation, MatchDeadline, Refusal};
 use isoplane_contracts::identity::InvocationId;
@@ -79,7 +79,17 @@ impl InvocationCompletion {
 
 pub(super) enum AdmissionRejection {
     QueueUnavailable,
-    Breaker(crate::execution_engine::route_breaker::BreakerRejection),
+    Breaker(Refusal),
+}
+impl AdmissionRejection {
+    pub(super) fn code(&self) -> &'static str {
+        match self {
+            Self::QueueUnavailable => "queue_unavailable",
+            Self::Breaker(Refusal::BreakerOpen) => "breaker_open",
+            Self::Breaker(Refusal::BreakerCapacity) => "breaker_capacity",
+            Self::Breaker(_) => "breaker_unavailable",
+        }
+    }
 }
 
 use super::accounting::{CompletionClock, ExecutionAccounting, ExecutionRecord, Usage};
@@ -111,7 +121,7 @@ struct State {
     responded: bool,
     dispatch_permit: Option<Box<dyn Send + Sync>>,
     route: Option<RouteTicket>,
-    feedback: Feedback,
+    feedback: RouteOutcome,
 }
 
 /// A single accepted invocation and its attribution record. The reactor
@@ -148,7 +158,7 @@ impl InvocationOwner {
                 after_kill: None,
                 dispatch_permit: None,
                 route: None,
-                feedback: Feedback::Neutral,
+                feedback: RouteOutcome::Neutral,
             }),
         }))
     }
@@ -220,16 +230,7 @@ impl InvocationOwner {
         state.route.take();
         state.ownership.take();
         drop(state);
-        let reason = match reason {
-            AdmissionRejection::QueueUnavailable => "queue_unavailable",
-            AdmissionRejection::Breaker(
-                crate::execution_engine::route_breaker::BreakerRejection::Open,
-            ) => "breaker_open",
-            AdmissionRejection::Breaker(
-                crate::execution_engine::route_breaker::BreakerRejection::Capacity,
-            ) => "breaker_capacity",
-        };
-        self.accounting.refused(reason);
+        self.accounting.refused(reason.code());
     }
 
     pub(super) fn in_scope<T>(&self, f: impl FnOnce() -> T) -> T {
@@ -264,9 +265,9 @@ impl InvocationOwner {
     pub(super) fn add_slice(&self, outcome: &SliceReport) {
         let mut state = self.state.lock();
         state.feedback = match outcome.completion {
-            Completion::BudgetKill => Feedback::Killed,
-            Completion::Done => Feedback::Completed,
-            _ => Feedback::Neutral,
+            Completion::BudgetKill => RouteOutcome::Killed,
+            Completion::Done => RouteOutcome::Completed,
+            _ => RouteOutcome::Neutral,
         };
         self.accounting.charge(&mut state.record, outcome);
         if outcome.trap.as_ref().is_some_and(|trap| {
@@ -333,7 +334,7 @@ impl InvocationOwner {
         state.responded = true;
         if !state.record.closing()
             && state.route.is_some()
-            && (state.feedback == Feedback::Killed
+            && (state.feedback == RouteOutcome::Killed
                 || matches!(
                     state.outcome,
                     Some((TerminalReason::CancellationGraceExpired, _))
@@ -350,7 +351,7 @@ impl InvocationOwner {
     }
 
     pub(super) fn disposed(&self) {
-        self.state.lock().feedback = Feedback::Completed;
+        self.state.lock().feedback = RouteOutcome::Completed;
     }
 
     pub(super) fn host_trap(&self, code: TrapCode) {
@@ -433,9 +434,9 @@ impl InvocationOwner {
         };
         let route = state.route.take();
         let feedback = match (reason, state.feedback) {
-            (TerminalReason::CancellationGraceExpired, _) => Feedback::Killed,
-            (TerminalReason::Success, Feedback::Completed) => Feedback::Completed,
-            (_, Feedback::Completed) => Feedback::Neutral,
+            (TerminalReason::CancellationGraceExpired, _) => RouteOutcome::Killed,
+            (TerminalReason::Success, RouteOutcome::Completed) => RouteOutcome::Completed,
+            (_, RouteOutcome::Completed) => RouteOutcome::Neutral,
             (_, feedback) => feedback,
         };
         let after_kill = state.after_kill.take();
@@ -446,7 +447,7 @@ impl InvocationOwner {
         drop(state);
 
         if let Some(ticket) = route {
-            ticket.settle(feedback, crate::execution_engine::now_ms());
+            ticket.record(feedback);
         }
         if let Some(reply) = after_kill {
             answer(&reply.sender, reply.response);

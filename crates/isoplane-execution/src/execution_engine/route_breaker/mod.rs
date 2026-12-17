@@ -7,14 +7,19 @@ use std::sync::{Arc, Weak};
 
 use parking_lot::Mutex;
 
-use isoplane_contracts::identity::Revision;
+use isoplane_contracts::{dispatch::Refusal, identity::Revision};
 
-/// The key a breaker cools per. Version is part of `Revision`, so a deploy
-/// produces a key that has never tripped.
+/// All hosts of a revision share protection for the exact raw path.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct BreakerKey {
-    pub module: Revision,
-    pub route: String,
+pub(super) struct RouteKeyId {
+    revision: Revision,
+    raw_path: String,
+}
+
+impl RouteKeyId {
+    pub(super) fn new(revision: Revision, raw_path: String) -> Self {
+        Self { revision, raw_path }
+    }
 }
 
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
@@ -41,12 +46,9 @@ impl Default for RouteBreakerConfig {
     }
 }
 
-/// Ordinary requests share a generation until protection opens. Visits
-/// admitted before the first kill are untracked, so arbitrary successful
-/// requests never allocate entries.
+/// A retained failure window only exists after the first kill.
 struct Entry {
     generation: Arc<()>,
-    accepts_untracked: bool,
     kills: u32,
     first_kill_ms: u64,
     open_until_ms: Option<u64>,
@@ -54,10 +56,9 @@ struct Entry {
 }
 
 impl Entry {
-    fn first_window() -> Self {
+    fn first_window(generation: Arc<()>) -> Self {
         Self {
-            generation: Arc::new(()),
-            accepts_untracked: true,
+            generation,
             kills: 0,
             first_kill_ms: 0,
             open_until_ms: None,
@@ -65,11 +66,11 @@ impl Entry {
         }
     }
 
-    fn admit(&mut self, now_ms: u64) -> Result<Visit, BreakerRejection> {
+    fn admit(&mut self, now_ms: u64) -> Result<Visit, Refusal> {
         match self.open_until_ms {
             None => Ok(Visit::Ordinary(Arc::downgrade(&self.generation))),
             Some(until) if now_ms < until || self.probe.strong_count() != 0 => {
-                Err(BreakerRejection::Open)
+                Err(Refusal::BreakerOpen)
             }
             Some(_) => {
                 let probe = Arc::new(());
@@ -81,22 +82,21 @@ impl Entry {
 
     fn owns(&self, visit: &Visit) -> bool {
         match visit {
-            Visit::Untracked => self.accepts_untracked,
             Visit::Ordinary(generation) => generation.ptr_eq(&Arc::downgrade(&self.generation)),
             Visit::Probe(probe) => self.probe.ptr_eq(&Arc::downgrade(probe)),
         }
     }
 
-    fn apply(&mut self, feedback: Feedback, now_ms: u64, cfg: &RouteBreakerConfig) {
+    fn apply(&mut self, feedback: RouteOutcome, now_ms: u64, cfg: &RouteBreakerConfig) {
         match feedback {
-            Feedback::Neutral => (),
-            Feedback::Completed => {
+            RouteOutcome::Neutral => (),
+            RouteOutcome::Completed => {
                 self.kills = 0;
                 if self.open_until_ms.take().is_some() {
                     self.probe = Weak::new();
                 }
             }
-            Feedback::Killed => {
+            RouteOutcome::Killed => {
                 if self.kills == 0 || now_ms.saturating_sub(self.first_kill_ms) > cfg.window_ms {
                     self.kills = 1;
                     self.first_kill_ms = now_ms;
@@ -106,7 +106,6 @@ impl Entry {
                 if self.open_until_ms.is_some() || self.kills >= cfg.kill_threshold {
                     self.open_until_ms = Some(now_ms.saturating_add(cfg.cooldown_ms));
                     self.generation = Arc::new(());
-                    self.accepts_untracked = false;
                     self.probe = Weak::new();
                 }
             }
@@ -115,112 +114,160 @@ impl Entry {
 }
 
 enum Visit {
-    Untracked,
     Ordinary(Weak<()>),
     Probe(Arc<()>),
 }
 
 /// Settlement decides this independently of delivery and HTTP status.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum Feedback {
+pub(super) enum RouteOutcome {
     #[default]
     Neutral,
     Completed,
     Killed,
 }
 
+/// The ticket carries its issuing breaker. Neither the path nor the
+/// generation can be supplied again by the consumer.
 pub(super) struct RouteTicket {
-    key: BreakerKey,
-    visit: Visit,
-    breaker: RouteBreaker,
+    breaker: Arc<RouteBreaker>,
+    key: Arc<RouteKeyId>,
+    visit: Option<Visit>,
 }
 
 impl RouteTicket {
-    pub(super) fn settle(self, feedback: Feedback, now_ms: u64) {
-        if feedback == Feedback::Neutral {
-            return;
-        }
-        let mut entries = self.breaker.entries.lock();
-        if let Some(entry) = entries.get_mut(&self.key) {
-            if entry.owns(&self.visit) {
-                entry.apply(feedback, now_ms, &self.breaker.cfg);
-            }
-            return;
-        }
-        if feedback != Feedback::Killed || !matches!(self.visit, Visit::Untracked) {
-            return;
-        }
+    pub(super) fn record(self, result: RouteOutcome) {
+        self.record_at(result, super::now_ms());
+    }
 
-        // Another path may have claimed the final place after admission.
-        // Never evict live protection or change the invocation's outcome.
-        if !self.breaker.make_room(&mut entries, now_ms) {
-            drop(entries);
-            tracing::warn!(app = %self.key.module.app, version = %self.key.module.version,
-                max_entries = self.breaker.cfg.max_entries.get(), "route protection full, untracked kill ignored");
-            return;
+    pub(super) fn record_at(mut self, result: RouteOutcome, now_ms: u64) {
+        if let Some(visit) = self.visit.take() {
+            self.breaker.record(&self.key, visit, result, now_ms);
         }
-        let mut entry = Entry::first_window();
-        entry.apply(feedback, now_ms, &self.breaker.cfg);
-        entries.insert(self.key, entry);
     }
 }
 
-/// Why a new invocation cannot try this route.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum BreakerRejection {
-    /// The path is cooling down or has an outstanding probe.
-    Open,
-    /// Recent kills occupy all retained path entries.
-    Capacity,
+impl Drop for RouteTicket {
+    fn drop(&mut self) {
+        if let Some(visit) = self.visit.take() {
+            self.breaker
+                .record(&self.key, visit, RouteOutcome::Neutral, 0);
+        }
+    }
 }
 
-/// The table contains only routes with recent kill history or an active probe.
-#[derive(Clone)]
+#[derive(Default)]
+struct Routes {
+    protected: HashMap<Arc<RouteKeyId>, Entry>,
+    // A group lasts only as long as its outstanding tickets, or until
+    // the first kill moves its generation into the bounded history.
+    // It reserves no history capacity.
+    pending: HashMap<Arc<RouteKeyId>, Arc<()>>,
+}
+
+impl Routes {
+    fn make_room(&mut self, cfg: &RouteBreakerConfig, now_ms: u64) -> bool {
+        let limit = cfg.max_entries.get();
+        if self.protected.len() < limit {
+            return true;
+        }
+        self.protected.retain(|_, entry| {
+            entry.probe.strong_count() != 0
+                || entry.open_until_ms.is_some_and(|until| until > now_ms)
+                || (entry.kills > 0 && now_ms.saturating_sub(entry.first_kill_ms) <= cfg.window_ms)
+        });
+        self.protected.len() < limit
+    }
+}
+
 pub(super) struct RouteBreaker {
     cfg: RouteBreakerConfig,
-    entries: Arc<Mutex<HashMap<BreakerKey, Entry>>>,
+    routes: Mutex<Routes>,
 }
 
 impl RouteBreaker {
-    pub(super) fn new(cfg: RouteBreakerConfig) -> Self {
-        Self {
+    pub(super) fn new(cfg: RouteBreakerConfig) -> Arc<Self> {
+        Arc::new(Self {
             cfg,
-            entries: Arc::default(),
-        }
-    }
-
-    pub(super) fn check(
-        &self,
-        key: &BreakerKey,
-        now_ms: u64,
-    ) -> Result<RouteTicket, BreakerRejection> {
-        let mut entries = self.entries.lock();
-        let visit = if let Some(entry) = entries.get_mut(key) {
-            entry.admit(now_ms)?
-        } else if self.make_room(&mut entries, now_ms) {
-            Visit::Untracked
-        } else {
-            return Err(BreakerRejection::Capacity);
-        };
-        Ok(RouteTicket {
-            key: key.clone(),
-            visit,
-            breaker: self.clone(),
+            routes: Mutex::default(),
         })
     }
 
-    fn make_room(&self, entries: &mut HashMap<BreakerKey, Entry>, now_ms: u64) -> bool {
-        let limit = self.cfg.max_entries.get();
-        if entries.len() < limit {
-            return true;
+    pub(super) fn check(self: &Arc<Self>, key: RouteKeyId) -> Result<RouteTicket, Refusal> {
+        self.issue(key, super::now_ms())
+    }
+
+    #[cfg(test)]
+    pub(super) fn check_at(
+        self: &Arc<Self>,
+        key: &RouteKeyId,
+        now_ms: u64,
+    ) -> Result<RouteTicket, Refusal> {
+        self.issue(key.clone(), now_ms)
+    }
+
+    fn issue(self: &Arc<Self>, key: RouteKeyId, now_ms: u64) -> Result<RouteTicket, Refusal> {
+        let mut routes = self.routes.lock();
+        let key = Arc::new(key);
+        let visit = if let Some(entry) = routes.protected.get_mut(&key) {
+            entry.admit(now_ms)?
+        } else if routes.make_room(&self.cfg, now_ms) {
+            let generation = routes.pending.entry(key.clone()).or_default();
+            Visit::Ordinary(Arc::downgrade(generation))
+        } else {
+            return Err(Refusal::BreakerCapacity);
+        };
+        Ok(RouteTicket {
+            breaker: self.clone(),
+            key,
+            visit: Some(visit),
+        })
+    }
+
+    fn record(&self, key: &Arc<RouteKeyId>, visit: Visit, result: RouteOutcome, now_ms: u64) {
+        let mut routes = self.routes.lock();
+        if let Some(entry) = routes.protected.get_mut(key) {
+            if entry.owns(&visit) {
+                entry.apply(result, now_ms, &self.cfg);
+            }
+            return;
         }
-        entries.retain(|_, entry| {
-            entry.probe.strong_count() != 0
-                || entry.open_until_ms.is_some_and(|until| until > now_ms)
-                || (entry.kills > 0
-                    && now_ms.saturating_sub(entry.first_kill_ms) <= self.cfg.window_ms)
-        });
-        entries.len() < limit
+        let Visit::Ordinary(generation) = visit else {
+            return;
+        };
+        if !routes
+            .pending
+            .get(key)
+            .is_some_and(|current| std::ptr::eq(generation.as_ptr(), Arc::as_ptr(current)))
+        {
+            return;
+        }
+        // All issues and returns of pending tickets pass this lock.
+        // A retired generation can never be mistaken for a fresh one.
+        drop(generation);
+        let killed = result == RouteOutcome::Killed;
+        if killed && routes.make_room(&self.cfg, now_ms) {
+            let generation = routes
+                .pending
+                .remove(key)
+                .expect("checked pending generation");
+            let mut entry = Entry::first_window(generation);
+            entry.apply(result, now_ms, &self.cfg);
+            routes.protected.insert(key.clone(), entry);
+            return;
+        }
+        if routes
+            .pending
+            .get(key)
+            .is_some_and(|generation| Arc::weak_count(generation) == 0)
+        {
+            routes.pending.remove(key);
+        }
+        if killed {
+            drop(routes);
+            tracing::warn!(app = %key.revision.app, version = %key.revision.version,
+                max_entries = self.cfg.max_entries.get(), "route protection full, untracked kill ignored");
+        }
     }
 }
 

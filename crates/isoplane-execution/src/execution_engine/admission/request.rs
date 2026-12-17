@@ -1,5 +1,6 @@
 use crate::execution_engine::*;
 
+#[cfg(any(test, feature = "test-util"))]
 #[derive(Debug, Clone)]
 pub enum RequestRoute {
     /// Any instance of the module.
@@ -64,14 +65,8 @@ impl InvocationReply {
     }
     pub(in crate::execution_engine) fn breaker_rejected(
         dispatch_id: u64,
-        reason: crate::execution_engine::route_breaker::BreakerRejection,
+        reason: &'static str,
     ) -> Self {
-        let reason = match reason {
-            crate::execution_engine::route_breaker::BreakerRejection::Open => "breaker_open",
-            crate::execution_engine::route_breaker::BreakerRejection::Capacity => {
-                "breaker_capacity"
-            }
-        };
         Self {
             dispatch_id,
             status: 503,
@@ -127,8 +122,7 @@ pub(in crate::execution_engine) fn answer(tx: &Responder, result: InvocationRepl
     }
 }
 
-pub(in crate::execution_engine) fn dispatch_job(
-    target: RequestRoute,
+pub(super) fn dispatch_job(
     rec: DispatchRecord,
     resources: Option<HttpExchange>,
     responder: Responder,
@@ -141,10 +135,8 @@ pub(in crate::execution_engine) fn dispatch_job(
         }
         None => (None, None),
     };
-    let RequestRoute::Handler { route } = target;
     Box::new(UnstartedInvocation {
         provisional: None,
-        route,
         rec,
         responder,
         stream,
@@ -239,9 +231,10 @@ impl ExecutionEngine {
         responder: Responder,
     ) -> anyhow::Result<()> {
         let owner = self.completion_owner(module, &rec)?;
-        let job = dispatch_job(target, rec, resources, responder, owner);
+        let RequestRoute::Handler { route } = target;
+        let job = dispatch_job(rec, resources, responder, owner);
         // The synchronous test submission observes refusal on its responder.
-        if let Err(reason) = self.admission.enqueue(job) {
+        if let Err(reason) = self.admission.enqueue(route, job) {
             tracing::debug!(?reason, "submission refused");
         }
         Ok(())

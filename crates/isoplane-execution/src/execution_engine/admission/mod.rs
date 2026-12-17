@@ -14,7 +14,7 @@ use tracing::{instrument::WithSubscriber, Instrument};
 pub(super) struct InvocationAdmission {
     lifecycle: Arc<DeploymentLifecycle>,
     scheduler: Arc<SliceScheduler>,
-    breaker: RouteBreaker,
+    breaker: Arc<RouteBreaker>,
     metrics: Arc<ExecutionMetrics>,
     tasks: state::tasks::TaskScope,
     clock: Arc<RwLock<accounting::CompletionClock>>,
@@ -46,7 +46,7 @@ impl InvocationAdmission {
     }
 
     #[cfg(test)]
-    pub(super) fn breaker(&self) -> &RouteBreaker {
+    pub(super) fn breaker(&self) -> &Arc<RouteBreaker> {
         &self.breaker
     }
 
@@ -120,7 +120,6 @@ impl InvocationAdmission {
         );
         let (answer, receiver) = oneshot::channel();
         let job = dispatch_job(
-            RequestRoute::Handler { route },
             record,
             Some(HttpExchange {
                 dispatch_permit: work.permit,
@@ -130,7 +129,7 @@ impl InvocationAdmission {
             Responder::Async(Arc::new(Mutex::new(Some(answer)))),
             completion,
         );
-        self.enqueue(job)?;
+        self.enqueue(route, job)?;
         let output = transport.clone();
         let guard = cancel.clone().drop_guard();
         self.tasks.reactor().spawn(
@@ -157,31 +156,22 @@ impl InvocationAdmission {
         ))
     }
 
-    pub(super) fn enqueue(&self, job: Box<UnstartedInvocation>) -> Result<(), Refusal> {
-        let key = BreakerKey {
-            module: job.revision().clone(),
-            route: job.route.clone(),
-        };
-        match self.breaker.check(&key, crate::execution_engine::now_ms()) {
+    fn enqueue(&self, raw_path: String, job: Box<UnstartedInvocation>) -> Result<(), Refusal> {
+        let key = RouteKeyId::new(job.revision().clone(), raw_path);
+        match self.breaker.check(key) {
             Ok(ticket) => job.completion.protect(ticket),
             Err(reason) => {
-                job.completion
-                    .reject(super::completion::AdmissionRejection::Breaker(reason));
+                let rejection = super::completion::AdmissionRejection::Breaker(reason);
+                let code = rejection.code();
+                job.completion.reject(rejection);
                 self.metrics
                     .breaker_rejections
                     .fetch_add(1, Ordering::Relaxed);
                 answer(
                     &job.responder,
-                    InvocationReply::breaker_rejected(job.rec.dispatch_id, reason),
+                    InvocationReply::breaker_rejected(job.rec.dispatch_id, code),
                 );
-                return Err(match reason {
-                    crate::execution_engine::route_breaker::BreakerRejection::Open => {
-                        Refusal::BreakerOpen
-                    }
-                    crate::execution_engine::route_breaker::BreakerRejection::Capacity => {
-                        Refusal::BreakerCapacity
-                    }
-                });
+                return Err(reason);
             }
         }
         self.scheduler.enqueue(job)

@@ -36,7 +36,6 @@ fn dispatch(
         stream: None,
         upload: None,
 
-        route: "/".into(),
         completion: executor
             .completion_owner(module, &rec)
             .expect("registered completion owner"),

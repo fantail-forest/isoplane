@@ -9,17 +9,14 @@ use isoplane_test_support::WAT_DISPATCH_ID;
 fn terminal_dispatches_release_the_breaker_probe_before_their_last_reference() {
     let executor = executor(crate::fakes::execution_config("probe-completion"));
     let module = app(&executor, "probe-completion", FakeBehaviour::done());
-    let key = crate::execution_engine::route_breaker::BreakerKey {
-        module: module.clone(),
-        route: "/".into(),
-    };
+    let key = crate::execution_engine::route_breaker::RouteKeyId::new(module.clone(), "/".into());
     for now in 0..3 {
         executor
             .admission
             .breaker()
-            .check(&key, now)
+            .check_at(&key, now)
             .unwrap()
-            .settle(Feedback::Killed, now);
+            .record_at(RouteOutcome::Killed, now);
     }
     for reason in [
         TerminalReason::RequestFailed,
@@ -34,24 +31,24 @@ fn terminal_dispatches_release_the_breaker_probe_before_their_last_reference() {
             executor
                 .admission
                 .breaker()
-                .check(&key, 6_000)
+                .check_at(&key, 6_000)
                 .expect("probe"),
         );
-        assert!(executor.admission.breaker().check(&key, 6_000).is_err());
+        assert!(executor.admission.breaker().check_at(&key, 6_000).is_err());
         owner.select(reason, 500);
         owner.finish();
-        assert!(executor.admission.breaker().check(&key, 6_000).is_ok());
+        assert!(executor.admission.breaker().check_at(&key, 6_000).is_ok());
     }
     let owner = executor.completion_owner(&module, &http(2)).expect("owner");
     owner.protect(
         executor
             .admission
             .breaker()
-            .check(&key, 6_000)
+            .check_at(&key, 6_000)
             .expect("probe"),
     );
     owner.reject(AdmissionRejection::QueueUnavailable);
-    assert!(executor.admission.breaker().check(&key, 6_000).is_ok());
+    assert!(executor.admission.breaker().check_at(&key, 6_000).is_ok());
     executor.shutdown_blocking();
 }
 
@@ -1263,30 +1260,27 @@ fn completion_retains_the_probe_through_the_final_reactor_poll() {
     use super::super::accounting::reactor::Observer;
     let executor = executor(crate::fakes::execution_config("probe-accounting"));
     let module = app(&executor, "probe-accounting", FakeBehaviour::done());
-    let key = BreakerKey {
-        module: module.clone(),
-        route: "/".into(),
-    };
+    let key = RouteKeyId::new(module.clone(), "/".into());
     for now in 0..3 {
         executor
             .admission
             .breaker()
-            .check(&key, now)
+            .check_at(&key, now)
             .unwrap()
-            .settle(Feedback::Killed, now);
+            .record_at(RouteOutcome::Killed, now);
     }
     let owner = executor.completion_owner(&module, &http(1)).unwrap();
-    owner.protect(executor.admission.breaker().check(&key, 6000).unwrap());
+    owner.protect(executor.admission.breaker().check_at(&key, 6000).unwrap());
     owner.started();
     owner.select(TerminalReason::GuestTrap, 500);
     owner.finish();
     assert!(
-        executor.admission.breaker().check(&key, 6001).is_err(),
+        executor.admission.breaker().check_at(&key, 6001).is_err(),
         "pending accounting keeps a probe exclusive"
     );
     owner.finished();
     assert!(
-        executor.admission.breaker().check(&key, 6002).is_ok(),
+        executor.admission.breaker().check_at(&key, 6002).is_ok(),
         "neutral outcome permits another probe"
     );
     executor.shutdown_blocking();
@@ -1303,12 +1297,15 @@ fn a_grace_kill_reply_cannot_race_a_retry_ahead_of_the_cooldown() {
         ..crate::fakes::execution_config("grace-feedback")
     });
     let module = app(&executor, "grace-feedback", FakeBehaviour::done());
-    let key = BreakerKey {
-        module: module.clone(),
-        route: "/".into(),
-    };
+    let key = RouteKeyId::new(module.clone(), "/".into());
     let owner = executor.completion_owner(&module, &http(9)).unwrap();
-    owner.protect(executor.admission.breaker().check(&key, now_ms()).unwrap());
+    owner.protect(
+        executor
+            .admission
+            .breaker()
+            .check_at(&key, now_ms())
+            .unwrap(),
+    );
     owner.started();
     owner.select(TerminalReason::CancellationGraceExpired, 503);
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
@@ -1324,8 +1321,8 @@ fn a_grace_kill_reply_cannot_race_a_retry_ahead_of_the_cooldown() {
     owner.finished();
     assert_eq!(rx.try_recv().unwrap().status, 503);
     assert_eq!(
-        executor.admission.breaker().check(&key, now_ms()).err(),
-        Some(super::super::route_breaker::BreakerRejection::Open)
+        executor.admission.breaker().check_at(&key, now_ms()).err(),
+        Some(Refusal::BreakerOpen)
     );
     executor.shutdown_blocking();
 }

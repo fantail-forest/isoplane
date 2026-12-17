@@ -28,7 +28,7 @@ use instances::resident::{LifecycleTier, ResidentInstance, TransitionError};
 use isoplane_sandbox::wasm_sandbox::image::InstanceSource;
 use operations::PendingOperations;
 pub use route_breaker::RouteBreakerConfig;
-use route_breaker::{BreakerKey, RouteBreaker};
+use route_breaker::{RouteBreaker, RouteKeyId};
 use state::index::ShardedMap;
 pub use state::scope::ExecutionServices;
 use state::scope::{InstanceExecution, OperationRuntime, ReadySignal};
@@ -58,7 +58,9 @@ pub use lifecycle::DebugRegistration;
 pub use reclamation::ReclaimProgress;
 pub use scheduling::parallelism::ThreadAllocation;
 
-use admission::request::{answer, InvocationReply, RequestRoute};
+#[cfg(test)]
+use admission::request::RequestRoute;
+use admission::request::{answer, InvocationReply};
 use completion::{BoundaryAction, InvocationCompletion, InvocationOwner, TerminalReason};
 use instances::{InstanceManager, Removal};
 use isoplane_contracts::identity::{InstanceId, Revision};

@@ -714,7 +714,6 @@ mod queue_tests {
             stream: None,
             upload: None,
 
-            route: "/".into(),
             rec,
             responder: responder.into(),
             completion,

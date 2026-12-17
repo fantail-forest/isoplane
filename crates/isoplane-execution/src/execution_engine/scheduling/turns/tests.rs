@@ -17,7 +17,6 @@ fn job(
     let (sender, response) = std::sync::mpsc::sync_channel(1);
     let job = UnstartedInvocation {
         provisional: None,
-        route: "/".into(),
         rec,
         responder: sender.into(),
         stream,
@@ -580,7 +579,6 @@ fn queued_instances_are_joined_only_when_activation_cannot_serve() {
             (
                 UnstartedInvocation {
                     provisional: None,
-                    route: "/".into(),
                     rec,
                     responder: sender.into(),
                     stream: None,
@@ -685,7 +683,6 @@ fn a_queued_join_rechecks_memory_before_starting() {
         let (sender, _) = std::sync::mpsc::sync_channel(1);
         UnstartedInvocation {
             provisional: None,
-            route: "/".into(),
             rec,
             responder: sender.into(),
             stream: None,
@@ -877,7 +874,6 @@ fn a_wake_visit_runs_one_slice_and_requeues_remaining_completions() {
     let (sender, response) = std::sync::mpsc::sync_channel(1);
     executor.scheduler.run_dispatch(UnstartedInvocation {
         provisional: None,
-        route: "/".into(),
         rec,
         responder: sender.into(),
         stream: None,
@@ -1073,11 +1069,8 @@ fn a_grace_kill_opens_only_the_responsible_routes_breaker() {
     assert!(executor
         .admission
         .breaker()
-        .check(
-            &BreakerKey {
-                module,
-                route: "/waiting".into()
-            },
+        .check_at(
+            &RouteKeyId::new(module, "/waiting".into()),
             crate::execution_engine::now_ms()
         )
         .is_ok());

@@ -317,7 +317,6 @@ pub(in crate::execution_engine) mod worker_tests {
                 stream: None,
                 upload,
 
-                route: "/".into(),
                 rec: http(id),
                 responder: responder.into(),
                 completion: executor
@@ -754,7 +753,6 @@ pub(in crate::execution_engine) mod worker_tests {
                 stream: None,
                 upload: None,
 
-                route: "/go".into(),
                 rec: http(id),
                 responder: responder.into(),
                 completion: executor
