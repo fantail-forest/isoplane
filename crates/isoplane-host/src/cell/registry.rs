@@ -649,7 +649,7 @@ mod tests {
     #[test]
     fn an_instance_keeps_its_versions_settings_after_retirement() {
         use crate::bindings::RuntimeConfiguration;
-        use isoplane_engine::{HostBindings, ImportCall};
+        use isoplane_sandbox::wasm_sandbox::{GuestImport, PlatformServices};
         let cell = cell(crate::fakes::cell_config("settings"));
         let activate = |version: &str, settings: &[u8]| {
             let module = Revision::new("app", version);
@@ -677,7 +677,7 @@ mod tests {
             let mut actual = [0; 64];
             let size = crate::bindings::CellBindings::new(slot.ctx.clone())
                 .call_fill(
-                    ImportCall {
+                    GuestImport {
                         import: "runtime_config_get",
                         payload: &[],
                         scalars: [0; 3],

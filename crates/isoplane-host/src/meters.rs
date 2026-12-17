@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use isoplane_engine::DispatchOutcome;
+use isoplane_sandbox::wasm_sandbox::SliceReport;
 
 pub use crate::occupancy_clock::{try_read_mono_ns, OccupancyInterval};
 
@@ -47,7 +47,7 @@ impl Meters {
         }
     }
 
-    pub fn record_occupancy(&self, out: &DispatchOutcome) {
+    pub fn record_occupancy(&self, out: &SliceReport) {
         self.record_measured_occupancy(out.occupancy_ns);
     }
 
@@ -63,10 +63,14 @@ impl Meters {
         self.dispatches.fetch_add(1, Ordering::Relaxed);
     }
     #[cfg(any(test, feature = "test-util"))]
-    pub fn record_grace_end(&self, phase: isoplane_engine::GraceEnd, overage_ns: u64) {
+    pub fn record_grace_end(
+        &self,
+        phase: isoplane_sandbox::wasm_sandbox::GraceEnd,
+        overage_ns: u64,
+    ) {
         match phase {
-            isoplane_engine::GraceEnd::Exited => &self.budget_exits,
-            isoplane_engine::GraceEnd::Killed => &self.budget_kills,
+            isoplane_sandbox::wasm_sandbox::GraceEnd::Exited => &self.budget_exits,
+            isoplane_sandbox::wasm_sandbox::GraceEnd::Killed => &self.budget_kills,
         }
         .fetch_add(1, Ordering::Relaxed);
         self.overage_ns.fetch_add(overage_ns, Ordering::Relaxed);
@@ -117,14 +121,14 @@ impl Meters {
 mod tests {
     use super::*;
     use isoplane_contracts::guest::status::PollStatus;
-    use isoplane_engine::Completion;
+    use isoplane_sandbox::wasm_sandbox::Completion;
 
-    fn outcome(occupancy_ns: u64, wall_ns: u64) -> DispatchOutcome {
-        DispatchOutcome {
+    fn outcome(occupancy_ns: u64, wall_ns: u64) -> SliceReport {
+        SliceReport {
             status: PollStatus::Pending,
             completion: Completion::Parked,
             occupancy_ns,
-            occupancy_measurement: isoplane_engine::OccupancyMeasurement::Complete,
+            occupancy_measurement: isoplane_sandbox::wasm_sandbox::Metering::Complete,
             execution_limit: None,
             wall_ns,
             trap: None,
@@ -136,19 +140,22 @@ mod tests {
     #[test]
     fn a_budget_exit_records_the_overage_rather_than_discarding_it() {
         let m = Meters::new();
-        let out = DispatchOutcome {
+        let out = SliceReport {
             status: PollStatus::Done { response: 0 },
             completion: Completion::BudgetExit,
             occupancy_ns: 53_000_000,
-            occupancy_measurement: isoplane_engine::OccupancyMeasurement::Complete,
+            occupancy_measurement: isoplane_sandbox::wasm_sandbox::Metering::Complete,
             execution_limit: None,
             wall_ns: 53_500_000,
             trap: None,
-            grace_end: Some(isoplane_engine::GraceEnd::Exited),
+            grace_end: Some(isoplane_sandbox::wasm_sandbox::GraceEnd::Exited),
             overage_ns: 3_000_000,
         };
         m.record_occupancy(&out);
-        m.record_grace_end(isoplane_engine::GraceEnd::Exited, out.overage_ns);
+        m.record_grace_end(
+            isoplane_sandbox::wasm_sandbox::GraceEnd::Exited,
+            out.overage_ns,
+        );
 
         assert_eq!(m.occupancy_ns(), 53_000_000, "the meter must not stop at B");
         assert_eq!(m.overage_ns(), 3_000_000, "the overage share is visible");
@@ -161,19 +168,22 @@ mod tests {
         let m = Meters::new();
         let budget_ns = 50_000_000u64;
         for over in [1_000_000u64, 2_500_000, 4_900_000] {
-            let out = DispatchOutcome {
+            let out = SliceReport {
                 status: PollStatus::Done { response: 0 },
                 completion: Completion::BudgetExit,
                 occupancy_ns: budget_ns + over,
-                occupancy_measurement: isoplane_engine::OccupancyMeasurement::Complete,
+                occupancy_measurement: isoplane_sandbox::wasm_sandbox::Metering::Complete,
                 execution_limit: None,
                 wall_ns: 0,
                 trap: None,
-                grace_end: Some(isoplane_engine::GraceEnd::Exited),
+                grace_end: Some(isoplane_sandbox::wasm_sandbox::GraceEnd::Exited),
                 overage_ns: over,
             };
             m.record_occupancy(&out);
-            m.record_grace_end(isoplane_engine::GraceEnd::Exited, out.overage_ns);
+            m.record_grace_end(
+                isoplane_sandbox::wasm_sandbox::GraceEnd::Exited,
+                out.overage_ns,
+            );
         }
         assert_eq!(m.overage_ns(), 8_400_000, "every overage is summed");
         assert!(

@@ -17,7 +17,7 @@ pub struct InitializationNetwork {
     /// The destinations initialization may reach, as execution will.
     pub destinations: InitializationDestinations,
     /// Connection and byte limits shared with application execution.
-    pub limits: isoplane_runtime::network::NetworkLimits,
+    pub limits: isoplane_sandbox::wasm_sandbox::network::NetworkLimits,
     /// Maximum retained native handles.
     pub native_handles: usize,
     /// Maximum pending native futures.

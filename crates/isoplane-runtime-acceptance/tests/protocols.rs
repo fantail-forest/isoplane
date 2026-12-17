@@ -13,9 +13,9 @@ mod protocol_peers;
 pub mod tls_material;
 
 use common::{guest, GuestRuntime};
-use isoplane_engine::Completion;
 use isoplane_harness::Reactor;
 use isoplane_host::InstanceId;
+use isoplane_sandbox::wasm_sandbox::Completion;
 use protocol_peers::{connect_proxy, protocol_peer, ProtocolPeer};
 
 async fn exchange(runtime: GuestRuntime, mode: &str) -> (String, ProtocolPeer) {

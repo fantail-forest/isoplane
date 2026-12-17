@@ -2,34 +2,34 @@
 use anyhow::{ensure, Context, Result};
 
 use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord, HttpRequest};
-use isoplane_engine::prepared::PreparedIdentity;
-use isoplane_engine::{
-    Completion, DormantInstance, EngineConfig, HostBindings, InstanceOps, IsoplaneEngine,
-    OccupancyBudget, Template,
-};
 use isoplane_host::bindings::{CellBindings, InstanceCtx, Tenancy};
 use isoplane_host::{InstanceId, Revision};
+use isoplane_sandbox::wasm_sandbox::image::format::PreparedIdentity;
+use isoplane_sandbox::wasm_sandbox::{
+    Completion, PlatformServices, ReservedMapping, SandboxProfile, SliceBudget, StoreBackend,
+    TemplateImage, WasmSandbox,
+};
 use std::path::Path;
 use std::sync::{Arc, Barrier};
 use std::time::Instant;
 
-fn initialization_budget() -> OccupancyBudget {
-    OccupancyBudget {
+fn initialization_budget() -> SliceBudget {
+    SliceBudget {
         occupancy_ms: isoplane_prepare::preinit::DEFAULT_INITIALIZATION_OCCUPANCY_MS,
         slice_wall_ms_cap: isoplane_prepare::preinit::DEFAULT_INITIALIZATION_WALL_MS,
         spent_ns: 0,
     }
 }
 
-fn request_budget() -> OccupancyBudget {
-    OccupancyBudget {
+fn request_budget() -> SliceBudget {
+    SliceBudget {
         occupancy_ms: isoplane_contracts::config::Limits::default().occupancy_ms_per_dispatch,
         slice_wall_ms_cap: isoplane_host::CellConfig::default().slice_wall_ms_cap,
         spent_ns: 0,
     }
 }
 
-fn bindings(id: usize) -> Box<dyn HostBindings> {
+fn bindings(id: usize) -> Box<dyn PlatformServices> {
     CellBindings::boxed(Arc::new(InstanceCtx::new(
         InstanceId(id as u64),
         Tenancy {
@@ -60,11 +60,11 @@ fn memory() -> Result<serde_json::Value> {
 
 struct Guest {
     id: usize,
-    template: Template,
-    mapped: Option<Box<dyn DormantInstance>>,
+    template: TemplateImage,
+    mapped: Option<Box<dyn ReservedMapping>>,
 }
 
-fn templates(engine: &IsoplaneEngine, count: usize, storage: &Path) -> Result<Vec<Guest>> {
+fn templates(engine: &WasmSandbox, count: usize, storage: &Path) -> Result<Vec<Guest>> {
     let wasm = wat::parse_str(
         r#"(module
       (memory (export "memory") 2048 2048)
@@ -123,7 +123,7 @@ fn templates(engine: &IsoplaneEngine, count: usize, storage: &Path) -> Result<Ve
 }
 
 fn run(
-    engine: &IsoplaneEngine,
+    engine: &WasmSandbox,
     guests: &mut [Guest],
     retain: bool,
     workers: usize,
@@ -140,7 +140,7 @@ fn run(
                 let mut rows = Vec::new();
                 for guest in chunk {
                     let start = Instant::now();
-                    let mut instance: Box<dyn InstanceOps + Send> = match guest.mapped.take() {
+                    let mut instance: Box<dyn StoreBackend + Send> = match guest.mapped.take() {
                         Some(mapped) => mapped.activate(bindings(guest.id))?,
                         None => Box::new(engine.activate(&guest.template, bindings(guest.id))?),
                     };
@@ -181,7 +181,7 @@ pub(super) fn measure() -> Result<()> {
         .parse()?;
     ensure!(count > 0, "guest count must be positive");
     std::fs::create_dir_all(storage)?;
-    let engine = IsoplaneEngine::new(EngineConfig::default())?;
+    let engine = WasmSandbox::new(SandboxProfile::default())?;
     let mut guests = templates(&engine, count, storage)?;
     let baseline = memory()?;
     let cold = run(&engine, &mut guests, false, 64)?;

@@ -5,7 +5,7 @@ use std::time::Duration;
 use isoplane_test_support::wait_for;
 
 use isoplane_contracts::guest::invocation::{DispatchRecord, HttpRequest};
-use isoplane_engine::Completion;
+use isoplane_sandbox::wasm_sandbox::Completion;
 
 use isoplane_harness::fakes::*;
 use isoplane_host::cell::{Cell, CellConfig, Target};

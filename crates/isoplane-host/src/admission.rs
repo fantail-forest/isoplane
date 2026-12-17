@@ -52,7 +52,8 @@ impl Drop for InstanceReservation {
 }
 
 pub(crate) fn instance_capacity_exhausted(error: &anyhow::Error) -> bool {
-    error.is::<InstanceLimitReached>() || error.is::<isoplane_engine::PoolConcurrencyLimitError>()
+    error.is::<InstanceLimitReached>()
+        || error.is::<isoplane_sandbox::wasm_sandbox::PoolConcurrencyLimitError>()
 }
 
 #[cfg(test)]

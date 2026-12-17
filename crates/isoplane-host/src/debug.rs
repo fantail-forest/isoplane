@@ -5,9 +5,9 @@ use std::time::Duration;
 use isoplane_contracts::guest::invocation::DispatchRecord;
 use isoplane_contracts::guest::native_io::{Error, Request, Response};
 use isoplane_contracts::guest::result::ResultRecord;
-use isoplane_engine::{
-    Completion, DispatchOutcome, HostBindings, ImportCall, Instance, InstanceImage, InstanceOps,
-    IsoplaneEngine, OccupancyBudget, OccupancyMeasurement,
+use isoplane_sandbox::wasm_sandbox::{
+    CapturedState, Completion, GuestImport, InstanceStore, Metering, PlatformServices, SliceBudget,
+    SliceReport, StoreBackend, WasmSandbox,
 };
 
 use crate::{Activator, EngineActivator, Revision};
@@ -36,9 +36,9 @@ impl DebugActivator {
     /// or cloning debugger session state. Fails unless the module still has
     /// its initializer to run.
     pub fn new(
-        engine: Arc<IsoplaneEngine>,
+        engine: Arc<WasmSandbox>,
         module: Revision,
-        template: isoplane_engine::Template,
+        template: isoplane_sandbox::wasm_sandbox::TemplateImage,
     ) -> Result<Self, DebugError> {
         let inner = EngineActivator::new(engine, template, module);
         if !inner.template().has_initialize() {
@@ -64,8 +64,8 @@ impl Activator for DebugActivator {
     }
     fn activate(
         &self,
-        bindings: Box<dyn HostBindings>,
-    ) -> anyhow::Result<Box<dyn InstanceOps + Send>> {
+        bindings: Box<dyn PlatformServices>,
+    ) -> anyhow::Result<Box<dyn StoreBackend + Send>> {
         let instance = self
             .engine
             .activate_raw(Box::new(DebugBindings(bindings, self.stopped.clone())))?;
@@ -77,8 +77,8 @@ impl Activator for DebugActivator {
     }
 }
 
-struct DebugBindings(Box<dyn HostBindings>, Arc<AtomicBool>);
-impl HostBindings for DebugBindings {
+struct DebugBindings(Box<dyn PlatformServices>, Arc<AtomicBool>);
+impl PlatformServices for DebugBindings {
     fn memory_limit_bytes(&self) -> Option<u64> {
         self.0.memory_limit_bytes()
     }
@@ -100,7 +100,7 @@ impl HostBindings for DebugBindings {
             // A pass after a wait is a slice of its own, or a timer could
             // never become ready while the debugger holds the slice open. This
             // loosens the per-slice freeze that denies guests a clock (see
-            // `HostBindings::begin_slice`), which is acceptable only because a
+            // `PlatformServices::begin_slice`), which is acceptable only because a
             // debugger session is local development, never a shared host. The
             // first pass stays in the current slice: the guest's clock moves
             // only between slices, so a timer that became ready here would be
@@ -130,17 +130,17 @@ impl HostBindings for DebugBindings {
             waited = true;
         }
     }
-    fn call_future(&mut self, call: ImportCall<'_>) -> u64 {
+    fn call_future(&mut self, call: GuestImport<'_>) -> u64 {
         self.0.call_future(call)
     }
-    fn call_sync(&mut self, call: ImportCall<'_>) -> i64 {
+    fn call_sync(&mut self, call: GuestImport<'_>) -> i64 {
         self.0.call_sync(call)
     }
     fn call_fill(
         &mut self,
-        call: ImportCall<'_>,
+        call: GuestImport<'_>,
         output: &mut [u8],
-    ) -> Result<i64, isoplane_engine::bindings::BindingError> {
+    ) -> Result<i64, isoplane_sandbox::wasm_sandbox::api::BindingError> {
         self.0.call_fill(call, output)
     }
     fn slice_clock_ms(&self) -> u64 {
@@ -158,7 +158,7 @@ impl HostBindings for DebugBindings {
 }
 
 struct DebugInstance {
-    instance: Instance,
+    instance: InstanceStore,
     initialized: bool,
     pending_dispatch: Option<DispatchRecord>,
 }
@@ -167,9 +167,9 @@ impl DebugInstance {
     fn dispatch_initialized(
         &mut self,
         record: &DispatchRecord,
-        budget: OccupancyBudget,
-        initialize: DispatchOutcome,
-    ) -> DispatchOutcome {
+        budget: SliceBudget,
+        initialize: SliceReport,
+    ) -> SliceReport {
         let mut result = self.instance.dispatch(
             record,
             budget.after(budget.spent_ns.saturating_add(initialize.occupancy_ns)),
@@ -180,20 +180,16 @@ impl DebugInstance {
             initialize.occupancy_measurement,
             result.occupancy_measurement,
         ) {
-            (OccupancyMeasurement::Incomplete, _) | (_, OccupancyMeasurement::Incomplete) => {
-                OccupancyMeasurement::Incomplete
-            }
-            (OccupancyMeasurement::NotExecuted, OccupancyMeasurement::NotExecuted) => {
-                OccupancyMeasurement::NotExecuted
-            }
-            _ => OccupancyMeasurement::Complete,
+            (Metering::Incomplete, _) | (_, Metering::Incomplete) => Metering::Incomplete,
+            (Metering::NotExecuted, Metering::NotExecuted) => Metering::NotExecuted,
+            _ => Metering::Complete,
         };
         result
     }
 }
 
-impl InstanceOps for DebugInstance {
-    fn dispatch(&mut self, record: &DispatchRecord, budget: OccupancyBudget) -> DispatchOutcome {
+impl StoreBackend for DebugInstance {
+    fn dispatch(&mut self, record: &DispatchRecord, budget: SliceBudget) -> SliceReport {
         if self.initialized {
             return unsupported("a local debugger instance accepts one dispatch");
         }
@@ -213,8 +209,8 @@ impl InstanceOps for DebugInstance {
         dispatch: u64,
         future: u64,
         result: &ResultRecord,
-        budget: OccupancyBudget,
-    ) -> DispatchOutcome {
+        budget: SliceBudget,
+    ) -> SliceReport {
         let outcome = self.instance.wake(dispatch, future, result, budget);
         if outcome.completion == Completion::Parked {
             return outcome;
@@ -226,7 +222,7 @@ impl InstanceOps for DebugInstance {
             _ => outcome,
         }
     }
-    fn gc_hint(&mut self, _: u8) -> DispatchOutcome {
+    fn gc_hint(&mut self, _: u8) -> SliceReport {
         unsupported("local debugger maintenance execution is unsupported")
     }
     fn is_parked(&self) -> bool {
@@ -244,26 +240,26 @@ impl InstanceOps for DebugInstance {
     fn storage_failed(&self) -> bool {
         self.instance.storage_failed()
     }
-    fn capture_mutable_state(&mut self) -> anyhow::Result<InstanceImage> {
+    fn capture_mutable_state(&mut self) -> anyhow::Result<CapturedState> {
         anyhow::bail!("local debugger instances cannot be captured")
     }
-    fn restore_mutable_state(&mut self, _: &InstanceImage) -> anyhow::Result<()> {
+    fn restore_mutable_state(&mut self, _: &CapturedState) -> anyhow::Result<()> {
         anyhow::bail!("local debugger instances cannot be restored")
     }
 }
 
-fn unsupported(message: &'static str) -> DispatchOutcome {
-    DispatchOutcome {
+fn unsupported(message: &'static str) -> SliceReport {
+    SliceReport {
         status: isoplane_contracts::guest::status::PollStatus::Trapped {
             code: isoplane_contracts::guest::status::TrapCode::CapabilityViolation,
         },
         completion: Completion::Trapped,
         occupancy_ns: 0,
-        occupancy_measurement: OccupancyMeasurement::NotExecuted,
+        occupancy_measurement: Metering::NotExecuted,
         execution_limit: None,
         wall_ns: 0,
-        trap: Some(isoplane_engine::TrapInfo {
-            kind: isoplane_engine::TrapKind::CapabilityViolation,
+        trap: Some(isoplane_sandbox::wasm_sandbox::TrapInfo {
+            kind: isoplane_sandbox::wasm_sandbox::TrapKind::CapabilityViolation,
             message: message.into(),
         }),
         grace_end: None,
@@ -302,7 +298,7 @@ mod tests {
         ))
         .expect("the debug fixture must assemble");
         let engine = Arc::new(
-            IsoplaneEngine::new(isoplane_engine::EngineConfig {
+            WasmSandbox::new(isoplane_sandbox::wasm_sandbox::SandboxProfile {
                 max_instances: 2,
                 max_memory_bytes: 65536,
                 guard_size_bytes: 65536,
@@ -316,12 +312,12 @@ mod tests {
         DebugActivator::new(engine, Revision::new("debug", "v1"), template)
     }
 
-    fn instance(initialize: &str) -> Box<dyn InstanceOps + Send> {
+    fn instance(initialize: &str) -> Box<dyn StoreBackend + Send> {
         let activator = activator(Some(initialize)).expect("the raw fixture must load");
         activate(activator)
     }
 
-    fn activate(activator: DebugActivator) -> Box<dyn InstanceOps + Send> {
+    fn activate(activator: DebugActivator) -> Box<dyn StoreBackend + Send> {
         let ctx = Arc::new(crate::fakes::instance_ctx(
             InstanceId(1),
             isoplane_contracts::config::Limits::default(),
@@ -352,7 +348,7 @@ mod tests {
     #[test]
     fn raw_initialization_runs_before_the_first_dispatch() {
         let mut instance = instance("i32.const 42 global.set $initialized");
-        let result = instance.dispatch(&record(), OccupancyBudget::default());
+        let result = instance.dispatch(&record(), SliceBudget::default());
         assert_eq!(
             result.completion,
             Completion::Done,
@@ -368,7 +364,7 @@ mod tests {
     #[test]
     fn initialization_failure_prevents_dispatch_execution() {
         let mut instance = instance("unreachable");
-        let result = instance.dispatch(&record(), OccupancyBudget::default());
+        let result = instance.dispatch(&record(), SliceBudget::default());
         assert_eq!(
             result.completion,
             Completion::Trapped,
@@ -393,19 +389,14 @@ mod tests {
         );
         assert_eq!(
             instance
-                .dispatch(&record(), OccupancyBudget::default())
+                .dispatch(&record(), SliceBudget::default())
                 .completion,
             Completion::Parked,
             "asynchronous initialization must park the original dispatch"
         );
         assert_eq!(
             instance
-                .wake(
-                    1,
-                    1,
-                    &ResultRecord::Ok(Vec::new()),
-                    OccupancyBudget::default()
-                )
+                .wake(1, 1, &ResultRecord::Ok(Vec::new()), SliceBudget::default())
                 .completion,
             Completion::Parked,
             "an intermediate initialization wake must keep the dispatch pending"
@@ -417,12 +408,7 @@ mod tests {
         );
         assert_eq!(
             instance
-                .wake(
-                    1,
-                    2,
-                    &ResultRecord::Ok(Vec::new()),
-                    OccupancyBudget::default()
-                )
+                .wake(1, 2, &ResultRecord::Ok(Vec::new()), SliceBudget::default())
                 .completion,
             Completion::Done,
             "the final initialization wake must run the original dispatch"
@@ -442,19 +428,14 @@ mod tests {
         );
         assert_eq!(
             instance
-                .dispatch(&record(), OccupancyBudget::default())
+                .dispatch(&record(), SliceBudget::default())
                 .completion,
             Completion::Parked,
             "the fixture must reach its asynchronous initialization boundary"
         );
         assert_eq!(
             instance
-                .wake(
-                    1,
-                    1,
-                    &ResultRecord::Ok(Vec::new()),
-                    OccupancyBudget::default()
-                )
+                .wake(1, 1, &ResultRecord::Ok(Vec::new()), SliceBudget::default())
                 .completion,
             Completion::Trapped,
             "a failed initialization wake must end the dispatch"
@@ -469,7 +450,7 @@ mod tests {
     #[test]
     fn debugger_instances_refuse_capture_and_a_second_dispatch() {
         let mut instance = instance("i32.const 42 global.set $initialized");
-        let result = instance.dispatch(&record(), OccupancyBudget::default());
+        let result = instance.dispatch(&record(), SliceBudget::default());
         assert_eq!(
             result.completion,
             Completion::Done,
@@ -485,7 +466,7 @@ mod tests {
         );
         assert_eq!(
             instance
-                .dispatch(&record(), OccupancyBudget::default())
+                .dispatch(&record(), SliceBudget::default())
                 .completion,
             Completion::Trapped,
             "a debugger instance cannot be reused for another dispatch"
@@ -497,7 +478,7 @@ mod tests {
         let mut instance = instance("i32.const 42 global.set $initialized");
         assert!(
             instance
-                .restore_mutable_state(&InstanceImage::default())
+                .restore_mutable_state(&CapturedState::default())
                 .is_err(),
             "debugger transport state cannot be restored from another session"
         );
@@ -537,7 +518,7 @@ mod tests {
         calls: usize,
         malformed: bool,
     }
-    impl HostBindings for Readiness {
+    impl PlatformServices for Readiness {
         fn begin_slice(&mut self) {}
         fn end_slice(&mut self) {}
         fn native_io(&mut self, request: Request) -> Result<Response, Error> {
@@ -553,10 +534,10 @@ mod tests {
             }
             Ok(Response::Ready(self.calls > 1))
         }
-        fn call_future(&mut self, _: ImportCall<'_>) -> u64 {
+        fn call_future(&mut self, _: GuestImport<'_>) -> u64 {
             panic!("unexpected future")
         }
-        fn call_sync(&mut self, _: ImportCall<'_>) -> i64 {
+        fn call_sync(&mut self, _: GuestImport<'_>) -> i64 {
             panic!("unexpected sync")
         }
         fn slice_clock_ms(&self) -> u64 {

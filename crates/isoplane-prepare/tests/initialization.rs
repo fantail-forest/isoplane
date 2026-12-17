@@ -45,7 +45,7 @@ fn initialization_failure_preserves_the_diagnosis_before_a_generic_final_log() {
     );
     let error = refusal(&wasm, request());
     let PrepareError::Initialization {
-        completion: isoplane_engine::Completion::Trapped,
+        completion: isoplane_sandbox::wasm_sandbox::Completion::Trapped,
         detail,
     } = error
     else {
@@ -125,7 +125,7 @@ fn a_forbidden_import_ends_initialization_with_the_guests_trap_and_is_named() {
             error,
             PrepareError::ForbiddenCapability {
                 ref import,
-                completion: isoplane_engine::Completion::Trapped,
+                completion: isoplane_sandbox::wasm_sandbox::Completion::Trapped,
                 ..
             } if import == "future_cancel"
         ),
@@ -143,7 +143,7 @@ fn initialization_answers_and_counts_the_clock() {
     let result = prepare(&wasm, request()).expect("clock admission");
     assert_eq!(
         result.initialized.pal_calls,
-        vec![isoplane_engine::PalCallCount {
+        vec![isoplane_sandbox::wasm_sandbox::ImportCount {
             import: "clock_now_coarse".into(),
             calls: 1,
         }],
@@ -161,7 +161,7 @@ fn an_infinite_initializer_is_killed_by_the_shared_engine_budget() {
         matches!(
             error,
             PrepareError::Initialization {
-                completion: isoplane_engine::Completion::BudgetKill,
+                completion: isoplane_sandbox::wasm_sandbox::Completion::BudgetKill,
                 ..
             }
         ),
@@ -199,8 +199,8 @@ fn wasm_start_code_cannot_execute_before_the_initializer_budget_is_armed() {
 
 #[test]
 fn a_future_import_traps_before_calling_an_initialization_provider() {
-    use isoplane_engine::bindings::{BindingError, InitializationBindings};
-    use isoplane_engine::{Completion, ImportCall, OccupancyBudget};
+    use isoplane_sandbox::wasm_sandbox::api::{BindingError, InitializationBindings};
+    use isoplane_sandbox::wasm_sandbox::{Completion, GuestImport, SliceBudget};
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
         Arc,
@@ -208,13 +208,13 @@ fn a_future_import_traps_before_calling_an_initialization_provider() {
     struct Provider(Arc<AtomicUsize>);
     impl InitializationBindings for Provider {
         fn begin_slice(&mut self) {}
-        fn call_sync(&mut self, call: ImportCall<'_>) -> Result<i64, BindingError> {
+        fn call_sync(&mut self, call: GuestImport<'_>) -> Result<i64, BindingError> {
             self.0.fetch_add(1, Ordering::Relaxed);
             Err(BindingError::Unsupported(call.import))
         }
         fn call_fill(
             &mut self,
-            call: ImportCall<'_>,
+            call: GuestImport<'_>,
             _out: &mut [u8],
         ) -> Result<i64, BindingError> {
             self.0.fetch_add(1, Ordering::Relaxed);
@@ -234,7 +234,7 @@ fn a_future_import_traps_before_calling_an_initialization_provider() {
     let mut instance = engine
         .activate_initialization(&template, Box::new(Provider(calls.clone())))
         .expect("restricted activation must succeed");
-    let result = instance.run_initialize(OccupancyBudget {
+    let result = instance.run_initialize(SliceBudget {
         occupancy_ms: 1000,
         slice_wall_ms_cap: 5000,
         spent_ns: 0,
@@ -259,15 +259,16 @@ fn a_future_import_traps_before_calling_an_initialization_provider() {
 #[test]
 fn engine_configuration_preserves_only_declared_platform_files() {
     let mut configuration = engine_config();
-    configuration.platform_files =
-        isoplane_engine::PlatformFiles::new(vec![isoplane_engine::PlatformFile {
+    configuration.platform_files = isoplane_sandbox::wasm_sandbox::GuestFileSystem::new(vec![
+        isoplane_sandbox::wasm_sandbox::GuestFile {
             path: "/etc/ssl/certs/ca-certificates.crt".into(),
             bytes: std::sync::Arc::from(&b"declared root material"[..]),
             modified_ns: 123,
-        }])
-        .expect("declared platform files");
+        },
+    ])
+    .expect("declared platform files");
     let encoded = serde_json::to_vec(&configuration).expect("encode engine configuration");
-    let restored: isoplane_engine::EngineConfig =
+    let restored: isoplane_sandbox::wasm_sandbox::SandboxProfile =
         serde_json::from_slice(&encoded).expect("decode engine configuration");
     let files = restored.platform_files.files();
     assert_eq!(
@@ -296,7 +297,7 @@ fn engine_configuration_rejects_unvalidated_platform_file_paths() {
     encoded["platform_files"] =
         serde_json::json!([{"path":"/etc/../secret", "bytes":[], "modified_ns":0}]);
     assert!(
-        serde_json::from_value::<isoplane_engine::EngineConfig>(encoded).is_err(),
+        serde_json::from_value::<isoplane_sandbox::wasm_sandbox::SandboxProfile>(encoded).is_err(),
         "deserializing engine configuration must enforce the platform filesystem boundary"
     );
 }
@@ -307,7 +308,7 @@ fn initialization_identity_changes_with_the_declared_trust_snapshot() {
     let mut request = isoplane_prepare::BuildRequest {
         guest_memory_bytes: None,
         validation_limits: Default::default(),
-        application_files: isoplane_engine::PlatformFiles::default(),
+        application_files: isoplane_sandbox::wasm_sandbox::GuestFileSystem::default(),
         engine: engine_config(),
         runtime: isoplane_prepare::RuntimeProfile::RawWasm,
         memory_limit: isoplane_contracts::config::GuestMemoryBytes::default(),
@@ -315,13 +316,14 @@ fn initialization_identity_changes_with_the_declared_trust_snapshot() {
         module: isoplane_prepare::Module::new(&wasm),
     };
     let old = request.identity().expect("initial identity");
-    request.engine.platform_files =
-        isoplane_engine::PlatformFiles::new(vec![isoplane_engine::PlatformFile {
+    request.engine.platform_files = isoplane_sandbox::wasm_sandbox::GuestFileSystem::new(vec![
+        isoplane_sandbox::wasm_sandbox::GuestFile {
             path: "/etc/ssl/certs/ca-certificates.crt".into(),
             bytes: std::sync::Arc::from(&b"new roots"[..]),
             modified_ns: 1,
-        }])
-        .expect("new declared trust material");
+        },
+    ])
+    .expect("new declared trust material");
     let new = request.identity().expect("updated identity");
     assert_ne!(
         old.initialization_hash, new.initialization_hash,
@@ -339,7 +341,7 @@ fn initialization_identity_binds_application_content_independently_of_the_runtim
     let mut request = isoplane_prepare::BuildRequest {
         guest_memory_bytes: None,
         validation_limits: Default::default(),
-        application_files: isoplane_engine::PlatformFiles::default(),
+        application_files: isoplane_sandbox::wasm_sandbox::GuestFileSystem::default(),
         engine: engine_config(),
         runtime: isoplane_prepare::RuntimeProfile::RawWasm,
         memory_limit: isoplane_contracts::config::GuestMemoryBytes::default(),
@@ -347,13 +349,14 @@ fn initialization_identity_binds_application_content_independently_of_the_runtim
         module: isoplane_prepare::Module::new(&wasm),
     };
     let before = request.identity().expect("original identity");
-    request.application_files =
-        isoplane_engine::PlatformFiles::new(vec![isoplane_engine::PlatformFile {
+    request.application_files = isoplane_sandbox::wasm_sandbox::GuestFileSystem::new(vec![
+        isoplane_sandbox::wasm_sandbox::GuestFile {
             path: "/config.json".into(),
             bytes: b"content".as_slice().into(),
             modified_ns: 42,
-        }])
-        .expect("application files");
+        },
+    ])
+    .expect("application files");
     let after = request.identity().expect("content identity");
     assert_ne!(
         before.initialization_hash, after.initialization_hash,

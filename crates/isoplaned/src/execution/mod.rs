@@ -16,20 +16,28 @@ pub use admin::CellMetrics;
 /// dispatch alike: today the trust bundle alone.
 pub fn platform_files(
     trust: &crate::trust::GuestTrustStore,
-) -> Result<isoplane_engine::PlatformFiles, isoplane_engine::PlatformFilesError> {
-    isoplane_engine::PlatformFiles::new(vec![isoplane_engine::PlatformFile {
-        path: crate::trust::GUEST_PATH.to_string(),
-        bytes: trust.pem().into(),
-        modified_ns: trust.modified_ns(),
-    }])
+) -> Result<
+    isoplane_sandbox::wasm_sandbox::GuestFileSystem,
+    isoplane_sandbox::wasm_sandbox::FileSystemError,
+> {
+    isoplane_sandbox::wasm_sandbox::GuestFileSystem::new(vec![
+        isoplane_sandbox::wasm_sandbox::GuestFile {
+            path: crate::trust::GUEST_PATH.to_string(),
+            bytes: trust.pem().into(),
+            modified_ns: trust.modified_ns(),
+        },
+    ])
 }
 
 /// The engine sizing from the node's config plus the platform files.
 pub fn engine_config(
     cfg: &crate::config::NodeConfig,
     trust: &crate::trust::GuestTrustStore,
-) -> Result<isoplane_engine::EngineConfig, isoplane_engine::PlatformFilesError> {
-    Ok(isoplane_engine::EngineConfig {
+) -> Result<
+    isoplane_sandbox::wasm_sandbox::SandboxProfile,
+    isoplane_sandbox::wasm_sandbox::FileSystemError,
+> {
+    Ok(isoplane_sandbox::wasm_sandbox::SandboxProfile {
         perf_jitdump: cfg.engine.perf_jitdump,
         max_instances: cfg.engine.max_instances,
         total_tables: cfg.engine.total_tables,
@@ -43,13 +51,13 @@ pub fn engine_config(
         compiler_stack_bytes: cfg.engine.compiler_stack_bytes,
         max_wasm_stack_bytes: cfg.engine.max_wasm_stack_bytes,
         platform_files: platform_files(trust)?,
-        ..isoplane_engine::EngineConfig::default()
+        ..isoplane_sandbox::wasm_sandbox::SandboxProfile::default()
     })
 }
 
 /// The node's cells on one engine, and the cell hosting each registered version.
 pub struct NodeCells {
-    engine: Arc<isoplane_engine::IsoplaneEngine>,
+    engine: Arc<isoplane_sandbox::wasm_sandbox::WasmSandbox>,
     preparation: Option<crate::preparation::PreparationConfig>,
     /// The shared runtimes application packages are prepared on.
     runtimes: Option<crate::runtimes::Runtimes>,
@@ -94,9 +102,9 @@ impl NodeCells {
             isoplane_host::HostEgressPolicy::system(cfg.connection_limits()?)?
                 .with_destinations(destinations),
         );
-        let engine = Arc::new(isoplane_engine::IsoplaneEngine::new(engine_config(
-            cfg, trust,
-        )?)?);
+        let engine = Arc::new(isoplane_sandbox::wasm_sandbox::WasmSandbox::new(
+            engine_config(cfg, trust)?,
+        )?);
 
         let mut cells = Vec::with_capacity(1);
         {
@@ -137,7 +145,7 @@ impl NodeCells {
             "deploy pipeline ready (validate -> pre-init -> compile -> publish -> register)"
         );
 
-        isoplane_engine::CompilationCache::create_directory(&paths.artifacts)?;
+        isoplane_sandbox::wasm_sandbox::CompilationCache::create_directory(&paths.artifacts)?;
         let me = Arc::new(NodeCells {
             engine,
             preparation: cfg.preparation.clone(),
@@ -295,7 +303,7 @@ impl NodeCells {
     #[cfg(any(test, feature = "test-util"))]
     /// The engine this node's templates are admitted and activated on. A template
     /// prepared in memory can only be installed here when it was built on this engine.
-    pub fn engine(&self) -> &isoplane_engine::IsoplaneEngine {
+    pub fn engine(&self) -> &isoplane_sandbox::wasm_sandbox::WasmSandbox {
         &self.engine
     }
 }

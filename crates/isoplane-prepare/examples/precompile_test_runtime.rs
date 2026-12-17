@@ -13,7 +13,8 @@ fn main() -> anyhow::Result<()> {
         })?;
     let directory = std::path::PathBuf::from(directory);
     let wasm = isoplane_prepare::compiled_module(&std::fs::read(&runtime)?)?;
-    let engine = isoplane_engine::IsoplaneEngine::new(isoplane_fixtures::engine_config(1))?;
+    let engine =
+        isoplane_sandbox::wasm_sandbox::WasmSandbox::new(isoplane_fixtures::engine_config(1))?;
     engine.precompile_to_files(&wasm, &directory)?;
     std::fs::write(directory.join("runtime.wasm"), wasm)?;
     Ok(())

@@ -3,7 +3,7 @@ use crate::disposition::{decide, DispatchEnd, Disposition};
 use crate::fakes::{FakeActivator, FakeBehaviour};
 use crate::LifecycleTier;
 
-use isoplane_engine::Completion;
+use isoplane_sandbox::wasm_sandbox::Completion;
 use std::time::Duration;
 
 fn pool() -> InstancePool {

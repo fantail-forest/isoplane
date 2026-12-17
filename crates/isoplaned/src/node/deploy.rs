@@ -60,9 +60,9 @@ pub async fn deploy(
             &cfg,
             &manifest,
             &bytes,
-            isoplane_control::DeployOptions {
+            isoplane_providers::application_metadata_source::PreparationScope {
                 tenant: owner.clone(),
-                version: isoplane_control::VersionId(version.clone()),
+                version: isoplane_contracts::identity::DeploymentId(version.clone()),
             },
             cancellation,
         )

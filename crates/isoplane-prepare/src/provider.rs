@@ -42,13 +42,15 @@ pub trait Preparation: Send + Sync {
 /// Guest initialization remains subject to supplied capability and resource limits.
 pub struct LocalPreparation {
     pool: Arc<rayon::ThreadPool>,
-    cache: Arc<isoplane_engine::CompilationCache>,
+    cache: Arc<isoplane_sandbox::wasm_sandbox::CompilationCache>,
 }
 
 impl LocalPreparation {
     /// Create one compilation thread so the preparation CPU report covers its work,
     /// reusing compiler-owned, uninitialized input across deployment configurations.
-    pub fn with_cache(cache: Arc<isoplane_engine::CompilationCache>) -> Result<Self, PrepareError> {
+    pub fn with_cache(
+        cache: Arc<isoplane_sandbox::wasm_sandbox::CompilationCache>,
+    ) -> Result<Self, PrepareError> {
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(1)
             .build()
@@ -64,7 +66,9 @@ impl LocalPreparation {
     pub(crate) async fn run<T: Send + 'static>(
         &self,
         cancellation: &CancellationToken,
-        job: impl FnOnce(&isoplane_engine::CompilationCache) -> Result<T, PrepareError> + Send + 'static,
+        job: impl FnOnce(&isoplane_sandbox::wasm_sandbox::CompilationCache) -> Result<T, PrepareError>
+            + Send
+            + 'static,
     ) -> Result<T, PrepareError> {
         if cancellation.is_cancelled() {
             return Err(PrepareError::Cancelled);
@@ -127,11 +131,11 @@ impl Preparation for LocalPreparation {
 #[cfg(feature = "rust-guests")]
 fn prepare(
     request: &BuildRequest,
-    cache: &isoplane_engine::CompilationCache,
+    cache: &isoplane_sandbox::wasm_sandbox::CompilationCache,
 ) -> Result<BuildProduct, PrepareError> {
     let identity = crate::product::validate(request)?;
     let wasm = request.module.wasm();
-    let engine = isoplane_engine::IsoplaneEngine::new(request.engine.clone())
+    let engine = isoplane_sandbox::wasm_sandbox::WasmSandbox::new(request.engine.clone())
         .map_err(PrepareError::Engine)?;
     let capture = crate::initialize::CaptureMode::Layered {
         wasm,

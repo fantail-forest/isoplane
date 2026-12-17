@@ -2,7 +2,7 @@
 mod common;
 
 use common::GuestRuntime;
-use isoplane_engine::Completion;
+use isoplane_sandbox::wasm_sandbox::Completion;
 
 async fn after_delta(runtime: GuestRuntime, path: &str) -> String {
     let reactor = isoplane_harness::Reactor::new(isoplane_host::InstanceId(5600));

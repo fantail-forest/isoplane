@@ -12,9 +12,9 @@ use isoplane_contracts::dispatch::InvocationDispatcher;
 use isoplane_contracts::guest::invocation::{HttpRequest, ResponseHead};
 use isoplane_contracts::identity::CodeTier;
 use isoplane_contracts::streams::{Disposition, Reply};
-use isoplane_engine::{EngineConfig, IsoplaneEngine};
 use isoplane_host::cell::{Cell, CellConfig};
 use isoplane_host::{EngineActivator, Revision};
+use isoplane_sandbox::wasm_sandbox::{SandboxProfile, WasmSandbox};
 
 /// A request without content.
 struct NoUpload;
@@ -78,7 +78,7 @@ async fn response_program_with(
     ))
     .expect("the fixture must encode canonical imports");
     let engine = Arc::new(
-        IsoplaneEngine::new(EngineConfig {
+        WasmSandbox::new(SandboxProfile {
             pooling: false,
             ..Default::default()
         })

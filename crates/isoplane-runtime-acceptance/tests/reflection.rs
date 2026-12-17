@@ -2,8 +2,8 @@
 mod common;
 
 use common::{guest, GuestRuntime};
-use isoplane_engine::Completion;
 use isoplane_host::InstanceId;
+use isoplane_sandbox::wasm_sandbox::Completion;
 
 async fn answer(runtime: GuestRuntime, owner: u64, path: &str) -> String {
     let reactor = isoplane_harness::Reactor::new(isoplane_host::InstanceId(owner));

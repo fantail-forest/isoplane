@@ -1,13 +1,13 @@
-use isoplane_engine::{EngineConfig, IsoplaneEngine};
 use isoplane_prepare::Initialization;
+use isoplane_sandbox::wasm_sandbox::{SandboxProfile, WasmSandbox};
 
-pub fn engine_config() -> EngineConfig {
-    EngineConfig {
+pub fn engine_config() -> SandboxProfile {
+    SandboxProfile {
         max_instances: 4,
         // The ceiling of a 4 MiB memory limit.
         max_memory_bytes: isoplane_contracts::config::memory_ceiling_bytes(4 << 20),
         guard_size_bytes: 2 << 20,
-        ..EngineConfig::default()
+        ..SandboxProfile::default()
     }
 }
 
@@ -15,8 +15,8 @@ pub fn engine_config() -> EngineConfig {
     dead_code,
     reason = "the platform-file tests build requests from the configuration alone"
 )]
-pub fn engine() -> IsoplaneEngine {
-    IsoplaneEngine::new(engine_config()).expect("the preparation engine must initialize")
+pub fn engine() -> WasmSandbox {
+    WasmSandbox::new(engine_config()).expect("the preparation engine must initialize")
 }
 
 pub fn request() -> Initialization {

@@ -2,8 +2,8 @@
 mod common;
 
 use common::{guest, GuestRuntime};
-use isoplane_engine::Completion;
 use isoplane_harness::{Reactor, ReturnedGuest};
+use isoplane_sandbox::wasm_sandbox::Completion;
 
 const ACQUIRED: &str = "acquired";
 const REFUSED: &str = "refused";

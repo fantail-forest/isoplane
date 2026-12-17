@@ -18,11 +18,9 @@ postcard.workspace = true
 blake3.workspace = true
 parking_lot.workspace = true
 isoplane-contracts = { workspace = true, features = ["host"] }
-isoplane-engine.workspace = true
+isoplane-sandbox.workspace = true
 isoplane-host.workspace = true
-isoplane-runtime.workspace = true
 wasmparser.workspace = true
-wasm-encoder.workspace = true
 tokio.workspace = true
 tar.workspace = true
 hex.workspace = true
@@ -38,14 +36,18 @@ test-util = []
 # Experimental: Rust guests are not a supported guest language yet.
 rust-guests = [
     "isoplane-contracts/rust-guests",
-    "isoplane-engine/rust-guests",
+    "isoplane-sandbox/rust-guests",
     "isoplane-host/rust-guests",
-    "isoplane-runtime/rust-guests",
 ]
 
 [dev-dependencies]
+isoplane-host = { workspace = true, features = ["test-util","rust-guests"] }
+isoplane-test-support.workspace = true
+rustls-pki-types.workspace = true
+sha1.workspace = true
+async-trait.workspace = true
 isoplane-prepare = { workspace = true, features = ["test-util", "rust-guests"] }
-isoplane-engine = { workspace = true, features = ["test-util"] }
+isoplane-sandbox = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true
 isoplane-fixtures.workspace = true
 isoplane-harness.workspace = true

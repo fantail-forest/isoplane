@@ -2083,7 +2083,7 @@ mod timer_tests {
     #[tokio::test(start_paused = true)]
     async fn native_wakes_follow_the_execution_context_installed_within_a_slice() {
         use super::super::tests::call;
-        use isoplane_engine::HostBindings;
+        use isoplane_sandbox::wasm_sandbox::PlatformServices;
         let (context, _) = reactor_bindings();
         context.begin_dispatch(1, 2);
         let mut bindings = CellBindings::new(context.clone());
@@ -2135,7 +2135,7 @@ mod timer_tests {
 
     #[test]
     fn cancellation_refuses_new_deadlines_but_allows_polling_and_disposal() {
-        use isoplane_engine::HostBindings;
+        use isoplane_sandbox::wasm_sandbox::PlatformServices;
         let context = super::super::tests::ctx();
         let mut bindings = CellBindings::new(context.clone());
         context.start_dispatch(0, 2);
@@ -2264,13 +2264,13 @@ mod timer_tests {
     #[cfg(feature = "rust-guests")]
     #[tokio::test(start_paused = true)]
     async fn native_timers_and_deadline_futures_share_one_limit() {
-        use isoplane_engine::{HostBindings, ImportCall};
+        use isoplane_sandbox::wasm_sandbox::{GuestImport, PlatformServices};
 
         let (context, _woken) = reactor_bindings();
         let futures = context.rt.as_ref().expect("reactor").futures.clone();
         let mut bindings = CellBindings::new(context.clone());
         let deadline = |bindings: &mut CellBindings| {
-            bindings.call_future(ImportCall {
+            bindings.call_future(GuestImport {
                 import: DEADLINE_IMPORT,
                 payload: &[],
                 scalars: [1_000, 0, 0],

@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use isoplane_contracts::config::AppManifest;
-use isoplane_control::DeployOptions;
+use isoplane_providers::application_metadata_source::PreparationScope;
 
 mod baseline;
 mod settings;
@@ -18,7 +18,7 @@ pub struct Deployer {
 impl Deployer {
     /// Opens the private store populated by this host's preparation compiler.
     pub fn open(root: &Path) -> anyhow::Result<Self> {
-        isoplane_control::private_files::directory(root)?;
+        isoplane_local::protected::directory(root)?;
         Ok(Deployer {
             root: root.to_path_buf(),
             baselines: baseline::Baselines::default(),
@@ -33,13 +33,13 @@ pub struct PreparationContext<'a> {
     /// Owner-selected settings bound to this preparation.
     pub runtime_configuration: isoplane_host::bindings::RuntimeConfiguration,
     /// Engine configuration and decoder used by the consuming cells.
-    pub engine: &'a isoplane_engine::IsoplaneEngine,
+    pub engine: &'a isoplane_sandbox::wasm_sandbox::WasmSandbox,
     /// Controlled local preparation compiler selected by host composition.
     pub provider: &'a dyn isoplane_prepare::Preparation,
     /// Runtime provenance established by the host, never inferred from guest metadata.
     pub runtime: isoplane_prepare::RuntimeProfile,
     /// Immutable application content served within this template only.
-    pub application_files: isoplane_engine::PlatformFiles,
+    pub application_files: isoplane_sandbox::wasm_sandbox::GuestFileSystem,
     /// Initialization occupancy budget.
     pub occupancy_ms: u32,
     /// Total initialization wall backstop, including waits.
@@ -161,9 +161,9 @@ pub struct PreparedReceipt {
 impl Deployer {
     pub(crate) fn restore_prepared(
         &self,
-        engine: &isoplane_engine::IsoplaneEngine,
+        engine: &isoplane_sandbox::wasm_sandbox::WasmSandbox,
         receipt: &PreparedReceipt,
-    ) -> anyhow::Result<isoplane_engine::Template> {
+    ) -> anyhow::Result<isoplane_sandbox::wasm_sandbox::TemplateImage> {
         let digest: [u8; 32] = hex::decode(&receipt.manifest_sha256)?
             .try_into()
             .map_err(|_| anyhow::anyhow!("prepared manifest SHA256 must be 32 bytes"))?;
@@ -196,7 +196,7 @@ impl Deployer {
         &self,
         manifest: &AppManifest,
         wasm: &[u8],
-        options: &DeployOptions,
+        options: &PreparationScope,
         context: &PreparationContext<'_>,
     ) -> anyhow::Result<PreparedInstallation> {
         let producer = Producer::of(&context.runtime)?;
@@ -273,13 +273,13 @@ impl Deployer {
         &self,
         manifest: &'a AppManifest,
         wasm: &'a [u8],
-        opts: &DeployOptions,
+        opts: &PreparationScope,
         context: &PreparationContext<'_>,
         producer: Producer,
     ) -> anyhow::Result<(
-        isoplane_runtime::validator::ValidationReport,
+        isoplane_sandbox::wasm_sandbox::admission::ValidationReport,
         isoplane_prepare::BuildRequest,
-        isoplane_engine::prepared::PreparedIdentity,
+        isoplane_sandbox::wasm_sandbox::image::format::PreparedIdentity,
     )> {
         anyhow::ensure!(
             !opts.tenant.trim().is_empty() && context.network.tenant == opts.tenant,
@@ -294,10 +294,16 @@ impl Deployer {
         );
         let admitted = match producer {
             Producer::SharedRuntime => {
-                isoplane_control::admission::admit_shared_runtime(manifest, wasm)?
+                isoplane_sandbox::wasm_sandbox::admission::ModuleAdmission::shared_runtime(
+                    manifest, wasm,
+                )?
             }
             #[cfg(feature = "rust-guests")]
-            Producer::SelfContained => isoplane_control::admission::admit(manifest, wasm)?,
+            Producer::SelfContained => {
+                isoplane_sandbox::wasm_sandbox::admission::ModuleAdmission::self_contained(
+                    manifest, wasm,
+                )?
+            }
         };
         let mut runtime_config = Vec::new();
         context
@@ -328,15 +334,15 @@ impl Deployer {
     /// it was prepared over, if any, and returns its selection receipt.
     async fn publish(
         &self,
-        artifact: &isoplane_engine::prepared::PreparedTemplate,
+        artifact: &isoplane_sandbox::wasm_sandbox::image::format::PreparedTemplate,
         manifest: &AppManifest,
-        opts: &DeployOptions,
+        opts: &PreparationScope,
         context: &PreparationContext<'_>,
         baseline: Option<&str>,
     ) -> anyhow::Result<Published> {
         let (publication, publication_lock) = crate::installed::new_publication(&self.root)?;
         if let Some(name) = baseline {
-            isoplane_control::private_files::write_new(
+            isoplane_local::protected::write_new(
                 &publication.path().join(BASELINE_FILE),
                 name.as_bytes(),
             )?;

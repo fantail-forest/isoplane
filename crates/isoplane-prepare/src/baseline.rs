@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use isoplane_engine::prepared::PreparedIdentity;
-use isoplane_engine::{IsoplaneEngine, Template};
+use isoplane_sandbox::wasm_sandbox::image::format::PreparedIdentity;
+use isoplane_sandbox::wasm_sandbox::{TemplateImage, WasmSandbox};
 
 use crate::product::{produce, validate};
 use crate::{BuildProduct, BuildRequest, Initialization, PrepareError};
@@ -18,7 +18,7 @@ impl BuildRequest {
         let initialization = &self.initialization;
         BaselineRequest(BuildRequest {
             engine: self.engine.clone(),
-            application_files: isoplane_engine::PlatformFiles::default(),
+            application_files: isoplane_sandbox::wasm_sandbox::GuestFileSystem::default(),
             runtime: self.runtime.clone(),
             memory_limit: self.memory_limit,
             guest_memory_bytes: self.guest_memory_bytes,
@@ -72,7 +72,7 @@ impl PublishedBaseline {
     /// that engine.
     pub fn load(&self, request: &BuildRequest) -> Result<RuntimeBaseline, PrepareError> {
         let baseline = request.baseline();
-        let engine = IsoplaneEngine::new(request.engine.clone()).map_err(PrepareError::Engine)?;
+        let engine = WasmSandbox::new(request.engine.clone()).map_err(PrepareError::Engine)?;
         let identity = baseline.identity().map_err(PrepareError::Encoding)?;
         // SAFETY: `PublishedBaseline::new`'s caller keeps the directory's
         // files unchanged while any preparation or template uses them.
@@ -90,8 +90,8 @@ impl PublishedBaseline {
 pub struct RuntimeBaseline(Arc<Loaded>);
 
 struct Loaded {
-    engine: Arc<IsoplaneEngine>,
-    template: Template,
+    engine: Arc<WasmSandbox>,
+    template: TemplateImage,
     identity: PreparedIdentity,
 }
 
@@ -110,7 +110,7 @@ pub struct PreparedApplication {
     pub product: BuildProduct,
     /// The layer already loaded over the baseline in the baseline's engine,
     /// as preparation verified it.
-    pub template: Template,
+    pub template: TemplateImage,
 }
 
 impl RuntimeBaseline {
@@ -121,12 +121,12 @@ impl RuntimeBaseline {
     /// over the baseline would then share its result.
     pub fn prepare(
         request: &BaselineRequest,
-        cache: &isoplane_engine::CompilationCache,
+        cache: &isoplane_sandbox::wasm_sandbox::CompilationCache,
     ) -> Result<PreparedBaseline, PrepareError> {
         let request = &request.0;
         let identity = validate(request)?;
         let wasm = request.module.wasm();
-        let engine = IsoplaneEngine::new(request.engine.clone()).map_err(PrepareError::Engine)?;
+        let engine = WasmSandbox::new(request.engine.clone()).map_err(PrepareError::Engine)?;
         let capture = crate::initialize::CaptureMode::RuntimeBaseline {
             wasm,
             cache,
@@ -151,8 +151,8 @@ impl RuntimeBaseline {
     /// if `template` is not a runtime baseline, which still runs the
     /// application's initializer.
     pub fn loaded(
-        engine: Arc<IsoplaneEngine>,
-        template: Template,
+        engine: Arc<WasmSandbox>,
+        template: TemplateImage,
         request: &BaselineRequest,
     ) -> Result<Self, PrepareError> {
         if !template.has_initialize() {
@@ -200,13 +200,13 @@ impl RuntimeBaseline {
 
     /// The engine the baseline and every [`PreparedApplication::template`]
     /// over it are loaded in.
-    pub fn engine(&self) -> &Arc<IsoplaneEngine> {
+    pub fn engine(&self) -> &Arc<WasmSandbox> {
         &self.0.engine
     }
 
     /// The baseline as a template, which an application layer prepared over
     /// it is loaded over.
-    pub fn template(&self) -> &Template {
+    pub fn template(&self) -> &TemplateImage {
         &self.0.template
     }
 }

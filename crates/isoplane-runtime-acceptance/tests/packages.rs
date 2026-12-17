@@ -4,11 +4,11 @@ use std::sync::{Arc, OnceLock};
 
 use isoplane_contracts::config::ValidationLimits;
 use isoplane_contracts::guest::filesystem::APPLICATION_PACKAGE_ROOT;
-use isoplane_engine::{Completion, IsoplaneEngine, PlatformFile, PlatformFiles};
 use isoplane_harness::preparation::shared_runtime::{self, Application};
 use isoplane_harness::{engine_configuration, ReturnedGuest};
 use isoplane_prepare::package::PackageLimits;
 use isoplane_prepare::{BuildRequest, InitializationNetwork, PrepareError, RuntimeProfile};
+use isoplane_sandbox::wasm_sandbox::{Completion, GuestFile, GuestFileSystem, WasmSandbox};
 use isoplane_test_support::hex_bytes as hex;
 
 #[path = "common/admitted.rs"]
@@ -36,7 +36,7 @@ fn limits() -> PackageLimits {
 }
 
 /// The package fixture `name` as the host serves it.
-fn package(name: &str) -> Vec<PlatformFile> {
+fn package(name: &str) -> Vec<GuestFile> {
     let archive = std::fs::read(isoplane_fixtures::mono_package(name))
         .expect("the package fixture is readable");
     static RUNTIME_HASH: OnceLock<[u8; 32]> = OnceLock::new();
@@ -54,14 +54,10 @@ fn package(name: &str) -> Vec<PlatformFile> {
 }
 
 /// `files` with the package file at `relative` replaced or added.
-fn with_package_file(
-    mut files: Vec<PlatformFile>,
-    relative: &str,
-    bytes: &[u8],
-) -> Vec<PlatformFile> {
+fn with_package_file(mut files: Vec<GuestFile>, relative: &str, bytes: &[u8]) -> Vec<GuestFile> {
     let path = format!("{APPLICATION_PACKAGE_ROOT}/{relative}");
     files.retain(|file| file.path != path);
-    files.push(PlatformFile {
+    files.push(GuestFile {
         path,
         bytes: bytes.into(),
         modified_ns: 0,
@@ -69,7 +65,7 @@ fn with_package_file(
     files
 }
 
-fn package_file(files: &[PlatformFile], relative: &str) -> Vec<u8> {
+fn package_file(files: &[GuestFile], relative: &str) -> Vec<u8> {
     let path = format!("{APPLICATION_PACKAGE_ROOT}/{relative}");
     files
         .iter()
@@ -98,10 +94,10 @@ fn network() -> InitializationNetwork {
 
 /// The request for `files` as a package on the shared runtime, whose
 /// initialization may reach public destinations.
-fn request(files: Vec<PlatformFile>) -> BuildRequest {
+fn request(files: Vec<GuestFile>) -> BuildRequest {
     let mut request = shared_runtime::request(
-        PlatformFiles::new(files).expect("package paths are valid application files"),
-        PlatformFiles::default(),
+        GuestFileSystem::new(files).expect("package paths are valid application files"),
+        GuestFileSystem::default(),
     );
     request.initialization.network = Some(network());
     request
@@ -110,12 +106,12 @@ fn request(files: Vec<PlatformFile>) -> BuildRequest {
 /// Prepares `files` on the shared runtime and answers `path` across a park
 /// on its host timer and a hibernation delta at every later park, returning
 /// the response body.
-async fn answer_across_a_delta(files: Vec<PlatformFile>, path: &str) -> String {
+async fn answer_across_a_delta(files: Vec<GuestFile>, path: &str) -> String {
     let application = prepare_on_the_shared_runtime(files);
     answer_on_an_instance(&application, isoplane_host::InstanceId::alloc(), path).await
 }
 
-fn prepare_on_the_shared_runtime(files: Vec<PlatformFile>) -> Application {
+fn prepare_on_the_shared_runtime(files: Vec<GuestFile>) -> Application {
     shared_runtime::prepare(&request(files))
         .unwrap_or_else(|error| panic!("the package must prepare on the shared runtime: {error}"))
 }
@@ -185,7 +181,7 @@ async fn finish_across_a_delta(
 
 /// The detail of a package whose initialization over the shared runtime's
 /// baseline was refused.
-fn refusal(files: Vec<PlatformFile>) -> String {
+fn refusal(files: Vec<GuestFile>) -> String {
     match shared_runtime::prepare(&request(files)) {
         Ok(_) => panic!("preparation must refuse the package"),
         Err(error) => {
@@ -566,7 +562,11 @@ impl SessionVisitor {
     }
 
     /// Dispatches `method path` with the visitor's cookies until it stops parking.
-    async fn dispatch(&mut self, method: &str, path: &str) -> isoplane_engine::DispatchOutcome {
+    async fn dispatch(
+        &mut self,
+        method: &str,
+        path: &str,
+    ) -> isoplane_sandbox::wasm_sandbox::SliceReport {
         self.dispatch += 1;
         self.reactor
             .context
@@ -895,7 +895,7 @@ async fn timers_initialization_leaves_running_count_from_activation() {
 }
 
 /// `alpha` prepared with `initializer` in place of its own.
-fn alpha_files_initialized_by(initializer: &str) -> Vec<PlatformFile> {
+fn alpha_files_initialized_by(initializer: &str) -> Vec<GuestFile> {
     let files = package("alpha");
     let manifest = String::from_utf8(package_file(&files, "application.json"))
         .expect("the manifest is UTF-8")
@@ -944,7 +944,7 @@ fn prepared_cell(
 ) -> Arc<isoplane_host::cell::Cell> {
     isoplane_harness::logging::LogCapture::global();
     let engine = Arc::new(
-        IsoplaneEngine::new(engine_configuration(PlatformFiles::default()))
+        WasmSandbox::new(engine_configuration(GuestFileSystem::default()))
             .expect("the serving engine must initialize"),
     );
     let template = application.load(&engine);
@@ -1329,7 +1329,7 @@ async fn sqlites_generator_is_reseeded_in_each_activation() {
 
 /// The first dispatch of `path` on the prepared `diagnostics` package, and
 /// what the guest logged.
-fn diagnose(path: &str) -> (isoplane_engine::DispatchOutcome, Vec<String>) {
+fn diagnose(path: &str) -> (isoplane_sandbox::wasm_sandbox::SliceReport, Vec<String>) {
     let reactor = isoplane_harness::Reactor::new(isoplane_host::InstanceId::alloc());
     reactor.context.begin_slice(1, 1);
     let mut guest = ReturnedGuest::application(&prepared_package("diagnostics"), &reactor);
@@ -1381,10 +1381,10 @@ async fn a_fatal_runtime_error_ends_the_instance_with_its_message() {
 
 /// The debug runtime's first dispatch under the debug session file `agent`,
 /// or none, with the alpha package served.
-fn debug_boot(agent: Option<&str>) -> isoplane_engine::DispatchOutcome {
+fn debug_boot(agent: Option<&str>) -> isoplane_sandbox::wasm_sandbox::SliceReport {
     let mut files = package("alpha");
     if let Some(agent) = agent {
-        files.push(PlatformFile {
+        files.push(GuestFile {
             path: isoplane_contracts::guest::filesystem::DEBUG_AGENT_PATH.into(),
             bytes: agent.as_bytes().into(),
             modified_ns: 0,
@@ -1393,18 +1393,18 @@ fn debug_boot(agent: Option<&str>) -> isoplane_engine::DispatchOutcome {
     let reactor = isoplane_harness::Reactor::new(isoplane_host::InstanceId::alloc());
     reactor.context.begin_slice(1, 1);
     let mut guest = ReturnedGuest::new(&isoplane_fixtures::mono_debug_runtime(), &reactor);
-    guest.serve_platform_files(PlatformFiles::new(files).expect("valid debug session files"));
+    guest.serve_platform_files(GuestFileSystem::new(files).expect("valid debug session files"));
     guest.start("/greeting")
 }
 
-fn refusal_message(outcome: &isoplane_engine::DispatchOutcome) -> String {
+fn refusal_message(outcome: &isoplane_sandbox::wasm_sandbox::SliceReport) -> String {
     let trap = outcome
         .trap
         .as_ref()
         .unwrap_or_else(|| panic!("the debug runtime must refuse to boot: {outcome:?}"));
     assert_eq!(
         trap.kind,
-        isoplane_engine::TrapKind::GuestPanic,
+        isoplane_sandbox::wasm_sandbox::TrapKind::GuestPanic,
         "the refusal must be the runtime's own abort: {trap:?}"
     );
     trap.message.clone()
@@ -1465,7 +1465,7 @@ fn a_runtime_that_runs_out_of_memory_in_start_up_reports_its_own_diagnosis() {
 async fn whole_and_layered_preparation_preserve_the_same_initialized_application_state() {
     use isoplane_prepare::Preparation as _;
     let request = request(package("beta"));
-    let engine = IsoplaneEngine::new(request.engine.clone()).expect("the preparation engine");
+    let engine = WasmSandbox::new(request.engine.clone()).expect("the preparation engine");
     let whole =
         isoplane_prepare::LocalPreparation::with_cache(isoplane_fixtures::compiled_runtime_cache())
             .expect("local preparation")
@@ -1514,7 +1514,7 @@ async fn initialization_crypto_draws_are_fresh_while_activations_copy_captured_v
         } else {
             expected_identity = Some(identity);
         }
-        let engine = IsoplaneEngine::new(request.engine.clone()).expect("captured-state engine");
+        let engine = WasmSandbox::new(request.engine.clone()).expect("captured-state engine");
         let captured_memory = application.load(&engine).memory_image_arc().to_dense();
         let mut draws = Vec::new();
         for _ in 0..2 {

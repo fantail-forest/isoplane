@@ -3,7 +3,7 @@
 
 mod linux;
 
-use isoplane_engine::prepared::{PreparedIdentity, PreparedPayload, ReadAhead};
+use isoplane_sandbox::wasm_sandbox::image::format::{PreparedIdentity, PreparedPayload, ReadAhead};
 use serde::Deserialize;
 use std::io::Read;
 use std::time::Instant;
@@ -12,7 +12,7 @@ use std::time::Instant;
 #[serde(deny_unknown_fields)]
 struct Input {
     #[serde(default)]
-    engine: isoplane_engine::EngineConfig,
+    engine: isoplane_sandbox::wasm_sandbox::SandboxProfile,
     module: std::path::PathBuf,
     iterations: usize,
 }
@@ -28,7 +28,7 @@ fn main() -> anyhow::Result<()> {
     );
     let input: Input = serde_json::from_slice(&input)?;
     anyhow::ensure!(input.iterations > 0, "iterations must be positive");
-    let compiler = isoplane_engine::IsoplaneEngine::new(input.engine.clone())?;
+    let compiler = isoplane_sandbox::wasm_sandbox::WasmSandbox::new(input.engine.clone())?;
     let wasm = std::fs::read(&input.module)?;
     let input_hash = *blake3::hash(&wasm).as_bytes();
     // No initializer runs: the portable module contains the complete initial state measured here.
@@ -40,10 +40,10 @@ fn main() -> anyhow::Result<()> {
     let product = compiler.prepare_template_with_files(
         &wasm,
         identity,
-        isoplane_engine::PlatformFiles::default(),
+        isoplane_sandbox::wasm_sandbox::GuestFileSystem::default(),
     )?;
     drop(compiler);
-    let engine = isoplane_engine::IsoplaneEngine::new(input.engine)?;
+    let engine = isoplane_sandbox::wasm_sandbox::WasmSandbox::new(input.engine)?;
     let storage = tempfile::tempdir()?;
     let directory = storage.path().join("prepared");
     product.publish(&directory)?;

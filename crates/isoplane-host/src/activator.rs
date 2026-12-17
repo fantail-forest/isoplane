@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use isoplane_engine::{HostBindings, Instance, InstanceOps, IsoplaneEngine, Template};
+use isoplane_sandbox::wasm_sandbox::{
+    InstanceStore, PlatformServices, StoreBackend, TemplateImage, WasmSandbox,
+};
 
 use crate::pool::Activator;
 use crate::Revision;
@@ -13,7 +15,7 @@ pub struct ReloadedTemplateDiffers {
 }
 
 /// Loads a module's template again from controlled local compiler output.
-pub type TemplateReload = Box<dyn Fn() -> crate::Result<Template> + Send + Sync>;
+pub type TemplateReload = Box<dyn Fn() -> crate::Result<TemplateImage> + Send + Sync>;
 
 /// Called once before a live candidate serves its first dispatch. Pool exhaustion
 /// leaves the callback pending for the next ordinary activation attempt.
@@ -26,15 +28,15 @@ enum FirstAttempt {
 }
 
 pub struct EngineActivator {
-    engine: Arc<IsoplaneEngine>,
-    template: parking_lot::RwLock<Arc<Template>>,
+    engine: Arc<WasmSandbox>,
+    template: parking_lot::RwLock<Arc<TemplateImage>>,
     module: Revision,
     reload: Option<TemplateReload>,
     first: Option<parking_lot::Mutex<FirstAttempt>>,
 }
 
 impl EngineActivator {
-    pub fn new(engine: Arc<IsoplaneEngine>, template: Template, module: Revision) -> Self {
+    pub fn new(engine: Arc<WasmSandbox>, template: TemplateImage, module: Revision) -> Self {
         Self {
             engine,
             template: parking_lot::RwLock::new(Arc::new(template)),
@@ -48,8 +50,8 @@ impl EngineActivator {
     /// of the template's mapped storage has failed, rather than refusing every
     /// later activation.
     pub fn reloading(
-        engine: Arc<IsoplaneEngine>,
-        template: Template,
+        engine: Arc<WasmSandbox>,
+        template: TemplateImage,
         module: Revision,
         reload: TemplateReload,
     ) -> Self {
@@ -65,16 +67,19 @@ impl EngineActivator {
         self
     }
 
-    pub(crate) fn activate_raw(&self, bindings: Box<dyn HostBindings>) -> crate::Result<Instance> {
+    pub(crate) fn activate_raw(
+        &self,
+        bindings: Box<dyn PlatformServices>,
+    ) -> crate::Result<InstanceStore> {
         self.engine.activate(&*self.current()?, bindings)
     }
 
-    pub fn template(&self) -> Arc<Template> {
+    pub fn template(&self) -> Arc<TemplateImage> {
         self.template.read().clone()
     }
 
     /// The template to activate, reloaded first if its storage has failed.
-    fn current(&self) -> crate::Result<Arc<Template>> {
+    fn current(&self) -> crate::Result<Arc<TemplateImage>> {
         let template = self.template();
         let Some(reload) = self.reload.as_ref().filter(|_| template.storage_failed()) else {
             return Ok(template);
@@ -100,7 +105,7 @@ impl Activator for EngineActivator {
     fn map_activation(
         &self,
         memory_limit_bytes: isoplane_contracts::config::GuestMemoryBytes,
-    ) -> crate::Result<Option<Box<dyn isoplane_engine::DormantInstance>>> {
+    ) -> crate::Result<Option<Box<dyn isoplane_sandbox::wasm_sandbox::ReservedMapping>>> {
         if self.first.is_some() {
             return Ok(None);
         }
@@ -115,8 +120,8 @@ impl Activator for EngineActivator {
     }
     fn activate(
         &self,
-        bindings: Box<dyn HostBindings>,
-    ) -> anyhow::Result<Box<dyn InstanceOps + Send>> {
+        bindings: Box<dyn PlatformServices>,
+    ) -> anyhow::Result<Box<dyn StoreBackend + Send>> {
         let Some(first) = &self.first else {
             return Ok(Box::new(self.activate_raw(bindings)?));
         };
@@ -132,7 +137,7 @@ impl Activator for EngineActivator {
         let instance = self.activate_raw(bindings);
         if instance
             .as_ref()
-            .is_err_and(|e| e.is::<isoplane_engine::PoolConcurrencyLimitError>())
+            .is_err_and(|e| e.is::<isoplane_sandbox::wasm_sandbox::PoolConcurrencyLimitError>())
         {
             return Ok(Box::new(instance?));
         }
@@ -150,20 +155,20 @@ impl Activator for EngineActivator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use isoplane_engine::EngineConfig;
+    use isoplane_sandbox::wasm_sandbox::SandboxProfile;
 
     #[cfg(target_os = "linux")]
     struct Unused;
 
     #[cfg(target_os = "linux")]
-    impl HostBindings for Unused {
+    impl PlatformServices for Unused {
         fn begin_slice(&mut self) {}
         fn end_slice(&mut self) {}
-        fn call_future(&mut self, _: isoplane_engine::ImportCall<'_>) -> u64 {
+        fn call_future(&mut self, _: isoplane_sandbox::wasm_sandbox::GuestImport<'_>) -> u64 {
             panic!("a refused activation must not run the guest")
         }
 
-        fn call_sync(&mut self, _: isoplane_engine::ImportCall<'_>) -> i64 {
+        fn call_sync(&mut self, _: isoplane_sandbox::wasm_sandbox::GuestImport<'_>) -> i64 {
             panic!("a refused activation must not run the guest")
         }
 
@@ -188,13 +193,13 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_reload_that_yields_a_different_template_is_refused() {
-        use isoplane_engine::prepared::PreparedIdentity;
+        use isoplane_sandbox::wasm_sandbox::image::format::PreparedIdentity;
         let engine = Arc::new(
-            IsoplaneEngine::new(EngineConfig {
+            WasmSandbox::new(SandboxProfile {
                 max_instances: 2,
                 max_memory_bytes: 2 << 20,
                 guard_size_bytes: 64 << 20,
-                ..EngineConfig::default()
+                ..SandboxProfile::default()
             })
             .expect("engine must initialize"),
         );
@@ -210,7 +215,7 @@ mod tests {
             .prepare_template_with_files(
                 &guest(1),
                 identity,
-                isoplane_engine::PlatformFiles::default(),
+                isoplane_sandbox::wasm_sandbox::GuestFileSystem::default(),
             )
             .expect("prepare")
             .publish(&path)
@@ -224,7 +229,7 @@ mod tests {
         isoplane_test_support::mapped_backing::truncate(&path.join("baseline.bin"));
         template
             .memory_image_arc()
-            .page_eq(0, &[0; isoplane_engine::PAGE]);
+            .page_eq(0, &[0; isoplane_sandbox::wasm_sandbox::PAGE]);
         assert!(
             template.storage_failed(),
             "the fixture must fail the template's storage"

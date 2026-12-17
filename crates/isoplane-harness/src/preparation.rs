@@ -1,14 +1,14 @@
 use std::sync::Arc;
 
-use isoplane_engine::prepared::PreparedIdentity;
-use isoplane_engine::snapshot::GlobalValue;
-use isoplane_engine::{
-    CompilationCache, Completion, EngineConfig, Instance, InstanceOps, IsoplaneEngine,
-    OccupancyBudget, Template,
-};
 use isoplane_prepare::{
     BuildProduct, BuildRequest, Initialization, Initialized, PrepareError, RuntimeBaseline,
     RuntimeProfile,
+};
+use isoplane_sandbox::wasm_sandbox::image::format::PreparedIdentity;
+use isoplane_sandbox::wasm_sandbox::image::state::GlobalValue;
+use isoplane_sandbox::wasm_sandbox::{
+    CompilationCache, Completion, InstanceStore, SandboxProfile, SliceBudget, StoreBackend,
+    TemplateImage, WasmSandbox,
 };
 
 pub mod shared_runtime;
@@ -20,11 +20,11 @@ pub use whole_module::{local_preparation, prepare_whole_module, LocalProvider};
 /// A prepared template.
 pub struct Prepared {
     /// The template, with the initializer's memory and globals.
-    pub template: Template,
+    pub template: TemplateImage,
     /// What the application's initialization reported.
     pub initialized: Initialized,
     /// The engine `template` is loaded in.
-    pub engine: Arc<IsoplaneEngine>,
+    pub engine: Arc<WasmSandbox>,
 }
 
 impl Prepared {
@@ -59,14 +59,14 @@ impl Prepared {
 }
 
 /// A new instance of `template` in `engine`, which is answered no host call.
-pub fn activate(engine: &IsoplaneEngine, template: &Template) -> Instance {
+pub fn activate(engine: &WasmSandbox, template: &TemplateImage) -> InstanceStore {
     engine
         .activate_initialization(template, Box::new(NoImports))
         .expect("the template must activate")
 }
 
 /// Runs one background dispatch in `instance` and returns how it completed.
-pub fn dispatch(instance: &mut Instance) -> Completion {
+pub fn dispatch(instance: &mut InstanceStore) -> Completion {
     let record = isoplane_contracts::guest::invocation::DispatchRecord {
         dispatch_id: 1,
         kind: isoplane_contracts::guest::invocation::DispatchKind::Background,
@@ -76,36 +76,36 @@ pub fn dispatch(instance: &mut Instance) -> Completion {
         now_ms: 0,
     };
     instance
-        .dispatch(&record, OccupancyBudget::default())
+        .dispatch(&record, SliceBudget::default())
         .completion
 }
 
 struct NoImports;
 
-impl isoplane_engine::bindings::InitializationBindings for NoImports {
+impl isoplane_sandbox::wasm_sandbox::api::InitializationBindings for NoImports {
     fn begin_slice(&mut self) {}
     fn call_sync(
         &mut self,
-        call: isoplane_engine::ImportCall<'_>,
-    ) -> Result<i64, isoplane_engine::bindings::BindingError> {
-        Err(isoplane_engine::bindings::BindingError::Unsupported(
-            call.import,
-        ))
+        call: isoplane_sandbox::wasm_sandbox::GuestImport<'_>,
+    ) -> Result<i64, isoplane_sandbox::wasm_sandbox::api::BindingError> {
+        Err(isoplane_sandbox::wasm_sandbox::api::BindingError::Unsupported(call.import))
     }
     fn call_fill(
         &mut self,
-        call: isoplane_engine::ImportCall<'_>,
+        call: isoplane_sandbox::wasm_sandbox::GuestImport<'_>,
         _output: &mut [u8],
-    ) -> Result<i64, isoplane_engine::bindings::BindingError> {
-        Err(isoplane_engine::bindings::BindingError::Unsupported(
-            call.import,
-        ))
+    ) -> Result<i64, isoplane_sandbox::wasm_sandbox::api::BindingError> {
+        Err(isoplane_sandbox::wasm_sandbox::api::BindingError::Unsupported(call.import))
     }
 }
 
 /// The request for `wasm` as an application on a shared runtime, with the
 /// default memory limit and no application files.
-pub fn request(wasm: &[u8], engine: EngineConfig, initialization: Initialization) -> BuildRequest {
+pub fn request(
+    wasm: &[u8],
+    engine: SandboxProfile,
+    initialization: Initialization,
+) -> BuildRequest {
     BuildRequest {
         engine,
         application_files: Default::default(),
@@ -188,11 +188,11 @@ fn application(
 /// and loads it into `engine`, over `base` when it is a layer. The template
 /// keeps the directory until it and its instances are released.
 pub fn load(
-    engine: &IsoplaneEngine,
+    engine: &WasmSandbox,
     product: &BuildProduct,
     identity: PreparedIdentity,
-    base: Option<&Template>,
-) -> Template {
+    base: Option<&TemplateImage>,
+) -> TemplateImage {
     let publication = tempfile::tempdir().expect("a publication directory");
     // SAFETY: `publication` is new, and its path goes nowhere but to this
     // call, so nothing changes the files published there. The template keeps
@@ -217,12 +217,12 @@ pub fn load(
 /// a template loaded over it or an instance of either exists: the template
 /// maps them and runs the native code they hold.
 pub unsafe fn load_in(
-    engine: &IsoplaneEngine,
+    engine: &WasmSandbox,
     product: &BuildProduct,
     identity: PreparedIdentity,
-    base: Option<&Template>,
+    base: Option<&TemplateImage>,
     directory: &std::path::Path,
-) -> Template {
+) -> TemplateImage {
     let bytes = product.prepared_bytes();
     // SAFETY: preparation in this process produced these bytes.
     let prepared = unsafe {

@@ -8,7 +8,7 @@ use parking_lot::{Mutex, RwLock};
 use isoplane_contracts::config::AppManifest;
 use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord};
 use isoplane_contracts::guest::status::{PollStatus, TrapCode};
-use isoplane_engine::{Completion, DispatchOutcome, OccupancyBudget};
+use isoplane_sandbox::wasm_sandbox::{Completion, SliceBudget, SliceReport};
 
 #[cfg(feature = "rust-guests")]
 pub use crate::bindings::Fetcher;

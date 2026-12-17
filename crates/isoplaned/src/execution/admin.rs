@@ -247,7 +247,7 @@ mod tests {
         let module = register(cell, FakeBehaviour::program([Step::HardKill]));
         assert_eq!(
             dispatch(cell, &module).completion,
-            isoplane_engine::Completion::BudgetKill
+            isoplane_sandbox::wasm_sandbox::Completion::BudgetKill
         );
         for _ in 0..2 {
             assert_eq!(

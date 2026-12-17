@@ -54,7 +54,7 @@ mod tests {
     use super::*;
     use crate::bindings::{InstanceCtx, Tenancy};
     use crate::test_events::Events;
-    use isoplane_engine::HostBindings;
+    use isoplane_sandbox::wasm_sandbox::PlatformServices;
     use std::sync::Arc;
 
     fn ctx(events: &Events) -> Arc<InstanceCtx> {

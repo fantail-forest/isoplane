@@ -5,9 +5,9 @@ use std::sync::{Arc, OnceLock, Weak};
 use parking_lot::Mutex;
 
 use isoplane_cache::{Cache, CacheKey, PROJECT_CACHE_BYTES};
-use isoplane_engine::{
-    CompilationCache, EngineConfig, IsoplaneEngine, LoadedTemplate, ModuleHash, PlatformFiles,
-    Template,
+use isoplane_sandbox::wasm_sandbox::{
+    CompilationCache, GuestFileSystem, LoadedTemplate, ModuleHash, SandboxProfile, TemplateImage,
+    WasmSandbox,
 };
 
 struct CompiledGuests(Cache);
@@ -34,7 +34,7 @@ impl CompiledGuests {
         )
     }
 
-    fn load(&self, engine: &IsoplaneEngine, module: &[u8]) -> LoadedTemplate {
+    fn load(&self, engine: &WasmSandbox, module: &[u8]) -> LoadedTemplate {
         let lease = Arc::new(
             self.0
                 .lease(CacheKey(ModuleHash::of(module).0))
@@ -65,9 +65,9 @@ impl CompiledGuests {
 
 /// The engine every returned guest runs on, serving `files`. Preparation
 /// output a returned guest loads must come from an engine configured alike.
-pub fn engine_configuration(files: PlatformFiles) -> EngineConfig {
+pub fn engine_configuration(files: GuestFileSystem) -> SandboxProfile {
     // This harness holds at most two instances; node-sized pools only reserve unused slots.
-    let config = EngineConfig {
+    let config = SandboxProfile {
         platform_files: files,
         ..isoplane_fixtures::engine_config(2)
     };
@@ -81,8 +81,11 @@ pub fn engine_configuration(files: PlatformFiles) -> EngineConfig {
     config
 }
 
-pub(super) fn engine_serving(module: &[u8], files: PlatformFiles) -> (IsoplaneEngine, Template) {
-    let engine = IsoplaneEngine::new(engine_configuration(files))
+pub(super) fn engine_serving(
+    module: &[u8],
+    files: GuestFileSystem,
+) -> (WasmSandbox, TemplateImage) {
+    let engine = WasmSandbox::new(engine_configuration(files))
         .expect("the returned-guest engine must initialize");
     static COMPILED: OnceLock<CompiledGuests> = OnceLock::new();
     let cache = COMPILED.get_or_init(|| {
@@ -108,7 +111,7 @@ mod tests {
     }
 
     use super::*;
-    use isoplane_engine::{HostBindings, ImportCall, InstanceOps};
+    use isoplane_sandbox::wasm_sandbox::{GuestImport, PlatformServices, StoreBackend};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
@@ -122,7 +125,7 @@ mod tests {
                 scope.spawn(|| {
                     let cache = CompiledGuests::new(directory.path().join("cache"));
                     let engine =
-                        IsoplaneEngine::new(EngineConfig::default()).expect("fixture engine");
+                        WasmSandbox::new(SandboxProfile::default()).expect("fixture engine");
                     let compilation = cache.load(&engine, &module).compilation;
                     compiled.fetch_add(usize::from(compilation.compiled()), Ordering::Relaxed);
                 });
@@ -137,14 +140,14 @@ mod tests {
 
     struct NoImports;
 
-    impl HostBindings for NoImports {
+    impl PlatformServices for NoImports {
         fn begin_slice(&mut self) {}
         fn end_slice(&mut self) {}
-        fn call_future(&mut self, _: ImportCall<'_>) -> u64 {
+        fn call_future(&mut self, _: GuestImport<'_>) -> u64 {
             panic!("the memory fixture has no host imports")
         }
 
-        fn call_sync(&mut self, _: ImportCall<'_>) -> i64 {
+        fn call_sync(&mut self, _: GuestImport<'_>) -> i64 {
             panic!("the memory fixture has no host imports")
         }
 
@@ -164,12 +167,12 @@ mod tests {
                 (func (export "isoplane_wake") (param i64 i32 i32) (result i64) i64.const 0))"#,
         )
         .expect("the isolated-memory fixture must parse");
-        let (first_engine, first) = engine_serving(&module, PlatformFiles::default());
+        let (first_engine, first) = engine_serving(&module, GuestFileSystem::default());
         let mut first_instance = first_engine
             .activate(&first, Box::new(NoImports))
             .expect("the first compiled guest must activate");
         first_instance.memory()[..8].copy_from_slice(b"modified");
-        let (second_engine, second) = engine_serving(&module, PlatformFiles::default());
+        let (second_engine, second) = engine_serving(&module, GuestFileSystem::default());
         let mut second_instance = second_engine
             .activate(&second, Box::new(NoImports))
             .expect("a cached guest must activate in another engine");

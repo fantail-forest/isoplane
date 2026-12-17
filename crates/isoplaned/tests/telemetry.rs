@@ -4,8 +4,8 @@ mod runtime_inventory;
 
 use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
 
-#[path = "common/private_files.rs"]
-mod private_files;
+#[path = "common/protected.rs"]
+mod protected;
 
 #[path = "common/preparation.rs"]
 mod preparation;
@@ -49,7 +49,7 @@ async fn an_actual_http_guest_completion_crosses_the_otlp_boundary() {
     })
     .await
     .unwrap();
-    let directory = private_files::directory().unwrap();
+    let directory = protected::directory().unwrap();
     let mut cfg = isoplaned::config::NodeConfig::from_toml(r#"owner = "acme""#)
         .expect("a configuration naming only its owner");
     cfg.data_dir = directory.path().to_owned();

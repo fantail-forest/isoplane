@@ -40,7 +40,7 @@ pub struct NodeConfig {
     pub egress: isoplane_host::egress::PublicDestinations,
     /// Per-instance outbound connection limits and response byte budgets.
     #[serde(default)]
-    pub network: isoplane_runtime::network::NetworkLimits,
+    pub network: isoplane_sandbox::wasm_sandbox::network::NetworkLimits,
 
     /// High-water mark for each real cell's queued HTTP response bytes.
     #[serde(default = "default_response_queue_bytes")]

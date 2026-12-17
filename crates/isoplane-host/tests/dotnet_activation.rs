@@ -2,30 +2,32 @@ use isoplane_harness::logging::GuestLogs;
 mod common;
 
 use isoplane_contracts::guest::invocation::HttpRequest;
-use isoplane_engine::{IsoplaneEngine, PlatformFile, PlatformFiles};
 use isoplane_host::activator::EngineActivator;
 use isoplane_host::bindings::RuntimeConfiguration;
 use isoplane_host::cell::{Cell, Target};
 use isoplane_host::Revision;
+use isoplane_sandbox::wasm_sandbox::{GuestFile, GuestFileSystem, WasmSandbox};
 use std::sync::Arc;
 use std::time::Duration;
 
 fn activation_cell(settings: &[u8]) -> (Arc<Cell>, Revision) {
     let engine = Arc::new(
-        IsoplaneEngine::new(isoplane_fixtures::engine_config(4))
+        WasmSandbox::new(isoplane_fixtures::engine_config(4))
             .expect("the managed activation engine must start"),
     );
     let module = Revision::new("managed-activation", "v1");
     let files = isoplane_fixtures::managed_probe("isoplane_guest_dotnet_activation")
         .into_iter()
-        .map(|file| PlatformFile {
+        .map(|file| GuestFile {
             path: file.path,
             bytes: file.bytes.into(),
             modified_ns: 0,
         })
         .collect();
     let template = isoplane_fixtures::load_compiled_runtime(&engine)
-        .with_application_files(PlatformFiles::new(files).expect("valid activation package files"))
+        .with_application_files(
+            GuestFileSystem::new(files).expect("valid activation package files"),
+        )
         .expect("bind the managed activation probe");
     let activator = EngineActivator::new(engine, template, module.clone());
     let cell = common::rig_resolving(
@@ -128,7 +130,10 @@ async fn failed_activation_discards_the_instance_before_another_request() {
             .await
             .expect("a failed activation must terminate its request");
         assert_eq!(result.status, 500);
-        assert_eq!(result.completion, isoplane_engine::Completion::Trapped);
+        assert_eq!(
+            result.completion,
+            isoplane_sandbox::wasm_sandbox::Completion::Trapped
+        );
         tokio::time::timeout(Duration::from_secs(60), async {
             loop {
                 if cell.slot(result.instance).is_none() {

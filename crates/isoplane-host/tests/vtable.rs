@@ -5,7 +5,7 @@ use std::time::Duration;
 use isoplane_contracts::guest::calls::FetchRequest;
 
 use isoplane_contracts::guest::result::{FetchResponse, FutureError, ResultRecord};
-use isoplane_engine::{HostBindings, ImportCall};
+use isoplane_sandbox::wasm_sandbox::{GuestImport, PlatformServices};
 
 use isoplane_harness::fakes::*;
 use isoplane_harness::logging::GuestLogs;
@@ -127,7 +127,7 @@ async fn fetch_to_a_private_address_is_denied_through_the_future() {
         "10.0.0.5:80",
         None,
     );
-    let id = v.bindings.call_future(ImportCall {
+    let id = v.bindings.call_future(GuestImport {
         import: "http_fetch",
         payload: &fetch_payload("http://internal.example/"),
         scalars: [0; 3],
@@ -152,7 +152,7 @@ async fn the_fetch_connects_to_the_pinned_address() {
         "93.184.216.34:80",
         None,
     );
-    let id = v.bindings.call_future(ImportCall {
+    let id = v.bindings.call_future(GuestImport {
         import: "http_fetch",
         payload: &fetch_payload("http://example.com/"),
         scalars: [0; 3],
@@ -177,7 +177,7 @@ async fn a_host_off_the_allowlist_is_refused() {
         "93.184.216.34:80",
         Some(vec!["api.example.com".into()]),
     );
-    let id = v.bindings.call_future(ImportCall {
+    let id = v.bindings.call_future(GuestImport {
         import: "http_fetch",
         payload: &fetch_payload("http://evil.example/"),
         scalars: [0; 3],
@@ -198,7 +198,7 @@ async fn logging_enforces_the_dispatch_byte_limit() {
     );
     let line = vec![b'x'; 512];
     for _ in 0..200 {
-        v.bindings.call_sync(ImportCall {
+        v.bindings.call_sync(GuestImport {
             import: "log_emit",
             payload: &line,
             scalars: [2, 0, 0],
@@ -208,7 +208,7 @@ async fn logging_enforces_the_dispatch_byte_limit() {
     let before = v.ctx.logs().len();
     let big = vec![b'y'; 256 * 1024];
     for _ in 0..4 {
-        v.bindings.call_sync(ImportCall {
+        v.bindings.call_sync(GuestImport {
             import: "log_emit",
             payload: &big,
             scalars: [2, 0, 0],
@@ -227,7 +227,7 @@ async fn completions_signal_the_wake_router() {
         "93.184.216.34:80",
         None,
     );
-    let id = v.bindings.call_future(ImportCall {
+    let id = v.bindings.call_future(GuestImport {
         import: "clock_deadline_in",
         payload: &[],
         scalars: [1, 0, 0],
@@ -266,7 +266,7 @@ async fn live_entropy_draws_differ_across_calls_and_instances() {
     for _ in 0..100 {
         for v in [&mut a, &mut b] {
             let n = v.bindings.call_fill(
-                ImportCall {
+                GuestImport {
                     import: "entropy_fill",
                     payload: &[],
                     scalars: [0; 3],
@@ -299,7 +299,7 @@ async fn an_http_dns_failure_is_io_and_does_not_count_as_a_policy_denial() {
         Box::new(FailedDns),
         None,
     );
-    let id = v.bindings.call_future(ImportCall {
+    let id = v.bindings.call_future(GuestImport {
         import: "http_fetch",
         payload: &fetch_payload("http://absent.test/"),
         scalars: [0; 3],
@@ -335,7 +335,7 @@ async fn cancelling_a_future_through_the_import_cannot_affect_another_instance()
         "93.184.216.34:80",
         None,
     );
-    let future = owner.bindings.call_future(ImportCall {
+    let future = owner.bindings.call_future(GuestImport {
         import: "clock_deadline_in",
         payload: &[],
         scalars: [60_000, 0, 0],
@@ -346,7 +346,7 @@ async fn cancelling_a_future_through_the_import_cannot_affect_another_instance()
     );
     other_context.rt = owner.ctx.rt.clone();
     let mut other = CellBindings::new(Arc::new(other_context));
-    let cancel = || ImportCall {
+    let cancel = || GuestImport {
         import: "future_cancel",
         payload: &[],
         scalars: [future, 0, 0],
@@ -368,7 +368,7 @@ async fn aggregate_future_pressure_refuses_allocation_without_trapping_other_req
         None,
     );
     let allocate = |bindings: &mut CellBindings| {
-        bindings.call_future(ImportCall {
+        bindings.call_future(GuestImport {
             import: "clock_deadline_in",
             payload: &[],
             scalars: [600_000, 0, 0],

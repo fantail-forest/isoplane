@@ -1,9 +1,9 @@
 mod common;
 
 use isoplane_contracts::guest::invocation::HttpRequest;
-use isoplane_engine::{Completion, EngineConfig, IsoplaneEngine};
 use isoplane_host::cell::{DispatchResult, Target};
 use isoplane_host::{EngineActivator, Revision};
+use isoplane_sandbox::wasm_sandbox::{Completion, SandboxProfile, WasmSandbox};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -33,7 +33,7 @@ fn dispatch(handle: &str, wake: &str) -> DispatchResult {
     ))
     .expect("the hostile module must assemble");
     let engine = Arc::new(
-        IsoplaneEngine::new(EngineConfig {
+        WasmSandbox::new(SandboxProfile {
             pooling: false,
             ..Default::default()
         })
@@ -159,7 +159,7 @@ fn no_import_exposes_the_remaining_budget() {
     )
     .expect("the hostile module must assemble");
     let engine = Arc::new(
-        IsoplaneEngine::new(EngineConfig {
+        WasmSandbox::new(SandboxProfile {
             pooling: false,
             ..Default::default()
         })

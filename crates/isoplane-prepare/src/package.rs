@@ -1,5 +1,5 @@
 use isoplane_contracts::guest::filesystem::{APPLICATION_PACKAGE_ROOT, HOST_ROOT};
-use isoplane_engine::{PlatformFile, PlatformFiles, PlatformFilesError};
+use isoplane_sandbox::wasm_sandbox::{FileSystemError, GuestFile, GuestFileSystem};
 
 const MANIFEST: &str = "application.json";
 const ASSEMBLIES: &str = "assemblies/";
@@ -50,14 +50,14 @@ pub enum PackageError {
     Runtime(#[from] RuntimeIdentityError),
     /// Two entries serve the same path, or a file where another needs a directory.
     #[error(transparent)]
-    Files(#[from] PlatformFilesError),
+    Files(#[from] FileSystemError),
 }
 
 /// A package as the host prepares it.
 #[derive(Debug)]
 pub struct Package {
     /// The files the host serves while preparing and running it.
-    pub files: PlatformFiles,
+    pub files: GuestFileSystem,
     /// The runtime it was built against.
     pub runtime: RuntimeIdentity,
 }
@@ -134,7 +134,7 @@ pub fn read(archive: &[u8], limits: PackageLimits) -> Result<Package, PackageErr
         let modified_secs = entry.header().mtime().map_err(PackageError::Archive)?;
         let mut bytes = Vec::with_capacity(entry.size() as usize);
         std::io::Read::read_to_end(&mut entry, &mut bytes).map_err(PackageError::Archive)?;
-        files.push(PlatformFile {
+        files.push(GuestFile {
             path: served,
             bytes: bytes.into(),
             modified_ns: modified_secs.saturating_mul(1_000_000_000),
@@ -147,7 +147,7 @@ pub fn read(archive: &[u8], limits: PackageLimits) -> Result<Package, PackageErr
         return Err(PackageError::NoManifest);
     }
     Ok(Package {
-        files: PlatformFiles::new(files)?,
+        files: GuestFileSystem::new(files)?,
         runtime: runtime.ok_or(PackageError::NoRuntime)?,
     })
 }
@@ -314,11 +314,11 @@ mod tests {
         bytes
     }
 
-    fn application_files(archive: &[u8]) -> Result<PlatformFiles, PackageError> {
+    fn application_files(archive: &[u8]) -> Result<GuestFileSystem, PackageError> {
         read(archive, UNBOUNDED).map(|package| package.files)
     }
 
-    fn paths(files: &PlatformFiles) -> Vec<&str> {
+    fn paths(files: &GuestFileSystem) -> Vec<&str> {
         files
             .files()
             .iter()
@@ -500,9 +500,7 @@ mod tests {
                     ("assets/a", b"1"),
                     ("assets/a", b"2"),
                 ])),
-                Err(PackageError::Files(
-                    PlatformFilesError::DuplicatePath { .. }
-                ))
+                Err(PackageError::Files(FileSystemError::DuplicatePath { .. }))
             ),
             "a later entry must not silently replace an earlier one"
         );

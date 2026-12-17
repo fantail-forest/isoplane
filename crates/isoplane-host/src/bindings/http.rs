@@ -215,7 +215,7 @@ mod tests {
     use super::super::tests::{call, ctx};
     use super::*;
     use isoplane_contracts::guest::invocation::ResponseHead;
-    use isoplane_engine::HostBindings;
+    use isoplane_sandbox::wasm_sandbox::PlatformServices;
 
     #[test]
     fn a_response_budget_refusal_cannot_publish_streaming_headers() {

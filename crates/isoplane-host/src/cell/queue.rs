@@ -585,7 +585,7 @@ mod queue_tests {
         let completion = super::super::DispatchCompletion::new(
             entry,
             &rec,
-            isoplane_engine::OccupancyBudget::default(),
+            isoplane_sandbox::wasm_sandbox::SliceBudget::default(),
             Arc::new(crate::mono_ns),
         )
         .expect("queue fixture correlation token");

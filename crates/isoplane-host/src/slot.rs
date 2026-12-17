@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 
-use isoplane_engine::InstanceOps;
+use isoplane_sandbox::wasm_sandbox::StoreBackend;
 use parking_lot::Mutex;
 
 use crate::bindings::InstanceCtx;
@@ -45,11 +45,11 @@ pub struct CallGuard<'a> {
     slot: &'a Slot,
     /// `Some` until `destroy` or `Drop` takes it, and neither can be followed
     /// by a call to `instance`.
-    inst: Option<Box<dyn InstanceOps + Send>>,
+    inst: Option<Box<dyn StoreBackend + Send>>,
 }
 
 impl CallGuard<'_> {
-    pub fn instance(&mut self) -> &mut (dyn InstanceOps + Send) {
+    pub fn instance(&mut self) -> &mut (dyn StoreBackend + Send) {
         self.inst
             .as_deref_mut()
             .expect("a CallGuard holds its instance until destroy or Drop consumes it")
@@ -94,7 +94,7 @@ impl Drop for CallGuard<'_> {
 struct SlotInner {
     state: LifecycleTier,
     /// The resident instance between calls; a call guard temporarily owns it.
-    resident: Option<Box<dyn InstanceOps + Send>>,
+    resident: Option<Box<dyn StoreBackend + Send>>,
     in_call: bool,
 }
 
@@ -155,7 +155,7 @@ pub struct Slot {
 }
 
 impl Slot {
-    pub fn new(id: InstanceId, ctx: Arc<InstanceCtx>, inst: Box<dyn InstanceOps + Send>) -> Self {
+    pub fn new(id: InstanceId, ctx: Arc<InstanceCtx>, inst: Box<dyn StoreBackend + Send>) -> Self {
         let memory_bytes = inst.memory_len() as u64;
         Self {
             id,
@@ -374,7 +374,7 @@ mod tests {
     }
 
     fn pollable(slot: &Slot) -> isoplane_contracts::guest::native_io::ResourceHandle {
-        use isoplane_engine::HostBindings;
+        use isoplane_sandbox::wasm_sandbox::PlatformServices;
         let mut bindings = crate::bindings::CellBindings::new(slot.ctx.clone());
         match bindings
             .native_io(isoplane_contracts::guest::native_io::Request::Timer(
@@ -391,7 +391,7 @@ mod tests {
         slot: &Slot,
         handle: isoplane_contracts::guest::native_io::ResourceHandle,
     ) {
-        use isoplane_engine::HostBindings;
+        use isoplane_sandbox::wasm_sandbox::PlatformServices;
         let mut bindings = crate::bindings::CellBindings::new(slot.ctx.clone());
         assert!(
             matches!(bindings.native_io(isoplane_contracts::guest::native_io::Request::Ready(handle)),

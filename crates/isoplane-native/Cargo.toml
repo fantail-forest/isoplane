@@ -12,13 +12,12 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 isoplane-cache.workspace = true
-isoplane-runtime = { workspace = true }
 isoplane-contracts = { workspace = true, features = ["host"] }
 serde_json.workspace = true
 thiserror.workspace = true
 
 anyhow.workspace = true
-isoplane-engine.workspace = true
+isoplane-sandbox = {workspace = true,features = ["local-debug"]}
 isoplane-host = { workspace = true, features = ["local-debug"] }
 isoplane-prepare.workspace = true
 isoplane-ingress.workspace = true
@@ -39,10 +38,9 @@ libc.workspace = true
 # Experimental: Rust guests are not a supported guest language yet.
 rust-guests = [
     "isoplane-contracts/rust-guests",
-    "isoplane-engine/rust-guests",
+    "isoplane-sandbox/rust-guests",
     "isoplane-host/rust-guests",
     "isoplane-prepare/rust-guests",
-    "isoplane-runtime/rust-guests",
 ]
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -62,7 +60,7 @@ win32job.workspace = true
 tempfile.workspace = true
 csbindgen.workspace = true
 isoplane-native = { path = ".", features = ["rust-guests"] }
-isoplane-engine = { workspace = true, features = ["test-util"] }
+isoplane-sandbox = { workspace = true, features = ["test-util"] }
 postcard = { workspace = true }
 http-body-util.workspace = true
 wat.workspace = true

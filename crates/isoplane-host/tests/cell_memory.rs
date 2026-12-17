@@ -2,9 +2,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use isoplane_contracts::config::GuestMemoryBytes;
-use isoplane_engine::{Completion, EngineConfig, IsoplaneEngine};
 use isoplane_host::cell::Target;
 use isoplane_host::{EngineActivator, Revision};
+use isoplane_sandbox::wasm_sandbox::{Completion, SandboxProfile, WasmSandbox};
 use isoplane_test_support::wait_for;
 
 mod common;
@@ -33,7 +33,7 @@ fn dispatch_growth(
     .expect("memory growth fixture assembles");
     for pooling in [false, true] {
         let engine = Arc::new(
-            IsoplaneEngine::new(EngineConfig {
+            WasmSandbox::new(SandboxProfile {
                 pooling,
                 max_instances: 2,
                 max_memory_bytes: engine_bytes,
@@ -138,7 +138,7 @@ fn a_template_larger_than_the_application_budget_is_refused_at_activation() {
     ))
     .expect("large template fixture assembles");
     for pooling in [false, true] {
-        let engine = IsoplaneEngine::new(EngineConfig {
+        let engine = WasmSandbox::new(SandboxProfile {
             pooling,
             max_instances: 2,
             max_memory_bytes: 2 * ceiling,

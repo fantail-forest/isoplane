@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use isoplane_contracts::config::{AppManifest, Bindings};
 use isoplane_contracts::guest::invocation::HttpRequest;
-use isoplane_engine::{Completion, EngineConfig, IsoplaneEngine};
+use isoplane_sandbox::wasm_sandbox::{Completion, SandboxProfile, WasmSandbox};
 
 use isoplane_harness::fakes::*;
 use isoplane_host::activator::EngineActivator;
@@ -55,11 +55,11 @@ fn manifest(name: &str) -> AppManifest {
 
 fn rig() -> (Arc<Cell>, Revision) {
     let engine = Arc::new(
-        IsoplaneEngine::new(EngineConfig {
+        WasmSandbox::new(SandboxProfile {
             max_instances: 64,
             max_memory_bytes: 32 << 20,
             guard_size_bytes: 64 << 20,
-            ..EngineConfig::default()
+            ..SandboxProfile::default()
         })
         .expect("engine"),
     );

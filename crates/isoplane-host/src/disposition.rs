@@ -1,4 +1,4 @@
-use isoplane_engine::Completion;
+use isoplane_sandbox::wasm_sandbox::Completion;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DispositionKind {

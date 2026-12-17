@@ -486,7 +486,7 @@ mod tests {
         cleanup: impl FnOnce(&crate::slot::Slot),
     ) {
         use crate::Activator;
-        use isoplane_engine::HostBindings;
+        use isoplane_sandbox::wasm_sandbox::PlatformServices;
         let (state, mut peer, mut bindings, _) = connected().await;
         let input = bindings
             .ctx

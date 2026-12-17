@@ -14,7 +14,7 @@ pub struct Deployed {
 #[derive(Clone)]
 pub struct Guest {
     pub wasm: Vec<u8>,
-    pub files: isoplane_engine::PlatformFiles,
+    pub files: isoplane_sandbox::wasm_sandbox::GuestFileSystem,
     pub runtime: isoplane_prepare::RuntimeProfile,
 }
 
@@ -32,7 +32,7 @@ impl From<&str> for Guest {
     fn from(name: &str) -> Self {
         let files = isoplane_fixtures::managed_probe(name)
             .into_iter()
-            .map(|file| isoplane_engine::PlatformFile {
+            .map(|file| isoplane_sandbox::wasm_sandbox::GuestFile {
                 path: file.path,
                 bytes: file.bytes.into(),
                 modified_ns: 0,
@@ -43,7 +43,8 @@ impl From<&str> for Guest {
             runtime: isoplane_prepare::RuntimeProfile::SharedRuntime {
                 sdk_version: isoplane_fixtures::release_version(),
             },
-            files: isoplane_engine::PlatformFiles::new(files).expect("valid managed fixture files"),
+            files: isoplane_sandbox::wasm_sandbox::GuestFileSystem::new(files)
+                .expect("valid managed fixture files"),
         }
     }
 }
@@ -98,8 +99,10 @@ pub fn provider(cfg: &isoplaned::config::NodeConfig) -> isoplane_prepare::LocalP
     let artifacts = isoplaned::execution::NodeStoragePaths::under(&cfg.data_dir).artifacts;
     // SAFETY: the node under test owns this cache, and only the compiler's atomic,
     // content-addressed writer fills it.
-    let cache = unsafe { isoplane_engine::CompilationCache::from_trusted_directory(artifacts) }
-        .expect("the node's compilation cache");
+    let cache = unsafe {
+        isoplane_sandbox::wasm_sandbox::CompilationCache::from_trusted_directory(artifacts)
+    }
+    .expect("the node's compilation cache");
     isoplane_prepare::LocalPreparation::with_cache(std::sync::Arc::new(cache))
         .expect("local preparation")
 }
@@ -159,8 +162,8 @@ impl LocalDeployment for Node {
             .prepare_application(
                 &manifest,
                 &guest.wasm,
-                &isoplane_control::DeployOptions {
-                    version: isoplane_control::VersionId(version.to_string()),
+                &isoplane_providers::application_metadata_source::PreparationScope {
+                    version: isoplane_contracts::identity::DeploymentId(version.to_string()),
                     tenant: tenant.to_string(),
                 },
                 &context,

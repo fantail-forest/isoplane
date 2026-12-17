@@ -11,10 +11,10 @@ use std::time::Duration;
 
 use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord, HttpRequest};
 use isoplane_contracts::guest::result::ResultRecord;
-use isoplane_engine::prepared::PreparedTemplate;
-use isoplane_engine::{
-    Completion, DispatchOutcome, Instance, InstanceImage, InstanceOps, IsoplaneEngine,
-    OccupancyBudget, PlatformFiles, Template,
+use isoplane_sandbox::wasm_sandbox::image::format::PreparedTemplate;
+use isoplane_sandbox::wasm_sandbox::{
+    CapturedState, Completion, GuestFileSystem, InstanceStore, SliceBudget, SliceReport,
+    StoreBackend, TemplateImage, WasmSandbox,
 };
 
 use isoplane_host::bindings::{
@@ -41,7 +41,7 @@ pub struct Network(HostEgressPolicy);
 
 /// The node's default outbound connection limits, which [`Network`] enforces.
 pub fn production_connection_limits() -> isoplane_host::egress::ConnectionLimits {
-    let limits = isoplane_runtime::network::NetworkLimits::default();
+    let limits = isoplane_sandbox::wasm_sandbox::network::NetworkLimits::default();
     isoplane_host::egress::ConnectionLimits::new(isoplane_host::egress::ConnectionCeilings {
         in_progress: limits.instance_pending_connections,
         open: limits.instance_open_connections,
@@ -111,7 +111,7 @@ pub struct Reactor {
     /// The future table the reactor completes host work into.
     pub futures: Arc<FutureTable>,
     wake: Arc<Wake>,
-    platform_files: PlatformFiles,
+    platform_files: GuestFileSystem,
 }
 
 impl Reactor {
@@ -125,12 +125,16 @@ impl Reactor {
     /// transport. The guest's PAL filesystem holds no files, including no
     /// default trust bundle; TLS tests supply their trust explicitly.
     pub fn with_network(owner: InstanceId, network: Network) -> Self {
-        Self::with_platform_files(owner, network, PlatformFiles::default())
+        Self::with_platform_files(owner, network, GuestFileSystem::default())
     }
 
     /// As [`Self::with_network`], with `files` served read-only through the guest's
     /// PAL filesystem.
-    pub fn with_platform_files(owner: InstanceId, network: Network, files: PlatformFiles) -> Self {
+    pub fn with_platform_files(
+        owner: InstanceId,
+        network: Network,
+        files: GuestFileSystem,
+    ) -> Self {
         logging::LogCapture::global();
         let egress = Arc::new(network.0);
         let futures = Arc::new(FutureTable::new(
@@ -224,18 +228,18 @@ enum WakePath {
 enum Source {
     Module {
         bytes: Arc<[u8]>,
-        application_files: PlatformFiles,
+        application_files: GuestFileSystem,
     },
     /// The shared runtime as Task compiled it, serving an application's files.
     SharedRuntime {
-        application_files: PlatformFiles,
+        application_files: GuestFileSystem,
     },
     Prepared(Arc<PreparedTemplate>),
     Application(preparation::shared_runtime::Application),
 }
 
 impl Source {
-    fn serve(&self, files: PlatformFiles) -> (IsoplaneEngine, Template) {
+    fn serve(&self, files: GuestFileSystem) -> (WasmSandbox, TemplateImage) {
         match self {
             Source::Module {
                 bytes,
@@ -248,7 +252,7 @@ impl Source {
                 (engine, template)
             }
             Source::SharedRuntime { application_files } => {
-                let engine = IsoplaneEngine::new(engine_configuration(files))
+                let engine = WasmSandbox::new(engine_configuration(files))
                     .expect("the returned-guest engine must initialize");
                 let template = isoplane_fixtures::load_compiled_runtime(&engine)
                     .with_application_files(application_files.clone())
@@ -256,7 +260,7 @@ impl Source {
                 (engine, template)
             }
             Source::Prepared(prepared) => {
-                let engine = IsoplaneEngine::new(engine_configuration(files))
+                let engine = WasmSandbox::new(engine_configuration(files))
                     .expect("the returned-guest engine must initialize");
                 let template = engine
                     .load_prepared_product_in(prepared, &std::env::temp_dir())
@@ -264,7 +268,7 @@ impl Source {
                 (engine, template)
             }
             Source::Application(application) => {
-                let engine = IsoplaneEngine::new(engine_configuration(files))
+                let engine = WasmSandbox::new(engine_configuration(files))
                     .expect("the returned-guest engine must initialize");
                 let template = application.load(&engine);
                 (engine, template)
@@ -276,13 +280,13 @@ impl Source {
 /// A guest that returns to the host on an empty stack: parked or done, its
 /// Store is destroyed, and the next call restores it on another thread.
 pub struct ReturnedGuest {
-    engine: IsoplaneEngine,
-    template: Template,
+    engine: WasmSandbox,
+    template: TemplateImage,
     source: Source,
-    platform_files: PlatformFiles,
+    platform_files: GuestFileSystem,
     context: Arc<InstanceCtx>,
-    snapshot: Option<(InstanceImage, Vec<u8>)>,
-    dispatch_budget: OccupancyBudget,
+    snapshot: Option<(CapturedState, Vec<u8>)>,
+    dispatch_budget: SliceBudget,
 }
 
 impl ReturnedGuest {
@@ -294,7 +298,7 @@ impl ReturnedGuest {
     /// Loads a runtime or prepared module with its immutable application package.
     pub fn with_application_files(
         module: &[u8],
-        application_files: PlatformFiles,
+        application_files: GuestFileSystem,
         reactor: &Reactor,
     ) -> Self {
         Self::serving(
@@ -315,7 +319,7 @@ impl ReturnedGuest {
         let isoplane_fixtures::GuestRuntime::Mono = runtime;
         let application_files = isoplane_fixtures::managed_probe(name)
             .into_iter()
-            .map(|file| isoplane_engine::PlatformFile {
+            .map(|file| isoplane_sandbox::wasm_sandbox::GuestFile {
                 path: file.path,
                 bytes: file.bytes.into(),
                 modified_ns: 0,
@@ -323,7 +327,7 @@ impl ReturnedGuest {
             .collect();
         Self::serving(
             Source::SharedRuntime {
-                application_files: PlatformFiles::new(application_files)
+                application_files: GuestFileSystem::new(application_files)
                     .expect("valid managed probe package"),
             },
             reactor,
@@ -364,7 +368,7 @@ impl ReturnedGuest {
     /// is rebuilt around the new set (a node's set is fixed for its life, so
     /// this is a new node process serving the guest's saved state) and the
     /// guest's saved memory carries over unchanged.
-    pub fn serve_platform_files(&mut self, files: PlatformFiles) {
+    pub fn serve_platform_files(&mut self, files: GuestFileSystem) {
         let (engine, template) = self.source.serve(files.clone());
         self.engine = engine;
         self.template = template;
@@ -389,12 +393,12 @@ impl ReturnedGuest {
     }
 
     /// Dispatches `GET path` on a fresh Store restored from the last return.
-    pub fn start(&mut self, path: &str) -> DispatchOutcome {
+    pub fn start(&mut self, path: &str) -> SliceReport {
         self.start_request(request("GET", path, vec![]))
     }
 
     /// Dispatches `request` on a fresh Store restored from the last return.
-    pub fn start_request(&mut self, request: HttpRequest) -> DispatchOutcome {
+    pub fn start_request(&mut self, request: HttpRequest) -> SliceReport {
         let dispatch_id = self.context.dispatch_id().max(1);
         let now_ms = self.context.slice_clock_ms();
         self.context.begin_bodyless_http_slice(now_ms, dispatch_id);
@@ -432,19 +436,19 @@ impl ReturnedGuest {
 
     /// Waits for the reactor to signal readiness, then delivers the ready
     /// completion to the guest restored on another thread.
-    pub async fn wake(&mut self, reactor: &Reactor) -> DispatchOutcome {
+    pub async fn wake(&mut self, reactor: &Reactor) -> SliceReport {
         let ready = self.await_completion(reactor).await;
         self.restore_and_wake(ready.future, &ready.result)
     }
 
     /// Polls the saved guest without delivering a host completion.
-    pub fn poll(&mut self) -> DispatchOutcome {
+    pub fn poll(&mut self) -> SliceReport {
         self.restore_and_wake(0, &ResultRecord::Ok(Vec::new()))
     }
 
     /// Saves the parked guest in a local snapshot reservation and restores it
     /// on another worker before waking. Host resources stay in the same context.
-    pub async fn wake_through_delta(&mut self, reactor: &Reactor) -> DispatchOutcome {
+    pub async fn wake_through_delta(&mut self, reactor: &Reactor) -> SliceReport {
         let ready = self.await_completion(reactor).await;
         self.restore_delta_and_wake(ready.future, &ready.result)
             .await
@@ -452,37 +456,39 @@ impl ReturnedGuest {
 
     /// Restores the parked guest from a local snapshot and polls its ready
     /// managed work without delivering a host result. Held I/O stays held.
-    pub async fn poll_through_delta(&mut self) -> DispatchOutcome {
+    pub async fn poll_through_delta(&mut self) -> SliceReport {
         self.restore_delta_and_wake(0, &ResultRecord::Ok(Vec::new()))
             .await
     }
 
-    async fn restore_delta_and_wake(
-        &mut self,
-        future: u64,
-        result: &ResultRecord,
-    ) -> DispatchOutcome {
+    async fn restore_delta_and_wake(&mut self, future: u64, result: &ResultRecord) -> SliceReport {
         let (image, memory) = self
             .snapshot
             .take()
             .expect("a wake must follow an empty-stack park");
-        use isoplane_hibernate::snapshot::SnapshotStorage;
-        let storage = isoplane_hibernate::snapshot::LocalSnapshotStorage::new(std::env::temp_dir())
+        use isoplane_sandbox::wasm_sandbox::image::checkpoint::backing::SnapshotStorage;
+        let storage =
+            isoplane_sandbox::wasm_sandbox::image::checkpoint::backing::LocalSnapshotStorage::new(
+                std::env::temp_dir(),
+            )
             .expect("local snapshot storage");
-        let bytes =
-            isoplane_hibernate::local::size_bound(isoplane_hibernate::local::SnapshotShape {
+        let bytes = isoplane_sandbox::wasm_sandbox::image::checkpoint::codec::size_bound(
+            isoplane_sandbox::wasm_sandbox::image::checkpoint::codec::SnapshotShape {
                 max_memory_bytes: memory.len() as u64,
                 mutable_globals: image.globals.len(),
-            })
-            .expect("bound the parked guest snapshot");
+            },
+        )
+        .expect("bound the parked guest snapshot");
         let mut reservation = storage
-            .reserve(isoplane_hibernate::snapshot::SnapshotBytes(bytes))
+            .reserve(
+                isoplane_sandbox::wasm_sandbox::image::checkpoint::backing::SnapshotBytes(bytes),
+            )
             .expect("reserve backing for the parked guest");
-        let binding = isoplane_hibernate::Binding::new(
+        let binding = isoplane_sandbox::wasm_sandbox::image::checkpoint::Binding::new(
             self.template.hash,
             isoplane_contracts::guest::ABI_REV,
         );
-        isoplane_hibernate::local::save(
+        isoplane_sandbox::wasm_sandbox::image::checkpoint::codec::save(
             reservation.as_mut(),
             binding,
             image,
@@ -491,8 +497,11 @@ impl ReturnedGuest {
             None,
         )
         .expect("capture the parked guest into its local reservation");
-        let saved = isoplane_hibernate::local::Snapshot::open(reservation.as_mut(), binding)
-            .expect("validate the local snapshot binding and header");
+        let saved = isoplane_sandbox::wasm_sandbox::image::checkpoint::codec::Snapshot::open(
+            reservation.as_mut(),
+            binding,
+        )
+        .expect("validate the local snapshot binding and header");
         let (outcome, snapshot) = std::thread::scope(|scope| {
             scope
                 .spawn(|| {
@@ -525,12 +534,7 @@ impl ReturnedGuest {
     /// Starts `path` and wakes the guest until it finishes, failing after
     /// `max_wakes` wakes so a guest that never finishes is a failed test
     /// rather than a hung one.
-    pub async fn run(
-        &mut self,
-        reactor: &Reactor,
-        path: &str,
-        max_wakes: usize,
-    ) -> DispatchOutcome {
+    pub async fn run(&mut self, reactor: &Reactor, path: &str, max_wakes: usize) -> SliceReport {
         let mut outcome = self.start(path);
         let mut wakes = 0;
         while outcome.completion == Completion::Parked {
@@ -595,7 +599,7 @@ impl ReturnedGuest {
         (self.text_of("the dispatch", outcome), wakes)
     }
 
-    async fn wake_as(&mut self, reactor: &Reactor, wake: WakePath) -> DispatchOutcome {
+    async fn wake_as(&mut self, reactor: &Reactor, wake: WakePath) -> SliceReport {
         match wake {
             WakePath::Direct => self.wake(reactor).await,
             WakePath::ThroughDelta => self.wake_through_delta(reactor).await,
@@ -604,22 +608,22 @@ impl ReturnedGuest {
 
     /// The text a completed dispatch answered with, failing on any other
     /// outcome; for a test that drives the wakes itself.
-    pub fn text_of_outcome(&self, outcome: DispatchOutcome) -> String {
+    pub fn text_of_outcome(&self, outcome: SliceReport) -> String {
         self.text_of("the dispatch", outcome)
     }
 
     /// The response a completed dispatch answered with, status and headers
     /// included, failing on any other outcome; for a test that drives the
     /// wakes itself.
-    pub fn response_of_outcome(&self, outcome: DispatchOutcome) -> Response {
+    pub fn response_of_outcome(&self, outcome: SliceReport) -> Response {
         self.response_of("the dispatch", outcome)
     }
 
-    fn text_of(&self, what: &str, outcome: DispatchOutcome) -> String {
+    fn text_of(&self, what: &str, outcome: SliceReport) -> String {
         String::from_utf8_lossy(&self.response_of(what, outcome).body()).into_owned()
     }
 
-    fn response_of(&self, what: &str, outcome: DispatchOutcome) -> Response {
+    fn response_of(&self, what: &str, outcome: SliceReport) -> Response {
         let isoplane_contracts::guest::status::PollStatus::Done { response } = outcome.status
         else {
             panic!(
@@ -634,11 +638,7 @@ impl ReturnedGuest {
             .unwrap_or_else(|| panic!("{what} must produce a response"))
     }
 
-    fn record_return(
-        &mut self,
-        outcome: &DispatchOutcome,
-        snapshot: Option<(InstanceImage, Vec<u8>)>,
-    ) {
+    fn record_return(&mut self, outcome: &SliceReport, snapshot: Option<(CapturedState, Vec<u8>)>) {
         self.dispatch_budget = self.dispatch_budget.after(
             self.dispatch_budget
                 .spent_ns
@@ -647,7 +647,7 @@ impl ReturnedGuest {
         self.snapshot = snapshot;
     }
 
-    fn activate(&mut self) -> Instance {
+    fn activate(&mut self) -> InstanceStore {
         let mut instance = self
             .engine
             .activate(&self.template, CellBindings::boxed(self.context.clone()))
@@ -661,7 +661,7 @@ impl ReturnedGuest {
         instance
     }
 
-    fn restore_and_wake(&mut self, future: u64, result: &ResultRecord) -> DispatchOutcome {
+    fn restore_and_wake(&mut self, future: u64, result: &ResultRecord) -> SliceReport {
         let (image, memory) = self
             .snapshot
             .take()
@@ -705,7 +705,10 @@ pub fn request(method: &str, path: &str, headers: Vec<(String, String)>) -> Http
     }
 }
 
-fn capture(instance: &mut Instance, outcome: &DispatchOutcome) -> Option<(InstanceImage, Vec<u8>)> {
+fn capture(
+    instance: &mut InstanceStore,
+    outcome: &SliceReport,
+) -> Option<(CapturedState, Vec<u8>)> {
     matches!(outcome.completion, Completion::Parked | Completion::Done).then(|| {
         (
             instance
@@ -716,8 +719,8 @@ fn capture(instance: &mut Instance, outcome: &DispatchOutcome) -> Option<(Instan
     })
 }
 
-fn budget(context: &InstanceCtx) -> OccupancyBudget {
-    OccupancyBudget {
+fn budget(context: &InstanceCtx) -> SliceBudget {
+    SliceBudget {
         occupancy_ms: context.limits.occupancy_ms_per_dispatch,
         slice_wall_ms_cap: isoplane_host::CellConfig::default().slice_wall_ms_cap,
         spent_ns: 0,

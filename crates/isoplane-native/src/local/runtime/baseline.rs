@@ -1,4 +1,4 @@
-use isoplane_engine::Compilation;
+use isoplane_sandbox::wasm_sandbox::Compilation;
 
 use super::Project;
 
@@ -10,7 +10,7 @@ struct CachedBaseline {
 
 /// A project's application as a template over its runtime baseline.
 struct LayeredApplication {
-    template: isoplane_engine::Template,
+    template: isoplane_sandbox::wasm_sandbox::TemplateImage,
     /// Whether an earlier preparation's published layer was loaded, rather than one prepared now.
     reused: bool,
 }
@@ -143,10 +143,10 @@ fn application(
 /// Publishes a freshly prepared layer for the next preparation. A failure
 /// costs only that reuse, so it is reported and the session goes on.
 fn publish_application(
-    engine: &isoplane_engine::IsoplaneEngine,
-    base: &isoplane_engine::Template,
+    engine: &isoplane_sandbox::wasm_sandbox::WasmSandbox,
+    base: &isoplane_sandbox::wasm_sandbox::TemplateImage,
     application: &isoplane_prepare::PreparedApplication,
-    identity: isoplane_engine::prepared::PreparedIdentity,
+    identity: isoplane_sandbox::wasm_sandbox::image::format::PreparedIdentity,
     directory: &std::path::Path,
 ) {
     // SAFETY: `prepare_application_in` produced these bytes in this process.
@@ -197,7 +197,9 @@ fn application_layers(project: &Project) -> anyhow::Result<std::sync::Arc<isopla
     ))
 }
 
-fn identity_name(identity: &isoplane_engine::prepared::PreparedIdentity) -> String {
+fn identity_name(
+    identity: &isoplane_sandbox::wasm_sandbox::image::format::PreparedIdentity,
+) -> String {
     let mut name = blake3::Hasher::new();
     for part in [
         &identity.input_hash,
@@ -260,7 +262,7 @@ fn published(
     }
     let cache = super::runtime_cache(project, name.finalize().as_bytes())?;
     let directory = cache.lease.directory().join("baseline");
-    let engine = std::sync::Arc::new(isoplane_engine::IsoplaneEngine::new(
+    let engine = std::sync::Arc::new(isoplane_sandbox::wasm_sandbox::WasmSandbox::new(
         super::engine_configuration(project),
     )?);
     match load(&engine, &directory, identity) {
@@ -281,8 +283,11 @@ fn published(
     admit()?;
     let compilation = cache.lease.directory().join(COMPILATION);
     // SAFETY: only the compiler writes into this private, leased directory.
-    let compiler =
-        unsafe { isoplane_engine::CompilationCache::from_trusted_directory(compilation.clone()) }?;
+    let compiler = unsafe {
+        isoplane_sandbox::wasm_sandbox::CompilationCache::from_trusted_directory(
+            compilation.clone(),
+        )
+    }?;
     let prepared = RuntimeBaseline::prepare(wanted, &compiler)?;
     let engine = std::sync::Arc::clone(prepared.baseline.engine());
     let compiled = prepared.product.initialized.compiled;
@@ -311,10 +316,13 @@ fn published(
 }
 
 fn load(
-    engine: &isoplane_engine::IsoplaneEngine,
+    engine: &isoplane_sandbox::wasm_sandbox::WasmSandbox,
     directory: &std::path::Path,
-    identity: isoplane_engine::prepared::PreparedIdentity,
-) -> Result<isoplane_engine::Template, isoplane_engine::prepared::PreparedError> {
+    identity: isoplane_sandbox::wasm_sandbox::image::format::PreparedIdentity,
+) -> Result<
+    isoplane_sandbox::wasm_sandbox::TemplateImage,
+    isoplane_sandbox::wasm_sandbox::image::format::PreparedError,
+> {
     // SAFETY: the directory lies in the user's runtime cache, which
     // `runtime_cache` checked is private. Only `published` writes locally compiled baselines
     // there, publishing each atomically as files that nothing rewrites while

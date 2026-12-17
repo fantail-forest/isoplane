@@ -17,10 +17,8 @@ serde = { workspace = true }
 isoplane-cache.workspace = true
 isoplane-contracts = { workspace = true, features = ["host", "rust-guests"] }
 isoplane-fixtures = { workspace = true }
-isoplane-engine = { workspace = true, features = ["test-util", "rust-guests"] }
+isoplane-sandbox = { workspace = true, features = ["test-util", "rust-guests"] }
 isoplane-host = { workspace = true, features = ["test-util", "rust-guests"] }
-isoplane-runtime = { workspace = true, features = ["rust-guests"] }
-isoplane-hibernate = { workspace = true }
 isoplane-prepare = { workspace = true, features = ["rust-guests"] }
 tempfile = { workspace = true }
 tokio-util = { workspace = true }

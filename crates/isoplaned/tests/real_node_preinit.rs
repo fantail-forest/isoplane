@@ -1,8 +1,8 @@
 #[path = "common/runtime_inventory.rs"]
 mod runtime_inventory;
 
-#[path = "common/private_files.rs"]
-mod private_files;
+#[path = "common/protected.rs"]
+mod protected;
 
 #[path = "common/preparation.rs"]
 mod preparation;
@@ -127,7 +127,7 @@ struct MemoReport {
 async fn a_real_guests_deployment_settings_are_consumed_at_preinit_not_at_runtime() {
     let path = isoplane_fixtures::rust_path("quotes-api");
 
-    let dir = private_files::directory().expect("a temporary directory");
+    let dir = protected::directory().expect("a temporary directory");
     let cfg = config(dir.path());
     let wasm = std::fs::read(path).expect("the guest fixture is built");
     let manifest: isoplane_contracts::config::AppManifest =

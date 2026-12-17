@@ -319,18 +319,18 @@ struct RestoredResources(
     >,
 );
 
-impl isoplane_engine::bindings::HostBindings for RestoredResources {
+impl isoplane_sandbox::wasm_sandbox::api::PlatformServices for RestoredResources {
     fn restore_prepared_resources(
         &mut self,
         resources: &isoplane_contracts::guest::native_io::PreparedResources,
-    ) -> Result<(), isoplane_engine::bindings::BindingError> {
+    ) -> Result<(), isoplane_sandbox::wasm_sandbox::api::BindingError> {
         *self.0.lock() = Some(resources.clone());
         Ok(())
     }
-    fn call_future(&mut self, _call: isoplane_engine::ImportCall<'_>) -> u64 {
+    fn call_future(&mut self, _call: isoplane_sandbox::wasm_sandbox::GuestImport<'_>) -> u64 {
         0
     }
-    fn call_sync(&mut self, _call: isoplane_engine::ImportCall<'_>) -> i64 {
+    fn call_sync(&mut self, _call: isoplane_sandbox::wasm_sandbox::GuestImport<'_>) -> i64 {
         0
     }
     fn slice_clock_ms(&self) -> u64 {

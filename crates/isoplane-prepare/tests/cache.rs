@@ -15,7 +15,7 @@ fn setup() -> (tempfile::TempDir, LocalPreparation) {
     let directory = tempfile::tempdir().expect("owned compiler cache");
     // SAFETY: this unique empty directory is written only by the cache's atomic compiler path.
     let cache = unsafe {
-        isoplane_engine::CompilationCache::from_trusted_directory(
+        isoplane_sandbox::wasm_sandbox::CompilationCache::from_trusted_directory(
             directory.path().join(CACHE_SUBDIRECTORY),
         )
     }
@@ -34,7 +34,7 @@ fn request(wasm: &[u8]) -> BuildRequest {
     BuildRequest {
         guest_memory_bytes: None,
         validation_limits: Default::default(),
-        application_files: isoplane_engine::PlatformFiles::default(),
+        application_files: isoplane_sandbox::wasm_sandbox::GuestFileSystem::default(),
         engine: common::engine_config(),
         runtime: RuntimeProfile::RawWasm,
         memory_limit: isoplane_contracts::config::GuestMemoryBytes::default(),
@@ -173,7 +173,7 @@ async fn a_partial_cache_entry_is_recompiled_before_use() {
         .expect("partial entry repair");
     assert_eq!(
         product.initialized.pal_calls,
-        vec![isoplane_engine::PalCallCount {
+        vec![isoplane_sandbox::wasm_sandbox::ImportCount {
             import: "entropy_fill".into(),
             calls: 1,
         }],

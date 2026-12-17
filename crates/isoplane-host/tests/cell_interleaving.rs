@@ -5,18 +5,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use isoplane_contracts::guest::invocation::HttpRequest;
-use isoplane_engine::{Completion, IsoplaneEngine};
 use isoplane_host::cell::{Cell, DispatchResult, Target};
 use isoplane_host::slot::LifecycleTier;
 use isoplane_host::{EngineActivator, InstanceId, Revision};
+use isoplane_sandbox::wasm_sandbox::{Completion, WasmSandbox};
 use isoplane_test_support::wait_for;
 
 /// Long enough that a waiting dispatch is still waiting when the test checks.
 const WAIT_MS: &str = "30000";
 
 fn rig() -> (Arc<Cell>, Revision) {
-    let engine =
-        Arc::new(IsoplaneEngine::new(isoplane_fixtures::engine_config(16)).expect("engine"));
+    let engine = Arc::new(WasmSandbox::new(isoplane_fixtures::engine_config(16)).expect("engine"));
     let module = Revision::new("quotes-api", "v1");
     let activator = engine
         .load_template(&isoplane_fixtures::rust("quotes-api"))

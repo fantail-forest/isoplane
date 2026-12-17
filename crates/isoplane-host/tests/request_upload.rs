@@ -3,9 +3,9 @@ mod common;
 
 use isoplane_contracts::guest::invocation::HttpRequest;
 use isoplane_contracts::guest::result::{FutureError, ResultRecord, WakeRecord};
-use isoplane_engine::{Completion, EngineConfig, IsoplaneEngine};
 use isoplane_host::cell::Target;
 use isoplane_host::{EngineActivator, Revision};
+use isoplane_sandbox::wasm_sandbox::{Completion, SandboxProfile, WasmSandbox};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -59,7 +59,7 @@ fn request_body_reads_reject_zero_and_negative_sizes_through_the_real_import() {
         ))
         .expect("the hostile read-size fixture must encode");
         let engine = Arc::new(
-            IsoplaneEngine::new(EngineConfig {
+            WasmSandbox::new(SandboxProfile {
                 pooling: false,
                 ..Default::default()
             })
@@ -126,7 +126,7 @@ fn response_cell(imports: &str, before_response: &str) -> Arc<isoplane_host::Cel
         (func (export "isoplane_wake") (param i64 i32 i32) (result i64) unreachable)
     )"#, head.len())).expect("early response fixture");
     let engine = Arc::new(
-        IsoplaneEngine::new(EngineConfig {
+        WasmSandbox::new(SandboxProfile {
             pooling: false,
             ..Default::default()
         })

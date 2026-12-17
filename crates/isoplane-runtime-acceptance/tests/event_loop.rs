@@ -3,7 +3,7 @@ use isoplane_harness::logging::GuestLogs;
 mod common;
 
 use common::{guest, GuestRuntime};
-use isoplane_engine::Completion;
+use isoplane_sandbox::wasm_sandbox::Completion;
 
 in_mono_runtime! {
     #[tokio::test(start_paused = true)]

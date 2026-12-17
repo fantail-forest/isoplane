@@ -119,7 +119,7 @@ fn a_hard_kill_is_not_counted_as_a_trap() {
         .unwrap();
     assert_eq!(
         (out.completion, out.status),
-        (isoplane_engine::Completion::BudgetKill, 503),
+        (isoplane_sandbox::wasm_sandbox::Completion::BudgetKill, 503),
         "the spin was killed at its budget, which is a 503"
     );
 

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use isoplane_engine::EngineConfig;
+use isoplane_sandbox::wasm_sandbox::SandboxProfile;
 
 use crate::{Initialization, RuntimeProfile};
 
@@ -30,9 +30,9 @@ impl Module {
 #[derive(Clone)]
 pub struct BuildRequest {
     /// Engine settings supplied by the consuming host.
-    pub engine: EngineConfig,
+    pub engine: SandboxProfile,
     /// Immutable application files, separate from node-owned platform files.
-    pub application_files: isoplane_engine::PlatformFiles,
+    pub application_files: isoplane_sandbox::wasm_sandbox::GuestFileSystem,
     /// Provenance established by the trusted publisher.
     pub runtime: RuntimeProfile,
     /// Soft memory allowance when no explicit guest-memory override is supplied.
@@ -52,7 +52,10 @@ impl BuildRequest {
     /// files initialization can read. This input identity permits reuse of captured
     /// state; a fresh execution may draw different entropy. File times are not bound:
     /// a file set is identified by its paths and bytes.
-    pub fn identity(&self) -> Result<isoplane_engine::prepared::PreparedIdentity, postcard::Error> {
+    pub fn identity(
+        &self,
+    ) -> Result<isoplane_sandbox::wasm_sandbox::image::format::PreparedIdentity, postcard::Error>
+    {
         let mut hash = blake3::Hasher::new();
         hash.update(b"isoplane.prepared-initialization.v4\0");
         hash.update(&self.initialization.digest(self.module.digest)?);
@@ -62,10 +65,12 @@ impl BuildRequest {
         hash.update(&self.engine.max_memory_bytes.to_le_bytes());
         hash.update(&self.engine.platform_files.content_digest());
         hash.update(&self.application_files.content_digest());
-        Ok(isoplane_engine::prepared::PreparedIdentity {
-            input_hash: self.module.digest,
-            runtime_profile: self.runtime.digest()?,
-            initialization_hash: *hash.finalize().as_bytes(),
-        })
+        Ok(
+            isoplane_sandbox::wasm_sandbox::image::format::PreparedIdentity {
+                input_hash: self.module.digest,
+                runtime_profile: self.runtime.digest()?,
+                initialization_hash: *hash.finalize().as_bytes(),
+            },
+        )
     }
 }

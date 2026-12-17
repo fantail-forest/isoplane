@@ -26,8 +26,8 @@ use http_peers::{
     https_peer_on, midstream_peer, pattern, reactor_for_http, stale_peer, BodyProgress,
     Certificate, MidstreamPeer,
 };
-use isoplane_engine::Completion;
 use isoplane_harness::{Reactor, ReturnedGuest, WAKE_DEADLINE};
+use isoplane_sandbox::wasm_sandbox::Completion;
 use refusing::refusing_endpoint;
 use resolvers::{reactor_for_dns, FailingDns, PendingDns};
 use sha2::{Digest as _, Sha256};

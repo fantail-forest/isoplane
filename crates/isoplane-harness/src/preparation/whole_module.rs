@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use isoplane_engine::IsoplaneEngine;
 use isoplane_prepare::{BuildRequest, LocalPreparation, Preparation, PrepareError};
+use isoplane_sandbox::wasm_sandbox::WasmSandbox;
 
 use super::{load, Prepared};
 
@@ -24,7 +24,9 @@ pub fn local_preparation() -> LocalProvider {
     let directory = tempfile::tempdir().expect("a compilation cache directory");
     // SAFETY: only the cache's compiler writes into this new, private directory.
     let cache = unsafe {
-        isoplane_engine::CompilationCache::from_trusted_directory(directory.path().join("cache"))
+        isoplane_sandbox::wasm_sandbox::CompilationCache::from_trusted_directory(
+            directory.path().join("cache"),
+        )
     }
     .expect("the compilation cache must open");
     LocalProvider {
@@ -42,7 +44,7 @@ pub async fn prepare_whole_module(request: &BuildRequest) -> Result<Prepared, Pr
         .prepare(request, &tokio_util::sync::CancellationToken::new())
         .await?;
     let engine = Arc::new(
-        IsoplaneEngine::new(request.engine.clone()).expect("the request's engine must start"),
+        WasmSandbox::new(request.engine.clone()).expect("the request's engine must start"),
     );
     let template = load(
         &engine,

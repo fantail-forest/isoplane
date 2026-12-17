@@ -78,7 +78,7 @@ impl DispatchResult {
 /// guard released before the instance is discarded lets another thread enter
 /// memory a trap abandoned. A latched trap counts: `settle` promotes it to
 /// `Completion::Trapped`.
-pub(super) fn ends_the_instance(out: &DispatchOutcome, slot: &Arc<Slot>) -> bool {
+pub(super) fn ends_the_instance(out: &SliceReport, slot: &Arc<Slot>) -> bool {
     matches!(out.completion, Completion::Trapped | Completion::BudgetKill)
         || (matches!(
             out.completion,

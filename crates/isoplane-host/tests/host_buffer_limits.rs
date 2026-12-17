@@ -7,16 +7,16 @@ use std::time::Duration;
 
 use isoplane_contracts::config::GuestMemoryBytes;
 use isoplane_contracts::guest::invocation::{HttpRequest, ResponseHead};
-use isoplane_engine::{Completion, EngineConfig, IsoplaneEngine};
 use isoplane_host::bindings::GuestResourceLimits;
 use isoplane_host::cell::{Cell, CellConfig, DispatchResult, Target};
 use isoplane_host::{EngineActivator, Revision};
+use isoplane_sandbox::wasm_sandbox::{Completion, SandboxProfile, WasmSandbox};
 use isoplane_test_support::wait_for;
 
 fn rig(program: &str, resources: GuestResourceLimits) -> (Arc<Cell>, Revision) {
     let wasm = wat::parse_str(program).expect("hostile module assembles");
     let engine = Arc::new(
-        IsoplaneEngine::new(EngineConfig {
+        WasmSandbox::new(SandboxProfile {
             pooling: false,
             max_memory_bytes: 2 * 65536,
             ..Default::default()

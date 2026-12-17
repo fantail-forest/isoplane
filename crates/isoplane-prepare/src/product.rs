@@ -1,7 +1,7 @@
 use std::time::Instant;
 
-use isoplane_engine::prepared::PreparedIdentity;
-use isoplane_engine::IsoplaneEngine;
+use isoplane_sandbox::wasm_sandbox::image::format::PreparedIdentity;
+use isoplane_sandbox::wasm_sandbox::WasmSandbox;
 
 use crate::{BuildRequest, Initialized, PrepareError};
 
@@ -26,10 +26,16 @@ impl BuildProduct {
 /// Initialize `request` under `engine` and encode the captured state,
 /// with the verified template it loads back to.
 pub(crate) fn produce(
-    engine: &IsoplaneEngine,
+    engine: &WasmSandbox,
     request: &BuildRequest,
     capture: crate::initialize::CaptureMode<'_>,
-) -> Result<(BuildProduct, Option<isoplane_engine::Template>), PrepareError> {
+) -> Result<
+    (
+        BuildProduct,
+        Option<isoplane_sandbox::wasm_sandbox::TemplateImage>,
+    ),
+    PrepareError,
+> {
     let start = Instant::now();
     let output = crate::initialize::initialize(
         engine,
@@ -69,7 +75,7 @@ pub(crate) fn validate(request: &BuildRequest) -> Result<PreparedIdentity, Prepa
             "the guest memory limit's ceiling exceeds the selected worker engine capacity"
         )));
     }
-    isoplane_runtime::validate_with_limits(
+    isoplane_sandbox::wasm_sandbox::admission::ModuleAdmission::portable(
         request.module.wasm(),
         request.memory_limit,
         request

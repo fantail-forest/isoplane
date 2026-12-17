@@ -2,8 +2,8 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::path::Path;
 
-use isoplane_engine::{IsoplaneEngine, Template};
 use isoplane_prepare::{BuildRequest, PublishedBaseline};
+use isoplane_sandbox::wasm_sandbox::{TemplateImage, WasmSandbox};
 
 use super::{Deployer, PreparationContext, BASELINE_FILE};
 
@@ -13,13 +13,13 @@ const PREPARED: &str = "prepared";
 
 /// Baselines loaded in the node's engine, shared by every version over one.
 #[derive(Default)]
-pub(super) struct Baselines(parking_lot::Mutex<HashMap<String, Template>>);
+pub(super) struct Baselines(parking_lot::Mutex<HashMap<String, TemplateImage>>);
 
 /// A baseline held throughout application preparation.
 pub(super) struct HeldBaseline {
     pub name: String,
     pub published: PublishedBaseline,
-    pub template: Template,
+    pub template: TemplateImage,
     _lock: File,
 }
 
@@ -74,10 +74,10 @@ impl Deployer {
     /// holds none or a read of its storage failed.
     pub(super) fn base(
         &self,
-        engine: &IsoplaneEngine,
+        engine: &WasmSandbox,
         name: &str,
         runtime_profile: [u8; 32],
-    ) -> anyhow::Result<Template> {
+    ) -> anyhow::Result<TemplateImage> {
         let mut bases = self.baselines.0.lock();
         if let Some(base) = bases.get(name).filter(|base| !base.storage_failed()) {
             return Ok(base.clone());
@@ -107,7 +107,7 @@ pub(super) fn named_by(artifact: &Path) -> anyhow::Result<Option<String>> {
     Ok(Some(name))
 }
 
-fn name(identity: &isoplane_engine::prepared::PreparedIdentity) -> String {
+fn name(identity: &isoplane_sandbox::wasm_sandbox::image::format::PreparedIdentity) -> String {
     let mut hash = blake3::Hasher::new();
     for part in [
         &identity.input_hash,

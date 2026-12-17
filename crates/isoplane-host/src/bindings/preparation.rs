@@ -177,7 +177,7 @@ mod tests {
         AddressFamily, DurationNanos, ResourceHandle, ResourceKind,
     };
     use isoplane_contracts::guest::result::ResultRecord;
-    use isoplane_engine::HostBindings;
+    use isoplane_sandbox::wasm_sandbox::PlatformServices;
     use tokio::io::AsyncReadExt;
 
     use crate::bindings::CellBindings;

@@ -8,7 +8,6 @@ const _: () = assert!(
 );
 
 mod initialize;
-mod instrument;
 mod network;
 mod ownership;
 pub mod package;
@@ -50,7 +49,7 @@ pub enum PrepareError {
     /// Initialization did not return a successful empty-stack boundary.
     #[error("initializer ended with {completion:?}: {detail}")]
     Initialization {
-        completion: isoplane_engine::Completion,
+        completion: isoplane_sandbox::wasm_sandbox::Completion,
         detail: String,
     },
     /// Initialization called an import it is not permitted.
@@ -61,7 +60,7 @@ pub enum PrepareError {
     ForbiddenCapability {
         import: String,
         detail: String,
-        completion: isoplane_engine::Completion,
+        completion: isoplane_sandbox::wasm_sandbox::Completion,
     },
     /// A runtime's own initialization did what a baseline shared by every
     /// application on that runtime must not.
@@ -89,7 +88,7 @@ pub use provider::{LocalPreparation, Preparation};
 /// in a node's compilation cache is what that node's preparations reuse.
 #[cfg(any(test, feature = "test-util"))]
 pub fn compiled_module(wasm: &[u8]) -> anyhow::Result<Vec<u8>> {
-    instrument::instrument(wasm)
+    isoplane_sandbox::wasm_sandbox::admission::ModuleAdmission::expose_state(wasm)
 }
 
 mod baseline;

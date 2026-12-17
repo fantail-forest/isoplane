@@ -12,7 +12,7 @@ mod peers;
 
 use admitted::released;
 use common::{guest, GuestRuntime};
-use isoplane_engine::Completion;
+use isoplane_sandbox::wasm_sandbox::Completion;
 use peers::{
     fnv1a, gated_peer, pattern, peer, peer_with_receive_buffer, reactor_for_peers,
     reactor_for_peers_with_send_buffer, reactor_observing_host_sockets, slow_drain_peer, Peer,
@@ -717,7 +717,7 @@ async fn wake_as(
     guest: &mut isoplane_harness::ReturnedGuest,
     reactor: &isoplane_harness::Reactor,
     wake: WakePath,
-) -> isoplane_engine::DispatchOutcome {
+) -> isoplane_sandbox::wasm_sandbox::SliceReport {
     match wake {
         WakePath::Direct => guest.wake(reactor).await,
         WakePath::ThroughDelta => guest.wake_through_delta(reactor).await,

@@ -2,14 +2,13 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use isoplane_engine::{
-    Compilation, Completion, ImportCall, InstanceOps, IsoplaneEngine, LoadedTemplate,
-    OccupancyBudget,
+use isoplane_sandbox::wasm_sandbox::{
+    Compilation, Completion, GuestImport, LoadedTemplate, SliceBudget, StoreBackend, WasmSandbox,
 };
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
-use crate::{instrument, PrepareError};
+use crate::PrepareError;
 
 /// Explicit deployment configuration and capability limits supplied by preparation.
 #[derive(Clone, Serialize, Deserialize)]
@@ -59,7 +58,7 @@ pub struct Initialized {
     /// Preparation occupancy across compilation, initialization and verification, excluding idle I/O waits.
     pub preparation_occupancy_ns: u64,
     /// Runtime capabilities initialization was answered.
-    pub pal_calls: Vec<isoplane_engine::PalCallCount>,
+    pub pal_calls: Vec<isoplane_sandbox::wasm_sandbox::ImportCount>,
     /// Bounded log output from initialization.
     pub logs: Vec<String>,
     /// Whether preparation compiled the submitted module rather than reusing the supplied cache's compilation.
@@ -74,22 +73,22 @@ pub(crate) enum CaptureMode<'a> {
     #[cfg(all(target_os = "linux", feature = "rust-guests"))]
     Layered {
         wasm: &'a [u8],
-        cache: &'a isoplane_engine::CompilationCache,
-        identity: isoplane_engine::prepared::PreparedIdentity,
+        cache: &'a isoplane_sandbox::wasm_sandbox::CompilationCache,
+        identity: isoplane_sandbox::wasm_sandbox::image::format::PreparedIdentity,
     },
     /// Only the runtime's own initializer, as a baseline that applications
     /// are prepared over.
     RuntimeBaseline {
         wasm: &'a [u8],
-        cache: &'a isoplane_engine::CompilationCache,
-        identity: isoplane_engine::prepared::PreparedIdentity,
+        cache: &'a isoplane_sandbox::wasm_sandbox::CompilationCache,
+        identity: isoplane_sandbox::wasm_sandbox::image::format::PreparedIdentity,
     },
     /// The application's initializer, run on an activation of `base`, as a
     /// layer over it.
     Over {
-        base: isoplane_engine::Template,
+        base: isoplane_sandbox::wasm_sandbox::TemplateImage,
         storage: &'a std::path::Path,
-        identity: isoplane_engine::prepared::PreparedIdentity,
+        identity: isoplane_sandbox::wasm_sandbox::image::format::PreparedIdentity,
     },
 }
 
@@ -125,7 +124,7 @@ struct InitializationUsage {
 
 /// Runs a stage through its host wakes and final collection, excluding idle waits.
 fn run_stage(
-    instance: &mut isoplane_engine::Instance,
+    instance: &mut isoplane_sandbox::wasm_sandbox::InstanceStore,
     stage: Stage,
     request: &Initialization,
     host: Option<(
@@ -134,7 +133,7 @@ fn run_stage(
     )>,
     start: Instant,
     usage: &mut InitializationUsage,
-) -> Result<isoplane_engine::DispatchOutcome, PrepareError> {
+) -> Result<isoplane_sandbox::wasm_sandbox::SliceReport, PrepareError> {
     let budget = initialization_budget(request, usage.occupancy_ns, start.elapsed())?;
     let mut outcome = match stage {
         Stage::Runtime => instance.run_initialize_runtime(budget),
@@ -193,16 +192,16 @@ fn run_stage(
 pub(crate) struct InitializationOutput {
     pub initialized: Initialized,
     /// Initialized native code and explicit state.
-    pub prepared: isoplane_engine::prepared::PreparedTemplate,
+    pub prepared: isoplane_sandbox::wasm_sandbox::image::format::PreparedTemplate,
     /// The captured state loaded back, as it was verified against the
     /// initialized instance; absent for a module with no initializer.
-    pub restored: Option<isoplane_engine::Template>,
+    pub restored: Option<isoplane_sandbox::wasm_sandbox::TemplateImage>,
 }
 
 pub(crate) fn initialize(
-    engine: &IsoplaneEngine,
+    engine: &WasmSandbox,
     request: &Initialization,
-    application_files: &isoplane_engine::PlatformFiles,
+    application_files: &isoplane_sandbox::wasm_sandbox::GuestFileSystem,
     memory_limit_bytes: Option<u64>,
     capture: CaptureMode<'_>,
 ) -> Result<InitializationOutput, PrepareError> {
@@ -464,8 +463,8 @@ pub(crate) fn initialize(
 /// The template initialization runs on, with the application's files bound,
 /// and whether its compilation ran rather than reusing the cache's.
 fn load(
-    engine: &IsoplaneEngine,
-    application_files: &isoplane_engine::PlatformFiles,
+    engine: &WasmSandbox,
+    application_files: &isoplane_sandbox::wasm_sandbox::GuestFileSystem,
     capture: &CaptureMode<'_>,
 ) -> Result<LoadedTemplate, PrepareError> {
     let (wasm, cache) = match capture {
@@ -483,7 +482,9 @@ fn load(
             });
         }
     };
-    let instrumented = instrument::instrument(wasm).map_err(PrepareError::State)?;
+    let instrumented =
+        isoplane_sandbox::wasm_sandbox::admission::ModuleAdmission::expose_state(wasm)
+            .map_err(PrepareError::State)?;
     let loaded = cache
         .load(engine, &instrumented)
         .map_err(PrepareError::State)?;
@@ -543,7 +544,7 @@ struct Bindings {
     memory_limit_bytes: Option<u64>,
     permits_entropy: bool,
 }
-impl isoplane_engine::bindings::InitializationBindings for Bindings {
+impl isoplane_sandbox::wasm_sandbox::api::InitializationBindings for Bindings {
     fn permits_entropy(&self) -> bool {
         self.permits_entropy
     }
@@ -588,8 +589,8 @@ impl isoplane_engine::bindings::InitializationBindings for Bindings {
 
     fn call_sync(
         &mut self,
-        call: ImportCall<'_>,
-    ) -> Result<i64, isoplane_engine::bindings::BindingError> {
+        call: GuestImport<'_>,
+    ) -> Result<i64, isoplane_sandbox::wasm_sandbox::api::BindingError> {
         let mut state = self.state.lock();
         match call.import {
             "log_emit" => {
@@ -603,16 +604,14 @@ impl isoplane_engine::bindings::InitializationBindings for Bindings {
                 }
                 Ok(0)
             }
-            _ => Err(isoplane_engine::bindings::BindingError::Unsupported(
-                call.import,
-            )),
+            _ => Err(isoplane_sandbox::wasm_sandbox::api::BindingError::Unsupported(call.import)),
         }
     }
     fn call_fill(
         &mut self,
-        call: ImportCall<'_>,
+        call: GuestImport<'_>,
         output: &mut [u8],
-    ) -> Result<i64, isoplane_engine::bindings::BindingError> {
+    ) -> Result<i64, isoplane_sandbox::wasm_sandbox::api::BindingError> {
         let state = self.state.lock();
         match call.import {
             "runtime_config_get" => {
@@ -622,19 +621,19 @@ impl isoplane_engine::bindings::InitializationBindings for Bindings {
             }
             "entropy_fill" if self.permits_entropy => {
                 isoplane_host::entropy::fill(output).map_err(|error| {
-                    isoplane_engine::bindings::BindingError::Entropy(std::io::Error::other(error))
+                    isoplane_sandbox::wasm_sandbox::api::BindingError::Entropy(
+                        std::io::Error::other(error),
+                    )
                 })?;
                 Ok(output.len() as i64)
             }
-            _ => Err(isoplane_engine::bindings::BindingError::Unsupported(
-                call.import,
-            )),
+            _ => Err(isoplane_sandbox::wasm_sandbox::api::BindingError::Unsupported(call.import)),
         }
     }
 }
 
 fn preparation_occupancy() -> Result<u64, PrepareError> {
-    isoplane_engine::try_occupancy_nanos().ok_or(PrepareError::InvalidRequest(
+    isoplane_sandbox::wasm_sandbox::try_occupancy_nanos().ok_or(PrepareError::InvalidRequest(
         "preparation worker occupancy clock is unavailable",
     ))
 }
@@ -643,12 +642,12 @@ fn initialization_budget(
     request: &Initialization,
     spent_ns: u64,
     elapsed: Duration,
-) -> Result<OccupancyBudget, PrepareError> {
+) -> Result<SliceBudget, PrepareError> {
     let remaining = Duration::from_millis(u64::from(request.wall_ms))
         .checked_sub(elapsed)
         .filter(|remaining| !remaining.is_zero())
         .ok_or(PrepareError::Limit("initialization wall time"))?;
-    Ok(OccupancyBudget {
+    Ok(SliceBudget {
         occupancy_ms: request.occupancy_ms,
         slice_wall_ms_cap: u32::try_from(
             remaining

@@ -186,9 +186,9 @@ where
 #[cfg(test)]
 mod tests {
     use super::build;
-    use isoplane_engine::{HostBindings, ImportCall};
     use isoplane_harness::logging::LogCapture;
     use isoplane_host::bindings::CellBindings;
+    use isoplane_sandbox::wasm_sandbox::{GuestImport, PlatformServices};
     use std::sync::Arc;
 
     #[test]
@@ -212,7 +212,7 @@ mod tests {
             context.begin_dispatch(400, 42);
             tracing::dispatcher::with_default(&dispatch, || {
                 let mut bindings = CellBindings::new(context.clone());
-                bindings.call_sync(ImportCall {
+                bindings.call_sync(GuestImport {
                     import: "log_emit",
                     payload: payload.as_bytes(),
                     scalars: [3, 0, 0],

@@ -142,7 +142,7 @@ impl Cell {
         }
         let acquired = src.label();
         job.completion.acquired(slot.id, acquired);
-        let budget = OccupancyBudget {
+        let budget = SliceBudget {
             occupancy_ms: job.rec.occupancy_budget_ms,
             slice_wall_ms_cap: self.cfg.slice_wall_ms_cap,
             // Later slices carry what earlier ones spent, so the budget binds
@@ -447,7 +447,7 @@ impl Cell {
         slot: &Arc<Slot>,
         entry: &Arc<ModuleEntry>,
         did: u64,
-        out: DispatchOutcome,
+        out: SliceReport,
         owner: &Arc<DispatchCompletion>,
     ) -> bool {
         self.arm_grace(slot, did);
@@ -591,9 +591,10 @@ impl Cell {
                 let overage = out.overage_ns;
                 #[cfg(any(test, feature = "test-util"))]
                 {
-                    entry
-                        .meters
-                        .record_grace_end(isoplane_engine::GraceEnd::Exited, overage);
+                    entry.meters.record_grace_end(
+                        isoplane_sandbox::wasm_sandbox::GraceEnd::Exited,
+                        overage,
+                    );
                     self.metrics.budget_exits.fetch_add(1, Ordering::Relaxed);
                     self.metrics
                         .overage_ns
@@ -632,9 +633,10 @@ impl Cell {
                 if killed {
                     #[cfg(any(test, feature = "test-util"))]
                     {
-                        entry
-                            .meters
-                            .record_grace_end(isoplane_engine::GraceEnd::Killed, out.overage_ns);
+                        entry.meters.record_grace_end(
+                            isoplane_sandbox::wasm_sandbox::GraceEnd::Killed,
+                            out.overage_ns,
+                        );
                         self.metrics.budget_kills.fetch_add(1, Ordering::Relaxed);
                         self.metrics
                             .overage_ns
@@ -1763,11 +1765,13 @@ mod tests {
         )
         .expect("memory growth guest");
         let engine = Arc::new(
-            isoplane_engine::IsoplaneEngine::new(isoplane_engine::EngineConfig {
-                max_instances: 2,
-                max_memory_bytes: 4 * isoplane_contracts::guest::WASM_PAGE_SIZE as u64,
-                ..Default::default()
-            })
+            isoplane_sandbox::wasm_sandbox::WasmSandbox::new(
+                isoplane_sandbox::wasm_sandbox::SandboxProfile {
+                    max_instances: 2,
+                    max_memory_bytes: 4 * isoplane_contracts::guest::WASM_PAGE_SIZE as u64,
+                    ..Default::default()
+                },
+            )
             .expect("engine"),
         );
         let module = Revision::new("join-recheck", "v1");
@@ -1816,7 +1820,7 @@ mod tests {
                 1,
                 0,
                 &isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
-                OccupancyBudget::default(),
+                SliceBudget::default(),
             );
             assert_eq!(result.completion, Completion::Parked);
         }

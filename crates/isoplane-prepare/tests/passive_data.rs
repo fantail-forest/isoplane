@@ -1,10 +1,10 @@
 mod common;
 
-use isoplane_engine::{Completion, InstanceOps};
 use isoplane_harness::preparation::{
     self, activate, dispatch, staged_guest, staged_guest_with_handle, Prepared,
 };
 use isoplane_prepare::PrepareError;
+use isoplane_sandbox::wasm_sandbox::{Completion, StoreBackend};
 
 fn request(wasm: &[u8]) -> isoplane_prepare::BuildRequest {
     preparation::request(wasm, common::engine_config(), common::request())

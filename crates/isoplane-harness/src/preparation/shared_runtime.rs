@@ -1,11 +1,13 @@
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
-use isoplane_engine::prepared::PreparedTemplate;
-use isoplane_engine::{CompilationCache, IsoplaneEngine, PlatformFiles, Template};
 use isoplane_prepare::{
     BaselineRequest, BuildRequest, Initialization, Initialized, Module, PrepareError,
     RuntimeBaseline, RuntimeProfile,
+};
+use isoplane_sandbox::wasm_sandbox::image::format::PreparedTemplate;
+use isoplane_sandbox::wasm_sandbox::{
+    CompilationCache, GuestFileSystem, TemplateImage, WasmSandbox,
 };
 
 /// An application prepared as a layer over the shared runtime's baseline,
@@ -27,7 +29,7 @@ impl Application {
 
     /// The application's template in `engine`, as a node loads it: the
     /// baseline, then the application's layer over it.
-    pub fn load(&self, engine: &IsoplaneEngine) -> Template {
+    pub fn load(&self, engine: &WasmSandbox) -> TemplateImage {
         let storage = std::env::temp_dir();
         let base = self.baseline.load(engine);
         engine
@@ -82,8 +84,7 @@ impl Baseline {
     pub fn prepare_application(&self, request: &BuildRequest) -> Result<Application, PrepareError> {
         on_its_own_thread(|| {
             let engine = Arc::new(
-                IsoplaneEngine::new(request.engine.clone())
-                    .expect("the request's engine must start"),
+                WasmSandbox::new(request.engine.clone()).expect("the request's engine must start"),
             );
             let runtime = RuntimeBaseline::loaded(
                 Arc::clone(&engine),
@@ -111,7 +112,7 @@ impl Baseline {
         })
     }
 
-    fn load(&self, engine: &IsoplaneEngine) -> Template {
+    fn load(&self, engine: &WasmSandbox) -> TemplateImage {
         engine
             .load_prepared_product_in(&self.0.product, &std::env::temp_dir())
             .unwrap_or_else(|error| panic!("the runtime baseline must load: {error:#}"))
@@ -127,7 +128,10 @@ fn runtime() -> &'static Module {
 /// runtime Task built, for a node serving `platform_files` on the engine
 /// [`crate::engine_configuration`] describes: the default limits and
 /// initialization budgets, no settings and no network.
-pub fn request(application_files: PlatformFiles, platform_files: PlatformFiles) -> BuildRequest {
+pub fn request(
+    application_files: GuestFileSystem,
+    platform_files: GuestFileSystem,
+) -> BuildRequest {
     BuildRequest {
         engine: crate::engine_configuration(platform_files),
         application_files,

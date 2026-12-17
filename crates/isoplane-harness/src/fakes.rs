@@ -11,10 +11,10 @@ use isoplane_contracts::guest::result::*;
 use isoplane_contracts::guest::status::{PollStatus, TrapCode};
 use isoplane_contracts::guest::PAGE_SIZE;
 use isoplane_contracts::streams::PinnedTarget;
-use isoplane_engine::budget::{TrapInfo, TrapKind};
-use isoplane_engine::{
-    Completion, DispatchOutcome, HostBindings, ImportCall, InstanceImage, InstanceOps,
-    OccupancyBudget,
+use isoplane_sandbox::wasm_sandbox::entry::limits::{TrapInfo, TrapKind};
+use isoplane_sandbox::wasm_sandbox::{
+    CapturedState, Completion, GuestImport, PlatformServices, SliceBudget, SliceReport,
+    StoreBackend,
 };
 
 use isoplane_host::meters::OccupancyInterval;
@@ -155,11 +155,11 @@ pub struct FakeInstance {
     /// Every wake this instance received, shared with the
     /// [`FakeActivator`] so a test asserts what the guest observed.
     pub wakes_seen: Arc<Mutex<Vec<Wake>>>,
-    bindings: Box<dyn HostBindings>,
+    bindings: Box<dyn PlatformServices>,
     memory: Vec<u8>,
     program: VecDeque<Step>,
     behaviour: FakeBehaviour,
-    image: InstanceImage,
+    image: CapturedState,
     stack_empty: bool,
     last_parked: bool,
     /// A trap or a kill leaves arbitrary memory, never capturable.
@@ -174,10 +174,10 @@ impl FakeInstance {
     /// entry, so what the guest observes is fixed for it as the engine fixes it.
     fn slice(
         &mut self,
-        budget: OccupancyBudget,
+        budget: SliceBudget,
         dispatch: u64,
         rec: Option<&DispatchRecord>,
-    ) -> DispatchOutcome {
+    ) -> SliceReport {
         self.bindings.begin_slice();
         let outcome = self.run(budget, dispatch, rec);
         self.bindings.end_slice();
@@ -186,10 +186,10 @@ impl FakeInstance {
 
     fn run(
         &mut self,
-        budget: OccupancyBudget,
+        budget: SliceBudget,
         dispatch: u64,
         rec: Option<&DispatchRecord>,
-    ) -> DispatchOutcome {
+    ) -> SliceReport {
         self.stack_empty = false;
         let interval = OccupancyInterval::start();
         let wall = std::time::Instant::now();
@@ -235,7 +235,7 @@ impl FakeInstance {
             Step::Park { imports } => {
                 for (name, scalar) in imports {
                     let payload = fake_payload_for(name);
-                    let fid = self.bindings.call_future(ImportCall {
+                    let fid = self.bindings.call_future(GuestImport {
                         import: name,
                         payload: &payload,
                         scalars: [scalar, 0, 0],
@@ -265,7 +265,7 @@ impl FakeInstance {
             Step::Entropy { bytes } => {
                 let mut buf = vec![0u8; bytes];
                 let n = self.bindings.call_fill(
-                    ImportCall {
+                    GuestImport {
                         import: "entropy_fill",
                         payload: &[],
                         scalars: [0; 3],
@@ -280,7 +280,7 @@ impl FakeInstance {
             Step::Log { bytes, times } => {
                 let line = vec![b'x'; bytes];
                 for _ in 0..times {
-                    self.bindings.call_sync(ImportCall {
+                    self.bindings.call_sync(GuestImport {
                         import: "log_emit",
                         payload: &line,
                         scalars: [2, 0, 0],
@@ -296,7 +296,7 @@ impl FakeInstance {
                     body: vec![],
                 });
                 for _ in 0..times {
-                    self.bindings.call_future(ImportCall {
+                    self.bindings.call_future(GuestImport {
                         import: "http_fetch",
                         payload: &payload,
                         scalars: [0; 3],
@@ -307,7 +307,7 @@ impl FakeInstance {
             Step::RespondLeaving { imports } => {
                 for (name, scalar) in imports {
                     let payload = fake_payload_for(name);
-                    self.bindings.call_future(ImportCall {
+                    self.bindings.call_future(GuestImport {
                         import: name,
                         payload: &payload,
                         scalars: [scalar, 0, 0],
@@ -380,26 +380,26 @@ impl FakeInstance {
                 self.last_parked = false;
                 if cooperative {
                     self.survived_last_call = true;
-                    return DispatchOutcome {
+                    return SliceReport {
                         status: PollStatus::Done { response: 0 },
                         completion: Completion::BudgetExit,
                         occupancy_ns,
-                        occupancy_measurement: isoplane_engine::OccupancyMeasurement::Complete,
+                        occupancy_measurement: isoplane_sandbox::wasm_sandbox::Metering::Complete,
                         execution_limit: None,
                         wall_ns: wall.elapsed().as_nanos() as u64,
                         trap: None,
-                        grace_end: Some(isoplane_engine::GraceEnd::Exited),
+                        grace_end: Some(isoplane_sandbox::wasm_sandbox::GraceEnd::Exited),
                         overage_ns,
                     };
                 }
                 self.survived_last_call = false;
-                return DispatchOutcome {
+                return SliceReport {
                     status: PollStatus::Trapped {
                         code: TrapCode::Unknown,
                     },
                     completion: Completion::BudgetKill,
                     occupancy_ns,
-                    occupancy_measurement: isoplane_engine::OccupancyMeasurement::Complete,
+                    occupancy_measurement: isoplane_sandbox::wasm_sandbox::Metering::Complete,
                     execution_limit: None,
                     wall_ns: wall.elapsed().as_nanos() as u64,
                     trap: Some(TrapInfo {
@@ -408,7 +408,7 @@ impl FakeInstance {
                                   without unwinding"
                             .into(),
                     }),
-                    grace_end: Some(isoplane_engine::GraceEnd::Killed),
+                    grace_end: Some(isoplane_sandbox::wasm_sandbox::GraceEnd::Killed),
                     overage_ns,
                 };
             }
@@ -418,10 +418,10 @@ impl FakeInstance {
         let completion = Completion::from_status(status);
         self.last_parked = completion == Completion::Parked;
         self.survived_last_call = completion.instance_survives();
-        DispatchOutcome {
+        SliceReport {
             status,
             completion,
-            occupancy_measurement: isoplane_engine::OccupancyMeasurement::Complete,
+            occupancy_measurement: isoplane_sandbox::wasm_sandbox::Metering::Complete,
             execution_limit: None,
             occupancy_ns: self.behaviour.slice_occupancy.map_or_else(
                 || interval.try_elapsed_ns().unwrap_or(0),
@@ -447,12 +447,12 @@ impl FakeInstance {
         head: isoplane_contracts::guest::invocation::ResponseHead,
     ) -> u32 {
         let payload = enc(&head);
-        let h = self.bindings.call_sync(ImportCall {
+        let h = self.bindings.call_sync(GuestImport {
             import: "resp_new",
             payload: &payload,
             scalars: [dispatch, 0, 0],
         });
-        self.bindings.call_sync(ImportCall {
+        self.bindings.call_sync(GuestImport {
             import: "resp_finish",
             payload: &[],
             scalars: [h as u64, 0, 0],
@@ -479,8 +479,8 @@ fn fake_payload_for(name: &'static str) -> Vec<u8> {
     }
 }
 
-impl InstanceOps for FakeInstance {
-    fn dispatch(&mut self, rec: &DispatchRecord, budget: OccupancyBudget) -> DispatchOutcome {
+impl StoreBackend for FakeInstance {
+    fn dispatch(&mut self, rec: &DispatchRecord, budget: SliceBudget) -> SliceReport {
         self.slice(budget, rec.dispatch_id, Some(rec))
     }
     fn wake(
@@ -488,26 +488,26 @@ impl InstanceOps for FakeInstance {
         dispatch: u64,
         future: u64,
         res: &ResultRecord,
-        budget: OccupancyBudget,
-    ) -> DispatchOutcome {
+        budget: SliceBudget,
+    ) -> SliceReport {
         self.wakes_seen.lock().push(Wake {
             future,
             result: res.clone(),
         });
         self.slice(budget, dispatch, None)
     }
-    fn gc_hint(&mut self, _pressure: u8) -> DispatchOutcome {
+    fn gc_hint(&mut self, _pressure: u8) -> SliceReport {
         // Zeroes the upper half, enough for the delta size to respond.
         self.gc_hints += 1;
         let half = self.memory.len() / 2;
         for b in &mut self.memory[half..] {
             *b = 0;
         }
-        DispatchOutcome {
+        SliceReport {
             status: PollStatus::Done { response: 0 },
             completion: Completion::Done,
             occupancy_ns: 0,
-            occupancy_measurement: isoplane_engine::OccupancyMeasurement::Complete,
+            occupancy_measurement: isoplane_sandbox::wasm_sandbox::Metering::Complete,
             execution_limit: None,
             wall_ns: 0,
             trap: None,
@@ -530,13 +530,13 @@ impl InstanceOps for FakeInstance {
     fn storage_failed(&self) -> bool {
         false
     }
-    fn capture_mutable_state(&mut self) -> anyhow::Result<InstanceImage> {
-        Ok(InstanceImage {
+    fn capture_mutable_state(&mut self) -> anyhow::Result<CapturedState> {
+        Ok(CapturedState {
             globals: self.image.globals.clone(),
             memory_pages: (self.memory.len() / isoplane_contracts::guest::WASM_PAGE_SIZE) as u32,
         })
     }
-    fn restore_mutable_state(&mut self, img: &InstanceImage) -> anyhow::Result<()> {
+    fn restore_mutable_state(&mut self, img: &CapturedState) -> anyhow::Result<()> {
         self.image = img.clone();
         Ok(())
     }
@@ -606,8 +606,8 @@ impl Activator for FakeActivator {
     }
     fn activate(
         &self,
-        bindings: Box<dyn HostBindings>,
-    ) -> anyhow::Result<Box<dyn InstanceOps + Send>> {
+        bindings: Box<dyn PlatformServices>,
+    ) -> anyhow::Result<Box<dyn StoreBackend + Send>> {
         self.activations.fetch_add(1, Ordering::Relaxed);
         let mut memory = (*self.template).clone();
         memory.resize(self.behaviour.memory_bytes, 0);
@@ -618,7 +618,7 @@ impl Activator for FakeActivator {
             memory,
             program: self.behaviour.program.clone().into(),
             behaviour: self.behaviour.clone(),
-            image: InstanceImage::default(),
+            image: CapturedState::default(),
             stack_empty: true,
             last_parked: false,
             survived_last_call: true,

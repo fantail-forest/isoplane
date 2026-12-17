@@ -46,7 +46,7 @@ impl Deployer {
             "prepared settings exceed the protected snapshot bound"
         );
         let digest = blake3::hash(&plain);
-        isoplane_control::private_files::write_new(&directory.join(FILE), &plain)?;
+        isoplane_local::protected::write_new(&directory.join(FILE), &plain)?;
         Ok(digest.to_hex().to_string())
     }
 
@@ -65,7 +65,7 @@ impl Deployer {
             .try_into()
             .map_err(|_| anyhow::anyhow!("prepared settings digest must contain 32 bytes"))?;
         let path = self.root.join(&receipt.artifact_key.0).join(FILE);
-        let plain = isoplane_control::private_files::read(&path, MAX_BYTES + 1)?;
+        let plain = isoplane_local::protected::read(&path, MAX_BYTES + 1)?;
         anyhow::ensure!(
             plain.len() <= MAX_BYTES,
             "prepared settings exceed the private snapshot bound"
@@ -114,8 +114,7 @@ mod tests {
         let registry = root.path().join("registry");
         let deployer = Deployer::open(&registry).unwrap();
         let source_path = root.path().join("application.json");
-        isoplane_control::private_files::write_new(&source_path, br#"{"key":"private-first"}"#)
-            .unwrap();
+        isoplane_local::protected::write_new(&source_path, br#"{"key":"private-first"}"#).unwrap();
         let source = LocalFiles::configured(
             "owner".into(),
             vec![ApplicationSettings {
@@ -131,7 +130,7 @@ mod tests {
         };
         let initial = source.settings(owner).unwrap();
         let artifact = registry.join("artifact-first");
-        isoplane_control::private_files::directory(&artifact).unwrap();
+        isoplane_local::protected::directory(&artifact).unwrap();
         let mut receipt = PreparedReceipt {
             version: "v1".into(),
             artifact_key: "artifact-first".to_string().try_into().unwrap(),
@@ -150,7 +149,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let captured = isoplane_control::private_files::read(&artifact.join(FILE), MAX_BYTES + 1)
+        let captured = isoplane_local::protected::read(&artifact.join(FILE), MAX_BYTES + 1)
             .expect("captured settings remain private");
         let captured_snapshot: Snapshot = serde_json::from_slice(&captured).unwrap();
         assert_eq!(
@@ -196,10 +195,8 @@ mod tests {
             .err()
             .unwrap();
         assert!(matches!(
-            missing.downcast_ref::<isoplane_control::private_files::PrivateFileError>(),
-            Some(isoplane_control::private_files::PrivateFileError::Missing(
-                _
-            ))
+            missing.downcast_ref::<isoplane_local::protected::PrivateFileError>(),
+            Some(isoplane_local::protected::PrivateFileError::Missing(_))
         ));
     }
 }

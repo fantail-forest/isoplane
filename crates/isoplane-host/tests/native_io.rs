@@ -1,5 +1,5 @@
-use isoplane_engine::Completion;
 use isoplane_harness::logging::GuestLogs;
+use isoplane_sandbox::wasm_sandbox::Completion;
 use std::sync::Arc;
 use std::time::Duration;
 #[path = "common/connection_factory.rs"]
@@ -307,7 +307,7 @@ async fn socket_transfer(
 #[tokio::test(start_paused = true)]
 async fn dropping_a_native_timer_removes_its_host_work_without_entering_managed_code() {
     use isoplane_contracts::guest::native_io::{DurationNanos, Request, Response};
-    use isoplane_engine::HostBindings;
+    use isoplane_sandbox::wasm_sandbox::PlatformServices;
     let owner = InstanceId::alloc();
     let reactor = Reactor::with_network(
         owner,
@@ -713,7 +713,7 @@ async fn stream_failure(runtime: GuestRuntime, mode: &str, expected: &[u8]) {
 async fn assert_stream_failure(
     reactor: &Reactor,
     owner: InstanceId,
-    outcome: isoplane_engine::DispatchOutcome,
+    outcome: isoplane_sandbox::wasm_sandbox::SliceReport,
     expected: &[u8],
 ) {
     let context = &reactor.context;
@@ -916,7 +916,7 @@ impl Resolver for MixedDns {
 #[tokio::test]
 async fn a_native_tcp_policy_refusal_counts_once_without_starting_owned_work() {
     use isoplane_contracts::guest::native_io::{AddressFamily, Error, Request, Response};
-    use isoplane_engine::HostBindings;
+    use isoplane_sandbox::wasm_sandbox::PlatformServices;
     let owner = InstanceId::alloc();
     let reactor = Reactor::with_network(
         owner,
@@ -993,7 +993,7 @@ impl isoplane_host::egress::ConnectionFactory for PendingConnections {
 #[tokio::test]
 async fn dropping_a_socket_cancels_its_pending_connection_provider_and_releases_quota() {
     use isoplane_contracts::guest::native_io::{AddressFamily, Request, ResourceKind, Response};
-    use isoplane_engine::HostBindings;
+    use isoplane_sandbox::wasm_sandbox::PlatformServices;
     let started = Arc::new(tokio::sync::Notify::new());
     let cancelled = Arc::new(tokio::sync::Notify::new());
     let policy = isoplane_harness::Network::with_resolver(Box::new(NoDns)).with_connections(
@@ -1077,7 +1077,7 @@ impl isoplane_host::egress::ConnectionFactory for HeldConnections {
 #[tokio::test]
 async fn connects_beyond_the_instances_pending_limit_wait_instead_of_failing() {
     use isoplane_contracts::guest::native_io::{AddressFamily, Request, ResourceKind, Response};
-    use isoplane_engine::HostBindings;
+    use isoplane_sandbox::wasm_sandbox::PlatformServices;
     let pending_limit = isoplane_harness::production_connection_limits()
         .ceilings()
         .in_progress;
@@ -1178,7 +1178,7 @@ struct NativeSockets {
 impl NativeSockets {
     fn new(reactor: &Reactor) -> Self {
         use isoplane_contracts::guest::native_io::{Request, Response};
-        use isoplane_engine::HostBindings;
+        use isoplane_sandbox::wasm_sandbox::PlatformServices;
         reactor.context.begin_slice(1, 1);
         let mut bindings = CellBindings::new(reactor.context.clone());
         let Ok(Response::Handle(network)) = bindings.native_io(Request::Network) else {
@@ -1199,7 +1199,7 @@ impl NativeSockets {
         >,
     ) {
         use isoplane_contracts::guest::native_io::{AddressFamily, Error, Request, Response};
-        use isoplane_engine::HostBindings;
+        use isoplane_sandbox::wasm_sandbox::PlatformServices;
         let Ok(Response::Handle(socket)) = self
             .bindings
             .native_io(Request::CreateTcp(AddressFamily::V4))
@@ -1231,7 +1231,7 @@ impl NativeSockets {
         handle: isoplane_contracts::guest::native_io::ResourceHandle,
         kind: isoplane_contracts::guest::native_io::ResourceKind,
     ) {
-        use isoplane_engine::HostBindings;
+        use isoplane_sandbox::wasm_sandbox::PlatformServices;
         self.bindings
             .native_io(isoplane_contracts::guest::native_io::Request::Drop { handle, kind })
             .expect("an owned handle must be disposable");
@@ -1349,7 +1349,7 @@ async fn a_failed_connection_retains_readable_and_configurable_socket_options() 
     use isoplane_contracts::guest::native_io::{
         AddressFamily, Error, Request, ResourceKind, Response,
     };
-    use isoplane_engine::HostBindings;
+    use isoplane_sandbox::wasm_sandbox::PlatformServices;
     let owner = InstanceId::alloc();
     let reactor = Reactor::with_network(
         owner,

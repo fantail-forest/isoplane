@@ -19,10 +19,10 @@ pub struct Inputs {
     /// project of the user on the same runtime reuses.
     pub runtime_cache_directory: std::path::PathBuf,
     /// Host-provided files visible to the sandbox.
-    pub platform_files: isoplane_engine::PlatformFiles,
+    pub platform_files: isoplane_sandbox::wasm_sandbox::GuestFileSystem,
     /// The application package's files; empty for a shared runtime prepared
     /// ahead of any application.
-    pub application_files: isoplane_engine::PlatformFiles,
+    pub application_files: isoplane_sandbox::wasm_sandbox::GuestFileSystem,
     /// Provenance of the runtime selected for the application package.
     pub runtime_profile: isoplane_prepare::RuntimeProfile,
 }
@@ -32,7 +32,10 @@ impl Inputs {
     /// application files to: during initialization and under a debugger.
     fn served_files(
         &self,
-    ) -> Result<isoplane_engine::PlatformFiles, isoplane_engine::PlatformFilesError> {
+    ) -> Result<
+        isoplane_sandbox::wasm_sandbox::GuestFileSystem,
+        isoplane_sandbox::wasm_sandbox::FileSystemError,
+    > {
         self.platform_files.merge(&self.application_files)
     }
 

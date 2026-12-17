@@ -23,10 +23,10 @@ mod trust_bundle;
 use admitted::{admitting, released};
 use common::{guest, GuestRuntime};
 use fixed_dns::FixedDns;
-use isoplane_engine::Completion;
-use isoplane_engine::PlatformFiles;
 use isoplane_harness::{Reactor, ReturnedGuest, WAKE_DEADLINE};
 use isoplane_host::InstanceId;
+use isoplane_sandbox::wasm_sandbox::Completion;
+use isoplane_sandbox::wasm_sandbox::GuestFileSystem;
 use material_peer::{Crl, Issuers, MaterialPeer, Ocsp, RetrievalLeaf, Sentinel};
 use no_dns::NoDns;
 use tls_chains::parse_chain;
@@ -113,7 +113,7 @@ async fn each_instance_starts_its_own_tls_session_cache() {
             .await;
         let files = isoplane_fixtures::managed_probe("guest_runtime_acceptance")
             .into_iter()
-            .map(|file| isoplane_engine::PlatformFile {
+            .map(|file| isoplane_sandbox::wasm_sandbox::GuestFile {
                 path: file.path,
                 bytes: file.bytes.into(),
                 modified_ns: 0,
@@ -121,8 +121,8 @@ async fn each_instance_starts_its_own_tls_session_cache() {
             .collect();
         let host = isoplane_host::CellConfig::default();
         let mut request = shared_runtime::request(
-            PlatformFiles::new(files).expect("valid application files"),
-            PlatformFiles::default(),
+            GuestFileSystem::new(files).expect("valid application files"),
+            GuestFileSystem::default(),
         );
         request.initialization.network = Some(InitializationNetwork {
             tenant: "tls-session-test".into(),
@@ -1403,7 +1403,7 @@ in_mono_runtime! {
 /// Past the store provider's five-second recheck interval.
 const RECHECK_MS: u64 = 6_000;
 
-fn reactor_serving(peers: Vec<std::net::SocketAddr>, files: PlatformFiles) -> Reactor {
+fn reactor_serving(peers: Vec<std::net::SocketAddr>, files: GuestFileSystem) -> Reactor {
     let reactor = Reactor::with_platform_files(
         InstanceId::alloc(),
         admitting(peers, Box::new(NoDns)),
@@ -1754,7 +1754,7 @@ in_mono_runtime! {
         let outcome = guest.start(&system_route(peer, "leaf.acceptance.test"));
         assert_eq!(
             outcome.completion,
-            isoplane_engine::Completion::Parked,
+            isoplane_sandbox::wasm_sandbox::Completion::Parked,
             "the connect parks: {outcome:?}"
         );
         let text = guest.finish_through_deltas(&reactor, 32).await;

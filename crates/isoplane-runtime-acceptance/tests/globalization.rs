@@ -2,7 +2,7 @@
 mod common;
 
 use common::{guest, GuestRuntime};
-use isoplane_engine::Completion;
+use isoplane_sandbox::wasm_sandbox::Completion;
 
 const ON_THE_ELEVENTH_MS: u64 = 1_789_100_000_000;
 

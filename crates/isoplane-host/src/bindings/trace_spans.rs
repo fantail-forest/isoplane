@@ -115,7 +115,7 @@ impl CellBindings {
 mod tests {
     use super::super::tests::{call, ctx};
     use super::*;
-    use isoplane_engine::HostBindings;
+    use isoplane_sandbox::wasm_sandbox::PlatformServices;
     use std::sync::Arc;
 
     #[test]

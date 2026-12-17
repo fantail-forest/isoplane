@@ -1,7 +1,7 @@
 use super::*;
 
 use isoplane_contracts::guest::status::PollStatus;
-use isoplane_engine::ExecutionLimit;
+use isoplane_sandbox::wasm_sandbox::ExecutionLimit;
 
 fn guest(reactor: &Reactor, wake_status: PollStatus) -> ReturnedGuest {
     let module = wat::parse_str(format!(
@@ -63,12 +63,12 @@ async fn every_resume_path_accumulates_the_engines_reported_slice_occupancy() {
     assert_eq!(guest.dispatch_budget.spent_ns, reported_ns, "delta wake");
 }
 
-fn exhaust_dispatch(guest: &mut ReturnedGuest, outcome: DispatchOutcome) {
+fn exhaust_dispatch(guest: &mut ReturnedGuest, outcome: SliceReport) {
     let snapshot = guest.snapshot.take();
     // Supply a controlled engine outcome at the same return boundary used by
     // real slices, so budget enforcement needs no elapsed-time threshold.
     guest.record_return(
-        &DispatchOutcome {
+        &SliceReport {
             occupancy_ns: u64::MAX,
             ..outcome
         },

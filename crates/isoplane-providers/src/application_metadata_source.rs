@@ -64,3 +64,12 @@ pub trait ApplicationMetadataSource: Send + Sync + 'static {
     /// The latest observed change in routing. This value is for diagnostics only.
     fn generation(&self) -> u64;
 }
+
+/// Owner identity supplied by the local host.
+#[derive(Debug, Clone)]
+pub struct PreparationScope {
+    /// Opaque identity of this preparation, independent of application routing.
+    pub version: isoplane_contracts::identity::DeploymentId,
+    /// Established owner associated with application settings and network policy.
+    pub tenant: String,
+}

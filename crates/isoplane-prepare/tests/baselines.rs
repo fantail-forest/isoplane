@@ -2,12 +2,12 @@ mod common;
 #[path = "common/guest.rs"]
 mod guest;
 
-use isoplane_engine::{CompilationCache, Template};
 use isoplane_harness::preparation::{load, staged_guest};
 use isoplane_prepare::{
     BuildRequest, PrepareError, PreparedApplication, PreparedBaseline, RuntimeBaseline,
     RuntimeProfile,
 };
+use isoplane_sandbox::wasm_sandbox::{CompilationCache, TemplateImage};
 
 const ENTROPY: &str = r#"(import "isoplane" "entropy_fill" (func $entropy (param i32 i32)))"#;
 
@@ -195,9 +195,9 @@ async fn an_application_is_refused_over_a_baseline_prepared_for_other_limits() {
 /// Local preparation over a published runtime baseline and its manifest receipt.
 #[cfg(target_os = "linux")]
 mod published {
-    use isoplane_engine::IsoplaneEngine;
     use isoplane_harness::preparation::load_in;
     use isoplane_prepare::{Preparation, PublishedBaseline};
+    use isoplane_sandbox::wasm_sandbox::WasmSandbox;
     use tokio_util::sync::CancellationToken;
 
     use super::*;
@@ -211,10 +211,10 @@ mod published {
     /// baseline, the template or anything prepared or loaded over them exists.
     async unsafe fn published_baseline(
         preparation: &dyn Preparation,
-        engine: &IsoplaneEngine,
+        engine: &WasmSandbox,
         request: &BuildRequest,
         directory: &std::path::Path,
-    ) -> (PublishedBaseline, Template) {
+    ) -> (PublishedBaseline, TemplateImage) {
         let product = preparation
             .prepare_runtime_baseline(&request.baseline(), &CancellationToken::new())
             .await
@@ -378,14 +378,14 @@ const COUNT_COLLECTION: &str =
     (i32.store (i32.const 304) (local.get $pressure))";
 
 /// The little-endian word at `offset` of `template`'s memory.
-fn word(template: &Template, offset: usize) -> u32 {
+fn word(template: &TemplateImage, offset: usize) -> u32 {
     let memory = template.memory_image_arc().to_dense();
     u32::from_le_bytes(memory[offset..offset + 4].try_into().expect("four bytes"))
 }
 
 struct Layered {
-    base: Template,
-    layer: Template,
+    base: TemplateImage,
+    layer: TemplateImage,
 }
 
 /// Prepares `wasm`'s baseline and its application layer over it, loaded.
@@ -444,7 +444,7 @@ async fn a_guest_that_traps_while_collecting_fails_its_preparation() {
         matches!(
             failure,
             PrepareError::Initialization {
-                completion: isoplane_engine::Completion::Trapped,
+                completion: isoplane_sandbox::wasm_sandbox::Completion::Trapped,
                 ..
             }
         ),

@@ -57,8 +57,8 @@ async fn preserves_application_state(provider: &dyn Preparation) {
     let request = BuildRequest {
         guest_memory_bytes: None,
         validation_limits: Default::default(),
-        application_files: isoplane_engine::PlatformFiles::new(vec![
-            isoplane_engine::PlatformFile {
+        application_files: isoplane_sandbox::wasm_sandbox::GuestFileSystem::new(vec![
+            isoplane_sandbox::wasm_sandbox::GuestFile {
                 path: "/config.json".into(),
                 bytes: b"application asset".as_slice().into(),
                 modified_ns: 42,
@@ -113,11 +113,13 @@ async fn layered_preparation_accepts_a_guest_without_an_initializer() {
     )
     .expect("guest without initializer");
     let engine = common::engine();
-    let files = isoplane_engine::PlatformFiles::new(vec![isoplane_engine::PlatformFile {
-        path: "/config.json".into(),
-        bytes: b"asset".as_slice().into(),
-        modified_ns: 42,
-    }])
+    let files = isoplane_sandbox::wasm_sandbox::GuestFileSystem::new(vec![
+        isoplane_sandbox::wasm_sandbox::GuestFile {
+            path: "/config.json".into(),
+            bytes: b"asset".as_slice().into(),
+            modified_ns: 42,
+        },
+    ])
     .expect("application asset");
     let request = BuildRequest {
         guest_memory_bytes: None,

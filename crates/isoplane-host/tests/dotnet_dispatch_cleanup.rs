@@ -4,22 +4,27 @@ mod common;
 mod managed;
 
 use isoplane_contracts::guest::invocation::HttpRequest;
-use isoplane_engine::IsoplaneEngine;
 use isoplane_fixtures::GuestRuntime;
 use isoplane_host::activator::EngineActivator;
 use isoplane_host::cell::{Cell, CellConfig, Target};
 use isoplane_host::Revision;
+use isoplane_sandbox::wasm_sandbox::WasmSandbox;
 use std::sync::Arc;
 use std::time::Duration;
 
 /// The shared runtime Task compiled, loaded once for every test in this binary on an engine
 /// with room for each test's instances.
-fn shared_runtime() -> &'static (Arc<IsoplaneEngine>, isoplane_engine::Template) {
-    static RUNTIME: std::sync::OnceLock<(Arc<IsoplaneEngine>, isoplane_engine::Template)> =
-        std::sync::OnceLock::new();
+fn shared_runtime() -> &'static (
+    Arc<WasmSandbox>,
+    isoplane_sandbox::wasm_sandbox::TemplateImage,
+) {
+    static RUNTIME: std::sync::OnceLock<(
+        Arc<WasmSandbox>,
+        isoplane_sandbox::wasm_sandbox::TemplateImage,
+    )> = std::sync::OnceLock::new();
     RUNTIME.get_or_init(|| {
         let engine = Arc::new(
-            IsoplaneEngine::new(isoplane_fixtures::engine_config(32))
+            WasmSandbox::new(isoplane_fixtures::engine_config(32))
                 .expect("the managed fixture engine must start"),
         );
         let template = isoplane_fixtures::load_compiled_runtime(&engine);
@@ -263,7 +268,10 @@ async fn a_guest_cancelled_request_fails_without_discarding_its_instance() {
         .await
         .expect("the cancelled request must settle");
     assert_eq!(cancelled.status, 500);
-    assert_eq!(cancelled.completion, isoplane_engine::Completion::Failed);
+    assert_eq!(
+        cancelled.completion,
+        isoplane_sandbox::wasm_sandbox::Completion::Failed
+    );
     assert_eq!(cancelled.instance, before.instance);
     wait_until_idle(&cell, &module).await;
     let after = dispatch_at_idle(&cell, &module, "/observe").await;
@@ -281,8 +289,16 @@ async fn a_guest_cancelled_request_fails_without_discarding_its_instance() {
 async fn managed_request_failures_leave_other_requests_and_instance_state_intact() {
     tokio::time::timeout(Duration::from_secs(60), async {
         for (path, status, completion) in [
-            ("/cleanup/throw", 500, isoplane_engine::Completion::Failed),
-            ("/cleanup/cancel", 500, isoplane_engine::Completion::Failed),
+            (
+                "/cleanup/throw",
+                500,
+                isoplane_sandbox::wasm_sandbox::Completion::Failed,
+            ),
+            (
+                "/cleanup/cancel",
+                500,
+                isoplane_sandbox::wasm_sandbox::Completion::Failed,
+            ),
         ] {
             let work = Arc::new(PendingWork::default());
             let (cell, module) = cleanup_cell(GuestRuntime::Mono, work.clone(), "/dns");
@@ -418,7 +434,10 @@ async fn a_fatal_exception_inside_an_aggregate_discards_the_instance() {
         )
         .await
         .expect("fatal response");
-    assert_eq!(failed.completion, isoplane_engine::Completion::Trapped);
+    assert_eq!(
+        failed.completion,
+        isoplane_sandbox::wasm_sandbox::Completion::Trapped
+    );
     assert_eq!(failed.instance, before.instance);
     let next = dispatch_at_idle(&cell, &module, "/observe").await;
     assert_ne!(next.instance, before.instance);

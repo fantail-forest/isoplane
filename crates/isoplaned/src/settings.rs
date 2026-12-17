@@ -30,7 +30,7 @@ pub enum SettingsError {
     Destination,
     /// A selected file is missing, inaccessible or insufficiently protected.
     #[error(transparent)]
-    File(#[from] isoplane_control::private_files::PrivateFileError),
+    File(#[from] isoplane_local::protected::PrivateFileError),
     /// A file is corrupt or exceeds the bounded configuration format.
     #[error("invalid application settings for `{tenant}/{application}`: {source}")]
     Configuration {
@@ -116,7 +116,7 @@ impl RuntimeSettingsSource for LocalFiles {
         };
         let configuration = match &entry.configuration_file {
             Some(path) => {
-                let bytes = isoplane_control::private_files::read(
+                let bytes = isoplane_local::protected::read(
                     path,
                     isoplane_contracts::guest::imports::MAX_RUNTIME_CONFIGURATION_BYTES + 1,
                 )?;
@@ -140,7 +140,7 @@ impl RuntimeSettingsSource for LocalFiles {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use isoplane_control::private_files::PrivateFileError;
+    use isoplane_local::protected::PrivateFileError;
     use std::io::Write;
 
     fn entry(path: PathBuf) -> ApplicationSettings {

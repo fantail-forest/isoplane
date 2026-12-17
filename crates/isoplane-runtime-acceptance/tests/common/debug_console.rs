@@ -30,7 +30,7 @@ async fn a_debug_runtimes_native_console_writes_arrive_whole_without_their_line_
             let outcome = guest.await.expect("guest worker must return to the host");
             assert_eq!(
                 outcome.completion,
-                isoplane_engine::Completion::Done,
+                isoplane_sandbox::wasm_sandbox::Completion::Done,
                 "the native console writes must not end the instance: {outcome:?}; logs: {:?}",
                 reactor.context.logs()
             );

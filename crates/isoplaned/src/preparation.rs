@@ -39,7 +39,7 @@ pub(crate) async fn prepare(
     cfg: &crate::config::NodeConfig,
     manifest: &isoplane_contracts::config::AppManifest,
     bytes: &[u8],
-    options: isoplane_control::DeployOptions,
+    options: isoplane_providers::application_metadata_source::PreparationScope,
     cancellation: &tokio_util::sync::CancellationToken,
 ) -> anyhow::Result<crate::deploy::PreparedInstallation> {
     use crate::settings::RuntimeSettingsSource;
@@ -65,13 +65,15 @@ pub(crate) async fn prepare(
         application: &manifest.name,
     })?;
     let trust = cfg.trust_bundle()?;
-    let engine =
-        isoplane_engine::IsoplaneEngine::new(crate::execution::engine_config(cfg, &trust)?)?;
+    let engine = isoplane_sandbox::wasm_sandbox::WasmSandbox::new(
+        crate::execution::engine_config(cfg, &trust)?,
+    )?;
     let paths = crate::execution::NodeStoragePaths::under(&cfg.data_dir);
-    isoplane_engine::CompilationCache::create_directory(&paths.artifacts)?;
+    isoplane_sandbox::wasm_sandbox::CompilationCache::create_directory(&paths.artifacts)?;
     // SAFETY: this protected host-owned cache is populated only by atomic compiler publication.
-    let cache =
-        unsafe { isoplane_engine::CompilationCache::from_trusted_directory(paths.artifacts) }?;
+    let cache = unsafe {
+        isoplane_sandbox::wasm_sandbox::CompilationCache::from_trusted_directory(paths.artifacts)
+    }?;
     let provider = isoplane_prepare::LocalPreparation::with_cache(std::sync::Arc::new(cache))?;
     let deployer = crate::deploy::Deployer::open(&paths.registry)?;
     let context = crate::deploy::PreparationContext {

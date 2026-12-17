@@ -2,9 +2,9 @@ mod common;
 
 use isoplane_contracts::guest::invocation::HttpRequest;
 use isoplane_contracts::guest::result::ResultRecord;
-use isoplane_engine::{Completion, EngineConfig, IsoplaneEngine};
 use isoplane_host::debug::{DebugActivator, DEBUG_BUDGET_MS};
 use isoplane_host::{Cell, CellConfig, LifecycleTier, Revision, Target};
+use isoplane_sandbox::wasm_sandbox::{Completion, SandboxProfile, WasmSandbox};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -38,7 +38,7 @@ fn rig(park: bool) -> Rig {
     ))
     .expect("the raw cell fixture must assemble");
     let engine = Arc::new(
-        IsoplaneEngine::new(EngineConfig {
+        WasmSandbox::new(SandboxProfile {
             max_instances: 4,
             max_memory_bytes: 2 << 20,
             guard_size_bytes: 65536,
@@ -184,7 +184,7 @@ fn debug_registration_refuses_a_production_wall_backstop() {
     )
     .expect("raw registration fixture must assemble");
     let engine = Arc::new(
-        IsoplaneEngine::new(EngineConfig {
+        WasmSandbox::new(SandboxProfile {
             max_instances: 1,
             max_memory_bytes: 65536,
             guard_size_bytes: 65536,

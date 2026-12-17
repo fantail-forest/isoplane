@@ -1493,68 +1493,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "isoplane-control"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "isoplane-contracts",
- "isoplane-control",
- "isoplane-engine",
- "isoplane-fixtures",
- "isoplane-harness",
- "isoplane-host",
- "isoplane-prepare",
- "isoplane-runtime",
- "isoplane-test-support",
- "libc",
- "rustix",
- "rustls-pki-types",
- "serde",
- "sha1 0.10.7",
- "tempfile",
- "thiserror 2.0.20",
- "tokio",
- "wasmparser 0.244.0",
- "wat",
- "zstd",
-]
-
-[[package]]
-name = "isoplane-engine"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "blake3",
- "isoplane-cache",
- "isoplane-contracts",
- "isoplane-engine",
- "isoplane-fixtures",
- "isoplane-test-support",
- "libc",
- "memmap2",
- "parking_lot",
- "postcard",
- "rayon",
- "serde",
- "serde_bytes",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror 2.0.20",
- "toml",
- "tracing",
- "wasmparser 0.244.0",
- "wasmtime",
- "wat",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "isoplane-fixtures"
 version = "0.1.0"
 dependencies = [
  "isoplane-contracts",
- "isoplane-engine",
+ "isoplane-sandbox",
  "isoplane-test-support",
  "tar",
 ]
@@ -1568,12 +1511,10 @@ dependencies = [
  "fs4",
  "isoplane-cache",
  "isoplane-contracts",
- "isoplane-engine",
  "isoplane-fixtures",
- "isoplane-hibernate",
  "isoplane-host",
  "isoplane-prepare",
- "isoplane-runtime",
+ "isoplane-sandbox",
  "parking_lot",
  "postcard",
  "serde",
@@ -1583,25 +1524,6 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
- "wat",
-]
-
-[[package]]
-name = "isoplane-hibernate"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "crc32fast",
- "fs4",
- "isoplane-contracts",
- "isoplane-engine",
- "isoplane-test-support",
- "nix 0.30.1",
- "postcard",
- "serde",
- "tempfile",
- "thiserror 2.0.20",
- "tracing",
  "wat",
 ]
 
@@ -1619,10 +1541,10 @@ dependencies = [
  "hyper-util",
  "ipnet",
  "isoplane-contracts",
- "isoplane-engine",
  "isoplane-fixtures",
  "isoplane-harness",
  "isoplane-host",
+ "isoplane-sandbox",
  "isoplane-test-support",
  "libc",
  "parking_lot",
@@ -1679,7 +1601,9 @@ dependencies = [
  "httpdate",
  "isoplane-contracts",
  "isoplane-providers",
+ "libc",
  "parking_lot",
+ "rustix",
  "rustls",
  "rustls-pki-types",
  "serde",
@@ -1702,14 +1626,13 @@ dependencies = [
  "hyper-util",
  "isoplane-cache",
  "isoplane-contracts",
- "isoplane-engine",
  "isoplane-fixtures",
  "isoplane-host",
  "isoplane-ingress",
  "isoplane-local",
  "isoplane-native",
  "isoplane-prepare",
- "isoplane-runtime",
+ "isoplane-sandbox",
  "isoplane-test-support",
  "libc",
  "libproc",
@@ -1743,24 +1666,25 @@ dependencies = [
  "fs4",
  "hex",
  "isoplane-contracts",
- "isoplane-engine",
  "isoplane-fixtures",
  "isoplane-harness",
  "isoplane-host",
  "isoplane-prepare",
- "isoplane-runtime",
+ "isoplane-sandbox",
+ "isoplane-test-support",
  "parking_lot",
  "postcard",
  "rayon",
+ "rustls-pki-types",
  "semver",
  "serde",
  "serde_json",
+ "sha1 0.10.7",
  "tar",
  "tempfile",
  "thiserror 2.0.20",
  "tokio",
  "tokio-util",
- "wasm-encoder 0.244.0",
  "wasmparser 0.244.0",
  "wat",
 ]
@@ -1772,20 +1696,6 @@ dependencies = [
  "http",
  "isoplane-contracts",
  "thiserror 2.0.20",
-]
-
-[[package]]
-name = "isoplane-runtime"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "isoplane-contracts",
- "isoplane-fixtures",
- "serde",
- "tempfile",
- "tokio",
- "wasmparser 0.244.0",
- "wat",
 ]
 
 [[package]]
@@ -1803,11 +1713,11 @@ dependencies = [
  "hyper",
  "hyper-util",
  "isoplane-contracts",
- "isoplane-engine",
  "isoplane-fixtures",
  "isoplane-harness",
  "isoplane-host",
  "isoplane-prepare",
+ "isoplane-sandbox",
  "isoplane-test-support",
  "rustls",
  "rustls-pki-types",
@@ -1820,6 +1730,42 @@ dependencies = [
  "tokio-rustls",
  "tokio-tungstenite",
  "tokio-util",
+]
+
+[[package]]
+name = "isoplane-sandbox"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "crc32fast",
+ "fs4",
+ "isoplane-cache",
+ "isoplane-contracts",
+ "isoplane-fixtures",
+ "isoplane-sandbox",
+ "isoplane-test-support",
+ "libc",
+ "memmap2",
+ "nix 0.30.1",
+ "parking_lot",
+ "postcard",
+ "rayon",
+ "serde",
+ "serde_bytes",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "toml",
+ "tracing",
+ "wasm-encoder 0.244.0",
+ "wasmparser 0.244.0",
+ "wasmtime",
+ "wat",
+ "windows-sys 0.61.2",
+ "zstd",
 ]
 
 [[package]]
@@ -1846,15 +1792,14 @@ dependencies = [
  "hyper",
  "hyper-util",
  "isoplane-contracts",
- "isoplane-control",
- "isoplane-engine",
  "isoplane-fixtures",
  "isoplane-harness",
  "isoplane-host",
  "isoplane-ingress",
  "isoplane-local",
  "isoplane-prepare",
- "isoplane-runtime",
+ "isoplane-providers",
+ "isoplane-sandbox",
  "isoplane-test-support",
  "isoplaned",
  "libc",

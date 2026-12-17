@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use isoplane_engine::InstanceOps;
+use isoplane_sandbox::wasm_sandbox::StoreBackend;
 use parking_lot::Mutex;
 
 use crate::bindings::InstanceCtx;
@@ -24,7 +24,7 @@ pub trait Activator: Send + Sync + 'static {
     fn map_activation(
         &self,
         _memory_limit_bytes: isoplane_contracts::config::GuestMemoryBytes,
-    ) -> anyhow::Result<Option<Box<dyn isoplane_engine::DormantInstance>>> {
+    ) -> anyhow::Result<Option<Box<dyn isoplane_sandbox::wasm_sandbox::ReservedMapping>>> {
         Ok(None)
     }
     fn module(&self) -> &Revision;
@@ -36,8 +36,8 @@ pub trait Activator: Send + Sync + 'static {
     }
     fn activate(
         &self,
-        bindings: Box<dyn isoplane_engine::HostBindings>,
-    ) -> anyhow::Result<Box<dyn InstanceOps + Send>>;
+        bindings: Box<dyn isoplane_sandbox::wasm_sandbox::PlatformServices>,
+    ) -> anyhow::Result<Box<dyn StoreBackend + Send>>;
 }
 
 /// What a dispatch paid for its instance.
@@ -65,7 +65,7 @@ impl AcquireSource {
 #[derive(Default)]
 pub(crate) struct ActivationCache {
     next_pool: AtomicU64,
-    mappings: Mutex<BTreeMap<u64, Box<dyn isoplane_engine::DormantInstance>>>,
+    mappings: Mutex<BTreeMap<u64, Box<dyn isoplane_sandbox::wasm_sandbox::ReservedMapping>>>,
 }
 
 impl ActivationCache {
@@ -160,7 +160,8 @@ impl InstancePool {
                 self.cache.mappings.lock().insert(self.pool_id, mapping);
             }
             Ok(None) => {}
-            Err(error) if error.is::<isoplane_engine::PoolConcurrencyLimitError>() => {}
+            Err(error)
+                if error.is::<isoplane_sandbox::wasm_sandbox::PoolConcurrencyLimitError>() => {}
             Err(error) => return Err(error),
         }
         Ok(())
@@ -168,8 +169,8 @@ impl InstancePool {
 
     pub(crate) fn activate(
         &self,
-        bindings: Box<dyn isoplane_engine::HostBindings>,
-    ) -> anyhow::Result<Box<dyn InstanceOps + Send>> {
+        bindings: Box<dyn isoplane_sandbox::wasm_sandbox::PlatformServices>,
+    ) -> anyhow::Result<Box<dyn StoreBackend + Send>> {
         let mapped = self.cache.mappings.lock().remove(&self.pool_id);
         match mapped {
             Some(mapped) => mapped.activate(bindings),
@@ -270,7 +271,7 @@ impl InstancePool {
         let activate = || self.activate(crate::bindings::CellBindings::boxed(ctx.clone()));
         let inst = match activate() {
             Err(error)
-                if error.is::<isoplane_engine::PoolConcurrencyLimitError>()
+                if error.is::<isoplane_sandbox::wasm_sandbox::PoolConcurrencyLimitError>()
                     && (self.cache.release_oldest() || reclaim_idle()) =>
             {
                 activate()
@@ -337,7 +338,7 @@ mod tests {
     use crate::disposition::{decide, DispatchEnd};
     use crate::fakes::{FakeActivator, FakeBehaviour};
 
-    use isoplane_engine::Completion;
+    use isoplane_sandbox::wasm_sandbox::Completion;
 
     fn ctx_for(id: InstanceId) -> Arc<InstanceCtx> {
         Arc::new(crate::fakes::instance_ctx(

@@ -5,7 +5,6 @@ use bytes::Bytes;
 use hyper::body::Frame;
 
 use isoplane_contracts::guest::result::{FetchResponse, FutureError, ResultRecord};
-use isoplane_engine::{HostBindings, ImportCall};
 use isoplane_host::bindings::{
     CellBindings, CellRuntime, InstanceCtx, Services, Tenancy, WakeSink,
 };
@@ -14,6 +13,7 @@ use isoplane_host::futures::FutureTable;
 use isoplane_host::meters::Meters;
 use isoplane_host::metrics::Metrics;
 use isoplane_host::{InstanceId, Revision};
+use isoplane_sandbox::wasm_sandbox::{GuestImport, PlatformServices};
 use tokio::sync::{mpsc, oneshot, Notify};
 
 pub async fn deadline<T>(future: impl std::future::Future<Output = T>) -> T {
@@ -167,7 +167,7 @@ impl Rig {
             body: vec![],
         })
         .expect("the fetch request must encode");
-        self.bindings.call_future(ImportCall {
+        self.bindings.call_future(GuestImport {
             import: "http_fetch",
             payload: &payload,
             scalars: [0; 3],
@@ -175,7 +175,7 @@ impl Rig {
     }
 
     pub fn read(&mut self, handle: u32, max_len: usize) -> u64 {
-        self.bindings.call_future(ImportCall {
+        self.bindings.call_future(GuestImport {
             import: "http_body_read",
             payload: &[],
             scalars: [u64::from(handle), max_len as u64, 0],

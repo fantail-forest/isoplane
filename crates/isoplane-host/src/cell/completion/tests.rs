@@ -60,7 +60,7 @@ fn terminal_dispatches_release_the_breaker_probe_before_their_last_reference() {
 
 /// Stands in for a host assertion firing during a slice.
 struct PanicsOnDispatch {
-    first: Option<Box<dyn isoplane_engine::InstanceOps + Send>>,
+    first: Option<Box<dyn isoplane_sandbox::wasm_sandbox::StoreBackend + Send>>,
     end_clock_unavailable: bool,
     start_clock_unavailable: bool,
 }
@@ -76,28 +76,30 @@ enum FaultPoint {
     AcquirePanic,
 }
 
-impl isoplane_engine::InstanceOps for PanicsOnDispatch {
+impl isoplane_sandbox::wasm_sandbox::StoreBackend for PanicsOnDispatch {
     fn dispatch(
         &mut self,
         _rec: &DispatchRecord,
-        _b: OccupancyBudget,
-    ) -> isoplane_engine::DispatchOutcome {
+        _b: SliceBudget,
+    ) -> isoplane_sandbox::wasm_sandbox::SliceReport {
         if let Some(first) = &mut self.first {
             let mut outcome = first.dispatch(_rec, _b);
             if self.end_clock_unavailable {
                 outcome.occupancy_ns = 0;
-                outcome.occupancy_measurement = isoplane_engine::OccupancyMeasurement::Incomplete;
+                outcome.occupancy_measurement =
+                    isoplane_sandbox::wasm_sandbox::Metering::Incomplete;
             }
             if self.start_clock_unavailable {
                 outcome.occupancy_ns = 0;
                 outcome.wall_ns = 0;
-                outcome.occupancy_measurement = isoplane_engine::OccupancyMeasurement::NotExecuted;
+                outcome.occupancy_measurement =
+                    isoplane_sandbox::wasm_sandbox::Metering::NotExecuted;
                 outcome.completion = Completion::Trapped;
                 outcome.status = isoplane_contracts::guest::status::PollStatus::Trapped {
                     code: TrapCode::Unknown,
                 };
-                outcome.trap = Some(isoplane_engine::TrapInfo {
-                    kind: isoplane_engine::TrapKind::OccupancyClockUnavailable,
+                outcome.trap = Some(isoplane_sandbox::wasm_sandbox::TrapInfo {
+                    kind: isoplane_sandbox::wasm_sandbox::TrapKind::OccupancyClockUnavailable,
                     message: "controlled clock refusal".into(),
                 });
             }
@@ -110,11 +112,11 @@ impl isoplane_engine::InstanceOps for PanicsOnDispatch {
         _d: u64,
         _f: u64,
         _r: &isoplane_contracts::guest::result::ResultRecord,
-        _b: OccupancyBudget,
-    ) -> isoplane_engine::DispatchOutcome {
+        _b: SliceBudget,
+    ) -> isoplane_sandbox::wasm_sandbox::SliceReport {
         panic!("a host assertion fired underneath a wake");
     }
-    fn gc_hint(&mut self, _p: u8) -> isoplane_engine::DispatchOutcome {
+    fn gc_hint(&mut self, _p: u8) -> isoplane_sandbox::wasm_sandbox::SliceReport {
         unreachable!("dispatch tests do not run the preparation GC hint")
     }
     fn is_parked(&self) -> bool {
@@ -136,10 +138,15 @@ impl isoplane_engine::InstanceOps for PanicsOnDispatch {
     fn storage_failed(&self) -> bool {
         false
     }
-    fn capture_mutable_state(&mut self) -> anyhow::Result<isoplane_engine::InstanceImage> {
+    fn capture_mutable_state(
+        &mut self,
+    ) -> anyhow::Result<isoplane_sandbox::wasm_sandbox::CapturedState> {
         Ok(Default::default())
     }
-    fn restore_mutable_state(&mut self, _i: &isoplane_engine::InstanceImage) -> anyhow::Result<()> {
+    fn restore_mutable_state(
+        &mut self,
+        _i: &isoplane_sandbox::wasm_sandbox::CapturedState,
+    ) -> anyhow::Result<()> {
         Ok(())
     }
 }
@@ -155,8 +162,8 @@ impl Activator for PanicActivator {
     }
     fn activate(
         &self,
-        _b: Box<dyn isoplane_engine::HostBindings>,
-    ) -> anyhow::Result<Box<dyn isoplane_engine::InstanceOps + Send>> {
+        _b: Box<dyn isoplane_sandbox::wasm_sandbox::PlatformServices>,
+    ) -> anyhow::Result<Box<dyn isoplane_sandbox::wasm_sandbox::StoreBackend + Send>> {
         let first = match self.fault {
             FaultPoint::AcquireIo => {
                 return Err(std::io::Error::new(
@@ -557,11 +564,13 @@ fn real_completion_cell(
     slice_wall_ms_cap: u32,
 ) -> (Arc<Cell>, Revision) {
     let engine = Arc::new(
-        isoplane_engine::IsoplaneEngine::new(isoplane_engine::EngineConfig {
-            pooling: false,
-            max_memory_bytes: 2 * isoplane_contracts::guest::WASM_PAGE_SIZE as u64,
-            ..Default::default()
-        })
+        isoplane_sandbox::wasm_sandbox::WasmSandbox::new(
+            isoplane_sandbox::wasm_sandbox::SandboxProfile {
+                pooling: false,
+                max_memory_bytes: 2 * isoplane_contracts::guest::WASM_PAGE_SIZE as u64,
+                ..Default::default()
+            },
+        )
         .expect("real completion engine"),
     );
     let module = Revision::new(events.app(), "v1");

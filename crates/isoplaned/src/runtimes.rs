@@ -25,7 +25,7 @@ pub struct PackageOnRuntime {
     /// The provenance a template prepared from it records.
     pub profile: isoplane_prepare::RuntimeProfile,
     /// The files the package serves.
-    pub files: isoplane_engine::PlatformFiles,
+    pub files: isoplane_sandbox::wasm_sandbox::GuestFileSystem,
 }
 
 /// Why a package is not prepared on any runtime this node installs.

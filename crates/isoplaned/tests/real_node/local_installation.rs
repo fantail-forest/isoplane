@@ -194,7 +194,7 @@ async fn a_live_replacement_survives_restart_and_failed_preparation_preserves_li
     let directory = common::private_directory().unwrap();
     let mut config = config(directory.path());
     let source = directory.path().join("quotes.json");
-    isoplane_control::private_files::write_new(&source, br#"{"key":"captured-first"}"#).unwrap();
+    isoplane_local::protected::write_new(&source, br#"{"key":"captured-first"}"#).unwrap();
     config
         .application_settings
         .push(isoplaned::settings::ApplicationSettings {
@@ -289,7 +289,7 @@ async fn a_live_replacement_survives_restart_and_failed_preparation_preserves_li
             .body,
         "alpha:/settings-missing"
     );
-    isoplane_control::private_files::write_new(&source, br#"{"key":"captured-second"}"#).unwrap();
+    isoplane_local::protected::write_new(&source, br#"{"key":"captured-second"}"#).unwrap();
     let mut oversized = config.clone();
     oversized.apps[0].manifest.bindings.fetch_allowlist =
         Some(vec!["large.example:443".into(); 64 * 1024]);

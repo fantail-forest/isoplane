@@ -1,11 +1,11 @@
 use isoplane_contracts::guest::native_io::{
     AddressFamily, Error, Request, ResourceHandle, Response,
 };
-use isoplane_engine::HostBindings;
 use isoplane_harness::Reactor;
 use isoplane_host::bindings::CellBindings;
 use isoplane_host::egress::{ConnectionFactory, ConnectionOwner, DnsError};
 use isoplane_host::{InstanceId, Resolver};
+use isoplane_sandbox::wasm_sandbox::PlatformServices;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;

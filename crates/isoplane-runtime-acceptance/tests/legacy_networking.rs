@@ -20,10 +20,10 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
 use common::{guest, GuestRuntime};
-use isoplane_engine::Completion;
 use isoplane_harness::Reactor;
 use isoplane_host::egress::DnsError;
 use isoplane_host::{InstanceId, Resolver};
+use isoplane_sandbox::wasm_sandbox::Completion;
 use tokio::sync::Notify;
 
 async fn request(runtime: GuestRuntime, reactor: &Reactor, path: &str) -> String {

@@ -157,10 +157,10 @@ fn prepare_runtime(
         compilation_directory: options.runtime_cache_directory.clone(),
         runtime_library: options.runtime_library,
         runtime_cache_directory: options.runtime_cache_directory,
-        platform_files: isoplane_engine::PlatformFiles::new(vec![crate::session::trust_file(
-            options.machine_roots.as_deref(),
-        )?])?,
-        application_files: isoplane_engine::PlatformFiles::default(),
+        platform_files: isoplane_sandbox::wasm_sandbox::GuestFileSystem::new(vec![
+            crate::session::trust_file(options.machine_roots.as_deref())?,
+        ])?,
+        application_files: isoplane_sandbox::wasm_sandbox::GuestFileSystem::default(),
         runtime_profile: isoplane_prepare::RuntimeProfile::SharedRuntime {
             sdk_version: identity.sdk_version,
         },

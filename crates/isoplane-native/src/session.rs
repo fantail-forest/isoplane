@@ -156,13 +156,13 @@ impl Options {
         );
         let mut files = vec![trust_file(self.machine_roots.as_deref())?];
         if let Some(endpoint) = self.debug_endpoint {
-            files.push(isoplane_engine::PlatformFile {
+            files.push(isoplane_sandbox::wasm_sandbox::GuestFile {
                 path: isoplane_contracts::guest::filesystem::DEBUG_AGENT_PATH.into(),
                 bytes: endpoint.to_string().into_bytes().into(),
                 modified_ns: 0,
             });
         }
-        let platform_files = isoplane_engine::PlatformFiles::new(files)?;
+        let platform_files = isoplane_sandbox::wasm_sandbox::GuestFileSystem::new(files)?;
         Ok(Inputs {
             manifest: self.manifest.clone(),
             state_directory: self.state_directory.clone(),
@@ -182,7 +182,7 @@ impl Options {
 /// shipped ones, or the shipped ones alone.
 pub(crate) fn trust_file(
     machine_roots: Option<&std::path::Path>,
-) -> anyhow::Result<isoplane_engine::PlatformFile> {
+) -> anyhow::Result<isoplane_sandbox::wasm_sandbox::GuestFile> {
     let trust = match machine_roots {
         Some(path) => {
             let machine = std::fs::read(path).with_context(|| {
@@ -194,7 +194,7 @@ pub(crate) fn trust_file(
             &isoplane_local::trust::TrustConfig::default(),
         )?,
     };
-    Ok(isoplane_engine::PlatformFile {
+    Ok(isoplane_sandbox::wasm_sandbox::GuestFile {
         path: isoplane_local::trust::GUEST_PATH.into(),
         bytes: trust.pem().into(),
         modified_ns: trust.modified_ns(),

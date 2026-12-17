@@ -6,12 +6,14 @@ use std::time::Duration;
 
 use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord, HttpRequest};
 use isoplane_contracts::guest::native_io::{ByteCount, Error, Request, Response};
-use isoplane_engine::{HostBindings, ImportCall, OccupancyBudget, PlatformFile, PlatformFiles};
 use isoplane_harness::{Network, Reactor};
 use isoplane_host::bindings::CellBindings;
 use isoplane_host::debug::DebugActivator;
 use isoplane_host::egress::{AdditionalDestinations, PublicDestinations};
 use isoplane_host::{Activator, InstanceId, Revision};
+use isoplane_sandbox::wasm_sandbox::{
+    GuestFile, GuestFileSystem, GuestImport, PlatformServices, SliceBudget,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -28,7 +30,7 @@ struct FragmentedReads {
     injected: Arc<AtomicBool>,
 }
 
-impl HostBindings for FragmentedReads {
+impl PlatformServices for FragmentedReads {
     fn begin_slice(&mut self) {}
     fn end_slice(&mut self) {}
     fn native_io(&mut self, request: Request) -> Result<Response, Error> {
@@ -56,19 +58,19 @@ impl HostBindings for FragmentedReads {
         Ok(result)
     }
 
-    fn call_future(&mut self, call: ImportCall<'_>) -> u64 {
+    fn call_future(&mut self, call: GuestImport<'_>) -> u64 {
         self.inner.call_future(call)
     }
 
-    fn call_sync(&mut self, call: ImportCall<'_>) -> i64 {
+    fn call_sync(&mut self, call: GuestImport<'_>) -> i64 {
         self.inner.call_sync(call)
     }
 
     fn call_fill(
         &mut self,
-        call: ImportCall<'_>,
+        call: GuestImport<'_>,
         output: &mut [u8],
-    ) -> Result<i64, isoplane_engine::bindings::BindingError> {
+    ) -> Result<i64, isoplane_sandbox::wasm_sandbox::api::BindingError> {
         self.inner.call_fill(call, output)
     }
 
@@ -158,14 +160,14 @@ pub(super) async fn exchange(listener: &TcpListener) {
 /// whose debugger listens at `endpoint`.
 pub(super) fn debug_activator(package: &str, endpoint: SocketAddr) -> Arc<DebugActivator> {
     let mut files = super::package(package);
-    files.push(PlatformFile {
+    files.push(GuestFile {
         path: isoplane_contracts::guest::filesystem::DEBUG_AGENT_PATH.into(),
         bytes: endpoint.to_string().into_bytes().into(),
         modified_ns: 0,
     });
     let engine = Arc::new(
-        isoplane_engine::IsoplaneEngine::new(isoplane_harness::engine_configuration(
-            PlatformFiles::new(files).unwrap(),
+        isoplane_sandbox::wasm_sandbox::WasmSandbox::new(isoplane_harness::engine_configuration(
+            GuestFileSystem::new(files).unwrap(),
         ))
         .unwrap(),
     );
@@ -188,7 +190,7 @@ pub(super) fn debug_reactor(endpoint: SocketAddr) -> Reactor {
 }
 
 /// The first dispatch of `GET path`, with three minutes of occupancy.
-pub(super) fn first_dispatch(path: &str) -> (DispatchRecord, OccupancyBudget) {
+pub(super) fn first_dispatch(path: &str) -> (DispatchRecord, SliceBudget) {
     (
         DispatchRecord {
             dispatch_id: 1,
@@ -204,7 +206,7 @@ pub(super) fn first_dispatch(path: &str) -> (DispatchRecord, OccupancyBudget) {
             pending_futures_limit: 64,
             now_ms: 1,
         },
-        OccupancyBudget {
+        SliceBudget {
             occupancy_ms: 180_000,
             slice_wall_ms_cap: 180_000,
             spent_ns: 0,
@@ -238,7 +240,7 @@ async fn partial_debugger_headers_and_delayed_payloads_preserve_packet_boundarie
                 // Alpha parks on a host timer after the debugger releases its initial stop.
                 assert_eq!(
                     result.completion,
-                    isoplane_engine::Completion::Parked,
+                    isoplane_sandbox::wasm_sandbox::Completion::Parked,
                     "{fragment:?}: {result:?}; logs: {:?}",
                     reactor.context.logs()
                 );

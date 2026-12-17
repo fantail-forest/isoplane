@@ -1,7 +1,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use isoplane_engine::{ArtifactPaths, CompilationCache, EngineConfig, IsoplaneEngine, Template};
+use isoplane_sandbox::wasm_sandbox::{
+    ArtifactPaths, CompilationCache, SandboxProfile, TemplateImage, WasmSandbox,
+};
 
 /// Pool tables for every test engine. Fixing them lets each test choose its
 /// pool size without changing the code Task compiled.
@@ -11,15 +13,15 @@ const TOTAL_TABLES: u32 = 64;
 /// `max_instances` instances: a node's defaults, compiling for this host's
 /// processor features. Fields the compiled code does not depend
 /// on, such as platform files, may be changed.
-pub fn engine_config(max_instances: u32) -> EngineConfig {
+pub fn engine_config(max_instances: u32) -> SandboxProfile {
     assert!(
         max_instances <= TOTAL_TABLES,
         "a test engine holds at most {TOTAL_TABLES} instances"
     );
-    EngineConfig {
+    SandboxProfile {
         max_instances,
         total_tables: Some(TOTAL_TABLES),
-        ..EngineConfig::default()
+        ..SandboxProfile::default()
     }
 }
 
@@ -54,7 +56,7 @@ pub fn compiled_runtime_cache() -> Arc<CompilationCache> {
             unlink_replaced_artifacts(&directory(), &cache);
             link_compiled_runtime(&cache);
             // SAFETY: its entries are links to what `task fixtures:compiled-runtime` wrote
-            // through `IsoplaneEngine::precompile_to_files`, and preparation in tests writes
+            // through `WasmSandbox::precompile_to_files`, and preparation in tests writes
             // here only through the same compiler path.
             let cache = unsafe { CompilationCache::from_trusted_directory(cache) }
                 .expect("open the test preparation cache");
@@ -96,7 +98,7 @@ fn unlink_replaced_artifacts(artifacts: &Path, cache: &Path) {
 /// [`instrumented_runtime`] loaded on `engine` from the artifacts Task
 /// compiled. Fails, before compiling anything into Task's directory, when
 /// `engine` was not configured by [`engine_config`].
-pub fn load_compiled_runtime(engine: &IsoplaneEngine) -> Template {
+pub fn load_compiled_runtime(engine: &WasmSandbox) -> TemplateImage {
     let wasm = instrumented_runtime();
     let directory = directory();
     let paths = ArtifactPaths::new(&directory, &engine.artifact_key(&wasm));
@@ -106,7 +108,7 @@ pub fn load_compiled_runtime(engine: &IsoplaneEngine) -> Template {
          isoplane_fixtures::engine_config, or rerun task fixtures:compiled-runtime"
     );
     // SAFETY: only `task fixtures:compiled-runtime` writes this directory, through
-    // `IsoplaneEngine::precompile_to_files`, and the entry for this engine is present,
+    // `WasmSandbox::precompile_to_files`, and the entry for this engine is present,
     // so loading maps it and compiles nothing.
     let artifacts = unsafe { CompilationCache::from_trusted_directory(directory) }
         .expect("open the compiled shared runtime");
@@ -115,7 +117,7 @@ pub fn load_compiled_runtime(engine: &IsoplaneEngine) -> Template {
         .expect("load the shared runtime Task compiled");
     assert_eq!(
         loaded.compilation,
-        isoplane_engine::Compilation::Reused,
+        isoplane_sandbox::wasm_sandbox::Compilation::Reused,
         "the shared runtime compiled at test time; rerun task fixtures:compiled-runtime"
     );
     loaded.template

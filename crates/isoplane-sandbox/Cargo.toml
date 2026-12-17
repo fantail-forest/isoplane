@@ -1,0 +1,60 @@
+[package]
+publish = false
+name = "isoplane-sandbox"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Wasm module admission, exclusive guest entry, template images and scoped platform operations"
+
+[dependencies]
+wasm-encoder.workspace = true
+crc32fast.workspace = true
+fs4.workspace = true
+zstd = {workspace = true, optional = true}
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+serde = { workspace = true }
+serde_bytes = { workspace = true }
+tracing = { workspace = true }
+isoplane-contracts = { workspace = true, features = ["host"] }
+wasmtime = { workspace = true }
+wasmparser = { workspace = true }
+parking_lot = { workspace = true }
+rayon = { workspace = true }
+postcard = { workspace = true }
+blake3 = { workspace = true }
+sha2 = { workspace = true }
+
+memmap2 = { workspace = true }
+tempfile = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+nix.workspace = true
+
+[features]
+local-debug = []
+# Inspection the test suites use. No shipped build enables it.
+test-util = []
+# Experimental: Rust guests are not a supported guest language yet.
+rust-guests = ["isoplane-contracts/rust-guests","dep:zstd"]
+
+[dev-dependencies]
+tokio.workspace = true
+isoplane-sandbox = { workspace = true, features = ["test-util", "rust-guests","local-debug"] }
+isoplane-cache.workspace = true
+# Hand-written .wat fixtures, so a guest-SDK bug is never mistaken for an
+# engine bug.
+wat = { workspace = true }
+isoplane-fixtures = { workspace = true }
+isoplane-test-support = { workspace = true }
+serde_json = { workspace = true }
+
+[build-dependencies]
+toml.workspace = true

@@ -41,9 +41,9 @@ pub(super) struct Usage {
     incomplete: bool,
     in_slice: bool,
     overage_ns: u64,
-    limit: Option<isoplane_engine::ExecutionLimit>,
-    grace_end: Option<isoplane_engine::GraceEnd>,
-    trap_kind: Option<isoplane_engine::TrapKind>,
+    limit: Option<isoplane_sandbox::wasm_sandbox::ExecutionLimit>,
+    grace_end: Option<isoplane_sandbox::wasm_sandbox::GraceEnd>,
+    trap_kind: Option<isoplane_sandbox::wasm_sandbox::TrapKind>,
 }
 
 struct Receipt {
@@ -86,7 +86,7 @@ pub(super) struct DispatchCompletion {
     dispatch_id: u64,
     kind: &'static str,
     pub(super) is_http: bool,
-    budget: OccupancyBudget,
+    budget: SliceBudget,
     started_ns: Option<u64>,
     clock: CompletionClock,
     span: tracing::Span,
@@ -98,7 +98,7 @@ impl DispatchCompletion {
     pub(super) fn new(
         entry: Arc<ModuleEntry>,
         record: &DispatchRecord,
-        budget: OccupancyBudget,
+        budget: SliceBudget,
         clock: CompletionClock,
     ) -> crate::Result<Arc<Self>> {
         let token = DispatchToken::next(&NEXT_TOKEN)?;
@@ -244,7 +244,7 @@ impl DispatchCompletion {
         state.usage.slices = state.usage.slices.saturating_add(1);
     }
 
-    pub(super) fn add_slice(&self, outcome: &DispatchOutcome) {
+    pub(super) fn add_slice(&self, outcome: &SliceReport) {
         let mut state = self.state.lock();
         let usage = &mut state.usage;
         usage.in_slice = false;
@@ -252,21 +252,19 @@ impl DispatchCompletion {
         usage.slice_wall_ns = usage.slice_wall_ns.saturating_add(outcome.wall_ns);
         usage.slice_wall_max_ns = usage.slice_wall_max_ns.max(outcome.wall_ns);
         usage.incomplete |=
-            outcome.occupancy_measurement == isoplane_engine::OccupancyMeasurement::Incomplete;
+            outcome.occupancy_measurement == isoplane_sandbox::wasm_sandbox::Metering::Incomplete;
         usage.overage_ns = outcome.overage_ns;
         usage.limit = outcome.execution_limit;
         usage.grace_end = outcome.grace_end;
         usage.trap_kind = outcome.trap.as_ref().map(|trap| trap.kind);
-        if outcome
-            .trap
-            .as_ref()
-            .is_some_and(|trap| trap.kind == isoplane_engine::TrapKind::OccupancyClockUnavailable)
-        {
+        if outcome.trap.as_ref().is_some_and(|trap| {
+            trap.kind == isoplane_sandbox::wasm_sandbox::TrapKind::OccupancyClockUnavailable
+        }) {
             state.outcome = Some((TerminalReason::OccupancyClockUnavailable, 500));
         }
     }
 
-    pub(super) fn next_budget(&self) -> OccupancyBudget {
+    pub(super) fn next_budget(&self) -> SliceBudget {
         self.budget.after(self.usage().occupancy_ns)
     }
 
@@ -378,8 +376,10 @@ impl DispatchCompletion {
             Completion::Failed => TerminalReason::RequestFailed,
             Completion::Trapped => TerminalReason::GuestTrap,
             Completion::BudgetKill | Completion::BudgetExit => match state.usage.limit {
-                Some(isoplane_engine::ExecutionLimit::Wall) => TerminalReason::WallLimit,
-                Some(isoplane_engine::ExecutionLimit::Occupancy) | None => {
+                Some(isoplane_sandbox::wasm_sandbox::ExecutionLimit::Wall) => {
+                    TerminalReason::WallLimit
+                }
+                Some(isoplane_sandbox::wasm_sandbox::ExecutionLimit::Occupancy) | None => {
                     TerminalReason::OccupancyLimit
                 }
             },
@@ -442,7 +442,7 @@ impl DispatchCompletion {
         let classify_trap = || match usage.trap_kind {
             Some(kind) => (
                 Some(kind.tenant_code()),
-                kind != isoplane_engine::TrapKind::Other,
+                kind != isoplane_sandbox::wasm_sandbox::TrapKind::Other,
             ),
             None if state.guest_trap_code.is_some() => (Some("host_import_trap"), true),
             None => (Some("unclassified_guest_trap"), false),
@@ -592,7 +592,7 @@ impl Cell {
         DispatchCompletion::new(
             entry,
             record,
-            OccupancyBudget {
+            SliceBudget {
                 occupancy_ms: record.occupancy_budget_ms,
                 slice_wall_ms_cap: self.cfg.slice_wall_ms_cap,
                 spent_ns: 0,

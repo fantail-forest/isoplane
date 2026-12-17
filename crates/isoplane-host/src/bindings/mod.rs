@@ -30,7 +30,7 @@ use std::sync::Arc;
 use isoplane_contracts::guest::imports::{self, ImportKind};
 use isoplane_contracts::guest::result::*;
 use isoplane_contracts::guest::status::TrapCode;
-use isoplane_engine::{HostBindings, ImportCall};
+use isoplane_sandbox::wasm_sandbox::{GuestImport, PlatformServices};
 
 use crate::futures::INVALID_FUTURE;
 
@@ -47,7 +47,7 @@ impl CellBindings {
             native_owner: 0,
         }
     }
-    pub fn boxed(ctx: Arc<InstanceCtx>) -> Box<dyn HostBindings> {
+    pub fn boxed(ctx: Arc<InstanceCtx>) -> Box<dyn PlatformServices> {
         Box::new(Self::new(ctx))
     }
 
@@ -185,18 +185,18 @@ pub(super) fn from_typed<T: serde::Serialize>(r: Result<T, FutureError>) -> Resu
     }
 }
 
-impl HostBindings for CellBindings {
+impl PlatformServices for CellBindings {
     fn restore_prepared_resources(
         &mut self,
         prepared: &isoplane_contracts::guest::native_io::PreparedResources,
-    ) -> Result<(), isoplane_engine::bindings::BindingError> {
+    ) -> Result<(), isoplane_sandbox::wasm_sandbox::api::BindingError> {
         let now = native_io::Context::runtime(self)
             .map_or_else(tokio::time::Instant::now, |runtime| {
                 native_io::reactor_now(&runtime)
             });
         self.ctx.native_io.lock().restore_prepared(prepared, now).map_err(|error| {
             tracing::warn!(tenant = %self.ctx.tenant, instance = %self.ctx.instance, %error, "prepared native resources refused");
-            isoplane_engine::bindings::BindingError::InvalidRequest("invalid prepared native resources")
+            isoplane_sandbox::wasm_sandbox::api::BindingError::InvalidRequest("invalid prepared native resources")
         })
     }
 
@@ -246,7 +246,7 @@ impl HostBindings for CellBindings {
         self.ctx.native_io.lock().call(request, self)
     }
 
-    fn call_future(&mut self, call: ImportCall<'_>) -> u64 {
+    fn call_future(&mut self, call: GuestImport<'_>) -> u64 {
         let def = match imports::lookup(call.import) {
             Some(d) => d,
             None => {
@@ -340,7 +340,7 @@ impl HostBindings for CellBindings {
         }
     }
 
-    fn call_sync(&mut self, call: ImportCall<'_>) -> i64 {
+    fn call_sync(&mut self, call: GuestImport<'_>) -> i64 {
         let Some(def) = imports::lookup(call.import) else {
             self.ctx.latch_trap(TrapCode::CapabilityViolation);
             return 0;
@@ -394,10 +394,10 @@ impl HostBindings for CellBindings {
     /// no host pointer enters guest memory.
     fn call_fill(
         &mut self,
-        call: ImportCall<'_>,
+        call: GuestImport<'_>,
         out: &mut [u8],
-    ) -> Result<i64, isoplane_engine::bindings::BindingError> {
-        use isoplane_engine::bindings::BindingError;
+    ) -> Result<i64, isoplane_sandbox::wasm_sandbox::api::BindingError> {
+        use isoplane_sandbox::wasm_sandbox::api::BindingError;
         match call.import {
             "entropy_fill" => {
                 if out.len() > imports::MAX_OUT_BUFFER_BYTES {
@@ -523,8 +523,8 @@ mod tests {
         import: &'static str,
         payload: &'a [u8],
         scalars: [u64; 3],
-    ) -> ImportCall<'a> {
-        ImportCall {
+    ) -> GuestImport<'a> {
+        GuestImport {
             import,
             payload,
             scalars,

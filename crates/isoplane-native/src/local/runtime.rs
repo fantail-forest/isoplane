@@ -70,7 +70,7 @@ impl Prepared {
         hash_files(&mut identity, &project.application_files);
         let version = identity.finalize().to_hex().to_string();
         let engine = debug_engine(project)?;
-        let isoplane_engine::LoadedTemplate {
+        let isoplane_sandbox::wasm_sandbox::LoadedTemplate {
             template,
             compilation,
         } = runtime_cache(project, blake3::hash(wasm).as_bytes())?.load(&engine, wasm)?;
@@ -125,7 +125,7 @@ pub fn prepare_runtime(
 
 /// Hashes a file set by its content, so that a file moving between sets
 /// changes the result and a file's time does not.
-fn hash_files(hash: &mut blake3::Hasher, files: &isoplane_engine::PlatformFiles) {
+fn hash_files(hash: &mut blake3::Hasher, files: &isoplane_sandbox::wasm_sandbox::GuestFileSystem) {
     hash_part(hash, &files.content_digest());
 }
 
@@ -134,9 +134,11 @@ fn hash_part(hash: &mut blake3::Hasher, bytes: &[u8]) {
     hash.update(bytes);
 }
 
-fn debug_engine(project: &Project) -> anyhow::Result<Arc<isoplane_engine::IsoplaneEngine>> {
-    Ok(Arc::new(isoplane_engine::IsoplaneEngine::new(
-        isoplane_engine::EngineConfig {
+fn debug_engine(
+    project: &Project,
+) -> anyhow::Result<Arc<isoplane_sandbox::wasm_sandbox::WasmSandbox>> {
+    Ok(Arc::new(isoplane_sandbox::wasm_sandbox::WasmSandbox::new(
+        isoplane_sandbox::wasm_sandbox::SandboxProfile {
             pooling: false,
             max_memory_bytes: isoplane_contracts::config::memory_ceiling_bytes(
                 project.manifest.memory_max_bytes(),
@@ -147,8 +149,8 @@ fn debug_engine(project: &Project) -> anyhow::Result<Arc<isoplane_engine::Isopla
     )?))
 }
 
-fn engine_configuration(project: &Project) -> isoplane_engine::EngineConfig {
-    isoplane_engine::EngineConfig {
+fn engine_configuration(project: &Project) -> isoplane_sandbox::wasm_sandbox::SandboxProfile {
+    isoplane_sandbox::wasm_sandbox::SandboxProfile {
         // Each local session owns its engine; a node-sized pool eagerly commits gigabytes on Windows.
         pooling: false,
         max_memory_bytes: isoplane_contracts::config::memory_ceiling_bytes(
@@ -160,16 +162,16 @@ fn engine_configuration(project: &Project) -> isoplane_engine::EngineConfig {
 }
 
 struct LocalCompilation {
-    cache: isoplane_engine::CompilationCache,
+    cache: isoplane_sandbox::wasm_sandbox::CompilationCache,
     lease: Arc<isoplane_cache::Lease>,
 }
 
 impl LocalCompilation {
     fn load(
         &self,
-        engine: &isoplane_engine::IsoplaneEngine,
+        engine: &isoplane_sandbox::wasm_sandbox::WasmSandbox,
         wasm: &[u8],
-    ) -> anyhow::Result<isoplane_engine::LoadedTemplate> {
+    ) -> anyhow::Result<isoplane_sandbox::wasm_sandbox::LoadedTemplate> {
         let mut loaded = self.cache.load(engine, wasm)?;
         loaded.template.retain_storage(self.lease.clone());
         Ok(loaded)
@@ -197,7 +199,9 @@ fn local_compilation(
     let lease = Arc::new(storage.lease(isoplane_cache::CacheKey(*identity.finalize().as_bytes()))?);
     // SAFETY: only the compiler writes into this private, leased directory.
     let cache = unsafe {
-        isoplane_engine::CompilationCache::from_trusted_directory(lease.directory().into())
+        isoplane_sandbox::wasm_sandbox::CompilationCache::from_trusted_directory(
+            lease.directory().into(),
+        )
     }?;
     Ok(LocalCompilation { cache, lease })
 }
@@ -208,7 +212,7 @@ fn initialization_network(project: &Project) -> isoplane_prepare::Initialization
         tenant: project.tenant(),
         allowlist: project.manifest.bindings.fetch_allowlist.clone(),
         destinations: isoplane_prepare::InitializationDestinations::LocalDevelopment,
-        limits: isoplane_runtime::network::NetworkLimits::default(),
+        limits: isoplane_sandbox::wasm_sandbox::network::NetworkLimits::default(),
         native_handles: host.guest_resources.native_handles,
         open_connections: project
             .manifest
@@ -225,7 +229,7 @@ fn initialization_network(project: &Project) -> isoplane_prepare::Initialization
 fn validate_runtime(
     project: &Project,
     wasm: &[u8],
-) -> anyhow::Result<isoplane_runtime::ValidationReport> {
+) -> anyhow::Result<isoplane_sandbox::wasm_sandbox::admission::ValidationReport> {
     let report = validate(project, wasm, false)?;
     if !project.application_files.files().is_empty() {
         anyhow::ensure!(
@@ -243,20 +247,20 @@ fn validate(
     project: &Project,
     wasm: &[u8],
     local_debug: bool,
-) -> anyhow::Result<isoplane_runtime::ValidationReport> {
+) -> anyhow::Result<isoplane_sandbox::wasm_sandbox::admission::ValidationReport> {
     let manifest = &project.manifest;
     let declaration = project
         .runtime_profile
         .declared_memory_ceiling(manifest.guest_memory_bytes);
     let admission = if local_debug {
-        isoplane_runtime::validate_local_debug_with_limits(
+        isoplane_sandbox::wasm_sandbox::admission::ModuleAdmission::debug(
             wasm,
             manifest.memory_limit(),
             declaration,
             &manifest.validation_limits,
         )
     } else {
-        isoplane_runtime::validate_with_limits(
+        isoplane_sandbox::wasm_sandbox::admission::ModuleAdmission::portable(
             wasm,
             manifest.memory_limit(),
             declaration,
@@ -307,7 +311,7 @@ impl LocalApp {
         prepared: Prepared,
         configuration: isoplane_host::bindings::RuntimeConfiguration,
     ) -> anyhow::Result<Arc<Self>> {
-        let network = isoplane_runtime::network::NetworkLimits::default();
+        let network = isoplane_sandbox::wasm_sandbox::network::NetworkLimits::default();
         let limits = isoplane_host::egress::ConnectionLimits::new(
             isoplane_host::egress::ConnectionCeilings {
                 in_progress: network.instance_pending_connections,
@@ -411,8 +415,8 @@ mod storage_tests {
 
     #[test]
     fn shared_runtime_growth_obeys_local_application_limits_above_the_default() {
-        use isoplane_engine::{Completion, InstanceOps, IsoplaneEngine, OccupancyBudget};
         use isoplane_host::bindings::{CellBindings, InstanceCtx, Tenancy};
+        use isoplane_sandbox::wasm_sandbox::{Completion, SliceBudget, StoreBackend, WasmSandbox};
 
         for manifest in [
             r#"{"name":"app"}"#,
@@ -442,7 +446,7 @@ mod storage_tests {
             ))
             .unwrap();
             validate(&project, &wasm, false).unwrap();
-            let engine = IsoplaneEngine::new(isoplane_engine::EngineConfig {
+            let engine = WasmSandbox::new(isoplane_sandbox::wasm_sandbox::SandboxProfile {
                 max_instances: 1,
                 pooling: false,
                 ..engine_configuration(&project)
@@ -464,7 +468,7 @@ mod storage_tests {
             let mut instance = engine
                 .activate(&template, CellBindings::boxed(Arc::new(context)))
                 .unwrap();
-            let outcome = instance.run_initialize(OccupancyBudget::default());
+            let outcome = instance.run_initialize(SliceBudget::default());
             assert_eq!(outcome.completion, Completion::Done, "{outcome:?}");
             assert_eq!(
                 instance.memory().len(),

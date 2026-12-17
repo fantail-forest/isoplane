@@ -71,7 +71,7 @@ impl Cell {
             return false;
         };
         let budget_ms = allowance.as_nanos().div_ceil(1_000_000) as u32;
-        let budget = OccupancyBudget {
+        let budget = SliceBudget {
             occupancy_ms: budget_ms,
             slice_wall_ms_cap: self.cfg.slice_wall_ms_cap,
             spent_ns: u64::from(budget_ms) * 1_000_000 - allowance.as_nanos() as u64,
@@ -130,9 +130,10 @@ impl Cell {
             entry.meters.record_occupancy(&outcome);
             #[cfg(any(test, feature = "test-util"))]
             if outcome.completion == Completion::BudgetExit {
-                entry
-                    .meters
-                    .record_grace_end(isoplane_engine::GraceEnd::Exited, outcome.overage_ns);
+                entry.meters.record_grace_end(
+                    isoplane_sandbox::wasm_sandbox::GraceEnd::Exited,
+                    outcome.overage_ns,
+                );
                 self.metrics.budget_exits.fetch_add(1, Ordering::Relaxed);
                 self.metrics
                     .overage_ns
@@ -147,7 +148,7 @@ impl Cell {
                     #[cfg(any(test, feature = "test-util"))]
                     {
                         entry.meters.record_grace_end(
-                            isoplane_engine::GraceEnd::Killed,
+                            isoplane_sandbox::wasm_sandbox::GraceEnd::Killed,
                             outcome.overage_ns,
                         );
                         self.metrics.budget_kills.fetch_add(1, Ordering::Relaxed);
@@ -156,8 +157,10 @@ impl Cell {
                             .fetch_add(outcome.overage_ns, Ordering::Relaxed);
                     }
                     match outcome.execution_limit {
-                        Some(isoplane_engine::ExecutionLimit::Wall) => TerminalReason::WallLimit,
-                        Some(isoplane_engine::ExecutionLimit::Occupancy) | None => {
+                        Some(isoplane_sandbox::wasm_sandbox::ExecutionLimit::Wall) => {
+                            TerminalReason::WallLimit
+                        }
+                        Some(isoplane_sandbox::wasm_sandbox::ExecutionLimit::Occupancy) | None => {
                             TerminalReason::OccupancyLimit
                         }
                     }
@@ -194,7 +197,7 @@ impl Cell {
         slot: &Arc<Slot>,
         entry: &Arc<ModuleEntry>,
         record: &DispatchRecord,
-        budget: OccupancyBudget,
+        budget: SliceBudget,
     ) -> BackgroundEntry {
         let mut shared = entry.shared.lock();
         let idle = !self.active.contains_key(&slot.id);

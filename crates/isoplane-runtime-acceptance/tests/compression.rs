@@ -3,7 +3,7 @@ use isoplane_harness::logging::GuestLogs;
 mod common;
 
 use common::{guest, GuestRuntime};
-use isoplane_engine::Completion;
+use isoplane_sandbox::wasm_sandbox::Completion;
 
 async fn answer(runtime: GuestRuntime, path: &str) -> String {
     let reactor = isoplane_harness::Reactor::new(isoplane_host::InstanceId::alloc());

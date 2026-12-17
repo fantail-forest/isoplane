@@ -111,7 +111,7 @@ if [ -z "$QUIET" ]; then
   done
 fi
 
-# V1, the capability surface, is checked by `isoplane_control::validate` in the
+# V1, the capability surface, is checked by `ModuleAdmission::portable` in the
 # `real_guests` test, which holds every module in the manifest to a recorded
 # verdict; a shell copy of the import table would drift and could not check
 # signatures.

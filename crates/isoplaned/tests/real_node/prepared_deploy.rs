@@ -29,9 +29,9 @@ impl isoplane_prepare::Preparation for Refusal {
 
 use super::{get, guest_with_functions, manifest, serve, Node, ResponseHead};
 use crate::common::bare_config as config;
-use isoplane_control::DeployOptions;
-use isoplane_control::VersionId;
+use isoplane_contracts::identity::DeploymentId;
 use isoplane_prepare::RuntimeProfile;
+use isoplane_providers::application_metadata_source::PreparationScope;
 use isoplaned::deploy::PreparationContext;
 
 #[tokio::test(flavor = "multi_thread")]
@@ -87,7 +87,7 @@ async fn prepared_deployment_serves_initialized_state_without_repeating_initiali
     let context = PreparationContext {
         network: crate::common::preparation::network("acme", &manifest("quotes")),
         runtime_configuration: snapshot.configuration,
-        application_files: isoplane_engine::PlatformFiles::default(),
+        application_files: isoplane_sandbox::wasm_sandbox::GuestFileSystem::default(),
         engine,
         provider: &provider,
         runtime: RuntimeProfile::RawWasm,
@@ -103,8 +103,8 @@ async fn prepared_deployment_serves_initialized_state_without_repeating_initiali
         .prepare_application(
             &manifest("quotes"),
             &wasm,
-            &DeployOptions {
-                version: VersionId("v1".into()),
+            &PreparationScope {
+                version: DeploymentId("v1".into()),
                 tenant: "acme".into(),
             },
             &context,
@@ -127,8 +127,8 @@ async fn prepared_deployment_serves_initialized_state_without_repeating_initiali
         .prepare_application(
             &manifest("quotes"),
             &wasm,
-            &DeployOptions {
-                version: VersionId("v1".into()),
+            &PreparationScope {
+                version: DeploymentId("v1".into()),
                 tenant: "acme".into(),
             },
             &context,
@@ -167,7 +167,7 @@ async fn a_preparation_refusal_reaches_the_caller_without_publishing_artifacts()
     let context = PreparationContext {
         network: crate::common::preparation::network("acme", &manifest("quotes")),
         runtime_configuration: Default::default(),
-        application_files: isoplane_engine::PlatformFiles::default(),
+        application_files: isoplane_sandbox::wasm_sandbox::GuestFileSystem::default(),
         engine,
         provider: &Refusal,
         runtime: RuntimeProfile::RawWasm,
@@ -187,8 +187,8 @@ async fn a_preparation_refusal_reaches_the_caller_without_publishing_artifacts()
         .prepare_application(
             &manifest("quotes"),
             &wasm,
-            &DeployOptions {
-                version: VersionId("v1".into()),
+            &PreparationScope {
+                version: DeploymentId("v1".into()),
                 tenant: "acme".into(),
             },
             &context,
@@ -217,17 +217,19 @@ async fn a_preparation_refusal_reaches_the_caller_without_publishing_artifacts()
 async fn source_admission_rejects_invalid_input_before_calling_preparation() {
     let directory = crate::common::private_directory().expect("owned registry");
     let deployer = isoplaned::deploy::Deployer::open(directory.path()).expect("registry");
-    let engine = isoplane_engine::IsoplaneEngine::new(isoplane_engine::EngineConfig {
-        max_instances: 4,
-        max_memory_bytes: 4 << 20,
-        ..Default::default()
-    })
+    let engine = isoplane_sandbox::wasm_sandbox::WasmSandbox::new(
+        isoplane_sandbox::wasm_sandbox::SandboxProfile {
+            max_instances: 4,
+            max_memory_bytes: 4 << 20,
+            ..Default::default()
+        },
+    )
     .expect("engine");
     let cancellation = tokio_util::sync::CancellationToken::new();
     let context = PreparationContext {
         network: crate::common::preparation::network("acme", &manifest("quotes")),
         runtime_configuration: Default::default(),
-        application_files: isoplane_engine::PlatformFiles::default(),
+        application_files: isoplane_sandbox::wasm_sandbox::GuestFileSystem::default(),
         engine: &engine,
         provider: &Refusal,
         runtime: RuntimeProfile::RawWasm,
@@ -240,8 +242,8 @@ async fn source_admission_rejects_invalid_input_before_calling_preparation() {
         .prepare_application(
             &manifest("quotes"),
             b"not wasm",
-            &DeployOptions {
-                version: VersionId("v1".into()),
+            &PreparationScope {
+                version: DeploymentId("v1".into()),
                 tenant: "acme".into(),
             },
             &context,
@@ -251,8 +253,8 @@ async fn source_admission_rejects_invalid_input_before_calling_preparation() {
         .expect("invalid source must fail admission");
     assert!(
         matches!(
-            error.downcast_ref::<isoplane_control::AdmissionError>(),
-            Some(isoplane_control::AdmissionError::Rejected(_))
+            error.downcast_ref::<isoplane_sandbox::wasm_sandbox::admission::AdmissionError>(),
+            Some(isoplane_sandbox::wasm_sandbox::admission::AdmissionError::Rejected(_))
         ),
         "source rejection must happen before the provider can return its cancellation error"
     );

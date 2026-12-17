@@ -147,3 +147,11 @@ pub trait OpaqueId: Eq + std::hash::Hash + Clone {}
 impl OpaqueId for InvocationId {}
 impl OpaqueId for Revision {}
 impl OpaqueId for InstanceId {}
+
+/// An immutable identity recorded in a prepared application's receipt.
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub struct DeploymentId(pub String);
+
+impl OpaqueId for DeploymentId {}

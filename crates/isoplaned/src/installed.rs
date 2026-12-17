@@ -3,7 +3,7 @@ use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use isoplane_control::private_files;
+use isoplane_local::protected;
 use isoplane_prepare::PreparationOwner;
 use serde::{Deserialize, Serialize};
 
@@ -16,7 +16,7 @@ pub(crate) const MAX_SELECTION_BYTES: usize = 1024 * 1024;
 pub enum InstallError {
     /// Local files do not meet the operator storage protection requirements.
     #[error(transparent)]
-    Protection(#[from] private_files::PrivateFileError),
+    Protection(#[from] protected::PrivateFileError),
     /// A filesystem operation failed without establishing absence.
     #[error("{operation} {}: {source}", path.display())]
     Io {
@@ -194,10 +194,10 @@ pub struct InstalledApplications {
 impl InstalledApplications {
     /// Opens protected local state, creating empty directories when absent.
     pub fn open(root: &Path) -> Result<Self, InstallError> {
-        private_files::directory(root)?;
+        protected::directory(root)?;
         let selected = root.join("selected");
         let registry = root.join("registry");
-        private_files::directory(&selected)?;
+        protected::directory(&selected)?;
         Ok(Self {
             root: root.to_owned(),
             selected,
@@ -229,7 +229,7 @@ impl InstalledApplications {
     }
 
     fn read(&self, path: &Path) -> Result<Selection, InstallError> {
-        let bytes = private_files::read(path, MAX_SELECTION_BYTES + 1)?;
+        let bytes = protected::read(path, MAX_SELECTION_BYTES + 1)?;
         if bytes.len() > MAX_SELECTION_BYTES {
             return Err(InstallError::TooLarge(path.to_owned()));
         }
@@ -249,7 +249,7 @@ impl InstalledApplications {
         apps.iter()
             .map(|app| {
                 let selection = match self.read(&self.path(app)) {
-                    Err(InstallError::Protection(private_files::PrivateFileError::Missing(_))) => {
+                    Err(InstallError::Protection(protected::PrivateFileError::Missing(_))) => {
                         return Err(InstallError::Missing((*app).to_owned()));
                     }
                     result => result?,
@@ -366,7 +366,7 @@ impl InstalledApplications {
             Ok(old) if old.owner != owner || old.receipt.manifest.name != app => {
                 return Err(InstallError::Identity(app.to_owned()));
             }
-            Ok(_) | Err(InstallError::Protection(private_files::PrivateFileError::Missing(_))) => {}
+            Ok(_) | Err(InstallError::Protection(protected::PrivateFileError::Missing(_))) => {}
             Err(error) => return Err(error),
         }
         let mut temporary = tempfile::NamedTempFile::new_in(&self.selected)
@@ -483,7 +483,7 @@ impl InstalledApplications {
                     return Ok(());
                 }
             }
-            Err(InstallError::Protection(private_files::PrivateFileError::Missing(_))) => {}
+            Err(InstallError::Protection(protected::PrivateFileError::Missing(_))) => {}
             Err(error) => return Err(error),
         }
         if key.starts_with("artifact-") {
@@ -532,7 +532,7 @@ mod tests {
             .tempdir()
             .unwrap();
         let store = InstalledApplications::open(root.path()).unwrap();
-        private_files::directory(&store.registry).unwrap();
+        protected::directory(&store.registry).unwrap();
         (root, store)
     }
 
@@ -588,7 +588,7 @@ mod tests {
             "selection survives without a running daemon"
         );
         let (_, execution) = running.into_iter().next().unwrap().into_parts();
-        private_files::write_new(&store.path("unrelated"), b"{").unwrap();
+        protected::write_new(&store.path("unrelated"), b"{").unwrap();
         drop(execution);
         assert!(!old_path.exists(), "retirement follows the last live owner");
         assert_eq!(

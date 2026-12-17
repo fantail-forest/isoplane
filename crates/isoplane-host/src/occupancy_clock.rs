@@ -36,7 +36,7 @@ pub fn try_read_occupancy_ns() -> Option<u64> {
     }) {
         return Some(value);
     }
-    read_clock_ns(isoplane_engine::try_occupancy_nanos)
+    read_clock_ns(isoplane_sandbox::wasm_sandbox::try_occupancy_nanos)
 }
 
 #[cfg(test)]

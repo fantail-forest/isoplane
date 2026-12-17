@@ -14,9 +14,9 @@ use isoplaned::config::{AppConfig, NodeConfig};
 use isoplaned::node::Node;
 use tokio::net::TcpStream;
 
-mod private_files;
+mod protected;
 mod runtime_inventory;
-pub use private_files::directory as private_directory;
+pub use protected::directory as private_directory;
 
 pub fn manifest(name: &str) -> AppManifest {
     toml::from_str(&format!("name = \"{name}\"")).expect("a minimal manifest is valid")
@@ -50,7 +50,7 @@ pub fn bare_config(dir: &std::path::Path) -> NodeConfig {
 /// safe because the compilation cache replaces entries by renaming, never in place.
 fn seed_compiled_runtime(dir: &std::path::Path) {
     let artifacts = isoplaned::execution::NodeStoragePaths::under(dir).artifacts;
-    isoplane_engine::CompilationCache::create_directory(&artifacts)
+    isoplane_sandbox::wasm_sandbox::CompilationCache::create_directory(&artifacts)
         .expect("create the node's private artifact store");
     isoplane_fixtures::link_compiled_runtime(&artifacts);
 }
