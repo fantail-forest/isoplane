@@ -174,11 +174,7 @@ impl InstanceManager {
 
     /// Returns an instance to its pool warm. An instance the pool could not
     /// park was discarded there, so the executor lets go of it as well.
-    pub(in crate::execution_engine) fn release_to_pool(
-        &self,
-        entry: &Registration,
-        slot: &Arc<ResidentInstance>,
-    ) {
+    fn release_to_pool(&self, entry: &Registration, slot: &Arc<ResidentInstance>) {
         if let Err(refused) = entry.placement.pool.release(slot.clone(), warm()) {
             self.note_refused_transition(&entry.lease.owner, refused);
         }
@@ -238,7 +234,7 @@ impl InstanceManager {
 
 /// Serializes the last active request leaving with a new start finding
 /// shared or idle state. Callers cannot edit either collection.
-pub(in crate::execution_engine) struct PlacementGuard<'a> {
+struct PlacementGuard<'a> {
     entry: &'a Registration,
     shared: parking_lot::MutexGuard<'a, Vec<Weak<ResidentInstance>>>,
 }
@@ -257,10 +253,7 @@ impl PlacementGuard<'_> {
 }
 
 impl InstanceManager {
-    pub(in crate::execution_engine) fn placement<'a>(
-        &self,
-        entry: &'a Registration,
-    ) -> PlacementGuard<'a> {
+    fn placement<'a>(&self, entry: &'a Registration) -> PlacementGuard<'a> {
         PlacementGuard {
             entry,
             shared: entry.placement.shared.lock(),
@@ -315,5 +308,75 @@ impl InstanceManager {
         );
         shared.offer(slot);
         Some((permit, owner))
+    }
+}
+
+/// Ownership after the last request or an unused start reservation
+/// leaves the store. Only the manager can return an instance to the pool.
+pub(in crate::execution_engine) enum Release {
+    /// Other calls or reserved starts still own the store.
+    Shared,
+    /// No owner remains. The pool either kept or discarded the store.
+    Pooled,
+    /// The store is no longer reusable. Completion must settle any other owners.
+    Evict,
+}
+
+impl InstanceManager {
+    /// Serialize departure with placement. The caller closes its operation
+    /// scope in this interval, then receives the settlement guard back after
+    /// the shared list is unlocked. No observer runs under the placement lock.
+    pub(in crate::execution_engine) fn release_dispatch<T>(
+        self: &Arc<Self>,
+        entry: &Arc<Registration>,
+        slot: &Arc<ResidentInstance>,
+        dispatch: u64,
+        warm: bool,
+        close: impl FnOnce(Removal) -> (T, bool),
+    ) -> (T, Release) {
+        let shared = self.placement(entry);
+        let removal = self.remove_active(slot.id, dispatch);
+        let occupied = removal.remaining != 0;
+        if removal.last_request {
+            self.last_request_ended(slot);
+        }
+        let (settlement, abandoned) = close(removal);
+        let release = if !warm || abandoned || (!occupied && slot.is_retiring()) {
+            Release::Evict
+        } else if occupied {
+            Release::Shared
+        } else {
+            self.runtime.futures.release_idle(slot.id);
+            self.release_to_pool(entry, slot);
+            Release::Pooled
+        };
+        drop(shared);
+        if matches!(release, Release::Pooled) && slot.state() != LifecycleTier::Discarded {
+            self.watch_idle_timers(slot, entry);
+        }
+        (settlement, release)
+    }
+
+    /// Relinquish a provisional start without acquiring another grant or
+    /// losing a join that arrived before the reservation was cancelled.
+    pub(in crate::execution_engine) fn cancel_start(
+        self: &Arc<Self>,
+        entry: &Arc<Registration>,
+        slot: &Arc<ResidentInstance>,
+        source: Allocation,
+    ) -> Release {
+        let shared = self.placement(entry);
+        if source == Allocation::Joined && self.release_reservation(slot.id) != 0 {
+            return Release::Shared;
+        }
+        if slot.is_retiring() {
+            return Release::Evict;
+        }
+        self.release_to_pool(entry, slot);
+        drop(shared);
+        if slot.state() != LifecycleTier::Discarded {
+            self.watch_idle_timers(slot, entry);
+        }
+        Release::Pooled
     }
 }

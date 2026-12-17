@@ -13,7 +13,7 @@ use super::*;
 pub(super) mod eviction;
 mod generation;
 mod maintenance;
-pub(super) use generation::GenerationPool;
+pub(super) use generation::{GenerationPool, Release};
 mod occupancy;
 
 /// One directory owns all live residents. A notification carries only

@@ -213,8 +213,7 @@ impl ExecutionConfig {
     }
 }
 
-/// Shards for `ExecutionEngine::active`, above the default pool size so two threads are
-/// not guaranteed to share one.
+/// Shards for the active instance table.
 const ACTIVE_SHARDS: usize = 256;
 
 /// How often the sweeper re-warms the page cache of templates in use. Warming
@@ -227,7 +226,6 @@ const TEMPLATE_WARM_INTERVAL_MS: u64 = 10_000;
 pub struct ExecutionEngine {
     handle: Weak<ExecutionEngine>,
     reports: accounting::ExecutionReports,
-    pub cfg: ExecutionConfig,
     rt: Arc<OperationRuntime>,
     runtime: Option<tokio::runtime::Runtime>,
     scheduler: Arc<SliceScheduler>,
@@ -291,6 +289,7 @@ impl ExecutionEngine {
         observer: Arc<dyn isoplane_contracts::observation::ExecutionObserver>,
         images: Option<Arc<ServingArtifacts>>,
     ) -> anyhow::Result<Arc<Self>> {
+        let sweep = Duration::from_millis(cfg.sweep_interval_ms.max(1));
         let executor = Self::assemble(
             cfg,
             services,
@@ -299,9 +298,7 @@ impl ExecutionEngine {
             images,
         )?;
         executor.scheduler.start_workers()?;
-        executor
-            .instances
-            .start_maintenance(Duration::from_millis(executor.cfg.sweep_interval_ms.max(1)))?;
+        executor.instances.start_maintenance(sweep)?;
         Ok(executor)
     }
 
@@ -438,7 +435,6 @@ impl ExecutionEngine {
             shutdown,
             cleanup,
             termination: tokio::sync::watch::channel(None).0,
-            cfg,
         });
 
         Ok(executor)

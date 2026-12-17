@@ -1,13 +1,11 @@
 use crate::execution_engine::*;
 
-/// A dispatch whose books [`InvocationCompletion::detach`] closed.
-pub(in crate::execution_engine) struct EndedDispatch {
-    /// The dispatch, when it was still active.
-    dispatch: Option<InFlight>,
-    /// How many dispatches remain on the instance.
-    remaining: usize,
-    /// Whether the dispatch left guest work behind.
-    abandoned_guest_work: bool,
+/// Dispatch teardown returns these obligations to the caller. Declaration
+/// order puts final accounting before transport release and request capacity.
+struct EndedDispatch {
+    _terminal: Option<super::Settlement>,
+    _stream: Option<isoplane_sandbox::wasm_sandbox::streams::ReplySettlement>,
+    _dispatch: Option<InFlight>,
 }
 
 impl InvocationCompletion {
@@ -54,7 +52,7 @@ impl InvocationCompletion {
     ) {
         for dispatch in self.instances.active_dispatch_ids(slot.id) {
             self.fail_dispatch(slot, dispatch, reason, status, code);
-            self.detach(slot, dispatch, None);
+            self.detach(slot, dispatch);
         }
         self.evict_instance(slot);
     }
@@ -90,31 +88,33 @@ impl InvocationCompletion {
         self.respond(slot, dispatch, result);
     }
 
-    /// Ends one dispatch's books without releasing the instance: its
-    /// response transport, completion event, host state and futures.
-    pub(in crate::execution_engine) fn detach(
+    /// Teardown of an instance already chosen for disposal needs no
+    /// coordination with the warm pool.
+    pub(super) fn detach(&self, slot: &Arc<ResidentInstance>, did: u64) {
+        let removal = self.instances.remove_active(slot.id, did);
+        if removal.last_request {
+            self.instances.last_request_ended(slot);
+        }
+        drop(self.close_scope(slot, did, removal, None));
+    }
+
+    fn close_scope(
         &self,
         slot: &Arc<ResidentInstance>,
         did: u64,
+        removal: Removal,
         keep: Option<operations::RetainedOperations>,
-    ) -> EndedDispatch {
+    ) -> (EndedDispatch, bool) {
         let _settlement = slot
             .ctx
             .dispatch(did)
             .and_then(|dispatch| dispatch.scope.streams.take_reply())
             .map(|stream| stream.settlement());
-        let Removal {
-            last_request,
-            dispatch: req,
-            remaining,
-        } = self.instances.remove_active(slot.id, did);
+        let req = removal.dispatch;
         let _completion = req.as_ref().map(|owner| owner.completion.settlement());
         slot.ctx.end_dispatch(did);
         let mut abandoned_guest_work = false;
         if let Some(r) = &req {
-            if last_request {
-                self.instances.last_request_ended(slot);
-            }
             if did != crate::execution_engine::operations::INSTANCE_WORK {
                 r.completion.donate_to(&slot.ctx.background);
                 abandoned_guest_work = self.operations.finish(slot.id, did, keep).abandoned;
@@ -134,11 +134,14 @@ impl InvocationCompletion {
                 }
             }
         }
-        EndedDispatch {
-            dispatch: req,
-            remaining,
+        (
+            EndedDispatch {
+                _terminal: _completion,
+                _stream: _settlement,
+                _dispatch: req,
+            },
             abandoned_guest_work,
-        }
+        )
     }
 
     /// Ends a dispatch and, once none remain on the instance, releases the
@@ -162,49 +165,29 @@ impl InvocationCompletion {
         d: super::disposition::Disposition,
         keep: Option<operations::RetainedOperations>,
     ) -> BoundaryAction {
-        let shared = self.instances.placement(entry);
-        let EndedDispatch {
-            dispatch: _ended,
-            remaining,
-            abandoned_guest_work,
-        } = self.detach(slot, did, keep);
-        let d = if abandoned_guest_work || (remaining == 0 && slot.is_retiring()) {
-            evict()
-        } else {
-            d
-        };
-        let keeps_instance = d.is_warm();
-        if remaining == 0 && keeps_instance {
-            self.operations.release_idle(slot.id);
-            self.instances.release_to_pool(entry, slot);
-            drop(shared);
-            if slot.state() == LifecycleTier::Discarded {
-                return BoundaryAction::Discard;
+        let (_ended, release) =
+            self.instances
+                .release_dispatch(entry, slot, did, d.is_warm(), |removal| {
+                    self.close_scope(slot, did, removal, keep)
+                });
+        match release {
+            instances::Release::Pooled if slot.state() == LifecycleTier::Discarded => {
+                BoundaryAction::Discard
             }
-            self.instances.watch_idle_timers(slot, entry);
-            return BoundaryAction::Finish;
-        }
-        drop(shared);
-        if remaining > 0 {
-            if keeps_instance {
-                return match self.park_after_slice(slot, entry) {
-                    BoundaryAction::Discard => BoundaryAction::Discard,
-                    _ => BoundaryAction::Finish,
-                };
-            }
-            for dispatch in self.instances.active_dispatch_ids(slot.id) {
-                self.fail_dispatch(
+            instances::Release::Pooled => BoundaryAction::Finish,
+            instances::Release::Shared => match self.park_after_slice(slot, entry) {
+                BoundaryAction::Discard => BoundaryAction::Discard,
+                _ => BoundaryAction::Finish,
+            },
+            instances::Release::Evict => {
+                self.end_instance(
                     slot,
-                    dispatch,
                     TerminalReason::InstanceDiscarded,
                     503,
                     "instance_discarded",
                 );
-                self.detach(slot, dispatch, None);
+                BoundaryAction::Discard
             }
         }
-
-        self.evict_instance(slot);
-        BoundaryAction::Discard
     }
 }

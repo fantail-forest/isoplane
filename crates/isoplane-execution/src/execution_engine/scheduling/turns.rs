@@ -148,18 +148,11 @@ impl SliceScheduler {
             .and_then(|request| self.instances.authorize_start(slot, src, &request));
         let Ok(instances::StartDecision::Enter(request)) = decision else {
             drop(guard);
-            let shared = self.instances.placement(entry);
-            if !joined || self.instances.release_reservation(slot.id) == 0 {
-                if slot.is_retiring() {
-                    drop(shared);
-                    self.completion.evict_instance(slot);
-                } else {
-                    self.instances.release_to_pool(entry, slot);
-                    drop(shared);
-                    if slot.state() != LifecycleTier::Discarded {
-                        self.instances.watch_idle_timers(slot, entry);
-                    }
-                }
+            if matches!(
+                self.instances.cancel_start(entry, slot, src),
+                instances::Release::Evict
+            ) {
+                self.completion.evict_instance(slot);
             }
             if let Err(cause) = decision {
                 InvocationCompletion::finish_unstarted(job, UnstartedCause::Placement(cause));
