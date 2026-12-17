@@ -44,7 +44,6 @@ impl InvocationCompletion {
         }
         self.end_queued_starts(slot.id, error);
         self.instances.forget(slot);
-        self.operations.release_instance(slot.id);
         slot.discard();
         BoundaryAction::Discard
     }
@@ -145,8 +144,9 @@ impl InvocationCompletion {
             self.refuse_queued_starts(id);
             slot.discard();
             self.instances.forget(&slot);
+        } else {
+            self.operations.release_instance(id);
         }
-        self.operations.release_instance(id);
         // Answered last, so a caller never sees its instance still resident.
         if let Some(tx) = tx {
             owner.answer(&tx, owner.failure_result(500, "host_panic"));
@@ -279,8 +279,9 @@ impl InvocationCompletion {
                 if let Some(slot) = slot {
                     slot.discard();
                     self.instances.forget(&slot);
+                } else {
+                    self.operations.release_instance(id);
                 }
-                self.operations.release_instance(id);
             });
     }
 }

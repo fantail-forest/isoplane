@@ -205,7 +205,6 @@ impl InstanceManager {
             app = %module.app, version = %module.version,
             instance = slot.id.0, previous = slot.state().as_str(), current = "discarded",
             cause = "no_request_for_background");
-        self.runtime.futures.release_instance(slot.id);
         self.forget(&slot);
         slot.discard();
     }

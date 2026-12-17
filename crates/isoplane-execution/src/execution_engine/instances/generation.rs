@@ -256,7 +256,6 @@ impl InstanceManager {
             self.note_refused_transition(entry.tenant(), refused);
         }
         if slot.state() == LifecycleTier::Discarded {
-            self.runtime.futures.release_instance(slot.id);
             self.forget(slot);
         }
     }
@@ -453,7 +452,6 @@ impl InstanceManager {
         } else if occupied {
             Release::Shared
         } else {
-            self.runtime.futures.release_idle(slot.id);
             self.release_to_pool(entry, slot);
             Release::Pooled
         };

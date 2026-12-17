@@ -802,20 +802,43 @@ impl PendingOperations {
             .is_some_and(|owned| owned.inner.lock().pending.contains(&id.0))
     }
 
-    /// An instance going idle: its futures are released, unless some are the
-    /// instance's work, which stays pending, with its reactor work, for a later
-    /// dispatch to run. Discarding the instance releases those.
-    pub fn release_idle(&self, owner: InstanceId) {
-        let holds_instance_work = self.existing(owner).is_some_and(|arc| {
-            let o = arc.inner.lock();
-            o.pending.iter().chain(o.ready.iter()).any(|id| {
-                self.entries
-                    .read_sync(id, |_, entry| entry.dispatch == INSTANCE_WORK)
-                    .unwrap_or(false)
-            })
-        });
-        if !holds_instance_work {
-            self.release_instance(owner);
+    /// The last request has left. Retain only instance work. The account also
+    /// backs read grants and delivered payloads that may still be in use, so
+    /// its byte balance must survive a trip through the warm pool.
+    pub(in crate::execution_engine) fn release_idle(&self, owner: InstanceId) {
+        let Some(account) = self.existing(owner) else {
+            return;
+        };
+        let mut discarded = Vec::new();
+        {
+            let mut state = account.inner.lock();
+            state
+                .generations
+                .retain(|owner, _| matches!(owner, OperationOwner::Retained(_)));
+            state
+                .per_dispatch
+                .retain(|dispatch, _| *dispatch == INSTANCE_WORK);
+            let mut retained = |id: &u64| {
+                if let Some((_, entry)) = self.entries.remove_if_sync(id, |entry| {
+                    entry.dispatch != INSTANCE_WORK && Arc::ptr_eq(&entry.owner, &account)
+                }) {
+                    discarded.push(entry);
+                    false
+                } else {
+                    true
+                }
+            };
+            state.pending.retain(&mut retained);
+            state.ready.retain(retained);
+            for entry in &discarded {
+                state.removed(entry);
+            }
+        }
+        if !discarded.is_empty() {
+            account.space_available.notify_waiters();
+            for mut entry in discarded {
+                entry.cancel_task();
+            }
         }
     }
 
@@ -1327,6 +1350,51 @@ mod tests {
         );
         t.complete(work, ResultRecord::Ok(vec![]));
         assert!(t.take_background_ready(owner).is_some());
+    }
+
+    #[tokio::test]
+    async fn an_idle_turn_does_not_reset_live_byte_charges() {
+        let table = PendingOperations::new(2);
+        let owner = InstanceId(99);
+        let id = table.alloc(owner, 1, "response", 1).unwrap();
+        table.complete(id, ResultRecord::Ok(vec![1, 2]));
+        let delivery = table.take_ready(owner).unwrap();
+        table.end_dispatch(owner, 1);
+        table.release_idle(owner);
+        let next = table.alloc(owner, 2, "upload", 1).unwrap();
+        let space = table.reserve_read(OperationId(next), 2);
+        tokio::pin!(space);
+        assert!(
+            futures::poll!(&mut space).is_pending(),
+            "the last delivery is still held"
+        );
+        drop(delivery);
+        assert_eq!(space.await.unwrap().bytes(), 2);
+        table.release_instance(owner);
+    }
+
+    #[test]
+    fn retained_work_does_not_keep_an_abandoned_dispatch_alive_when_idle() {
+        let t = table();
+        let owner = InstanceId(1);
+        let retained = t.alloc(owner, 1, "connect", 2).unwrap();
+        t.finish_retaining(owner, 1);
+        let abandoned = t.alloc(owner, 2, "late", 2).unwrap();
+        let ready = t.alloc(owner, 2, "response", 2).unwrap();
+        t.complete(ready, ResultRecord::Ok(vec![3]));
+        t.alloc_cancellation(owner, 2);
+        t.release_idle(owner);
+        assert_eq!(t.live_future_ids(), vec![retained]);
+        assert_eq!(
+            t.complete(abandoned, ResultRecord::Ok(vec![])),
+            WakeTarget::Orphan
+        );
+        assert!(!t.has_runnable(owner));
+        assert_eq!(
+            t.complete(retained, ResultRecord::Ok(vec![])),
+            WakeTarget::Instance(owner)
+        );
+        assert_eq!(t.take_background_ready(owner).unwrap().future, retained);
     }
 
     #[test]

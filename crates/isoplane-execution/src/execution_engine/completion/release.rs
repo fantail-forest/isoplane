@@ -46,7 +46,6 @@ impl InvocationCompletion {
     pub(in crate::execution_engine) fn evict_instance(&self, slot: &Arc<ResidentInstance>) {
         self.refuse_queued_starts(slot.id);
         self.instances.forget(slot);
-        self.operations.release_instance(slot.id);
         slot.discard();
     }
 
@@ -103,6 +102,9 @@ impl InvocationCompletion {
                 r.completion.donate_to(&slot.ctx.background);
                 abandoned_guest_work = self.operations.finish(slot.id, did, keep).abandoned;
             }
+        }
+        if removal.remaining == 0 {
+            self.operations.release_idle(slot.id);
         }
         (
             EndedDispatch {
