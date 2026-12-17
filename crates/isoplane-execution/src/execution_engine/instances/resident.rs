@@ -21,7 +21,6 @@ impl StoreResources for InstanceExecution {
         self.background.retire();
         self.release_native_resources();
         self.release_futures();
-        self.admission.lock().take();
     }
 }
 
@@ -80,8 +79,9 @@ impl ResidentInstance {
         id: InstanceId,
         ctx: Arc<InstanceExecution>,
         inst: Box<dyn StoreBackend + Send>,
+        backing: impl Send + 'static,
     ) -> Self {
-        let store = InstanceStore::bind(id, inst, ctx.clone());
+        let store = InstanceStore::bind(id, inst, ctx.clone(), backing);
         Self {
             id,
             ctx,

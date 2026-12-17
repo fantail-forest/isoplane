@@ -7,7 +7,8 @@ use isoplane_contracts::capacity::{
 };
 
 /// Declaration order returns memory before removing the resident charge.
-pub(crate) struct Residency {
+pub(super) struct Residency {
+    _executable: Arc<ServingImage>,
     _memory: CapacityLease,
     _instance: CapacityLease,
 }
@@ -37,7 +38,18 @@ fn reserve_now(
 }
 
 impl InstanceManager {
-    pub(super) fn reserve_residency(
+    pub(super) fn reserve_activation(
+        &self,
+        entry: &Arc<Registration>,
+        instance: InstanceId,
+        expires: Option<tokio::time::Instant>,
+    ) -> anyhow::Result<(Arc<InstanceExecution>, Residency)> {
+        let reservation = self.reserve_residency(entry, instance, expires)?;
+        let context = self.make_ctx(entry, instance)?;
+        Ok((context, reservation))
+    }
+
+    fn reserve_residency(
         &self,
         entry: &Arc<Registration>,
         instance: InstanceId,
@@ -84,6 +96,7 @@ impl InstanceManager {
             grant => grant?,
         };
         Ok(Residency {
+            _executable: entry.generation().executable.clone(),
             _memory: memory,
             _instance: resident,
         })

@@ -19,8 +19,6 @@ use isoplane_sandbox::wasm_sandbox::{platform::InstancePlatform, resources::Idle
 /// Execution's active scopes and accounting for one physical instance.
 pub struct InstanceExecution {
     pub(crate) background: Arc<crate::execution_engine::background::BackgroundWork>,
-    pub(crate) admission:
-        Mutex<Option<crate::execution_engine::instances::reservations::Residency>>,
     pub platform: InstancePlatform,
     pub(crate) requests_per_instance: std::num::NonZeroU16,
     pub meters: Arc<ApplicationUsage>,
@@ -123,7 +121,6 @@ impl InstanceExecution {
         Self {
             background_io,
             background,
-            admission: Mutex::new(None),
             platform,
             requests_per_instance,
             meters,

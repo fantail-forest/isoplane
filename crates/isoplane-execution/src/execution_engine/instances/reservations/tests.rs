@@ -230,3 +230,32 @@ fn a_delayed_timer_installation_cannot_arm_an_occupied_instance() {
     );
     engine.shutdown_blocking();
 }
+
+#[test]
+fn discard_while_borrowed_keeps_the_residency_charge_until_backend_release() {
+    let ledger = Arc::new(Recorder::default());
+    let (engine, owner) = exercise(ledger.clone(), FakeBehaviour::done());
+    let slot = engine.slot(owner.instance().unwrap()).unwrap();
+    let permit = isoplane_sandbox::wasm_sandbox::WasmSandbox::claim(&slot.store).unwrap();
+    slot.discard();
+    assert_eq!(slot.state(), LifecycleTier::Discarded);
+    assert_eq!(
+        *ledger.events.lock(),
+        ["+instance", "+memory", "+request", "-request"],
+        "the revoked backend still owns the mapping"
+    );
+    drop(permit);
+    assert_eq!(
+        *ledger.events.lock(),
+        [
+            "+instance",
+            "+memory",
+            "+request",
+            "-request",
+            "-memory",
+            "-instance"
+        ]
+    );
+    engine.shutdown_blocking();
+    assert_eq!(ledger.events.lock().len(), 6);
+}

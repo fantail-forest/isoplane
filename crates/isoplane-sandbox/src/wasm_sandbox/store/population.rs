@@ -53,6 +53,9 @@ impl InstanceStore {
 
 impl Drop for Serving {
     fn drop(&mut self) {
+        if !matches!(self.residence.get_mut(), super::Residence::Discarded) {
+            self.resources.release();
+        }
         if let Some(population) = self.population.get() {
             population.change(
                 tier_from_u8(*self.state_hint.get_mut()),

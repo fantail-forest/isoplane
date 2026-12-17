@@ -311,19 +311,12 @@ impl InstanceManager {
         idle: Option<Arc<ResidentInstance>>,
         expires: Option<tokio::time::Instant>,
     ) -> anyhow::Result<(Arc<ResidentInstance>, Allocation)> {
-        let mut grants = None;
         let (slot, src) = entry.generation().pool.acquire_reserved(
             idle,
-            |id| {
-                grants = Some(self.reserve_residency(entry, id, expires)?);
-                self.make_ctx(entry, id)
-            },
+            |id| self.reserve_activation(entry, id, expires),
             |slot| self.forget(slot),
             || self.reclaim_idle_engine_slot(),
         )?;
-        if let Some(grants) = grants {
-            *slot.ctx.admission.lock() = Some(grants);
-        }
         self.track(entry, &slot);
         Ok((slot, src))
     }
@@ -482,12 +475,7 @@ impl InstanceManager {
             .generation()
             .pool
             .restore(
-                |id| {
-                    let grants = self.reserve_residency(entry, id, expires)?;
-                    let ctx = self.make_ctx(entry, id)?;
-                    *ctx.admission.lock() = Some(grants);
-                    Ok(ctx)
-                },
+                |id| self.reserve_activation(entry, id, expires),
                 || self.reclaim_idle_engine_slot(),
                 false,
             )

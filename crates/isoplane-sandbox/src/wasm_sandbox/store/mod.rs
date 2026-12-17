@@ -55,7 +55,14 @@ pub trait StoreResources: Send + Sync + 'static {
     fn release(&self);
 }
 
-type Backend = Box<dyn StoreBackend + Send>;
+/// Borrow the backing together with the guest. Revocation can precede
+/// the return of an outstanding permit, but cannot return memory or its
+/// capacity while that permit can still hold a mapping.
+struct Backend {
+    guest: Box<dyn StoreBackend + Send>,
+    // Field order destroys the guest first.
+    _backing: Box<dyn Send>,
+}
 
 enum Residence {
     Parked(Backend),
@@ -85,8 +92,17 @@ pub struct Serving {
 
 impl InstanceStore {
     /// Consume a restored guest and bind its revocation scope once.
-    pub fn bind(instance: InstanceId, guest: Backend, resources: Arc<dyn StoreResources>) -> Self {
+    pub fn bind(
+        instance: InstanceId,
+        guest: Box<dyn StoreBackend + Send>,
+        resources: Arc<dyn StoreResources>,
+        backing: impl Send + 'static,
+    ) -> Self {
         let bytes = AtomicUsize::new(guest.memory_len());
+        let guest = Backend {
+            guest,
+            _backing: Box::new(backing),
+        };
         Self {
             content: Serving {
                 residence: Mutex::new(Residence::Parked(guest)),
@@ -177,7 +193,7 @@ impl Drop for SlicePermit<'_> {
                 self.store
                     .content
                     .bytes
-                    .store(guest.memory_len(), Ordering::Release);
+                    .store(guest.guest.memory_len(), Ordering::Release);
                 *state = Residence::Parked(guest);
                 self.store.publish(LifecycleTier::Parked);
                 self.store.content.released.notify_waiters();
@@ -259,10 +275,11 @@ impl WasmSandbox {
                 "store revoked before guest entry".into(),
             );
         }
-        let mut guest = permit
+        let mut backend = permit
             .guest
             .take()
             .expect("only claim constructs a permit, always with one backend");
+        let guest = &mut backend.guest;
         let report = match call {
             SliceEntry::Start(record) => guest.dispatch(record, budget),
             SliceEntry::Background { operation, result } => guest.wake(
@@ -278,7 +295,7 @@ impl WasmSandbox {
             } => guest.wake(dispatch, operation, result, budget),
         };
         if report.completion.instance_survives() && !permit.store.content.resources.has_trap() {
-            permit.guest = Some(guest);
+            permit.guest = Some(backend);
         }
         report
     }

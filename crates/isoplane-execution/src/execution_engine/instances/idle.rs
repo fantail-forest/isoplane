@@ -215,12 +215,12 @@ impl IdleInstances {
     where
         F: FnOnce(InstanceId) -> Arc<InstanceExecution>,
     {
-        self.acquire_reserved(None, |id| Ok(make_ctx(id)), |_| {}, || false)
+        self.acquire_reserved(None, |id| Ok((make_ctx(id), ())), |_| {}, || false)
     }
 
     /// Reuses a warm instance, trying `first`, one already taken from the
     /// pool, before the others, or activates one.
-    pub(crate) fn acquire_reserved<F, D>(
+    pub(crate) fn acquire_reserved<F, D, R: Send + 'static>(
         &self,
         mut first: Option<Arc<ResidentInstance>>,
         make_ctx: F,
@@ -228,7 +228,7 @@ impl IdleInstances {
         reclaim_idle: impl FnOnce() -> bool,
     ) -> anyhow::Result<(Arc<ResidentInstance>, Allocation)>
     where
-        F: FnOnce(InstanceId) -> anyhow::Result<Arc<InstanceExecution>>,
+        F: FnOnce(InstanceId) -> anyhow::Result<(Arc<InstanceExecution>, R)>,
         D: FnMut(&Arc<ResidentInstance>),
     {
         let candidates = self.warm.lock().slots.len() + usize::from(first.is_some());
@@ -252,15 +252,15 @@ impl IdleInstances {
         Ok((slot, Allocation::Restored))
     }
 
-    pub(super) fn restore(
+    pub(super) fn restore<R: Send + 'static>(
         &self,
-        make_ctx: impl FnOnce(InstanceId) -> anyhow::Result<Arc<InstanceExecution>>,
+        make_ctx: impl FnOnce(InstanceId) -> anyhow::Result<(Arc<InstanceExecution>, R)>,
         reclaim_idle: impl FnOnce() -> bool,
         consume_prefetch: bool,
     ) -> anyhow::Result<Arc<ResidentInstance>> {
         let id =
             InstanceId::issue().ok_or_else(|| anyhow::anyhow!("instance identifiers exhausted"))?;
-        let ctx = make_ctx(id)?;
+        let (ctx, backing) = make_ctx(id)?;
         let activate = || {
             let bindings = crate::execution_engine::state::scope::LivePlatform::boxed(ctx.clone());
             if consume_prefetch {
@@ -285,7 +285,7 @@ impl IdleInstances {
                     .context(AcquisitionOperation("verify_instance")),
             );
         }
-        Ok(Arc::new(ResidentInstance::new(id, ctx, inst)))
+        Ok(Arc::new(ResidentInstance::new(id, ctx, inst, backing)))
     }
 
     /// The only way back into the pool. An instance that cannot park is
