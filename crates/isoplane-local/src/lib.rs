@@ -1,5 +1,5 @@
 //! Local storage, route publication and guest trust for Isoplane hosts.
-#![forbid(unsafe_code)]
+#![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod catalog;
 pub mod trust;

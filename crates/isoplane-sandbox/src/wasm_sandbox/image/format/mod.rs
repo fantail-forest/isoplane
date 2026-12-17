@@ -32,6 +32,20 @@ pub struct PreparedIdentity {
     pub initialization_hash: [u8; 32],
 }
 
+/// Distinguish a mismatch with a trusted reference from a valid image
+/// built for a different engine, ABI or runtime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ImageMismatch {
+    #[error("manifest digest")]
+    Digest,
+    #[error("initialization inputs")]
+    Inputs,
+    #[error("base template")]
+    Base,
+    #[error("{0}")]
+    Profile(&'static str),
+}
+
 /// A prepared artifact failed admission or materialization before activation.
 #[derive(Debug, thiserror::Error)]
 pub enum PreparedError {
@@ -48,7 +62,7 @@ pub enum PreparedError {
     Encoding(#[from] postcard::Error),
     /// A compatibility identity did not match this worker or requested application.
     #[error("prepared artifact incompatible {0}")]
-    Incompatible(&'static str),
+    Incompatible(ImageMismatch),
     /// A payload or explicit state violates its recorded representation.
     #[error("invalid prepared artifact: {0}")]
     Invalid(&'static str),
@@ -402,10 +416,12 @@ impl WasmSandbox {
     ) -> Result<Manifest> {
         let (manifest, digest) = files::read_manifest_receipt(directory)?;
         if digest != manifest_sha256 {
-            return Err(PreparedError::Incompatible("prepared manifest digest"));
+            return Err(PreparedError::Incompatible(ImageMismatch::Digest));
         }
         if manifest.identity.runtime_profile != runtime_profile {
-            return Err(PreparedError::Incompatible("prepared runtime profile"));
+            return Err(PreparedError::Incompatible(ImageMismatch::Profile(
+                "prepared runtime profile",
+            )));
         }
         self.check_prepared(&manifest, manifest.identity)?;
         Ok(manifest)
@@ -568,16 +584,25 @@ impl WasmSandbox {
 
     fn check_prepared(&self, manifest: &Manifest, expected: PreparedIdentity) -> Result<()> {
         if manifest.magic != MAGIC || manifest.format != FORMAT {
-            return Err(PreparedError::Incompatible("schema"));
+            return Err(PreparedError::Incompatible(ImageMismatch::Profile(
+                "schema",
+            )));
         }
         if manifest.abi_rev != isoplane_contracts::guest::ABI_REV {
-            return Err(PreparedError::Incompatible("ABI"));
+            return Err(PreparedError::Incompatible(ImageMismatch::Profile("ABI")));
         }
         if manifest.engine != self.inner.fingerprint {
-            return Err(PreparedError::Incompatible("engine/CPU profile"));
+            return Err(PreparedError::Incompatible(ImageMismatch::Profile(
+                "engine/CPU profile",
+            )));
+        }
+        if manifest.identity.runtime_profile != expected.runtime_profile {
+            return Err(PreparedError::Incompatible(ImageMismatch::Profile(
+                "runtime profile",
+            )));
         }
         if manifest.identity != expected {
-            return Err(PreparedError::Incompatible("input/runtime profile"));
+            return Err(PreparedError::Incompatible(ImageMismatch::Inputs));
         }
         Ok(())
     }
@@ -620,13 +645,9 @@ fn matching_base<'a>(
             }
             Ok(Some(base))
         }
-        (Some(_), Some(_)) => Err(PreparedError::Incompatible("base template")),
-        (Some(_), None) => Err(PreparedError::Incompatible(
-            "a layer needs the base template it was captured over",
-        )),
-        (None, Some(_)) => Err(PreparedError::Incompatible(
-            "only a layer is loaded over a base template",
-        )),
+        (Some(_), Some(_)) => Err(PreparedError::Incompatible(ImageMismatch::Base)),
+        (Some(_), None) => Err(PreparedError::Incompatible(ImageMismatch::Base)),
+        (None, Some(_)) => Err(PreparedError::Incompatible(ImageMismatch::Base)),
     }
 }
 

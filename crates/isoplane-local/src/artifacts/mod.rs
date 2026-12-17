@@ -46,3 +46,6 @@ mod store;
 #[cfg(unix)]
 pub use store::ExecutableLoader;
 pub use store::LocalArtifactStore;
+
+mod baseline;
+pub use baseline::{BaselineLease, LocalBaselineCache};

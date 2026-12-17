@@ -1594,6 +1594,7 @@ dependencies = [
  "httpdate",
  "isoplane-contracts",
  "isoplane-providers",
+ "isoplane-runtime-build",
  "isoplane-sandbox",
  "isoplane-test-support",
  "libc",
@@ -1612,6 +1613,7 @@ dependencies = [
  "tokio-util",
  "toml",
  "tracing",
+ "wat",
 ]
 
 [[package]]

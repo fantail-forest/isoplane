@@ -182,7 +182,7 @@ pub(super) fn read_manifest_by_digest(
     use sha2::Digest;
     let bytes = read_manifest_bytes(directory)?;
     if <[u8; 32]>::from(sha2::Sha256::digest(&bytes)) != manifest_sha256 {
-        return Err(PreparedError::Incompatible("catalog manifest digest"));
+        return Err(PreparedError::Incompatible(super::ImageMismatch::Digest));
     }
     Ok(postcard::from_bytes(&bytes)?)
 }
