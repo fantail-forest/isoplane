@@ -53,6 +53,7 @@ impl LocalArtifactStore {
         records: &DeploymentRecords,
         owner: &str,
         engine: Arc<isoplane_sandbox::wasm_sandbox::WasmSandbox>,
+        policies: HashMap<String, isoplane_providers::artifact_manager::ReleaseAuthority>,
     ) -> Result<Self, ArtifactError> {
         // SAFETY: this constructor requires a trusted registry as above.
         let loader = unsafe {
@@ -61,6 +62,15 @@ impl LocalArtifactStore {
                 owner,
                 engine,
                 isoplane_sandbox::wasm_sandbox::image::format::NativeLoad::ShareVerified,
+                policies
+                    .into_iter()
+                    .map(|(app, policy)| {
+                        (
+                            app,
+                            super::release::InstalledRelease::at(records.registry(), policy),
+                        )
+                    })
+                    .collect(),
             )
         }?;
         Ok(Self(Serving {

@@ -26,6 +26,7 @@ impl crate::testing::StandaloneFixture {
                 .as_ref()
                 .map(|config| config.limits())
                 .unwrap_or_default(),
+            None,
         )
         .map_err(DeployError::Configuration)?;
         let staged = producer

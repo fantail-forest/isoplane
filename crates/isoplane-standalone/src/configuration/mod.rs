@@ -7,6 +7,8 @@ pub use inventory::RuntimeInventory;
 pub(crate) use inventory::{InstalledRuntime, RuntimeRead};
 #[cfg(test)]
 pub(crate) use inventory::{IDENTITY, INVENTORY};
+mod releases;
+pub use releases::RuntimeRelease;
 mod profile;
 pub(crate) use profile::initialization_network;
 use std::{
@@ -247,6 +249,9 @@ impl ServerConfiguration {
                     "each application needs a name and at least one host".into(),
                 )
                 .into());
+            }
+            if let Some(pin) = &app.runtime_release {
+                pin.validate()?;
             }
             for host in &app.hosts {
                 let normalized=isoplane_providers::application_metadata_source::RouteKey::configured(host)

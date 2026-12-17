@@ -24,8 +24,16 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(crate) struct ArtifactWriter {
+#[cfg(feature = "offline-publication")]
+mod offline;
+
+pub(crate) struct ArtifactWriter<A = Producer> {
     registry: PathBuf,
+    authority: A,
+}
+
+pub(crate) struct Producer {
+    release: Option<super::release::InstalledRelease>,
     _producer: std::sync::Arc<crate::catalog::DeploymentLock>,
 }
 
@@ -36,13 +44,17 @@ pub(super) struct StagedCapture {
 }
 
 impl ArtifactWriter {
-    pub(crate) fn new(
+    pub(super) fn new(
         registry: &Path,
         producer: std::sync::Arc<crate::catalog::DeploymentLock>,
+        release: Option<super::release::InstalledRelease>,
     ) -> Self {
         Self {
             registry: registry.to_owned(),
-            _producer: producer,
+            authority: Producer {
+                _producer: producer,
+                release,
+            },
         }
     }
 
@@ -50,6 +62,9 @@ impl ArtifactWriter {
         let Some(image) = plan.base.baseline_hash() else {
             return Ok(None);
         };
+        if let Some(release) = &self.authority.release {
+            return release.receipt(image).map(Some);
+        }
         let request = plan.bundle.baseline();
         let key = super::LocalBaselineCache::key(&request)?;
         let name = super::baseline::name(
@@ -62,7 +77,12 @@ impl ArtifactWriter {
             .map_err(private)?
             .try_into()
             .map_err(|_| ArtifactError::Corrupt)?;
-        Ok(Some(StoredBase { key, digest, image }))
+        Ok(Some(StoredBase {
+            key,
+            digest,
+            image,
+            release: None,
+        }))
     }
 
     /// The directory and its marker are allocated in one collector

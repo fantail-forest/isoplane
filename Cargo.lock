@@ -1647,6 +1647,7 @@ dependencies = [
  "libc",
  "parking_lot",
  "rand 0.9.5",
+ "ring",
  "rustix",
  "rustls",
  "rustls-pki-types",
@@ -1671,6 +1672,9 @@ dependencies = [
  "blake3",
  "http",
  "isoplane-contracts",
+ "postcard",
+ "ring",
+ "serde",
  "serde_json",
  "thiserror 2.0.20",
 ]
@@ -1715,6 +1719,7 @@ name = "isoplane-runtime-build"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "blake3",
  "file-id",
  "fs4",
@@ -1726,6 +1731,7 @@ dependencies = [
  "isoplane-test-support",
  "libc",
  "parking_lot",
+ "ring",
  "semver",
  "serde",
  "serde_json",
@@ -1828,6 +1834,7 @@ dependencies = [
  "rand 0.9.5",
  "reqwest 0.12.28",
  "reqwest 0.13.5",
+ "ring",
  "rustix",
  "rustls",
  "rustls-pki-types",
@@ -1846,6 +1853,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "wat",
+ "zeroize",
 ]
 
 [[package]]

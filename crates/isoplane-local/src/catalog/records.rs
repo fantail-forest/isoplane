@@ -263,11 +263,16 @@ impl DeploymentRecords {
     pub fn verifier(&self) -> SelectionVerifier {
         self.authority.verifier()
     }
+    /// Resolve the operator-owned registry without opening the catalog.
+    pub(crate) fn registry_path(root: &Path) -> PathBuf {
+        root.join("registry")
+    }
+
     /// Opens protected local state, creating empty directories when absent.
     pub fn open(root: &Path) -> Result<Self, RecordError> {
         protected::directory(root)?;
         let selected = root.join("selected");
-        let registry = root.join("registry");
+        let registry = Self::registry_path(root);
         protected::directory(&selected)?;
         Ok(Self {
             authority: std::sync::Arc::new(SelectionAuthority::issue()),

@@ -1,42 +1,8 @@
 use super::*;
 use crate::compilation_cache::{ArtifactPaths, CacheError, Compilation, CompilationCache};
-use isoplane_contracts::{config::GuestMemoryBytes, identity::RuntimeVersion};
-use isoplane_sandbox::wasm_sandbox::SandboxProfile;
+use isoplane_contracts::config::GuestMemoryBytes;
 
-fn baseline() -> BuildProfile {
-    let engine = WasmSandbox::new(SandboxProfile {
-        pooling: false,
-        max_memory_bytes: 8 << 20,
-        ..Default::default()
-    })
-    .unwrap();
-    BuildProfile {
-        engine: Arc::new(engine),
-        module: ModuleProfile {
-            runtime: RuntimeVersion::SharedRuntime {
-                sdk_version: "1.0.0".into(),
-            },
-            purpose: ModulePurpose::Baseline,
-            memory_limit: GuestMemoryBytes::new(4 << 20).unwrap(),
-            guest_memory_bytes: None,
-            limits: Default::default(),
-        },
-    }
-}
-
-fn portable(code: &str) -> RuntimeInput {
-    let module = wat::parse_str(format!(
-        r#"(module
-        (memory (export "memory") 2 64)
-        (func (export "isoplane_alloc") (param i32 i32) (result i32) i32.const 128)
-        (func (export "isoplane_handle") (param i32 i32) (result i64) i64.const 0)
-        (func (export "isoplane_wake") (param i64 i32 i32) (result i64) i64.const 0)
-        (func (export "isoplane_initialize_runtime") (result i64) {code} i64.const 0)
-        (func (export "isoplane_initialize") (result i64) i64.const 0))"#
-    ))
-    .unwrap();
-    RuntimeInput(ModuleInput::new(&module))
-}
+use crate::test_runtime::{baseline, portable};
 
 #[test]
 fn validation_respects_the_approved_profile_and_reports_the_first_rejected_stage() {

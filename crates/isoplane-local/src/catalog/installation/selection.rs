@@ -1,6 +1,7 @@
 //! Deployment-only authority. The lock spans package staging, publication
 //! readback and either selection or the complete live exchange.
 use super::{AdmittedPackage, DeploymentInstallation};
+use crate::artifacts::RuntimeProvision;
 use crate::{
     artifacts::{
         BundleError, BundleStaging, DeploymentReceipt, InstallationInput, LocalArtifactStore,
@@ -20,7 +21,6 @@ use isoplane_providers::{
     application_secret_source::{ApplicationSecretSource, SettingsSnapshot},
     artifact_manager::ArtifactError,
 };
-use isoplane_runtime_build::compilation_cache::CompilationCache;
 use isoplane_sandbox::wasm_sandbox::{
     image::application::{ApplicationBundle, NetworkAuthority, PreparationNetwork},
     WasmSandbox,
@@ -89,7 +89,7 @@ impl Drop for InstallationLease {
 pub struct InstallationRequest {
     pub policy: AppManifest,
     pub engine: Arc<WasmSandbox>,
-    pub compiler: CompilationCache,
+    pub provision: RuntimeProvision,
     pub network: PreparationNetwork,
     pub limits: InitializationLimits,
 }
@@ -261,7 +261,7 @@ impl DeploymentInstallation {
             bundle,
             policy,
             engine: request.engine,
-            compiler: request.compiler,
+            provision: request.provision,
         });
         Ok(StagedRevision {
             revision,

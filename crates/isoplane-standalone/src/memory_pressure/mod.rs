@@ -147,6 +147,7 @@ mod tests {
         config.preparation.as_mut().unwrap().runtimes =
             Some(runtime_inventory::install(directory.path()));
         config.apps.push(crate::configuration::ApplicationPolicy {
+            runtime_release: None,
             manifest: manifest.clone(),
             hosts: vec![hostname.clone()],
         });

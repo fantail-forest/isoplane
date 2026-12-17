@@ -107,7 +107,7 @@ impl Site {
                 open_connections: 4,
                 buffered_bytes: 1024,
             },
-            compiler,
+            provision: isoplane_local::artifacts::RuntimeProvision::Local(compiler),
             policy,
             limits: Default::default(),
             engine: engine(),
@@ -181,7 +181,9 @@ async fn private_staging_does_not_compile_and_an_offline_receipt_loads_after_res
         .pop()
         .unwrap();
     // SAFETY: only the installation under test supplied this registry.
-    let reader = unsafe { LocalArtifactStore::installed(&records, "owner", engine()).unwrap() };
+    let reader = unsafe {
+        LocalArtifactStore::installed(&records, "owner", engine(), Default::default()).unwrap()
+    };
     assert!(matches!(
         reader.executable(&revision, &runtime).await,
         Ok(Executable::Unprepared)
@@ -393,7 +395,9 @@ async fn a_malformed_baseline_reference_is_refused_before_serving() {
     std::fs::write(link, "../elsewhere").unwrap();
     // SAFETY: only the installation supplied this registry. Its native
     // contents are intact. The reference is untrusted selection metadata.
-    let reader = unsafe { LocalArtifactStore::installed(&records, "owner", engine()) }.unwrap();
+    let reader =
+        unsafe { LocalArtifactStore::installed(&records, "owner", engine(), Default::default()) }
+            .unwrap();
     assert!(matches!(
         reader.load(pin).await,
         Err(ArtifactError::Corrupt)

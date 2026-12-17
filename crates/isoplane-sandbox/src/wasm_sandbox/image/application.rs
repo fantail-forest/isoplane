@@ -96,13 +96,7 @@ impl ApplicationBundle {
             runtime: RuntimeSource {
                 module,
                 engine,
-                policy: ModuleProfile {
-                    runtime,
-                    purpose: ModulePurpose::Application,
-                    memory_limit: policy.memory_limit(),
-                    guest_memory_bytes: policy.guest_memory_bytes,
-                    limits: policy.validation_limits,
-                },
+                policy: ModuleProfile::for_application(runtime, policy, ModulePurpose::Application),
             },
             files,
             network,

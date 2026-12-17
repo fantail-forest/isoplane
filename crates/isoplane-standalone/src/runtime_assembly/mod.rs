@@ -209,6 +209,11 @@ impl RuntimeAssembly {
         let (binding, control) = OperatorBinding::bind(daemon)?;
         let sandbox = Arc::new(WasmSandbox::new(verified.profile())?);
         let inventory = ServerConfiguration::inventory(&verified)?;
+        let pins = inventory
+            .as_ref()
+            .map(|inventory| inventory.policies(&settings.apps, &sandbox))
+            .transpose()?
+            .unwrap_or_default();
         let outgoing = OutboundConnections::system(settings.connection_limits()?)?
             .with_destinations(destinations);
         let services = ExecutionServices::new(Arc::new(outgoing));
@@ -217,7 +222,7 @@ impl RuntimeAssembly {
         // SAFETY: only the installation's private compiler registry can
         // supply native outputs, each verified against the admitted inputs.
         let images = Arc::new(unsafe {
-            LocalArtifactStore::installed(&records, &settings.owner, sandbox.clone())
+            LocalArtifactStore::installed(&records, &settings.owner, sandbox.clone(), pins)
         }?);
         let capacity = Arc::new(LocalExecutionCapacity::new(CapacityLimits::server(
             &settings,

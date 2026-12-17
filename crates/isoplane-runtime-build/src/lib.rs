@@ -7,3 +7,9 @@ pub mod runtime_validation;
 pub mod administration;
 
 pub mod baseline;
+
+#[cfg(feature = "offline-publication")]
+pub mod runtime_publication;
+
+#[cfg(test)]
+mod test_runtime;

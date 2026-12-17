@@ -24,6 +24,11 @@ impl fmt::Display for Revision {
     }
 }
 
+/// Digest of the complete authenticated runtime release, including the
+/// authorized name, signer, build profile and prepared output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct BaselineId(pub [u8; 32]);
+
 /// Process-local identity allocated for an application instance.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,

@@ -42,7 +42,12 @@ fn cache(root: &std::path::Path, request: &BaselineRequest) -> LocalBaselineCach
     // compiler and publisher can create an image there.
     unsafe {
         let compiler = CompilationCache::from_trusted_directory(root.join("compiler")).unwrap();
-        LocalBaselineCache::installed(engine, &root.join("registry"), compiler).unwrap()
+        LocalBaselineCache::installed(
+            engine,
+            &root.join("registry"),
+            crate::artifacts::RuntimeProvision::Local(compiler),
+        )
+        .unwrap()
     }
 }
 
@@ -137,3 +142,6 @@ async fn private_project_cache_can_recover_without_replacing_a_live_mapping() {
         .memory_image_arc()
         .page_eq(0, &[0, 0, 0, 0, 17]));
 }
+
+#[cfg(feature = "offline-publication")]
+mod release;

@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::time::Instant;
 
 /// What initialization observed.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct PreparationStatistics {
     /// Preparation occupancy across compilation, initialization and verification, excluding idle I/O waits.
     pub preparation_occupancy_ns: u64,
@@ -16,6 +16,7 @@ pub struct PreparationStatistics {
 }
 
 /// Complete preparation output and the actual work recorded by its producer.
+#[derive(Clone)]
 pub struct CaptureOutput {
     /// What initialization observed and the replay state it leaves.
     pub initialized: PreparationStatistics,
@@ -23,7 +24,8 @@ pub struct CaptureOutput {
     pub preinit_ms: f64,
     /// Native output encoding.
     pub compile_ms: f64,
-    prepared: Vec<u8>,
+    prepared: std::sync::Arc<Vec<u8>>,
+    manifest_sha256: [u8; 32],
 }
 
 impl CaptureOutput {
@@ -43,6 +45,12 @@ impl CaptureOutput {
                 None => engine.decode_builder_output(&self.prepared, expected),
             }
         }
+    }
+
+    /// The digest of the verified manifest, including native and state
+    /// payload hashes. Only capture can supply this identity.
+    pub fn manifest_sha256(&self) -> [u8; 32] {
+        self.manifest_sha256
     }
 
     /// Native and explicit-state transport for the matching engine's trusted decoder.
@@ -76,7 +84,11 @@ impl VerifiedCapture {
             },
             preinit_ms,
             compile_ms,
-            prepared,
+            prepared: prepared.into(),
+            manifest_sha256: self
+                .prepared
+                .manifest_sha256()
+                .map_err(|error| CaptureError::Artifact(error.into()))?,
         };
         Ok((output, self.restored))
     }

@@ -83,6 +83,7 @@ impl CommandListener {
             return Err(ControlError::Denied);
         }
         let app = ApplicationPolicy {
+            runtime_release: None,
             manifest: receipt.manifest.clone(),
             hosts: hosts.clone(),
         };

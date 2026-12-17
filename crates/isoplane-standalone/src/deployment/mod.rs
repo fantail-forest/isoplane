@@ -65,16 +65,24 @@ impl DeploymentProducer {
         policy: &AppManifest,
         engine: Arc<WasmSandbox>,
         limits: InitializationLimits,
+        release: Option<isoplane_providers::artifact_manager::ReleaseAuthority>,
     ) -> anyhow::Result<InstallationRequest> {
-        // SAFETY: this protected operator-owned cache receives only the
-        // local compiler's atomic output, never package-supplied native bytes.
-        let compiler =
-            unsafe { CompilationCache::from_trusted_directory(cfg.data_dir.join("artifacts")) }?;
+        use isoplane_local::artifacts::RuntimeProvision;
+        let provision = match release {
+            Some(policy) => RuntimeProvision::Released(Arc::new(policy)),
+            None => {
+                // SAFETY: this protected cache receives only the local
+                // compiler's atomic output, never package-supplied code.
+                RuntimeProvision::Local(unsafe {
+                    CompilationCache::from_trusted_directory(cfg.data_dir.join("artifacts"))?
+                })
+            }
+        };
         Ok(InstallationRequest {
             network: crate::configuration::initialization_network(cfg, policy, Vec::new()),
             policy: policy.clone(),
             engine,
-            compiler,
+            provision,
             limits,
         })
     }
@@ -137,7 +145,9 @@ impl DeploymentProducer {
                     "preparation.runtimes must name the installed SDK runtime directory"
                 ))
             })?;
-        let reader = crate::package::ApplicationPackageReader::new(inventory);
+        let reader = crate::package::ApplicationPackageReader::new(
+            inventory.restrict(app.runtime_release.as_ref()),
+        );
         let package = reader.read(PackageInput {
             path: bundle,
             policy: &app.manifest,
@@ -147,7 +157,15 @@ impl DeploymentProducer {
         }
         let inputs = (|| {
             let engine = Arc::new(WasmSandbox::new(verified.profile())?);
-            Self::request(cfg, &app.manifest, engine, policy.limits())
+            let pin = app
+                .runtime_release
+                .as_ref()
+                .map(|pin| {
+                    pin.authority(&app.manifest, &engine, package.module.clone())
+                        .map(|(authority, _)| authority)
+                })
+                .transpose()?;
+            Self::request(cfg, &app.manifest, engine, policy.limits(), pin)
         })()
         .map_err(DeployError::Configuration)?;
         let stage = producer

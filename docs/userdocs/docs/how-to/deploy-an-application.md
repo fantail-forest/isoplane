@@ -132,6 +132,45 @@ applies while the socket cannot accept more response data.
 Application limits use the [numeric resource defaults](../concepts/resource-limits.md).
 The daemon validates application memory limits against its engine capacity.
 
+### Optional signed runtime releases for source builds
+
+By default, the deploy command can compile the installed SDK locally. To
+require a signed baseline, add a pin inside the corresponding `[[apps]]`
+block, before the `[apps.manifest]` section. Replace the SDK version and the
+public key with the exact version in your inventory and the 64 hexadecimal
+digits of your trusted Ed25519 verification key.
+
+```toml
+[apps.runtime_release]
+name = "api-runtime-1"
+sdk_version = "0.1.0"
+public_key = "REPLACE_WITH_64_HEXADECIMAL_DIGITS"
+```
+
+The offline publisher is an optional Linux build tool. It is separate from
+the node archive. From a checkout of the same source used to build the node,
+run this command as the installation owner. Supply an owner-only binary
+PKCS#8 Ed25519 key file for this offline invocation. Keep the signing key
+outside the service configuration, runtime inventory and application archive.
+
+```bash
+task exec -- cargo run --locked --release -p isoplane-standalone \
+  --features offline-publication --bin isoplane-publish-runtime -- \
+  --config /path/to/host.toml --app my-api --signing-key /path/to/offline.der
+```
+
+The command installs the runtime in the configured data directory and
+prints its authenticated identity. It reads the application's resource
+policy and the installed SDK. It does not open the application bundle
+or its settings files. Deploy and serve use only the public verification
+key. An absent or incompatible release fails closed even when the host
+has a local compilation cache.
+
+A name identifies one immutable release in the installation. Use a new name
+when changing the SDK, signer, engine, guest trust files, or memory and
+validation limits. Publish it and redeploy the affected applications with
+the daemon stopped. Keep the previous pin and release available for rollback.
+
 ### Deploy the initial apps, then start serving
 
 Leave the daemon stopped. Run the following command on the host for `my-api`.

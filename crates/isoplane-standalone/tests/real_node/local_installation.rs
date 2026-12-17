@@ -657,3 +657,98 @@ async fn publication_replay_checks_the_complete_selection_and_supersession_rolls
         .expect("shutdown retained an unused candidate");
     assert_eq!(selection_bytes(&config, "quotes"), original);
 }
+
+#[cfg(feature = "offline-publication")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pinned_release_serves_offline_and_live_deployments_without_a_signer_or_compiler() {
+    use isoplane_local::protected;
+    use isoplane_standalone::configuration::RuntimeRelease;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    let directory = common::private_directory().unwrap();
+    let mut config = config(directory.path());
+    config.apps.truncate(1);
+    let key = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
+    let signer = Ed25519KeyPair::from_pkcs8(key.as_ref()).unwrap();
+    let key_path = directory.path().join("offline.der");
+    protected::write_new(&key_path, key.as_ref()).unwrap();
+    config.apps[0].runtime_release = Some(RuntimeRelease {
+        name: "quotes-sdk".into(),
+        sdk_version: isoplane_fixtures::release_version(),
+        public_key: hex::encode(signer.public_key().as_ref()),
+    });
+    let root = &config.data_dir;
+    let path = root.join("release.toml");
+    std::fs::write(&path, toml::to_string(&config).unwrap()).unwrap();
+    let publisher = || {
+        let mut command =
+            tokio::process::Command::new(env!("CARGO_BIN_EXE_isoplane-publish-runtime"));
+        command
+            .arg("--config")
+            .arg(&path)
+            .args(["--app", "quotes", "--signing-key"])
+            .arg(&key_path);
+        command
+    };
+    let local = root.join("artifacts");
+    let offline = root.join("runtime-compiler");
+    std::fs::rename(&local, &offline).unwrap();
+    let output = publisher().output().await.unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let published = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(hex::decode(published.trim()).unwrap().len(), 32);
+    let again = publisher().output().await.unwrap();
+    assert!(
+        again.status.success(),
+        "{}",
+        String::from_utf8_lossy(&again.stderr)
+    );
+    assert_eq!(again.stdout, published.as_bytes());
+    std::fs::remove_file(key_path).unwrap();
+    std::fs::rename(&offline, root.join("offline-disabled")).unwrap();
+    std::fs::write(&local, b"local compiler disabled").unwrap();
+
+    deploy_bundle(&config, "quotes", &isoplane_fixtures::mono_package("alpha")).await;
+    let before = selection_bytes(&config, "quotes");
+    let running = Serving::start(config.clone()).await;
+    let response = common::get(running.address, "quotes.isoplane.dev", "/one").await;
+    assert_eq!(response.status, 200);
+    let updated = deploy_bundle(&config, "quotes", &isoplane_fixtures::mono_package("beta")).await;
+    assert!(updated.activation_pending);
+    let response = common::get(running.address, "quotes.isoplane.dev", "/two").await;
+    assert_eq!(response.status, 200);
+    assert_ne!(selection_bytes(&config, "quotes"), before);
+    running.stop().await;
+    let restarted = Serving::start(config.clone()).await;
+    let response = common::get(restarted.address, "quotes.isoplane.dev", "/restarted").await;
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&response.body).unwrap()["Path"],
+        "/restarted"
+    );
+    restarted.stop().await;
+    assert_eq!(std::fs::read(local).unwrap(), b"local compiler disabled");
+    assert!(!offline.exists());
+
+    let prior = selection_bytes(&config, "quotes");
+    let release = std::fs::read_dir(root.join("registry"))
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .find(|entry| entry.file_name().to_string_lossy().starts_with("release-"))
+        .unwrap();
+    let binding = release.path().join("release.bin");
+    let mut bytes = std::fs::read(&binding).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    std::fs::write(binding, bytes).unwrap();
+    let changed = config.clone();
+    let refused = tokio::task::spawn_blocking(move || StandaloneFixture::build(changed))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(refused.restore_installed().await.is_err());
+    assert_eq!(selection_bytes(&config, "quotes"), prior);
+    refused.shutdown();
+    refused.wait_for_shutdown().await.unwrap();
+}

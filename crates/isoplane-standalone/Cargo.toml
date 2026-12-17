@@ -1,6 +1,7 @@
 [package]
 publish = false
 name = "isoplane-standalone"
+default-run = "isoplaned"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,7 +12,13 @@ description = "Self-hosted server assembly, operator commands, deployment and ob
 name = "isoplaned"
 path = "src/main.rs"
 
+[[bin]]
+name = "isoplane-publish-runtime"
+path = "src/bin/publish_runtime.rs"
+required-features = ["offline-publication"]
+
 [dependencies]
+zeroize = {workspace = true, optional = true}
 isoplane-runtime-build.workspace = true
 isoplane-providers.workspace = true
 semver.workspace = true
@@ -58,6 +65,8 @@ isoplane-sandbox    = { workspace = true }
 
 
 [features]
+# Explicit offline tool only. Packaged serving artifacts omit this feature.
+offline-publication = ["isoplane-local/offline-publication","isoplane-runtime-build/offline-publication","dep:zeroize"]
 # Entry points the test suites install guests through. No shipped build enables it.
 test-util = ["isoplane-local/test-util","isoplane-execution/test-util"]
 # Experimental: Rust guests are not a supported guest language yet.
@@ -69,6 +78,7 @@ rust-guests = [
 ]
 
 [dev-dependencies]
+ring.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 isoplane-standalone = { path = ".", features = ["test-util", "rust-guests"] }
 isoplane-execution = { workspace = true, features = ["test-util"] }

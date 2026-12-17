@@ -74,6 +74,12 @@ pub fn directory(path: &Path) -> Result<(), PrivateFileError> {
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(io(path, error)),
     };
+    existing_directory(path)
+}
+
+/// Check an immutable directory without creating an absent dependency.
+#[cfg(unix)]
+pub(crate) fn existing_directory(path: &Path) -> Result<(), PrivateFileError> {
     let metadata = std::fs::symlink_metadata(path).map_err(|error| io(path, error))?;
     protected(path, &metadata, true)?;
     Ok(())

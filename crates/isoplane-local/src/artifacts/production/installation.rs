@@ -4,13 +4,12 @@ use super::{
     ArtifactError, ArtifactWriter, BoundInputs, ExecutableLoader, LocalArtifactStore, Production,
     Target,
 };
-use crate::artifacts::LocalBaselineCache;
+use crate::artifacts::{release::InstalledRelease, LocalBaselineCache, RuntimeProvision};
 use isoplane_contracts::{
     config::AppManifest,
     identity::{Revision, RuntimeVersion},
 };
 use isoplane_providers::application_secret_source::SettingsSnapshot;
-use isoplane_runtime_build::compilation_cache::CompilationCache;
 use isoplane_sandbox::wasm_sandbox::{
     image::application::{ApplicationBase, ApplicationBundle, ApplicationPlan},
     WasmSandbox,
@@ -23,7 +22,7 @@ pub(crate) struct InstallationInput {
     pub producer: Arc<crate::catalog::DeploymentLock>,
     pub policy: AppManifest,
     pub engine: Arc<WasmSandbox>,
-    pub compiler: CompilationCache,
+    pub provision: RuntimeProvision,
     pub settings: SettingsSnapshot,
     pub bundle: ApplicationBundle,
 }
@@ -45,7 +44,7 @@ impl InstallationInput {
                 LocalBaselineCache::installed(
                     self.engine.clone(),
                     &self.registry,
-                    self.compiler.clone(),
+                    self.provision.clone(),
                 )
             }?;
             let lease = cache.acquire(self.bundle.baseline()).await?;
@@ -53,9 +52,16 @@ impl InstallationInput {
         } else {
             self.whole().await?
         };
+        let (storage, release) = match &self.provision {
+            RuntimeProvision::Local(compiler) => (compiler.directory().to_owned(), None),
+            RuntimeProvision::Released(authority) => (
+                self.registry.clone(),
+                Some(InstalledRelease::at(&self.registry, authority.clone())),
+            ),
+        };
         let plan = ApplicationPlan {
             base,
-            storage: self.compiler.directory().to_owned(),
+            storage,
             bundle: self.bundle.clone(),
         };
         // SAFETY: preparation readback opens only the private registry
@@ -66,9 +72,14 @@ impl InstallationInput {
                 &self.owner,
                 self.engine.clone(),
                 isoplane_sandbox::wasm_sandbox::image::format::NativeLoad::VerifyPublication,
+                release
+                    .clone()
+                    .map(|policy| (self.policy.name.clone(), policy))
+                    .into_iter()
+                    .collect(),
             )
         }?;
-        let writer = ArtifactWriter::new(&self.registry, self.producer.clone());
+        let writer = ArtifactWriter::new(&self.registry, self.producer.clone(), release);
         LocalArtifactStore::<Production>::authorized(
             self.owner.clone(),
             self.policy.clone(),
@@ -88,7 +99,9 @@ impl InstallationInput {
         }
         #[cfg(feature = "rust-guests")]
         {
-            let compiler = self.compiler.clone();
+            let RuntimeProvision::Local(compiler) = self.provision.clone() else {
+                return Err(ArtifactError::Denied);
+            };
             let engine = self.engine.clone();
             let source = self.bundle.runtime.clone();
             tokio::task::spawn_blocking(move || {

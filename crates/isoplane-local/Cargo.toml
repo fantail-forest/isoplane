@@ -38,11 +38,13 @@ libc.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]
+ring.workspace = true
 wat.workspace = true
 toml.workspace = true
 isoplane-test-support.workspace = true
 
 [features]
+offline-publication = ["isoplane-runtime-build/offline-publication"]
 development = []
 rust-guests = ["isoplane-sandbox/rust-guests", "isoplane-contracts/rust-guests"]
 test-util = []

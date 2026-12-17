@@ -8,6 +8,9 @@ license.workspace = true
 description = "Capabilities for looking up application revisions and their inputs"
 
 [dependencies]
+serde.workspace = true
+ring.workspace = true
+postcard.workspace = true
 async-trait.workspace = true
 blake3.workspace = true
 serde_json.workspace = true

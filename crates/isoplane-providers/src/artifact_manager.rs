@@ -9,6 +9,9 @@ use isoplane_contracts::{
 };
 use std::sync::Arc;
 
+mod release;
+pub use release::{BaselineProfile, BaselinePublisher, Manifest, ReleaseAuthority};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum ArtifactError {
     #[error("artifact operation denied")]
@@ -153,6 +156,7 @@ pub struct BaselineLease<I> {
 }
 
 /// A verified reusable image and its publishable representation.
+#[derive(Clone)]
 pub struct BaselineImage<I, P> {
     pub baseline: I,
     pub product: P,

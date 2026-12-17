@@ -52,6 +52,24 @@ pub struct ModuleProfile {
     pub limits: ValidationLimits,
 }
 
+impl ModuleProfile {
+    /// Bind a portable module to the same per-application ceilings for
+    /// publication, preparation and subsequent deployment.
+    pub fn for_application(
+        runtime: RuntimeVersion,
+        policy: &isoplane_contracts::config::AppManifest,
+        purpose: ModulePurpose,
+    ) -> Self {
+        Self {
+            runtime,
+            purpose,
+            memory_limit: policy.memory_limit(),
+            guest_memory_bytes: policy.guest_memory_bytes,
+            limits: policy.validation_limits,
+        }
+    }
+}
+
 /// Exact original bytes and the matching, possibly instrumented, code.
 pub struct AdmittedModule {
     source: ModuleInput,

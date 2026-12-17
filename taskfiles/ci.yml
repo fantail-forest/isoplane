@@ -45,7 +45,7 @@ tasks:
     cmds:
       - task: ':runtime'
       - task: ':test:rust:prepared'
-        vars: {CLI_ARGS: '--locked --workspace --exclude isoplane-development'}
+        vars: {CLI_ARGS: '--locked --workspace --exclude isoplane-development --features isoplane-standalone/offline-publication'}
 
   integration:runtime:
     desc: Run the shared runtime's acceptance tests on the current operating system, against archives task fixtures:shared wrote

@@ -92,6 +92,15 @@ impl RuntimeInventory {
         Ok(Self(entries))
     }
 
+    /// Limit package selection to the explicitly approved SDK. An
+    /// incompatible package cannot silently switch to a different release.
+    pub(crate) fn restrict(mut self, pin: Option<&super::RuntimeRelease>) -> Self {
+        if let Some(pin) = pin {
+            self.0.retain(|version, _| version == &pin.sdk_version);
+        }
+        self
+    }
+
     pub(crate) fn supports(&self, version: &str) -> bool {
         self.0.contains_key(version)
     }

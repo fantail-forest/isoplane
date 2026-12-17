@@ -106,8 +106,15 @@ impl PreparedTemplate {
                 "publication destination already exists",
             ));
         }
-        let temporary =
-            tempfile::tempdir_in(parent).map_err(|e| io("create staging directory", parent, e))?;
+        let mut builder = tempfile::Builder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        let temporary = builder
+            .tempdir_in(parent)
+            .map_err(|e| io("create staging directory", parent, e))?;
         for (index, name) in PAYLOAD_NAMES.iter().enumerate() {
             let path = temporary.path().join(name);
             write_new(&path, &self.data.payloads[index], persistence)?;

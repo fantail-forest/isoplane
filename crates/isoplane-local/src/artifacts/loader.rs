@@ -31,6 +31,7 @@ pub(super) struct ExecutableLoader {
     engine: Arc<WasmSandbox>,
     native: NativeLoad,
     bases: Mutex<HashMap<StoredBase, Weak<TemplateImage>>>,
+    releases: HashMap<String, super::release::InstalledRelease>,
 }
 
 pub(super) fn private(error: protected::PrivateFileError) -> ArtifactError {
@@ -49,6 +50,7 @@ impl ExecutableLoader {
         owner: &str,
         engine: Arc<WasmSandbox>,
         native: NativeLoad,
+        releases: HashMap<String, super::release::InstalledRelease>,
     ) -> Result<Self, ArtifactError> {
         if owner.trim().is_empty() {
             return Err(ArtifactError::Denied);
@@ -60,6 +62,7 @@ impl ExecutableLoader {
             engine,
             native,
             bases: Mutex::default(),
+            releases,
         })
     }
 
@@ -135,6 +138,10 @@ impl ExecutableLoader {
             .digest()
             .map_err(|_| ArtifactError::Incompatible)?;
         let has_base = reference.runtime.shared_runtime_sdk_version().is_some();
+        let release = self.releases.get(&reference.revision.app);
+        if release.is_some() && !has_base {
+            return Err(ArtifactError::Denied);
+        }
         if has_base != receipt.inputs.baseline.is_some() {
             return Err(ArtifactError::Corrupt);
         }
@@ -142,7 +149,7 @@ impl ExecutableLoader {
             .inputs
             .baseline
             .as_ref()
-            .map(|source| self.baseline(&artifact, source, runtime))
+            .map(|source| self.baseline(&artifact, source, runtime, release))
             .transpose()?;
         let digest = reference.manifest_sha256;
         // SAFETY: the loader is issued only for the private trusted registry.
@@ -174,17 +181,24 @@ impl ExecutableLoader {
         artifact: &Path,
         source: &StoredBase,
         runtime: [u8; 32],
+        release: Option<&super::release::InstalledRelease>,
     ) -> Result<Arc<TemplateImage>, ArtifactError> {
         let name = source.name();
         let link = protected::read(&artifact.join("baseline"), name.len() + 1).map_err(private)?;
         if link != name.as_bytes() {
             return Err(ArtifactError::Corrupt);
         }
-        let receipt = self.registry.join(format!(".{name}.sha256"));
-        if protected::read(&receipt, 33).map_err(private)? != source.digest {
-            return Err(ArtifactError::Corrupt);
-        }
-        let path = self.registry.join(name);
+        let signed = match (source.release, release) {
+            (Some(_), Some(policy)) => Some(policy.authorize(source, runtime)?),
+            (None, None) => {
+                let receipt = self.registry.join(format!(".{name}.sha256"));
+                if protected::read(&receipt, 33).map_err(private)? != source.digest {
+                    return Err(ArtifactError::Corrupt);
+                }
+                None
+            }
+            _ => return Err(ArtifactError::Denied),
+        };
         let mut bases = self.bases.lock();
         if let Some(base) = bases
             .get(source)
@@ -193,14 +207,20 @@ impl ExecutableLoader {
         {
             return Ok(base);
         }
-        // SAFETY: the installation constructor verifies the protected
-        // root. Only the trusted builder publishes these immutable images
-        // and the application collector cannot remove them.
-        let base = unsafe {
-            self.engine
-                .restore_prepared(&path, source.digest, runtime, &[], self.native)
-        }
-        .map_err(read_error)?;
+        let base = match signed {
+            Some(release) => release.restore(&self.engine)?,
+            None => {
+                let path = self.registry.join(name);
+                // SAFETY: the installed reader owns the protected root.
+                // Only the trusted builder publishes these immutable local
+                // images and the application collector cannot remove them.
+                unsafe {
+                    self.engine
+                        .restore_prepared(&path, source.digest, runtime, &[], self.native)
+                }
+                .map_err(read_error)?
+            }
+        };
         if base.identity().0 != source.image || !base.has_initialize() {
             return Err(ArtifactError::Corrupt);
         }

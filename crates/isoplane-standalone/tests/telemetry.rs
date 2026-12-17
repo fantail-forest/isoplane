@@ -60,6 +60,7 @@ async fn an_actual_http_guest_completion_crosses_the_otlp_boundary() {
     cfg.preparation.as_mut().unwrap().runtimes = Some(runtime_inventory::install(directory.path()));
     cfg.apps
         .push(isoplane_standalone::configuration::ApplicationPolicy {
+            runtime_release: None,
             manifest: toml::from_str("name = 'quotes'\nguest_memory_bytes = 134217728").unwrap(),
             hosts: vec!["quotes.isoplane.dev".into()],
         });

@@ -8,6 +8,7 @@ license.workspace = true
 description = "Trusted interpreter validation, native code caching and baseline publication"
 
 [dependencies]
+ring = {workspace = true, optional = true}
 sha2.workspace = true
 hex.workspace = true
 serde_json.workspace = true
@@ -29,9 +30,11 @@ thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+async-trait.workspace = true
 isoplane-fixtures.workspace = true
 wat.workspace = true
 isoplane-test-support.workspace = true
 
 [features]
+offline-publication = ["dep:ring"]
 local-debug = ["isoplane-sandbox/local-debug"]

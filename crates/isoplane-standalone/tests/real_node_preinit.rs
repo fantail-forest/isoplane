@@ -34,6 +34,7 @@ fn config(dir: &std::path::Path) -> CommandInputs {
     cfg.preparation = Some(toml::from_str("").unwrap());
     cfg.preparation.as_mut().unwrap().runtimes = Some(runtime_inventory::install(dir));
     cfg.apps = vec![ApplicationPolicy {
+        runtime_release: None,
         manifest: toml::from_str("name = 'quotes'\nguest_memory_bytes = 134217728").unwrap(),
         hosts: vec!["quotes.isoplane.dev".into()],
     }];

@@ -24,3 +24,6 @@ pub use configuration::CommandInputs;
 
 /// Process-wide execution grants and release.
 pub mod capacity;
+
+#[cfg(feature = "offline-publication")]
+pub mod offline;

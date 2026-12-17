@@ -71,13 +71,19 @@ pub(crate) struct StoredInputs {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct StoredBase {
     pub key: [u8; 32],
+    pub release: Option<isoplane_contracts::identity::BaselineId>,
     pub digest: [u8; 32],
     pub image: [u8; 32],
 }
 
 impl StoredBase {
     pub fn name(&self) -> String {
-        format!("baseline-{}", hex::encode(self.key))
+        let kind = if self.release.is_some() {
+            "release"
+        } else {
+            "baseline"
+        };
+        format!("{kind}-{}", hex::encode(self.key))
     }
 }
 
@@ -115,6 +121,7 @@ impl StoredInputs {
             record_version: 1,
             baseline: Some(StoredBase {
                 key: [2; 32],
+                release: None,
                 digest: [3; 32],
                 image: [4; 32],
             }),

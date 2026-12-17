@@ -41,7 +41,7 @@ enum Location {
     #[cfg(unix)]
     Installation {
         registry: PathBuf,
-        compiler: CompilationCache,
+        provision: super::RuntimeProvision,
     },
     Project(Arc<StorageLease>),
 }
@@ -216,14 +216,14 @@ impl LocalBaselineCache {
     pub unsafe fn installed(
         engine: Arc<WasmSandbox>,
         registry: &std::path::Path,
-        compiler: CompilationCache,
+        provision: super::RuntimeProvision,
     ) -> Result<Self, ArtifactError> {
         crate::protected::directory(registry).map_err(|_| ArtifactError::Denied)?;
         Ok(Self {
             engine,
             location: Location::Installation {
                 registry: registry.to_owned(),
-                compiler,
+                provision,
             },
         })
     }
@@ -351,7 +351,10 @@ impl LocalBaselineCache {
         let mut scratch = None;
         let compiler = match &self.location {
             #[cfg(unix)]
-            Location::Installation { compiler, .. } => compiler.clone(),
+            Location::Installation { provision, .. } => match provision {
+                super::RuntimeProvision::Local(compiler) => compiler.clone(),
+                super::RuntimeProvision::Released(_) => return Err(ArtifactError::Denied.into()),
+            },
             Location::Project(lease) => {
                 if entry.present()? {
                     tracing::warn!(path=%entry.directory.display(),"retiring an invalid disposable runtime baseline");
@@ -419,6 +422,18 @@ impl LocalBaselineCache {
         &self,
         request: BaselineRequest,
     ) -> Result<BaselineLease, AcquisitionError> {
+        #[cfg(unix)]
+        if let Location::Installation {
+            registry,
+            provision: super::RuntimeProvision::Released(policy),
+        } = &self.location
+        {
+            return Ok(
+                super::release::InstalledRelease::at(registry, policy.clone())
+                    .acquire(self.engine.clone(), request)
+                    .await?,
+            );
+        }
         request
             .source
             .check_engine(&self.engine)

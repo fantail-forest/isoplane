@@ -44,6 +44,17 @@ impl RuntimeSource {
         })
     }
 
+    /// Bind a release to the local target, actual code-generation settings
+    /// and the exact engine feature set admitted for this runtime.
+    pub fn baseline_profile(
+        &self,
+        engine: &WasmSandbox,
+    ) -> Result<isoplane_providers::artifact_manager::BaselineProfile, CaptureError> {
+        self.check_engine(engine)?;
+        let identity = self.identity().map_err(CaptureError::Encoding)?;
+        Ok(engine.baseline_profile(identity))
+    }
+
     /// Refuse a supplied lease or restored image under another profile.
     pub fn check_engine(&self, engine: &WasmSandbox) -> Result<(), CaptureError> {
         let bound = Self {
@@ -145,5 +156,24 @@ impl RuntimeImage {
     }
     pub fn template(&self) -> &TemplateImage {
         &self.template
+    }
+}
+
+impl WasmSandbox {
+    /// Derive the full local release target from a prepared identity before
+    /// decoding any native bytes.
+    pub fn baseline_profile(
+        &self,
+        identity: PreparedIdentity,
+    ) -> isoplane_providers::artifact_manager::BaselineProfile {
+        isoplane_providers::artifact_manager::BaselineProfile {
+            input_hash: identity.input_hash,
+            runtime_profile: identity.runtime_profile,
+            initialization_hash: identity.initialization_hash,
+            target: env!("ISOPLANE_NATIVE_TARGET").to_owned(),
+            engine: self.compiler_fingerprint().to_owned(),
+            abi: isoplane_contracts::guest::ABI_REV,
+            features: crate::wasm_sandbox::admission::ENGINE_FEATURES.bits(),
+        }
     }
 }

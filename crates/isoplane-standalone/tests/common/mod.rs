@@ -48,6 +48,7 @@ pub fn bare_config(dir: &std::path::Path) -> CommandInputs {
     cfg.preparation = Some(toml::from_str("").unwrap());
     cfg.preparation.as_mut().unwrap().runtimes = Some(runtime_inventory::install(dir));
     cfg.apps = vec![ApplicationPolicy {
+        runtime_release: None,
         manifest: manifest("quotes"),
         hosts: vec!["quotes.isoplane.dev".into()],
     }];

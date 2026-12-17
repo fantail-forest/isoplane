@@ -129,7 +129,7 @@ tasks:
     desc: The full Rust lint gate, lint and then lint:shipped, each given the arguments after --
     cmds:
       - task: lint
-        vars: {CLI_ARGS: '{{.RUST_WORKSPACE}} {{.CLI_ARGS}}'}
+        vars: {CLI_ARGS: '{{.RUST_WORKSPACE}} {{if eq OS "linux"}}--features isoplane-standalone/offline-publication {{end}}{{.CLI_ARGS}}'}
       - task: lint:shipped
         vars: {CLI_ARGS: '{{.CLI_ARGS}}'}
 
