@@ -1480,10 +1480,10 @@ fn a_runtime_that_runs_out_of_memory_in_start_up_reports_its_own_diagnosis() {
     };
     request.guest_memory_bytes =
         Some(isoplane_contracts::config::GuestMemoryBytes::new(64 << 20).expect("a page multiple"));
-    let failure = isoplane_prepare::RuntimeBaseline::prepare(
-        &request.baseline(),
+    let failure = isoplane_runtime_build::baseline::BaselinePreparation::new(
         &isoplane_fixtures::compiled_runtime_cache(),
     )
+    .build_blocking(request.baseline())
     .err()
     .expect("the runtime's start-up must not fit in 64 MiB");
     let detail = format!("{failure:?}");

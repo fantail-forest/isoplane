@@ -8,6 +8,9 @@ license.workspace = true
 description = "Trusted interpreter validation, native code caching and baseline publication"
 
 [dependencies]
+isoplane-providers.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
 anyhow.workspace = true
 blake3.workspace = true
 isoplane-contracts = {workspace = true, features=["host"]}

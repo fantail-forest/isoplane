@@ -2,8 +2,11 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::path::Path;
 
-use isoplane_prepare::{BuildRequest, PublishedBaseline};
 use isoplane_sandbox::wasm_sandbox::{TemplateImage, WasmSandbox};
+use {
+    isoplane_prepare::BuildRequest,
+    isoplane_sandbox::wasm_sandbox::image::runtime::PublishedBaseline,
+};
 
 use super::{Deployer, PreparationContext, BASELINE_FILE};
 
@@ -32,7 +35,7 @@ impl Deployer {
         context: &PreparationContext<'_>,
     ) -> anyhow::Result<HeldBaseline> {
         let wanted = request.baseline();
-        let identity = wanted.identity()?;
+        let identity = wanted.source.identity()?;
         let name = name(&identity);
         let directory = self.root.join(&name);
         let prepared = directory.join(PREPARED);

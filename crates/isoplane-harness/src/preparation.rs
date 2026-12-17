@@ -4,16 +4,18 @@ use isoplane_sandbox::wasm_sandbox::image::format::PreparedIdentity;
 use isoplane_sandbox::wasm_sandbox::image::state::GlobalValue;
 use {
     isoplane_contracts::identity::RuntimeVersion,
-    isoplane_prepare::{
-        BuildProduct, BuildRequest, Initialization, Initialized, PrepareError, RuntimeBaseline,
+    isoplane_prepare::{BuildRequest, Initialization, PrepareError},
+    isoplane_sandbox::wasm_sandbox::image::{
+        capture::{CaptureOutput, PreparationStatistics},
+        runtime::RuntimeImage,
     },
 };
 use {
     isoplane_runtime_build::compilation_cache::CompilationCache,
-    isoplane_sandbox::wasm_sandbox::Completion, isoplane_sandbox::wasm_sandbox::SandboxProfile,
-    isoplane_sandbox::wasm_sandbox::SliceBudget, isoplane_sandbox::wasm_sandbox::StoreBackend,
-    isoplane_sandbox::wasm_sandbox::TemplateImage, isoplane_sandbox::wasm_sandbox::UnsharedStore,
-    isoplane_sandbox::wasm_sandbox::WasmSandbox,
+    isoplane_sandbox::wasm_sandbox::{
+        Completion, SandboxProfile, SliceBudget, StoreBackend, TemplateImage, UnsharedStore,
+        WasmSandbox,
+    },
 };
 
 pub mod shared_runtime;
@@ -27,7 +29,7 @@ pub struct Prepared {
     /// The template, with the initializer's memory and globals.
     pub template: TemplateImage,
     /// What the application's initialization reported.
-    pub initialized: Initialized,
+    pub initialized: PreparationStatistics,
     /// The engine `template` is loaded in.
     pub engine: Arc<WasmSandbox>,
 }
@@ -172,16 +174,20 @@ fn temporary_cache() -> (tempfile::TempDir, CompilationCache) {
 fn baseline(
     request: &BuildRequest,
     cache: &CompilationCache,
-) -> Result<RuntimeBaseline, PrepareError> {
-    Ok(RuntimeBaseline::prepare(&request.baseline(), cache)?.baseline)
+) -> Result<RuntimeImage, PrepareError> {
+    Ok(
+        isoplane_runtime_build::baseline::BaselinePreparation::new(cache)
+            .build_blocking(request.baseline())?
+            .baseline,
+    )
 }
 
 fn application(
-    baseline: &RuntimeBaseline,
+    baseline: &RuntimeImage,
     request: &BuildRequest,
     cache: &CompilationCache,
 ) -> Result<Prepared, PrepareError> {
-    let application = baseline.prepare_application_in(request, cache.directory())?;
+    let application = request.over(baseline, cache.directory())?;
     Ok(Prepared {
         template: application.template,
         initialized: application.product.initialized,
@@ -194,7 +200,7 @@ fn application(
 /// keeps the directory until it and its instances are released.
 pub fn load(
     engine: &WasmSandbox,
-    product: &BuildProduct,
+    product: &CaptureOutput,
     identity: PreparedIdentity,
     base: Option<&TemplateImage>,
 ) -> TemplateImage {
@@ -223,7 +229,7 @@ pub fn load(
 /// maps them and runs the native code they hold.
 pub unsafe fn load_in(
     engine: &WasmSandbox,
-    product: &BuildProduct,
+    product: &CaptureOutput,
     identity: PreparedIdentity,
     base: Option<&TemplateImage>,
     directory: &std::path::Path,

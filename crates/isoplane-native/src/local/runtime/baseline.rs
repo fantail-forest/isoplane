@@ -4,7 +4,7 @@ use super::Project;
 
 /// A runtime baseline, and whether obtaining it compiled the runtime.
 struct CachedBaseline {
-    baseline: isoplane_prepare::RuntimeBaseline,
+    baseline: isoplane_sandbox::wasm_sandbox::image::runtime::RuntimeImage,
     compilation: Compilation,
 }
 
@@ -18,7 +18,9 @@ struct LayeredApplication {
 /// The runtime baseline a session's package preparations reuse. Clones share it.
 #[derive(Clone, Default)]
 pub struct Baselines {
-    current: std::sync::Arc<parking_lot::Mutex<Option<isoplane_prepare::RuntimeBaseline>>>,
+    current: std::sync::Arc<
+        parking_lot::Mutex<Option<isoplane_sandbox::wasm_sandbox::image::runtime::RuntimeImage>>,
+    >,
 }
 
 impl Baselines {
@@ -38,7 +40,7 @@ impl Baselines {
     ) -> anyhow::Result<super::Prepared> {
         let request = request(project, wasm, settings)?;
         let wanted = request.baseline();
-        let identity = wanted.identity()?;
+        let identity = wanted.source.identity()?;
         let mut current = self.current.lock();
         let CachedBaseline {
             baseline,
@@ -102,7 +104,7 @@ pub(super) fn prepare_runtime(
 /// application, or settings, the project no longer has.
 fn application(
     project: &Project,
-    baseline: &isoplane_prepare::RuntimeBaseline,
+    baseline: &isoplane_sandbox::wasm_sandbox::image::runtime::RuntimeImage,
     request: &isoplane_prepare::BuildRequest,
 ) -> anyhow::Result<LayeredApplication> {
     let layers = application_layers(project)?;
@@ -126,7 +128,7 @@ fn application(
                 tracing::warn!(path = %directory.display(), %error, "preparing the application again");
                 std::fs::remove_dir_all(&directory)?;
             }
-            let application = baseline.prepare_application_in(request, layers.directory())?;
+            let application = request.over(baseline, layers.directory())?;
             publish_application(
                 engine,
                 baseline.template(),
@@ -151,7 +153,7 @@ fn publish_application(
     identity: isoplane_sandbox::wasm_sandbox::image::format::PreparedIdentity,
     directory: &std::path::Path,
 ) {
-    // SAFETY: `prepare_application_in` produced these bytes in this process.
+    // SAFETY: `application preparation` produced these bytes in this process.
     let published = unsafe {
         engine.decode_builder_output_over(base, application.product.prepared_bytes(), identity)
     }
@@ -253,11 +255,11 @@ const COMPILATION: &str = "compilation";
 /// whether preparing it compiled the runtime.
 fn published(
     project: &Project,
-    wanted: &isoplane_prepare::BaselineRequest,
+    wanted: &isoplane_sandbox::wasm_sandbox::image::runtime::BaselineRequest,
     admit: impl FnOnce() -> anyhow::Result<()>,
 ) -> anyhow::Result<CachedBaseline> {
-    use isoplane_prepare::RuntimeBaseline;
-    let identity = wanted.identity()?;
+    use isoplane_sandbox::wasm_sandbox::image::runtime::RuntimeImage;
+    let identity = wanted.source.identity()?;
     let mut name = blake3::Hasher::new();
     for part in [
         &identity.input_hash,
@@ -276,7 +278,7 @@ fn published(
             template.retain_storage(cache.lease.clone());
             tracing::info!(path = %directory.display(), "reusing the local runtime baseline");
             return Ok(CachedBaseline {
-                baseline: RuntimeBaseline::loaded(engine, template, wanted)?,
+                baseline: RuntimeImage::loaded(engine, template, wanted)?,
                 compilation: Compilation::Reused,
             });
         }
@@ -294,10 +296,11 @@ fn published(
             compilation.clone(),
         )
     }?;
-    let prepared = RuntimeBaseline::prepare(wanted, &compiler)?;
+    let prepared = isoplane_runtime_build::baseline::BaselinePreparation::new(&compiler)
+        .build_blocking(wanted.clone())?;
     let engine = std::sync::Arc::clone(prepared.baseline.engine());
     let compiled = prepared.product.initialized.compiled;
-    // SAFETY: RuntimeBaseline::prepare produced these bytes in this process.
+    // SAFETY: BaselinePreparation produced these bytes in this process.
     let product =
         unsafe { engine.decode_builder_output(prepared.product.prepared_bytes(), identity) }?;
     drop(prepared);
@@ -313,7 +316,7 @@ fn published(
         tracing::warn!(path = %compilation.display(), %error, "the runtime's compilation scratch is not removed yet");
     }
     Ok(CachedBaseline {
-        baseline: RuntimeBaseline::loaded(engine, template, wanted)?,
+        baseline: RuntimeImage::loaded(engine, template, wanted)?,
         compilation: match compiled {
             true => Compilation::Compiled,
             false => Compilation::Reused,

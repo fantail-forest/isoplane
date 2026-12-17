@@ -8,6 +8,7 @@ pub mod format;
 mod memory;
 #[cfg(target_os = "linux")]
 pub(crate) mod pages;
+pub mod runtime;
 pub mod state;
 
 pub use memory::{MemoryLayer, PAGE};
@@ -62,6 +63,8 @@ pub struct TemplateImage {
 }
 
 pub(crate) struct ImageBacking {
+    /// Issued only when a prepared manifest has actually been verified.
+    prepared_for: Option<format::PreparedIdentity>,
     #[cfg(target_os = "linux")]
     pub initialization_layer: Option<wasmtime::CowMemoryImage>,
     pub activation_prefetch: Option<Arc<crate::wasm_sandbox::image::format::prefetch::Payloads>>,
@@ -112,6 +115,7 @@ impl ImageBacking {
     /// A copy that shares this template's code, memory and mapped storage.
     fn share(&self) -> Self {
         Self {
+            prepared_for: self.prepared_for,
             retained_storage: self.retained_storage.clone(),
             #[cfg(target_os = "linux")]
             initialization_layer: self.initialization_layer.clone(),

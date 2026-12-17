@@ -116,3 +116,106 @@ fn partial_native_entries_complete_only_for_identical_content() {
     );
     assert_eq!(std::fs::read(&entry.meta).unwrap(), b"invalid");
 }
+
+#[tokio::test]
+async fn a_leased_runtime_cannot_be_substituted_or_relabelled_for_publication() {
+    use crate::baseline::{BaselineBuildError, BaselinePreparation};
+    use isoplane_sandbox::wasm_sandbox::image::runtime::{
+        BaselineRequest, RuntimeImage, RuntimeSource,
+    };
+    let directory = tempfile::tempdir().unwrap();
+    // SAFETY: only this test's compiler writes to the private directory.
+    let cache =
+        unsafe { CompilationCache::from_trusted_directory(directory.path().join("compiler")) }
+            .unwrap();
+    let profile = baseline();
+    let source = portable("i32.const 42 i32.const 13 i32.store");
+    let request = BaselineRequest {
+        source: RuntimeSource {
+            module: source.0.clone(),
+            policy: profile.module.clone(),
+            engine: profile.engine.configuration(),
+        },
+        limits: Default::default(),
+    };
+    let authorized = RuntimeValidation::for_profile(&profile)
+        .validate(source, &profile)
+        .unwrap();
+    let code = cache.get_or_compile(&authorized).unwrap();
+    let builder = BaselinePreparation::new(&cache);
+    let mut replaced = request.clone();
+    replaced.source.module = portable("nop").0;
+    let mut retargeted = request.clone();
+    retargeted.source.engine.max_memory_bytes *= 2;
+    let mut changed_limits = request.clone();
+    changed_limits.source.policy.memory_limit = GuestMemoryBytes::new(2 << 20).unwrap();
+    for wrong in [replaced.clone(), retargeted, changed_limits] {
+        assert!(matches!(
+            builder.initialize(&code, wrong).await,
+            Err(BaselineBuildError::Validation(
+                ValidationError::UnauthorizedProfile
+            ))
+        ));
+    }
+    let image = builder
+        .initialize(&code, request)
+        .await
+        .expect("same admitted code");
+    let baseline = &image.baseline;
+    let mut initial = [0u8; 46];
+    initial[42] = 13;
+    assert!(baseline.template().memory_image_arc().page_eq(0, &initial));
+    assert!(
+        RuntimeImage::loaded(
+            baseline.engine().clone(),
+            baseline.template().clone(),
+            &replaced
+        )
+        .is_err(),
+        "a verified image must retain the identity it actually restored"
+    );
+}
+
+#[tokio::test]
+async fn overlapping_offline_builds_share_the_compiler_reservation() {
+    use crate::baseline::{BaselineBuildError, BaselinePreparation};
+    use isoplane_sandbox::wasm_sandbox::image::runtime::{BaselineRequest, RuntimeSource};
+    let directory = tempfile::tempdir().unwrap();
+    // SAFETY: only this test's compiler writes to the private directory.
+    let cache =
+        unsafe { CompilationCache::from_trusted_directory(directory.path().join("compiler")) }
+            .unwrap();
+    let profile = baseline();
+    let request = BaselineRequest {
+        source: RuntimeSource {
+            module: portable("").0,
+            policy: profile.module,
+            engine: profile.engine.configuration(),
+        },
+        limits: Default::default(),
+    };
+    let builder = BaselinePreparation::new(&cache);
+    let held = cache.reservations().try_acquire_owned().unwrap();
+    assert!(matches!(
+        builder.build_blocking(request.clone()),
+        Err(BaselineBuildError::Capacity)
+    ));
+    let mut build = Box::pin(builder.build(request.clone()));
+    tokio::select! {
+        biased;
+        _ = &mut build => panic!("a builder ran without its reservation"),
+        _ = tokio::task::yield_now() => {}
+    }
+    drop(build);
+    drop(held);
+    let mut invalid = request.clone();
+    invalid.limits.wall_ms = 0;
+    assert!(matches!(
+        builder.build(invalid).await,
+        Err(BaselineBuildError::Initialization(_))
+    ));
+    assert!(
+        builder.build_blocking(request).is_ok(),
+        "every failure must release the reservation"
+    );
+}

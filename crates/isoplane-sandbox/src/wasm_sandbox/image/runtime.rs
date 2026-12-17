@@ -1,0 +1,143 @@
+//! A runtime-only source and its immutable, verified starting state.
+use super::{format::PreparedIdentity, TemplateImage};
+use crate::wasm_sandbox::{
+    api::{CaptureError, ModuleInput, ModuleProfile, ModulePurpose},
+    SandboxProfile, WasmSandbox,
+};
+use std::sync::Arc;
+
+/// The only code and filesystem visible to runtime initialization.
+#[derive(Clone)]
+pub struct RuntimeSource {
+    pub module: ModuleInput,
+    pub engine: SandboxProfile,
+    pub policy: ModuleProfile,
+}
+
+pub type BaselineRequest = isoplane_providers::artifact_manager::BaselineRequest<RuntimeSource>;
+
+impl RuntimeSource {
+    /// Include the whole target policy, excluding volatile timestamps and
+    /// the diagnostic jitdump switch. Execution budgets do not affect reuse.
+    pub fn identity(&self) -> Result<PreparedIdentity, postcard::Error> {
+        let mut hash = blake3::Hasher::new();
+        hash.update(b"isoplane.runtime-baseline.v1\0");
+        hash.update(&self.engine.platform_files.content_digest());
+        let mut target = self.engine.clone();
+        target.platform_files = Default::default();
+        hash.update(&postcard::to_allocvec(&(
+            target,
+            self.policy.memory_limit,
+            self.policy.guest_memory_bytes,
+            self.policy.limits,
+        ))?);
+        Ok(PreparedIdentity {
+            input_hash: self.module.digest().0,
+            runtime_profile: self.policy.runtime.digest()?,
+            initialization_hash: *hash.finalize().as_bytes(),
+        })
+    }
+
+    /// Refuse a supplied lease or restored image under another profile.
+    pub fn check_engine(&self, engine: &WasmSandbox) -> Result<(), CaptureError> {
+        let bound = Self {
+            engine: engine.configuration(),
+            ..self.clone()
+        };
+        if self.policy.purpose != ModulePurpose::Baseline
+            || self.identity().map_err(CaptureError::Encoding)?
+                != bound.identity().map_err(CaptureError::Encoding)?
+        {
+            return Err(CaptureError::InvalidRequest(
+                "incompatible runtime build profile",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// A runtime baseline published in a directory, identified by the manifest
+/// digest recorded by local selection.
+#[cfg(target_os = "linux")]
+#[derive(Clone)]
+pub struct PublishedBaseline {
+    directory: std::path::PathBuf,
+    manifest_sha256: [u8; 32],
+}
+
+#[cfg(target_os = "linux")]
+impl PublishedBaseline {
+    /// # Safety
+    /// The directory must contain output from the controlled local compiler.
+    /// Nothing may change or remove the files in `directory` while any
+    /// preparation or template uses the baseline: preparation maps them and
+    /// runs the native code they hold.
+    pub unsafe fn new(directory: std::path::PathBuf, manifest_sha256: [u8; 32]) -> Self {
+        Self {
+            directory,
+            manifest_sha256,
+        }
+    }
+
+    /// Loads the baseline for the exact runtime request.
+    /// Fails with [`CaptureError::Engine`] if `request`'s engine cannot be
+    /// constructed, and with [`CaptureError::Input`] unless the manifest has
+    /// the recorded digest and names the baseline `request` derives, for
+    /// that engine.
+    pub fn load(&self, request: &BaselineRequest) -> Result<RuntimeImage, CaptureError> {
+        let engine =
+            WasmSandbox::new(request.source.engine.clone()).map_err(CaptureError::Engine)?;
+        let identity = request.source.identity().map_err(CaptureError::Encoding)?;
+        // SAFETY: `PublishedBaseline::new`'s caller keeps the directory's
+        // files unchanged while any preparation or template uses them.
+        let template = unsafe {
+            engine.restore_prepared_by_digest(&self.directory, self.manifest_sha256, identity)
+        }
+        .map_err(|error| CaptureError::Input(error.into()))?;
+        RuntimeImage::loaded(Arc::new(engine), template, request)
+    }
+}
+
+/// Only an admitted baseline can cross into application preparation.
+/// Clones share the engine, executable backing and any storage pins.
+#[derive(Clone)]
+pub struct RuntimeImage {
+    engine: Arc<WasmSandbox>,
+    template: TemplateImage,
+    identity: PreparedIdentity,
+}
+
+impl RuntimeImage {
+    pub fn loaded(
+        engine: Arc<WasmSandbox>,
+        template: TemplateImage,
+        request: &BaselineRequest,
+    ) -> Result<Self, CaptureError> {
+        request.source.check_engine(&engine)?;
+        let identity = request.source.identity().map_err(CaptureError::Encoding)?;
+        if template.inner.prepared_for != Some(identity)
+            || !template.has_initialize()
+            || !template.inner.application_files.files().is_empty()
+            || !wasmtime::Engine::same(template.inner.module().engine(), &engine.inner.wasmtime)
+        {
+            return Err(CaptureError::InvalidRequest(
+                "a runtime baseline must match its engine, source and application initializer",
+            ));
+        }
+        Ok(Self {
+            engine,
+            template,
+            identity,
+        })
+    }
+
+    pub fn identity(&self) -> PreparedIdentity {
+        self.identity
+    }
+    pub fn engine(&self) -> &Arc<WasmSandbox> {
+        &self.engine
+    }
+    pub fn template(&self) -> &TemplateImage {
+        &self.template
+    }
+}

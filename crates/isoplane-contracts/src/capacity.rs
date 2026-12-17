@@ -117,3 +117,21 @@ pub trait ExecutionCapacity: Send + Sync + 'static {
         policy: ReservationPolicy,
     ) -> Result<CapacityLease, CapacityError>;
 }
+
+/// Cumulative limits for one disposable initializer. A wake never renews them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct InitializationLimits {
+    pub occupancy_ms: u32,
+    pub wall_ms: u32,
+    pub log_bytes: usize,
+}
+
+impl Default for InitializationLimits {
+    fn default() -> Self {
+        Self {
+            occupancy_ms: 30_000,
+            wall_ms: 60_000,
+            log_bytes: 64 * 1024,
+        }
+    }
+}

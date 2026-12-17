@@ -2,7 +2,11 @@ use std::sync::Arc;
 
 use tokio_util::sync::CancellationToken;
 
-use crate::{BuildProduct, BuildRequest, PrepareError};
+use crate::{BuildRequest, PrepareError};
+use isoplane_sandbox::wasm_sandbox::image::{
+    capture::CaptureOutput,
+    runtime::{BaselineRequest, PublishedBaseline},
+};
 
 /// Produces initialized state under supplied sandbox limits.
 #[async_trait::async_trait]
@@ -14,16 +18,16 @@ pub trait Preparation: Send + Sync {
         &self,
         request: &BuildRequest,
         cancellation: &CancellationToken,
-    ) -> Result<BuildProduct, PrepareError>;
+    ) -> Result<CaptureOutput, PrepareError>;
 
     /// Initialize only the runtime stage of `request`'s module and return it
     /// as the baseline `request` names. Fails with [`PrepareError::Baseline`]
     /// if that stage reads entropy or reaches a capability the sandbox refuses.
     async fn prepare_runtime_baseline(
         &self,
-        request: &crate::BaselineRequest,
+        request: &BaselineRequest,
         cancellation: &CancellationToken,
-    ) -> Result<BuildProduct, PrepareError>;
+    ) -> Result<CaptureOutput, PrepareError>;
 
     /// Initialize `request`'s application over `baseline` and return only
     /// what it changed, as a layer that loads over that baseline. Nothing is
@@ -32,10 +36,10 @@ pub trait Preparation: Send + Sync {
     /// `baseline` has its recorded digest and is the baseline `request` derives.
     async fn prepare_over(
         &self,
-        baseline: &crate::PublishedBaseline,
+        baseline: &PublishedBaseline,
         request: &BuildRequest,
         cancellation: &CancellationToken,
-    ) -> Result<BuildProduct, PrepareError>;
+    ) -> Result<CaptureOutput, PrepareError>;
 }
 
 /// Local preparation using the shared sandbox engine and initialization implementation.
@@ -94,7 +98,7 @@ impl Preparation for LocalPreparation {
         &self,
         request: &BuildRequest,
         cancellation: &CancellationToken,
-    ) -> Result<BuildProduct, PrepareError> {
+    ) -> Result<CaptureOutput, PrepareError> {
         let request = request.clone();
         self.run(cancellation, move |cache| prepare(&request, cache))
             .await
@@ -102,29 +106,28 @@ impl Preparation for LocalPreparation {
 
     async fn prepare_runtime_baseline(
         &self,
-        request: &crate::BaselineRequest,
+        request: &BaselineRequest,
         cancellation: &CancellationToken,
-    ) -> Result<BuildProduct, PrepareError> {
-        let request = request.clone();
-        self.run(cancellation, move |cache| {
-            Ok(crate::RuntimeBaseline::prepare(&request, cache)?.product)
-        })
-        .await
+    ) -> Result<CaptureOutput, PrepareError> {
+        let builder = isoplane_runtime_build::baseline::BaselinePreparation::new(&self.cache);
+        tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => Err(PrepareError::Cancelled),
+            result = builder.build(request.clone()) => Ok(result?.product),
+        }
     }
 
     async fn prepare_over(
         &self,
-        baseline: &crate::PublishedBaseline,
+        baseline: &PublishedBaseline,
         request: &BuildRequest,
         cancellation: &CancellationToken,
-    ) -> Result<BuildProduct, PrepareError> {
+    ) -> Result<CaptureOutput, PrepareError> {
         let baseline = baseline.clone();
         let request = request.clone();
         self.run(cancellation, move |cache| {
-            let loaded = baseline.load(&request)?;
-            Ok(loaded
-                .prepare_application_in(&request, cache.directory())?
-                .product)
+            let loaded = baseline.load(&request.baseline())?;
+            Ok(request.over(&loaded, cache.directory())?.product)
         })
         .await
     }
@@ -134,15 +137,23 @@ impl Preparation for LocalPreparation {
 fn prepare(
     request: &BuildRequest,
     cache: &isoplane_runtime_build::compilation_cache::CompilationCache,
-) -> Result<BuildProduct, PrepareError> {
+) -> Result<CaptureOutput, PrepareError> {
     let identity = crate::product::validate(request)?;
     let wasm = request.module.wasm();
     let engine = isoplane_sandbox::wasm_sandbox::WasmSandbox::new(request.engine.clone())
         .map_err(PrepareError::Engine)?;
-    let capture = crate::initialize::CaptureMode::Layered {
-        wasm,
-        cache,
+    use isoplane_sandbox::wasm_sandbox::{admission::ModuleAdmission, api::ApplicationSource};
+    let instrumented = ModuleAdmission::expose_state(wasm).map_err(PrepareError::State)?;
+    let loaded = cache
+        .load(&engine, &instrumented)
+        .map_err(PrepareError::State)?;
+    Ok(crate::initialize::initialize(
+        &engine,
+        request,
+        ApplicationSource::Whole(loaded.template),
         identity,
-    };
-    Ok(crate::product::produce(&engine, request, capture)?.0)
+        cache.directory(),
+        loaded.compilation.compiled(),
+    )?
+    .product)
 }

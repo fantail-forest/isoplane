@@ -3,15 +3,19 @@ use std::sync::{Arc, OnceLock};
 
 use isoplane_sandbox::wasm_sandbox::image::format::PreparedTemplate;
 use {
-    isoplane_contracts::identity::RuntimeVersion, isoplane_prepare::BaselineRequest,
-    isoplane_prepare::BuildRequest, isoplane_prepare::Initialization,
-    isoplane_prepare::Initialized, isoplane_prepare::PrepareError,
-    isoplane_prepare::RuntimeBaseline, isoplane_sandbox::wasm_sandbox::api::ModuleInput,
+    isoplane_contracts::identity::RuntimeVersion,
+    isoplane_prepare::{BuildRequest, Initialization, PrepareError},
+    isoplane_sandbox::wasm_sandbox::{
+        api::ModuleInput,
+        image::{
+            capture::PreparationStatistics,
+            runtime::{BaselineRequest, RuntimeImage},
+        },
+    },
 };
 use {
     isoplane_runtime_build::compilation_cache::CompilationCache,
-    isoplane_sandbox::wasm_sandbox::GuestFileSystem, isoplane_sandbox::wasm_sandbox::TemplateImage,
-    isoplane_sandbox::wasm_sandbox::WasmSandbox,
+    isoplane_sandbox::wasm_sandbox::{GuestFileSystem, TemplateImage, WasmSandbox},
 };
 
 /// An application prepared as a layer over the shared runtime's baseline,
@@ -19,7 +23,7 @@ use {
 #[derive(Clone)]
 pub struct Application {
     /// What the application's initialization reported.
-    pub initialized: Arc<Initialized>,
+    pub initialized: Arc<PreparationStatistics>,
     baseline: Baseline,
     layer: Arc<PreparedTemplate>,
 }
@@ -27,7 +31,7 @@ pub struct Application {
 impl Application {
     /// What the runtime's own initialization reported when its baseline was
     /// prepared.
-    pub fn runtime_initialized(&self) -> &Initialized {
+    pub fn runtime_initialized(&self) -> &PreparationStatistics {
         self.baseline.initialized()
     }
 
@@ -50,7 +54,7 @@ pub struct Baseline(Arc<PreparedBaseline>);
 
 struct PreparedBaseline {
     product: PreparedTemplate,
-    initialized: Initialized,
+    initialized: PreparationStatistics,
 }
 
 impl Baseline {
@@ -58,11 +62,13 @@ impl Baseline {
     /// through `cache`. Panics if the runtime does not prepare.
     pub fn prepare(request: &BaselineRequest, cache: &CompilationCache) -> Self {
         on_its_own_thread(|| {
-            let prepared = RuntimeBaseline::prepare(request, cache).unwrap_or_else(|error| {
-                panic!("the shared runtime must prepare as a baseline: {error:?}")
-            });
-            let identity = request.identity().expect("the baseline's identity");
-            // SAFETY: `RuntimeBaseline::prepare` in this process produced these bytes.
+            let prepared = isoplane_runtime_build::baseline::BaselinePreparation::new(cache)
+                .build_blocking(request.clone())
+                .unwrap_or_else(|error| {
+                    panic!("the shared runtime must prepare as a baseline: {error:?}")
+                });
+            let identity = request.source.identity().expect("the baseline's identity");
+            // SAFETY: `BaselinePreparation` in this process produced these bytes.
             let product = unsafe {
                 prepared
                     .baseline
@@ -78,7 +84,7 @@ impl Baseline {
     }
 
     /// What the runtime's own initialization reported.
-    pub fn initialized(&self) -> &Initialized {
+    pub fn initialized(&self) -> &PreparationStatistics {
         &self.0.initialized
     }
 
@@ -90,16 +96,13 @@ impl Baseline {
             let engine = Arc::new(
                 WasmSandbox::new(request.engine.clone()).expect("the request's engine must start"),
             );
-            let runtime = RuntimeBaseline::loaded(
-                Arc::clone(&engine),
-                self.load(&engine),
-                &request.baseline(),
-            )
-            .expect("the runtime baseline must still run the application's initializer");
+            let runtime =
+                RuntimeImage::loaded(Arc::clone(&engine), self.load(&engine), &request.baseline())
+                    .expect("the runtime baseline must still run the application's initializer");
             let captured = tempfile::tempdir().expect("a directory for captured state");
-            let application = runtime.prepare_application_in(request, captured.path())?;
+            let application = request.over(&runtime, captured.path())?;
             let identity = request.identity().expect("the application's identity");
-            // SAFETY: `prepare_application_in` in this process produced these bytes.
+            // SAFETY: `application preparation` in this process produced these bytes.
             let layer = unsafe {
                 engine.decode_builder_output_over(
                     runtime.template(),
@@ -164,7 +167,7 @@ fn shared_baseline(request: &BuildRequest) -> Baseline {
     type Baselines = parking_lot::Mutex<HashMap<Key, Arc<OnceLock<Baseline>>>>;
     static BASELINES: OnceLock<Baselines> = OnceLock::new();
     let wanted = request.baseline();
-    let identity = wanted.identity().expect("the baseline's identity");
+    let identity = wanted.source.identity().expect("the baseline's identity");
     let prepared = BASELINES
         .get_or_init(Default::default)
         .lock()

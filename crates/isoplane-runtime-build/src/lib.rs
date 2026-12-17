@@ -5,3 +5,5 @@ pub mod compilation_cache;
 pub mod runtime_validation;
 
 pub mod administration;
+
+pub mod baseline;

@@ -16,7 +16,7 @@ pub struct LocalDeployment {
     /// Previous version still serving admitted exchanges at cutover.
     pub draining: Option<String>,
     /// Actual initialization observations from the producer.
-    pub initialization: isoplane_prepare::Initialized,
+    pub initialization: isoplane_sandbox::wasm_sandbox::image::capture::PreparationStatistics,
     /// Measured local preparation stages.
     pub stages: Vec<super::DeployStage>,
 }

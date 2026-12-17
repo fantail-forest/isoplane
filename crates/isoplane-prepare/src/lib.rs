@@ -12,14 +12,14 @@ mod network;
 pub mod package;
 pub use network::{InitializationDestinations, InitializationNetwork};
 
-pub use initialize::{Initialization, Initialized};
+pub use initialize::Initialization;
 
 pub use isoplane_sandbox::wasm_sandbox::api::CaptureError as PrepareError;
 mod request;
 pub use request::BuildRequest;
 
 mod product;
-pub use product::BuildProduct;
+pub use product::PreparedApplication;
 
 #[cfg(target_os = "linux")]
 mod provider;
@@ -33,10 +33,5 @@ pub use provider::{LocalPreparation, Preparation};
 pub fn compiled_module(wasm: &[u8]) -> anyhow::Result<Vec<u8>> {
     isoplane_sandbox::wasm_sandbox::admission::ModuleAdmission::expose_state(wasm)
 }
-
-mod baseline;
-#[cfg(target_os = "linux")]
-pub use baseline::PublishedBaseline;
-pub use baseline::{BaselineRequest, PreparedApplication, PreparedBaseline, RuntimeBaseline};
 
 pub mod preinit;

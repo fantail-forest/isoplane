@@ -124,6 +124,20 @@ where
     }
 }
 
+/// A portable runtime and target chosen by the trusted builder. A private
+/// application bundle and deployment settings are never part of this request.
+#[derive(Clone)]
+pub struct BaselineRequest<S> {
+    pub source: S,
+    pub limits: isoplane_contracts::capacity::InitializationLimits,
+}
+
+/// A verified reusable image and its publishable representation.
+pub struct BaselineImage<I, P> {
+    pub baseline: I,
+    pub product: P,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

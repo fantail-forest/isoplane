@@ -6,7 +6,7 @@ use isoplaned::node::Node;
     reason = "shared fixture results are inspected by different integration binaries"
 )]
 pub struct Deployed {
-    pub initialized: isoplane_prepare::Initialized,
+    pub initialized: isoplane_sandbox::wasm_sandbox::image::capture::PreparationStatistics,
     pub prepared: isoplane_local::artifacts::DeploymentReceipt,
     pub stages: Vec<isoplaned::node::DeployStage>,
 }

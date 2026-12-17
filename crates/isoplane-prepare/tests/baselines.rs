@@ -1,13 +1,12 @@
 mod common;
+use isoplane_runtime_build::baseline::{BaselineImage, BaselinePreparation};
 #[path = "common/guest.rs"]
 mod guest;
 
 use isoplane_harness::preparation::{load, staged_guest};
 use {
     isoplane_contracts::identity::RuntimeVersion,
-    isoplane_prepare::{
-        BuildRequest, PrepareError, PreparedApplication, PreparedBaseline, RuntimeBaseline,
-    },
+    isoplane_prepare::{BuildRequest, PrepareError, PreparedApplication},
 };
 use {
     isoplane_runtime_build::compilation_cache::CompilationCache,
@@ -40,15 +39,13 @@ fn request(wasm: &[u8]) -> BuildRequest {
 /// own, with the directory holding that cache, which its template maps code
 /// from and its applications keep captured state in.
 struct Baseline {
-    prepared: PreparedBaseline,
+    prepared: BaselineImage,
     directory: tempfile::TempDir,
 }
 
 impl Baseline {
     fn application(&self, request: &BuildRequest) -> Result<PreparedApplication, PrepareError> {
-        self.prepared
-            .baseline
-            .prepare_application_in(request, self.directory.path())
+        request.over(&self.prepared.baseline, self.directory.path())
     }
 }
 
@@ -63,7 +60,9 @@ fn temporary_cache() -> (tempfile::TempDir, CompilationCache) {
 
 async fn baseline(request: &BuildRequest) -> Result<Baseline, PrepareError> {
     let (directory, cache) = temporary_cache();
-    let prepared = RuntimeBaseline::prepare(&request.baseline(), &cache)?;
+    let prepared = BaselinePreparation::new(&cache)
+        .build(request.baseline())
+        .await?;
     Ok(Baseline {
         prepared,
         directory,
@@ -103,6 +102,7 @@ async fn an_application_over_a_baseline_loads_to_the_memory_its_whole_initializa
         &runtime.prepared.product,
         request
             .baseline()
+            .source
             .identity()
             .expect("the baseline's identity"),
         None,
@@ -159,7 +159,8 @@ fn a_second_baseline_reuses_the_compilation_the_first_left_in_its_cache() {
     let request = request(&wasm).baseline();
     let (_directory, cache) = temporary_cache();
     let compiled = || {
-        RuntimeBaseline::prepare(&request, &cache)
+        BaselinePreparation::new(&cache)
+            .build_blocking(request.clone())
             .expect("the runtime stage must prepare as a baseline")
             .product
             .initialized
@@ -201,9 +202,12 @@ async fn an_application_is_refused_over_a_baseline_prepared_for_other_limits() {
 #[cfg(target_os = "linux")]
 mod published {
     use isoplane_harness::preparation::load_in;
-    use isoplane_prepare::{Preparation, PublishedBaseline};
     use isoplane_sandbox::wasm_sandbox::WasmSandbox;
     use tokio_util::sync::CancellationToken;
+    use {
+        isoplane_prepare::Preparation,
+        isoplane_sandbox::wasm_sandbox::image::runtime::PublishedBaseline,
+    };
 
     use super::*;
 
@@ -227,6 +231,7 @@ mod published {
 
         let identity = request
             .baseline()
+            .source
             .identity()
             .expect("the baseline's identity");
         // SAFETY: this function's caller keeps the files in `directory` unchanged.
@@ -409,6 +414,7 @@ async fn baseline_and_layer(wasm: &[u8]) -> Layered {
         &runtime.prepared.product,
         request
             .baseline()
+            .source
             .identity()
             .expect("the baseline's identity"),
         None,

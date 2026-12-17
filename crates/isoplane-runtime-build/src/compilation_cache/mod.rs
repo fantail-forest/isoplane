@@ -26,6 +26,7 @@ impl Compilation {
 }
 
 /// A template loaded through a compilation cache.
+#[derive(Clone)]
 pub struct CompiledImage {
     /// The loaded template.
     pub template: TemplateImage,
@@ -49,6 +50,7 @@ pub enum CacheError {
 
 /// Pins a verified native mapping and its exact admitted identity until
 /// the baseline has been built. The code remains private to the sandbox.
+#[derive(Clone)]
 pub struct CodeLease {
     image: CompiledImage,
     profile: crate::runtime_validation::BuildProfile,
@@ -72,13 +74,18 @@ impl CodeLease {
 
 /// A compiler-owned cache whose native-code provenance was established by host composition.
 /// Entries are keyed by exact portable bytes and the consuming engine's compatibility profile.
+#[derive(Clone)]
 pub struct CompilationCache<Access = Compiler> {
     access: Access,
     directory: std::path::PathBuf,
 }
 
 /// Native loading is available only with verified compiler provenance.
+#[derive(Clone)]
 pub struct Compiler {
+    /// One offline initialization slot shared by all builders and clones
+    /// for this compiler. The slot pins the bounded sandbox until teardown.
+    reservations: std::sync::Arc<tokio::sync::Semaphore>,
     backing: Option<std::sync::Arc<retention::StorageLease>>,
 }
 
@@ -228,7 +235,10 @@ impl CompilationCache {
         Self::create_directory(&directory)?;
         check_cache_path(&directory, true)?;
         Ok(Self {
-            access: Compiler { backing: None },
+            access: Compiler {
+                backing: None,
+                reservations: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            },
             directory: directory
                 .canonicalize()
                 .context("resolving compiler-owned cache")?,
@@ -246,6 +256,10 @@ impl CompilationCache {
         let mut cache = unsafe { Self::from_trusted_directory(lease.directory().into()) }?;
         cache.access.backing = Some(lease);
         Ok(cache)
+    }
+
+    pub(crate) fn reservations(&self) -> std::sync::Arc<tokio::sync::Semaphore> {
+        self.access.reservations.clone()
     }
 
     pub fn get_or_compile(

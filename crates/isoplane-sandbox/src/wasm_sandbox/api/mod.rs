@@ -260,3 +260,6 @@ pub use capture::{
     ApplicationInitialization, ApplicationSource, CaptureError, InitializationStep,
     InitializationTurn, PreparationId, PreparationOperations, RuntimeInitialization,
 };
+
+mod budget;
+pub use budget::remaining_budget;

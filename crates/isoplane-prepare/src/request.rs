@@ -27,6 +27,28 @@ pub struct BuildRequest {
 }
 
 impl BuildRequest {
+    /// Only portable runtime inputs can cross the baseline boundary.
+    pub fn baseline(&self) -> isoplane_sandbox::wasm_sandbox::image::runtime::BaselineRequest {
+        use isoplane_sandbox::wasm_sandbox::{
+            api::{ModuleProfile, ModulePurpose},
+            image::runtime::{BaselineRequest, RuntimeSource},
+        };
+        BaselineRequest {
+            source: RuntimeSource {
+                module: self.module.clone(),
+                engine: self.engine.clone(),
+                policy: ModuleProfile {
+                    purpose: ModulePurpose::Baseline,
+                    runtime: self.runtime.clone(),
+                    memory_limit: self.memory_limit,
+                    guest_memory_bytes: self.guest_memory_bytes,
+                    limits: self.validation_limits,
+                },
+            },
+            limits: self.initialization.limits(),
+        }
+    }
+
     /// Bind the prepared state to its input, runtime and the content of the
     /// files initialization can read. This input identity permits reuse of captured
     /// state; a fresh execution may draw different entropy. File times are not bound:

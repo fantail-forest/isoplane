@@ -1,69 +1,43 @@
-use std::time::Instant;
+use crate::{BuildRequest, PrepareError};
+use isoplane_sandbox::wasm_sandbox::{
+    api::ApplicationSource,
+    image::{capture::CaptureOutput, format::PreparedIdentity, runtime::RuntimeImage},
+    TemplateImage,
+};
 
-#[cfg(all(target_os = "linux", feature = "rust-guests"))]
-use isoplane_sandbox::wasm_sandbox::image::format::PreparedIdentity;
-use isoplane_sandbox::wasm_sandbox::WasmSandbox;
-
-use crate::{BuildRequest, Initialized, PrepareError};
-
-/// Complete preparation output and the actual work recorded by its producer.
-pub struct BuildProduct {
-    /// What initialization observed and the replay state it leaves.
-    pub initialized: Initialized,
-    /// Initialization, compilation and state-verification wall time.
-    pub preinit_ms: f64,
-    /// Native output encoding.
-    pub compile_ms: f64,
-    prepared: Vec<u8>,
+/// An application layer and its isolated, verified restore.
+pub struct PreparedApplication {
+    pub product: CaptureOutput,
+    pub template: TemplateImage,
 }
 
-impl BuildProduct {
-    /// Native and explicit-state transport for the matching engine's trusted decoder.
-    pub fn prepared_bytes(&self) -> &[u8] {
-        &self.prepared
+impl BuildRequest {
+    /// Run the private application stage over an already initialized baseline.
+    pub fn over(
+        &self,
+        baseline: &RuntimeImage,
+        storage: &std::path::Path,
+    ) -> Result<PreparedApplication, PrepareError> {
+        let derived = self
+            .baseline()
+            .source
+            .identity()
+            .map_err(PrepareError::Encoding)?;
+        if derived != baseline.identity() {
+            return Err(PrepareError::Input(anyhow::anyhow!(
+                "the runtime baseline was prepared for a different runtime, engine or limits"
+            )));
+        }
+        let identity: PreparedIdentity = self.identity().map_err(PrepareError::Encoding)?;
+        crate::initialize::initialize(
+            baseline.engine(),
+            self,
+            ApplicationSource::Baseline(baseline.template().clone()),
+            identity,
+            storage,
+            false,
+        )
     }
-}
-
-/// Initialize `request` under `engine` and encode the captured state,
-/// with the verified template it loads back to.
-pub(crate) fn produce(
-    engine: &WasmSandbox,
-    request: &BuildRequest,
-    capture: crate::initialize::CaptureMode<'_>,
-) -> Result<
-    (
-        BuildProduct,
-        Option<isoplane_sandbox::wasm_sandbox::TemplateImage>,
-    ),
-    PrepareError,
-> {
-    let start = Instant::now();
-    let output = crate::initialize::initialize(
-        engine,
-        &request.initialization,
-        &request.application_files,
-        Some(request.guest_memory_bytes.map_or(
-            request.memory_limit.get(),
-            isoplane_contracts::config::GuestMemoryBytes::get,
-        )),
-        capture,
-    )?;
-    let preinit_ms = start.elapsed().as_secs_f64() * 1000.0;
-    let start = Instant::now();
-    let prepared = output
-        .prepared
-        .encode_builder_output()
-        .map_err(|error| PrepareError::Artifact(error.into()))?;
-    let compile_ms = start.elapsed().as_secs_f64() * 1000.0;
-    Ok((
-        BuildProduct {
-            initialized: output.initialized,
-            preinit_ms,
-            compile_ms,
-            prepared,
-        },
-        output.restored,
-    ))
 }
 
 #[cfg(all(target_os = "linux", feature = "rust-guests"))]

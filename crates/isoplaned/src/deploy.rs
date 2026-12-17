@@ -86,7 +86,7 @@ pub struct PreparedInstallation {
     pub receipt: DeploymentReceipt,
     pub(crate) lease: isoplane_local::artifacts::ArtifactLease,
     /// Actual initialization observations.
-    pub initialized: isoplane_prepare::Initialized,
+    pub initialized: isoplane_sandbox::wasm_sandbox::image::capture::PreparationStatistics,
     /// Measured producer stages.
     pub stages: Vec<crate::node::DeployStage>,
 }
@@ -98,7 +98,7 @@ impl PreparedInstallation {
         self,
     ) -> (
         isoplane_local::catalog::DeploymentPin,
-        isoplane_prepare::Initialized,
+        isoplane_sandbox::wasm_sandbox::image::capture::PreparationStatistics,
         Vec<crate::node::DeployStage>,
     ) {
         (

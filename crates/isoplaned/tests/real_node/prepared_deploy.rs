@@ -5,24 +5,33 @@ impl isoplane_prepare::Preparation for Refusal {
         &self,
         _request: &isoplane_prepare::BuildRequest,
         _cancellation: &tokio_util::sync::CancellationToken,
-    ) -> Result<isoplane_prepare::BuildProduct, isoplane_prepare::PrepareError> {
+    ) -> Result<
+        isoplane_sandbox::wasm_sandbox::image::capture::CaptureOutput,
+        isoplane_prepare::PrepareError,
+    > {
         Err(isoplane_prepare::PrepareError::Cancelled)
     }
 
     async fn prepare_runtime_baseline(
         &self,
-        _request: &isoplane_prepare::BaselineRequest,
+        _request: &isoplane_sandbox::wasm_sandbox::image::runtime::BaselineRequest,
         _cancellation: &tokio_util::sync::CancellationToken,
-    ) -> Result<isoplane_prepare::BuildProduct, isoplane_prepare::PrepareError> {
+    ) -> Result<
+        isoplane_sandbox::wasm_sandbox::image::capture::CaptureOutput,
+        isoplane_prepare::PrepareError,
+    > {
         Err(isoplane_prepare::PrepareError::Cancelled)
     }
 
     async fn prepare_over(
         &self,
-        _baseline: &isoplane_prepare::PublishedBaseline,
+        _baseline: &isoplane_sandbox::wasm_sandbox::image::runtime::PublishedBaseline,
         _request: &isoplane_prepare::BuildRequest,
         _cancellation: &tokio_util::sync::CancellationToken,
-    ) -> Result<isoplane_prepare::BuildProduct, isoplane_prepare::PrepareError> {
+    ) -> Result<
+        isoplane_sandbox::wasm_sandbox::image::capture::CaptureOutput,
+        isoplane_prepare::PrepareError,
+    > {
         Err(isoplane_prepare::PrepareError::Cancelled)
     }
 }
