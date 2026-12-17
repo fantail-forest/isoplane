@@ -1,7 +1,7 @@
 pub(super) mod request;
 
 use super::*;
-use crate::execution_engine::admission::request::{dispatch_job, InvocationResources, Responder};
+use crate::execution_engine::admission::request::{dispatch_job, Responder};
 use isoplane_contracts::dispatch::{
     Accepted, Cancellation, Invocation, InvocationDispatcher, MatchDeadline, Refusal,
 };
@@ -69,14 +69,13 @@ impl<'a> InvocationAdmission<'a> {
         );
         let (answer, receiver) = oneshot::channel();
         let job = dispatch_job(
-            &revision,
             RequestRoute::Handler { route },
             record,
-            Some(InvocationResources::Http(HttpExchange {
+            Some(HttpExchange {
                 dispatch_permit: work.permit,
                 response: transport.clone(),
                 upload: Some(upload),
-            })),
+            }),
             Responder::Async(Arc::new(Mutex::new(Some(answer)))),
             completion,
         );
@@ -106,10 +105,10 @@ impl<'a> InvocationAdmission<'a> {
         ))
     }
 
-    pub(super) fn enqueue(&self, job: Box<AcceptedInvocation>) -> Result<(), Refusal> {
+    pub(super) fn enqueue(&self, job: Box<UnstartedInvocation>) -> Result<(), Refusal> {
         let key = BreakerKey {
-            module: job.module.clone(),
-            route: job.target.route(),
+            module: job.revision().clone(),
+            route: job.route.clone(),
         };
         match self
             .engine
@@ -138,21 +137,7 @@ impl<'a> InvocationAdmission<'a> {
                 });
             }
         }
-        self.schedule(job)
-    }
-
-    pub(super) fn schedule(&self, job: Box<AcceptedInvocation>) -> Result<(), Refusal> {
-        let (shed, decision) = match self.engine.scheduler.push_dispatch(job) {
-            Ok(None) => return Ok(()),
-            Ok(Some(displaced)) => (displaced, Ok(())),
-            Err((reason, refused)) => (refused, Err(reason)),
-        };
-        shed.completion
-            .reject(super::completion::AdmissionRejection::QueueUnavailable);
-        #[cfg(any(test, feature = "test-util"))]
-        self.engine.metrics.shed.fetch_add(1, Ordering::Relaxed);
-        answer(&shed.responder, InvocationReply::shed(shed.rec.dispatch_id));
-        decision
+        self.engine.scheduler.enqueue(job)
     }
 }
 
@@ -166,28 +151,6 @@ impl InvocationDispatcher for ExecutionEngine {
         cancel: Cancellation,
     ) -> Result<Accepted, Refusal> {
         InvocationAdmission::new(self).admit(target, work, deadline, cancel)
-    }
-}
-
-impl AcceptedInvocation {
-    pub(super) fn finish_unstarted(self, cause: Refusal) {
-        let (reason, status) = if cause == Refusal::Cancelled {
-            (TerminalReason::RequestCancelled, 499)
-        } else {
-            (TerminalReason::Expired, 503)
-        };
-        self.completion.select(reason, status);
-        self.completion.finish();
-        self.completion.answer(
-            &self.responder,
-            InvocationReply {
-                status,
-                headers: Vec::new(),
-                body: bytes::Bytes::new(),
-                trap: Some(reason.label().into()),
-                ..InvocationReply::shed(self.rec.dispatch_id)
-            },
-        );
     }
 }
 

@@ -107,7 +107,7 @@ async fn displacing_a_waiter_accepts_the_newcomer_and_settles_only_the_displaced
     ));
     let outcome = displaced.finish().await;
     assert_eq!(outcome.invocation, id);
-    assert_eq!(outcome.reason, TerminalReason::QueueUnavailable);
+    assert_eq!(outcome.reason, TerminalReason::Shed);
     assert_eq!((outcome.instance, outcome.slices), (None, 0));
     engine.shutdown();
     for accepted in [first, newcomer] {
@@ -185,6 +185,41 @@ async fn an_old_dispatch_right_cannot_name_a_new_registration_of_the_same_revisi
         )
         .await,
         Err(Refusal::StaleTarget)
+    ));
+    engine.shutdown();
+}
+
+#[tokio::test]
+async fn cancelling_a_reserved_start_cannot_be_misreported_as_load_shedding() {
+    let engine = engine();
+    let cancel = Cancellation::new();
+    let (permit, mut released) = oneshot::channel::<()>();
+    let accepted = InvocationDispatcher::dispatch(
+        engine.as_ref(),
+        target(&engine, "first"),
+        work(permit),
+        MatchDeadline::None,
+        cancel.clone(),
+    )
+    .await
+    .unwrap();
+    let Some(Visit::Dispatch(job)) = engine.scheduler.pop(0) else {
+        panic!("missing invocation")
+    };
+    engine.scheduler.job_done(0);
+    assert!(matches!(
+        released.try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    ));
+    cancel.cancel();
+    engine.scheduler.return_unstarted(job);
+    assert_eq!(engine.scheduler.depth(), 0);
+    let outcome = accepted.finish().await;
+    assert_eq!(outcome.reason, TerminalReason::RequestCancelled);
+    assert_eq!(outcome.slices, 0);
+    assert!(matches!(
+        released.try_recv(),
+        Err(oneshot::error::TryRecvError::Closed)
     ));
     engine.shutdown();
 }

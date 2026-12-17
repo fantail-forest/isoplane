@@ -67,7 +67,7 @@ impl ExecutionEngine {
     pub(in crate::execution_engine) fn refuse_joined_start(
         &self,
         instance: InstanceId,
-        job: AcceptedInvocation,
+        job: UnstartedInvocation,
     ) {
         self.instances.release_reservation(instance);
         job.completion
@@ -180,5 +180,31 @@ impl ExecutionEngine {
         if let Some(sender) = active.responder {
             owner.answer(&sender, owner.failure_result(status, code));
         }
+    }
+}
+
+impl UnstartedInvocation {
+    /// Called outside the queue lock with an already accepted owner.
+    pub(in crate::execution_engine) fn finish_unstarted(
+        self,
+        cause: isoplane_contracts::dispatch::Refusal,
+    ) {
+        use isoplane_contracts::dispatch::Refusal;
+        let (reason, status) = match cause {
+            Refusal::Cancelled => (TerminalReason::RequestCancelled, 499),
+            Refusal::Expired => (TerminalReason::Expired, 503),
+            Refusal::Overloaded => (TerminalReason::Shed, 503),
+            _ => (TerminalReason::Stopped, 503),
+        };
+        drop(self.upload);
+        drop(self.stream);
+        self.completion.select(reason, status);
+        self.completion.finish();
+        let reply = if reason == TerminalReason::Shed {
+            InvocationReply::shed(self.rec.dispatch_id)
+        } else {
+            self.completion.failure_result(status, reason.label())
+        };
+        self.completion.answer(&self.responder, reply);
     }
 }

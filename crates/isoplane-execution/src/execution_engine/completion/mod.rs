@@ -71,7 +71,6 @@ struct State {
     receipt: Option<Receipt>,
     instance: Option<InstanceId>,
     acquired: Option<&'static str>,
-    admitted: bool,
     /// The dispatch activated an instance because the ones with room were
     /// held by dispatches in their grace.
     activated_for_hold: bool,
@@ -138,7 +137,6 @@ impl InvocationCompletion {
                 instance: None,
                 acquired: None,
                 receipt: None,
-                admitted: false,
                 activated_for_hold: false,
                 usage: Usage::default(),
                 outcome: None,
@@ -201,21 +199,9 @@ impl InvocationCompletion {
         }
     }
 
-    pub(super) fn admitted(&self) {
-        self.state.lock().admitted = true;
-    }
-
+    /// Only an invocation refused before commit reaches this path.
     pub(super) fn reject(&self, reason: AdmissionRejection) {
-        let admitted = {
-            let mut state = self.state.lock();
-            state.route.take();
-            state.admitted
-        };
-        if admitted && matches!(reason, AdmissionRejection::QueueUnavailable) {
-            self.select(TerminalReason::QueueUnavailable, 503);
-            self.finish();
-            return;
-        }
+        self.state.lock().route.take();
         let reason = match reason {
             AdmissionRejection::QueueUnavailable => "queue_unavailable",
             AdmissionRejection::Breaker(
@@ -532,7 +518,7 @@ impl InvocationCompletion {
             | TerminalReason::BackgroundFailed
             | TerminalReason::BackgroundCancelled
             | TerminalReason::TransportFailure
-            | TerminalReason::QueueUnavailable
+            | TerminalReason::Shed
             | TerminalReason::EntryRefused
             | TerminalReason::HostPanic
             | TerminalReason::OccupancyClockUnavailable

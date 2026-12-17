@@ -6,10 +6,6 @@ pub enum RequestRoute {
     Handler { route: String },
 }
 
-pub(in crate::execution_engine) enum InvocationResources {
-    Http(HttpExchange),
-}
-
 #[derive(Debug)]
 pub struct InvocationReply {
     /// Echoed so a caller draining one channel for many dispatches can match
@@ -125,23 +121,22 @@ pub(in crate::execution_engine) fn answer(tx: &Responder, result: InvocationRepl
 }
 
 pub(in crate::execution_engine) fn dispatch_job(
-    module: &Revision,
     target: RequestRoute,
     rec: DispatchRecord,
-    resources: Option<InvocationResources>,
+    resources: Option<HttpExchange>,
     responder: Responder,
     completion: Arc<InvocationCompletion>,
-) -> Box<AcceptedInvocation> {
+) -> Box<UnstartedInvocation> {
     let (stream, upload) = match resources {
-        Some(InvocationResources::Http(http)) => {
+        Some(http) => {
             completion.hold_dispatch_permit(http.dispatch_permit);
             (Some(http.response), http.upload)
         }
         None => (None, None),
     };
-    Box::new(AcceptedInvocation {
-        module: module.clone(),
-        target: target.into(),
+    let RequestRoute::Handler { route } = target;
+    Box::new(UnstartedInvocation {
+        route,
         rec,
         responder,
         stream,
@@ -195,13 +190,7 @@ impl ExecutionEngine {
         timeout: Duration,
         http: Option<HttpExchange>,
     ) -> anyhow::Result<InvocationReply> {
-        self.dispatch_with_resources(
-            module,
-            target,
-            rec,
-            timeout,
-            http.map(InvocationResources::Http),
-        )
+        self.dispatch_with_resources(module, target, rec, timeout, http)
     }
 
     #[cfg(test)]
@@ -212,7 +201,7 @@ impl ExecutionEngine {
         rec: DispatchRecord,
         http: Option<HttpExchange>,
     ) -> anyhow::Result<InvocationReply> {
-        self.dispatch_resources_async(module, target, rec, http.map(InvocationResources::Http))
+        self.dispatch_resources_async(module, target, rec, http)
             .await
     }
 
@@ -223,7 +212,7 @@ impl ExecutionEngine {
         target: RequestRoute,
         rec: DispatchRecord,
         timeout: Duration,
-        resources: Option<InvocationResources>,
+        resources: Option<HttpExchange>,
     ) -> anyhow::Result<InvocationReply> {
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         self.enqueue_dispatch(module, target, rec, resources, tx.into())?;
@@ -237,22 +226,16 @@ impl ExecutionEngine {
         module: &Revision,
         target: RequestRoute,
         rec: DispatchRecord,
-        resources: Option<InvocationResources>,
+        resources: Option<HttpExchange>,
         responder: Responder,
     ) -> anyhow::Result<()> {
         let owner = self.completion_owner(module, &rec)?;
-        let job = dispatch_job(module, target, rec, resources, responder, owner);
+        let job = dispatch_job(target, rec, resources, responder, owner);
         // The synchronous test submission observes refusal on its responder.
         if let Err(reason) = super::InvocationAdmission::new(self).enqueue(job) {
             tracing::debug!(?reason, "submission refused");
         }
         Ok(())
-    }
-
-    pub(in crate::execution_engine) fn queue_dispatch(&self, job: Box<AcceptedInvocation>) {
-        if let Err(reason) = super::InvocationAdmission::new(self).schedule(job) {
-            tracing::debug!(?reason, "unable to requeue accepted invocation");
-        }
     }
 
     #[cfg(any(test, feature = "test-util"))]
@@ -261,7 +244,7 @@ impl ExecutionEngine {
         module: &Revision,
         target: RequestRoute,
         rec: DispatchRecord,
-        resources: Option<InvocationResources>,
+        resources: Option<HttpExchange>,
     ) -> anyhow::Result<InvocationReply> {
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.enqueue_dispatch(

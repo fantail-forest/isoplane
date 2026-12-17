@@ -899,11 +899,11 @@ fn rejecting_a_requeued_dispatch_emits_one_completion() {
     };
     executor.scheduler.job_done(0);
     executor.scheduler.close();
-    executor.queue_dispatch(job);
+    executor.scheduler.return_unstarted(job);
     assert_eq!(response.recv().expect("refusal").status, 503);
     let records = events.records();
     assert_eq!(records.len(), 1, "admitted work needs a final outcome");
-    assert_eq!(records[0]["outcome"], "queue_unavailable");
+    assert_eq!(records[0]["outcome"], "cell_stopped");
     assert_eq!(records[0]["dispatch_id"], 301);
     executor.shutdown();
     assert_eq!(events.records().len(), 1);

@@ -91,13 +91,8 @@ impl ExecutionEngine {
         }
     }
 
-    pub(in crate::execution_engine) fn cancel_queued_dispatch(job: AcceptedInvocation) {
-        job.completion.select(TerminalReason::Stopped, 503);
-        job.completion.finish();
-        job.completion.answer(
-            &job.responder,
-            job.completion.failure_result(503, "cell_stopped"),
-        );
+    pub(in crate::execution_engine) fn cancel_queued_dispatch(job: UnstartedInvocation) {
+        job.finish_unstarted(isoplane_contracts::dispatch::Refusal::Unavailable);
     }
 
     pub(in crate::execution_engine) fn note_caught_panic(&self, stage: &'static str) {
@@ -389,11 +384,11 @@ pub(in crate::execution_engine) mod worker_tests {
             .expect("register reusable guest");
         let run = |id, upload| {
             let (responder, response) = std::sync::mpsc::sync_channel(1);
-            executor.run_dispatch(AcceptedInvocation {
+            executor.run_dispatch(UnstartedInvocation {
                 stream: None,
                 upload,
-                module: module.clone(),
-                target: RequestRoute::Handler { route: "/".into() }.into(),
+
+                route: "/".into(),
                 rec: http(id),
                 responder: responder.into(),
                 completion: executor
@@ -801,14 +796,11 @@ pub(in crate::execution_engine) mod worker_tests {
 
         let job = |id: u64| {
             let (responder, answer) = std::sync::mpsc::sync_channel(1);
-            let job = AcceptedInvocation {
+            let job = UnstartedInvocation {
                 stream: None,
                 upload: None,
-                module: module.clone(),
-                target: RequestRoute::Handler {
-                    route: "/go".into(),
-                }
-                .into(),
+
+                route: "/go".into(),
                 rec: http(id),
                 responder: responder.into(),
                 completion: executor

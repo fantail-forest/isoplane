@@ -11,12 +11,12 @@ struct EndedDispatch {
 }
 
 impl ExecutionEngine {
-    pub(in crate::execution_engine) fn run_dispatch(self: &Arc<Self>, job: AcceptedInvocation) {
+    pub(in crate::execution_engine) fn run_dispatch(self: &Arc<Self>, job: UnstartedInvocation) {
         let owner = job.completion.clone();
         owner.in_scope(|| self.run_owned_dispatch(job));
     }
 
-    fn run_owned_dispatch(self: &Arc<Self>, job: AcceptedInvocation) {
+    fn run_owned_dispatch(self: &Arc<Self>, job: UnstartedInvocation) {
         IN_FLIGHT.replace(Some(Arc::downgrade(&job.completion)));
         let did = job.rec.dispatch_id;
         let entry = job.completion.entry.clone();
@@ -33,9 +33,8 @@ impl ExecutionEngine {
                 return;
             }
         };
-        let acquired = tracing::info_span!("acquire").in_scope(|| match &job.target {
-            ReplyChannel::Handler { .. } => self.instances.acquire_handler(self, &entry, idle),
-        });
+        let acquired = tracing::info_span!("acquire")
+            .in_scope(|| self.instances.acquire_handler(self, &entry, idle));
         let (slot, src) = match acquired {
             Ok(v) => v,
             Err(e) => {
@@ -85,7 +84,7 @@ impl ExecutionEngine {
         self: &Arc<Self>,
         slot: &Arc<ResidentInstance>,
         entry: &Arc<Registration>,
-        job: AcceptedInvocation,
+        job: UnstartedInvocation,
     ) {
         match slot.try_lock_execution() {
             Some(_execution) => self.begin_dispatch(slot, entry, job, AcquireSource::Shared),
@@ -106,7 +105,7 @@ impl ExecutionEngine {
         self: &Arc<Self>,
         slot: &Arc<ResidentInstance>,
         entry: &Arc<Registration>,
-        job: AcceptedInvocation,
+        job: UnstartedInvocation,
         src: AcquireSource,
     ) {
         let did = job.rec.dispatch_id;
@@ -135,7 +134,7 @@ impl ExecutionEngine {
             if let Some(cause) = refusal {
                 job.finish_unstarted(cause);
             } else {
-                self.queue_dispatch(Box::new(job));
+                self.scheduler.return_unstarted(Box::new(job));
             }
             return;
         }
@@ -175,8 +174,7 @@ impl ExecutionEngine {
         // join before then would find the instance idle and drop it. A local
         // debugger instance runs initialization inside its one dispatch, and
         // accepts no other.
-        if matches!(job.target, ReplyChannel::Handler { .. }) && entry.debug_occupancy_ms.is_none()
-        {
+        if entry.debug_occupancy_ms.is_none() {
             self.instances.share(entry, slot);
         }
 
@@ -1156,13 +1154,12 @@ mod tests {
         module: &Revision,
         did: u64,
         stream: Option<Arc<isoplane_sandbox::wasm_sandbox::streams::ReplyStream>>,
-    ) -> (AcceptedInvocation, Answer, Arc<InvocationCompletion>) {
+    ) -> (UnstartedInvocation, Answer, Arc<InvocationCompletion>) {
         let rec = http(did);
         let owner = executor.completion_owner(module, &rec).expect("owner");
         let (sender, response) = std::sync::mpsc::sync_channel(1);
-        let job = AcceptedInvocation {
-            module: module.clone(),
-            target: RequestRoute::Handler { route: "/".into() }.into(),
+        let job = UnstartedInvocation {
+            route: "/".into(),
             rec,
             responder: sender.into(),
             stream,
@@ -1723,9 +1720,8 @@ mod tests {
                 let completion = executor.completion_owner(&module, &rec).expect("owner");
                 let (sender, response) = std::sync::mpsc::sync_channel(1);
                 (
-                    AcceptedInvocation {
-                        module: module.clone(),
-                        target: RequestRoute::Handler { route: "/".into() }.into(),
+                    UnstartedInvocation {
+                        route: "/".into(),
                         rec,
                         responder: sender.into(),
                         stream: None,
@@ -1828,9 +1824,8 @@ mod tests {
                 .completion_owner(&module, &rec)
                 .expect("completion");
             let (sender, _) = std::sync::mpsc::sync_channel(1);
-            AcceptedInvocation {
-                module: module.clone(),
-                target: RequestRoute::Handler { route: "/".into() }.into(),
+            UnstartedInvocation {
+                route: "/".into(),
                 rec,
                 responder: sender.into(),
                 stream: None,
@@ -2014,9 +2009,8 @@ mod tests {
             .completion_owner(&module, &rec)
             .expect("dispatch owner");
         let (sender, response) = std::sync::mpsc::sync_channel(1);
-        executor.run_dispatch(AcceptedInvocation {
-            module,
-            target: RequestRoute::Handler { route: "/".into() }.into(),
+        executor.run_dispatch(UnstartedInvocation {
+            route: "/".into(),
             rec,
             responder: sender.into(),
             stream: None,

@@ -7,25 +7,26 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use isoplane_contracts::guest::invocation::DispatchRecord;
+use super::state::{ScheduleResult, UnstartedInvocation};
+use isoplane_contracts::dispatch::Refusal;
 use parking_lot::{Condvar, Mutex};
 
 #[cfg(test)]
 use super::InvocationReply;
-use super::RequestRoute;
 use crate::execution_engine::instances::resident::ResidentInstance;
+#[cfg(test)]
 use isoplane_contracts::identity::Revision;
 
 type Submission = Result<
-    Option<Box<AcceptedInvocation>>,
+    Option<Box<UnstartedInvocation>>,
     (
         isoplane_contracts::dispatch::Refusal,
-        Box<AcceptedInvocation>,
+        Box<UnstartedInvocation>,
     ),
 >;
 
 pub(super) enum Visit {
-    Dispatch(Box<AcceptedInvocation>),
+    Dispatch(Box<UnstartedInvocation>),
     /// A host future completed for this instance; deliver it.
     Wake(crate::execution_engine::instances::resident::WakeReservation),
 }
@@ -35,47 +36,11 @@ pub(super) struct WakeItem {
     pub(super) slot: Arc<ResidentInstance>,
 }
 
-pub(crate) struct HttpExchange {
-    pub(crate) dispatch_permit: Box<dyn Send + Sync>,
-    pub(crate) response: Arc<isoplane_sandbox::wasm_sandbox::streams::ReplyStream>,
-    pub(crate) upload: Option<Arc<isoplane_sandbox::wasm_sandbox::streams::UploadReader>>,
-}
-
-/// Where a dispatch goes.
-pub(super) enum ReplyChannel {
-    /// Any instance of the module.
-    Handler { route: String },
-}
-
-impl ReplyChannel {
-    pub(super) fn route(&self) -> String {
-        match self {
-            ReplyChannel::Handler { route } => route.clone(),
-        }
-    }
-}
-
-impl From<RequestRoute> for ReplyChannel {
-    fn from(target: RequestRoute) -> Self {
-        match target {
-            RequestRoute::Handler { route } => ReplyChannel::Handler { route },
-        }
-    }
-}
-
-pub(super) struct AcceptedInvocation {
-    pub(super) module: Revision,
-    pub(super) target: ReplyChannel,
-    pub(super) rec: DispatchRecord,
-    pub(super) responder: crate::execution_engine::admission::request::Responder,
-    pub(super) stream: Option<Arc<isoplane_sandbox::wasm_sandbox::streams::ReplyStream>>,
-    pub(super) upload: Option<Arc<isoplane_sandbox::wasm_sandbox::streams::UploadReader>>,
-    pub(super) completion: Arc<super::InvocationCompletion>,
-}
-
 /// Runnable applications share a bounded dispatch backlog. Wake reservations
 /// remain coalesced per instance and never consume dispatch capacity.
 pub(super) struct SliceScheduler {
+    #[cfg(any(test, feature = "test-util"))]
+    metrics: Arc<super::ExecutionMetrics>,
     pub(super) workers: Mutex<Vec<std::thread::JoinHandle<()>>>,
     state: Mutex<RunnableSet>,
     available: Condvar,
@@ -88,7 +53,7 @@ pub(super) struct SliceScheduler {
 #[derive(Default)]
 struct Application {
     wakes: VecDeque<QueuedWake>,
-    dispatches: VecDeque<QueuedDispatch>,
+    dispatches: VecDeque<ScheduledInvocation>,
     running: usize,
     last_was_wake: bool,
     ticket: u64,
@@ -148,7 +113,7 @@ impl RunnableSet {
         queue
     }
 
-    fn lend_queue_slot(&mut self, newcomer: &str) -> Option<Box<AcceptedInvocation>> {
+    fn lend_queue_slot(&mut self, newcomer: &str) -> Option<Box<UnstartedInvocation>> {
         let (held, running) = self
             .apps
             .get(newcomer)
@@ -218,8 +183,8 @@ pub fn with_requested_handoff<R>(probe: impl Fn() -> bool + 'static, run: impl F
     run()
 }
 
-struct QueuedDispatch {
-    job: Box<AcceptedInvocation>,
+struct ScheduledInvocation {
+    job: Box<UnstartedInvocation>,
     _waiting: tracing::Span,
 }
 
@@ -234,7 +199,7 @@ pub(super) struct ReturnedStarts<'a> {
 }
 
 impl ReturnedStarts<'_> {
-    pub(super) fn publish(mut self, jobs: VecDeque<(std::time::Instant, AcceptedInvocation)>) {
+    pub(super) fn publish(mut self, jobs: VecDeque<(std::time::Instant, UnstartedInvocation)>) {
         let mut state = self.queue.state.lock();
         if state.closed {
             drop(state);
@@ -247,7 +212,7 @@ impl ReturnedStarts<'_> {
             let waiting = job
                 .completion
                 .in_scope(|| tracing::info_span!("dispatch_queue"));
-            let dispatches = &mut state.queue_for(&job.module.app).dispatches;
+            let dispatches = &mut state.queue_for(&job.revision().app).dispatches;
             let index = dispatches
                 .iter()
                 .position(|other| {
@@ -256,7 +221,7 @@ impl ReturnedStarts<'_> {
                 .unwrap_or(dispatches.len());
             dispatches.insert(
                 index,
-                QueuedDispatch {
+                ScheduledInvocation {
                     job: Box::new(job),
                     _waiting: waiting,
                 },
@@ -280,10 +245,25 @@ impl Drop for ReturnedStarts<'_> {
 }
 
 impl SliceScheduler {
-    pub(super) fn new(depth_per_worker: usize, workers: usize) -> Self {
+    #[cfg(test)]
+    fn new(depth_per_worker: usize, workers: usize) -> Self {
+        Self::for_host(
+            depth_per_worker,
+            workers,
+            Arc::new(super::ExecutionMetrics::new()),
+        )
+    }
+
+    pub(super) fn for_host(
+        depth_per_worker: usize,
+        workers: usize,
+        #[cfg(any(test, feature = "test-util"))] metrics: Arc<super::ExecutionMetrics>,
+    ) -> Self {
         let workers = workers.max(1);
         Self {
             workers: Mutex::new(Vec::new()),
+            #[cfg(any(test, feature = "test-util"))]
+            metrics,
             capacity: depth_per_worker.max(1).saturating_mul(workers),
             available: Condvar::new(),
             handoffs: (0..workers).map(|_| Arc::default()).collect(),
@@ -375,9 +355,49 @@ impl SliceScheduler {
         }
     }
 
+    /// The submission is consumed on either decision. A successful slot
+    /// loan makes only the displaced invocation eligible for settlement.
+    pub(super) fn enqueue(&self, job: Box<UnstartedInvocation>) -> Result<(), Refusal> {
+        match self.push_dispatch(job) {
+            Ok(victim) => {
+                if let Some(job) = victim {
+                    self.shed(*job);
+                }
+                Ok(())
+            }
+            Err((reason, job)) => {
+                job.completion
+                    .reject(super::completion::AdmissionRejection::QueueUnavailable);
+                #[cfg(any(test, feature = "test-util"))]
+                self.metrics.shed.fetch_add(1, Ordering::Relaxed);
+                job.completion.answer(
+                    &job.responder,
+                    super::InvocationReply::shed(job.rec.dispatch_id),
+                );
+                Err(reason)
+            }
+        }
+    }
+
+    /// A reserved start has already passed admission. It has no second
+    /// breaker check, charge or refusal channel.
+    pub(super) fn return_unstarted(&self, job: Box<UnstartedInvocation>) {
+        match self.push_dispatch(job) {
+            Ok(None) => (),
+            Ok(Some(job)) | Err((Refusal::Overloaded, job)) => self.shed(*job),
+            Err((cause, job)) => job.finish_unstarted(cause),
+        }
+    }
+
+    fn shed(&self, job: UnstartedInvocation) {
+        #[cfg(any(test, feature = "test-util"))]
+        self.metrics.shed.fetch_add(1, Ordering::Relaxed);
+        job.finish_unstarted(Refusal::Overloaded);
+    }
+
     /// A refusal returns the submitted job. A successful enqueue may
     /// displace a different owner for settlement outside the lock.
-    pub(super) fn push_dispatch(&self, j: Box<AcceptedInvocation>) -> Submission {
+    pub(super) fn push_dispatch(&self, j: Box<UnstartedInvocation>) -> Submission {
         use isoplane_contracts::dispatch::Refusal;
         let mut state = self.state.lock();
         if let Some(cause) = j.completion.pre_entry_refusal() {
@@ -387,7 +407,7 @@ impl SliceScheduler {
             return Err((Refusal::Unavailable, j));
         }
         let displaced = if state.queued + state.returning >= self.capacity {
-            let Some(displaced) = state.lend_queue_slot(&j.module.app) else {
+            let Some(displaced) = state.lend_queue_slot(&j.revision().app) else {
                 return Err((Refusal::Overloaded, j));
             };
             Some(displaced)
@@ -397,11 +417,10 @@ impl SliceScheduler {
         let waiting = j
             .completion
             .in_scope(|| tracing::info_span!("dispatch_queue"));
-        j.completion.admitted();
         state
-            .queue_for(&j.module.app)
+            .queue_for(&j.revision().app)
             .dispatches
-            .push_back(QueuedDispatch {
+            .push_back(ScheduledInvocation {
                 job: j,
                 _waiting: waiting,
             });
@@ -426,7 +445,10 @@ impl SliceScheduler {
     }
 
     /// A wake is never shed, so it is placed regardless of the lane's depth.
-    pub(super) fn push_wake(self: &Arc<Self>, item: WakeItem) {
+    pub(super) fn push_wake(self: &Arc<Self>, item: WakeItem) -> ScheduleResult {
+        if self.state.lock().closed {
+            return ScheduleResult::Stopped;
+        }
         let ctx = &item.slot.ctx;
         if ctx.background.requested.load(Ordering::Acquire)
             || ctx
@@ -437,11 +459,12 @@ impl SliceScheduler {
             ctx.background.queued();
         }
         let Some(reservation) = item.slot.reserve_wake() else {
-            return;
+            return ScheduleResult::Coalesced;
         };
         let queue = self.clone();
         item.slot
             .enqueue_when_idle(move || queue.push_reserved(reservation));
+        ScheduleResult::Queued
     }
 
     pub(super) fn push_reserved(
@@ -520,7 +543,7 @@ impl SliceScheduler {
         self.available.notify_all();
     }
 
-    pub(super) fn drain_stopped(&self) -> Vec<AcceptedInvocation> {
+    pub(super) fn drain_stopped(&self) -> Vec<UnstartedInvocation> {
         let mut state = self.state.lock();
         state.ready.clear();
         state.queued = 0;
@@ -563,15 +586,16 @@ mod queue_tests {
     use std::time::{Duration, Instant};
 
     /// The queue never looks inside a job, so the payload is minimal.
-    fn job() -> Box<AcceptedInvocation> {
+    fn job() -> Box<UnstartedInvocation> {
         let (tx, _rx) = std::sync::mpsc::sync_channel(1);
-        job_on(tx, 1)
+        job_on(tx, 1, "test")
     }
 
     fn job_on(
         responder: std::sync::mpsc::SyncSender<InvocationReply>,
         dispatch_id: u64,
-    ) -> Box<AcceptedInvocation> {
+        app: &str,
+    ) -> Box<UnstartedInvocation> {
         let rec = isoplane_contracts::guest::invocation::DispatchRecord {
             dispatch_id,
             kind: isoplane_contracts::guest::invocation::DispatchKind::Http(
@@ -588,7 +612,8 @@ mod queue_tests {
             pending_futures_limit: 64,
             now_ms: 0,
         };
-        let activator = Arc::new(crate::fakes::FakeActivator::new(
+        let activator = Arc::new(crate::fakes::FakeActivator::named(
+            Revision::new(app, "v1"),
             crate::fakes::FakeBehaviour::done(),
         ));
         let entry = Arc::new(super::super::Registration {
@@ -603,7 +628,7 @@ mod queue_tests {
                 guest_memory_bytes: None,
                 resource_limits: Default::default(),
                 validation_limits: Default::default(),
-                name: "queue-test".into(),
+                name: app.into(),
                 bindings: Default::default(),
             },
             pool: IdleInstances::new(activator.clone(), 1),
@@ -619,11 +644,11 @@ mod queue_tests {
             Arc::new(crate::execution_engine::mono_ns),
         )
         .expect("queue fixture correlation token");
-        Box::new(AcceptedInvocation {
+        Box::new(UnstartedInvocation {
             stream: None,
             upload: None,
-            module: Revision::new("test", "v1"),
-            target: RequestRoute::Handler { route: "/".into() }.into(),
+
+            route: "/".into(),
             rec,
             responder: responder.into(),
             completion,
@@ -721,17 +746,16 @@ mod queue_tests {
         assert!(q.push_dispatch(job()).is_ok());
         let _running = q.pop(0).unwrap();
         assert!(q.push_dispatch(job()).is_ok());
-        let mut newcomer = job();
-        newcomer.module.app = "new".into();
+        let newcomer = job_on(std::sync::mpsc::sync_channel(1).0, 1, "new");
         let Ok(Some(displaced)) = q.push_dispatch(newcomer) else {
             panic!("the newcomer must be admitted and the donor identified")
         };
-        assert_ne!(displaced.module.app, "new");
+        assert_ne!(displaced.revision().app, "new");
         q.job_done(0);
         let Some(Visit::Dispatch(next)) = q.pop(0) else {
             panic!("missing request");
         };
-        assert_eq!(next.module.app, "new");
+        assert_eq!(next.revision().app, "new");
     }
 
     #[test]
@@ -743,8 +767,7 @@ mod queue_tests {
         }
         assert!(q.push_dispatch(job()).is_ok());
         assert!(q.state.lock().handoff.is_none());
-        let mut newcomer = job();
-        newcomer.module.app = "peer".into();
+        let newcomer = job_on(std::sync::mpsc::sync_channel(1).0, 1, "peer");
         assert!(q.push_dispatch(newcomer).is_ok());
         let worker = q.state.lock().handoff.expect("a contended worker");
         assert_ne!(q.handoffs[worker].load(Ordering::Relaxed), 0);
@@ -753,8 +776,31 @@ mod queue_tests {
         let Some(Visit::Dispatch(next)) = q.pop(worker) else {
             panic!("missing peer")
         };
-        assert_eq!(next.module.app, "peer");
+        assert_eq!(next.revision().app, "peer");
         assert!(q.state.lock().handoff.is_none());
+    }
+
+    #[test]
+    fn a_signal_preserves_the_ready_record_and_distinguishes_closed_and_stale() {
+        use super::super::ScheduleNotification;
+        let queue = Arc::new(SliceScheduler::new(1, 1));
+        let slot = a_slot();
+        let index = Arc::new(Mutex::new(HashMap::from([(
+            slot.id,
+            Arc::downgrade(&slot),
+        )])));
+        let signal = ScheduleNotification {
+            queue: queue.clone(),
+            index: index.clone(),
+            metrics: Arc::new(super::super::ExecutionMetrics::new()),
+        };
+        assert_eq!(signal.wake(slot.id), ScheduleResult::Queued);
+        assert_eq!(signal.wake(slot.id), ScheduleResult::Coalesced);
+        assert_eq!(queue.depth(), 1);
+        index.lock().remove(&slot.id);
+        assert_eq!(signal.wake(slot.id), ScheduleResult::Stale);
+        queue.close();
+        assert_eq!(signal.wake(slot.id), ScheduleResult::Stopped);
     }
 
     #[test]

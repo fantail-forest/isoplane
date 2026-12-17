@@ -10,7 +10,7 @@ pub(super) struct InstanceManager {
     pub(super) index: Arc<Mutex<HashMap<InstanceId, Weak<ResidentInstance>>>>,
     pub(super) residents: Mutex<HashMap<InstanceId, Resident>>,
     pub(super) active: ShardedMap<InstanceId, Occupants>,
-    pub(super) starts: ShardedMap<InstanceId, VecDeque<(Instant, AcceptedInvocation)>>,
+    pub(super) starts: ShardedMap<InstanceId, VecDeque<(Instant, UnstartedInvocation)>>,
     pub(super) activation_cache: Arc<crate::execution_engine::instances::idle::ReservedMappings>,
     requests_per_instance: std::num::NonZeroU16,
     operations: Arc<PendingOperations>,

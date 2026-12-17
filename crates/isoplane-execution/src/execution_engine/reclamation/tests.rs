@@ -55,11 +55,11 @@ fn dispatch(
 ) -> Receiver<InvocationReply> {
     let (responder, response) = std::sync::mpsc::sync_channel(1);
     let rec = http(id);
-    executor.run_dispatch(AcceptedInvocation {
+    executor.run_dispatch(UnstartedInvocation {
         stream: None,
         upload: None,
-        module: module.clone(),
-        target: RequestRoute::Handler { route: "/".into() }.into(),
+
+        route: "/".into(),
         completion: executor
             .completion_owner(module, &rec)
             .expect("registered completion owner"),

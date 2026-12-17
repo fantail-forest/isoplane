@@ -9,23 +9,35 @@ pub(in crate::execution_engine) struct ScheduleNotification {
     pub(in crate::execution_engine) metrics: Arc<ExecutionMetrics>,
 }
 
+use super::super::state::ScheduleResult;
+
+impl ScheduleNotification {
+    pub(super) fn wake(&self, owner: InstanceId) -> ScheduleResult {
+        // Closure takes priority over a stale registration. Instance IDs
+        // are unique, and only the owner index can supply a reservation.
+        if self.queue.state.lock().closed {
+            return ScheduleResult::Stopped;
+        }
+        let slot = self.index.lock().get(&owner).and_then(Weak::upgrade);
+        match slot {
+            Some(slot) if slot.state().is_resident() => self.queue.push_wake(WakeItem { slot }),
+            _ => ScheduleResult::Stale,
+        }
+    }
+}
+
 impl ReadySignal for ScheduleNotification {
     fn signal(&self, owner: InstanceId) {
-        let slot = self.index.lock().get(&owner).and_then(Weak::upgrade);
-        let Some(s) = slot else {
-            // The result is already Ready in the future table; for a live
-            // instance this is a dispatch that is never answered.
-            #[cfg(any(test, feature = "test-util"))]
-            self.metrics.wakes_dropped.fetch_add(1, Ordering::Relaxed);
-            tracing::debug!(
-                instance = %owner,
-                "a completion arrived for an instance that is no longer resident; the wake \
-                 is dropped and any dispatch awaiting it will not be answered"
-            );
-            return;
-        };
-        #[cfg(any(test, feature = "test-util"))]
-        self.metrics.wakes.fetch_add(1, Ordering::Relaxed);
-        self.queue.push_wake(WakeItem { slot: s });
+        match self.wake(owner) {
+            ScheduleResult::Queued | ScheduleResult::Coalesced => {
+                #[cfg(any(test, feature = "test-util"))]
+                self.metrics.wakes.fetch_add(1, Ordering::Relaxed);
+            }
+            ScheduleResult::Stale | ScheduleResult::Stopped => {
+                #[cfg(any(test, feature = "test-util"))]
+                self.metrics.wakes_dropped.fetch_add(1, Ordering::Relaxed);
+                tracing::debug!(instance=%owner,"completion owner has left the scheduler");
+            }
+        }
     }
 }

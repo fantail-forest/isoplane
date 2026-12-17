@@ -30,7 +30,8 @@ pub enum TerminalReason {
     MemoryCapacityUnavailable,
     InstanceCapacityUnavailable,
     EntryRefused,
-    QueueUnavailable,
+    /// An accepted invocation lost its place before guest entry.
+    Shed,
     HostPanic,
     OccupancyClockUnavailable,
     Stopped,
@@ -59,7 +60,7 @@ impl TerminalReason {
             Self::MemoryCapacityUnavailable => "memory_capacity_unavailable",
             Self::InstanceCapacityUnavailable => "instance_capacity_unavailable",
             Self::EntryRefused => "entry_refused",
-            Self::QueueUnavailable => "queue_unavailable",
+            Self::Shed => "queue_unavailable",
             Self::HostPanic => "host_panic",
             Self::OccupancyClockUnavailable => "occupancy_clock_unavailable",
             Self::Stopped => "cell_stopped",

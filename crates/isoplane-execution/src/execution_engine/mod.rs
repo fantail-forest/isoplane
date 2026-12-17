@@ -67,11 +67,8 @@ use isoplane_contracts::identity::{InstanceId, Revision};
 use lifecycle::DeploymentLifecycle;
 use scheduling::notifications::ScheduleNotification;
 use scheduling::workers::IN_FLIGHT;
-use scheduling::{
-    handoff_requested, AcceptedInvocation, HttpExchange, ReplyChannel, SliceScheduler, Visit,
-    WakeItem,
-};
-use state::{InFlight, Registration, Resident};
+use scheduling::{handoff_requested, SliceScheduler, Visit, WakeItem};
+use state::{HttpExchange, InFlight, Registration, Resident, UnstartedInvocation};
 
 /// Test drivers can exercise individual turns and inspect accounting. The
 /// feature is unavailable in shipping builds.
@@ -250,9 +247,11 @@ impl ExecutionEngine {
             .build()?;
 
         let metrics = Arc::new(ExecutionMetrics::new());
-        let queue = Arc::new(SliceScheduler::new(
+        let queue = Arc::new(SliceScheduler::for_host(
             cfg.queue_depth_per_worker,
             cfg.exec_threads,
+            #[cfg(any(test, feature = "test-util"))]
+            metrics.clone(),
         ));
         let index: Arc<Mutex<HashMap<InstanceId, Weak<ResidentInstance>>>> =
             Arc::new(Mutex::new(HashMap::new()));

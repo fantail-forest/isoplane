@@ -41,3 +41,37 @@ pub(super) struct InFlight {
     pub(super) responder: Option<crate::execution_engine::admission::request::Responder>,
     pub(super) completion: Arc<InvocationCompletion>,
 }
+
+pub(crate) struct HttpExchange {
+    pub(crate) dispatch_permit: Box<dyn Send + Sync>,
+    pub(crate) response: Arc<isoplane_sandbox::wasm_sandbox::streams::ReplyStream>,
+    pub(crate) upload: Option<Arc<isoplane_sandbox::wasm_sandbox::streams::UploadReader>>,
+}
+
+/// The single owner of an accepted request that has never entered guest
+/// code. Moving it between the bounded queue and a reserved start carries
+/// the same upload, completion, permit and absolute deadline.
+pub(super) struct UnstartedInvocation {
+    pub(super) route: String,
+    pub(super) rec: DispatchRecord,
+    pub(super) responder: super::admission::request::Responder,
+    pub(super) stream: Option<Arc<isoplane_sandbox::wasm_sandbox::streams::ReplyStream>>,
+    pub(super) upload: Option<Arc<isoplane_sandbox::wasm_sandbox::streams::UploadReader>>,
+    pub(super) completion: Arc<InvocationCompletion>,
+}
+
+impl UnstartedInvocation {
+    pub(super) fn revision(&self) -> &Revision {
+        self.completion.entry.activator.module()
+    }
+}
+
+/// The producer has retained the result separately. Coalescing never
+/// discards it or allocates a second place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ScheduleResult {
+    Queued,
+    Coalesced,
+    Stale,
+    Stopped,
+}
