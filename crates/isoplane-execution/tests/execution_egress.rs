@@ -84,7 +84,7 @@ fn a_guest_cannot_fetch_a_private_address() {
         "the host dialled a link-local address"
     );
     drop(rx);
-    r.cell.shutdown();
+    r.cell.shutdown_blocking();
 }
 
 #[test]
@@ -159,5 +159,5 @@ fn an_endpoint_exception_lets_only_its_own_application_reach_a_private_peer() {
         other.wakes()[0].result
     );
     drop(pending);
-    r.cell.shutdown();
+    r.cell.shutdown_blocking();
 }

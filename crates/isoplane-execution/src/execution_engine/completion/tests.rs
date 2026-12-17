@@ -59,7 +59,7 @@ fn terminal_dispatches_release_the_breaker_probe_before_their_last_reference() {
     owner.protect(executor.breaker.check(&key, 6_000).expect("probe"));
     owner.reject(AdmissionRejection::QueueUnavailable);
     assert!(executor.breaker.check(&key, 6_000).is_ok());
-    executor.shutdown();
+    executor.shutdown_blocking();
 }
 
 /// Stands in for a host assertion firing during a slice.
@@ -320,7 +320,7 @@ fn completion_events_keep_queue_and_park_wall_separate_from_hot_occupancy() {
         "canonical reporting must not double-count slices"
     );
     drop(release_reactor);
-    executor.shutdown();
+    executor.shutdown_blocking();
 }
 
 #[test]
@@ -391,7 +391,7 @@ fn a_parked_dispatch_completes_once_as_a_guest_trap_only_when_it_trapped() {
             [trapped],
             "one completion with the dispatch's final trap classification: {result:?}"
         );
-        executor.shutdown();
+        executor.shutdown_blocking();
     }
 }
 
@@ -412,7 +412,7 @@ fn unavailable_admission_clock_is_reported_as_missing_total_wall() {
             Duration::from_secs(10),
         )
         .expect("completed");
-    executor.shutdown();
+    executor.shutdown_blocking();
     let records = events.completed(1);
     assert_eq!(
         records.len(),
@@ -445,7 +445,7 @@ fn registration_refuses_missing_tenant_identity_before_guest_execution() {
         executor.resident_ids().is_empty(),
         "missing identity must fail before activation"
     );
-    executor.shutdown();
+    executor.shutdown_blocking();
 }
 
 fn recorded_fault(
@@ -489,7 +489,7 @@ fn recorded_fault(
         executor.futures().live_guest_future_ids().is_empty(),
         "terminal fault cleanup must release owned futures before shutdown"
     );
-    executor.shutdown();
+    executor.shutdown_blocking();
     (result, events.completed(1))
 }
 
@@ -651,7 +651,7 @@ fn real_completion_outcome(
             Duration::from_secs(10),
         )
         .expect("real engine dispatch must end");
-    executor.shutdown();
+    executor.shutdown_blocking();
     let records = events.completed(1);
     assert_eq!(
         records.len(),
@@ -798,7 +798,7 @@ async fn ended_real_guest_response(transport_failure: bool) {
     );
     // The client is answered at once; the dispatch ends when its guest stops.
     let records = events.completed(1);
-    executor.shutdown();
+    executor.shutdown_blocking();
     assert_eq!(
         records.len(),
         1,
@@ -855,7 +855,7 @@ fn shutdown_completes_accepted_queued_work_without_inventing_an_instance() {
         events.records().is_empty(),
         "admission refusal must not fabricate a completed dispatch"
     );
-    executor.shutdown();
+    executor.shutdown_blocking();
     assert_eq!(
         response
             .recv_timeout(Duration::from_secs(10))
@@ -911,7 +911,7 @@ fn rejecting_a_requeued_dispatch_emits_one_completion() {
     assert_eq!(records.len(), 1, "admitted work needs a final outcome");
     assert_eq!(records[0]["outcome"], "cell_stopped");
     assert_eq!(records[0]["dispatch_id"], 301);
-    executor.shutdown();
+    executor.shutdown_blocking();
     assert_eq!(events.records().len(), 1);
 }
 
@@ -945,7 +945,7 @@ fn shutdown_ends_parked_owners_and_late_futures_cannot_complete_them_again() {
         events.records().is_empty(),
         "parking retains the completion owner"
     );
-    executor.shutdown();
+    executor.shutdown_blocking();
     assert_eq!(
         response
             .recv_timeout(Duration::from_secs(10))
@@ -995,7 +995,7 @@ fn a_worker_that_loses_its_cell_still_finalizes_accepted_queued_owners() {
         503,
         "weak ExecutionEngine loss must not abandon an accepted caller"
     );
-    executor.shutdown();
+    executor.shutdown_blocking();
     assert_eq!(
         events.completed(1).len(),
         1,
@@ -1124,7 +1124,7 @@ fn a_discarded_wake_ends_its_owned_dispatch() {
         records[0]["outcome"], "entry_refused",
         "entry refusal must name the terminal boundary"
     );
-    executor.shutdown();
+    executor.shutdown_blocking();
 }
 
 #[tokio::test]
@@ -1249,7 +1249,7 @@ fn completion_waits_for_the_active_poll_but_not_transferred_operations_or_childr
     );
     owner.finish();
     assert_eq!(events.records().len(), 1);
-    executor.shutdown();
+    executor.shutdown_blocking();
 }
 
 #[test]
@@ -1282,7 +1282,7 @@ fn completion_retains_the_probe_through_the_final_reactor_poll() {
         executor.breaker.check(&key, 6002).is_ok(),
         "neutral outcome permits another probe"
     );
-    executor.shutdown();
+    executor.shutdown_blocking();
 }
 
 #[test]
@@ -1320,7 +1320,7 @@ fn a_grace_kill_reply_cannot_race_a_retry_ahead_of_the_cooldown() {
         executor.breaker.check(&key, now_ms()).err(),
         Some(super::super::route_breaker::BreakerRejection::Open)
     );
-    executor.shutdown();
+    executor.shutdown_blocking();
 }
 
 #[test]
@@ -1337,7 +1337,7 @@ fn a_late_signal_cannot_reclassify_an_owner_waiting_for_the_last_poll() {
     owner.finished();
     assert_eq!(owner.outcome(), Some(("request_failed", 500)));
     assert_eq!(owner.usage().occupancy_ns, 70);
-    engine.shutdown();
+    engine.shutdown_blocking();
 }
 
 #[test]
@@ -1349,5 +1349,5 @@ fn a_provisional_bodyless_reply_cannot_hide_a_later_guest_failure() {
     owner.select_result(&owner.failure_result(500, "guest_trap"));
     owner.finish();
     assert_eq!(owner.outcome(), Some(("guest_trap", 500)));
-    engine.shutdown();
+    engine.shutdown_blocking();
 }

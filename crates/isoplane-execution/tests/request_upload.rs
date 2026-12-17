@@ -84,7 +84,7 @@ fn request_body_reads_reject_zero_and_negative_sizes_through_the_real_import() {
             )
             .expect("invalid read must settle");
         assert_eq!(result.completion, Completion::Done, "read size {max_bytes} must return the canonical Denied result instead of EOF or a huge read");
-        cell.shutdown();
+        cell.shutdown_blocking();
     }
 }
 
@@ -223,7 +223,7 @@ async fn an_early_response_releases_the_unread_upload_at_dispatch_settlement() {
         0,
         "settling the early response leaves no request futures behind"
     );
-    cell.shutdown();
+    cell.shutdown_blocking();
 }
 
 struct UploadChunks(std::collections::VecDeque<Vec<u8>>);
@@ -294,6 +294,6 @@ async fn a_metadata_only_guest_distinguishes_unknown_length_empty_uploads_from_b
                 .is_none(),
             "the metadata probe response remains bodyless"
         );
-        cell.shutdown();
+        cell.shutdown_blocking();
     }
 }

@@ -125,7 +125,7 @@ fn a_budget_killed_spinner_does_not_block_another_tenants_wake() {
         "budget kills are not guest traps, and the victim never trapped"
     );
     assert_eq!(m.budget_kills, 2, "both spinners were killed at budget");
-    r.cell.shutdown();
+    r.cell.shutdown_blocking();
 }
 
 /// One park-then-wake round trip for the victim tenant.
@@ -245,7 +245,7 @@ fn the_breaker_fails_a_repeat_offender_fast_without_entering_the_guest() {
         1,
         "the rejection is counted"
     );
-    r.cell.shutdown();
+    r.cell.shutdown_blocking();
 }
 
 #[test]
@@ -354,7 +354,7 @@ fn many_dispatches_share_one_channel_and_stay_matchable() {
         "the ids that came back are not the ids that went in"
     );
 
-    r.cell.shutdown();
+    r.cell.shutdown_blocking();
 }
 
 #[test]
@@ -453,7 +453,7 @@ fn a_shed_submission_says_so_rather_than_going_quiet() {
         [(HELD, 200), (QUEUED, 200)],
         "the held and the queued dispatch must each run"
     );
-    r.cell.shutdown();
+    r.cell.shutdown_blocking();
 }
 
 #[test]
@@ -519,5 +519,5 @@ fn async_dispatch_completes_while_the_blocking_pool_is_occupied() {
         result.slices, 2,
         "the regression must exercise a park and wake"
     );
-    r.cell.shutdown();
+    r.cell.shutdown_blocking();
 }

@@ -81,7 +81,7 @@ fn sequential_dispatches_are_counted_and_pay_for_one_activation() {
         (5, 1),
         "the cell counts every dispatch and the one activation"
     );
-    r.cell.shutdown();
+    r.cell.shutdown_blocking();
 }
 
 #[test]
@@ -120,5 +120,5 @@ fn each_application_is_charged_for_its_own_dispatches() {
         (2 * 7, 3 * 13),
         "each application's meter holds the occupancy of its own slices"
     );
-    r.cell.shutdown();
+    r.cell.shutdown_blocking();
 }

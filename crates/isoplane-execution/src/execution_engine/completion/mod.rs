@@ -196,7 +196,10 @@ impl InvocationCompletion {
 
     /// Only an invocation refused before commit reaches this path.
     pub(super) fn reject(&self, reason: AdmissionRejection) {
-        self.state.lock().route.take();
+        let mut state = self.state.lock();
+        state.route.take();
+        state.ownership.take();
+        drop(state);
         let reason = match reason {
             AdmissionRejection::QueueUnavailable => "queue_unavailable",
             AdmissionRejection::Breaker(

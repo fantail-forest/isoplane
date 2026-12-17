@@ -206,7 +206,7 @@ mod tests {
                 .any(|line| line == "isoplane_occupancy_ms_total{node=\"node\"} 5.25"),
             "retirement and replacement must retain lifetime usage and late reactor polls: {text}"
         );
-        cell.shutdown();
+        cell.shutdown_blocking();
     }
 
     #[test]
@@ -247,7 +247,7 @@ mod tests {
         // The cell answers a dispatch before it returns the instance to its
         // pool, which is where the park is refused. Stopping the cell joins
         // the thread doing that.
-        cell.shutdown();
+        cell.shutdown_blocking();
         let text = scrape(cells.clone());
         assert!(
             text.lines().any(|line| line == format!("{refused} 1")),
@@ -287,6 +287,6 @@ mod tests {
                 "recovery preserves the cumulative refusal count: {text}"
             );
         }
-        cell.shutdown();
+        cell.shutdown_blocking();
     }
 }

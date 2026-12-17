@@ -498,7 +498,7 @@ async fn an_aspnet_request_that_calls_out_through_a_factory_client_leaves_its_in
         (2, 1),
         "warm-up closes its connections; all later calls reuse one pooled connection"
     );
-    cell.shutdown();
+    cell.shutdown_blocking();
 }
 
 /// One browser's visits to the `session` package, prepared with `settings`,
@@ -1123,7 +1123,7 @@ async fn a_request_that_unblocks_another_on_its_instance_leaves_it_to_resume_in_
         vec![resumed.dispatch_id],
         "step 4: the waiting request's continuation must run in its own dispatch's slice, not the one that opened the gate"
     );
-    cell.shutdown();
+    cell.shutdown_blocking();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1159,7 +1159,7 @@ async fn streaming_responses_use_the_captured_or_scheduled_request_owner() {
             "{path}"
         );
     }
-    cell.shutdown();
+    cell.shutdown_blocking();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1208,7 +1208,7 @@ async fn idle_timers_run_by_default_without_counting_http_requests_and_stop_afte
         after.instance, first.instance,
         "step 5: a request after the stop must start a new instance"
     );
-    cell.shutdown();
+    cell.shutdown_blocking();
 }
 
 async fn native_use(path: &str) -> String {

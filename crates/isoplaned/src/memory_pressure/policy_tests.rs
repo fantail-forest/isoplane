@@ -201,7 +201,7 @@ fn exhausted_memory_refuses_cold_activation_until_recovery_even_if_a_sample_fail
     monitor.reclaim_memory(&stop).unwrap();
     assert!(!cells.capacity.paused());
     assert_eq!(dispatch(engine, &module).status, 200);
-    engine.shutdown();
+    engine.shutdown_blocking();
 }
 
 #[test]
@@ -232,5 +232,5 @@ fn healthy_or_failed_samples_retain_ownership_and_recovery_stops_after_one_relea
     assert_eq!(engine.resident_ids().len(), 1);
     stop.cancel();
     monitor.reclaim_memory(&stop).unwrap();
-    engine.shutdown();
+    engine.shutdown_blocking();
 }

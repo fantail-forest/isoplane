@@ -103,7 +103,7 @@ async fn interpreted_activation_awaits_its_timer_before_dispatch_and_does_not_re
         .await
         .expect("the activated guest must return to the reuse pool");
     }
-    cell.shutdown();
+    cell.shutdown_blocking();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -154,5 +154,5 @@ async fn failed_activation_discards_the_instance_before_another_request() {
         assert_ne!(previous, Some(result.instance));
         previous = Some(result.instance);
     }
-    cell.shutdown();
+    cell.shutdown_blocking();
 }

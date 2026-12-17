@@ -122,40 +122,48 @@ impl ExecutionEngine {
         let entry = Arc::downgrade(entry);
         let generation = Arc::new(());
         let check = generation.clone();
-        let task = self.rt.reactor.spawn(async move {
-            if let IdleStep::Wake { at, .. } = step {
-                tokio::time::sleep_until(at).await;
-                let (Some(executor), Some(slot)) = (executor.upgrade(), watched.upgrade()) else {
+        let task = self.cleanup.spawn_on(
+            async move {
+                if let IdleStep::Wake { at, .. } = step {
+                    tokio::time::sleep_until(at).await;
+                    let (Some(executor), Some(slot)) = (executor.upgrade(), watched.upgrade())
+                    else {
+                        return;
+                    };
+                    let due = {
+                        let current = slot.idle.0.lock();
+                        if !current
+                            .as_ref()
+                            .and_then(|w| w.watch.as_ref())
+                            .is_some_and(|watch| Arc::ptr_eq(&watch.generation, &check))
+                        {
+                            return;
+                        }
+                        let due = slot.ctx.background.now() < stop_at;
+                        if due {
+                            slot.ctx.background.requested.store(true, Ordering::Release);
+                        }
+                        due
+                    };
+                    if due {
+                        executor.schedule_remaining(&slot);
+                    }
+                }
+                tokio::time::sleep_until(stop_at).await;
+                let (Some(executor), Some(slot), Some(entry)) =
+                    (executor.upgrade(), watched.upgrade(), entry.upgrade())
+                else {
                     return;
                 };
-                let due = {
-                    let current = slot.idle.0.lock();
-                    if !current
-                        .as_ref()
-                        .and_then(|w| w.watch.as_ref())
-                        .is_some_and(|watch| Arc::ptr_eq(&watch.generation, &check))
-                    {
-                        return;
-                    }
-                    let due = slot.ctx.background.now() < stop_at;
-                    if due {
-                        slot.ctx.background.requested.store(true, Ordering::Release);
-                    }
-                    due
-                };
-                if due {
-                    executor.schedule_remaining(&slot);
-                }
-            }
-            tokio::time::sleep_until(stop_at).await;
-            let (Some(executor), Some(slot), Some(entry)) =
-                (executor.upgrade(), watched.upgrade(), entry.upgrade())
-            else {
-                return;
-            };
-            let reactor = executor.rt.reactor.clone();
-            reactor.spawn_blocking(move || executor.expire_idle(&entry, &slot, &check));
-        });
+                let reactor = executor.rt.reactor.clone();
+                let cleanup = executor.cleanup.token();
+                reactor.spawn_blocking(move || {
+                    let _cleanup = cleanup;
+                    executor.expire_idle(&entry, &slot, &check);
+                });
+            },
+            &self.rt.reactor,
+        );
         window.watch = Some(Watch {
             generation,
             task: task.abort_handle(),

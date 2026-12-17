@@ -199,7 +199,7 @@ impl SliceScheduler {
                         };
                         let queue = Arc::downgrade(self);
                         let stop = self.stopping.clone();
-                        engine.rt.reactor.spawn(async move {
+                        engine.cleanup.spawn_on(async move {
                             let grant = tokio::select! {
                                 () = stop.cancelled() => return,
                                 result = pending => result.unwrap_or(Err(PlacementError::HostPanic)),
@@ -207,7 +207,7 @@ impl SliceScheduler {
                             if let Some(queue) = queue.upgrade() {
                                 queue.resume(ticket,grant);
                             }
-                        });
+                        }, &engine.rt.reactor);
                         return;
                     }
                 }

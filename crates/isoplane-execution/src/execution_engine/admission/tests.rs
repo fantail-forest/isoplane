@@ -110,7 +110,7 @@ async fn displacing_a_waiter_accepts_the_newcomer_and_settles_only_the_displaced
     assert_eq!(outcome.invocation, id);
     assert_eq!(outcome.reason, TerminalReason::Shed);
     assert_eq!((outcome.instance, outcome.slices), (None, 0));
-    engine.shutdown();
+    assert_eq!(engine.shutdown().await, ShutdownStatus::Stopped);
     for accepted in [first, newcomer] {
         let id = accepted.id();
         let outcome = accepted.finish().await;
@@ -165,7 +165,7 @@ async fn only_cancellation_after_acceptance_has_a_terminal_result() {
     assert_eq!(outcome.reason, TerminalReason::RequestCancelled);
     assert_eq!((outcome.instance, outcome.slices), (None, 0));
     assert!(engine.resident_ids().is_empty());
-    engine.shutdown();
+    assert_eq!(engine.shutdown().await, ShutdownStatus::Stopped);
 }
 
 #[tokio::test]
@@ -211,7 +211,7 @@ async fn an_old_dispatch_right_cannot_name_a_new_registration_of_the_same_revisi
         entry.upgrade().is_none(),
         "retirement releases all generation state"
     );
-    engine.shutdown();
+    assert_eq!(engine.shutdown().await, ShutdownStatus::Stopped);
 }
 
 #[tokio::test]
@@ -237,8 +237,8 @@ async fn a_right_cannot_cross_engines_or_reuse_the_instance_work_id() {
         Err(Refusal::Unavailable)
     ));
     assert_eq!(b.scheduler.depth(), 0);
-    a.shutdown();
-    b.shutdown();
+    assert_eq!(a.shutdown().await, ShutdownStatus::Stopped);
+    assert_eq!(b.shutdown().await, ShutdownStatus::Stopped);
 }
 
 #[tokio::test]
@@ -273,7 +273,7 @@ async fn cancelling_a_reserved_start_cannot_be_misreported_as_load_shedding() {
         released.try_recv(),
         Err(oneshot::error::TryRecvError::Closed)
     ));
-    engine.shutdown();
+    assert_eq!(engine.shutdown().await, ShutdownStatus::Stopped);
 }
 
 struct Contended {
@@ -379,7 +379,7 @@ async fn a_pending_worker_grant_does_not_block_the_only_thread_or_debit_twice() 
         .expect("resumed start hung");
     assert_eq!(resumed.unwrap().unwrap().head.status, 200);
     assert_eq!(first.finish().await.slices, 1);
-    engine.shutdown();
+    assert_eq!(engine.shutdown().await, ShutdownStatus::Stopped);
     assert_eq!(provider.calls.load(Ordering::Relaxed), 1);
     assert_eq!(provider.turns.available_permits(), 1);
 }
@@ -391,7 +391,7 @@ async fn cancelled_or_stopped_waiters_never_enter_the_guest() {
         let cancel = Cancellation::new();
         let accepted = blocked_turn(&engine, &provider, cancel.clone()).await;
         if stop {
-            engine.shutdown();
+            assert_eq!(engine.shutdown().await, ShutdownStatus::Stopped);
         } else {
             cancel.cancel();
         }
@@ -407,7 +407,7 @@ async fn cancelled_or_stopped_waiters_never_enter_the_guest() {
             }
         );
         assert_eq!((outcome.instance, outcome.slices), (None, 0));
-        engine.shutdown();
+        assert_eq!(engine.shutdown().await, ShutdownStatus::Stopped);
     }
 }
 
@@ -498,7 +498,7 @@ async fn observations_follow_receipts_and_report_refusals_without_a_terminal() {
     );
     assert_eq!(measurement.slices, 1);
     assert!(events.try_recv().is_err());
-    engine.shutdown();
+    assert_eq!(engine.shutdown().await, ShutdownStatus::Stopped);
 }
 
 #[tokio::test]
@@ -530,7 +530,7 @@ async fn panicking_observers_cannot_change_admission_or_settlement() {
     .unwrap();
     assert_eq!(accepted.reply().await.unwrap().unwrap().head.status, 200);
     assert_eq!(accepted.finish().await.reason, TerminalReason::Success);
-    engine.shutdown();
+    assert_eq!(engine.shutdown().await, ShutdownStatus::Stopped);
 }
 
 mod activation {
@@ -637,7 +637,7 @@ mod activation {
         assert_eq!(registration.confirm(Decision::Rejected), Err(Error::Stale));
         timeout(LIMIT, serving(one)).await.unwrap();
         timeout(LIMIT, serving(two)).await.unwrap();
-        engine.shutdown();
+        assert_eq!(engine.shutdown().await, ShutdownStatus::Stopped);
     }
 
     #[tokio::test]
@@ -662,7 +662,7 @@ mod activation {
         )
         .await
         .unwrap();
-        engine.shutdown();
+        assert_eq!(engine.shutdown().await, ShutdownStatus::Stopped);
     }
 
     #[tokio::test]
@@ -702,7 +702,7 @@ mod activation {
             id,
             "stale drain withdrew a replacement"
         );
-        engine.shutdown();
+        assert_eq!(engine.shutdown().await, ShutdownStatus::Stopped);
     }
 
     #[tokio::test]
@@ -726,6 +726,63 @@ mod activation {
         assert_eq!((outcome.slices, outcome.instance), (0, None));
         assert!(engine.resident_ids().is_empty());
         duplicate.retire();
-        engine.shutdown();
+        assert_eq!(engine.shutdown().await, ShutdownStatus::Stopped);
     }
+}
+
+#[tokio::test]
+async fn concurrent_stops_join_the_last_poll_even_when_the_initiator_is_dropped() {
+    let engine = engine();
+    let issued = target(&engine, "first");
+    let entry = engine.lifecycle.resolve(&issued).unwrap().unwrap();
+    let owner = engine
+        .completion_owner(&Revision::new("first", "v1"), &http(8))
+        .unwrap();
+    use crate::execution_engine::accounting::reactor::Observer;
+    assert!(owner.started());
+    owner.select(TerminalReason::Stopped, 503);
+    owner.finish();
+    assert_eq!(entry.work.receiver_count(), 1);
+
+    {
+        let mut first = Box::pin(engine.shutdown());
+        assert!(futures::poll!(&mut first).is_pending());
+    }
+    assert!(matches!(
+        InvocationDispatcher::dispatch(
+            engine.as_ref(),
+            issued,
+            work(()),
+            MatchDeadline::None,
+            Cancellation::new()
+        )
+        .await,
+        Err(Refusal::Unavailable)
+    ));
+    tokio::time::timeout(Duration::from_secs(10), engine.cleanup.wait())
+        .await
+        .expect("dropping the first waiter stranded the join");
+    let mut second = Box::pin(engine.shutdown());
+    let mut third = Box::pin(engine.shutdown());
+    assert!(futures::poll!(&mut second).is_pending());
+    assert!(futures::poll!(&mut third).is_pending());
+    owner.finished();
+    let joined = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(second, third)
+    })
+    .await
+    .expect("cleanup was abandoned");
+    assert_eq!(joined, (ShutdownStatus::Stopped, ShutdownStatus::Stopped));
+    assert_eq!(entry.work.receiver_count(), 0);
+    assert_eq!(engine.shutdown().await, ShutdownStatus::Stopped);
+}
+
+#[tokio::test]
+async fn worker_failure_is_shared_with_concurrent_and_late_stop_callers() {
+    let engine = engine();
+    let worker = std::thread::spawn(|| panic!("failure outside guest execution"));
+    engine.scheduler.workers.lock().push(worker);
+    let joined = tokio::join!(engine.shutdown(), engine.shutdown());
+    assert_eq!(joined, (ShutdownStatus::Failed, ShutdownStatus::Failed));
+    assert_eq!(engine.shutdown().await, ShutdownStatus::Failed);
 }

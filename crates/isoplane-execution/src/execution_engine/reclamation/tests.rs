@@ -128,7 +128,7 @@ fn idle_handlers_precede_active_handlers_in_least_recently_used_order() {
         ],
         "completed handlers must be reclaimed oldest first before any unfinished dispatch"
     );
-    executor.shutdown();
+    executor.shutdown_blocking();
 }
 
 #[test]
@@ -182,7 +182,7 @@ fn a_bounded_step_releases_idle_residency_and_preserves_started_work() {
         LifecycleTier::Parked,
         "recovery must stop reclamation before touching an unfinished dispatch"
     );
-    executor.shutdown();
+    executor.shutdown_blocking();
     assert_eq!(executor.reclaim_step(), ReclaimProgress::Stopped);
 }
 
@@ -212,7 +212,7 @@ fn background_boundaries_invalidate_eviction_without_refreshing_request_recency(
     assert!(!executor.reclaim_candidate(stale));
     assert_eq!(executor.reclamation_candidates()[0].instance, slot.id);
     assert!(executor.reclaim_candidate(candidate(&executor, slot.id)));
-    executor.shutdown();
+    executor.shutdown_blocking();
 }
 
 #[test]
@@ -255,5 +255,5 @@ fn background_work_remains_chargeable_to_the_original_registration() {
         ["replacement", "acme", "acme"],
         "the replacement, original background turn and original request retain their own tenant"
     );
-    executor.shutdown();
+    executor.shutdown_blocking();
 }

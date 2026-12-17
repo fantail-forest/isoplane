@@ -126,7 +126,7 @@ fn a_dispatch_joins_an_instance_whose_dispatch_is_waiting_and_finishes_first() {
         1,
         "the second dispatch joined, it did not activate"
     );
-    cell.shutdown();
+    cell.shutdown_blocking();
 }
 
 #[test]
@@ -150,5 +150,5 @@ fn a_full_instance_sends_the_next_dispatch_to_another() {
             "every dispatch must still be waiting"
         );
     }
-    cell.shutdown();
+    cell.shutdown_blocking();
 }

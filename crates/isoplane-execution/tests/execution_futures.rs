@@ -169,7 +169,7 @@ fn the_pending_futures_cap_refuses_the_extra_operation_and_keeps_the_instance_se
     );
     drop(rx);
     drop(greedy);
-    r.cell.shutdown();
+    r.cell.shutdown_blocking();
 }
 
 #[test]
@@ -247,7 +247,7 @@ fn response_completion_hands_work_to_background_without_holding_the_request_open
         (second.instance, second.status, second.body.as_ref()),
         (first.instance, 200, b"warm".as_slice())
     );
-    r.cell.shutdown();
+    r.cell.shutdown_blocking();
 }
 
 #[test]
@@ -335,5 +335,5 @@ fn operator_budgets_reach_the_dispatch_and_pending_future_table() {
         "the configured cap refuses an operation without trapping"
     );
     drop(parked);
-    r.cell.shutdown();
+    r.cell.shutdown_blocking();
 }

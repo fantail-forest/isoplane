@@ -43,6 +43,7 @@ impl InstanceManager {
             return Err(cause);
         }
         let entry = &owner.entry;
+        let _acquisition = tracing::info_span!("acquire").entered();
         let started = Instant::now();
         let (idle, held) = match self.place(entry) {
             Placement::Joined(slot) => {
@@ -53,8 +54,7 @@ impl InstanceManager {
             }
             Placement::Acquire { idle, held } => (idle, held),
         };
-        let acquired = tracing::info_span!("acquire")
-            .in_scope(|| self.acquire_resident(engine, entry, idle, owner.expiry()));
+        let acquired = self.acquire_resident(engine, entry, idle, owner.expiry());
         let (slot, allocation) = match acquired {
             Ok(v) => v,
             Err(error) => {

@@ -139,7 +139,7 @@ fn repeated_trace_names_and_empty_spans_are_bounded_and_released_between_warm_re
                 "the completed instance never returned to its warm pool"
             );
         }
-        cell.shutdown();
+        cell.shutdown_blocking();
     }
 }
 
@@ -207,7 +207,7 @@ fn repeating_a_small_response_write_cannot_exceed_the_effective_application_buff
         .expect("dropping the result returns capacity to its producer");
     responses.take(handle).unwrap();
     drop(responses);
-    cell.shutdown();
+    cell.shutdown_blocking();
 }
 
 #[test]
@@ -248,5 +248,5 @@ fn repeated_response_heads_exhaust_the_configured_handle_count() {
         Completion::Trapped,
         "synchronous response allocation failure is contained as a guest trap"
     );
-    cell.shutdown();
+    cell.shutdown_blocking();
 }

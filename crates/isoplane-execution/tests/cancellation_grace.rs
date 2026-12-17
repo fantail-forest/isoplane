@@ -123,7 +123,7 @@ fn a_dispatch_still_waiting_when_its_grace_runs_out_is_killed_with_its_instance(
         "the killed dispatch's instance must be evicted"
     );
     assert_eq!(cell.metrics().cancellation_grace_kills, 1);
-    cell.shutdown();
+    cell.shutdown_blocking();
 }
 
 #[test]
@@ -161,7 +161,7 @@ fn a_dispatch_that_finishes_inside_its_grace_keeps_its_instance() {
         (1, 0),
         "the grace held the instance until its dispatch finished"
     );
-    cell.shutdown();
+    cell.shutdown_blocking();
 }
 
 #[test]
@@ -213,5 +213,5 @@ fn a_dispatch_goes_to_another_instance_while_one_in_its_grace_holds_the_first() 
         (meters.instance_holds(), meters.activations_for_holds()),
         (2, 1)
     );
-    cell.shutdown();
+    cell.shutdown_blocking();
 }

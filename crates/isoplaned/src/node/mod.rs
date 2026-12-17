@@ -179,19 +179,17 @@ impl Node {
         self.proxy.wait_for_shutdown().await;
         self.pressure.join().await;
         self.routes.shutdown().await;
-        let execution = self.execution.clone();
-        tokio::task::spawn_blocking(move || {
-            for engine in execution.cells() {
-                engine.shutdown();
-            }
-        })
-        .await?;
+        let stopped = self.execution.execution.shutdown().await;
         let timeout =
             std::time::Duration::from_millis(self.cfg.trace_limits.flush_timeout_ms.get());
         let deadline = std::time::Instant::now()
             .checked_add(timeout)
             .ok_or_else(|| anyhow::anyhow!("observation flush deadline out of range"))?;
         self.execution.observer.flush(deadline).await?;
+        anyhow::ensure!(
+            stopped == isoplane_execution::execution_engine::ShutdownStatus::Stopped,
+            "execution cleanup failed"
+        );
         Ok(())
     }
 }

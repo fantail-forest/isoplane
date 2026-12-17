@@ -8,6 +8,7 @@ license.workspace = true
 description = "Admission, execution, scheduling and deployment lifecycle for registered Isoplane revisions"
 
 [dependencies]
+tokio-util.workspace = true
 isoplane-providers.workspace = true
 anyhow = { workspace = true }
 thiserror = { workspace = true }

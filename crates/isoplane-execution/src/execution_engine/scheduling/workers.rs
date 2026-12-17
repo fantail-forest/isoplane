@@ -32,7 +32,10 @@ impl ExecutionEngine {
         let h = std::thread::Builder::new().name(name).spawn(move || {
             let _subscriber = tracing::dispatcher::set_default(&subscriber);
             while !stop.load(Ordering::Relaxed) {
-                std::thread::sleep(interval);
+                std::thread::park_timeout(interval);
+                if stop.load(Ordering::Acquire) {
+                    return;
+                }
                 let Some(executor) = me.upgrade() else { return };
                 // A warm-up fault must not disable later maintenance passes.
                 let swept = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -109,74 +112,6 @@ impl ExecutionEngine {
     #[cfg(test)]
     pub(in crate::execution_engine) fn caught_panics(&self) -> u64 {
         self.caught_panics.load(Ordering::Relaxed)
-    }
-
-    /// Idempotent.
-    pub fn shutdown(&self) {
-        self.stop(false);
-    }
-
-    pub(in crate::execution_engine) fn stop(&self, from_drop: bool) {
-        self.reclamation.stop(&self.shutdown);
-        self.lifecycle.stop_issuance();
-        self.scheduler.close();
-        let me = std::thread::current().id();
-        for h in self.scheduler.workers.lock().drain(..) {
-            // The last strong reference can live on a pool thread, so `Drop`
-            // runs there; joining yourself is a deadlock.
-            if from_drop && h.thread().id() == me {
-                continue;
-            }
-            if h.join().is_err() {
-                tracing::error!(cell = %self.cfg.name, "an executor thread panicked on its way out");
-            }
-        }
-        for job in self.scheduler.drain_stopped() {
-            Self::cancel_queued_dispatch(job);
-        }
-        for (_, starts) in self.instances.starts.drain() {
-            for (_, job) in starts {
-                Self::cancel_queued_dispatch(job);
-            }
-        }
-        for (id, dispatches) in self.instances.active.drain() {
-            let slot = self.instances.resident(id);
-            for dispatch in dispatches.into_inner() {
-                let owner = dispatch.completion;
-                owner.select(TerminalReason::Stopped, 503);
-                let state = slot
-                    .as_ref()
-                    .and_then(|slot| slot.ctx.dispatch(dispatch.dispatch_id));
-                let stream = state
-                    .as_ref()
-                    .and_then(|state| state.scope.streams.take_reply());
-                let _response = stream.as_ref().map(|stream| stream.clone().settlement());
-                let _completion = owner.settlement();
-                if let Some(stream) = stream {
-                    stream.fail("cell_stopped".into());
-                }
-                if let Some(state) = state {
-                    state.request_cancellation();
-                }
-                if let Some(slot) = &slot {
-                    slot.ctx.end_dispatch(dispatch.dispatch_id);
-                }
-                self.rt.futures.end_dispatch(id, dispatch.dispatch_id);
-                if let Some(sender) = dispatch.responder {
-                    owner.answer(&sender, owner.failure_result(503, "cell_stopped"));
-                }
-            }
-            if let Some(slot) = slot {
-                slot.discard();
-                self.instances.forget(&slot);
-            }
-            self.rt.futures.release_instance(id);
-        }
-        let entries: Vec<_> = self.lifecycle.modules.read().values().cloned().collect();
-        for entry in entries {
-            entry.pool.retire();
-        }
-        self.instances.stop();
     }
 }
 
@@ -349,7 +284,7 @@ pub(in crate::execution_engine) mod worker_tests {
             "exactly one panic is counted; an uncounted contained fault is a silently slower \
              executor"
         );
-        executor.shutdown();
+        executor.shutdown_blocking();
         let records = events.completed(1);
         assert_eq!(
             records.len(),
@@ -426,7 +361,7 @@ pub(in crate::execution_engine) mod worker_tests {
             "entry refusal must end dispatch-owned futures"
         );
         drop(entered);
-        executor.shutdown();
+        executor.shutdown_blocking();
         let records = events.completed(2);
         assert_eq!(
             records.len(),
@@ -494,7 +429,7 @@ pub(in crate::execution_engine) mod worker_tests {
             "fallback activation must register its replacement"
         );
         drop(residents);
-        executor.shutdown();
+        executor.shutdown_blocking();
     }
 
     #[test]
@@ -560,7 +495,7 @@ pub(in crate::execution_engine) mod worker_tests {
             "and names the panic"
         );
         assert_eq!(out.dispatch_id, LIVE, "for the live dispatch");
-        executor.shutdown();
+        executor.shutdown_blocking();
     }
 
     #[tokio::test]
@@ -655,7 +590,7 @@ pub(in crate::execution_engine) mod worker_tests {
             0,
             "stream EOF must leave no dispatch futures after settlement"
         );
-        executor.shutdown();
+        executor.shutdown_blocking();
     }
 
     #[tokio::test]
@@ -752,7 +687,7 @@ pub(in crate::execution_engine) mod worker_tests {
             ),
             "the other dispatch must still be waiting"
         );
-        executor.shutdown();
+        executor.shutdown_blocking();
     }
 
     #[test]
@@ -866,6 +801,6 @@ pub(in crate::execution_engine) mod worker_tests {
             "the joined dispatch's wait for the thread must be measured: {joined:?}"
         );
 
-        executor.shutdown();
+        executor.shutdown_blocking();
     }
 }

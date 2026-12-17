@@ -38,7 +38,7 @@ fn retained_non_timer_work_arms_the_idle_stop() {
         Duration::from_secs(10)
     ));
     assert_eq!(executor.futures().live_futures(), 0);
-    executor.shutdown();
+    executor.shutdown_blocking();
 }
 
 #[test]
@@ -114,7 +114,7 @@ fn an_idle_instance_with_no_work_is_evicted_without_another_request() {
         "unoccupied stores expire even without pending work"
     );
     assert_eq!(executor.idle_instances(&module), Some(0));
-    executor.shutdown();
+    executor.shutdown_blocking();
 }
 
 #[test]
@@ -172,5 +172,5 @@ fn expiry_while_reserved_prevents_entry_and_cannot_claim_a_reused_instance() {
         held.discard();
     }
     assert_ne!(request(3).instance, first.instance);
-    executor.shutdown();
+    executor.shutdown_blocking();
 }

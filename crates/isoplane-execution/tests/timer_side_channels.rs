@@ -72,7 +72,7 @@ fn dispatch(handle: &str, wake: &str) -> InvocationReply {
             Duration::from_secs(30),
         )
         .expect("the dispatch must finish before its hang deadline");
-    cell.shutdown();
+    cell.shutdown_blocking();
     result
 }
 

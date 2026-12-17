@@ -79,7 +79,7 @@ fn a_park_keeps_its_request_slot_until_shutdown() {
     );
     assert_eq!(*ledger.events.lock(), ["+instance", "+memory", "+request"]);
     assert!(owner.outcome().is_none());
-    engine.shutdown();
+    engine.shutdown_blocking();
     assert_eq!(
         *ledger.events.lock(),
         [
@@ -103,7 +103,7 @@ fn stopping_an_idle_engine_returns_residency_even_with_a_retained_context() {
         *ledger.events.lock(),
         ["+instance", "+memory", "+request", "-request"]
     );
-    engine.shutdown();
+    engine.shutdown_blocking();
     assert_eq!(held.state(), LifecycleTier::Discarded);
     assert_eq!(
         *ledger.events.lock(),
@@ -142,6 +142,6 @@ fn refused_resources_release_only_provisional_grants_and_never_enter() {
         assert_eq!(owner.usage().slices, 0);
         assert_eq!(owner.outcome(), Some((reason, 503)));
         assert_eq!(*ledger.events.lock(), remaining);
-        engine.shutdown();
+        engine.shutdown_blocking();
     }
 }

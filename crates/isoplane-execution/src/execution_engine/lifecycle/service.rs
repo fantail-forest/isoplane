@@ -300,7 +300,7 @@ mod tests {
                 .await,
             Err(LifecycleError::Verification)
         ));
-        engine.shutdown();
+        engine.shutdown_blocking();
         assert!(matches!(candidate().await, Err(LifecycleError::Stopped)));
     }
 }

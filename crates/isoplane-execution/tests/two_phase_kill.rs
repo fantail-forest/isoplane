@@ -151,7 +151,7 @@ fn conformance_1_a_killed_instance_is_evicted_and_never_called_again() {
         "the killed instance must never be reused"
     );
 
-    cell.shutdown();
+    cell.shutdown_blocking();
 }
 
 #[test]
@@ -190,7 +190,7 @@ fn a_budget_exit_is_measured_and_its_instance_serves_the_next_dispatch_warm() {
         (200, out.instance, "warm"),
         "the next dispatch must run on the exited instance as it was left"
     );
-    cell.shutdown();
+    cell.shutdown_blocking();
 }
 
 #[test]
@@ -213,7 +213,7 @@ fn a_guest_that_awaits_between_chunks_unwinds_on_its_cancellation_and_exits() {
     assert!(finally_ran, "the guest's Drop must run before it exits");
     let metrics = cell.metrics();
     assert_eq!((metrics.budget_exits, metrics.budget_kills), (1, 0));
-    cell.shutdown();
+    cell.shutdown_blocking();
 }
 
 /// If `/spin` ever exited, the grace window would be a budget extension for
@@ -238,7 +238,7 @@ fn negative_control_an_uncooperative_guest_cannot_exit() {
     assert_eq!(m.budget_kills, 2, "both routes were killed");
     assert_eq!(m.budget_exits, 0, "no exit");
 
-    cell.shutdown();
+    cell.shutdown_blocking();
 }
 
 #[test]
@@ -258,6 +258,6 @@ fn the_hang_breaker_counts_only_budget_kills() {
         assert_eq!(count(Completion::BudgetExit), exits);
         assert_eq!(count(Completion::BudgetKill), kills);
         assert_eq!(cell.metrics().breaker_rejections, rejected);
-        cell.shutdown();
+        cell.shutdown_blocking();
     }
 }

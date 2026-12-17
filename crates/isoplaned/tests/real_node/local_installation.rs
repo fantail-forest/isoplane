@@ -35,7 +35,7 @@ impl Serving {
             // A cell thread finishing a job holds its cell, and with it the
             // artifacts the next node pins, until the thread ends.
             for cell in self.node.execution.cells() {
-                cell.shutdown();
+                cell.shutdown_blocking();
             }
             drop(self.node);
         })

@@ -94,7 +94,7 @@ fn dispatch_growth(
                 "a retired instance must be discarded once its dispatch ends"
             );
         }
-        cell.shutdown();
+        cell.shutdown_blocking();
         drop(cell);
     }
 }
@@ -226,7 +226,7 @@ fn a_dispatch_does_not_join_an_instance_at_its_memory_limit() {
         0,
         "an instance at its soft limit takes no additional dispatches"
     );
-    cell.shutdown();
+    cell.shutdown_blocking();
 }
 
 #[test]

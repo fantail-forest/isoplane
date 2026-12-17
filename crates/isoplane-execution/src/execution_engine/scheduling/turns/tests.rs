@@ -106,7 +106,7 @@ fn a_trap_in_the_slice_that_stops_for_a_departed_requester_discards_the_instance
         0,
         "nothing tried to park the discarded instance"
     );
-    executor.shutdown();
+    executor.shutdown_blocking();
     assert_eq!(
         *executor.metrics_raw().dispatch_outcomes.lock(),
         BTreeMap::from([(("request_cancelled", 499), 1)]),
@@ -156,7 +156,7 @@ fn a_guest_that_answers_a_departed_requester_keeps_its_instance() {
     );
     assert_eq!(executor.metrics().traps, 0, "no trap is counted");
     assert_eq!(executor.futures().live_futures(), 0);
-    executor.shutdown();
+    executor.shutdown_blocking();
     assert_eq!(
         *executor.metrics_raw().dispatch_outcomes.lock(),
         BTreeMap::from([(("request_cancelled", 499), 1)]),
@@ -300,7 +300,7 @@ fn joins_queued_behind_the_last_slice_of_a_discarded_instance_are_all_refused() 
     assert_instance_fully_released(&executor, &module, &slot);
     executor.run_queued_wake(&slot);
     assert_instance_fully_released(&executor, &module, &slot);
-    executor.shutdown();
+    executor.shutdown_blocking();
     let mut outcomes: Vec<_> = events
         .records()
         .iter()
@@ -371,7 +371,7 @@ fn pressure_returns_unstarted_joins_in_order_only_when_the_queue_can_hold_them()
         executor.run_dispatch(*queued);
         assert_eq!(answer.try_recv().unwrap().status, 200);
     }
-    executor.shutdown();
+    executor.shutdown_blocking();
 }
 
 #[test]
@@ -423,7 +423,7 @@ fn starts_queued_after_their_instance_ended_are_all_refused_by_its_next_wake() {
         assert_refused_for_a_discarded_instance(response, *did);
     }
     assert_instance_fully_released(&executor, &module, &slot);
-    executor.shutdown();
+    executor.shutdown_blocking();
 }
 
 fn hold() -> (
@@ -475,7 +475,7 @@ fn an_instance_discarded_during_its_last_slice_is_not_pooled() {
         "the discarded instance leaves the executor"
     );
     assert_eq!(executor.futures().live_futures(), 0);
-    executor.shutdown();
+    executor.shutdown_blocking();
     assert_eq!(
         *executor.metrics_raw().dispatch_outcomes.lock(),
         BTreeMap::from([(("success", 200), 1)]),
@@ -532,7 +532,7 @@ fn a_refused_park_fails_the_dispatches_still_on_the_instance() {
         "the discarded instance leaves the executor"
     );
     assert_eq!(executor.futures().live_futures(), 0);
-    executor.shutdown();
+    executor.shutdown_blocking();
     assert_eq!(
         *executor.metrics_raw().dispatch_outcomes.lock(),
         BTreeMap::from([(("instance_discarded", 503), 1), (("success", 200), 1)]),
@@ -615,7 +615,7 @@ fn queued_instances_are_joined_only_when_activation_cannot_serve() {
             assert_ne!(second_owner.instance(), Some(slot.id));
             assert!(second_response.try_recv().is_err(), "fresh instance parked");
         }
-        executor.shutdown();
+        executor.shutdown_blocking();
     }
 }
 
@@ -759,7 +759,7 @@ fn a_queued_join_rechecks_memory_before_starting() {
         Some(0),
         "a store exactly at its limit cannot become idle"
     );
-    executor.shutdown();
+    executor.shutdown_blocking();
 }
 
 fn before_starting_worker(name: &str) -> Arc<ExecutionEngine> {
@@ -842,7 +842,7 @@ fn a_worker_serves_another_request_while_a_reserved_wake_waits_for_its_instance(
         201
     );
     assert_eq!(owner.usage().slices, 3);
-    executor.shutdown();
+    executor.shutdown_blocking();
 }
 
 #[test]
@@ -929,7 +929,7 @@ fn a_wake_visit_runs_one_slice_and_requeues_remaining_completions() {
             .as_ref(),
         b"done"
     );
-    executor.shutdown();
+    executor.shutdown_blocking();
 }
 
 #[test]
@@ -965,7 +965,7 @@ fn only_request_dispatches_refresh_instance_demand() {
         .expect("timer result");
     assert_eq!(result.instance, slot.id);
     assert_eq!(slot.last_used_ms(), 10);
-    executor.shutdown();
+    executor.shutdown_blocking();
 }
 
 #[test]
@@ -1066,7 +1066,7 @@ fn a_grace_kill_opens_only_the_responsible_routes_breaker() {
             crate::execution_engine::now_ms()
         )
         .is_ok());
-    executor.shutdown();
+    executor.shutdown_blocking();
 }
 
 #[test]
@@ -1100,7 +1100,7 @@ fn a_fatal_background_turn_discards_a_parked_request_without_charging_it_for_the
             (("occupancy_limit", 503), 1)
         ])
     );
-    engine.shutdown();
+    engine.shutdown_blocking();
 }
 
 #[test]
@@ -1146,5 +1146,5 @@ fn a_grace_hold_started_after_reservation_returns_the_unentered_join() {
     engine.run_dispatch(*returned);
     assert_ne!(next.instance().unwrap(), slot.id);
     engine.scheduler.job_done(0);
-    engine.shutdown();
+    engine.shutdown_blocking();
 }

@@ -188,7 +188,7 @@ async fn check_work_after_the_response(runtime: GuestRuntime, operation: &str) {
         0,
         "the finished work must leave no host futures behind"
     );
-    cell.shutdown();
+    cell.shutdown_blocking();
 }
 
 #[derive(Default)]
@@ -287,7 +287,7 @@ async fn a_guest_cancelled_request_fails_without_discarding_its_instance() {
         "cancellation must run finally and preserve instance state"
     );
     assert_eq!(cell.metrics().cancellation_grace_kills, 0);
-    cell.shutdown();
+    cell.shutdown_blocking();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -406,7 +406,7 @@ async fn managed_request_failures_leave_other_requests_and_instance_state_intact
                 wait_until_idle(&cell, &module).await;
                 assert!(cell.slot(failure.instance).is_some());
             }
-            cell.shutdown();
+            cell.shutdown_blocking();
         }
     })
     .await
@@ -447,7 +447,7 @@ async fn a_fatal_exception_inside_an_aggregate_discards_the_instance() {
     assert_eq!(failed.instance, before.instance);
     let next = dispatch_at_idle(&cell, &module, "/observe").await;
     assert_ne!(next.instance, before.instance);
-    cell.shutdown();
+    cell.shutdown_blocking();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -487,7 +487,7 @@ async fn a_timer_left_pending_keeps_its_instance() {
         (long.instance, &b"2:0"[..]),
         "step 2: the instance must be kept, its timer not yet due"
     );
-    cell.shutdown();
+    cell.shutdown_blocking();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -569,7 +569,7 @@ async fn check_guest_timer_after_clock_advances(runtime: GuestRuntime) {
         b"3:0",
         "a delayed continuation must not run after the second response was formed"
     );
-    cell.shutdown();
+    cell.shutdown_blocking();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -632,7 +632,7 @@ async fn check_dormant_promise(runtime: GuestRuntime) {
         "3:1",
         "a later active dispatch may explicitly signal retained managed state"
     );
-    cell.shutdown();
+    cell.shutdown_blocking();
 }
 
 async fn check_same_dispatch_promise(runtime: GuestRuntime) {
@@ -662,7 +662,7 @@ async fn check_same_dispatch_promise(runtime: GuestRuntime) {
         "2:1",
         "the completed continuation must not run twice"
     );
-    cell.shutdown();
+    cell.shutdown_blocking();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -698,7 +698,7 @@ async fn check_idle_socket_reuse(runtime: GuestRuntime) {
         b"2:True",
         "the reused guest must retain its socket and configuration"
     );
-    cell.shutdown();
+    cell.shutdown_blocking();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -806,7 +806,7 @@ async fn slow_uploads_leave_buffer_space_for_available_data_on_the_same_instance
             .expect_err("stalled caller cancelled")
             .is_cancelled());
     }
-    cell.shutdown();
+    cell.shutdown_blocking();
 }
 
 async fn upload(
@@ -875,7 +875,7 @@ async fn a_request_body_read_left_after_the_response_fails_instead_of_waiting_fo
         "failed",
         "a read the response has ended must fail, so the code awaiting it can finish"
     );
-    cell.shutdown();
+    cell.shutdown_blocking();
 }
 
 struct ObservedUploadDrop(Option<tokio::sync::oneshot::Sender<()>>);
@@ -932,5 +932,5 @@ async fn cancelling_a_pending_managed_upload_read_releases_the_operation_and_kee
         "resumed:YWJjZGVmZ2g=",
         "a smaller subsequent read preserves cancelled completion bytes"
     );
-    cell.shutdown();
+    cell.shutdown_blocking();
 }

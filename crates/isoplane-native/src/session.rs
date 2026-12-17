@@ -447,8 +447,7 @@ async fn prepare(
 }
 
 async fn shutdown(app: Arc<LocalApp>) -> anyhow::Result<()> {
-    tokio::task::spawn_blocking(move || app.shutdown()).await?;
-    Ok(())
+    app.shutdown().await
 }
 
 async fn stop_connections(connections: &mut JoinSet<()>) {

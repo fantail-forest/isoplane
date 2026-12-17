@@ -19,7 +19,7 @@ struct Rig {
 }
 impl Drop for Rig {
     fn drop(&mut self) {
-        self.cell.shutdown();
+        self.cell.shutdown_blocking();
     }
 }
 

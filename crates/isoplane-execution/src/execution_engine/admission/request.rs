@@ -438,6 +438,6 @@ mod tests {
         };
         assert_eq!(result.expect("response").status, 200);
         assert!(slot.idle.stop_at().is_some());
-        executor.shutdown();
+        executor.shutdown_blocking();
     }
 }

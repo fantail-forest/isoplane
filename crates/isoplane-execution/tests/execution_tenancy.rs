@@ -18,13 +18,18 @@ fn rig(cfg: ExecutionConfig) -> Rig {
 
 #[test]
 fn runtime_configuration_requires_the_registered_module_owner() {
-    use isoplane_contracts::identity::CodeTier;
+    use isoplane_contracts::{identity::CodeTier, lifecycle::LifecycleError};
     use isoplane_providers::application_secret_source::{SettingsError, SettingsSnapshot};
     let rig = rig(isoplane_harness::fakes::execution_config("configuration"));
     let module = Revision::new("app", "v1");
     let settings =
         SettingsSnapshot::freeze("acme", module.clone(), Default::default(), vec![]).unwrap();
     let grant = settings.authorize("acme", &module).unwrap();
+    assert_eq!(grant.check("another", &module), Err(SettingsError::Denied));
+    assert_eq!(
+        grant.check("acme", &Revision::new("app", "v2")),
+        Err(SettingsError::WrongEpoch)
+    );
     let register = |owner, revision| {
         rig.cell.register_with_grant(
             owner,
@@ -40,17 +45,17 @@ fn runtime_configuration_requires_the_registered_module_owner() {
     let bind_error = |owner, revision| {
         register(owner, revision)
             .expect_err("mismatch")
-            .downcast::<SettingsError>()
+            .downcast::<LifecycleError>()
             .unwrap()
     };
     assert_eq!(
         bind_error("another", module.clone()),
-        SettingsError::Denied,
+        LifecycleError::Denied,
         "a tenant cannot configure another tenant's module"
     );
     assert_eq!(
         bind_error("acme", Revision::new("app", "v2")),
-        SettingsError::WrongEpoch,
+        LifecycleError::Verification,
         "a grant is valid for just the pinned version"
     );
     assert!(
@@ -59,7 +64,10 @@ fn runtime_configuration_requires_the_registered_module_owner() {
     );
     register("acme", module.clone()).expect("the owner may install the complete configuration");
     let published = rig.cell.local_target(&module, CodeTier::Fast).unwrap();
-    assert_eq!(bind_error("another", module.clone()), SettingsError::Denied);
+    assert_eq!(
+        bind_error("another", module.clone()),
+        LifecycleError::Denied
+    );
     assert_eq!(
         rig.cell
             .local_target(&module, CodeTier::Fast)
@@ -67,5 +75,5 @@ fn runtime_configuration_requires_the_registered_module_owner() {
             .registration,
         published.registration
     );
-    rig.cell.shutdown();
+    rig.cell.shutdown_blocking();
 }

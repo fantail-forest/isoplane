@@ -41,7 +41,7 @@ pub(super) struct WakeItem {
 /// Runnable applications share a bounded dispatch backlog. Wake reservations
 /// remain coalesced per instance and never consume dispatch capacity.
 pub(super) struct SliceScheduler {
-    stopping: isoplane_contracts::dispatch::Cancellation,
+    pub(super) stopping: isoplane_contracts::dispatch::Cancellation,
     #[cfg(any(test, feature = "test-util"))]
     metrics: Arc<super::ExecutionMetrics>,
     pub(super) workers: Mutex<Vec<std::thread::JoinHandle<()>>>,

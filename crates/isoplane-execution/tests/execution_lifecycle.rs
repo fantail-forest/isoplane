@@ -42,7 +42,7 @@ const T: Duration = Duration::from_secs(10);
 async fn dropping_a_cell_from_an_async_task_cancels_its_reactor_tasks() {
     let r = rig(isoplane_harness::fakes::execution_config("async-drop"));
     let task = r.cell.reactor().spawn(std::future::pending::<()>());
-    r.cell.shutdown();
+    r.cell.shutdown_blocking();
     tokio::spawn(async move { drop(r) })
         .await
         .expect("dropping a cell in an async task must not panic");
@@ -94,7 +94,7 @@ fn a_reused_instance_keeps_its_residue() {
         "reuse must let per-instance memoization pay off: {observed:?}"
     );
     assert_eq!(r.cell.metrics().dispatches, 25, "every dispatch is counted");
-    r.cell.shutdown();
+    r.cell.shutdown_blocking();
 }
 
 #[test]
@@ -140,5 +140,5 @@ fn clones_of_one_template_never_share_entropy() {
         unique.iter().all(|d| d.iter().any(|b| *b != 0)),
         "entropy was zero-filled"
     );
-    r.cell.shutdown();
+    r.cell.shutdown_blocking();
 }

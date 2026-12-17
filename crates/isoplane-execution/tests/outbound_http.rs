@@ -276,7 +276,7 @@ async fn completing_a_cell_dispatch_preserves_its_body_until_instance_discard() 
             0,
             "discarding the instance with its replaced registration must release the retained response's permit"
         );
-        cell.shutdown();
+        cell.shutdown_blocking();
     })
     .await;
 }
@@ -322,7 +322,7 @@ async fn a_discarded_slot_releases_its_body_while_its_context_remains_reachable(
             0,
             "a discarded slot cannot retain the outbound transport in its surviving context"
         );
-        cell.shutdown();
+        cell.shutdown_blocking();
     })
     .await;
 }

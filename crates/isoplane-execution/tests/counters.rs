@@ -133,7 +133,7 @@ fn a_hard_kill_is_not_counted_as_a_trap() {
         1,
         "the budget kill was counted as a trap as well as a kill"
     );
-    r.cell.shutdown();
+    r.cell.shutdown_blocking();
 }
 
 #[test]
@@ -171,7 +171,7 @@ fn a_trapped_instance_is_evicted() {
         Some(0),
         "and nothing of it is kept for reuse"
     );
-    r.cell.shutdown();
+    r.cell.shutdown_blocking();
 }
 
 /// The counter says the drop was seen; `has_ready` says it stranded a real
@@ -208,7 +208,7 @@ fn a_completion_for_an_instance_that_is_gone_is_counted_rather_than_dropped_in_s
         "the completion was written into the table before the wake was dropped, so the result \
          is stranded"
     );
-    r.cell.shutdown();
+    r.cell.shutdown_blocking();
 }
 
 /// The control: a deliverable completion moves `wakes` and not the drop
@@ -260,5 +260,5 @@ fn a_deliverable_completion_moves_wakes_and_not_the_drop_count() {
         m.wakes_dropped, 0,
         "a live instance's completion was counted as undeliverable"
     );
-    r.cell.shutdown();
+    r.cell.shutdown_blocking();
 }

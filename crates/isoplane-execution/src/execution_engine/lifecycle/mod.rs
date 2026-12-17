@@ -273,6 +273,18 @@ impl DeploymentLifecycle {
         Some(removed)
     }
 
+    pub(super) async fn settled(&self) {
+        let live: Vec<_> = self
+            .generations
+            .read()
+            .values()
+            .filter_map(Weak::upgrade)
+            .collect();
+        for entry in live {
+            entry.work.closed().await;
+        }
+    }
+
     pub(super) fn stop_issuance(&self) {
         for entry in self.modules.read().values() {
             entry.close();
@@ -365,7 +377,7 @@ mod tests {
             assert_eq!(size, expected.len() as i64);
             assert_eq!(&actual[..expected.len()], expected);
         }
-        executor.shutdown();
+        executor.shutdown_blocking();
     }
 
     #[test]
@@ -418,7 +430,7 @@ mod tests {
             "a retired generation cannot retain a discarded resident"
         );
         register("second", "second").expect("discarded guests release capacity");
-        executor.shutdown();
+        executor.shutdown_blocking();
     }
 
     #[test]
@@ -490,7 +502,7 @@ mod tests {
             .instances
             .reuse_or_restore(&executor, &new, None)
             .is_ok());
-        executor.shutdown();
+        executor.shutdown_blocking();
     }
 
     #[test]
@@ -540,7 +552,7 @@ mod tests {
                 .is_err(),
             "the cap still applies"
         );
-        executor.shutdown();
+        executor.shutdown_blocking();
     }
 
     #[test]
@@ -569,7 +581,7 @@ mod tests {
         assert_eq!(response.status, 503);
         assert_eq!(response.body.as_ref(), b"instance_capacity_unavailable");
         assert!(executor.resident_ids().is_empty());
-        executor.shutdown();
+        executor.shutdown_blocking();
     }
     #[test]
     fn only_the_current_reuse_hold_can_resume_the_predecessor() {
@@ -623,6 +635,6 @@ mod tests {
         registration.retire();
         drop(third);
         assert_eq!(release(), 0, "drain is irreversible");
-        engine.shutdown();
+        engine.shutdown_blocking();
     }
 }

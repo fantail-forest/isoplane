@@ -296,11 +296,16 @@ pub struct LocalApp {
 
 impl LocalApp {
     /// Stops debugger waits, sockets and guest workers before releasing session state.
-    pub fn shutdown(&self) {
+    pub async fn shutdown(&self) -> anyhow::Result<()> {
         if let Some(debug) = &self.debug {
             debug.stop();
         }
-        self.cell.shutdown();
+        let status = self.cell.shutdown().await;
+        anyhow::ensure!(
+            status == isoplane_execution::execution_engine::ShutdownStatus::Stopped,
+            "execution cleanup failed"
+        );
+        Ok(())
     }
 
     /// Registers ordinary prepared code with local state.

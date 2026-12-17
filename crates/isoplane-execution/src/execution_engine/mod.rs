@@ -46,6 +46,8 @@ mod preparation;
 mod reclamation;
 mod route_breaker;
 mod scheduling;
+mod shutdown;
+pub use shutdown::ShutdownStatus;
 mod state;
 
 #[cfg(feature = "local-debug")]
@@ -212,6 +214,8 @@ pub struct ExecutionEngine {
     metrics: Arc<ExecutionMetrics>,
     next_dispatch: AtomicU64,
     shutdown: Arc<AtomicBool>,
+    cleanup: tokio_util::task::TaskTracker,
+    termination: tokio::sync::watch::Sender<Option<ShutdownStatus>>,
     #[cfg(test)]
     caught_panics: AtomicU64,
 }
@@ -328,6 +332,8 @@ impl ExecutionEngine {
             metrics,
             next_dispatch: AtomicU64::new(1),
             shutdown: Arc::new(AtomicBool::new(false)),
+            cleanup: tokio_util::task::TaskTracker::new(),
+            termination: tokio::sync::watch::channel(None).0,
             #[cfg(test)]
             caught_panics: AtomicU64::new(0),
             cfg,
@@ -382,7 +388,7 @@ impl ExecutionEngine {
 
 impl Drop for ExecutionEngine {
     fn drop(&mut self) {
-        self.stop(true);
+        self.stop_on_drop();
         if let Some(rt) = self.runtime.take() {
             // The last executor reference can be released by an async callback.
             rt.shutdown_background();

@@ -44,18 +44,25 @@ impl ExecutionEngine {
                 slot.ctx.report_background();
                 let executor = Arc::downgrade(self);
                 let watched = Arc::downgrade(slot);
-                self.rt.reactor.spawn(async move {
-                    tokio::time::sleep_until(at).await;
-                    let (Some(executor), Some(slot)) = (executor.upgrade(), watched.upgrade())
-                    else {
-                        return;
-                    };
-                    slot.ctx
-                        .background
-                        .refill_watch
-                        .store(false, Ordering::Release);
-                    executor.schedule_remaining(&slot);
-                });
+                let stopping = self.scheduler.stopping.clone();
+                self.cleanup.spawn_on(
+                    async move {
+                        tokio::select! {
+                            () = tokio::time::sleep_until(at) => {},
+                            () = stopping.cancelled() => return,
+                        }
+                        let (Some(executor), Some(slot)) = (executor.upgrade(), watched.upgrade())
+                        else {
+                            return;
+                        };
+                        slot.ctx
+                            .background
+                            .refill_watch
+                            .store(false, Ordering::Release);
+                        executor.schedule_remaining(&slot);
+                    },
+                    &self.rt.reactor,
+                );
             }
         }
     }
@@ -246,7 +253,7 @@ mod tests {
                 result.acquired
             );
         }
-        executor.shutdown();
+        executor.shutdown_blocking();
     }
 
     #[test]
@@ -304,7 +311,7 @@ mod tests {
             }
             assert_eq!(slot.state(), LifecycleTier::Parked);
             drop(_execution);
-            executor.shutdown();
+            executor.shutdown_blocking();
         }
     }
 }

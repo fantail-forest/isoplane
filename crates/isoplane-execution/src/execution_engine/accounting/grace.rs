@@ -23,19 +23,26 @@ impl ExecutionEngine {
         }
         let executor = Arc::downgrade(self);
         let watched = Arc::downgrade(slot);
-        self.rt.reactor.spawn(async move {
-            tokio::time::sleep_until(deadline).await;
-            let (Some(executor), Some(slot)) = (executor.upgrade(), watched.upgrade()) else {
-                return;
-            };
-            if executor
-                .instances
-                .with_active(slot.id, did, |_| ())
-                .is_some()
-            {
-                executor.queue_wake(slot);
-            }
-        });
+        let stopping = self.scheduler.stopping.clone();
+        self.cleanup.spawn_on(
+            async move {
+                tokio::select! {
+                    () = tokio::time::sleep_until(deadline) => {},
+                    () = stopping.cancelled() => return,
+                }
+                let (Some(executor), Some(slot)) = (executor.upgrade(), watched.upgrade()) else {
+                    return;
+                };
+                if executor
+                    .instances
+                    .with_active(slot.id, did, |_| ())
+                    .is_some()
+                {
+                    executor.queue_wake(slot);
+                }
+            },
+            &self.rt.reactor,
+        );
     }
 
     /// Kills the dispatches whose grace has run out, evicting the instance

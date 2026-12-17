@@ -19,7 +19,7 @@ impl ExecutionEngine {
         }
         let started = Instant::now();
         let result = owner.in_scope(|| {
-            tracing::info_span!("first_restore").in_scope(|| {
+            tracing::info_span!("acquire", placement = "first_restore").in_scope(|| {
                 self.instances
                     .restore_private(self, &owner.entry, owner.expiry())
             })

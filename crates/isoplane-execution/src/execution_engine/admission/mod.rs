@@ -26,6 +26,12 @@ impl<'a> InvocationAdmission<'a> {
         cancel: Cancellation,
     ) -> Result<Accepted, Refusal> {
         let engine = self.engine;
+        // Reserve before checking intake, so cleanup cannot miss a reply
+        // handoff between queue admission and registering the response task.
+        let delivery = engine.cleanup.token();
+        if engine.shutdown.load(Ordering::Acquire) {
+            return Err(Refusal::Unavailable);
+        }
         let generation = engine.lifecycle.resolve(&target)?;
         if cancel.is_cancelled() {
             return Err(Refusal::Cancelled);
@@ -71,6 +77,7 @@ impl<'a> InvocationAdmission<'a> {
         let guard = cancel.clone().drop_guard();
         engine.reactor().spawn(
             async move {
+                let _delivery = delivery;
                 let mut receiver = receiver;
                 let response = tokio::select! {
                     result=&mut receiver=>result,

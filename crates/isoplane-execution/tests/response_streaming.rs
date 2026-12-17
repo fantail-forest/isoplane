@@ -157,7 +157,7 @@ async fn dispatch_admission_follows_guest_completion_with_an_unread_response() {
         cell.complete_future(timer, isoplane_contracts::guest::result::ResultRecord::Ok(vec![]));
         released.await.expect_err("dispatch completion must drop the admission permit");
         assert_eq!(response.body.read().await.unwrap(), Some(b"A".to_vec()));
-        cell.shutdown();
+        cell.shutdown_blocking();
     }).await.expect("dispatch should complete while the body is unread");
 }
 
@@ -190,7 +190,7 @@ async fn finishing_a_response_hands_pending_work_to_background() {
             "the background wake must consume the retained timer"
         );
         assert_eq!(cell.resident_ids().len(), 1, "background completion keeps the instance warm");
-        cell.shutdown();
+        cell.shutdown_blocking();
     })
     .await
     .expect("response completion must not hang");
@@ -207,7 +207,7 @@ async fn a_trap_after_finish_in_the_same_hot_slice_cannot_publish_successful_eof
                 Err(_) => break,
             }
         }
-        cell.shutdown();
+        cell.shutdown_blocking();
     }).await.expect("the trapping response must not hang");
 }
 
@@ -245,7 +245,7 @@ async fn suppressing_a_response_body_keeps_leftover_work_running() {
         );
         assert_eq!(cell.metrics().cancellation_grace_kills, 0);
         assert_eq!(cell.futures().live_futures(), 0);
-        cell.shutdown();
+        cell.shutdown_blocking();
     })
     .await
     .expect("bodyless response and leftover work must settle");
@@ -272,6 +272,6 @@ async fn a_nonreturning_background_callback_is_killed_after_its_request_complete
         }
         assert_eq!(cell.metrics().budget_kills, 1);
         assert_eq!(cell.futures().live_futures(), 0);
-        cell.shutdown();
+        cell.shutdown_blocking();
     }).await.expect("the background hard stop must evict the spinning instance");
 }

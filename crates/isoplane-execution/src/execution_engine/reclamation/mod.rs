@@ -55,9 +55,9 @@ struct ReclaimReport {
 }
 
 impl MemoryReclamation {
-    pub(super) fn stop(&self, stopped: &AtomicBool) {
+    /// Let any reclamation already in progress finish before instance teardown.
+    pub(super) fn fence(&self) {
         let _pass = self.pass.lock();
-        stopped.store(true, Ordering::Release);
     }
 
     /// Lists candidates without taking ownership; concurrent activity can invalidate them.
