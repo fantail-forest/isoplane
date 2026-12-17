@@ -1,13 +1,13 @@
 //! Owned portable input and the policy the sandbox applies before entry.
 use crate::wasm_sandbox::{
     admission::{AdmissionError, ValidationReport},
-    ModuleHash,
+    ModuleHash, SandboxRuntime, TemplateImage, WasmSandbox,
 };
 use isoplane_contracts::{
     config::{GuestMemoryBytes, ValidationLimits},
     identity::RuntimeVersion,
 };
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 /// Clones share both bytes and identity. A policy check cannot be detached
 /// from the byte buffer whose structure it examined.
@@ -54,14 +54,45 @@ pub struct ModuleProfile {
 
 /// Exact original bytes and the matching, possibly instrumented, code.
 pub struct AdmittedModule {
-    pub(crate) source: ModuleInput,
-    pub(crate) report: ValidationReport,
-    pub(crate) instrumented: Option<Vec<u8>>,
-    #[cfg(feature = "local-debug")]
-    pub(in crate::wasm_sandbox) debug: Option<super::debug::DebugAdmission>,
+    source: ModuleInput,
+    report: ValidationReport,
+    instrumented: Option<Vec<u8>>,
+    issuer: Weak<SandboxRuntime>,
+    policy: ModuleProfile,
 }
 
 impl AdmittedModule {
+    pub(in crate::wasm_sandbox) fn issue(
+        engine: &WasmSandbox,
+        policy: &ModuleProfile,
+        source: ModuleInput,
+        report: ValidationReport,
+        instrumented: Option<Vec<u8>>,
+    ) -> Self {
+        Self {
+            source,
+            report,
+            instrumented,
+            issuer: Arc::downgrade(&engine.inner),
+            policy: policy.clone(),
+        }
+    }
+
+    /// Verify the native image against the bytes actually sent to the
+    /// compiler. Instrumented runtime bytes differ from the signed input.
+    pub(in crate::wasm_sandbox) fn authorizes(
+        &self,
+        engine: &WasmSandbox,
+        code: &TemplateImage,
+        purpose: ModulePurpose,
+    ) -> Option<&ModuleProfile> {
+        (self.policy.purpose == purpose
+            && self.issuer.ptr_eq(&Arc::downgrade(&engine.inner))
+            && code.is_raw_for(engine)
+            && code.identity() == ModuleHash::of(self.compiler_input()))
+        .then_some(&self.policy)
+    }
+
     pub fn source(&self) -> &ModuleInput {
         &self.source
     }

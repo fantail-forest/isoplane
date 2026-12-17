@@ -1,13 +1,15 @@
 //! The sandbox owns the mutable initializer and admits exactly one call
 //! per entry. The scheduler decides when that call can run. Capture consumes
 //! the private store and verifies the reconstructed state in isolation.
+mod baseline;
+pub use baseline::{RuntimeCode, RuntimeInitialization};
 mod bindings;
 pub(crate) mod mutable;
 use super::format::{PreparedIdentity, PreparedTemplate};
 use crate::wasm_sandbox::{
     api::{
         ApplicationInitialization, ApplicationSource, CaptureError, InitializationStep,
-        InitializationTurn, PreparationId, PreparationOperations, RuntimeInitialization,
+        InitializationTurn, PreparationId, PreparationOperations,
     },
     store::InstanceStore,
     Completion, ExecutionLimit, GuestFileSystem, SliceBudget, SliceReport, StoreBackend,
@@ -85,26 +87,6 @@ impl InstanceStore<Initializing> {
 }
 
 impl WasmSandbox {
-    /// Bind a disposable baseline without any application capability.
-    pub fn initialize_runtime(
-        &self,
-        input: RuntimeInitialization,
-        owner: PreparationId,
-    ) -> Result<InstanceStore<Initializing>, CaptureError> {
-        if !input.code.inner.application_files.files().is_empty() {
-            return Err(CaptureError::InvalidRequest(
-                "baseline cannot include application files",
-            ));
-        }
-        self.bind_initializer(
-            owner,
-            input.identity,
-            input.code,
-            Source::Runtime,
-            Bindings::runtime(input.memory_limit, input.log_bytes),
-        )
-    }
-
     /// A preparation store cannot be promoted to a serving instance.
     pub fn begin_initialization(
         &self,

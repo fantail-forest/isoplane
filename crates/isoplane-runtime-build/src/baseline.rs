@@ -4,26 +4,15 @@ use crate::{
     compilation_cache::{CacheError, CodeLease, CompilationCache, Compiler, ProjectCompiler},
     runtime_validation::{BuildProfile, RuntimeInput, RuntimeValidation, ValidationError},
 };
+pub use isoplane_sandbox::wasm_sandbox::image::runtime::BaselineImage;
 use isoplane_sandbox::wasm_sandbox::{
-    api::{
-        remaining_budget, CaptureError, InitializationStep, InitializationTurn, ModulePurpose,
-        PreparationId, RuntimeInitialization,
-    },
-    image::{
-        capture::CaptureOutput,
-        runtime::{BaselineRequest, RuntimeImage},
-    },
+    api::{CaptureError, ModulePurpose, RuntimeInitialization},
+    image::runtime::{BaselineRequest, RuntimeImage},
     WasmSandbox,
 };
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{sync::Arc, time::Instant};
 use tokio::sync::OwnedSemaphorePermit;
 use tokio_util::sync::CancellationToken;
-
-pub type BaselineImage =
-    isoplane_providers::artifact_manager::BaselineImage<RuntimeImage, CaptureOutput>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum BaselineBuildError {
@@ -89,9 +78,20 @@ impl BaselinePreparation {
         let cancel = CancellationToken::new();
         let _abandon = cancel.clone().drop_guard();
         let worker = self.clone();
-        tokio::task::spawn_blocking(move || worker.run(reservation, code, request, &cancel))
+        let input = tokio::task::spawn_blocking(move || {
+            if cancel.is_cancelled() {
+                return Err(BaselineBuildError::Cancelled);
+            }
+            worker.reserve(reservation, code, request)
+        })
+        .await
+        .map_err(|err| BaselineBuildError::Initialization(CaptureError::State(err.into())))??;
+        input
+            .sandbox()
+            .clone()
+            .initialize_runtime(input)
             .await
-            .map_err(|err| BaselineBuildError::Initialization(CaptureError::State(err.into())))?
+            .map_err(BaselineBuildError::capture)
     }
 
     /// Synchronous SDK build on the caller's own worker. Do not wait for a
@@ -105,7 +105,12 @@ impl BaselinePreparation {
             .reservations()
             .try_acquire_owned()
             .map_err(|_| BaselineBuildError::Capacity)?;
-        self.run(reservation, None, request, &CancellationToken::new())
+        let input = self.reserve(reservation, None, request)?;
+        input
+            .sandbox()
+            .clone()
+            .initialize_runtime_blocking(input)
+            .map_err(BaselineBuildError::capture)
     }
 
     fn compile(&self, request: &BaselineRequest) -> Result<CodeLease, BaselineBuildError> {
@@ -120,23 +125,15 @@ impl BaselinePreparation {
         Ok(self.cache.get_or_compile(&validated)?)
     }
 
-    fn run(
+    /// The return value owns the reservation even if the async caller
+    /// drops its future while a blocking worker is still compiling.
+    fn reserve(
         &self,
-        _reservation: OwnedSemaphorePermit,
+        reservation: OwnedSemaphorePermit,
         code: Option<CodeLease>,
         request: BaselineRequest,
-        cancel: &CancellationToken,
-    ) -> Result<BaselineImage, BaselineBuildError> {
-        use BaselineBuildError::{Cancelled, Initialization, Verification};
-        let check = || {
-            if cancel.is_cancelled() {
-                Err(Cancelled)
-            } else {
-                Ok(())
-            }
-        };
-        check()?;
-        let start = Instant::now();
+    ) -> Result<RuntimeInitialization, BaselineBuildError> {
+        let started = Instant::now();
         if request.source.policy.purpose != ModulePurpose::Baseline {
             return Err(ValidationError::UnauthorizedProfile.into());
         }
@@ -144,66 +141,30 @@ impl BaselinePreparation {
             Some(lease) => lease,
             None => self.compile(&request)?,
         };
-        let engine = &code.profile().engine;
-        let source = &request.source;
-        if code.source() != source.module.digest()
-            || code.profile().module != source.policy
-            || source.check_engine(engine).is_err()
-        {
-            return Err(ValidationError::UnauthorizedProfile.into());
+        let compiled = code.compilation().compiled();
+        code.into_code()
+            .bind(
+                request,
+                reservation,
+                self.cache.directory().to_owned(),
+                started,
+                compiled,
+            )
+            .map_err(|error| match error {
+                CaptureError::InvalidRequest(_) => ValidationError::UnauthorizedProfile.into(),
+                _ => BaselineBuildError::capture(error),
+            })
+    }
+}
+
+impl BaselineBuildError {
+    fn capture(error: CaptureError) -> Self {
+        match error {
+            CaptureError::Cancelled => Self::Cancelled,
+            CaptureError::Capacity(_) => Self::Capacity,
+            CaptureError::Verification(cause) => Self::Verification(*cause),
+            error => Self::Initialization(error),
         }
-        check()?;
-        let identity = source
-            .identity()
-            .map_err(|e| Initialization(CaptureError::Encoding(e)))?;
-        let owner = PreparationId::issue().map_err(Initialization)?;
-        let limits = &request.limits;
-        remaining_budget(limits, 0, Duration::ZERO).map_err(Initialization)?;
-        let input = RuntimeInitialization {
-            code: code.template().clone(),
-            identity,
-            memory_limit: source
-                .policy
-                .guest_memory_bytes
-                .unwrap_or(source.policy.memory_limit)
-                .get(),
-            log_bytes: limits.log_bytes,
-        };
-        let begin = Instant::now();
-        let mut store = engine
-            .initialize_runtime(input, owner)
-            .map_err(Initialization)?;
-        let mut spent = 0u64;
-        loop {
-            check()?;
-            let budget =
-                remaining_budget(limits, spent, begin.elapsed()).map_err(Initialization)?;
-            let step = match store.turn().map_err(Initialization)? {
-                InitializationTurn::Runtime => InitializationStep::Runtime,
-                InitializationTurn::Collect => InitializationStep::Collect,
-                InitializationTurn::Complete => break,
-                InitializationTurn::Resume => return Err(Initialization(CaptureError::NoWake)),
-                InitializationTurn::Application => {
-                    return Err(Initialization(CaptureError::InvalidRequest(
-                        "application stage in runtime-only preparation",
-                    )))
-                }
-            };
-            let report = engine
-                .initialize(&mut store, step, budget)
-                .map_err(Initialization)?;
-            spent = spent.saturating_add(report.occupancy_ns);
-        }
-        let verified = engine
-            .capture(store, self.cache.directory())
-            .map_err(Verification)?;
-        check()?;
-        let (product, template) = verified
-            .encode(start, spent, code.compilation().compiled())
-            .map_err(Verification)?;
-        let baseline =
-            RuntimeImage::loaded(engine.clone(), template, &request).map_err(Verification)?;
-        Ok(BaselineImage { baseline, product })
     }
 }
 

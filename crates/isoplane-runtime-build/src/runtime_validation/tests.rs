@@ -219,3 +219,98 @@ async fn overlapping_offline_builds_share_the_compiler_reservation() {
         "every failure must release the reservation"
     );
 }
+
+#[test]
+fn native_code_requires_the_exact_issuing_sandbox_and_admitted_role() {
+    let directory = tempfile::tempdir().unwrap();
+    // SAFETY: this test is the only writer and stores only compiler output.
+    let cache = unsafe { CompilationCache::from_trusted_directory(directory.path().join("cache")) }
+        .unwrap();
+    let profile = baseline();
+    let engine = &profile.engine;
+    let admit = |input: RuntimeInput| engine.admit_module(input.0, &profile.module).unwrap();
+    let first = admit(portable(""));
+    let other = admit(portable("i32.const 17 drop"));
+    let code = cache.load(engine, first.compiler_input()).unwrap().template;
+    let sibling = baseline().engine;
+    let identical = sibling
+        .admit_module(first.source().clone(), &profile.module)
+        .unwrap();
+    let application = engine
+        .admit_module(
+            first.source().clone(),
+            &ModuleProfile {
+                purpose: ModulePurpose::Application,
+                ..profile.module.clone()
+            },
+        )
+        .unwrap();
+
+    assert!(
+        engine.runtime_code(&identical, code.clone()).is_none(),
+        "admitted by another sandbox"
+    );
+    assert!(
+        sibling.runtime_code(&identical, code.clone()).is_none(),
+        "compiled by another sandbox"
+    );
+    assert!(
+        engine.runtime_code(&other, code.clone()).is_none(),
+        "approved for another source"
+    );
+    assert!(
+        engine.runtime_code(&application, code.clone()).is_none(),
+        "approved for application entry"
+    );
+    assert!(engine.runtime_code(&first, code).is_some());
+}
+
+#[tokio::test]
+async fn runtime_entry_consumes_a_nonempty_reservation_on_the_issuing_sandbox() {
+    use isoplane_sandbox::wasm_sandbox::{
+        api::CaptureError,
+        image::runtime::{BaselineRequest, RuntimeSource},
+    };
+    let directory = tempfile::tempdir().unwrap();
+    // SAFETY: the compiler alone writes to this fresh directory.
+    let cache = unsafe { CompilationCache::from_trusted_directory(directory.path().join("cache")) }
+        .unwrap();
+    let profile = baseline();
+    let admission = RuntimeValidation::for_profile(&profile)
+        .validate(portable("unreachable"), &profile)
+        .unwrap();
+    let code = cache.get_or_compile(&admission).unwrap().into_code();
+    let bind = |slots| {
+        let reservation = cache.reservations().try_acquire_many_owned(slots).unwrap();
+        let request = BaselineRequest {
+            source: RuntimeSource {
+                module: admission.admitted().source().clone(),
+                engine: profile.engine.configuration(),
+                policy: profile.module.clone(),
+            },
+            limits: Default::default(),
+        };
+        code.clone().bind(
+            request,
+            reservation,
+            directory.path().to_owned(),
+            std::time::Instant::now(),
+            true,
+        )
+    };
+
+    assert!(matches!(bind(0), Err(CaptureError::Capacity(_))));
+    let input = bind(1).unwrap();
+    assert_eq!(cache.reservations().available_permits(), 0);
+    assert!(matches!(
+        baseline().engine.initialize_runtime(input).await,
+        Err(CaptureError::InvalidRequest(
+            "runtime code belongs to another sandbox"
+        ))
+    ));
+    assert!(matches!(
+        profile.engine.initialize_runtime(bind(1).unwrap()).await,
+        Err(CaptureError::Initialization { .. })
+    ));
+    assert_eq!(cache.reservations().available_permits(), 1);
+}

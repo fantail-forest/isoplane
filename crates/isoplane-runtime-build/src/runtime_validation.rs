@@ -19,8 +19,8 @@ pub struct BuildProfile {
 pub struct RuntimeInput(pub ModuleInput);
 
 pub struct ValidatedRuntime {
-    pub(crate) input: AdmittedModule,
-    pub(crate) profile: BuildProfile,
+    input: AdmittedModule,
+    profile: BuildProfile,
 }
 
 impl ValidatedRuntime {

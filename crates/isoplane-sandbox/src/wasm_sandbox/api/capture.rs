@@ -26,6 +26,10 @@ pub enum CaptureError {
     UnsupportedResource(String),
     #[error("restored template differs from initialized {0}")]
     RestoreMismatch(&'static str),
+    /// Preserve whether the runtime failed during guest entry or during
+    /// isolated reconstruction after a successful final boundary.
+    #[error("verifying runtime capture: {0}")]
+    Verification(Box<Self>),
     #[error("storage fault while accessing the template")]
     StorageFault,
     #[error("initialization capacity: {0}")]
@@ -99,13 +103,6 @@ pub trait PreparationOperations: Send + Sync {
     fn begin_slice(&self);
     fn call(&self, request: native_io::Request) -> Result<native_io::Response, native_io::Error>;
     fn finish(&self) -> Result<native_io::PreparedResources, native_io::Error>;
-}
-
-pub struct RuntimeInitialization {
-    pub code: TemplateImage,
-    pub identity: PreparedIdentity,
-    pub memory_limit: u64,
-    pub log_bytes: usize,
 }
 
 pub enum ApplicationSource {

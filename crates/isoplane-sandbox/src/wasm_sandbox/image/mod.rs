@@ -150,7 +150,6 @@ impl ImageBacking {
 pub struct BackingFault;
 
 impl TemplateImage {
-    #[cfg(feature = "local-debug")]
     pub(in crate::wasm_sandbox) fn is_raw_for(
         &self,
         engine: &crate::wasm_sandbox::WasmSandbox,

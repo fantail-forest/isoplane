@@ -16,6 +16,12 @@ pub struct RuntimeSource {
 
 pub type BaselineRequest = isoplane_providers::artifact_manager::BaselineRequest<RuntimeSource>;
 
+/// A verified runtime plus the portable description of its captured state.
+pub type BaselineImage = isoplane_providers::artifact_manager::BaselineImage<
+    RuntimeImage,
+    super::capture::CaptureOutput,
+>;
+
 impl RuntimeSource {
     /// Include the whole target policy, excluding volatile timestamps and
     /// the diagnostic jitdump switch. Execution budgets do not affect reuse.

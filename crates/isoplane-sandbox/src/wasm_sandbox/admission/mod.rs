@@ -343,12 +343,12 @@ impl super::WasmSandbox {
         } else {
             None
         };
-        Ok(AdmittedModule {
-            source: input,
+        Ok(AdmittedModule::issue(
+            self,
+            profile,
+            input,
             report,
             instrumented,
-            #[cfg(feature = "local-debug")]
-            debug: debug.then(|| super::api::debug::DebugAdmission::new(self, profile)),
-        })
+        ))
     }
 }

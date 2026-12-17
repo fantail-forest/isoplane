@@ -258,13 +258,15 @@ pub use module::{AdmissionFault, AdmittedModule, ModuleInput, ModuleProfile, Mod
 mod capture;
 pub use capture::{
     ApplicationInitialization, ApplicationSource, CaptureError, InitializationStep,
-    InitializationTurn, PreparationId, PreparationOperations, RuntimeInitialization,
+    InitializationTurn, PreparationId, PreparationOperations,
 };
+
+pub use super::image::capture::{RuntimeCode, RuntimeInitialization};
 
 mod budget;
 pub use budget::remaining_budget;
 
 #[cfg(feature = "local-debug")]
-pub(in crate::wasm_sandbox) mod debug;
+mod debug;
 #[cfg(feature = "local-debug")]
 pub use debug::{DebugCapability, DebugFault, DebugModule, DebugStop, DEBUG_BUDGET_MS};

@@ -3,7 +3,7 @@
 use super::{AdmittedModule, ModuleProfile, ModulePurpose};
 pub use crate::wasm_sandbox::store::debug::DebugStop;
 use crate::wasm_sandbox::{
-    image::InstanceSource, store::debug::DebugProgram, SandboxRuntime, TemplateImage, WasmSandbox,
+    image::InstanceSource, store::debug::DebugProgram, TemplateImage, WasmSandbox,
 };
 use isoplane_contracts::{
     config::AppManifest,
@@ -18,7 +18,7 @@ use isoplane_providers::{
 use sha2::Digest;
 use std::{
     net::{Ipv4Addr, SocketAddr},
-    sync::{Arc, Weak},
+    sync::Arc,
 };
 
 /// Preserve the debugger pause allowance independently of ordinary dispatches.
@@ -34,20 +34,6 @@ pub enum DebugFault {
     MissingInitialize,
     #[error("the debug module does not match its admitted profile")]
     Incompatible,
-}
-
-pub(in crate::wasm_sandbox) struct DebugAdmission {
-    issuer: Weak<SandboxRuntime>,
-    policy: ModuleProfile,
-}
-
-impl DebugAdmission {
-    pub(in crate::wasm_sandbox) fn new(engine: &WasmSandbox, policy: &ModuleProfile) -> Self {
-        Self {
-            issuer: Arc::downgrade(&engine.inner),
-            policy: policy.clone(),
-        }
-    }
 }
 
 /// The session owns a loopback listener and a frozen project grant.
@@ -101,13 +87,10 @@ impl WasmSandbox {
         admission: &AdmittedModule,
         code: TemplateImage,
     ) -> Result<DebugModule, DebugFault> {
-        let approval = admission.debug.as_ref().ok_or(DebugFault::Denied)?;
-        if !approval.issuer.ptr_eq(&Arc::downgrade(&self.inner))
-            || approval.policy.purpose != ModulePurpose::Debug
-            || self.inner.cfg.pooling
-            || !code.is_raw_for(self)
-            || admission.source().digest() != code.identity()
-        {
+        let profile = admission
+            .authorizes(self, &code, ModulePurpose::Debug)
+            .ok_or(DebugFault::Incompatible)?;
+        if self.inner.cfg.pooling {
             return Err(DebugFault::Incompatible);
         }
         if !code.has_initialize() {
@@ -116,7 +99,7 @@ impl WasmSandbox {
         Ok(DebugModule {
             engine: self.clone(),
             code,
-            profile: approval.policy.clone(),
+            profile: profile.clone(),
         })
     }
 }

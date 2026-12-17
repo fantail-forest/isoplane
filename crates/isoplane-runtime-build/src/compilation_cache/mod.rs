@@ -2,7 +2,10 @@
 //! both the portable module identity and the sandbox compatibility profile.
 //! Retention manages independent leases on sets of compiled artifacts.
 use anyhow::{bail, Context, Result};
-use isoplane_sandbox::wasm_sandbox::{ModuleHash, TemplateImage, WasmSandbox};
+use isoplane_sandbox::wasm_sandbox::{
+    api::{ModulePurpose, RuntimeCode},
+    ModuleHash, TemplateImage, WasmSandbox,
+};
 
 pub mod retention;
 mod storage;
@@ -52,23 +55,17 @@ pub enum CacheError {
 /// the baseline has been built. The code remains private to the sandbox.
 #[derive(Clone)]
 pub struct CodeLease {
-    image: CompiledImage,
-    profile: crate::runtime_validation::BuildProfile,
-    source: ModuleHash,
+    code: RuntimeCode,
+    compilation: Compilation,
 }
 
 impl CodeLease {
-    pub fn template(&self) -> &TemplateImage {
-        &self.image.template
-    }
+    /// Report whether this lease required a new native compilation.
     pub fn compilation(&self) -> Compilation {
-        self.image.compilation
+        self.compilation
     }
-    pub fn profile(&self) -> &crate::runtime_validation::BuildProfile {
-        &self.profile
-    }
-    pub fn source(&self) -> ModuleHash {
-        self.source
+    pub(crate) fn into_code(self) -> RuntimeCode {
+        self.code
     }
 }
 
@@ -224,17 +221,18 @@ impl CompilationCache<ProjectCompiler> {
     pub(crate) fn compiled_debug(
         &self,
         runtime: &crate::runtime_validation::ValidatedRuntime,
-    ) -> Result<CodeLease, CacheError> {
-        if runtime.profile().module.purpose
-            != isoplane_sandbox::wasm_sandbox::api::ModulePurpose::Debug
-        {
+    ) -> Result<CompiledImage, CacheError> {
+        if runtime.profile().module.purpose != ModulePurpose::Debug {
             return Err(CacheError::Incompatible);
         }
         let lease = self.lease(&runtime.admitted().source().digest().0)?;
         // SAFETY: the authorization for this compiler covers all entries
         // under its root. The code lease retains the verified entry.
         let cache = unsafe { CompilationCache::from_lease(lease) }.map_err(CacheError::Io)?;
-        cache.get_or_compile(runtime)
+        cache.lookup(
+            &runtime.profile().engine,
+            runtime.admitted().compiler_input(),
+        )
     }
 }
 
@@ -333,11 +331,17 @@ impl CompilationCache {
         &self,
         runtime: &crate::runtime_validation::ValidatedRuntime,
     ) -> Result<CodeLease, CacheError> {
-        let image = self.lookup(&runtime.profile.engine, runtime.input.compiler_input())?;
+        if runtime.profile().module.purpose != ModulePurpose::Baseline {
+            return Err(CacheError::Incompatible);
+        }
+        let engine = &runtime.profile().engine;
+        let image = self.lookup(engine, runtime.admitted().compiler_input())?;
+        let code = engine
+            .runtime_code(runtime.admitted(), image.template)
+            .ok_or(CacheError::Incompatible)?;
         Ok(CodeLease {
-            image,
-            profile: runtime.profile.clone(),
-            source: runtime.input.source().digest(),
+            code,
+            compilation: image.compilation,
         })
     }
 
