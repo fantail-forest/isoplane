@@ -19,15 +19,76 @@ impl IdleStep {
             Some(_) | None => Self::Stop { at: stop_at },
         }
     }
+}
 
-    fn at(self) -> tokio::time::Instant {
-        match self {
-            Self::Wake { at, .. } | Self::Stop { at } => at,
+/// Only requests renew an idle window. A watcher can be superseded by
+/// a background turn without moving the absolute stop time.
+#[derive(Default)]
+pub(in crate::execution_engine) struct IdleDeadline(Mutex<Option<Window>>);
+
+struct Window {
+    stop_at: tokio::time::Instant,
+    watch: Option<Watch>,
+}
+
+struct Watch {
+    generation: Arc<()>,
+    task: tokio::task::AbortHandle,
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl IdleDeadline {
+    pub(in crate::execution_engine) fn begin(&self, stop_at: tokio::time::Instant) {
+        *self.0.lock() = Some(Window {
+            stop_at,
+            watch: None,
+        });
+    }
+
+    pub(in crate::execution_engine) fn cancel(&self) {
+        self.0.lock().take();
+    }
+
+    #[cfg(test)]
+    pub(in crate::execution_engine) fn stop_at(&self) -> Option<tokio::time::Instant> {
+        self.0.lock().as_ref().map(|window| window.stop_at)
+    }
+
+    pub(in crate::execution_engine) fn expired(&self, now: tokio::time::Instant) -> bool {
+        self.0
+            .lock()
+            .as_ref()
+            .is_some_and(|window| now >= window.stop_at)
+    }
+
+    /// Called under the same guard as the new request. A waiting callback
+    /// must lose its authority before the guest becomes active.
+    pub(in crate::execution_engine) fn admit(&self, now: tokio::time::Instant) -> bool {
+        let mut current = self.0.lock();
+        if current.as_ref().is_some_and(|window| now >= window.stop_at) {
+            return false;
         }
+        current.take();
+        true
+    }
+
+    fn current(&self, generation: &Arc<()>) -> bool {
+        self.0
+            .lock()
+            .as_ref()
+            .and_then(|w| w.watch.as_ref())
+            .is_some_and(|watch| Arc::ptr_eq(&watch.generation, generation))
     }
 }
 
 impl ExecutionEngine {
+    /// Install exactly one watcher. Its stop is independent of the presence
+    /// of timers, retained operations, refill debt and background activity.
     pub(in crate::execution_engine) fn watch_idle_timers(
         self: &Arc<Self>,
         slot: &Arc<ResidentInstance>,
@@ -38,54 +99,91 @@ impl ExecutionEngine {
             || self.rt.futures.has_background_ready(slot.id);
         #[cfg(feature = "rust-guests")]
         let has_host_work = has_host_work || slot.ctx.platform.has_outbound_http();
-        let timers = slot.ctx.idle_timers().or_else(|| {
-            has_host_work.then_some(IdleTimers {
-                earliest_deadline: None,
-            })
+        let timers = slot.ctx.idle_timers();
+        if has_host_work || timers.is_some() {
+            slot.ctx.report_background();
+        }
+        let mut state = slot.idle.0.lock();
+        let window = state.get_or_insert_with(|| Window {
+            // A cancelled first start can return a freshly restored store.
+            stop_at: slot.ctx.background.now()
+                + Duration::from_millis(self.cfg.background_idle_limit_ms),
+            watch: None,
         });
-        let (Some(timers), Some(stop_at)) = (timers, slot.ctx.background.idle_stop_at()) else {
-            return;
-        };
-        slot.ctx.report_background();
-        let generation = slot.ctx.dispatch_generation();
-        let step = IdleStep::after(timers, stop_at);
+        let stop_at = window.stop_at;
+        let step = IdleStep::after(
+            timers.unwrap_or(IdleTimers {
+                earliest_deadline: None,
+            }),
+            stop_at,
+        );
         let executor = Arc::downgrade(self);
         let watched = Arc::downgrade(slot);
-        let entry = entry.clone();
+        let entry = Arc::downgrade(entry);
+        let generation = Arc::new(());
+        let check = generation.clone();
         let task = self.rt.reactor.spawn(async move {
-            tokio::time::sleep_until(step.at()).await;
-            let (Some(executor), Some(slot)) = (executor.upgrade(), watched.upgrade()) else {
+            if let IdleStep::Wake { at, .. } = step {
+                tokio::time::sleep_until(at).await;
+                let (Some(executor), Some(slot)) = (executor.upgrade(), watched.upgrade()) else {
+                    return;
+                };
+                let due = {
+                    let current = slot.idle.0.lock();
+                    if !current
+                        .as_ref()
+                        .and_then(|w| w.watch.as_ref())
+                        .is_some_and(|watch| Arc::ptr_eq(&watch.generation, &check))
+                    {
+                        return;
+                    }
+                    let due = slot.ctx.background.now() < stop_at;
+                    if due {
+                        slot.ctx.background.requested.store(true, Ordering::Release);
+                    }
+                    due
+                };
+                if due {
+                    executor.schedule_remaining(&slot);
+                }
+            }
+            tokio::time::sleep_until(stop_at).await;
+            let (Some(executor), Some(slot), Some(entry)) =
+                (executor.upgrade(), watched.upgrade(), entry.upgrade())
+            else {
                 return;
             };
             let reactor = executor.rt.reactor.clone();
-            reactor.spawn_blocking(move || {
-                let _execution = slot.lock_execution();
-                if slot.ctx.dispatch_generation() != generation {
-                    return;
-                }
-                let shared = entry.shared.lock();
-                let Some(idle) = entry.pool.take_idle(slot.id, |slot| {
-                    matches!(slot.state(), LifecycleTier::Parked)
-                }) else {
-                    return;
-                };
-                match step {
-                    IdleStep::Stop { .. } => {
-                        drop(shared);
-                        executor.stop_idle(&entry, idle);
-                    }
-                    IdleStep::Wake { .. } => {
-                        executor.release_to_pool(&entry, &idle);
-                        drop(shared);
-                        slot.ctx.background.requested.store(true, Ordering::Release);
-                        executor.schedule_remaining(&slot);
-                    }
-                }
-            });
+            reactor.spawn_blocking(move || executor.expire_idle(&entry, &slot, &check));
         });
-        slot.ctx.background.watch_idle(task.abort_handle());
+        window.watch = Some(Watch {
+            generation,
+            task: task.abort_handle(),
+        });
     }
 
+    fn expire_idle(
+        &self,
+        entry: &Arc<Registration>,
+        slot: &Arc<ResidentInstance>,
+        generation: &Arc<()>,
+    ) {
+        let _execution = slot.lock_execution();
+        if !slot.idle.current(generation) || !slot.idle.expired(slot.ctx.background.now()) {
+            return;
+        }
+        let shared = entry.shared.lock();
+        let Some(idle) = entry
+            .pool
+            .take_idle(slot.id, |slot| slot.state() == LifecycleTier::Parked)
+        else {
+            // A pending reservation was removed from the idle list. Its
+            // owner must revalidate the deadline at entry.
+            return;
+        };
+        drop(shared);
+        self.stop_idle(entry, idle);
+    }
     pub(in crate::execution_engine) fn stop_idle(
         &self,
         entry: &Arc<Registration>,
@@ -104,74 +202,4 @@ impl ExecutionEngine {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn retained_non_timer_work_arms_the_idle_stop() {
-        use crate::execution_engine::scheduling::workers::worker_tests::{app, executor, http};
-        use crate::fakes::FakeBehaviour;
-        use isoplane_test_support::wait_for;
-        let executor = executor(crate::fakes::execution_config("background-idle-stop"));
-        let module = app(&executor, "background-idle-stop", FakeBehaviour::done());
-        let result = executor
-            .dispatch_blocking(
-                &module,
-                RequestRoute::Handler { route: "/".into() },
-                http(1),
-                Duration::from_secs(10),
-            )
-            .expect("request completes");
-        assert!(wait_for(
-            || executor.idle_instances(&module) == Some(1),
-            Duration::from_secs(10)
-        ));
-        let slot = executor.slot(result.instance).expect("warm instance");
-        executor
-            .rt
-            .futures
-            .alloc(
-                slot.id,
-                crate::execution_engine::operations::INSTANCE_WORK,
-                "http_fetch",
-                8,
-            )
-            .expect("retained operation");
-        slot.ctx.background.request_finished(Duration::ZERO);
-        let entry = executor.lifecycle.modules.read()[&module].clone();
-        executor.watch_idle_timers(&slot, &entry);
-        assert!(wait_for(
-            || executor.slot(slot.id).is_none(),
-            Duration::from_secs(10)
-        ));
-        assert_eq!(executor.futures().live_futures(), 0);
-        executor.shutdown();
-    }
-
-    #[test]
-    fn the_idle_stop_applies_to_timers_and_non_timer_resources() {
-        let now = tokio::time::Instant::now();
-        let stop_at = now + Duration::from_secs(300);
-        for deadline in [None, Some(stop_at), Some(stop_at + Duration::from_secs(1))] {
-            assert_eq!(
-                IdleStep::after(
-                    IdleTimers {
-                        earliest_deadline: deadline
-                    },
-                    stop_at
-                ),
-                IdleStep::Stop { at: stop_at }
-            );
-        }
-        let due = now + Duration::from_secs(1);
-        assert_eq!(
-            IdleStep::after(
-                IdleTimers {
-                    earliest_deadline: Some(due)
-                },
-                stop_at
-            ),
-            IdleStep::Wake { at: due, stop_at }
-        );
-    }
-}
+mod tests;

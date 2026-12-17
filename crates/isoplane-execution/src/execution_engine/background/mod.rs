@@ -27,7 +27,6 @@ struct Credit {
     eligible_since: Option<Instant>,
     throttled: Duration,
     last_was_background: bool,
-    idle_stop_at: Option<Instant>,
 }
 
 impl Credit {
@@ -44,7 +43,6 @@ impl Credit {
             eligible_since: None,
             throttled: Duration::ZERO,
             last_was_background: false,
-            idle_stop_at: None,
         }
     }
 
@@ -77,7 +75,6 @@ pub(crate) struct BackgroundWork {
     pub(crate) requested: AtomicBool,
     pub(crate) refill_watch: AtomicBool,
     active_polls: AtomicUsize,
-    idle_watch: Mutex<Option<tokio::task::AbortHandle>>,
     changed: tokio::sync::Notify,
 }
 
@@ -95,7 +92,6 @@ impl BackgroundWork {
             requested: AtomicBool::new(false),
             refill_watch: AtomicBool::new(false),
             active_polls: AtomicUsize::new(0),
-            idle_watch: Mutex::new(None),
             changed: tokio::sync::Notify::new(),
         }
     }
@@ -103,20 +99,6 @@ impl BackgroundWork {
     pub(crate) fn now(&self) -> Instant {
         let _clock = self.reactor.as_ref().map(tokio::runtime::Handle::enter);
         Instant::now()
-    }
-
-    pub(crate) fn watch_idle(&self, task: tokio::task::AbortHandle) {
-        if let Some(previous) = self.idle_watch.lock().replace(task) {
-            previous.abort();
-        }
-    }
-
-    pub(crate) fn request_finished(&self, idle_limit: Duration) {
-        self.credit.lock().idle_stop_at = Some(self.now() + idle_limit);
-    }
-
-    pub(crate) fn idle_stop_at(&self) -> Option<Instant> {
-        self.credit.lock().idle_stop_at
     }
 
     pub(crate) fn last_was_background(&self) -> bool {
@@ -255,33 +237,9 @@ impl crate::execution_engine::accounting::reactor::Observer for BackgroundWork {
     }
 }
 
-impl Drop for BackgroundWork {
-    fn drop(&mut self) {
-        if let Some(task) = self.idle_watch.get_mut().take() {
-            task.abort();
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test(start_paused = true)]
-    async fn request_completion_starts_a_fresh_idle_window() {
-        let pool = BackgroundWork::new(InstanceId(1), None);
-        let limit = Duration::from_secs(300);
-        pool.request_finished(limit);
-        tokio::time::advance(Duration::from_secs(600)).await;
-        pool.request_finished(limit);
-        assert_eq!(pool.idle_stop_at(), Some(Instant::now() + limit));
-        pool.charge(Duration::from_millis(10));
-        tokio::time::advance(Duration::from_secs(1)).await;
-        assert_eq!(
-            pool.idle_stop_at(),
-            Some(Instant::now() + limit - Duration::from_secs(1))
-        );
-    }
 
     #[tokio::test(start_paused = true)]
     async fn refill_and_donations_repay_debt_without_exceeding_the_credit_cap() {

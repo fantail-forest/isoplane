@@ -267,7 +267,12 @@ impl IdleInstances {
             let candidate = first.take().or_else(|| self.pop_idle());
             let Some(slot) = candidate else { break };
             let execution = slot.lock_execution();
-            if slot.state() == isoplane_contracts::config::LifecycleTier::Discarded {
+            if slot.state() == isoplane_contracts::config::LifecycleTier::Discarded
+                || slot.is_retiring()
+                || !slot.below_memory_limit()
+                || slot.idle.expired(slot.ctx.background.now())
+            {
+                slot.discard();
                 discard(&slot);
                 continue;
             }
@@ -291,6 +296,10 @@ impl IdleInstances {
             result => result,
         }
         .context(AcquisitionOperation("activate_instance"))?;
+        anyhow::ensure!(
+            inst.memory_len() as u64 <= ctx.platform.limits.instance_memory_max,
+            "restored guest exceeds the application memory limit"
+        );
         Ok((
             Arc::new(ResidentInstance::new(id, ctx, inst)),
             AcquireSource::Activated,

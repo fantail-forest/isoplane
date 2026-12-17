@@ -63,6 +63,7 @@ pub struct ResidentInstance {
     pub id: InstanceId,
     pub ctx: Arc<InstanceExecution>,
     pub(crate) store: InstanceStore,
+    pub(in crate::execution_engine) idle: super::idle_deadline::IdleDeadline,
     execution: Mutex<Execution>,
     execution_available: parking_lot::Condvar,
     wake_queued: std::sync::atomic::AtomicBool,
@@ -84,6 +85,7 @@ impl ResidentInstance {
             id,
             ctx,
             store,
+            idle: Default::default(),
             execution: Mutex::default(),
             execution_available: parking_lot::Condvar::new(),
             wake_queued: std::sync::atomic::AtomicBool::new(false),
@@ -157,7 +159,7 @@ impl ResidentInstance {
     }
 
     /// Uses the last empty-stack reading; admitted work may still grow memory.
-    pub(crate) fn has_memory_for_join(&self) -> bool {
+    pub(crate) fn below_memory_limit(&self) -> bool {
         (self.store.memory_len() as u64) < self.ctx.platform.limits.instance_memory_max
     }
 
@@ -202,6 +204,7 @@ impl ResidentInstance {
     }
 
     pub fn discard(&self) {
+        self.idle.cancel();
         self.store.discard()
     }
 }

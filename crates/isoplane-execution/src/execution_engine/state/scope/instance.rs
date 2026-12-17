@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use isoplane_contracts::guest::status::TrapCode;
@@ -9,11 +8,6 @@ use super::dispatch::InvocationState;
 use super::OperationRuntime;
 use crate::execution_engine::accounting::ExecutionAccounting;
 use isoplane_contracts::identity::InstanceId;
-
-/// How many dispatches an instance has begun: a later dispatch has a greater
-/// generation.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct OccupancyGeneration(pub(super) u64);
 
 use isoplane_sandbox::wasm_sandbox::{
     platform::{ApplicationPolicy, InstancePlatform},
@@ -39,8 +33,6 @@ pub struct InstanceExecution {
     no_dispatch: Arc<InvocationState>,
     /// Native work retains the instance allowance between scheduled background slices.
     pub(super) background_io: Arc<InvocationState>,
-
-    dispatch_generation: AtomicU64,
 }
 
 impl InstanceExecution {
@@ -118,8 +110,6 @@ impl InstanceExecution {
             dispatches: Mutex::new(HashMap::new()),
             current: Mutex::new(no_dispatch.clone()),
             no_dispatch,
-
-            dispatch_generation: AtomicU64::new(0),
         }
     }
 
@@ -143,7 +133,6 @@ impl InstanceExecution {
         }
         let state = InvocationState::new(dispatch);
         dispatches.insert(dispatch, state.clone());
-        self.dispatch_generation.fetch_add(1, Ordering::AcqRel);
         state
     }
 
@@ -204,10 +193,6 @@ impl InstanceExecution {
             self.meters.clone(),
             owner.reactor_attribution.clone(),
         )
-    }
-
-    pub(crate) fn dispatch_generation(&self) -> OccupancyGeneration {
-        OccupancyGeneration(self.dispatch_generation.load(Ordering::Acquire))
     }
 
     #[cfg(any(test, feature = "test-util"))]

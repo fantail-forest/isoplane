@@ -18,7 +18,11 @@ use {
     isoplane_contracts::identity::Revision, isoplane_execution::execution_engine::SandboxTemplate,
 };
 
-fn rig(program: &str, resources: GuestResourceLimits) -> (Arc<ExecutionEngine>, Revision) {
+fn rig(
+    memory_pages: u64,
+    program: &str,
+    resources: GuestResourceLimits,
+) -> (Arc<ExecutionEngine>, Revision) {
     let wasm = wat::parse_str(program).expect("hostile module assembles");
     let engine = Arc::new(
         WasmSandbox::new(SandboxProfile {
@@ -43,7 +47,8 @@ fn rig(program: &str, resources: GuestResourceLimits) -> (Arc<ExecutionEngine>, 
         "93.184.216.34:80",
     );
     let mut manifest = common::manifest("host-buffers");
-    manifest.guest_memory_bytes = Some(GuestMemoryBytes::new(65536).expect("one-page allowance"));
+    manifest.guest_memory_bytes =
+        Some(GuestMemoryBytes::new(memory_pages * 65536).expect("whole-page allowance"));
     cell.register_module("owner", activator, manifest)
         .expect("register hostile guest");
     (cell, module)
@@ -89,7 +94,10 @@ fn repeated_trace_names_and_empty_spans_are_bounded_and_released_between_warm_re
             },
         ),
     ] {
+        // This test needs four requests on one store. Give the one-page
+        // guest room below the retirement threshold.
         let (cell, module) = rig(
+            2,
             &format!(
                 r#"(module
             (import "isoplane" "trace_span_begin" (func $begin (param i32 i32) (result i32)))
@@ -146,6 +154,7 @@ fn repeating_a_small_response_write_cannot_exceed_the_effective_application_buff
     .expect("encode response head");
     let encoded = isoplane_test_support::wat_bytes(&head);
     let (cell, module) = rig(
+        1,
         &format!(
             r#"(module
         (import "isoplane" "resp_new" (func $new (param i32 i32 i64) (result i32)))
@@ -212,6 +221,7 @@ fn repeated_response_heads_exhaust_the_configured_handle_count() {
     .expect("encode response head");
     let encoded = isoplane_test_support::wat_bytes(&head);
     let (cell, module) = rig(
+        1,
         &format!(
             r#"(module
         (import "isoplane" "resp_new" (func $new (param i32 i32 i64) (result i32)))

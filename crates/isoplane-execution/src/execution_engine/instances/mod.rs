@@ -101,6 +101,8 @@ pub(super) enum Placement {
 
 /// What [`InstanceManager::remove_active`] removed.
 pub(super) struct Removal {
+    /// Pending joins do not count as started requests.
+    pub(super) last_request: bool,
     /// The dispatch, when it was still active.
     pub(super) dispatch: Option<InFlight>,
     /// How many dispatches remain on the instance.
@@ -182,7 +184,7 @@ impl InstanceManager {
                     < usize::from(self.requests_per_instance.get());
                 held |= room && active.held;
                 let join =
-                    room && !active.held && (!behind || allow_queued) && slot.has_memory_for_join();
+                    room && !active.held && (!behind || allow_queued) && slot.below_memory_limit();
                 if join {
                     active.joining += 1;
                 }
@@ -314,6 +316,8 @@ impl InstanceManager {
                         active.held = false;
                     }
                     Removal {
+                        last_request: removed.as_ref().is_some_and(|r| r.completion.is_http)
+                            && !active.iter().any(|r| r.completion.is_http),
                         dispatch: removed,
                         remaining: active.count(),
                     }
@@ -321,6 +325,7 @@ impl InstanceManager {
                 |active| active.count() == 0,
             )
             .unwrap_or(Removal {
+                last_request: false,
                 dispatch: None,
                 remaining: 0,
             })
@@ -464,5 +469,38 @@ impl InstanceManager {
                 self.forget(&slot);
             }
         }
+    }
+}
+
+impl InstanceManager {
+    /// Recheck the sandbox's last empty-stack measurement on every return.
+    /// Memory cannot shrink. An instance at its ceiling may finish admitted
+    /// requests but cannot be reused or take any pending joins.
+    pub(super) fn observe_memory(&self, slot: &ResidentInstance, entry: &Registration) {
+        if slot.below_memory_limit() || !slot.retire() {
+            return;
+        }
+        #[cfg(any(test, feature = "test-util"))]
+        self.metrics
+            .memory_limit_retirements
+            .fetch_add(1, Ordering::Relaxed);
+        tracing::info!(tenant=%entry.tenant,instance=%slot.id,
+            memory_mib=slot.store.memory_len()>>20,limit_mib=slot.ctx.platform.limits.instance_memory_max>>20,
+            "instance reached its memory limit and will retire after active requests");
+    }
+
+    /// Reservations can outlive the turn that made them eligible. A new
+    /// template at its memory limit is permitted exactly one initial start.
+    pub(super) fn admit_start(&self, slot: &ResidentInstance, source: AcquireSource) -> bool {
+        if source != AcquireSource::Activated && (!slot.below_memory_limit() || slot.is_retiring())
+        {
+            slot.retire();
+            return false;
+        }
+        if !slot.idle.admit(slot.ctx.background.now()) {
+            slot.retire();
+            return false;
+        }
+        true
     }
 }

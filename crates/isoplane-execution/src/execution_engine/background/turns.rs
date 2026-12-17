@@ -183,7 +183,7 @@ impl ExecutionEngine {
                 };
                 self.fail_instance(slot, reason, 500, "background_execution_failed");
             } else {
-                self.retire_past_memory_limit(slot, &entry, slot.store.memory_len());
+                self.instances.observe_memory(slot, &entry);
                 let (reason, status) = match outcome.completion {
                     Completion::Failed => (TerminalReason::BackgroundFailed, 500),
                     Completion::Cancelled => (TerminalReason::BackgroundCancelled, 499),
@@ -221,12 +221,7 @@ impl ExecutionEngine {
             {
                 return BackgroundEntry::Unavailable;
             }
-            if slot
-                .ctx
-                .background
-                .idle_stop_at()
-                .is_some_and(|at| at <= slot.ctx.background.now())
-            {
+            if slot.idle.expired(slot.ctx.background.now()) {
                 drop(shared);
                 self.stop_idle(entry, slot.clone());
                 return BackgroundEntry::Stopped;

@@ -83,7 +83,7 @@ fn dispatch_growth(
         assert_eq!(
             cell.metrics().memory_limit_retirements,
             expected_retirements,
-            "an instance is retired exactly when its memory passes its limit"
+            "an instance retires when its memory reaches its limit"
         );
         if expected_retirements > 0 {
             assert!(
@@ -228,4 +228,14 @@ fn a_dispatch_does_not_join_an_instance_at_its_memory_limit() {
         "an instance at its soft limit takes no additional dispatches"
     );
     cell.shutdown();
+}
+
+#[test]
+fn a_template_at_its_limit_gets_one_start_and_never_enters_the_idle_pool() {
+    dispatch_growth(Some(PAGE), 2 * PAGE, 0, 1, 1);
+}
+
+#[test]
+fn growth_to_exactly_the_limit_prevents_warm_reuse() {
+    dispatch_growth(Some(2 * PAGE), 4 * PAGE, 1, 1, 1);
 }

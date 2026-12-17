@@ -117,7 +117,8 @@ impl ExecutionEngine {
             return;
         }
         let refusal = job.completion.pre_entry_refusal();
-        if refusal.is_some() || (joined && !slot.has_memory_for_join()) {
+        let ineligible = refusal.is_none() && !self.instances.admit_start(slot, src);
+        if refusal.is_some() || ineligible {
             let shared = entry.shared.lock();
             if !joined || self.instances.release_reservation(slot.id) == 0 {
                 if slot.is_retiring() {
@@ -262,7 +263,7 @@ impl ExecutionEngine {
             job.completion.add_slice(&out);
             entry.meters.record_occupancy(&out);
             if slot.state() != LifecycleTier::Discarded {
-                self.retire_past_memory_limit(slot, entry, slot.store.memory_len());
+                self.instances.observe_memory(slot, entry);
             }
             out
         };
@@ -456,7 +457,7 @@ impl ExecutionEngine {
         owner.add_slice(&outcome);
         entry.meters.record_occupancy(&outcome);
         if slot.state() != LifecycleTier::Discarded {
-            self.retire_past_memory_limit(slot, entry, slot.store.memory_len());
+            self.instances.observe_memory(slot, entry);
         }
 
         self.settle(slot, entry, ready.dispatch, outcome, owner)
@@ -671,31 +672,6 @@ impl ExecutionEngine {
                 self.finish_and_release(slot, entry, did, evict())
             }
         }
-    }
-
-    /// Retires an instance whose linear memory has passed its memory limit.
-    /// Memory never shrinks, so the instance would stay past it: it takes no
-    /// new dispatches, finishes those it has, and is then discarded, so the
-    /// next dispatch gets a fresh instance from the template.
-    pub(in crate::execution_engine) fn retire_past_memory_limit(
-        &self,
-        slot: &Arc<ResidentInstance>,
-        entry: &Registration,
-        memory_bytes: usize,
-    ) {
-        let limit = slot.ctx.platform.limits.instance_memory_max;
-        if memory_bytes as u64 <= limit || !slot.retire() {
-            return;
-        }
-        #[cfg(any(test, feature = "test-util"))]
-        self.metrics
-            .memory_limit_retirements
-            .fetch_add(1, Ordering::Relaxed);
-        tracing::info!(
-            tenant = %entry.tenant, instance = %slot.id,
-            memory_mib = memory_bytes >> 20, limit_mib = limit >> 20,
-            "instance passed its memory limit: retiring it once its dispatches finish"
-        );
     }
 
     /// Records how long a slice of `owner` waited for its instance's thread
@@ -1068,6 +1044,7 @@ impl ExecutionEngine {
             .and_then(|dispatch| dispatch.scope.streams.take_reply())
             .map(|stream| stream.settlement());
         let Removal {
+            last_request,
             dispatch: req,
             remaining,
         } = self.instances.remove_active(slot.id, did);
@@ -1075,10 +1052,11 @@ impl ExecutionEngine {
         slot.ctx.end_dispatch(did);
         let mut abandoned_guest_work = false;
         if let Some(r) = &req {
-            if r.completion.is_http {
-                slot.ctx
-                    .background
-                    .request_finished(Duration::from_millis(self.cfg.background_idle_limit_ms));
+            if last_request {
+                slot.idle.begin(
+                    slot.ctx.background.now()
+                        + Duration::from_millis(self.cfg.background_idle_limit_ms),
+                );
             }
             if did != crate::execution_engine::operations::INSTANCE_WORK {
                 r.completion.donate_to(&slot.ctx.background);
@@ -1866,7 +1844,7 @@ mod tests {
             .expect("first instance");
         let entry = executor.lifecycle.modules.read()[&module].clone();
         let execution = slot.lock_execution();
-        assert!(slot.has_memory_for_join());
+        assert!(slot.below_memory_limit());
         executor.run_dispatch(make_job(2));
         assert!(
             executor.has_starts(slot.id),
@@ -1885,7 +1863,7 @@ mod tests {
             );
             assert_eq!(result.completion, Completion::Parked);
         }
-        assert!(!slot.has_memory_for_join());
+        assert!(!slot.below_memory_limit());
         drop(execution);
         executor.run_queued_wake(&slot);
         assert_eq!(
@@ -1914,10 +1892,19 @@ mod tests {
             "a rerouted reservation is not served"
         );
         executor.finish_and_release(&slot, &entry, 1, warm());
+        assert!(
+            !executor.instances.active.contains_key(&slot.id),
+            "the reservation is released when the join returns to scheduling"
+        );
+        assert_eq!(
+            slot.state(),
+            LifecycleTier::Discarded,
+            "the retired instance leaves after the last started request"
+        );
         assert_eq!(
             executor.idle_instances(&module),
-            Some(1),
-            "the join reservation was released"
+            Some(0),
+            "a store exactly at its limit cannot become idle"
         );
         executor.shutdown();
     }

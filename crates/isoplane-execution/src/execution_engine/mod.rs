@@ -126,8 +126,8 @@ pub struct ExecutionConfig {
     pub reclamation: ReclamationConfig,
     pub breaker: RouteBreakerConfig,
     pub sweep_interval_ms: u64,
-    /// Idle time after the last active HTTP request finishes before an instance
-    /// retaining background work or connections is stopped.
+    /// Stop a resident this long after the final active request finishes,
+    /// including residents with no timers or other retained work.
     pub background_idle_limit_ms: u64,
 }
 
