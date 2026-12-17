@@ -19,7 +19,7 @@ pub mod streams;
 pub use api::{GuestImport, PlatformServices};
 pub use entry::clock::try_occupancy_nanos;
 pub use entry::limits::{
-    ExecutionLimit, GraceEnd, Metering, SliceBudget, SliceReport, TrapInfo, TrapKind,
+    BudgetEnd, ExecutionLimit, Metering, SliceBudget, SliceReport, TrapInfo, TrapKind,
 };
 pub use filesystem::tree::{FileSystemError, GuestFile, GuestFileSystem};
 pub use image::executable::{

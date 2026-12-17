@@ -168,7 +168,7 @@ pub(crate) struct TenantMetrics {
 
 impl TenantMetrics {
     pub(crate) fn record_occupancy(&self, ns: u64) {
-        self.occupancy_ns.fetch_add(ns, Ordering::Relaxed);
+        super::add_occupied(&self.occupancy_ns, ns);
     }
 
     fn occupancy_ns(&self) -> u64 {

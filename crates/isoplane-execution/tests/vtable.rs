@@ -7,7 +7,7 @@ use isoplane_contracts::guest::calls::FetchRequest;
 use isoplane_contracts::guest::result::{FetchResponse, FutureError, ResultRecord};
 use isoplane_sandbox::wasm_sandbox::{GuestImport, PlatformServices};
 
-use isoplane_execution::execution_engine::testing::ExecutionAccounting;
+use isoplane_execution::execution_engine::testing::ApplicationUsage;
 use isoplane_execution::execution_engine::testing::ExecutionMetrics;
 use isoplane_execution::execution_engine::testing::{PendingOperations, INVALID_FUTURE};
 use isoplane_harness::fakes::*;
@@ -75,7 +75,7 @@ fn vtable_with_resolver(
     });
     let futures = Arc::new(PendingOperations::new(256 * 1024));
     let wake = Arc::new(RecordingWake::default());
-    let meters = Arc::new(ExecutionAccounting::new());
+    let meters = Arc::new(ApplicationUsage::new());
     let rt = Arc::new(OperationRuntime {
         services,
         futures: futures.clone(),

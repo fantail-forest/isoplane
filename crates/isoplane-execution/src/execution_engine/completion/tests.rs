@@ -1316,3 +1316,32 @@ fn a_grace_kill_reply_cannot_race_a_retry_ahead_of_the_cooldown() {
     );
     executor.shutdown();
 }
+
+#[test]
+fn a_late_signal_cannot_reclassify_an_owner_waiting_for_the_last_poll() {
+    use super::super::accounting::reactor::Observer;
+    let engine = executor(crate::fakes::execution_config("settled"));
+    let module = app(&engine, "settled", FakeBehaviour::done());
+    let owner = engine.completion_owner(&module, &http(7)).unwrap();
+    owner.started();
+    owner.select(TerminalReason::RequestFailed, 500);
+    owner.finish();
+    owner.select(TerminalReason::Stopped, 503);
+    owner.interval(Some(70));
+    owner.finished();
+    assert_eq!(owner.outcome(), Some(("request_failed", 500)));
+    assert_eq!(owner.usage().occupancy_ns, 70);
+    engine.shutdown();
+}
+
+#[test]
+fn a_provisional_bodyless_reply_cannot_hide_a_later_guest_failure() {
+    let engine = executor(crate::fakes::execution_config("early-head"));
+    let module = app(&engine, "early-head", FakeBehaviour::done());
+    let owner = engine.completion_owner(&module, &http(1)).unwrap();
+    owner.select_result(&owner.result(204, vec![], vec![], Completion::Done, None));
+    owner.select_result(&owner.failure_result(500, "guest_trap"));
+    owner.finish();
+    assert_eq!(owner.outcome(), Some(("guest_trap", 500)));
+    engine.shutdown();
+}

@@ -22,7 +22,7 @@ pub(super) struct Registration {
     pub(super) manifest: AppManifest,
     pub(super) activator: Arc<dyn InstanceFactory>,
     pub(super) pool: IdleInstances,
-    pub(super) meters: Arc<ExecutionAccounting>,
+    pub(super) meters: Arc<ApplicationUsage>,
     pub(super) endpoint_exceptions: Arc<[std::net::SocketAddr]>,
 }
 

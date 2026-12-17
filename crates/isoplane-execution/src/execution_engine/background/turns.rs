@@ -113,12 +113,8 @@ impl ExecutionEngine {
             let guard = match slot.store.reserve() {
                 Ok(guard) => guard,
                 Err(_) => {
-                    self.fail_instance(
-                        slot,
-                        TerminalReason::EntryRefused,
-                        503,
-                        "background_entry_refused",
-                    );
+                    owner.select(TerminalReason::EntryRefused, 503);
+                    self.finish_and_release(slot, &entry, INSTANCE_WORK, evict());
                     return;
                 }
             };
@@ -140,62 +136,11 @@ impl ExecutionEngine {
                 },
                 budget,
             );
-            owner.add_slice(&outcome);
-            entry.meters.record_occupancy(&outcome);
-            #[cfg(any(test, feature = "test-util"))]
-            if outcome.completion == Completion::BudgetExit {
-                entry.meters.record_grace_end(
-                    isoplane_sandbox::wasm_sandbox::GraceEnd::Exited,
-                    outcome.overage_ns,
-                );
-                self.metrics.budget_exits.fetch_add(1, Ordering::Relaxed);
-                self.metrics
-                    .overage_ns
-                    .fetch_add(outcome.overage_ns, Ordering::Relaxed);
-            }
+            owner.add_slice(&self.metrics, &outcome);
             slot.ctx
                 .background
                 .charge(Duration::from_nanos(outcome.occupancy_ns));
-            if !outcome.completion.instance_survives() || slot.ctx.has_trap() {
-                let reason = if outcome.completion == Completion::BudgetKill {
-                    #[cfg(any(test, feature = "test-util"))]
-                    {
-                        entry.meters.record_grace_end(
-                            isoplane_sandbox::wasm_sandbox::GraceEnd::Killed,
-                            outcome.overage_ns,
-                        );
-                        self.metrics.budget_kills.fetch_add(1, Ordering::Relaxed);
-                        self.metrics
-                            .overage_ns
-                            .fetch_add(outcome.overage_ns, Ordering::Relaxed);
-                    }
-                    match outcome.execution_limit {
-                        Some(isoplane_sandbox::wasm_sandbox::ExecutionLimit::Wall) => {
-                            TerminalReason::WallLimit
-                        }
-                        Some(isoplane_sandbox::wasm_sandbox::ExecutionLimit::Occupancy) | None => {
-                            TerminalReason::OccupancyLimit
-                        }
-                    }
-                } else {
-                    self.metrics.traps.fetch_add(1, Ordering::Relaxed);
-                    TerminalReason::GuestTrap
-                };
-                self.fail_instance(slot, reason, 500, "background_execution_failed");
-            } else {
-                self.instances.observe_memory(slot, &entry);
-                let (reason, status) = match outcome.completion {
-                    Completion::Failed => (TerminalReason::BackgroundFailed, 500),
-                    Completion::Cancelled => (TerminalReason::BackgroundCancelled, 499),
-                    Completion::Done | Completion::Parked | Completion::BudgetExit => {
-                        (TerminalReason::Success, 204)
-                    }
-                    Completion::Trapped => (TerminalReason::GuestTrap, 500),
-                    Completion::BudgetKill => (TerminalReason::OccupancyLimit, 503),
-                };
-                owner.select(reason, status);
-                self.finish_and_release(slot, &entry, INSTANCE_WORK, warm());
-            }
+            owner.settle_background(self, slot, outcome);
             slot.ctx.report_background();
         });
         true
@@ -305,8 +250,13 @@ mod tests {
     #[test]
     fn background_failures_are_reported_without_discarding_the_instance() {
         for (outcome, reason, status) in [
-            (PollStatus::Failed, "background_failed", 500),
-            (PollStatus::Cancelled, "background_cancelled", 499),
+            (Step::Terminal(PollStatus::Failed), "background_failed", 500),
+            (Step::BudgetExit { overage_ns: 123 }, "budget_exit", 503),
+            (
+                Step::Terminal(PollStatus::Cancelled),
+                "background_cancelled",
+                499,
+            ),
         ] {
             let executor = executor(ExecutionConfig {
                 exec_threads: 0,
@@ -320,7 +270,7 @@ mod tests {
                         status: 200,
                         body: vec![],
                     },
-                    Step::Terminal(outcome),
+                    outcome,
                 ]),
             );
             let response = executor
@@ -346,6 +296,10 @@ mod tests {
                 std::collections::BTreeMap::from([(("success", 200), 1), ((reason, status), 1)]),
                 "the request and the background work each end once, the work with its failure"
             );
+            if reason == "budget_exit" {
+                assert_eq!(executor.meters(&module).unwrap().budget_exits(), 1);
+                assert!(slot.ctx.background.consumed_ns() > 123);
+            }
             assert_eq!(slot.state(), LifecycleTier::Parked);
             drop(_execution);
             executor.shutdown();

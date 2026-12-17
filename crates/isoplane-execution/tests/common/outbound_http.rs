@@ -6,7 +6,7 @@ use hyper::body::Frame;
 
 use isoplane_contracts::guest::result::{FetchResponse, FutureError, ResultRecord};
 use isoplane_contracts::identity::{InstanceId, Revision};
-use isoplane_execution::execution_engine::testing::ExecutionAccounting;
+use isoplane_execution::execution_engine::testing::ApplicationUsage;
 use isoplane_execution::execution_engine::testing::ExecutionMetrics;
 use isoplane_execution::execution_engine::testing::PendingOperations;
 use isoplane_sandbox::wasm_sandbox::network::{
@@ -153,7 +153,7 @@ impl Rig {
                 limits: isoplane_contracts::config::Limits::default(),
                 allowlist: None,
             },
-            Arc::new(ExecutionAccounting::new()),
+            Arc::new(ApplicationUsage::new()),
             Some(runtime.clone()),
         ));
         ctx.begin_dispatch(0, 1);

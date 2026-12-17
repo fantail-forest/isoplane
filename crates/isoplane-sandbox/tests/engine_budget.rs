@@ -5,7 +5,7 @@ mod dispatch;
 use common::*;
 use dispatch::http_dispatch;
 use isoplane_contracts::guest::result::ResultRecord;
-use isoplane_sandbox::wasm_sandbox::{Completion, GraceEnd, SliceBudget, StoreBackend, TrapKind};
+use isoplane_sandbox::wasm_sandbox::{BudgetEnd, Completion, SliceBudget, StoreBackend, TrapKind};
 
 fn read_u64(m: &[u8], off: usize) -> u64 {
     u64::from_le_bytes(m[off..off + 8].try_into().expect("8 bytes"))
@@ -58,7 +58,7 @@ fn an_uncooperative_spinner_is_hard_killed_and_discarded() {
     );
     assert_eq!(
         out.grace_end,
-        Some(GraceEnd::Killed),
+        Some(BudgetEnd::Killed),
         "the dispatch was killed"
     );
     assert!(
@@ -157,7 +157,7 @@ fn a_spinner_with_the_unsafe_to_trap_bit_pinned_is_still_hard_killed() {
     );
     assert_eq!(
         out.grace_end,
-        Some(GraceEnd::Killed),
+        Some(BudgetEnd::Killed),
         "the dispatch was killed"
     );
     assert!(

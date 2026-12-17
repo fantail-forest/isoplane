@@ -129,6 +129,7 @@ impl Accepted {
             invocation: self.id,
             instance: None,
             reason: TerminalReason::Indeterminate,
+            budget: None,
             occupied_ns: None,
             slices: 0,
         })

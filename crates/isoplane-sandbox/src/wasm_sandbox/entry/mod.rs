@@ -14,7 +14,7 @@ use faults::{classify, trap_code_of_kind, trap_kind_of_code};
 use isoplane_contracts::guest::invocation::DispatchRecord;
 use isoplane_contracts::guest::result::ResultRecord;
 use isoplane_contracts::guest::status::PollStatus;
-use limits::{ExecutionLimit, GraceEnd, Metering, SliceBudget, SliceReport, TrapInfo, TrapKind};
+use limits::{BudgetEnd, ExecutionLimit, Metering, SliceBudget, SliceReport, TrapInfo, TrapKind};
 use std::time::Instant;
 
 pub(crate) enum Entry<'a> {
@@ -252,8 +252,8 @@ impl<'store> SliceExecutor<'store> {
             }
         };
         let grace_end = match (hard_kill, completion) {
-            (true, _) => Some(GraceEnd::Killed),
-            (false, Completion::BudgetExit) => Some(GraceEnd::Exited),
+            (true, _) => Some(BudgetEnd::Killed),
+            (false, Completion::BudgetExit) => Some(BudgetEnd::Exited),
             _ => None,
         };
         let overage_ns = if in_grace || hard_kill {

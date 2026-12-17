@@ -18,7 +18,7 @@ use isoplane_sandbox::wasm_sandbox::{
 };
 
 use isoplane_contracts::identity::{InstanceId, Revision};
-use isoplane_execution::execution_engine::testing::ExecutionAccounting;
+use isoplane_execution::execution_engine::testing::ApplicationUsage;
 use isoplane_execution::execution_engine::testing::ExecutionMetrics;
 use isoplane_execution::execution_engine::testing::{PendingOperations, Ready};
 use isoplane_sandbox::wasm_sandbox::network::OutboundConnections;
@@ -222,7 +222,7 @@ fn context(owner: InstanceId, runtime: Arc<OperationRuntime>) -> Arc<InstanceExe
             },
             allowlist: None,
         },
-        Arc::new(ExecutionAccounting::new()),
+        Arc::new(ApplicationUsage::new()),
         Some(runtime),
     ))
 }

@@ -16,6 +16,7 @@ const CAPACITY_NS: i64 = 30_000_000_000;
 const REFILL_DIVISOR: u64 = 2;
 
 struct Credit {
+    retired: bool,
     balance_ns: i64,
     updated: Instant,
     refill_remainder_ns: u64,
@@ -32,6 +33,7 @@ struct Credit {
 impl Credit {
     fn new(now: Instant) -> Self {
         Self {
+            retired: false,
             balance_ns: INITIAL_NS,
             updated: now,
             refill_remainder_ns: 0,
@@ -157,8 +159,16 @@ impl BackgroundWork {
         credit.consumed_ns = credit.consumed_ns.saturating_add(ns as u64);
     }
 
+    pub(crate) fn retire(&self) {
+        self.credit.lock().retired = true;
+        self.changed.notify_waiters();
+    }
+
     pub(crate) fn donate(&self, unused: Duration) {
         let mut credit = self.credit.lock();
+        if credit.retired {
+            return;
+        }
         credit.refill(self.now());
         let ns = (unused.as_nanos().min(i64::MAX as u128) as i64)
             .min(CAPACITY_NS.saturating_sub(credit.balance_ns));
@@ -219,8 +229,9 @@ impl crate::execution_engine::accounting::reactor::Observer for BackgroundWork {
         }))
     }
 
-    fn started(&self) {
+    fn started(&self) -> bool {
         self.active_polls.fetch_add(1, Ordering::AcqRel);
+        true
     }
 
     fn interval(&self, ns: Option<u64>) {
@@ -240,6 +251,16 @@ impl crate::execution_engine::accounting::reactor::Observer for BackgroundWork {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_late_donation_cannot_revive_retired_instance_work() {
+        let pool = BackgroundWork::new(InstanceId(4), None);
+        pool.charge(Duration::from_secs(1));
+        pool.retire();
+        pool.donate(Duration::from_secs(3));
+        assert!(pool.allowance().is_err());
+        assert_eq!(pool.credit.lock().donated_ns, 0);
+    }
 
     #[tokio::test(start_paused = true)]
     async fn refill_and_donations_repay_debt_without_exceeding_the_credit_cap() {
@@ -305,7 +326,7 @@ mod tests {
         let attribution = Attribution::default();
         let observer: Arc<dyn Observer> = pool.clone();
         attribution.set(Some(&observer));
-        let meters = Arc::new(crate::execution_engine::accounting::ExecutionAccounting::new());
+        let meters = Arc::new(crate::execution_engine::accounting::ApplicationUsage::new());
         let polls = std::cell::Cell::new(0);
         let mut operation = Box::pin(TaskUsage::new(meters.clone(), attribution).measure(poll_fn(
             |_| {

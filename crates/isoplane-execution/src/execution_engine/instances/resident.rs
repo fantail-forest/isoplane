@@ -18,6 +18,7 @@ impl StoreResources for InstanceExecution {
     }
 
     fn release(&self) {
+        self.background.retire();
         self.release_native_resources();
         self.release_futures();
         self.admission.lock().take();

@@ -128,6 +128,7 @@ pub fn accepted(
         invocation,
         reason: TerminalReason::Success,
         instance: None,
+        budget: None,
         occupied_ns: Some(0),
         slices: 1,
     })

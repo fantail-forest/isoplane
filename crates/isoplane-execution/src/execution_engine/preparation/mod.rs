@@ -53,7 +53,7 @@ impl PreparationIo {
         let wake = Arc::new(PreparationWake(Notify::new()));
         let operations = Arc::new(PendingOperations::new(config.buffered_bytes));
         let usage = crate::execution_engine::accounting::reactor::TaskUsage::new(
-            Arc::new(crate::execution_engine::accounting::ExecutionAccounting::new()),
+            Arc::new(crate::execution_engine::accounting::ApplicationUsage::new()),
             crate::execution_engine::accounting::reactor::Attribution::default(),
         );
         operations.set_entry_limit(

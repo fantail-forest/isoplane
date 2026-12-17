@@ -168,7 +168,7 @@ mod tests {
 
     #[test]
     fn controlled_occupancy_drives_real_guest_grace_exit_and_kill() {
-        use crate::wasm_sandbox::{Completion, GraceEnd};
+        use crate::wasm_sandbox::{BudgetEnd, Completion};
         use std::sync::Arc;
 
         struct Advance {
@@ -204,13 +204,13 @@ mod tests {
             (
                 budget.budget_ns() + 1,
                 Completion::BudgetExit,
-                GraceEnd::Exited,
+                BudgetEnd::Exited,
                 1,
             ),
             (
                 budget.budget_ns() + budget.grace_ns() + 1,
                 Completion::BudgetKill,
-                GraceEnd::Killed,
+                BudgetEnd::Killed,
                 0,
             ),
         ] {
@@ -241,7 +241,7 @@ mod tests {
             assert_eq!(outcome.grace_end, Some(phase));
             assert_eq!(outcome.occupancy_ns, elapsed_ns);
             assert_eq!(observed_grace.load(Ordering::Relaxed), grace_calls);
-            if phase == GraceEnd::Exited {
+            if phase == BudgetEnd::Exited {
                 assert_eq!(guest.memory()[0], 1, "cooperative cleanup executed");
                 assert!(guest.discarded.is_none(), "an exit keeps the instance");
             } else {

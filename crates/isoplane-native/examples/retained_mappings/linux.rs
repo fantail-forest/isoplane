@@ -42,7 +42,7 @@ fn bindings(id: usize) -> Box<dyn PlatformServices> {
             limits: isoplane_contracts::config::Limits::default(),
             allowlist: None,
         },
-        Arc::new(isoplane_execution::execution_engine::testing::ExecutionAccounting::new()),
+        Arc::new(isoplane_execution::execution_engine::testing::ApplicationUsage::new()),
         None,
     )))
 }

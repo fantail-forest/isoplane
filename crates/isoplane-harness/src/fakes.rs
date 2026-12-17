@@ -45,7 +45,7 @@ pub fn instance_ctx(
             limits,
             allowlist: None,
         },
-        Arc::new(isoplane_execution::execution_engine::testing::ExecutionAccounting::new()),
+        Arc::new(isoplane_execution::execution_engine::testing::ApplicationUsage::new()),
         None,
     )
 }
@@ -388,7 +388,7 @@ impl FakeInstance {
                         execution_limit: None,
                         wall_ns: wall.elapsed().as_nanos() as u64,
                         trap: None,
-                        grace_end: Some(isoplane_sandbox::wasm_sandbox::GraceEnd::Exited),
+                        grace_end: Some(isoplane_sandbox::wasm_sandbox::BudgetEnd::Exited),
                         overage_ns,
                     };
                 }
@@ -408,7 +408,7 @@ impl FakeInstance {
                                   without unwinding"
                             .into(),
                     }),
-                    grace_end: Some(isoplane_sandbox::wasm_sandbox::GraceEnd::Killed),
+                    grace_end: Some(isoplane_sandbox::wasm_sandbox::BudgetEnd::Killed),
                     overage_ns,
                 };
             }

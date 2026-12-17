@@ -21,7 +21,7 @@ use isoplane_sandbox::wasm_sandbox::store::{EnterError, GuestCall, SlicePermit};
 use isoplane_sandbox::wasm_sandbox::WasmSandbox;
 
 pub use accounting::statistics::ExecutionSnapshot;
-use accounting::{statistics::ExecutionMetrics, ExecutionAccounting};
+use accounting::{statistics::ExecutionMetrics, ApplicationUsage};
 use completion::disposition::{decide, evict, warm, DispatchEnd};
 use instances::idle::{AcquireSource, IdleInstances, InstanceFactory};
 use instances::resident::{LifecycleTier, ResidentInstance, TransitionError};
@@ -75,7 +75,7 @@ use state::{HttpExchange, InFlight, Registration, Resident, UnstartedInvocation}
 #[cfg(any(test, feature = "test-util"))]
 pub mod testing {
     pub use super::accounting::{
-        statistics::ExecutionMetrics, ExecutionAccounting, OccupancyInterval,
+        statistics::ExecutionMetrics, ApplicationUsage, OccupancyInterval,
     };
     pub use super::admission::request::{InvocationReply, RequestRoute};
     pub use super::instances::idle::InstanceFactory;
@@ -207,7 +207,7 @@ pub struct ExecutionEngine {
     scheduler: Arc<SliceScheduler>,
     instances: InstanceManager,
     lifecycle: DeploymentLifecycle,
-    completion_clock: RwLock<completion::CompletionClock>,
+    completion_clock: RwLock<accounting::CompletionClock>,
     reclamation: reclamation::MemoryReclamation,
     /// When the sweeper last re-warmed the templates in use.
     templates_warmed_ms: AtomicU64,

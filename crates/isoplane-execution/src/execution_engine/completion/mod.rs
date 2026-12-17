@@ -1,5 +1,8 @@
+mod boundary;
+mod delivery;
 pub(super) mod disposition;
 pub(super) mod failure;
+mod release;
 pub(super) mod reply;
 
 use super::route_breaker::{Feedback, RouteTicket};
@@ -28,28 +31,9 @@ pub(super) enum AdmissionRejection {
     Breaker(crate::execution_engine::route_breaker::BreakerRejection),
 }
 
-pub(super) type CompletionClock = Arc<dyn Fn() -> Option<u64> + Send + Sync>;
+use super::accounting::{CompletionClock, ExecutionAccounting, ExecutionRecord, Usage};
 
 pub(super) use isoplane_contracts::outcome::TerminalReason;
-
-#[derive(Clone, Copy, Default)]
-pub(super) struct Usage {
-    pub(super) occupancy_ns: u64,
-    reactor_occupancy_ns: u64,
-    pub(super) slice_wall_ns: u64,
-    /// The longest of the dispatch's slices.
-    slice_wall_max_ns: u64,
-    /// Time the dispatch's slices spent ready to run, waiting for the
-    /// instance's thread while other dispatches' slices ran.
-    thread_wait_ns: u64,
-    pub(super) slices: u32,
-    incomplete: bool,
-    in_slice: bool,
-    overage_ns: u64,
-    limit: Option<isoplane_sandbox::wasm_sandbox::ExecutionLimit>,
-    grace_end: Option<isoplane_sandbox::wasm_sandbox::GraceEnd>,
-    trap_kind: Option<isoplane_sandbox::wasm_sandbox::TrapKind>,
-}
 
 struct Receipt {
     invocation: InvocationId,
@@ -74,11 +58,8 @@ struct State {
     /// The dispatch activated an instance because the ones with room were
     /// held by dispatches in their grace.
     activated_for_hold: bool,
-    usage: Usage,
+    record: ExecutionRecord,
     outcome: Option<(TerminalReason, u16)>,
-    emitted: bool,
-    finish_requested: bool,
-    reactor_polls: usize,
     donation: Option<std::sync::Weak<crate::execution_engine::background::BackgroundWork>>,
     responded: bool,
     dispatch_permit: Option<Box<dyn Send + Sync>>,
@@ -99,9 +80,7 @@ pub(super) struct InvocationCompletion {
     dispatch_id: u64,
     kind: &'static str,
     pub(super) is_http: bool,
-    budget: SliceBudget,
-    started_ns: Option<u64>,
-    clock: CompletionClock,
+    accounting: ExecutionAccounting,
     span: tracing::Span,
     subscriber: tracing::Dispatch,
     state: Mutex<State>,
@@ -128,9 +107,7 @@ impl InvocationCompletion {
             dispatch_id: record.dispatch_id,
             kind: record.kind.label(),
             is_http: matches!(record.kind, DispatchKind::Http(_)),
-            budget,
-            started_ns: clock(),
-            clock,
+            accounting: ExecutionAccounting::start(budget, clock),
             span,
             subscriber: tracing::dispatcher::get_default(Clone::clone),
             state: Mutex::new(State {
@@ -138,11 +115,8 @@ impl InvocationCompletion {
                 acquired: None,
                 receipt: None,
                 activated_for_hold: false,
-                usage: Usage::default(),
+                record: ExecutionRecord::default(),
                 outcome: None,
-                emitted: false,
-                finish_requested: false,
-                reactor_polls: 0,
                 donation: None,
                 responded: false,
                 after_kill: None,
@@ -231,11 +205,7 @@ impl InvocationCompletion {
     }
 
     pub(super) fn add_thread_wait(&self, waited: std::time::Duration) {
-        let mut state = self.state.lock();
-        state.usage.thread_wait_ns = state
-            .usage
-            .thread_wait_ns
-            .saturating_add(waited.as_nanos() as u64);
+        self.state.lock().record.add_thread_wait(waited);
     }
 
     pub(super) fn activated_for_hold(&self) {
@@ -243,29 +213,18 @@ impl InvocationCompletion {
     }
 
     pub(super) fn begin_slice(&self) {
-        let mut state = self.state.lock();
-        state.usage.in_slice = true;
-        state.usage.slices = state.usage.slices.saturating_add(1);
+        self.state.lock().record.begin_slice();
     }
 
-    pub(super) fn add_slice(&self, outcome: &SliceReport) {
+    pub(super) fn add_slice(&self, metrics: &ExecutionMetrics, outcome: &SliceReport) {
+        self.entry.meters.record_slice(metrics, outcome);
         let mut state = self.state.lock();
         state.feedback = match outcome.completion {
             Completion::BudgetKill => Feedback::Killed,
             Completion::Done => Feedback::Completed,
             _ => Feedback::Neutral,
         };
-        let usage = &mut state.usage;
-        usage.in_slice = false;
-        usage.occupancy_ns = usage.occupancy_ns.saturating_add(outcome.occupancy_ns);
-        usage.slice_wall_ns = usage.slice_wall_ns.saturating_add(outcome.wall_ns);
-        usage.slice_wall_max_ns = usage.slice_wall_max_ns.max(outcome.wall_ns);
-        usage.incomplete |=
-            outcome.occupancy_measurement == isoplane_sandbox::wasm_sandbox::Metering::Incomplete;
-        usage.overage_ns = outcome.overage_ns;
-        usage.limit = outcome.execution_limit;
-        usage.grace_end = outcome.grace_end;
-        usage.trap_kind = outcome.trap.as_ref().map(|trap| trap.kind);
+        self.accounting.charge(&mut state.record, outcome);
         if outcome.trap.as_ref().is_some_and(|trap| {
             trap.kind == isoplane_sandbox::wasm_sandbox::TrapKind::OccupancyClockUnavailable
         }) {
@@ -274,16 +233,16 @@ impl InvocationCompletion {
     }
 
     pub(super) fn next_budget(&self) -> SliceBudget {
-        self.budget.after(self.usage().occupancy_ns)
+        self.accounting.remaining(self.usage())
     }
 
     pub(super) fn usage(&self) -> Usage {
-        self.state.lock().usage
+        self.state.lock().record.usage
     }
 
     pub(super) fn select(&self, reason: TerminalReason, status: u16) {
         let mut state = self.state.lock();
-        if !state.emitted {
+        if !state.record.closing() {
             state.outcome = Some((reason, status));
         }
     }
@@ -305,11 +264,11 @@ impl InvocationCompletion {
             body: body.into(),
             completion,
             #[cfg(any(test, feature = "test-util"))]
-            occupancy_ns: state.usage.occupancy_ns,
+            occupancy_ns: state.record.usage.occupancy_ns,
             #[cfg(any(test, feature = "test-util"))]
-            wall_ns: state.usage.slice_wall_ns,
+            wall_ns: state.record.usage.slice_wall_ns,
             #[cfg(any(test, feature = "test-util"))]
-            slices: state.usage.slices,
+            slices: state.record.usage.slices,
             #[cfg(any(test, feature = "test-util"))]
             instance: state.instance.unwrap_or(InstanceId(0)),
             #[cfg(any(test, feature = "test-util"))]
@@ -328,7 +287,7 @@ impl InvocationCompletion {
             return;
         }
         state.responded = true;
-        if !state.emitted
+        if !state.record.closing()
             && state.route.is_some()
             && (state.feedback == Feedback::Killed
                 || matches!(
@@ -404,7 +363,15 @@ impl InvocationCompletion {
 
     pub(super) fn select_result(&self, result: &InvocationReply) {
         let mut state = self.state.lock();
-        if state.emitted || state.outcome.is_some() {
+        // A bodyless reply can finish before the guest. Only provisional
+        // success can be superseded here. A cancellation or transport loss
+        // remains the cause even when guest cleanup subsequently traps.
+        if state.record.closing()
+            || state.outcome.is_some_and(|(reason, _)| {
+                reason != TerminalReason::Success
+                    || matches!(result.completion, Completion::Done | Completion::Parked)
+            })
+        {
             return;
         }
         let reason = match result.completion {
@@ -412,14 +379,9 @@ impl InvocationCompletion {
             Completion::Cancelled => TerminalReason::RequestCancelled,
             Completion::Failed => TerminalReason::RequestFailed,
             Completion::Trapped => TerminalReason::GuestTrap,
-            Completion::BudgetKill | Completion::BudgetExit => match state.usage.limit {
-                Some(isoplane_sandbox::wasm_sandbox::ExecutionLimit::Wall) => {
-                    TerminalReason::WallLimit
-                }
-                Some(isoplane_sandbox::wasm_sandbox::ExecutionLimit::Occupancy) | None => {
-                    TerminalReason::OccupancyLimit
-                }
-            },
+            Completion::BudgetKill | Completion::BudgetExit => {
+                Self::limit_reason(state.record.usage.limit)
+            }
             Completion::Parked => return,
         };
         state.outcome = Some((reason, result.status));
@@ -442,9 +404,7 @@ impl InvocationCompletion {
     }
 
     pub(super) fn total_wall_ns(&self) -> Option<u64> {
-        self.started_ns
-            .zip((self.clock)())
-            .and_then(|(start, end)| end.checked_sub(start))
+        self.accounting.elapsed_ns()
     }
 
     pub(super) fn donate_to(
@@ -456,17 +416,12 @@ impl InvocationCompletion {
 
     pub(super) fn finish(&self) {
         let mut state = self.state.lock();
-        state.finish_requested = true;
-        if state.reactor_polls != 0 {
-            return;
-        }
-        if state.emitted {
-            return;
-        }
         let Some((reason, status)) = state.outcome else {
             return;
         };
-        state.emitted = true;
+        let Some((usage, unused)) = self.accounting.finish(&mut state.record) else {
+            return;
+        };
         let route = state.route.take();
         let after_kill = state.after_kill.take();
         let feedback = if reason == TerminalReason::CancellationGraceExpired {
@@ -479,7 +434,6 @@ impl InvocationCompletion {
         let receipt = state.receipt.take();
         let instance_id = state.instance;
         state.dispatch_permit.take();
-        let usage = state.usage;
         let instance = state.instance.map(|id| id.0);
         let acquired = state.acquired;
         let activated_for_hold = state.activated_for_hold;
@@ -515,6 +469,7 @@ impl InvocationCompletion {
             | TerminalReason::WallLimit
             | TerminalReason::RequestCancelled
             | TerminalReason::RequestFailed
+            | TerminalReason::BudgetExit
             | TerminalReason::BackgroundFailed
             | TerminalReason::BackgroundCancelled
             | TerminalReason::TransportFailure
@@ -534,12 +489,8 @@ impl InvocationCompletion {
         if let Some(reply) = after_kill {
             answer(&reply.sender, reply.response);
         }
-        if !usage.incomplete && !usage.in_slice {
-            if let Some(pool) = donation {
-                pool.donate(Duration::from_nanos(
-                    self.budget.budget_ns().saturating_sub(usage.occupancy_ns),
-                ));
-            }
+        if let (Some(pool), Some(unused)) = (donation, unused.filter(|time| !time.is_zero())) {
+            pool.donate(unused);
         }
         let total_wall_ns = self.total_wall_ns();
         self.in_scope(|| tracing::info!(
@@ -549,7 +500,7 @@ impl InvocationCompletion {
             instance, acquired, activated_for_hold, outcome = reason.label(), status,
             error_kind, error_classification_complete, acquisition_operation, io_kind, os_error, guest_trap_code,
             occupancy_scope = "dispatch_slices_and_reactor_polls", activation_occupancy_included = false,
-            slice_occupancy_ns = usage.occupancy_ns.saturating_sub(usage.reactor_occupancy_ns),
+            slice_occupancy_ns = usage.worker_occupancy_ns,
             reactor_occupancy_ns = usage.reactor_occupancy_ns,
             occupancy_ns = usage.occupancy_ns, occupancy_complete = !usage.incomplete && !usage.in_slice,
             slice_wall_ns = usage.slice_wall_ns,
@@ -557,8 +508,8 @@ impl InvocationCompletion {
             thread_wait_ns = usage.thread_wait_ns,
             slice_wall_complete = !usage.in_slice,
             total_wall_ns, total_wall_complete = total_wall_ns.is_some(),
-            slices = usage.slices, occupancy_budget_ns = self.budget.budget_ns(),
-            slice_wall_cap_ns = u64::from(self.budget.slice_wall_ms_cap) * 1_000_000,
+            slices = usage.slices, occupancy_budget_ns = self.accounting.budget.budget_ns(),
+            slice_wall_cap_ns = u64::from(self.accounting.budget.slice_wall_ms_cap) * 1_000_000,
             overage_ns = usage.overage_ns, grace_end = usage.grace_end.map(|phase| phase.as_str()),
             "dispatch completed"
         ));
@@ -567,7 +518,8 @@ impl InvocationCompletion {
                 invocation: receipt.invocation,
                 instance: instance_id,
                 reason,
-                occupied_ns: (!usage.incomplete && !usage.in_slice).then_some(usage.occupancy_ns),
+                occupied_ns: usage.occupied_ns(),
+                budget: usage.grace_end,
                 slices: usage.slices,
             };
             if receipt.terminal.send(outcome).is_err() {
@@ -585,27 +537,16 @@ impl InvocationCompletion {
 }
 
 impl crate::execution_engine::accounting::reactor::Observer for InvocationCompletion {
-    fn started(&self) {
-        self.state.lock().reactor_polls += 1;
+    fn started(&self) -> bool {
+        self.state.lock().record.begin_poll()
     }
 
     fn interval(&self, ns: Option<u64>) {
-        let mut state = self.state.lock();
-        match ns {
-            Some(ns) => {
-                state.usage.occupancy_ns = state.usage.occupancy_ns.saturating_add(ns);
-                state.usage.reactor_occupancy_ns =
-                    state.usage.reactor_occupancy_ns.saturating_add(ns);
-            }
-            None => state.usage.incomplete = true,
-        }
+        self.state.lock().record.charge_poll(ns);
     }
 
     fn finished(&self) {
-        let mut state = self.state.lock();
-        state.reactor_polls -= 1;
-        let finish = state.finish_requested && state.reactor_polls == 0;
-        drop(state);
+        let finish = self.state.lock().record.end_poll();
         if finish {
             self.finish();
         }

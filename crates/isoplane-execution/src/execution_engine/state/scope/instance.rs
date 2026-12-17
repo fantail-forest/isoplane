@@ -6,7 +6,7 @@ use parking_lot::Mutex;
 
 use super::dispatch::InvocationState;
 use super::OperationRuntime;
-use crate::execution_engine::accounting::ExecutionAccounting;
+use crate::execution_engine::accounting::ApplicationUsage;
 use isoplane_contracts::identity::InstanceId;
 
 use isoplane_sandbox::wasm_sandbox::{
@@ -21,7 +21,7 @@ pub struct InstanceExecution {
         Mutex<Option<crate::execution_engine::instances::reservations::InstanceReservation>>,
     pub platform: InstancePlatform,
     pub(crate) requests_per_instance: std::num::NonZeroU16,
-    pub meters: Arc<ExecutionAccounting>,
+    pub meters: Arc<ApplicationUsage>,
     /// `None` in tests that exercise the slot machinery without an executor.
     pub rt: Option<Arc<OperationRuntime>>,
 
@@ -86,7 +86,7 @@ impl InstanceExecution {
     pub fn new(
         instance: InstanceId,
         tenancy: ApplicationPolicy,
-        meters: Arc<ExecutionAccounting>,
+        meters: Arc<ApplicationUsage>,
         rt: Option<Arc<OperationRuntime>>,
     ) -> Self {
         let no_dispatch = InvocationState::new(0);

@@ -4,7 +4,7 @@ use std::sync::{Arc, Weak};
 
 use parking_lot::Mutex;
 
-use crate::execution_engine::accounting::{ExecutionAccounting, OccupancyInterval};
+use crate::execution_engine::accounting::{ApplicationUsage, OccupancyInterval};
 
 pub(crate) type AllowanceWait = Pin<Box<dyn Future<Output = ()> + Send>>;
 
@@ -13,7 +13,8 @@ pub(crate) trait Observer: Send + Sync {
     fn wait_for_allowance(self: Arc<Self>) -> Option<AllowanceWait> {
         None
     }
-    fn started(&self);
+    /// A finalizing owner no longer accepts new measurement joins.
+    fn started(&self) -> bool;
     fn interval(&self, ns: Option<u64>);
     fn finished(&self);
 }
@@ -30,11 +31,8 @@ impl Attribution {
     fn begin_poll(&self) -> Option<Arc<dyn Observer>> {
         let owner = self.0.lock();
         let observer = owner.as_ref().and_then(Weak::upgrade);
-        if let Some(observer) = &observer {
-            // Handover cannot finish the old owner before this poll registers.
-            observer.started();
-        }
-        observer
+        // Retain the handoff lock until the old owner has counted this poll.
+        observer.filter(|observer| observer.started())
     }
 }
 
@@ -48,12 +46,12 @@ impl OperationScope for TaskUsage {
 
 #[derive(Clone)]
 pub(crate) struct TaskUsage {
-    meters: Arc<ExecutionAccounting>,
+    meters: Arc<ApplicationUsage>,
     attribution: Attribution,
 }
 
 impl TaskUsage {
-    pub(crate) fn new(meters: Arc<ExecutionAccounting>, attribution: Attribution) -> Self {
+    pub(crate) fn new(meters: Arc<ApplicationUsage>, attribution: Attribution) -> Self {
         Self {
             meters,
             attribution,
@@ -100,7 +98,7 @@ impl TaskUsage {
 }
 
 struct PollUsage<'a> {
-    meters: &'a ExecutionAccounting,
+    meters: &'a ApplicationUsage,
     observer: Option<Arc<dyn Observer>>,
     interval: OccupancyInterval,
 }
@@ -125,8 +123,9 @@ mod tests {
     #[derive(Default)]
     struct Observed(std::sync::atomic::AtomicU64);
     impl Observer for Observed {
-        fn started(&self) {
+        fn started(&self) -> bool {
             self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            true
         }
         fn interval(&self, _: Option<u64>) {}
         fn finished(&self) {
@@ -136,7 +135,7 @@ mod tests {
 
     #[test]
     fn child_tasks_keep_attribution_after_the_parent_finishes() {
-        let meters = Arc::new(ExecutionAccounting::new());
+        let meters = Arc::new(ApplicationUsage::new());
         let observed = Arc::new(Observed::default());
         let attribution = Attribution::default();
         let observer: Arc<dyn Observer> = observed.clone();
@@ -167,7 +166,7 @@ mod tests {
 
     #[test]
     fn only_active_polls_are_measured_and_cancellation_releases_the_task() {
-        let meters = Arc::new(ExecutionAccounting::new());
+        let meters = Arc::new(ApplicationUsage::new());
         let observed = Arc::new(Observed::default());
         let attribution = Attribution::default();
         let observer: Arc<dyn Observer> = observed.clone();

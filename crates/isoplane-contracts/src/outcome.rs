@@ -6,6 +6,7 @@ pub struct Outcome {
     pub invocation: InvocationId,
     pub instance: Option<InstanceId>,
     pub reason: TerminalReason,
+    pub budget: Option<BudgetEnd>,
     /// Absent if any interval was unmeasurable.
     pub occupied_ns: Option<u64>,
     pub slices: u32,
@@ -21,6 +22,7 @@ pub enum TerminalReason {
     GuestTrap,
     RequestFailed,
     BackgroundFailed,
+    BudgetExit,
     BackgroundCancelled,
     OccupancyLimit,
     WallLimit,
@@ -50,6 +52,7 @@ impl TerminalReason {
             Self::Success => "success",
             Self::GuestTrap => "guest_trap",
             Self::RequestFailed => "request_failed",
+            Self::BudgetExit => "budget_exit",
             Self::BackgroundFailed => "background_failed",
             Self::BackgroundCancelled => "background_cancelled",
             Self::OccupancyLimit => "occupancy_limit",
@@ -66,6 +69,24 @@ impl TerminalReason {
             Self::Stopped => "cell_stopped",
             Self::InstanceDiscarded => "instance_discarded",
             Self::CancellationGraceExpired => "cancellation_grace_expired",
+        }
+    }
+}
+
+/// How a budget ended the invocation, independent of its limiting clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BudgetEnd {
+    /// Entered grace and returned before a kill check.
+    Exited,
+    /// A check observed B+G or more; terminated without unwinding and discarded.
+    Killed,
+}
+
+impl BudgetEnd {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BudgetEnd::Exited => "exited",
+            BudgetEnd::Killed => "killed",
         }
     }
 }

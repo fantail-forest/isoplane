@@ -21,7 +21,7 @@ mod tests {
                 limits: Default::default(),
                 allowlist: None,
             },
-            Arc::new(crate::execution_engine::accounting::ExecutionAccounting::new()),
+            Arc::new(crate::execution_engine::accounting::ApplicationUsage::new()),
             None,
         ))
     }

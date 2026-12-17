@@ -633,7 +633,7 @@ mod queue_tests {
             },
             pool: IdleInstances::new(activator.clone(), 1),
             activator,
-            meters: Arc::new(crate::execution_engine::accounting::ExecutionAccounting::new()),
+            meters: Arc::new(crate::execution_engine::accounting::ApplicationUsage::new()),
             configuration: Default::default(),
             endpoint_exceptions: Arc::new([]),
         });

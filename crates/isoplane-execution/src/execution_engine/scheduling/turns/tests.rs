@@ -1,0 +1,1100 @@
+use super::*;
+use crate::execution_engine::scheduling::workers::worker_tests::{app, executor, http};
+use crate::fakes::{FakeBehaviour, Step};
+use isoplane_test_support::wait_for;
+use std::collections::BTreeMap;
+
+type Answer = std::sync::mpsc::Receiver<InvocationReply>;
+
+fn job(
+    executor: &Arc<ExecutionEngine>,
+    module: &Revision,
+    did: u64,
+    stream: Option<Arc<isoplane_sandbox::wasm_sandbox::streams::ReplyStream>>,
+) -> (UnstartedInvocation, Answer, Arc<InvocationCompletion>) {
+    let rec = http(did);
+    let owner = executor.completion_owner(module, &rec).expect("owner");
+    let (sender, response) = std::sync::mpsc::sync_channel(1);
+    let job = UnstartedInvocation {
+        route: "/".into(),
+        rec,
+        responder: sender.into(),
+        stream,
+        upload: None,
+        completion: owner.clone(),
+    };
+    (job, response, owner)
+}
+
+/// Runs a dispatch to its park, has its requester leave before any
+/// response headers, and runs the wake that tells the guest.
+fn wake_after_the_requester_leaves(
+    executor: &Arc<ExecutionEngine>,
+    module: &Revision,
+) -> (Arc<ResidentInstance>, Answer) {
+    use futures::FutureExt;
+    let stream = isoplane_sandbox::wasm_sandbox::streams::ReplyStream::new(1);
+    let (job, response, owner) = job(executor, module, 1, Some(stream.clone()));
+    executor.run_dispatch(job);
+    let slot = executor
+        .slot(owner.instance().expect("instance acquired"))
+        .expect("resident");
+    assert_eq!(slot.state(), LifecycleTier::Parked, "the dispatch parked");
+    assert!(
+        stream.exchange().now_or_never().is_none(),
+        "no response headers exist for the requester to receive"
+    );
+    assert!(stream.is_cancelled(), "the requester left before headers");
+    let Visit::Wake(wake) = executor
+        .scheduler
+        .pop(0)
+        .expect("the departure wakes the instance")
+    else {
+        panic!("wake expected")
+    };
+    executor.run_reserved_wake(wake);
+    (slot, response)
+}
+
+#[test]
+fn a_trap_in_the_slice_that_stops_for_a_departed_requester_discards_the_instance_once() {
+    let executor = executor(ExecutionConfig {
+        exec_threads: 0,
+        ..crate::fakes::execution_config("departed-requester-trap")
+    });
+    let module = app(
+        &executor,
+        "departed-requester-trap",
+        FakeBehaviour::program([
+            Step::Park { imports: vec![] },
+            // Told its requester has gone, the guest answers, and calls
+            // an import the host does not offer on its way.
+            Step::RespondLeaving {
+                imports: vec![("not_an_import", 0)],
+            },
+        ]),
+    );
+    let (slot, response) = wake_after_the_requester_leaves(&executor, &module);
+
+    assert_eq!(
+        response
+            .try_recv()
+            .expect("the requester is answered")
+            .status,
+        499,
+        "the departed requester is answered for its own departure"
+    );
+    assert_eq!(
+        slot.state(),
+        LifecycleTier::Discarded,
+        "an instance whose slice latched a trap is not kept"
+    );
+    assert!(
+        executor.slot(slot.id).is_none(),
+        "the discarded instance leaves the executor"
+    );
+    assert_eq!(executor.idle_instances(&module), Some(0), "and its pool");
+    assert_eq!(
+        executor.futures().live_futures(),
+        0,
+        "nothing of the dispatch outlives it"
+    );
+    assert_eq!(executor.metrics().traps, 1, "the trap is counted");
+    assert_eq!(
+        executor.metrics().refused_transitions,
+        0,
+        "nothing tried to park the discarded instance"
+    );
+    executor.shutdown();
+    assert_eq!(
+        *executor.metrics_raw().dispatch_outcomes.lock(),
+        BTreeMap::from([(("request_cancelled", 499), 1)]),
+        "the requester's departure ended the one dispatch before the trap"
+    );
+}
+
+#[test]
+fn a_guest_that_answers_a_departed_requester_keeps_its_instance() {
+    let executor = executor(ExecutionConfig {
+        exec_threads: 0,
+        ..crate::fakes::execution_config("departed-requester-answer")
+    });
+    let module = app(
+        &executor,
+        "departed-requester-answer",
+        FakeBehaviour {
+            response_streaming: true,
+            ..FakeBehaviour::program([
+                Step::Park { imports: vec![] },
+                Step::Done {
+                    status: 499,
+                    body: b"cancelled".to_vec(),
+                },
+            ])
+        },
+    );
+    let (slot, response) = wake_after_the_requester_leaves(&executor, &module);
+
+    assert_eq!(
+        response
+            .try_recv()
+            .expect("the requester is answered")
+            .status,
+        499,
+        "the departed requester is answered for its own departure"
+    );
+    assert_eq!(
+        slot.state(),
+        LifecycleTier::Parked,
+        "the instance did nothing wrong and stays"
+    );
+    assert_eq!(
+        executor.idle_instances(&module),
+        Some(1),
+        "and serves the next dispatch"
+    );
+    assert_eq!(executor.metrics().traps, 0, "no trap is counted");
+    assert_eq!(executor.futures().live_futures(), 0);
+    executor.shutdown();
+    assert_eq!(
+        *executor.metrics_raw().dispatch_outcomes.lock(),
+        BTreeMap::from([(("request_cancelled", 499), 1)]),
+        "one completion for the one dispatch"
+    );
+}
+
+/// Runs a dispatch on its own thread up to the slice `entered` reports,
+/// which stays open until the test lets go of the step's `release`.
+fn hold_the_last_slice(
+    executor: &Arc<ExecutionEngine>,
+    module: &Revision,
+    did: u64,
+    entered: &std::sync::mpsc::Receiver<()>,
+) -> (std::thread::JoinHandle<()>, Arc<ResidentInstance>, Answer) {
+    let (job, response, owner) = job(executor, module, did, None);
+    let running = {
+        let executor = executor.clone();
+        let subscriber = tracing::dispatcher::get_default(Clone::clone);
+        std::thread::spawn(move || {
+            tracing::dispatcher::with_default(&subscriber, || executor.run_dispatch(job))
+        })
+    };
+    entered
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the slice must start");
+    let slot = executor
+        .slot(owner.instance().expect("instance acquired"))
+        .expect("resident");
+    (running, slot, response)
+}
+
+/// Holds a dispatch's last slice open while `discard` ends its instance
+/// from outside, then lets the slice return.
+fn discard_during_the_last_slice(
+    executor: &Arc<ExecutionEngine>,
+    module: &Revision,
+    did: u64,
+    entered: &std::sync::mpsc::Receiver<()>,
+    release: std::sync::mpsc::Sender<()>,
+) -> (Arc<ResidentInstance>, InvocationReply) {
+    let (running, slot, response) = hold_the_last_slice(executor, module, did, entered);
+    slot.discard();
+    drop(release);
+    running.join().expect("the worker must not panic");
+    let result = response.try_recv().expect("the dispatch is answered");
+    (slot, result)
+}
+
+/// Asserts that a dispatch which never began on its instance was told the
+/// instance is gone.
+fn assert_refused_for_a_discarded_instance(response: &Answer, did: u64) {
+    let refused = response
+        .try_recv()
+        .unwrap_or_else(|_| panic!("dispatch {did} must be answered"));
+    assert_eq!(
+        (refused.status, refused.body.as_ref()),
+        (503, b"instance_discarded".as_slice()),
+        "dispatch {did} is refused for the instance it could not start on"
+    );
+}
+
+/// Asserts that nothing of an ended instance remains in the executor or its
+/// pool.
+fn assert_instance_fully_released(
+    executor: &Arc<ExecutionEngine>,
+    module: &Revision,
+    slot: &Arc<ResidentInstance>,
+) {
+    assert!(
+        !executor.instances.active.contains_key(&slot.id),
+        "no dispatch or reserved place stays on the lost instance"
+    );
+    assert!(
+        !executor.has_starts(slot.id),
+        "no start stays queued for it"
+    );
+    assert!(
+        executor.slot(slot.id).is_none(),
+        "the discarded instance leaves the executor"
+    );
+    assert_eq!(executor.idle_instances(module), Some(0), "and its pool");
+    assert_eq!(executor.futures().live_futures(), 0);
+}
+
+#[test]
+fn joins_queued_behind_the_last_slice_of_a_discarded_instance_are_all_refused() {
+    use crate::execution_engine::scheduling::workers::worker_tests::manifest;
+    use crate::fakes::FakeActivator;
+    let events = crate::test_events::Events::new("discarded-with-joins");
+    let executor = executor(ExecutionConfig {
+        exec_threads: 0,
+        instances_per_application: 1,
+        ..crate::fakes::execution_config("discarded-with-joins")
+    });
+    let (step, entered, release) = hold();
+    let module = Revision::new(events.app(), "v1");
+    // One instance at most, so the second join queues behind the first
+    // rather than activating an instance of its own.
+    let manifest = manifest("discarded-with-joins");
+
+    executor
+        .register_module(
+            "acme",
+            Arc::new(FakeActivator::named(
+                module.clone(),
+                FakeBehaviour::program([step]),
+            )),
+            manifest,
+        )
+        .expect("register");
+
+    let (running, slot, last) = hold_the_last_slice(&executor, &module, 1, &entered);
+    let joins = [2, 3].map(|did| {
+        let (job, response, _) = job(&executor, &module, did, None);
+        executor.run_dispatch(job);
+        (did, response)
+    });
+    assert_eq!(
+        executor.instances.starts.with(&slot.id, VecDeque::len),
+        Some(2),
+        "both joins wait on the instance for its running slice"
+    );
+    slot.discard();
+    drop(release);
+    running.join().expect("the worker must not panic");
+
+    assert_eq!(
+        last.try_recv().expect("the dispatch is answered").status,
+        200,
+        "the finished dispatch keeps its answer"
+    );
+    for (did, response) in &joins {
+        assert_refused_for_a_discarded_instance(response, *did);
+    }
+    assert_eq!(
+        executor.metrics().refused_transitions,
+        1,
+        "the refused park is counted once"
+    );
+    assert_instance_fully_released(&executor, &module, &slot);
+    executor.run_queued_wake(&slot);
+    assert_instance_fully_released(&executor, &module, &slot);
+    executor.shutdown();
+    let mut outcomes: Vec<_> = events
+        .records()
+        .iter()
+        .map(|record| record["outcome"].as_str().expect("outcome").to_owned())
+        .collect();
+    outcomes.sort();
+    assert_eq!(
+        outcomes,
+        ["instance_discarded", "instance_discarded", "success"],
+        "each dispatch completes exactly once"
+    );
+}
+
+#[test]
+fn pressure_returns_unstarted_joins_in_order_only_when_the_queue_can_hold_them() {
+    let executor = executor(ExecutionConfig {
+        exec_threads: 0,
+        instances_per_application: 1,
+        queue_depth_per_worker: 2,
+        ..crate::fakes::execution_config("reclaim-starts")
+    });
+    let (step, entered, release) = hold();
+    let module = app(&executor, "reclaim-starts", FakeBehaviour::program([step]));
+    let (running, slot, first) = hold_the_last_slice(&executor, &module, 1, &entered);
+    let joined = [2, 3].map(|id| {
+        let (job, answer, _) = job(&executor, &module, id, None);
+        executor.run_dispatch(job);
+        answer
+    });
+    assert!(executor.reclamation_candidates().is_empty());
+    drop(release);
+    running.join().expect("the first request finishes");
+    assert_eq!(first.try_recv().unwrap().status, 200);
+    let candidate = executor
+        .reclamation_candidates()
+        .pop()
+        .expect("two unstarted joins");
+    let (extra, _, _) = job(&executor, &module, 4, None);
+    assert!(executor.scheduler.push_dispatch(Box::new(extra)).is_ok());
+    assert!(!executor.reclaim_candidate(candidate));
+    assert_eq!(
+        executor.instances.starts.with(&slot.id, VecDeque::len),
+        Some(2)
+    );
+    // Hold the queued wake while taking the extra dispatch out of the queue.
+    let wake = match executor.scheduler.pop(0) {
+        Some(Visit::Wake(wake)) => Some(wake),
+        Some(Visit::Dispatch(_)) => None,
+        None => panic!("expected work"),
+    };
+    if wake.is_some() {
+        assert!(matches!(
+            executor.scheduler.pop(0),
+            Some(Visit::Dispatch(_))
+        ));
+    }
+    assert!(executor.reclaim_candidate(candidate));
+    assert_eq!(slot.state(), LifecycleTier::Discarded);
+    drop(wake);
+    for (id, answer) in [2, 3].into_iter().zip(joined) {
+        let queued = loop {
+            match executor.scheduler.pop(0).unwrap() {
+                Visit::Dispatch(job) => break job,
+                Visit::Wake(wake) => executor.run_reserved_wake(wake),
+            }
+        };
+        assert_eq!(queued.rec.dispatch_id, id);
+        executor.run_dispatch(*queued);
+        assert_eq!(answer.try_recv().unwrap().status, 200);
+    }
+    executor.shutdown();
+}
+
+#[test]
+fn starts_queued_after_their_instance_ended_are_all_refused_by_its_next_wake() {
+    let executor = executor(ExecutionConfig {
+        exec_threads: 0,
+        ..crate::fakes::execution_config("late-joins")
+    });
+    let (step, entered, release) = hold();
+    let module = app(&executor, "late-joins", FakeBehaviour::program([step]));
+    let entry = executor.lifecycle.modules.read()[&module].clone();
+
+    let (running, slot, last) = hold_the_last_slice(&executor, &module, 1, &entered);
+    let late = [2, 3].map(|did| {
+        assert!(
+            matches!(
+                executor.instances.join_shared(&entry, true),
+                instances::Join::Joined(joined) if joined.id == slot.id
+            ),
+            "dispatch {did} reserves a place on the running instance"
+        );
+        let (job, response, _) = job(&executor, &module, did, None);
+        (did, job, response)
+    });
+    slot.discard();
+    drop(release);
+    running.join().expect("the worker must not panic");
+    assert_eq!(
+        last.try_recv().expect("the dispatch is answered").status,
+        200,
+        "the finished dispatch keeps its answer"
+    );
+    assert!(
+        executor.slot(slot.id).is_none(),
+        "the instance does not wait for the places still reserved on it"
+    );
+
+    // Both starts find the instance busy, as they would behind the slice
+    // that ended it, and so share one wake.
+    let answers = {
+        let _execution = slot.lock_execution();
+        late.map(|(did, job, response)| {
+            executor.start_shared(&slot, &entry, job);
+            (did, response)
+        })
+    };
+    executor.run_queued_wake(&slot);
+    for (did, response) in &answers {
+        assert_refused_for_a_discarded_instance(response, *did);
+    }
+    assert_instance_fully_released(&executor, &module, &slot);
+    executor.shutdown();
+}
+
+fn hold() -> (
+    Step,
+    std::sync::mpsc::Receiver<()>,
+    std::sync::mpsc::Sender<()>,
+) {
+    let (entered, started) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel();
+    let step = Step::Hold {
+        entered,
+        release: Arc::new(Mutex::new(held)),
+    };
+    (step, started, release)
+}
+
+#[test]
+fn an_instance_discarded_during_its_last_slice_is_not_pooled() {
+    let executor = executor(ExecutionConfig {
+        exec_threads: 0,
+        ..crate::fakes::execution_config("discarded-mid-slice")
+    });
+    let (step, entered, release) = hold();
+    let module = app(
+        &executor,
+        "discarded-mid-slice",
+        FakeBehaviour::program([step]),
+    );
+    let (slot, result) = discard_during_the_last_slice(&executor, &module, 1, &entered, release);
+
+    assert_eq!(result.status, 200, "the finished dispatch keeps its answer");
+    assert_eq!(
+        slot.state(),
+        LifecycleTier::Discarded,
+        "the returning slice must not revive the instance"
+    );
+    assert_eq!(
+        executor.metrics().refused_transitions,
+        1,
+        "the refused park is counted"
+    );
+    assert_eq!(
+        executor.idle_instances(&module),
+        Some(0),
+        "a discarded instance is not offered to the next dispatch"
+    );
+    assert!(
+        executor.slot(slot.id).is_none(),
+        "the discarded instance leaves the executor"
+    );
+    assert_eq!(executor.futures().live_futures(), 0);
+    executor.shutdown();
+    assert_eq!(
+        *executor.metrics_raw().dispatch_outcomes.lock(),
+        BTreeMap::from([(("success", 200), 1)]),
+        "one completion for the one dispatch"
+    );
+}
+
+#[test]
+fn a_refused_park_fails_the_dispatches_still_on_the_instance() {
+    let executor = executor(ExecutionConfig {
+        exec_threads: 0,
+        ..crate::fakes::execution_config("refused-park")
+    });
+    let (step, entered, release) = hold();
+    let module = app(
+        &executor,
+        "refused-park",
+        FakeBehaviour::program([
+            Step::Park {
+                imports: vec![("clock_deadline_in", 600_000)],
+            },
+            step,
+        ]),
+    );
+    let (waiting, waiting_response, waiting_owner) = job(&executor, &module, 1, None);
+    executor.run_dispatch(waiting);
+    let (slot, result) = discard_during_the_last_slice(&executor, &module, 2, &entered, release);
+    assert_eq!(
+        waiting_owner.instance(),
+        Some(slot.id),
+        "both dispatches must share the instance"
+    );
+
+    assert_eq!(result.status, 200, "the finished dispatch keeps its answer");
+    let failed = waiting_response
+        .try_recv()
+        .expect("the waiting dispatch is answered");
+    assert_eq!(
+        (failed.status, failed.trap.as_deref()),
+        (503, Some("instance_discarded")),
+        "a dispatch waiting on the lost instance fails with it"
+    );
+    assert_eq!(
+        executor.metrics().refused_transitions,
+        1,
+        "the refused park is counted once"
+    );
+    assert!(
+        !executor.instances.active.contains_key(&slot.id),
+        "no dispatch stays on the lost instance"
+    );
+    assert!(
+        executor.slot(slot.id).is_none(),
+        "the discarded instance leaves the executor"
+    );
+    assert_eq!(executor.futures().live_futures(), 0);
+    executor.shutdown();
+    assert_eq!(
+        *executor.metrics_raw().dispatch_outcomes.lock(),
+        BTreeMap::from([(("instance_discarded", 503), 1), (("success", 200), 1)]),
+        "each dispatch completes exactly once"
+    );
+}
+
+#[test]
+fn queued_instances_are_joined_only_when_activation_cannot_serve() {
+    use crate::execution_engine::scheduling::workers::worker_tests::manifest;
+    use crate::fakes::FakeActivator;
+    for limit in [1, 2] {
+        let executor = executor(ExecutionConfig {
+            exec_threads: 0,
+            instances_per_application: limit,
+            ..crate::fakes::execution_config("join-fallback")
+        });
+        let module = Revision::new("join-fallback", "v1");
+        let manifest = manifest("join-fallback");
+
+        executor
+            .register_module(
+                "tenant",
+                Arc::new(FakeActivator::named(
+                    module.clone(),
+                    FakeBehaviour::program([
+                        Step::Park {
+                            imports: vec![("clock_deadline_in", 600_000)],
+                        },
+                        Step::Done {
+                            status: 200,
+                            body: vec![],
+                        },
+                    ]),
+                )),
+                manifest,
+            )
+            .expect("register");
+        let make_job = |did| {
+            let rec = http(did);
+            let completion = executor.completion_owner(&module, &rec).expect("owner");
+            let (sender, response) = std::sync::mpsc::sync_channel(1);
+            (
+                UnstartedInvocation {
+                    route: "/".into(),
+                    rec,
+                    responder: sender.into(),
+                    stream: None,
+                    upload: None,
+                    completion: completion.clone(),
+                },
+                response,
+                completion,
+            )
+        };
+        let (first, _first_response, first_owner) = make_job(1);
+        executor.run_dispatch(first);
+        let slot = executor
+            .slot(first_owner.instance().expect("first instance"))
+            .expect("resident");
+        let future = executor
+            .rt
+            .futures
+            .pending_of_dispatch(slot.id, 1, "clock_deadline_in")[0];
+        executor.complete_future(
+            future,
+            isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
+        );
+        assert!(executor.has_runnable(&slot));
+        let (second, second_response, second_owner) = make_job(2);
+        executor.run_dispatch(second);
+        if limit == 1 {
+            assert_eq!(
+                second_response.try_recv().expect("joined response").status,
+                200
+            );
+            assert_eq!(second_owner.instance(), Some(slot.id));
+        } else {
+            assert_ne!(second_owner.instance(), Some(slot.id));
+            assert!(second_response.try_recv().is_err(), "fresh instance parked");
+        }
+        executor.shutdown();
+    }
+}
+
+#[test]
+fn a_queued_join_rechecks_memory_before_starting() {
+    let executor = ExecutionEngine::build(
+        ExecutionConfig {
+            exec_threads: 1,
+            ..crate::fakes::execution_config("join-recheck")
+        },
+        crate::execution_engine::scheduling::workers::worker_tests::services(),
+    )
+    .expect("executor without workers");
+    let wasm = wat::parse_str(
+        r#"(module
+            (memory (export "memory") 1)
+            (func (export "isoplane_alloc") (param i32 i32) (result i32) i32.const 4096)
+            (func (export "isoplane_handle") (param i32 i32) (result i64) i64.const 1)
+            (func (export "isoplane_wake") (param i64 i32 i32) (result i64)
+                (drop (memory.grow (i32.const 1))) i64.const 1))"#,
+    )
+    .expect("memory growth guest");
+    let engine = Arc::new(
+        isoplane_sandbox::wasm_sandbox::WasmSandbox::new(
+            isoplane_sandbox::wasm_sandbox::SandboxProfile {
+                max_instances: 2,
+                max_memory_bytes: 4 * isoplane_contracts::guest::WASM_PAGE_SIZE as u64,
+                ..Default::default()
+            },
+        )
+        .expect("engine"),
+    );
+    let module = Revision::new("join-recheck", "v1");
+    let mut manifest =
+        crate::execution_engine::scheduling::workers::worker_tests::manifest("join-recheck");
+    manifest.guest_memory_bytes = Some(
+        isoplane_contracts::config::GuestMemoryBytes::new(
+            2 * isoplane_contracts::guest::WASM_PAGE_SIZE as u64,
+        )
+        .expect("two pages"),
+    );
+    executor
+        .register_module(
+            "tenant",
+            Arc::new(
+                engine
+                    .load_template(&wasm)
+                    .map(|template| {
+                        crate::execution_engine::SandboxTemplate::new(
+                            engine,
+                            template,
+                            module.clone(),
+                        )
+                    })
+                    .expect("template"),
+            ),
+            manifest,
+        )
+        .expect("register");
+    let make_job = |did| {
+        let rec = http(did);
+        let owner = executor
+            .completion_owner(&module, &rec)
+            .expect("completion");
+        let (sender, _) = std::sync::mpsc::sync_channel(1);
+        UnstartedInvocation {
+            route: "/".into(),
+            rec,
+            responder: sender.into(),
+            stream: None,
+            upload: None,
+            completion: owner,
+        }
+    };
+    executor.run_dispatch(make_job(1));
+    let slot = executor
+        .slot(executor.resident_ids()[0])
+        .expect("first instance");
+    let entry = executor.lifecycle.modules.read()[&module].clone();
+    let execution = slot.lock_execution();
+    assert!(slot.below_memory_limit());
+    executor.run_dispatch(make_job(2));
+    assert!(
+        executor.has_starts(slot.id),
+        "join waits for the running slice"
+    );
+    {
+        let guard = slot.store.reserve().expect("memory growth slice");
+        let result = WasmSandbox::run(
+            guard,
+            GuestCall::Resume {
+                dispatch: 1,
+                operation: 0,
+                result: &isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
+            },
+            SliceBudget::default(),
+        );
+        assert_eq!(result.completion, Completion::Parked);
+    }
+    assert!(!slot.below_memory_limit());
+    drop(execution);
+    executor.run_queued_wake(&slot);
+    assert_eq!(
+        executor.instances.active_dispatch_ids(slot.id),
+        vec![1],
+        "the join did not start"
+    );
+    executor.scheduler.close();
+    let mut rerouted = executor.scheduler.drain_stopped();
+    assert_eq!(
+        rerouted.len(),
+        1,
+        "the original job returns to admission once"
+    );
+    let job = rerouted.pop().expect("one rerouted job");
+    let owner = job.completion.clone();
+    executor.run_dispatch(job);
+    assert_ne!(
+        owner.instance(),
+        Some(slot.id),
+        "another instance handles the request"
+    );
+    assert_eq!(
+        executor.metrics().served_shared,
+        0,
+        "a rerouted reservation is not served"
+    );
+    executor.finish_and_release(&slot, &entry, 1, warm());
+    assert!(
+        !executor.instances.active.contains_key(&slot.id),
+        "the reservation is released when the join returns to scheduling"
+    );
+    assert_eq!(
+        slot.state(),
+        LifecycleTier::Discarded,
+        "the retired instance leaves after the last started request"
+    );
+    assert_eq!(
+        executor.idle_instances(&module),
+        Some(0),
+        "a store exactly at its limit cannot become idle"
+    );
+    executor.shutdown();
+}
+
+fn before_starting_worker(name: &str) -> Arc<ExecutionEngine> {
+    ExecutionEngine::build(
+        ExecutionConfig {
+            exec_threads: 1,
+            ..crate::fakes::execution_config(name)
+        },
+        crate::execution_engine::scheduling::workers::worker_tests::services(),
+    )
+    .expect("executor without worker threads")
+}
+
+#[test]
+fn a_worker_serves_another_request_while_a_reserved_wake_waits_for_its_instance() {
+    // Drive the owning worker on this thread so the one queue lane deterministically
+    // gives its worker the contended wake before the unrelated request.
+    let executor = before_starting_worker("wake-handoff");
+    let module = app(
+        &executor,
+        "two-completions",
+        FakeBehaviour::program([
+            Step::Park {
+                imports: vec![("clock_deadline_in", 60_000); 2],
+            },
+            Step::Park { imports: vec![] },
+            Step::Done {
+                status: 201,
+                body: vec![],
+            },
+        ]),
+    );
+    let (start, answer, owner) = job(&executor, &module, 1, None);
+    executor.run_dispatch(start);
+    let slot = executor
+        .slot(owner.instance().expect("instance acquired"))
+        .expect("parked");
+    let futures = executor
+        .rt
+        .futures
+        .pending_of_dispatch(slot.id, 1, "clock_deadline_in");
+    let [first, second] = futures[..] else {
+        panic!("two pending operations expected")
+    };
+    executor.complete_future(
+        first,
+        isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
+    );
+    assert_eq!(executor.scheduler.depth(), 1);
+    let execution = slot.lock_execution();
+    let other = app(&executor, "unrelated", FakeBehaviour::done());
+    let (unrelated, response, _) = job(&executor, &other, 2, None);
+    assert!(executor
+        .scheduler
+        .push_dispatch(Box::new(unrelated))
+        .is_ok());
+    executor.start_exec_pool().expect("start the queue worker");
+    assert_eq!(
+        response
+            .recv_timeout(Duration::from_secs(10))
+            .expect("unrelated request completes while the instance is busy")
+            .status,
+        200
+    );
+    executor.complete_future(
+        second,
+        isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
+    );
+    assert_eq!(
+        executor.scheduler.depth(),
+        0,
+        "the owner retains one deferred wake"
+    );
+    drop(execution);
+    assert_eq!(
+        answer
+            .recv_timeout(Duration::from_secs(10))
+            .expect("both pending completions are served after handoff")
+            .status,
+        201
+    );
+    assert_eq!(owner.usage().slices, 3);
+    executor.shutdown();
+}
+
+#[test]
+fn a_wake_visit_runs_one_slice_and_requeues_remaining_completions() {
+    let executor = before_starting_worker("bounded-wake");
+    let module = app(
+        &executor,
+        "bounded-wake",
+        FakeBehaviour::program([
+            Step::Park {
+                imports: vec![("clock_deadline_in", 60_000), ("clock_deadline_in", 60_000)],
+            },
+            Step::Park { imports: vec![] },
+            Step::Done {
+                status: 200,
+                body: b"done".to_vec(),
+            },
+        ]),
+    );
+    let rec = http(1);
+    let owner = executor
+        .completion_owner(&module, &rec)
+        .expect("dispatch owner");
+    let (sender, response) = std::sync::mpsc::sync_channel(1);
+    executor.run_dispatch(UnstartedInvocation {
+        route: "/".into(),
+        rec,
+        responder: sender.into(),
+        stream: None,
+        upload: None,
+        completion: owner.clone(),
+    });
+    let slot = executor
+        .slot(owner.instance().expect("instance acquired"))
+        .expect("resident");
+    let futures = executor
+        .rt
+        .futures
+        .pending_of_dispatch(slot.id, 1, "clock_deadline_in");
+    assert_eq!(futures.len(), 2);
+    let execution = slot.lock_execution();
+    for future in futures {
+        executor.rt.settle_future(
+            future,
+            isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
+        );
+    }
+    assert_eq!(
+        executor.scheduler.depth(),
+        0,
+        "notifications wait with the owner"
+    );
+    drop(execution);
+    assert_eq!(executor.scheduler.depth(), 1);
+    let Visit::Wake(wake) = executor.scheduler.pop(0).expect("first wake") else {
+        panic!("wake expected")
+    };
+    executor.run_reserved_wake(wake);
+    assert_eq!(
+        owner.usage().slices,
+        2,
+        "initial dispatch plus one wake slice"
+    );
+    assert_eq!(
+        response.try_recv().unwrap_err(),
+        std::sync::mpsc::TryRecvError::Empty
+    );
+    assert_eq!(
+        executor.scheduler.depth(),
+        1,
+        "remaining completion is requeued"
+    );
+    let Visit::Wake(wake) = executor.scheduler.pop(0).expect("second wake") else {
+        panic!("wake expected")
+    };
+    executor.run_reserved_wake(wake);
+    assert_eq!(owner.usage().slices, 3);
+    assert_eq!(
+        response
+            .try_recv()
+            .expect("completed response")
+            .body
+            .as_ref(),
+        b"done"
+    );
+    executor.shutdown();
+}
+
+#[test]
+fn only_request_dispatches_refresh_instance_demand() {
+    let executor = executor(crate::fakes::execution_config("demand-recency"));
+    let module = app(&executor, "demand-recency", FakeBehaviour::done());
+    let mut request = http(1);
+    request.now_ms = 10;
+    let result = executor
+        .dispatch_blocking(
+            &module,
+            RequestRoute::Handler { route: "/".into() },
+            request,
+            Duration::from_secs(10),
+        )
+        .expect("request response");
+    let slot = executor.slot(result.instance).expect("request instance");
+    assert_eq!(slot.last_used_ms(), 10);
+    assert!(wait_for(
+        || executor.lifecycle.modules.read()[&module].pool.idle() == 1,
+        Duration::from_secs(10),
+    ));
+    let mut timer = http(2);
+    timer.kind = DispatchKind::Background;
+    timer.now_ms = 100;
+    let result = executor
+        .dispatch_blocking(
+            &module,
+            RequestRoute::Handler { route: "/".into() },
+            timer,
+            Duration::from_secs(10),
+        )
+        .expect("timer result");
+    assert_eq!(result.instance, slot.id);
+    assert_eq!(slot.last_used_ms(), 10);
+    executor.shutdown();
+}
+
+#[test]
+fn a_grace_kill_opens_only_the_responsible_routes_breaker() {
+    let executor = executor(ExecutionConfig {
+        breaker: RouteBreakerConfig {
+            kill_threshold: 1,
+            ..Default::default()
+        },
+        ..crate::fakes::execution_config("grace-breaker")
+    });
+    let module = app(
+        &executor,
+        "grace-breaker",
+        FakeBehaviour::program([
+            Step::Park { imports: vec![] },
+            Step::Park { imports: vec![] },
+        ]),
+    );
+    let waiting = executor
+        .submit(
+            &module,
+            RequestRoute::Handler {
+                route: "/waiting".into(),
+            },
+            http(1),
+        )
+        .expect("first request");
+    assert!(wait_for(
+        || executor
+            .resident_ids()
+            .first()
+            .and_then(|id| executor.slot(*id))
+            .is_some_and(|slot| slot.parks() == 1),
+        Duration::from_secs(10)
+    ));
+    let slot = executor
+        .slot(executor.resident_ids()[0])
+        .expect("parked instance");
+    let ignoring = executor
+        .submit(
+            &module,
+            RequestRoute::Handler {
+                route: "/ignoring".into(),
+            },
+            http(2),
+        )
+        .expect("second request");
+    assert!(wait_for(|| slot.parks() == 2, Duration::from_secs(10)));
+    {
+        let _execution = slot.lock_execution();
+        assert!(executor
+            .instances
+            .start_grace(slot.id, 2, tokio::time::Instant::now()));
+        slot.ctx.background.requested.store(true, Ordering::Release);
+    }
+    executor.queue_wake(slot.clone());
+    assert_eq!(
+        ignoring
+            .recv_timeout(Duration::from_secs(10))
+            .expect("grace result")
+            .trap
+            .as_deref(),
+        Some("cancellation_grace_expired")
+    );
+    assert_eq!(
+        waiting
+            .recv_timeout(Duration::from_secs(10))
+            .expect("collateral result")
+            .trap
+            .as_deref(),
+        Some("instance_discarded")
+    );
+    let refused = executor
+        .submit(
+            &module,
+            RequestRoute::Handler {
+                route: "/ignoring".into(),
+            },
+            http(3),
+        )
+        .expect("breaker response");
+    assert_eq!(
+        refused
+            .recv_timeout(Duration::from_secs(10))
+            .expect("refused request")
+            .trap
+            .as_deref(),
+        Some("breaker_open")
+    );
+    assert!(executor
+        .breaker
+        .check(
+            &BreakerKey {
+                module,
+                route: "/waiting".into()
+            },
+            crate::execution_engine::now_ms()
+        )
+        .is_ok());
+    executor.shutdown();
+}
+
+#[test]
+fn a_fatal_background_turn_discards_a_parked_request_without_charging_it_for_the_kill() {
+    let engine = executor(ExecutionConfig {
+        exec_threads: 0,
+        ..crate::fakes::execution_config("background-kill")
+    });
+    let module = app(
+        &engine,
+        "background-kill",
+        FakeBehaviour::program([Step::Park { imports: vec![] }, Step::HardKill]),
+    );
+    let (job, response, owner) = job(&engine, &module, 7, None);
+    engine.run_dispatch(job);
+    let slot = engine.slot(owner.instance().unwrap()).unwrap();
+    slot.ctx.background.requested.store(true, Ordering::Release);
+    {
+        let _execution = slot.lock_execution();
+        assert!(engine.run_background(&slot));
+    }
+    assert_eq!(response.try_recv().unwrap().status, 503);
+    assert_eq!(owner.outcome(), Some(("instance_discarded", 503)));
+    assert_eq!(owner.usage().grace_end, None);
+    assert_eq!(slot.state(), LifecycleTier::Discarded);
+    assert_eq!(engine.futures().live_futures(), 0);
+    assert_eq!(
+        *engine.metrics_raw().dispatch_outcomes.lock(),
+        BTreeMap::from([
+            (("instance_discarded", 503), 1),
+            (("occupancy_limit", 503), 1)
+        ])
+    );
+    engine.shutdown();
+}

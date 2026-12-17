@@ -144,7 +144,7 @@ impl OccupancyInterval {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::execution_engine::accounting::ExecutionAccounting;
+    use crate::execution_engine::accounting::ApplicationUsage;
 
     #[test]
     fn an_unreadable_clock_is_not_a_zero_measurement() {
@@ -162,7 +162,7 @@ mod tests {
             None,
             "an interval with an unreadable end is not a number"
         );
-        let m = ExecutionAccounting::new();
+        let m = ApplicationUsage::new();
         m.record_interval(iv.try_elapsed_ns());
         assert_eq!(
             m.occupancy_ns(),

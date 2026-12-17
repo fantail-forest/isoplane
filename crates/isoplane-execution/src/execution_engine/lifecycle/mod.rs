@@ -119,7 +119,7 @@ impl ExecutionEngine {
                 self.instances.activation_cache.clone(),
             ),
             activator,
-            meters: Arc::new(ExecutionAccounting::for_tenant(
+            meters: Arc::new(ApplicationUsage::for_tenant(
                 self.metrics.tenant_accounting(tenant),
             )),
             endpoint_exceptions,
@@ -134,7 +134,7 @@ impl ExecutionEngine {
     }
 
     #[cfg(any(test, feature = "test-util"))]
-    pub fn meters(&self, module: &Revision) -> Option<Arc<ExecutionAccounting>> {
+    pub fn meters(&self, module: &Revision) -> Option<Arc<ApplicationUsage>> {
         self.lifecycle
             .modules
             .read()

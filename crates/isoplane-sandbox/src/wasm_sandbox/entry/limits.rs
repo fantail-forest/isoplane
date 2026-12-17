@@ -64,22 +64,7 @@ const _: () = assert!(
         >= MIN_GRACE_TICKS
 );
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GraceEnd {
-    /// Entered grace and returned before a kill check.
-    Exited,
-    /// A check observed B+G or more; terminated without unwinding and discarded.
-    Killed,
-}
-
-impl GraceEnd {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            GraceEnd::Exited => "exited",
-            GraceEnd::Killed => "killed",
-        }
-    }
-}
+pub use isoplane_contracts::outcome::BudgetEnd;
 
 /// Whether a returned occupancy value accounts for the entire slice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,7 +101,7 @@ pub struct SliceReport {
     pub wall_ns: u64,
     pub trap: Option<TrapInfo>,
     /// `Some` when this slice ended a dispatch that entered grace.
-    pub grace_end: Option<GraceEnd>,
+    pub grace_end: Option<BudgetEnd>,
     /// Worker occupancy burned past B, broken out so the meter can report it apart
     /// from the budget.
     pub overage_ns: u64,
