@@ -23,16 +23,29 @@ pub(crate) trait Observer: Send + Sync {
 #[derive(Clone, Default)]
 pub(crate) struct Attribution(Arc<Mutex<Option<Weak<dyn Observer>>>>);
 
+enum PollOwner {
+    /// A scope without a per-invocation record still feeds aggregate meters.
+    Aggregate,
+    Joined(Arc<dyn Observer>),
+    Closed,
+}
+
 impl Attribution {
-    pub(crate) fn set(&self, observer: Option<&Arc<dyn Observer>>) {
-        *self.0.lock() = observer.map(Arc::downgrade);
+    pub(crate) fn set(&self, observer: &Arc<dyn Observer>) {
+        *self.0.lock() = Some(Arc::downgrade(observer));
     }
 
-    fn begin_poll(&self) -> Option<Arc<dyn Observer>> {
+    fn begin_poll(&self) -> PollOwner {
         let owner = self.0.lock();
-        let observer = owner.as_ref().and_then(Weak::upgrade);
-        // Retain the handoff lock until the old owner has counted this poll.
-        observer.filter(|observer| observer.started())
+        let Some(observer) = owner.as_ref() else {
+            return PollOwner::Aggregate;
+        };
+        // Keep the handoff lock until this poll has joined its old owner.
+        // Once assigned, a scope can never fall back to aggregate-only work.
+        match observer.upgrade() {
+            Some(observer) if observer.started() => PollOwner::Joined(observer),
+            _ => PollOwner::Closed,
+        }
     }
 }
 
@@ -73,7 +86,11 @@ impl TaskUsage {
                     }
                     waiting = None;
                 }
-                let observer = self.attribution.begin_poll();
+                let observer = match self.attribution.begin_poll() {
+                    PollOwner::Closed => return std::task::Poll::Ready(()),
+                    PollOwner::Aggregate => None,
+                    PollOwner::Joined(owner) => Some(owner),
+                };
                 if let Some(wait) = observer
                     .as_ref()
                     .and_then(|owner| owner.clone().wait_for_allowance())
@@ -134,12 +151,40 @@ mod tests {
     }
 
     #[test]
+    fn a_late_child_cannot_poll_through_a_closed_or_expired_owner() {
+        use crate::execution_engine::background::BackgroundWork;
+        use isoplane_contracts::identity::InstanceId;
+        let background = Arc::new(BackgroundWork::new(InstanceId::issue().unwrap(), None));
+        let observer: Arc<dyn Observer> = background.clone();
+        let attribution = Attribution::default();
+        attribution.set(&observer);
+        let task = TaskUsage::new(Arc::new(ApplicationUsage::new()), attribution);
+        let ran = std::cell::Cell::new(0);
+        let attempt = || {
+            let mut context = Context::from_waker(Waker::noop());
+            let mut future = pin!(task.clone().measure(async {
+                ran.set(ran.get() + 1);
+            }));
+            assert_eq!(future.as_mut().poll(&mut context), Poll::Ready(()));
+        };
+        attempt();
+        assert_eq!(ran.get(), 1);
+        background.retire();
+        attempt();
+        assert_eq!(ran.get(), 1, "a retired owner cannot join a poll");
+        drop(observer);
+        drop(background);
+        attempt();
+        assert_eq!(ran.get(), 1, "an expired owner cannot join a poll");
+    }
+
+    #[test]
     fn child_tasks_keep_attribution_after_the_parent_finishes() {
         let meters = Arc::new(ApplicationUsage::new());
         let observed = Arc::new(Observed::default());
         let attribution = Attribution::default();
         let observer: Arc<dyn Observer> = observed.clone();
-        attribution.set(Some(&observer));
+        attribution.set(&observer);
         let task = TaskUsage::new(meters.clone(), attribution);
         let mut child = None;
         let mut parent = Box::pin(task.measure(async {
@@ -170,7 +215,7 @@ mod tests {
         let observed = Arc::new(Observed::default());
         let attribution = Attribution::default();
         let observer: Arc<dyn Observer> = observed.clone();
-        attribution.set(Some(&observer));
+        attribution.set(&observer);
         let task = TaskUsage::new(meters.clone(), attribution);
         let mut future = Box::pin(task.measure(std::future::pending()));
         let mut context = Context::from_waker(Waker::noop());

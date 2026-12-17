@@ -310,7 +310,8 @@ impl crate::execution_engine::accounting::reactor::Observer for BackgroundWork {
     }
 
     fn started(&self) -> bool {
-        if self.credit.lock().retired {
+        let credit = self.credit.lock();
+        if credit.retired {
             return false;
         }
         self.active_polls.fetch_add(1, Ordering::AcqRel);
@@ -408,7 +409,7 @@ mod tests {
         pool.charge(Duration::from_secs(6));
         let attribution = Attribution::default();
         let observer: Arc<dyn Observer> = pool.clone();
-        attribution.set(Some(&observer));
+        attribution.set(&observer);
         let meters = Arc::new(crate::execution_engine::accounting::ApplicationUsage::new());
         let polls = std::cell::Cell::new(0);
         let mut operation = Box::pin(TaskUsage::new(meters.clone(), attribution).measure(poll_fn(

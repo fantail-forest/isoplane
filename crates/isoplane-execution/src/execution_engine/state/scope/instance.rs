@@ -98,7 +98,7 @@ impl InstanceExecution {
             InvocationState::new(crate::execution_engine::operations::INSTANCE_WORK);
         let observer: Arc<dyn crate::execution_engine::accounting::reactor::Observer> =
             background.clone();
-        background_io.reactor_attribution.set(Some(&observer));
+        background_io.reactor_attribution.set(&observer);
         Self {
             background_io,
             background,
@@ -165,7 +165,7 @@ impl InstanceExecution {
         if let Some(state) = &ended {
             let background: Arc<dyn crate::execution_engine::accounting::reactor::Observer> =
                 self.background.clone();
-            state.reactor_attribution.set(Some(&background));
+            state.reactor_attribution.set(&background);
         }
         self.platform
             .end_dispatch(dispatch, ended.as_ref().map(|state| &state.scope));

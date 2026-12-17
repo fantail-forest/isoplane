@@ -1195,17 +1195,22 @@ fn completion_waits_for_the_active_poll_but_not_transferred_operations_or_childr
     let meters = executor.meters(&module).expect("tenant meters");
     let attribution = crate::execution_engine::accounting::reactor::Attribution::default();
     let observer: Arc<dyn crate::execution_engine::accounting::reactor::Observer> = owner.clone();
-    attribution.set(Some(&observer));
+    attribution.set(&observer);
     let task = crate::execution_engine::accounting::reactor::TaskUsage::new(
         meters.clone(),
         attribution.clone(),
     );
+    let pool = Arc::new(crate::execution_engine::background::BackgroundWork::new(
+        InstanceId::issue().unwrap(),
+        None,
+    ));
+    let background: Arc<dyn crate::execution_engine::accounting::reactor::Observer> = pool.clone();
     let mut child = None;
     let mut future = Box::pin(task.measure(async {
         child = Some(Box::pin(
             isoplane_sandbox::wasm_sandbox::api::task::inherit(std::future::pending()),
         ));
-        attribution.set(None);
+        attribution.set(&background);
         owner.select(TerminalReason::Success, 200);
         owner.finish();
         assert!(
@@ -1262,6 +1267,11 @@ fn completion_waits_for_the_active_poll_but_not_transferred_operations_or_childr
         owner.usage().occupancy_ns,
         50,
         "later polls no longer charge the request"
+    );
+    assert_eq!(
+        pool.consumed_ns(),
+        50,
+        "the instance owns the remaining two polls"
     );
     owner.finish();
     assert_eq!(events.records().len(), 1);

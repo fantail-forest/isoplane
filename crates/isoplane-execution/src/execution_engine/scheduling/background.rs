@@ -70,7 +70,7 @@ impl SliceScheduler {
             .start_dispatch(crate::execution_engine::now_ms(), INSTANCE_WORK);
         let observer: Arc<dyn crate::execution_engine::accounting::reactor::Observer> =
             slot.ctx.background.clone();
-        dispatch.reactor_attribution.set(Some(&observer));
+        dispatch.reactor_attribution.set(&observer);
         IN_FLIGHT.replace(Some(Arc::downgrade(&owner)));
         owner.in_scope(|| {
             let ready = self

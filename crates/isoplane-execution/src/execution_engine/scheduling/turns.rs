@@ -218,7 +218,7 @@ impl SliceScheduler {
             .start_dispatch(crate::execution_engine::now_ms(), job.rec.dispatch_id);
         let observer: Arc<dyn crate::execution_engine::accounting::reactor::Observer> =
             job.completion.clone();
-        dispatch.reactor_attribution.set(Some(&observer));
+        dispatch.reactor_attribution.set(&observer);
         dispatch.set_cancel_future(job.rec.cancel_future);
         if let isoplane_contracts::guest::invocation::DispatchKind::Http(_) = &job.rec.kind {
             dispatch
