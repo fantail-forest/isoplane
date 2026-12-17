@@ -1,11 +1,14 @@
 //! Read capabilities for installed applications and a single local project.
+#[cfg(any(unix, test, feature = "test-util"))]
 mod routes;
 
 use isoplane_contracts::identity::{InvocationTarget, RegistrationTarget};
 use isoplane_providers::application_metadata_source::{
     ApplicationMetadataSource, LookupError, RouteKey,
 };
+#[cfg(any(unix, test, feature = "test-util"))]
 use routes::RouteTable;
+#[cfg(any(unix, test, feature = "test-util"))]
 pub use routes::{RouteError, RoutePublication};
 use std::sync::Arc;
 
@@ -15,6 +18,7 @@ pub struct PublishedRoutes {
 }
 enum Scope {
     Project(ProjectRoute),
+    #[cfg(any(unix, test, feature = "test-util"))]
     Installed(Arc<RouteTable>),
 }
 
@@ -41,6 +45,7 @@ impl ProjectRoute {
 pub struct LocalApplicationCatalog<Access = PublishedRoutes>(Access);
 
 impl LocalApplicationCatalog {
+    #[cfg(any(unix, test, feature = "test-util"))]
     fn installed(routes: Arc<RouteTable>) -> Self {
         Self(PublishedRoutes {
             binding: Scope::Installed(routes),
@@ -69,16 +74,18 @@ impl LocalApplicationCatalog {
 
 #[async_trait::async_trait]
 impl ApplicationMetadataSource for LocalApplicationCatalog {
-    async fn resolve(&self, key: &RouteKey) -> Result<InvocationTarget, LookupError> {
+    async fn resolve(&self, _key: &RouteKey) -> Result<InvocationTarget, LookupError> {
         match &self.0.binding {
             Scope::Project(route) => route.resolve(),
-            Scope::Installed(routes) => routes.resolve(key),
+            #[cfg(any(unix, test, feature = "test-util"))]
+            Scope::Installed(routes) => routes.resolve(_key),
         }
     }
 
     fn generation(&self) -> u64 {
         match &self.0.binding {
             Scope::Project(route) => route.generation,
+            #[cfg(any(unix, test, feature = "test-util"))]
             Scope::Installed(routes) => routes.generation(),
         }
     }

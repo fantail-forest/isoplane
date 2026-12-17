@@ -161,13 +161,37 @@ impl RoutePublication {
     }
 }
 
+pub(super) struct RegisteredRoute {
+    registration: RevisionRegistration,
+    receipt: DeploymentReceipt,
+}
+
+impl RegisteredRoute {
+    pub(super) fn target(&self) -> &RegistrationTarget {
+        self.registration.target()
+    }
+
+    pub(super) fn registration(&self) -> &RevisionRegistration {
+        &self.registration
+    }
+}
+
 impl PublishedRoute {
     fn bound(registration: RevisionRegistration, receipt: DeploymentReceipt) -> Self {
         Self {
-            target: registration.target().clone(),
-            binding: Some(registration),
-            receipt: Some(receipt),
+            binding: Binding::Installed(Box::new(RegisteredRoute {
+                registration,
+                receipt,
+            })),
             previous: Default::default(),
+        }
+    }
+
+    fn matches_receipt(&self, expected: &DeploymentReceipt) -> bool {
+        match &self.binding {
+            Binding::Installed(route) => &route.receipt == expected,
+            #[cfg(any(test, feature = "test-util"))]
+            Binding::Fixture(_) => false,
         }
     }
 }
@@ -205,7 +229,7 @@ impl RouteTable {
             return Ok(None);
         };
         if route.tenant != intent.owner
-            || route.receipt.as_ref() != Some(receipt)
+            || !route.matches_receipt(receipt)
             || !hosts.iter().all(|host| {
                 table
                     .hosts
@@ -254,12 +278,13 @@ impl RouteTable {
         }
         let runtime =
             tokio::runtime::Handle::try_current().map_err(|_| PublicationError::Unavailable)?;
+        let assignment = self.assign(registration.target(), hosts)?;
         let select = installation.records.prepare_selection(&intent)?;
         let app = intent.receipt.manifest.name.clone();
         let version = intent.receipt.version.clone();
         let token = installation.decisions.token();
         let route = PublishedRoute::bound(registration.pin(), intent.receipt);
-        let draining = self.replace(route, hosts, true)?;
+        let draining = assignment.install(route)?;
         let weak = Arc::downgrade(self);
         runtime.spawn(async move {
             let restored = registration.first_use().await;
@@ -267,16 +292,24 @@ impl RouteTable {
             // The commit task owns both the decision and its shutdown token.
             let joined = tokio::task::spawn_blocking(move || {
                 let _token = token;
-                let committed = weak.upgrade().and_then(|routes| {
-                    routes.finish(&app, registration.id(), || {
-                        Self::commit(&app, &version, restored, || select.commit())
-                    })
-                });
-                if restored.is_ok() {
-                    let decision = committed.unwrap_or(SelectionDecision::Rejected);
-                    if let Err(error) = registration.confirm(decision) {
-                        tracing::error!(%app,%version,%error,"first-use confirmation failed");
+                let id = registration.id();
+                let mut acknowledge = |decision| {
+                    if restored.is_ok() {
+                        if let Err(error) = registration.confirm(decision) {
+                            tracing::error!(%app,%version,%error,"first-use confirmation failed");
+                        }
                     }
+                };
+                let committed = weak.upgrade().and_then(|routes| {
+                    routes.decide(
+                        &app,
+                        id,
+                        || Self::commit(&app, &version, restored, || select.commit()),
+                        &mut acknowledge,
+                    )
+                });
+                if committed.is_none() {
+                    acknowledge(SelectionDecision::Rejected);
                 }
             })
             .await;

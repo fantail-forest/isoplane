@@ -43,21 +43,23 @@ use isoplane_contracts::lifecycle::{ReuseHold, RevisionRegistration, SelectionDe
 pub(super) mod publication;
 
 struct PublishedRoute {
-    target: RegistrationTarget,
-    binding: Option<RevisionRegistration>,
-    #[cfg(unix)]
-    receipt: Option<crate::artifacts::DeploymentReceipt>,
+    binding: Binding,
     previous: std::sync::Weak<PublishedRoute>,
 }
 
+enum Binding {
+    #[cfg(unix)]
+    Installed(Box<publication::RegisteredRoute>),
+    #[cfg(any(test, feature = "test-util"))]
+    Fixture(Box<RegistrationTarget>),
+}
+
+#[cfg(any(test, feature = "test-util"))]
 impl From<RegistrationTarget> for PublishedRoute {
     fn from(target: RegistrationTarget) -> Self {
         Self {
-            target,
-            binding: None,
+            binding: Binding::Fixture(Box::new(target)),
             previous: Default::default(),
-            #[cfg(unix)]
-            receipt: None,
         }
     }
 }
@@ -65,13 +67,27 @@ impl From<RegistrationTarget> for PublishedRoute {
 impl std::ops::Deref for PublishedRoute {
     type Target = RegistrationTarget;
     fn deref(&self) -> &RegistrationTarget {
-        &self.target
+        match &self.binding {
+            #[cfg(unix)]
+            Binding::Installed(route) => route.target(),
+            #[cfg(any(test, feature = "test-util"))]
+            Binding::Fixture(target) => target,
+        }
     }
 }
 
 impl PublishedRoute {
+    fn registration(&self) -> Option<&RevisionRegistration> {
+        match &self.binding {
+            #[cfg(unix)]
+            Binding::Installed(route) => Some(route.registration()),
+            #[cfg(any(test, feature = "test-util"))]
+            Binding::Fixture(_) => None,
+        }
+    }
+
     fn retire(&self) {
-        if let Some(registration) = &self.binding {
+        if let Some(registration) = self.registration() {
             registration.retire();
         }
     }
@@ -168,23 +184,19 @@ impl RouteTable {
         let table = self.table.read();
         let host = key.host().ok_or(LookupError::Unknown)?;
         let route = table.hosts.get(host).ok_or(LookupError::Unknown)?;
-        route
-            .target
-            .pin(route.clone())
-            .ok_or(LookupError::Unavailable)
+        route.pin(route.clone()).ok_or(LookupError::Unavailable)
     }
     pub(super) fn generation(&self) -> u64 {
         self.generation.load(Ordering::Acquire)
     }
 
-    /// Validate all hosts and take the reuse hold before any reader can
-    /// observe the candidate. Supersession transfers the existing hold.
-    fn replace(
+    /// Serialize checks, publication encoding and the switch as one
+    /// assignment. Lookups never wait for the writer to encode a receipt.
+    fn assign(
         &self,
-        mut target: PublishedRoute,
+        target: &RegistrationTarget,
         hosts: Vec<String>,
-        pending: bool,
-    ) -> Result<Option<String>, RouteError> {
+    ) -> Result<Assignment<'_>, RouteError> {
         if target.app.trim().is_empty()
             || target.tenant.trim().is_empty()
             || target.version.trim().is_empty()
@@ -195,76 +207,52 @@ impl RouteTable {
         if writer.closed || writer.starting {
             return Err(RouteError::Closed);
         }
-        let table = self.table.read();
-        table.check(&hosts, &target.app, self.max_applications)?;
-        let is_new = table.current(&target.app).is_none();
-        let predecessor = match table.previous.get(&target.app) {
-            Some(rollback) => rollback.hosts.first().map(|(_, previous)| previous),
-            None => table.current(&target.app),
-        };
-        let hold = if pending {
-            predecessor
-                .and_then(|old| old.binding.as_ref())
-                .map(|binding| binding.hold_reuse(target.registration))
-                .transpose()
-                .map_err(|_| RouteError::Stale)?
-        } else {
-            None
-        };
-        target.previous = predecessor.map(Arc::downgrade).unwrap_or_default();
-        drop(table);
-        let mut table = self.table.write();
-        let mut old = table.remove(&target.app);
-        let retained = table.previous.get(&target.app).map_or(&old, |r| &r.hosts);
-        let draining = retained.first().and_then(|(_, route)| {
-            (Arc::strong_count(route) > retained.len()).then(|| route.version.clone())
-        });
-        let mut displaced = None;
-        if pending {
-            if let Some(previous) = table.previous.get_mut(&target.app) {
-                previous.hold = hold;
-            } else {
-                table.previous.insert(
-                    target.app.clone(),
-                    Rollback {
-                        hosts: std::mem::take(&mut old),
-                        hold,
-                    },
-                );
-            }
-        } else {
-            displaced = table.previous.remove(&target.app);
-        }
-        let route = Arc::new(target);
-        for host in hosts {
-            table.hosts.insert(host, route.clone());
-        }
-        if is_new {
-            table.applications += 1;
-        }
-        self.generation.fetch_add(1, Ordering::Release);
-        drop(table);
-        // Superseded unconfirmed candidates stop immediately, even while
-        // queued requests retain the route. Confirmed pins stay dispatchable.
-        if let Some((_, old)) = old.first() {
-            old.retire();
-        }
-        if let Some(displaced) = displaced {
-            if let Some((_, route)) = displaced.hosts.first() {
-                route.retire();
-            }
+        self.table
+            .read()
+            .check(&hosts, &target.app, self.max_applications)?;
+        Ok(Assignment {
+            routes: self,
+            _writer: writer,
+            generation: target.registration,
+            hosts,
+        })
+    }
+
+    #[cfg(any(test, feature = "test-util"))]
+    fn replace(
+        &self,
+        target: PublishedRoute,
+        hosts: Vec<String>,
+        pending: bool,
+    ) -> Result<Option<String>, RouteError> {
+        let app = target.app.clone();
+        let id = target.registration;
+        let draining = self.assign(&target, hosts)?.install(target)?;
+        if !pending {
+            self.finish(&app, id, || SelectionDecision::Selected)
+                .ok_or(RouteError::Stale)?;
         }
         Ok(draining)
     }
 
-    /// No lock is held while awaiting first use. Only the current candidate
-    /// can run the commit, and readers never wait on the disk flush.
-    #[cfg(any(unix, test))]
+    #[cfg(any(test, feature = "test-util"))]
     fn finish(
         &self,
         app: &str,
         id: RegistrationId,
         commit: impl FnOnce() -> SelectionDecision,
+    ) -> Option<SelectionDecision> {
+        self.decide(app, id, commit, |_| {})
+    }
+
+    /// No lock is held while awaiting first use. Only the current candidate
+    /// can run the commit, and readers never wait on the disk flush.
+    fn decide(
+        &self,
+        app: &str,
+        id: RegistrationId,
+        commit: impl FnOnce() -> SelectionDecision,
+        acknowledge: impl FnOnce(SelectionDecision),
     ) -> Option<SelectionDecision> {
         let writer = self.writer.lock();
         let table = self.table.read();
@@ -299,9 +287,11 @@ impl RouteTable {
         if let Some((_, candidate)) = rejected.as_ref().and_then(|routes| routes.first()) {
             candidate.retire();
         }
+        acknowledge(decision);
         Some(decision)
     }
 
+    #[cfg(unix)]
     fn close(&self) {
         let mut writer = self.writer.lock();
         writer.closed = true;
@@ -319,16 +309,80 @@ impl RouteTable {
     }
 }
 
+struct Assignment<'a> {
+    routes: &'a RouteTable,
+    _writer: parking_lot::MutexGuard<'a, Writer>,
+    generation: RegistrationId,
+    hosts: Vec<String>,
+}
+
+impl Assignment<'_> {
+    fn install(self, mut target: PublishedRoute) -> Result<Option<String>, RouteError> {
+        if target.registration != self.generation {
+            return Err(RouteError::Stale);
+        }
+        let table = self.routes.table.read();
+        let app = target.app.clone();
+        let is_new = table.current(&app).is_none();
+        let predecessor = match table.previous.get(&app) {
+            Some(rollback) => rollback.hosts.first().map(|(_, previous)| previous),
+            None => table.current(&app),
+        };
+        let hold = predecessor
+            .and_then(|old| old.registration())
+            .map(|binding| binding.hold_reuse(self.generation))
+            .transpose()
+            .map_err(|_| RouteError::Stale)?;
+        target.previous = predecessor.map(Arc::downgrade).unwrap_or_default();
+        drop(table);
+
+        let mut table = self.routes.table.write();
+        let mut old = table.remove(&app);
+        let retained = table.previous.get(&app).map_or(&old, |r| &r.hosts);
+        let draining = retained.first().and_then(|(_, route)| {
+            (Arc::strong_count(route) > retained.len()).then(|| route.version.clone())
+        });
+        if let Some(previous) = table.previous.get_mut(&app) {
+            previous.hold = hold;
+        } else {
+            table.previous.insert(
+                app,
+                Rollback {
+                    hosts: std::mem::take(&mut old),
+                    hold,
+                },
+            );
+        }
+        let route = Arc::new(target);
+        for host in self.hosts {
+            table.hosts.insert(host, route.clone());
+        }
+        if is_new {
+            table.applications += 1;
+        }
+        self.routes.generation.fetch_add(1, Ordering::Release);
+        drop(table);
+        // Only an unconfirmed candidate can be superseded here. The
+        // confirmed predecessor remains reserved until the decision.
+        if let Some((_, old)) = old.first() {
+            old.retire();
+        }
+        Ok(draining)
+    }
+}
+
 /// Control capability. Ingress receives only the read catalog.
-#[derive(Default)]
+#[cfg_attr(any(test, feature = "test-util"), derive(Default))]
 pub struct RoutePublication {
     routes: Arc<RouteTable>,
 }
 
 impl RoutePublication {
+    #[cfg(any(test, feature = "test-util"))]
     pub fn new() -> Self {
         Self::default()
     }
+    #[cfg(test)]
     pub fn with_application_limit(limit: usize) -> Self {
         Self {
             routes: Arc::new(RouteTable {
@@ -341,9 +395,6 @@ impl RoutePublication {
         Arc::new(super::LocalApplicationCatalog::installed(
             self.routes.clone(),
         ))
-    }
-    pub fn clear(&self) {
-        self.routes.close();
     }
 
     /// Bind an already available target in a test listener.
@@ -491,6 +542,41 @@ mod tests {
             .unwrap();
         assert!(table.published("one.example").is_none());
         assert_eq!(table.published("new.example").unwrap().version, "c");
+    }
+
+    #[test]
+    fn selection_and_acknowledgement_exclude_writers_without_blocking_lookup() {
+        let routes = RoutePublication::new();
+        let key = RouteKey::authority("app.local");
+        routes
+            .insert(target("app", "one"), &["app.local".into()])
+            .unwrap();
+        let candidate = target("app", "two");
+        let generation = candidate.registration;
+        let table = &routes.routes;
+        table
+            .replace(candidate.into(), vec!["app.local".into()], true)
+            .unwrap();
+        let check = || {
+            assert!(table.writer.try_lock().is_none());
+            assert!(table.table.try_read().is_some());
+        };
+        let decision = table.decide(
+            "app",
+            generation,
+            || {
+                check();
+                assert_eq!(table.resolve(&key).unwrap().version(), "two");
+                SelectionDecision::Rejected
+            },
+            |decision| {
+                check();
+                assert_eq!(decision, SelectionDecision::Rejected);
+                assert_eq!(table.resolve(&key).unwrap().version(), "one");
+            },
+        );
+        assert_eq!(decision, Some(SelectionDecision::Rejected));
+        assert!(table.writer.try_lock().is_some());
     }
 
     #[test]
