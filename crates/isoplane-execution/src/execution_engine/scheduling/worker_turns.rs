@@ -3,7 +3,7 @@
 //! can run, and returning from the turn releases its CPU lease.
 use super::{Arc, HashMap, ReadyQueue, RunnableSet, SliceScheduler, Turn, VecDeque, Visit};
 use crate::execution_engine::{
-    InvocationCompletion, PlacementError, TerminalReason, UnstartedCause, UnstartedInvocation,
+    InvocationCompletion, PlacementError, UnstartedCause, UnstartedInvocation,
 };
 use futures::FutureExt;
 use isoplane_contracts::capacity::{CapacityLease, CapacityRequest, ReservationPolicy, WorkClass};
@@ -63,12 +63,7 @@ impl Visit {
                 let slot = wake.slot.clone();
                 let queue = scheduler.ready.clone();
                 if let Some(_guard) = slot.claim_wake(move || queue.push_reserved(wake)) {
-                    scheduler.completion.end_instance(
-                        &slot,
-                        TerminalReason::Stopped,
-                        503,
-                        "cell_stopped",
-                    );
+                    scheduler.completion.refuse_wake(&slot, cause);
                 };
             }
         }
@@ -76,7 +71,7 @@ impl Visit {
 }
 
 impl RunnableSet {
-    pub(super) fn select(&mut self, worker: usize, capacity: usize) -> Option<Selection> {
+    pub(super) fn select(&mut self, worker: usize) -> Option<Selection> {
         // Grants were ordered at the original fair selection. Account the
         // running turn only while a worker is actually assigned to it.
         let (app, selected) = if let Some(ready) = self.grants.granted.pop_front() {
@@ -88,11 +83,9 @@ impl RunnableSet {
             }
             (app, ready)
         } else {
-            // Waiting starts retain their queue place. Allow another
-            // application to acquire even on a single execution thread.
-            if self.grants.pending.len() >= capacity && !self.closed {
-                return None;
-            }
+            // Every waiting start already owns a returning queue place.
+            // Wakes have an independent bound of one reservation per store.
+            // Applying the start cap to both can strand a runnable instance.
             let (_, app) = self.ready.pop_first()?;
             let visit = self.apps.get_mut(&app)?.take()?;
             self.queued -= usize::from(matches!(visit, Visit::Dispatch(_)));

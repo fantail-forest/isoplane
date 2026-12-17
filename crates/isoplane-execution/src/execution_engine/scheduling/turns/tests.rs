@@ -1299,3 +1299,149 @@ fn a_background_clock_refusal_withdraws_an_idle_store_without_inventing_a_turn()
     );
     engine.shutdown_blocking();
 }
+
+/// Fail only the CPU lease for a resume. The guest's first slice and the
+/// instance and request leases are unaffected by this provider.
+#[derive(Default)]
+struct RefuseWake {
+    observed: Mutex<Vec<(InstanceId, isoplane_contracts::capacity::ReservationPolicy)>>,
+}
+
+#[async_trait::async_trait]
+impl isoplane_contracts::capacity::ExecutionCapacity for RefuseWake {
+    async fn reserve(
+        &self,
+        request: isoplane_contracts::capacity::CapacityRequest,
+        policy: isoplane_contracts::capacity::ReservationPolicy,
+    ) -> Result<
+        isoplane_contracts::capacity::CapacityLease,
+        isoplane_contracts::capacity::CapacityError,
+    > {
+        use isoplane_contracts::capacity::*;
+        if let CapacityRequest::WorkerTurn {
+            work: WorkClass::Wake(instance),
+            ..
+        } = request
+        {
+            self.observed.lock().push((instance, policy));
+            return Err(CapacityError::Stopped);
+        }
+        Ok(CapacityLease::hold(()))
+    }
+}
+
+impl RefuseWake {
+    fn setup(name: &str, program: FakeBehaviour) -> (Arc<Self>, Arc<ExecutionEngine>, Revision) {
+        let provider = Arc::new(Self::default());
+        let engine = ExecutionEngine::assemble(
+            ExecutionConfig {
+                exec_threads: 1,
+                ..crate::fakes::execution_config(name)
+            },
+            crate::execution_engine::scheduling::workers::worker_tests::services(),
+            provider.clone(),
+            Default::default(),
+            EngineSource::Isolated,
+        )
+        .unwrap();
+        let module = app(&engine, name, program);
+        (provider, engine, module)
+    }
+
+    fn drive(&self, engine: &ExecutionEngine, id: InstanceId) {
+        let queue = engine.scheduler.ready();
+        assert_eq!(queue.depth(), 1);
+        let selection = queue.take_turn(0).expect("queued wake");
+        engine.scheduler.run_turn(selection);
+        queue.job_done(0);
+        assert_eq!(
+            &*self.observed.lock(),
+            &[(
+                id,
+                isoplane_contracts::capacity::ReservationPolicy::Wait(None)
+            )]
+        );
+        assert_eq!(queue.depth(), 0);
+    }
+}
+
+#[test]
+fn a_refused_background_turn_withdraws_only_the_idle_owner() {
+    let (provider, engine, module) = RefuseWake::setup("refused-idle", FakeBehaviour::done());
+    let (start, response, owner) = job(&engine, &module, 1, None);
+    engine.scheduler.run_dispatch(start);
+    assert_eq!(response.try_recv().unwrap().status, 200);
+    let slot = engine.slot(owner.instance().unwrap()).unwrap();
+    assert_eq!(engine.idle_instances(&module), Some(1));
+    slot.ctx.background.request();
+    engine.scheduler.queue_wake(slot.clone());
+    provider.drive(&engine, slot.id);
+    assert_instance_fully_released(&engine, &module, &slot);
+    assert_eq!(slot.state(), LifecycleTier::Discarded);
+    assert_eq!(owner.usage().slices, 1);
+    engine.shutdown_blocking();
+}
+
+#[test]
+fn a_late_worker_refusal_cannot_discard_an_instance_reserved_for_a_new_start() {
+    let (provider, engine, module) =
+        RefuseWake::setup("refused-reservation", FakeBehaviour::done());
+    let (start, response, owner) = job(&engine, &module, 1, None);
+    engine.scheduler.run_dispatch(start);
+    assert_eq!(response.try_recv().unwrap().status, 200);
+    let slot = engine.slot(owner.instance().unwrap()).unwrap();
+    engine.scheduler.queue_wake(slot.clone());
+    let (start, response, owner) = job(&engine, &module, 2, None);
+    let lease = engine
+        .instances
+        .acquire(&owner.placement().unwrap())
+        .unwrap();
+    assert_eq!(lease.slot.id, slot.id);
+    assert_eq!(engine.idle_instances(&module), Some(0));
+    provider.drive(&engine, slot.id);
+    assert_eq!(
+        slot.state(),
+        LifecycleTier::Parked,
+        "the new reservation owns disposal"
+    );
+    assert!(engine.slot(slot.id).is_some());
+    {
+        let _execution = slot.lock_execution();
+        engine.scheduler.begin_dispatch(
+            &lease.slot,
+            owner.registration(),
+            start,
+            lease.phase.allocation,
+        );
+    }
+    assert_eq!(response.try_recv().unwrap().status, 200);
+    assert_eq!(owner.usage().slices, 1);
+    assert_eq!(engine.idle_instances(&module), Some(1));
+    engine.shutdown_blocking();
+}
+
+#[test]
+fn a_refused_resume_cancels_the_parked_operation_without_debiting_a_second_slice() {
+    let (provider, engine, module) = RefuseWake::setup(
+        "refused-resume",
+        FakeBehaviour::program([Step::Park {
+            imports: vec![("clock_deadline_in", 600_000)],
+        }]),
+    );
+    let (start, response, owner) = job(&engine, &module, 1, None);
+    engine.scheduler.run_dispatch(start);
+    let slot = engine.slot(owner.instance().unwrap()).unwrap();
+    let operations = engine
+        .futures()
+        .pending_of_dispatch(slot.id, 1, "clock_deadline_in");
+    assert_eq!(operations.len(), 1);
+    engine.complete_future(
+        operations[0],
+        isoplane_contracts::guest::result::ResultRecord::Ok(vec![8]),
+    );
+    provider.drive(&engine, slot.id);
+    assert_eq!(response.try_recv().unwrap().status, 503);
+    assert_eq!(owner.usage().slices, 1);
+    assert_instance_fully_released(&engine, &module, &slot);
+    engine.shutdown_blocking();
+}

@@ -579,7 +579,7 @@ impl ReadyQueue {
         let mut state = self.state.lock();
         self.finish_turn(&mut state, worker);
         loop {
-            if let Some(selected) = state.select(worker, self.capacity) {
+            if let Some(selected) = state.select(worker) {
                 self.update_handoff(&mut state);
                 return Some(selected);
             }

@@ -88,8 +88,6 @@ pub(super) enum UnstartedCause {
     Cancelled,
     Expired,
     HostStop,
-    EntryRefused,
-    ClockUnavailable,
 }
 
 impl From<isoplane_contracts::dispatch::Refusal> for UnstartedCause {

@@ -311,7 +311,7 @@ impl isoplane_contracts::capacity::ExecutionCapacity for Contended {
     }
 }
 
-fn contended() -> (Arc<ExecutionEngine>, Arc<Contended>) {
+fn contended(depth: usize) -> (Arc<ExecutionEngine>, Arc<Contended>) {
     use crate::execution_engine::scheduling::workers::worker_tests::services;
     let capacity = Arc::new(Contended {
         blocked: tokio::sync::Notify::new(),
@@ -321,7 +321,7 @@ fn contended() -> (Arc<ExecutionEngine>, Arc<Contended>) {
     let engine = ExecutionEngine::launch(
         ExecutionConfig {
             exec_threads: 1,
-            queue_depth_per_worker: 2,
+            queue_depth_per_worker: depth,
             ..execution_config("turns")
         },
         services(),
@@ -357,7 +357,7 @@ async fn blocked_turn(
 
 #[tokio::test]
 async fn a_pending_worker_grant_does_not_block_the_only_thread_or_debit_twice() {
-    let (engine, provider) = contended();
+    let (engine, provider) = contended(2);
     let mut first = blocked_turn(&engine, &provider, Cancellation::new()).await;
     let mut second = InvocationDispatcher::dispatch(
         engine.as_ref(),
@@ -387,7 +387,7 @@ async fn a_pending_worker_grant_does_not_block_the_only_thread_or_debit_twice() 
 #[tokio::test]
 async fn cancelled_or_stopped_waiters_never_enter_the_guest() {
     for stop in [false, true] {
-        let (engine, provider) = contended();
+        let (engine, provider) = contended(2);
         let cancel = Cancellation::new();
         let accepted = blocked_turn(&engine, &provider, cancel.clone()).await;
         if stop {
@@ -983,4 +983,65 @@ async fn terminal_reporting_follows_store_release_and_precedes_return_of_the_per
     assert_eq!(observer.observations.lock().as_slice(), &[(1, true)]);
     assert!(observer.permit.upgrade().is_none());
     assert_eq!(engine.shutdown().await, ShutdownStatus::Stopped);
+}
+
+#[tokio::test]
+async fn a_full_start_backlog_cannot_block_a_wake_for_an_already_parked_request() {
+    use crate::fakes::Step;
+    let (engine, provider) = contended(1);
+    app(
+        &engine,
+        "parked",
+        FakeBehaviour::program([
+            Step::Park {
+                imports: vec![("clock_deadline_in", 600_000)],
+            },
+            Step::Done {
+                status: 202,
+                body: vec![],
+            },
+        ]),
+    );
+    let mut parked = InvocationDispatcher::dispatch(
+        engine.as_ref(),
+        target(&engine, "parked"),
+        work(()),
+        MatchDeadline::None,
+        Cancellation::new(),
+    )
+    .await
+    .unwrap();
+    let timer = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let [id] = engine.futures().live_guest_future_ids()[..] {
+                break id;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the first slice must park");
+    let cancel = Cancellation::new();
+    let first = blocked_turn(&engine, &provider, cancel.clone()).await;
+    engine.complete_future(
+        timer,
+        isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
+    );
+    let resumed = tokio::time::timeout(Duration::from_secs(5), parked.reply()).await;
+    cancel.cancel();
+    assert_eq!(
+        first.finish().await.reason,
+        TerminalReason::RequestCancelled
+    );
+    assert_eq!(engine.shutdown().await, ShutdownStatus::Stopped);
+    let reply = resumed
+        .expect("a waiting start must not occupy wake capacity")
+        .unwrap()
+        .unwrap();
+    assert_eq!(reply.head.status, 202);
+    let outcome = parked.finish().await;
+    assert_eq!(
+        (outcome.reason, outcome.slices),
+        (TerminalReason::Success, 2)
+    );
 }

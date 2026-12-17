@@ -36,13 +36,44 @@ impl InvocationCompletion {
             ),
             EntryError::Busy => return BoundaryAction::Retry,
         };
+        self.withdraw_turn(slot, reason, status, code)
+    }
+
+    /// A worker lease was refused before a store could be claimed. This
+    /// wake had no match deadline and cannot expire an accepted request.
+    pub(in crate::execution_engine) fn refuse_wake(
+        &self,
+        slot: &Arc<ResidentInstance>,
+        cause: PlacementError,
+    ) {
+        let (reason, status) = match cause {
+            PlacementError::Stopped => (TerminalReason::Stopped, 503),
+            PlacementError::HostPanic => (TerminalReason::HostPanic, 500),
+            PlacementError::Busy => (TerminalReason::InstanceCapacityUnavailable, 503),
+            other => {
+                tracing::warn!(instance = %slot.id, error = %other, "worker turn unavailable");
+                (TerminalReason::AcquisitionFailed, 500)
+            }
+        };
+        self.withdraw_turn(slot, reason, status, reason.label());
+    }
+
+    /// Claim disposal before touching the active set. An intervening
+    /// placement or reclamation claim owns a withdrawn idle store.
+    fn withdraw_turn(
+        &self,
+        slot: &Arc<ResidentInstance>,
+        reason: TerminalReason,
+        status: u16,
+        code: &'static str,
+    ) -> BoundaryAction {
         if !self.instances.withdraw_refused(slot) {
             return BoundaryAction::Discard;
         }
         for dispatch in self.instances.active_dispatch_ids(slot.id) {
             self.end_on_stopped_instance(slot, dispatch, reason, status, code);
         }
-        self.end_queued_starts(slot.id, error);
+        self.end_queued_starts(slot.id, reason, status);
         self.instances.forget(slot);
         slot.discard();
         BoundaryAction::Discard
@@ -52,10 +83,10 @@ impl InvocationCompletion {
     /// giving up the place it held there. A queued start is otherwise begun
     /// by a wake, and an ended instance is not woken again.
     pub(in crate::execution_engine) fn refuse_queued_starts(&self, instance: InstanceId) {
-        self.end_queued_starts(instance, EntryError::Discarded);
+        self.end_queued_starts(instance, TerminalReason::EntryRefused, 503);
     }
 
-    fn end_queued_starts(&self, instance: InstanceId, error: EntryError) {
+    fn end_queued_starts(&self, instance: InstanceId, reason: TerminalReason, status: u16) {
         for state::WaitingStart {
             queued,
             job,
@@ -66,12 +97,10 @@ impl InvocationCompletion {
             owner.add_thread_wait(queued.elapsed());
             owner.in_scope(|| {
                 self.instances.release_reservation(instance);
-                if error == EntryError::ClockUnavailable {
-                    Self::finish_unstarted(job, UnstartedCause::ClockUnavailable);
-                } else if source == Allocation::Joined {
+                if reason == TerminalReason::EntryRefused && source == Allocation::Joined {
                     Self::refuse_joined_start(job);
                 } else {
-                    Self::finish_unstarted(job, UnstartedCause::EntryRefused);
+                    Self::finish_before_entry(job, reason, status);
                 }
             });
         }
@@ -200,8 +229,6 @@ impl InvocationCompletion {
         cause: UnstartedCause,
     ) {
         let (reason, status) = match cause {
-            UnstartedCause::ClockUnavailable => (TerminalReason::OccupancyClockUnavailable, 500),
-            UnstartedCause::EntryRefused => (TerminalReason::EntryRefused, 503),
             UnstartedCause::HostStop => (TerminalReason::Stopped, 503),
             UnstartedCause::Cancelled => (TerminalReason::RequestCancelled, 499),
             UnstartedCause::Expired => (TerminalReason::Expired, 503),
@@ -224,6 +251,10 @@ impl InvocationCompletion {
                 }
             },
         };
+        Self::finish_before_entry(job, reason, status);
+    }
+
+    fn finish_before_entry(job: UnstartedInvocation, reason: TerminalReason, status: u16) {
         drop(job.provisional);
         if let Some(upload) = job.upload {
             upload.close();
