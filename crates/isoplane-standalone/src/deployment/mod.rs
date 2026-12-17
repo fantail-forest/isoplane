@@ -180,7 +180,7 @@ impl DeploymentProducer {
             .await
             .map_err(DeployError::selection)?;
         let live = match selection {
-            OfflineSelection::Selected => None,
+            OfflineSelection::Committed => None,
             OfflineSelection::LiveOwner(receipt) => {
                 let command = Activation::new(&cfg.owner, &app.hosts, *receipt);
                 let result = ControlChannel::client(&cfg.data_dir)

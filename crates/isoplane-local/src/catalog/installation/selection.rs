@@ -150,8 +150,10 @@ impl StagedRevision {
     }
 }
 
+/// The producer must keep its installation lease through any live exchange.
 pub enum OfflineSelection {
-    Selected,
+    /// The exact receipt is durable and will take effect at startup.
+    Committed,
     LiveOwner(Box<DeploymentReceipt>),
 }
 
@@ -287,9 +289,11 @@ impl DeploymentInstallation {
             return Err(InstallationError::Cancelled);
         }
         match ownership {
-            Ok(_exclusive) => {
-                lease.records.select_receipt(&self.owner, pin.receipt())?;
-                Ok(OfflineSelection::Selected)
+            Ok(exclusive) => {
+                lease
+                    .records
+                    .select(&exclusive, &self.owner, &pin, reference)?;
+                Ok(OfflineSelection::Committed)
             }
             Err(RecordError::Busy(_)) => {
                 lease

@@ -14,6 +14,32 @@ impl Drop for StartupGuard {
     }
 }
 
+pub(in crate::catalog) struct RestoredSet<'a> {
+    guard: &'a StartupGuard,
+    names: std::collections::HashSet<&'a str>,
+}
+
+impl RestoredSet<'_> {
+    pub(in crate::catalog) fn contains(&self, app: &str) -> bool {
+        self.names.contains(app)
+    }
+
+    pub(in crate::catalog) fn owner(
+        &self,
+        records: &DeploymentRecords,
+    ) -> Result<&str, RecordError> {
+        self.guard
+            .table
+            .installation
+            .as_ref()
+            .filter(|installation| {
+                self.guard.provisional.is_some() && installation.records.same_installation(records)
+            })
+            .map(|access| access.owner.as_str())
+            .ok_or_else(|| RecordError::Identity("startup".into()))
+    }
+}
+
 impl StartupGuard {
     /// Retire provisional registrations while retaining startup exclusion
     /// through worker cleanup and removal of the owned control socket.
@@ -87,10 +113,8 @@ impl RouteTable {
             return Err(PublicationError::Stale);
         }
         let installation = self.installation.as_ref().ok_or(PublicationError::Denied)?;
-        installation
-            .records
-            .inventory(&installation.owner, configured)
-            .retire_omitted()?;
+        let restored = RestoredSet { guard, names };
+        installation.records.retain_configured(restored)?;
         *self.table.write() = guard.provisional.take().ok_or(PublicationError::Stale)?;
         self.generation.fetch_add(1, Ordering::Release);
         writer.starting = false;

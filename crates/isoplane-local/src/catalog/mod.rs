@@ -72,7 +72,7 @@ impl ApplicationMetadataSource for LocalApplicationCatalog {
     async fn resolve(&self, key: &RouteKey) -> Result<InvocationTarget, LookupError> {
         match &self.0.binding {
             Scope::Project(route) => route.resolve(),
-            Scope::Installed(routes) => routes.lookup(key).ok_or(LookupError::Unknown),
+            Scope::Installed(routes) => routes.resolve(key),
         }
     }
 
@@ -87,17 +87,18 @@ impl ApplicationMetadataSource for LocalApplicationCatalog {
 mod installation;
 pub use installation::{AdmittedPackage, DeploymentInstallation};
 
+#[cfg(unix)]
+mod inventory;
 mod records;
 
 /// Access to the selected applications of a protected local installation.
 #[cfg(unix)]
 pub type DeploymentRecords = records::DeploymentRecords<records::installation::Installation>;
 #[cfg(unix)]
-pub(crate) use records::installation::io as record_io;
+pub(crate) use records::installation::{io as record_io, new_publication};
 #[cfg(unix)]
 pub use records::installation::{
-    new_publication, DaemonLease, DeploymentLock, DeploymentPin, RecordError, SelectionInventory,
-    MAX_SELECTION_BYTES,
+    DaemonLease, DeploymentLock, DeploymentPin, RecordError, MAX_SELECTION_BYTES,
 };
 
 #[cfg(unix)]

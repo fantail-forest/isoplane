@@ -233,7 +233,7 @@ impl RouteTable {
         if !pending {
             installation
                 .records
-                .confirm_selection(&intent.owner, receipt)
+                .confirm_selection(intent)
                 .map_err(|error| match error {
                     RecordError::Io { .. } => PublicationError::Unconfirmed,
                     other => other.into(),
@@ -254,9 +254,7 @@ impl RouteTable {
         }
         let runtime =
             tokio::runtime::Handle::try_current().map_err(|_| PublicationError::Unavailable)?;
-        let select = installation
-            .records
-            .prepare_selection(&intent.owner, &intent.receipt)?;
+        let select = installation.records.prepare_selection(&intent)?;
         let app = intent.receipt.manifest.name.clone();
         let version = intent.receipt.version.clone();
         let token = installation.decisions.token();
@@ -271,7 +269,7 @@ impl RouteTable {
                 let _token = token;
                 let committed = weak.upgrade().and_then(|routes| {
                     routes.finish(&app, registration.id(), || {
-                        Self::commit(&app, &version, restored, select)
+                        Self::commit(&app, &version, restored, || select.commit())
                     })
                 });
                 if restored.is_ok() {
@@ -341,4 +339,5 @@ mod tests {
 }
 
 mod startup;
+pub(in crate::catalog) use startup::RestoredSet;
 pub use startup::StartupGuard;

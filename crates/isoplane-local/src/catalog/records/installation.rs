@@ -1,9 +1,11 @@
-use crate::catalog::DeploymentRecords;
+use crate::catalog::{DeploymentRecords, PublicationIntent};
+use isoplane_contracts::lifecycle::TemplateReference;
 use isoplane_contracts::lifecycle::{RegistrationSource, SelectionAuthority, SelectionVerifier};
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Weak};
 
 use crate::artifacts::{ArtifactCollection, ArtifactLease};
 use crate::protected;
@@ -82,11 +84,13 @@ impl Drop for ExclusiveFile {
 /// Excludes startup and other producers through the final installation handoff.
 pub struct DeploymentLock {
     _held: ExclusiveFile,
+    authority: Arc<SelectionAuthority>,
 }
 
 /// Exclusive right to bind the operator socket in this installation.
 pub struct DaemonLease {
     _held: ExclusiveFile,
+    authority: Arc<SelectionAuthority>,
     root: PathBuf,
 }
 
@@ -136,7 +140,9 @@ fn transaction(registry: &Path) -> Result<Transaction, RecordError> {
     })
 }
 
-pub fn new_publication(registry: &Path) -> Result<(tempfile::TempDir, ArtifactLease), RecordError> {
+pub(crate) fn new_publication(
+    registry: &Path,
+) -> Result<(tempfile::TempDir, ArtifactLease), RecordError> {
     let _transaction = transaction(registry)?;
     let mut builder = tempfile::Builder::new();
     builder.prefix("artifact-");
@@ -164,8 +170,17 @@ pub struct DeploymentPin {
     source: RegistrationSource,
     /// Preparation reference selected for the application.
     receipt: DeploymentReceipt,
-    lease: std::sync::Arc<ArtifactLease>,
-    store: Option<DeploymentRecords>,
+    lease: Arc<ArtifactLease>,
+    authority: PinAuthority,
+}
+
+enum PinAuthority {
+    Publisher {
+        owner: String,
+        producer: Weak<DeploymentLock>,
+    },
+    Readback,
+    Reader(DeploymentRecords),
 }
 
 impl DeploymentPin {
@@ -174,12 +189,20 @@ impl DeploymentPin {
     }
 
     /// Pin the artifact produced under an exclusive staging lease.
-    pub(crate) fn from_publication(receipt: DeploymentReceipt, lease: ArtifactLease) -> Self {
+    pub(crate) fn from_publication(
+        owner: &str,
+        producer: &Arc<DeploymentLock>,
+        receipt: DeploymentReceipt,
+        lease: ArtifactLease,
+    ) -> Self {
         Self {
             source: RegistrationSource::Candidate,
             receipt,
             lease: lease.into(),
-            store: None,
+            authority: PinAuthority::Publisher {
+                owner: owner.to_owned(),
+                producer: Arc::downgrade(producer),
+            },
         }
     }
 
@@ -194,18 +217,21 @@ impl DeploymentPin {
             source: RegistrationSource::Candidate,
             receipt: self.receipt.clone(),
             lease: self.lease.clone(),
-            store: None,
+            authority: PinAuthority::Readback,
         }
     }
 
     pub(crate) fn into_parts(self) -> (DeploymentReceipt, ArtifactBacking) {
         let lease = ArtifactBacking {
             _owner: self.lease,
-            _cleanup: self.store.map(|store| RetiredArtifact {
-                app: self.receipt.manifest.name.clone(),
-                key: String::from(self.receipt.artifact_key.clone()),
-                store,
-            }),
+            _cleanup: match self.authority {
+                PinAuthority::Reader(store) => Some(RetiredArtifact {
+                    app: self.receipt.manifest.name.clone(),
+                    key: String::from(self.receipt.artifact_key.clone()),
+                    store,
+                }),
+                PinAuthority::Publisher { .. } | PinAuthority::Readback => None,
+            },
         };
         (self.receipt, lease)
     }
@@ -215,7 +241,7 @@ impl DeploymentPin {
 /// including terminal cleanup that outlives its HTTP transport.
 pub struct ArtifactBacking {
     // Fields drop in order: the collector may claim this artifact only after the owner releases it.
-    _owner: std::sync::Arc<ArtifactLease>,
+    _owner: Arc<ArtifactLease>,
     _cleanup: Option<RetiredArtifact>,
 }
 
@@ -233,10 +259,25 @@ impl Drop for RetiredArtifact {
     }
 }
 
+/// The writer consumes these exact bytes once, after first activation.
+/// Abandoning a provisional route has no storage side effects.
+pub(in crate::catalog) struct PendingSelection {
+    store: DeploymentRecords,
+    owner: String,
+    app: String,
+    bytes: Vec<u8>,
+}
+
+impl PendingSelection {
+    pub(in crate::catalog) fn commit(self) -> Result<(), RecordError> {
+        self.store.select_bytes(&self.owner, &self.app, &self.bytes)
+    }
+}
+
 /// One current selection per application; retired artifacts have no historical records.
 #[derive(Clone)]
 pub struct Installation {
-    authority: std::sync::Arc<SelectionAuthority>,
+    authority: Arc<SelectionAuthority>,
     root: PathBuf,
     selected: PathBuf,
     registry: PathBuf,
@@ -276,7 +317,7 @@ impl DeploymentRecords {
         let registry = Self::registry_path(root);
         protected::directory(&selected)?;
         Ok(Self(Installation {
-            authority: std::sync::Arc::new(SelectionAuthority::issue()),
+            authority: Arc::new(SelectionAuthority::issue()),
             root: root.to_owned(),
             selected,
             registry,
@@ -286,6 +327,7 @@ impl DeploymentRecords {
     /// Excludes another daemon using the same application state until dropped.
     pub fn daemon(&self) -> Result<DaemonLease, RecordError> {
         Ok(DaemonLease {
+            authority: self.0.authority.clone(),
             _held: lock_file(&self.0.root.join("daemon.lock"), false)?,
             root: self.0.root.clone(),
         })
@@ -294,6 +336,7 @@ impl DeploymentRecords {
     /// Serializes local deployment producers without blocking a serving daemon.
     pub fn deployment(&self) -> Result<DeploymentLock, RecordError> {
         Ok(DeploymentLock {
+            authority: self.0.authority.clone(),
             _held: lock_file(&self.0.root.join("deploy.lock"), false)?,
         })
     }
@@ -319,17 +362,24 @@ impl DeploymentRecords {
         })
     }
 
-    pub fn inventory<'a>(&'a self, owner: &'a str, apps: &'a [&'a str]) -> SelectionInventory<'a> {
-        SelectionInventory {
+    pub(in crate::catalog) fn read_selections<'a>(
+        &'a self,
+        owner: &'a str,
+    ) -> Result<SelectionRead<'a>, RecordError> {
+        if owner.trim().is_empty() {
+            return Err(RecordError::Identity(owner.to_owned()));
+        }
+        Ok(SelectionRead {
             records: self,
             owner,
-            apps,
-        }
+            _transaction: self.transaction()?,
+        })
     }
 
     #[cfg(test)]
     fn load(&self, owner: &str, apps: &[&str]) -> Result<Vec<DeploymentPin>, RecordError> {
-        self.inventory(owner, apps).selected()
+        let read = self.read_selections(owner)?;
+        apps.iter().map(|app| read.pin(app)).collect()
     }
 
     pub(in crate::catalog) fn candidate(
@@ -349,7 +399,7 @@ impl DeploymentRecords {
             source: RegistrationSource::Candidate,
             receipt,
             lease: lease.into(),
-            store: Some(self.clone()),
+            authority: PinAuthority::Reader(self.clone()),
         })
     }
 
@@ -359,11 +409,18 @@ impl DeploymentRecords {
             .join(String::from(receipt.artifact_key.clone()))
     }
 
-    pub fn confirm_selection(
+    pub(in crate::catalog) fn same_installation(&self, records: &Self) -> bool {
+        Arc::ptr_eq(&self.0.authority, &records.0.authority)
+    }
+
+    pub(in crate::catalog) fn confirm_selection(
         &self,
-        owner: &str,
-        receipt: &DeploymentReceipt,
+        intent: &PublicationIntent,
     ) -> Result<(), RecordError> {
+        self.confirm_receipt(&intent.owner, &intent.receipt)
+    }
+
+    fn confirm_receipt(&self, owner: &str, receipt: &DeploymentReceipt) -> Result<(), RecordError> {
         let _transaction = self.transaction()?;
         let app = &receipt.manifest.name;
         let current = self.read(&self.path(app))?;
@@ -393,27 +450,56 @@ impl DeploymentRecords {
         Ok(bytes)
     }
 
-    /// Select a complete receipt while holding the producer lease.
-    pub fn select_receipt(
+    pub(in crate::catalog) fn select(
         &self,
+        exclusive: &DaemonLease,
         owner: &str,
-        receipt: &DeploymentReceipt,
+        pin: &DeploymentPin,
+        reference: &TemplateReference,
     ) -> Result<(), RecordError> {
-        self.prepare_selection(owner, receipt)?()
+        let receipt = pin.receipt();
+        let deny = || RecordError::Identity(receipt.manifest.name.clone());
+        let PinAuthority::Publisher {
+            owner: issued,
+            producer,
+        } = &pin.authority
+        else {
+            return Err(deny());
+        };
+        let producer = producer.upgrade().ok_or_else(deny)?;
+        if owner != issued
+            || !Arc::ptr_eq(&self.0.authority, &producer.authority)
+            || !Arc::ptr_eq(&self.0.authority, &exclusive.authority)
+            || receipt.template().as_ref().ok() != Some(reference)
+        {
+            return Err(RecordError::Identity(receipt.manifest.name.clone()));
+        }
+        self.encode(owner, receipt)?.commit()
     }
 
-    /// Encode and validate once at deployment. Publish these same bytes only after
-    /// the candidate activates; until then the previous selection stays durable.
-    pub fn prepare_selection(
+    #[cfg(test)]
+    fn select_receipt(&self, owner: &str, receipt: &DeploymentReceipt) -> Result<(), RecordError> {
+        self.encode(owner, receipt)?.commit()
+    }
+
+    pub(in crate::catalog) fn prepare_selection(
+        &self,
+        intent: &PublicationIntent,
+    ) -> Result<PendingSelection, RecordError> {
+        self.encode(&intent.owner, &intent.receipt)
+    }
+
+    fn encode(
         &self,
         owner: &str,
         receipt: &DeploymentReceipt,
-    ) -> Result<impl FnOnce() -> Result<(), RecordError> + Send + use<>, RecordError> {
-        let bytes = self.selection_bytes(owner, receipt)?;
-        let owner = owner.to_owned();
-        let app = receipt.manifest.name.clone();
-        let store = self.clone();
-        Ok(move || store.select_bytes(&owner, &app, &bytes))
+    ) -> Result<PendingSelection, RecordError> {
+        Ok(PendingSelection {
+            bytes: self.selection_bytes(owner, receipt)?,
+            owner: owner.to_owned(),
+            app: receipt.manifest.name.clone(),
+            store: self.clone(),
+        })
     }
 
     fn select_bytes(&self, owner: &str, app: &str, bytes: &[u8]) -> Result<(), RecordError> {
@@ -450,7 +536,11 @@ impl DeploymentRecords {
     }
 
     /// Retires applications removed from a successfully restored host configuration.
-    pub fn retain_configured(&self, owner: &str, apps: &[&str]) -> Result<(), RecordError> {
+    pub(in crate::catalog) fn retain_configured(
+        &self,
+        restored: crate::catalog::routes::publication::RestoredSet<'_>,
+    ) -> Result<(), RecordError> {
+        let owner = restored.owner(self)?;
         let _transaction = self.transaction()?;
         let mut obsolete = Vec::new();
         for entry in std::fs::read_dir(&self.0.selected)
@@ -470,7 +560,7 @@ impl DeploymentRecords {
             if selection.owner != owner || self.path(app) != path {
                 return Err(RecordError::Identity(app.clone()));
             }
-            if !apps.contains(&app.as_str()) {
+            if !restored.contains(app) {
                 obsolete.push(path);
             }
         }
@@ -540,47 +630,41 @@ impl DeploymentRecords {
     }
 }
 
-/// The complete configured inventory, resolved under one selection transaction.
-/// Resolving a candidate by receipt never mints a startup proof.
-pub struct SelectionInventory<'a> {
+/// Startup owns this read transaction only while it is acquiring every
+/// configured pin. A candidate read can never issue a selection proof.
+pub(in crate::catalog) struct SelectionRead<'a> {
     records: &'a DeploymentRecords,
     owner: &'a str,
-    apps: &'a [&'a str],
+    _transaction: Transaction,
 }
-impl SelectionInventory<'_> {
-    pub fn selected(&self) -> Result<Vec<DeploymentPin>, RecordError> {
-        let _transaction = self.records.transaction()?;
-        self.apps
-            .iter()
-            .map(|app| {
-                let selection = match self.records.read(&self.records.path(app)) {
-                    Err(RecordError::Protection(protected::PrivateFileError::Missing(_))) => {
-                        return Err(RecordError::Missing((*app).to_owned()));
-                    }
-                    result => result?,
-                };
-                if selection.owner != self.owner || selection.receipt.manifest.name != *app {
-                    return Err(RecordError::Identity((*app).to_owned()));
-                }
-                let template = selection
-                    .receipt
-                    .template()
-                    .map_err(|_| RecordError::Identity((*app).to_owned()))?;
-                let proof = self
-                    .records
-                    .0
-                    .authority
-                    .selected(&template)
-                    .map_err(|_| RecordError::Identity((*app).to_owned()))?;
-                let mut pin = self.records.pin(selection.receipt)?;
-                pin.source = RegistrationSource::Selected(proof);
-                Ok(pin)
-            })
-            .collect()
-    }
 
-    pub fn retire_omitted(&self) -> Result<(), RecordError> {
-        self.records.retain_configured(self.owner, self.apps)
+impl SelectionRead<'_> {
+    pub(in crate::catalog) fn pin(&self, app: &str) -> Result<DeploymentPin, RecordError> {
+        if app.trim().is_empty() {
+            return Err(RecordError::Identity(app.into()));
+        }
+        let selection = match self.records.read(&self.records.path(app)) {
+            Err(RecordError::Protection(protected::PrivateFileError::Missing(_))) => {
+                return Err(RecordError::Missing(app.to_owned()))
+            }
+            result => result?,
+        };
+        if selection.owner != self.owner || selection.receipt.manifest.name != app {
+            return Err(RecordError::Identity(app.to_owned()));
+        }
+        let template = selection
+            .receipt
+            .template()
+            .map_err(|_| RecordError::Identity(app.to_owned()))?;
+        let proof = self
+            .records
+            .0
+            .authority
+            .selected(&template)
+            .map_err(|_| RecordError::Identity(app.to_owned()))?;
+        let mut pin = self.records.pin(selection.receipt)?;
+        pin.source = RegistrationSource::Selected(proof);
+        Ok(pin)
     }
 }
 
@@ -644,6 +728,102 @@ mod tests {
             manifest: toml::from_str(&format!("name = {app:?}")).unwrap(),
         };
         (receipt, lease, path)
+    }
+
+    #[tokio::test]
+    async fn the_complete_inventory_is_pinned_in_configuration_order_or_nothing_is_held() {
+        use crate::catalog::LocalApplicationCatalog;
+        use isoplane_providers::application_metadata_source::{
+            ApplicationMetadataSource, LookupError,
+        };
+        let (_root, records) = store();
+        let (alpha, pin, path) = publication(&records, "alpha", "first");
+        records.select_receipt("owner", &alpha).unwrap();
+        drop(pin);
+
+        let startup = |names: &[&str]| LocalApplicationCatalog::startup(&records, "owner", names);
+        assert!(startup(&[]).selected().await.unwrap().is_empty());
+        let incomplete = startup(&["alpha", "beta"]);
+        assert!(matches!(
+            incomplete.selected().await,
+            Err(LookupError::Unknown)
+        ));
+        assert!(matches!(incomplete.failure(),Some(RecordError::Missing(app)) if app=="beta"));
+        assert!(ArtifactLease::try_acquire(&path).unwrap().is_some());
+
+        let (mut beta, pin, _) = publication(&records, "beta", "second");
+        beta.runtime_profile = isoplane_contracts::identity::RuntimeVersion::SharedRuntime {
+            sdk_version: "2.0.1".into(),
+        };
+        records.select_receipt("owner", &beta).unwrap();
+        drop(pin);
+        let complete = startup(&["beta", "alpha"]).selected().await.unwrap();
+        assert_eq!(complete.len(), 2);
+        for (loaded, receipt) in complete.iter().zip([&beta, &alpha]) {
+            assert_eq!(loaded.revision, receipt.revision());
+            assert_eq!(loaded.policy, receipt.manifest);
+            assert_eq!(loaded.runtime, receipt.runtime_profile);
+            assert_eq!(loaded.template, receipt.template().unwrap());
+            records
+                .verifier()
+                .check(&loaded.proof, &loaded.template)
+                .unwrap();
+        }
+        assert!(ArtifactLease::try_acquire(&path).unwrap().is_none());
+        drop(complete);
+        assert!(ArtifactLease::try_acquire(&path).unwrap().is_some());
+        let foreign = LocalApplicationCatalog::startup(&records, "other", &["alpha"]);
+        assert!(matches!(foreign.selected().await, Err(LookupError::Denied)));
+    }
+
+    #[test]
+    fn offline_selection_requires_both_owners_and_the_exact_publication() {
+        let (_root, records) = store();
+        let (_other, foreign) = store();
+        let exclusive = records.daemon().unwrap();
+        let producer = Arc::new(records.deployment().unwrap());
+        let (first, lease, _) = publication(&records, "app", "one");
+        let reference = first.template().unwrap();
+        let pin = DeploymentPin::from_publication("owner", &producer, first.clone(), lease);
+        let other = foreign.daemon().unwrap();
+        assert!(records.select(&other, "owner", &pin, &reference).is_err());
+        assert!(records
+            .select(&exclusive, "other", &pin, &reference)
+            .is_err());
+        assert!(records
+            .select(&exclusive, "owner", &pin.readback(), &reference)
+            .is_err());
+        let mut changed = reference.clone();
+        changed.settings.0[0] ^= 1;
+        assert!(records.select(&exclusive, "owner", &pin, &changed).is_err());
+        assert!(foreign.select(&other, "owner", &pin, &reference).is_err());
+        assert!(!records.path("app").exists());
+        records
+            .select(&exclusive, "owner", &pin, &reference)
+            .unwrap();
+        records.confirm_receipt("owner", &first).unwrap();
+        drop(producer);
+        assert!(records
+            .select(&exclusive, "owner", &pin, &reference)
+            .is_err());
+    }
+
+    #[test]
+    fn pending_selection_owns_the_checked_bytes_until_a_single_commit() {
+        let (_root, records) = store();
+        let (one, _pin, _) = publication(&records, "app", "one");
+        let mut intent = PublicationIntent {
+            owner: "owner".into(),
+            hosts: vec!["app.local".into()],
+            receipt: one.clone(),
+        };
+        let pending = records.prepare_selection(&intent).unwrap();
+        drop(records.prepare_selection(&intent).unwrap());
+        assert!(!records.path("app").exists());
+        intent.receipt.version.push('x');
+        pending.commit().unwrap();
+        records.confirm_receipt("owner", &one).unwrap();
+        assert!(records.confirm_selection(&intent).is_err());
     }
 
     #[test]
@@ -797,7 +977,10 @@ mod tests {
         store.select_receipt("owner", &first).unwrap();
         drop(producer);
         let running = store.load("owner", &["one"]).unwrap();
-        store.retain_configured("owner", &[]).unwrap();
+        let routes = crate::catalog::RoutePublication::installed(store.clone(), "owner", 2);
+        let mut guard = routes.begin_startup().unwrap();
+        routes.finish_startup(&mut guard, &[]).unwrap();
+        drop(guard);
         store.collect().unwrap();
         assert!(path.exists());
         assert!(matches!(
@@ -835,7 +1018,7 @@ mod tests {
         let candidate = records.candidate(receipt.clone()).unwrap();
         assert!(matches!(candidate.source(), RegistrationSource::Candidate));
         drop(candidate);
-        let selected = records.inventory("owner", &["app"]).selected().unwrap();
+        let selected = records.load("owner", &["app"]).unwrap();
         let RegistrationSource::Selected(proof) = selected[0].source() else {
             panic!("startup did not supply proof")
         };
@@ -853,15 +1036,15 @@ mod tests {
             verifier.check(&proof, &other.template().unwrap()),
             Err(LifecycleError::Stale)
         );
-        records.confirm_selection("owner", &receipt).unwrap();
+        records.confirm_receipt("owner", &receipt).unwrap();
         assert!(matches!(
-            records.confirm_selection("owner", &other),
+            records.confirm_receipt("owner", &other),
             Err(RecordError::Identity(_))
         ));
         let mut changed = receipt;
         changed.manifest.bindings.fetch_allowlist = Some(vec![]);
         assert!(matches!(
-            records.confirm_selection("owner", &changed),
+            records.confirm_receipt("owner", &changed),
             Err(RecordError::Identity(_))
         ));
     }
@@ -892,7 +1075,7 @@ mod tests {
             Err(PublicationError::Stale)
         );
         records
-            .confirm_selection("owner", &receipt)
+            .confirm_receipt("owner", &receipt)
             .expect("a failed set must not remove omitted applications");
         routes.finish_startup(&mut guard, &[]).unwrap();
         assert!(matches!(

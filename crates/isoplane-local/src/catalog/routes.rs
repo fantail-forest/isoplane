@@ -6,7 +6,7 @@ use isoplane_contracts::identity::RegistrationTarget;
 use parking_lot::RwLock;
 
 use isoplane_contracts::identity::{InvocationTarget, RegistrationId};
-use isoplane_providers::application_metadata_source::RouteKey;
+use isoplane_providers::application_metadata_source::{LookupError, RouteKey};
 
 /// Invalid or ambiguous operator routing configuration.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -164,10 +164,14 @@ fn normalized(hosts: &[String]) -> Result<Vec<String>, RouteError> {
 }
 
 impl RouteTable {
-    pub(super) fn lookup(&self, key: &RouteKey) -> Option<InvocationTarget> {
+    pub(super) fn resolve(&self, key: &RouteKey) -> Result<InvocationTarget, LookupError> {
         let table = self.table.read();
-        let route = table.hosts.get(key.host()?)?;
-        route.target.pin(route.clone())
+        let host = key.host().ok_or(LookupError::Unknown)?;
+        let route = table.hosts.get(host).ok_or(LookupError::Unknown)?;
+        route
+            .target
+            .pin(route.clone())
+            .ok_or(LookupError::Unavailable)
     }
     pub(super) fn generation(&self) -> u64 {
         self.generation.load(Ordering::Acquire)
@@ -519,6 +523,32 @@ mod tests {
             Some(SelectionDecision::Selected)
         );
         assert!(!routes.is_pending("a"));
+    }
+
+    #[tokio::test]
+    async fn an_existing_route_without_a_registration_pin_is_unavailable() {
+        use isoplane_providers::application_metadata_source::ApplicationMetadataSource;
+        let publication = RoutePublication::new();
+        let unavailable = isoplane_contracts::identity::RegistrationAuthority::issue()
+            .unwrap()
+            .publish(
+                "owner".into(),
+                isoplane_contracts::identity::Revision::new("app", "lost"),
+                CodeTier::Fast,
+                || None,
+            );
+        publication
+            .insert(unavailable, &["app.local".into()])
+            .unwrap();
+        let catalog = publication.catalog();
+        assert!(matches!(
+            catalog.resolve(&RouteKey::authority("unknown.local")).await,
+            Err(LookupError::Unknown)
+        ));
+        assert!(matches!(
+            catalog.resolve(&RouteKey::authority("app.local")).await,
+            Err(LookupError::Unavailable)
+        ));
     }
 
     #[tokio::test]

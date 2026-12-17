@@ -34,7 +34,7 @@ pub(crate) struct ArtifactWriter<A = Producer> {
 
 pub(crate) struct Producer {
     release: Option<super::release::InstalledRelease>,
-    _producer: std::sync::Arc<crate::catalog::DeploymentLock>,
+    producer: std::sync::Arc<crate::catalog::DeploymentLock>,
 }
 
 pub(super) struct StagedCapture {
@@ -51,10 +51,7 @@ impl ArtifactWriter {
     ) -> Self {
         Self {
             registry: registry.to_owned(),
-            authority: Producer {
-                _producer: producer,
-                release,
-            },
+            authority: Producer { producer, release },
         }
     }
 
@@ -163,7 +160,12 @@ impl ArtifactWriter {
         // Readback and cancellation can outlive this call. After the
         // handoff only lease-aware collection may remove this directory.
         let _published = staged.directory.keep();
-        Ok(DeploymentPin::from_publication(staged.receipt, staged.lock))
+        Ok(DeploymentPin::from_publication(
+            &record.descriptor.owner,
+            &self.authority.producer,
+            staged.receipt,
+            staged.lock,
+        ))
     }
 
     pub(crate) fn seal_settings(

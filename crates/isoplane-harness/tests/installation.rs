@@ -15,9 +15,11 @@ use isoplane_local::{
     artifacts::LocalArtifactStore,
     catalog::{
         AdmittedPackage, DeploymentInstallation, DeploymentRecords, InstallationError,
-        InstallationLease, InstallationRequest, OfflineSelection, RecordError, StagedRevision,
+        InstallationLease, InstallationRequest, LocalApplicationCatalog, OfflineSelection,
+        StagedRevision,
     },
 };
+use isoplane_providers::application_metadata_source::{ApplicationMetadataSource, LookupError};
 use isoplane_providers::artifact_manager::{ArtifactError, ArtifactManager, Executable};
 use isoplane_runtime_build::compilation_cache::CompilationCache;
 use isoplane_sandbox::wasm_sandbox::{
@@ -156,8 +158,10 @@ async fn private_staging_does_not_compile_and_an_offline_receipt_loads_after_res
     assert_eq!(report.template.scope, TemplateScope::Installation);
     assert_eq!(artifacts(&site.root()), 1);
     assert!(matches!(
-        site.records().inventory("owner", &["example"]).selected(),
-        Err(RecordError::Missing(_))
+        LocalApplicationCatalog::startup(&site.records(), "owner", &["example"])
+            .selected()
+            .await,
+        Err(LookupError::Unknown)
     ));
     let reused = prepare(&stage).await;
     assert!(reused.reused && reused.stages.publish_ms.is_none());
@@ -166,7 +170,7 @@ async fn private_staging_does_not_compile_and_an_offline_receipt_loads_after_res
         .select_offline(&lease, stage, &report.template, &CancellationToken::new())
         .await
         .unwrap();
-    assert!(matches!(outcome, OfflineSelection::Selected));
+    assert!(matches!(outcome, OfflineSelection::Committed));
     assert!(matches!(
         provider.executable(&revision, &runtime).await,
         Err(ArtifactError::Denied)
@@ -174,12 +178,13 @@ async fn private_staging_does_not_compile_and_an_offline_receipt_loads_after_res
     drop(provider);
     drop(lease);
     let records = site.records();
-    let pin = records
-        .inventory("owner", &["example"])
+    let pin = LocalApplicationCatalog::startup(&records, "owner", &["example"])
         .selected()
+        .await
         .unwrap()
         .pop()
-        .unwrap();
+        .unwrap()
+        .backing;
     // SAFETY: only the installation under test supplied this registry.
     let reader = unsafe {
         LocalArtifactStore::installed(&records, "owner", engine(), Default::default()).unwrap()
@@ -227,8 +232,10 @@ async fn wrong_receipts_and_cancelled_handoffs_leave_no_selection() {
         drop(lease);
         assert_eq!(artifacts(&site.root()), 0);
         assert!(matches!(
-            site.records().inventory("owner", &["example"]).selected(),
-            Err(RecordError::Missing(_))
+            LocalApplicationCatalog::startup(&site.records(), "owner", &["example"])
+                .selected()
+                .await,
+            Err(LookupError::Unknown)
         ));
     }
 }
@@ -262,8 +269,10 @@ async fn a_delayed_live_handoff_can_pin_the_receipt_and_cannot_fall_back_to_offl
         .unwrap();
     assert_eq!(pin.receipt().template().unwrap(), report.template);
     assert!(matches!(
-        records.inventory("owner", &["example"]).selected(),
-        Err(RecordError::Missing(_))
+        LocalApplicationCatalog::startup(&records, "owner", &["example"])
+            .selected()
+            .await,
+        Err(LookupError::Unknown)
     ));
 }
 
@@ -360,8 +369,10 @@ async fn a_corrupt_stored_base_refuses_readback_and_never_binds_the_reference() 
         Ok(Executable::Inputs(_))
     ));
     assert!(matches!(
-        site.records().inventory("owner", &["example"]).selected(),
-        Err(RecordError::Missing(_))
+        LocalApplicationCatalog::startup(&site.records(), "owner", &["example"])
+            .selected()
+            .await,
+        Err(LookupError::Unknown)
     ));
     drop((stage, provider, lifecycle, lease));
     assert_eq!(artifacts(&site.root()), 0);
@@ -378,15 +389,16 @@ async fn a_malformed_baseline_reference_is_refused_before_serving() {
         .select_offline(&lease, stage, &report.template, &CancellationToken::new())
         .await
         .unwrap();
-    assert!(matches!(selected, OfflineSelection::Selected));
+    assert!(matches!(selected, OfflineSelection::Committed));
     drop(lease);
     let records = site.records();
-    let pin = records
-        .inventory("owner", &["example"])
+    let pin = LocalApplicationCatalog::startup(&records, "owner", &["example"])
         .selected()
+        .await
         .unwrap()
         .pop()
-        .unwrap();
+        .unwrap()
+        .backing;
     let link = site
         .root()
         .join("registry")
