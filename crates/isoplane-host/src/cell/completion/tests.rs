@@ -246,7 +246,7 @@ fn completion_events_keep_queue_and_park_wall_separate_from_hot_occupancy() {
         .submit(&module, Target::Handler { route: "/".into() }, http(42))
         .expect("admitted");
     now.store(200, Ordering::SeqCst);
-    let Job::Dispatch(job) = cell.queue.pop(0).expect("queued dispatch") else {
+    let Job::Dispatch(job) = cell.scheduler.pop(0).expect("queued dispatch") else {
         panic!("expected dispatch");
     };
     cell.run_dispatch(*job);
@@ -346,7 +346,7 @@ fn a_parked_dispatch_completes_once_as_a_guest_trap_only_when_it_trapped() {
         let response = cell
             .submit(&module, Target::Handler { route: "/".into() }, http(1))
             .expect("admission");
-        let Job::Dispatch(job) = cell.queue.pop(0).expect("initial slice") else {
+        let Job::Dispatch(job) = cell.scheduler.pop(0).expect("initial slice") else {
             panic!("initial dispatch job");
         };
         cell.run_dispatch(*job);
@@ -460,7 +460,7 @@ fn recorded_fault(
         .expect("every handled fault must answer its caller");
     assert!(
         wait_for(
-            || !cell.active.contains_key(&result.instance),
+            || !cell.instances.active.contains_key(&result.instance),
             Duration::from_secs(10)
         ),
         "fault finalization must release the active owner before shutdown"
@@ -848,11 +848,11 @@ fn rejecting_a_requeued_dispatch_emits_one_completion() {
     let response = cell
         .submit(&module, Target::Handler { route: "/".into() }, http(301))
         .expect("initial admission");
-    let Some(crate::cell::queue::Job::Dispatch(job)) = cell.queue.pop(0) else {
+    let Some(crate::cell::queue::Job::Dispatch(job)) = cell.scheduler.pop(0) else {
         panic!("queued request");
     };
-    cell.queue.job_done(0);
-    cell.queue.close();
+    cell.scheduler.job_done(0);
+    cell.scheduler.close();
     cell.queue_dispatch(job);
     assert_eq!(response.recv().expect("refusal").status, 503);
     let records = events.records();
@@ -880,7 +880,7 @@ fn shutdown_ends_parked_owners_and_late_futures_cannot_complete_them_again() {
     let response = cell
         .submit(&module, Target::Handler { route: "/".into() }, http(303))
         .expect("accepted");
-    let Job::Dispatch(job) = cell.queue.pop(0).expect("queued owner") else {
+    let Job::Dispatch(job) = cell.scheduler.pop(0).expect("queued owner") else {
         panic!("expected dispatch");
     };
     cell.run_dispatch(*job);
@@ -925,8 +925,8 @@ fn a_worker_that_loses_its_cell_still_finalizes_accepted_queued_owners() {
     let response = cell
         .submit(&module, Target::Handler { route: "/".into() }, http(304))
         .expect("accepted");
-    cell.queue.close();
-    Cell::exec_loop(Weak::new(), cell.queue.clone(), 0);
+    cell.scheduler.close();
+    Cell::exec_loop(Weak::new(), cell.scheduler.clone(), 0);
     assert_eq!(
         response
             .recv_timeout(Duration::from_secs(10))
@@ -1014,12 +1014,13 @@ fn a_discarded_wake_ends_its_owned_dispatch() {
     let response = cell
         .submit(&module, Target::Handler { route: "/".into() }, http(401))
         .expect("accepted dispatch");
-    let Job::Dispatch(job) = cell.queue.pop(0).expect("queued dispatch") else {
+    let Job::Dispatch(job) = cell.scheduler.pop(0).expect("queued dispatch") else {
         panic!("expected dispatch");
     };
     cell.run_dispatch(*job);
     let slot = cell.slot(cell.resident_ids()[0]).expect("parked slot");
     let measured_occupancy_ns = cell
+        .instances
         .first_active(slot.id, |dispatch| dispatch.completion.usage().occupancy_ns)
         .expect("active owner usage");
     slot.discard();
@@ -1037,7 +1038,7 @@ fn a_discarded_wake_ends_its_owned_dispatch() {
         "entry refusal preserves usage, including any reactor work completed since parking"
     );
     assert!(
-        !cell.active.contains_key(&slot.id),
+        !cell.instances.active.contains_key(&slot.id),
         "terminal refusal must remove its active owner"
     );
     assert_eq!(

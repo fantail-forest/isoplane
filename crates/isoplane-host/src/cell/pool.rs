@@ -10,7 +10,7 @@ impl Cell {
         let mut handles = Vec::new();
         for i in 0..self.cfg.exec_threads {
             let me = Arc::downgrade(self);
-            let queue = self.queue.clone();
+            let queue = self.scheduler.clone();
             let name = format!("{}-exec-{i}", self.cfg.name);
             let subscriber = tracing::dispatcher::get_default(Clone::clone);
             handles.push(std::thread::Builder::new().name(name).spawn(move || {
@@ -19,7 +19,7 @@ impl Cell {
                 });
             })?);
         }
-        *self.workers.lock() = handles;
+        *self.scheduler.workers.lock() = handles;
         Ok(())
     }
 
@@ -43,7 +43,7 @@ impl Cell {
                 }
             }
         })?;
-        self.workers.lock().push(h);
+        self.scheduler.workers.lock().push(h);
         Ok(())
     }
 
@@ -120,9 +120,9 @@ impl Cell {
 
     pub(super) fn stop(&self, from_drop: bool) {
         self.shutdown.store(true, Ordering::Relaxed);
-        self.queue.close();
+        self.scheduler.close();
         let me = std::thread::current().id();
-        for h in self.workers.lock().drain(..) {
+        for h in self.scheduler.workers.lock().drain(..) {
             // The last strong reference can live on a pool thread, so `Drop`
             // runs there; joining yourself is a deadlock.
             if from_drop && h.thread().id() == me {
@@ -132,15 +132,15 @@ impl Cell {
                 tracing::error!(cell = %self.cfg.name, "a cell thread panicked on its way out");
             }
         }
-        for job in self.queue.drain_stopped() {
+        for job in self.scheduler.drain_stopped() {
             Self::cancel_queued_dispatch(job);
         }
-        for (_, starts) in self.starts.drain() {
+        for (_, starts) in self.instances.starts.drain() {
             for (_, job) in starts {
                 Self::cancel_queued_dispatch(job);
             }
         }
-        for (id, dispatches) in self.active.drain() {
+        for (id, dispatches) in self.instances.active.drain() {
             let slot = self.slot(id);
             for dispatch in dispatches.into_inner() {
                 let owner = dispatch.completion;
@@ -169,7 +169,7 @@ impl Cell {
             }
             if let Some(slot) = slot {
                 slot.discard();
-                self.forget(&slot);
+                self.instances.forget(&slot);
             }
             self.rt.futures.release_instance(id);
         }
@@ -438,9 +438,10 @@ pub(super) mod cell_tests {
         let module = act.module().clone();
         cell.register_module("acme", act, manifest("discarded-idle-cleanup"))
             .expect("register");
-        let entry = cell.modules.read().get(&module).cloned().unwrap();
+        let entry = cell.lifecycle.modules.read().get(&module).cloned().unwrap();
         let (candidate, _) = cell
-            .acquire_handler(&entry, None)
+            .instances
+            .acquire_handler(&cell, &entry, None)
             .expect("initial activation");
         entry
             .pool
@@ -448,7 +449,8 @@ pub(super) mod cell_tests {
             .expect("release");
         candidate.discard();
         let (replacement, source) = cell
-            .acquire_handler(&entry, None)
+            .instances
+            .acquire_handler(&cell, &entry, None)
             .expect("fallback activation");
         assert_eq!(
             source,
@@ -456,10 +458,10 @@ pub(super) mod cell_tests {
             "a discarded idle instance requires activation"
         );
         assert!(
-            !cell.index.lock().contains_key(&candidate.id),
+            !cell.instances.index.lock().contains_key(&candidate.id),
             "a discarded idle instance must leave the instance index"
         );
-        let residents = cell.residents.lock();
+        let residents = cell.instances.residents.lock();
         assert!(
             !residents.contains_key(&candidate.id),
             "a discarded idle instance must not retain resident metadata"
@@ -495,7 +497,7 @@ pub(super) mod cell_tests {
         let id = *cell.resident_ids().first().expect("resident");
         assert!(
             wait_for(
-                || cell.first_active(id, |a| a.dispatch_id) == Some(LIVE),
+                || cell.instances.first_active(id, |a| a.dispatch_id) == Some(LIVE),
                 Duration::from_secs(10)
             ),
             "dispatch {LIVE} never reached `active`"
@@ -511,12 +513,13 @@ pub(super) mod cell_tests {
             "a handler holding a stale dispatch id answered the live dispatch's caller"
         );
         assert_eq!(
-            cell.first_active(id, |a| a.dispatch_id),
+            cell.instances.first_active(id, |a| a.dispatch_id),
             Some(LIVE),
             "and it deleted the live dispatch's entry on the way past"
         );
 
         let current = cell
+            .instances
             .first_active(id, |dispatch| dispatch.completion.clone())
             .expect("live owner");
         current.select(TerminalReason::HostPanic, 500);
@@ -599,7 +602,7 @@ pub(super) mod cell_tests {
         assert!(
             wait_for(
                 || {
-                    !cell.active.contains_key(&slot.id)
+                    !cell.instances.active.contains_key(&slot.id)
                         && !slot.ctx.background.has_work()
                         && cell.futures().pending_total(slot.id) == 0
                 },
@@ -707,7 +710,7 @@ pub(super) mod cell_tests {
         assert_eq!(gone.status, 502, "the client is answered for its transport");
         assert!(
             wait_for(
-                || cell.active_dispatch_ids(instance) == [1],
+                || cell.instances.active_dispatch_ids(instance) == [1],
                 Duration::from_secs(10)
             ),
             "the abandoned dispatch must end once its guest stops"
@@ -761,7 +764,13 @@ pub(super) mod cell_tests {
             "the first dispatch must park"
         );
         let slot = parked().expect("parked instance");
-        let entry = cell.modules.read().get(&module).cloned().expect("entry");
+        let entry = cell
+            .lifecycle
+            .modules
+            .read()
+            .get(&module)
+            .cloned()
+            .expect("entry");
 
         let job = |id: u64| {
             let (responder, answer) = std::sync::mpsc::sync_channel(1);
@@ -782,37 +791,38 @@ pub(super) mod cell_tests {
             (job, answer)
         };
         let (waiting_start, _) = job(2);
-        cell.starts.upsert(slot.id, |starts| {
+        cell.instances.starts.upsert(slot.id, |starts| {
             starts.push_back((Instant::now(), waiting_start))
         });
         assert!(
             matches!(
-                cell.join_shared(&entry, false),
-                registry::Join::Unavailable { held: false }
+                cell.instances.join_shared(&entry, false),
+                instances::Join::Unavailable { held: false }
             ),
             "a dispatch waiting to start means the instance is behind"
         );
         let (_, waiting_start) = cell
+            .instances
             .starts
             .with_mut_or_remove(&slot.id, VecDeque::pop_front, VecDeque::is_empty)
             .flatten()
             .expect("the queued start");
         Cell::cancel_queued_dispatch(waiting_start);
 
-        let registry::Join::Joined(joined) = cell.join_shared(&entry, false) else {
+        let instances::Join::Joined(joined) = cell.instances.join_shared(&entry, false) else {
             panic!("an instance with nothing waiting for its thread must take a dispatch")
         };
         assert_eq!(joined.id, slot.id, "the parked instance takes the dispatch");
         assert!(
             matches!(
-                cell.join_shared(&entry, true),
-                registry::Join::Unavailable { held: false }
+                cell.instances.join_shared(&entry, true),
+                instances::Join::Unavailable { held: false }
             ),
             "one parked request and one reservation fill the configured two slots"
         );
         // As a dispatch that joined while a slice ran: it starts from the wake.
         let (start, answer) = job(3);
-        cell.starts.upsert(slot.id, |starts| {
+        cell.instances.starts.upsert(slot.id, |starts| {
             starts.push_back((Instant::now() - Duration::from_millis(5), start))
         });
         cell.queue_wake(joined);

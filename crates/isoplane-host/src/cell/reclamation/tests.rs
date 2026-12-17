@@ -103,6 +103,7 @@ fn active(
         "a parked dispatch must retain its caller"
     );
     let slot = cell
+        .instances
         .residents
         .lock()
         .values()
@@ -187,7 +188,7 @@ fn memory_recovery_stops_the_sweep_before_an_active_dispatch_is_evicted() {
     let cell = test_cell();
     let (active, _response) = active(&cell, "active", 1);
     let idle = idle(&cell, "idle", 2);
-    *cell.memory_pressure.write() = Arc::new(MemoryReads(Mutex::new(
+    *cell.reclamation.memory_pressure.write() = Arc::new(MemoryReads(Mutex::new(
         [Some(sample(5)), Some(sample(15))].into(),
     )));
     cell.sweep_handler_pressure();
@@ -202,7 +203,7 @@ fn memory_recovery_stops_the_sweep_before_an_active_dispatch_is_evicted() {
         "recovery must stop reclamation before touching an unfinished dispatch"
     );
     assert!(
-        !cell.reclaiming.load(Ordering::Relaxed),
+        !cell.reclamation.reclaiming.load(Ordering::Relaxed),
         "the recovery sample must clear pressure hysteresis"
     );
     cell.shutdown();
@@ -212,7 +213,7 @@ fn memory_recovery_stops_the_sweep_before_an_active_dispatch_is_evicted() {
 fn an_unavailable_memory_sample_leaves_resident_memory_owned() {
     let cell = test_cell();
     let slot = idle(&cell, "unmeasured", 1);
-    *cell.memory_pressure.write() = Arc::new(MemoryReads(Mutex::new([None].into())));
+    *cell.reclamation.memory_pressure.write() = Arc::new(MemoryReads(Mutex::new([None].into())));
     cell.sweep_handler_pressure();
     assert_eq!(
         slot.state(),
@@ -225,7 +226,7 @@ fn an_unavailable_memory_sample_leaves_resident_memory_owned() {
 fn exhausted_memory_refuses_cold_activation_until_recovery() {
     let cell = test_cell();
     let module = register(&cell, "cold", FakeBehaviour::done());
-    *cell.memory_pressure.write() = Arc::new(MemoryReads(Mutex::new(
+    *cell.reclamation.memory_pressure.write() = Arc::new(MemoryReads(Mutex::new(
         [Some(sample(5)), Some(sample(15))].into(),
     )));
     cell.sweep_handler_pressure();
@@ -308,7 +309,8 @@ fn invalid_pressure_thresholds_are_refused_before_startup() {
 fn healthy_memory_does_not_evict_an_old_idle_handler() {
     let cell = test_cell();
     let slot = idle(&cell, "healthy", 1);
-    *cell.memory_pressure.write() = Arc::new(MemoryReads(Mutex::new([Some(sample(50))].into())));
+    *cell.reclamation.memory_pressure.write() =
+        Arc::new(MemoryReads(Mutex::new([Some(sample(50))].into())));
     cell.sweep_handler_pressure();
     assert_eq!(
         slot.state(),
@@ -321,7 +323,7 @@ fn healthy_memory_does_not_evict_an_old_idle_handler() {
 fn a_node_coordinator_exclusively_owns_handler_pressure_sampling() {
     let cell = test_cell();
     let slot = idle(&cell, "coordinated", 1);
-    *cell.memory_pressure.write() = Arc::new(MemoryReads(Mutex::new(VecDeque::new())));
+    *cell.reclamation.memory_pressure.write() = Arc::new(MemoryReads(Mutex::new(VecDeque::new())));
     cell.set_node_coordinated_reclamation();
     cell.sweep_handler_pressure();
     assert_eq!(
@@ -345,5 +347,47 @@ fn background_boundaries_invalidate_eviction_without_refreshing_request_recency(
     assert!(!cell.reclaim_candidate(stale));
     assert_eq!(cell.reclamation_candidates()[0].instance, slot.id);
     assert!(cell.reclaim_candidate(candidate(&cell, slot.id)));
+    cell.shutdown();
+}
+
+#[test]
+fn background_work_remains_chargeable_to_the_original_registration() {
+    let events = crate::test_events::Events::new("displaced-resident");
+    let cell = test_cell();
+    let (slot, response) = active(&cell, events.app(), 0);
+    let revision = Revision::new(events.app(), "v1");
+    let replacement = Arc::new(FakeActivator::named(
+        revision.clone(),
+        FakeBehaviour::done(),
+    ));
+    cell.register_module("replacement", replacement, manifest(events.app()))
+        .expect("replace the same version");
+    let new = completed(&cell, &revision, 2);
+    assert_ne!(new.instance, slot.id);
+    assert!(cell.reclaim_candidate(candidate(&cell, new.instance)));
+    assert_eq!(slot.state(), LifecycleTier::Parked);
+    {
+        let _execution = slot.lock_execution();
+        slot.ctx.background.requested.store(true, Ordering::Release);
+        assert!(cell.run_background(&slot));
+        assert!(matches!(response.try_recv(), Err(TryRecvError::Empty)));
+        cell.end_instance(
+            &slot,
+            TerminalReason::InstanceDiscarded,
+            503,
+            "instance_discarded",
+        );
+    }
+    assert_eq!(response.try_recv().unwrap().status, 503);
+    let records = events.completed(3);
+    let tenants: Vec<_> = records
+        .iter()
+        .map(|r| r["tenant"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        tenants,
+        ["replacement", "acme", "acme"],
+        "the replacement, original background turn and original request retain their own tenant"
+    );
     cell.shutdown();
 }

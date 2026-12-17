@@ -90,7 +90,7 @@ impl Cell {
             instance = slot.id.0, previous = slot.state().as_str(), current = "discarded",
             cause = "no_request_for_background");
         self.rt.futures.release_instance(slot.id);
-        self.forget(&slot);
+        self.instances.forget(&slot);
         slot.discard();
     }
 }
@@ -124,7 +124,7 @@ mod tests {
             .alloc(slot.id, crate::futures::INSTANCE_WORK, "http_fetch", 8)
             .expect("retained operation");
         slot.ctx.background.request_finished(Duration::ZERO);
-        let entry = cell.modules.read()[&module].clone();
+        let entry = cell.lifecycle.modules.read()[&module].clone();
         cell.watch_idle_timers(&slot, &entry);
         assert!(wait_for(
             || cell.slot(slot.id).is_none(),

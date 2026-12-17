@@ -66,6 +66,7 @@ pub(super) struct DispatchJob {
 /// Runnable applications share a bounded dispatch backlog. Wake reservations
 /// remain coalesced per instance and never consume dispatch capacity.
 pub(super) struct WorkQueue {
+    pub(super) workers: Mutex<Vec<std::thread::JoinHandle<()>>>,
     state: Mutex<Scheduler>,
     available: Condvar,
     capacity: usize,
@@ -272,6 +273,7 @@ impl WorkQueue {
     pub(super) fn new(depth_per_worker: usize, workers: usize) -> Self {
         let workers = workers.max(1);
         Self {
+            workers: Mutex::new(Vec::new()),
             capacity: depth_per_worker.max(1).saturating_mul(workers),
             available: Condvar::new(),
             handoffs: (0..workers).map(|_| Arc::default()).collect(),
@@ -523,6 +525,17 @@ impl WorkQueue {
             .values()
             .map(|a| a.wakes.len() + a.dispatches.len())
             .sum()
+    }
+}
+
+impl WorkQueue {
+    pub(super) fn enter(
+        &self,
+        permit: isoplane_sandbox::wasm_sandbox::store::SlicePermit<'_>,
+        call: isoplane_sandbox::wasm_sandbox::store::GuestCall<'_>,
+        budget: isoplane_sandbox::wasm_sandbox::SliceBudget,
+    ) -> isoplane_sandbox::wasm_sandbox::SliceReport {
+        isoplane_sandbox::wasm_sandbox::WasmSandbox::run(permit, call, budget)
     }
 }
 

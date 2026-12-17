@@ -18,8 +18,10 @@ impl Cell {
     pub(super) fn release_to_pool(&self, entry: &ModuleEntry, slot: &Arc<Slot>) {
         if let Err(refused) = entry.pool.release(slot.clone(), warm()) {
             self.note_refused_transition(&entry.tenant, refused);
+        }
+        if slot.state() == LifecycleTier::Discarded {
             self.rt.futures.release_instance(slot.id);
-            self.forget(slot);
+            self.instances.forget(slot);
         }
     }
 
@@ -45,7 +47,7 @@ impl Cell {
     /// giving up the place it held there. A queued start is otherwise begun
     /// by a wake, and an ended instance is not woken again.
     pub(super) fn refuse_queued_starts(&self, instance: InstanceId) {
-        for (queued, job) in self.starts.remove(&instance).unwrap_or_default() {
+        for (queued, job) in self.instances.starts.remove(&instance).unwrap_or_default() {
             let owner = job.completion.clone();
             self.waited_for_thread(&owner, queued.elapsed());
             owner.in_scope(|| self.refuse_joined_start(instance, job));
@@ -55,7 +57,7 @@ impl Cell {
     /// Answers a dispatch that reserved a place on an instance which ended
     /// before the dispatch began there, and gives the place up.
     pub(super) fn refuse_joined_start(&self, instance: InstanceId, job: DispatchJob) {
-        self.release_reservation(instance);
+        self.instances.release_reservation(instance);
         job.completion
             .select(TerminalReason::InstanceDiscarded, 503);
         let _completion = job.completion.settlement();
@@ -84,6 +86,7 @@ impl Cell {
         // own entry already answered, which still needs removing.
         let did = owner.dispatch_id();
         let (mine, tx) = self
+            .instances
             .with_active_mut(id, did, |a| {
                 if Arc::ptr_eq(&a.completion, &owner) {
                     (true, a.responder.take())
@@ -107,11 +110,11 @@ impl Cell {
             })
         });
         self.rt.futures.end_dispatch(id, did);
-        self.remove_active(id, did);
+        self.instances.remove_active(id, did);
         // The panic may have left the instance's host state inconsistent, so
         // the dispatches still on it fail with it.
         if let Some(slot) = self.slot(id) {
-            for dispatch in self.active_dispatch_ids(id) {
+            for dispatch in self.instances.active_dispatch_ids(id) {
                 self.end_on_stopped_instance(
                     &slot,
                     dispatch,
@@ -121,7 +124,7 @@ impl Cell {
                 );
             }
             slot.discard();
-            self.forget(&slot);
+            self.instances.forget(&slot);
         }
         self.rt.futures.release_instance(id);
         // Answered last, so a caller never sees its instance still resident.
@@ -140,7 +143,7 @@ impl Cell {
         status: u16,
         code: &'static str,
     ) {
-        let Some(active) = self.remove_active(slot.id, dispatch).dispatch else {
+        let Some(active) = self.instances.remove_active(slot.id, dispatch).dispatch else {
             return;
         };
         let owner = active.completion;

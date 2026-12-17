@@ -576,6 +576,7 @@ impl Cell {
         record: &DispatchRecord,
     ) -> crate::Result<Arc<DispatchCompletion>> {
         let entry = self
+            .lifecycle
             .modules
             .read()
             .get(module)

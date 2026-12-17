@@ -22,10 +22,9 @@ use crate::pool::{AcquireSource, Activator, InstancePool};
 use crate::sharded_map::ShardedMap;
 use crate::slot::{LifecycleTier, Slot, TransitionError};
 use isoplane_sandbox::wasm_sandbox::platform::ApplicationPolicy;
-use isoplane_sandbox::wasm_sandbox::{
-    store::{EnterError, GuestCall, SlicePermit},
-    WasmSandbox,
-};
+use isoplane_sandbox::wasm_sandbox::store::{EnterError, GuestCall, SlicePermit};
+#[cfg(test)]
+use isoplane_sandbox::wasm_sandbox::WasmSandbox;
 
 mod admission;
 mod background;
@@ -38,8 +37,10 @@ mod sweep;
 #[cfg(feature = "test-util")]
 pub use queue::with_requested_handoff;
 pub(crate) use queue::{handoff_requested, HttpDispatch};
+mod instances;
 mod reclamation;
 mod registry;
+mod state;
 pub use reclamation::{ReclaimCandidate, ReclaimKind};
 mod recovery;
 mod timer_wakes;
@@ -51,9 +52,11 @@ use dispatch_api::answer;
 
 use crate::{InstanceId, Revision};
 use completion::{DispatchCompletion, TerminalReason};
+use instances::{InstanceManager, RemovedDispatch};
 use pool::IN_FLIGHT;
 use queue::{Delivery, DispatchJob, Job, WakeItem, WorkQueue};
-use registry::{ActiveDispatch, ModuleEntry, RemovedDispatch, Resident};
+use registry::DeploymentLifecycle;
+use state::{ActiveDispatch, ModuleEntry, Resident};
 use wake::CellWake;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -170,28 +173,17 @@ pub struct Cell {
     pub cfg: CellConfig,
     rt: Arc<CellRuntime>,
     runtime: Option<tokio::runtime::Runtime>,
-    queue: Arc<WorkQueue>,
-    index: Arc<Mutex<HashMap<InstanceId, Weak<Slot>>>>,
-    modules: RwLock<HashMap<Revision, Arc<ModuleEntry>>>,
-    activation_cache: Arc<crate::pool::ActivationCache>,
-    applications: Mutex<HashMap<String, Weak<crate::admission::ApplicationInstances>>>,
-    residents: Mutex<HashMap<InstanceId, Resident>>,
-    active: ShardedMap<InstanceId, registry::ActiveDispatches>,
-    /// Dispatches that joined an instance while a slice ran, with when they
-    /// began waiting for its thread.
-    starts: ShardedMap<InstanceId, VecDeque<(Instant, DispatchJob)>>,
+    scheduler: Arc<WorkQueue>,
+    instances: InstanceManager,
+    lifecycle: DeploymentLifecycle,
     completion_clock: RwLock<completion::CompletionClock>,
-    memory_pressure: RwLock<Arc<dyn crate::memory_pressure::MemoryPressureSource>>,
-    reclaiming: AtomicBool,
+    reclamation: reclamation::MemoryReclamation,
     /// When the sweeper last re-warmed the templates in use.
     templates_warmed_ms: AtomicU64,
-    node_coordinated_reclamation: AtomicBool,
-    activation_paused: AtomicBool,
     breaker: HangBreaker,
     metrics: Arc<Metrics>,
     next_dispatch: AtomicU64,
     shutdown: Arc<AtomicBool>,
-    workers: Mutex<Vec<std::thread::JoinHandle<()>>>,
     #[cfg(test)]
     caught_panics: AtomicU64,
 }
@@ -242,25 +234,16 @@ impl Cell {
         let cell = Arc::new(Cell {
             completion_clock: RwLock::new(Arc::new(crate::mono_ns)),
             breaker: HangBreaker::new(cfg.breaker),
+            instances: InstanceManager::new(&cfg, &rt, index),
             rt,
             runtime: Some(runtime),
-            queue,
-            index,
-            modules: RwLock::new(HashMap::new()),
-            activation_cache: Arc::default(),
-            applications: Mutex::new(HashMap::new()),
-            residents: Mutex::new(HashMap::new()),
-            active: ShardedMap::new(ACTIVE_SHARDS),
-            starts: ShardedMap::new(ACTIVE_SHARDS),
-            memory_pressure: RwLock::new(Arc::new(crate::memory_pressure::SystemMemoryPressure)),
-            reclaiming: AtomicBool::new(false),
+            scheduler: queue,
+            lifecycle: DeploymentLifecycle::default(),
+            reclamation: reclamation::MemoryReclamation::default(),
             templates_warmed_ms: AtomicU64::new(0),
-            node_coordinated_reclamation: AtomicBool::new(false),
-            activation_paused: AtomicBool::new(false),
             metrics,
             next_dispatch: AtomicU64::new(1),
             shutdown: Arc::new(AtomicBool::new(false)),
-            workers: Mutex::new(Vec::new()),
             #[cfg(test)]
             caught_panics: AtomicU64::new(0),
             cfg,
@@ -281,7 +264,7 @@ impl Cell {
 
     fn refresh_gauges(&self) {
         let (mut parked, mut hot) = (0u64, 0u64);
-        for r in self.residents.lock().values() {
+        for r in self.instances.residents.lock().values() {
             match r.slot.state() {
                 LifecycleTier::Hot => hot += 1,
                 LifecycleTier::Parked => parked += 1,
@@ -297,7 +280,11 @@ impl Cell {
     /// pools it, and the response leaves before that.
     #[cfg(any(test, feature = "test-util"))]
     pub fn idle_instances(&self, module: &Revision) -> Option<usize> {
-        self.modules.read().get(module).map(|e| e.pool.idle())
+        self.lifecycle
+            .modules
+            .read()
+            .get(module)
+            .map(|e| e.pool.idle())
     }
 
     #[cfg(any(test, feature = "test-util"))]

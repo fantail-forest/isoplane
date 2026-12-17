@@ -64,9 +64,7 @@ impl Cell {
         let Ok(allowance) = slot.ctx.background.allowance() else {
             return false;
         };
-        let entry = self
-            .first_active(slot.id, |active| active.completion.entry.clone())
-            .or_else(|| self.modules.read().get(&slot.ctx.platform.module).cloned());
+        let entry = self.instances.registration(slot.id);
         let Some(entry) = entry else {
             return false;
         };
@@ -123,7 +121,7 @@ impl Cell {
                 |ready| (ready.future, ready.result),
             );
             owner.begin_slice();
-            let outcome = WasmSandbox::run(
+            let outcome = self.scheduler.enter(
                 guard,
                 GuestCall::Resume {
                     dispatch: INSTANCE_WORK,
@@ -204,7 +202,7 @@ impl Cell {
         budget: SliceBudget,
     ) -> BackgroundEntry {
         let mut shared = entry.shared.lock();
-        let idle = !self.active.contains_key(&slot.id);
+        let idle = !self.instances.active.contains_key(&slot.id);
         if idle {
             if entry
                 .pool
@@ -239,7 +237,7 @@ impl Cell {
                 return BackgroundEntry::Unavailable;
             }
         };
-        self.insert_active(
+        self.instances.insert_active(
             slot.id,
             ActiveDispatch {
                 dispatch_id: INSTANCE_WORK,
@@ -251,7 +249,7 @@ impl Cell {
             },
             false,
         );
-        Self::list_shared(&mut shared, slot);
+        InstanceManager::list_shared(&mut shared, slot);
         BackgroundEntry::Began(owner)
     }
 }
@@ -324,11 +322,11 @@ mod tests {
             let response = cell
                 .submit(&module, Target::Handler { route: "/".into() }, http(1))
                 .expect("admission");
-            let Job::Dispatch(job) = cell.queue.pop(0).expect("request") else {
+            let Job::Dispatch(job) = cell.scheduler.pop(0).expect("request") else {
                 panic!("request job");
             };
             cell.run_dispatch(*job);
-            cell.queue.job_done(0);
+            cell.scheduler.job_done(0);
             let slot = cell
                 .slot(response.recv().expect("response").instance)
                 .expect("warm instance");

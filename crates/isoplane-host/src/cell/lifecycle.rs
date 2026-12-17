@@ -26,20 +26,20 @@ impl Cell {
         }
 
         let t0 = Instant::now();
-        let (idle, held) = match self.place(&entry) {
-            registry::Placement::Acquire { idle, held } => (idle, held),
-            registry::Placement::Joined(slot) => {
+        let (idle, held) = match self.instances.place(&entry) {
+            instances::Placement::Acquire { idle, held } => (idle, held),
+            instances::Placement::Joined(slot) => {
                 self.start_shared(&slot, &entry, job);
                 return;
             }
         };
         let acquired = tracing::info_span!("acquire").in_scope(|| match &job.target {
-            Delivery::Handler { .. } => self.acquire_handler(&entry, idle),
+            Delivery::Handler { .. } => self.instances.acquire_handler(self, &entry, idle),
         });
         let (slot, src) = match acquired {
             Ok(v) => v,
             Err(e) => {
-                if let registry::Join::Joined(slot) = self.join_shared(&entry, true) {
+                if let instances::Join::Joined(slot) = self.instances.join_shared(&entry, true) {
                     self.start_shared(&slot, &entry, job);
                     return;
                 }
@@ -90,7 +90,8 @@ impl Cell {
         match slot.try_lock_execution() {
             Some(_execution) => self.begin_dispatch(slot, entry, job, AcquireSource::Shared),
             None => {
-                self.starts
+                self.instances
+                    .starts
                     .upsert(slot.id, |starts| starts.push_back((Instant::now(), job)));
                 self.queue_wake(slot.clone());
             }
@@ -118,7 +119,7 @@ impl Cell {
         let refusal = job.completion.pre_entry_refusal();
         if refusal.is_some() || (joined && !slot.has_memory_for_join()) {
             let shared = entry.shared.lock();
-            if !joined || self.release_reservation(slot.id) == 0 {
+            if !joined || self.instances.release_reservation(slot.id) == 0 {
                 if slot.is_retiring() {
                     drop(shared);
                     self.evict_instance(slot);
@@ -158,7 +159,7 @@ impl Cell {
             .futures
             .alloc_cancellation(slot.id, job.rec.dispatch_id);
 
-        self.insert_active(
+        self.instances.insert_active(
             slot.id,
             ActiveDispatch {
                 dispatch_id: job.rec.dispatch_id,
@@ -176,7 +177,7 @@ impl Cell {
         // debugger instance runs initialization inside its one dispatch, and
         // accepts no other.
         if matches!(job.target, Delivery::Handler { .. }) && entry.debug_occupancy_ms.is_none() {
-            self.share(entry, slot);
+            self.instances.share(entry, slot);
         }
 
         slot.record_dispatch(&job.rec);
@@ -249,13 +250,15 @@ impl Cell {
                         .map(|stream| stream.settlement());
                     slot.ctx.end_dispatch(did);
                     self.rt.futures.end_dispatch(slot.id, did);
-                    self.remove_active(slot.id, did);
+                    self.instances.remove_active(slot.id, did);
                     return;
                 }
             };
             job.completion.begin_slice();
-            let out = tracing::info_span!("guest_slice")
-                .in_scope(|| WasmSandbox::run(guard, GuestCall::Start(&job.rec), budget));
+            let out = tracing::info_span!("guest_slice").in_scope(|| {
+                self.scheduler
+                    .enter(guard, GuestCall::Start(&job.rec), budget)
+            });
             job.completion.add_slice(&out);
             entry.meters.record_occupancy(&out);
             if slot.state() != LifecycleTier::Discarded {
@@ -290,13 +293,13 @@ impl Cell {
     }
 
     pub(super) fn queue_wake(&self, slot: Arc<Slot>) {
-        self.queue.push_wake(WakeItem { slot });
+        self.scheduler.push_wake(WakeItem { slot });
     }
 
     /// Runs one guest slice, then returns remaining work to the queue.
     pub(super) fn run_reserved_wake(self: &Arc<Self>, wake: crate::slot::WakeReservation) {
         let slot = wake.slot.clone();
-        let queue = self.queue.clone();
+        let queue = self.scheduler.clone();
         let Some(_execution) = slot.claim_wake(move || queue.push_reserved(wake)) else {
             return;
         };
@@ -305,17 +308,22 @@ impl Cell {
 
     #[cfg(test)]
     pub(super) fn run_queued_wake(self: &Arc<Self>, slot: &Slot) {
-        assert_eq!(self.queue.depth(), 1, "expected one queued notification");
-        let Job::Wake(wake) = self.queue.pop(0).expect("queued notification") else {
+        assert_eq!(
+            self.scheduler.depth(),
+            1,
+            "expected one queued notification"
+        );
+        let Job::Wake(wake) = self.scheduler.pop(0).expect("queued notification") else {
             panic!("expected wake");
         };
         assert_eq!(wake.slot.id, slot.id);
         self.run_reserved_wake(wake);
-        self.queue.job_done(0);
+        self.scheduler.job_done(0);
     }
 
     fn visit_wake(self: &Arc<Self>, slot: &Arc<Slot>) {
         if self
+            .instances
             .first_active(slot.id, |active| active.completion.entry.clone())
             .is_some_and(|entry| self.kill_after_grace(slot, &entry))
         {
@@ -335,6 +343,7 @@ impl Cell {
     /// Begins one dispatch that joined while another slice held the instance.
     fn begin_joined(self: &Arc<Self>, slot: &Arc<Slot>) -> bool {
         let Some((queued, job)) = self
+            .instances
             .starts
             .with_mut_or_remove(&slot.id, VecDeque::pop_front, VecDeque::is_empty)
             .flatten()
@@ -350,22 +359,24 @@ impl Cell {
     }
 
     pub(super) fn has_starts(&self, instance: InstanceId) -> bool {
-        self.starts.contains_key(&instance)
+        self.instances.starts.contains_key(&instance)
     }
 
     /// Runs the instance's ready slices; true when none remain.
     fn run_woken(self: &Arc<Self>, slot: &Arc<Slot>) -> bool {
         let slot = slot.clone();
-        let Some(entry) = self.first_active(slot.id, |dispatch| dispatch.completion.entry.clone())
+        let Some(entry) = self
+            .instances
+            .first_active(slot.id, |dispatch| dispatch.completion.entry.clone())
         else {
             return true;
         };
         if self.kill_after_grace(&slot, &entry) {
             return true;
         }
-        for dispatch in self.active_dispatch_ids(slot.id) {
+        for dispatch in self.instances.active_dispatch_ids(slot.id) {
             if self.end_stream_at_boundary(&slot, &entry, dispatch, None)
-                && !self.active.contains_key(&slot.id)
+                && !self.instances.active.contains_key(&slot.id)
             {
                 return true;
             }
@@ -392,9 +403,12 @@ impl Cell {
                 // The first wake's loop drained every completion it can run.
                 return true;
             };
-            let Some(owner) = self.with_active(slot.id, ready.dispatch, |dispatch| {
-                dispatch.completion.clone()
-            }) else {
+            let Some(owner) = self
+                .instances
+                .with_active(slot.id, ready.dispatch, |dispatch| {
+                    dispatch.completion.clone()
+                })
+            else {
                 tracing::debug!(instance = %slot.id, dispatch = ready.dispatch,
                     "dropped a result for a dispatch that has ended");
                 continue;
@@ -425,7 +439,7 @@ impl Cell {
 
         owner.begin_slice();
         let outcome = tracing::info_span!("guest_slice").in_scope(|| {
-            WasmSandbox::run(
+            self.scheduler.enter(
                 guard,
                 GuestCall::Resume {
                     dispatch: ready.dispatch,
@@ -499,6 +513,7 @@ impl Cell {
         };
 
         let (module, route) = self
+            .instances
             .with_active(slot.id, did, |req| (req.module.clone(), req.route.clone()))
             .unwrap_or_else(|| (entry.activator.module().clone(), String::new()));
         let breaker_key = BreakerKey { module, route };
@@ -756,7 +771,7 @@ impl Cell {
     }
 
     fn respond(&self, slot: &Arc<Slot>, did: u64, result: DispatchResult) {
-        self.with_active(slot.id, did, |dispatch| {
+        self.instances.with_active(slot.id, did, |dispatch| {
             dispatch.completion.select_result(&result)
         });
         let stream = slot
@@ -773,6 +788,7 @@ impl Cell {
             }
         }
         let response = self
+            .instances
             .with_active_mut(slot.id, did, |dispatch| {
                 dispatch
                     .responder
@@ -797,7 +813,9 @@ impl Cell {
         did: u64,
         completion: Option<Completion>,
     ) -> bool {
-        let Some(owner) = self.with_active(slot.id, did, |dispatch| dispatch.completion.clone())
+        let Some(owner) = self
+            .instances
+            .with_active(slot.id, did, |dispatch| dispatch.completion.clone())
         else {
             return false;
         };
@@ -824,6 +842,7 @@ impl Cell {
             Some(head)
         };
         let unanswered = self
+            .instances
             .with_active(slot.id, did, |active| active.responder.is_some())
             .unwrap_or(false);
         if unanswered {
@@ -896,7 +915,7 @@ impl Cell {
         }
         let deadline =
             tokio::time::Instant::now() + Duration::from_millis(self.cfg.cancellation_grace_ms);
-        if !self.start_grace(slot.id, did, deadline) {
+        if !self.instances.start_grace(slot.id, did, deadline) {
             return;
         }
         let cell = Arc::downgrade(self);
@@ -906,7 +925,7 @@ impl Cell {
             let (Some(cell), Some(slot)) = (cell.upgrade(), watched.upgrade()) else {
                 return;
             };
-            if cell.with_active(slot.id, did, |_| ()).is_some() {
+            if cell.instances.with_active(slot.id, did, |_| ()).is_some() {
                 cell.queue_wake(slot);
             }
         });
@@ -917,6 +936,7 @@ impl Cell {
     fn kill_after_grace(self: &Arc<Self>, slot: &Arc<Slot>, entry: &Arc<ModuleEntry>) -> bool {
         let now = tokio::time::Instant::now();
         let (expired, others): (Vec<_>, Vec<_>) = self
+            .instances
             .active
             .with(&slot.id, |active| {
                 active
@@ -960,10 +980,13 @@ impl Cell {
     }
 
     fn fail_grace_expired(&self, slot: &Arc<Slot>, dispatch: u64) {
-        if let Some(key) = self.with_active(slot.id, dispatch, |active| BreakerKey {
-            module: active.module.clone(),
-            route: active.route.clone(),
-        }) {
+        if let Some(key) = self
+            .instances
+            .with_active(slot.id, dispatch, |active| BreakerKey {
+                module: active.module.clone(),
+                route: active.route.clone(),
+            })
+        {
             self.breaker.record_kill(&key, crate::now_ms());
         }
         #[cfg(any(test, feature = "test-util"))]
@@ -990,7 +1013,7 @@ impl Cell {
         status: u16,
         code: &'static str,
     ) {
-        if self.active.contains_key(&slot.id) {
+        if self.instances.active.contains_key(&slot.id) {
             self.end_instance(slot, reason, status, code);
         }
     }
@@ -1007,7 +1030,7 @@ impl Cell {
         status: u16,
         code: &'static str,
     ) {
-        for dispatch in self.active_dispatch_ids(slot.id) {
+        for dispatch in self.instances.active_dispatch_ids(slot.id) {
             self.fail_dispatch(slot, dispatch, reason, status, code);
             self.end_dispatch_books(slot, dispatch);
         }
@@ -1018,7 +1041,7 @@ impl Cell {
     /// and its pool, refusing the starts still queued for it.
     fn evict_instance(&self, slot: &Arc<Slot>) {
         self.refuse_queued_starts(slot.id);
-        self.forget(slot);
+        self.instances.forget(slot);
         self.rt.futures.release_instance(slot.id);
         slot.discard();
     }
@@ -1031,7 +1054,9 @@ impl Cell {
         status: u16,
         code: &'static str,
     ) {
-        let Some(owner) = self.with_active(slot.id, dispatch, |active| active.completion.clone())
+        let Some(owner) = self
+            .instances
+            .with_active(slot.id, dispatch, |active| active.completion.clone())
         else {
             return;
         };
@@ -1058,7 +1083,7 @@ impl Cell {
         let RemovedDispatch {
             dispatch: req,
             remaining,
-        } = self.remove_active(slot.id, did);
+        } = self.instances.remove_active(slot.id, did);
         let _completion = req.as_ref().map(|owner| owner.completion.settlement());
         slot.ctx.end_dispatch(did);
         let mut abandoned_guest_work = false;
@@ -1122,7 +1147,7 @@ impl Cell {
             self.release_to_pool(entry, slot);
             drop(shared);
             if slot.state() == LifecycleTier::Discarded {
-                self.forget(slot);
+                self.instances.forget(slot);
             } else {
                 self.watch_idle_timers(slot, entry);
                 self.schedule_remaining(slot);
@@ -1134,7 +1159,7 @@ impl Cell {
             if keeps_instance {
                 return self.park_after_slice(slot, entry);
             }
-            for dispatch in self.active_dispatch_ids(slot.id) {
+            for dispatch in self.instances.active_dispatch_ids(slot.id) {
                 self.fail_dispatch(
                     slot,
                     dispatch,
@@ -1198,7 +1223,11 @@ mod tests {
             "no response headers exist for the requester to receive"
         );
         assert!(stream.is_cancelled(), "the requester left before headers");
-        let Job::Wake(wake) = cell.queue.pop(0).expect("the departure wakes the instance") else {
+        let Job::Wake(wake) = cell
+            .scheduler
+            .pop(0)
+            .expect("the departure wakes the instance")
+        else {
             panic!("wake expected")
         };
         cell.run_reserved_wake(wake);
@@ -1371,7 +1400,7 @@ mod tests {
     /// pool.
     fn assert_instance_fully_released(cell: &Arc<Cell>, module: &Revision, slot: &Arc<Slot>) {
         assert!(
-            !cell.active.contains_key(&slot.id),
+            !cell.instances.active.contains_key(&slot.id),
             "no dispatch or reserved place stays on the lost instance"
         );
         assert!(!cell.has_starts(slot.id), "no start stays queued for it");
@@ -1416,7 +1445,7 @@ mod tests {
             (did, response)
         });
         assert_eq!(
-            cell.starts.with(&slot.id, VecDeque::len),
+            cell.instances.starts.with(&slot.id, VecDeque::len),
             Some(2),
             "both joins wait on the instance for its running slice"
         );
@@ -1479,24 +1508,24 @@ mod tests {
             .pop()
             .expect("two unstarted joins");
         let (extra, _, _) = job(&cell, &module, 4, None);
-        assert!(cell.queue.push_dispatch(Box::new(extra)).is_ok());
+        assert!(cell.scheduler.push_dispatch(Box::new(extra)).is_ok());
         assert!(!cell.reclaim_candidate(candidate));
-        assert_eq!(cell.starts.with(&slot.id, VecDeque::len), Some(2));
+        assert_eq!(cell.instances.starts.with(&slot.id, VecDeque::len), Some(2));
         // Hold the queued wake while taking the extra dispatch out of the queue.
-        let wake = match cell.queue.pop(0) {
+        let wake = match cell.scheduler.pop(0) {
             Some(Job::Wake(wake)) => Some(wake),
             Some(Job::Dispatch(_)) => None,
             None => panic!("expected work"),
         };
         if wake.is_some() {
-            assert!(matches!(cell.queue.pop(0), Some(Job::Dispatch(_))));
+            assert!(matches!(cell.scheduler.pop(0), Some(Job::Dispatch(_))));
         }
         assert!(cell.reclaim_candidate(candidate));
         assert_eq!(slot.state(), LifecycleTier::Discarded);
         drop(wake);
         for (id, answer) in [2, 3].into_iter().zip(joined) {
             let queued = loop {
-                match cell.queue.pop(0).unwrap() {
+                match cell.scheduler.pop(0).unwrap() {
                     Job::Dispatch(job) => break job,
                     Job::Wake(wake) => cell.run_reserved_wake(wake),
                 }
@@ -1516,14 +1545,14 @@ mod tests {
         });
         let (step, entered, release) = hold();
         let module = app(&cell, "late-joins", FakeBehaviour::program([step]));
-        let entry = cell.modules.read()[&module].clone();
+        let entry = cell.lifecycle.modules.read()[&module].clone();
 
         let (running, slot, last) = hold_the_last_slice(&cell, &module, 1, &entered);
         let late = [2, 3].map(|did| {
             assert!(
                 matches!(
-                    cell.join_shared(&entry, true),
-                    registry::Join::Joined(joined) if joined.id == slot.id
+                    cell.instances.join_shared(&entry, true),
+                    instances::Join::Joined(joined) if joined.id == slot.id
                 ),
                 "dispatch {did} reserves a place on the running instance"
             );
@@ -1654,7 +1683,7 @@ mod tests {
             "the refused park is counted once"
         );
         assert!(
-            !cell.active.contains_key(&slot.id),
+            !cell.instances.active.contains_key(&slot.id),
             "no dispatch stays on the lost instance"
         );
         assert!(
@@ -1812,7 +1841,7 @@ mod tests {
         };
         cell.run_dispatch(make_job(1));
         let slot = cell.slot(cell.resident_ids()[0]).expect("first instance");
-        let entry = cell.modules.read()[&module].clone();
+        let entry = cell.lifecycle.modules.read()[&module].clone();
         let execution = slot.lock_execution();
         assert!(slot.has_memory_for_join());
         cell.run_dispatch(make_job(2));
@@ -1834,12 +1863,12 @@ mod tests {
         drop(execution);
         cell.run_queued_wake(&slot);
         assert_eq!(
-            cell.active_dispatch_ids(slot.id),
+            cell.instances.active_dispatch_ids(slot.id),
             vec![1],
             "the join did not start"
         );
-        cell.queue.close();
-        let mut rerouted = cell.queue.drain_stopped();
+        cell.scheduler.close();
+        let mut rerouted = cell.scheduler.drain_stopped();
         assert_eq!(
             rerouted.len(),
             1,
@@ -1913,11 +1942,11 @@ mod tests {
             first,
             isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
         );
-        assert_eq!(cell.queue.depth(), 1);
+        assert_eq!(cell.scheduler.depth(), 1);
         let execution = slot.lock_execution();
         let other = app(&cell, "unrelated", FakeBehaviour::done());
         let (unrelated, response, _) = job(&cell, &other, 2, None);
-        assert!(cell.queue.push_dispatch(Box::new(unrelated)).is_ok());
+        assert!(cell.scheduler.push_dispatch(Box::new(unrelated)).is_ok());
         cell.start_exec_pool().expect("start the queue worker");
         assert_eq!(
             response
@@ -1930,7 +1959,11 @@ mod tests {
             second,
             isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
         );
-        assert_eq!(cell.queue.depth(), 0, "the owner retains one deferred wake");
+        assert_eq!(
+            cell.scheduler.depth(),
+            0,
+            "the owner retains one deferred wake"
+        );
         drop(execution);
         assert_eq!(
             answer
@@ -1989,10 +2022,14 @@ mod tests {
                 isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
             );
         }
-        assert_eq!(cell.queue.depth(), 0, "notifications wait with the owner");
+        assert_eq!(
+            cell.scheduler.depth(),
+            0,
+            "notifications wait with the owner"
+        );
         drop(execution);
-        assert_eq!(cell.queue.depth(), 1);
-        let Job::Wake(wake) = cell.queue.pop(0).expect("first wake") else {
+        assert_eq!(cell.scheduler.depth(), 1);
+        let Job::Wake(wake) = cell.scheduler.pop(0).expect("first wake") else {
             panic!("wake expected")
         };
         cell.run_reserved_wake(wake);
@@ -2005,8 +2042,12 @@ mod tests {
             response.try_recv().unwrap_err(),
             std::sync::mpsc::TryRecvError::Empty
         );
-        assert_eq!(cell.queue.depth(), 1, "remaining completion is requeued");
-        let Job::Wake(wake) = cell.queue.pop(0).expect("second wake") else {
+        assert_eq!(
+            cell.scheduler.depth(),
+            1,
+            "remaining completion is requeued"
+        );
+        let Job::Wake(wake) = cell.scheduler.pop(0).expect("second wake") else {
             panic!("wake expected")
         };
         cell.run_reserved_wake(wake);
@@ -2039,7 +2080,7 @@ mod tests {
         let slot = cell.slot(result.instance).expect("request instance");
         assert_eq!(slot.last_used_ms(), 10);
         assert!(wait_for(
-            || cell.modules.read()[&module].pool.idle() == 1,
+            || cell.lifecycle.modules.read()[&module].pool.idle() == 1,
             Duration::from_secs(10),
         ));
         let mut timer = http(2);
@@ -2105,7 +2146,9 @@ mod tests {
         assert!(wait_for(|| slot.parks() == 2, Duration::from_secs(10)));
         {
             let _execution = slot.lock_execution();
-            assert!(cell.start_grace(slot.id, 2, tokio::time::Instant::now()));
+            assert!(cell
+                .instances
+                .start_grace(slot.id, 2, tokio::time::Instant::now()));
             slot.ctx.background.requested.store(true, Ordering::Release);
         }
         cell.queue_wake(slot.clone());

@@ -132,7 +132,7 @@ impl<'a> InvocationAdmission<'a> {
     }
 
     pub(super) fn schedule(&self, job: Box<DispatchJob>) -> Result<(), Refusal> {
-        let (shed, decision) = match self.engine.queue.push_dispatch(job) {
+        let (shed, decision) = match self.engine.scheduler.push_dispatch(job) {
             Ok(None) => return Ok(()),
             Ok(Some(displaced)) => (displaced, Ok(())),
             Err((reason, refused)) => (refused, Err(reason)),

@@ -31,38 +31,39 @@ pub struct ReclaimCandidate {
     pub kind: ReclaimKind,
 }
 
-impl Cell {
-    /// Stops new residency while exhausted; resident handlers and active wakes can run.
-    pub fn set_activation_paused(&self, paused: bool) {
-        if self.activation_paused.swap(paused, Ordering::Relaxed) != paused {
-            tracing::info!(cell = %self.cfg.name, activation_paused = paused, "memory admission changed");
+/// Tracks the pressure hysteresis independently of per-instance occupancy.
+/// Exhaustion only suspends creation of new residents. Existing work and
+/// eligible joins can still progress.
+pub(super) struct MemoryReclamation {
+    pub(super) memory_pressure: RwLock<Arc<dyn crate::memory_pressure::MemoryPressureSource>>,
+    pub(super) reclaiming: AtomicBool,
+    coordinated: AtomicBool,
+    paused: AtomicBool,
+}
+
+impl Default for MemoryReclamation {
+    fn default() -> Self {
+        Self {
+            memory_pressure: RwLock::new(Arc::new(crate::memory_pressure::SystemMemoryPressure)),
+            reclaiming: AtomicBool::new(false),
+            coordinated: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
         }
     }
+}
 
-    /// Whether safe eviction has exhausted its candidates under memory pressure.
-    pub fn activation_paused(&self) -> bool {
-        self.activation_paused.load(Ordering::Relaxed)
-    }
-
-    pub(super) fn admit_residency(
-        &self,
-    ) -> Result<(), crate::admission::MemoryCapacityUnavailable> {
-        if self.activation_paused() {
+impl MemoryReclamation {
+    pub(super) fn admit(&self) -> Result<(), crate::admission::MemoryCapacityUnavailable> {
+        if self.paused.load(Ordering::Acquire) {
             Err(crate::admission::MemoryCapacityUnavailable)
         } else {
             Ok(())
         }
     }
 
-    /// Gives the node coordinator exclusive ownership of ordinary-handler reclamation.
-    pub fn set_node_coordinated_reclamation(&self) {
-        self.node_coordinated_reclamation
-            .store(true, Ordering::Release);
-    }
-
     /// Lists candidates without taking ownership; concurrent activity can invalidate them.
-    pub fn reclamation_candidates(&self) -> Vec<ReclaimCandidate> {
-        let mut candidates: Vec<_> = self
+    fn candidates(&self, instances: &InstanceManager) -> Vec<ReclaimCandidate> {
+        let mut candidates: Vec<_> = instances
             .residents
             .lock()
             .values()
@@ -72,14 +73,15 @@ impl Cell {
                     return None;
                 }
                 let last_used_ms = slot.last_used_ms();
-                let kind = match self
+                let kind = match instances
                     .active
                     .with(&slot.id, |book| book.iter().next().is_none())
                 {
                     None => ReclaimKind::Idle,
                     Some(true) => ReclaimKind::Queued {
                         first_request: std::cmp::Reverse(
-                            self.starts
+                            instances
+                                .starts
                                 .with(&slot.id, |starts| {
                                     starts
                                         .iter()
@@ -104,39 +106,26 @@ impl Cell {
         candidates
     }
 
-    /// Reclaims one candidate if it still has the requested ownership and lifecycle state.
-    pub fn reclaim_candidate(&self, candidate: ReclaimCandidate) -> bool {
-        self.evict_candidate(candidate, "memory_pressure")
-    }
-
-    /// Releases speculative first-activation mappings before pressure evicts a resident handler.
-    pub fn release_prefetched_mappings(&self) -> bool {
-        self.activation_cache.release_all()
-    }
-
-    pub(super) fn reclaim_idle_engine_slot(&self) -> bool {
-        self.reclamation_candidates()
-            .into_iter()
-            .take_while(|candidate| candidate.kind == ReclaimKind::Idle)
-            .any(|candidate| self.evict_candidate(candidate, "engine_capacity"))
-    }
-
-    fn evict_candidate(&self, candidate: ReclaimCandidate, cause: &'static str) -> bool {
+    fn evict(
+        &self,
+        instances: &InstanceManager,
+        scheduler: &WorkQueue,
+        candidate: ReclaimCandidate,
+        cause: &'static str,
+    ) -> bool {
         let ReclaimCandidate {
             instance: id,
             kind,
             parks,
             last_used_ms: _,
         } = candidate;
-        let Some((slot, module)) = self
-            .residents
-            .lock()
-            .get(&id)
-            .map(|resident| (resident.slot.clone(), resident.module.clone()))
-        else {
-            return false;
-        };
-        let Some(entry) = self.modules.read().get(&module).cloned() else {
+        let Some((slot, module, entry)) = instances.residents.lock().get(&id).map(|resident| {
+            (
+                resident.slot.clone(),
+                resident.module.clone(),
+                resident.registration.clone(),
+            )
+        }) else {
             return false;
         };
         let Some(_execution) = slot.try_lock_execution() else {
@@ -150,31 +139,34 @@ impl Cell {
         let returning = match kind {
             ReclaimKind::Idle => {
                 claim = entry.pool.claim_idle(id);
-                if self.active.contains_key(&id) || claim.is_none() {
+                if instances.active.contains_key(&id) || claim.is_none() {
                     return false;
                 }
                 None
             }
             ReclaimKind::Queued { .. } => {
-                let count = self.starts.with(&id, VecDeque::len).unwrap_or_default();
+                let count = instances
+                    .starts
+                    .with(&id, VecDeque::len)
+                    .unwrap_or_default();
                 if count == 0
-                    || !self
+                    || !instances
                         .active
                         .with(&id, |book| book.only_waiting(count))
                         .unwrap_or(false)
                 {
                     return false;
                 }
-                let Some(places) = self.queue.reserve_returns(count) else {
+                let Some(places) = scheduler.reserve_returns(count) else {
                     return false;
                 };
-                self.active.remove(&id);
-                Some((places, self.starts.remove(&id).unwrap_or_default()))
+                instances.active.remove(&id);
+                Some((places, instances.starts.remove(&id).unwrap_or_default()))
             }
         };
         drop(shared);
         slot.discard();
-        self.forget(&slot);
+        instances.forget(&slot);
         tracing::info!(target: "isoplane_host::cell::transition",
             event = "instance_transition", tenant = %entry.tenant, app = %module.app,
             version = %module.version, instance = id.0, previous = "parked", current = "discarded", cause);
@@ -184,8 +176,8 @@ impl Cell {
         true
     }
 
-    pub(super) fn sweep_handler_pressure(&self) {
-        if self.node_coordinated_reclamation.load(Ordering::Acquire) {
+    fn sweep(&self, engine: &Cell) {
+        if self.coordinated.load(Ordering::Acquire) {
             return;
         }
         let mut candidates = None;
@@ -194,32 +186,81 @@ impl Cell {
             let sample = match self.memory_pressure.read().sample() {
                 Ok(sample) => sample,
                 Err(error) => {
-                    tracing::warn!(cell = %self.cfg.name, %error, "cannot sample memory pressure");
+                    tracing::warn!(cell = %engine.cfg.name, %error, "cannot sample memory pressure");
                     return;
                 }
             };
-            let reclaim = self
+            let reclaim = engine
                 .cfg
                 .reclamation
                 .pressure_requested(sample, self.reclaiming.load(Ordering::Relaxed));
             self.reclaiming.store(reclaim, Ordering::Relaxed);
             if !reclaim {
-                self.set_activation_paused(false);
+                engine.set_activation_paused(false);
                 return;
             }
             if !checked_prefetch {
                 checked_prefetch = true;
-                if self.release_prefetched_mappings() {
+                if engine.release_prefetched_mappings() {
                     continue;
                 }
             }
             let remaining =
-                candidates.get_or_insert_with(|| self.reclamation_candidates().into_iter());
+                candidates.get_or_insert_with(|| self.candidates(&engine.instances).into_iter());
             let Some(candidate) = remaining.next() else {
-                self.set_activation_paused(true);
+                engine.set_activation_paused(true);
                 return;
             };
-            self.reclaim_candidate(candidate);
+            self.evict(
+                &engine.instances,
+                &engine.scheduler,
+                candidate,
+                "memory_pressure",
+            );
         }
+    }
+}
+
+impl Cell {
+    pub fn set_activation_paused(&self, paused: bool) {
+        if self.reclamation.paused.swap(paused, Ordering::AcqRel) != paused {
+            tracing::info!(cell=%self.cfg.name,activation_paused=paused,"memory admission changed");
+        }
+    }
+    pub fn activation_paused(&self) -> bool {
+        self.reclamation.paused.load(Ordering::Acquire)
+    }
+    pub fn set_node_coordinated_reclamation(&self) {
+        self.reclamation.coordinated.store(true, Ordering::Release);
+    }
+    pub fn reclamation_candidates(&self) -> Vec<ReclaimCandidate> {
+        self.reclamation.candidates(&self.instances)
+    }
+    pub fn reclaim_candidate(&self, candidate: ReclaimCandidate) -> bool {
+        self.reclamation.evict(
+            &self.instances,
+            &self.scheduler,
+            candidate,
+            "memory_pressure",
+        )
+    }
+    pub fn release_prefetched_mappings(&self) -> bool {
+        self.instances.activation_cache.release_all()
+    }
+    pub(super) fn reclaim_idle_engine_slot(&self) -> bool {
+        self.reclamation_candidates()
+            .into_iter()
+            .take_while(|candidate| candidate.kind == ReclaimKind::Idle)
+            .any(|candidate| {
+                self.reclamation.evict(
+                    &self.instances,
+                    &self.scheduler,
+                    candidate,
+                    "engine_capacity",
+                )
+            })
+    }
+    pub(super) fn sweep_handler_pressure(&self) {
+        self.reclamation.sweep(self);
     }
 }

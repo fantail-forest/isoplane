@@ -155,11 +155,11 @@ async fn only_cancellation_after_acceptance_has_a_terminal_result() {
         .await,
         Err(Refusal::Cancelled)
     ));
-    let Some(Job::Dispatch(job)) = engine.queue.pop(0) else {
+    let Some(Job::Dispatch(job)) = engine.scheduler.pop(0) else {
         panic!("missing accepted invocation")
     };
     engine.run_dispatch(*job);
-    engine.queue.job_done(0);
+    engine.scheduler.job_done(0);
     let outcome = pending.finish().await;
     assert_eq!(outcome.reason, TerminalReason::RequestCancelled);
     assert_eq!((outcome.instance, outcome.slices), (None, 0));
