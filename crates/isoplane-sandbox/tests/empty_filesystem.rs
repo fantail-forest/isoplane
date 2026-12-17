@@ -286,3 +286,41 @@ fn symbolic_link_reads_cannot_resolve_a_host_target() {
         );
     }
 }
+
+#[test]
+fn a_rejected_file_operation_does_not_read_an_unneeded_path() {
+    use isoplane_sandbox::wasm_sandbox::GuestTrap;
+    let outside = "(i32.const 2000000)";
+    let open = |directory, flags| {
+        call(
+            Operation::OpenAt,
+            &[
+                directory,
+                "(i32.const 0)",
+                outside,
+                "(i32.const 8)",
+                flags,
+                "(i32.const 1)",
+                RET,
+            ],
+        )
+    };
+    for (directory, code) in [(outside, 3), (ROOT, 33)] {
+        let bytes = run(&open(directory, "(i32.const 1)"));
+        assert_eq!((bytes[1100], bytes[1104]), (1, code));
+    }
+
+    let engine = test_engine();
+    for (body, expected) in [
+        (open(ROOT, "(i32.const 0)"), GuestTrap::InvalidMemory),
+        (
+            call(Operation::DropDescriptor, &[outside]),
+            GuestTrap::InvalidStatus,
+        ),
+    ] {
+        let template = engine.load_template(&module(&body)).unwrap();
+        let mut store = activate(&engine, &template);
+        let report = store.dispatch(&dispatch(), RemainingBudget::default());
+        assert_eq!(report.trap.unwrap().kind, expected);
+    }
+}

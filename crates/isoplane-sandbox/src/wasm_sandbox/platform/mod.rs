@@ -5,7 +5,7 @@ pub(super) use invoke::{HostCall, HostResult};
 
 use crate::wasm_sandbox::{
     api::{BindingError, GuestImport, InitializationBindings, PlatformServices},
-    filesystem::tree::GuestFileSystem,
+    filesystem::GuestFileSystem,
 };
 use isoplane_contracts::{guest::imports::RUNTIME_INIT_CAPABILITIES, lifecycle::CapabilityCount};
 use std::collections::BTreeMap;

@@ -58,14 +58,16 @@ impl PlatformAbstractionLayer {
             }
             "filesystem_call" => {
                 let files = ctx.platform()?.files.clone();
-                crate::wasm_sandbox::filesystem::packet(
-                    &files,
+                let mut request = crate::wasm_sandbox::filesystem::FileRequest::decode(
                     ctx,
                     raw[0] as u32,
                     raw[1] as u32,
                     raw[2] as u32,
-                )
-                .map_err(wasmtime::Error::from_anyhow)?;
+                )?;
+                let result = files.apply(&mut request);
+                request
+                    .deliver(result)
+                    .map_err(wasmtime::Error::from_anyhow)?;
                 return Ok(HostResult::Immediate(0));
             }
             "clock_now_coarse" => return Ok(HostResult::Immediate(ctx.clock_ms())),

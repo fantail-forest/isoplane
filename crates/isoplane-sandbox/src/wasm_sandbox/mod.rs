@@ -6,7 +6,7 @@ mod abi;
 pub mod admission;
 pub mod api;
 pub mod entry;
-pub mod filesystem;
+mod filesystem;
 mod guest;
 pub mod image;
 pub mod network;
@@ -25,7 +25,7 @@ pub use api::{GuestImport, PlatformServices};
 pub use entry::clock::try_occupancy_nanos;
 #[cfg(any(test, feature = "test-util"))]
 pub use entry::clock::with_clock_failure;
-pub use filesystem::tree::{FileSystemError, GuestFile, GuestFileSystem};
+pub use filesystem::{FileSystemError, GuestFile, GuestFileSystem};
 pub use image::executable::{NativeInputError, PrecompiledTemplate};
 pub use image::state::CapturedState;
 pub use image::{BackingFault, MemoryLayer, ModuleHash, TemplateImage, IMAGE_PAGE_BYTES};

@@ -31,20 +31,20 @@ pub enum FileSystemError {
 /// A position checked against a [`GuestFileSystem`] tree. Consumers interpret
 /// the index in that tree; it carries no identity for its originating set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Node(u32);
+pub(in crate::wasm_sandbox) struct Node(u32);
 
 const FILE_NODE: u32 = 1 << 31;
 
 /// What a node is, for the operations that answer differently per kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum NodeKind {
+pub(in crate::wasm_sandbox) enum NodeKind {
     Root,
     Directory,
     File,
 }
 
 impl Node {
-    pub(crate) const ROOT: Node = Node(0);
+    pub(in crate::wasm_sandbox) const ROOT: Node = Node(0);
 
     fn directory(index: usize) -> Node {
         Node(index as u32 + 1)
@@ -56,11 +56,11 @@ impl Node {
 
     /// The record word: `0` is the root, directories count from `1`, files
     /// carry the top bit.
-    pub(crate) fn word(self) -> u32 {
+    pub(in crate::wasm_sandbox) fn word(self) -> u32 {
         self.0
     }
 
-    pub(crate) fn kind(self) -> NodeKind {
+    pub(in crate::wasm_sandbox) fn kind(self) -> NodeKind {
         if self.0 == 0 {
             NodeKind::Root
         } else if self.0 & FILE_NODE != 0 {
@@ -81,14 +81,14 @@ impl Node {
 
 /// Why a path lookup failed, in the tree's own terms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LookupError {
+pub(in crate::wasm_sandbox) enum LookupError {
     NoEntry,
     NotDirectory,
     Escape,
 }
 
 #[derive(Debug)]
-pub(crate) struct Child {
+pub(in crate::wasm_sandbox) struct Child {
     pub name: String,
     pub node: Node,
 }
@@ -258,7 +258,7 @@ impl GuestFileSystem {
     }
 
     /// The node a record word names, or `None` for a word outside this set.
-    pub(crate) fn decode(&self, word: u32) -> Option<Node> {
+    pub(in crate::wasm_sandbox) fn decode(&self, word: u32) -> Option<Node> {
         let node = Node(word);
         let count = match node.kind() {
             NodeKind::Root => return Some(node),
@@ -268,7 +268,7 @@ impl GuestFileSystem {
         (node.index() < count).then_some(node)
     }
 
-    pub(crate) fn file(&self, node: Node) -> Option<&GuestFile> {
+    pub(in crate::wasm_sandbox) fn file(&self, node: Node) -> Option<&GuestFile> {
         match node.kind() {
             NodeKind::File => self.0.files.get(node.index()),
             NodeKind::Root | NodeKind::Directory => None,
@@ -277,7 +277,7 @@ impl GuestFileSystem {
 
     /// A file's declared modification time; for a directory, the latest of
     /// the files beneath it; `None` only for the root of the empty set.
-    pub(crate) fn modified_ns(&self, node: Node) -> Option<u64> {
+    pub(in crate::wasm_sandbox) fn modified_ns(&self, node: Node) -> Option<u64> {
         match node.kind() {
             NodeKind::Root => self.0.root_modified_ns,
             NodeKind::Directory => self
@@ -290,7 +290,7 @@ impl GuestFileSystem {
     }
 
     /// A directory's children in name order; `None` for a file.
-    pub(crate) fn children(&self, node: Node) -> Option<&[Child]> {
+    pub(in crate::wasm_sandbox) fn children(&self, node: Node) -> Option<&[Child]> {
         match node.kind() {
             NodeKind::Root => Some(&self.0.root),
             NodeKind::Directory => self
@@ -303,7 +303,7 @@ impl GuestFileSystem {
     }
 
     /// The absolute path of a node; the root is `/`.
-    pub(crate) fn path(&self, node: Node) -> &str {
+    pub(in crate::wasm_sandbox) fn path(&self, node: Node) -> &str {
         match node.kind() {
             NodeKind::Root => "/",
             NodeKind::Directory => self
@@ -335,7 +335,11 @@ impl GuestFileSystem {
     /// `.` and empty components stay put; `..` climbs, and at the root it
     /// stays there only when the whole path is made of such components
     /// (libc's synthetic parent entry), otherwise it is an escape.
-    pub(crate) fn lookup(&self, from: Node, path: &str) -> Result<Node, LookupError> {
+    pub(in crate::wasm_sandbox) fn lookup(
+        &self,
+        from: Node,
+        path: &str,
+    ) -> Result<Node, LookupError> {
         let named = path.split('/').any(|part| !is_synthetic(part));
         let mut current = from;
         for part in path.split('/') {

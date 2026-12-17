@@ -7,6 +7,8 @@ use anyhow::Result;
 /// Guest memory access for both the execution engine and the initializer.
 /// Allocation and deallocation invoke the guest's allocator, never a host resource table.
 pub(in crate::wasm_sandbox) trait Memory {
+    /// Preflight the complete output before any allocation or cursor change.
+    fn check(&mut self, ptr: u32, len: usize) -> Result<(), AbiFault>;
     /// Copy bytes from guest memory, rejecting out-of-bounds addresses.
     fn read(&mut self, pointer: u32, bytes: &mut [u8]) -> Result<()>;
     /// Copy bytes into guest memory, rejecting out-of-bounds addresses.
@@ -60,11 +62,6 @@ impl<'a> ImportContext<'a> {
             .ok_or(AbiFault::InvalidMemory("guest has no exported memory"))
     }
 
-    pub fn check(&mut self, ptr: u32, len: usize) -> Result<(), AbiFault> {
-        region(ptr as usize, len, self.memory()?.data_size(&self.caller))?;
-        Ok(())
-    }
-
     /// Split the store and its checked byte range. Neither borrow can survive
     /// another guest call or asynchronous suspension.
     pub fn window(
@@ -82,6 +79,11 @@ impl<'a> ImportContext<'a> {
 }
 
 impl Memory for ImportContext<'_> {
+    fn check(&mut self, ptr: u32, len: usize) -> Result<(), AbiFault> {
+        region(ptr as usize, len, self.memory()?.data_size(&self.caller))?;
+        Ok(())
+    }
+
     fn read(&mut self, pointer: u32, bytes: &mut [u8]) -> Result<()> {
         let data = self.memory()?.data(&self.caller);
         bytes.copy_from_slice(&data[region(pointer as usize, bytes.len(), data.len())?]);
