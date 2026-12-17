@@ -1,5 +1,4 @@
 use crate::config::NodeConfig;
-use std::io::Read;
 use std::path::Path;
 
 /// The result of offline selection or live rollout staging.
@@ -38,28 +37,13 @@ pub async fn deploy(
         .clone();
     let store = isoplane_local::catalog::DeploymentRecords::open(&cfg.data_dir)?;
     let _producer = store.deployment()?;
-    let limits = isoplane_prepare::package::PackageLimits::of(&manifest);
-    // Bound the input allocation separately from decoded payload bytes, allowing PAX headers,
-    // long path metadata and block padding for every file written by the SDK bundle writer.
-    let limit = limits
-        .bytes
-        .saturating_add(u64::from(limits.files).saturating_mul(8192))
-        .saturating_add(10240);
-    let mut bytes = Vec::new();
-    std::fs::File::open(bundle)?
-        .take(limit.saturating_add(1))
-        .read_to_end(&mut bytes)?;
-    anyhow::ensure!(
-        bytes.len() as u64 <= limit,
-        "application `{app}` bundle exceeds {limit} bytes"
-    );
     let owner = cfg.owner.clone();
     let version = hex::encode(rand::random::<[u8; 16]>());
     let result = async {
         let prepared = crate::preparation::prepare(
             &cfg,
             &manifest,
-            &bytes,
+            bundle,
             isoplane_providers::application_metadata_source::PreparationScope {
                 tenant: owner.clone(),
                 version: isoplane_contracts::identity::DeploymentId(version.clone()),

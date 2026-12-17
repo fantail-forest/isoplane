@@ -18,3 +18,10 @@ impl DeploymentInstallation {
         self.capture.freeze(revision)
     }
 }
+
+/// Admitted content has no authority to publish or select executable bytes.
+pub struct AdmittedPackage {
+    pub module: isoplane_sandbox::wasm_sandbox::api::ModuleInput,
+    pub runtime: isoplane_contracts::identity::RuntimeVersion,
+    pub files: isoplane_sandbox::wasm_sandbox::GuestFileSystem,
+}

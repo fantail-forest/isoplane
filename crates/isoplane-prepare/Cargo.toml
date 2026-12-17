@@ -10,7 +10,6 @@ description = "Local sandbox initialization and prepared application production"
 [dependencies]
 isoplane-providers.workspace = true
 isoplane-runtime-build.workspace = true
-semver.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 serde.workspace = true
@@ -23,7 +22,6 @@ isoplane-sandbox.workspace = true
 isoplane-execution.workspace = true
 wasmparser.workspace = true
 tokio.workspace = true
-tar.workspace = true
 hex.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]

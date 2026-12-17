@@ -141,14 +141,11 @@ impl Options {
             self.package.is_absolute(),
             "the application package path must be absolute"
         );
-        let archive = std::fs::read(&self.package).with_context(|| {
-            format!("reading the application package {}", self.package.display())
-        })?;
-        let package = isoplane_prepare::package::read(
-            &archive,
-            isoplane_prepare::package::PackageLimits::of(&self.manifest),
-        )
-        .with_context(|| format!("serving the application package {}", self.package.display()))?;
+        let package = isoplane_local::catalog::archive::ArchiveLimits::of(&self.manifest)
+            .read(&self.package)
+            .with_context(|| {
+                format!("serving the application package {}", self.package.display())
+            })?;
         anyhow::ensure!(
             package.runtime.supports_host(),
             "runtime requires host ABI {}",

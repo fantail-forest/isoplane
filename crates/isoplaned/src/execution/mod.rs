@@ -67,7 +67,7 @@ pub struct NodeCells {
     engine: Arc<isoplane_sandbox::wasm_sandbox::WasmSandbox>,
     preparation: Option<crate::preparation::PreparationConfig>,
     /// The shared runtimes application packages are prepared on.
-    runtimes: Option<crate::runtimes::Runtimes>,
+    runtimes: Option<crate::package::ApplicationPackageReader>,
     pub(crate) execution: Arc<ExecutionEngine>,
     pub(crate) records: DeploymentRecords,
     images: Arc<LocalArtifactStore<Arc<dyn InstanceSource>>>,
@@ -148,7 +148,7 @@ impl NodeCells {
         }
         let runtimes = match cfg.preparation.as_ref().and_then(|p| p.runtimes.as_deref()) {
             Some(directory) => {
-                let runtimes = crate::runtimes::Runtimes::load(directory)?;
+                let runtimes = crate::package::ApplicationPackageReader::load(directory)?;
                 tracing::info!(
                     directory = %directory.display(),
                     sdk_versions = ?runtimes.sdk_versions().collect::<Vec<_>>(),

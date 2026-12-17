@@ -38,7 +38,7 @@ impl PreparationConfig {
 pub(crate) async fn prepare(
     cfg: &crate::config::NodeConfig,
     manifest: &isoplane_contracts::config::AppManifest,
-    bytes: &[u8],
+    bundle: &std::path::Path,
     options: isoplane_providers::application_metadata_source::PreparationScope,
     cancellation: &tokio_util::sync::CancellationToken,
 ) -> anyhow::Result<crate::deploy::PreparedInstallation> {
@@ -51,11 +51,11 @@ pub(crate) async fn prepare(
     let runtime_directory = policy.runtimes.as_ref().ok_or_else(|| {
         anyhow::anyhow!("preparation.runtimes must name the installed SDK runtime directory")
     })?;
-    let runtime = crate::runtimes::Runtimes::load(runtime_directory)?;
-    let package = runtime.resolve(
-        bytes,
-        isoplane_prepare::package::PackageLimits::of(manifest),
-    )?;
+    let runtime = crate::package::ApplicationPackageReader::load(runtime_directory)?;
+    let package = runtime.read(crate::package::PackageInput {
+        path: bundle,
+        policy: manifest,
+    })?;
     let revision = isoplane_contracts::identity::Revision::new(&manifest.name, &options.version.0);
     let installation = isoplane_local::catalog::DeploymentInstallation::configured(
         &cfg.owner,
@@ -88,7 +88,7 @@ pub(crate) async fn prepare(
         settings,
         engine: &engine,
         provider: &provider,
-        runtime: package.profile,
+        runtime: package.runtime,
         application_files: package.files,
         occupancy_ms: policy.initialization_occupancy_ms,
         wall_ms: policy.initialization_wall_ms,
@@ -96,7 +96,7 @@ pub(crate) async fn prepare(
         cancellation,
     };
     let prepared = deployer
-        .prepare_application(manifest, &package.runtime, &options, &context)
+        .prepare_application(manifest, package.module.wasm(), &options, &context)
         .await?;
     deployer
         .activation_grant(&cfg.owner, &prepared.receipt)

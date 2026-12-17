@@ -138,8 +138,9 @@ fn prepare_runtime(
         options.runtime_cache_directory.is_absolute(),
         "the runtime cache directory must be absolute"
     );
-    let identity =
-        isoplane_prepare::package::RuntimeIdentity::from_json(options.runtime_identity.as_bytes())?;
+    let identity = isoplane_local::catalog::archive::RuntimeRequirement::from_json(
+        options.runtime_identity.as_bytes(),
+    )?;
     anyhow::ensure!(
         <[u8; 32]>::from(sha2::Sha256::digest(wasm)) == identity.module_sha256,
         "the runtime module is not the one its runtime.json names"

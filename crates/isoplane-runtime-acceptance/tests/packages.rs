@@ -6,7 +6,7 @@ use isoplane_contracts::config::ValidationLimits;
 use isoplane_contracts::guest::filesystem::APPLICATION_PACKAGE_ROOT;
 use isoplane_harness::preparation::shared_runtime::{self, Application};
 use isoplane_harness::{engine_configuration, ReturnedGuest};
-use isoplane_prepare::package::PackageLimits;
+use isoplane_local::catalog::archive::ArchiveLimits;
 use isoplane_sandbox::wasm_sandbox::{Completion, GuestFile, GuestFileSystem, WasmSandbox};
 use isoplane_test_support::hex_bytes as hex;
 use {
@@ -30,8 +30,8 @@ pub mod tls_chains;
 pub mod tls_material;
 
 /// Limits used when reading package fixtures.
-fn limits() -> PackageLimits {
-    PackageLimits {
+fn limits() -> ArchiveLimits {
+    ArchiveLimits {
         bytes: isoplane_contracts::config::Limits::default().package_bytes,
         files: ValidationLimits::DEFAULT.max_package_files,
         manifest_bytes: ValidationLimits::DEFAULT.max_package_manifest_bytes,
@@ -47,7 +47,7 @@ fn package(name: &str) -> Vec<GuestFile> {
         use sha2::Digest;
         sha2::Sha256::digest(isoplane_fixtures::mono_runtime()).into()
     });
-    let package = isoplane_prepare::package::read(&archive, limits())
+    let package = isoplane_local::catalog::archive::decode(&archive, limits())
         .unwrap_or_else(|error| panic!("the {name} package must map to served files: {error}"));
     assert_eq!(
         package.runtime.module_sha256, *runtime_hash,

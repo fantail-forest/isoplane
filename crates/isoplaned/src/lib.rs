@@ -14,8 +14,8 @@ pub mod memory_pressure;
 pub mod metrics;
 pub mod node;
 pub mod observation;
+pub mod package;
 pub mod preparation;
-pub mod runtimes;
 pub use isoplane_local::trust;
 
 pub use config::{ConfigError, NodeConfig};

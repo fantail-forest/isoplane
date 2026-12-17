@@ -12,7 +12,11 @@ const RUNTIME_IDENTITY_BYTES: u64 = 64 * 1024;
 
 /// Why a package archive is refused.
 #[derive(Debug, thiserror::Error)]
-pub enum PackageError {
+pub enum ArchiveError {
+    #[error("encoded application package exceeds {limit} bytes")]
+    Encoded { limit: u64 },
+    #[error("reading the application package: {0}")]
+    Read(#[source] std::io::Error),
     /// The archive is not a readable tar.
     #[error("reading the package archive: {0}")]
     Archive(#[source] std::io::Error),
@@ -47,7 +51,7 @@ pub enum PackageError {
     ManifestTooLarge { limit_bytes: u64 },
     /// The package's runtime identity is unreadable or ambiguous.
     #[error("the package's {RUNTIME} is refused: {0}")]
-    Runtime(#[from] RuntimeIdentityError),
+    Runtime(#[from] RequirementError),
     /// Two entries serve the same path, or a file where another needs a directory.
     #[error(transparent)]
     Files(#[from] FileSystemError),
@@ -55,16 +59,16 @@ pub enum PackageError {
 
 /// A package as the host prepares it.
 #[derive(Debug)]
-pub struct Package {
+pub struct ApplicationArchive {
     /// The files the host serves while preparing and running it.
     pub files: GuestFileSystem,
     /// The runtime it was built against.
-    pub runtime: RuntimeIdentity,
+    pub runtime: RuntimeRequirement,
 }
 
 /// What a package may hold.
 #[derive(Clone, Copy, Debug)]
-pub struct PackageLimits {
+pub struct ArchiveLimits {
     /// Uncompressed bytes of every file it holds.
     pub bytes: u64,
     /// Files it holds.
@@ -73,7 +77,25 @@ pub struct PackageLimits {
     pub manifest_bytes: u64,
 }
 
-impl PackageLimits {
+impl ArchiveLimits {
+    /// PAX headers, long names and padding have a separate bound.
+    pub fn encoded_bytes(self) -> u64 {
+        self.bytes
+            .saturating_add(u64::from(self.files).saturating_mul(8192))
+            .saturating_add(10240)
+    }
+
+    pub fn read(self, path: &std::path::Path) -> Result<ApplicationArchive, ArchiveError> {
+        use std::io::Read;
+        let mut archive = Vec::new();
+        std::fs::File::open(path)
+            .map_err(ArchiveError::Read)?
+            .take(self.encoded_bytes().saturating_add(1))
+            .read_to_end(&mut archive)
+            .map_err(ArchiveError::Read)?;
+        decode(&archive, self)
+    }
+
     /// The limits `manifest`'s application is held to.
     pub fn of(manifest: &isoplane_contracts::config::AppManifest) -> Self {
         Self {
@@ -84,78 +106,116 @@ impl PackageLimits {
     }
 }
 
-/// Reads a package archive, refusing it as soon as it passes one of
-/// `limits`, before reading or recording the entry that passes it.
-pub fn read(archive: &[u8], limits: PackageLimits) -> Result<Package, PackageError> {
-    let mut files = Vec::new();
-    let mut runtime = None;
-    let mut total_bytes = 0u64;
-    let mut count = 0u32;
-    let mut entries = tar::Archive::new(archive);
-    for entry in entries.entries().map_err(PackageError::Archive)? {
-        let mut entry = entry.map_err(PackageError::Archive)?;
-        let path = String::from_utf8(entry.path_bytes().into_owned()).map_err(|error| {
-            PackageError::Path {
+/// Admit records in archive order. Verify each header before allocating
+/// its body and build the immutable tree only after finding the manifest.
+pub fn decode(archive: &[u8], limits: ArchiveLimits) -> Result<ApplicationArchive, ArchiveError> {
+    if archive.len() as u64 > limits.encoded_bytes() {
+        return Err(ArchiveError::Encoded {
+            limit: limits.encoded_bytes(),
+        });
+    }
+    let mut reader = ArchiveReader {
+        limits,
+        files: Vec::new(),
+        runtime: None,
+        has_manifest: false,
+        count: 0,
+        decoded: 0,
+    };
+    let mut archive = tar::Archive::new(archive);
+    for entry in archive.entries().map_err(ArchiveError::Archive)? {
+        reader.include(entry.map_err(ArchiveError::Archive)?)?;
+    }
+    reader.finish()
+}
+
+struct ArchiveReader {
+    limits: ArchiveLimits,
+    files: Vec<GuestFile>,
+    runtime: Option<RuntimeRequirement>,
+    has_manifest: bool,
+    count: u64,
+    decoded: u64,
+}
+
+impl ArchiveReader {
+    fn include(&mut self, entry: tar::Entry<'_, impl std::io::Read>) -> Result<(), ArchiveError> {
+        let name = String::from_utf8(entry.path_bytes().into_owned()).map_err(|error| {
+            ArchiveError::Path {
                 path: String::from_utf8_lossy(error.as_bytes()).into_owned(),
             }
         })?;
         if !entry.header().entry_type().is_file() {
-            return Err(PackageError::NotAFile { path });
+            return Err(ArchiveError::NotAFile { path: name });
         }
-        count = count.saturating_add(1);
-        if count > limits.files {
-            return Err(PackageError::TooManyFiles {
-                limit: limits.files,
+        self.count += 1;
+        if self.count > u64::from(self.limits.files) {
+            return Err(ArchiveError::TooManyFiles {
+                limit: self.limits.files,
             });
         }
-        total_bytes = total_bytes.saturating_add(entry.size());
-        if total_bytes > limits.bytes {
-            return Err(PackageError::TooLarge {
-                limit_bytes: limits.bytes,
-            });
-        }
-        if path == MANIFEST && entry.size() > limits.manifest_bytes {
-            return Err(PackageError::ManifestTooLarge {
-                limit_bytes: limits.manifest_bytes,
-            });
-        }
-        if path == RUNTIME {
-            if runtime.is_some() || entry.size() > RUNTIME_IDENTITY_BYTES {
-                return Err(RuntimeIdentityError::Ambiguous.into());
+        self.decoded = self
+            .decoded
+            .checked_add(entry.size())
+            .filter(|size| *size <= self.limits.bytes)
+            .ok_or(ArchiveError::TooLarge {
+                limit_bytes: self.limits.bytes,
+            })?;
+        match name.as_str() {
+            RUNTIME => {
+                if self.runtime.is_some() || entry.size() > RUNTIME_IDENTITY_BYTES {
+                    return Err(RequirementError::Ambiguous.into());
+                }
+                self.runtime = Some(RuntimeRequirement::from_json(&contents(entry)?)?);
+                return Ok(());
             }
-            let mut bytes = Vec::new();
-            std::io::Read::read_to_end(&mut entry, &mut bytes).map_err(PackageError::Archive)?;
-            runtime = Some(RuntimeIdentity::from_json(&bytes)?);
-            continue;
+            MANIFEST => {
+                if entry.size() > self.limits.manifest_bytes {
+                    return Err(ArchiveError::ManifestTooLarge {
+                        limit_bytes: self.limits.manifest_bytes,
+                    });
+                }
+                self.has_manifest = true;
+            }
+            _ => {}
         }
-        let served = served_path(&path)?;
-        // The time the build gave the file, which the application sees as the
-        // file's own and a web framework sends as `Last-Modified`.
-        let modified_secs = entry.header().mtime().map_err(PackageError::Archive)?;
-        let mut bytes = Vec::with_capacity(entry.size() as usize);
-        std::io::Read::read_to_end(&mut entry, &mut bytes).map_err(PackageError::Archive)?;
-        files.push(GuestFile {
-            path: served,
-            bytes: bytes.into(),
-            modified_ns: modified_secs.saturating_mul(1_000_000_000),
+        let path = map_file(&name)?;
+        let modified = entry.header().mtime().map_err(ArchiveError::Archive)?;
+        self.files.push(GuestFile {
+            path,
+            modified_ns: modified.saturating_mul(1_000_000_000),
+            bytes: contents(entry)?.into(),
         });
+        Ok(())
     }
-    if !files
-        .iter()
-        .any(|file| file.path == format!("{APPLICATION_PACKAGE_ROOT}/{MANIFEST}"))
-    {
-        return Err(PackageError::NoManifest);
+
+    fn finish(self) -> Result<ApplicationArchive, ArchiveError> {
+        if !self.has_manifest {
+            return Err(ArchiveError::NoManifest);
+        }
+        Ok(ApplicationArchive {
+            files: GuestFileSystem::new(self.files)?,
+            runtime: self.runtime.ok_or(ArchiveError::NoRuntime)?,
+        })
     }
-    Ok(Package {
-        files: GuestFileSystem::new(files)?,
-        runtime: runtime.ok_or(PackageError::NoRuntime)?,
-    })
 }
 
-/// The shared runtime a package was built against, as the `runtime.json`
-/// its SDK carries names it.
+fn contents(mut entry: tar::Entry<'_, impl std::io::Read>) -> Result<Vec<u8>, ArchiveError> {
+    // A malformed size in an untrusted header must never reserve that many
+    // bytes in advance. Accept only a complete regular file.
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut entry, &mut bytes).map_err(ArchiveError::Archive)?;
+    if bytes.len() as u64 != entry.size() {
+        return Err(ArchiveError::Archive(
+            std::io::ErrorKind::UnexpectedEof.into(),
+        ));
+    }
+    Ok(bytes)
+}
+
+/// The runtime ABI and compatibility requirement embedded by an SDK.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RuntimeIdentity {
+pub struct RuntimeRequirement {
     /// The SDK release that carries the runtime.
     pub sdk_version: String,
     /// Runtime contract implemented by the module.
@@ -170,7 +230,7 @@ pub struct RuntimeIdentity {
 
 /// Why a runtime identity is refused.
 #[derive(Debug, thiserror::Error)]
-pub enum RuntimeIdentityError {
+pub enum RequirementError {
     /// Not the SDK's `runtime.json` shape.
     #[error("not the SDK's runtime.json shape: {0}")]
     Json(#[source] serde_json::Error),
@@ -188,7 +248,7 @@ pub enum RuntimeIdentityError {
 /// The managed runtime ABI implemented by this host release.
 const HOST_ABI_VERSION: semver::Version = semver::Version::new(0, 1, 0);
 
-impl RuntimeIdentity {
+impl RuntimeRequirement {
     /// Whether this host implements an ABI the shared runtime accepts.
     pub fn supports_host(&self) -> bool {
         self.requires_host.matches(&HOST_ABI_VERSION)
@@ -196,7 +256,7 @@ impl RuntimeIdentity {
 
     /// Reads the identity a `runtime.json` records, ignoring the provenance
     /// it also carries.
-    pub fn from_json(bytes: &[u8]) -> Result<Self, RuntimeIdentityError> {
+    pub fn from_json(bytes: &[u8]) -> Result<Self, RequirementError> {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Recorded {
@@ -210,8 +270,7 @@ impl RuntimeIdentity {
         struct Module {
             sha256: String,
         }
-        let recorded: Recorded =
-            serde_json::from_slice(bytes).map_err(RuntimeIdentityError::Json)?;
+        let recorded: Recorded = serde_json::from_slice(bytes).map_err(RequirementError::Json)?;
         let release = !recorded.sdk_version.is_empty()
             && recorded.sdk_version.len() <= 128
             && recorded
@@ -222,7 +281,7 @@ impl RuntimeIdentity {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'));
         if !release {
-            return Err(RuntimeIdentityError::Version(recorded.sdk_version));
+            return Err(RequirementError::Version(recorded.sdk_version));
         }
         let digest = recorded
             .modules
@@ -235,7 +294,7 @@ impl RuntimeIdentity {
             })
             .and_then(|module| hex::decode(&module.sha256).ok())
             .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
-            .ok_or(RuntimeIdentityError::Module)?;
+            .ok_or(RequirementError::Module)?;
         Ok(Self {
             sdk_version: recorded.sdk_version,
             runtime_contract: recorded.runtime_contract,
@@ -246,24 +305,24 @@ impl RuntimeIdentity {
     }
 }
 
-fn served_path(path: &str) -> Result<String, PackageError> {
+fn map_file(path: &str) -> Result<String, ArchiveError> {
     let normalised = !path.is_empty()
         && !path.contains(['\\', '\0'])
         && path
             .split('/')
             .all(|component| !matches!(component, "" | "." | ".."));
     if !normalised {
-        return Err(PackageError::Path { path: path.into() });
+        return Err(ArchiveError::Path { path: path.into() });
     }
     if path == MANIFEST || path.starts_with(ASSEMBLIES) {
         return Ok(format!("{APPLICATION_PACKAGE_ROOT}/{path}"));
     }
     let Some(asset) = path.strip_prefix(ASSETS) else {
-        return Err(PackageError::Unexpected { path: path.into() });
+        return Err(ArchiveError::Unexpected { path: path.into() });
     };
     let served = format!("/{asset}");
     if served == HOST_ROOT || served.starts_with(&format!("{HOST_ROOT}/")) {
-        return Err(PackageError::ReservedAsset { path: path.into() });
+        return Err(ArchiveError::ReservedAsset { path: path.into() });
     }
     Ok(served)
 }
@@ -314,8 +373,8 @@ mod tests {
         bytes
     }
 
-    fn application_files(archive: &[u8]) -> Result<GuestFileSystem, PackageError> {
-        read(archive, UNBOUNDED).map(|package| package.files)
+    fn application_files(archive: &[u8]) -> Result<GuestFileSystem, ArchiveError> {
+        decode(archive, UNBOUNDED).map(|package| package.files)
     }
 
     fn paths(files: &GuestFileSystem) -> Vec<&str> {
@@ -326,7 +385,32 @@ mod tests {
             .collect()
     }
 
-    const UNBOUNDED: PackageLimits = PackageLimits {
+    #[test]
+    fn the_encoded_ceiling_is_inclusive_and_checked_before_archive_decoding() {
+        let limits = ArchiveLimits {
+            files: 0,
+            bytes: 0,
+            manifest_bytes: 0,
+        };
+        let mut bytes = vec![0; 10240];
+        assert!(matches!(
+            decode(&bytes, limits),
+            Err(ArchiveError::NoManifest)
+        ));
+        bytes.push(0);
+        assert!(matches!(
+            decode(&bytes, limits),
+            Err(ArchiveError::Encoded { limit: 10240 })
+        ));
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), bytes).unwrap();
+        assert!(matches!(
+            limits.read(file.path()),
+            Err(ArchiveError::Encoded { limit: 10240 })
+        ));
+    }
+
+    const UNBOUNDED: ArchiveLimits = ArchiveLimits {
         bytes: u64::MAX,
         files: u32::MAX,
         manifest_bytes: u64::MAX,
@@ -339,13 +423,13 @@ mod tests {
             ("assemblies/App.dll", &[0; 100]),
         ]);
         let size = (IDENTITY.len() + 2 + 100) as u64;
-        let limited = |bytes| PackageLimits { bytes, ..UNBOUNDED };
+        let limited = |bytes| ArchiveLimits { bytes, ..UNBOUNDED };
         assert!(
-            read(&package, limited(size)).is_ok(),
+            decode(&package, limited(size)).is_ok(),
             "a package exactly at its limit must be admitted"
         );
         assert!(
-            matches!(read(&package, limited(size - 1)), Err(PackageError::TooLarge { limit_bytes }) if limit_bytes == size - 1),
+            matches!(decode(&package, limited(size - 1)), Err(ArchiveError::TooLarge { limit_bytes }) if limit_bytes == size - 1),
             "a package one byte over its limit must be refused"
         );
     }
@@ -356,15 +440,15 @@ mod tests {
         let mut entries: Vec<(&str, &[u8])> = vec![("application.json", b"{}")];
         entries.extend(names.iter().map(|name| (name.as_str(), b"".as_slice())));
         let package = archive(&entries);
-        let limited = |files| PackageLimits { files, ..UNBOUNDED };
+        let limited = |files| ArchiveLimits { files, ..UNBOUNDED };
         assert!(
-            read(&package, limited(66)).is_ok(),
+            decode(&package, limited(66)).is_ok(),
             "a package exactly at its file limit must be admitted"
         );
         assert!(
             matches!(
-                read(&package, limited(65)),
-                Err(PackageError::TooManyFiles { limit: 65 })
+                decode(&package, limited(65)),
+                Err(ArchiveError::TooManyFiles { limit: 65 })
             ),
             "files that cost no bytes must still count against the file limit"
         );
@@ -374,18 +458,18 @@ mod tests {
     fn a_package_manifest_over_its_limit_is_refused() {
         let manifest = [b' '; 100];
         let package = archive(&[("application.json", &manifest)]);
-        let limited = |manifest_bytes| PackageLimits {
+        let limited = |manifest_bytes| ArchiveLimits {
             manifest_bytes,
             ..UNBOUNDED
         };
         assert!(
-            read(&package, limited(100)).is_ok(),
+            decode(&package, limited(100)).is_ok(),
             "a manifest exactly at its limit must be admitted"
         );
         assert!(
             matches!(
-                read(&package, limited(99)),
-                Err(PackageError::ManifestTooLarge { limit_bytes: 99 })
+                decode(&package, limited(99)),
+                Err(ArchiveError::ManifestTooLarge { limit_bytes: 99 })
             ),
             "a manifest over its limit must be refused before it is read"
         );
@@ -420,7 +504,7 @@ mod tests {
         assert!(
             matches!(
                 application_files(&archive(&[("assemblies/App.dll", b"il")])),
-                Err(PackageError::NoManifest)
+                Err(ArchiveError::NoManifest)
             ),
             "a package must name its entry assembly and factory"
         );
@@ -435,7 +519,7 @@ mod tests {
             assert!(
                 matches!(
                     application_files(&archive(&[("application.json", b"{}"), (asset, b"x")])),
-                    Err(PackageError::ReservedAsset { .. })
+                    Err(ArchiveError::ReservedAsset { .. })
                 ),
                 "an asset must not shadow what the host serves: {asset}"
             );
@@ -447,7 +531,7 @@ mod tests {
         assert!(
             matches!(
                 application_files(&archive(&[("application.json", b"{}"), ("App.dll", b"il")])),
-                Err(PackageError::Unexpected { .. })
+                Err(ArchiveError::Unexpected { .. })
             ),
             "only the manifest, assemblies and assets may be served"
         );
@@ -465,7 +549,7 @@ mod tests {
             assert!(
                 matches!(
                     application_files(&hostile(path)),
-                    Err(PackageError::Path { .. })
+                    Err(ArchiveError::Path { .. })
                 ),
                 "an entry must name one file inside its directory: {path:?}"
             );
@@ -485,7 +569,7 @@ mod tests {
         assert!(
             matches!(
                 application_files(&bytes),
-                Err(PackageError::NotAFile { .. })
+                Err(ArchiveError::NotAFile { .. })
             ),
             "a link must not stand in for content"
         );
@@ -500,7 +584,7 @@ mod tests {
                     ("assets/a", b"1"),
                     ("assets/a", b"2"),
                 ])),
-                Err(PackageError::Files(FileSystemError::DuplicatePath { .. }))
+                Err(ArchiveError::Files(FileSystemError::DuplicatePath { .. }))
             ),
             "a later entry must not silently replace an earlier one"
         );
@@ -509,7 +593,7 @@ mod tests {
     #[test]
     fn a_package_names_the_runtime_it_was_built_against_and_does_not_serve_it() {
         let package =
-            read(&archive(&[("application.json", b"{}")]), UNBOUNDED).expect("a package maps");
+            decode(&archive(&[("application.json", b"{}")]), UNBOUNDED).expect("a package maps");
         assert_eq!(
             (
                 package.runtime.sdk_version.as_str(),
@@ -521,7 +605,7 @@ mod tests {
         assert_eq!(
             paths(&package.files),
             ["/.isoplane/package/application.json"],
-            "the runtime identity is the platform's to read, not the guest's"
+            "the runtime identity is the platform's to decode, not the guest's"
         );
     }
 
@@ -529,8 +613,8 @@ mod tests {
     fn a_package_without_a_runtime_identity_is_refused() {
         assert!(
             matches!(
-                read(&entries_only(&[("application.json", b"{}")]), UNBOUNDED),
-                Err(PackageError::NoRuntime)
+                decode(&entries_only(&[("application.json", b"{}")]), UNBOUNDED),
+                Err(ArchiveError::NoRuntime)
             ),
             "a package the host cannot match to a runtime must not be prepared"
         );
@@ -550,14 +634,14 @@ mod tests {
             (other_module.as_bytes(), "Module"),
             (short_digest.as_bytes(), "Module"),
         ] {
-            let refused = read(
+            let refused = decode(
                 &entries_only(&[("runtime.json", identity), ("application.json", b"{}")]),
                 UNBOUNDED,
             );
             let variant = match refused {
-                Err(PackageError::Runtime(RuntimeIdentityError::Json(_))) => "Json",
-                Err(PackageError::Runtime(RuntimeIdentityError::Version(_))) => "Version",
-                Err(PackageError::Runtime(RuntimeIdentityError::Module)) => "Module",
+                Err(ArchiveError::Runtime(RequirementError::Json(_))) => "Json",
+                Err(ArchiveError::Runtime(RequirementError::Version(_))) => "Version",
+                Err(ArchiveError::Runtime(RequirementError::Module)) => "Module",
                 _ => "accepted or another refusal",
             };
             assert_eq!(
@@ -569,11 +653,11 @@ mod tests {
         }
         assert!(
             matches!(
-                read(
+                decode(
                     &archive(&[("runtime.json", IDENTITY), ("application.json", b"{}")]),
                     UNBOUNDED
                 ),
-                Err(PackageError::Runtime(RuntimeIdentityError::Ambiguous))
+                Err(ArchiveError::Runtime(RequirementError::Ambiguous))
             ),
             "a package must name exactly one runtime"
         );

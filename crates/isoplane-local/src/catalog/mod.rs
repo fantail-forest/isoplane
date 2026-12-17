@@ -54,7 +54,7 @@ impl ApplicationMetadataSource for LocalApplicationCatalog {
 }
 
 mod installation;
-pub use installation::DeploymentInstallation;
+pub use installation::{AdmittedPackage, DeploymentInstallation};
 
 #[cfg(unix)]
 pub(crate) mod records;
@@ -71,3 +71,5 @@ mod metadata;
 pub use metadata::RevisionMetadata;
 #[cfg(unix)]
 pub use metadata::StartupInventory;
+
+pub mod archive;

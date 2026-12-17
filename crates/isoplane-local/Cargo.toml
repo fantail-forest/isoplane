@@ -8,6 +8,9 @@ license.workspace = true
 description = "Local application catalog, trust material and deployment inputs"
 
 [dependencies]
+tar.workspace = true
+semver.workspace = true
+isoplane-sandbox.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 fs4.workspace = true
