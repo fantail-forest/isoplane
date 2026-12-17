@@ -85,12 +85,12 @@ async fn exercise_collector(case: &str) {
     };
     let endpoint = collector
         .endpoint
-        .parse::<isoplaned::observation::OtlpEndpoint>()
+        .parse::<isoplane_standalone::observation::OtlpEndpoint>()
         .unwrap();
     let capture = LogCapture::default();
     let writer = capture.clone().and(std::io::stderr);
     let logging = tokio::task::spawn_blocking(move || {
-        isoplaned::observation::init_with_limits(
+        isoplane_standalone::observation::init_with_limits(
             true,
             writer,
             "diagnostic-test",
@@ -191,12 +191,12 @@ async fn exercise_trace_collector(partial: bool) {
         otlp::Collector::<ExportTraceServiceRequest>::with_response(status, response).await;
     let endpoint = collector
         .endpoint
-        .parse::<isoplaned::observation::OtlpEndpoint>()
+        .parse::<isoplane_standalone::observation::OtlpEndpoint>()
         .unwrap();
     let capture = LogCapture::default();
     let writer = capture.clone().and(std::io::stderr);
     let logging = tokio::task::spawn_blocking(move || {
-        isoplaned::observation::init_with_limits(
+        isoplane_standalone::observation::init_with_limits(
             true,
             writer,
             "trace-diagnostic-test",

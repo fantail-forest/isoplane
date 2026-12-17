@@ -9,7 +9,7 @@ async fn delimiter_collisions_cannot_substitute_another_applications_module() {
     second.manifest.name = "quotes@team".into();
     second.hosts = vec!["second.example".into()];
     config.apps.push(second);
-    let node = isoplaned::testing::StandaloneFixture::build(config).unwrap();
+    let node = isoplane_standalone::testing::StandaloneFixture::build(config).unwrap();
     for (app, version, status) in [("quotes", "team@v1", 201), ("quotes@team", "v1", 202)] {
         node.deploy_locally(
             app,

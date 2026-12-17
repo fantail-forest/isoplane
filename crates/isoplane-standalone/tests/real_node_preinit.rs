@@ -16,8 +16,8 @@ use http_body_util::{BodyExt, Full};
 use hyper::{Request, StatusCode};
 use hyper_util::rt::TokioIo;
 
-use isoplaned::configuration::{ApplicationPolicy, CommandInputs};
-use isoplaned::testing::StandaloneFixture;
+use isoplane_standalone::configuration::{ApplicationPolicy, CommandInputs};
+use isoplane_standalone::testing::StandaloneFixture;
 use tokio::net::TcpStream;
 
 fn config(dir: &std::path::Path) -> CommandInputs {
@@ -25,7 +25,7 @@ fn config(dir: &std::path::Path) -> CommandInputs {
         .expect("a configuration naming only its owner");
     cfg.node = "real-node".into();
     cfg.data_dir = dir.to_path_buf();
-    cfg.engine = isoplaned::configuration::SandboxLimits {
+    cfg.engine = isoplane_standalone::configuration::SandboxLimits {
         max_instances: 16,
         memory_limit_mib: 128,
         guard_mib: 64,

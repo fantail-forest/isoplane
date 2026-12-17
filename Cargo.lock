@@ -1817,14 +1817,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "isoplane-test-support"
-version = "0.1.0"
-dependencies = [
- "tempfile",
-]
-
-[[package]]
-name = "isoplaned"
+name = "isoplane-standalone"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -1847,8 +1840,8 @@ dependencies = [
  "isoplane-providers",
  "isoplane-runtime-build",
  "isoplane-sandbox",
+ "isoplane-standalone",
  "isoplane-test-support",
- "isoplaned",
  "libc",
  "opentelemetry",
  "opentelemetry-appender-tracing",
@@ -1880,6 +1873,13 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "wat",
+]
+
+[[package]]
+name = "isoplane-test-support"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
 ]
 
 [[package]]

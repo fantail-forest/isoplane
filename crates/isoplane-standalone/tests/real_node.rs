@@ -9,7 +9,7 @@ mod prepared_deploy;
 
 use common::{config, get, manifest, serve, start_with, Rig};
 use isoplane_contracts::guest::invocation::ResponseHead;
-use isoplaned::testing::StandaloneFixture;
+use isoplane_standalone::testing::StandaloneFixture;
 
 /// A guest that answers every dispatch with one canned response, its
 /// postcard-encoded head dropped in as a data segment.

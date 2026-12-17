@@ -44,7 +44,7 @@ vars:
   TEST_COMPILED_RUNTIME: '{{.ROOT_DIR}}/.build/{{.PLATFORM}}/test-compiled-runtime'
 
   # isoplaned builds for Linux only, so on another platform the workspace leaves it out.
-  RUST_WORKSPACE: '--workspace{{if ne OS "linux"}} --exclude isoplaned{{end}}'
+  RUST_WORKSPACE: '--workspace{{if ne OS "linux"}} --exclude isoplane-standalone{{end}}'
 
   MODULES: '{{.ISOPLANE_TEST_RUNTIME_MODULES | default (printf "%s/.build/wasm32/runtime-modules" .ROOT_DIR)}}'
   FEED: '{{.ISOPLANE_TEST_RUNTIME_FEED | default (printf "%s/.build/wasm32/runtime/feed" .ROOT_DIR)}}'
@@ -137,7 +137,7 @@ tasks:
     desc: Lint the shipped packages as a release builds them, without their tests
     deps: [initialize]
     vars:
-      SHIPPED: '{{if .SHIPPED}}{{.SHIPPED}}{{else}}isoplane-native{{if eq OS "linux"}} isoplaned{{end}}{{end}}'
+      SHIPPED: '{{if .SHIPPED}}{{.SHIPPED}}{{else}}isoplane-native{{if eq OS "linux"}} isoplane-standalone{{end}}{{end}}'
     cmds:
       # Without the tests, and so without the `test-util` and `rust-guests` features the
       # tests turn on: code only those features reach is dead here.
@@ -160,7 +160,7 @@ tasks:
     platforms: [linux]
     deps: [initialize]
     cmds:
-      - '{{.DEVELOPMENT_COMMAND}}cargo run -p isoplaned -- {{.CLI_ARGS}}'
+      - '{{.DEVELOPMENT_COMMAND}}cargo run -p isoplane-standalone --bin isoplaned -- {{.CLI_ARGS}}'
 
   cli:
     run: once

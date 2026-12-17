@@ -5,7 +5,7 @@ use isoplane_contracts::capacity::{
 };
 use isoplane_local::{artifacts::BundleError, catalog::InstallationError};
 use isoplane_providers::application_secret_source::SettingsSnapshot;
-use isoplaned::deployment::{DeployError, InitializationFailure};
+use isoplane_standalone::deployment::{DeployError, InitializationFailure};
 use std::sync::Arc;
 
 struct Refusal;

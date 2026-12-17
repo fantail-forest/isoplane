@@ -1,7 +1,9 @@
+//! The standalone host exposes operator commands through the isoplaned binary.
+//! The test fixture surface is excluded from packaged builds.
 #[cfg(feature = "test-util")]
 const _: () = assert!(
     option_env!("ISOPLANE_RELEASE_ARTIFACT").is_none(),
-    "isoplaned/test-util cannot be shipped in a release artifact"
+    "isoplane-standalone/test-util cannot be shipped in a release artifact"
 );
 
 pub mod cli;

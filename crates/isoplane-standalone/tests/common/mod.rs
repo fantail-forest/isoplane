@@ -10,8 +10,8 @@ use hyper::{Request, StatusCode};
 use hyper_util::rt::TokioIo;
 use isoplane_contracts::config::AppManifest;
 use isoplane_sandbox::wasm_sandbox::network::DestinationPolicy;
-use isoplaned::configuration::{ApplicationPolicy, CommandInputs};
-use isoplaned::testing::StandaloneFixture;
+use isoplane_standalone::configuration::{ApplicationPolicy, CommandInputs};
+use isoplane_standalone::testing::StandaloneFixture;
 use tokio::net::TcpStream;
 
 mod protected;

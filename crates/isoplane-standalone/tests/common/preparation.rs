@@ -1,5 +1,5 @@
 use isoplane_contracts::config::AppManifest;
-use isoplaned::testing::StandaloneFixture;
+use isoplane_standalone::testing::StandaloneFixture;
 
 #[allow(
     dead_code,

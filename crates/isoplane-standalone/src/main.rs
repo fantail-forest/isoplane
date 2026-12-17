@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 use clap::Parser;
-use isoplaned::{
+use isoplane_standalone::{
     cli::{Args, Command},
     configuration::ServerConfiguration,
     deployment::{DeployRequest, DeploymentProducer},
@@ -49,7 +49,7 @@ async fn run() -> anyhow::Result<()> {
             println!("{}", serde_json::to_string(&result)?);
             Ok(())
         }
-        Command::Serve(args) => isoplaned::serve(args, termination()).await,
+        Command::Serve(args) => isoplane_standalone::serve(args, termination()).await,
     }
 }
 

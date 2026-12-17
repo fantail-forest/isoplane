@@ -16,7 +16,7 @@ async fn terminating_a_process_drops_its_unfinished_trace() {
             .parse()
             .expect("test collector endpoint");
         let _logging = tokio::task::spawn_blocking(move || {
-            isoplaned::observation::init_with_limits(
+            isoplane_standalone::observation::init_with_limits(
                 true,
                 std::io::sink,
                 "abort-test",
