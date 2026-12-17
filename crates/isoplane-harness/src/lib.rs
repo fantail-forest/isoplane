@@ -23,9 +23,9 @@ use isoplane_host::bindings::{
 use isoplane_host::futures::{FutureTable, Ready};
 use isoplane_host::meters::Meters;
 use isoplane_host::metrics::Metrics;
-use isoplane_host::response::Response;
 use isoplane_host::{InstanceId, Revision};
 use isoplane_sandbox::wasm_sandbox::network::OutboundConnections;
+use isoplane_sandbox::wasm_sandbox::streams::handles::Response;
 
 /// How long a test waits on the reactor, a peer or a resolver before it is a hung test.
 pub const WAKE_DEADLINE: Duration = Duration::from_secs(60);

@@ -3,9 +3,11 @@ use isoplane_contracts::identity::InstanceId;
 use isoplane_sandbox::wasm_sandbox::api::{OperationContext, OperationOwner, ResourceOwner};
 use std::sync::Arc;
 
-impl ResourceOwner for CellBindings {
-    fn runtime(&self) -> Option<OperationContext> {
-        let owner = self.native_dispatch()?;
+impl CellBindings {
+    pub(super) fn context_for(
+        &self,
+        owner: &super::dispatch::DispatchState,
+    ) -> Option<OperationContext> {
         let runtime = self.rt()?;
         let instance = self.ctx.instance;
         let dispatch = owner.id();
@@ -33,7 +35,7 @@ impl ResourceOwner for CellBindings {
             egress: runtime.services.egress.clone(),
             operations,
             reactor: runtime.reactor.clone(),
-            usage: Arc::new(self.ctx.reactor_usage_for(&owner)),
+            usage: Arc::new(self.ctx.reactor_usage_for(owner)),
             #[cfg(any(test, feature = "test-util"))]
             on_denial: Some(Arc::new(move || {
                 metrics
@@ -43,6 +45,11 @@ impl ResourceOwner for CellBindings {
             #[cfg(not(any(test, feature = "test-util")))]
             on_denial: None,
         })
+    }
+}
+impl ResourceOwner for CellBindings {
+    fn runtime(&self) -> Option<OperationContext> {
+        self.context_for(&*self.native_dispatch()?)
     }
     fn tenant(&self) -> &str {
         &self.ctx.tenant

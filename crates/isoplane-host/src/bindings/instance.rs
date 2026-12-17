@@ -9,8 +9,8 @@ use parking_lot::Mutex;
 use super::dispatch::DispatchState;
 use super::CellRuntime;
 use crate::meters::Meters;
-use crate::response::ResponseTable;
 use crate::{InstanceId, Revision};
+use isoplane_sandbox::wasm_sandbox::streams::handles::ReplyHandles;
 
 /// How many dispatches an instance has begun: a later dispatch has a greater
 /// generation.
@@ -66,7 +66,7 @@ pub struct InstanceCtx {
     /// that returns an `i64`; the cell converts it after the slice returns.
     pub(super) trap_latch: Mutex<Option<TrapCode>>,
     dispatch_generation: AtomicU64,
-    pub responses: Mutex<ResponseTable>,
+    pub responses: Mutex<ReplyHandles>,
     #[cfg(feature = "rust-guests")]
     pub(super) http: Arc<isoplane_sandbox::wasm_sandbox::outbound_http::ResponseBodies>,
     #[cfg(feature = "rust-guests")]
@@ -85,7 +85,7 @@ impl InstanceCtx {
 
     pub(crate) fn configure_resources(&mut self, limits: GuestResourceLimits) {
         self.guest_resources = limits;
-        self.responses = Mutex::new(ResponseTable::new(
+        self.responses = Mutex::new(ReplyHandles::new(
             limits.response_handles,
             self.limits.instance_memory_max,
         ));
@@ -180,7 +180,7 @@ impl InstanceCtx {
 
             trap_latch: Mutex::new(None),
             dispatch_generation: AtomicU64::new(0),
-            responses: Mutex::new(ResponseTable::new(
+            responses: Mutex::new(ReplyHandles::new(
                 GuestResourceLimits::default().response_handles,
                 tenancy.limits.instance_memory_max,
             )),
@@ -221,8 +221,9 @@ impl InstanceCtx {
     #[cfg(feature = "test-util")]
     pub fn begin_bodyless_http_slice(&self, now_ms: u64, dispatch: u64) {
         self.begin_slice(now_ms, dispatch);
-        *self.current().request_body.lock() =
-            Some(super::request_body::RequestBodyScope::new(None, false));
+        self.current().streams.attach_upload(
+            isoplane_sandbox::wasm_sandbox::streams::UploadReader::new(None, false),
+        );
     }
 
     /// Starts a new dispatch and makes it current.
@@ -285,15 +286,6 @@ impl InstanceCtx {
             self.meters.clone(),
             owner.reactor_attribution.clone(),
         )
-    }
-
-    pub(super) fn spawn(
-        &self,
-        owner: &DispatchState,
-        reactor: &tokio::runtime::Handle,
-        future: impl std::future::Future<Output = ()> + Send + 'static,
-    ) -> tokio::task::JoinHandle<()> {
-        reactor.spawn(self.reactor_usage_for(owner).measure(future))
     }
 
     pub(crate) fn dispatch_generation(&self) -> DispatchGeneration {

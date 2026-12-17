@@ -62,10 +62,10 @@ impl Callback {
                 .read_sync(&ticket.id.0, |_, entry| entry.ticket == Some(ticket))
                 .unwrap_or(false)
     }
-    fn notify(&self, target: WakeTarget) -> CompletionStatus {
+    fn notify(receiver: &dyn WakeSink, target: WakeTarget) -> CompletionStatus {
         match target {
             WakeTarget::Instance(owner) => {
-                self.receiver.signal(owner);
+                receiver.signal(owner);
                 CompletionStatus::Accepted
             }
             WakeTarget::Orphan => CompletionStatus::Stale,
@@ -74,6 +74,25 @@ impl Callback {
     }
 }
 
+struct Grant {
+    space: ReadSpace,
+    receiver: Arc<dyn WakeSink>,
+    table: Arc<FutureTable>,
+}
+
+impl ReadReservation for Grant {
+    fn bytes(&self) -> usize {
+        self.space.bytes()
+    }
+    fn complete(self: Box<Self>, value: OperationValue) -> CompletionStatus {
+        let target = self
+            .table
+            .complete_read(value.result, self.space, value.delivery);
+        Callback::notify(&*self.receiver, target)
+    }
+}
+
+#[async_trait::async_trait]
 impl OperationCompletion for Callback {
     fn reserve(
         &self,
@@ -116,8 +135,36 @@ impl OperationCompletion for Callback {
         if !self.accepts(ticket) {
             return CompletionStatus::Stale;
         }
-        self.notify(self.table.complete(ticket.id.0, result))
+        Self::notify(&*self.receiver, self.table.complete(ticket.id.0, result))
     }
+    async fn reserve_read(
+        &self,
+        ticket: OperationTicket,
+        max_bytes: usize,
+    ) -> Result<Box<dyn ReadReservation>, OperationError> {
+        if !self.pending(ticket) {
+            return Err(OperationError::Cancelled);
+        }
+        let space = self
+            .table
+            .reserve_read(ticket.id, max_bytes)
+            .await
+            .map_err(|error| match error {
+                FutureError::BufferLimit => OperationError::Quota,
+                FutureError::Cancelled => OperationError::Cancelled,
+                // A byte reservation performs no guest or transport operation.
+                other => {
+                    tracing::error!(?other, "unexpected read allowance error");
+                    OperationError::Cancelled
+                }
+            })?;
+        Ok(Box::new(Grant {
+            space,
+            receiver: self.receiver.clone(),
+            table: self.table.clone(),
+        }))
+    }
+
     fn discard(&self, ticket: OperationTicket) -> CompletionStatus {
         if self.accepts(ticket) && self.table.cancel_owned(self.owner.instance(), ticket.id) {
             CompletionStatus::Accepted
@@ -282,5 +329,52 @@ mod tests {
         assert_eq!(port.discard(ticket), Accepted);
         assert!(table.take_ready(instance).is_none());
         assert_eq!(*signals.0.lock(), [instance]);
+    }
+    #[tokio::test]
+    async fn a_read_keeps_its_charge_through_guest_delivery() {
+        let table = Arc::new(FutureTable::new(2));
+        let instance = InstanceId::alloc();
+        let signals = Arc::new(Receiver::default());
+        let port = table
+            .bind(
+                OperationOwner::Dispatch {
+                    instance,
+                    dispatch: 1,
+                },
+                2,
+                signals.clone(),
+            )
+            .unwrap();
+        let ticket = port.reserve(Task, "upload").unwrap();
+        let first = port.reserve_read(ticket, 4).await.unwrap();
+        assert_eq!(first.bytes(), 2);
+        assert_eq!(
+            first.complete(OperationValue {
+                result: ResultRecord::Ok(vec![1, 2]),
+                delivery: None
+            }),
+            Accepted
+        );
+        let next = port.reserve(Task, "upload").unwrap();
+        let ready = table.take_ready(instance).unwrap();
+        let waiting = port.reserve_read(next, 2);
+        tokio::pin!(waiting);
+        assert!(
+            futures::poll!(&mut waiting).is_pending(),
+            "an in-use result still occupies its allowance"
+        );
+        drop(ready);
+        let next_read = waiting.await.unwrap();
+        assert_eq!(port.discard(next), Accepted);
+        assert_eq!(
+            next_read.complete(OperationValue {
+                result: result(),
+                delivery: None
+            }),
+            Stale
+        );
+        assert_eq!(*signals.0.lock(), [instance]);
+        let retry = port.reserve(Task, "upload").unwrap();
+        assert_eq!(port.reserve_read(retry, 2).await.unwrap().bytes(), 2);
     }
 }

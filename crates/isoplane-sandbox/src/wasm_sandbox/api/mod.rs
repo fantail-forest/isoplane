@@ -246,3 +246,5 @@ pub use operation::{
 
 mod context;
 pub use context::{OperationContext, ResourceOwner};
+
+pub use operation::{Operation, OperationValue, ReadReservation, ResultDelivery};

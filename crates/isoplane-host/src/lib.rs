@@ -35,8 +35,6 @@ pub mod metrics;
 mod occupancy_clock;
 pub mod pool;
 pub mod reactor_accounting;
-pub mod response;
-mod response_transport;
 mod sharded_map;
 pub mod slot;
 #[cfg(test)]

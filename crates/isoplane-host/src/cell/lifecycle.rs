@@ -193,13 +193,15 @@ impl Cell {
         dispatch.reactor_attribution.set(Some(&observer));
         dispatch.set_cancel_future(job.rec.cancel_future);
         if let isoplane_contracts::guest::invocation::DispatchKind::Http(_) = &job.rec.kind {
-            *dispatch.request_body.lock() = Some(job.upload.clone().unwrap_or_else(|| {
-                crate::bindings::request_body::RequestBodyScope::new(None, false)
-            }));
+            dispatch
+                .streams
+                .attach_upload(job.upload.clone().unwrap_or_else(|| {
+                    isoplane_sandbox::wasm_sandbox::streams::UploadReader::new(None, false)
+                }));
         }
 
-        *dispatch.transport.lock() = job.stream.clone();
         if let Some(stream) = &job.stream {
+            dispatch.streams.attach_reply(stream.clone());
             let cell = Arc::downgrade(self);
             let owner = Arc::downgrade(slot);
             let cancelled = Arc::downgrade(&dispatch);
@@ -242,7 +244,7 @@ impl Cell {
                     let _settlement = slot
                         .ctx
                         .dispatch(did)
-                        .and_then(|dispatch| dispatch.transport.lock().take())
+                        .and_then(|dispatch| dispatch.streams.take_reply())
                         .map(|stream| stream.settlement());
                     slot.ctx.end_dispatch(did);
                     self.rt.futures.end_dispatch(slot.id, did);
@@ -480,7 +482,7 @@ impl Cell {
         let closed_response = slot
             .ctx
             .dispatch(did)
-            .filter(|dispatch| dispatch.transport.lock().is_some())
+            .filter(|dispatch| dispatch.streams.reply().is_some())
             .and_then(|_| slot.ctx.responses.lock().finished_stream(did));
         let completion = if slice_completion == Completion::Cancelled
             && !slot
@@ -543,7 +545,7 @@ impl Cell {
                 let streams = slot
                     .ctx
                     .dispatch(did)
-                    .is_some_and(|dispatch| dispatch.transport.lock().is_some());
+                    .is_some_and(|dispatch| dispatch.streams.reply().is_some());
                 let mut responses = slot.ctx.responses.lock();
                 let streaming_open = response_handle
                     .and_then(|h| responses.get(h))
@@ -759,7 +761,7 @@ impl Cell {
         let stream = slot
             .ctx
             .dispatch(did)
-            .and_then(|dispatch| dispatch.transport.lock().clone());
+            .and_then(|dispatch| dispatch.streams.reply());
         if let Some(stream) = stream {
             if stream.has_started() {
                 if let Some(error) = &result.trap {
@@ -801,7 +803,7 @@ impl Cell {
         let Some(dispatch) = slot.ctx.dispatch(did) else {
             return false;
         };
-        let Some(stream) = dispatch.transport.lock().clone() else {
+        let Some(stream) = dispatch.streams.reply() else {
             return false;
         };
         let failure = stream.failure();
@@ -1050,7 +1052,7 @@ impl Cell {
         let _settlement = slot
             .ctx
             .dispatch(did)
-            .and_then(|dispatch| dispatch.transport.lock().take())
+            .and_then(|dispatch| dispatch.streams.take_reply())
             .map(|stream| stream.settlement());
         let RemovedDispatch {
             dispatch: req,
@@ -1162,7 +1164,7 @@ mod tests {
         cell: &Arc<Cell>,
         module: &Revision,
         did: u64,
-        stream: Option<Arc<crate::response_transport::ResponseTransport>>,
+        stream: Option<Arc<isoplane_sandbox::wasm_sandbox::streams::ReplyStream>>,
     ) -> (DispatchJob, Answer, Arc<DispatchCompletion>) {
         let rec = http(did);
         let owner = cell.completion_owner(module, &rec).expect("owner");
@@ -1183,7 +1185,7 @@ mod tests {
     /// response headers, and runs the wake that tells the guest.
     fn wake_after_the_requester_leaves(cell: &Arc<Cell>, module: &Revision) -> (Arc<Slot>, Answer) {
         use futures::FutureExt;
-        let stream = crate::response_transport::ResponseTransport::new(1);
+        let stream = isoplane_sandbox::wasm_sandbox::streams::ReplyStream::new(1);
         let (job, response, owner) = job(cell, module, 1, Some(stream.clone()));
         cell.run_dispatch(job);
         let slot = cell

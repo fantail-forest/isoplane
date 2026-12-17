@@ -4,10 +4,7 @@ mod http;
 mod instance;
 mod observability;
 mod operation_context;
-#[cfg(feature = "rust-guests")]
-mod outbound_http;
 mod preparation;
-pub(crate) mod request_body;
 #[cfg(test)]
 mod resource_tests;
 mod runtime;
@@ -30,6 +27,7 @@ use isoplane_contracts::guest::status::TrapCode;
 use isoplane_sandbox::wasm_sandbox::{GuestImport, PlatformServices};
 
 use crate::futures::INVALID_FUTURE;
+use isoplane_sandbox::wasm_sandbox::api::Operation;
 
 /// One per instance, moved into the engine at activation.
 pub struct CellBindings {
@@ -64,42 +62,13 @@ impl CellBindings {
         }
     }
 
-    fn alloc_for(&self, dispatch: u64, import: &'static str, rearmable: bool) -> Option<u64> {
-        let rt = self.rt()?;
-        let limit = self.ctx.pending_futures_limit(dispatch);
-        rt.futures.set_entry_limit(
-            self.ctx.instance,
-            crate::futures::retained_entry_limit(
-                self.ctx.guest_resources.native_handles,
-                self.ctx.limits.pending_futures_per_dispatch,
-                self.ctx.requests_per_instance,
-            ),
-        );
-        let allocated = if rearmable {
-            rt.futures
-                .alloc_rearmable(self.ctx.instance, dispatch, import, limit)
-        } else {
-            rt.futures.alloc(self.ctx.instance, dispatch, import, limit)
-        };
-        match allocated {
-            Ok(id) => Some(id),
-            Err(e) => {
-                tracing::debug!(
-                    tenant = %self.ctx.tenant, instance = %self.ctx.instance, dispatch, import,
-                    limit = e.limit, outstanding = e.outstanding, scope = ?e.scope,
-                    "pending-futures cap reached"
-                );
-                None
-            }
+    /// Launch refusal gives the caller zero and produces no completion.
+    fn launch(&self, owner: &dispatch::DispatchState, import: &'static str) -> Option<Operation> {
+        let context = self.context_for(owner)?;
+        if let Ok(operation) = Operation::begin(context, import) {
+            return Some(operation);
         }
-    }
-
-    /// An import's future, or [`INVALID_FUTURE`] when the cap refuses it: the
-    /// guest sees that one operation fail and nothing else.
-    fn alloc_or_refuse(&self, dispatch: u64, import: &'static str) -> u64 {
-        if let Some(id) = self.alloc_for(dispatch, import, false) {
-            return id;
-        }
+        let dispatch = owner.id();
         #[cfg(any(test, feature = "test-util"))]
         if let Some(rt) = self.rt() {
             rt.metrics
@@ -111,7 +80,7 @@ impl CellBindings {
             dispatch, import,
             "pending-futures cap refused an operation"
         );
-        INVALID_FUTURE
+        None
     }
 
     /// A future owned by `dispatch`, already complete, so its wake gives that
@@ -157,20 +126,6 @@ impl CellBindings {
                 None
             }
         }
-    }
-}
-
-pub(super) fn ok_bytes<T: serde::Serialize>(v: &T) -> ResultRecord {
-    match ResultRecord::ok(v) {
-        Ok(r) => r,
-        Err(e) => ResultRecord::Err(FutureError::Io(format!("encode: {e}"))),
-    }
-}
-
-pub(super) fn from_typed<T: serde::Serialize>(r: Result<T, FutureError>) -> ResultRecord {
-    match r {
-        Ok(v) => ok_bytes(&v),
-        Err(e) => ResultRecord::Err(e),
     }
 }
 
@@ -266,21 +221,12 @@ impl PlatformServices for CellBindings {
         let Some(owner) = owner else {
             return INVALID_FUTURE;
         };
-        let id = self.alloc_or_refuse(owner.id(), def.name);
-        if id == INVALID_FUTURE {
+        let Some(operation) = self.launch(&owner, def.name) else {
             return INVALID_FUTURE;
-        }
-
-        // In the grace window every import answers `Cancelled` through its
-        // future, so an over-budget dispatch cannot spend the window issuing
-        // work the host will not do.
-        if self.work_cancelled(&owner) {
-            return self.settle_now(id, ResultRecord::Err(FutureError::Cancelled));
-        }
-
-        let Some(rt) = self.rt().cloned() else {
-            return id;
         };
+        if self.work_cancelled(&owner) {
+            return operation.complete(ResultRecord::Err(FutureError::Cancelled));
+        }
 
         match def.name {
             #[cfg(feature = "rust-guests")]
@@ -288,43 +234,64 @@ impl PlatformServices for CellBindings {
                 // The count includes the future allocated above.
                 let timers = self.ctx.native_io.lock().timers(self);
                 if timers > isoplane_contracts::guest::native_io::MAX_TIMERS {
-                    return self.settle_now(
-                        id,
-                        ResultRecord::Err(FutureError::Denied(format!(
-                            "an instance holds at most {} timers",
-                            isoplane_contracts::guest::native_io::MAX_TIMERS
-                        ))),
-                    );
+                    return operation.complete(ResultRecord::Err(FutureError::Denied(format!(
+                        "an instance holds at most {} timers",
+                        isoplane_contracts::guest::native_io::MAX_TIMERS
+                    ))));
                 }
                 // SECURITY: side-channel mitigation. Counted from the slice's
                 // start, as a native timer is; see `GuestResourceTable`.
-                let deadline = self
+                let now = self
                     .ctx
                     .slice_start()
-                    .unwrap_or_else(tokio::time::Instant::now)
-                    + std::time::Duration::from_millis(call.scalars[0]);
-                let rt2 = rt.clone();
-                let task = self.ctx.spawn(&owner, &rt.reactor, async move {
+                    .unwrap_or_else(tokio::time::Instant::now);
+                let Some(deadline) =
+                    now.checked_add(std::time::Duration::from_millis(call.scalars[0]))
+                else {
+                    return operation.complete(ResultRecord::Err(FutureError::Denied(
+                        "invalid deadline".into(),
+                    )));
+                };
+                let completion = operation.clone();
+                operation.spawn(async move {
                     tokio::time::sleep_until(deadline).await;
-                    CellBindings::settle(&rt2, id, ResultRecord::Ok(Vec::new()));
+                    completion.complete(ResultRecord::Ok(Vec::new()));
                 });
-                rt.futures.attach_task(id, task.abort_handle());
-                id
+                operation.id()
             }
-
             #[cfg(feature = "rust-guests")]
-            "http_fetch" => self.http_fetch(rt, id, call.payload),
+            "http_fetch" => {
+                let Some(req) =
+                    self.decode::<isoplane_contracts::guest::calls::FetchRequest>(call.payload)
+                else {
+                    return operation.complete(ResultRecord::Err(FutureError::Denied(
+                        "malformed fetch request".into(),
+                    )));
+                };
+                let Some(pending) = self.ctx.responses.lock().retain_fetch(req) else {
+                    return operation.complete(ResultRecord::Err(FutureError::BufferLimit));
+                };
+                let Some(rt) = self.rt() else {
+                    return operation.complete(ResultRecord::Err(FutureError::Cancelled));
+                };
+                self.ctx
+                    .http
+                    .fetch(operation, self, rt.services.fetcher.clone(), pending)
+            }
             #[cfg(feature = "rust-guests")]
-            "http_body_read" => self.http_body_read(rt, id, call.scalars),
-            "req_body_read" => self.req_body_read(rt, id, call.scalars, &owner),
-            "resp_write" => self.resp_write(rt, id, call.payload, call.scalars, &owner),
-
+            "http_body_read" => self.ctx.http.read(operation, call.scalars),
+            "req_body_read" => owner.streams.read(operation, call.scalars[0]),
+            "resp_write" => owner.streams.write(
+                &self.ctx.responses,
+                operation,
+                call.scalars[0] as u32,
+                call.payload,
+            ),
             other => {
                 tracing::error!(import = other, "future-class import with no route");
-                self.settle_now(
-                    id,
-                    ResultRecord::Err(FutureError::Denied(format!("unrouted import {other}"))),
-                )
+                operation.complete(ResultRecord::Err(FutureError::Denied(format!(
+                    "unrouted import {other}"
+                ))))
             }
         }
     }

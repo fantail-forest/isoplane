@@ -1,190 +1,38 @@
-use std::sync::Arc;
-
-use isoplane_contracts::guest::result::{FutureError, ResultRecord};
-
-use super::runtime::CellRuntime;
-use super::{from_typed, CellBindings};
+use super::CellBindings;
 
 impl CellBindings {
-    pub(super) fn req_body_read(
-        &self,
-        rt: Arc<CellRuntime>,
-        id: u64,
-        scalars: [u64; 3],
-        owner: &super::dispatch::DispatchState,
-    ) -> u64 {
-        let Some(max_bytes) = (scalars[0] as i32)
-            .try_into()
-            .ok()
-            .and_then(std::num::NonZeroU32::new)
-        else {
-            return self.settle_now(
-                id,
-                ResultRecord::Err(FutureError::Denied(
-                    "request body read size must be positive".into(),
-                )),
-            );
-        };
-        let Some(scope) = owner.request_body.lock().clone() else {
-            return self.settle_now(
-                id,
-                ResultRecord::Err(FutureError::Denied(
-                    "request body reads require an HTTP dispatch".into(),
-                )),
-            );
-        };
-        let mut read = match scope.begin_read() {
-            Ok(read) => read,
-            Err(error) => return self.settle_now(id, ResultRecord::Err(error)),
-        };
-        let rt2 = rt.clone();
-        let task = self.ctx.spawn(owner, &rt.reactor, async move {
-            // A slow upload retains its transport frame, not a reservation
-            // that would prevent another request's available data progressing.
-            let available = match read.prepare(max_bytes.get() as usize).await {
-                Ok(0) => {
-                    CellBindings::settle(&rt2, id, ResultRecord::Ok(vec![]));
-                    return;
-                }
-                Ok(available) => available,
-                Err(error) => {
-                    CellBindings::settle(&rt2, id, ResultRecord::Err(error));
-                    return;
-                }
-            };
-            let space = match rt2.futures.reserve_read(id.into(), available).await {
-                Ok(space) => space,
-                Err(error) => {
-                    CellBindings::settle(&rt2, id, ResultRecord::Err(error));
-                    return;
-                }
-            };
-            let result = match read.consume(space.bytes()) {
-                Ok(bytes) => ResultRecord::Ok(bytes),
-                Err(error) => ResultRecord::Err(error),
-            };
-            let target = rt2
-                .futures
-                .complete_read(result, space, Some(Box::new(read)));
-            if let crate::futures::WakeTarget::Instance(owner) = target {
-                rt2.wake.signal(owner);
-            }
-        });
-        scope.attach_task(task.abort_handle());
-        rt.futures.attach_task(id, task.abort_handle());
-        id
-    }
-
     pub(super) fn req_body_can_have_body(&self, owner: u64) -> i64 {
-        let result = self.ctx.dispatch(owner).and_then(|dispatch| {
-            dispatch
-                .request_body
-                .lock()
-                .as_ref()
-                .map(|scope| scope.can_have_body())
-        });
-        match result {
-            Some(Ok(present)) => i64::from(present),
-            Some(Err(_)) | None => {
-                self.ctx
-                    .latch_trap(isoplane_contracts::guest::status::TrapCode::CapabilityViolation);
-                0
-            }
+        if let Some(present) = self
+            .ctx
+            .dispatch(owner)
+            .and_then(|owner| owner.streams.can_have_body().ok())
+        {
+            return i64::from(present);
         }
-    }
-
-    pub(super) fn resp_write(
-        &self,
-        rt: Arc<CellRuntime>,
-        id: u64,
-        payload: &[u8],
-        scalars: [u64; 3],
-        owner: &super::dispatch::DispatchState,
-    ) -> u64 {
-        let handle = scalars[0] as u32;
-        let mut responses = self.ctx.responses.lock();
-        let stream = responses
-            .get(handle)
-            .filter(|response| response.head.streaming && !response.finished)
-            .and_then(|_| owner.transport.lock().clone());
-        if let Some(stream) = stream {
-            let payload = responses.copy_stream_payload(payload);
-            drop(responses);
-            let Some(bytes) = payload else {
-                return self.settle_now(id, ResultRecord::Err(FutureError::BufferLimit));
-            };
-            let write = stream.prepare(bytes);
-            let rt2 = rt.clone();
-            let task = self.ctx.spawn(owner, &rt.reactor, async move {
-                let result = write.send().await.map(|count| count as u32);
-                CellBindings::settle(&rt2, id, from_typed(result));
-            });
-            rt.futures.attach_task(id, task.abort_handle());
-            return id;
-        }
-        let res = match responses.write(handle, payload) {
-            Ok(n) => super::ok_bytes(&(n as u32)),
-            Err(crate::response::ResponseError::BufferLimit) => {
-                ResultRecord::Err(FutureError::BufferLimit)
-            }
-            Err(error) => ResultRecord::Err(FutureError::Io(format!("resp_write: {error}"))),
-        };
-        drop(responses);
-        self.settle_now(id, res)
+        self.ctx
+            .latch_trap(isoplane_contracts::guest::status::TrapCode::CapabilityViolation);
+        0
     }
 
     pub(super) fn resp_new(&self, payload: &[u8], owner: u64) -> i64 {
         let Some(dispatch) = self.ctx.dispatch(owner) else {
             return 0;
         };
-        let mut responses = self.ctx.responses.lock();
-        let head = match responses.decode_head(payload) {
-            Ok(head) => head,
-            Err(error) => return self.response_refused(owner, error),
-        };
-        let handle = match responses.create(dispatch.id(), head) {
-            Ok(handle) => handle,
-            Err(error) => return self.response_refused(owner, error),
-        };
-        let transport = dispatch.transport.lock().clone();
-        if let Some(stream) = transport {
-            let response = responses
-                .get(handle)
-                .expect("the response was inserted above while holding the table lock");
-            if response.head.streaming {
-                match stream.start(&response.head) {
-                    Ok(()) => {
-                        let body = responses
-                            .take_body(handle)
-                            .expect("the response remains inserted while holding the table lock");
-                        if !body.is_empty() {
-                            let write = stream.prepare(body);
-                            if let Some(rt) = self.rt() {
-                                let task =
-                                    self.ctx.spawn(&dispatch, &rt.reactor, write.send_initial());
-                                stream.own_initial_write(task.abort_handle());
-                            }
-                        }
-                    }
-                    // The requester left first, which a guest cannot know
-                    // when it answers: the response goes nowhere and its
-                    // writes are answered as cancelled.
-                    Err(FutureError::Cancelled) => {}
-                    Err(error) => {
-                        responses.take(handle);
-                        tracing::warn!(instance = %self.ctx.instance, ?error, "response start refused");
-                        self.ctx
-                            .latch_trap(isoplane_contracts::guest::status::TrapCode::Protocol);
-                        return 0;
-                    }
-                }
-            }
+        match dispatch
+            .streams
+            .start(&self.ctx.responses, payload, self.context_for(&dispatch))
+        {
+            Ok(handle) => i64::from(handle),
+            Err(error) => self.response_refused(owner, error),
         }
-        i64::from(handle)
     }
 
-    fn response_refused(&self, owner: u64, error: crate::response::ResponseError) -> i64 {
-        use crate::response::ResponseError;
+    fn response_refused(
+        &self,
+        owner: u64,
+        error: isoplane_sandbox::wasm_sandbox::streams::handles::ResponseError,
+    ) -> i64 {
+        use isoplane_sandbox::wasm_sandbox::streams::handles::ResponseError;
         let code = match error {
             ResponseError::Malformed(_)
             | ResponseError::NoSuchHandle
@@ -212,6 +60,48 @@ impl CellBindings {
 
 #[cfg(test)]
 mod tests {
+    use isoplane_contracts::guest::result::ResultRecord;
+    use std::sync::Arc;
+    #[tokio::test]
+    async fn abandoned_reads_preserve_the_source_and_undelivered_bytes() {
+        use crate::futures::FutureTable;
+        use isoplane_sandbox::wasm_sandbox::streams::UploadReader;
+        use std::collections::VecDeque;
+        struct Chunks(VecDeque<Vec<u8>>);
+        #[async_trait::async_trait]
+        impl isoplane_contracts::streams::BodyReader for Chunks {
+            async fn read(
+                &mut self,
+            ) -> Result<Option<Vec<u8>>, isoplane_contracts::streams::StreamError> {
+                Ok(self.0.pop_front())
+            }
+        }
+
+        use isoplane_contracts::guest::result::ResultRecord;
+        let scope = UploadReader::new(
+            Some(Box::new(Chunks(VecDeque::from([b"ABCD".to_vec()])))),
+            true,
+        );
+        drop(scope.begin_read().expect("first reader"));
+        assert!(scope.can_have_body().unwrap());
+        for byte_limit in [1, 8] {
+            let table = FutureTable::new(byte_limit);
+            let owner = crate::InstanceId(1);
+            let future = table
+                .alloc(owner, 1, "req_body_read", 1)
+                .expect("allocation");
+            let mut read = scope.begin_read().expect("retry reader");
+            read.prepare(2).await.expect("input");
+            let bytes = read.consume(2).expect("read");
+            assert_eq!(bytes, b"AB");
+            table.complete_with_delivery(future, ResultRecord::Ok(bytes), Some(Box::new(read)));
+            assert!(table.cancel_owned(owner, future.into()));
+        }
+        let mut retry = scope.begin_read().expect("retry");
+        retry.prepare(4).await.expect("input");
+        assert_eq!(retry.consume(4).unwrap(), b"ABCD");
+    }
+
     use super::super::tests::{call, ctx};
     use super::*;
     use isoplane_contracts::guest::invocation::ResponseHead;
@@ -229,8 +119,8 @@ mod tests {
                 },
             );
         context.begin_dispatch(1, 1);
-        let transport = crate::response_transport::ResponseTransport::new(1024);
-        *context.current().transport.lock() = Some(transport.clone());
+        let transport = isoplane_sandbox::wasm_sandbox::streams::ReplyStream::new(1024);
+        context.current().streams.attach_reply(transport.clone());
         let mut bindings = CellBindings::new(context.clone());
         let head = ResponseHead {
             status: 200,
@@ -261,8 +151,8 @@ mod tests {
         use futures::FutureExt;
         let context = ctx();
         context.begin_dispatch(1, 1);
-        let transport = crate::response_transport::ResponseTransport::new(1024);
-        *context.current().transport.lock() = Some(transport.clone());
+        let transport = isoplane_sandbox::wasm_sandbox::streams::ReplyStream::new(1024);
+        context.current().streams.attach_reply(transport.clone());
         assert!(
             transport.exchange().now_or_never().is_none(),
             "no response headers exist for the requester to receive"
@@ -304,8 +194,8 @@ mod tests {
     fn a_second_streaming_response_for_one_dispatch_is_a_protocol_trap() {
         let context = ctx();
         context.begin_dispatch(1, 1);
-        let transport = crate::response_transport::ResponseTransport::new(1024);
-        *context.current().transport.lock() = Some(transport.clone());
+        let transport = isoplane_sandbox::wasm_sandbox::streams::ReplyStream::new(1024);
+        context.current().streams.attach_reply(transport.clone());
         let mut bindings = CellBindings::new(context.clone());
         let head = postcard::to_allocvec(&ResponseHead {
             status: 200,
@@ -331,16 +221,20 @@ mod tests {
         let (context, _) = super::super::tests::reactor_bindings();
         let first = context.start_dispatch(1, 101);
         let second = context.start_dispatch(2, 202);
-        let first_stream = crate::response_transport::ResponseTransport::new(1024);
-        let second_stream = crate::response_transport::ResponseTransport::new(1024);
-        *first.transport.lock() = Some(first_stream.clone());
-        *second.transport.lock() = Some(second_stream.clone());
-        *first.request_body.lock() = Some(super::super::request_body::RequestBodyScope::new(
-            None, true,
-        ));
-        *second.request_body.lock() = Some(super::super::request_body::RequestBodyScope::new(
-            None, false,
-        ));
+        let first_stream = isoplane_sandbox::wasm_sandbox::streams::ReplyStream::new(1024);
+        let second_stream = isoplane_sandbox::wasm_sandbox::streams::ReplyStream::new(1024);
+        first.streams.attach_reply(first_stream.clone());
+        second.streams.attach_reply(second_stream.clone());
+        first
+            .streams
+            .attach_upload(isoplane_sandbox::wasm_sandbox::streams::UploadReader::new(
+                None, true,
+            ));
+        second
+            .streams
+            .attach_upload(isoplane_sandbox::wasm_sandbox::streams::UploadReader::new(
+                None, false,
+            ));
         let mut bindings = CellBindings::new(context.clone());
         let head = postcard::to_allocvec(&ResponseHead {
             status: 200,
@@ -393,11 +287,12 @@ mod tests {
         let mut bindings = CellBindings::new(context.clone());
         for (owner, bytes) in [(11, b"first".as_slice()), (22, b"second".as_slice())] {
             let dispatch = context.start_dispatch(0, owner);
-            *dispatch.request_body.lock() =
-                Some(super::super::request_body::RequestBodyScope::new(
+            dispatch.streams.attach_upload(
+                isoplane_sandbox::wasm_sandbox::streams::UploadReader::new(
                     Some(Box::new(Upload(Some(bytes.to_vec())))),
                     true,
-                ));
+                ),
+            );
         }
         for (owner, bytes) in [(11, b"first".as_slice()), (22, b"second".as_slice())] {
             let id = bindings.call_future(call("req_body_read", &[], [16, owner, 0]));

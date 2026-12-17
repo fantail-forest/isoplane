@@ -43,7 +43,7 @@ impl State {
     }
 }
 
-pub(crate) struct ResponseTransport {
+pub struct ReplyStream {
     state: Mutex<State>,
     queue_bytes: usize,
     next_write: AtomicU64,
@@ -52,8 +52,8 @@ pub(crate) struct ResponseTransport {
     cancellation: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
-impl ResponseTransport {
-    pub(crate) fn new(queue_bytes: usize) -> Arc<Self> {
+impl ReplyStream {
+    pub fn new(queue_bytes: usize) -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::new(State::default()),
             queue_bytes,
@@ -64,7 +64,7 @@ impl ResponseTransport {
         })
     }
 
-    pub(crate) fn on_end_requested(&self, callback: Box<dyn Fn() + Send + Sync>) {
+    pub fn on_end_requested(&self, callback: Box<dyn Fn() + Send + Sync>) {
         if self.cancellation.set(callback).is_err() {
             tracing::error!("response cancellation owner was assigned twice");
         }
@@ -81,20 +81,20 @@ impl ResponseTransport {
             && (state.cancelled || state.failure.is_some() || state.disposition.is_some())
     }
 
-    pub(crate) fn no_body_head(&self) -> Option<ReplyHead> {
+    pub fn no_body_head(&self) -> Option<ReplyHead> {
         let state = self.state.lock();
         state.disposition.and_then(|_| state.head.clone())
     }
 
-    pub(crate) fn has_owner(&self) -> bool {
+    pub fn has_owner(&self) -> bool {
         self.cancellation.get().is_some()
     }
 
-    pub(crate) fn settlement(self: Arc<Self>) -> ResponseSettlement {
-        ResponseSettlement(self)
+    pub fn settlement(self: Arc<Self>) -> ReplySettlement {
+        ReplySettlement(self)
     }
 
-    pub(crate) fn acknowledge_settlement(&self) {
+    pub fn acknowledge_settlement(&self) {
         self.state.lock().settled = true;
         self.readable.notify_waiters();
     }
@@ -139,11 +139,11 @@ impl ResponseTransport {
         }
     }
 
-    pub(crate) fn is_cancelled(&self) -> bool {
+    pub fn is_cancelled(&self) -> bool {
         self.state.lock().cancelled
     }
 
-    pub(crate) fn start(&self, head: &ResponseHead) -> Result<(), FutureError> {
+    pub fn start(&self, head: &ResponseHead) -> Result<(), FutureError> {
         self.publish(
             ReplyHead {
                 status: head.status,
@@ -154,7 +154,7 @@ impl ResponseTransport {
         )
     }
 
-    pub(crate) fn start_buffered(
+    pub fn start_buffered(
         &self,
         status: u16,
         headers: Vec<(String, String)>,
@@ -191,7 +191,7 @@ impl ResponseTransport {
         Ok(())
     }
 
-    pub(crate) fn own_initial_write(&self, task: tokio::task::AbortHandle) {
+    pub fn own_initial_write(&self, task: tokio::task::AbortHandle) {
         let mut state = self.state.lock();
         if state.cancelled || state.failure.is_some() || state.disposition.is_some() {
             task.abort();
@@ -200,7 +200,7 @@ impl ResponseTransport {
         }
     }
 
-    pub(crate) fn finish(&self) {
+    pub fn finish(&self) {
         let mut state = self.state.lock();
         state.closing = true;
         state.finished = state.disposition.is_some() || state.pending_bytes == 0;
@@ -232,12 +232,12 @@ impl ResponseTransport {
         }
     }
 
-    pub(crate) fn fail(&self, error: String) {
+    pub fn fail(&self, error: String) {
         let notify_owner = Self::fail_locked(&mut self.state.lock(), error);
         self.notify_change(notify_owner);
     }
 
-    pub(crate) fn cancel(&self) {
+    pub fn cancel(&self) {
         let mut state = self.state.lock();
         // Letting go of a response it already has ends nothing: work the
         // dispatch left running after its response carries on.
@@ -262,7 +262,7 @@ impl ResponseTransport {
         }
     }
 
-    pub(crate) async fn exchange(self: &Arc<Self>) -> Result<Reply, StreamError> {
+    pub async fn exchange(self: &Arc<Self>) -> Result<Reply, StreamError> {
         let reader = StreamingBody {
             transport: self.clone(),
         };
@@ -289,11 +289,11 @@ impl ResponseTransport {
         }
     }
 
-    pub(crate) fn prepare(self: &Arc<Self>, bytes: impl Into<bytes::Bytes>) -> PendingWrite {
+    pub fn prepare(self: &Arc<Self>, bytes: impl Into<bytes::Bytes>) -> PendingWrite {
         PendingWrite::new(self.clone(), bytes.into(), &mut self.state.lock())
     }
 
-    pub(crate) fn record_buffers(&self, dispatch_id: u64) {
+    pub fn record_buffers(&self, dispatch_id: u64) {
         let state = self.state.lock();
         tracing::debug!(
             dispatch_id,
@@ -305,10 +305,10 @@ impl ResponseTransport {
         );
     }
 
-    pub(crate) fn has_started(&self) -> bool {
+    pub fn has_started(&self) -> bool {
         self.state.lock().head.is_some()
     }
-    pub(crate) fn failure(&self) -> Option<String> {
+    pub fn failure(&self) -> Option<String> {
         self.state.lock().failure.clone()
     }
 
@@ -361,14 +361,14 @@ impl ResponseTransport {
     }
 }
 
-pub(crate) struct PendingWrite {
-    transport: Arc<ResponseTransport>,
+pub struct PendingWrite {
+    transport: Arc<ReplyStream>,
     bytes: bytes::Bytes,
     ticket: u64,
     completed: bool,
 }
 impl PendingWrite {
-    fn new(transport: Arc<ResponseTransport>, bytes: bytes::Bytes, state: &mut State) -> Self {
+    fn new(transport: Arc<ReplyStream>, bytes: bytes::Bytes, state: &mut State) -> Self {
         state.pending_bytes += bytes.len();
         state.pending_peak_bytes = state.pending_peak_bytes.max(state.pending_bytes);
         let ticket = transport.next_write.fetch_add(1, Ordering::Relaxed);
@@ -380,7 +380,7 @@ impl PendingWrite {
         }
     }
 
-    pub(crate) async fn send(self) -> Result<usize, FutureError> {
+    pub async fn send(self) -> Result<usize, FutureError> {
         let transport = self.transport.clone();
         transport.write(self).await
     }
@@ -388,7 +388,7 @@ impl PendingWrite {
     /// Sends the body a response began with. Nothing reads the result: a
     /// write that ends unacknowledged fails the response as it is dropped,
     /// unless the requester left, which is already how the response ended.
-    pub(crate) async fn send_initial(self) {
+    pub async fn send_initial(self) {
         let transport = self.transport.clone();
         drop(transport.write(self).await);
     }
@@ -402,7 +402,7 @@ impl Drop for PendingWrite {
                 state.finished = true;
             }
             if !self.completed && !state.cancelled && state.disposition.is_none() {
-                ResponseTransport::fail_locked(
+                ReplyStream::fail_locked(
                     &mut state,
                     "a response write was cancelled before acknowledgement".into(),
                 )
@@ -414,9 +414,9 @@ impl Drop for PendingWrite {
     }
 }
 
-pub(crate) struct ResponseSettlement(Arc<ResponseTransport>);
+pub struct ReplySettlement(Arc<ReplyStream>);
 
-impl Drop for ResponseSettlement {
+impl Drop for ReplySettlement {
     fn drop(&mut self) {
         if std::thread::panicking() {
             self.0.fail("host panic during response cleanup".into());
@@ -426,7 +426,7 @@ impl Drop for ResponseSettlement {
 }
 
 struct StreamingBody {
-    transport: Arc<ResponseTransport>,
+    transport: Arc<ReplyStream>,
 }
 #[async_trait]
 impl BodyReader for StreamingBody {
@@ -494,8 +494,8 @@ impl Drop for StreamingBody {
 mod tests {
     use super::*;
 
-    fn stream(queue_bytes: usize) -> Arc<ResponseTransport> {
-        let stream = ResponseTransport::new(queue_bytes);
+    fn stream(queue_bytes: usize) -> Arc<ReplyStream> {
+        let stream = ReplyStream::new(queue_bytes);
         stream
             .start(&ResponseHead {
                 status: 200,
@@ -509,10 +509,10 @@ mod tests {
 
     #[tokio::test]
     async fn buffered_delivery_holds_capacity_until_the_last_read_or_disconnect() {
-        use crate::response::ResponseTable;
-        let mut table = ResponseTable::new(1, 4);
+        use crate::wasm_sandbox::streams::handles::ReplyHandles;
+        let mut table = ReplyHandles::new(1, 4);
         for drain in [false, true] {
-            let transport = ResponseTransport::new(2);
+            let transport = ReplyStream::new(2);
             let body = table.copy_stream_payload(b"abcd").unwrap();
             transport.start_buffered(200, vec![], body).unwrap();
             let mut exchange = transport.exchange().await.unwrap();
@@ -535,13 +535,13 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_streams_charge_initial_and_pending_payloads_to_the_same_instance() {
-        use crate::response::ResponseTable;
+        use crate::wasm_sandbox::streams::handles::ReplyHandles;
 
         let first = stream(8);
         let second = stream(8);
-        let mut table = ResponseTable::new(
+        let mut table = ReplyHandles::new(
             1,
-            (std::mem::size_of::<crate::response::Response>() + 4) as u64,
+            (std::mem::size_of::<crate::wasm_sandbox::streams::handles::Response>() + 4) as u64,
         );
         let handle = table
             .create(
@@ -818,7 +818,7 @@ mod tests {
 
     #[tokio::test]
     async fn letting_go_of_every_byte_of_a_sized_body_cancels_nothing() {
-        let stream = ResponseTransport::new(16);
+        let stream = ReplyStream::new(16);
         stream
             .start(&ResponseHead {
                 status: 200,

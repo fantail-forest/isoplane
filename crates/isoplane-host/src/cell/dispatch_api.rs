@@ -154,7 +154,7 @@ impl Cell {
         target: Target,
         rec: DispatchRecord,
         timeout: Duration,
-        stream: Option<Arc<crate::response_transport::ResponseTransport>>,
+        stream: Option<Arc<isoplane_sandbox::wasm_sandbox::streams::ReplyStream>>,
     ) -> crate::Result<DispatchResult> {
         self.dispatch_with_http(
             module,

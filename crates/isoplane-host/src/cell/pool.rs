@@ -148,9 +148,7 @@ impl Cell {
                 let state = slot
                     .as_ref()
                     .and_then(|slot| slot.ctx.dispatch(dispatch.dispatch_id));
-                let stream = state
-                    .as_ref()
-                    .and_then(|state| state.transport.lock().take());
+                let stream = state.as_ref().and_then(|state| state.streams.take_reply());
                 let _response = stream.as_ref().map(|stream| stream.clone().settlement());
                 let _completion = owner.settlement();
                 if let Some(stream) = stream {
@@ -361,7 +359,7 @@ pub(super) mod cell_tests {
 
     #[test]
     fn a_refused_slot_entry_closes_its_attached_upload_scope() {
-        use crate::bindings::request_body::RequestBodyScope;
+        use isoplane_sandbox::wasm_sandbox::streams::UploadReader;
         let events = Events::new("busy-upload");
         let cell = cell(CellConfig {
             exec_threads: 0,
@@ -394,7 +392,7 @@ pub(super) mod cell_tests {
         let first = run(1, None);
         let slot = cell.slot(first.instance).expect("reusable resident");
         let entered = slot.store.reserve().expect("hold the reusable slot busy");
-        let upload = RequestBodyScope::new(None, true);
+        let upload = UploadReader::new(None, true);
         let refused = run(2, Some(upload.clone()));
         assert_eq!(
             refused.status, 503,
@@ -553,7 +551,7 @@ pub(super) mod cell_tests {
         behaviour.slice_occupancy = Some(Duration::from_nanos(11));
         behaviour.response_streaming = true;
         let module = app(&cell, events.app(), behaviour);
-        let stream = crate::response_transport::ResponseTransport::new(1);
+        let stream = isoplane_sandbox::wasm_sandbox::streams::ReplyStream::new(1);
         let dispatch = {
             let cell = cell.clone();
             let module = module.clone();
@@ -677,7 +675,7 @@ pub(super) mod cell_tests {
             )
             .expect("admit the waiting dispatch");
         let instance = parked_after(1).await;
-        let stream = crate::response_transport::ResponseTransport::new(1);
+        let stream = isoplane_sandbox::wasm_sandbox::streams::ReplyStream::new(1);
         let gone = {
             let cell = cell.clone();
             let module = module.clone();

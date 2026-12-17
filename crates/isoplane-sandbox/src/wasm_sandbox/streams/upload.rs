@@ -50,13 +50,13 @@ impl Drop for Open {
     }
 }
 
-pub(crate) struct RequestBodyScope {
+pub struct UploadReader {
     can_have_body: bool,
     state: Mutex<Option<Open>>,
 }
 
-impl RequestBodyScope {
-    pub(crate) fn new(body: Option<Box<dyn BodyReader>>, can_have_body: bool) -> Arc<Self> {
+impl UploadReader {
+    pub fn new(body: Option<Box<dyn BodyReader>>, can_have_body: bool) -> Arc<Self> {
         Arc::new(Self {
             can_have_body,
             state: Mutex::new(Some(Open {
@@ -71,7 +71,7 @@ impl RequestBodyScope {
         })
     }
 
-    pub(crate) fn close(&self) {
+    pub fn close(&self) {
         self.state.lock().take();
     }
 
@@ -83,12 +83,12 @@ impl RequestBodyScope {
             .is_some_and(|state| state.reader.is_some() || state.reading)
     }
 
-    pub(crate) fn can_have_body(&self) -> Result<bool, FutureError> {
+    pub fn can_have_body(&self) -> Result<bool, FutureError> {
         self.state.lock().as_ref().ok_or(FutureError::Cancelled)?;
         Ok(self.can_have_body)
     }
 
-    pub(crate) fn begin_read(self: &Arc<Self>) -> Result<RequestRead, FutureError> {
+    pub fn begin_read(self: &Arc<Self>) -> Result<RequestRead, FutureError> {
         let mut guard = self.state.lock();
         let state = guard.as_mut().ok_or(FutureError::Cancelled)?;
         if state.reading {
@@ -117,14 +117,14 @@ impl RequestBodyScope {
     }
 }
 
-pub(crate) struct RequestRead {
-    scope: Arc<RequestBodyScope>,
+pub struct RequestRead {
+    scope: Arc<UploadReader>,
     reader: Option<Reader>,
     delivered: bool,
     consumed: usize,
 }
 impl RequestRead {
-    pub(crate) async fn prepare(&mut self, max_bytes: usize) -> Result<usize, FutureError> {
+    pub async fn prepare(&mut self, max_bytes: usize) -> Result<usize, FutureError> {
         let result = match &mut self.reader {
             Some(reader) => reader.fill().await,
             None => Ok(false),
@@ -145,7 +145,7 @@ impl RequestRead {
         }))
     }
 
-    pub(crate) fn consume(&mut self, max_bytes: usize) -> Result<Vec<u8>, FutureError> {
+    pub fn consume(&mut self, max_bytes: usize) -> Result<Vec<u8>, FutureError> {
         let bytes = self
             .reader
             .as_mut()
@@ -164,14 +164,14 @@ impl RequestRead {
     }
 
     #[cfg(test)]
-    pub(crate) async fn read(mut self, max_bytes: NonZeroU32) -> Result<Vec<u8>, FutureError> {
+    pub async fn read(mut self, max_bytes: NonZeroU32) -> Result<Vec<u8>, FutureError> {
         let bytes = self.read_pending(max_bytes.get() as usize).await?;
         self.delivered = true;
         Ok(bytes)
     }
 }
 
-impl crate::futures::ResultDelivery for RequestRead {
+impl crate::wasm_sandbox::api::ResultDelivery for RequestRead {
     fn delivered(&mut self) {
         self.delivered = true;
     }
@@ -210,7 +210,7 @@ mod tests {
 
     #[tokio::test]
     async fn partial_request_reads_preserve_frame_remainders_and_repeated_eof() {
-        let scope = RequestBodyScope::new(
+        let scope = UploadReader::new(
             Some(Box::new(Chunks(VecDeque::from([vec![], b"ABCD".to_vec()])))),
             true,
         );
@@ -230,39 +230,6 @@ mod tests {
         assert!(
             scope.can_have_body().expect("live HTTP request"),
             "body-presence metadata must remain stable after consumption"
-        );
-    }
-
-    #[tokio::test]
-    async fn abandoned_reads_preserve_the_source_and_undelivered_bytes() {
-        use crate::futures::FutureTable;
-        use isoplane_contracts::guest::result::ResultRecord;
-        let scope = RequestBodyScope::new(
-            Some(Box::new(Chunks(VecDeque::from([b"ABCD".to_vec()])))),
-            true,
-        );
-        drop(scope.begin_read().expect("first reader"));
-        assert!(scope.is_active(), "abandoning a read preserves its upload");
-        for byte_limit in [1, 8] {
-            let table = FutureTable::new(byte_limit);
-            let owner = crate::InstanceId(1);
-            let future = table
-                .alloc(owner, 1, "req_body_read", 1)
-                .expect("allocation");
-            let mut read = scope.begin_read().expect("retry reader");
-            let bytes = read.read_pending(2).await.expect("read");
-            assert_eq!(bytes, b"AB");
-            table.complete_with_delivery(future, ResultRecord::Ok(bytes), Some(Box::new(read)));
-            assert!(table.cancel_owned(owner, future.into()));
-        }
-        assert_eq!(
-            scope
-                .begin_read()
-                .expect("retry")
-                .read(NonZeroU32::new(4).expect("positive"))
-                .await
-                .expect("read"),
-            b"ABCD"
         );
     }
 
@@ -289,7 +256,7 @@ mod tests {
     async fn a_late_upload_read_cannot_restore_transport_into_a_closed_dispatch() {
         let gate = Arc::new(tokio::sync::Notify::new());
         let dropped = Arc::new(AtomicBool::new(false));
-        let scope = RequestBodyScope::new(
+        let scope = UploadReader::new(
             Some(Box::new(Gated {
                 gate: gate.clone(),
                 dropped: dropped.clone(),
@@ -332,7 +299,7 @@ mod tests {
     #[tokio::test]
     async fn closing_a_request_scope_aborts_its_pending_upload_task() {
         let dropped = Arc::new(AtomicBool::new(false));
-        let scope = RequestBodyScope::new(
+        let scope = UploadReader::new(
             Some(Box::new(Gated {
                 gate: Arc::new(tokio::sync::Notify::new()),
                 dropped: dropped.clone(),
@@ -372,7 +339,7 @@ mod tests {
     #[tokio::test]
     async fn a_transport_read_error_closes_upload_ownership_and_is_not_eof() {
         let dropped = Arc::new(AtomicBool::new(false));
-        let source = RequestBodyScope::new(Some(Box::new(BrokenUpload(dropped.clone()))), true);
+        let source = UploadReader::new(Some(Box::new(BrokenUpload(dropped.clone()))), true);
         let result = source
             .begin_read()
             .expect("open source")

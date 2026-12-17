@@ -725,7 +725,7 @@ async fn ended_real_guest_response(transport_failure: bool) {
     let events = Events::new("real-response");
     let (cell, module) =
         real_completion_cell(&events, wasm, CellConfig::default().slice_wall_ms_cap);
-    let stream = crate::response_transport::ResponseTransport::new(1);
+    let stream = isoplane_sandbox::wasm_sandbox::streams::ReplyStream::new(1);
     let task = {
         let cell = cell.clone();
         let module = module.clone();

@@ -57,11 +57,14 @@ impl<'a> InvocationAdmission<'a> {
         let id = work.id;
         completion.observe(id, cancel.clone(), deadline, terminal, target.retain());
         let dispatch_id = record.dispatch_id;
-        let transport =
-            crate::response_transport::ResponseTransport::new(engine.cfg.response_queue_bytes);
+        let transport = isoplane_sandbox::wasm_sandbox::streams::ReplyStream::new(
+            engine.cfg.response_queue_bytes,
+        );
         let possible = upload.possible;
-        let upload =
-            crate::bindings::request_body::RequestBodyScope::new(upload.into_reader(), possible);
+        let upload = isoplane_sandbox::wasm_sandbox::streams::UploadReader::new(
+            upload.into_reader(),
+            possible,
+        );
         let (answer, receiver) = oneshot::channel();
         let job = dispatch_job(
             &revision,
@@ -85,7 +88,7 @@ impl<'a> InvocationAdmission<'a> {
                     result=&mut receiver=>result,
                     ()=cancel.cancelled()=>{output.cancel();receiver.await},
                 };
-                output.deliver(dispatch_id, response);
+                crate::dispatcher::deliver(&output, dispatch_id, response);
             }
             .instrument(tracing::Span::current())
             .with_current_subscriber(),

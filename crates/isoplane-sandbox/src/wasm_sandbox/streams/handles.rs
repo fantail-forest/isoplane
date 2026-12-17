@@ -45,7 +45,7 @@ struct PendingPayload {
     _charge: ByteCharge,
 }
 
-pub(crate) struct ByteCharge {
+pub struct ByteCharge {
     charged_bytes: usize,
     pending_bytes: Arc<AtomicUsize>,
 }
@@ -57,9 +57,9 @@ impl Drop for ByteCharge {
 }
 
 #[cfg(feature = "rust-guests")]
-pub(crate) struct PendingFetch {
-    pub(crate) request: isoplane_sandbox::wasm_sandbox::outbound_http::OutboundRequest,
-    pub(crate) metadata: ByteCharge,
+pub struct PendingFetch {
+    pub request: crate::wasm_sandbox::outbound_http::OutboundRequest,
+    pub metadata: ByteCharge,
 }
 
 impl AsRef<[u8]> for PendingPayload {
@@ -70,7 +70,7 @@ impl AsRef<[u8]> for PendingPayload {
 
 /// Bounds host response buffers independently of the guest's linear memory.
 /// The byte ceiling is the application's effective instance-memory limit.
-pub struct ResponseTable {
+pub struct ReplyHandles {
     next: u32,
     open: HashMap<u32, Response>,
     max_count: usize,
@@ -79,7 +79,7 @@ pub struct ResponseTable {
     pending_bytes: Arc<AtomicUsize>,
 }
 
-impl ResponseTable {
+impl ReplyHandles {
     /// Creates an empty table with an aggregate count and retained-byte ceiling.
     pub fn new(max_count: usize, max_bytes: u64) -> Self {
         Self {
@@ -94,7 +94,7 @@ impl ResponseTable {
 
     /// Checks the encoded head without allocating guest-controlled collections,
     /// then decodes only a head whose metadata and body fit the remaining budget.
-    pub(crate) fn decode_head(&self, payload: &[u8]) -> Result<ResponseHead, ResponseError> {
+    pub fn decode_head(&self, payload: &[u8]) -> Result<ResponseHead, ResponseError> {
         self.check_count()?;
         let remaining_bytes = self.available_bytes();
         let mut exceeded = false;
@@ -244,14 +244,14 @@ impl ResponseTable {
     }
 
     /// Transfers a retained body to its requester with its byte charge.
-    pub(crate) fn take_body(&mut self, handle: u32) -> Option<Bytes> {
+    pub fn take_body(&mut self, handle: u32) -> Option<Bytes> {
         let response = self.open.get_mut(&handle)?;
         let body = std::mem::take(&mut response.head.body);
         self.retained_bytes -= body.capacity();
         Some(self.charge_payload(body))
     }
 
-    pub(crate) fn copy_stream_payload(&mut self, payload: &[u8]) -> Option<Bytes> {
+    pub fn copy_stream_payload(&mut self, payload: &[u8]) -> Option<Bytes> {
         (payload.len() <= self.available_bytes()).then(|| self.charge_payload(payload.to_vec()))
     }
 
@@ -271,7 +271,7 @@ impl ResponseTable {
     }
 
     #[cfg(feature = "rust-guests")]
-    pub(crate) fn retain_fetch(
+    pub fn retain_fetch(
         &mut self,
         req: isoplane_contracts::guest::calls::FetchRequest,
     ) -> Option<PendingFetch> {
@@ -285,7 +285,7 @@ impl ResponseTable {
                 .sum::<usize>();
         (req.body.capacity() + metadata_bytes <= self.available_bytes()).then(|| PendingFetch {
             metadata: self.charge_bytes(metadata_bytes),
-            request: isoplane_sandbox::wasm_sandbox::outbound_http::OutboundRequest {
+            request: crate::wasm_sandbox::outbound_http::OutboundRequest {
                 method: req.method,
                 url: req.url,
                 headers: req.headers,
@@ -295,7 +295,7 @@ impl ResponseTable {
     }
 
     /// A finished streaming response of `dispatch`.
-    pub(crate) fn finished_stream(&self, dispatch: u64) -> Option<u32> {
+    pub fn finished_stream(&self, dispatch: u64) -> Option<u32> {
         self.open.iter().find_map(|(handle, response)| {
             (response.dispatch == dispatch && response.head.streaming && response.finished)
                 .then_some(*handle)
@@ -303,7 +303,7 @@ impl ResponseTable {
     }
 
     /// Drops only the responses a dispatch left behind and releases their budget.
-    pub(crate) fn end_dispatch(&mut self, dispatch: u64) {
+    pub fn end_dispatch(&mut self, dispatch: u64) {
         self.open.retain(|_, response| {
             if response.dispatch == dispatch {
                 self.retained_bytes -= response.retained_bytes();
@@ -315,7 +315,7 @@ impl ResponseTable {
     }
 
     /// Releases all response buffers when an instance is discarded.
-    pub(crate) fn clear(&mut self) {
+    pub fn clear(&mut self) {
         self.open.clear();
         self.retained_bytes = 0;
     }
@@ -483,11 +483,10 @@ impl<'de> Visitor<'de> for HeaderAllocationSeed<'_> {
 mod tests {
     use super::*;
 
-    impl Default for ResponseTable {
+    impl Default for ReplyHandles {
         fn default() -> Self {
             Self::new(
-                isoplane_sandbox::wasm_sandbox::resources::GuestResourceLimits::default()
-                    .response_handles,
+                crate::wasm_sandbox::resources::GuestResourceLimits::default().response_handles,
                 isoplane_contracts::config::Limits::default().instance_memory_max,
             )
         }
@@ -505,7 +504,7 @@ mod tests {
     #[cfg(feature = "rust-guests")]
     #[test]
     fn pending_fetches_hold_byte_capacity_until_the_transport_drops_the_body() {
-        let mut table = ResponseTable::new(4, 4);
+        let mut table = ReplyHandles::new(4, 4);
         let request = || isoplane_contracts::guest::calls::FetchRequest {
             method: String::new(),
             url: String::new(),
@@ -563,7 +562,7 @@ mod tests {
                 .is_empty(),
             "preflight consumes every wire field"
         );
-        let table = ResponseTable::new(
+        let table = ReplyHandles::new(
             1,
             (size_of::<Response>() + allocation.headers_bytes + head.body.len()) as u64,
         );
@@ -582,7 +581,7 @@ mod tests {
     #[test]
     fn response_budgets_include_headers_and_release_only_the_ended_dispatch() {
         let bytes = (size_of::<Response>() + 4) as u64;
-        let mut table = ResponseTable::new(2, bytes * 2);
+        let mut table = ReplyHandles::new(2, bytes * 2);
         let first = table.create(1, head(false)).expect("first fits");
         let second = table
             .create(2, head(false))
@@ -614,7 +613,7 @@ mod tests {
             headers: vec![(String::new(), String::new())],
             ..head(false)
         };
-        let mut table = ResponseTable::new(2, bytes);
+        let mut table = ReplyHandles::new(2, bytes);
         assert_eq!(
             table.create(1, headers),
             Err(ResponseError::BufferLimit),
@@ -624,7 +623,7 @@ mod tests {
 
     #[test]
     fn response_header_limits_apply_even_with_a_large_instance_budget() {
-        let table = ResponseTable::new(1, u64::MAX);
+        let table = ReplyHandles::new(1, u64::MAX);
         let mut head = head(false);
         head.headers = vec![(String::new(), String::new()); MAX_GUEST_HEADERS];
         head.headers[0].1 = "a".repeat(MAX_GUEST_HEADER_BYTES);
@@ -639,7 +638,7 @@ mod tests {
 
     #[test]
     fn head_preflight_rejects_metadata_before_allocating_or_scanning_the_rest() {
-        let table = ResponseTable::new(
+        let table = ReplyHandles::new(
             1,
             (size_of::<Response>() + size_of::<(String, String)>()) as u64,
         );
@@ -658,13 +657,13 @@ mod tests {
         );
         assert_eq!(table.retained_bytes, 0);
         assert!(table.open.is_empty());
-        let zero = ResponseTable::new(0, u64::MAX);
+        let zero = ReplyHandles::new(0, u64::MAX);
         assert_eq!(
             zero.decode_head(&[]),
             Err(ResponseError::HandleLimit),
             "count rejection precedes decode"
         );
-        let zero = ResponseTable::new(1, 0);
+        let zero = ReplyHandles::new(1, 0);
         assert_eq!(
             zero.decode_head(&postcard::to_allocvec(&super::tests::head(false)).expect("encode")),
             Err(ResponseError::BufferLimit)
@@ -673,7 +672,7 @@ mod tests {
 
     #[test]
     fn handles_are_never_zero() {
-        let mut t = ResponseTable::default();
+        let mut t = ReplyHandles::default();
         assert_ne!(
             t.create(1, head(false)).expect("create"),
             0,
@@ -683,7 +682,7 @@ mod tests {
 
     #[test]
     fn streaming_appends_after_done() {
-        let mut t = ResponseTable::default();
+        let mut t = ReplyHandles::default();
         let h = t.create(1, head(true)).expect("create");
         assert!(
             t.is_streaming(h),
@@ -702,7 +701,7 @@ mod tests {
 
     #[test]
     fn writes_after_finish_are_refused() {
-        let mut t = ResponseTable::default();
+        let mut t = ReplyHandles::default();
         let h = t.create(1, head(true)).expect("create");
         t.finish(h).expect("finish");
         assert_eq!(

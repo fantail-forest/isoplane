@@ -27,8 +27,8 @@ pub(super) struct WakeItem {
 
 pub(crate) struct HttpDispatch {
     pub(crate) dispatch_permit: Box<dyn Send + Sync>,
-    pub(crate) response: Arc<crate::response_transport::ResponseTransport>,
-    pub(crate) upload: Option<Arc<crate::bindings::request_body::RequestBodyScope>>,
+    pub(crate) response: Arc<isoplane_sandbox::wasm_sandbox::streams::ReplyStream>,
+    pub(crate) upload: Option<Arc<isoplane_sandbox::wasm_sandbox::streams::UploadReader>>,
 }
 
 /// Where a dispatch goes.
@@ -58,8 +58,8 @@ pub(super) struct DispatchJob {
     pub(super) target: Delivery,
     pub(super) rec: DispatchRecord,
     pub(super) responder: super::dispatch_api::Responder,
-    pub(super) stream: Option<Arc<crate::response_transport::ResponseTransport>>,
-    pub(super) upload: Option<Arc<crate::bindings::request_body::RequestBodyScope>>,
+    pub(super) stream: Option<Arc<isoplane_sandbox::wasm_sandbox::streams::ReplyStream>>,
+    pub(super) upload: Option<Arc<isoplane_sandbox::wasm_sandbox::streams::UploadReader>>,
     pub(super) completion: Arc<super::DispatchCompletion>,
 }
 

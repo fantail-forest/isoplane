@@ -15,7 +15,8 @@ async fn an_unread_response_holds_its_connection_permit_until_eof() {
         let svc = services(server.address);
         let mut rig = Rig::new(svc.clone(), "tenant", InstanceId(1));
         // One GET (method and URL) fits, two exceed this instance's allowance.
-        *rig.ctx.responses.lock() = isoplane_host::response::ResponseTable::new(4, 32);
+        *rig.ctx.responses.lock() =
+            isoplane_sandbox::wasm_sandbox::streams::handles::ReplyHandles::new(4, 32);
         let fetch = rig.fetch();
         let exchange = server
             .requests

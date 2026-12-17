@@ -99,7 +99,7 @@ impl Cell {
             let stream = slot
                 .ctx
                 .dispatch(did)
-                .and_then(|dispatch| dispatch.transport.lock().take());
+                .and_then(|dispatch| dispatch.streams.take_reply());
             slot.ctx.end_dispatch(did);
             stream.map(|stream| {
                 stream.fail("host_panic".into());
@@ -148,7 +148,7 @@ impl Cell {
         let stream = slot
             .ctx
             .dispatch(dispatch)
-            .and_then(|state| state.transport.lock().take());
+            .and_then(|state| state.streams.take_reply());
         let _response = stream.as_ref().map(|stream| stream.clone().settlement());
         let _completion = owner.settlement();
         if let Some(stream) = stream {

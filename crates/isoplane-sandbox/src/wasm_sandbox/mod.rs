@@ -14,6 +14,7 @@ pub mod outbound_http;
 pub mod platform;
 pub mod resources;
 pub mod store;
+pub mod streams;
 
 pub use api::{GuestImport, PlatformServices};
 pub use entry::clock::try_occupancy_nanos;

@@ -344,3 +344,5 @@ mod tests {
 
 mod client;
 pub use client::OutboundHttp;
+
+mod requests;

@@ -1,11 +1,7 @@
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
-use parking_lot::Mutex;
-
 use super::cancellation::Cancellation;
-use super::request_body::RequestBodyScope;
-use crate::response_transport::ResponseTransport;
 
 pub(crate) struct DispatchState {
     id: u64,
@@ -17,11 +13,8 @@ pub(crate) struct DispatchState {
     /// The dispatch's implicit cancellation future; the host cancels by
     /// completing it, never by entering the instance.
     cancel_future: AtomicU64,
-    pub(crate) request_body: Mutex<Option<Arc<RequestBodyScope>>>,
+    pub(crate) streams: isoplane_sandbox::wasm_sandbox::streams::RequestStreams,
     pub(crate) reactor_attribution: crate::reactor_accounting::Attribution,
-    /// Where a streaming response for this dispatch goes, when its caller
-    /// streams.
-    pub(crate) transport: Mutex<Option<Arc<ResponseTransport>>>,
 }
 
 impl DispatchState {
@@ -33,9 +26,8 @@ impl DispatchState {
             trace_dropped: AtomicU64::new(0),
             cancellation: Cancellation::default(),
             cancel_future: AtomicU64::new(0),
-            request_body: Mutex::new(None),
+            streams: isoplane_sandbox::wasm_sandbox::streams::RequestStreams::new(id),
             reactor_attribution: crate::reactor_accounting::Attribution::default(),
-            transport: Mutex::new(None),
         })
     }
 
@@ -74,9 +66,7 @@ impl DispatchState {
 
     /// Releases the incoming request body.
     pub(super) fn close(&self) {
-        if let Some(body) = self.request_body.lock().take() {
-            body.close();
-        }
+        self.streams.close_upload();
     }
 }
 

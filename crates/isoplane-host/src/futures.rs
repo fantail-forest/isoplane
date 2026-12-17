@@ -56,11 +56,7 @@ enum State {
     Ready,
 }
 
-/// Commits a consumed resource only when its result reaches the guest.
-/// Dropping before delivery restores the resource's readable state.
-pub(crate) trait ResultDelivery: Send {
-    fn delivered(&mut self);
-}
+use isoplane_sandbox::wasm_sandbox::api::{OperationValue, ReadReservation, ResultDelivery};
 
 struct Launch {
     dispatch: u64,
@@ -212,6 +208,7 @@ impl OwnedFutures {
 }
 
 /// Space held for a read's undelivered result.
+#[derive(Debug)]
 pub(crate) struct ReadSpace {
     future: OperationId,
     owner: Arc<OwnedFutures>,
@@ -663,16 +660,25 @@ impl FutureTable {
             let Some((_, mut entry)) = self.entries.remove_sync(&id) else {
                 continue;
             };
+            // Transfer the result charge through guest delivery. A simultaneous
+            // read must not reuse it while the bytes still belong to this slice.
+            let result = entry.result.take();
             o.removed(&entry);
             arc.space_available.notify_waiters();
-            let Some(result) = entry.result.take() else {
+            let Some(result) = result else {
                 continue;
+            };
+            let charge = ReadSpace {
+                future: OperationId(id),
+                owner: arc.clone(),
+                bytes: result.heap_bytes(),
             };
             if let Some(delivery) = &mut entry.delivery {
                 delivery.get_mut().delivered();
             }
             let ready_at = entry.ready_at;
             return Some(Ready {
+                _charge: charge,
                 future: id,
                 dispatch,
                 result,
@@ -932,6 +938,7 @@ impl FutureTable {
 /// A completed future ready for delivery to its dispatch.
 #[derive(Debug)]
 pub struct Ready {
+    _charge: ReadSpace,
     pub future: u64,
     pub dispatch: u64,
     pub result: ResultRecord,
