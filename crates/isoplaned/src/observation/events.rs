@@ -4,7 +4,7 @@ use isoplane_contracts::outcome::{BudgetEnd, TerminalReason};
 use std::collections::{HashSet, VecDeque};
 
 #[derive(Debug, Default, Clone, Copy, serde::Serialize, serde::Deserialize)]
-pub struct MetricsSnapshot {
+pub struct EventTotals {
     pub http_received: u64,
     pub http_admitted: u64,
     pub http_refused: u64,
@@ -41,7 +41,7 @@ impl Outcomes {
         }
     }
 
-    pub(super) fn add(&mut self, event: ExecutionEvent, totals: &mut MetricsSnapshot) {
+    pub(super) fn add(&mut self, event: ExecutionEvent, totals: &mut EventTotals) {
         use isoplane_contracts::observation::{DeliveryOutcome, HttpPhase};
         let event = match event {
             ExecutionEvent::Work(work) => work,

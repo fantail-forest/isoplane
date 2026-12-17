@@ -1,4 +1,3 @@
-use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 
 use hyper::header::{HeaderValue, RETRY_AFTER};
@@ -43,12 +42,12 @@ impl ResponseDelivery {
             Ok(target) => target,
             Err(LookupError::Unknown | LookupError::Denied) => {
                 span.record("refusal", "no_route");
-                self.metrics.requests_404.fetch_add(1, Relaxed);
+                self.metrics.unrouted();
                 return host_response(StatusCode::NOT_FOUND, &[]);
             }
             Err(LookupError::Unavailable) => {
                 span.record("refusal", "lookup_unavailable");
-                self.metrics.requests_failed.fetch_add(1, Relaxed);
+                self.metrics.failed();
                 return host_response(StatusCode::SERVICE_UNAVAILABLE, &[]);
             }
         };
@@ -81,11 +80,11 @@ impl ResponseDelivery {
             .await;
         let response = match result {
             Ok(mut accepted) => {
-                self.metrics.accepted.fetch_add(1, Relaxed);
+                self.metrics.accepted();
                 match accepted.reply().await {
                     Ok(Some(reply)) => guest_stream_response(&exchange.method, reply).await,
                     Ok(None) | Err(_) => {
-                        self.metrics.requests_failed.fetch_add(1, Relaxed);
+                        self.metrics.failed();
                         host_response(StatusCode::BAD_GATEWAY, &[])
                     }
                 }

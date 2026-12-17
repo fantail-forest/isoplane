@@ -32,6 +32,7 @@ async fn an_overflow_and_a_closed_offer_count_once_even_if_final_flush_times_out
     let (input, _stalled) = mpsc::sync_channel(1);
     let (_worker, drained) = tokio::sync::watch::channel(false);
     let observer = LocalExecutionObserver {
+        sources: Default::default(),
         input: RwLock::new(Some(input)),
         dropped: AtomicU64::new(0),
         pending: Arc::new(AtomicU64::new(0)),
@@ -48,13 +49,13 @@ async fn an_overflow_and_a_closed_offer_count_once_even_if_final_flush_times_out
         observer.try_record(event.clone()),
         Err(ObservationError::Full)
     );
-    assert_eq!(observer.snapshot().dropped, 1);
+    assert_eq!(observer.snapshot().execution.dropped, 1);
     assert!(matches!(
         observer.flush(Instant::now()).await,
         Err(TelemetryError::Timeout { unsent: 1 })
     ));
     assert_eq!(observer.try_record(event), Err(ObservationError::Closed));
-    let snapshot = observer.snapshot();
+    let snapshot = observer.snapshot().execution;
     assert_eq!((snapshot.dropped, snapshot.succeeded), (2, 0));
 }
 
@@ -80,7 +81,7 @@ async fn flush_preserves_incomplete_work_and_deduplicates_within_a_generation() 
             .flush(Instant::now() + Duration::from_secs(5))
             .await
             .unwrap();
-        let summary = observer.snapshot();
+        let summary = observer.snapshot().execution;
         assert_eq!(
             (summary.succeeded, summary.failed, summary.incomplete),
             (1, 0, 3)

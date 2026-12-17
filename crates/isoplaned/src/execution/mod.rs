@@ -1,4 +1,3 @@
-mod admin;
 #[cfg(any(test, feature = "test-util"))]
 use isoplane_contracts::lifecycle::{ApplicationLifecycle, RevisionRegistration};
 use isoplane_local::artifacts::LocalArtifactStore;
@@ -12,8 +11,6 @@ use std::sync::Arc;
 use isoplane_contracts::identity::Revision;
 use isoplane_execution::execution_engine::ExecutionServices;
 use isoplane_execution::execution_engine::{ExecutionConfig, ExecutionEngine};
-
-pub use admin::CellMetrics;
 
 /// The node's cells on one engine, and the cell hosting each registered version.
 pub struct NodeCells {

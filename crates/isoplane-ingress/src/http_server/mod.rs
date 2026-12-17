@@ -11,7 +11,6 @@ pub use admission::AdmissionLimits;
 pub use transport::{retry_accept, serve_http, HttpTimeouts, ListenerLimits};
 
 use std::num::NonZeroU32;
-use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -60,7 +59,7 @@ struct ResponseMeasurement {
 
 impl Drop for ResponseMeasurement {
     fn drop(&mut self) {
-        self.metrics.request_latency.record(self.started.elapsed());
+        self.metrics.finished(self.started.elapsed());
     }
 }
 
@@ -143,27 +142,22 @@ impl HTTPServer {
             metrics: self.metrics.clone(),
             started: Instant::now(),
         };
-        self.metrics.requests_total.fetch_add(1, Relaxed);
-        self.metrics
-            .route_generation
-            .store(self.delivery.router.generation(), Relaxed);
+        self.metrics.received(self.delivery.router.generation());
 
-        let Some(id) = isoplane_contracts::identity::InvocationId::issue() else {
+        let resp = if let Some(id) = isoplane_contracts::identity::InvocationId::issue() {
+            trace.identify(id);
+            let exchange = self.listener.receive(id, req);
+            let span = trace.span();
+            self.delivery
+                .deliver(exchange, &mut trace)
+                .instrument(span)
+                .await
+        } else {
             trace.span().record("refusal", "attempts_exhausted");
-            return Ok(trace
-                .response(host_response(StatusCode::SERVICE_UNAVAILABLE, &[]))
-                .map(BodyExt::boxed_unsync));
+            self.metrics.failed();
+            host_response(StatusCode::SERVICE_UNAVAILABLE, &[])
         };
-        trace.identify(id);
-        let exchange = self.listener.receive(id, req);
-        let span = trace.span();
-        let resp = self
-            .delivery
-            .deliver(exchange, &mut trace)
-            .instrument(span)
-            .await;
-        self.metrics.committed[usize::from(resp.status().as_u16() / 100).min(5)]
-            .fetch_add(1, Relaxed);
+        self.metrics.committed(resp.status());
         Ok(trace
             .response(resp)
             .map(|body| reply::hold_until_body_end(body.boxed_unsync(), measurement)))

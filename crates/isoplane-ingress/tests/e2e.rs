@@ -191,20 +191,18 @@ async fn tier_metrics_count_each_dispatch() {
         200
     );
 
-    use std::sync::atomic::Ordering::Relaxed;
     assert_eq!(get(rig.addr, "unknown.example", "/", &[]).await.status, 404);
-    assert_eq!(rig.metrics.requests_total.load(Relaxed), 3);
-    assert_eq!(rig.metrics.accepted.load(Relaxed), 2);
-    assert_eq!(rig.metrics.committed[2].load(Relaxed), 2);
-    assert_eq!(rig.metrics.committed[4].load(Relaxed), 1);
+    let metrics = rig.metrics.snapshot();
+    assert_eq!(metrics.requests_total, 3);
+    assert_eq!(metrics.accepted, 2);
+    assert_eq!(metrics.committed[2], 2);
+    assert_eq!(metrics.committed[4], 1);
     assert_eq!(
-        rig.metrics.dispatches_tier_fast.load(Relaxed),
-        1,
+        metrics.dispatches_tier_fast, 1,
         "one dispatch was counted against the fast tier"
     );
     assert_eq!(
-        rig.metrics.dispatches_tier_optimized.load(Relaxed),
-        1,
+        metrics.dispatches_tier_optimized, 1,
         "one dispatch was counted against the optimized tier"
     );
 }

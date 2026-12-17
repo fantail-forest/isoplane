@@ -160,15 +160,11 @@ async fn serve_node(
     stop: impl std::future::Future<Output = std::io::Result<()>>,
 ) -> anyhow::Result<()> {
     let admin_stop = tokio_util::sync::CancellationToken::new();
-    let admin_connections = tokio_util::task::TaskTracker::new();
+    let diagnostics = node.diagnostics(admin_listener);
+    let admin_connections = diagnostics.connections();
     let mut listeners = tokio::task::JoinSet::new();
     listeners.spawn(node.clone().serve(proxy_listener));
-    listeners.spawn(isoplaned::http::serve_until(
-        node.clone(),
-        admin_listener,
-        admin_stop.clone(),
-        admin_connections.clone(),
-    ));
+    listeners.spawn(diagnostics.run(admin_stop.clone()));
 
     let result = tokio::select! {
         result = listeners.join_next() => match result {

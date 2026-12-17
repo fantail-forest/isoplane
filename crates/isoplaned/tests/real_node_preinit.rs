@@ -71,12 +71,10 @@ async fn serve(node: Arc<Node>, dir: tempfile::TempDir) -> Rig {
     let a = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (proxy, admin) = (p.local_addr().unwrap(), a.local_addr().unwrap());
     tokio::spawn(node.clone().serve(p));
-    tokio::spawn(isoplaned::http::serve_until(
-        node.clone(),
-        a,
-        tokio_util::sync::CancellationToken::new(),
-        tokio_util::task::TaskTracker::new(),
-    ));
+    tokio::spawn(
+        node.diagnostics(a)
+            .run(tokio_util::sync::CancellationToken::new()),
+    );
     Rig {
         proxy,
         _admin: admin,

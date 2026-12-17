@@ -1,4 +1,3 @@
-use crate::admin::NodeAdmin;
 use crate::configuration::{CommandInputs, ServerConfiguration, ValidatedConfiguration};
 use crate::ingress_capacity::{IngressCapacityPolicy, ListenerSettings};
 
@@ -15,10 +14,6 @@ pub struct Node {
     pub routes: Arc<RoutePublication>,
     /// Shared HTTP ingress and transport lifecycle.
     pub proxy: Arc<HTTPServer>,
-    /// Read-only measurements of the local execution pool.
-    pub admin: Arc<dyn NodeAdmin>,
-    /// Ingress counters and bounded histograms.
-    pub metrics: Arc<IngressMetrics>,
     pub(crate) background: tokio_util::sync::CancellationToken,
     pub(crate) pressure: Arc<crate::memory_pressure::MemoryPressureMonitor>,
     /// The sandbox execution pool.
@@ -87,7 +82,11 @@ impl Node {
             ingress.requests,
             cells.observer.clone(),
         );
-        let admin = Arc::new(crate::execution::CellMetrics::new(cells.clone()));
+        cells.observer.attach(
+            cells.execution.counters(),
+            metrics,
+            cells.capacity.start_gauge(),
+        )?;
         let pressure = crate::memory_pressure::MemoryPressureMonitor::new(
             &cells.execution,
             &cells.capacity,
@@ -98,8 +97,6 @@ impl Node {
             ingress,
             routes,
             proxy,
-            admin,
-            metrics,
             background: tokio_util::sync::CancellationToken::new(),
             pressure,
             execution: cells,
@@ -160,6 +157,17 @@ impl Node {
             }
         )?;
         Ok(())
+    }
+    pub fn diagnostics(
+        &self,
+        listener: tokio::net::TcpListener,
+    ) -> crate::diagnostics::DiagnosticsServer {
+        crate::diagnostics::DiagnosticsServer::new(
+            listener,
+            &self.cfg.admin,
+            &self.cfg.node,
+            self.execution.observer.clone(),
+        )
     }
     /// Stops admission and cancels active transports.
     pub fn shutdown(&self) {

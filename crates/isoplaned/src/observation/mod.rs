@@ -2,8 +2,10 @@
 //! Only fixed categories enter metrics. Request-specific data stays in
 //! the tracing pipeline, which has separate collection and console filters.
 mod events;
+mod snapshot;
+pub use snapshot::MetricsSnapshot;
 
-pub use events::MetricsSnapshot;
+pub use events::EventTotals;
 use events::Outcomes;
 use isoplane_contracts::observation::{ExecutionEvent, ExecutionObserver, ObservationError};
 use parking_lot::{Mutex, RwLock};
@@ -28,6 +30,8 @@ pub enum TelemetryError {
     Timeout { unsent: u64 },
     #[error("execution event processing stopped before flush with {unsent} unprocessed")]
     Flush { unsent: u64 },
+    #[error("server metrics have already been attached")]
+    AlreadyAttached,
     #[error("cannot start the observation worker: {0}")]
     Observer(std::io::Error),
     #[error("could not start trace exporter thread: {0}")]
@@ -296,11 +300,13 @@ impl Default for ExportLimits {
     }
 }
 
+/// Buffers execution events and collects read-only measurements for scrapes.
 pub struct LocalExecutionObserver {
+    sources: std::sync::OnceLock<snapshot::Sources>,
     input: RwLock<Option<mpsc::SyncSender<ExecutionEvent>>>,
     dropped: AtomicU64,
     pending: Arc<AtomicU64>,
-    totals: Arc<Mutex<MetricsSnapshot>>,
+    totals: Arc<Mutex<EventTotals>>,
     drained: tokio::sync::watch::Receiver<bool>,
 }
 
@@ -308,7 +314,7 @@ impl LocalExecutionObserver {
     pub fn new(limits: ExportLimits) -> Result<Self, TelemetryError> {
         let (sender, receiver) = mpsc::sync_channel(limits.events.get());
         let (complete, drained) = tokio::sync::watch::channel(false);
-        let totals = Arc::new(Mutex::new(MetricsSnapshot::default()));
+        let totals = Arc::new(Mutex::new(EventTotals::default()));
         let worker = totals.clone();
         let pending = Arc::new(AtomicU64::new(0));
         let unprocessed = pending.clone();
@@ -324,6 +330,7 @@ impl LocalExecutionObserver {
             })
             .map_err(TelemetryError::Observer)?;
         Ok(Self {
+            sources: Default::default(),
             input: RwLock::new(Some(sender)),
             totals,
             dropped: AtomicU64::new(0),
@@ -363,7 +370,7 @@ impl LocalExecutionObserver {
         Ok(())
     }
 
-    pub fn snapshot(&self) -> MetricsSnapshot {
+    fn events(&self) -> EventTotals {
         let mut result = *self.totals.lock();
         result.dropped = self.dropped.load(Ordering::Relaxed);
         result

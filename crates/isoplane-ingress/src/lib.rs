@@ -6,4 +6,4 @@ pub mod http_server;
 mod metrics;
 
 pub use http_server::{AdmissionLimits, HTTPServer};
-pub use metrics::{Histogram, IngressMetrics};
+pub use metrics::{IngressMetrics, IngressSnapshot, LatencySnapshot};

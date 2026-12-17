@@ -6,6 +6,7 @@ use isoplane_contracts::capacity::{
 use isoplane_contracts::identity::{InstanceId, InvocationId, Revision};
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::Notify;
 
@@ -41,7 +42,6 @@ struct Counts {
 #[derive(Default)]
 struct Ledger {
     closed: bool,
-    paused: bool,
     process: Counts,
     apps: HashMap<String, Counts>,
     residents: HashMap<InstanceId, Revision>,
@@ -50,7 +50,18 @@ struct Ledger {
     workers: usize,
 }
 
+/// A diagnostic reader cannot reserve, pause or close capacity.
+#[derive(Default, Clone)]
+pub(crate) struct StartGauge(Arc<AtomicBool>);
+
+impl StartGauge {
+    pub(crate) fn paused(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
 struct Authority {
+    starts: StartGauge,
     limits: CapacityLimits,
     ledger: Mutex<Ledger>,
     changed: Notify,
@@ -64,21 +75,25 @@ impl LocalExecutionCapacity {
     pub fn new(limits: CapacityLimits) -> Self {
         Self(Arc::new(Authority {
             limits,
+            starts: Default::default(),
             ledger: Mutex::default(),
             changed: Notify::new(),
         }))
     }
 
     pub fn paused(&self) -> bool {
-        self.0.ledger.lock().paused
+        self.0.starts.paused()
     }
 
+    pub(crate) fn start_gauge(&self) -> StartGauge {
+        self.0.starts.clone()
+    }
     pub fn pause_starts(&self, paused: bool) {
-        let mut state = self.0.ledger.lock();
-        if state.closed || state.paused == paused {
+        let state = self.0.ledger.lock();
+        if state.closed || self.paused() == paused {
             return;
         }
-        state.paused = paused;
+        self.0.starts.0.store(paused, Ordering::Release);
         drop(state);
         self.0.changed.notify_waiters();
     }
@@ -107,7 +122,7 @@ impl LocalExecutionCapacity {
                 {
                     return Err(CapacityError::Exhausted);
                 }
-                if state.paused
+                if self.paused()
                     || state.process.instances >= limits.instances
                     || application
                         .is_some_and(|counts| counts.instances >= limits.instances_per_application)
@@ -135,7 +150,7 @@ impl LocalExecutionCapacity {
                 {
                     return Err(CapacityError::Exhausted);
                 }
-                if state.paused
+                if self.paused()
                     || *bytes > total - state.process.memory
                     || application.is_some_and(|counts| *bytes > per_app - counts.memory)
                 {

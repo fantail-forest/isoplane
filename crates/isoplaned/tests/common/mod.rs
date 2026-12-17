@@ -135,12 +135,10 @@ pub async fn serve(node: Arc<Node>, dir: tempfile::TempDir) -> Rig {
     let (proxy, admin) = (p.local_addr().unwrap(), a.local_addr().unwrap());
     let listeners = vec![
         tokio::spawn(node.clone().serve(p)),
-        tokio::spawn(isoplaned::http::serve_until(
-            node.clone(),
-            a,
-            tokio_util::sync::CancellationToken::new(),
-            tokio_util::task::TaskTracker::new(),
-        )),
+        tokio::spawn(
+            node.diagnostics(a)
+                .run(tokio_util::sync::CancellationToken::new()),
+        ),
     ];
     Rig {
         proxy,

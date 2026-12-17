@@ -442,7 +442,8 @@ impl ExecutionEngine {
         self.metrics.snapshot()
     }
 
-    /// The live counters rather than a snapshot.
+    /// Lets test fixtures inspect the recording machinery.
+    #[cfg(any(test, feature = "test-util"))]
     pub fn metrics_raw(&self) -> &Arc<ExecutionMetrics> {
         &self.metrics
     }

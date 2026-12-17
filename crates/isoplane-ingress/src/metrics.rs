@@ -7,7 +7,7 @@ use parking_lot::Mutex;
 /// per power of two and inclusive bucket-upper quantiles. Recording stops if
 /// the lifetime count reaches `u64::MAX`.
 #[derive(Debug)]
-pub struct Histogram {
+struct Histogram {
     state: Mutex<HistogramState>,
 }
 
@@ -58,58 +58,70 @@ impl Histogram {
         self.record_us(duration.as_micros().min(u128::from(u64::MAX)) as u64);
     }
 
-    /// Returns the number of accepted lifetime observations.
-    pub fn count(&self) -> u64 {
-        self.state.lock().count
-    }
-
-    /// Returns the sum of accepted lifetime observations in microseconds.
-    pub fn sum_us(&self) -> u128 {
-        self.state.lock().sum_us
-    }
-
-    fn quantile_us(&self, quantile: f64) -> f64 {
-        match self.state.lock().distribution.quantile_bucket(quantile) {
-            Ok(Some(bucket)) => bucket.end() as f64,
-            Ok(None) => 0.0,
+    fn snapshot(&self) -> LatencySnapshot {
+        let state = self.state.lock();
+        let rank = |q| match state.distribution.quantile_bucket(q) {
+            Ok(Some(bucket)) => bucket.end(),
+            Ok(None) => 0,
             Err(error) => {
-                tracing::error!(%error, quantile, "proxy histogram rejected a quantile");
-                0.0
+                tracing::error!(%error, quantile=q, "HTTP histogram rejected a quantile");
+                0
             }
+        };
+        LatencySnapshot {
+            count: state.count,
+            sum_us: state.sum_us,
+            p50_us: rank(0.50),
+            p99_us: rank(0.99),
         }
     }
+}
 
-    /// Returns the median bucket's inclusive upper bound, or zero if empty.
-    pub fn p50_us(&self) -> f64 {
-        self.quantile_us(0.50)
-    }
+/// Lifetime totals and inclusive quantile bounds sampled together.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LatencySnapshot {
+    pub count: u64,
+    pub sum_us: u128,
+    pub p50_us: u64,
+    pub p99_us: u64,
+}
 
-    /// Returns the 99th-percentile bucket's inclusive upper bound, or zero if empty.
-    pub fn p99_us(&self) -> f64 {
-        self.quantile_us(0.99)
-    }
+/// Fixed-size values with no connection, request or application handles.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IngressSnapshot {
+    pub requests_total: u64,
+    pub accepted: u64,
+    pub committed: [u64; 6],
+    pub requests_404: u64,
+    pub requests_shed: u64,
+    pub requests_failed: u64,
+    pub dispatches_tier_fast: u64,
+    pub dispatches_tier_optimized: u64,
+    pub route_generation: u64,
+    pub request_latency: LatencySnapshot,
+    pub admission_wait: LatencySnapshot,
 }
 
 /// HTTP observations independent of final guest execution accounting.
 #[derive(Debug, Default)]
 pub struct IngressMetrics {
-    pub requests_total: AtomicU64,
+    requests_total: AtomicU64,
     /// Only successful dispatcher decisions.
-    pub accepted: AtomicU64,
+    accepted: AtomicU64,
     /// Responses committed to the transport, partitioned by HTTP status class.
-    pub committed: [AtomicU64; 6],
-    pub requests_404: AtomicU64,
-    pub requests_shed: AtomicU64,
-    pub requests_failed: AtomicU64,
-    pub dispatches_tier_fast: AtomicU64,
-    pub dispatches_tier_optimized: AtomicU64,
+    committed: [AtomicU64; 6],
+    requests_404: AtomicU64,
+    requests_shed: AtomicU64,
+    requests_failed: AtomicU64,
+    dispatches_tier_fast: AtomicU64,
+    dispatches_tier_optimized: AtomicU64,
 
-    pub route_generation: AtomicU64,
+    route_generation: AtomicU64,
 
     /// End to end, as the proxy sees it.
-    pub request_latency: Histogram,
+    request_latency: Histogram,
     /// Time in the admission queue before a permit was granted.
-    pub admission_wait: Histogram,
+    admission_wait: Histogram,
 }
 
 impl IngressMetrics {
@@ -117,13 +129,65 @@ impl IngressMetrics {
         Self::default()
     }
 
-    pub fn note_tier(&self, tier: CodeTier) {
-        match tier {
+    /// Each latency series is sampled once under its own recording lock.
+    pub fn snapshot(&self) -> IngressSnapshot {
+        IngressSnapshot {
+            requests_total: self.requests_total.load(Relaxed),
+            accepted: self.accepted.load(Relaxed),
+            committed: self
+                .committed
+                .each_ref()
+                .map(|counter| counter.load(Relaxed)),
+            requests_404: self.requests_404.load(Relaxed),
+            requests_shed: self.requests_shed.load(Relaxed),
+            requests_failed: self.requests_failed.load(Relaxed),
+            dispatches_tier_fast: self.dispatches_tier_fast.load(Relaxed),
+            dispatches_tier_optimized: self.dispatches_tier_optimized.load(Relaxed),
+            route_generation: self.route_generation.load(Relaxed),
+            request_latency: self.request_latency.snapshot(),
+            admission_wait: self.admission_wait.snapshot(),
+        }
+    }
+
+    pub(crate) fn received(&self, generation: u64) {
+        self.route_generation.fetch_max(generation, Relaxed);
+        count(&self.requests_total);
+    }
+
+    pub(crate) fn committed(&self, status: hyper::StatusCode) {
+        count(&self.committed[usize::from(status.as_u16() / 100).min(5)]);
+    }
+
+    pub(crate) fn unrouted(&self) {
+        count(&self.requests_404);
+    }
+    pub(crate) fn failed(&self) {
+        count(&self.requests_failed);
+    }
+    pub(crate) fn accepted(&self) {
+        count(&self.accepted);
+    }
+    pub(crate) fn shed(&self) {
+        count(&self.requests_shed);
+    }
+    pub(crate) fn queued(&self, wait: std::time::Duration) {
+        self.admission_wait.record(wait);
+    }
+    pub(crate) fn finished(&self, elapsed: std::time::Duration) {
+        self.request_latency.record(elapsed);
+    }
+    pub(crate) fn note_tier(&self, tier: CodeTier) {
+        count(match tier {
             CodeTier::Fast => &self.dispatches_tier_fast,
             CodeTier::Optimized => &self.dispatches_tier_optimized,
-        }
-        .fetch_add(1, Relaxed);
+        });
     }
+}
+
+fn count(counter: &AtomicU64) {
+    counter
+        .fetch_update(Relaxed, Relaxed, |n| n.checked_add(1))
+        .unwrap_or(u64::MAX);
 }
 
 #[cfg(test)]
@@ -131,16 +195,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn scrapes_freeze_their_values_and_lifetime_counters_saturate() {
+        let metrics = IngressMetrics::new();
+        metrics.requests_total.store(u64::MAX - 1, Relaxed);
+        metrics.received(7);
+        metrics.committed(hyper::StatusCode::OK);
+        metrics.finished(std::time::Duration::from_micros(1));
+        let frozen = metrics.snapshot();
+        assert_eq!(metrics.snapshot(), frozen);
+        metrics.received(6);
+        metrics.committed(hyper::StatusCode::OK);
+        metrics.finished(std::time::Duration::from_micros(3));
+        assert_eq!(frozen.committed[2], 1);
+        assert_eq!(
+            frozen.request_latency,
+            LatencySnapshot {
+                count: 1,
+                sum_us: 1,
+                p50_us: 1,
+                p99_us: 1
+            }
+        );
+        let current = metrics.snapshot();
+        assert_eq!(current.requests_total, u64::MAX);
+        assert_eq!(current.route_generation, 7);
+        assert_eq!(current.committed[2], 2);
+        assert_eq!(
+            (
+                current.request_latency.count,
+                current.request_latency.sum_us
+            ),
+            (2, 4)
+        );
+    }
+
+    #[test]
     fn a_single_value_is_never_above_its_quantile_bucket() {
         for value_us in [0, 1, 2, 3, 95, u64::MAX] {
             let metrics = IngressMetrics::new();
             metrics.request_latency.record_us(value_us);
             assert!(
-                metrics.request_latency.p99_us() >= value_us as f64,
+                metrics.request_latency.snapshot().p99_us as f64 >= value_us as f64,
                 "p99 {} is below its only observation {value_us}",
-                metrics.request_latency.p99_us()
+                metrics.request_latency.snapshot().p99_us as f64
             );
-            assert_eq!(metrics.request_latency.count(), 1);
+            assert_eq!(metrics.request_latency.snapshot().count, 1);
         }
     }
 
@@ -152,9 +251,9 @@ mod tests {
         for _ in 0..1000 {
             histogram.record_us(u64::MAX);
         }
-        assert_eq!(histogram.count(), 1000);
-        assert_eq!(histogram.sum_us(), 1000 * u128::from(u64::MAX));
-        assert_eq!(histogram.p99_us(), u64::MAX as f64);
+        assert_eq!(histogram.snapshot().count, 1000);
+        assert_eq!(histogram.snapshot().sum_us, 1000 * u128::from(u64::MAX));
+        assert_eq!(histogram.snapshot().p99_us as f64, u64::MAX as f64);
         assert_eq!(
             histogram.state.lock().distribution.config().total_buckets(),
             buckets
@@ -166,9 +265,9 @@ mod tests {
     fn durations_beyond_the_microsecond_range_saturate() {
         let histogram = Histogram::new();
         histogram.record(std::time::Duration::MAX);
-        assert_eq!(histogram.count(), 1);
-        assert_eq!(histogram.sum_us(), u128::from(u64::MAX));
-        assert_eq!(histogram.p99_us(), u64::MAX as f64);
+        assert_eq!(histogram.snapshot().count, 1);
+        assert_eq!(histogram.snapshot().sum_us, u128::from(u64::MAX));
+        assert_eq!(histogram.snapshot().p99_us as f64, u64::MAX as f64);
     }
 
     #[test]
@@ -188,9 +287,9 @@ mod tests {
             }
             ready.wait();
         });
-        assert_eq!(metrics.request_latency.count(), 4000);
-        assert_eq!(metrics.request_latency.sum_us(), 406_000);
-        assert!(metrics.request_latency.p99_us() >= 103.0);
+        assert_eq!(metrics.request_latency.snapshot().count, 4000);
+        assert_eq!(metrics.request_latency.snapshot().sum_us, 406_000);
+        assert!(metrics.request_latency.snapshot().p99_us as f64 >= 103.0);
     }
 
     #[test]
@@ -204,12 +303,12 @@ mod tests {
         }
         histogram.record_us(u64::MAX);
         histogram.record_us(0);
-        assert_eq!(histogram.count(), u64::MAX);
+        assert_eq!(histogram.snapshot().count, u64::MAX);
         assert_eq!(
-            histogram.sum_us(),
+            histogram.snapshot().sum_us,
             u128::from(u64::MAX) * u128::from(u64::MAX)
         );
-        assert_eq!(histogram.p99_us(), u64::MAX as f64);
+        assert_eq!(histogram.snapshot().p99_us as f64, u64::MAX as f64);
     }
 
     #[test]
@@ -218,12 +317,12 @@ mod tests {
         for i in 1..=1000u64 {
             h.record_us(i);
         }
-        let p50 = h.p50_us();
+        let p50 = h.snapshot().p50_us as f64;
         assert!(
             (400.0..=640.0).contains(&p50),
             "p50 of 1..=1000 must land in the bucket around 500, was {p50}"
         );
-        let p99 = h.p99_us();
+        let p99 = h.snapshot().p99_us as f64;
         assert!(
             (960.0..=1300.0).contains(&p99),
             "p99 of 1..=1000 must land in the bucket around 990, was {p99}"
@@ -236,13 +335,20 @@ mod tests {
         for i in [1u64, 5, 50, 500, 5_000, 50_000] {
             h.record_us(i);
         }
-        assert!(h.p50_us() <= h.p99_us(), "p50 cannot exceed p99");
-        assert_eq!(h.count(), 6, "every sample is counted");
+        assert!(
+            h.snapshot().p50_us <= h.snapshot().p99_us,
+            "p50 cannot exceed p99"
+        );
+        assert_eq!(h.snapshot().count, 6, "every sample is counted");
     }
 
     #[test]
     fn an_empty_histogram_reports_zero_not_nan() {
         let h = Histogram::new();
-        assert_eq!(h.p50_us(), 0.0, "no samples is a zero quantile");
+        assert_eq!(
+            h.snapshot().p50_us as f64,
+            0.0,
+            "no samples is a zero quantile"
+        );
     }
 }

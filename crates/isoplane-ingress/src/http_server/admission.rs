@@ -216,7 +216,7 @@ impl RequestAdmission {
         if let Some(wait) = wait {
             let started = Instant::now();
             wait.await.ok()?;
-            self.metrics.admission_wait.record(started.elapsed());
+            self.metrics.queued(started.elapsed());
         }
         Some(Admission {
             delivery: self.deliveries.clone().try_acquire_owned().ok()?,
@@ -227,7 +227,7 @@ impl RequestAdmission {
     pub(crate) async fn admit(self: &Arc<Self>, app: &str) -> Option<Admission> {
         let admission = self.reserve(app).await;
         if admission.is_none() {
-            self.metrics.requests_shed.fetch_add(1, Ordering::Relaxed);
+            self.metrics.shed();
         }
         admission
     }

@@ -1,7 +1,7 @@
-use isoplane_ingress::IngressMetrics;
+use isoplane_ingress::LatencySnapshot;
 use prometheus::{proto, TextEncoder};
 
-use crate::admin::{Latency, NodeSnapshot};
+use crate::observation::MetricsSnapshot;
 
 fn metric(labels: &[(&str, &str)]) -> proto::Metric {
     let mut metric = proto::Metric::default();
@@ -49,13 +49,18 @@ fn gauge(labels: &[(&str, &str)], value: f64) -> proto::Metric {
     metric
 }
 
-fn latency_family(node: &str, name: &str, help: &str, latency: Latency) -> proto::MetricFamily {
+fn latency_family(
+    node: &str,
+    name: &str,
+    help: &str,
+    latency: LatencySnapshot,
+) -> proto::MetricFamily {
     summary_family(
         node,
         name,
         help,
         latency.count,
-        latency.sum_us,
+        latency.sum_us as f64,
         vec![
             quantile(0.5, latency.p50_us as f64),
             quantile(0.99, latency.p99_us as f64),
@@ -92,8 +97,8 @@ fn summary_family(
 }
 
 /// Encodes one node snapshot using Prometheus text exposition version 0.0.4.
-pub fn render(node: &str, proxy: &IngressMetrics, snap: NodeSnapshot) -> String {
-    use std::sync::atomic::Ordering::Relaxed;
+pub(super) fn render(node: &str, snap: MetricsSnapshot) -> String {
+    let proxy = snap.ingress;
     let node_labels = [("node", node)];
     let mut families = vec![
         family(
@@ -115,11 +120,11 @@ pub fn render(node: &str, proxy: &IngressMetrics, snap: NodeSnapshot) -> String 
             vec![
                 counter(
                     &[("node", node), ("tier", "fast")],
-                    proxy.dispatches_tier_fast.load(Relaxed) as f64,
+                    proxy.dispatches_tier_fast as f64,
                 ),
                 counter(
                     &[("node", node), ("tier", "optimized")],
-                    proxy.dispatches_tier_optimized.load(Relaxed) as f64,
+                    proxy.dispatches_tier_optimized as f64,
                 ),
             ],
         ),
@@ -130,12 +135,7 @@ pub fn render(node: &str, proxy: &IngressMetrics, snap: NodeSnapshot) -> String 
             ["1xx", "2xx", "3xx", "4xx", "5xx"]
                 .into_iter()
                 .zip(&proxy.committed[1..])
-                .map(|(status, value)| {
-                    counter(
-                        &[("node", node), ("class", status)],
-                        value.load(Relaxed) as f64,
-                    )
-                })
+                .map(|(status, value)| counter(&[("node", node), ("class", status)], *value as f64))
                 .collect(),
         ),
         family(
@@ -232,7 +232,11 @@ pub fn render(node: &str, proxy: &IngressMetrics, snap: NodeSnapshot) -> String 
             proto::MetricType::GAUGE,
             vec![gauge(
                 &node_labels,
-                snap.traps_total as f64 / snap.dispatches_total.max(1) as f64,
+                if snap.dispatches_total == 0 {
+                    0.
+                } else {
+                    snap.traps_total as f64 / snap.dispatches_total as f64
+                },
             )],
         ),
         family(
@@ -252,27 +256,27 @@ pub fn render(node: &str, proxy: &IngressMetrics, snap: NodeSnapshot) -> String 
         (
             "isoplane_proxy_requests_total",
             "HTTP requests handled after the shutdown check",
-            proxy.requests_total.load(Relaxed),
+            proxy.requests_total,
         ),
         (
             "isoplane_ingress_accepted_total",
             "HTTP invocations accepted by execution",
-            proxy.accepted.load(Relaxed),
+            proxy.accepted,
         ),
         (
             "isoplane_proxy_requests_unrouted_total",
             "Requests with no matching route",
-            proxy.requests_404.load(Relaxed),
+            proxy.requests_404,
         ),
         (
             "isoplane_proxy_requests_shed_total",
             "Requests refused at the edge before cells saturated",
-            proxy.requests_shed.load(Relaxed),
+            proxy.requests_shed,
         ),
         (
             "isoplane_proxy_requests_failed_total",
             "Dispatches that returned an error",
-            proxy.requests_failed.load(Relaxed),
+            proxy.requests_failed,
         ),
     ] {
         families.push(family(
@@ -286,33 +290,21 @@ pub fn render(node: &str, proxy: &IngressMetrics, snap: NodeSnapshot) -> String 
         "isoplane_proxy_route_generation",
         "Generation of the installed application routing snapshot",
         proto::MetricType::GAUGE,
-        vec![gauge(
-            &node_labels,
-            proxy.route_generation.load(Relaxed) as f64,
-        )],
+        vec![gauge(&node_labels, proxy.route_generation as f64)],
     ));
     for (name, help, histogram) in [
         (
             "isoplane_proxy_request_latency_us",
             "End-to-end latency observed at the proxy",
-            &proxy.request_latency,
+            proxy.request_latency,
         ),
         (
             "isoplane_proxy_admission_wait_us",
             "Time spent queued at admission before a slot freed",
-            &proxy.admission_wait,
+            proxy.admission_wait,
         ),
     ] {
-        let mut metric = metric(&node_labels);
-        metric.set_summary(summary(
-            histogram.count(),
-            histogram.sum_us() as f64,
-            vec![
-                quantile(0.5, histogram.p50_us()),
-                quantile(0.99, histogram.p99_us()),
-            ],
-        ));
-        families.push(family(name, help, proto::MetricType::SUMMARY, vec![metric]));
+        families.push(latency_family(node, name, help, histogram));
     }
     TextEncoder::new().encode_to_string(&families).expect(
         "all families above have nonempty names and samples, and String writing cannot fail",
@@ -322,20 +314,20 @@ pub fn render(node: &str, proxy: &IngressMetrics, snap: NodeSnapshot) -> String 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::Ordering::Relaxed;
 
-    fn snap() -> NodeSnapshot {
-        NodeSnapshot {
+    fn snap() -> MetricsSnapshot {
+        MetricsSnapshot {
             execution: Default::default(),
+            ingress: Default::default(),
             dispatches_total: 12,
             activation_paused: true,
             memory_refusals: 9,
             occupancy_ms_total: 4.25,
-            activation: Latency {
+            activation: LatencySnapshot {
                 p50_us: 700,
                 p99_us: 4000,
                 count: 4,
-                sum_us: 5900.0,
+                sum_us: 5900,
             },
             instances_hot: 1,
             instances_parked: 3,
@@ -347,11 +339,14 @@ mod tests {
 
     #[test]
     fn summaries_and_totals_come_from_the_observations() {
-        let snapshot = snap();
-        let proxy = IngressMetrics::new();
-        proxy.request_latency.record_us(1);
-        proxy.request_latency.record_us(3);
-        let text = render("n1", &proxy, snapshot);
+        let mut snapshot = snap();
+        snapshot.ingress.request_latency = LatencySnapshot {
+            p50_us: 1,
+            p99_us: 3,
+            sum_us: 4,
+            count: 2,
+        };
+        let text = render("n1", snapshot);
         for sample in [
             "isoplane_activation_paused{node=\"n1\"} 1",
             "isoplane_memory_refusals_total{node=\"n1\"} 9",
@@ -369,10 +364,10 @@ mod tests {
 
     #[test]
     fn every_series_the_node_publishes_is_present() {
-        let p = IngressMetrics::new();
-        p.requests_total.store(9, Relaxed);
-        p.dispatches_tier_fast.store(4, Relaxed);
-        let out = render("n1", &p, snap());
+        let mut snapshot = snap();
+        snapshot.ingress.requests_total = 9;
+        snapshot.ingress.dispatches_tier_fast = 4;
+        let out = render("n1", snapshot);
         for series in [
             "isoplane_dispatches_total",
             "isoplane_occupancy_ms_total",
@@ -390,7 +385,7 @@ mod tests {
 
     #[test]
     fn latency_quantiles_are_published_as_the_snapshot_gives_them() {
-        let out = render("n1", &IngressMetrics::new(), snap());
+        let out = render("n1", snap());
         for sample in [
             "isoplane_activation_us{node=\"n1\",quantile=\"0.5\"} 700",
             "isoplane_activation_us{node=\"n1\",quantile=\"0.99\"} 4000",
@@ -404,7 +399,13 @@ mod tests {
 
     #[test]
     fn an_empty_node_renders_without_dividing_by_zero() {
-        let out = render("n1", &IngressMetrics::new(), NodeSnapshot::default());
+        let out = render(
+            "n1",
+            MetricsSnapshot {
+                traps_total: 1,
+                ..Default::default()
+            },
+        );
         assert!(
             out.contains("isoplane_trap_rate{node=\"n1\"} 0"),
             "no dispatches is a zero rate, not a NaN"

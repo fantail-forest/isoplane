@@ -79,7 +79,10 @@ impl Histogram {
         state.count = count;
         state.sum += u128::from(value);
     }
+}
 
+#[cfg(any(test, feature = "test-util"))]
+impl Histogram {
     /// Returns the number of accepted lifetime observations.
     pub fn count(&self) -> u64 {
         self.state.lock().count
@@ -90,24 +93,14 @@ impl Histogram {
         self.state.lock().sum
     }
 
-    fn percentile(&self, percentile: f64) -> u64 {
-        let mut samples: Vec<_> = self.state.lock().samples.iter().copied().collect();
-        if samples.is_empty() {
-            return 0;
-        }
-        samples.sort_unstable();
-        let index = ((samples.len() as f64 - 1.0) * percentile).floor() as usize;
-        samples[index.min(samples.len() - 1)]
-    }
-
     /// Returns the lower-inclusive median of the retained window, or zero if empty.
     pub fn p50(&self) -> u64 {
-        self.percentile(0.50)
+        self.summary().p50
     }
 
     /// Returns the lower-inclusive 99th percentile of the window, or zero if empty.
     pub fn p99(&self) -> u64 {
-        self.percentile(0.99)
+        self.summary().p99
     }
 }
 
@@ -374,8 +367,7 @@ mod tests {
         for value in [90, 10, 20] {
             histogram.record(value);
         }
-        assert_eq!(histogram.percentile(0.0), 10);
-        assert_eq!(histogram.percentile(1.0), 20);
+        assert_eq!(histogram.state.lock().samples, [10, 20]);
         assert_eq!(histogram.count(), 3);
         assert_eq!(histogram.sum(), 120);
         assert_eq!(histogram.state.lock().samples.len(), 2);
