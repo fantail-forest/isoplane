@@ -10,6 +10,7 @@ use super::*;
 fn admitted<S>(stream: S) -> Admitted<S> {
     Admitted {
         stream,
+        keep_alive: true,
         _slot: Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap(),
         pending: PendingFlush::default(),
     }
@@ -105,7 +106,9 @@ async fn probe_peer(proxy: Arc<crate::HTTPServer>) -> hyper::StatusCode {
         closed.unwrap();
         status
     };
-    tokio::join!(server, client).1
+    let (server, status) = tokio::join!(server, client);
+    server.unwrap();
+    status
 }
 
 #[tokio::test]

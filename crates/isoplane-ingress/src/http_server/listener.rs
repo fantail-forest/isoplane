@@ -83,7 +83,17 @@ impl RequestListener {
             biased;
             ()=self.stop.cancelled()=>Err(HttpError::Shutdown),
             ()=cancel.cancelled()=>Err(HttpError::Disconnected),
-            result=self.delivery.open(exchange).instrument(span)=>result,
+            // Reading an upload can signal cancellation and settle the
+            // dispatcher on the very same poll. Never commit its fallback.
+            result=self.delivery.open(exchange).instrument(span)=>{
+                if self.stop.is_cancelled() {
+                    Err(HttpError::Shutdown)
+                } else if cancel.is_cancelled() {
+                    Err(HttpError::Disconnected)
+                } else {
+                    result
+                }
+            },
         }
     }
 

@@ -1,3 +1,5 @@
+mod peer;
+use super::{HttpError, ListenerSettings};
 use std::future::Future;
 use std::io;
 use std::num::{NonZeroU32, NonZeroUsize};
@@ -12,7 +14,7 @@ use hyper::{Request, Response};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_io_timeout::TimeoutWriter;
 use tokio_util::sync::CancellationToken;
@@ -86,6 +88,7 @@ impl Drop for Delivery {
 // Hyper takes ownership of the transport on upgrade.
 struct Admitted<S> {
     stream: S,
+    keep_alive: bool,
     _slot: OwnedSemaphorePermit,
     pending: PendingFlush,
 }
@@ -132,6 +135,125 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Admitted<S> {
     }
 }
 
+/// Prebound listener and its connection places. The budget applies
+/// before accept, including to connections supplied individually to the server.
+pub struct IncomingConnections {
+    settings: ListenerSettings,
+    slots: Arc<Semaphore>,
+}
+
+/// Owns one accepted socket, its admission place and transport limits.
+pub struct Connection {
+    admitted: Admitted<TcpStream>,
+    limits: ListenerLimits,
+    body_idle: Duration,
+    deadline: isoplane_contracts::dispatch::MatchDeadline,
+}
+
+impl Connection {
+    /// Stop after the first request, for an exclusive debug attachment.
+    pub fn single_request(mut self, deadline: isoplane_contracts::dispatch::MatchDeadline) -> Self {
+        self.deadline = deadline;
+        self.admitted.keep_alive = false;
+        self
+    }
+
+    pub(super) async fn serve(self, server: &super::HTTPServer) -> Result<(), HttpError> {
+        let Self {
+            admitted,
+            limits,
+            body_idle,
+            deadline,
+        } = self;
+        let (read, write) = admitted.stream.into_split();
+        let reader = peer::Reader::new(read);
+        let transport = Admitted {
+            stream: tokio::io::join(reader.clone(), write),
+            keep_alive: admitted.keep_alive,
+            _slot: admitted._slot,
+            pending: admitted.pending,
+        };
+        let serving = serve_connection(
+            transport,
+            limits,
+            server.stop.clone(),
+            |mut request, expired| {
+                request.extensions_mut().insert(super::UploadDeadline {
+                    idle: body_idle,
+                    expired,
+                });
+                request.extensions_mut().insert(deadline);
+                server.respond(request)
+            },
+        );
+        tokio::select! {
+            biased;
+            result=serving=>result,
+            closed=reader.disconnected()=>Err(closed),
+        }
+    }
+}
+
+impl IncomingConnections {
+    pub fn new(settings: ListenerSettings) -> Self {
+        let places = settings
+            .limits
+            .max_connections
+            .get()
+            .min(Semaphore::MAX_PERMITS);
+        Self {
+            settings,
+            slots: Arc::new(Semaphore::new(places)),
+        }
+    }
+
+    /// Dropping this future returns any reserved place, including during backoff.
+    pub async fn accept(&self) -> Connection {
+        let slot = self
+            .slots
+            .clone()
+            .acquire_owned()
+            .await
+            .expect("this listener owns the semaphore and never closes it");
+        let (stream, _) = retry_accept("HTTP", || self.settings.socket.accept()).await;
+        Connection {
+            admitted: Admitted {
+                stream,
+                keep_alive: true,
+                _slot: slot,
+                pending: PendingFlush::default(),
+            },
+            limits: self.settings.limits,
+            deadline: Default::default(),
+            body_idle: Duration::from_secs(self.settings.body_idle_secs.get().into()),
+        }
+    }
+
+    pub(super) async fn listen<F, Fut>(
+        self,
+        shutdown: CancellationToken,
+        connections: TaskTracker,
+        serve: F,
+    ) where
+        F: Fn(Connection) -> Fut,
+        Fut: Future<Output = Result<(), HttpError>> + Send + 'static,
+    {
+        loop {
+            let connection = tokio::select! {
+                biased;
+                ()=shutdown.cancelled()=>return,
+                connection=self.accept()=>connection,
+            };
+            let task = serve(connection);
+            connections.spawn(async move {
+                if let Err(error) = task.await {
+                    tracing::debug!(%error,"HTTP connection closed");
+                }
+            });
+        }
+    }
+}
+
 /// Serves within the socket budget until shutdown. The handler may cancel its connection's
 /// token to terminate the transport when an upload stalls.
 pub async fn serve_http<F, Fut, B, E>(
@@ -148,35 +270,21 @@ pub async fn serve_http<F, Fut, B, E>(
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     E: Into<Box<dyn std::error::Error + Send + Sync>> + 'static,
 {
-    let slots = Arc::new(Semaphore::new(
-        limits.max_connections.get().min(Semaphore::MAX_PERMITS),
-    ));
-    loop {
-        let accepting = async {
-            let slot = slots
-                .clone()
-                .acquire_owned()
-                .await
-                .expect("this listener owns the semaphore and never closes it");
-            let (stream, _) = retry_accept("HTTP", || listener.accept()).await;
-            Admitted {
-                stream,
-                _slot: slot,
-                pending: PendingFlush::default(),
-            }
-        };
-        let transport = tokio::select! {
-            biased;
-            () = shutdown.cancelled() => break,
-            transport = accepting => transport,
-        };
-        connections.spawn(serve_connection(
-            transport,
-            limits,
-            shutdown.clone(),
-            handle.clone(),
-        ));
-    }
+    let transport = IncomingConnections::new(ListenerSettings {
+        socket: listener,
+        limits,
+        body_idle_secs: super::default_body_idle_secs(),
+    });
+    transport
+        .listen(shutdown.clone(), connections, move |connection| {
+            serve_connection(
+                connection.admitted,
+                limits,
+                shutdown.clone(),
+                handle.clone(),
+            )
+        })
+        .await;
 }
 
 /// Retries failed accepts with bounded backoff. Dropping the future cancels the wait.
@@ -202,7 +310,8 @@ async fn serve_connection<S, F, Fut, B, E>(
     limits: ListenerLimits,
     shutdown: CancellationToken,
     handle: F,
-) where
+) -> Result<(), HttpError>
+where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     F: Fn(Request<Incoming>, CancellationToken) -> Fut,
     Fut: Future<Output = Result<Response<B>, E>>,
@@ -210,6 +319,7 @@ async fn serve_connection<S, F, Fut, B, E>(
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     E: Into<Box<dyn std::error::Error + Send + Sync>> + 'static,
 {
+    let keep_alive = stream.keep_alive;
     let pending = stream.pending.clone();
     let mut writer = TimeoutWriter::new(stream);
     writer.set_timeout(Some(Duration::from_secs(
@@ -223,6 +333,7 @@ async fn serve_connection<S, F, Fut, B, E>(
     });
     let connection = http1::Builder::new()
         .timer(TokioTimer::new())
+        .keep_alive(keep_alive)
         .header_read_timeout(Duration::from_secs(
             limits.timeouts.header_timeout_secs.get().into(),
         ))
@@ -230,12 +341,53 @@ async fn serve_connection<S, F, Fut, B, E>(
         .with_upgrades();
     tokio::select! {
         biased;
-        () = shutdown.cancelled() => {},
-        () = expired.cancelled() => tracing::debug!("HTTP upload timed out"),
-        result = connection => if let Err(error) = result {
-            tracing::debug!(%error, "HTTP connection closed");
-        },
+        () = shutdown.cancelled() => Err(HttpError::Shutdown),
+        () = expired.cancelled() => Err(HttpError::UploadTimeout),
+        result = connection => {
+            // A service can signal timeout or stop and complete on the same poll.
+            if shutdown.is_cancelled() {
+                Err(HttpError::Shutdown)
+            } else if expired.is_cancelled() {
+                Err(HttpError::UploadTimeout)
+            } else {
+                result.map_err(classify)
+            }
+        }
     }
+}
+
+fn classify(error: hyper::Error) -> HttpError {
+    use std::error::Error;
+    if error.is_parse() {
+        return HttpError::Malformed;
+    }
+    if error.is_closed() || error.is_canceled() || error.is_incomplete_message() {
+        return HttpError::Disconnected;
+    }
+    let mut inner = error.source();
+    while let Some(cause) = inner {
+        match cause.downcast_ref::<HttpError>() {
+            Some(HttpError::Shutdown) => return HttpError::Shutdown,
+            Some(HttpError::Disconnected) => return HttpError::Disconnected,
+            Some(HttpError::UploadTimeout) => return HttpError::UploadTimeout,
+            Some(HttpError::Malformed) => return HttpError::Malformed,
+            _ => {}
+        }
+        if let Some(io) = cause.downcast_ref::<io::Error>() {
+            if matches!(
+                io.kind(),
+                io::ErrorKind::BrokenPipe
+                    | io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::ConnectionAborted
+                    | io::ErrorKind::NotConnected
+                    | io::ErrorKind::UnexpectedEof
+            ) {
+                return HttpError::Disconnected;
+            }
+        }
+        inner = cause.source();
+    }
+    HttpError::Io(io::Error::other(error))
 }
 
 #[cfg(test)]

@@ -8,7 +8,9 @@ mod trace;
 mod transport;
 
 pub use admission::AdmissionLimits;
-pub use transport::{retry_accept, serve_http, HttpTimeouts, ListenerLimits};
+pub use transport::{
+    retry_accept, serve_http, Connection, HttpTimeouts, IncomingConnections, ListenerLimits,
+};
 
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -45,11 +47,15 @@ pub(crate) struct UploadDeadline {
 /// A failed listener is a process concern. Per-connection failures stay in transport.
 #[derive(Debug, thiserror::Error)]
 pub enum HttpError {
+    #[error("malformed HTTP request")]
+    Malformed,
+    #[error("HTTP upload timed out")]
+    UploadTimeout,
     #[error("HTTP peer disconnected")]
     Disconnected,
     #[error("HTTP intake is closed")]
     Shutdown,
-    #[error("HTTP listener failed: {0}")]
+    #[error("HTTP transport failed: {0}")]
     Io(#[from] std::io::Error),
 }
 
@@ -114,25 +120,15 @@ impl HTTPServer {
             return Err(HttpError::Shutdown);
         }
         let _http_stop = self.stop.clone().drop_guard();
-        let ListenerSettings {
-            socket,
-            limits,
-            body_idle_secs,
-        } = settings;
-        let local = socket.local_addr()?;
+        let local = settings.socket.local_addr()?;
         tracing::info!(addr = %local, "serving HTTP");
         let server = self.clone();
-        let serving = transport::serve_http(
-            socket,
-            limits,
+        let serving = IncomingConnections::new(settings).listen(
             self.stop.clone(),
             self.connections.clone(),
-            move |mut request, expired| {
-                request.extensions_mut().insert(UploadDeadline {
-                    idle: Duration::from_secs(body_idle_secs.get().into()),
-                    expired,
-                });
-                server.clone().handle(request)
+            move |connection| {
+                let server = server.clone();
+                async move { connection.serve(&server).await }
             },
         );
         tokio::pin!(serving);
@@ -148,11 +144,22 @@ impl HTTPServer {
         Ok(())
     }
 
-    /// Handle one request on a connection supplied by the host.
+    /// Serve a host-supplied connection on this listener's shared admission
+    /// policy. The caller drives the future and can drop it to disconnect.
+    pub async fn serve(&self, connection: Connection) -> Result<(), HttpError> {
+        let _active = self.connections.token();
+        connection.serve(self).await
+    }
+
+    /// Handle one request from an embedding service.
     pub async fn handle(
         self: Arc<Self>,
         req: Request<Incoming>,
     ) -> Result<Response<Body>, HttpError> {
+        self.respond(req).await
+    }
+
+    async fn respond(&self, req: Request<Incoming>) -> Result<Response<Body>, HttpError> {
         Ok(self.listener.handle(req).await?.commit())
     }
 }

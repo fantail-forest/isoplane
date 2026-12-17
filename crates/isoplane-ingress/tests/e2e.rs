@@ -479,3 +479,6 @@ async fn an_upload_that_stops_sending_releases_the_connection() {
     assert_eq!(rig.cell.http_dispatches(), 0);
     rig.shutdown().await;
 }
+
+#[path = "common/supplied.rs"]
+mod supplied;
