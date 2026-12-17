@@ -15,7 +15,7 @@ use crate::config::{AppConfig, NodeConfig};
 use crate::execution::NodeCells;
 use crate::node::Node;
 use isoplane_local::artifacts::DeploymentReceipt;
-use isoplane_local::catalog::{DeploymentPin, DeploymentRecords};
+use isoplane_local::catalog::DeploymentPin;
 
 #[derive(Deserialize, Serialize)]
 struct Activation {
@@ -116,19 +116,10 @@ pub(super) async fn activate(
     }
 }
 
-struct Registration {
-    cells: Arc<NodeCells>,
-    retirements: tokio_util::task::TaskTracker,
-    runtime: tokio::runtime::Handle,
-    module: isoplane_contracts::identity::Revision,
-}
-
-impl Drop for Registration {
+struct PublishedRegistration(RevisionRegistration);
+impl Drop for PublishedRegistration {
     fn drop(&mut self) {
-        let cells = self.cells.clone();
-        let module = self.module.clone();
-        self.retirements
-            .spawn_blocking_on(move || cells.retire(&module), &self.runtime);
+        self.0.retire();
     }
 }
 
@@ -136,24 +127,13 @@ impl Node {
     pub(super) async fn register(
         &self,
         installed: DeploymentPin,
-        candidate: bool,
     ) -> anyhow::Result<(PublishedRoute, RevisionRegistration)> {
-        let (module, registration) = self
-            .execution
-            .restore_for_activation(&self.cfg.owner, installed, candidate)
-            .await?;
-        Ok((
-            PublishedRoute::registered(
-                registration.target().clone(),
-                Registration {
-                    cells: self.execution.clone(),
-                    retirements: self.retirements.clone(),
-                    runtime: tokio::runtime::Handle::current(),
-                    module,
-                },
-            ),
-            registration,
-        ))
+        let registration = self.execution.restore_for_activation(installed).await?;
+        let route = PublishedRoute::registered(
+            registration.target().clone(),
+            PublishedRegistration(registration.pin()),
+        );
+        Ok((route, registration))
     }
 
     pub(super) async fn serve_activations(
@@ -206,7 +186,7 @@ impl Node {
         }];
         cfg.application_settings.clear();
         cfg.validate()?;
-        let store = DeploymentRecords::open(&cfg.data_dir)?;
+        let store = &self.execution.records;
         if let Some(route) = hosts
             .first()
             .and_then(|host| self.routes.published(host))
@@ -225,7 +205,7 @@ impl Node {
         let execution = Arc::downgrade(&self.execution);
         let app = receipt.manifest.name.clone();
         let version = receipt.version.clone();
-        let (route, mut registration) = self.register(installed, true).await?;
+        let (route, mut registration) = self.register(installed).await?;
         let draining = self.routes.stage(route, &hosts, |previous| {
             if let Some(old) = previous {
                 set_draining(&self.execution, old, true);

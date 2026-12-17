@@ -73,7 +73,7 @@ impl Node {
         let metrics = Arc::new(IngressMetrics::new());
         let proxy = HTTPServer::new(
             routes.catalog(),
-            cells.clone(),
+            cells.execution.clone(),
             metrics.clone(),
             ingress.requests,
             cells.observer.clone(),
@@ -107,7 +107,7 @@ impl Node {
 
     /// Restores every selected application and pins its recovery files before publishing routes.
     pub async fn restore_installed(&self) -> anyhow::Result<()> {
-        let store = isoplane_local::catalog::DeploymentRecords::open(&self.cfg.data_dir)?;
+        let store = &self.execution.records;
         let _startup = self
             .startup
             .lock()
@@ -128,7 +128,7 @@ impl Node {
                 "application `{}` policy changed; redeploy its bundle before restart",
                 app.manifest.name
             );
-            routes.push((self.register(selected, false).await?.0, &app.hosts));
+            routes.push((self.register(selected).await?.0, &app.hosts));
         }
         for (route, hosts) in routes {
             self.routes.publish(route, hosts, || {

@@ -16,8 +16,8 @@ impl Registration {
     pub(super) fn target(self: &Arc<Self>, tier: CodeTier) -> LocalTarget {
         let registration = Arc::downgrade(self);
         self.authority.publish(
-            self.tenant.clone(),
-            self.activator.module().clone(),
+            self.lease.owner.clone(),
+            self.lease.reference.revision.clone(),
             tier,
             move || {
                 let entry = registration.upgrade()?;
@@ -33,11 +33,11 @@ impl Registration {
     pub(super) fn handle(
         self: &Arc<Self>,
         engine: &Arc<ExecutionEngine>,
-        tier: CodeTier,
         candidate: bool,
     ) -> RevisionRegistration {
         RevisionRegistration::new(
-            self.target(tier),
+            self.target(self.lease.tier),
+            self.lease.reference.clone(),
             Arc::new(Endpoint {
                 entry: self.clone(),
                 engine: Arc::downgrade(engine),
@@ -72,6 +72,9 @@ impl RegistrationEndpoint for Endpoint {
     }
     fn abandon(&self) {
         self.entry.first.withdraw();
+        if self.entry.first.rejected() {
+            self.retire();
+        }
     }
     fn retire(&self) {
         if let Some(engine) = self.engine.upgrade() {
@@ -128,7 +131,7 @@ impl ExecutionEngine {
 
     fn retire_generation(&self, entry: &Arc<Registration>) {
         let mut modules = self.lifecycle.modules.write();
-        let revision = entry.activator.module();
+        let revision = entry.lease.image.module();
         if modules
             .get(revision)
             .is_some_and(|current| Arc::ptr_eq(current, entry))
@@ -142,7 +145,7 @@ impl ExecutionEngine {
 
     /// Close issuance before observing the deadline. An existing dispatch
     /// right may become accepted work, so always wait for pins first.
-    pub async fn drain(
+    pub(super) async fn drain_generation(
         &self,
         generation: &RegistrationId,
         deadline: Instant,
@@ -168,7 +171,7 @@ impl ExecutionEngine {
 
     /// Check one private restore. The result is never used for a request or
     /// for selecting a deployment. A failed probe cannot poison first use.
-    pub async fn check_ready(
+    pub(super) async fn probe(
         &self,
         generation: &RegistrationId,
         deadline: Instant,
@@ -191,7 +194,7 @@ impl ExecutionEngine {
         validate()?;
         let expires = Some(deadline.into());
         let request = CapacityRequest::WorkerTurn {
-            revision: entry.activator.module().clone(),
+            revision: entry.lease.image.module().clone(),
             work: WorkClass::Readiness(*generation),
         };
         let worker = self

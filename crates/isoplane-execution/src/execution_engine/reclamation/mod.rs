@@ -177,7 +177,7 @@ impl MemoryReclamation {
         slot.discard();
         instances.forget(&slot);
         tracing::info!(target: "isoplane_execution::execution_engine::transition",
-            event = "instance_transition", tenant = %entry.tenant, app = %module.app,
+            event = "instance_transition", tenant = %entry.lease.owner, app = %module.app,
             version = %module.version, instance = id.0, previous = "parked", current = "discarded", cause);
         if let Some((places, jobs)) = returning {
             places.publish(jobs);

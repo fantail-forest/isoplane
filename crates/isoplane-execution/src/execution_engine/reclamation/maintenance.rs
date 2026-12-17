@@ -38,8 +38,8 @@ impl ExecutionEngine {
             .cloned()
             .collect();
         for entry in entries {
-            if let Err(error) = entry.activator.warm_page_cache() {
-                tracing::warn!(cell = %self.cfg.name, module = %entry.activator.module(), %error,
+            if let Err(error) = entry.lease.image.warm_page_cache() {
+                tracing::warn!(cell = %self.cfg.name, module = %entry.lease.image.module(), %error,
                     "could not warm the template's page cache");
             }
         }

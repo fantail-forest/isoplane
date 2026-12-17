@@ -17,7 +17,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use {
     isoplane_contracts::identity::{InstanceId, Revision},
-    isoplane_execution::execution_engine::testing::InstanceFactory,
+    isoplane_sandbox::wasm_sandbox::image::InstanceSource,
 };
 
 #[derive(Clone, Copy, Debug)]

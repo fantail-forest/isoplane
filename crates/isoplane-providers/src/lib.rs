@@ -4,3 +4,5 @@
 pub mod application_metadata_source;
 
 pub mod application_secret_source;
+
+pub mod artifact_manager;

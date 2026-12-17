@@ -327,7 +327,7 @@ impl ExecutionEngine {
         req: isoplane_contracts::guest::HttpRequest,
     ) -> Option<DispatchRecord> {
         self.http_with_limits(
-            entry.manifest.effective_limits(),
+            entry.lease.policy.effective_limits(),
             entry.debug_occupancy_ms,
             req,
         )

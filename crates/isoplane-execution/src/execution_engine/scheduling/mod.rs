@@ -624,27 +624,30 @@ mod queue_tests {
             pins: tokio::sync::watch::Sender::new(()),
             authority: isoplane_contracts::identity::RegistrationAuthority::issue().unwrap(),
             shared: Mutex::new(Vec::new()),
-            tenant: "queue-test".into(),
             debug_occupancy_ms: None,
-            manifest: isoplane_contracts::config::AppManifest {
-                guest_memory_bytes: None,
-                resource_limits: Default::default(),
-                validation_limits: Default::default(),
-                name: app.into(),
-                bindings: Default::default(),
-            },
+            candidate: false,
             pool: IdleInstances::new(activator.clone(), 1),
-            activator,
-            meters: Arc::new(crate::execution_engine::accounting::ApplicationUsage::new()),
-            grant: isoplane_providers::application_secret_source::SettingsSnapshot::freeze(
+            lease: super::super::ExecutionEngine::fixture_image(
                 "queue-test",
-                Revision::new(app, "v1"),
-                Default::default(),
-                vec![],
-            )
-            .unwrap()
-            .authorize("queue-test", &Revision::new(app, "v1"))
-            .unwrap(),
+                activator,
+                isoplane_contracts::config::AppManifest {
+                    guest_memory_bytes: None,
+                    resource_limits: Default::default(),
+                    validation_limits: Default::default(),
+                    name: app.into(),
+                    bindings: Default::default(),
+                },
+                isoplane_providers::application_secret_source::SettingsSnapshot::freeze(
+                    "queue-test",
+                    Revision::new(app, "v1"),
+                    Default::default(),
+                    vec![],
+                )
+                .unwrap()
+                .authorize("queue-test", &Revision::new(app, "v1"))
+                .unwrap(),
+            ),
+            meters: Arc::new(crate::execution_engine::accounting::ApplicationUsage::new()),
         });
         let completion = super::super::InvocationCompletion::new(
             entry,

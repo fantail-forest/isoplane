@@ -1,14 +1,19 @@
 mod admin;
+use isoplane_contracts::lifecycle::{ApplicationLifecycle, RevisionRegistration};
+use isoplane_local::artifacts::{ExecutableLoader, LocalArtifactStore};
+use isoplane_local::catalog::{DeploymentPin, DeploymentRecords};
+use isoplane_sandbox::wasm_sandbox::image::InstanceSource;
 
-use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
-use isoplane_contracts::dispatch::InvocationDispatcher;
+#[cfg(any(test, feature = "test-util"))]
 use isoplane_contracts::identity::Revision;
 use isoplane_execution::execution_engine::ExecutionServices;
-use isoplane_execution::execution_engine::{ExecutionConfig, ExecutionEngine, SandboxTemplate};
-use parking_lot::RwLock;
+use {
+    isoplane_execution::execution_engine::{ExecutionConfig, ExecutionEngine},
+    isoplane_sandbox::wasm_sandbox::image::ActivationImage,
+};
 
 pub use admin::CellMetrics;
 
@@ -63,11 +68,11 @@ pub struct NodeCells {
     preparation: Option<crate::preparation::PreparationConfig>,
     /// The shared runtimes application packages are prepared on.
     runtimes: Option<crate::runtimes::Runtimes>,
-    cells: Vec<Arc<ExecutionEngine>>,
+    pub(crate) execution: Arc<ExecutionEngine>,
+    pub(crate) records: DeploymentRecords,
+    images: Arc<LocalArtifactStore<Arc<dyn InstanceSource>>>,
+    registry: std::path::PathBuf,
     owner: String,
-    /// Exact deployments registered in this process.
-    modules: RwLock<HashSet<Revision>>,
-    registration: parking_lot::Mutex<()>,
     /// Controlled local artifact preparation and restoration for this host.
     pub deployer: Arc<crate::deploy::Deployer>,
 }
@@ -116,14 +121,15 @@ impl NodeCells {
         let observer = Arc::new(crate::observation::LocalExecutionObserver::new(
             Default::default(),
         )?);
-        let mut cells = Vec::with_capacity(1);
-        {
+        let records = DeploymentRecords::open(&cfg.data_dir)?;
+        let images = Arc::new(LocalArtifactStore::installed(&records));
+        let execution = {
             let name = &cfg.host.name;
             let services = ExecutionServices::new(egress.clone());
             #[cfg(feature = "rust-guests")]
             let services = services.with_inline_response_bytes(cfg.network.inline_response_bytes);
             let services = Arc::new(services);
-            cells.push(ExecutionEngine::start(
+            ExecutionEngine::start(
                 ExecutionConfig {
                     name: name.clone(),
 
@@ -133,8 +139,9 @@ impl NodeCells {
                 services,
                 capacity.clone(),
                 observer.clone(),
-            )?);
-        }
+                images.clone(),
+            )?
+        };
 
         if let Some(preparation) = &cfg.preparation {
             preparation.validate()?;
@@ -164,71 +171,33 @@ impl NodeCells {
             engine,
             preparation: cfg.preparation.clone(),
             runtimes,
-            cells,
+            execution,
+            records,
+            images,
+            registry: paths.registry.clone(),
             owner: cfg.owner.clone(),
-            modules: RwLock::new(HashSet::new()),
-            registration: parking_lot::Mutex::new(()),
             deployer,
         });
         Ok(me)
     }
 
     pub fn cells(&self) -> &[Arc<ExecutionEngine>] {
-        &self.cells
+        std::slice::from_ref(&self.execution)
     }
 
-    /// Return a publication target belonging to this engine's exact registration.
+    #[cfg(any(test, feature = "test-util"))]
     pub fn target(
         &self,
         revision: &Revision,
         tier: isoplane_contracts::identity::CodeTier,
     ) -> anyhow::Result<isoplane_contracts::identity::LocalTarget> {
-        Ok(self
-            .cell_for(&revision.app, &revision.version)?
-            .local_target(revision, tier)?)
-    }
-
-    fn cell_for(&self, app: &str, version: &str) -> anyhow::Result<Arc<ExecutionEngine>> {
-        let module = Revision::new(app, version);
-        anyhow::ensure!(
-            self.modules.read().contains(&module),
-            "deployment `{module}` is not registered on this host"
-        );
-        self.cells
-            .first()
-            .cloned()
-            .ok_or_else(|| anyhow::anyhow!("host execution pool is absent"))
-    }
-
-    pub(crate) fn retire(&self, module: &Revision) {
-        let _registration = self.registration.lock();
-        if self.modules.write().remove(module) {
-            for cell in &self.cells {
-                cell.retire_module(module);
-            }
-        }
-    }
-
-    /// Restore a locally selected application without compilation or initialization.
-    pub async fn restore_application(
-        &self,
-        tenant: &str,
-        installed: isoplane_local::catalog::DeploymentPin,
-    ) -> anyhow::Result<Revision> {
-        self.restore_for_activation(tenant, installed, false)
-            .await
-            .map(|(revision, _)| revision)
+        Ok(self.execution.local_target(revision, tier)?)
     }
 
     pub(crate) async fn restore_for_activation(
         &self,
-        tenant: &str,
-        installed: isoplane_local::catalog::DeploymentPin,
-        candidate: bool,
-    ) -> anyhow::Result<(
-        Revision,
-        isoplane_contracts::lifecycle::RevisionRegistration,
-    )> {
+        installed: DeploymentPin,
+    ) -> anyhow::Result<RevisionRegistration> {
         let receipt = &installed.receipt;
         self.preparation.as_ref().ok_or_else(|| {
             anyhow::anyhow!("restoration requires installed runtime configuration")
@@ -248,71 +217,58 @@ impl NodeCells {
             "installed deployment {} was prepared on SDK {sdk_version}'s runtime, which this node does not install",
             receipt.version
         );
-        self.install(tenant, installed, candidate).await
+        self.install(installed).await
     }
 
-    /// Loads a newly prepared publication, retaining its backing lease in the activator.
+    /// A fixture has no persistent route table. It still uses the verified
+    /// artifact loader and resolves a real first restore before handler entry.
+    #[cfg(any(test, feature = "test-util"))]
     pub async fn install_application(
         &self,
         owner: &str,
-        installed: isoplane_local::catalog::DeploymentPin,
+        installed: DeploymentPin,
     ) -> anyhow::Result<Revision> {
-        self.install(owner, installed, false)
-            .await
-            .map(|(revision, _)| revision)
+        anyhow::ensure!(owner == self.owner, "deployment belongs to another owner");
+        let revision = installed.receipt.revision();
+        let mut registration = self.install(installed).await?;
+        anyhow::ensure!(registration.can_decide(), "existing deployment");
+        self.execution.reactor().spawn(async move {
+            if registration.first_use().await.is_ok() {
+                let _ = registration
+                    .confirm(isoplane_contracts::lifecycle::SelectionDecision::Selected);
+            }
+        });
+        Ok(revision)
     }
 
-    async fn install(
-        &self,
-        owner: &str,
-        installed: isoplane_local::catalog::DeploymentPin,
-        candidate: bool,
-    ) -> anyhow::Result<(
-        Revision,
-        isoplane_contracts::lifecycle::RevisionRegistration,
-    )> {
-        let (receipt, lease) = installed.into_parts();
-        anyhow::ensure!(owner == self.owner, "deployment belongs to another owner");
-        let template = self.deployer.restore_prepared(&self.engine, &receipt)?;
-        let module = Revision::new(&receipt.manifest.name, &receipt.version);
-        let manifest = receipt.manifest.clone();
-        let tenant = owner;
-        let grant = self.deployer.activation_grant(tenant, &receipt).await?;
-        let _registration = self.registration.lock();
-        anyhow::ensure!(
-            !self.modules.read().contains(&module),
-            "application `{}` already has deployment `{}`",
-            module.app,
-            module.version
-        );
-        anyhow::ensure!(
-            !tenant.trim().is_empty() && manifest.name == module.app,
-            "module registration requires the established application and owner"
-        );
-        let cell = self
-            .cells
-            .first()
-            .ok_or_else(|| anyhow::anyhow!("host execution pool is absent"))?;
-        anyhow::ensure!(
-            receipt.manifest.name == module.app && receipt.version == module.version,
-            "prepared settings receipt does not match the registered application version"
-        );
+    async fn install(&self, installed: DeploymentPin) -> anyhow::Result<RevisionRegistration> {
+        let source = installed.source();
         let deployer = self.deployer.clone();
         let engine = self.engine.clone();
-        let activator = SandboxTemplate::reloading(
-            self.engine.clone(),
-            template,
-            module.clone(),
-            Box::new(move || {
-                let _held = &lease;
-                deployer.restore_prepared(&engine, &receipt)
-            }),
-        );
-        let registration =
-            cell.register_generation(tenant, Arc::new(activator), manifest, grant, candidate)?;
-        self.modules.write().insert(module.clone());
-        tracing::info!(app = %module.app, version = %module.version, cell = %cell.cfg.name, "prepared module registered");
-        Ok((module, registration))
+        let image = ExecutableLoader::new(&self.owner, &self.registry)
+            .load(&self.images, installed, move |receipt, backing| {
+                let template=deployer.restore_prepared(&engine,&receipt).map_err(|error|{
+                    tracing::error!(app=%receipt.manifest.name, %error,"prepared image rejected");
+                    isoplane_providers::artifact_manager::ArtifactError::Corrupt
+                })?;
+                let image = ActivationImage::reloading(
+                    engine.clone(),
+                    template,
+                    receipt.revision(),
+                    Box::new(move || {
+                        let _held = &backing;
+                        deployer.restore_prepared(&engine, &receipt)
+                    }),
+                );
+                Ok(Arc::new(image) as Arc<dyn InstanceSource>)
+            })
+            .await?;
+        let registration = self
+            .execution
+            .register(&image.reference.revision, image.reference.clone(), source)
+            .await?;
+        tracing::info!(revision=%image.reference.revision,"prepared deployment registered");
+        Ok(registration)
     }
 
     #[cfg(any(test, feature = "test-util"))]
@@ -320,23 +276,6 @@ impl NodeCells {
     /// prepared in memory can only be installed here when it was built on this engine.
     pub fn engine(&self) -> &isoplane_sandbox::wasm_sandbox::WasmSandbox {
         &self.engine
-    }
-}
-
-/// Exact registered deployment dispatch through the shared execution pool.
-#[async_trait::async_trait]
-impl InvocationDispatcher for NodeCells {
-    async fn dispatch(
-        &self,
-        target: isoplane_contracts::identity::InvocationTarget,
-        work: isoplane_contracts::dispatch::Invocation,
-        deadline: isoplane_contracts::dispatch::MatchDeadline,
-        cancel: isoplane_contracts::dispatch::Cancellation,
-    ) -> Result<isoplane_contracts::dispatch::Accepted, isoplane_contracts::dispatch::Refusal> {
-        let engine = self
-            .cell_for(target.app(), target.version())
-            .map_err(|_| isoplane_contracts::dispatch::Refusal::StaleTarget)?;
-        InvocationDispatcher::dispatch(engine.as_ref(), target, work, deadline, cancel).await
     }
 }
 

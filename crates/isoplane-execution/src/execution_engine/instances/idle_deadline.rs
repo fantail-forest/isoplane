@@ -189,9 +189,9 @@ impl ExecutionEngine {
         entry: &Arc<Registration>,
         slot: Arc<ResidentInstance>,
     ) {
-        let module = entry.activator.module();
+        let module = entry.lease.image.module();
         tracing::info!(target: "isoplane_execution::execution_engine::transition",
-            event = "instance_transition", tenant = %entry.tenant,
+            event = "instance_transition", tenant = %entry.lease.owner,
             app = %module.app, version = %module.version,
             instance = slot.id.0, previous = slot.state().as_str(), current = "discarded",
             cause = "no_request_for_background");

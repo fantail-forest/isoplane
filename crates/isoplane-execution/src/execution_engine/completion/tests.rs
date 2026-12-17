@@ -160,7 +160,7 @@ struct PanicActivator {
     fault: FaultPoint,
 }
 
-impl InstanceFactory for PanicActivator {
+impl InstanceSource for PanicActivator {
     fn module(&self) -> &Revision {
         &self.module
     }
@@ -180,10 +180,12 @@ impl InstanceFactory for PanicActivator {
                 Some(FakeActivator::new(FakeBehaviour::done()).activate(_b)?)
             }
             FaultPoint::AcquireError => {
-                return Err(crate::execution_engine::ReloadedTemplateDiffers {
-                    module: self.module.clone(),
-                }
-                .into())
+                return Err(
+                    isoplane_sandbox::wasm_sandbox::image::ReloadedTemplateDiffers {
+                        module: self.module.clone(),
+                    }
+                    .into(),
+                )
             }
             FaultPoint::AcquirePanic => panic!("controlled activation panic"),
             FaultPoint::Dispatch => None,
@@ -203,7 +205,7 @@ impl InstanceFactory for PanicActivator {
     }
 }
 
-pub(in crate::execution_engine) fn panic_activator(module: Revision) -> Arc<dyn InstanceFactory> {
+pub(in crate::execution_engine) fn panic_activator(module: Revision) -> Arc<dyn InstanceSource> {
     Arc::new(PanicActivator {
         module,
         fault: FaultPoint::Dispatch,
@@ -596,7 +598,11 @@ fn real_completion_cell(
         engine
             .load_template(&wasm)
             .map(|template| {
-                crate::execution_engine::SandboxTemplate::new(engine, template, module.clone())
+                isoplane_sandbox::wasm_sandbox::image::ActivationImage::new(
+                    engine,
+                    template,
+                    module.clone(),
+                )
             })
             .expect("real completion guest"),
     );

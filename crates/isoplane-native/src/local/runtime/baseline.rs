@@ -67,13 +67,14 @@ impl Baselines {
         );
         let module = isoplane_contracts::identity::Revision::new(&project.manifest.name, version);
         let activator =
-            std::sync::Arc::new(isoplane_execution::execution_engine::SandboxTemplate::new(
+            std::sync::Arc::new(isoplane_sandbox::wasm_sandbox::image::ActivationImage::new(
                 std::sync::Arc::clone(baseline.engine()),
                 template,
                 module,
             ));
         Ok(super::Prepared {
             activator: super::PreparedActivator::Ordinary(activator),
+            runtime: project.runtime_profile.clone(),
             manifest: project.manifest.clone(),
             tenant: project.tenant(),
             version: version.to_string(),

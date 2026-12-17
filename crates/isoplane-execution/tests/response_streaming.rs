@@ -15,7 +15,7 @@ use isoplane_contracts::streams::{Disposition, Reply};
 use isoplane_execution::execution_engine::{ExecutionConfig, ExecutionEngine};
 use isoplane_sandbox::wasm_sandbox::{SandboxProfile, WasmSandbox};
 use {
-    isoplane_contracts::identity::Revision, isoplane_execution::execution_engine::SandboxTemplate,
+    isoplane_contracts::identity::Revision, isoplane_sandbox::wasm_sandbox::image::ActivationImage,
 };
 
 /// A request without content.
@@ -90,7 +90,7 @@ async fn response_program_with(
     let activator = Arc::new(
         engine
             .load_template(&wasm)
-            .map(|template| SandboxTemplate::new(engine, template, module))
+            .map(|template| ActivationImage::new(engine, template, module))
             .expect("real response guest"),
     );
     let (cell, _) = common::rig_resolving(config, "93.184.216.34:80");

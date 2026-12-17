@@ -9,36 +9,14 @@ use parking_lot::Mutex;
 use crate::execution_engine::completion::disposition::{Disposition, DispositionKind};
 use crate::execution_engine::instances::resident::{ResidentInstance, TransitionError};
 use crate::execution_engine::state::scope::InstanceExecution;
-use isoplane_contracts::identity::{InstanceId, Revision};
+use isoplane_contracts::identity::InstanceId;
 
 /// Host operation that failed while acquiring an instance, safe to record in telemetry.
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
 pub(crate) struct AcquisitionOperation(pub(crate) &'static str);
 
-/// What the executor needs from a compiled, pre-initialized module. A produced
-/// instance is `Send` because a parked instance is woken onto whichever pool
-/// thread takes the wake.
-pub trait InstanceFactory: Send + Sync + 'static {
-    /// Pre-map one captured instance at registration when supported.
-    fn map_activation(
-        &self,
-        _memory_limit_bytes: isoplane_contracts::config::GuestMemoryBytes,
-    ) -> anyhow::Result<Option<Box<dyn isoplane_sandbox::wasm_sandbox::ReservedMapping>>> {
-        Ok(None)
-    }
-    fn module(&self) -> &Revision;
-    /// Brings the template's working set into the page cache, so instances
-    /// activated from it fault in memory rather than storage. An activator
-    /// with no template files has nothing to warm.
-    fn warm_page_cache(&self) -> anyhow::Result<()> {
-        Ok(())
-    }
-    fn activate(
-        &self,
-        bindings: Box<dyn isoplane_sandbox::wasm_sandbox::PlatformServices>,
-    ) -> anyhow::Result<Box<dyn StoreBackend + Send>>;
-}
+use isoplane_sandbox::wasm_sandbox::image::InstanceSource;
 
 /// What a dispatch paid for its instance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,7 +60,7 @@ impl ReservedMappings {
 
 /// A per-module pool of Handler instances.
 pub struct IdleInstances {
-    activator: Arc<dyn InstanceFactory>,
+    activator: Arc<dyn InstanceSource>,
     warm: Mutex<IdleList>,
     max_idle: usize,
     cache: Arc<ReservedMappings>,
@@ -134,14 +112,14 @@ impl Drop for IdleClaim<'_> {
 impl IdleInstances {
     #[cfg(test)]
     pub(in crate::execution_engine) fn new(
-        activator: Arc<dyn InstanceFactory>,
+        activator: Arc<dyn InstanceSource>,
         max_idle: usize,
     ) -> Self {
         Self::with_cache(activator, max_idle, Arc::default())
     }
 
     pub(crate) fn with_cache(
-        activator: Arc<dyn InstanceFactory>,
+        activator: Arc<dyn InstanceSource>,
         max_idle: usize,
         cache: Arc<ReservedMappings>,
     ) -> Self {

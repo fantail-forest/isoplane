@@ -318,7 +318,7 @@ fn contended() -> (Arc<ExecutionEngine>, Arc<Contended>) {
         turns: Arc::new(tokio::sync::Semaphore::new(0)),
         calls: AtomicU64::new(0),
     });
-    let engine = ExecutionEngine::start(
+    let engine = ExecutionEngine::launch(
         ExecutionConfig {
             exec_threads: 1,
             queue_depth_per_worker: 2,
@@ -327,6 +327,7 @@ fn contended() -> (Arc<ExecutionEngine>, Arc<Contended>) {
         services(),
         capacity.clone(),
         crate::execution_engine::accounting::ExecutionReports::default().0,
+        None,
     )
     .unwrap();
     app(&engine, "first", FakeBehaviour::done());
@@ -425,6 +426,7 @@ async fn observations_follow_receipts_and_report_refusals_without_a_terminal() {
         services(),
         capacity,
         accounting::ExecutionReports(Arc::new(sender)),
+        None,
     )
     .unwrap();
     app(&engine, "first", FakeBehaviour::done());
@@ -514,7 +516,8 @@ async fn panicking_observers_cannot_change_admission_or_settlement() {
         ..execution_config("observer-panic")
     };
     let capacity = instances::test_capacity::TestCapacity::for_host(&config);
-    let engine = ExecutionEngine::start(config, services(), capacity, Arc::new(Broken)).unwrap();
+    let engine =
+        ExecutionEngine::launch(config, services(), capacity, Arc::new(Broken), None).unwrap();
     app(&engine, "first", FakeBehaviour::done());
     let mut accepted = InvocationDispatcher::dispatch(
         engine.as_ref(),
@@ -534,6 +537,7 @@ mod activation {
     use super::*;
     use crate::execution_engine::scheduling::workers::worker_tests::{manifest, services};
     use crate::fakes::FakeActivator;
+    use isoplane_contracts::lifecycle::ApplicationLifecycle;
     use isoplane_contracts::lifecycle::{
         LifecycleError as Error, RevisionRegistration, SelectionDecision as Decision,
     };
@@ -705,8 +709,18 @@ mod activation {
     async fn losing_the_decision_owner_prevents_handler_entry() {
         let (engine, registration) = candidate();
         let duplicate = registration.pin();
+        let earlier = target(&engine, "candidate");
         drop(registration);
-        let mut accepted = invoke(&engine, "candidate", Cancellation::new()).await;
+        assert!(duplicate.target().pin(Arc::new(())).is_none());
+        let mut accepted = InvocationDispatcher::dispatch(
+            engine.as_ref(),
+            earlier,
+            work(()),
+            MatchDeadline::None,
+            Cancellation::new(),
+        )
+        .await
+        .unwrap();
         let _ = timeout(LIMIT, accepted.reply()).await.unwrap();
         let outcome = timeout(LIMIT, accepted.finish()).await.unwrap();
         assert_eq!((outcome.slices, outcome.instance), (0, None));

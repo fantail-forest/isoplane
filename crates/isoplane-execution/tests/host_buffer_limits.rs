@@ -15,7 +15,7 @@ use isoplane_sandbox::wasm_sandbox::resources::GuestResourceLimits;
 use isoplane_sandbox::wasm_sandbox::{Completion, SandboxProfile, WasmSandbox};
 use isoplane_test_support::wait_for;
 use {
-    isoplane_contracts::identity::Revision, isoplane_execution::execution_engine::SandboxTemplate,
+    isoplane_contracts::identity::Revision, isoplane_sandbox::wasm_sandbox::image::ActivationImage,
 };
 
 fn rig(
@@ -36,7 +36,7 @@ fn rig(
     let activator = Arc::new(
         engine
             .load_template(&wasm)
-            .map(|template| SandboxTemplate::new(engine, template, module.clone()))
+            .map(|template| ActivationImage::new(engine, template, module.clone()))
             .expect("hostile guest passes the real validator"),
     );
     let (cell, _) = common::rig_resolving(

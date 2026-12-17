@@ -14,8 +14,7 @@ use isoplane_harness::fakes::*;
 use isoplane_sandbox::wasm_sandbox::network::OutboundConnections;
 use {
     isoplane_contracts::identity::Revision,
-    isoplane_execution::execution_engine::testing::InstanceFactory,
-    isoplane_sandbox::wasm_sandbox::network::Resolver,
+    isoplane_sandbox::wasm_sandbox::{image::InstanceSource, network::Resolver},
 };
 
 const T: Duration = Duration::from_secs(10);

@@ -14,7 +14,7 @@ use isoplane_harness::fakes::{FakeActivator, FakeBehaviour, Step};
 use isoplane_test_support::wait_for;
 use {
     isoplane_contracts::identity::{InstanceId, Revision},
-    isoplane_execution::execution_engine::testing::InstanceFactory,
+    isoplane_sandbox::wasm_sandbox::image::InstanceSource,
 };
 
 const GRACE_MS: u64 = 200;

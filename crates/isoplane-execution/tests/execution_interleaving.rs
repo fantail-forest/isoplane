@@ -14,7 +14,7 @@ use isoplane_sandbox::wasm_sandbox::{Completion, WasmSandbox};
 use isoplane_test_support::wait_for;
 use {
     isoplane_contracts::identity::{InstanceId, Revision},
-    isoplane_execution::execution_engine::SandboxTemplate,
+    isoplane_sandbox::wasm_sandbox::image::ActivationImage,
 };
 
 /// Long enough that a waiting dispatch is still waiting when the test checks.
@@ -25,7 +25,7 @@ fn rig() -> (Arc<ExecutionEngine>, Revision) {
     let module = Revision::new("quotes-api", "v1");
     let activator = engine
         .load_template(&isoplane_fixtures::rust("quotes-api"))
-        .map(|template| SandboxTemplate::new(engine, template, module.clone()))
+        .map(|template| ActivationImage::new(engine, template, module.clone()))
         .expect("quotes-api.wasm must compile");
     let (cell, _) = common::rig_resolving(
         isoplane_harness::fakes::execution_config("interleaving"),

@@ -7,14 +7,15 @@ use std::sync::Arc;
 use isoplane_contracts::config::AppManifest;
 use {
     isoplane_contracts::identity::Revision,
-    isoplane_execution::execution_engine::{ExecutionConfig, ExecutionEngine, SandboxTemplate},
+    isoplane_execution::execution_engine::{ExecutionConfig, ExecutionEngine},
+    isoplane_sandbox::wasm_sandbox::image::ActivationImage,
 };
 
 use super::Inputs as Project;
 
 #[derive(Clone)]
 enum PreparedActivator {
-    Ordinary(Arc<SandboxTemplate>),
+    Ordinary(Arc<ActivationImage>),
     Debug(Arc<isoplane_execution::execution_engine::DebugTemplate>),
 }
 
@@ -22,6 +23,7 @@ enum PreparedActivator {
 #[derive(Clone)]
 pub struct Prepared {
     activator: PreparedActivator,
+    runtime: isoplane_contracts::identity::RuntimeVersion,
     manifest: AppManifest,
     tenant: String,
     version: String,
@@ -87,6 +89,7 @@ impl Prepared {
         )?);
         Ok(Self {
             activator: PreparedActivator::Debug(activator),
+            runtime: project.runtime_profile.clone(),
             manifest,
             tenant: project.tenant(),
             version,
@@ -341,7 +344,9 @@ impl LocalApp {
         let (reports, mut events) =
             tokio::sync::mpsc::channel::<isoplane_contracts::observation::ExecutionEvent>(256);
         let reports = Arc::new(reports);
-        let cell = ExecutionEngine::start(config, services, capacity, reports.clone())?;
+        let images = Arc::new(isoplane_local::artifacts::LocalArtifactStore::session());
+        let cell =
+            ExecutionEngine::start(config, services, capacity, reports.clone(), images.clone())?;
         let subscriber = tracing::dispatcher::get_default(Clone::clone);
         cell.reactor().spawn(async move {
             use isoplane_contracts::observation::ExecutionPhase;
@@ -378,15 +383,53 @@ impl LocalApp {
             Vec::new(),
         )?
         .authorize(&prepared.tenant, &revision)?;
-        match prepared.activator {
-            PreparedActivator::Ordinary(activator) => {
-                cell.register_with_grant(&prepared.tenant, activator, prepared.manifest, grant)?
+        use isoplane_contracts::lifecycle::{
+            ApplicationLifecycle, RegistrationSource, SelectionDecision, SettingsDigest,
+            TemplateReference, TemplateScope,
+        };
+        let image: Arc<dyn isoplane_sandbox::wasm_sandbox::image::InstanceSource> =
+            match prepared.activator {
+                PreparedActivator::Ordinary(activator) => activator,
+                PreparedActivator::Debug(activator) => activator,
+            };
+        let descriptor =
+            images.bind_session(isoplane_execution::execution_engine::ServingImage {
+                reference: TemplateReference {
+                    revision: revision.clone(),
+                    runtime: prepared.runtime,
+                    scope: TemplateScope::Session,
+                    manifest_sha256: {
+                        use sha2::Digest;
+                        sha2::Sha256::new()
+                            .chain_update(prepared.version.as_bytes())
+                            .chain_update(serde_json::to_vec(&prepared.manifest)?)
+                            .finalize()
+                            .into()
+                    },
+                    settings: SettingsDigest(grant.epoch().0),
+                },
+                image,
+                grant,
+                owner: prepared.tenant,
+                policy: prepared.manifest,
+                tier: isoplane_contracts::identity::CodeTier::Fast,
+            })?;
+        let mut registration = cell
+            .register(
+                &revision,
+                descriptor.reference.clone(),
+                RegistrationSource::Candidate,
+            )
+            .await?;
+        let target = registration.target().clone();
+        // A session confirms only its own lifetime. It cannot select a restart deployment.
+        cell.reactor().spawn(async move {
+            if registration.first_use().await.is_ok() {
+                if let Err(error) = registration.confirm(SelectionDecision::Selected) {
+                    tracing::error!(%error,"session activation failed");
+                }
             }
-            PreparedActivator::Debug(activator) => {
-                cell.stage_debug(&prepared.tenant, activator, prepared.manifest, grant)?
-            }
-        }
-        let target = cell.local_target(&revision, isoplane_contracts::identity::CodeTier::Fast)?;
+        });
         let routes = Arc::new(isoplane_local::catalog::LocalApplicationCatalog::project(
             target,
         ));

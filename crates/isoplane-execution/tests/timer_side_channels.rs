@@ -6,7 +6,7 @@ use isoplane_sandbox::wasm_sandbox::{Completion, SandboxProfile, WasmSandbox};
 use std::sync::Arc;
 use std::time::Duration;
 use {
-    isoplane_contracts::identity::Revision, isoplane_execution::execution_engine::SandboxTemplate,
+    isoplane_contracts::identity::Revision, isoplane_sandbox::wasm_sandbox::image::ActivationImage,
 };
 
 /// The canonical `poll_call` operations these modules use.
@@ -45,7 +45,7 @@ fn dispatch(handle: &str, wake: &str) -> InvocationReply {
     let activator = Arc::new(
         engine
             .load_template(&wasm)
-            .map(|template| SandboxTemplate::new(engine, template, module.clone()))
+            .map(|template| ActivationImage::new(engine, template, module.clone()))
             .expect("a module importing poll_call must link"),
     );
     let (cell, _) = common::rig_resolving(
@@ -170,7 +170,7 @@ fn no_import_exposes_the_remaining_budget() {
     assert!(
         engine
             .load_template(&wasm)
-            .map(|template| SandboxTemplate::new(
+            .map(|template| ActivationImage::new(
                 engine,
                 template,
                 Revision::new("budget-reader", "v1")

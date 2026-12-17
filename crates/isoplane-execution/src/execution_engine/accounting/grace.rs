@@ -65,7 +65,7 @@ impl ExecutionEngine {
             return false;
         };
         tracing::warn!(
-            tenant = %entry.tenant, instance = %slot.id,
+            tenant = %entry.lease.owner, instance = %slot.id,
             dispatches = ?expired.iter().map(|(id, _)| *id).chain([*last]).collect::<Vec<_>>(),
             grace_ms = self.cfg.cancellation_grace_ms,
             "dispatch still in progress after the grace for its cancellation: killing its instance"

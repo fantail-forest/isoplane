@@ -2,9 +2,9 @@
 
 use std::time::Duration;
 
-use isoplane_execution::execution_engine::testing::InstanceFactory;
 use isoplane_execution::execution_engine::testing::LivePlatform;
 use isoplane_harness::logging::GuestLogs;
+use isoplane_sandbox::wasm_sandbox::image::InstanceSource;
 use tokio::net::TcpListener;
 
 use super::debugger_transport::{

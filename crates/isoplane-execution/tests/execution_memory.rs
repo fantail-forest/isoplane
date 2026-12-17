@@ -6,7 +6,7 @@ use isoplane_execution::execution_engine::testing::RequestRoute;
 use isoplane_sandbox::wasm_sandbox::{Completion, SandboxProfile, WasmSandbox};
 use isoplane_test_support::wait_for;
 use {
-    isoplane_contracts::identity::Revision, isoplane_execution::execution_engine::SandboxTemplate,
+    isoplane_contracts::identity::Revision, isoplane_sandbox::wasm_sandbox::image::ActivationImage,
 };
 
 mod common;
@@ -48,7 +48,7 @@ fn dispatch_growth(
         let activator = Arc::new(
             engine
                 .load_template(&wasm)
-                .map(|template| SandboxTemplate::new(engine, template, module.clone()))
+                .map(|template| ActivationImage::new(engine, template, module.clone()))
                 .expect("small initial memory fits the engine"),
         );
         let (cell, _) = common::rig_resolving(
@@ -182,8 +182,7 @@ fn a_dispatch_does_not_join_an_instance_at_its_memory_limit() {
         }]);
     behaviour.memory_bytes = PAGE as usize;
     let activator = Arc::new(isoplane_harness::fakes::FakeActivator::new(behaviour));
-    let module =
-        isoplane_execution::execution_engine::testing::InstanceFactory::module(&*activator).clone();
+    let module = isoplane_sandbox::wasm_sandbox::image::InstanceSource::module(&*activator).clone();
     let mut manifest = common::manifest(&module.app);
     manifest.guest_memory_bytes = Some(GuestMemoryBytes::new(PAGE).expect("one page"));
     cell.register_module("tenant", activator, manifest)

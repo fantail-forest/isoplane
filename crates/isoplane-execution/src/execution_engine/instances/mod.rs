@@ -347,16 +347,16 @@ impl InstanceManager {
         let mut context = InstanceExecution::new(
             id,
             ApplicationPolicy {
-                module: entry.activator.module().clone(),
-                tenant: entry.tenant.clone(),
-                limits: entry.manifest.effective_limits(),
-                allowlist: entry.manifest.bindings.fetch_allowlist.clone(),
+                module: entry.lease.image.module().clone(),
+                tenant: entry.lease.owner.clone(),
+                limits: entry.lease.policy.effective_limits(),
+                allowlist: entry.lease.policy.bindings.fetch_allowlist.clone(),
             },
             entry.meters.clone(),
             Some(engine.rt.clone()),
         );
-        context.platform.configuration = entry.grant.configuration();
-        context.platform.endpoint_exceptions = entry.grant.destinations();
+        context.platform.configuration = entry.lease.grant.configuration();
+        context.platform.endpoint_exceptions = entry.lease.grant.destinations();
         context.requests_per_instance = engine.cfg.requests_per_instance;
         context.configure_resources(engine.cfg.guest_resources);
         Arc::new(context)
@@ -403,7 +403,7 @@ impl InstanceManager {
         let mut residents = self.residents.lock();
         residents.entry(slot.id).or_insert_with(|| Resident {
             slot: slot.clone(),
-            module: entry.activator.module().clone(),
+            module: entry.lease.image.module().clone(),
             registration: entry.clone(),
         });
     }
@@ -416,7 +416,7 @@ impl InstanceManager {
             .values()
             .filter(|other| {
                 !Arc::ptr_eq(other, entry)
-                    && other.activator.module().app == entry.activator.module().app
+                    && other.lease.image.module().app == entry.lease.image.module().app
             })
             .cloned()
             .collect();
@@ -494,7 +494,7 @@ impl InstanceManager {
         self.metrics
             .memory_limit_retirements
             .fetch_add(1, Ordering::Relaxed);
-        tracing::info!(tenant=%entry.tenant,instance=%slot.id,
+        tracing::info!(tenant=%entry.lease.owner,instance=%slot.id,
             memory_mib=slot.store.memory_len()>>20,limit_mib=slot.ctx.platform.limits.instance_memory_max>>20,
             "instance reached its memory limit and will retire after active requests");
     }
@@ -536,7 +536,6 @@ impl InstanceManager {
 
 #[cfg(feature = "local-debug")]
 pub(super) mod debug;
-pub(super) mod template;
 
 /// A functioning store, still private until selection. Dropping a probe,
 /// cancelled start, or superseded generation releases all residency leases.

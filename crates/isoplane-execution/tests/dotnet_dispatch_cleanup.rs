@@ -5,11 +5,11 @@ mod managed;
 
 use isoplane_contracts::guest::invocation::HttpRequest;
 use isoplane_contracts::identity::Revision;
-use isoplane_execution::execution_engine::SandboxTemplate;
 use isoplane_execution::execution_engine::{
     testing::RequestRoute, ExecutionConfig, ExecutionEngine,
 };
 use isoplane_fixtures::GuestRuntime;
+use isoplane_sandbox::wasm_sandbox::image::ActivationImage;
 use isoplane_sandbox::wasm_sandbox::WasmSandbox;
 use std::sync::Arc;
 use std::time::Duration;
@@ -61,7 +61,7 @@ fn cleanup_cell_with(
         .clone()
         .with_application_files(managed::files("isoplane_guest_dotnet_native_io"))
         .expect("the cleanup fixture must bind its application files");
-    let activator = SandboxTemplate::new(engine.clone(), template, module.clone());
+    let activator = ActivationImage::new(engine.clone(), template, module.clone());
     let cell = if operation == "/timer" {
         common::rig_resolving(config, "93.184.216.34:80").0
     } else {
@@ -713,7 +713,7 @@ fn upload_cell() -> (Arc<ExecutionEngine>, Revision) {
         .clone()
         .with_application_files(managed::files("isoplane_guest_dotnet_upload"))
         .expect("the upload fixture must bind its application files");
-    let activator = SandboxTemplate::new(engine.clone(), template, module.clone());
+    let activator = ActivationImage::new(engine.clone(), template, module.clone());
     let (cell, _) = common::rig_resolving(
         isoplane_harness::fakes::execution_config("managed-upload"),
         "93.184.216.34:80",

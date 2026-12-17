@@ -140,7 +140,7 @@ impl InvocationCompletion {
             Completion::BudgetExit => {
                 let overage = out.overage_ns;
                 tracing::info!(
-                    tenant = %entry.tenant, instance = %slot.id,
+                    tenant = %entry.lease.owner, instance = %slot.id,
                     overage_us = overage / 1_000,
                     "budget exit: dispatch returned inside its grace window"
                 );

@@ -98,7 +98,7 @@ mod tests {
     use std::time::Duration;
     use {
         isoplane_contracts::identity::Revision,
-        isoplane_execution::execution_engine::testing::InstanceFactory,
+        isoplane_sandbox::wasm_sandbox::image::InstanceSource,
     };
 
     fn node() -> (tempfile::TempDir, Arc<NodeCells>) {

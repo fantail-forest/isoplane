@@ -119,6 +119,9 @@ impl FirstActivation {
         });
     }
 
+    pub(super) fn rejected(&self) -> bool {
+        matches!(*self.phase.borrow(), Phase::Rejected(_))
+    }
     pub(super) fn committing(&self) -> bool {
         *self.phase.borrow() == Phase::Committing
     }

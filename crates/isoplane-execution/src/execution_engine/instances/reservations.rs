@@ -45,7 +45,7 @@ impl InstanceManager {
         expires: Option<tokio::time::Instant>,
     ) -> anyhow::Result<Residency> {
         engine.reclamation.admit()?;
-        let revision = entry.activator.module();
+        let revision = entry.lease.image.module();
         let reserve = || {
             reserve_now(
                 engine.capacity.as_ref(),
@@ -65,7 +65,7 @@ impl InstanceManager {
             grant => grant?,
         };
         let bytes =
-            isoplane_contracts::config::memory_ceiling_bytes(entry.manifest.memory_max_bytes());
+            isoplane_contracts::config::memory_ceiling_bytes(entry.lease.policy.memory_max_bytes());
         let memory = match reserve_now(
             engine.capacity.as_ref(),
             CapacityRequest::Memory {
@@ -92,7 +92,7 @@ impl InstanceManager {
         if self.discard_idle_sibling(engine, entry) {
             return true;
         }
-        let app = &entry.activator.module().app;
+        let app = &entry.lease.image.module().app;
         let count = self
             .residents
             .lock()
@@ -109,7 +109,7 @@ impl InstanceManager {
         owner: &InvocationCompletion,
     ) -> Result<CapacityLease, PlacementError> {
         let request = CapacityRequest::RequestSlot {
-            revision: owner.entry.activator.module().clone(),
+            revision: owner.entry.lease.image.module().clone(),
             instance: slot.id,
             invocation: owner.invocation.ok_or_else(|| {
                 PlacementError::Acquisition(anyhow::anyhow!("request slot requires an invocation"))

@@ -1563,7 +1563,7 @@ mod readiness {
     async fn host_cleanup_closes_the_socket_and_returns_its_permit(
         cleanup: impl FnOnce(&crate::execution_engine::instances::resident::ResidentInstance),
     ) {
-        use crate::execution_engine::instances::idle::InstanceFactory;
+        use isoplane_sandbox::wasm_sandbox::image::InstanceSource;
         use isoplane_sandbox::wasm_sandbox::PlatformServices;
         let (state, mut peer, mut bindings, _) = connected().await;
         let input = state

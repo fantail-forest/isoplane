@@ -25,7 +25,7 @@ impl ExecutionEngine {
         slot: &Arc<ResidentInstance>,
     ) {
         if let Err(refused) = entry.pool.release(slot.clone(), warm()) {
-            self.note_refused_transition(&entry.tenant, refused);
+            self.note_refused_transition(&entry.lease.owner, refused);
         }
         if slot.state() == LifecycleTier::Discarded {
             self.rt.futures.release_instance(slot.id);
@@ -42,7 +42,7 @@ impl ExecutionEngine {
         entry: &Arc<Registration>,
         refused: TransitionError,
     ) {
-        self.note_refused_transition(&entry.tenant, refused);
+        self.note_refused_transition(&entry.lease.owner, refused);
         self.end_instance(
             slot,
             TerminalReason::InstanceDiscarded,

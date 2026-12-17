@@ -41,3 +41,8 @@ pub use lease::ArtifactLease;
 mod collection;
 #[cfg(unix)]
 pub use collection::ArtifactCollection;
+
+mod store;
+#[cfg(unix)]
+pub use store::ExecutableLoader;
+pub use store::LocalArtifactStore;

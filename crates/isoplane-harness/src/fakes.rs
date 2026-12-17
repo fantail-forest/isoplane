@@ -18,8 +18,8 @@ use isoplane_sandbox::wasm_sandbox::{
 };
 
 use isoplane_contracts::identity::Revision;
-use isoplane_execution::execution_engine::testing::InstanceFactory;
 use isoplane_execution::execution_engine::testing::OccupancyInterval;
+use isoplane_sandbox::wasm_sandbox::image::InstanceSource;
 
 /// A small cell configuration for tests: few threads and a short sweep.
 pub fn execution_config(name: &str) -> isoplane_execution::execution_engine::ExecutionConfig {
@@ -596,7 +596,7 @@ impl FakeActivator {
     }
 }
 
-impl InstanceFactory for FakeActivator {
+impl InstanceSource for FakeActivator {
     fn module(&self) -> &Revision {
         &self.module
     }

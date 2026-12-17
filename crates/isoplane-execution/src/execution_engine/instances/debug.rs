@@ -11,8 +11,8 @@ use isoplane_sandbox::wasm_sandbox::{
 };
 
 use {
-    crate::execution_engine::{instances::idle::InstanceFactory, SandboxTemplate},
     isoplane_contracts::identity::Revision,
+    isoplane_sandbox::wasm_sandbox::image::{ActivationImage, InstanceSource},
 };
 
 /// Guest execution backstop for local debugging.
@@ -30,7 +30,7 @@ pub enum DebugError {
 /// Loads fresh raw instances; initialization executes inside the first accounted dispatch.
 /// Instances refuse capture, including capture after an ordinary await.
 pub struct DebugTemplate {
-    engine: SandboxTemplate,
+    engine: ActivationImage,
     stopped: Arc<AtomicBool>,
 }
 
@@ -43,7 +43,7 @@ impl DebugTemplate {
         module: Revision,
         template: isoplane_sandbox::wasm_sandbox::TemplateImage,
     ) -> Result<Self, DebugError> {
-        let inner = SandboxTemplate::new(engine, template, module);
+        let inner = ActivationImage::new(engine, template, module);
         if !inner.template().has_initialize() {
             return Err(DebugError::MissingInitialize);
         }
@@ -58,7 +58,10 @@ impl DebugTemplate {
     }
 }
 
-impl InstanceFactory for DebugTemplate {
+impl InstanceSource for DebugTemplate {
+    fn debugging(&self) -> bool {
+        true
+    }
     fn module(&self) -> &Revision {
         self.engine.module()
     }

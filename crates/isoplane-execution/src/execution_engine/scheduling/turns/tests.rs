@@ -664,7 +664,7 @@ fn a_queued_join_rechecks_memory_before_starting() {
                 engine
                     .load_template(&wasm)
                     .map(|template| {
-                        crate::execution_engine::SandboxTemplate::new(
+                        isoplane_sandbox::wasm_sandbox::image::ActivationImage::new(
                             engine,
                             template,
                             module.clone(),

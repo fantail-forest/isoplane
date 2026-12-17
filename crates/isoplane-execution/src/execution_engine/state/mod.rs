@@ -5,6 +5,8 @@ pub(super) mod scope;
 use super::*;
 
 pub(super) struct Registration {
+    pub(super) lease: Arc<ServingImage>,
+    pub(super) candidate: bool,
     pub(super) first: Arc<super::first_activation::FirstActivation>,
     pub(super) reuse: Mutex<Option<isoplane_contracts::identity::RegistrationId>>,
     pub(super) work: tokio::sync::watch::Sender<()>,
@@ -13,7 +15,6 @@ pub(super) struct Registration {
     pub(super) closed: AtomicBool,
     /// The fence closes issuance before waiting for the last right to leave.
     pub(super) pins: tokio::sync::watch::Sender<()>,
-    pub(super) grant: isoplane_providers::application_secret_source::HostGrant,
     /// Instances that have had dispatches in progress, which a new dispatch
     /// may join; pruned as they are found to have none. Background work takes
     /// an instance from the idle pool and lists it here under this lock,
@@ -21,10 +22,7 @@ pub(super) struct Registration {
     /// it, so a dispatch arriving meanwhile finds the instance instead of
     /// activating another.
     pub(super) shared: Mutex<Vec<Weak<ResidentInstance>>>,
-    pub(super) tenant: String,
     pub(super) debug_occupancy_ms: Option<u32>,
-    pub(super) manifest: AppManifest,
-    pub(super) activator: Arc<dyn InstanceFactory>,
     pub(super) pool: IdleInstances,
     pub(super) meters: Arc<ApplicationUsage>,
 }
@@ -68,7 +66,7 @@ pub(super) struct UnstartedInvocation {
 
 impl UnstartedInvocation {
     pub(super) fn revision(&self) -> &Revision {
-        self.completion.entry.activator.module()
+        self.completion.entry.lease.image.module()
     }
 }
 

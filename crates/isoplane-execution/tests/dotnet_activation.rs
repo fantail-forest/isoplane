@@ -3,9 +3,9 @@ mod common;
 
 use isoplane_contracts::guest::invocation::HttpRequest;
 use isoplane_contracts::identity::Revision;
-use isoplane_execution::execution_engine::SandboxTemplate;
 use isoplane_execution::execution_engine::{testing::RequestRoute, ExecutionEngine};
 use isoplane_providers::application_secret_source::GuestSettings;
+use isoplane_sandbox::wasm_sandbox::image::ActivationImage;
 use isoplane_sandbox::wasm_sandbox::{GuestFile, GuestFileSystem, WasmSandbox};
 use std::sync::Arc;
 use std::time::Duration;
@@ -29,7 +29,7 @@ fn activation_cell(settings: &[u8]) -> (Arc<ExecutionEngine>, Revision) {
             GuestFileSystem::new(files).expect("valid activation package files"),
         )
         .expect("bind the managed activation probe");
-    let activator = SandboxTemplate::new(engine, template, module.clone());
+    let activator = ActivationImage::new(engine, template, module.clone());
     let cell = common::rig_resolving(
         isoplane_harness::fakes::execution_config("managed-activation"),
         "93.184.216.34:80",

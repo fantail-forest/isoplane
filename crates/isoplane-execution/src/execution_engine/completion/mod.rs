@@ -97,9 +97,9 @@ impl InvocationCompletion {
         clock: CompletionClock,
     ) -> anyhow::Result<Arc<Self>> {
         let token = DispatchToken::next(&NEXT_TOKEN)?;
-        let tenant = entry.tenant.clone();
+        let tenant = entry.lease.owner.clone();
         let ownership = entry.work.subscribe();
-        let module = entry.activator.module().clone();
+        let module = entry.lease.image.module().clone();
         let span = tracing::info_span!("dispatch", tenant = %tenant, app = %module.app,
             version = %module.version, dispatch_id = record.dispatch_id, dispatch_token = token.0,
             dispatch_kind = record.kind.label(), instance = tracing::field::Empty);
@@ -340,7 +340,7 @@ impl InvocationCompletion {
             .downcast_ref::<crate::execution_engine::instances::idle::AcquisitionOperation>()
             .map(|operation| operation.0);
         state.acquisition_error_kind = error
-            .is::<crate::execution_engine::ReloadedTemplateDiffers>()
+            .is::<isoplane_sandbox::wasm_sandbox::image::ReloadedTemplateDiffers>()
             .then_some("reloaded_template_differs");
         if let Some(error) = error
             .chain()
@@ -614,9 +614,9 @@ impl ExecutionEngine {
         record: &DispatchRecord,
         invocation: InvocationId,
     ) -> anyhow::Result<Arc<InvocationCompletion>> {
-        let module = entry.activator.module();
+        let module = entry.lease.image.module();
         anyhow::ensure!(
-            !entry.tenant.trim().is_empty(),
+            !entry.lease.owner.trim().is_empty(),
             "module `{module}` has no tenant identity"
         );
         anyhow::ensure!(

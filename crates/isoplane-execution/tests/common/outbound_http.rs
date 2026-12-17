@@ -217,7 +217,7 @@ impl Rig {
 /// registration, which discards the idle instances of the one it replaces.
 pub fn register(
     cell: &Arc<isoplane_execution::execution_engine::ExecutionEngine>,
-    activator: Arc<dyn isoplane_execution::execution_engine::testing::InstanceFactory>,
+    activator: Arc<dyn isoplane_sandbox::wasm_sandbox::image::InstanceSource>,
 ) {
     let app = activator.module().app.clone();
     cell.register_module(
@@ -236,7 +236,7 @@ pub fn register(
 
 pub fn cell(
     services: Arc<ExecutionServices>,
-    activator: Arc<dyn isoplane_execution::execution_engine::testing::InstanceFactory>,
+    activator: Arc<dyn isoplane_sandbox::wasm_sandbox::image::InstanceSource>,
 ) -> (
     Arc<isoplane_execution::execution_engine::ExecutionEngine>,
     std::sync::mpsc::Receiver<isoplane_execution::execution_engine::testing::InvocationReply>,

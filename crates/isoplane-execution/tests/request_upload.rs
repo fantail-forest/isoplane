@@ -8,7 +8,7 @@ use isoplane_sandbox::wasm_sandbox::{Completion, SandboxProfile, WasmSandbox};
 use std::sync::Arc;
 use std::time::Duration;
 use {
-    isoplane_contracts::identity::Revision, isoplane_execution::execution_engine::SandboxTemplate,
+    isoplane_contracts::identity::Revision, isoplane_sandbox::wasm_sandbox::image::ActivationImage,
 };
 
 #[test]
@@ -70,7 +70,7 @@ fn request_body_reads_reject_zero_and_negative_sizes_through_the_real_import() {
         let activator = Arc::new(
             engine
                 .load_template(&wasm)
-                .map(|template| SandboxTemplate::new(engine, template, module.clone()))
+                .map(|template| ActivationImage::new(engine, template, module.clone()))
                 .expect("optional request import must link"),
         );
         cell.register_module("owner", activator, common::manifest("read-size"))
@@ -141,7 +141,7 @@ fn response_cell(
     let activator = Arc::new(
         engine
             .load_template(&wasm)
-            .map(|template| SandboxTemplate::new(engine, template, module))
+            .map(|template| ActivationImage::new(engine, template, module))
             .expect("upload-aware guest"),
     );
     let (cell, _) = common::rig_resolving(

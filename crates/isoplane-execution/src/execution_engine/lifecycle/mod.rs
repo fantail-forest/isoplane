@@ -1,10 +1,18 @@
 //! Generation-specific registration, probing, reuse and retirement.
 mod registration;
+mod service;
 use super::*;
 use isoplane_contracts::identity::{CodeTier, RegistrationId};
 use isoplane_contracts::lifecycle::{LifecycleError, RevisionRegistration};
 
+#[cfg(any(test, feature = "test-util"))]
 use isoplane_providers::application_secret_source::HostGrant;
+use isoplane_providers::artifact_manager::{ArtifactManager, TemplateLease};
+
+/// A verified sandbox image. Only the matching storage provider can supply
+/// the captured settings and immutable policy for a serving registration.
+pub type ServingImage = TemplateLease<Arc<dyn InstanceSource>>;
+pub type ServingArtifacts = dyn ArtifactManager<Arc<dyn InstanceSource>>;
 
 impl ExecutionEngine {
     /// Draining versions discard idle and returning guests while admitted work finishes.
@@ -21,6 +29,7 @@ impl ExecutionEngine {
 
     /// Removes a deployment from admission and discards its idle instances.
     /// Work already accepted by the executor owns its module entry until completion.
+    #[cfg(test)]
     pub fn retire_module(&self, module: &Revision) {
         let entry = self.lifecycle.withdraw(module);
         if let Some(entry) = entry {
@@ -33,7 +42,7 @@ impl ExecutionEngine {
     pub fn register_module(
         self: &Arc<Self>,
         tenant: &str,
-        activator: Arc<dyn InstanceFactory>,
+        activator: Arc<dyn InstanceSource>,
         manifest: AppManifest,
     ) -> anyhow::Result<()> {
         let module = activator.module();
@@ -47,22 +56,23 @@ impl ExecutionEngine {
         self.register_with_grant(tenant, activator, manifest, grant)
     }
 
+    #[cfg(any(test, feature = "test-util"))]
     /// Install guest bytes and the matching host policy in a single publication.
     pub fn register_with_grant(
         self: &Arc<Self>,
         tenant: &str,
-        activator: Arc<dyn InstanceFactory>,
+        activator: Arc<dyn InstanceSource>,
         manifest: AppManifest,
         grant: HostGrant,
     ) -> anyhow::Result<()> {
-        self.register_execution(tenant, activator, manifest, None, grant, false)
+        self.register_generation(tenant, activator, manifest, grant, false)
             .map(drop)
     }
 
     /// Registers a local debug guest with no idle pooling, so each
     /// dispatch activates a new guest. The caller must use the local debug wall
     /// backstop for its executor.
-    #[cfg(feature = "local-debug")]
+    #[cfg(all(feature = "local-debug", any(test, feature = "test-util")))]
     pub fn stage_debug(
         self: &Arc<Self>,
         tenant: &str,
@@ -70,57 +80,80 @@ impl ExecutionEngine {
         manifest: AppManifest,
         grant: HostGrant,
     ) -> anyhow::Result<()> {
-        anyhow::ensure!(
-            self.cfg.slice_wall_ms_cap
-                == crate::execution_engine::instances::debug::DEBUG_BUDGET_MS,
-            "local debugging requires its explicit executor wall backstop"
-        );
-        self.register_execution(
-            tenant,
-            activator,
-            manifest,
-            Some(crate::execution_engine::instances::debug::DEBUG_BUDGET_MS),
-            grant,
-            false,
-        )
-        .map(drop)
+        self.register_with_grant(tenant, activator, manifest, grant)
     }
 
-    /// Admit a verified image, deferring the candidate's first restore to a request.
+    #[cfg(any(test, feature = "test-util"))]
     pub fn register_generation(
         self: &Arc<Self>,
         tenant: &str,
-        activator: Arc<dyn InstanceFactory>,
+        activator: Arc<dyn InstanceSource>,
         manifest: AppManifest,
         grant: HostGrant,
         candidate: bool,
     ) -> anyhow::Result<RevisionRegistration> {
-        self.register_execution(tenant, activator, manifest, None, grant, candidate)
+        let image = Self::fixture_image(tenant, activator, manifest, grant);
+        self.admit_image(image, candidate).map_err(Into::into)
     }
 
-    fn register_execution(
-        self: &Arc<Self>,
+    #[cfg(any(test, feature = "test-util"))]
+    pub(super) fn fixture_image(
         tenant: &str,
-        activator: Arc<dyn InstanceFactory>,
-        manifest: AppManifest,
-        debug_occupancy_ms: Option<u32>,
+        image: Arc<dyn InstanceSource>,
+        policy: AppManifest,
         grant: HostGrant,
+    ) -> Arc<ServingImage> {
+        use isoplane_contracts::lifecycle::{SettingsDigest, TemplateReference, TemplateScope};
+        Arc::new(ServingImage {
+            reference: TemplateReference {
+                revision: image.module().clone(),
+                runtime: isoplane_contracts::identity::RuntimeVersion::SharedRuntime {
+                    sdk_version: "fixture".into(),
+                },
+                manifest_sha256: [0; 32],
+                settings: SettingsDigest(grant.epoch().0),
+                scope: TemplateScope::Session,
+            },
+            owner: tenant.to_owned(),
+            image,
+            grant,
+            policy,
+            tier: CodeTier::Fast,
+        })
+    }
+
+    fn admit_image(
+        self: &Arc<Self>,
+        lease: Arc<ServingImage>,
         candidate: bool,
-    ) -> anyhow::Result<RevisionRegistration> {
+    ) -> Result<RevisionRegistration, LifecycleError> {
         if self.shutdown.load(Ordering::Acquire) {
-            return Err(LifecycleError::Stopped.into());
+            return Err(LifecycleError::Stopped);
         }
-        anyhow::ensure!(
-            !tenant.trim().is_empty(),
-            "module registration requires tenant identity"
-        );
-        let module = activator.module().clone();
-        grant.check(tenant, &module)?;
-        anyhow::ensure!(
-            module.app == manifest.name,
-            "manifest does not match the authorized revision"
-        );
+        let tenant = &lease.owner;
+        let module = lease.image.module().clone();
+        lease
+            .verify(&module, &lease.reference.runtime)
+            .map_err(service::read_error)?;
+        let debug_occupancy_ms = if lease.image.debugging() {
+            #[cfg(feature = "local-debug")]
+            {
+                if self.cfg.slice_wall_ms_cap != DEBUG_BUDGET_MS
+                    || lease.reference.scope
+                        != isoplane_contracts::lifecycle::TemplateScope::Session
+                {
+                    return Err(LifecycleError::Incompatible);
+                }
+                Some(DEBUG_BUDGET_MS)
+            }
+            #[cfg(not(feature = "local-debug"))]
+            return Err(LifecycleError::Incompatible);
+        } else {
+            None
+        };
         let entry = Registration {
+            lease: lease.clone(),
+            candidate,
             first: first_activation::FirstActivation::open(candidate),
             work: tokio::sync::watch::Sender::new(()),
             reuse: Mutex::new(None),
@@ -128,14 +161,11 @@ impl ExecutionEngine {
             closed: std::sync::atomic::AtomicBool::new(false),
             pins: tokio::sync::watch::Sender::new(()),
             authority: isoplane_contracts::identity::RegistrationAuthority::issue()
-                .ok_or_else(|| anyhow::anyhow!("registration identifiers exhausted"))?,
-            grant,
+                .ok_or(LifecycleError::Unavailable)?,
             shared: Mutex::new(Vec::new()),
-            tenant: tenant.to_string(),
             debug_occupancy_ms,
-            manifest,
             pool: IdleInstances::with_cache(
-                activator.clone(),
+                lease.image.clone(),
                 if debug_occupancy_ms.is_some() {
                     0
                 } else {
@@ -143,16 +173,18 @@ impl ExecutionEngine {
                 },
                 self.instances.activation_cache.clone(),
             ),
-            activator,
             meters: Arc::new(ApplicationUsage::for_tenant(
                 self.metrics.tenant_accounting(tenant),
             )),
         };
         if !candidate && !self.activation_paused() {
-            entry.pool.map_activation(entry.manifest.memory_limit())?;
+            entry
+                .pool
+                .map_activation(entry.lease.policy.memory_limit())
+                .map_err(|_| LifecycleError::Verification)?;
         }
         let entry = Arc::new(entry);
-        let handle = entry.handle(self, CodeTier::Optimized, candidate);
+        let handle = entry.handle(self, candidate);
         if let Some(previous) = self.lifecycle.install(module, entry, &self.shutdown)? {
             self.instances.retire(&previous);
         }
@@ -189,6 +221,7 @@ impl ExecutionEngine {
 
 impl ExecutionEngine {
     /// Pin the generation observed when the host publishes this revision.
+    #[cfg(any(test, feature = "test-util"))]
     pub fn local_target(
         &self,
         revision: &Revision,
@@ -208,12 +241,20 @@ impl ExecutionEngine {
 
 #[derive(Default)]
 pub(super) struct DeploymentLifecycle {
+    images: Option<Arc<ServingArtifacts>>,
+    register: Mutex<()>,
     // A weak index can find an already issued right after the published
     // revision changes, without keeping a retired template resident.
     generations: RwLock<HashMap<isoplane_contracts::identity::RegistrationId, Weak<Registration>>>,
     pub(super) modules: RwLock<HashMap<Revision, Arc<Registration>>>,
 }
 impl DeploymentLifecycle {
+    pub(super) fn new(images: Option<Arc<ServingArtifacts>>) -> Self {
+        Self {
+            images,
+            ..Self::default()
+        }
+    }
     fn install(
         &self,
         revision: Revision,
@@ -236,6 +277,7 @@ impl DeploymentLifecycle {
         Ok(previous)
     }
 
+    #[cfg(test)]
     fn withdraw(&self, revision: &Revision) -> Option<Arc<Registration>> {
         let mut modules = self.modules.write();
         let removed = modules.remove(revision)?;
@@ -263,13 +305,13 @@ impl DeploymentLifecycle {
             .and_then(Weak::upgrade);
         let revision = Revision::new(target.app(), target.version());
         match generation {
-            Some(entry) if entry.tenant != target.tenant() => Err(Refusal::Forbidden),
-            Some(entry) if entry.activator.module() == &revision => Ok(Some(entry)),
+            Some(entry) if entry.lease.owner != target.tenant() => Err(Refusal::Forbidden),
+            Some(entry) if entry.lease.image.module() == &revision => Ok(Some(entry)),
             _ if self
                 .modules
                 .read()
                 .get(&revision)
-                .is_some_and(|current| current.tenant != target.tenant()) =>
+                .is_some_and(|current| current.lease.owner != target.tenant()) =>
             {
                 Err(Refusal::Forbidden)
             }

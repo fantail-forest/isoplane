@@ -191,20 +191,30 @@ pub trait RegistrationEndpoint: Send + Sync {
 /// Opaque pin. A second registration may observe the same address but
 /// never inherits authority to decide or reject the candidate.
 pub struct RevisionRegistration {
+    template: TemplateReference,
     target: LocalTarget,
     endpoint: Arc<dyn RegistrationEndpoint>,
     owner: bool,
 }
 impl RevisionRegistration {
-    pub fn new(target: LocalTarget, endpoint: Arc<dyn RegistrationEndpoint>, owner: bool) -> Self {
+    pub fn new(
+        target: LocalTarget,
+        template: TemplateReference,
+        endpoint: Arc<dyn RegistrationEndpoint>,
+        owner: bool,
+    ) -> Self {
         Self {
             target,
+            template,
             endpoint,
             owner,
         }
     }
     pub fn id(&self) -> RegistrationId {
         self.target.registration
+    }
+    pub fn template(&self) -> &TemplateReference {
+        &self.template
     }
     pub fn target(&self) -> &LocalTarget {
         &self.target
@@ -213,7 +223,12 @@ impl RevisionRegistration {
         self.owner
     }
     pub fn pin(&self) -> Self {
-        Self::new(self.target.clone(), self.endpoint.clone(), false)
+        Self::new(
+            self.target.clone(),
+            self.template.clone(),
+            self.endpoint.clone(),
+            false,
+        )
     }
     pub async fn first_use(&mut self) -> Result<(), LifecycleError> {
         if !self.owner {

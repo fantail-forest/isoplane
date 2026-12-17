@@ -344,3 +344,6 @@ pub(crate) struct ArtifactMeta {
 
 pub(crate) const ARTIFACT_MAGIC: [u8; 8] = *b"ISOPTMPL";
 pub(crate) const ARTIFACT_FORMAT: u32 = 7;
+
+mod activation;
+pub use activation::{ActivationImage, ImageReload, InstanceSource, ReloadedTemplateDiffers};

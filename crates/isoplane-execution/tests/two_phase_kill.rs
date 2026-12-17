@@ -6,12 +6,12 @@ use isoplane_contracts::config::{AppManifest, Bindings};
 use isoplane_contracts::guest::invocation::HttpRequest;
 use isoplane_sandbox::wasm_sandbox::{Completion, SandboxProfile, WasmSandbox};
 
-use isoplane_execution::execution_engine::SandboxTemplate;
 use isoplane_execution::execution_engine::{
     testing::{InvocationReply, RequestRoute},
     ExecutionEngine, ExecutionServices,
 };
 use isoplane_harness::fakes::*;
+use isoplane_sandbox::wasm_sandbox::image::ActivationImage;
 use isoplane_sandbox::wasm_sandbox::network::OutboundConnections;
 use isoplane_test_support::wait_for;
 use {isoplane_contracts::identity::Revision, isoplane_sandbox::wasm_sandbox::network::Resolver};
@@ -69,13 +69,13 @@ fn rig() -> (Arc<ExecutionEngine>, Revision) {
     let module = Revision::new("misbehaver", "v1");
     let act = engine
         .load_template(&misbehaver_wasm())
-        .map(|template| SandboxTemplate::new(engine, template, module.clone()))
+        .map(|template| ActivationImage::new(engine, template, module.clone()))
         .expect("misbehaver.wasm must compile: it is the subject of these tests");
     cell_with(Arc::new(act))
 }
 
 fn cell_with(
-    act: Arc<dyn isoplane_execution::execution_engine::testing::InstanceFactory>,
+    act: Arc<dyn isoplane_sandbox::wasm_sandbox::image::InstanceSource>,
 ) -> (Arc<ExecutionEngine>, Revision) {
     isoplane_harness::logging::LogCapture::global();
     let module = act.module().clone();

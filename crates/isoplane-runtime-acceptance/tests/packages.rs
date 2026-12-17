@@ -978,7 +978,7 @@ fn prepared_cell(
         .expect("the cell must start");
     cell.register_module(
         "tenant",
-        Arc::new(isoplane_execution::execution_engine::SandboxTemplate::new(
+        Arc::new(isoplane_sandbox::wasm_sandbox::image::ActivationImage::new(
             engine,
             template,
             module.clone(),

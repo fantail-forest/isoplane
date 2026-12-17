@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use parking_lot::{Mutex, RwLock};
 
+#[cfg(any(test, feature = "test-util"))]
 use isoplane_contracts::config::AppManifest;
 use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord};
 use isoplane_contracts::guest::status::{PollStatus, TrapCode};
@@ -23,8 +24,9 @@ use isoplane_sandbox::wasm_sandbox::WasmSandbox;
 pub use accounting::statistics::ExecutionSnapshot;
 use accounting::{statistics::ExecutionMetrics, ApplicationUsage};
 use completion::disposition::{decide, evict, warm, DispatchEnd};
-use instances::idle::{Allocation, IdleInstances, InstanceFactory};
+use instances::idle::{Allocation, IdleInstances};
 use instances::resident::{LifecycleTier, ResidentInstance, TransitionError};
+use isoplane_sandbox::wasm_sandbox::image::InstanceSource;
 use operations::PendingOperations;
 pub use reclamation::pressure::ReclamationConfig;
 pub use route_breaker::RouteBreakerConfig;
@@ -49,7 +51,6 @@ mod state;
 
 #[cfg(feature = "local-debug")]
 pub use instances::debug::{DebugTemplate, DEBUG_BUDGET_MS};
-pub use instances::template::{ReloadedTemplateDiffers, SandboxTemplate, TemplateReload};
 pub use preparation::{PreparationIo, PreparationIoConfig};
 pub use reclamation::pressure::{
     MemoryBytes, MemoryPressureError, MemoryPressureSource, MemorySample, SystemMemoryPressure,
@@ -62,6 +63,7 @@ use completion::{InvocationCompletion, TerminalReason};
 use instances::{InstanceManager, Removal};
 use isoplane_contracts::identity::{InstanceId, Revision};
 use lifecycle::DeploymentLifecycle;
+pub use lifecycle::{ServingArtifacts, ServingImage};
 use scheduling::notifications::ScheduleNotification;
 use scheduling::workers::IN_FLIGHT;
 use scheduling::{handoff_requested, SliceScheduler, Visit, WakeItem};
@@ -78,7 +80,6 @@ pub mod testing {
         statistics::ExecutionMetrics, ApplicationUsage, OccupancyInterval,
     };
     pub use super::admission::request::{InvocationReply, RequestRoute};
-    pub use super::instances::idle::InstanceFactory;
     pub use super::operations::{
         PendingOperations, Ready, WakeTarget, INSTANCE_WORK, INVALID_FUTURE,
     };
@@ -201,6 +202,7 @@ const TEMPLATE_WARM_INTERVAL_MS: u64 = 10_000;
 /// Owns the lifetime of registered application revisions and accepted work.
 /// Callers submit invocations through [`isoplane_contracts::dispatch::InvocationDispatcher`].
 pub struct ExecutionEngine {
+    handle: Weak<ExecutionEngine>,
     capacity: Arc<dyn isoplane_contracts::capacity::ExecutionCapacity>,
     reports: accounting::ExecutionReports,
     pub cfg: ExecutionConfig,
@@ -228,12 +230,24 @@ impl ExecutionEngine {
         services: Arc<ExecutionServices>,
         capacity: Arc<dyn isoplane_contracts::capacity::ExecutionCapacity>,
         observer: Arc<dyn isoplane_contracts::observation::ExecutionObserver>,
+        images: Arc<ServingArtifacts>,
+    ) -> anyhow::Result<Arc<Self>> {
+        Self::launch(cfg, services, capacity, observer, Some(images))
+    }
+
+    fn launch(
+        cfg: ExecutionConfig,
+        services: Arc<ExecutionServices>,
+        capacity: Arc<dyn isoplane_contracts::capacity::ExecutionCapacity>,
+        observer: Arc<dyn isoplane_contracts::observation::ExecutionObserver>,
+        images: Option<Arc<ServingArtifacts>>,
     ) -> anyhow::Result<Arc<Self>> {
         let executor = Self::assemble(
             cfg,
             services,
             capacity,
             accounting::ExecutionReports(observer),
+            images,
         )?;
         executor.start_exec_pool()?;
         executor.start_idle_sweeper()?;
@@ -246,18 +260,19 @@ impl ExecutionEngine {
         services: Arc<ExecutionServices>,
     ) -> anyhow::Result<Arc<Self>> {
         let capacity = instances::test_capacity::TestCapacity::for_host(&cfg);
-        Self::start(
+        Self::launch(
             cfg,
             services,
             capacity,
             accounting::ExecutionReports::default().0,
+            None,
         )
     }
 
     #[cfg(test)]
     fn build(cfg: ExecutionConfig, services: Arc<ExecutionServices>) -> anyhow::Result<Arc<Self>> {
         let capacity = instances::test_capacity::TestCapacity::for_host(&cfg);
-        Self::assemble(cfg, services, capacity, Default::default())
+        Self::assemble(cfg, services, capacity, Default::default(), None)
     }
 
     fn assemble(
@@ -265,6 +280,7 @@ impl ExecutionEngine {
         services: Arc<ExecutionServices>,
         capacity: Arc<dyn isoplane_contracts::capacity::ExecutionCapacity>,
         reports: accounting::ExecutionReports,
+        images: Option<Arc<ServingArtifacts>>,
     ) -> anyhow::Result<Arc<Self>> {
         #[cfg(test)]
         crate::test_events::install();
@@ -304,7 +320,8 @@ impl ExecutionEngine {
             reactor: runtime.handle().clone(),
         });
 
-        let executor = Arc::new(ExecutionEngine {
+        let executor = Arc::new_cyclic(|handle| ExecutionEngine {
+            handle: handle.clone(),
             capacity,
             reports,
             completion_clock: RwLock::new(Arc::new(crate::execution_engine::mono_ns)),
@@ -313,7 +330,7 @@ impl ExecutionEngine {
             rt,
             runtime: Some(runtime),
             scheduler: queue,
-            lifecycle: DeploymentLifecycle::default(),
+            lifecycle: DeploymentLifecycle::new(images),
             reclamation: reclamation::MemoryReclamation::default(),
             templates_warmed_ms: AtomicU64::new(0),
             metrics,

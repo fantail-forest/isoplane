@@ -1,10 +1,38 @@
 use std::sync::Arc;
 
-use isoplane_sandbox::wasm_sandbox::{
+use crate::wasm_sandbox::{
     PlatformServices, StoreBackend, TemplateImage, UnsharedStore, WasmSandbox,
 };
 
-use crate::execution_engine::instances::idle::InstanceFactory;
+/// What the executor needs from a compiled, pre-initialized module. A produced
+/// instance is `Send` because a parked instance is woken onto whichever pool
+/// thread takes the wake.
+pub trait InstanceSource: Send + Sync + 'static {
+    /// Pre-map one captured instance at registration when supported.
+    fn map_activation(
+        &self,
+        _memory_limit_bytes: isoplane_contracts::config::GuestMemoryBytes,
+    ) -> anyhow::Result<Option<Box<dyn crate::wasm_sandbox::ReservedMapping>>> {
+        Ok(None)
+    }
+    fn module(&self) -> &Revision;
+
+    /// A debugger session has its own wall backstop and cannot pool initialized guests.
+    fn debugging(&self) -> bool {
+        false
+    }
+    /// Brings the template's working set into the page cache, so instances
+    /// activated from it fault in memory rather than storage. An activator
+    /// with no template files has nothing to warm.
+    fn warm_page_cache(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+    fn activate(
+        &self,
+        bindings: Box<dyn crate::wasm_sandbox::PlatformServices>,
+    ) -> anyhow::Result<Box<dyn StoreBackend + Send>>;
+}
+
 use isoplane_contracts::identity::Revision;
 
 /// A reload produced a different template for the registered module.
@@ -15,18 +43,18 @@ pub struct ReloadedTemplateDiffers {
 }
 
 /// Loads a module's template again from controlled local compiler output.
-pub type TemplateReload = Box<dyn Fn() -> anyhow::Result<TemplateImage> + Send + Sync>;
+pub type ImageReload = Box<dyn Fn() -> anyhow::Result<TemplateImage> + Send + Sync>;
 
 /// The immutable execution backing for one revision. Activation does no
 /// selection, configuration lookup or route publication.
-pub struct SandboxTemplate {
+pub struct ActivationImage {
     engine: Arc<WasmSandbox>,
     template: parking_lot::RwLock<Arc<TemplateImage>>,
     module: Revision,
-    reload: Option<TemplateReload>,
+    reload: Option<ImageReload>,
 }
 
-impl SandboxTemplate {
+impl ActivationImage {
     pub fn new(engine: Arc<WasmSandbox>, template: TemplateImage, module: Revision) -> Self {
         Self {
             engine,
@@ -43,7 +71,7 @@ impl SandboxTemplate {
         engine: Arc<WasmSandbox>,
         template: TemplateImage,
         module: Revision,
-        reload: TemplateReload,
+        reload: ImageReload,
     ) -> Self {
         Self {
             reload: Some(reload),
@@ -51,7 +79,9 @@ impl SandboxTemplate {
         }
     }
 
-    pub(crate) fn activate_raw(
+    /// Restore with the supplied platform. Debug startup wraps the uninitialized
+    /// store before submitting the first accounted invocation.
+    pub fn activate_raw(
         &self,
         bindings: Box<dyn PlatformServices>,
     ) -> anyhow::Result<UnsharedStore> {
@@ -85,11 +115,11 @@ impl SandboxTemplate {
     }
 }
 
-impl InstanceFactory for SandboxTemplate {
+impl InstanceSource for ActivationImage {
     fn map_activation(
         &self,
         memory_limit_bytes: isoplane_contracts::config::GuestMemoryBytes,
-    ) -> anyhow::Result<Option<Box<dyn isoplane_sandbox::wasm_sandbox::ReservedMapping>>> {
+    ) -> anyhow::Result<Option<Box<dyn crate::wasm_sandbox::ReservedMapping>>> {
         self.engine
             .map_activation(&*self.current()?, memory_limit_bytes)
     }
@@ -110,7 +140,7 @@ impl InstanceFactory for SandboxTemplate {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use isoplane_sandbox::wasm_sandbox::SandboxProfile;
+    use crate::wasm_sandbox::SandboxProfile;
 
     #[cfg(target_os = "linux")]
     struct Unused;
@@ -119,11 +149,11 @@ mod tests {
     impl PlatformServices for Unused {
         fn begin_slice(&mut self) {}
         fn end_slice(&mut self) {}
-        fn call_future(&mut self, _: isoplane_sandbox::wasm_sandbox::GuestImport<'_>) -> u64 {
+        fn call_future(&mut self, _: crate::wasm_sandbox::GuestImport<'_>) -> u64 {
             panic!("a refused activation must not run the guest")
         }
 
-        fn call_sync(&mut self, _: isoplane_sandbox::wasm_sandbox::GuestImport<'_>) -> i64 {
+        fn call_sync(&mut self, _: crate::wasm_sandbox::GuestImport<'_>) -> i64 {
             panic!("a refused activation must not run the guest")
         }
 
@@ -148,7 +178,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_reload_that_yields_a_different_template_is_refused() {
-        use isoplane_sandbox::wasm_sandbox::image::format::PreparedIdentity;
+        use crate::wasm_sandbox::image::format::PreparedIdentity;
         let engine = Arc::new(
             WasmSandbox::new(SandboxProfile {
                 max_instances: 2,
@@ -170,7 +200,7 @@ mod tests {
             .prepare_template_with_files(
                 &guest(1),
                 identity,
-                isoplane_sandbox::wasm_sandbox::GuestFileSystem::default(),
+                crate::wasm_sandbox::GuestFileSystem::default(),
             )
             .expect("prepare")
             .publish(&path)
@@ -184,13 +214,13 @@ mod tests {
         isoplane_test_support::mapped_backing::truncate(&path.join("baseline.bin"));
         template
             .memory_image_arc()
-            .page_eq(0, &[0; isoplane_sandbox::wasm_sandbox::PAGE]);
+            .page_eq(0, &[0; crate::wasm_sandbox::PAGE]);
         assert!(
             template.storage_failed(),
             "the fixture must fail the template's storage"
         );
         let other = engine.clone();
-        let activator = SandboxTemplate::reloading(
+        let activator = ActivationImage::reloading(
             engine.clone(),
             template,
             Revision::new("reloaded", "v1"),
