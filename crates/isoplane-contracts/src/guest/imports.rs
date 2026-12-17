@@ -165,8 +165,8 @@ pub const IMPORTS: &[ImportDef] = &[
 
     // ---- observability ----------------------------------------------------
     ImportDef { buf: BufSpec::In(1), init_visible: true, managed: true, ..imp!("log_emit", Observe, Sig { params: &[I32, I32, I32], results: &[] },
-        "structured log at `trace=0` .. `error=4`; worker occupancy counts against the dispatch budget, \
-         which is what stops log-as-compute abuse") },
+        "structured log at `trace=0` .. `error=4`, any other level being recorded as `error`; worker \
+         occupancy counts against the dispatch budget, which is what stops log-as-compute abuse") },
     #[cfg(feature = "rust-guests")]
     imp!("trace_span_begin", Observe, BUF_TO_I32,
         "opens a trace span for work inside one dispatch; returns a positive id or 0 when the instance trace count or name-byte allowance is exhausted"),

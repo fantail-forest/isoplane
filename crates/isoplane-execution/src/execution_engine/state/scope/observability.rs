@@ -84,21 +84,35 @@ mod tests {
     }
 
     #[test]
-    fn log_levels_outside_the_canonical_range_latch_a_protocol_trap() {
+    fn log_levels_outside_the_canonical_range_are_recorded_as_errors_without_a_trap() {
         for level in [5, 256, u64::MAX] {
             let events = Events::new("guest-log");
             let context = ctx(&events);
             context.begin_dispatch(1, 1);
             let mut bindings = LivePlatform::new(context.clone());
-            bindings.call_sync(call("log_emit", b"invalid severity", [level, 0, 0]));
+            bindings.call_sync(call("log_emit", b"unknown severity", [level, 0, 0]));
+            bindings.call_sync(call("log_emit", b"again", [level, 0, 0]));
             assert_eq!(
                 context.take_trap(),
-                Some(isoplane_contracts::guest::status::TrapCode::Protocol),
-                "an invalid log severity cannot wrap into a supported level"
+                None,
+                "an unknown log severity must not end the instance"
             );
+            let records = logs(&events);
+            assert_eq!(records.len(), 2, "both lines reach the customer");
             assert!(
-                logs(&events).is_empty(),
-                "malformed log calls cannot publish customer records"
+                records.iter().all(|record| record["level"] == 4),
+                "an unknown severity is recorded as an error, never wrapped into a lower level"
+            );
+            let reports = events
+                .recorded()
+                .into_iter()
+                .filter(|event| {
+                    event.target != GUEST_LOG_TARGET && event.fields.contains_key("level")
+                })
+                .count();
+            assert_eq!(
+                reports, 1,
+                "the operator hears of the guest's mistake once for the dispatch, outside the guest log"
             );
         }
     }

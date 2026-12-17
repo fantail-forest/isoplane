@@ -13,7 +13,7 @@ use isoplane_contracts::{
 use isoplane_providers::application_secret_source::SettingsError;
 use parking_lot::Mutex;
 use std::sync::{
-    atomic::{AtomicU32, AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     Arc,
 };
 
@@ -30,6 +30,7 @@ pub struct ApplicationPolicy {
 pub struct DispatchScope {
     pub streams: RequestStreams,
     pub(super) log_bytes: AtomicU32,
+    log_level_reported: AtomicBool,
     #[cfg(feature = "rust-guests")]
     pub(super) trace_dropped: AtomicU64,
 }
@@ -42,6 +43,7 @@ impl DispatchScope {
         Self {
             streams: RequestStreams::new(dispatch),
             log_bytes: AtomicU32::new(0),
+            log_level_reported: AtomicBool::new(false),
             #[cfg(feature = "rust-guests")]
             trace_dropped: AtomicU64::new(0),
         }
@@ -213,6 +215,16 @@ impl InstancePlatform {
         let mut g = self.trap_latch.lock();
         if g.is_none() {
             *g = Some(code);
+        }
+    }
+
+    /// The record is kept at error severity. Reporting from here keeps the
+    /// operator's warning out of the guest log target, once for each dispatch.
+    pub(super) fn report_log_level(&self, scope: &DispatchScope, dispatch: u64, level: u64) {
+        if !scope.log_level_reported.swap(true, Ordering::Relaxed) {
+            tracing::warn!(tenant = %self.tenant, app = %self.module.app, version = %self.module.version,
+                instance = %self.instance, dispatch, level,
+                "guest log level outside 0..=4 recorded as error");
         }
     }
 

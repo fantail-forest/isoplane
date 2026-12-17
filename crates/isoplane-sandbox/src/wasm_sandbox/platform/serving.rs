@@ -446,16 +446,21 @@ impl<E: ExecutionControl> ServingPlatform<E> {
     /// Log occupancy is already on the dispatch's meter; the byte cap bounds
     /// volume.
     pub(super) fn log_emit(&self, payload: &[u8], scalars: [u64; 3]) -> i64 {
-        let Ok(level @ 0..=4) = u8::try_from(scalars[0]) else {
-            self.execution
-                .platform()
-                .latch_trap(isoplane_contracts::guest::status::TrapCode::Protocol);
-            return 0;
+        let dispatch = self.execution.current();
+        // A severity the host does not know is still a log line, never a trap.
+        let level = match u8::try_from(scalars[0]) {
+            Ok(level @ 0..=4) => level,
+            _ => {
+                self.execution.platform().report_log_level(
+                    dispatch.scope(),
+                    dispatch.id(),
+                    scalars[0],
+                );
+                4
+            }
         };
         let n = u32::try_from(payload.len()).unwrap_or(u32::MAX);
-        let previous = self
-            .execution
-            .current()
+        let previous = dispatch
             .scope()
             .log_bytes
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
@@ -480,7 +485,7 @@ impl<E: ExecutionControl> ServingPlatform<E> {
             at_ms = self.execution.platform().slice_clock_ms(),
             module = %self.execution.platform().module,
             instance = %self.execution.platform().instance,
-            dispatch = self.execution.current().id(),
+            dispatch = dispatch.id(),
             level,
             %fields,
             "guest log"
