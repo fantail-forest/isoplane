@@ -102,7 +102,7 @@ impl Cell {
         dispatch.reactor_attribution.set(Some(&observer));
         IN_FLIGHT.replace(Some(Arc::downgrade(&owner)));
         owner.in_scope(|| {
-            let mut guard = match slot.enter() {
+            let guard = match slot.store.reserve() {
                 Ok(guard) => guard,
                 Err(_) => {
                     self.fail_instance(
@@ -123,9 +123,15 @@ impl Cell {
                 |ready| (ready.future, ready.result),
             );
             owner.begin_slice();
-            let outcome = guard
-                .instance()
-                .wake(INSTANCE_WORK, future, &result, budget);
+            let outcome = WasmSandbox::run(
+                guard,
+                GuestCall::Resume {
+                    dispatch: INSTANCE_WORK,
+                    operation: future,
+                    result: &result,
+                },
+                budget,
+            );
             owner.add_slice(&outcome);
             entry.meters.record_occupancy(&outcome);
             #[cfg(any(test, feature = "test-util"))]
@@ -142,8 +148,7 @@ impl Cell {
             slot.ctx
                 .background
                 .charge(Duration::from_nanos(outcome.occupancy_ns));
-            if ends_the_instance(&outcome, slot) || slot.ctx.has_trap() {
-                guard.destroy();
+            if !outcome.completion.instance_survives() || slot.ctx.has_trap() {
                 let reason = if outcome.completion == Completion::BudgetKill {
                     #[cfg(any(test, feature = "test-util"))]
                     {
@@ -170,8 +175,7 @@ impl Cell {
                 };
                 self.fail_instance(slot, reason, 500, "background_execution_failed");
             } else {
-                self.retire_past_memory_limit(slot, &entry, guard.instance().memory_len());
-                drop(guard);
+                self.retire_past_memory_limit(slot, &entry, slot.store.memory_len());
                 let (reason, status) = match outcome.completion {
                     Completion::Failed => (TerminalReason::BackgroundFailed, 500),
                     Completion::Cancelled => (TerminalReason::BackgroundCancelled, 499),

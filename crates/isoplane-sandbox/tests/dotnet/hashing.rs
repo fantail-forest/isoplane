@@ -1,13 +1,13 @@
 use crate::bindings::Recorder;
 use crate::dotnet::{fixture, Fixture, GuestRuntime, Request};
-use isoplane_sandbox::wasm_sandbox::InstanceStore;
+use isoplane_sandbox::wasm_sandbox::UnsharedStore;
 
 fn hashing(runtime: GuestRuntime) -> &'static Fixture {
     fixture("isoplane_guest_dotnet_bcl", runtime)
 }
 
 fn hash(
-    instance: &mut InstanceStore,
+    instance: &mut UnsharedStore,
     recorder: &Recorder,
     path: &str,
     key: &str,

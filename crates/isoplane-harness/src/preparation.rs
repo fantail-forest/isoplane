@@ -7,8 +7,8 @@ use isoplane_prepare::{
 use isoplane_sandbox::wasm_sandbox::image::format::PreparedIdentity;
 use isoplane_sandbox::wasm_sandbox::image::state::GlobalValue;
 use isoplane_sandbox::wasm_sandbox::{
-    CompilationCache, Completion, InstanceStore, SandboxProfile, SliceBudget, StoreBackend,
-    TemplateImage, WasmSandbox,
+    CompilationCache, Completion, SandboxProfile, SliceBudget, StoreBackend, TemplateImage,
+    UnsharedStore, WasmSandbox,
 };
 
 pub mod shared_runtime;
@@ -59,14 +59,14 @@ impl Prepared {
 }
 
 /// A new instance of `template` in `engine`, which is answered no host call.
-pub fn activate(engine: &WasmSandbox, template: &TemplateImage) -> InstanceStore {
+pub fn activate(engine: &WasmSandbox, template: &TemplateImage) -> UnsharedStore {
     engine
         .activate_initialization(template, Box::new(NoImports))
         .expect("the template must activate")
 }
 
 /// Runs one background dispatch in `instance` and returns how it completed.
-pub fn dispatch(instance: &mut InstanceStore) -> Completion {
+pub fn dispatch(instance: &mut UnsharedStore) -> Completion {
     let record = isoplane_contracts::guest::invocation::DispatchRecord {
         dispatch_id: 1,
         kind: isoplane_contracts::guest::invocation::DispatchKind::Background,

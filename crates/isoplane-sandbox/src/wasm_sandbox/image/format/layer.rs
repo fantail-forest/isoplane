@@ -4,7 +4,7 @@ use super::{
     files, state::State, Manifest, PreparedError, PreparedIdentity, PreparedPayload,
     PreparedTemplate, PreparedTemplateData, ReadAhead, Result, FORMAT, MAGIC,
 };
-use crate::wasm_sandbox::{InstanceStore, StoreBackend, TemplateImage, WasmSandbox};
+use crate::wasm_sandbox::{StoreBackend, TemplateImage, UnsharedStore, WasmSandbox};
 
 impl WasmSandbox {
     /// Compile once, then map the unchanged code before observing initialization's working set.
@@ -41,7 +41,7 @@ impl WasmSandbox {
     pub fn prepare_initialized_template(
         &self,
         template: &TemplateImage,
-        instance: &mut InstanceStore,
+        instance: &mut UnsharedStore,
         identity: PreparedIdentity,
         resources: isoplane_contracts::guest::native_io::PreparedResources,
     ) -> Result<PreparedTemplate> {
@@ -60,7 +60,7 @@ impl WasmSandbox {
     pub fn prepare_runtime_baseline(
         &self,
         template: &TemplateImage,
-        instance: &mut InstanceStore,
+        instance: &mut UnsharedStore,
         identity: PreparedIdentity,
         resources: isoplane_contracts::guest::native_io::PreparedResources,
     ) -> Result<PreparedTemplate> {
@@ -80,7 +80,7 @@ impl WasmSandbox {
     pub fn prepare_initialized_template_over(
         &self,
         base: &TemplateImage,
-        instance: &mut InstanceStore,
+        instance: &mut UnsharedStore,
         identity: PreparedIdentity,
         resources: isoplane_contracts::guest::native_io::PreparedResources,
     ) -> Result<PreparedTemplate> {
@@ -90,7 +90,7 @@ impl WasmSandbox {
     fn capture_layer(
         &self,
         template: &TemplateImage,
-        instance: &mut InstanceStore,
+        instance: &mut UnsharedStore,
         identity: PreparedIdentity,
         resources: isoplane_contracts::guest::native_io::PreparedResources,
         capture: Capture,

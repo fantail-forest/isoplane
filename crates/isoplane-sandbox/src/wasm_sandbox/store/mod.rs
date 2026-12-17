@@ -1,283 +1,219 @@
-//! The private live store and its activation and discard state.
+//! Store exclusivity. No scheduler operation can borrow the guest's memory.
 pub(crate) mod context;
+mod private;
 pub(crate) mod reservation;
 pub(crate) mod restore;
-use std::sync::Arc;
 
-use wasmtime::{Global, Memory, Store, Table};
-
+use super::{SliceBudget, SliceReport, WasmSandbox};
+use isoplane_contracts::config::LifecycleTier;
 use isoplane_contracts::guest::invocation::DispatchRecord;
 use isoplane_contracts::guest::result::ResultRecord;
-use isoplane_contracts::guest::status::PollStatus;
+use parking_lot::Mutex;
+use std::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering};
+use std::sync::Arc;
 
-use crate::wasm_sandbox::entry::{Entry, SliceExecutor};
-use crate::wasm_sandbox::guest::GuestInterface;
-use crate::wasm_sandbox::image::ImageBacking;
-use crate::wasm_sandbox::store::context::StoreState;
-use crate::wasm_sandbox::{CapturedState, Result, SandboxRuntime, SliceBudget, SliceReport};
+pub(crate) use private::LiveState;
+pub use private::{Completion, ImportCount, StoreBackend, UnsharedStore};
 
-/// The wasmtime side of an activation.
-pub(crate) struct LiveState {
-    /// Watches memory mapped from the template's storage; declared first so
-    /// the range is released before the store frees it.
-    #[cfg(target_os = "linux")]
-    pub(crate) storage: Option<crate::wasm_sandbox::image::fault::Watch>,
-    pub(crate) store: Store<StoreState>,
-    pub(crate) memory: Memory,
-    pub(crate) exports: GuestInterface,
-    pub(crate) globals: Vec<Global>,
-    pub(crate) tables: Vec<Table>,
-    pub(crate) table_baseline: crate::wasm_sandbox::image::capture::TableBaseline,
+/// The byte encoding for `state_hint`; private so the order never becomes
+/// contract surface.
+fn tier_as_u8(t: LifecycleTier) -> u8 {
+    match t {
+        LifecycleTier::Hot => 0,
+        LifecycleTier::Parked => 1,
+        LifecycleTier::Discarded => 2,
+    }
 }
 
+fn tier_from_u8(v: u8) -> LifecycleTier {
+    match v {
+        0 => LifecycleTier::Hot,
+        1 => LifecycleTier::Parked,
+        _ => LifecycleTier::Discarded,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnterError {
+    /// A previous call into this instance has not returned.
+    Busy,
+    /// Discarded: there is no memory here to call into. A
+    /// killed or trapped instance is discarded, because its memory may be
+    /// mid-collection or mid-frame and wasmtime would still answer a call on
+    /// the killed store.
+    NotResident(LifecycleTier),
+}
+
+/// The resources captured by this store's platform calls. A trap can be
+/// latched in an import even when the guest returns a successful status.
+pub trait StoreResources: Send + Sync + 'static {
+    fn has_trap(&self) -> bool;
+    /// Revoke handles and pending operations. Never enter the guest here.
+    fn release(&self);
+}
+
+type Backend = Box<dyn StoreBackend + Send>;
+
+enum Residence {
+    Parked(Backend),
+    Running,
+    Discarded,
+}
+
+/// A published activation. Only the sandbox takes its backend out, for exactly
+/// one call. The atomic observations are hints for scheduling and diagnostics.
+/// Transitions and reservation decisions always use the locked state.
 pub struct InstanceStore {
-    pub(crate) live: LiveState,
-    // Unmap the live store before the template releases its storage leases.
-    pub(crate) template: Arc<ImageBacking>,
-    pub(crate) engine: Arc<SandboxRuntime>,
-    /// Set when a call ended in a way [`Completion::instance_survives`] says leaves
-    /// the instance inconsistent. wasmtime does not poison a store after a
-    /// trap, so every entry point checks this and refuses.
-    pub(crate) discarded: Option<&'static str>,
-    pub(crate) last: Option<Completion>,
-    pub(crate) last_violation: Option<&'static str>,
-}
-
-/// How many times initialization called one runtime capability.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct ImportCount {
-    /// The import's name.
-    pub import: String,
-    /// The number of calls the engine answered.
-    pub calls: u32,
+    residence: Mutex<Residence>,
+    resources: Arc<dyn StoreResources>,
+    state_hint: AtomicU8,
+    bytes: AtomicUsize,
+    parks: AtomicU64,
 }
 
 impl InstanceStore {
-    /// Runtime capabilities answered during initialization, counted at the engine boundary.
-    pub fn initialization_pal_calls(&self) -> Result<Vec<ImportCount>> {
-        Ok(self
-            .live
-            .store
-            .data()
-            .init_pal_calls
-            .iter()
-            .map(|(import, calls)| ImportCount {
-                import: import.to_string(),
-                calls: *calls,
-            })
-            .collect())
-    }
-
-    /// The import that tripped capability policy on the last call, if any.
-    pub fn last_capability_violation(&self) -> Option<&'static str> {
-        self.last_violation
-    }
-
-    /// Run `isoplane_initialize`, for pre-initialisation. Ordinary activation
-    /// never calls this; the template already ran it.
-    pub fn run_initialize(&mut self, budget: SliceBudget) -> SliceReport {
-        SliceExecutor::borrow(self).run(budget, Entry::Initialize)
-    }
-
-    /// Run `isoplane_initialize_runtime`, which starts only the guest's runtime,
-    /// before any application code or data loads. A guest without the export
-    /// has no separate runtime stage and completes at once.
-    pub fn run_initialize_runtime(&mut self, budget: SliceBudget) -> SliceReport {
-        SliceExecutor::borrow(self).run(budget, Entry::InitializeRuntime)
-    }
-
-    /// Whether the guest exports `isoplane_initialize_runtime`, so that
-    /// [`InstanceStore::run_initialize_runtime`] runs guest code.
-    pub fn has_initialize_runtime(&self) -> bool {
-        self.live.exports.has_runtime_initializer()
-    }
-
-    /// Run `isoplane_gc_hint` under `budget`, which preparation charges to
-    /// initialization. A guest without the export completes at once.
-    pub fn run_gc_hint(&mut self, pressure: u8, budget: SliceBudget) -> SliceReport {
-        SliceExecutor::borrow(self).run(budget, Entry::GcHint(pressure))
-    }
-}
-
-/// What the host does to a live instance. A trait so `isoplane-host` can be
-/// tested against a fake engine.
-pub trait StoreBackend {
-    /// Discard resident linear-memory pages after a checkpoint has been saved.
-    /// Returns retained mappings when supported, otherwise releases the instance.
-    fn evict(self: Box<Self>) -> Option<Box<dyn crate::wasm_sandbox::ReservedMapping>> {
-        None
-    }
-    /// Run a dispatch to completion, park, or kill.
-    fn dispatch(&mut self, rec: &DispatchRecord, budget: SliceBudget) -> SliceReport;
-    /// Deliver a completed host future to the dispatch that owns it, in a
-    /// slice of that dispatch.
-    fn wake(
-        &mut self,
-        dispatch: u64,
-        future: u64,
-        res: &ResultRecord,
-        budget: SliceBudget,
-    ) -> SliceReport;
-    /// Called before hibernation capture so the guest GC can compact and zero
-    /// the freed tail; zeroed pages compress out of the delta.
-    fn gc_hint(&mut self, pressure: u8) -> SliceReport;
-    /// True only when the last slice returned `pending` and wasmtime reports
-    /// no wasm frame on the native stack.
-    fn is_parked(&self) -> bool;
-    /// True when the instance may be captured: the stack is empty, the last
-    /// slice ended in a state the instance survives, and it is not discarded.
-    /// Weaker than [`StoreBackend::is_parked`] on purpose: an instance that
-    /// returned `done` and went idle is the case hibernation is about.
-    fn is_capture_eligible(&self) -> bool;
-    /// Linear memory.
-    fn memory(&mut self) -> &mut [u8];
-    /// Whether host code read storage beneath this instance after it failed,
-    /// so its memory, or a comparison against its template, is no longer what
-    /// execution produced. Hibernation asks after reading memory.
-    fn storage_failed(&self) -> bool;
-    fn memory_len(&self) -> usize;
-    /// Byte ranges of linear memory that may differ from the template, in
-    /// ascending order, or `None` when the instance cannot tell and every page
-    /// has to be compared with the template.
-    fn changed_ranges(&mut self) -> Option<Vec<std::ops::Range<u64>>> {
-        None
-    }
-    /// Globals and tables. Linear memory is diffed by the checkpoint codec.
-    fn capture_mutable_state(&mut self) -> Result<CapturedState>;
-    fn restore_mutable_state(&mut self, img: &CapturedState) -> Result<()>;
-}
-
-/// How a slice ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum Completion {
-    Done,
-    /// The dispatch cooperatively cancelled, leaving a reusable instance.
-    Cancelled,
-    /// An application exception failed the dispatch, leaving a reusable instance.
-    Failed,
-    /// Returned `pending`: empty stack, futures registered.
-    Parked,
-    /// Guest fault. The instance is discarded.
-    Trapped,
-    /// Still executing at B+G and terminated without unwinding. The instance
-    /// is discarded: its memory is a state no execution produced.
-    BudgetKill,
-    /// Entered grace and returned inside it. The dispatch still fails, but
-    /// nothing was killed: the instance is consistent and stays.
-    BudgetExit,
-}
-
-impl Completion {
-    pub fn from_status(s: PollStatus) -> Self {
-        match s {
-            PollStatus::Done { .. } => Completion::Done,
-            PollStatus::Cancelled => Completion::Cancelled,
-            PollStatus::Failed => Completion::Failed,
-            PollStatus::Pending => Completion::Parked,
-            PollStatus::Trapped { .. } => Completion::Trapped,
+    /// Consume a restored guest and bind its revocation scope once.
+    pub fn bind(guest: Backend, resources: Arc<dyn StoreResources>) -> Self {
+        let bytes = AtomicUsize::new(guest.memory_len());
+        Self {
+            residence: Mutex::new(Residence::Parked(guest)),
+            resources,
+            state_hint: AtomicU8::new(tier_as_u8(LifecycleTier::Parked)),
+            bytes,
+            parks: AtomicU64::new(0),
         }
     }
-    /// Whether the instance may be reused.
-    pub fn instance_survives(self) -> bool {
-        matches!(
-            self,
-            Completion::Done
-                | Completion::Cancelled
-                | Completion::Failed
-                | Completion::Parked
-                | Completion::BudgetExit
-        )
+
+    /// Reserve before pulling a ready operation. Abandonment before entry
+    /// returns the unchanged store unless another owner has discarded it.
+    pub fn reserve(&self) -> Result<SlicePermit<'_>, EnterError> {
+        let mut locked = self.residence.lock();
+        match &*locked {
+            Residence::Running => return Err(EnterError::Busy),
+            Residence::Discarded => return Err(EnterError::NotResident(LifecycleTier::Discarded)),
+            Residence::Parked(_) => {}
+        }
+        let Residence::Parked(guest) = std::mem::replace(&mut *locked, Residence::Running) else {
+            unreachable!("the parked state was checked while holding this lock")
+        };
+        self.publish(LifecycleTier::Hot);
+        Ok(SlicePermit {
+            store: self,
+            guest: Some(guest),
+        })
+    }
+
+    fn publish(&self, tier: LifecycleTier) {
+        self.state_hint.store(tier_as_u8(tier), Ordering::Release);
+    }
+
+    /// Observe the last published transition without entering the store.
+    pub fn state(&self) -> LifecycleTier {
+        tier_from_u8(self.state_hint.load(Ordering::Acquire))
+    }
+
+    /// Size sampled at the last empty-stack boundary.
+    pub fn memory_len(&self) -> usize {
+        self.bytes.load(Ordering::Acquire)
+    }
+
+    /// Number of recorded empty-stack boundaries. A reservation alone does not count.
+    pub fn parks(&self) -> u64 {
+        self.parks.load(Ordering::Relaxed)
+    }
+
+    /// Record a park only when all guest frames have returned.
+    pub fn park(&self) -> Result<(), LifecycleTier> {
+        let locked = self.residence.lock();
+        match &*locked {
+            Residence::Parked(_) => {
+                self.parks.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            }
+            Residence::Running => Err(LifecycleTier::Hot),
+            Residence::Discarded => Err(LifecycleTier::Discarded),
+        }
+    }
+
+    /// Permanently revoke the store, including any backend currently on loan.
+    pub fn discard(&self) {
+        let retired = std::mem::replace(&mut *self.residence.lock(), Residence::Discarded);
+        if !matches!(retired, Residence::Discarded) {
+            self.publish(LifecycleTier::Discarded);
+            drop(retired);
+            self.resources.release();
+        }
     }
 }
 
-impl StoreBackend for InstanceStore {
-    fn evict(self: Box<Self>) -> Option<Box<dyn crate::wasm_sandbox::ReservedMapping>> {
-        crate::wasm_sandbox::store::reservation::evict(*self)
-    }
-    fn dispatch(&mut self, rec: &DispatchRecord, budget: SliceBudget) -> SliceReport {
-        SliceExecutor::borrow(self).run(budget, Entry::Handle(rec))
-    }
+/// A non-cloneable right to make one call. The runner owns the only access
+/// to the backend. A panic poisons the store even during host error handling.
+pub struct SlicePermit<'store> {
+    store: &'store InstanceStore,
+    guest: Option<Backend>,
+}
 
-    fn wake(
-        &mut self,
-        dispatch: u64,
-        future: u64,
-        res: &ResultRecord,
-        budget: SliceBudget,
-    ) -> SliceReport {
-        SliceExecutor::borrow(self).run(budget, Entry::Wake(dispatch, future, res))
-    }
-
-    fn gc_hint(&mut self, pressure: u8) -> SliceReport {
-        // The hint runs on the hibernation path with no dispatch budget of its
-        // own; the HTTP budget stops a guest turning it into free compute.
-        self.run_gc_hint(pressure, SliceBudget::default())
-    }
-
-    /// A guest that busy-waits never returns, so its frame never leaves the
-    /// stack and it is never a capture candidate; it dies at its occupancy budget.
-    fn is_parked(&self) -> bool {
-        self.discarded.is_none()
-            && self.live.store.data().wasm_depth == 0
-            && self.last == Some(Completion::Parked)
-    }
-
-    fn is_capture_eligible(&self) -> bool {
-        self.discarded.is_none()
-            && self.live.store.data().wasm_depth == 0
-            && self.last.is_some_and(|c| c.instance_survives())
-    }
-
-    fn storage_failed(&self) -> bool {
-        #[cfg(target_os = "linux")]
-        if self
-            .live
-            .storage
-            .as_ref()
-            .is_some_and(crate::wasm_sandbox::image::fault::Watch::faulted)
-        {
-            return true;
+impl Drop for SlicePermit<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() || self.guest.is_none() {
+            self.store.discard();
+            return;
         }
-        self.template.storage_failed()
-    }
-
-    fn memory(&mut self) -> &mut [u8] {
-        let live = &mut self.live;
-        live.memory.data_mut(&mut live.store)
-    }
-
-    fn memory_len(&self) -> usize {
-        self.live.memory.data_size(&self.live.store)
-    }
-
-    fn changed_ranges(&mut self) -> Option<Vec<std::ops::Range<u64>>> {
-        // A layered template maps its memory privately from the layer file, so
-        // a page the guest never wrote still reads the template.
-        #[cfg(target_os = "linux")]
-        if self.template.initialization_layer.is_some() {
-            let live = &self.live;
-            let address = live.memory.data_ptr(&live.store) as usize;
-            let length_bytes = live.memory.data_size(&live.store);
-            match crate::wasm_sandbox::image::pages::ranges(
-                address,
-                length_bytes,
-                crate::wasm_sandbox::image::pages::private_copy,
-            ) {
-                Ok(ranges) => return Some(ranges),
-                Err(error) => tracing::warn!(
-                    %error,
-                    "reading guest page-table state failed; comparing every page with the template"
-                ),
+        let mut state = self.store.residence.lock();
+        if matches!(*state, Residence::Running) {
+            if let Some(guest) = self.guest.take() {
+                self.store
+                    .bytes
+                    .store(guest.memory_len(), Ordering::Release);
+                *state = Residence::Parked(guest);
+                self.store.publish(LifecycleTier::Parked);
             }
         }
-        None
     }
+}
 
-    fn capture_mutable_state(&mut self) -> Result<CapturedState> {
-        crate::wasm_sandbox::image::capture::capture_mutable_state(self)
-    }
+/// The execution owner selects an entry and supplies the remaining budget.
+/// A wake retains the dispatch to which the completed operation belongs.
+pub enum GuestCall<'work> {
+    Start(&'work DispatchRecord),
+    Resume {
+        dispatch: u64,
+        operation: u64,
+        result: &'work ResultRecord,
+    },
+}
 
-    fn restore_mutable_state(&mut self, img: &CapturedState) -> Result<()> {
-        crate::wasm_sandbox::image::capture::restore_mutable_state(self, img)
+impl WasmSandbox {
+    /// Consume a store reservation. Decide whether the store can be reused
+    /// before unlocking it, including when a platform import latched a trap.
+    pub fn run(
+        mut permit: SlicePermit<'_>,
+        call: GuestCall<'_>,
+        budget: SliceBudget,
+    ) -> SliceReport {
+        // A worker may have reserved the store before a concurrent shutdown.
+        // Linearize entry after reservation and before calling the backend.
+        if !matches!(*permit.store.residence.lock(), Residence::Running) {
+            return super::entry::SliceExecutor::refuse(
+                super::TrapKind::Discarded,
+                "store revoked before guest entry".into(),
+            );
+        }
+        let mut guest = permit
+            .guest
+            .take()
+            .expect("only reserve constructs a permit, always with one backend");
+        let report = match call {
+            GuestCall::Start(record) => guest.dispatch(record, budget),
+            GuestCall::Resume {
+                dispatch,
+                operation,
+                result,
+            } => guest.wake(dispatch, operation, result, budget),
+        };
+        if report.completion.instance_survives() && !permit.store.resources.has_trap() {
+            permit.guest = Some(guest);
+        }
+        report
     }
 }

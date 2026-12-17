@@ -6,7 +6,7 @@ use common::*;
 use isoplane_contracts::guest::result::ResultRecord;
 use isoplane_contracts::guest::status::PollStatus;
 use isoplane_sandbox::wasm_sandbox::{
-    Completion, InstanceStore, SliceBudget, SliceReport, StoreBackend,
+    Completion, SliceBudget, SliceReport, StoreBackend, UnsharedStore,
 };
 
 fn read_u32(m: &[u8], off: usize) -> u32 {
@@ -344,7 +344,7 @@ fn aspnet_cancellation_after_restore_disposes_the_request_scope() {
 }
 
 fn acknowledge_response_writes(
-    instance: &mut InstanceStore,
+    instance: &mut UnsharedStore,
     recorder: &Recorder,
     dispatch: u64,
     mut outcome: SliceReport,

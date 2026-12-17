@@ -1,6 +1,6 @@
 use crate::bindings::Recorder;
 use crate::dotnet::{budget, fixture, Fixture, GuestRuntime, Request};
-use isoplane_sandbox::wasm_sandbox::{Completion, InstanceStore, SliceReport};
+use isoplane_sandbox::wasm_sandbox::{Completion, SliceReport, UnsharedStore};
 
 fn randomness(runtime: GuestRuntime) -> &'static Fixture {
     fixture("isoplane_guest_dotnet_bcl", runtime)
@@ -8,7 +8,7 @@ fn randomness(runtime: GuestRuntime) -> &'static Fixture {
 
 /// An initialized instance whose response and exception paths are already
 /// warm, so their own entropy is not mistaken for an explicit RNG call.
-fn activate(runtime: GuestRuntime, first_byte: u8) -> (InstanceStore, Recorder) {
+fn activate(runtime: GuestRuntime, first_byte: u8) -> (UnsharedStore, Recorder) {
     let (mut instance, recorder) = randomness(runtime).activate_with_entropy(first_byte);
     let initialized = instance.run_initialize(budget());
     assert_eq!(
@@ -43,11 +43,11 @@ fn probe(path: &str) -> Request {
         .now_ms(1_700_000_000_000)
 }
 
-fn request(instance: &mut InstanceStore, recorder: &Recorder, path: &str) -> Vec<u8> {
+fn request(instance: &mut UnsharedStore, recorder: &Recorder, path: &str) -> Vec<u8> {
     probe(path).answer(instance, recorder)
 }
 
-fn dispatch(instance: &mut InstanceStore, path: &str) -> SliceReport {
+fn dispatch(instance: &mut UnsharedStore, path: &str) -> SliceReport {
     probe(path).dispatch(instance)
 }
 

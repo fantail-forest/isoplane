@@ -7,7 +7,7 @@ use crate::wasm_sandbox::api::{Bindings, InitializationBindings, PlatformService
 use crate::wasm_sandbox::image::{ImageBacking, TemplateGlobal, TemplateTable};
 use crate::wasm_sandbox::store::context::{Kill, StoreState, WallCapExceeded};
 use crate::wasm_sandbox::store::LiveState;
-use crate::wasm_sandbox::{InstanceStore, Result, SandboxRuntime, TemplateImage, WasmSandbox};
+use crate::wasm_sandbox::{Result, SandboxRuntime, TemplateImage, UnsharedStore, WasmSandbox};
 
 impl WasmSandbox {
     /// Map the template copy-on-write and bind `b` as this instance's import
@@ -16,7 +16,7 @@ impl WasmSandbox {
         &self,
         t: &TemplateImage,
         b: Box<dyn PlatformServices>,
-    ) -> Result<InstanceStore> {
+    ) -> Result<UnsharedStore> {
         if t.inner.storage_failed() {
             return Err(crate::wasm_sandbox::BackingFault.into());
         }
@@ -28,15 +28,15 @@ impl WasmSandbox {
         &self,
         t: &TemplateImage,
         b: Box<dyn InitializationBindings>,
-    ) -> Result<InstanceStore> {
+    ) -> Result<UnsharedStore> {
         self.activate_with(t, Bindings::Initialization(b))
     }
 
-    fn activate_with(&self, t: &TemplateImage, mut bindings: Bindings) -> Result<InstanceStore> {
+    fn activate_with(&self, t: &TemplateImage, mut bindings: Bindings) -> Result<UnsharedStore> {
         bindings.restore_prepared_resources(&t.inner.prepared_resources)?;
         let data = StoreState::with_bindings(bindings, &self.inner.cfg);
         let live = instantiate(&self.inner, &t.inner, data)?;
-        Ok(InstanceStore {
+        Ok(UnsharedStore {
             engine: self.inner.clone(),
             template: t.inner.clone(),
             live,

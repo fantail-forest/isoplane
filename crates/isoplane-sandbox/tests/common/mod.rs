@@ -1,4 +1,4 @@
-use isoplane_sandbox::wasm_sandbox::{InstanceStore, SandboxProfile, TemplateImage, WasmSandbox};
+use isoplane_sandbox::wasm_sandbox::{SandboxProfile, TemplateImage, UnsharedStore, WasmSandbox};
 
 mod bindings;
 pub use bindings::{Recorder, TestBindings};
@@ -19,7 +19,7 @@ pub fn test_engine() -> WasmSandbox {
     WasmSandbox::new(small_engine_config()).expect("engine")
 }
 
-pub fn activate(e: &WasmSandbox, t: &TemplateImage) -> InstanceStore {
+pub fn activate(e: &WasmSandbox, t: &TemplateImage) -> UnsharedStore {
     e.activate(t, Box::new(TestBindings::new(Recorder::default())))
         .expect("activation")
 }

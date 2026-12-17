@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use isoplane_sandbox::wasm_sandbox::StoreBackend;
@@ -10,92 +10,18 @@ use crate::InstanceId;
 /// Lifecycle state shared with the host interface.
 pub use isoplane_contracts::config::LifecycleTier;
 
-/// The byte encoding for `state_hint`; private so the order never becomes
-/// contract surface.
-fn tier_as_u8(t: LifecycleTier) -> u8 {
-    match t {
-        LifecycleTier::Hot => 0,
-        LifecycleTier::Parked => 1,
-        LifecycleTier::Discarded => 2,
+use isoplane_sandbox::wasm_sandbox::store::{InstanceStore, StoreResources};
+
+impl StoreResources for InstanceCtx {
+    fn has_trap(&self) -> bool {
+        self.has_trap()
     }
-}
 
-fn tier_from_u8(v: u8) -> LifecycleTier {
-    match v {
-        0 => LifecycleTier::Hot,
-        1 => LifecycleTier::Parked,
-        _ => LifecycleTier::Discarded,
+    fn release(&self) {
+        self.release_native_resources();
+        self.release_futures();
+        self.admission.lock().take();
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EnterError {
-    /// A previous call into this instance has not returned.
-    Busy,
-    /// Discarded: there is no memory here to call into. A
-    /// killed or trapped instance is discarded, because its memory may be
-    /// mid-collection or mid-frame and wasmtime would still answer a call on
-    /// the killed store.
-    NotResident(LifecycleTier),
-}
-
-/// Exclusive access to a live instance. Dropping the guard returns it unless
-/// `CallGuard::destroy` consumed it.
-pub struct CallGuard<'a> {
-    slot: &'a Slot,
-    /// `Some` until `destroy` or `Drop` takes it, and neither can be followed
-    /// by a call to `instance`.
-    inst: Option<Box<dyn StoreBackend + Send>>,
-}
-
-impl CallGuard<'_> {
-    pub fn instance(&mut self) -> &mut (dyn StoreBackend + Send) {
-        self.inst
-            .as_deref_mut()
-            .expect("a CallGuard holds its instance until destroy or Drop consumes it")
-    }
-    /// Terminates the instance instead of returning it, for traps and hard
-    /// kills. The slot is discarded while the guard is still held, so `Drop`
-    /// clears `in_call` on a slot that already refuses; a plain drop followed
-    /// by a discard would leave an instant in which another thread could
-    /// enter memory a trap abandoned.
-    pub fn destroy(mut self) {
-        self.inst = None;
-        self.slot.discard();
-    }
-}
-
-impl Drop for CallGuard<'_> {
-    fn drop(&mut self) {
-        let inst = self.inst.take();
-        let mut g = self.slot.inner.lock();
-        g.in_call = false;
-        match inst {
-            Some(_) if std::thread::panicking() => {
-                g.state = LifecycleTier::Discarded;
-                g.resident = None;
-            }
-            // Discarded under this call by another owner, such as a stopping
-            // cell: nothing leaves Discarded, so the instance is dropped.
-            Some(_) if g.state == LifecycleTier::Discarded => {}
-            Some(i) => {
-                g.resident = Some(i);
-                g.state = LifecycleTier::Parked;
-            }
-            None => {
-                g.resident = None;
-                g.state = LifecycleTier::Discarded;
-            }
-        }
-        self.slot.publish(&g);
-    }
-}
-
-struct SlotInner {
-    state: LifecycleTier,
-    /// The resident instance between calls; a call guard temporarily owns it.
-    resident: Option<Box<dyn StoreBackend + Send>>,
-    in_call: bool,
 }
 
 pub(crate) struct WakeReservation {
@@ -136,19 +62,12 @@ impl Drop for WakeReservation {
 pub struct Slot {
     pub id: InstanceId,
     pub ctx: Arc<InstanceCtx>,
-    inner: Mutex<SlotInner>,
+    pub(crate) store: InstanceStore,
     execution: Mutex<Execution>,
     execution_available: parking_lot::Condvar,
     wake_queued: std::sync::atomic::AtomicBool,
 
-    /// Lock-free mirror of `inner.state`, written in the same critical
-    /// sections, so the idle sweep and the gauges do not take a mutex per
-    /// parked instance per tick.
-    state_hint: AtomicU8,
-
     last_used_ms: AtomicU64,
-    memory_bytes: AtomicU64,
-    parks: AtomicU64,
     /// Set once the instance's memory has passed its limit: it takes no new
     /// dispatches and is discarded when its last one ends.
     retiring: std::sync::atomic::AtomicBool,
@@ -156,24 +75,16 @@ pub struct Slot {
 
 impl Slot {
     pub fn new(id: InstanceId, ctx: Arc<InstanceCtx>, inst: Box<dyn StoreBackend + Send>) -> Self {
-        let memory_bytes = inst.memory_len() as u64;
+        let store = InstanceStore::bind(inst, ctx.clone());
         Self {
             id,
             ctx,
-            inner: Mutex::new(SlotInner {
-                state: LifecycleTier::Parked,
-                resident: Some(inst),
-                in_call: false,
-            }),
+            store,
             execution: Mutex::default(),
             execution_available: parking_lot::Condvar::new(),
             wake_queued: std::sync::atomic::AtomicBool::new(false),
 
-            state_hint: AtomicU8::new(tier_as_u8(LifecycleTier::Parked)),
-
             last_used_ms: AtomicU64::new(0),
-            memory_bytes: AtomicU64::new(memory_bytes),
-            parks: AtomicU64::new(0),
             retiring: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -184,15 +95,6 @@ impl Slot {
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .ok()
             .map(|_| WakeReservation { slot: self.clone() })
-    }
-
-    fn publish(&self, g: &SlotInner) {
-        if let Some(instance) = &g.resident {
-            self.memory_bytes
-                .store(instance.memory_len() as u64, Ordering::Relaxed);
-        }
-        self.state_hint
-            .store(tier_as_u8(g.state), Ordering::Relaxed);
     }
 
     /// Serializes a dispatch slice with its settlement and pool release, so
@@ -240,28 +142,9 @@ impl Slot {
         Some(ExecutionGuard(self))
     }
 
-    /// Take exclusive ownership of this slot's instance for a guest call.
-    pub fn enter(&self) -> Result<CallGuard<'_>, EnterError> {
-        let mut g = self.inner.lock();
-        if g.in_call {
-            return Err(EnterError::Busy);
-        }
-        let Some(inst) = g.resident.take() else {
-            return Err(EnterError::NotResident(g.state));
-        };
-        g.in_call = true;
-
-        g.state = LifecycleTier::Hot;
-        self.publish(&g);
-        drop(g);
-        Ok(CallGuard {
-            slot: self,
-            inst: Some(inst),
-        })
-    }
-
+    /// Last store transition, for the instance manager.
     pub fn state(&self) -> LifecycleTier {
-        tier_from_u8(self.state_hint.load(Ordering::Relaxed))
+        self.store.state()
     }
 
     /// Most recent request arrival.
@@ -271,7 +154,7 @@ impl Slot {
 
     /// Uses the last empty-stack reading; admitted work may still grow memory.
     pub(crate) fn has_memory_for_join(&self) -> bool {
-        self.memory_bytes.load(Ordering::Relaxed) < self.ctx.limits.instance_memory_max
+        (self.store.memory_len() as u64) < self.ctx.limits.instance_memory_max
     }
 
     /// Retires the instance; true if it was not already retiring.
@@ -285,7 +168,7 @@ impl Slot {
 
     /// Number of empty-stack boundaries; changes even without new request demand.
     pub fn parks(&self) -> u64 {
-        self.parks.load(Ordering::Relaxed)
+        self.store.parks()
     }
 
     /// Records demand from requests without treating other dispatches as demand.
@@ -307,31 +190,15 @@ impl Slot {
         }
     }
 
-    /// Records an empty-stack boundary on a resident instance.
-    /// Refused while a call is in flight, whose [`CallGuard`] owns the
-    /// instance until it drops and returns the slot to its tier itself.
+    /// Record a park once the worker has returned the sandbox permit.
     pub fn park(&self) -> Result<(), TransitionError> {
-        let mut g = self.inner.lock();
-        if !g.state.is_resident() || g.in_call {
-            return Err(self.refused(g.state, LifecycleTier::Parked));
-        }
-        self.parks.fetch_add(1, Ordering::Relaxed);
-        g.state = LifecycleTier::Parked;
-        self.publish(&g);
-        Ok(())
+        self.store
+            .park()
+            .map_err(|from| self.refused(from, LifecycleTier::Parked))
     }
 
-    /// Ends the instance and releases what the host holds for it. Every tier
-    /// may be discarded and discarding again changes nothing, so this is the
-    /// one transition that is never refused.
     pub fn discard(&self) {
-        let mut g = self.inner.lock();
-        g.resident = None;
-        self.ctx.release_native_resources();
-        self.ctx.release_futures();
-        self.ctx.admission.lock().take();
-        g.state = LifecycleTier::Discarded;
-        self.publish(&g);
+        self.store.discard()
     }
 }
 
@@ -361,6 +228,7 @@ mod tests {
     use super::*;
     use crate::fakes::{FakeActivator, FakeBehaviour};
     use crate::pool::InstancePool;
+    use isoplane_sandbox::wasm_sandbox::store::EnterError;
 
     fn ctx_for(id: InstanceId) -> Arc<InstanceCtx> {
         Arc::new(crate::fakes::instance_ctx(
@@ -424,7 +292,7 @@ mod tests {
     fn parking_is_refused_while_a_call_holds_the_instance() {
         let pool = pool();
         let slot = slot_in(&pool, LifecycleTier::Parked);
-        let guard = slot.enter().expect("enter");
+        let guard = slot.store.reserve().expect("enter");
         assert_eq!(
             slot.park(),
             Err(TransitionError {
@@ -441,7 +309,7 @@ mod tests {
         );
         assert_eq!(slot.parks(), 0, "a refused park is not a boundary");
         assert_eq!(
-            slot.enter().err(),
+            slot.store.reserve().err(),
             Some(EnterError::Busy),
             "the instance is still the call's alone"
         );
@@ -471,7 +339,7 @@ mod tests {
         assert_eq!(discarded.parks(), 0, "a refused park is not a boundary");
         assert!(
             matches!(
-                discarded.enter().err(),
+                discarded.store.reserve().err(),
                 Some(EnterError::NotResident(LifecycleTier::Discarded))
             ),
             "a discarded slot cannot be entered"
@@ -482,7 +350,7 @@ mod tests {
     fn an_instance_discarded_during_a_call_stays_discarded_when_the_call_returns() {
         let pool = pool();
         let slot = slot_in(&pool, LifecycleTier::Parked);
-        let guard = slot.enter().expect("enter");
+        let guard = slot.store.reserve().expect("enter");
         slot.discard();
         let refused = |to| {
             Err(TransitionError {
@@ -504,7 +372,7 @@ mod tests {
         );
         assert!(
             matches!(
-                slot.enter().err(),
+                slot.store.reserve().err(),
                 Some(EnterError::NotResident(LifecycleTier::Discarded))
             ),
             "and it leaves nothing to call into"
@@ -515,17 +383,72 @@ mod tests {
     fn a_second_call_into_a_busy_instance_is_impossible() {
         let p = pool();
         let (slot, _) = p.acquire(ctx_for).expect("acquire");
-        let guard = slot.enter().expect("first entry");
+        let guard = slot.store.reserve().expect("first entry");
         assert_eq!(
-            slot.enter().err(),
+            slot.store.reserve().err(),
             Some(EnterError::Busy),
             "the first entry holds the instance"
         );
         assert_eq!(slot.state(), LifecycleTier::Hot, "an entered slot is Hot");
         drop(guard);
         assert!(
-            slot.enter().is_ok(),
+            slot.store.reserve().is_ok(),
             "the instance is available again once the slice returns"
+        );
+    }
+
+    #[test]
+    fn revocation_after_reservation_prevents_entry() {
+        use isoplane_sandbox::wasm_sandbox::{
+            store::GuestCall, Metering, SliceBudget, TrapKind, WasmSandbox,
+        };
+        let guest = Arc::new(FakeActivator::new(FakeBehaviour::done()));
+        let pool = InstancePool::new(guest.clone(), 1);
+        let (resident, _) = pool.acquire(ctx_for).unwrap();
+        let permit = resident.store.reserve().unwrap();
+        resident.discard();
+        let report = WasmSandbox::run(
+            permit,
+            GuestCall::Resume {
+                dispatch: 1,
+                operation: 1,
+                result: &isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
+            },
+            SliceBudget::default(),
+        );
+        assert!(
+            guest.wakes().is_empty(),
+            "revocation must precede the guest call"
+        );
+        assert_eq!(report.occupancy_measurement, Metering::NotExecuted);
+        assert_eq!(report.trap.unwrap().kind, TrapKind::Discarded);
+    }
+
+    #[test]
+    fn a_latched_import_trap_revokes_a_successful_return_before_reentry() {
+        use isoplane_sandbox::wasm_sandbox::{store::GuestCall, SliceBudget, WasmSandbox};
+        let pool = InstancePool::new(Arc::new(FakeActivator::new(FakeBehaviour::done())), 1);
+        let (resident, _) = pool.acquire(ctx_for).unwrap();
+        let permit = resident.store.reserve().unwrap();
+        resident
+            .ctx
+            .latch_trap(isoplane_contracts::guest::status::TrapCode::Protocol);
+        let report = WasmSandbox::run(
+            permit,
+            GuestCall::Resume {
+                dispatch: 1,
+                operation: 1,
+                result: &isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
+            },
+            SliceBudget::default(),
+        );
+        assert!(
+            report.completion.instance_survives(),
+            "the guest's own status permits reuse"
+        );
+        assert_eq!(
+            resident.store.reserve().err(),
+            Some(EnterError::NotResident(LifecycleTier::Discarded))
         );
     }
 }

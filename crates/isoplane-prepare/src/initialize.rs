@@ -124,7 +124,7 @@ struct InitializationUsage {
 
 /// Runs a stage through its host wakes and final collection, excluding idle waits.
 fn run_stage(
-    instance: &mut isoplane_sandbox::wasm_sandbox::InstanceStore,
+    instance: &mut isoplane_sandbox::wasm_sandbox::UnsharedStore,
     stage: Stage,
     request: &Initialization,
     host: Option<(

@@ -7,7 +7,7 @@ pub(crate) mod watchdog;
 use crate::wasm_sandbox::guest::GuestInterface;
 use crate::wasm_sandbox::store::{
     context::{Meter, Reentrancy},
-    Completion, InstanceStore,
+    Completion, UnsharedStore,
 };
 use clock::interval_occupancy_ns;
 use faults::{classify, trap_code_of_kind, trap_kind_of_code};
@@ -56,14 +56,14 @@ impl Drop for HotSlice<'_> {
 /// Only a mutable store borrow can construct a call. Returning from one
 /// invocation consumes this executor, including on refusal or poison.
 pub(crate) struct SliceExecutor<'store> {
-    store: &'store mut InstanceStore,
+    store: &'store mut UnsharedStore,
 }
 
 impl<'store> SliceExecutor<'store> {
-    pub(crate) fn borrow(store: &'store mut InstanceStore) -> Self {
+    pub(crate) fn borrow(store: &'store mut UnsharedStore) -> Self {
         Self { store }
     }
-    fn refuse(kind: TrapKind, why: String) -> SliceReport {
+    pub(super) fn refuse(kind: TrapKind, why: String) -> SliceReport {
         SliceReport {
             status: PollStatus::Trapped {
                 code: trap_code_of_kind(kind),

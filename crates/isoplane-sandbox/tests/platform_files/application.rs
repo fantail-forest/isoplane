@@ -5,8 +5,8 @@ use filesystem::{call, dispatch, ROOT};
 use isoplane_contracts::guest::filesystem::Operation;
 use isoplane_sandbox::wasm_sandbox::image::format::PreparedIdentity;
 use isoplane_sandbox::wasm_sandbox::{
-    Completion, GuestFile, GuestFileSystem, InstanceStore, SandboxProfile, SliceBudget,
-    StoreBackend, TemplateImage, WasmSandbox,
+    Completion, GuestFile, GuestFileSystem, SandboxProfile, SliceBudget, StoreBackend,
+    TemplateImage, UnsharedStore, WasmSandbox,
 };
 
 fn files(entries: &[(&str, &[u8])]) -> GuestFileSystem {
@@ -60,7 +60,7 @@ fn guest(paths: &[&str]) -> Vec<u8> {
     filesystem::module(&body, &strings)
 }
 
-fn result(instance: &mut InstanceStore, index: usize) -> Vec<u8> {
+fn result(instance: &mut UnsharedStore, index: usize) -> Vec<u8> {
     assert_eq!(
         instance
             .dispatch(&dispatch(), SliceBudget::default())

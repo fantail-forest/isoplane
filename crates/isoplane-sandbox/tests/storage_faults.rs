@@ -63,7 +63,7 @@ fn publish_layer(engine: &WasmSandbox, path: &Path) {
 fn failed_layer(
     engine: &WasmSandbox,
     directory: &Path,
-) -> (TemplateImage, isoplane_sandbox::wasm_sandbox::InstanceStore) {
+) -> (TemplateImage, isoplane_sandbox::wasm_sandbox::UnsharedStore) {
     let path = directory.join("layer");
     publish_layer(engine, &path);
     let template = load(engine, &path);

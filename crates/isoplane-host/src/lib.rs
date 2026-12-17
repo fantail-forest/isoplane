@@ -58,7 +58,7 @@ pub use futures::{FutureTable, PendingCapError};
 pub use meters::Meters;
 pub use metrics::MetricsSnapshot;
 pub use pool::Activator;
-pub use slot::{CallGuard, LifecycleTier};
+pub use slot::LifecycleTier;
 
 pub type Result<T> = anyhow::Result<T>;
 

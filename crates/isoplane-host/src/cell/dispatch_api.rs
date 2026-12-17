@@ -73,19 +73,6 @@ impl DispatchResult {
     }
 }
 
-/// Whether a call ends its instance. Decided while the guard is still held,
-/// because it chooses between releasing the guard and destroying it, and a
-/// guard released before the instance is discarded lets another thread enter
-/// memory a trap abandoned. A latched trap counts: `settle` promotes it to
-/// `Completion::Trapped`.
-pub(super) fn ends_the_instance(out: &SliceReport, slot: &Arc<Slot>) -> bool {
-    matches!(out.completion, Completion::Trapped | Completion::BudgetKill)
-        || (matches!(
-            out.completion,
-            Completion::Done | Completion::Cancelled | Completion::Failed | Completion::Parked
-        ) && slot.ctx.has_trap())
-}
-
 #[derive(Clone)]
 pub(super) enum Responder {
     #[cfg(any(test, feature = "test-util"))]

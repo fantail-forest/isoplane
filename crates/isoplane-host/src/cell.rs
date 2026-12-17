@@ -23,7 +23,11 @@ use crate::meters::Meters;
 use crate::metrics::{Metrics, MetricsSnapshot};
 use crate::pool::{AcquireSource, Activator, InstancePool};
 use crate::sharded_map::ShardedMap;
-use crate::slot::{EnterError, LifecycleTier, Slot, TransitionError};
+use crate::slot::{LifecycleTier, Slot, TransitionError};
+use isoplane_sandbox::wasm_sandbox::{
+    store::{EnterError, GuestCall, SlicePermit},
+    WasmSandbox,
+};
 
 mod admission;
 mod background;
@@ -45,7 +49,7 @@ mod wake;
 
 pub use dispatch_api::{DispatchResult, Target};
 
-use dispatch_api::{answer, ends_the_instance};
+use dispatch_api::answer;
 
 use crate::{InstanceId, Revision};
 use completion::{DispatchCompletion, TerminalReason};

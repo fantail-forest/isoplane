@@ -6,7 +6,7 @@ mod dispatch;
 use common::*;
 use isoplane_sandbox::wasm_sandbox::image::format::{PreparedIdentity, PreparedTemplate};
 use isoplane_sandbox::wasm_sandbox::{
-    Completion, InstanceStore, SliceBudget, StoreBackend, TemplateImage, WasmSandbox,
+    Completion, SliceBudget, StoreBackend, TemplateImage, UnsharedStore, WasmSandbox,
 };
 
 fn identity() -> PreparedIdentity {
@@ -37,14 +37,14 @@ fn source(engine: &WasmSandbox, body: &str) -> (Vec<u8>, TemplateImage) {
 fn capture(
     engine: &WasmSandbox,
     source: &TemplateImage,
-    instance: &mut InstanceStore,
+    instance: &mut UnsharedStore,
 ) -> PreparedTemplate {
     engine
         .prepare_initialized_template(source, instance, identity(), Default::default())
         .expect("capture completed initializer")
 }
 
-fn initialize(engine: &WasmSandbox, source: &TemplateImage) -> InstanceStore {
+fn initialize(engine: &WasmSandbox, source: &TemplateImage) -> UnsharedStore {
     let mut instance = activate(engine, source);
     assert_eq!(
         instance.run_initialize(SliceBudget::default()).completion,

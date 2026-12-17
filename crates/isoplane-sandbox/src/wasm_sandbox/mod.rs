@@ -25,7 +25,7 @@ pub use image::executable::{
 pub use image::state::CapturedState;
 pub use image::{BackingFault, MemoryLayer, ModuleHash, TemplateImage, PAGE};
 pub use store::reservation::ReservedMapping;
-pub use store::{Completion, ImportCount, InstanceStore, StoreBackend};
+pub use store::{Completion, ImportCount, StoreBackend, UnsharedStore};
 pub use wasmtime::PoolConcurrencyLimitError;
 
 use store::context::StoreState;

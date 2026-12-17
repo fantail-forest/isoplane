@@ -226,7 +226,7 @@ impl Cell {
         }
 
         let outcome = {
-            let mut guard = match slot.enter() {
+            let guard = match slot.store.reserve() {
                 Ok(g) => g,
                 Err(_) => {
                     job.completion.select(TerminalReason::EntryRefused, 503);
@@ -252,14 +252,11 @@ impl Cell {
             };
             job.completion.begin_slice();
             let out = tracing::info_span!("guest_slice")
-                .in_scope(|| guard.instance().dispatch(&job.rec, budget));
+                .in_scope(|| WasmSandbox::run(guard, GuestCall::Start(&job.rec), budget));
             job.completion.add_slice(&out);
             entry.meters.record_occupancy(&out);
-            if ends_the_instance(&out, slot) {
-                guard.destroy();
-            } else {
-                self.retire_past_memory_limit(slot, entry, guard.instance().memory_len());
-                drop(guard);
+            if slot.state() != LifecycleTier::Discarded {
+                self.retire_past_memory_limit(slot, entry, slot.store.memory_len());
             }
             out
         };
@@ -375,7 +372,7 @@ impl Cell {
             // The instance is entered before the result is taken out, so a
             // result is never pulled with nowhere to deliver it. A busy
             // instance drains the result itself when its call returns.
-            let guard = match slot.enter() {
+            let guard = match slot.store.reserve() {
                 Ok(g) => g,
                 Err(EnterError::Busy) => return true,
                 Err(EnterError::NotResident(_)) => {
@@ -410,7 +407,7 @@ impl Cell {
         self: &Arc<Self>,
         slot: &Arc<Slot>,
         entry: &Arc<ModuleEntry>,
-        mut guard: crate::slot::CallGuard<'_>,
+        guard: SlicePermit<'_>,
         ready: crate::futures::Ready,
         owner: &Arc<DispatchCompletion>,
     ) -> bool {
@@ -425,17 +422,20 @@ impl Cell {
 
         owner.begin_slice();
         let outcome = tracing::info_span!("guest_slice").in_scope(|| {
-            guard
-                .instance()
-                .wake(ready.dispatch, ready.future, &ready.result, budget)
+            WasmSandbox::run(
+                guard,
+                GuestCall::Resume {
+                    dispatch: ready.dispatch,
+                    operation: ready.future,
+                    result: &ready.result,
+                },
+                budget,
+            )
         });
         owner.add_slice(&outcome);
         entry.meters.record_occupancy(&outcome);
-        if ends_the_instance(&outcome, slot) {
-            guard.destroy();
-        } else {
-            self.retire_past_memory_limit(slot, entry, guard.instance().memory_len());
-            drop(guard);
+        if slot.state() != LifecycleTier::Discarded {
+            self.retire_past_memory_limit(slot, entry, slot.store.memory_len());
         }
 
         self.settle(slot, entry, ready.dispatch, outcome, owner)
@@ -1815,11 +1815,14 @@ mod tests {
         cell.run_dispatch(make_job(2));
         assert!(cell.has_starts(slot.id), "join waits for the running slice");
         {
-            let mut guard = slot.enter().expect("memory growth slice");
-            let result = guard.instance().wake(
-                1,
-                0,
-                &isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
+            let guard = slot.store.reserve().expect("memory growth slice");
+            let result = WasmSandbox::run(
+                guard,
+                GuestCall::Resume {
+                    dispatch: 1,
+                    operation: 0,
+                    result: &isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
+                },
                 SliceBudget::default(),
             );
             assert_eq!(result.completion, Completion::Parked);

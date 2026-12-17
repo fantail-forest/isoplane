@@ -5,7 +5,7 @@ use anyhow::Context;
 use crate::wasm_sandbox::api::Bindings;
 use crate::wasm_sandbox::store::context::StoreState;
 use crate::wasm_sandbox::{
-    InstanceStore, PlatformServices, Result, StoreBackend, TemplateImage, WasmSandbox,
+    PlatformServices, Result, StoreBackend, TemplateImage, UnsharedStore, WasmSandbox,
 };
 
 /// A retained address space. Activation restores bindings; a hibernated instance
@@ -18,7 +18,7 @@ pub trait ReservedMapping: Send {
     ) -> Result<Box<dyn StoreBackend + Send>>;
 }
 
-struct Mapped(InstanceStore);
+struct Mapped(UnsharedStore);
 
 impl WasmSandbox {
     /// Map a captured application before dispatch admission, without host resources.
@@ -47,7 +47,7 @@ impl WasmSandbox {
                 .map_err(anyhow::Error::from)
                 .context("preparing guest memory growth before admission")?;
         }
-        let mut instance = InstanceStore {
+        let mut instance = UnsharedStore {
             engine: self.inner.clone(),
             template: template.inner.clone(),
             live,
@@ -72,7 +72,7 @@ fn supported(template: &TemplateImage) -> bool {
     }
 }
 
-pub(crate) fn evict(instance: InstanceStore) -> Option<Box<dyn ReservedMapping>> {
+pub(crate) fn evict(instance: UnsharedStore) -> Option<Box<dyn ReservedMapping>> {
     #[cfg(target_os = "linux")]
     let mut instance = instance;
     #[cfg(target_os = "linux")]
@@ -92,7 +92,7 @@ pub(crate) fn evict(instance: InstanceStore) -> Option<Box<dyn ReservedMapping>>
     None
 }
 
-fn discard_pages(instance: &mut InstanceStore) -> Result<()> {
+fn discard_pages(instance: &mut UnsharedStore) -> Result<()> {
     let live = &mut instance.live;
     discard_linear_pages(live)?;
     live.store.data_mut().bindings = None;

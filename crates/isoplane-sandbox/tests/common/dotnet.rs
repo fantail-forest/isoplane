@@ -5,7 +5,7 @@ use super::bindings::{Recorder, TestBindings};
 use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord, HttpRequest};
 pub use isoplane_fixtures::GuestRuntime;
 use isoplane_sandbox::wasm_sandbox::{
-    Completion, InstanceStore, SliceBudget, SliceReport, StoreBackend, TemplateImage, WasmSandbox,
+    Completion, SliceBudget, SliceReport, StoreBackend, TemplateImage, UnsharedStore, WasmSandbox,
 };
 #[path = "managed.rs"]
 mod managed;
@@ -84,7 +84,7 @@ pub fn fixture(name: &'static str, runtime: GuestRuntime) -> &'static Fixture {
 
 impl Fixture {
     /// An instance with recording bindings whose entropy starts at `first_byte`.
-    pub fn activate_with_entropy(&self, first_byte: u8) -> (InstanceStore, Recorder) {
+    pub fn activate_with_entropy(&self, first_byte: u8) -> (UnsharedStore, Recorder) {
         let recorder = Recorder::default();
         let mut bindings = TestBindings::new(recorder.clone());
         bindings.fill_byte = first_byte;
@@ -97,7 +97,7 @@ impl Fixture {
     }
 
     /// An instance with recording bindings and the default entropy pattern.
-    pub fn activate(&self) -> (InstanceStore, Recorder) {
+    pub fn activate(&self) -> (UnsharedStore, Recorder) {
         self.activate_with_entropy(TestBindings::new(Recorder::default()).fill_byte)
     }
 
@@ -106,9 +106,9 @@ impl Fixture {
     /// because its memory has been copied out.
     pub fn restore_from(
         &self,
-        mut original: InstanceStore,
+        mut original: UnsharedStore,
         first_byte: u8,
-    ) -> (InstanceStore, Recorder) {
+    ) -> (UnsharedStore, Recorder) {
         let image = original
             .capture_mutable_state()
             .expect("a returned managed guest must be capturable");
@@ -203,7 +203,7 @@ impl Request {
     }
 
     /// Dispatches and returns the outcome, whatever it was.
-    pub fn dispatch(&self, instance: &mut InstanceStore) -> SliceReport {
+    pub fn dispatch(&self, instance: &mut UnsharedStore) -> SliceReport {
         instance.dispatch(&self.record(), budget())
     }
 
@@ -211,7 +211,7 @@ impl Request {
     /// a host operation other than reads of its upload, running the slices it
     /// asks for, and returns the body it wrote. A probe asks for a slice when
     /// it yields.
-    pub fn answer(&self, instance: &mut InstanceStore, recorder: &Recorder) -> Vec<u8> {
+    pub fn answer(&self, instance: &mut UnsharedStore, recorder: &Recorder) -> Vec<u8> {
         let record = self.record();
         *recorder.upload.lock() = super::bindings::Upload {
             remaining: (!self.body.is_empty()).then(|| self.body.iter().copied().collect()),

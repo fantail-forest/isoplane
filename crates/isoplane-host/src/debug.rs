@@ -6,8 +6,8 @@ use isoplane_contracts::guest::invocation::DispatchRecord;
 use isoplane_contracts::guest::native_io::{Error, Request, Response};
 use isoplane_contracts::guest::result::ResultRecord;
 use isoplane_sandbox::wasm_sandbox::{
-    CapturedState, Completion, GuestImport, InstanceStore, Metering, PlatformServices, SliceBudget,
-    SliceReport, StoreBackend, WasmSandbox,
+    CapturedState, Completion, GuestImport, Metering, PlatformServices, SliceBudget, SliceReport,
+    StoreBackend, UnsharedStore, WasmSandbox,
 };
 
 use crate::{Activator, EngineActivator, Revision};
@@ -158,7 +158,7 @@ impl PlatformServices for DebugBindings {
 }
 
 struct DebugInstance {
-    instance: InstanceStore,
+    instance: UnsharedStore,
     initialized: bool,
     pending_dispatch: Option<DispatchRecord>,
 }

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use isoplane_sandbox::wasm_sandbox::{
-    InstanceStore, PlatformServices, StoreBackend, TemplateImage, WasmSandbox,
+    PlatformServices, StoreBackend, TemplateImage, UnsharedStore, WasmSandbox,
 };
 
 use crate::pool::Activator;
@@ -70,7 +70,7 @@ impl EngineActivator {
     pub(crate) fn activate_raw(
         &self,
         bindings: Box<dyn PlatformServices>,
-    ) -> crate::Result<InstanceStore> {
+    ) -> crate::Result<UnsharedStore> {
         self.engine.activate(&*self.current()?, bindings)
     }
 

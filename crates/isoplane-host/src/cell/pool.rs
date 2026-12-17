@@ -389,7 +389,7 @@ pub(super) mod cell_tests {
         };
         let first = run(1, None);
         let slot = cell.slot(first.instance).expect("reusable resident");
-        let entered = slot.enter().expect("hold the reusable slot busy");
+        let entered = slot.store.reserve().expect("hold the reusable slot busy");
         let upload = RequestBodyScope::new(None, true);
         let refused = run(2, Some(upload.clone()));
         assert_eq!(
