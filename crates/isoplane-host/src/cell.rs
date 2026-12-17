@@ -87,7 +87,7 @@ pub struct CellConfig {
     /// evicting its instance and failing every dispatch on it.
     pub cancellation_grace_ms: u64,
     /// Host resources retained on behalf of each guest instance.
-    pub guest_resources: crate::bindings::GuestResourceLimits,
+    pub guest_resources: isoplane_sandbox::wasm_sandbox::resources::GuestResourceLimits,
     /// Host memory pressure thresholds.
     pub reclamation: ReclamationConfig,
     pub breaker: BreakerConfig,

@@ -22,7 +22,7 @@ impl TraceSpans {
         dispatch: u64,
         payload: &[u8],
         began_ms: u64,
-        limits: super::GuestResourceLimits,
+        limits: isoplane_sandbox::wasm_sandbox::resources::GuestResourceLimits,
     ) -> Option<i32> {
         if self.open.len() >= limits.trace_spans {
             return None;
@@ -149,7 +149,7 @@ mod tests {
     #[test]
     fn trace_limits_count_lossy_utf8_bytes_and_release_capacity() {
         let mut spans = TraceSpans::default();
-        let limits = super::super::GuestResourceLimits {
+        let limits = isoplane_sandbox::wasm_sandbox::resources::GuestResourceLimits {
             trace_spans: 2,
             trace_name_bytes: 6,
             ..Default::default()
@@ -187,11 +187,11 @@ mod tests {
     #[test]
     fn disabled_trace_limits_and_exhausted_ids_refuse_without_allocating() {
         for limits in [
-            super::super::GuestResourceLimits {
+            isoplane_sandbox::wasm_sandbox::resources::GuestResourceLimits {
                 trace_spans: 0,
                 ..Default::default()
             },
-            super::super::GuestResourceLimits {
+            isoplane_sandbox::wasm_sandbox::resources::GuestResourceLimits {
                 trace_name_bytes: 0,
                 ..Default::default()
             },
@@ -214,11 +214,13 @@ mod tests {
         let mut context = ctx();
         Arc::get_mut(&mut context)
             .expect("new context")
-            .configure_resources(super::super::GuestResourceLimits {
-                trace_spans: 1,
-                trace_name_bytes: 4,
-                ..Default::default()
-            });
+            .configure_resources(
+                isoplane_sandbox::wasm_sandbox::resources::GuestResourceLimits {
+                    trace_spans: 1,
+                    trace_name_bytes: 4,
+                    ..Default::default()
+                },
+            );
         let mut bindings = CellBindings::new(context.clone());
         for dispatch in 1..=8 {
             context.begin_dispatch(dispatch, dispatch);

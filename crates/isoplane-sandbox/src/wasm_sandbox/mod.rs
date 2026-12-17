@@ -12,6 +12,7 @@ pub mod network;
 #[cfg(feature = "rust-guests")]
 pub mod outbound_http;
 pub mod platform;
+pub mod resources;
 pub mod store;
 
 pub use api::{GuestImport, PlatformServices};

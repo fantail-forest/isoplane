@@ -156,7 +156,8 @@ impl Default for Owned {
             closed: false,
             generations: HashMap::new(),
             entry_limit: retained_entry_limit(
-                crate::bindings::GuestResourceLimits::default().native_handles,
+                isoplane_sandbox::wasm_sandbox::resources::GuestResourceLimits::default()
+                    .native_handles,
                 isoplane_contracts::config::Limits::default().pending_futures_per_dispatch,
                 crate::DEFAULT_REQUESTS_PER_INSTANCE,
             ),

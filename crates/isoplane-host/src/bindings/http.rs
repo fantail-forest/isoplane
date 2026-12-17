@@ -222,10 +222,12 @@ mod tests {
         let mut context = ctx();
         Arc::get_mut(&mut context)
             .expect("new context")
-            .configure_resources(super::super::GuestResourceLimits {
-                response_handles: 0,
-                ..Default::default()
-            });
+            .configure_resources(
+                isoplane_sandbox::wasm_sandbox::resources::GuestResourceLimits {
+                    response_handles: 0,
+                    ..Default::default()
+                },
+            );
         context.begin_dispatch(1, 1);
         let transport = crate::response_transport::ResponseTransport::new(1024);
         *context.current().transport.lock() = Some(transport.clone());

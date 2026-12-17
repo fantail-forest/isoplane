@@ -1,4 +1,4 @@
-use super::super::CellBindings;
+use super::CellBindings;
 use isoplane_contracts::identity::InstanceId;
 use isoplane_sandbox::wasm_sandbox::api::{OperationContext, OperationOwner, ResourceOwner};
 use std::sync::Arc;

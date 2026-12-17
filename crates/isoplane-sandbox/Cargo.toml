@@ -8,6 +8,7 @@ license.workspace = true
 description = "Wasm module admission, exclusive guest entry, template images and scoped platform operations"
 
 [dependencies]
+socket2.workspace = true
 ipnet.workspace = true
 rune-ip.workspace = true
 async-trait.workspace = true

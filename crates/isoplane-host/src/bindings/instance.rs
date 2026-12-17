@@ -26,37 +26,9 @@ pub struct Tenancy {
     pub allowlist: Option<Vec<String>>,
 }
 
-/// Host-side budgets for each guest instance. Zero denies the corresponding resource.
-#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct GuestResourceLimits {
-    /// Simultaneously retained native socket, timer and stream handles.
-    pub native_handles: usize,
-    /// Maximum incoming guest log payload bytes accepted per dispatch.
-    pub log_bytes_per_dispatch: u32,
-    /// Maximum guest trace spans retained in one instance.
-    #[cfg(feature = "rust-guests")]
-    pub trace_spans: usize,
-    /// Maximum UTF-8 name bytes retained by the instance's guest trace spans.
-    #[cfg(feature = "rust-guests")]
-    pub trace_name_bytes: usize,
-    /// Maximum responses retained in one instance.
-    pub response_handles: usize,
-}
-
-impl Default for GuestResourceLimits {
-    fn default() -> Self {
-        Self {
-            native_handles: 1024,
-            log_bytes_per_dispatch: 256 * 1024,
-            #[cfg(feature = "rust-guests")]
-            trace_spans: 1024,
-            #[cfg(feature = "rust-guests")]
-            trace_name_bytes: 256 * 1024,
-            response_handles: 1024,
-        }
-    }
-}
+use isoplane_sandbox::wasm_sandbox::resources::{
+    GuestResourceLimits, GuestResourceTable, IdleTimers, ResourceCount, ResourceLimits,
+};
 
 /// The per-instance half of the vtable's state, shared between the slot and
 /// the [`CellBindings`] moved into the engine at activation, so the cell can
@@ -99,7 +71,7 @@ pub struct InstanceCtx {
     pub(super) http: Arc<isoplane_sandbox::wasm_sandbox::outbound_http::ResponseBodies>,
     #[cfg(feature = "rust-guests")]
     pub(super) spans: Mutex<super::trace_spans::TraceSpans>,
-    pub(super) native_io: Mutex<super::native_io::Resources>,
+    pub(super) native_io: Mutex<GuestResourceTable>,
 }
 
 impl InstanceCtx {
@@ -117,9 +89,10 @@ impl InstanceCtx {
             limits.response_handles,
             self.limits.instance_memory_max,
         ));
-        self.native_io = Mutex::new(super::native_io::Resources::new(
-            super::native_io::ResourceLimits {
-                handles: super::native_io::ResourceCount(limits.native_handles),
+        self.native_io = Mutex::new(GuestResourceTable::new(
+            self.instance,
+            ResourceLimits {
+                handles: ResourceCount(limits.native_handles),
             },
         ));
     }
@@ -144,7 +117,7 @@ impl InstanceCtx {
     }
 
     /// The timers an idle instance is woken for, when its template opted in.
-    pub(crate) fn idle_timers(&self) -> Option<super::native_io::IdleTimers> {
+    pub(crate) fn idle_timers(&self) -> Option<IdleTimers> {
         self.native_io.lock().idle_timers()
     }
 
@@ -154,7 +127,7 @@ impl InstanceCtx {
             self.http.close();
             self.spans.lock().clear();
         }
-        self.native_io.lock().clear();
+        self.native_io.lock().revoke();
         self.responses.lock().clear();
         for dispatch in self.dispatches.lock().values() {
             dispatch.close();
@@ -215,9 +188,7 @@ impl InstanceCtx {
             http: isoplane_sandbox::wasm_sandbox::outbound_http::ResponseBodies::new(),
             #[cfg(feature = "rust-guests")]
             spans: Mutex::new(super::trace_spans::TraceSpans::default()),
-            native_io: Mutex::new(super::native_io::Resources::new(
-                super::native_io::ResourceLimits::default(),
-            )),
+            native_io: Mutex::new(GuestResourceTable::new(instance, ResourceLimits::default())),
         }
     }
 

@@ -86,10 +86,12 @@ mod tests {
         let mut context = ctx(&events);
         Arc::get_mut(&mut context)
             .expect("new context has no other owner")
-            .configure_resources(super::super::GuestResourceLimits {
-                log_bytes_per_dispatch: u32::MAX,
-                ..Default::default()
-            });
+            .configure_resources(
+                isoplane_sandbox::wasm_sandbox::resources::GuestResourceLimits {
+                    log_bytes_per_dispatch: u32::MAX,
+                    ..Default::default()
+                },
+            );
         context
             .current()
             .log_bytes
@@ -111,10 +113,12 @@ mod tests {
             let mut context = ctx(&events);
             Arc::get_mut(&mut context)
                 .expect("new context has no other owner")
-                .configure_resources(super::super::GuestResourceLimits {
-                    log_bytes_per_dispatch: bytes,
-                    ..Default::default()
-                });
+                .configure_resources(
+                    isoplane_sandbox::wasm_sandbox::resources::GuestResourceLimits {
+                        log_bytes_per_dispatch: bytes,
+                        ..Default::default()
+                    },
+                );
             context.begin_dispatch(1, 1);
             let mut bindings = CellBindings::new(context.clone());
             bindings.call_sync(call("log_emit", b"abc", [2, 0, 0]));

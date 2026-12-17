@@ -2,19 +2,20 @@ mod cancellation;
 mod dispatch;
 mod http;
 mod instance;
-mod native_io;
 mod observability;
+mod operation_context;
 #[cfg(feature = "rust-guests")]
 mod outbound_http;
 mod preparation;
 pub(crate) mod request_body;
+#[cfg(test)]
+mod resource_tests;
 mod runtime;
 mod runtime_configuration;
 #[cfg(feature = "rust-guests")]
 mod trace_spans;
 
-pub use instance::{GuestResourceLimits, InstanceCtx, Tenancy};
-pub(crate) use native_io::IdleTimers;
+pub use instance::{InstanceCtx, Tenancy};
 pub use observability::GUEST_LOG_TARGET;
 pub use preparation::{PreparationIo, PreparationIoConfig};
 pub use runtime::{CellRuntime, Services, WakeSink};
@@ -180,7 +181,7 @@ impl PlatformServices for CellBindings {
     ) -> Result<(), isoplane_sandbox::wasm_sandbox::api::BindingError> {
         let now = isoplane_sandbox::wasm_sandbox::api::ResourceOwner::runtime(self)
             .map_or_else(tokio::time::Instant::now, |runtime| {
-                native_io::reactor_now(&runtime)
+                isoplane_sandbox::wasm_sandbox::resources::reactor_now(&runtime)
             });
         self.ctx.native_io.lock().restore_prepared(prepared, now).map_err(|error| {
             tracing::warn!(tenant = %self.ctx.tenant, instance = %self.ctx.instance, %error, "prepared native resources refused");
@@ -283,7 +284,7 @@ impl PlatformServices for CellBindings {
 
         match def.name {
             #[cfg(feature = "rust-guests")]
-            native_io::DEADLINE_IMPORT => {
+            isoplane_sandbox::wasm_sandbox::resources::DEADLINE_IMPORT => {
                 // The count includes the future allocated above.
                 let timers = self.ctx.native_io.lock().timers(self);
                 if timers > isoplane_contracts::guest::native_io::MAX_TIMERS {
@@ -296,7 +297,7 @@ impl PlatformServices for CellBindings {
                     );
                 }
                 // SECURITY: side-channel mitigation. Counted from the slice's
-                // start, as a native timer is; see `native_io::Timer`.
+                // start, as a native timer is; see `GuestResourceTable`.
                 let deadline = self
                     .ctx
                     .slice_start()

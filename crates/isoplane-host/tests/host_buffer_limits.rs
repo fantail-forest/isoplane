@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use isoplane_contracts::config::GuestMemoryBytes;
 use isoplane_contracts::guest::invocation::{HttpRequest, ResponseHead};
-use isoplane_host::bindings::GuestResourceLimits;
 use isoplane_host::cell::{Cell, CellConfig, DispatchResult, Target};
 use isoplane_host::{EngineActivator, Revision};
+use isoplane_sandbox::wasm_sandbox::resources::GuestResourceLimits;
 use isoplane_sandbox::wasm_sandbox::{Completion, SandboxProfile, WasmSandbox};
 use isoplane_test_support::wait_for;
 

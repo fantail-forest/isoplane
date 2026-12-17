@@ -4,11 +4,13 @@ use isoplane_contracts::guest::native_io::{Error, PreparedResources, Request, Re
 use parking_lot::Mutex;
 use tokio::sync::Notify;
 
-use super::native_io::{ResourceCount, ResourceLimits, Resources};
 use super::WakeSink;
 use crate::futures::FutureTable;
 use crate::InstanceId;
 use isoplane_sandbox::wasm_sandbox::api::{OperationContext, OperationOwner, ResourceOwner};
+use isoplane_sandbox::wasm_sandbox::resources::{
+    GuestResourceTable, ResourceCount, ResourceLimits,
+};
 use {
     isoplane_sandbox::wasm_sandbox::network::ConnectionOwner,
     isoplane_sandbox::wasm_sandbox::network::OutboundConnections,
@@ -41,7 +43,7 @@ impl WakeSink for PreparationWake {
 /// Owns preparation's reactor work until disposal or successful capture.
 pub struct PreparationIo {
     config: PreparationIoConfig,
-    resources: Mutex<Resources>,
+    resources: Mutex<GuestResourceTable>,
     operations: Arc<FutureTable>,
     usage: crate::reactor_accounting::TaskUsage,
     reactor: tokio::runtime::Handle,
@@ -66,9 +68,12 @@ impl PreparationIo {
             ),
         );
         Self {
-            resources: Mutex::new(Resources::new(ResourceLimits {
-                handles: ResourceCount(config.native_handles),
-            })),
+            resources: Mutex::new(GuestResourceTable::new(
+                config.owner.instance(),
+                ResourceLimits {
+                    handles: ResourceCount(config.native_handles),
+                },
+            )),
             config,
             operations,
             usage,
@@ -80,9 +85,9 @@ impl PreparationIo {
     /// Perform a nonblocking native operation through the production resource table.
     /// Fixes what the guest observes of timers for the slice it is entering.
     pub fn begin_slice(&self) {
-        self.resources
-            .lock()
-            .begin_slice(super::native_io::reactor_now_on(&self.reactor));
+        self.resources.lock().begin_slice(
+            isoplane_sandbox::wasm_sandbox::resources::reactor_now_on(&self.reactor),
+        );
     }
 
     pub fn call(&self, request: Request) -> Result<Response, Error> {
@@ -117,7 +122,9 @@ impl PreparationIo {
     /// Capture handle identity after all live I/O resources have been disposed.
     pub fn finish(&self) -> Result<PreparedResources, Error> {
         let resources = self.resources.lock();
-        let prepared = resources.prepared(super::native_io::reactor_now_on(&self.reactor))?;
+        let prepared = resources.prepared(
+            isoplane_sandbox::wasm_sandbox::resources::reactor_now_on(&self.reactor),
+        )?;
         if self.operations.holds_guest_work(self.instance()) {
             return Err(Error::InvalidState(
                 "initialization has undelivered native completions",
@@ -162,7 +169,7 @@ impl ResourceOwner for PreparationIo {
 
 impl Drop for PreparationIo {
     fn drop(&mut self) {
-        self.resources.get_mut().clear();
+        self.resources.get_mut().revoke();
         self.operations
             .release_instance(self.config.owner.instance());
     }
@@ -231,10 +238,12 @@ mod tests {
             wake: Arc::new(PreparationWake(Notify::new())),
             reactor: tokio::runtime::Handle::current(),
         }));
-        context.configure_resources(crate::bindings::GuestResourceLimits {
-            native_handles,
-            ..Default::default()
-        });
+        context.configure_resources(
+            isoplane_sandbox::wasm_sandbox::resources::GuestResourceLimits {
+                native_handles,
+                ..Default::default()
+            },
+        );
         (CellBindings::new(Arc::new(context)), futures)
     }
 
@@ -674,5 +683,32 @@ mod tests {
             0,
             "failed preparation must release every pending native future"
         );
+    }
+    #[tokio::test]
+    async fn malformed_timers_cannot_partially_restore_an_instance() {
+        use isoplane_contracts::guest::native_io::{PreparedTimer, MAX_TIMERS};
+        for remaining_ms in [0, u64::MAX] {
+            let (mut activated, _) = activated(16);
+            let prepared = PreparedResources {
+                next_handle: 4,
+                network: Some(ResourceHandle(1)),
+                ready_pollables: vec![ResourceHandle(2)],
+                pending_timers: vec![PreparedTimer {
+                    handle: ResourceHandle(3),
+                    remaining_ms,
+                }],
+            };
+            assert!(activated.restore_prepared_resources(&prepared).is_err());
+            assert_refusal_installed_nothing(&mut activated, &network_only());
+        }
+        let (mut instance, _) = activated(MAX_TIMERS + 5);
+        let too_many = PreparedResources {
+            next_handle: MAX_TIMERS as u32 + 3,
+            network: Some(ResourceHandle(1)),
+            ready_pollables: (2..MAX_TIMERS as u32 + 3).map(ResourceHandle).collect(),
+            pending_timers: vec![],
+        };
+        assert!(instance.restore_prepared_resources(&too_many).is_err());
+        assert_refusal_installed_nothing(&mut instance, &network_only());
     }
 }

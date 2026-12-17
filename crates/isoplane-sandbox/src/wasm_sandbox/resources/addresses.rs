@@ -59,24 +59,22 @@ impl Addresses {
                 .egress
                 .resolve_name(
                     &name,
-                    isoplane_sandbox::wasm_sandbox::network::Reach {
+                    crate::wasm_sandbox::network::Reach {
                         allowlist: allowlist.as_deref(),
                         exceptions: &exceptions,
                     },
                 )
                 .await
                 .map_err(|error| match error {
-                    isoplane_sandbox::wasm_sandbox::network::EgressError::Denied(reason) => {
+                    crate::wasm_sandbox::network::EgressError::Denied(reason) => {
                         #[cfg(any(test, feature = "test-util"))]
                         completion.record_denial();
                         Error::Denied(reason.to_string())
                     }
-                    isoplane_sandbox::wasm_sandbox::network::EgressError::Dns(error) => {
-                        Error::Dns {
-                            kind: error.kind(),
-                            message: error.to_string(),
-                        }
-                    }
+                    crate::wasm_sandbox::network::EgressError::Dns(error) => Error::Dns {
+                        kind: error.kind(),
+                        message: error.to_string(),
+                    },
                 })
                 .and_then(|addresses| bounded_answer(addresses, maximum));
             if let Err(error) = &result {

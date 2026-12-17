@@ -486,7 +486,8 @@ mod tests {
     impl Default for ResponseTable {
         fn default() -> Self {
             Self::new(
-                crate::bindings::GuestResourceLimits::default().response_handles,
+                isoplane_sandbox::wasm_sandbox::resources::GuestResourceLimits::default()
+                    .response_handles,
                 isoplane_contracts::config::Limits::default().instance_memory_max,
             )
         }
