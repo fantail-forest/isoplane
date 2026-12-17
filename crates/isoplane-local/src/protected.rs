@@ -4,6 +4,11 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+#[cfg(unix)]
+mod directory;
+#[cfg(unix)]
+pub(crate) use directory::{Directory, FileId, Lock, LockMode};
+
 /// A protected local file could not be acquired without weakening its protection.
 #[derive(Debug, thiserror::Error)]
 pub enum PrivateFileError {
@@ -95,14 +100,24 @@ pub fn directory(_path: &Path) -> Result<(), PrivateFileError> {
 #[cfg(unix)]
 pub fn read(path: &Path, limit: usize) -> Result<Vec<u8>, PrivateFileError> {
     use std::os::unix::fs::OpenOptionsExt;
+    read_checked(path, limit, || {
+        std::fs::OpenOptions::new()
+            .read(true)
+            // A FIFO substituted after the path check cannot stall the read.
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+    })
+}
+
+#[cfg(unix)]
+fn read_checked(
+    path: &Path,
+    limit: usize,
+    open: impl FnOnce() -> std::io::Result<File>,
+) -> Result<Vec<u8>, PrivateFileError> {
     let metadata = std::fs::symlink_metadata(path).map_err(|error| io(path, error))?;
     protected(path, &metadata, false)?;
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        // A FIFO substituted after the path check must reach descriptor validation without blocking.
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .map_err(|error| io(path, error))?;
+    let file = open().map_err(|error| io(path, error))?;
     use std::os::unix::fs::MetadataExt;
     let opened = file.metadata().map_err(|e| io(path, e))?;
     protected(path, &opened, false)?;

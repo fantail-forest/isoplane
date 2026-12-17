@@ -9,11 +9,17 @@ mod writer;
 #[cfg(unix)]
 mod lease;
 #[cfg(unix)]
-pub(crate) use lease::ArtifactLease;
+pub(crate) use lease::{ArtifactLease, PendingClaim};
+#[cfg(unix)]
+mod pins;
+#[cfg(unix)]
+pub use pins::DeploymentPin;
+#[cfg(all(unix, test))]
+pub(crate) use writer::new_publication;
 #[cfg(unix)]
 mod collection;
 #[cfg(unix)]
-pub use collection::ArtifactCollection;
+pub use collection::{ArtifactCollection, CollectionReport};
 
 mod loader;
 mod store;

@@ -46,7 +46,8 @@ impl InstallationInput {
         runtime: &RuntimeVersion,
     ) -> Result<BoundInputs, ArtifactError> {
         let descriptor = self.record.descriptor();
-        let registry = self.record.registry();
+        let directory = self.record.registry()?;
+        let registry = directory.path();
         if descriptor.condition.revision != *revision {
             return Err(ArtifactError::Denied);
         }
@@ -83,7 +84,7 @@ impl InstallationInput {
         // bound at begin. A bundle supplies no location or native bytes.
         let loader = unsafe {
             ExecutableLoader::installed(
-                registry,
+                directory,
                 &descriptor.owner,
                 self.engine.clone(),
                 isoplane_sandbox::wasm_sandbox::image::format::NativeLoad::VerifyPublication,
@@ -94,7 +95,7 @@ impl InstallationInput {
                     .collect(),
             )
         }?;
-        let writer = ArtifactWriter::new(registry, self.record.producer(), release);
+        let writer = ArtifactWriter::new(self.record.producer(), release);
         let condition = plan
             .condition(&self.settings, descriptor.condition.record_version)
             .map_err(|_| ArtifactError::Corrupt)?;

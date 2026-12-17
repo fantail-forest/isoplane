@@ -8,7 +8,6 @@ use crate::{
         Production,
     },
     catalog::{DeploymentPin, DeploymentRecords, RecordError},
-    protected,
     settings::SourceError,
 };
 use isoplane_contracts::{
@@ -109,9 +108,7 @@ impl Drop for InstallationLease {
         {
             return;
         }
-        if let Err(error) = self.records.collect() {
-            tracing::warn!(%error,"retired deployment cleanup failed")
-        }
+        LocalArtifactStore::collect(&self.producer);
     }
 }
 
@@ -193,7 +190,6 @@ impl DeploymentInstallation {
     pub unsafe fn begin(&self, root: &Path) -> Result<InstallationLease, InstallationError> {
         let records = DeploymentRecords::open(root)?;
         let producer = Arc::new(records.deployment()?);
-        protected::directory(records.registry()).map_err(|_| InstallationError::Denied)?;
         Ok(InstallationLease {
             authority: self.authority.clone(),
             records,
@@ -355,6 +351,10 @@ impl DeploymentInstallation {
 }
 
 impl InstallationLease {
+    pub fn operator(&self) -> crate::catalog::OperatorDirectory<'_> {
+        self.producer.operator()
+    }
+
     /// A definite control reply means the daemon either pinned the image
     /// or refused it. An unanswered exchange must defer collection.
     pub fn confirmed_handoff(&self) {

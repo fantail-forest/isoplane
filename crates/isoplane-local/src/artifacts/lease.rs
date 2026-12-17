@@ -1,86 +1,141 @@
+//! Writer, reader and collector share the same exclusion protocol. The
+//! process table also covers filesystems where exclusive locks are reentrant
+//! for the same process. A selection can observe an existing claim, never
+//! acquire a new one or keep the reader alive.
+use super::ArtifactLocator;
+use crate::protected::{Directory, FileId, Lock, LockMode, PrivateFileError as Error};
 use parking_lot::Mutex;
-use std::collections::HashSet;
-use std::fs::{File, OpenOptions};
-use std::io;
-use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::{Arc, OnceLock, Weak},
+};
 
-fn active() -> &'static Mutex<HashSet<PathBuf>> {
-    static ACTIVE: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
-    ACTIVE.get_or_init(Mutex::default)
+fn claims() -> &'static Mutex<HashMap<FileId, Weak<Claim>>> {
+    static TABLE: OnceLock<Mutex<HashMap<FileId, Weak<Claim>>>> = OnceLock::new();
+    TABLE.get_or_init(Mutex::default)
 }
 
-/// Protects a preparation directory from cleanup in this process and other processes.
+// Fields drop in order. Even a concurrent verifier must close its
+// copy of the file before a local claimant can re-open the marker.
+struct Claim {
+    file: Lock,
+    _slot: Slot,
+}
+
+struct Slot(FileId);
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        claims().lock().remove(&self.0);
+    }
+}
+
 pub(crate) struct ArtifactLease {
-    file: Option<File>,
-    directory: PathBuf,
+    lock: Arc<Claim>,
+    directory: Directory,
+}
+
+pub(crate) struct PendingClaim {
+    lock: Weak<Claim>,
+}
+
+impl PendingClaim {
+    pub(crate) fn verify(&self) -> bool {
+        self.lock
+            .upgrade()
+            .is_some_and(|guard| guard.file.verify().is_ok())
+    }
 }
 
 impl ArtifactLease {
+    pub(super) fn id(&self) -> FileId {
+        self.directory.id()
+    }
     pub(crate) fn directory(&self) -> &Path {
-        &self.directory
+        self.directory.path()
     }
 
-    /// Create the ownership marker in a newly allocated preparation directory.
-    /// Fails if the marker already exists or another process claims it first.
-    pub fn create(directory: &Path) -> io::Result<Self> {
-        Self::acquire(directory, true)?.ok_or_else(|| io::ErrorKind::WouldBlock.into())
+    pub(crate) fn verify(&self) -> Result<(), Error> {
+        self.lock.file.verify()
     }
 
-    /// Claim an existing preparation directory for cleanup, or return `None` while owned.
-    /// Missing or inaccessible directories and markers return an I/O error.
-    pub fn try_acquire(directory: &Path) -> io::Result<Option<Self>> {
-        Self::acquire(directory, false)
+    pub(super) fn flush(&self) -> std::io::Result<()> {
+        self.verify().map_err(std::io::Error::other)?;
+        self.directory.flush()
     }
 
-    fn acquire(directory: &Path, create: bool) -> io::Result<Option<Self>> {
-        let directory = directory.canonicalize()?;
-        let mut active = active().lock();
-        // NFS may grant another exclusive lock to the same process.
-        if active.contains(&directory) {
+    pub(crate) fn pending(
+        registry: &Directory,
+        key: &ArtifactLocator,
+    ) -> Result<PendingClaim, Error> {
+        let directory = registry.child(key.as_str(), false)?;
+        let lock = claims()
+            .lock()
+            .get(&directory.id())
+            .cloned()
+            .ok_or_else(|| Error::Changed(directory.path().into()))?;
+        let claim = PendingClaim { lock };
+        if !claim.verify() {
+            return Err(Error::Changed(directory.path().into()));
+        }
+        Ok(claim)
+    }
+
+    pub(super) fn reserve(directory: Directory) -> Result<Self, Error> {
+        let path = directory.path().to_owned();
+        Self::claim(directory, LockMode::Create)?.ok_or(Error::Changed(path))
+    }
+
+    pub(super) fn existing(directory: Directory) -> Result<Option<Self>, Error> {
+        Self::claim(directory, LockMode::Existing)
+    }
+
+    fn claim(directory: Directory, mode: LockMode) -> Result<Option<Self>, Error> {
+        let mut active = claims().lock();
+        let id = directory.id();
+        if active.contains_key(&id) {
             return Ok(None);
         }
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(create)
-            .open(directory.join("owner.lock"))?;
-        match fs4::FileExt::try_lock(&file) {
-            Ok(()) => {}
-            Err(fs4::TryLockError::WouldBlock) => return Ok(None),
-            Err(fs4::TryLockError::Error(error)) => return Err(error),
-        }
-        active.insert(directory.clone());
-        Ok(Some(Self {
-            file: Some(file),
-            directory,
-        }))
+        let Some(guard) = Lock::acquire(&directory, "owner.lock", mode)? else {
+            return Ok(None);
+        };
+        let lock = Arc::new(Claim {
+            file: guard,
+            _slot: Slot(id),
+        });
+        active.insert(id, Arc::downgrade(&lock));
+        Ok(Some(Self { lock, directory }))
     }
-}
 
-impl Drop for ArtifactLease {
-    fn drop(&mut self) {
-        let mut active = active().lock();
-        if let Some(file) = self.file.take() {
-            // Unlocked here and not left to the close: a child process spawned while this owner
-            // lived keeps the open file, and with it the lock, until it executes its program.
-            // If unlocking fails, the close that follows still releases a lock no child shares.
-            drop(fs4::FileExt::unlock(&file));
-        }
-        active.remove(&self.directory);
+    #[cfg(test)]
+    pub(crate) fn create(path: &Path) -> Result<Self, Error> {
+        Self::reserve(Directory::create(path)?)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn try_acquire(path: &Path) -> Result<Option<Self>, Error> {
+        Self::existing(Directory::create(path)?)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn private_dir() -> tempfile::TempDir {
+        use std::os::unix::fs::PermissionsExt;
+        tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap()
+    }
 
     #[test]
     fn a_released_owner_can_be_replaced_while_a_child_process_holds_its_lock_file() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = private_dir();
         let owner = ArtifactLease::create(directory.path()).unwrap();
         // What a forked child holds until it executes: the same open file, and so the same lock.
-        let inherited = owner.file.as_ref().unwrap().try_clone().unwrap();
+        let inherited = owner.lock.file.inherited();
         drop(owner);
         assert!(
             ArtifactLease::try_acquire(directory.path()).unwrap().is_some(),
@@ -91,7 +146,7 @@ mod tests {
 
     #[test]
     fn cleanup_cannot_claim_a_live_preparation_in_the_same_process() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = private_dir();
         let owner = ArtifactLease::create(directory.path()).unwrap();
         assert!(ArtifactLease::try_acquire(directory.path())
             .unwrap()

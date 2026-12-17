@@ -79,6 +79,7 @@ impl SettingsCapture {
             receipt,
         } = target;
         settings.authorize(owner, &receipt.revision())?;
+        publication.verify().map_err(classify)?;
         let directory = publication.directory();
         if settings.epoch() != receipt.condition().settings
             || !receipt.settings_digest.is_empty()
@@ -107,6 +108,7 @@ impl SettingsCapture {
         }
         let digest = SettingsDigest(*blake3::hash(&encoded).as_bytes());
         protected::write_new(&directory.join(FILE), &encoded).map_err(classify)?;
+        publication.verify().map_err(classify)?;
         receipt.settings_digest = hex::encode(digest.0);
         Ok(digest)
     }

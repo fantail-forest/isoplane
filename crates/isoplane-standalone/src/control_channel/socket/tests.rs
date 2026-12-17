@@ -32,7 +32,11 @@ impl Endpoint {
         stream
     }
     async fn exchange(&self, stop: &CancellationToken) -> Result<ActivationReply, ControlError> {
-        ControlChannel::client(self.root.path())
+        let producer = DeploymentRecords::open(self.root.path())
+            .unwrap()
+            .deployment()
+            .unwrap();
+        ControlChannel::client(producer.operator())
             .exchange(&frame(&"version-1").unwrap(), stop)
             .await
     }
@@ -149,4 +153,23 @@ async fn daemon_cleanup_only_unlinks_the_socket_it_bound() {
         Err(ControlError::Bind(_))
     ));
     assert_eq!(fs::read(&path).unwrap(), b"regular file");
+}
+
+#[test]
+fn a_replaced_operator_directory_cannot_redirect_binding_or_remove_another_socket() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = parent.path().join("data");
+    let records = DeploymentRecords::open(&root).unwrap();
+    let daemon = records.daemon().unwrap();
+    fs::rename(&root, parent.path().join("original")).unwrap();
+    let replacement = DeploymentRecords::open(&root).unwrap();
+    let fresh = replacement.daemon().unwrap();
+    let (binding, socket) = OperatorBinding::bind(fresh).unwrap();
+    assert!(matches!(
+        OperatorBinding::bind(daemon),
+        Err(ControlError::Bind(_))
+    ));
+    let metadata = fs::symlink_metadata(root.join("deploy.sock")).unwrap();
+    assert_eq!((metadata.dev(), metadata.ino()), binding.identity);
+    drop((binding, socket));
 }

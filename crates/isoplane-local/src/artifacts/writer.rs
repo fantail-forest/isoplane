@@ -6,8 +6,10 @@ use super::{
     receipt::{StoredBase, StoredInputs},
     ArtifactLease, DeploymentReceipt,
 };
+use crate::protected::Directory;
 use crate::{
-    catalog::{new_publication, DeploymentPin},
+    artifacts::DeploymentPin,
+    catalog::{record_io, DeploymentLock, RecordError},
     protected,
     settings::{SealTarget, SettingsDigest},
 };
@@ -17,16 +19,13 @@ use isoplane_providers::{
 use isoplane_sandbox::wasm_sandbox::image::{
     application::ApplicationPlan, format::PreparedTemplate,
 };
-use std::{
-    fs::File,
-    path::{Path, PathBuf},
-};
+use std::os::unix::fs::PermissionsExt;
 
 #[cfg(feature = "offline-publication")]
 mod offline;
 
 pub(crate) struct ArtifactWriter<A = Producer> {
-    registry: PathBuf,
+    registry: Directory,
     authority: A,
 }
 
@@ -49,14 +48,36 @@ impl StagedCapture {
     }
 }
 
+/// Allocation and marker creation share a transaction with collection.
+/// Missing markers become eligible only after this transaction has ended.
+pub(crate) fn new_publication(
+    producer: &DeploymentLock,
+) -> Result<(tempfile::TempDir, ArtifactLease), RecordError> {
+    let records = producer.verify()?;
+    let transaction = records.transaction()?;
+    let registry = records.artifacts();
+    let directory = tempfile::Builder::new()
+        .prefix("artifact-")
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(registry.path())
+        .map_err(|error| record_io("allocating publication", registry.path(), error))?;
+    let name = directory
+        .path()
+        .file_name()
+        .and_then(|value| value.to_str())
+        .ok_or_else(|| RecordError::Identity("publication".into()))?;
+    let lease = ArtifactLease::reserve(registry.child(name, false)?)?;
+    transaction.verify(records)?;
+    Ok((directory, lease))
+}
+
 impl ArtifactWriter {
     pub(super) fn new(
-        registry: &Path,
         producer: std::sync::Arc<crate::catalog::DeploymentLock>,
         release: Option<super::release::InstalledRelease>,
     ) -> Self {
         Self {
-            registry: registry.to_owned(),
+            registry: producer.registry().clone(),
             authority: Producer { producer, release },
         }
     }
@@ -76,7 +97,7 @@ impl ArtifactWriter {
                 .identity()
                 .map_err(|_| ArtifactError::Corrupt)?,
         );
-        let digest = protected::read(&self.registry.join(format!(".{name}.sha256")), 33)
+        let digest = protected::read(&self.registry.path().join(format!(".{name}.sha256")), 33)
             .map_err(private)?
             .try_into()
             .map_err(|_| ArtifactError::Corrupt)?;
@@ -100,10 +121,14 @@ impl ArtifactWriter {
         if descriptor.template.is_some() || descriptor.policy.name != expected.revision.app {
             return Err(ArtifactError::Conflict);
         }
+        self.authority
+            .producer
+            .verify()
+            .map_err(|_| ArtifactError::Denied)?;
         let inputs =
             StoredInputs::bind(expected, self.base(plan)?).map_err(|_| ArtifactError::Corrupt)?;
         let (directory, lock) =
-            new_publication(&self.registry).map_err(|_| ArtifactError::Storage)?;
+            new_publication(&self.authority.producer).map_err(|_| ArtifactError::Storage)?;
         if let Some(source) = &inputs.baseline {
             protected::write_new(&directory.path().join("baseline"), source.name().as_bytes())
                 .map_err(|_| ArtifactError::Storage)?;
@@ -152,17 +177,17 @@ impl ArtifactWriter {
         digest: SettingsDigest,
     ) -> Result<DeploymentPin, ArtifactError> {
         if !std::sync::Arc::ptr_eq(&staged.producer, &self.authority.producer)
-            || staged.directory.path().parent() != Some(&self.registry)
+            || staged.directory.path().parent() != Some(self.registry.path())
             || staged.receipt.settings_digest != hex::encode(digest.0)
         {
             return Err(ArtifactError::Conflict);
         }
-        File::open(staged.directory.path())
-            .and_then(|parent| parent.sync_all())
-            .map_err(storage)?;
-        File::open(&self.registry)
-            .and_then(|parent| parent.sync_all())
-            .map_err(storage)?;
+        self.authority
+            .producer
+            .verify()
+            .map_err(|_| ArtifactError::Denied)?;
+        staged.lock.flush().map_err(storage)?;
+        self.registry.flush().map_err(storage)?;
         // Readback and cancellation can outlive this call. After the
         // handoff only lease-aware collection may remove this directory.
         let _published = staged.directory.keep();
@@ -189,7 +214,7 @@ mod tests {
         let records = DeploymentRecords::open(&root.path().join("private")).unwrap();
         let owner = Arc::new(records.deployment().unwrap());
         protected::directory(records.registry()).unwrap();
-        let writer = ArtifactWriter::new(records.registry(), owner.clone(), None);
+        let writer = ArtifactWriter::new(owner.clone(), None);
         let settings = SettingsSnapshot::freeze(
             "owner",
             Revision::new("app", "one"),
@@ -198,7 +223,7 @@ mod tests {
         )
         .unwrap();
         let make = || {
-            let (directory, lock) = new_publication(records.registry()).unwrap();
+            let (directory, lock) = new_publication(&owner).unwrap();
             let receipt = DeploymentReceipt {
                 inputs: StoredInputs::fixture(settings.epoch()),
                 manifest: toml::from_str("name='app'").unwrap(),

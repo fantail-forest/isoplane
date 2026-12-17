@@ -1,13 +1,13 @@
 //! The directory handle keeps the short Linux address valid across
 //! rename. Socket cleanup is subordinate to daemon ownership.
 use super::{Activation, ActivationReply, ControlChannel, ControlError};
-use isoplane_local::catalog::DaemonLease;
+use isoplane_local::catalog::{DaemonLease, OperatorDirectory};
 use serde::{de::DeserializeOwned, Serialize};
 use std::{
     fs::{self, File},
     io::{self, ErrorKind},
     os::unix::fs::{FileTypeExt, MetadataExt},
-    path::{Path, PathBuf},
+    path::PathBuf,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
@@ -19,8 +19,8 @@ struct Address {
 }
 
 impl Address {
-    fn open(root: &Path) -> io::Result<Self> {
-        let directory = File::open(root)?;
+    fn open(operator: &OperatorDirectory<'_>) -> io::Result<Self> {
+        let (_root, directory) = operator.open()?;
         #[cfg(target_os = "linux")]
         let path = {
             use std::os::fd::AsRawFd;
@@ -30,7 +30,7 @@ impl Address {
             ))
         };
         #[cfg(not(target_os = "linux"))]
-        let path = root.join("deploy.sock");
+        let path = _root.join("deploy.sock");
         Ok(Self {
             _root: directory,
             path,
@@ -42,7 +42,7 @@ impl Address {
 pub(crate) struct OperatorBinding {
     address: Address,
     identity: (u64, u64),
-    _daemon: DaemonLease,
+    daemon: DaemonLease,
 }
 
 impl OperatorBinding {
@@ -53,7 +53,7 @@ impl OperatorBinding {
     }
 
     fn open(daemon: DaemonLease) -> io::Result<(Self, std::os::unix::net::UnixListener)> {
-        let address = Address::open(daemon.root())?;
+        let address = Address::open(&daemon.operator())?;
         let path = &address.path;
         match fs::symlink_metadata(path) {
             Ok(metadata) if metadata.file_type().is_socket() => fs::remove_file(path)?,
@@ -71,7 +71,7 @@ impl OperatorBinding {
         let owner = Self {
             identity: (metadata.dev(), metadata.ino()),
             address,
-            _daemon: daemon,
+            daemon,
         };
         listener.set_nonblocking(true)?;
         Ok((owner, listener))
@@ -80,6 +80,9 @@ impl OperatorBinding {
 
 impl Drop for OperatorBinding {
     fn drop(&mut self) {
+        if self.daemon.operator().open().is_err() {
+            return;
+        }
         let path = &self.address.path;
         if fs::symlink_metadata(path).is_ok_and(|file| {
             file.file_type().is_socket() && (file.dev(), file.ino()) == self.identity
@@ -141,11 +144,11 @@ pub(super) fn authorize(stream: &UnixStream) -> Result<(), ControlError> {
 }
 
 pub(crate) struct Client<'a> {
-    root: &'a Path,
+    root: OperatorDirectory<'a>,
 }
 
 impl<'a> ControlChannel<Client<'a>> {
-    pub(crate) fn client(root: &'a Path) -> Self {
+    pub(crate) fn client(root: OperatorDirectory<'a>) -> Self {
         Self(Client { root })
     }
 
@@ -162,8 +165,8 @@ impl<'a> ControlChannel<Client<'a>> {
         bytes: &[u8],
         stop: &CancellationToken,
     ) -> Result<ActivationReply, ControlError> {
-        let address = Address::open(self.0.root).map_err(ControlError::Unavailable)?;
         let try_once = || async {
+            let address = Address::open(&self.0.root).map_err(ControlError::Unavailable)?;
             // A partial frame cannot be dispatched. Once all bytes are
             // written a lost reply is ambiguous, including at shutdown.
             let mut stream = tokio::select! {

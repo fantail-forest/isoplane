@@ -11,13 +11,15 @@ pub struct ArtifactLocator(String);
 impl TryFrom<String> for ArtifactLocator {
     type Error = &'static str;
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        if value.is_empty()
+        if !value
+            .strip_prefix("artifact-")
+            .is_some_and(|tail| !tail.is_empty())
             || value.len() > 128
             || !value
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
         {
-            return Err("artifact key must contain only letters, digits, hyphens or underscores");
+            return Err("expected a single artifact directory name");
         }
         Ok(Self(value))
     }
@@ -177,6 +179,8 @@ mod receipt_tests {
             "..",
             "../artifact",
             "/etc/passwd",
+            "baseline-anything",
+            "artifact-",
             "a/b",
             "a\\b",
             "a.b",

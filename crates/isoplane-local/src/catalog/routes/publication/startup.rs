@@ -5,7 +5,7 @@ use super::*;
 pub struct StartupGuard {
     table: Arc<RouteTable>,
     provisional: Option<Selections>,
-    _exclusion: crate::catalog::DeploymentLock,
+    exclusion: crate::catalog::DeploymentLock,
 }
 
 impl Drop for StartupGuard {
@@ -119,9 +119,7 @@ impl RouteTable {
         self.generation.fetch_add(1, Ordering::Release);
         writer.starting = false;
         drop(writer);
-        if let Err(error) = installation.records.collect() {
-            tracing::warn!(%error,"retired application cleanup failed");
-        }
+        crate::artifacts::LocalArtifactStore::collect(&guard.exclusion);
         Ok(())
     }
 }
@@ -145,7 +143,7 @@ impl RoutePublication {
         Ok(StartupGuard {
             table: self.routes.clone(),
             provisional: Some(Selections::default()),
-            _exclusion: exclusion,
+            exclusion,
         })
     }
 }

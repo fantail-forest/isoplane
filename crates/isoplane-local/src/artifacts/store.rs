@@ -58,7 +58,7 @@ impl LocalArtifactStore {
         // SAFETY: this constructor requires a trusted registry as above.
         let loader = unsafe {
             ExecutableLoader::installed(
-                records.registry(),
+                records.artifacts(),
                 owner,
                 engine,
                 isoplane_sandbox::wasm_sandbox::image::format::NativeLoad::ShareVerified,
@@ -95,7 +95,7 @@ impl LocalArtifactStore {
         pin: DeploymentPin,
     ) -> Result<ImageLease, ArtifactError> {
         use isoplane_providers::application_metadata_source::ApplicationMetadataSource;
-        let source = loader.metadata(pin.receipt())?;
+        let source = loader.metadata(&pin)?;
         let revision = pin.receipt().revision();
         let descriptor = source.describe(&revision).await?;
         let reference = descriptor.template.as_ref().ok_or(ArtifactError::Missing)?;

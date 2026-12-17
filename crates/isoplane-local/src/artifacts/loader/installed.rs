@@ -17,7 +17,7 @@ use isoplane_sandbox::wasm_sandbox::{image::ActivationImage, TemplateImage, Wasm
 use parking_lot::Mutex;
 use std::{
     collections::HashMap,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Arc, Weak},
 };
 use {
@@ -29,7 +29,7 @@ use {
 
 pub(in crate::artifacts) struct ExecutableLoader {
     owner: String,
-    registry: PathBuf,
+    registry: protected::Directory,
     engine: Arc<WasmSandbox>,
     native: NativeLoad,
     bases: Mutex<HashMap<StoredBase, Weak<TemplateImage>>>,
@@ -53,7 +53,7 @@ impl ExecutableLoader {
     /// Native payloads in this protected registry must originate only
     /// from the trusted compiler or authenticated runtime publication.
     pub(in crate::artifacts) unsafe fn installed(
-        registry: &Path,
+        registry: &protected::Directory,
         owner: &str,
         engine: Arc<WasmSandbox>,
         native: NativeLoad,
@@ -62,7 +62,7 @@ impl ExecutableLoader {
         if owner.trim().is_empty() {
             return Err(ArtifactError::Denied);
         }
-        protected::directory(registry).map_err(|_| ArtifactError::Denied)?;
+        registry.verify().map_err(private)?;
         Ok(Self {
             owner: owner.to_owned(),
             registry: registry.to_owned(),
@@ -75,10 +75,12 @@ impl ExecutableLoader {
 
     pub(in crate::artifacts) fn metadata(
         &self,
-        receipt: &DeploymentReceipt,
+        pin: &DeploymentPin,
     ) -> Result<LocalApplicationCatalog<RevisionMetadata>, ArtifactError> {
+        pin.verify(&self.registry).map_err(private)?;
+        let receipt = pin.receipt();
         let reference = receipt.template().map_err(|_| ArtifactError::Corrupt)?;
-        let reader = LocalSecretStore::installed(&self.owner, &self.registry, receipt)?;
+        let reader = LocalSecretStore::installed(&self.owner, self.registry.path(), receipt)?;
         Ok(LocalApplicationCatalog::readback(
             Descriptor {
                 owner: self.owner.clone(),
@@ -111,17 +113,25 @@ impl ExecutableLoader {
         grant.verify(&self.owner, &reference)?;
         let loader = self.clone();
         let image = tokio::task::spawn_blocking(move || {
+            pin.verify(&loader.registry).map_err(private)?;
             let (receipt, backing) = pin.into_parts();
             let template = loader.restore(&receipt)?;
+            backing.verify().map_err(private)?;
             let image = ActivationImage::reloading(
                 loader.engine.clone(),
                 template,
                 receipt.revision(),
                 Box::new(move || {
-                    let _pin = &backing;
-                    LocalSecretStore::verify_restoration(&loader.owner, &loader.registry, &receipt)
-                        .map_err(ArtifactError::from)?;
-                    Ok(loader.restore(&receipt)?)
+                    backing.verify().map_err(private)?;
+                    LocalSecretStore::verify_restoration(
+                        &loader.owner,
+                        loader.registry.path(),
+                        &receipt,
+                    )
+                    .map_err(ArtifactError::from)?;
+                    let restored = loader.restore(&receipt)?;
+                    backing.verify().map_err(private)?;
+                    Ok(restored)
                 }),
             );
             Ok::<Image, ArtifactError>(Arc::new(image))
@@ -140,7 +150,8 @@ impl ExecutableLoader {
 
     fn restore(&self, receipt: &DeploymentReceipt) -> Result<TemplateImage, ArtifactError> {
         let reference = receipt.template().map_err(|_| ArtifactError::Corrupt)?;
-        let artifact = self.registry.join(receipt.artifact_key.as_str());
+        self.registry.verify().map_err(private)?;
+        let artifact = self.registry.path().join(receipt.artifact_key.as_str());
         let directory = artifact.join("prepared");
         let runtime = reference
             .runtime
@@ -200,7 +211,7 @@ impl ExecutableLoader {
         let signed = match (source.release, release) {
             (Some(_), Some(policy)) => Some(policy.authorize(source, runtime)?),
             (None, None) => {
-                let receipt = self.registry.join(format!(".{name}.sha256"));
+                let receipt = self.registry.path().join(format!(".{name}.sha256"));
                 if protected::read(&receipt, 33).map_err(private)? != source.digest {
                     return Err(ArtifactError::Corrupt);
                 }
@@ -219,7 +230,7 @@ impl ExecutableLoader {
         let base = match signed {
             Some(release) => release.restore(&self.engine)?,
             None => {
-                let path = self.registry.join(name);
+                let path = self.registry.path().join(name);
                 // SAFETY: the installed reader owns the protected root.
                 // Only the trusted builder publishes these immutable local
                 // images and the application collector cannot remove them.
