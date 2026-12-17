@@ -115,7 +115,7 @@ impl InstanceManager {
 }
 
 use occupancy::Occupants;
-pub(super) use occupancy::Removal;
+pub(super) use occupancy::{Removal, ResponseClaim};
 
 /// Whether a dispatch found an instance already running others to join.
 pub(super) enum Join {
@@ -240,7 +240,11 @@ impl InstanceManager {
                 if !active.held {
                     self.metrics.instance_holds.fetch_add(1, Ordering::Relaxed);
                     if let Some(started) = active.get_mut(dispatch) {
-                        started.completion.entry.meters.record_instance_hold();
+                        started
+                            .completion
+                            .registration()
+                            .meters
+                            .record_instance_hold();
                     }
                 }
                 active.held = true;
@@ -498,10 +502,6 @@ impl InstanceManager {
     ) -> InstanceLease {
         let slot = restored.0.take().expect("one private activation");
         self.track(entry, &slot);
-        InstanceLease {
-            activated_for_hold: false,
-            slot,
-            allocation: Allocation::Restored,
-        }
+        InstanceLease::reserved(slot, Allocation::Restored, false)
     }
 }

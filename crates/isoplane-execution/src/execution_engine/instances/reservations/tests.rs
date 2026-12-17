@@ -41,7 +41,7 @@ impl ExecutionCapacity for Recorder {
 fn exercise(
     provider: Arc<Recorder>,
     behaviour: FakeBehaviour,
-) -> (Arc<ExecutionEngine>, Arc<InvocationCompletion>) {
+) -> (Arc<ExecutionEngine>, Arc<InvocationOwner>) {
     let engine = ExecutionEngine::assemble(
         ExecutionConfig {
             exec_threads: 0,

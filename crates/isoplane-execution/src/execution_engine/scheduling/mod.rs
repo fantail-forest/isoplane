@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use super::state::{ScheduleResult, UnstartedInvocation};
+use super::{InvocationCompletion, UnstartedCause};
 use isoplane_contracts::dispatch::Refusal;
 use parking_lot::{Condvar, Mutex};
 
@@ -210,7 +211,7 @@ impl ReturnReservation {
         if state.closed {
             drop(state);
             for (_, job) in jobs {
-                job.finish_unstarted(Refusal::Unavailable);
+                InvocationCompletion::stop_unstarted(job);
             }
             return;
         }
@@ -393,14 +394,14 @@ impl SliceScheduler {
         match self.push_dispatch(job) {
             Ok(None) => (),
             Ok(Some(job)) | Err((Refusal::Overloaded, job)) => self.shed(*job),
-            Err((cause, job)) => job.finish_unstarted(cause),
+            Err((cause, job)) => InvocationCompletion::finish_unstarted(*job, cause.into()),
         }
     }
 
     fn shed(&self, job: UnstartedInvocation) {
         #[cfg(any(test, feature = "test-util"))]
         self.metrics.shed.fetch_add(1, Ordering::Relaxed);
-        job.finish_unstarted(Refusal::Overloaded);
+        InvocationCompletion::finish_unstarted(job, UnstartedCause::Shed);
     }
 
     /// A refusal returns the submitted job. A successful enqueue may
@@ -645,7 +646,7 @@ mod queue_tests {
                 .authorize("queue-test", &Revision::new(app, "v1"))
                 .unwrap(),
             ));
-        let completion = super::super::InvocationCompletion::new(
+        let completion = super::super::InvocationOwner::new(
             entry,
             &rec,
             isoplane_sandbox::wasm_sandbox::SliceBudget::default(),
@@ -797,7 +798,7 @@ mod queue_tests {
         let slot = a_slot();
         let index = super::super::instances::Residents::containing(
             slot.clone(),
-            job().completion.entry.clone(),
+            job().completion.registration().clone(),
         );
         let signal = ScheduleNotification {
             queue: queue.clone(),

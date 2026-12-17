@@ -235,7 +235,7 @@ fn background_work_remains_chargeable_to_the_original_registration() {
         slot.ctx.background.request();
         assert!(executor.run_background(&slot));
         assert!(matches!(response.try_recv(), Err(TryRecvError::Empty)));
-        executor.end_instance(
+        executor.completion.end_instance(
             &slot,
             TerminalReason::InstanceDiscarded,
             503,

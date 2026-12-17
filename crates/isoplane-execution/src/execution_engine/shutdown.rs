@@ -95,42 +95,9 @@ impl ExecutionEngine {
             }
         }
         for job in self.scheduler.drain_stopped() {
-            Self::cancel_queued_dispatch(job);
+            InvocationCompletion::stop_unstarted(job);
         }
-        self.instances
-            .close_requests(Self::cancel_queued_dispatch, |id, dispatches| {
-                let slot = self.instances.resident(id);
-                for dispatch in dispatches {
-                    let owner = dispatch.completion;
-                    owner.select(TerminalReason::Stopped, 503);
-                    let state = slot
-                        .as_ref()
-                        .and_then(|slot| slot.ctx.dispatch(dispatch.dispatch_id));
-                    let stream = state
-                        .as_ref()
-                        .and_then(|state| state.scope.streams.take_reply());
-                    let _response = stream.as_ref().map(|stream| stream.clone().settlement());
-                    let _completion = owner.settlement();
-                    if let Some(stream) = stream {
-                        stream.fail("cell_stopped".into());
-                    }
-                    if let Some(state) = state {
-                        state.request_cancellation();
-                    }
-                    if let Some(slot) = &slot {
-                        slot.ctx.end_dispatch(dispatch.dispatch_id);
-                    }
-                    self.rt.futures.end_dispatch(id, dispatch.dispatch_id);
-                    if let Some(sender) = dispatch.responder {
-                        owner.answer(&sender, owner.failure_result(503, "cell_stopped"));
-                    }
-                }
-                if let Some(slot) = slot {
-                    slot.discard();
-                    self.instances.forget(&slot);
-                }
-                self.rt.futures.release_instance(id);
-            });
+        self.completion.stop_active();
         self.lifecycle.release_mappings();
         self.instances.stop();
         result

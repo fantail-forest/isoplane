@@ -1,6 +1,6 @@
 use crate::execution_engine::*;
 
-impl ExecutionEngine {
+impl InvocationCompletion {
     /// Starts the grace of a dispatch whose cancellation has been requested,
     /// once: when it runs out, a wake finds the dispatch and kills it if it
     /// is still in progress.
@@ -16,33 +16,22 @@ impl ExecutionEngine {
         {
             return;
         }
-        let deadline =
-            tokio::time::Instant::now() + Duration::from_millis(self.cfg.cancellation_grace_ms);
+        let deadline = tokio::time::Instant::now() + self.grace;
         if !self.instances.start_grace(slot.id, did, deadline) {
             return;
         }
-        let executor = Arc::downgrade(self);
-        let watched = Arc::downgrade(slot);
-        let stopping = self.scheduler.stopping.clone();
-        self.cleanup.spawn_on(
-            async move {
-                tokio::select! {
-                    () = tokio::time::sleep_until(deadline) => {},
-                    () = stopping.cancelled() => return,
-                }
-                let (Some(executor), Some(slot)) = (executor.upgrade(), watched.upgrade()) else {
-                    return;
-                };
-                if executor
-                    .instances
-                    .with_active(slot.id, did, |_| ())
-                    .is_some()
-                {
-                    executor.queue_wake(slot);
-                }
-            },
-            &self.rt.reactor,
-        );
+        let instances = Arc::downgrade(&self.instances);
+        let wake = self.wake.clone();
+        let instance = slot.id;
+        self.tasks.spawn(async move {
+            tokio::time::sleep_until(deadline).await;
+            if instances
+                .upgrade()
+                .is_some_and(|instances| instances.owner(instance, did).is_some())
+            {
+                wake.signal(instance);
+            }
+        });
     }
 
     /// Kills the dispatches whose grace has run out, evicting the instance
@@ -64,7 +53,7 @@ impl ExecutionEngine {
         tracing::warn!(
             tenant = %entry.lease.owner, instance = %slot.id,
             dispatches = ?expired.iter().map(|(id, _)| *id).chain([*last]).collect::<Vec<_>>(),
-            grace_ms = self.cfg.cancellation_grace_ms,
+            grace_ms = self.grace.as_millis() as u64,
             "dispatch still in progress after the grace for its cancellation: killing its instance"
         );
         for (dispatch, _) in others {

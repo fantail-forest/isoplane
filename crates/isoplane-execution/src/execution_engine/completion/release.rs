@@ -1,6 +1,6 @@
 use crate::execution_engine::*;
 
-/// A dispatch whose books [`ExecutionEngine::end_dispatch_books`] closed.
+/// A dispatch whose books [`InvocationCompletion::end_dispatch_books`] closed.
 pub(in crate::execution_engine) struct EndedDispatch {
     /// The dispatch, when it was still active.
     dispatch: Option<InFlight>,
@@ -10,20 +10,18 @@ pub(in crate::execution_engine) struct EndedDispatch {
     abandoned_guest_work: bool,
 }
 
-impl ExecutionEngine {
-    /// The instance parks between slices. Returns whether the wake loop is
-    /// done with it.
+impl InvocationCompletion {
+    /// The scheduler decides whether a parked instance needs another visit.
     pub(in crate::execution_engine) fn park_after_slice(
         self: &Arc<Self>,
         slot: &Arc<ResidentInstance>,
         entry: &Arc<Registration>,
-    ) -> bool {
+    ) -> BoundaryAction {
         if let Err(refused) = slot.park() {
             self.end_unparkable_instance(slot, entry, refused);
-            return true;
+            return BoundaryAction::Discard;
         }
-        // A completion that landed while Hot is drained now.
-        !self.has_runnable(slot)
+        BoundaryAction::Park
     }
 
     /// Fails every dispatch in progress on an instance that cannot continue,
@@ -66,7 +64,7 @@ impl ExecutionEngine {
     pub(in crate::execution_engine) fn evict_instance(&self, slot: &Arc<ResidentInstance>) {
         self.refuse_queued_starts(slot.id);
         self.instances.forget(slot);
-        self.rt.futures.release_instance(slot.id);
+        self.operations.release_instance(slot.id);
         slot.discard();
     }
 
@@ -78,10 +76,7 @@ impl ExecutionEngine {
         status: u16,
         code: &'static str,
     ) {
-        let Some(owner) = self
-            .instances
-            .with_active(slot.id, dispatch, |active| active.completion.clone())
-        else {
+        let Some(owner) = self.instances.owner(slot.id, dispatch) else {
             return;
         };
         owner.select(reason, status);
@@ -121,7 +116,7 @@ impl ExecutionEngine {
             }
             if did != crate::execution_engine::operations::INSTANCE_WORK {
                 r.completion.donate_to(&slot.ctx.background);
-                abandoned_guest_work = self.rt.futures.end_dispatch(slot.id, did);
+                abandoned_guest_work = self.operations.end_dispatch(slot.id, did);
             }
             #[cfg(any(test, feature = "test-util"))]
             {
@@ -147,15 +142,14 @@ impl ExecutionEngine {
 
     /// Ends a dispatch and, once none remain on the instance, releases the
     /// instance with disposition `d`. A disposition that loses the instance
-    /// fails the dispatches still in progress on it. Returns true: the wake
-    /// loop is done with the instance.
+    /// fails the dispatches still in progress on it.
     pub(in crate::execution_engine) fn finish_and_release(
         self: &Arc<Self>,
         slot: &Arc<ResidentInstance>,
         entry: &Arc<Registration>,
         did: u64,
         d: crate::execution_engine::completion::disposition::Disposition,
-    ) -> bool {
+    ) -> BoundaryAction {
         let shared = self.instances.placement(entry);
         let EndedDispatch {
             dispatch: _ended,
@@ -169,20 +163,22 @@ impl ExecutionEngine {
         };
         let keeps_instance = d.is_warm();
         if remaining == 0 && keeps_instance {
-            self.rt.futures.release_idle(slot.id);
+            self.operations.release_idle(slot.id);
             self.instances.release_to_pool(entry, slot);
             drop(shared);
             if slot.state() == LifecycleTier::Discarded {
-                self.instances.forget(slot);
-            } else {
-                self.instances.watch_idle_timers(slot, entry);
+                return BoundaryAction::Discard;
             }
-            return true;
+            self.instances.watch_idle_timers(slot, entry);
+            return BoundaryAction::Finish;
         }
         drop(shared);
         if remaining > 0 {
             if keeps_instance {
-                return self.park_after_slice(slot, entry);
+                return match self.park_after_slice(slot, entry) {
+                    BoundaryAction::Discard => BoundaryAction::Discard,
+                    _ => BoundaryAction::Finish,
+                };
             }
             for dispatch in self.instances.active_dispatch_ids(slot.id) {
                 self.fail_dispatch(
@@ -197,6 +193,6 @@ impl ExecutionEngine {
         }
 
         self.evict_instance(slot);
-        true
+        BoundaryAction::Discard
     }
 }

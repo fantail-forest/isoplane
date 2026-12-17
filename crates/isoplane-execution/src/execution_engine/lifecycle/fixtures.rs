@@ -159,3 +159,35 @@ impl Registration {
         })
     }
 }
+
+impl ExecutionEngine {
+    pub(in crate::execution_engine) fn completion_owner(
+        &self,
+        module: &Revision,
+        record: &DispatchRecord,
+    ) -> anyhow::Result<Arc<InvocationOwner>> {
+        use isoplane_contracts::{
+            dispatch::{Cancellation, MatchDeadline},
+            identity::InvocationId,
+        };
+        let entry = self
+            .lifecycle
+            .current(module)
+            .ok_or_else(|| anyhow::anyhow!("module `{module}` is not registered"))?;
+        let pin = entry
+            .target(entry.lease.tier)
+            .pin(Arc::new(()))
+            .ok_or_else(|| anyhow::anyhow!("the registered test deployment closed"))?;
+        let invocation = InvocationId::issue()
+            .ok_or_else(|| anyhow::anyhow!("test invocation identifiers exhausted"))?;
+        let completion = self.admission.completion_for(entry, record, invocation)?;
+        completion.observe(
+            invocation,
+            Cancellation::new(),
+            MatchDeadline::None,
+            tokio::sync::oneshot::channel().0,
+            pin.into_local(),
+        );
+        Ok(completion)
+    }
+}

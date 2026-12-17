@@ -201,7 +201,7 @@ async fn an_old_dispatch_right_cannot_name_a_new_registration_of_the_same_revisi
         let Some(Visit::Dispatch(job)) = engine.scheduler.pop(0) else {
             panic!("expected a dispatch")
         };
-        assert_eq!(job.completion.entry.id(), generation);
+        assert_eq!(job.completion.registration().id(), generation);
         engine.run_dispatch(*job);
         engine.scheduler.job_done(0);
         assert_eq!(accepted.reply().await.unwrap().unwrap().head.status, status);

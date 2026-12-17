@@ -1,7 +1,7 @@
 use crate::execution_engine::*;
 
 thread_local! {
-    pub(in crate::execution_engine) static IN_FLIGHT: std::cell::RefCell<Option<Weak<InvocationCompletion>>> =
+    pub(in crate::execution_engine) static IN_FLIGHT: std::cell::RefCell<Option<Weak<InvocationOwner>>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -76,7 +76,7 @@ impl ExecutionEngine {
                     if let Some(owner) = &holding {
                         owner.select(TerminalReason::HostPanic, 500);
                     }
-                    executor.answer_after_panic(holding.clone());
+                    executor.completion.answer_after_panic(holding.clone());
                     if let Some((responder, owner)) = unanswered {
                         owner.select(TerminalReason::HostPanic, 500);
                         owner.finish();
@@ -84,16 +84,12 @@ impl ExecutionEngine {
                     }
                 }
             } else if let Visit::Dispatch(job) = selection.visit {
-                Self::cancel_queued_dispatch(*job);
+                InvocationCompletion::stop_unstarted(*job);
             }
             // Released whether the job ran, panicked, or was dropped with the
             // executor, or the lane reads busy to every later placement.
             queue.job_done(worker);
         }
-    }
-
-    pub(in crate::execution_engine) fn cancel_queued_dispatch(job: UnstartedInvocation) {
-        job.finish_unstarted(isoplane_contracts::dispatch::Refusal::Unavailable);
     }
 
     pub(in crate::execution_engine) fn note_caught_panic(&self, stage: &'static str) {
@@ -462,7 +458,7 @@ pub(in crate::execution_engine) mod worker_tests {
             .completion_owner(&m, &http(LIVE))
             .expect("same caller ID with distinct ownership");
         stale.acquired(id, "warm_parked");
-        executor.answer_after_panic(Some(stale));
+        executor.completion.answer_after_panic(Some(stale));
         assert!(
             matches!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)),
             "a handler holding a stale dispatch id answered the live dispatch's caller"
@@ -478,7 +474,7 @@ pub(in crate::execution_engine) mod worker_tests {
             .first_active(id, |dispatch| dispatch.completion.clone())
             .expect("live owner");
         current.select(TerminalReason::HostPanic, 500);
-        executor.answer_after_panic(Some(current));
+        executor.completion.answer_after_panic(Some(current));
         let out = rx
             .recv_timeout(Duration::from_secs(10))
             .expect("the owning handler must answer");
@@ -753,7 +749,7 @@ pub(in crate::execution_engine) mod worker_tests {
             .instances
             .next_start(slot.id)
             .expect("the queued start");
-        ExecutionEngine::cancel_queued_dispatch(waiting_start);
+        InvocationCompletion::stop_unstarted(waiting_start);
 
         let instances::Join::Joined(joined) = executor.instances.join_shared(&entry, false) else {
             panic!("an instance with nothing waiting for its thread must take a dispatch")

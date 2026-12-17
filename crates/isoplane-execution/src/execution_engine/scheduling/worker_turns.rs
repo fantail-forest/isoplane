@@ -3,7 +3,8 @@
 //! can run, and returning from the turn releases its CPU lease.
 use super::{Arc, HashMap, RunnableSet, SliceScheduler, Turn, VecDeque, Visit};
 use crate::execution_engine::{
-    ExecutionEngine, PlacementError, TerminalReason, UnstartedInvocation,
+    ExecutionEngine, InvocationCompletion, PlacementError, TerminalReason, UnstartedCause,
+    UnstartedInvocation,
 };
 use futures::FutureExt;
 use isoplane_contracts::capacity::{CapacityLease, CapacityRequest, ReservationPolicy, WorkClass};
@@ -55,14 +56,21 @@ impl Visit {
 
     fn refuse(self, engine: &Arc<ExecutionEngine>, cause: PlacementError) {
         match self {
-            Self::Dispatch(job) => job.fail_placement(cause),
+            Self::Dispatch(job) => {
+                InvocationCompletion::finish_unstarted(*job, UnstartedCause::Placement(cause))
+            }
             Self::Wake(wake) => {
                 // A wake has no start expiry. A failed authority may have
                 // interrupted several owners. No guest is responsible.
                 let slot = wake.slot.clone();
                 let queue = engine.scheduler.clone();
                 if let Some(_guard) = slot.claim_wake(move || queue.push_reserved(wake)) {
-                    engine.end_instance(&slot, TerminalReason::Stopped, 503, "cell_stopped");
+                    engine.completion.end_instance(
+                        &slot,
+                        TerminalReason::Stopped,
+                        503,
+                        "cell_stopped",
+                    );
                 };
             }
         }
@@ -114,7 +122,10 @@ impl SliceScheduler {
         let Selection { visit, grant } = selected;
         if engine.shutdown.load(Ordering::Acquire) {
             if let Visit::Dispatch(job) = visit {
-                job.fail_placement(PlacementError::Stopped);
+                InvocationCompletion::finish_unstarted(
+                    *job,
+                    UnstartedCause::Placement(PlacementError::Stopped),
+                );
             }
             return;
         }

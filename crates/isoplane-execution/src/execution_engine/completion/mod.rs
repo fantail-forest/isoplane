@@ -2,6 +2,7 @@ mod boundary;
 mod delivery;
 pub(super) mod disposition;
 pub(super) mod failure;
+mod grace;
 mod release;
 pub(super) mod reply;
 
@@ -10,6 +11,55 @@ use super::*;
 use isoplane_contracts::dispatch::{Cancellation, MatchDeadline, Refusal};
 use isoplane_contracts::identity::InvocationId;
 use isoplane_contracts::outcome::Outcome;
+
+/// Ownership at an empty guest stack. A parked invocation keeps all its
+/// request rights. Discard resolves every affected owner.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum BoundaryAction {
+    Park,
+    Finish,
+    Discard,
+}
+
+/// Decides terminal outcomes for accepted work. It cannot enqueue starts,
+/// select CPU turns or enter a guest.
+pub(super) struct InvocationCompletion {
+    instances: Arc<InstanceManager>,
+    operations: Arc<PendingOperations>,
+    wake: Arc<dyn ReadySignal>,
+    tasks: state::tasks::TaskScope,
+    metrics: Arc<ExecutionMetrics>,
+    grace: Duration,
+}
+
+impl InvocationCompletion {
+    pub(super) fn new(
+        instances: Arc<InstanceManager>,
+        runtime: &OperationRuntime,
+        tasks: state::tasks::TaskScope,
+        metrics: Arc<ExecutionMetrics>,
+        grace: Duration,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            instances,
+            operations: runtime.futures.clone(),
+            wake: runtime.wake.clone(),
+            tasks,
+            metrics,
+            grace,
+        })
+    }
+
+    fn cancel_operation(&self, id: u64) {
+        use isoplane_contracts::guest::result::{FutureError, ResultRecord};
+        if let operations::WakeTarget::Instance(owner) = self
+            .operations
+            .complete(id, ResultRecord::Err(FutureError::Cancelled))
+        {
+            self.wake.signal(owner);
+        }
+    }
+}
 
 static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
 
@@ -73,22 +123,24 @@ struct State {
     guest_trap_code: Option<TrapCode>,
 }
 
-pub(super) struct InvocationCompletion {
+/// A single accepted invocation and its attribution record. The reactor
+/// can retain this owner after a slice returns, without retaining a worker.
+pub(super) struct InvocationOwner {
     token: DispatchToken,
-    pub(super) entry: Arc<Registration>,
+    entry: Arc<Registration>,
     pub(super) invocation: Option<InvocationId>,
     tenant: String,
     module: Revision,
     dispatch_id: u64,
     kind: &'static str,
-    pub(super) is_http: bool,
+    is_http: bool,
     accounting: ExecutionAccounting,
     span: tracing::Span,
     subscriber: tracing::Dispatch,
     state: Mutex<State>,
 }
 
-impl InvocationCompletion {
+impl InvocationOwner {
     pub(super) fn new(
         entry: Arc<Registration>,
         record: &DispatchRecord,
@@ -144,6 +196,14 @@ impl InvocationCompletion {
 
     pub(super) fn protect(&self, ticket: RouteTicket) {
         self.state.lock().route = Some(ticket);
+    }
+
+    pub(super) fn registration(&self) -> &Arc<Registration> {
+        &self.entry
+    }
+
+    pub(super) fn is_request(&self) -> bool {
+        self.is_http
     }
 
     pub(super) fn arrival_order(&self) -> u64 {
@@ -558,7 +618,7 @@ impl InvocationCompletion {
     }
 }
 
-impl crate::execution_engine::accounting::reactor::Observer for InvocationCompletion {
+impl crate::execution_engine::accounting::reactor::Observer for InvocationOwner {
     fn started(&self) -> bool {
         self.state.lock().record.begin_poll()
     }
@@ -575,7 +635,7 @@ impl crate::execution_engine::accounting::reactor::Observer for InvocationComple
     }
 }
 
-pub(super) struct Settlement(Arc<InvocationCompletion>);
+pub(super) struct Settlement(Arc<InvocationOwner>);
 
 impl Drop for Settlement {
     fn drop(&mut self) {
@@ -583,35 +643,6 @@ impl Drop for Settlement {
             self.0.select(TerminalReason::HostPanic, 500);
         }
         self.0.finish();
-    }
-}
-
-impl ExecutionEngine {
-    #[cfg(any(test, feature = "test-util"))]
-    pub(super) fn completion_owner(
-        &self,
-        module: &Revision,
-        record: &DispatchRecord,
-    ) -> anyhow::Result<Arc<InvocationCompletion>> {
-        let entry = self
-            .lifecycle
-            .current(module)
-            .ok_or_else(|| anyhow::anyhow!("module `{module}` is not registered"))?;
-        let pin = entry
-            .target(entry.lease.tier)
-            .pin(Arc::new(()))
-            .ok_or_else(|| anyhow::anyhow!("the registered test deployment closed"))?;
-        let invocation = InvocationId::issue()
-            .ok_or_else(|| anyhow::anyhow!("test invocation identifiers exhausted"))?;
-        let completion = self.admission.completion_for(entry, record, invocation)?;
-        completion.observe(
-            invocation,
-            Cancellation::new(),
-            MatchDeadline::None,
-            tokio::sync::oneshot::channel().0,
-            pin.into_local(),
-        );
-        Ok(completion)
     }
 }
 

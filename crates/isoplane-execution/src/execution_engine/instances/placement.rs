@@ -137,22 +137,14 @@ impl InstanceManager {
         }
         let mut shared = entry.placement.shared.lock();
         if let Join::Joined(slot) = self.join_listed(&mut shared, true, Some(id)) {
-            return Ok(InstanceLease {
-                slot,
-                allocation: Allocation::Joined,
-                activated_for_hold: false,
-            });
+            return Ok(InstanceLease::reserved(slot, Allocation::Joined, false));
         }
         if let Some(slot) = entry
             .placement
             .pool
             .take_idle(id, |slot| slot.state() == LifecycleTier::Parked)
         {
-            return Ok(InstanceLease {
-                slot,
-                allocation: Allocation::Reused,
-                activated_for_hold: false,
-            });
+            return Ok(InstanceLease::reserved(slot, Allocation::Reused, false));
         }
         Err(PlacementError::Busy)
     }
@@ -170,11 +162,7 @@ impl InstanceManager {
         }
         let (idle, held) = match self.place(entry) {
             Placement::Joined(slot) => {
-                return Ok(InstanceLease {
-                    activated_for_hold: false,
-                    slot,
-                    allocation: Allocation::Joined,
-                })
+                return Ok(InstanceLease::reserved(slot, Allocation::Joined, false))
             }
             Placement::Acquire { idle, held } => (idle, held),
         };
@@ -187,11 +175,7 @@ impl InstanceManager {
                     return Err(PlacementError::from_acquisition(error));
                 }
                 if let Join::Joined(slot) = self.join_shared(entry, true) {
-                    return Ok(InstanceLease {
-                        activated_for_hold: false,
-                        slot,
-                        allocation: Allocation::Joined,
-                    });
+                    return Ok(InstanceLease::reserved(slot, Allocation::Joined, false));
                 }
                 let cause = PlacementError::from_acquisition(error);
                 if matches!(cause, PlacementError::Pressure) {
@@ -210,11 +194,11 @@ impl InstanceManager {
                 entry.meters.record_activation_for_hold();
             }
         }
-        Ok(InstanceLease {
+        Ok(InstanceLease::reserved(
             slot,
             allocation,
-            activated_for_hold: held && allocation == Allocation::Restored,
-        })
+            held && allocation == Allocation::Restored,
+        ))
     }
 
     /// The metrics for how a dispatch got its instance.

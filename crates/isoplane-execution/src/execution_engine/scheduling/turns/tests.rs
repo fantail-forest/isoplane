@@ -11,7 +11,7 @@ fn job(
     module: &Revision,
     did: u64,
     stream: Option<Arc<isoplane_sandbox::wasm_sandbox::streams::ReplyStream>>,
-) -> (UnstartedInvocation, Answer, Arc<InvocationCompletion>) {
+) -> (UnstartedInvocation, Answer, Arc<InvocationOwner>) {
     let rec = http(did);
     let owner = executor.completion_owner(module, &rec).expect("owner");
     let (sender, response) = std::sync::mpsc::sync_channel(1);
@@ -741,7 +741,9 @@ fn a_queued_join_rechecks_memory_before_starting() {
         0,
         "a rerouted reservation is not served"
     );
-    executor.finish_and_release(&slot, &entry, 1, warm());
+    executor
+        .completion
+        .finish_and_release(&slot, &entry, 1, warm());
     assert!(
         !executor.instances.occupied(slot.id),
         "the reservation is released when the join returns to scheduling"
@@ -1150,5 +1152,36 @@ fn a_grace_hold_started_after_reservation_returns_the_unentered_join() {
     engine.run_dispatch(*returned);
     assert_ne!(next.instance().unwrap(), slot.id);
     engine.scheduler.job_done(0);
+    engine.shutdown_blocking();
+}
+
+#[test]
+fn a_host_panic_settles_a_waiting_join_without_another_turn() {
+    let engine = executor(ExecutionConfig {
+        exec_threads: 0,
+        ..crate::fakes::execution_config("panic-join")
+    });
+    let revision = app(
+        &engine,
+        "panic-join",
+        FakeBehaviour::program([Step::Park { imports: vec![] }]),
+    );
+    let (start, first, active) = job(&engine, &revision, 1, None);
+    engine.run_dispatch(start);
+    let slot = engine.slot(active.instance().unwrap()).unwrap();
+    let execution = slot.lock_execution();
+    let (join, second, waiting) = job(&engine, &revision, 2, None);
+    engine.run_dispatch(join);
+    assert!(engine.instances.has_starts(slot.id));
+    active.select(TerminalReason::HostPanic, 500);
+    engine.completion.answer_after_panic(Some(active));
+    assert_eq!(first.try_recv().unwrap().status, 500);
+    assert_eq!(second.try_recv().unwrap().status, 503);
+    assert_eq!(waiting.outcome(), Some(("instance_discarded", 503)));
+    assert_eq!(waiting.usage().slices, 0);
+    assert!(!engine.instances.has_starts(slot.id));
+    assert!(!engine.instances.occupied(slot.id));
+    assert!(engine.resident_ids().is_empty());
+    drop(execution);
     engine.shutdown_blocking();
 }

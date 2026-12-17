@@ -1,17 +1,53 @@
 use crate::execution_engine::*;
 
 impl InvocationCompletion {
-    /// Interpret one returned slice while the instance is still exclusively held.
-    /// True ends this visit. A streaming reply can outlive the guest call.
+    /// Consume the lease for one guarded turn. Usage is recorded before
+    /// terminal selection, including a failed or over-budget background call.
     pub(in crate::execution_engine) fn settle(
-        &self,
-        engine: &Arc<ExecutionEngine>,
+        self: &Arc<Self>,
+        lease: InstanceLease<&InvocationOwner>,
+        result: Result<SliceReport, EnterError>,
+    ) -> BoundaryAction {
+        let InstanceLease { slot, phase: owner } = lease;
+        // Only an instance-owned turn lacks a caller. An explicit timer
+        // invocation still has a reply and a terminal receipt.
+        let has_caller = owner.invocation.is_some();
+        let report = match result {
+            Ok(report) => report,
+            Err(_) => {
+                owner.select(TerminalReason::EntryRefused, 503);
+                if has_caller {
+                    self.respond(
+                        &slot,
+                        owner.dispatch_id(),
+                        owner.failure_result(503, "instance unavailable"),
+                    );
+                }
+                return self.finish_and_release(&slot, &owner.entry, owner.dispatch_id(), evict());
+            }
+        };
+        owner.add_slice(&self.metrics, &report);
+        if !has_caller {
+            slot.ctx
+                .background
+                .charge(Duration::from_nanos(report.occupancy_ns));
+            return self.settle_background(owner, &slot, report);
+        }
+        if slot.state() != LifecycleTier::Discarded {
+            self.instances.observe_memory(&slot, &owner.entry);
+        }
+        self.settle_request(owner, &slot, report)
+    }
+
+    fn settle_request(
+        self: &Arc<Self>,
+        owner: &InvocationOwner,
         slot: &Arc<ResidentInstance>,
         out: SliceReport,
-    ) -> bool {
-        let entry = &self.entry;
-        let did = self.dispatch_id();
-        engine.arm_grace(slot, did);
+    ) -> BoundaryAction {
+        let entry = &owner.entry;
+        let did = owner.dispatch_id();
+        self.arm_grace(slot, did);
         // A latched trap becomes a trap here, before the guest proceeds as
         // though the import had succeeded. An exit is left alone: its
         // latched code is almost always a poisoned import the guest ignored
@@ -31,7 +67,7 @@ impl InvocationCompletion {
                         | Completion::Parked
                 ) =>
             {
-                self.host_trap(code);
+                owner.host_trap(code);
                 latched_msg = Some(format!("{code:?}"));
                 Completion::Trapped
             }
@@ -56,8 +92,9 @@ impl InvocationCompletion {
             slice_completion
         };
 
-        if engine.end_stream_at_boundary(slot, entry, did, Some(slice_completion)) {
-            return true;
+        if let Some(action) = self.end_stream_at_boundary(slot, entry, did, Some(slice_completion))
+        {
+            return action;
         }
 
         if out.completion == Completion::Parked
@@ -67,20 +104,20 @@ impl InvocationCompletion {
                 .dispatch(did)
                 .is_some_and(|dispatch| dispatch.cancellation_requested())
         {
-            return engine.park_after_slice(slot, entry);
+            return self.park_after_slice(slot, entry);
         }
 
         match completion {
-            Completion::Parked => engine.park_after_slice(slot, entry),
+            Completion::Parked => self.park_after_slice(slot, entry),
             Completion::Cancelled | Completion::Failed => {
                 let (status, reason) = if completion == Completion::Cancelled {
                     (499, "request_cancelled")
                 } else {
                     (500, "request_failed")
                 };
-                let result = self.result(status, vec![], vec![], completion, Some(reason.into()));
-                engine.respond(slot, did, result);
-                engine.finish_with_instance_work_handover(slot, entry, did, warm())
+                let result = owner.result(status, vec![], vec![], completion, Some(reason.into()));
+                self.respond(slot, did, result);
+                self.finish_with_instance_work_handover(slot, entry, did, warm())
             }
             Completion::Done => {
                 // Open response handles retain the active dispatch. A streaming
@@ -117,20 +154,20 @@ impl InvocationCompletion {
                 });
                 drop(responses);
                 if let Some((status, headers, body)) = reply {
-                    engine.respond(
+                    self.respond(
                         slot,
                         did,
-                        self.result(status, headers, body, completion, None),
+                        owner.result(status, headers, body, completion, None),
                     );
                 }
 
                 match decide(completion, streaming_open) {
-                    DispatchEnd::RetainedForStreaming => engine.park_after_slice(slot, entry),
+                    DispatchEnd::RetainedForStreaming => self.park_after_slice(slot, entry),
                     DispatchEnd::Disposed(d) => {
-                        self.disposed();
-                        engine.finish_with_instance_work_handover(slot, entry, did, d)
+                        owner.disposed();
+                        self.finish_with_instance_work_handover(slot, entry, did, d)
                     }
-                    DispatchEnd::Parked => engine.park_after_slice(slot, entry),
+                    DispatchEnd::Parked => self.park_after_slice(slot, entry),
                 }
             }
             // The dispatch still fails with `budget_exceeded`, but nothing was
@@ -150,21 +187,21 @@ impl InvocationCompletion {
                     overage as f64 / 1e6
                 );
                 let result =
-                    self.result(503, vec![], msg.clone().into_bytes(), completion, Some(msg));
-                engine.respond(slot, did, result);
+                    owner.result(503, vec![], msg.clone().into_bytes(), completion, Some(msg));
+                self.respond(slot, did, result);
                 match decide(completion, false) {
                     DispatchEnd::Disposed(d) => {
-                        engine.finish_with_instance_work_handover(slot, entry, did, d)
+                        self.finish_with_instance_work_handover(slot, entry, did, d)
                     }
                     DispatchEnd::Parked | DispatchEnd::RetainedForStreaming => {
-                        engine.park_after_slice(slot, entry)
+                        self.park_after_slice(slot, entry)
                     }
                 }
             }
             Completion::Trapped | Completion::BudgetKill => {
                 let killed = completion == Completion::BudgetKill;
                 if !killed {
-                    engine.metrics.traps.fetch_add(1, Ordering::Relaxed);
+                    self.metrics.traps.fetch_add(1, Ordering::Relaxed);
                 }
                 // Refuses entry from here; `finish_and_release` settles the
                 // pool's books.
@@ -176,15 +213,15 @@ impl InvocationCompletion {
                     .or_else(|| latched_msg.map(|c| format!("capability_violation: {c}")))
                     .unwrap_or_else(|| "trap".into());
                 let status = if killed { 503 } else { 500 };
-                let result = self.result(
+                let result = owner.result(
                     status,
                     vec![],
                     msg.clone().into_bytes(),
                     completion,
                     Some(msg),
                 );
-                engine.respond(slot, did, result);
-                engine.finish_and_release(slot, entry, did, evict())
+                self.respond(slot, did, result);
+                self.finish_and_release(slot, entry, did, evict())
             }
         }
     }
@@ -193,17 +230,17 @@ impl InvocationCompletion {
 impl InvocationCompletion {
     /// Instance work has no response stream. A store failure belongs to
     /// this turn. Remaining request owners are collateral discards.
-    pub(in crate::execution_engine) fn settle_background(
-        &self,
-        engine: &Arc<ExecutionEngine>,
+    fn settle_background(
+        self: &Arc<Self>,
+        owner: &InvocationOwner,
         slot: &Arc<ResidentInstance>,
         report: SliceReport,
-    ) {
+    ) -> BoundaryAction {
         let latched = slot.ctx.take_trap();
         let completion = match (report.completion, latched) {
             (Completion::BudgetKill | Completion::BudgetExit, _) | (_, None) => report.completion,
             (_, Some(code)) => {
-                self.host_trap(code);
+                owner.host_trap(code);
                 Completion::Trapped
             }
         };
@@ -213,7 +250,7 @@ impl InvocationCompletion {
             Completion::Done | Completion::Parked => (TerminalReason::Success, 204),
             Completion::BudgetExit => (TerminalReason::BudgetExit, 503),
             Completion::Trapped => {
-                engine.metrics.traps.fetch_add(1, Ordering::Relaxed);
+                self.metrics.traps.fetch_add(1, Ordering::Relaxed);
                 if report.trap.is_some_and(|trap| {
                     trap.kind == isoplane_sandbox::wasm_sandbox::TrapKind::OccupancyClockUnavailable
                 }) {
@@ -222,19 +259,21 @@ impl InvocationCompletion {
                     (TerminalReason::GuestTrap, 500)
                 }
             }
-            Completion::BudgetKill => (Self::limit_reason(report.execution_limit), 503),
+            Completion::BudgetKill => (InvocationOwner::limit_reason(report.execution_limit), 503),
         };
-        self.select(reason, status);
+        owner.select(reason, status);
         let disposition = if completion.instance_survives() {
-            engine.instances.observe_memory(slot, &self.entry);
+            self.instances.observe_memory(slot, &owner.entry);
             warm()
         } else {
             slot.discard();
             evict()
         };
-        engine.finish_and_release(slot, &self.entry, self.dispatch_id(), disposition);
+        self.finish_and_release(slot, &owner.entry, owner.dispatch_id(), disposition)
     }
+}
 
+impl InvocationOwner {
     pub(super) fn limit_reason(
         limit: Option<isoplane_sandbox::wasm_sandbox::ExecutionLimit>,
     ) -> TerminalReason {

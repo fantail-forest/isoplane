@@ -55,7 +55,7 @@ impl InvocationAdmission {
         entry: Arc<Registration>,
         record: &DispatchRecord,
         invocation: InvocationId,
-    ) -> anyhow::Result<Arc<InvocationCompletion>> {
+    ) -> anyhow::Result<Arc<InvocationOwner>> {
         let module = entry.lease.image.module();
         anyhow::ensure!(
             !entry.lease.owner.trim().is_empty(),
@@ -65,7 +65,7 @@ impl InvocationAdmission {
             !module.app.trim().is_empty() && !module.version.trim().is_empty(),
             "module `{module}` has incomplete app/version identity"
         );
-        InvocationCompletion::new(
+        InvocationOwner::new(
             entry,
             record,
             SliceBudget {

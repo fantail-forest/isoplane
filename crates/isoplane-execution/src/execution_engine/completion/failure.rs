@@ -1,6 +1,6 @@
 use crate::execution_engine::*;
 
-impl ExecutionEngine {
+impl InvocationCompletion {
     /// Ends an instance that refused to park after a slice: the dispatches
     /// still on it and the starts queued for it fail, and it leaves the executor
     /// and its pool.
@@ -26,7 +26,7 @@ impl ExecutionEngine {
     pub(in crate::execution_engine) fn refuse_queued_starts(&self, instance: InstanceId) {
         for (queued, job) in self.instances.withdraw_starts(instance) {
             let owner = job.completion.clone();
-            self.waited_for_thread(&owner, queued.elapsed());
+            owner.add_thread_wait(queued.elapsed());
             owner.in_scope(|| self.refuse_joined_start(instance, job));
         }
     }
@@ -56,7 +56,7 @@ impl ExecutionEngine {
     /// also protects a reused slot when callers repeat dispatch identifiers.
     pub(in crate::execution_engine) fn answer_after_panic(
         &self,
-        holding: Option<Arc<InvocationCompletion>>,
+        holding: Option<Arc<InvocationOwner>>,
     ) {
         let Some(owner) = holding else {
             return;
@@ -66,22 +66,12 @@ impl ExecutionEngine {
         let Some(id) = owner.instance() else {
             return;
         };
-        // One acquisition for the check and the take: `(true, None)` is our
-        // own entry already answered, which still needs removing.
         let did = owner.dispatch_id();
-        let (mine, tx) = self
-            .instances
-            .with_active_mut(id, did, |a| {
-                if Arc::ptr_eq(&a.completion, &owner) {
-                    (true, a.responder.take())
-                } else {
-                    (false, None)
-                }
-            })
-            .unwrap_or((false, None));
-        if !mine {
-            return;
-        }
+        let tx = match self.instances.claim_response(id, &owner) {
+            instances::ResponseClaim::Stale => return,
+            instances::ResponseClaim::Answered => None,
+            instances::ResponseClaim::Open(sender) => Some(sender),
+        };
         _response_settlement = self.instances.resident(id).and_then(|slot| {
             let stream = slot
                 .ctx
@@ -93,7 +83,7 @@ impl ExecutionEngine {
                 stream.settlement()
             })
         });
-        self.rt.futures.end_dispatch(id, did);
+        self.operations.end_dispatch(id, did);
         self.instances.remove_active(id, did);
         // The panic may have left the instance's host state inconsistent, so
         // the dispatches still on it fail with it.
@@ -107,10 +97,11 @@ impl ExecutionEngine {
                     "instance_discarded",
                 );
             }
+            self.refuse_queued_starts(id);
             slot.discard();
             self.instances.forget(&slot);
         }
-        self.rt.futures.release_instance(id);
+        self.operations.release_instance(id);
         // Answered last, so a caller never sees its instance still resident.
         if let Some(tx) = tx {
             owner.answer(&tx, owner.failure_result(500, "host_panic"));
@@ -145,84 +136,102 @@ impl ExecutionEngine {
             state.request_cancellation();
         }
         slot.ctx.end_dispatch(dispatch);
-        self.rt.futures.end_dispatch(slot.id, dispatch);
+        self.operations.end_dispatch(slot.id, dispatch);
         if let Some(sender) = active.responder {
             owner.answer(&sender, owner.failure_result(status, code));
         }
     }
 }
 
-impl UnstartedInvocation {
-    /// Called outside the queue lock with an already accepted owner.
-    pub(in crate::execution_engine) fn finish_unstarted(
-        self,
-        cause: isoplane_contracts::dispatch::Refusal,
-    ) {
-        use isoplane_contracts::dispatch::Refusal;
-        let (reason, status) = match cause {
-            Refusal::Cancelled => (TerminalReason::RequestCancelled, 499),
-            Refusal::Expired => (TerminalReason::Expired, 503),
-            Refusal::Overloaded => (TerminalReason::Shed, 503),
-            _ => (TerminalReason::Stopped, 503),
-        };
-        self.finish_without_entry(reason, status);
+impl InvocationCompletion {
+    pub(in crate::execution_engine) fn stop_unstarted(job: UnstartedInvocation) {
+        Self::finish_unstarted(job, UnstartedCause::HostStop);
     }
 
-    fn finish_without_entry(self, reason: TerminalReason, status: u16) {
-        drop(self.provisional);
-        drop(self.upload);
-        drop(self.stream);
-        self.completion.select(reason, status);
-        self.completion.finish();
+    /// Already accepted work has no refusal channel. The queue, worker,
+    /// join reservation or stop path must transfer the unique job here.
+    pub(in crate::execution_engine) fn finish_unstarted(
+        job: UnstartedInvocation,
+        cause: UnstartedCause,
+    ) {
+        let (reason, status) = match cause {
+            UnstartedCause::HostStop => (TerminalReason::Stopped, 503),
+            UnstartedCause::Cancelled => (TerminalReason::RequestCancelled, 499),
+            UnstartedCause::Expired => (TerminalReason::Expired, 503),
+            UnstartedCause::Shed => (TerminalReason::Shed, 503),
+            UnstartedCause::Placement(failure) => match failure {
+                PlacementError::Cancelled => (TerminalReason::RequestCancelled, 499),
+                PlacementError::Expired => (TerminalReason::Expired, 503),
+                PlacementError::Stale
+                | PlacementError::Selection(isoplane_contracts::lifecycle::LifecycleError::Stale) => {
+                    (TerminalReason::InstanceDiscarded, 503)
+                }
+                PlacementError::Selection(_) => (TerminalReason::AcquisitionFailed, 500),
+                PlacementError::HostPanic => (TerminalReason::HostPanic, 500),
+                PlacementError::Stopped => (TerminalReason::Stopped, 503),
+                PlacementError::Pressure => (TerminalReason::MemoryCapacityUnavailable, 503),
+                PlacementError::Busy => (TerminalReason::InstanceCapacityUnavailable, 503),
+                PlacementError::Activation(error) | PlacementError::Acquisition(error) => {
+                    job.completion.record_acquisition_error(&error);
+                    (TerminalReason::AcquisitionFailed, 500)
+                }
+            },
+        };
+        drop(job.provisional);
+        drop(job.upload);
+        drop(job.stream);
+        job.completion.select(reason, status);
+        job.completion.finish();
         let reply = match reason {
-            TerminalReason::Shed => InvocationReply::shed(self.rec.dispatch_id),
+            TerminalReason::Shed => InvocationReply::shed(job.rec.dispatch_id),
             TerminalReason::InstanceCapacityUnavailable
             | TerminalReason::MemoryCapacityUnavailable => {
-                let mut reply = self.completion.failure_result(status, reason.label());
+                let mut reply = job.completion.failure_result(status, reason.label());
                 reply.headers = InvocationReply::retry_headers();
                 reply
             }
-            _ => self.completion.failure_result(status, reason.label()),
+            _ => job.completion.failure_result(status, reason.label()),
         };
-        self.completion.answer(&self.responder, reply);
-    }
-}
-
-impl UnstartedInvocation {
-    pub(in crate::execution_engine) fn fail_placement(self, failure: PlacementError) {
-        let (reason, status) = match failure {
-            PlacementError::Cancelled => (TerminalReason::RequestCancelled, 499),
-            PlacementError::Expired => (TerminalReason::Expired, 503),
-            PlacementError::Stale
-            | PlacementError::Selection(isoplane_contracts::lifecycle::LifecycleError::Stale) => {
-                (TerminalReason::InstanceDiscarded, 503)
-            }
-            PlacementError::Selection(_) => (TerminalReason::AcquisitionFailed, 500),
-            PlacementError::HostPanic => (TerminalReason::HostPanic, 500),
-            PlacementError::Stopped => (TerminalReason::Stopped, 503),
-            PlacementError::Pressure => (TerminalReason::MemoryCapacityUnavailable, 503),
-            PlacementError::Busy => (TerminalReason::InstanceCapacityUnavailable, 503),
-            PlacementError::Activation(error) | PlacementError::Acquisition(error) => {
-                self.completion.record_acquisition_error(&error);
-                (TerminalReason::AcquisitionFailed, 500)
-            }
-        };
-        self.finish_without_entry(reason, status);
+        job.completion.answer(&job.responder, reply);
     }
 }
 
 impl InvocationCompletion {
-    pub(in crate::execution_engine) fn refused_entry(
-        &self,
-        engine: &Arc<ExecutionEngine>,
-        slot: &Arc<ResidentInstance>,
-    ) {
-        self.select(TerminalReason::EntryRefused, 503);
-        engine.respond(
-            slot,
-            self.dispatch_id(),
-            self.failure_result(503, "instance busy"),
-        );
-        engine.finish_and_release(slot, &self.entry, self.dispatch_id(), evict());
+    /// Called after worker and placement admission have stopped.
+    pub(in crate::execution_engine) fn stop_active(&self) {
+        self.instances
+            .close_requests(Self::stop_unstarted, |id, dispatches| {
+                let slot = self.instances.resident(id);
+                for dispatch in dispatches {
+                    let owner = dispatch.completion;
+                    owner.select(TerminalReason::Stopped, 503);
+                    let state = slot
+                        .as_ref()
+                        .and_then(|slot| slot.ctx.dispatch(dispatch.dispatch_id));
+                    let stream = state
+                        .as_ref()
+                        .and_then(|state| state.scope.streams.take_reply());
+                    let _response = stream.as_ref().map(|stream| stream.clone().settlement());
+                    let _completion = owner.settlement();
+                    if let Some(stream) = stream {
+                        stream.fail("cell_stopped".into());
+                    }
+                    if let Some(state) = state {
+                        state.request_cancellation();
+                    }
+                    if let Some(slot) = &slot {
+                        slot.ctx.end_dispatch(dispatch.dispatch_id);
+                    }
+                    self.operations.end_dispatch(id, dispatch.dispatch_id);
+                    if let Some(sender) = dispatch.responder {
+                        owner.answer(&sender, owner.failure_result(503, "cell_stopped"));
+                    }
+                }
+                if let Some(slot) = slot {
+                    slot.discard();
+                    self.instances.forget(&slot);
+                }
+                self.operations.release_instance(id);
+            });
     }
 }

@@ -22,7 +22,12 @@ impl ExecutionEngine {
         });
         let restored = match restored {
             Ok(store) => store,
-            Err(error) => return job.fail_placement(error),
+            Err(error) => {
+                return InvocationCompletion::finish_unstarted(
+                    job,
+                    UnstartedCause::Placement(error),
+                )
+            }
         };
         job.provisional = Some(restored);
         self.scheduler.return_unstarted(Box::new(job));
@@ -30,7 +35,7 @@ impl ExecutionEngine {
 
     fn run_owned_dispatch(self: &Arc<Self>, mut job: UnstartedInvocation) {
         IN_FLIGHT.replace(Some(Arc::downgrade(&job.completion)));
-        let entry = job.completion.entry.clone();
+        let entry = job.completion.registration().clone();
         let lease = match job.provisional.take() {
             Some(restored) => self.instances.publish(&entry, restored),
             None => match job
@@ -39,13 +44,21 @@ impl ExecutionEngine {
                 .and_then(|request| self.instances.acquire(&request))
             {
                 Ok(lease) => lease,
-                Err(cause) => return job.fail_placement(cause),
+                Err(cause) => {
+                    return InvocationCompletion::finish_unstarted(
+                        job,
+                        UnstartedCause::Placement(cause),
+                    )
+                }
             },
         };
         let InstanceLease {
             slot,
-            allocation,
-            activated_for_hold,
+            phase:
+                state::Reservation {
+                    allocation,
+                    activated_for_hold,
+                },
         } = lease;
         if activated_for_hold {
             job.completion.activated_for_hold();
@@ -87,8 +100,8 @@ impl ExecutionEngine {
         let did = job.rec.dispatch_id;
         let joined = src == Allocation::Joined;
         if joined && !slot.state().is_resident() {
-            self.refuse_joined_start(slot.id, job);
-            self.refuse_queued_starts(slot.id);
+            self.completion.refuse_joined_start(slot.id, job);
+            self.completion.refuse_queued_starts(slot.id);
             return;
         }
         let decision = job
@@ -100,7 +113,7 @@ impl ExecutionEngine {
             if !joined || self.instances.release_reservation(slot.id) == 0 {
                 if slot.is_retiring() {
                     drop(shared);
-                    self.evict_instance(slot);
+                    self.completion.evict_instance(slot);
                 } else {
                     self.instances.release_to_pool(entry, slot);
                     drop(shared);
@@ -110,7 +123,7 @@ impl ExecutionEngine {
                 }
             }
             if let Err(cause) = decision {
-                job.fail_placement(cause);
+                InvocationCompletion::finish_unstarted(job, UnstartedCause::Placement(cause));
             } else {
                 self.scheduler.return_unstarted(Box::new(job));
             }
@@ -190,7 +203,7 @@ impl ExecutionEngine {
                         if let Some(dispatch) = cancelled.upgrade() {
                             dispatch.request_cancellation();
                         }
-                        executor.arm_grace(&slot, did);
+                        executor.completion.arm_grace(&slot, did);
                     }
                     executor.queue_wake(slot);
                 }
@@ -198,33 +211,38 @@ impl ExecutionEngine {
         }
         drop(dispatch);
 
-        if self.end_stream_at_boundary(slot, entry, did, None) {
+        if self
+            .completion
+            .end_stream_at_boundary(slot, entry, did, None)
+            .is_some()
+        {
             return;
         }
 
         let outcome = {
             let guard = match slot.store.reserve() {
                 Ok(g) => g,
-                Err(_) => {
-                    job.completion.refused_entry(self, slot);
+                Err(error) => {
+                    self.completion
+                        .settle(InstanceLease::turn(slot, &job.completion), Err(error));
                     return;
                 }
             };
             job.completion.begin_slice();
-            let out = tracing::info_span!("guest_slice").in_scope(|| {
+            tracing::info_span!("guest_slice").in_scope(|| {
                 self.scheduler
                     .enter(guard, GuestCall::Start(&job.rec), budget)
-            });
-            job.completion.add_slice(&self.metrics, &out);
-            if slot.state() != LifecycleTier::Discarded {
-                self.instances.observe_memory(slot, entry);
-            }
-            out
+            })
         };
 
         // A completion that landed while the dispatch was Hot waited on the
         // reentrancy rule; hand the instance to the wake lane for it.
-        if !job.completion.settle(self, slot, outcome) {
+        if self
+            .completion
+            .settle(InstanceLease::turn(slot, &job.completion), Ok(outcome))
+            != BoundaryAction::Discard
+            && self.has_runnable(slot)
+        {
             self.queue_wake(slot.clone());
         }
     }
@@ -264,8 +282,8 @@ impl ExecutionEngine {
     fn visit_wake(self: &Arc<Self>, slot: &Arc<ResidentInstance>) {
         if self
             .instances
-            .first_active(slot.id, |active| active.completion.entry.clone())
-            .is_some_and(|entry| self.kill_after_grace(slot, &entry))
+            .active_registration(slot.id)
+            .is_some_and(|entry| self.completion.kill_after_grace(slot, &entry))
         {
             return;
         }
@@ -288,7 +306,7 @@ impl ExecutionEngine {
         let owner = job.completion.clone();
         self.waited_for_thread(&owner, queued.elapsed());
         IN_FLIGHT.replace(Some(Arc::downgrade(&owner)));
-        let entry = owner.entry.clone();
+        let entry = owner.registration().clone();
         owner.in_scope(|| self.begin_dispatch(slot, &entry, job, Allocation::Joined));
         true
     }
@@ -300,17 +318,17 @@ impl ExecutionEngine {
     /// Runs the instance's ready slices; true when none remain.
     fn run_woken(self: &Arc<Self>, slot: &Arc<ResidentInstance>) -> bool {
         let slot = slot.clone();
-        let Some(entry) = self
-            .instances
-            .first_active(slot.id, |dispatch| dispatch.completion.entry.clone())
-        else {
+        let Some(entry) = self.instances.active_registration(slot.id) else {
             return true;
         };
-        if self.kill_after_grace(&slot, &entry) {
+        if self.completion.kill_after_grace(&slot, &entry) {
             return true;
         }
         for dispatch in self.instances.active_dispatch_ids(slot.id) {
-            if self.end_stream_at_boundary(&slot, &entry, dispatch, None)
+            if self
+                .completion
+                .end_stream_at_boundary(&slot, &entry, dispatch, None)
+                .is_some()
                 && !self.instances.occupied(slot.id)
             {
                 return true;
@@ -325,7 +343,7 @@ impl ExecutionEngine {
                 Ok(g) => g,
                 Err(EnterError::Busy) => return true,
                 Err(EnterError::NotResident(_)) => {
-                    self.fail_instance(
+                    self.completion.fail_instance(
                         &slot,
                         TerminalReason::EntryRefused,
                         503,
@@ -338,18 +356,13 @@ impl ExecutionEngine {
                 // The first wake's loop drained every completion it can run.
                 return true;
             };
-            let Some(owner) = self
-                .instances
-                .with_active(slot.id, ready.dispatch, |dispatch| {
-                    dispatch.completion.clone()
-                })
-            else {
+            let Some(owner) = self.instances.owner(slot.id, ready.dispatch) else {
                 tracing::debug!(instance = %slot.id, dispatch = ready.dispatch,
                     "dropped a result for a dispatch that has ended");
                 continue;
             };
             IN_FLIGHT.replace(Some(Arc::downgrade(&owner)));
-            return owner.in_scope(|| self.run_woken_slice(&slot, &entry, guard, ready, &owner));
+            return owner.in_scope(|| self.run_woken_slice(&slot, guard, ready, &owner));
         }
     }
 
@@ -358,10 +371,9 @@ impl ExecutionEngine {
     fn run_woken_slice(
         self: &Arc<Self>,
         slot: &Arc<ResidentInstance>,
-        entry: &Arc<Registration>,
         guard: SlicePermit<'_>,
         ready: crate::execution_engine::operations::Ready,
-        owner: &Arc<InvocationCompletion>,
+        owner: &Arc<InvocationOwner>,
     ) -> bool {
         // The budget binds the dispatch, so a wake resumes with what earlier
         // slices burned; otherwise a guest could park and wake indefinitely on
@@ -385,19 +397,17 @@ impl ExecutionEngine {
                 budget,
             )
         });
-        owner.add_slice(&self.metrics, &outcome);
-        if slot.state() != LifecycleTier::Discarded {
-            self.instances.observe_memory(slot, entry);
-        }
-
-        owner.settle(self, slot, outcome)
+        self.completion
+            .settle(InstanceLease::turn(slot, owner), Ok(outcome))
+            == BoundaryAction::Discard
+            || !self.has_runnable(slot)
     }
 
     /// Records how long a slice of `owner` waited for its instance's thread
     /// after it was ready to run.
     pub(in crate::execution_engine) fn waited_for_thread(
         &self,
-        owner: &InvocationCompletion,
+        owner: &InvocationOwner,
         waited: Duration,
     ) {
         owner.add_thread_wait(waited);

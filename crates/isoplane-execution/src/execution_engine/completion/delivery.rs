@@ -1,6 +1,6 @@
 use crate::execution_engine::*;
 
-impl ExecutionEngine {
+impl InvocationCompletion {
     /// Ends the dispatch and, when retaining its instance, hands remaining
     /// futures to the separately budgeted instance work.
     pub(in crate::execution_engine) fn finish_with_instance_work_handover(
@@ -9,10 +9,10 @@ impl ExecutionEngine {
         entry: &Arc<Registration>,
         did: u64,
         d: crate::execution_engine::completion::disposition::Disposition,
-    ) -> bool {
+    ) -> BoundaryAction {
         if d.is_warm() {
             self.end_request_body(slot, did);
-            self.rt.futures.hand_to_instance(slot.id, did);
+            self.operations.hand_to_instance(slot.id, did);
         }
         self.finish_and_release(slot, entry, did, d)
     }
@@ -22,16 +22,10 @@ impl ExecutionEngine {
     /// code waiting on it can finish.
     fn end_request_body(&self, slot: &ResidentInstance, did: u64) {
         for read in self
-            .rt
-            .futures
+            .operations
             .pending_of_dispatch(slot.id, did, "req_body_read")
         {
-            self.rt.settle_future(
-                read,
-                isoplane_contracts::guest::result::ResultRecord::Err(
-                    isoplane_contracts::guest::result::FutureError::Cancelled,
-                ),
-            );
+            self.cancel_operation(read);
         }
     }
 
@@ -41,9 +35,10 @@ impl ExecutionEngine {
         did: u64,
         result: InvocationReply,
     ) {
-        self.instances.with_active(slot.id, did, |dispatch| {
-            dispatch.completion.select_result(&result)
-        });
+        let Some(owner) = self.instances.owner(slot.id, did) else {
+            return;
+        };
+        owner.select_result(&result);
         let stream = slot
             .ctx
             .dispatch(did)
@@ -57,16 +52,9 @@ impl ExecutionEngine {
                 }
             }
         }
-        let response = self
-            .instances
-            .with_active_mut(slot.id, did, |dispatch| {
-                dispatch
-                    .responder
-                    .take()
-                    .map(|sender| (dispatch.completion.clone(), sender))
-            })
-            .flatten();
-        if let Some((owner, sender)) = response {
+        if let instances::ResponseClaim::Open(sender) =
+            self.instances.claim_response(slot.id, &owner)
+        {
             owner.answer(&sender, result);
         }
     }
@@ -75,47 +63,32 @@ impl ExecutionEngine {
     /// went away, its transport failed, or it sent a head that has no body.
     /// A bodyless response settles successfully without cancelling guest work.
     /// Transport failure or requester loss asks the guest to stop within grace.
-    /// Returns true when the dispatch has ended.
+    /// Return the action only if the stream settled the dispatch.
     pub(in crate::execution_engine) fn end_stream_at_boundary(
         self: &Arc<Self>,
         slot: &Arc<ResidentInstance>,
         entry: &Arc<Registration>,
         did: u64,
         completion: Option<Completion>,
-    ) -> bool {
-        let Some(owner) = self
-            .instances
-            .with_active(slot.id, did, |dispatch| dispatch.completion.clone())
-        else {
-            return false;
-        };
-        let Some(dispatch) = slot.ctx.dispatch(did) else {
-            return false;
-        };
-        let Some(stream) = dispatch.scope.streams.reply() else {
-            return false;
-        };
+    ) -> Option<BoundaryAction> {
+        let owner = self.instances.owner(slot.id, did)?;
+        let dispatch = slot.ctx.dispatch(did)?;
+        let stream = dispatch.scope.streams.reply()?;
         let failure = stream.failure();
         let ended_by_client = stream.is_cancelled() || failure.is_some();
         let head = if ended_by_client {
             None
         } else {
-            let Some(head) = stream.no_body_head() else {
-                return false;
-            };
+            let head = stream.no_body_head()?;
             // A trap in the same slice is the dispatch's outcome, not the head.
             if completion.is_some_and(|completion| {
                 !matches!(completion, Completion::Done | Completion::Parked)
             }) {
-                return false;
+                return None;
             }
             Some(head)
         };
-        let unanswered = self
-            .instances
-            .with_active(slot.id, did, |active| active.responder.is_some())
-            .unwrap_or(false);
-        if unanswered {
+        if self.instances.has_responder(slot.id, did) {
             let result = match head {
                 Some(isoplane_contracts::streams::ReplyHead { status, headers }) => {
                     owner.result(status, headers, vec![], Completion::Done, None)
@@ -138,30 +111,25 @@ impl ExecutionEngine {
             drop(stream.clone().settlement());
         }
         if !ended_by_client {
-            return false;
+            return None;
         }
         dispatch.request_cancellation();
         // The guest may be parked with nothing else to wake it, and no slice
         // is running, so the request reaches it now rather than at the end of
         // a slice.
         if let Some(cancel) = dispatch.take_undelivered_cancellation() {
-            self.rt.settle_future(
-                cancel,
-                isoplane_contracts::guest::result::ResultRecord::Err(
-                    isoplane_contracts::guest::result::FutureError::Cancelled,
-                ),
-            );
+            self.cancel_operation(cancel);
         }
         drop(dispatch);
         match completion {
             Some(Completion::Done | Completion::Cancelled | Completion::Failed) => {
-                self.finish_with_instance_work_handover(slot, entry, did, warm())
+                Some(self.finish_with_instance_work_handover(slot, entry, did, warm()))
             }
             Some(Completion::Parked) | None => {
                 self.arm_grace(slot, did);
-                false
+                None
             }
-            Some(Completion::Trapped | Completion::BudgetKill | Completion::BudgetExit) => false,
+            Some(Completion::Trapped | Completion::BudgetKill | Completion::BudgetExit) => None,
         }
     }
 }

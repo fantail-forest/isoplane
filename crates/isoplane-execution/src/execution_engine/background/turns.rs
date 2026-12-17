@@ -3,7 +3,7 @@ use crate::execution_engine::*;
 
 /// How [`ExecutionEngine::enter_background`] ended.
 enum BackgroundEntry {
-    Began(Arc<InvocationCompletion>),
+    Began(Arc<InvocationOwner>),
     /// The instance was idle past its limit and is discarded.
     Stopped,
     /// The instance left the pool for something else, or the work's
@@ -73,9 +73,9 @@ impl ExecutionEngine {
         owner.in_scope(|| {
             let guard = match slot.store.reserve() {
                 Ok(guard) => guard,
-                Err(_) => {
-                    owner.select(TerminalReason::EntryRefused, 503);
-                    self.finish_and_release(slot, &entry, INSTANCE_WORK, evict());
+                Err(error) => {
+                    self.completion
+                        .settle(InstanceLease::turn(slot, &owner), Err(error));
                     return;
                 }
             };
@@ -97,11 +97,8 @@ impl ExecutionEngine {
                 },
                 budget,
             );
-            owner.add_slice(&self.metrics, &outcome);
-            slot.ctx
-                .background
-                .charge(Duration::from_nanos(outcome.occupancy_ns));
-            owner.settle_background(self, slot, outcome);
+            self.completion
+                .settle(InstanceLease::turn(slot, &owner), Ok(outcome));
             slot.ctx.report_background();
         });
         true
@@ -129,7 +126,7 @@ impl ExecutionEngine {
                 return BackgroundEntry::Stopped;
             }
         }
-        let owner = match InvocationCompletion::new(
+        let owner = match InvocationOwner::new(
             entry.clone(),
             record,
             budget,

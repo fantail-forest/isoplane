@@ -19,7 +19,7 @@ pub(super) struct InFlight {
     /// dispatch is killed if it is still here then.
     pub(super) grace_deadline: Option<tokio::time::Instant>,
     pub(super) responder: Option<crate::execution_engine::admission::request::Responder>,
-    pub(super) completion: Arc<InvocationCompletion>,
+    pub(super) completion: Arc<InvocationOwner>,
 }
 
 pub(crate) struct HttpExchange {
@@ -38,12 +38,12 @@ pub(super) struct UnstartedInvocation {
     pub(super) responder: super::admission::request::Responder,
     pub(super) stream: Option<Arc<isoplane_sandbox::wasm_sandbox::streams::ReplyStream>>,
     pub(super) upload: Option<Arc<isoplane_sandbox::wasm_sandbox::streams::UploadReader>>,
-    pub(super) completion: Arc<InvocationCompletion>,
+    pub(super) completion: Arc<InvocationOwner>,
 }
 
 impl UnstartedInvocation {
     pub(super) fn revision(&self) -> &Revision {
-        self.completion.entry.lease.image.module()
+        self.completion.registration().lease.image.module()
     }
 }
 
@@ -60,10 +60,60 @@ pub(super) enum ScheduleResult {
 /// A single place removed from idle, freshly restored or reserved on an
 /// occupied instance. Transfer it to the start or give back its reservation.
 #[must_use]
-pub(super) struct InstanceLease {
-    pub(super) activated_for_hold: bool,
+pub(super) struct InstanceLease<Phase = Reservation> {
     pub(super) slot: Arc<ResidentInstance>,
+    pub(super) phase: Phase,
+}
+
+pub(super) struct Reservation {
+    pub(super) activated_for_hold: bool,
     pub(super) allocation: Allocation,
+}
+
+impl InstanceLease {
+    pub(super) fn reserved(
+        slot: Arc<ResidentInstance>,
+        allocation: Allocation,
+        activated_for_hold: bool,
+    ) -> Self {
+        Self {
+            slot,
+            phase: Reservation {
+                allocation,
+                activated_for_hold,
+            },
+        }
+    }
+}
+
+impl<'a> InstanceLease<&'a InvocationOwner> {
+    /// Borrow the running owner only for the duration of its guarded turn.
+    pub(super) fn turn(slot: &Arc<ResidentInstance>, owner: &'a InvocationOwner) -> Self {
+        Self {
+            slot: slot.clone(),
+            phase: owner,
+        }
+    }
+}
+
+pub(super) enum UnstartedCause {
+    Placement(PlacementError),
+    Shed,
+    Cancelled,
+    Expired,
+    HostStop,
+}
+
+impl From<isoplane_contracts::dispatch::Refusal> for UnstartedCause {
+    fn from(refusal: isoplane_contracts::dispatch::Refusal) -> Self {
+        use isoplane_contracts::dispatch::Refusal;
+        match refusal {
+            Refusal::Cancelled => Self::Cancelled,
+            Refusal::Expired => Self::Expired,
+            Refusal::Overloaded => Self::Shed,
+            _ => Self::HostStop,
+        }
+    }
 }
 
 /// The failed acquisition, retained across the final bounded join attempt.

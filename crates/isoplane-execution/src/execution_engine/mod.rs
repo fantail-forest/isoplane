@@ -57,7 +57,7 @@ pub use reclamation::ReclaimProgress;
 pub use scheduling::parallelism::ThreadAllocation;
 
 use admission::request::{answer, InvocationReply, RequestRoute};
-use completion::{InvocationCompletion, TerminalReason};
+use completion::{BoundaryAction, InvocationCompletion, InvocationOwner, TerminalReason};
 use instances::{InstanceManager, Removal};
 use isoplane_contracts::identity::{InstanceId, Revision};
 use lifecycle::{DeploymentLifecycle, Registration};
@@ -67,7 +67,7 @@ use scheduling::{handoff_requested, SliceScheduler, Visit, WakeItem};
 pub use state::artifacts::{ServingArtifacts, ServingImage};
 use state::{
     HttpExchange, InFlight, InstanceLease, PlacementError, PlacementRequest, Resident,
-    UnstartedInvocation,
+    UnstartedCause, UnstartedInvocation,
 };
 
 /// Test drivers can exercise individual turns and inspect accounting. The
@@ -208,6 +208,7 @@ pub struct ExecutionEngine {
     lifecycle: Arc<DeploymentLifecycle>,
     completion_clock: Arc<RwLock<accounting::CompletionClock>>,
     admission: admission::InvocationAdmission,
+    completion: Arc<InvocationCompletion>,
     metrics: Arc<ExecutionMetrics>,
     shutdown: Arc<AtomicBool>,
     tasks: state::tasks::TaskScope,
@@ -341,6 +342,13 @@ impl ExecutionEngine {
         );
         let completion_clock: Arc<RwLock<accounting::CompletionClock>> =
             Arc::new(RwLock::new(Arc::new(mono_ns)));
+        let completion = InvocationCompletion::new(
+            instances.clone(),
+            &rt,
+            tasks.clone(),
+            metrics.clone(),
+            Duration::from_millis(cfg.cancellation_grace_ms),
+        );
         let admission = admission::InvocationAdmission::new(
             &cfg,
             lifecycle.clone(),
@@ -355,6 +363,7 @@ impl ExecutionEngine {
             reports,
             completion_clock,
             admission,
+            completion,
             instances,
             rt,
             runtime: Some(runtime),

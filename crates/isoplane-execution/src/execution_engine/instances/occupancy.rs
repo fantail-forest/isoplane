@@ -81,29 +81,67 @@ impl InstanceManager {
             .unwrap_or(0)
     }
 
-    /// Runs `f` on one of `instance`'s dispatches in progress.
-    pub(in crate::execution_engine) fn with_active<R>(
+    /// A control signal can only address a live owner. Never run
+    /// accounting or delivery code while the directory is locked.
+    pub(in crate::execution_engine) fn owner(
         &self,
         instance: InstanceId,
         dispatch: u64,
-        f: impl FnOnce(&InFlight) -> R,
-    ) -> Option<R> {
+    ) -> Option<Arc<InvocationOwner>> {
         self.active
-            .with(&instance, |active| active.get(dispatch).map(f))
+            .with(&instance, |active| {
+                active.get(dispatch).map(|v| v.completion.clone())
+            })
             .flatten()
     }
 
-    pub(in crate::execution_engine) fn with_active_mut<R>(
+    pub(in crate::execution_engine) fn has_responder(
         &self,
         instance: InstanceId,
         dispatch: u64,
-        f: impl FnOnce(&mut InFlight) -> R,
-    ) -> Option<R> {
+    ) -> bool {
         self.active
-            .with_mut(&instance, |active| active.get_mut(dispatch).map(f))
+            .with(&instance, |active| {
+                active.get(dispatch).is_some_and(|v| v.responder.is_some())
+            })
+            .unwrap_or(false)
+    }
+
+    pub(in crate::execution_engine) fn claim_response(
+        &self,
+        instance: InstanceId,
+        expected: &Arc<InvocationOwner>,
+    ) -> ResponseClaim {
+        self.active
+            .with_mut(&instance, |active| {
+                let Some(req) = active
+                    .get_mut(expected.dispatch_id())
+                    .filter(|v| Arc::ptr_eq(&v.completion, expected))
+                else {
+                    return ResponseClaim::Stale;
+                };
+                req.responder
+                    .take()
+                    .map_or(ResponseClaim::Answered, ResponseClaim::Open)
+            })
+            .unwrap_or(ResponseClaim::Stale)
+    }
+
+    pub(in crate::execution_engine) fn active_registration(
+        &self,
+        id: InstanceId,
+    ) -> Option<Arc<Registration>> {
+        self.active
+            .with(&id, |active| {
+                active
+                    .iter()
+                    .next()
+                    .map(|req| req.completion.registration().clone())
+            })
             .flatten()
     }
 
+    #[cfg(test)]
     /// Runs `f` on the earliest of `instance`'s dispatches in progress.
     pub(in crate::execution_engine) fn first_active<R>(
         &self,
@@ -147,8 +185,8 @@ impl InstanceManager {
                         active.held = false;
                     }
                     Removal {
-                        last_request: removed.as_ref().is_some_and(|r| r.completion.is_http)
-                            && !active.iter().any(|r| r.completion.is_http),
+                        last_request: removed.as_ref().is_some_and(|r| r.completion.is_request())
+                            && !active.iter().any(|r| r.completion.is_request()),
                         dispatch: removed,
                         remaining: active.count(),
                     }
@@ -240,4 +278,10 @@ impl InstanceManager {
     ) -> Option<usize> {
         self.starts.with(&instance, VecDeque::len)
     }
+}
+
+pub(in crate::execution_engine) enum ResponseClaim {
+    Open(super::super::admission::request::Responder),
+    Answered,
+    Stale,
 }

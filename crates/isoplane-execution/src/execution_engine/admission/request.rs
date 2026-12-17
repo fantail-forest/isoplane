@@ -129,7 +129,7 @@ pub(in crate::execution_engine) fn dispatch_job(
     rec: DispatchRecord,
     resources: Option<HttpExchange>,
     responder: Responder,
-    completion: Arc<InvocationCompletion>,
+    completion: Arc<InvocationOwner>,
 ) -> Box<UnstartedInvocation> {
     let (stream, upload) = match resources {
         Some(http) => {
