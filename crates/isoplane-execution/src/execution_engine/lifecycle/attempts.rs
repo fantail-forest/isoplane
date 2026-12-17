@@ -6,8 +6,8 @@ use isoplane_contracts::{
     capacity::ExecutionCapacity,
     identity::{RegistrationId, Revision, RuntimeVersion},
     lifecycle::{
-        ApplicationLifecycle, DrainReport, PreparationReport, PublicationCondition,
-        RegistrationSource, RevisionRegistration, TemplateReference,
+        ApplicationLifecycle, DrainReport, PreparationFailure, PreparationReport,
+        PublicationCondition, RegistrationSource, RevisionRegistration, TemplateReference,
     },
 };
 use parking_lot::Mutex;
@@ -19,7 +19,7 @@ use std::{
 use tokio::sync::watch;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
-type ResultOfAttempt = Result<PreparationReport, LifecycleError>;
+type ResultOfAttempt = Result<PreparationReport, PreparationFailure>;
 
 #[derive(Default)]
 pub(super) struct Preparations {
@@ -99,7 +99,7 @@ impl Drop for Election {
         self.attempt.outcome.send_replace(Some(
             self.result
                 .take()
-                .unwrap_or(Err(LifecycleError::Unavailable)),
+                .unwrap_or(Err(LifecycleError::Unavailable.into())),
         ));
     }
 }
@@ -111,22 +111,22 @@ impl<S> DeploymentLifecycle<S> {
         runtime: &RuntimeVersion,
     ) -> ResultOfAttempt {
         if self.shutdown.load(Ordering::Acquire) {
-            return Err(LifecycleError::Stopped);
+            return Err(LifecycleError::Stopped.into());
         }
         let candidate = self.templates.lookup(revision, runtime).await?;
         let (waiter, leader) = {
             let mut active = self.attempts.active.lock();
             if self.shutdown.load(Ordering::Acquire) {
-                return Err(LifecycleError::Stopped);
+                return Err(LifecycleError::Stopped.into());
             }
             let key = match candidate {
-                Lookup::Ready(report) => return Ok(report),
+                Lookup::Ready(report) => return Ok(*report),
                 Lookup::Inputs(inputs) => inputs.condition,
             };
             if let Some(attempt) = active.get(&key) {
                 let mut state = attempt.interest.lock();
                 if attempt.cancel.is_cancelled() {
-                    return Err(LifecycleError::Stopped);
+                    return Err(LifecycleError::Stopped.into());
                 }
                 state.waiters += 1;
                 (Waiter(attempt.clone()), None)

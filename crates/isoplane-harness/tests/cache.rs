@@ -176,7 +176,7 @@ async fn a_partial_cache_entry_is_recompiled_before_use() {
         .expect("partial entry repair");
     assert_eq!(
         product.initialized.pal_calls,
-        vec![isoplane_sandbox::wasm_sandbox::ImportCount {
+        vec![isoplane_contracts::lifecycle::CapabilityCount {
             import: "entropy_fill".into(),
             calls: 1,
         }],

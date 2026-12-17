@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 pub(crate) use private::LiveState;
-pub use private::{Completion, ImportCount, StoreBackend, UnsharedStore};
+pub use private::{Completion, StoreBackend, UnsharedStore};
 
 /// The byte encoding for `state_hint`; private so the order never becomes
 /// contract surface.

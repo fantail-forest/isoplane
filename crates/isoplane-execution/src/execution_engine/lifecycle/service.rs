@@ -240,7 +240,8 @@ mod tests {
         assert!(matches!(
             engine
                 .prepare(&Revision::new("absent", "v2"), &template.runtime)
-                .await,
+                .await
+                .map_err(|failure| failure.cause),
             Err(LifecycleError::Verification)
         ));
         engine.shutdown_blocking();

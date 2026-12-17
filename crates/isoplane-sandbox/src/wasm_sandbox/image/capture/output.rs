@@ -8,7 +8,7 @@ pub struct PreparationStatistics {
     /// Preparation occupancy across compilation, initialization and verification, excluding idle I/O waits.
     pub preparation_occupancy_ns: u64,
     /// Runtime capabilities initialization was answered.
-    pub pal_calls: Vec<crate::wasm_sandbox::ImportCount>,
+    pub pal_calls: Vec<isoplane_contracts::lifecycle::CapabilityCount>,
     /// Bounded log output from initialization.
     pub logs: Vec<String>,
     /// Whether preparation compiled the submitted module rather than reusing the supplied cache's compilation.

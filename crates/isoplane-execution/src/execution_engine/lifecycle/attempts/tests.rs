@@ -4,7 +4,9 @@ use isoplane_contracts::{
     capacity::{CapacityError, CapacityLease, CapacityRequest, ReservationPolicy, WorkClass},
     config::{memory_ceiling_bytes, AppManifest, GuestMemoryBytes},
     identity::CodeTier,
-    lifecycle::{SettingsDigest, TemplateScope},
+    lifecycle::{
+        PreparationPhase, PreparationStages, PublicationFailure, SettingsDigest, TemplateScope,
+    },
 };
 use isoplane_providers::{
     application_secret_source::SettingsSnapshot,
@@ -101,6 +103,7 @@ struct Images {
     writes: AtomicUsize,
     stale: AtomicBool,
     conflict: AtomicBool,
+    fail_publish: AtomicBool,
     _directory: tempfile::TempDir,
 }
 
@@ -138,6 +141,9 @@ impl ArtifactManager<Arc<dyn InstanceSource>, ApplicationPlan, ApplicationCaptur
         self.writes.fetch_add(1, Ordering::AcqRel);
         self.writing.notify_one();
         self.writable.notified().await;
+        if self.fail_publish.load(Ordering::Acquire) {
+            return Err(ArtifactError::Storage);
+        }
         let template = capture.payload.template;
         assert_eq!(template.memory_image_arc().to_dense()[32], 42);
         let reference = TemplateReference {
@@ -243,6 +249,7 @@ impl Fixture {
             writes: AtomicUsize::new(0),
             stale: AtomicBool::new(false),
             conflict: AtomicBool::new(false),
+            fail_publish: AtomicBool::new(false),
             _directory: directory,
         });
         let access = ExecutionEngine::producer(capacity.clone(), images.clone());
@@ -296,7 +303,10 @@ async fn the_last_waiter_owns_cancellation_until_publication() {
     f.images.writable.notify_one();
     bounded(closing).await;
     assert!(f.images.published.lock().is_some());
-    assert_eq!(f.prepare().await.unwrap_err(), LifecycleError::Stopped);
+    assert_eq!(
+        f.prepare().await.unwrap_err().cause,
+        LifecycleError::Stopped
+    );
     f.assert_counts(1, 2, 1);
 }
 
@@ -321,7 +331,10 @@ async fn abandoning_the_last_waiter_aborts_before_guest_entry() {
     bounded(outcome.changed()).await.unwrap();
     assert!(matches!(
         &*outcome.borrow(),
-        Some(Err(LifecycleError::Stopped))
+        Some(Err(PreparationFailure {
+            cause: LifecycleError::Stopped,
+            ..
+        }))
     ));
     assert_eq!(
         f.capacity.counts.memory.load(Ordering::Acquire),
@@ -339,7 +352,7 @@ async fn abandoning_the_last_waiter_aborts_before_guest_entry() {
 async fn stale_inputs_never_run_and_a_published_winner_is_not_reinitialized() {
     let f = Fixture::new("i64.const 0");
     f.images.stale.store(true, Ordering::Release);
-    assert_eq!(f.prepare().await.unwrap_err(), LifecycleError::Stale);
+    assert_eq!(f.prepare().await.unwrap_err().cause, LifecycleError::Stale);
     f.assert_counts(0, 0, 0);
     f.images.stale.store(false, Ordering::Release);
     f.images.conflict.store(true, Ordering::Release);
@@ -348,6 +361,10 @@ async fn stale_inputs_never_run_and_a_published_winner_is_not_reinitialized() {
     let a = bounded(f.prepare()).await.unwrap();
     let b = bounded(f.prepare()).await.unwrap();
     assert_eq!(a.template, b.template);
+    assert!(a.reused && b.reused);
+    assert!(a.occupied.is_some());
+    assert!(a.stages.preinit_ms.is_some() && a.stages.publish_ms.is_some());
+    assert_eq!(b.stages, PreparationStages::default());
     assert!(b.occupied.is_none(), "no initialization was needed");
     assert!(matches!(
         f.access
@@ -366,10 +383,10 @@ async fn stale_inputs_never_run_and_a_published_winner_is_not_reinitialized() {
 async fn a_pending_turn_without_any_wake_cannot_publish() {
     let f = Fixture::new("i64.const 1");
     f.capacity.permits.add_permits(1);
-    assert_eq!(
-        bounded(f.prepare()).await.unwrap_err(),
-        LifecycleError::Initialization
-    );
+    let failure = bounded(f.prepare()).await.unwrap_err();
+    assert_eq!(failure.cause, LifecycleError::Initialization);
+    assert_eq!(failure.phase, PreparationPhase::Preinit);
+    assert_eq!(failure.stages, PreparationStages::default());
     assert!(matches!(
         f.access.diagnostic(f.images.settings.revision()).as_deref(),
         Some(CaptureError::NoWake)
@@ -387,5 +404,30 @@ async fn duplicate_callers_observe_one_capture_and_the_same_measurements() {
     assert_eq!(a.template, b.template);
     assert!(a.occupied.is_some_and(|value| !value.is_zero()));
     assert_eq!((a.occupied, a.elapsed), (b.occupied, b.elapsed));
+    assert_eq!(a.stages, b.stages);
+    assert!(!a.reused);
+    assert!(
+        a.stages.preinit_ms.is_some()
+            && a.stages.prepared_encoding_ms.is_some()
+            && a.stages.publish_ms.is_some()
+    );
+    f.assert_counts(1, 2, 1);
+}
+
+#[tokio::test]
+async fn publication_refusal_exposes_only_the_completed_measurements() {
+    let f = Fixture::new("i64.const 0");
+    f.capacity.permits.add_permits(2);
+    f.images.writable.notify_one();
+    f.images.fail_publish.store(true, Ordering::Release);
+    let failure = bounded(f.prepare()).await.unwrap_err();
+    assert_eq!(
+        failure.cause,
+        LifecycleError::Publication(PublicationFailure::Storage)
+    );
+    assert_eq!(failure.phase, PreparationPhase::Publish);
+    assert!(failure.stages.preinit_ms.is_some() && failure.stages.prepared_encoding_ms.is_some());
+    assert_eq!(failure.stages.publish_ms, None);
+    assert!(f.images.published.lock().is_none());
     f.assert_counts(1, 2, 1);
 }

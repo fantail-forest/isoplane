@@ -79,6 +79,27 @@ fn worker_ns(interval: OccupancyInterval) -> Result<u64, CaptureError> {
         ))
 }
 
+pub(in crate::execution_engine) struct Initialized {
+    capture: VerifiedCapture,
+    start: Instant,
+    occupied: u64,
+    compiled: bool,
+}
+
+impl Initialized {
+    pub(in crate::execution_engine) async fn encode(
+        self,
+    ) -> Result<ApplicationCapture, CaptureError> {
+        blocking(move || {
+            let (product, template) =
+                self.capture
+                    .encode(self.start, self.occupied, self.compiled)?;
+            Ok(ApplicationCapture { product, template })
+        })
+        .await
+    }
+}
+
 impl TemplatePreparation {
     pub(in crate::execution_engine) async fn initialize(
         capacity: Arc<dyn ExecutionCapacity>,
@@ -86,7 +107,7 @@ impl TemplatePreparation {
         plan: ApplicationPlan,
         settings: GuestSettings,
         cancelled: CancellationToken,
-    ) -> Result<ApplicationCapture, CaptureError> {
+    ) -> Result<Initialized, CaptureError> {
         check(&cancelled)?;
         let start = Instant::now();
         // A pinned baseline or a compiled whole module never waives admission.
@@ -153,11 +174,12 @@ impl TemplatePreparation {
         attempt.check_occupancy()?;
         let occupied = attempt.worker_ns.saturating_add(attempt.reactor_ns);
         let compiled = plan.base.compiled();
-        blocking(move || {
-            let (product, template) = capture.encode(start, occupied, compiled)?;
-            Ok(ApplicationCapture { product, template })
+        Ok(Initialized {
+            capture,
+            start,
+            occupied,
+            compiled,
         })
-        .await
     }
 }
 

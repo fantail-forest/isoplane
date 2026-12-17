@@ -5,7 +5,10 @@ use super::{state::artifacts::read_error, ServingArtifacts, ServingImage};
 use isoplane_contracts::{
     capacity::ExecutionCapacity,
     identity::{Revision, RuntimeVersion},
-    lifecycle::{LifecycleError, PreparationReport, PublicationCondition, PublicationFailure},
+    lifecycle::{
+        LifecycleError, PreparationFailure, PreparationPhase, PreparationReport, PreparationStages,
+        PreparationWarning, PublicationCondition, PublicationFailure,
+    },
 };
 use isoplane_providers::artifact_manager::{
     ArtifactError, ArtifactManager, Capture, Executable, PreparationInputs,
@@ -29,7 +32,7 @@ pub type PreparationArtifacts =
 type Inputs = PreparationInputs<ApplicationPlan>;
 
 pub(super) enum Lookup {
-    Ready(PreparationReport),
+    Ready(Box<PreparationReport>),
     Inputs(Box<Inputs>),
 }
 
@@ -56,6 +59,11 @@ fn verify(
         template: lease.reference.clone(),
         elapsed: start.elapsed(),
         occupied: None,
+        reused: true,
+        compiled: false,
+        stages: PreparationStages::default(),
+        capabilities: Vec::new(),
+        warnings: Vec::new(),
     })
 }
 
@@ -154,7 +162,9 @@ impl TemplatePreparation {
                 }
             },
         };
-        verify(image, revision, runtime, start).map(Lookup::Ready)
+        verify(image, revision, runtime, start)
+            .map(Box::new)
+            .map(Lookup::Ready)
     }
 
     /// The lifecycle owns election and publication cancellation. Only the
@@ -164,25 +174,33 @@ impl TemplatePreparation {
         expected: &PublicationCondition,
         cancellation: CancellationToken,
         begin_publication: impl FnOnce() -> bool,
-    ) -> Result<PreparationReport, LifecycleError> {
+    ) -> Result<PreparationReport, PreparationFailure> {
         let Self::Producer {
             images,
             capacity,
             diagnostic,
         } = self
         else {
-            return Err(LifecycleError::Denied);
+            return Err(LifecycleError::Denied.into());
         };
+        diagnostic.lock().take();
         let start = Instant::now();
         // Another attempt can commit between the initiating read and election.
-        let inputs = match self.lookup(&expected.revision, &expected.runtime).await? {
-            Lookup::Ready(winner) => return Ok(winner),
+        let current = tokio::select! {
+            biased;
+            () = cancellation.cancelled() => return Err(LifecycleError::Stopped.into()),
+            result = self.lookup(&expected.revision, &expected.runtime) => result?,
+        };
+        let inputs = match current {
+            Lookup::Ready(winner) => return Ok(*winner),
             Lookup::Inputs(inputs) if &inputs.condition == expected => inputs,
-            Lookup::Inputs(_) => return Err(LifecycleError::Stale),
+            Lookup::Inputs(_) => return Err(LifecycleError::Stale.into()),
         };
         let revision = &expected.revision;
         let runtime = &expected.runtime;
-        let payload = Self::initialize(
+        let mut stages = PreparationStages::default();
+        let preinit = Instant::now();
+        let initialized = Self::initialize(
             capacity.clone(),
             revision.clone(),
             inputs.bundle,
@@ -201,8 +219,31 @@ impl TemplatePreparation {
                 _ => LifecycleError::Initialization,
             };
             *diagnostic.lock() = Some((revision.clone(), Arc::new(cause)));
-            error
+            PreparationFailure {
+                phase: PreparationPhase::Preinit,
+                stages,
+                cause: error,
+            }
         })?;
+        stages.preinit_ms = Some(preinit.elapsed().as_secs_f64() * 1000.);
+        let mut payload = initialized.encode().await.map_err(|cause| {
+            *diagnostic.lock() = Some((revision.clone(), Arc::new(cause)));
+            PreparationFailure {
+                phase: PreparationPhase::PreparedEncoding,
+                stages,
+                cause: LifecycleError::Verification,
+            }
+        })?;
+        stages.preinit_ms = Some(payload.product.preinit_ms);
+        stages.prepared_encoding_ms = Some(payload.product.compile_ms);
+        let stats = &mut payload.product.initialized;
+        let capabilities = std::mem::take(&mut stats.pal_calls);
+        let compiled = stats.compiled;
+        let mut warnings = Vec::new();
+        if !stats.logs.is_empty() {
+            stats.logs.clear();
+            warnings.push(PreparationWarning::GuestOutputWithheld);
+        }
         let occupied = Some(Duration::from_nanos(
             payload.product.initialized.preparation_occupancy_ns,
         ));
@@ -211,29 +252,47 @@ impl TemplatePreparation {
             runtime: runtime.clone(),
             payload,
         };
+        let failed = |cause| PreparationFailure {
+            phase: PreparationPhase::Publish,
+            stages,
+            cause,
+        };
         if !begin_publication() {
-            return Err(LifecycleError::Stopped);
+            return Err(failed(LifecycleError::Stopped));
         }
+        let started = Instant::now();
+        let mut reused = false;
         let template = match images.publish(capture, expected.clone()).await {
             Ok(template) if &template.revision == revision && &template.runtime == runtime => {
                 template
             }
-            Ok(_) => return Err(LifecycleError::Verification),
+            Ok(_) => return Err(failed(LifecycleError::Verification)),
             Err(ArtifactError::Storage) => {
-                return Err(LifecycleError::Publication(PublicationFailure::Storage))
+                return Err(failed(LifecycleError::Publication(
+                    PublicationFailure::Storage,
+                )))
             }
             Err(ArtifactError::Conflict) => {
-                return match self.lookup(revision, runtime).await? {
-                    Lookup::Ready(winner) => Ok(winner),
-                    Lookup::Inputs(_) => Err(LifecycleError::Stale),
+                match self.lookup(revision, runtime).await.map_err(failed)? {
+                    Lookup::Ready(winner) => {
+                        reused = true;
+                        winner.template
+                    }
+                    Lookup::Inputs(_) => return Err(failed(LifecycleError::Stale)),
                 }
             }
-            Err(error) => return Err(read_error(error)),
+            Err(error) => return Err(failed(read_error(error))),
         };
+        stages.publish_ms = Some(started.elapsed().as_secs_f64() * 1000.);
         Ok(PreparationReport {
             template,
             elapsed: start.elapsed(),
             occupied,
+            reused,
+            compiled,
+            capabilities,
+            warnings,
+            stages,
         })
     }
 }

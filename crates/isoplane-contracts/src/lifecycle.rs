@@ -123,11 +123,70 @@ impl DrainReport {
     }
 }
 
+/// How many times initialization called one runtime capability.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CapabilityCount {
+    /// The import's name.
+    pub import: String,
+    /// The number of calls the engine answered.
+    pub calls: u32,
+}
+
+/// The producer may report the presence of output, never its contents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreparationWarning {
+    GuestOutputWithheld,
+}
+
+/// A missing timing means the phase was skipped or did not complete.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PreparationStages {
+    pub preinit_ms: Option<f64>,
+    pub prepared_encoding_ms: Option<f64>,
+    pub publish_ms: Option<f64>,
+}
+
+/// Transient measurements for the client requesting preparation. They
+/// confer no authority to activate or change a selection.
 #[derive(Debug, Clone)]
 pub struct PreparationReport {
+    pub reused: bool,
+    pub compiled: bool,
+    pub capabilities: Vec<CapabilityCount>,
+    pub warnings: Vec<PreparationWarning>,
+    pub stages: PreparationStages,
     pub template: TemplateReference,
     pub elapsed: Duration,
     pub occupied: Option<Duration>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreparationPhase {
+    Acquire,
+    Preinit,
+    PreparedEncoding,
+    Publish,
+}
+
+/// Safe for an operator result. Detailed trap information belongs to the
+/// deployment authority that supplied the inputs.
+#[derive(Debug, Clone, thiserror::Error)]
+#[error("preparation failed at {phase:?}: {cause}")]
+pub struct PreparationFailure {
+    pub phase: PreparationPhase,
+    pub stages: PreparationStages,
+    #[source]
+    pub cause: LifecycleError,
+}
+
+impl From<LifecycleError> for PreparationFailure {
+    fn from(cause: LifecycleError) -> Self {
+        Self {
+            phase: PreparationPhase::Acquire,
+            stages: PreparationStages::default(),
+            cause,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -288,7 +347,7 @@ pub trait ApplicationLifecycle: Send + Sync {
         &self,
         revision: &Revision,
         runtime: &RuntimeVersion,
-    ) -> Result<PreparationReport, LifecycleError>;
+    ) -> Result<PreparationReport, PreparationFailure>;
     async fn register(
         &self,
         revision: &Revision,

@@ -95,6 +95,8 @@ pub mod testing {
             settings,
             cancel,
         )
+        .await?
+        .encode()
         .await
     }
 
@@ -498,7 +500,7 @@ impl isoplane_contracts::lifecycle::ApplicationLifecycle for ExecutionEngine {
         runtime: &isoplane_contracts::identity::RuntimeVersion,
     ) -> Result<
         isoplane_contracts::lifecycle::PreparationReport,
-        isoplane_contracts::lifecycle::LifecycleError,
+        isoplane_contracts::lifecycle::PreparationFailure,
     > {
         self.lifecycle.prepare(revision, runtime).await
     }

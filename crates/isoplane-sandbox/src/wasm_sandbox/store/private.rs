@@ -42,25 +42,18 @@ pub struct UnsharedStore {
     pub(crate) last_violation: Option<&'static str>,
 }
 
-/// How many times initialization called one runtime capability.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct ImportCount {
-    /// The import's name.
-    pub import: String,
-    /// The number of calls the engine answered.
-    pub calls: u32,
-}
+use isoplane_contracts::lifecycle::CapabilityCount;
 
 impl UnsharedStore {
     /// Runtime capabilities answered during initialization, counted at the engine boundary.
-    pub fn initialization_pal_calls(&self) -> Result<Vec<ImportCount>> {
+    pub fn initialization_pal_calls(&self) -> Result<Vec<CapabilityCount>> {
         Ok(self
             .live
             .store
             .data()
             .init_pal_calls
             .iter()
-            .map(|(import, calls)| ImportCount {
+            .map(|(import, calls)| CapabilityCount {
                 import: import.to_string(),
                 calls: *calls,
             })

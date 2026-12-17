@@ -10,8 +10,8 @@ use crate::wasm_sandbox::{
         InitializationTurn, PreparationId, PreparationOperations, RuntimeInitialization,
     },
     store::InstanceStore,
-    Completion, ExecutionLimit, GuestFileSystem, ImportCount, SliceBudget, SliceReport,
-    StoreBackend, TemplateImage, TrapKind, UnsharedStore, WasmSandbox,
+    Completion, ExecutionLimit, GuestFileSystem, SliceBudget, SliceReport, StoreBackend,
+    TemplateImage, TrapKind, UnsharedStore, WasmSandbox,
 };
 use bindings::Bindings;
 use isoplane_providers::application_secret_source::GuestSettings;
@@ -55,7 +55,7 @@ pub struct Initializing {
 pub struct VerifiedCapture {
     pub prepared: PreparedTemplate,
     pub restored: TemplateImage,
-    pub pal_calls: Vec<ImportCount>,
+    pub pal_calls: Vec<isoplane_contracts::lifecycle::CapabilityCount>,
     pub logs: Vec<String>,
 }
 
