@@ -5,8 +5,10 @@ mod dns;
 mod public_destinations;
 mod quota;
 pub use additional_destinations::AdditionalDestinations;
-pub use connection::{ConnectionError, ConnectionFactory, ConnectionOwner, LocalConnections};
+pub use connection::{ConnectionFactory, ConnectionOwner, LocalConnections};
+mod error;
 pub use dns::{DnsError, Resolver, SystemResolver};
+pub use error::NetworkError;
 pub use public_destinations::PublicDestinations;
 pub use quota::{
     ConnectionCeilings, ConnectionLimit, ConnectionLimitProblem, ConnectionLimits,
@@ -34,7 +36,7 @@ impl PinnedConnection {
 
     pub async fn open(
         self,
-    ) -> Result<(tokio::net::TcpStream, impl FnOnce() -> ConnectionPermit), ConnectionError> {
+    ) -> Result<(tokio::net::TcpStream, impl FnOnce() -> ConnectionPermit), NetworkError> {
         let stream = self.attempt.connect(self.peer).await?;
         Ok((stream, move || self.attempt.established()))
     }
@@ -72,17 +74,6 @@ impl DestinationPolicy for LocalDevelopmentDestinations {
     fn authorize_resolution(&self, _address: IpAddr) -> Result<(), DenyReason> {
         Ok(())
     }
-}
-
-/// A destination refusal or a resolver failure before a connection is acquired.
-#[derive(Debug, thiserror::Error)]
-pub enum EgressError {
-    /// The requested destination violates policy or quota.
-    #[error("{0}")]
-    Denied(#[from] DenyReason),
-    /// The DNS service failed independently of destination policy.
-    #[error("{0}")]
-    Dns(#[from] DnsError),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -181,7 +172,7 @@ impl ConnectAttempt {
     pub async fn connect(
         &self,
         destination: SocketAddr,
-    ) -> Result<tokio::net::TcpStream, ConnectionError> {
+    ) -> Result<tokio::net::TcpStream, NetworkError> {
         self.policy.connect(&self.owner, destination).await
     }
 
@@ -197,7 +188,7 @@ impl OutboundConnections {
         &self,
         name: &str,
         reach: Reach<'_>,
-    ) -> Result<Vec<IpAddr>, EgressError> {
+    ) -> Result<Vec<IpAddr>, NetworkError> {
         let answer = self.resolve(name, None, reach).await?;
         Ok(answer.into_iter().map(|address| address.ip()).collect())
     }
@@ -210,7 +201,7 @@ impl OutboundConnections {
         name: &str,
         port: Option<u16>,
         reach: Reach<'_>,
-    ) -> Result<Vec<SocketAddr>, EgressError> {
+    ) -> Result<Vec<SocketAddr>, NetworkError> {
         let name = name.to_ascii_lowercase();
         if !Self::allowlisted(&name, reach.allowlist) {
             return Err(DenyReason::NotAllowlisted(name).into());
@@ -257,7 +248,7 @@ impl OutboundConnections {
     pub async fn begin_connect(
         self: &Arc<Self>,
         owner: ConnectionOwner,
-    ) -> Result<ConnectAttempt, ConnectionError> {
+    ) -> Result<ConnectAttempt, NetworkError> {
         let slot = self
             .pending
             .begin(owner.instance())
@@ -280,14 +271,14 @@ impl OutboundConnections {
         &self,
         owner: &ConnectionOwner,
         destination: SocketAddr,
-    ) -> Result<tokio::net::TcpStream, ConnectionError> {
+    ) -> Result<tokio::net::TcpStream, NetworkError> {
         self.authorize(destination, owner.exceptions())?;
         let stream = self.connections_factory.connect(owner, destination).await?;
         let peer = stream.peer_addr()?;
         if connection::canonical_destination(peer)?
             != connection::canonical_destination(destination)?
         {
-            return Err(ConnectionError::PeerMismatch {
+            return Err(NetworkError::PeerMismatch {
                 expected: destination,
                 actual: peer,
             });
@@ -375,11 +366,11 @@ mod tests {
         let ip: IpAddr = "8.8.8.8".parse().expect("address");
         assert!(matches!(
             service.resolve_name("8.8.8.8", allowed).await,
-            Err(EgressError::Denied(DenyReason::NotAllowlisted(_)))
+            Err(NetworkError::Denied(DenyReason::NotAllowlisted(_)))
         ));
         assert!(matches!(
             service.resolve_name("127.0.0.1", Reach::default()).await,
-            Err(EgressError::Denied(DenyReason::AddressDeniedByPolicy(_)))
+            Err(NetworkError::Denied(DenyReason::AddressDeniedByPolicy(_)))
         ));
         assert_eq!(
             service
@@ -411,7 +402,7 @@ mod tests {
         }
         assert!(matches!(
             service.resolve_name("otherEXAMPLE.com", only(&list)).await,
-            Err(EgressError::Denied(DenyReason::NotAllowlisted(_)))
+            Err(NetworkError::Denied(DenyReason::NotAllowlisted(_)))
         ));
     }
 
@@ -423,7 +414,7 @@ mod tests {
             .resolve_name("forbidden.test", only(&["allowed.test".into()]))
             .await;
         assert!(
-            matches!(result, Err(EgressError::Denied(DenyReason::NotAllowlisted(ref host))) if host == "forbidden.test"),
+            matches!(result, Err(NetworkError::Denied(DenyReason::NotAllowlisted(ref host))) if host == "forbidden.test"),
             "a forbidden hostname must be denied before a resolver failure could be exposed"
         );
         assert_eq!(
@@ -441,7 +432,7 @@ mod tests {
             .resolve_name("allowed.test", only(&["allowed.test".into()]))
             .await;
         assert!(
-            matches!(result, Err(EgressError::Dns(error)) if error.kind() == isoplane_contracts::guest::native_io::DnsFailure::Temporary),
+            matches!(result, Err(NetworkError::Dns(error)) if error.kind() == isoplane_contracts::guest::native_io::DnsFailure::Temporary),
             "SERVFAIL for an allowed name must remain a retryable resolver failure"
         );
         assert_eq!(
@@ -482,12 +473,12 @@ mod tests {
             let policy = policy(Fixed(vec![peer])).with_connections(Arc::new(UnexpectedDial));
             assert!(
                 matches!(policy.resolve_name("service.example", Reach::default()).await,
-                Err(EgressError::Denied(DenyReason::AddressDeniedByPolicy(address))) if address == ip),
+                Err(NetworkError::Denied(DenyReason::AddressDeniedByPolicy(address))) if address == ip),
                 "{peer}"
             );
             assert!(
                 matches!(policy.connect(&owner, peer).await,
-                Err(ConnectionError::Denied(DenyReason::AddressDeniedByPolicy(address))) if address == ip),
+                Err(NetworkError::Denied(DenyReason::AddressDeniedByPolicy(address))) if address == ip),
                 "{peer}"
             );
         }
@@ -556,10 +547,10 @@ mod tests {
         }
     }
 
-    fn denial<T>(result: Result<T, ConnectionError>) -> Option<DenyReason> {
+    fn denial<T>(result: Result<T, NetworkError>) -> Option<DenyReason> {
         match result {
-            Err(ConnectionError::Denied(reason)) => Some(reason),
-            Ok(_) | Err(ConnectionError::Io(_) | ConnectionError::PeerMismatch { .. }) => None,
+            Err(NetworkError::Denied(reason) | NetworkError::Quota(reason)) => Some(reason),
+            _ => None,
         }
     }
 
@@ -587,7 +578,7 @@ mod tests {
         );
         let mut again = std::pin::pin!(policy.begin_connect(owner("a", 1)));
         assert!(
-            matches!(poll_once(again.as_mut()), std::task::Poll::Ready(Err(ConnectionError::Denied(_)))),
+            matches!(poll_once(again.as_mut()), std::task::Poll::Ready(Err(NetworkError::Quota(_)))),
             "a refused attempt returns its place in the queue, so the next is refused at once instead of waiting"
         );
         let sibling = policy
@@ -742,7 +733,7 @@ mod tests {
         policy: Arc<OutboundConnections>,
         owner: ConnectionOwner,
         destination: SocketAddr,
-    ) -> Result<(tokio::net::TcpStream, ConnectionPermit), ConnectionError> {
+    ) -> Result<(tokio::net::TcpStream, ConnectionPermit), NetworkError> {
         let attempt = policy.begin_connect(owner).await?;
         let stream = attempt.connect(destination).await?;
         Ok((stream, attempt.established()))
@@ -834,3 +825,6 @@ pub(super) use operations::SocketOperation;
 
 #[cfg(feature = "test-util")]
 pub mod fixture;
+
+mod lifetime;
+pub use lifetime::NetworkLifetime;

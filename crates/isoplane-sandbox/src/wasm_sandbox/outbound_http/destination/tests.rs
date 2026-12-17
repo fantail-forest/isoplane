@@ -11,7 +11,7 @@ async fn check_url(
     service: &OutboundConnections,
     url: &str,
     reach: Reach<'_>,
-) -> Result<SocketAddr, EgressError> {
+) -> Result<SocketAddr, NetworkError> {
     pin(service, &parse_url(url)?, reach).await
 }
 
@@ -59,7 +59,7 @@ async fn private_and_link_local_are_denied() {
         assert!(
             matches!(
                 err,
-                EgressError::Denied(DenyReason::AddressDeniedByPolicy(_))
+                NetworkError::Denied(DenyReason::AddressDeniedByPolicy(_))
             ),
             "{ip:?} was not denied: {err}"
         );
@@ -84,7 +84,7 @@ async fn ipv6_loopback_ula_and_v4_mapped_are_denied() {
         assert!(
             matches!(
                 err,
-                EgressError::Denied(DenyReason::AddressDeniedByPolicy(_))
+                NetworkError::Denied(DenyReason::AddressDeniedByPolicy(_))
             ),
             "{lit} allowed: {err}"
         );
@@ -129,7 +129,7 @@ async fn a_mixed_answer_is_denied_entirely() {
         .await
         .expect_err("an answer with a private address must be refused");
     assert!(
-        matches!(err, EgressError::Denied(DenyReason::AddressDeniedByPolicy(ip)) if ip == IpAddr::V4(Ipv4Addr::new(192, 168, 0, 5))),
+        matches!(err, NetworkError::Denied(DenyReason::AddressDeniedByPolicy(ip)) if ip == IpAddr::V4(Ipv4Addr::new(192, 168, 0, 5))),
         "the answer is refused outright, not narrowed to the public address"
     );
 }
@@ -141,7 +141,7 @@ async fn only_http_and_https_egress_exists() {
         assert!(
             matches!(
                 check_url(&p, url, Reach::default()).await,
-                Err(EgressError::Denied(DenyReason::Scheme(_)))
+                Err(NetworkError::Denied(DenyReason::Scheme(_)))
             ),
             "{url} is not dialable"
         );
@@ -149,7 +149,7 @@ async fn only_http_and_https_egress_exists() {
     assert!(
         matches!(
             check_url(&p, "http://user:pw@example.com/", Reach::default()).await,
-            Err(EgressError::Denied(DenyReason::Malformed(_)))
+            Err(NetworkError::Denied(DenyReason::Malformed(_)))
         ),
         "userinfo in the authority is refused"
     );
@@ -172,7 +172,7 @@ async fn malformed_authorities_and_credentials_are_refused_before_dns() {
     ] {
         let result = check_url(&policy, url, Reach::default()).await;
         assert!(
-            matches!(result, Err(EgressError::Denied(DenyReason::Malformed(_)))),
+            matches!(result, Err(NetworkError::Denied(DenyReason::Malformed(_)))),
             "{url} must be refused as malformed before DNS: {result:?}"
         );
     }
@@ -258,7 +258,7 @@ async fn allowlist_supports_exact_and_wildcard_hosts() {
         .await
         .expect_err("a host off the list is refused");
     assert!(
-        matches!(err, EgressError::Denied(DenyReason::NotAllowlisted(ref host)) if host == "evil.example"),
+        matches!(err, NetworkError::Denied(DenyReason::NotAllowlisted(ref host)) if host == "evil.example"),
         "the refusal names the host"
     );
     assert!(

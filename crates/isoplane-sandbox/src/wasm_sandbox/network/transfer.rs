@@ -35,12 +35,17 @@ impl Direction {
             .runtime()
             .ok_or(Error::Unsupported("stream operation without reactor"))?;
         let span = tracing::info_span!("native_readiness", tenant=%owner.tenant(), instance=%owner.instance());
+        let lifetime = runtime.lifetime.clone();
         self.wake = ReactorWork::launch(
             &runtime,
             OperationKind::RearmablePoll,
             isoplane_contracts::guest::native_io::canonical::SOCKET_IMPORT,
             async move {
-                if let Err(error) = stream.ready(interest).await {
+                if let Err(error) = lifetime
+                    .guard(stream.ready(interest))
+                    .await
+                    .and_then(|result| result.map_err(super::NetworkError::from))
+                {
                     tracing::warn!(%error, "native readiness failed");
                 }
                 true

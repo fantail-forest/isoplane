@@ -126,10 +126,16 @@ impl TemplatePreparation {
         check(&cancelled)?;
         let limits = plan.bundle.limits;
         remaining_budget(&limits, 0, Duration::ZERO)?;
+        let deadline =
+            tokio::time::Instant::now() + Duration::from_millis(u64::from(limits.wall_ms));
+        let lifetime = isoplane_sandbox::wasm_sandbox::network::NetworkLifetime::initialization(
+            cancelled.clone(),
+            deadline,
+        );
         let (owner, mut waiter) = Arc::new(PendingOperations::new(
             plan.bundle.network.as_ref().map_or(0, |n| n.buffered_bytes),
         ))
-        .open_preparation(plan.bundle.network.as_ref())?;
+        .open_preparation(plan.bundle.network.as_ref(), lifetime)?;
         let mut attempt = Attempt {
             sandbox: plan.base.sandbox().clone(),
             capacity,
@@ -138,8 +144,7 @@ impl TemplatePreparation {
             cancelled,
             owner,
             start: Instant::now(),
-            deadline: tokio::time::Instant::now()
-                + Duration::from_millis(u64::from(limits.wall_ms)),
+            deadline,
             guest_ns: 0,
             worker_ns: admission_ns,
             reactor_ns: 0,

@@ -11,9 +11,18 @@ pub(crate) struct Cancellation {
     observed: AtomicBool,
     /// Whether the dispatch's cancellation future has been completed.
     delivered: AtomicBool,
+    /// Only the host can signal this token. It is never reused by a
+    /// following invocation, including a repeated numeric dispatch ID.
+    network: tokio_util::sync::CancellationToken,
 }
 
 impl Cancellation {
+    pub(super) fn network_lifetime(
+        &self,
+    ) -> isoplane_sandbox::wasm_sandbox::network::NetworkLifetime {
+        isoplane_sandbox::wasm_sandbox::network::NetworkLifetime::dispatch(self.network.clone())
+    }
+
     /// Returns false if cancellation was already requested.
     pub(crate) fn request(&self) -> bool {
         !self.requested.swap(true, Ordering::AcqRel)
@@ -43,7 +52,12 @@ impl Cancellation {
     /// Called once a slice has ended: true exactly once per requested
     /// cancellation, when its future should be completed.
     pub(crate) fn take_undelivered(&self) -> bool {
-        self.requested.load(Ordering::Acquire) && !self.delivered.swap(true, Ordering::AcqRel)
+        if self.requested.load(Ordering::Acquire) && !self.delivered.swap(true, Ordering::AcqRel) {
+            self.network.cancel();
+            true
+        } else {
+            false
+        }
     }
 }
 

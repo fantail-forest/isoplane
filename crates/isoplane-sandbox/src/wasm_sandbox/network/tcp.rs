@@ -268,6 +268,7 @@ impl Readiness for TcpSocket {
             .runtime()
             .ok_or(Error::Unsupported("outbound connect without reactor"))?;
         let policy = runtime.egress.clone();
+        let lifetime = runtime.lifetime.clone();
         let endpoint = self.endpoint.clone();
         #[cfg(any(test, feature = "test-util"))]
         let counts = runtime.clone();
@@ -276,7 +277,7 @@ impl Readiness for TcpSocket {
             OperationKind::Task,
             isoplane_contracts::guest::native_io::canonical::SOCKET_IMPORT,
             async move {
-                let opened = policy.open_tcp(owner, destination).await;
+                let opened = policy.open_tcp(&lifetime, owner, destination).await;
                 if let Err(error) = &opened {
                     #[cfg(any(test, feature = "test-util"))]
                     if matches!(error, Error::Denied(_)) {

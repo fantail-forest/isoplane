@@ -1,12 +1,13 @@
 //! The scope supplied to native guest services for the active dispatch.
 use super::{task::OperationScope, OperationCompletion};
-use crate::wasm_sandbox::network::{ConnectionOwner, OutboundConnections, Reach};
+use crate::wasm_sandbox::network::{ConnectionOwner, NetworkLifetime, OutboundConnections, Reach};
 use isoplane_contracts::identity::InstanceId;
 use std::sync::Arc;
 
 /// Nonblocking host work stays on the reactor, with execution's attribution.
 #[derive(Clone)]
 pub struct OperationContext {
+    pub(in crate::wasm_sandbox) lifetime: NetworkLifetime,
     pub(in crate::wasm_sandbox) egress: Arc<OutboundConnections>,
     pub(in crate::wasm_sandbox) operations: Arc<dyn OperationCompletion>,
     pub(in crate::wasm_sandbox) reactor: tokio::runtime::Handle,
@@ -25,6 +26,7 @@ impl OperationContext {
         usage: Arc<dyn OperationScope>,
     ) -> Self {
         Self {
+            lifetime: NetworkLifetime::default(),
             egress,
             operations,
             reactor,
@@ -34,6 +36,11 @@ impl OperationContext {
             #[cfg(any(test, feature = "test-util", feature = "rust-guests"))]
             on_denial: None,
         }
+    }
+
+    pub fn with_network_lifetime(mut self, lifetime: NetworkLifetime) -> Self {
+        self.lifetime = lifetime;
+        self
     }
 
     /// Serving contexts alone receive the Rust guest HTTP transport.

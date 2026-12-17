@@ -26,7 +26,7 @@ impl ReactorWork {
         };
         let completion = runtime.operations.clone();
         let task = runtime.spawn(async move {
-            if work.await {
+            if completion.pending(ticket) && work.await {
                 completion.ready(
                     ticket,
                     Ok(super::OperationValue {
@@ -39,7 +39,7 @@ impl ReactorWork {
         Ok(Some(Self::attach(runtime, ticket, task)))
     }
 
-    pub(in crate::wasm_sandbox) fn attach(
+    fn attach(
         runtime: &OperationContext,
         ticket: OperationTicket,
         task: tokio::task::JoinHandle<()>,

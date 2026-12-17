@@ -4,7 +4,7 @@ use crate::wasm_sandbox::{
         Operation, OperationError, OperationResult, OperationValue, ReadReservation, ResourceOwner,
         ResponseBody, ResultDelivery,
     },
-    network::{ConnectionError, ConnectionOwner, DenyReason, EgressError, Reach},
+    network::{ConnectionOwner, DenyReason, NetworkError, Reach},
     resources::{BodyClaim, BodyHandle, GuestResourceTable, ResourceError},
     streams::handles::PendingFetch,
 };
@@ -56,22 +56,14 @@ impl From<FutureError> for FetchError {
     }
 }
 
-impl From<EgressError> for FetchError {
-    fn from(error: EgressError) -> Self {
+impl From<NetworkError> for FetchError {
+    fn from(error: NetworkError) -> Self {
         match error {
-            EgressError::Denied(reason @ (DenyReason::Malformed(_) | DenyReason::Scheme(_))) => {
+            NetworkError::Denied(reason @ (DenyReason::Malformed(_) | DenyReason::Scheme(_))) => {
                 Self::InvalidRequest(reason.to_string())
             }
-            EgressError::Denied(reason) => Self::Denied(reason),
-            EgressError::Dns(error) => Self::Network(error.to_string()),
-        }
-    }
-}
-
-impl From<ConnectionError> for FetchError {
-    fn from(error: ConnectionError) -> Self {
-        match error {
-            ConnectionError::Denied(reason) => Self::Denied(reason),
+            NetworkError::Denied(reason) | NetworkError::Quota(reason) => Self::Denied(reason),
+            NetworkError::Cancelled => Self::Cancelled,
             failure => Self::Network(failure.to_string()),
         }
     }
@@ -165,13 +157,22 @@ impl<'a> OutboundHttp<'a> {
             allowlist,
             exceptions: owner.exceptions(),
         };
-        let target = super::destination::pin(&context.egress, &parsed, reach).await?;
-        let attempt = context.egress.begin_connect(owner).await?;
+        let target = context
+            .lifetime
+            .guard(super::destination::pin(&context.egress, &parsed, reach))
+            .await??;
+        let attempt = context
+            .lifetime
+            .guard(context.egress.begin_connect(owner))
+            .await??;
         let OutboundResponse {
             status,
             headers,
             body,
-        } = transport.send(attempt.pin(target), request).await?;
+        } = context
+            .lifetime
+            .guard(transport.send(attempt.pin(target), request))
+            .await??;
         drop(metadata);
         let (body_handle, body_inline, claim) = match body {
             OutboundBody::Inline(bytes) => (0, Some(bytes), None),
@@ -220,15 +221,18 @@ impl<'a> OutboundHttp<'a> {
         max: usize,
     ) -> Result<(Box<dyn ReadReservation>, Delivery<BodyChunk>), FetchError> {
         // A quiet peer must not monopolize the instance's result budget.
-        let available = body.available().await?;
+        let lifetime = &operation.context.lifetime;
+        let available = lifetime.guard(body.available()).await??;
         let wanted = if max == 0 {
             available
         } else {
             available.min(max)
         };
-        let space = operation.reserve_read(encoded_len(wanted.max(1))).await?;
+        let space = lifetime
+            .guard(operation.reserve_read(encoded_len(wanted.max(1))))
+            .await??;
         let bound = data_bound(space.bytes()).ok_or(FetchError::BufferLimit)?;
-        let value = body.read(bound).await?;
+        let value = lifetime.guard(body.read(bound)).await??;
         if value.data.len() > bound {
             return Err(FetchError::BufferLimit);
         }

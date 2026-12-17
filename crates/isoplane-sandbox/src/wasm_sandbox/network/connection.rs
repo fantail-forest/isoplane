@@ -58,38 +58,6 @@ impl ConnectionOwner {
     }
 }
 
-/// A policy refusal, transport failure, or incorrectly bound connection.
-#[derive(Debug, thiserror::Error)]
-pub enum ConnectionError {
-    /// Destination policy refused the operation.
-    #[error("{0}")]
-    Denied(#[from] super::DenyReason),
-    /// The connection provider or operating system failed.
-    #[error("{0}")]
-    Io(#[from] std::io::Error),
-    /// The provider returned a connection to an unchecked peer.
-    #[error("connection factory opened {actual} instead of checked destination {expected}")]
-    PeerMismatch {
-        /// Endpoint admitted by policy.
-        expected: SocketAddr,
-        /// Endpoint actually connected by the provider.
-        actual: SocketAddr,
-    },
-}
-
-impl From<ConnectionError> for isoplane_contracts::guest::native_io::Error {
-    fn from(error: ConnectionError) -> Self {
-        match error {
-            ConnectionError::Denied(reason) => Self::Denied(reason.to_string()),
-            ConnectionError::Io(error) => Self::from(error),
-            mismatch @ ConnectionError::PeerMismatch { .. } => Self::Connection {
-                kind: std::io::ErrorKind::PermissionDenied,
-                message: mismatch.to_string(),
-            },
-        }
-    }
-}
-
 /// Opens a checked destination within the deployment's networking environment.
 #[async_trait::async_trait]
 pub trait ConnectionFactory: Send + Sync + 'static {
@@ -134,6 +102,7 @@ pub(super) fn canonical_destination(address: SocketAddr) -> std::io::Result<Sock
 
 #[cfg(test)]
 mod tests {
+    use super::super::NetworkError;
     use super::*;
 
     struct OwnedPeer(SocketAddr);
@@ -240,7 +209,7 @@ mod tests {
         assert!(
             matches!(
                 policy.connect(&stranger, peer).await,
-                Err(ConnectionError::Denied(_))
+                Err(NetworkError::Denied(_))
             ),
             "the public policy must refuse a loopback peer to an owner without an exception"
         );
@@ -258,7 +227,7 @@ mod tests {
         assert!(
             matches!(
                 policy.connect(&excepted, neighbour).await,
-                Err(ConnectionError::Denied(_))
+                Err(NetworkError::Denied(_))
             ),
             "an exception must not admit another port on the same address"
         );

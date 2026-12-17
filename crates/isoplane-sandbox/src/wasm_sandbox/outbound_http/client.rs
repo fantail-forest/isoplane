@@ -29,13 +29,10 @@ impl PlainHttp {
     ) -> Result<(Response<Incoming>, ConnectionTask), FutureError> {
         let addr = connection.address();
         let (stream, established) = connection.open().await.map_err(|error| match error {
-            crate::wasm_sandbox::network::ConnectionError::Denied(reason) => {
+            crate::wasm_sandbox::network::NetworkError::Denied(reason) => {
                 FutureError::Denied(reason.to_string())
             }
-            failure @ (crate::wasm_sandbox::network::ConnectionError::Io(_)
-            | crate::wasm_sandbox::network::ConnectionError::PeerMismatch { .. }) => {
-                FutureError::Io(format!("connect {addr}: {failure}"))
-            }
+            failure => FutureError::Io(format!("connect {addr}: {failure}")),
         })?;
         let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
             .await

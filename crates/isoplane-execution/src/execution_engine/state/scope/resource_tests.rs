@@ -1909,3 +1909,75 @@ async fn next_address_preserves_an_answer_when_its_provenance_charge_is_refused(
         "a yielded address consumes the released slot exactly once"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_cancelled_dispatch_stops_its_own_lookup_before_instance_teardown() {
+    use isoplane_sandbox::wasm_sandbox::network::{
+        ConnectionLimits, DnsError, OutboundConnections, Resolver,
+    };
+    use std::net::SocketAddr;
+    use tokio::sync::Notify;
+
+    struct Waiting(Arc<Notify>, Arc<Notify>);
+    struct End(Arc<Notify>);
+    impl Drop for End {
+        fn drop(&mut self) {
+            self.0.notify_one();
+        }
+    }
+    #[async_trait::async_trait]
+    impl Resolver for Waiting {
+        async fn resolve(&self, _: &str, _: u16) -> Result<Vec<SocketAddr>, DnsError> {
+            let _end = End(self.1.clone());
+            self.0.notify_one();
+            std::future::pending().await
+        }
+    }
+    let started = Arc::new(Notify::new());
+    let stopped = Arc::new(Notify::new());
+    let service = Arc::new(OutboundConnections::new(
+        Box::new(Waiting(started.clone(), stopped.clone())),
+        ConnectionLimits::uniform(1).unwrap(),
+    ));
+    let (context, _) = super::tests::reactor_bindings_with(service, Default::default());
+    let bindings = LivePlatform::new(context.clone());
+    let resources = context.platform.native_resources();
+    let Ok(Response::Handle(network)) = resources.apply(Request::Network, &bindings) else {
+        panic!("network capability")
+    };
+    let Ok(Response::Handle(lookup)) = resources.apply(
+        Request::Resolve {
+            network,
+            name: "held.test".into(),
+        },
+        &bindings,
+    ) else {
+        panic!("start lookup")
+    };
+    let limit = std::time::Duration::from_secs(5);
+    tokio::time::timeout(limit, started.notified())
+        .await
+        .expect("resolver must start");
+    let current = context.current();
+    assert!(current.request_cancellation());
+    current.deliver_cancellation();
+    tokio::time::timeout(limit, stopped.notified())
+        .await
+        .expect("cancellation must stop the active lookup");
+    assert!(matches!(
+        resources.apply(Request::NextAddress(lookup), &bindings),
+        Err(Error::Connection {
+            kind: std::io::ErrorKind::ConnectionAborted,
+            ..
+        })
+    ));
+    assert_eq!(
+        context
+            .test_runtime()
+            .futures()
+            .pending_total(context.platform.instance),
+        0
+    );
+    let next = context.start_dispatch(1, 2);
+    assert!(!next.cancellation_requested());
+}

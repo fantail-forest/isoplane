@@ -1,4 +1,6 @@
-use super::{EgressError, Reach};
+#[cfg(any(test, feature = "test-util"))]
+use super::NetworkError;
+use super::Reach;
 use crate::wasm_sandbox::{
     api::{OperationKind, ReactorWork, ResourceOwner},
     resources::{Readiness, ResourceCount},
@@ -82,25 +84,22 @@ impl Readiness for Lookup {
             isoplane_contracts::guest::native_io::canonical::SOCKET_IMPORT,
             async move {
                 let result = context
-                    .egress
-                    .resolve_name(
+                    .lifetime
+                    .guard(context.egress.resolve_name(
                         &name,
                         Reach {
                             allowlist: allowlist.as_deref(),
                             exceptions: &exceptions,
                         },
-                    )
+                    ))
                     .await
-                    .map_err(|error| match error {
-                        EgressError::Denied(reason) => {
-                            #[cfg(any(test, feature = "test-util"))]
+                    .and_then(std::convert::identity)
+                    .map_err(|error| {
+                        #[cfg(any(test, feature = "test-util"))]
+                        if matches!(error, NetworkError::Denied(_)) {
                             context.record_denial();
-                            Error::Denied(reason.to_string())
                         }
-                        EgressError::Dns(error) => Error::Dns {
-                            kind: error.kind(),
-                            message: error.to_string(),
-                        },
+                        Error::from(error)
                     })
                     .and_then(|addresses| bounded_answer(addresses, maximum));
                 if let Err(error) = &result {

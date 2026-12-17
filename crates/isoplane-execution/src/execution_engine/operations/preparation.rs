@@ -23,6 +23,7 @@ use isoplane_sandbox::wasm_sandbox::{
 
 /// Caller-established authority and budgets for one initialization run.
 struct PreparationIoConfig {
+    lifetime: isoplane_sandbox::wasm_sandbox::network::NetworkLifetime,
     /// Tenant and instance attributed to all outbound connections.
     owner: ConnectionOwner,
     /// Host policy shared with normal application execution.
@@ -171,18 +172,21 @@ impl isoplane_sandbox::wasm_sandbox::api::PreparationOperations for PreparationI
 
 impl ResourceOwner for PreparationIo {
     fn runtime(&self) -> Option<OperationContext> {
-        Some(OperationContext::new(
-            self.config.egress.clone(),
-            crate::execution_engine::callbacks::CompletionPort::new(
-                &self.operations,
-                OperationOwner::Initialization(self.instance()),
-                self.config.pending_futures,
-                self.wake.clone(),
-                None,
-            )?,
-            self.reactor.clone(),
-            Arc::new(self.usage.clone()),
-        ))
+        Some(
+            OperationContext::new(
+                self.config.egress.clone(),
+                crate::execution_engine::callbacks::CompletionPort::new(
+                    &self.operations,
+                    OperationOwner::Initialization(self.instance()),
+                    self.config.pending_futures,
+                    self.wake.clone(),
+                    None,
+                )?,
+                self.reactor.clone(),
+                Arc::new(self.usage.clone()),
+            )
+            .with_network_lifetime(self.config.lifetime.clone()),
+        )
     }
     fn tenant(&self) -> &str {
         self.config.owner.tenant()
@@ -332,6 +336,7 @@ impl PendingOperations {
     pub(in crate::execution_engine) fn open_preparation(
         self: &Arc<Self>,
         network: Option<&PreparationNetwork>,
+        lifetime: isoplane_sandbox::wasm_sandbox::network::NetworkLifetime,
     ) -> Result<(PreparationId, PreparationWaiter), CaptureError> {
         let attempt = PreparationId::issue()?;
         let io = network
@@ -353,6 +358,7 @@ impl PendingOperations {
                     .map_err(|error| CaptureError::State(error.into()))?
                     .with_destinations(policy.destinations.policy());
                 let config = PreparationIoConfig {
+                    lifetime,
                     owner,
                     egress: Arc::new(egress),
                     allowlist: policy.allowlist.clone(),
@@ -444,6 +450,7 @@ mod tests {
     fn preparation(policy: OutboundConnections) -> PreparationIo {
         PreparationIo::attach(
             PreparationIoConfig {
+                lifetime: Default::default(),
                 owner: ConnectionOwner::new("preparation-test".into(), InstanceId(1)).unwrap(),
                 egress: Arc::new(policy),
                 allowlist: None,
@@ -470,8 +477,12 @@ mod tests {
             buffered_bytes: 1024,
         };
         let table = Arc::new(PendingOperations::new(1024));
-        let (a, mut first) = table.open_preparation(Some(&network)).unwrap();
-        let (b, mut other) = table.open_preparation(Some(&network)).unwrap();
+        let (a, mut first) = table
+            .open_preparation(Some(&network), Default::default())
+            .unwrap();
+        let (b, mut other) = table
+            .open_preparation(Some(&network), Default::default())
+            .unwrap();
         assert_ne!(a, b);
         let ops = first.io.clone().unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);

@@ -1,6 +1,8 @@
 //! URL syntax belongs to the fetch capability. Socket policy always
 //! evaluates the whole DNS answer, including mixed public and private IPs.
-use crate::wasm_sandbox::network::{DenyReason, DnsError, EgressError, OutboundConnections, Reach};
+use crate::wasm_sandbox::network::{
+    DenyReason, DnsError, NetworkError, OutboundConnections, Reach,
+};
 use std::net::SocketAddr;
 
 /// Parses an HTTP(S) fetch URL, refusing credentials in its authority.
@@ -31,7 +33,7 @@ pub(super) async fn pin(
     connections: &OutboundConnections,
     parsed: &url::Url,
     reach: Reach<'_>,
-) -> Result<SocketAddr, EgressError> {
+) -> Result<SocketAddr, NetworkError> {
     let host = match parsed.host() {
         Some(url::Host::Domain(domain)) => domain.to_owned(),
         Some(url::Host::Ipv4(address)) => address.to_string(),
