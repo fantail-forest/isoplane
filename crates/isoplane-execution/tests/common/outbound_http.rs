@@ -140,10 +140,19 @@ pub struct Rig {
 }
 impl Rig {
     pub fn new(services: Arc<ExecutionServices>, tenant: &str, instance: InstanceId) -> Self {
+        Self::with_budget(services, tenant, instance, 256 * 1024)
+    }
+
+    pub fn with_budget(
+        services: Arc<ExecutionServices>,
+        tenant: &str,
+        instance: InstanceId,
+        result_bytes: usize,
+    ) -> Self {
         let wake = Arc::new(Wake::default());
         let runtime = OperationRuntime::for_test(
             services,
-            Arc::new(PendingOperations::new(256 * 1024)),
+            Arc::new(PendingOperations::new(result_bytes)),
             wake.clone(),
         );
         let ctx = Arc::new(InstanceExecution::new(
@@ -187,6 +196,12 @@ impl Rig {
             payload: &[],
             scalars: [u64::from(handle), max_len as u64, 0],
         })
+    }
+
+    pub async fn wait_ready(&self) {
+        while !self.runtime.futures().has_ready(self.ctx.platform.instance) {
+            self.wake.0.notified().await;
+        }
     }
 
     pub async fn result<T: serde::de::DeserializeOwned>(&self, id: u64) -> Result<T, FutureError> {

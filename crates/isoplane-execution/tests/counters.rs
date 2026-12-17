@@ -44,7 +44,7 @@ fn rig(cfg: ExecutionConfig) -> Rig {
             Box::new(Fixed(vec!["93.184.216.34:80".parse().unwrap()])),
             isoplane_harness::uniform_connection_limits(1024),
         )),
-        fetcher: fetcher.clone(),
+        http: fetcher.clone(),
     });
     Rig {
         cell: ExecutionEngine::new(cfg, svc).expect("a cell starts"),

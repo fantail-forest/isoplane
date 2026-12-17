@@ -947,7 +947,7 @@ fn serving_cell(
     background_idle_limit_ms: u64,
 ) -> Arc<isoplane_execution::execution_engine::ExecutionEngine> {
     let services = Arc::new(isoplane_execution::execution_engine::ExecutionServices {
-        fetcher: Arc::new(isoplane_harness::fakes::FakeFetcher::default()),
+        http: Arc::new(isoplane_harness::fakes::FakeFetcher::default()),
         egress: Arc::new(
             isoplane_sandbox::wasm_sandbox::network::OutboundConnections::new(
                 Box::new(fixed_dns::FixedDns(vec![])),

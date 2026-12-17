@@ -395,3 +395,105 @@ async fn a_pending_fetch_survives_handover_and_request_state_cleanup() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn discarding_undelivered_headers_disposes_the_unreachable_response() {
+    deadline(async {
+        let mut server = Server::start().await;
+        let svc = services(server.address);
+        let instance = InstanceId(1);
+        let mut rig = Rig::new(svc.clone(), "tenant", instance);
+        let fetch = rig.fetch();
+        let exchange = server
+            .requests
+            .recv()
+            .await
+            .expect("fetch reached the server");
+        exchange.headers.send(()).expect("send headers");
+        rig.wait_ready().await;
+        assert_eq!(svc.egress.instance_connections(instance), 1);
+        assert!(rig.runtime.futures().cancel_owned(instance, fetch.into()));
+        assert_eq!(
+            svc.egress.instance_connections(instance),
+            0,
+            "a discarded header result conveyed no right to the response"
+        );
+        assert!(!rig.ctx.platform.has_outbound_http());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn oversized_undelivered_headers_do_not_leave_a_body_or_permit() {
+    deadline(async {
+        let mut server = Server::start().await;
+        let svc = services(server.address);
+        let instance = InstanceId(1);
+        let mut rig = Rig::with_budget(svc.clone(), "tenant", instance, 1);
+        let fetch = rig.fetch();
+        let exchange = server
+            .requests
+            .recv()
+            .await
+            .expect("fetch reached the server");
+        exchange.headers.send(()).expect("send headers");
+        assert!(matches!(
+            rig.result::<isoplane_contracts::guest::result::FetchResponse>(fetch)
+                .await,
+            Err(FutureError::BufferLimit)
+        ));
+        assert_eq!(
+            svc.egress.instance_connections(instance),
+            0,
+            "the guest never received a usable handle"
+        );
+        assert!(!rig.ctx.platform.has_outbound_http());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_body_accepts_only_one_read_until_delivery() {
+    deadline(async {
+        let mut server = Server::start().await;
+        let mut rig = Rig::new(services(server.address), "tenant", InstanceId(1));
+        let fetch = rig.fetch();
+        let exchange = server
+            .requests
+            .recv()
+            .await
+            .expect("fetch reached the server");
+        exchange.headers.send(()).expect("send headers");
+        let handle = rig.response(fetch).await.body_handle;
+        exchange
+            .frames
+            .send(Ok(Frame::data(Bytes::from_static(b"ab"))))
+            .expect("send data");
+        let first = rig.read(handle, 1);
+        rig.wait_ready().await;
+        let concurrent = rig.read(handle, 1);
+        assert_eq!(
+            rig.result::<BodyChunk>(first)
+                .await
+                .expect("first read")
+                .data,
+            b"a"
+        );
+        assert!(
+            matches!(
+                rig.result::<BodyChunk>(concurrent).await,
+                Err(FutureError::NotFound)
+            ),
+            "a ready result still owns the pending read until taken"
+        );
+        let after_delivery = rig.read(handle, 1);
+        assert_eq!(
+            rig.result::<BodyChunk>(after_delivery)
+                .await
+                .expect("next read")
+                .data,
+            b"b"
+        );
+    })
+    .await;
+}

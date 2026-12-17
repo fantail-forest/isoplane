@@ -39,7 +39,7 @@ pub fn services_resolving(addr: &str) -> (Arc<ExecutionServices>, Arc<FakeFetche
     ));
     let svc = Arc::new(ExecutionServices {
         egress,
-        fetcher: fetcher.clone(),
+        http: fetcher.clone(),
     });
     (svc, fetcher)
 }

@@ -11,6 +11,8 @@ pub struct OperationContext {
     pub(in crate::wasm_sandbox) operations: Arc<dyn OperationCompletion>,
     pub(in crate::wasm_sandbox) reactor: tokio::runtime::Handle,
     usage: Arc<dyn OperationScope>,
+    #[cfg(feature = "rust-guests")]
+    pub(in crate::wasm_sandbox) http: Option<Arc<dyn super::HttpTransport>>,
     #[cfg(any(test, feature = "test-util", feature = "rust-guests"))]
     on_denial: Option<Arc<dyn Fn() + Send + Sync>>,
 }
@@ -27,9 +29,18 @@ impl OperationContext {
             operations,
             reactor,
             usage,
+            #[cfg(feature = "rust-guests")]
+            http: None,
             #[cfg(any(test, feature = "test-util", feature = "rust-guests"))]
             on_denial: None,
         }
+    }
+
+    /// Serving contexts alone receive the Rust guest HTTP transport.
+    #[cfg(feature = "rust-guests")]
+    pub fn with_http(mut self, transport: Arc<dyn super::HttpTransport>) -> Self {
+        self.http = Some(transport);
+        self
     }
 
     #[cfg(feature = "test-util")]

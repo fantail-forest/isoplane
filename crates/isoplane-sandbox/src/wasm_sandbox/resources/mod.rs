@@ -1,5 +1,18 @@
 //! Per-instance sockets, DNS jobs, readiness subscriptions and guest timers.
 mod addresses;
+#[cfg(feature = "rust-guests")]
+mod bodies;
+#[cfg(feature = "rust-guests")]
+pub(super) use bodies::{BodyClaim, BodyHandle};
+
+/// Table errors are translated by the operation that requested the handle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ResourceError {
+    InvalidHandle,
+    WrongKind,
+    Quota,
+    Closed,
+}
 mod buffer_sizes;
 mod keep_alive;
 mod streams;
@@ -242,6 +255,8 @@ pub struct GuestResourceTable {
     prepared: Option<isoplane_contracts::guest::native_io::PreparedResources>,
     limits: ResourceLimits,
     entries: BTreeMap<ResourceHandle, Resource>,
+    #[cfg(feature = "rust-guests")]
+    bodies: bodies::BodySlots,
     network: Option<ResourceHandle>,
     resolved: BTreeSet<std::net::IpAddr>,
 }
@@ -323,6 +338,8 @@ impl GuestResourceTable {
     /// Revoke authority before dropping any operation registrations or backing.
     pub fn revoke(&mut self) {
         self.revoked = true;
+        #[cfg(feature = "rust-guests")]
+        self.bodies.revoke();
         self.entries.clear();
         self.slice = None;
         self.prepared = None;
@@ -339,6 +356,8 @@ impl GuestResourceTable {
             prepared: None,
             limits,
             entries: BTreeMap::new(),
+            #[cfg(feature = "rust-guests")]
+            bodies: bodies::BodySlots::default(),
             network: None,
             resolved: BTreeSet::new(),
         }
@@ -352,6 +371,12 @@ impl GuestResourceTable {
     ) -> Result<isoplane_contracts::guest::native_io::PreparedResources, Error> {
         if self.revoked {
             return Err(Error::InvalidState("resource owner closed"));
+        }
+        #[cfg(feature = "rust-guests")]
+        if self.has_bodies() {
+            return Err(Error::InvalidState(
+                "a live HTTP response cannot be captured",
+            ));
         }
         let mut retained = BTreeMap::<&'static str, usize>::new();
         let mut ready_pollables = Vec::new();
@@ -429,6 +454,10 @@ impl GuestResourceTable {
                 ))
             };
         }
+        #[cfg(feature = "rust-guests")]
+        if self.bodies.used() {
+            return Err(Error::InvalidState("resources must be restored before use"));
+        }
         if !self.entries.is_empty() || self.next != 1 {
             return Err(Error::InvalidState(
                 "native resources must be restored before use",
@@ -501,20 +530,31 @@ impl GuestResourceTable {
         Ok(())
     }
 
-    fn reserve(&self, count: ResourceCount) -> Result<(), Error> {
-        if self
-            .entries
-            .len()
-            .saturating_add(self.resolved.len())
-            .saturating_add(count.0)
-            > self.limits.handles.0
-            || self
-                .next
-                .checked_add(u32::try_from(count.0).map_err(|_| Error::ResourceLimit)?)
-                .is_none()
-        {
-            return Err(Error::ResourceLimit);
+    fn check_owner(&self, instance: InstanceId) -> Result<(), ResourceError> {
+        if instance != self.instance {
+            Err(ResourceError::InvalidHandle)
+        } else if self.revoked {
+            Err(ResourceError::Closed)
+        } else {
+            Ok(())
         }
+    }
+
+    fn check_quota(&self, count: ResourceCount) -> Result<(), ResourceError> {
+        let held = self.entries.len().saturating_add(self.resolved.len());
+        #[cfg(feature = "rust-guests")]
+        let held = held.saturating_add(self.bodies.len());
+        if held.saturating_add(count.0) > self.limits.handles.0 {
+            return Err(ResourceError::Quota);
+        }
+        Ok(())
+    }
+
+    fn reserve(&self, count: ResourceCount) -> Result<(), Error> {
+        self.check_quota(count).map_err(|_| Error::ResourceLimit)?;
+        self.next
+            .checked_add(u32::try_from(count.0).map_err(|_| Error::ResourceLimit)?)
+            .ok_or(Error::ResourceLimit)?;
         Ok(())
     }
 
@@ -551,7 +591,7 @@ impl GuestResourceTable {
         request: Request,
         bindings: &dyn ResourceOwner,
     ) -> Result<Response, Error> {
-        if self.revoked || bindings.instance() != self.instance {
+        if self.check_owner(bindings.instance()).is_err() {
             return Err(inaccessible(&request));
         }
         let operation = match &request {
@@ -825,33 +865,37 @@ impl GuestResourceTable {
                 }
                 Ok(Response::ReadyIndexes(indexes))
             }
-            Request::Drop { handle, kind } => {
-                let resource = self
-                    .entries
-                    .get(&handle)
-                    .ok_or(Error::InvalidHandle(handle))?;
-                let valid = matches!(
-                    (kind, resource),
-                    (ResourceKind::Tcp, Resource::Socket(_))
-                        | (ResourceKind::Addresses, Resource::Addresses(_))
-                        | (ResourceKind::Error, Resource::Error(_))
-                        | (ResourceKind::Input, Resource::Input(_))
-                        | (ResourceKind::Output, Resource::Output(_))
-                        | (
-                            ResourceKind::Pollable,
-                            Resource::Timer(_) | Resource::Subscription(_)
-                        )
-                );
-                if !valid {
-                    return Err(Error::InvalidHandle(handle));
-                }
-                if let Some(Resource::Socket(socket)) = self.entries.remove(&handle) {
-                    *socket.state.lock() =
-                        SocketState::Failed(Error::InvalidState("socket disposed"));
-                }
-                Ok(Response::Done)
-            }
+            Request::Drop { handle, kind } => self
+                .release(handle, kind)
+                .map(|()| Response::Done)
+                .map_err(|_| Error::InvalidHandle(handle)),
         }
+    }
+
+    fn release(&mut self, handle: ResourceHandle, kind: ResourceKind) -> Result<(), ResourceError> {
+        let resource = self
+            .entries
+            .get(&handle)
+            .ok_or(ResourceError::InvalidHandle)?;
+        let valid = matches!(
+            (kind, resource),
+            (ResourceKind::Tcp, Resource::Socket(_))
+                | (ResourceKind::Addresses, Resource::Addresses(_))
+                | (ResourceKind::Error, Resource::Error(_))
+                | (ResourceKind::Input, Resource::Input(_))
+                | (ResourceKind::Output, Resource::Output(_))
+                | (
+                    ResourceKind::Pollable,
+                    Resource::Timer(_) | Resource::Subscription(_)
+                )
+        );
+        if !valid {
+            return Err(ResourceError::WrongKind);
+        }
+        if let Some(Resource::Socket(socket)) = self.entries.remove(&handle) {
+            *socket.state.lock() = SocketState::Failed(Error::InvalidState("socket disposed"));
+        }
+        Ok(())
     }
 
     fn refresh_timer(

@@ -246,16 +246,18 @@ impl<E: ExecutionControl> PlatformServices for ServingPlatform<E> {
                 else {
                     return operation.complete(ResultRecord::Err(FutureError::BufferLimit));
                 };
-                let Some(fetcher) = self.execution.fetcher() else {
-                    return operation.complete(ResultRecord::Err(FutureError::Cancelled));
-                };
-                self.execution
-                    .platform()
-                    .http
-                    .fetch(operation, self, fetcher, pending)
+                crate::wasm_sandbox::outbound_http::OutboundHttp::new(
+                    self,
+                    &self.execution.platform().native_io,
+                )
+                .fetch(operation, pending)
             }
             #[cfg(feature = "rust-guests")]
-            "http_body_read" => self.execution.platform().http.read(operation, call.scalars),
+            "http_body_read" => crate::wasm_sandbox::outbound_http::OutboundHttp::new(
+                self,
+                &self.execution.platform().native_io,
+            )
+            .read(operation, call.scalars[0] as u32, call.scalars[1] as u32),
             "req_body_read" => owner.scope().streams.read(operation, call.scalars[0]),
             "resp_write" => owner.scope().streams.write(
                 &self.execution.platform().responses,

@@ -194,14 +194,6 @@ impl OperationValue {
         }
     }
 
-    #[cfg(feature = "rust-guests")]
-    pub(in crate::wasm_sandbox) fn network(record: ResultRecord) -> OperationResult {
-        match record {
-            ResultRecord::Err(FutureError::Io(reason)) => Err(OperationError::Network(reason)),
-            other => Self::from_record(other),
-        }
-    }
-
     pub fn from_record(record: ResultRecord) -> OperationResult {
         match record {
             ResultRecord::Ok(bytes) => Ok(Self {

@@ -10,7 +10,7 @@ use isoplane_contracts::guest::invocation::DispatchRecord;
 use isoplane_contracts::guest::result::*;
 use isoplane_contracts::guest::status::{PollStatus, TrapCode};
 use isoplane_contracts::guest::PAGE_SIZE;
-use isoplane_contracts::streams::PinnedTarget;
+use isoplane_sandbox::wasm_sandbox::network::PinnedConnection;
 use isoplane_sandbox::wasm_sandbox::{
     CapturedState, Completion, GuestImport, PlatformServices, RemainingBudget, SliceReport,
     StoreBackend,
@@ -660,23 +660,18 @@ pub struct FakeFetcher {
 }
 
 #[async_trait]
-impl isoplane_sandbox::wasm_sandbox::outbound_http::Fetcher for FakeFetcher {
-    async fn fetch(
+impl isoplane_sandbox::wasm_sandbox::api::HttpTransport for FakeFetcher {
+    async fn send(
         &self,
-        _attempt: isoplane_sandbox::wasm_sandbox::network::ConnectAttempt,
-        target: PinnedTarget,
-        _req: isoplane_sandbox::wasm_sandbox::outbound_http::OutboundRequest,
-    ) -> Result<isoplane_sandbox::wasm_sandbox::outbound_http::OutboundResponse, FutureError> {
-        self.connected_to.lock().push(target.addr);
-        Ok(
-            isoplane_sandbox::wasm_sandbox::outbound_http::OutboundResponse {
-                status: 200,
-                headers: vec![],
-                body: isoplane_sandbox::wasm_sandbox::outbound_http::OutboundBody::Inline(
-                    b"ok".to_vec(),
-                ),
-            },
-        )
+        connection: PinnedConnection,
+        _req: isoplane_sandbox::wasm_sandbox::api::OutboundRequest,
+    ) -> Result<isoplane_sandbox::wasm_sandbox::api::OutboundResponse, FutureError> {
+        self.connected_to.lock().push(connection.address());
+        Ok(isoplane_sandbox::wasm_sandbox::api::OutboundResponse {
+            status: 200,
+            headers: vec![],
+            body: isoplane_sandbox::wasm_sandbox::api::OutboundBody::Inline(b"ok".to_vec()),
+        })
     }
 }
 

@@ -135,7 +135,7 @@ pub(in crate::execution_engine) mod worker_tests {
                         .expect("connection limits"),
                 ),
             ),
-            fetcher: Arc::new(FakeFetcher::default()),
+            http: Arc::new(FakeFetcher::default()),
         })
     }
 

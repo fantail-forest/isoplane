@@ -1,5 +1,4 @@
-use crate::wasm_sandbox::network::{ConnectAttempt, ConnectionPermit};
-use std::net::SocketAddr;
+use crate::wasm_sandbox::network::{ConnectionPermit, PinnedConnection};
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
@@ -9,28 +8,27 @@ use hyper_util::rt::TokioIo;
 
 use super::OutboundRequest;
 use isoplane_contracts::guest::result::{BodyChunk, FutureError};
-use isoplane_contracts::streams::PinnedTarget;
 
-use super::{Fetcher, OutboundBody, OutboundResponse, ResponseBody};
+use super::{HttpTransport, OutboundBody, OutboundResponse, ResponseBody};
 
 /// Sends HTTP over the connection the instance's attempt opens.
-pub struct OutboundHttp {
+pub struct PlainHttp {
     inline_limit: usize,
 }
 
-impl OutboundHttp {
+impl PlainHttp {
     /// Use the node's inline response threshold.
     pub fn new(inline_limit: usize) -> Self {
         Self { inline_limit }
     }
 
-    async fn send(
+    async fn exchange(
         &self,
-        attempt: ConnectAttempt,
-        addr: SocketAddr,
+        connection: PinnedConnection,
         req: Request<Full<Bytes>>,
     ) -> Result<(Response<Incoming>, ConnectionTask), FutureError> {
-        let stream = attempt.connect(addr).await.map_err(|error| match error {
+        let addr = connection.address();
+        let (stream, established) = connection.open().await.map_err(|error| match error {
             crate::wasm_sandbox::network::ConnectionError::Denied(reason) => {
                 FutureError::Denied(reason.to_string())
             }
@@ -47,7 +45,9 @@ impl OutboundHttp {
                 tracing::debug!(error = %e, "egress connection closed");
             }
         }));
-        let abort = task.abort_handle();
+        // Cancelling a fetch while awaiting headers must also stop the
+        // driver. The pending attempt becomes an open permit only at headers.
+        let driver = ConnectionDriver(task.abort_handle());
         let response = sender
             .send_request(req)
             .await
@@ -56,22 +56,21 @@ impl OutboundHttp {
         Ok((
             response,
             ConnectionTask {
-                abort,
-                _permit: attempt.established(),
+                _driver: driver,
+                _permit: established(),
             },
         ))
     }
 }
 
 #[async_trait::async_trait]
-impl Fetcher for OutboundHttp {
-    async fn fetch(
+impl HttpTransport for PlainHttp {
+    async fn send(
         &self,
-        attempt: ConnectAttempt,
-        target: PinnedTarget,
+        connection: PinnedConnection,
         req: OutboundRequest,
     ) -> Result<OutboundResponse, FutureError> {
-        let parsed = crate::wasm_sandbox::network::parse_url(&target.url)
+        let parsed = super::destination::parse_url(&req.url)
             .map_err(|e| FutureError::Denied(e.to_string()))?;
         if parsed.scheme() == "https" {
             return Err(FutureError::Io(
@@ -91,7 +90,7 @@ impl Fetcher for OutboundHttp {
             .body(Full::new(req.body))
             .map_err(|e| FutureError::Denied(format!("bad request: {e}")))?;
 
-        let (resp, connection) = self.send(attempt, target.addr, request).await?;
+        let (resp, connection) = self.exchange(connection, request).await?;
         let status = resp.status().as_u16();
         let headers: Vec<(String, String)> = resp
             .headers()
@@ -138,13 +137,15 @@ impl Fetcher for OutboundHttp {
 
 /// The connection's driver and the open permit it holds until the driver is stopped.
 struct ConnectionTask {
-    abort: tokio::task::AbortHandle,
+    _driver: ConnectionDriver,
     _permit: ConnectionPermit,
 }
 
-impl Drop for ConnectionTask {
+struct ConnectionDriver(tokio::task::AbortHandle);
+
+impl Drop for ConnectionDriver {
     fn drop(&mut self) {
-        self.abort.abort();
+        self.0.abort();
     }
 }
 
@@ -156,38 +157,46 @@ struct IncomingBody {
 
 #[async_trait::async_trait]
 impl ResponseBody for IncomingBody {
-    async fn read(&mut self, max_len: usize) -> Result<BodyChunk, FutureError> {
+    async fn available(&mut self) -> Result<usize, FutureError> {
         while self.unread.is_empty() {
             let Some(frame) = self.incoming.frame().await else {
-                return Ok(BodyChunk {
-                    data: Vec::new(),
-                    eof: true,
-                });
+                return Ok(0);
             };
             let frame = frame.map_err(|error| FutureError::Io(format!("body: {error}")))?;
             if let Ok(data) = frame.into_data() {
                 self.unread = data;
             }
         }
+        Ok(self.unread.len())
+    }
+
+    async fn read(&mut self, max_len: usize) -> Result<BodyChunk, FutureError> {
+        if self.available().await? == 0 {
+            return Ok(BodyChunk {
+                data: Vec::new(),
+                eof: true,
+            });
+        }
         let length = if max_len == 0 {
             self.unread.len()
         } else {
             max_len.min(self.unread.len())
         };
-        Ok(BodyChunk {
-            data: self.unread.split_to(length).to_vec(),
-            eof: false,
-        })
+        let data = self.unread.split_to(length).to_vec();
+        let eof = self.unread.is_empty() && hyper::body::Body::is_end_stream(&self.incoming);
+        Ok(BodyChunk { data, eof })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wasm_sandbox::network::ConnectAttempt;
     use crate::wasm_sandbox::network::{
         ConnectionFactory, ConnectionOwner, DnsError, OutboundConnections, Resolver,
     };
     use std::future::Future;
+    use std::net::SocketAddr;
     use std::sync::Arc;
 
     const INLINE_BODY_LIMIT: usize = 256 * 1024;
@@ -234,15 +243,13 @@ mod tests {
             )
             .with_connections(Arc::new(NoNetwork)),
         );
-        let fetcher = OutboundHttp::new(INLINE_BODY_LIMIT);
+        let fetcher = PlainHttp::new(INLINE_BODY_LIMIT);
         let url = "https://public.example/".to_string();
         let result = fetcher
-            .fetch(
-                attempt(&egress).await,
-                PinnedTarget {
-                    url: url.clone(),
-                    addr: "8.8.8.8:443".parse().expect("public endpoint"),
-                },
+            .send(
+                attempt(&egress)
+                    .await
+                    .pin("8.8.8.8:443".parse().expect("public endpoint")),
                 OutboundRequest {
                     method: "GET".into(),
                     url,
@@ -301,13 +308,9 @@ mod tests {
             .with_destinations(Arc::new(OnlyPeer(address))),
         );
         let response = tokio::time::timeout(std::time::Duration::from_secs(60), async {
-            let response = OutboundHttp::new(INLINE_BODY_LIMIT)
-                .fetch(
-                    attempt(&egress).await,
-                    PinnedTarget {
-                        url: url.clone(),
-                        addr: address,
-                    },
+            let response = PlainHttp::new(INLINE_BODY_LIMIT)
+                .send(
+                    attempt(&egress).await.pin(address),
                     OutboundRequest {
                         method: "GET".into(),
                         url,
@@ -409,15 +412,11 @@ mod tests {
             )
             .with_destinations(Arc::new(OnlyPeer(address))),
         );
-        let fetcher = OutboundHttp::new(INLINE_BODY_LIMIT);
+        let fetcher = PlainHttp::new(INLINE_BODY_LIMIT);
         let url = format!("http://pinned.example:{}/echo?x=1", address.port());
         let response = fetcher
-            .fetch(
-                attempt(&egress).await,
-                PinnedTarget {
-                    url: url.clone(),
-                    addr: address,
-                },
+            .send(
+                attempt(&egress).await.pin(address),
                 OutboundRequest {
                     method: "POST".into(),
                     url,
@@ -492,17 +491,13 @@ mod tests {
             )
             .with_destinations(Arc::new(OnlyPeer(address))),
         );
-        let fetcher = OutboundHttp::new(INLINE_BODY_LIMIT);
+        let fetcher = PlainHttp::new(INLINE_BODY_LIMIT);
         let url = format!("http://pinned.example:{}/", address.port());
         let first = attempt(&egress).await;
         let fetch = tokio::spawn(async move {
             fetcher
-                .fetch(
-                    first,
-                    PinnedTarget {
-                        url: url.clone(),
-                        addr: address,
-                    },
+                .send(
+                    first.pin(address),
                     OutboundRequest {
                         method: "GET".into(),
                         url,

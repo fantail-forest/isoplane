@@ -70,7 +70,7 @@ fn vtable_with_resolver(
     ));
     let services = Arc::new(ExecutionServices {
         egress,
-        fetcher: fetcher.clone(),
+        http: fetcher.clone(),
     });
     let futures = Arc::new(PendingOperations::new(256 * 1024));
     let wake = Arc::new(RecordingWake::default());

@@ -58,11 +58,6 @@ impl ExecutionControl for InstanceExecution {
     fn returned(&self) {
         self.current().deliver_cancellation();
     }
-    #[cfg(feature = "rust-guests")]
-    fn fetcher(&self) -> Option<Arc<dyn isoplane_sandbox::wasm_sandbox::outbound_http::Fetcher>> {
-        Some(self.rt.as_ref()?.fetcher())
-    }
-
     /// Called mid-slice from the epoch callback, so it only requests: the
     /// guest sees the cancellation from its next slice (see `cancellation`).
     fn grace(&self) {

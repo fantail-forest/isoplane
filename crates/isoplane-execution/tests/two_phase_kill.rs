@@ -42,7 +42,7 @@ fn services() -> Arc<ExecutionServices> {
             Box::new(NoDns),
             isoplane_harness::uniform_connection_limits(1024),
         )),
-        fetcher: Arc::new(FakeFetcher::default()),
+        http: Arc::new(FakeFetcher::default()),
     })
 }
 

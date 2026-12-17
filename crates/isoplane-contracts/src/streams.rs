@@ -113,11 +113,3 @@ pub struct Reply {
     pub head: ReplyHead,
     pub body: Box<dyn ReplyReader>,
 }
-
-/// The address an egress check pinned for one outbound fetch.
-#[cfg(feature = "rust-guests")]
-#[derive(Debug, Clone)]
-pub struct PinnedTarget {
-    pub url: String,
-    pub addr: std::net::SocketAddr,
-}

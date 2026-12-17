@@ -76,7 +76,7 @@ mod tests {
         let runtime = crate::execution_engine::state::scope::OperationRuntime::for_test(
             Arc::new(crate::execution_engine::state::scope::ExecutionServices {
                 egress,
-                fetcher: Arc::new(crate::fakes::FakeFetcher::default()),
+                http: Arc::new(crate::fakes::FakeFetcher::default()),
             }),
             Arc::new(crate::execution_engine::operations::PendingOperations::new(
                 1 << 20,

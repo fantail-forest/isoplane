@@ -541,7 +541,7 @@ mod tests {
         let runtime = crate::execution_engine::state::scope::OperationRuntime::for_test(
             Arc::new(crate::execution_engine::state::scope::ExecutionServices {
                 egress: Arc::new(system_policy()),
-                fetcher: Arc::new(crate::fakes::FakeFetcher::default()),
+                http: Arc::new(crate::fakes::FakeFetcher::default()),
             }),
             futures.clone(),
             Arc::new(PreparationWake(Notify::new())),

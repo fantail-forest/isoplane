@@ -24,7 +24,7 @@ pub trait ReadySignal: Send + Sync + 'static {
 pub struct ExecutionServices {
     pub egress: Arc<OutboundConnections>,
     #[cfg(feature = "rust-guests")]
-    pub fetcher: Arc<dyn isoplane_sandbox::wasm_sandbox::outbound_http::Fetcher>,
+    pub http: Arc<dyn isoplane_sandbox::wasm_sandbox::api::HttpTransport>,
 }
 
 impl ExecutionServices {
@@ -35,8 +35,8 @@ impl ExecutionServices {
         Self {
             egress,
             #[cfg(feature = "rust-guests")]
-            fetcher: Arc::new(
-                isoplane_sandbox::wasm_sandbox::outbound_http::OutboundHttp::new(
+            http: Arc::new(
+                isoplane_sandbox::wasm_sandbox::outbound_http::PlainHttp::new(
                     isoplane_contracts::config::DEFAULT_INLINE_RESPONSE_BYTES,
                 ),
             ),
@@ -46,8 +46,7 @@ impl ExecutionServices {
     /// Returns inline the fetched response bodies of at most `bytes`.
     #[cfg(feature = "rust-guests")]
     pub fn with_inline_response_bytes(mut self, bytes: usize) -> Self {
-        self.fetcher =
-            Arc::new(isoplane_sandbox::wasm_sandbox::outbound_http::OutboundHttp::new(bytes));
+        self.http = Arc::new(isoplane_sandbox::wasm_sandbox::outbound_http::PlainHttp::new(bytes));
         self
     }
 }
@@ -109,13 +108,6 @@ impl OperationRuntime {
         isoplane_sandbox::wasm_sandbox::resources::reactor_now_on(&self.reactor)
     }
 
-    #[cfg(feature = "rust-guests")]
-    pub(super) fn fetcher(
-        &self,
-    ) -> Arc<dyn isoplane_sandbox::wasm_sandbox::outbound_http::Fetcher> {
-        self.services.fetcher.clone()
-    }
-
     pub(super) fn issue(
         &self,
         owner: OperationOwner,
@@ -139,6 +131,8 @@ impl OperationRuntime {
             self.reactor.clone(),
             Arc::new(usage),
         );
+        #[cfg(feature = "rust-guests")]
+        let context = context.with_http(self.services.http.clone());
         #[cfg(any(test, feature = "test-util"))]
         let context = {
             let metrics = self.metrics.clone();

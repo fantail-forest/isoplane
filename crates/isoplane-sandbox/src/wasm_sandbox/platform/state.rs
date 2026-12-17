@@ -67,8 +67,6 @@ pub struct InstancePlatform {
     clock_ms: AtomicU64,
     trap_latch: Mutex<Option<TrapCode>>,
     #[cfg(feature = "rust-guests")]
-    pub(super) http: Arc<crate::wasm_sandbox::outbound_http::ResponseBodies>,
-    #[cfg(feature = "rust-guests")]
     pub(super) spans: Mutex<super::traces::TraceSpans>,
 }
 
@@ -165,8 +163,6 @@ impl InstancePlatform {
                 },
             )),
             #[cfg(feature = "rust-guests")]
-            http: crate::wasm_sandbox::outbound_http::ResponseBodies::new(),
-            #[cfg(feature = "rust-guests")]
             spans: Mutex::new(super::traces::TraceSpans::default()),
         }
     }
@@ -226,7 +222,7 @@ impl InstancePlatform {
 
     #[cfg(feature = "rust-guests")]
     pub fn has_outbound_http(&self) -> bool {
-        self.http.is_active()
+        self.native_io.lock().has_bodies()
     }
 
     pub fn end_dispatch(&self, dispatch: u64, scope: Option<&DispatchScope>) {
@@ -247,18 +243,10 @@ impl InstancePlatform {
     pub fn revoke(&self) {
         #[cfg(feature = "rust-guests")]
         {
-            self.http.close();
             self.spans.lock().clear();
         }
         self.native_io.lock().revoke();
         self.responses.lock().clear();
-    }
-}
-
-#[cfg(feature = "rust-guests")]
-impl Drop for InstancePlatform {
-    fn drop(&mut self) {
-        self.http.close();
     }
 }
 

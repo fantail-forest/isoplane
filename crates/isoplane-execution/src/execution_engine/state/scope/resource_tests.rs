@@ -1321,7 +1321,7 @@ mod readiness {
         let runtime = OperationRuntime::for_test(
             Arc::new(ExecutionServices {
                 egress: policy,
-                fetcher: Arc::new(FakeFetcher::default()),
+                http: Arc::new(FakeFetcher::default()),
             }),
             Arc::new(PendingOperations::new(1 << 20)),
             wake.clone(),

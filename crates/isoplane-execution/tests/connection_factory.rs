@@ -10,11 +10,13 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use {
     isoplane_contracts::identity::InstanceId,
-    isoplane_sandbox::wasm_sandbox::outbound_http::OutboundHttp,
+    isoplane_sandbox::wasm_sandbox::outbound_http::PlainHttp,
 };
 use {
     isoplane_execution::execution_engine::ExecutionServices,
-    isoplane_sandbox::wasm_sandbox::outbound_http::{Fetcher, OutboundBody, ResponseBody},
+    isoplane_sandbox::wasm_sandbox::api::HttpTransport,
+    isoplane_sandbox::wasm_sandbox::api::OutboundBody,
+    isoplane_sandbox::wasm_sandbox::api::ResponseBody,
 };
 
 struct NoDns;
@@ -34,18 +36,12 @@ impl DestinationPolicy for ExactPeer {
         }
     }
 }
-fn request() -> isoplane_sandbox::wasm_sandbox::outbound_http::OutboundRequest {
-    isoplane_sandbox::wasm_sandbox::outbound_http::OutboundRequest {
+fn request() -> isoplane_sandbox::wasm_sandbox::api::OutboundRequest {
+    isoplane_sandbox::wasm_sandbox::api::OutboundRequest {
         method: "GET".into(),
         url: "http://owned.test/".into(),
         headers: vec![],
         body: Default::default(),
-    }
-}
-fn target(address: SocketAddr) -> isoplane_contracts::streams::PinnedTarget {
-    isoplane_contracts::streams::PinnedTarget {
-        url: "http://owned.test/".into(),
-        addr: address,
     }
 }
 fn owner() -> ConnectionOwner {
@@ -104,8 +100,8 @@ async fn returns_provider_inline(
     let response = tokio::time::timeout(
         std::time::Duration::from_secs(60),
         services
-            .fetcher
-            .fetch(attempt(&policy).await, target(address), request()),
+            .http
+            .send(attempt(&policy).await.pin(address), request()),
     )
     .await
     .expect("the fetch must finish before its test deadline")
@@ -149,10 +145,10 @@ async fn http_uses_the_injected_connection_provider_with_dispatch_identity() {
         .with_destinations(Arc::new(ExactPeer(address)))
         .with_connections(connections.clone()),
     );
-    let fetcher = OutboundHttp::new(1024);
+    let fetcher = PlainHttp::new(1024);
     let response = tokio::time::timeout(
         std::time::Duration::from_secs(60),
-        fetcher.fetch(attempt(&policy).await, target(address), request()),
+        fetcher.send(attempt(&policy).await.pin(address), request()),
     )
     .await
     .expect("the owned HTTP request must finish before its test deadline")
@@ -193,10 +189,10 @@ async fn http_refuses_a_connection_provider_that_returns_a_different_peer() {
         )
         .with_connections(connections),
     );
-    let fetcher = OutboundHttp::new(1024);
+    let fetcher = PlainHttp::new(1024);
     let result = tokio::time::timeout(
         std::time::Duration::from_secs(60),
-        fetcher.fetch(attempt(&policy).await, target(expected), request()),
+        fetcher.send(attempt(&policy).await.pin(expected), request()),
     )
     .await
     .expect("a substituted connection must be refused before the test deadline");
@@ -231,11 +227,12 @@ async fn http_denies_a_private_destination_before_invoking_the_connection_provid
         )
         .with_connections(connections.clone()),
     );
-    let fetcher = OutboundHttp::new(1024);
+    let fetcher = PlainHttp::new(1024);
     let result = fetcher
-        .fetch(
-            attempt(&policy).await,
-            target(SocketAddr::from(([127, 0, 0, 1], 1))),
+        .send(
+            attempt(&policy)
+                .await
+                .pin(SocketAddr::from(([127, 0, 0, 1], 1))),
             request(),
         )
         .await;
@@ -297,11 +294,11 @@ async fn streamed_response(
         )
         .with_destinations(Arc::new(ExactPeer(address))),
     );
-    let fetcher = OutboundHttp::new(0);
+    let fetcher = PlainHttp::new(0);
     let mut req = request();
     req.headers.push(("te".into(), "trailers".into()));
     let response = fetcher
-        .fetch(attempt(&policy).await, target(address), req)
+        .send(attempt(&policy).await.pin(address), req)
         .await
         .expect("the response must start");
     let OutboundBody::Stream(body) = response.body else {

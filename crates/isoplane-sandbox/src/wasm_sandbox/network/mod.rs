@@ -18,8 +18,27 @@ use std::sync::Arc;
 
 use tracing::Instrument;
 
+/// A transport may open the selected numeric peer once. It receives no
+/// resolver and cannot change the destination while connecting.
 #[cfg(feature = "rust-guests")]
-use isoplane_contracts::streams::PinnedTarget;
+pub struct PinnedConnection {
+    attempt: ConnectAttempt,
+    peer: SocketAddr,
+}
+
+#[cfg(feature = "rust-guests")]
+impl PinnedConnection {
+    pub fn address(&self) -> SocketAddr {
+        self.peer
+    }
+
+    pub async fn open(
+        self,
+    ) -> Result<(tokio::net::TcpStream, impl FnOnce() -> ConnectionPermit), ConnectionError> {
+        let stream = self.attempt.connect(self.peer).await?;
+        Ok((stream, move || self.attempt.established()))
+    }
+}
 
 /// What one application may reach through the node's egress policy.
 #[derive(Clone, Copy, Debug, Default)]
@@ -117,31 +136,6 @@ impl std::fmt::Display for DenyReason {
     }
 }
 
-/// Parses an HTTP(S) fetch URL, refusing credentials in its authority.
-#[cfg(feature = "rust-guests")]
-pub(crate) fn parse_url(url: &str) -> Result<url::Url, DenyReason> {
-    // Empty userinfo is normalized away, but fetch policy refuses it too.
-    let has_userinfo = std::cell::Cell::new(false);
-    let on_violation = |violation| {
-        if violation == url::SyntaxViolation::EmbeddedCredentials {
-            has_userinfo.set(true);
-        }
-    };
-    let parsed = url::Url::options()
-        .syntax_violation_callback(Some(&on_violation))
-        .parse(url)
-        .map_err(|error| DenyReason::Malformed(error.to_string()))?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return Err(DenyReason::Scheme(parsed.scheme().to_owned()));
-    }
-    if has_userinfo.get() {
-        return Err(DenyReason::Malformed(
-            "userinfo is not permitted in a fetch url".into(),
-        ));
-    }
-    Ok(parsed)
-}
-
 pub struct OutboundConnections {
     connections_factory: Arc<dyn ConnectionFactory>,
     resolver: Box<dyn Resolver>,
@@ -175,6 +169,14 @@ pub struct ConnectAttempt {
 }
 
 impl ConnectAttempt {
+    #[cfg(feature = "rust-guests")]
+    pub fn pin(self, peer: SocketAddr) -> PinnedConnection {
+        PinnedConnection {
+            attempt: self,
+            peer,
+        }
+    }
+
     /// Opens host-owned TCP to an authorized destination.
     pub async fn connect(
         &self,
@@ -196,15 +198,38 @@ impl OutboundConnections {
         name: &str,
         reach: Reach<'_>,
     ) -> Result<Vec<IpAddr>, EgressError> {
-        if !Self::allowlisted(name, reach.allowlist) {
-            return Err(DenyReason::NotAllowlisted(name.to_owned()).into());
+        let answer = self.resolve(name, None, reach).await?;
+        Ok(answer.into_iter().map(|address| address.ip()).collect())
+    }
+
+    /// Authorize a complete answer before releasing any destination. Native
+    /// name lookup has no port. A concrete request needs the exact exception
+    /// for each endpoint and will check the connected peer again.
+    pub(super) async fn resolve(
+        &self,
+        name: &str,
+        port: Option<u16>,
+        reach: Reach<'_>,
+    ) -> Result<Vec<SocketAddr>, EgressError> {
+        let name = name.to_ascii_lowercase();
+        if !Self::allowlisted(&name, reach.allowlist) {
+            return Err(DenyReason::NotAllowlisted(name).into());
         }
-        let addresses = self.resolver.resolve(name, 0).await?;
+        let addresses = match name.parse::<IpAddr>() {
+            Ok(ip) => vec![SocketAddr::new(ip, port.unwrap_or_default())],
+            Err(_) => {
+                self.resolver
+                    .resolve(&name, port.unwrap_or_default())
+                    .await?
+            }
+        };
         if addresses.is_empty() {
             return Err(DnsError::NoAddress.into());
         }
-        for address in &addresses {
-            if !reach
+        for &address in &addresses {
+            if port.is_some() {
+                self.authorize(address, reach.exceptions)?;
+            } else if !reach
                 .exceptions
                 .iter()
                 .any(|exception| exception.ip() == address.ip())
@@ -212,7 +237,7 @@ impl OutboundConnections {
                 self.destinations.authorize_resolution(address.ip())?;
             }
         }
-        Ok(addresses.into_iter().map(|address| address.ip()).collect())
+        Ok(addresses)
     }
 
     /// Select where both native TCP and HTTP sockets are opened.
@@ -331,119 +356,63 @@ impl OutboundConnections {
             }
         })
     }
-
-    /// Checks a URL's destination and pins the address the connection must use.
-    #[cfg(feature = "rust-guests")]
-    pub async fn check_url(
-        &self,
-        url: &str,
-        reach: Reach<'_>,
-    ) -> Result<PinnedTarget, EgressError> {
-        let parsed = parse_url(url)?;
-        let host = match parsed.host() {
-            Some(url::Host::Domain(domain)) => domain.to_owned(),
-            Some(url::Host::Ipv4(address)) => address.to_string(),
-            Some(url::Host::Ipv6(address)) => address.to_string(),
-            None => return Err(DenyReason::Malformed("empty host".into()).into()),
-        };
-        if !Self::allowlisted(&host, reach.allowlist) {
-            return Err(DenyReason::NotAllowlisted(host).into());
-        }
-        let port = parsed
-            .port_or_known_default()
-            .ok_or_else(|| DenyReason::Malformed("missing port".into()))?;
-        let addrs = self.resolver.resolve(&host, port).await?;
-        if addrs.is_empty() {
-            return Err(DnsError::NoAddress.into());
-        }
-        // Every address, not the first: a client that falls back to a second
-        // address would otherwise reach a private one.
-        for address in &addrs {
-            self.authorize(*address, reach.exceptions)?;
-        }
-        Ok(PinnedTarget {
-            url: url.to_string(),
-            addr: addrs[0],
-        })
-    }
 }
 
 #[cfg(test)]
+pub(super) mod testing;
+#[cfg(test)]
 mod tests {
+    use super::testing::*;
     use super::*;
-    use parking_lot::Mutex;
-    use std::net::{Ipv4Addr, Ipv6Addr};
+    use std::net::Ipv4Addr;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    /// Answers differently on each call, the shape of a DNS rebinding attack.
-    struct Rebinder {
-        answers: Mutex<Vec<Vec<SocketAddr>>>,
-        calls: Arc<AtomicU64>,
-    }
-    impl Rebinder {
-        fn new(answers: Vec<Vec<SocketAddr>>) -> Self {
-            Self {
-                answers: Mutex::new(answers),
-                calls: Arc::new(AtomicU64::new(0)),
-            }
-        }
-    }
-    #[async_trait::async_trait]
-    impl Resolver for Rebinder {
-        async fn resolve(
-            &self,
-            _host: &str,
-            _port: u16,
-        ) -> Result<Vec<SocketAddr>, crate::wasm_sandbox::network::DnsError> {
-            let n = self.calls.fetch_add(1, Ordering::Relaxed) as usize;
-            let a = self.answers.lock();
-            Ok(a.get(n).or_else(|| a.last()).cloned().unwrap_or_default())
-        }
-    }
-
-    struct Fixed(Vec<SocketAddr>);
-    #[async_trait::async_trait]
-    impl Resolver for Fixed {
-        async fn resolve(
-            &self,
-            _h: &str,
-            _p: u16,
-        ) -> Result<Vec<SocketAddr>, crate::wasm_sandbox::network::DnsError> {
-            Ok(self.0.clone())
-        }
+    #[tokio::test]
+    async fn numeric_resolution_checks_authority_without_consulting_dns() {
+        let calls = Arc::new(AtomicU64::new(0));
+        let service = policy(CountingFailure(calls.clone()));
+        let allowed = only(&[]);
+        let ip: IpAddr = "8.8.8.8".parse().expect("address");
+        assert!(matches!(
+            service.resolve_name("8.8.8.8", allowed).await,
+            Err(EgressError::Denied(DenyReason::NotAllowlisted(_)))
+        ));
+        assert!(matches!(
+            service.resolve_name("127.0.0.1", Reach::default()).await,
+            Err(EgressError::Denied(DenyReason::AddressDeniedByPolicy(_)))
+        ));
+        assert_eq!(
+            service
+                .resolve_name("8.8.8.8", Reach::default())
+                .await
+                .expect("allowed address"),
+            vec![ip]
+        );
+        let mapped = service
+            .resolve_name("::ffff:8.8.8.8", only(&["8.8.8.8".into()]))
+            .await
+            .expect("allowed mapped address");
+        assert_eq!(
+            mapped,
+            vec!["::ffff:8.8.8.8".parse::<IpAddr>().expect("mapped IPv4")]
+        );
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
     }
 
-    fn sa(ip: [u8; 4], port: u16) -> SocketAddr {
-        SocketAddr::new(IpAddr::V4(Ipv4Addr::from(ip)), port)
-    }
-
-    /// A reach restricted to `list`, with no exceptions.
-    fn only(list: &[String]) -> Reach<'_> {
-        Reach {
-            allowlist: Some(list),
-            exceptions: &[],
+    #[tokio::test]
+    async fn host_matching_folds_case_for_native_names_too() {
+        let service = policy(Fixed(vec![sa([8, 8, 8, 8], 0)]));
+        let list = ["*.ExAmple.COM".into()];
+        for host in ["EXAMPLE.com", "cdn.EXAMPLE.COM"] {
+            service
+                .resolve_name(host, only(&list))
+                .await
+                .expect("matching name");
         }
-    }
-
-    fn policy(r: impl Resolver) -> OutboundConnections {
-        OutboundConnections::new(
-            Box::new(r),
-            crate::wasm_sandbox::network::ConnectionLimits::uniform(100)
-                .expect("connection limits"),
-        )
-    }
-
-    struct CountingFailure(Arc<AtomicU64>);
-    #[async_trait::async_trait]
-    impl Resolver for CountingFailure {
-        async fn resolve(&self, host: &str, _: u16) -> Result<Vec<SocketAddr>, DnsError> {
-            self.0.fetch_add(1, Ordering::Relaxed);
-            Err(DnsError::Lookup {
-                host: host.to_owned(),
-                kind: isoplane_contracts::guest::native_io::DnsFailure::Temporary,
-                message: "DNS server returned SERVFAIL".into(),
-            })
-        }
+        assert!(matches!(
+            service.resolve_name("otherEXAMPLE.com", only(&list)).await,
+            Err(EgressError::Denied(DenyReason::NotAllowlisted(_)))
+        ));
     }
 
     #[tokio::test]
@@ -524,195 +493,6 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn private_and_link_local_are_denied() {
-        for ip in [
-            [10, 0, 0, 1],
-            [172, 16, 5, 5],
-            [192, 168, 1, 1],
-            [127, 0, 0, 1],
-            [169, 254, 169, 254],
-            [100, 64, 0, 1],
-            [0, 0, 0, 0],
-        ] {
-            let p = policy(Fixed(vec![sa(ip, 80)]));
-            let err = p
-                .check_url("http://target.example/", Reach::default())
-                .await
-                .expect_err("a private address must be refused");
-            assert!(
-                matches!(
-                    err,
-                    EgressError::Denied(DenyReason::AddressDeniedByPolicy(_))
-                ),
-                "{ip:?} was not denied: {err}"
-            );
-        }
-        let p = policy(Fixed(vec![sa([93, 184, 216, 34], 80)]));
-        assert!(
-            p.check_url("http://example.com/", Reach::default())
-                .await
-                .is_ok(),
-            "a public address is dialable"
-        );
-    }
-
-    #[tokio::test]
-    async fn ipv6_loopback_ula_and_v4_mapped_are_denied() {
-        for lit in ["[::1]", "[fc00::1]", "[fe80::1]", "[::ffff:127.0.0.1]"] {
-            let ip: IpAddr = lit.trim_matches(['[', ']']).parse().expect("literal");
-            let p = policy(Fixed(vec![SocketAddr::new(ip, 80)]));
-            let err = p
-                .check_url(&format!("http://{lit}/"), Reach::default())
-                .await
-                .expect_err("a private v6 address must be refused");
-            assert!(
-                matches!(
-                    err,
-                    EgressError::Denied(DenyReason::AddressDeniedByPolicy(_))
-                ),
-                "{lit} allowed: {err}"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn dns_rebinding_cannot_move_the_target_after_the_check() {
-        let rebinder = Rebinder::new(vec![
-            vec![sa([93, 184, 216, 34], 443)],
-            vec![sa([127, 0, 0, 1], 443)],
-        ]);
-        let resolutions = rebinder.calls.clone();
-        let p = policy(rebinder);
-        let pinned = p
-            .check_url("https://rebind.example/", Reach::default())
-            .await
-            .expect("the first answer is public");
-        assert_eq!(
-            pinned.addr,
-            sa([93, 184, 216, 34], 443),
-            "the pinned address is the one that was checked"
-        );
-        assert_eq!(
-            resolutions.load(Ordering::Relaxed),
-            1,
-            "the policy must resolve exactly once"
-        );
-        assert_ne!(
-            pinned.addr.ip(),
-            IpAddr::V4(Ipv4Addr::LOCALHOST),
-            "the second DNS answer has nothing left to move"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_mixed_answer_is_denied_entirely() {
-        let p = policy(Fixed(vec![
-            sa([93, 184, 216, 34], 80),
-            sa([192, 168, 0, 5], 80),
-        ]));
-        let err = p
-            .check_url("http://mixed.example/", Reach::default())
-            .await
-            .expect_err("an answer with a private address must be refused");
-        assert!(
-            matches!(err, EgressError::Denied(DenyReason::AddressDeniedByPolicy(ip)) if ip == IpAddr::V4(Ipv4Addr::new(192, 168, 0, 5))),
-            "the answer is refused outright, not narrowed to the public address"
-        );
-    }
-
-    #[tokio::test]
-    async fn only_http_and_https_egress_exists() {
-        let p = policy(Fixed(vec![sa([93, 184, 216, 34], 80)]));
-        for url in ["file:///etc/passwd", "gopher://x/", "ftp://x/"] {
-            assert!(
-                matches!(
-                    p.check_url(url, Reach::default()).await,
-                    Err(EgressError::Denied(DenyReason::Scheme(_)))
-                ),
-                "{url} is not dialable"
-            );
-        }
-        assert!(
-            matches!(
-                p.check_url("http://user:pw@example.com/", Reach::default())
-                    .await,
-                Err(EgressError::Denied(DenyReason::Malformed(_)))
-            ),
-            "userinfo in the authority is refused"
-        );
-    }
-
-    #[tokio::test]
-    async fn malformed_authorities_and_credentials_are_refused_before_dns() {
-        let calls = Arc::new(AtomicU64::new(0));
-        let policy = policy(CountingFailure(calls.clone()));
-        for url in [
-            "http://[::1]junk:1234/",
-            "http://[::1]junk/",
-            "http://[not-an-ip]:1234/",
-            "http://[::1/",
-            "http://example.com:65536/",
-            "http://user:password@example.com/",
-            "http://user@example.com/",
-            "http://@example.com/",
-            "http://:@example.com/",
-        ] {
-            let result = policy.check_url(url, Reach::default()).await;
-            assert!(
-                matches!(result, Err(EgressError::Denied(DenyReason::Malformed(_)))),
-                "{url} must be refused as malformed before DNS: {result:?}"
-            );
-        }
-        assert_eq!(
-            calls.load(Ordering::Relaxed),
-            0,
-            "invalid URLs must never reach DNS"
-        );
-    }
-
-    #[tokio::test]
-    async fn normalized_url_hosts_and_ports_reach_the_allowlist_and_resolver() {
-        struct RecordingResolver(Arc<Mutex<Vec<(String, u16)>>>);
-
-        #[async_trait::async_trait]
-        impl Resolver for RecordingResolver {
-            async fn resolve(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>, DnsError> {
-                self.0.lock().push((host.to_owned(), port));
-                Ok(vec![sa([8, 8, 8, 8], port)])
-            }
-        }
-
-        let queries = Arc::new(Mutex::new(Vec::new()));
-        let policy = policy(RecordingResolver(queries.clone()));
-        let mut expected = Vec::new();
-        for (url, host, port) in [
-            ("https://EXAMPLE.com/", "example.com", 443),
-            (
-                "http://[2001:4860:4860::8888]:8080/",
-                "2001:4860:4860::8888",
-                8080,
-            ),
-            ("http://0x08080808/", "8.8.8.8", 80),
-        ] {
-            let target = policy
-                .check_url(url, only(&[host.to_owned()]))
-                .await
-                .expect("the normalized host is allowlisted");
-            assert_eq!(
-                target.addr,
-                sa([8, 8, 8, 8], port),
-                "the URL's port must be pinned"
-            );
-            expected.push((host.to_owned(), port));
-        }
-        assert_eq!(
-            *queries.lock(),
-            expected,
-            "policy and DNS must use the same normalized hosts, with IPv6 brackets removed"
-        );
-    }
-
     #[test]
     fn numeric_allowlists_match_only_the_same_ipv4_or_mapped_address() {
         let destinations: PublicDestinations =
@@ -749,44 +529,6 @@ mod tests {
                 Err(DenyReason::AddressDeniedByPolicy(_))
             ),
             "an equivalent numeric allowlist must not bypass the private destination policy"
-        );
-    }
-
-    #[tokio::test]
-    async fn allowlist_supports_exact_and_wildcard_hosts() {
-        let p = policy(Fixed(vec![sa([93, 184, 216, 34], 443)]));
-        let list = vec!["api.example.com".to_string(), "*.cdn.example".to_string()];
-        assert!(
-            p.check_url("https://api.example.com/x", only(&list))
-                .await
-                .is_ok(),
-            "an exact entry matches"
-        );
-        assert!(
-            p.check_url("https://a.cdn.example/x", only(&list))
-                .await
-                .is_ok(),
-            "a wildcard matches a subdomain"
-        );
-        assert!(
-            p.check_url("https://cdn.example/x", only(&list))
-                .await
-                .is_ok(),
-            "a wildcard matches its bare suffix"
-        );
-        let err = p
-            .check_url("https://evil.example/x", only(&list))
-            .await
-            .expect_err("a host off the list is refused");
-        assert!(
-            matches!(err, EgressError::Denied(DenyReason::NotAllowlisted(ref host)) if host == "evil.example"),
-            "the refusal names the host"
-        );
-        assert!(
-            p.check_url("https://notcdn.example/x", only(&list))
-                .await
-                .is_err(),
-            "`*.cdn.example` is not a raw suffix match"
         );
     }
 
@@ -1075,33 +817,6 @@ mod tests {
             arrived.try_recv().is_ok(),
             "established connections stop counting, so {} of them do not delay a new attempt",
             established.len()
-        );
-    }
-
-    #[test]
-    fn urls_parse_the_way_the_policy_assumes() {
-        let parsed = parse_url("https://example.com/a?b=c").expect("parses");
-        assert_eq!(parsed.scheme(), "https");
-        assert_eq!(parsed.host_str(), Some("example.com"));
-        assert_eq!(parsed.port_or_known_default(), Some(443));
-        assert_eq!(
-            &parsed[url::Position::BeforePath..url::Position::AfterQuery],
-            "/a?b=c"
-        );
-        assert_eq!(
-            parse_url("http://example.com:8080").expect("parses").port(),
-            Some(8080),
-            "an explicit port is kept"
-        );
-        assert_eq!(
-            parse_url("http://[::1]:9/").expect("parses").host(),
-            Some(url::Host::Ipv6(Ipv6Addr::LOCALHOST)),
-            "an IPv6 host remains an address rather than its bracketed serialization"
-        );
-        assert_eq!(
-            parse_url("http://EXAMPLE.com/").expect("parses").host_str(),
-            Some("example.com"),
-            "hosts are lower-cased"
         );
     }
 }
