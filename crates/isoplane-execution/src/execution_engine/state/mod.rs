@@ -175,9 +175,17 @@ pub(super) enum ReturnError {
     Full,
     Closed,
 }
-pub(super) type ReservedReturns = Box<dyn FnOnce(StartBatch) + Send>;
+pub(super) struct ReturnReservation(Box<dyn FnOnce(StartBatch) + Send>);
+impl ReturnReservation {
+    pub(super) fn new(publish: impl FnOnce(StartBatch) + Send + 'static) -> Self {
+        Self(Box::new(publish))
+    }
+    pub(super) fn publish(self, jobs: StartBatch) {
+        (self.0)(jobs)
+    }
+}
 pub(super) type ReserveReturns =
-    Box<dyn Fn(usize) -> Result<ReservedReturns, ReturnError> + Send + Sync>;
+    Box<dyn Fn(usize) -> Result<ReturnReservation, ReturnError> + Send + Sync>;
 
 /// A wake carries no result ownership. The operation remains in its
 /// generation until a matching store claims delivery or the owner closes.

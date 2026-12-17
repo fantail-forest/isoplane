@@ -11,7 +11,8 @@ pub(super) mod test_capacity;
 
 use super::*;
 
-pub(super) mod eviction;
+mod eviction;
+use isoplane_sandbox::wasm_sandbox::image::Prefetched;
 mod generation;
 mod maintenance;
 pub(super) use generation::{GenerationPool, Release};
@@ -62,7 +63,6 @@ pub(super) struct InstanceManager {
     residents: Arc<Residents>,
     active: ShardedMap<InstanceId, Occupants>,
     starts: ShardedMap<InstanceId, state::StartBatch>,
-    activation_cache: Arc<activation::ReservedMappings>,
     requests_per_instance: std::num::NonZeroU16,
     instances_per_application: u32,
     max_idle: usize,
@@ -73,8 +73,7 @@ pub(super) struct InstanceManager {
     tasks: state::tasks::TaskScope,
     idle_limit: Duration,
     metrics: Arc<ExecutionMetrics>,
-    returns: state::ReserveReturns,
-    pressure: reclamation::MemoryReclamation,
+    pressure: reclamation::MemoryReclamation<Prefetched>,
     maintenance: Mutex<Option<std::thread::JoinHandle<()>>>,
     templates_warmed_ms: AtomicU64,
 }
@@ -93,7 +92,6 @@ impl InstanceManager {
             residents,
             active: ShardedMap::new(ACTIVE_SHARDS),
             starts: ShardedMap::new(ACTIVE_SHARDS),
-            activation_cache: Arc::default(),
             requests_per_instance: cfg.requests_per_instance,
             instances_per_application: cfg.instances_per_application,
             max_idle: cfg.max_idle_per_module,
@@ -105,8 +103,7 @@ impl InstanceManager {
             tasks,
             idle_limit: Duration::from_millis(cfg.background_idle_limit_ms),
             metrics,
-            returns,
-            pressure: Default::default(),
+            pressure: reclamation::MemoryReclamation::new(returns),
             maintenance: Mutex::default(),
             templates_warmed_ms: AtomicU64::new(0),
         })

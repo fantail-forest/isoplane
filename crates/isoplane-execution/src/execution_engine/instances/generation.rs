@@ -11,7 +11,7 @@ pub(in crate::execution_engine) struct GenerationPool {
     // This pin and its grant never leave the instance manager.
     pub(super) executable: Arc<ServingImage>,
     pub(super) pool: IdleInstances,
-    pub(super) mapping: super::activation::MappingSlot,
+    pub(super) mapping: reclamation::MappingSlot<Prefetched>,
     pub(super) shared: Mutex<Vec<Weak<ResidentInstance>>>,
     reuse: Mutex<Option<RegistrationId>>,
 }
@@ -20,11 +20,11 @@ impl GenerationPool {
     fn new(
         pool: IdleInstances,
         executable: Arc<ServingImage>,
-        cache: Arc<super::activation::ReservedMappings>,
+        mapping: reclamation::MappingSlot<Prefetched>,
     ) -> Self {
         Self {
             executable,
-            mapping: super::activation::MappingSlot::new(cache),
+            mapping,
             pool,
             shared: Mutex::default(),
             reuse: Mutex::new(None),
@@ -62,7 +62,11 @@ impl GenerationPool {
 
     #[cfg(test)]
     pub(in crate::execution_engine) fn fixture(image: Arc<ServingImage>) -> Self {
-        Self::new(IdleInstances::new(1), image, Arc::default())
+        Self::new(
+            IdleInstances::new(1),
+            image,
+            reclamation::MappingSlot::isolated(),
+        )
     }
 
     #[cfg(test)]
@@ -173,7 +177,7 @@ impl InstanceManager {
         Ok(GenerationPool::new(
             IdleInstances::new(if debug { 0 } else { self.max_idle }),
             image,
-            self.activation_cache.clone(),
+            self.pressure.mapping_slot(),
         ))
     }
 

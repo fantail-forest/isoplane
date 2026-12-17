@@ -272,3 +272,5 @@ fn a_pressure_ticket_is_valid_only_for_the_generation_that_offered_it() {
     assert_eq!(other.state(), LifecycleTier::Parked);
     executor.shutdown_blocking();
 }
+
+mod offers;

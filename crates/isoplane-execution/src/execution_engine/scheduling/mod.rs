@@ -293,12 +293,12 @@ struct QueuedWake {
 
 use super::state::{ReserveReturns, ReturnError};
 
-struct ReturnReservation {
+struct QueuePlaces {
     queue: Arc<ReadyQueue>,
     remaining: usize,
 }
 
-impl ReturnReservation {
+impl QueuePlaces {
     pub(super) fn publish(mut self, jobs: super::state::StartBatch) {
         let mut state = self.queue.state.lock();
         if state.closed {
@@ -336,7 +336,7 @@ impl ReturnReservation {
     }
 }
 
-impl Drop for ReturnReservation {
+impl Drop for QueuePlaces {
     fn drop(&mut self) {
         if self.remaining != 0 {
             self.queue.state.lock().returning -= self.remaining;
@@ -501,11 +501,13 @@ impl ReadyQueue {
         Box::new(move |count| {
             let queue = queue.upgrade().ok_or(ReturnError::Closed)?;
             let places = queue.reserve_returns(count)?;
-            Ok(Box::new(move |jobs| places.publish(jobs)))
+            Ok(super::state::ReturnReservation::new(move |jobs| {
+                places.publish(jobs)
+            }))
         })
     }
 
-    fn reserve_returns(self: &Arc<Self>, count: usize) -> Result<ReturnReservation, ReturnError> {
+    fn reserve_returns(self: &Arc<Self>, count: usize) -> Result<QueuePlaces, ReturnError> {
         let mut state = self.state.lock();
         if state.closed {
             return Err(ReturnError::Closed);
@@ -514,7 +516,7 @@ impl ReadyQueue {
             return Err(ReturnError::Full);
         }
         state.returning += count;
-        Ok(ReturnReservation {
+        Ok(QueuePlaces {
             queue: self.clone(),
             remaining: count,
         })

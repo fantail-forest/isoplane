@@ -27,6 +27,13 @@ pub struct Prefetched {
     mapping: Box<dyn ReservedMapping>,
 }
 
+impl Prefetched {
+    /// Linear memory relinquished when this reserved mapping is released.
+    pub fn memory_len(&self) -> usize {
+        self.mapping.memory_len()
+    }
+}
+
 impl ServingTemplate {
     /// Freeze the verified policy and source associated with an executable.
     pub fn prepared(

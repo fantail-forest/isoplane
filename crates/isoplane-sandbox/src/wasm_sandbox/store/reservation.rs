@@ -11,6 +11,7 @@ use crate::wasm_sandbox::{
 /// A retained address space. Activation restores bindings; a hibernated instance
 /// also requires its saved delta before guest entry.
 pub trait ReservedMapping: Send {
+    fn memory_len(&self) -> usize;
     /// Rebind this address space without reinstantiating or replacing its mappings.
     fn activate(
         self: Box<Self>,
@@ -129,6 +130,9 @@ fn discard_linear_pages(live: &mut crate::wasm_sandbox::store::LiveState) -> Res
 }
 
 impl ReservedMapping for Mapped {
+    fn memory_len(&self) -> usize {
+        self.0.memory_len()
+    }
     fn activate(
         mut self: Box<Self>,
         bindings: Box<dyn PlatformServices>,

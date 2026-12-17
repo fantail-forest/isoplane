@@ -1,61 +1,56 @@
 //! Sample without retaining a resident. A ticket grants one attempt to
 //! revalidate the exact generation and park boundary under the entry guard.
 use super::*;
-use crate::execution_engine::reclamation::{ReclaimKind, ReclaimSample};
+use crate::execution_engine::{
+    reclamation::{ReclaimCandidate, ReclaimKind, ReclaimSample, ReleaseResident, Shortage},
+    state::ReturnReservation,
+};
 
-pub(in crate::execution_engine) struct ReclaimCandidate<'a> {
-    owner: &'a InstanceManager,
-    sample: ReclaimSample,
-}
-
-impl ReclaimCandidate<'_> {
-    pub(in crate::execution_engine) fn sample(&self) -> ReclaimSample {
-        self.sample
-    }
-
+impl ReleaseResident for InstanceManager {
     /// The execution guard excludes a new start. The registration guard
     /// excludes a concurrent placement reservation. Neither is held while
-    /// looking for other victims.
-    pub(in crate::execution_engine) fn try_release(self, cause: &'static str) -> Option<u64> {
-        let instances = self.owner;
-        let id = self.sample.instance;
+    /// looking for other victims or publishing the backlog.
+    fn release(
+        &self,
+        sample: ReclaimSample,
+        places: Option<ReturnReservation>,
+        cause: &'static str,
+    ) -> Option<u64> {
+        let id = sample.instance;
         let (slot, entry) = {
-            let residents = instances.residents.entries.lock();
+            let residents = self.residents.entries.lock();
             let resident = residents.get(&id)?;
             (resident.slot.clone(), resident.registration.clone())
         };
-        let _execution = slot.try_lock_execution()?;
+        let execution = slot.try_lock_execution()?;
         let shared = entry.generation().shared.lock();
-        if self.sample.generation != entry.id()
-            || self.sample.parks != slot.parks()
+        if sample.generation != entry.id()
+            || sample.parks != slot.parks()
             || slot.state() != LifecycleTier::Parked
-            || slot.last_used_ms() != self.sample.last_used_ms
+            || slot.last_used_ms() != sample.last_used_ms
         {
             return None;
         }
         let _claim;
-        let returning = match self.sample.kind {
+        let returning = match sample.kind {
             ReclaimKind::Idle => {
-                if instances.occupied(id) {
+                if self.occupied(id) {
                     return None;
                 }
                 _claim = entry.generation().pool.claim_idle(id)?;
                 None
             }
             ReclaimKind::Queued { first_request } => {
-                let count = self.sample.waiting;
+                let count = sample.waiting;
                 if count == 0
-                    || !instances
-                        .active
-                        .with(&id, |book| book.only_waiting(count))?
-                    || instances.waiting_batch(id)? != (count, first_request.0)
+                    || !self.active.with(&id, |book| book.only_waiting(count))?
+                    || self.waiting_batch(id)? != (count, first_request.0)
                 {
                     return None;
                 }
-                // Failure here leaves every reservation and job with the store.
-                let places = (instances.returns)(count).ok()?;
-                let jobs = instances.starts.remove(&id)?;
-                instances.active.remove(&id);
+                let places = places?;
+                let jobs = self.starts.remove(&id)?;
+                self.active.remove(&id);
                 Some((places, jobs))
             }
         };
@@ -63,13 +58,14 @@ impl ReclaimCandidate<'_> {
         slot.retire();
         drop(shared);
         slot.discard();
-        instances.forget(&slot);
+        self.forget(&slot);
         let module = entry.revision();
         tracing::info!(target: isoplane_contracts::observation::TRANSITION_TARGET,
             event = "instance_transition", tenant = %entry.tenant(), app = %module.app,
             version = %module.version, instance = id.0, previous = "parked", current = "discarded", cause);
+        drop(execution);
         if let Some((places, jobs)) = returning {
-            places(jobs);
+            places.publish(jobs);
         }
         Some(bytes)
     }
@@ -122,10 +118,7 @@ impl InstanceManager {
                     last_used_ms: slot.last_used_ms(),
                     parks: slot.parks(),
                 };
-                Some(ReclaimCandidate {
-                    owner: self,
-                    sample,
-                })
+                Some(self.pressure.candidate(sample, self))
             })
             .collect()
     }
@@ -138,12 +131,9 @@ impl InstanceManager {
         if self.tasks.stopped() {
             return ReclaimProgress::Stopped;
         }
-        if self.activation_cache.release_oldest() {
-            return ReclaimProgress::Released;
-        }
         let report = self
             .pressure
-            .reclaim(self.candidates(), 0, &self.tasks, "memory_pressure");
+            .reclaim(|| self.candidates(), 0, &self.tasks, Shortage::Host);
         tracing::debug!(
             skipped = report.skipped,
             released = report.released,
@@ -151,23 +141,19 @@ impl InstanceManager {
             shortfall = report.shortfall,
             "memory reclamation step"
         );
-        if report.released != 0 {
-            ReclaimProgress::Released
-        } else if self.tasks.stopped() {
-            ReclaimProgress::Stopped
-        } else {
-            ReclaimProgress::Exhausted
-        }
+        report.progress(&self.tasks)
+    }
+
+    pub(super) fn reclaim_pool_slot(&self) -> bool {
+        self.pressure
+            .reclaim(|| self.candidates(), 0, &self.tasks, Shortage::StorePool)
+            .released
+            != 0
     }
 
     pub(super) fn reclaim_idle_engine_slot(&self) -> bool {
-        let idle = self
-            .candidates()
-            .into_iter()
-            .filter(|candidate| candidate.sample.kind == ReclaimKind::Idle)
-            .collect();
         self.pressure
-            .reclaim(idle, 0, &self.tasks, "engine_capacity")
+            .reclaim(|| self.candidates(), 0, &self.tasks, Shortage::Residency)
             .released
             != 0
     }
@@ -175,7 +161,7 @@ impl InstanceManager {
     #[cfg(any(test, feature = "test-util"))]
     pub(in crate::execution_engine) fn samples(&self) -> Vec<ReclaimSample> {
         let mut samples = self.candidates();
-        reclamation::MemoryReclamation::prioritize(&mut samples);
+        ReclaimCandidate::prioritize(&mut samples);
         samples
             .into_iter()
             .map(|candidate| candidate.sample())
@@ -184,13 +170,7 @@ impl InstanceManager {
 
     #[cfg(any(test, feature = "test-util"))]
     pub(in crate::execution_engine) fn reclaim_sample(&self, sample: ReclaimSample) -> bool {
-        let candidate = ReclaimCandidate {
-            owner: self,
-            sample,
-        };
-        self.pressure
-            .reclaim(vec![candidate], 0, &self.tasks, "memory_pressure")
-            .released
-            != 0
+        let candidate = self.pressure.candidate(sample, self);
+        self.pressure.reclaim_sample(candidate, &self.tasks)
     }
 }

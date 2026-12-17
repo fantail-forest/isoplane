@@ -1,9 +1,12 @@
 //! Orders pressure victims and accounts for the memory they actually
 //! released. Selection never grants permission to detach an instance.
-use super::instances::eviction::ReclaimCandidate;
-use super::state::tasks::TaskScope;
+mod prefetch;
+use super::state::{tasks::TaskScope, ReserveReturns, ReturnReservation};
 use isoplane_contracts::identity::InstanceId;
 use parking_lot::Mutex;
+pub(super) use prefetch::MappingSlot;
+use prefetch::Prefetches;
+use std::sync::Arc;
 
 #[cfg(test)]
 mod tests;
@@ -47,9 +50,60 @@ pub enum ReclaimProgress {
     Stopped,
 }
 
-#[derive(Default)]
-pub(super) struct MemoryReclamation {
+/// The source can act only on the sampled resident. It rechecks every
+/// field while holding the placement and execution guards.
+pub(super) trait ReleaseResident {
+    fn release(
+        &self,
+        sample: ReclaimSample,
+        places: Option<ReturnReservation>,
+        cause: &'static str,
+    ) -> Option<u64>;
+}
+
+/// An offer holds no resident or queue places. Only the selected offer
+/// can try to reserve a return path for its entire backlog.
+pub(super) struct ReclaimCandidate<'a> {
+    sample: ReclaimSample,
+    owner: &'a dyn ReleaseResident,
+    returns: &'a ReserveReturns,
+}
+
+impl ReclaimCandidate<'_> {
+    pub(super) fn sample(&self) -> ReclaimSample {
+        self.sample
+    }
+
+    fn try_release(self, cause: &'static str) -> Option<u64> {
+        let places = match self.sample.kind {
+            ReclaimKind::Idle => None,
+            ReclaimKind::Queued { .. } => Some((self.returns)(self.sample.waiting).ok()?),
+        };
+        self.owner.release(self.sample, places, cause)
+    }
+
+    pub(super) fn prioritize(candidates: &mut [Self]) {
+        candidates.sort_by_key(|candidate| {
+            let sample = candidate.sample();
+            (sample.kind, sample.last_used_ms, sample.instance)
+        });
+    }
+}
+
+/// The host permits safe queue returns. Pool exhaustion permits only
+/// speculative mappings and idle stores. Instance grants are charged
+/// only for residents, so freeing a prefetch cannot resolve that refusal.
+#[derive(PartialEq, Eq, Clone, Copy)]
+pub(super) enum Shortage {
+    Host,
+    StorePool,
+    Residency,
+}
+
+pub(super) struct MemoryReclamation<M> {
     pass: Mutex<()>,
+    returns: ReserveReturns,
+    mappings: Arc<Mutex<Prefetches<M>>>,
 }
 
 #[derive(Default)]
@@ -62,26 +116,87 @@ pub(super) struct ReclaimReport {
     pub(super) shortfall: u64,
 }
 
-impl MemoryReclamation {
+impl<M> MemoryReclamation<M> {
+    pub(super) fn new(returns: ReserveReturns) -> Self {
+        Self {
+            pass: Mutex::new(()),
+            returns,
+            mappings: Arc::default(),
+        }
+    }
+
+    pub(super) fn mapping_slot(&self) -> MappingSlot<M> {
+        MappingSlot::new(self.mappings.clone())
+    }
+
+    pub(super) fn candidate<'a>(
+        &'a self,
+        sample: ReclaimSample,
+        owner: &'a dyn ReleaseResident,
+    ) -> ReclaimCandidate<'a> {
+        ReclaimCandidate {
+            sample,
+            owner,
+            returns: &self.returns,
+        }
+    }
+
+    #[cfg(any(test, feature = "test-util"))]
+    pub(super) fn reclaim_sample(
+        &self,
+        candidate: ReclaimCandidate<'_>,
+        tasks: &TaskScope,
+    ) -> bool {
+        let _pass = self.pass.lock();
+        !tasks.stopped() && candidate.try_release("memory_pressure").is_some()
+    }
+
     pub(super) fn fence(&self) {
         let _pass = self.pass.lock();
     }
 
     /// Zero requests one release, even for a zero-page store. Byte targets
     /// stop once satisfied or after the last eligible candidate.
-    pub(super) fn reclaim(
+    pub(super) fn reclaim<'a>(
         &self,
-        mut candidates: Vec<ReclaimCandidate<'_>>,
+        sample: impl FnOnce() -> Vec<ReclaimCandidate<'a>>,
         needed_bytes: u64,
         tasks: &TaskScope,
-        cause: &'static str,
+        shortage: Shortage,
     ) -> ReclaimReport {
         let _pass = self.pass.lock();
         let mut report = ReclaimReport {
             shortfall: needed_bytes,
             ..Default::default()
         };
-        Self::prioritize(&mut candidates);
+        if shortage != Shortage::Residency {
+            // Bound the pass by the original inventory. Never wait for
+            // a concurrent registration to offer another mapping.
+            let limit = self.mappings.lock().len();
+            for _ in 0..limit {
+                if tasks.stopped() {
+                    return report;
+                }
+                let next = self.mappings.lock().oldest();
+                let Some((mapping, bytes)) = next else { break };
+                drop(mapping);
+                if report.record(bytes) {
+                    return report;
+                }
+            }
+        }
+        if tasks.stopped() {
+            return report;
+        }
+        let mut candidates = sample();
+        let cause = match shortage {
+            Shortage::Host => "memory_pressure",
+            Shortage::Residency | Shortage::StorePool => {
+                candidates.retain(|c| c.sample.kind == ReclaimKind::Idle);
+                "engine_capacity"
+            }
+        };
+        ReclaimCandidate::prioritize(&mut candidates);
         for candidate in candidates {
             if tasks.stopped() {
                 break;
@@ -90,20 +205,29 @@ impl MemoryReclamation {
                 report.skipped += 1;
                 continue;
             };
-            report.released += 1;
-            report.bytes = report.bytes.saturating_add(bytes);
-            report.shortfall = report.shortfall.saturating_sub(bytes);
-            if report.shortfall == 0 {
+            if report.record(bytes) {
                 break;
             }
         }
         report
     }
+}
 
-    pub(super) fn prioritize(candidates: &mut [ReclaimCandidate<'_>]) {
-        candidates.sort_by_key(|candidate| {
-            let sample = candidate.sample();
-            (sample.kind, sample.last_used_ms, sample.instance)
-        });
+impl ReclaimReport {
+    fn record(&mut self, bytes: u64) -> bool {
+        self.released += 1;
+        self.bytes = self.bytes.saturating_add(bytes);
+        self.shortfall = self.shortfall.saturating_sub(bytes);
+        self.shortfall == 0
+    }
+
+    pub(super) fn progress(&self, tasks: &TaskScope) -> ReclaimProgress {
+        if self.released != 0 {
+            ReclaimProgress::Released
+        } else if tasks.stopped() {
+            ReclaimProgress::Stopped
+        } else {
+            ReclaimProgress::Exhausted
+        }
     }
 }
