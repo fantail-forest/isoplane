@@ -461,4 +461,39 @@ mod tests {
             Some(EntryError::NotResident(LifecycleTier::Discarded))
         );
     }
+
+    #[test]
+    fn resident_gauges_follow_exclusive_entry_and_irrevocable_discard() {
+        let population =
+            Arc::new(isoplane_sandbox::wasm_sandbox::store::StorePopulation::default());
+        let counts = || {
+            let view = population.snapshot();
+            (view.hot, view.parked)
+        };
+        let pool = pool();
+        let slot = slot_in(&pool, LifecycleTier::Parked);
+        assert_eq!(counts(), (0, 0));
+        slot.store.observe_residence(&population);
+        slot.store.observe_residence(&population);
+        assert_eq!(counts(), (0, 1));
+        let first = WasmSandbox::claim(&slot.store).unwrap();
+        assert_eq!(counts(), (1, 0));
+        assert!(matches!(
+            WasmSandbox::claim(&slot.store),
+            Err(EntryError::Busy)
+        ));
+        drop(first);
+        assert_eq!(counts(), (0, 1));
+        let second = WasmSandbox::claim(&slot.store).unwrap();
+        slot.discard();
+        assert_eq!(counts(), (0, 0));
+        drop(second);
+        slot.discard();
+        assert_eq!(counts(), (0, 0));
+        let spare = slot_in(&pool, LifecycleTier::Parked);
+        spare.store.observe_residence(&population);
+        assert_eq!(counts(), (0, 1));
+        drop(spare);
+        assert_eq!(counts(), (0, 0));
+    }
 }

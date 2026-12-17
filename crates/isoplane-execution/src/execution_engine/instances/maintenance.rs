@@ -72,19 +72,6 @@ impl InstanceManager {
         }
     }
 
-    pub(in crate::execution_engine) fn refresh_gauges(&self) {
-        let (mut parked, mut hot) = (0u64, 0u64);
-        for resident in self.residents.entries.lock().values() {
-            match resident.slot.state() {
-                LifecycleTier::Hot => hot += 1,
-                LifecycleTier::Parked => parked += 1,
-                LifecycleTier::Discarded => {}
-            }
-        }
-        self.metrics.parked.store(parked, Ordering::Relaxed);
-        self.metrics.hot.store(hot, Ordering::Relaxed);
-    }
-
     #[cfg(any(test, feature = "test-util"))]
     pub(in crate::execution_engine) fn ids(&self) -> Vec<InstanceId> {
         self.residents.entries.lock().keys().copied().collect()

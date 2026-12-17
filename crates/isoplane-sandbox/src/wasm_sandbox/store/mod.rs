@@ -1,6 +1,8 @@
 //! Store exclusivity. No scheduler operation can borrow the guest's memory.
 pub(crate) mod context;
+mod population;
 mod private;
+pub use population::{PopulationSnapshot, StorePopulation};
 pub(crate) mod reservation;
 pub(crate) mod restore;
 
@@ -76,6 +78,7 @@ pub struct Serving {
     released: tokio::sync::Notify,
     instance: InstanceId,
     state_hint: AtomicU8,
+    population: std::sync::OnceLock<Arc<StorePopulation>>,
     bytes: AtomicUsize,
     parks: AtomicU64,
 }
@@ -90,6 +93,7 @@ impl InstanceStore {
                 resources,
                 instance,
                 released: tokio::sync::Notify::new(),
+                population: Default::default(),
                 state_hint: AtomicU8::new(tier_as_u8(LifecycleTier::Parked)),
                 bytes,
                 parks: AtomicU64::new(0),
@@ -97,7 +101,12 @@ impl InstanceStore {
         }
     }
 
+    // All transitions, including discard and a returned permit, are
+    // serialized under the residence lock.
     fn publish(&self, tier: LifecycleTier) {
+        if let Some(population) = self.content.population.get() {
+            population.change(self.state(), tier);
+        }
         self.content
             .state_hint
             .store(tier_as_u8(tier), Ordering::Release);
@@ -133,9 +142,15 @@ impl InstanceStore {
 
     /// Permanently revoke the store, including any backend currently on loan.
     pub fn discard(&self) {
-        let retired = std::mem::replace(&mut *self.content.residence.lock(), Residence::Discarded);
+        let retired = {
+            let mut state = self.content.residence.lock();
+            let retired = std::mem::replace(&mut *state, Residence::Discarded);
+            if !matches!(retired, Residence::Discarded) {
+                self.publish(LifecycleTier::Discarded)
+            }
+            retired
+        };
         if !matches!(retired, Residence::Discarded) {
-            self.publish(LifecycleTier::Discarded);
             self.content.released.notify_waiters();
             drop(retired);
             self.content.resources.release();

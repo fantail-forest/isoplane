@@ -332,10 +332,13 @@ impl InstanceManager {
 
     fn track(&self, entry: &Arc<Registration>, slot: &Arc<ResidentInstance>) {
         let mut residents = self.residents.entries.lock();
-        residents.entry(slot.id).or_insert_with(|| Resident {
-            slot: slot.clone(),
-            module: entry.lease.image.module().clone(),
-            registration: entry.clone(),
+        residents.entry(slot.id).or_insert_with(|| {
+            self.metrics.observe_residence(&slot.store);
+            Resident {
+                slot: slot.clone(),
+                module: entry.lease.image.module().clone(),
+                registration: entry.clone(),
+            }
         });
     }
 

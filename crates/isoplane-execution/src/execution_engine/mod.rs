@@ -20,7 +20,7 @@ use isoplane_sandbox::wasm_sandbox::platform::ApplicationPolicy;
 use isoplane_sandbox::wasm_sandbox::store::{EntryError, SliceEntry, SlicePermit};
 use isoplane_sandbox::wasm_sandbox::WasmSandbox;
 
-pub use accounting::statistics::ExecutionSnapshot;
+pub use accounting::statistics::{ExecutionCounters, ExecutionSnapshot};
 use accounting::{statistics::ExecutionMetrics, ApplicationUsage};
 use completion::disposition::{decide, evict, warm, DispatchEnd};
 use instances::idle::{Allocation, IdleInstances};
@@ -434,8 +434,11 @@ impl ExecutionEngine {
         self.instances.reclaim_sample(candidate)
     }
 
+    pub fn counters(&self) -> ExecutionCounters {
+        ExecutionCounters::new(&self.metrics)
+    }
+
     pub fn metrics(&self) -> ExecutionSnapshot {
-        self.instances.refresh_gauges();
         self.metrics.snapshot()
     }
 

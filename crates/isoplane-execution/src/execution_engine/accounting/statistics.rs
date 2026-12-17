@@ -19,7 +19,40 @@ struct HistogramState {
     sum: u128,
 }
 
+struct Summary {
+    count: u64,
+    sum: u128,
+    p50: u64,
+    p99: u64,
+}
+
 impl Histogram {
+    fn summary(&self) -> Summary {
+        // Freeze the observation window together with its lifetime counts.
+        // Sorting does not block a recording worker.
+        let (count, sum, mut samples) = {
+            let state = self.state.lock();
+            (
+                state.count,
+                state.sum,
+                state.samples.iter().copied().collect::<Vec<_>>(),
+            )
+        };
+        samples.sort_unstable();
+        let rank = |percent: usize| {
+            samples
+                .get(samples.len().saturating_sub(1) * percent / 100)
+                .copied()
+                .unwrap_or(0)
+        };
+        Summary {
+            count,
+            sum,
+            p50: rank(50),
+            p99: rank(99),
+        }
+    }
+
     fn new(cap: usize) -> Self {
         Self {
             state: Mutex::new(HistogramState {
@@ -97,8 +130,7 @@ pub struct ExecutionMetrics {
     /// defect.
     pub refused_transitions: AtomicU64,
 
-    pub parked: AtomicU64,
-    pub hot: AtomicU64,
+    population: Arc<isoplane_sandbox::wasm_sandbox::store::StorePopulation>,
 
     pub activation_us: Histogram,
 
@@ -189,17 +221,29 @@ impl ExecutionMetrics {
             .clone()
     }
 
+    pub(in crate::execution_engine) fn observe_residence(
+        &self,
+        store: &isoplane_sandbox::wasm_sandbox::store::InstanceStore,
+    ) {
+        store.observe_residence(&self.population)
+    }
+
     pub fn snapshot(&self) -> ExecutionSnapshot {
+        let stores = self.population.snapshot();
+        let activation = self.activation_us.summary();
         let l = |a: &AtomicU64| a.load(Ordering::Relaxed);
         ExecutionSnapshot {
             dispatches: l(&self.dispatches),
             traps: l(&self.traps),
             breaker_rejections: l(&self.breaker_rejections),
             refused_transitions: l(&self.refused_transitions),
-            parked: l(&self.parked),
-            hot: l(&self.hot),
-            activation_p50_us: self.activation_us.p50(),
-            activation_p99_us: self.activation_us.p99(),
+            parked: stores.parked,
+            hot: stores.hot,
+            memory_refusals: l(&self.memory_refusals),
+            activation_count: activation.count,
+            activation_sum_us: activation.sum,
+            activation_p50_us: activation.p50,
+            activation_p99_us: activation.p99,
             tenant_occupancy_ns: self
                 .by_tenant
                 .lock()
@@ -240,6 +284,9 @@ impl ExecutionMetrics {
 
 #[derive(Debug, Clone)]
 pub struct ExecutionSnapshot {
+    pub memory_refusals: u64,
+    pub activation_count: u64,
+    pub activation_sum_us: u128,
     pub dispatches: u64,
     pub traps: u64,
     pub breaker_rejections: u64,
@@ -280,6 +327,19 @@ pub struct ExecutionSnapshot {
     #[cfg(any(test, feature = "test-util"))]
     pub egress_denials: u64,
 }
+/// Observation authority alone. Keeping this handle never retains a
+/// worker, registration, scheduling queue or application instance.
+#[derive(Clone)]
+pub struct ExecutionCounters(Arc<ExecutionMetrics>);
+impl ExecutionCounters {
+    pub(in crate::execution_engine) fn new(source: &Arc<ExecutionMetrics>) -> Self {
+        Self(source.clone())
+    }
+    pub fn snapshot(&self) -> ExecutionSnapshot {
+        self.0.snapshot()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
