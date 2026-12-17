@@ -50,6 +50,15 @@ impl IdleDeadline {
         });
     }
 
+    /// A cancelled initial start can return a fresh store. Returning an
+    /// existing idle store or running background work never extends its life.
+    pub(super) fn ensure(&self, stop_at: tokio::time::Instant) {
+        self.0.lock().get_or_insert(Window {
+            stop_at,
+            watch: None,
+        });
+    }
+
     pub(in crate::execution_engine) fn cancel(&self) {
         self.0.lock().take();
     }
@@ -109,11 +118,10 @@ impl InstanceManager {
         }
         slot.ctx.background.schedule(&self.tasks);
         let mut state = slot.idle.0.lock();
-        let window = state.get_or_insert_with(|| Window {
-            // A cancelled first start can return a freshly restored store.
-            stop_at: slot.ctx.background.now() + self.idle_limit,
-            watch: None,
-        });
+        let Some(window) = state.as_mut() else {
+            // A new admission or discard already invalidated this window.
+            return;
+        };
         let stop_at = window.stop_at;
         let step = IdleStep::after(
             timers.unwrap_or(IdleTimers {

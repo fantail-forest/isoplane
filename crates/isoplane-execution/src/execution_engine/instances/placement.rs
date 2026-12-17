@@ -171,13 +171,18 @@ impl InstanceManager {
             Ok(v) => v,
             Err(error) => {
                 self.check(request)?;
-                if error.is::<isoplane_contracts::capacity::CapacityError>() {
-                    return Err(PlacementError::from_acquisition(error));
+                let cause = PlacementError::from_acquisition(error);
+                if matches!(
+                    cause,
+                    PlacementError::Stopped | PlacementError::Expired | PlacementError::Cancelled
+                ) {
+                    return Err(cause);
                 }
+                // A failed attempt to create fresh residency leaves the
+                // existing generation eligible for one queued join.
                 if let Join::Joined(slot) = self.join_shared(entry, true) {
                     return Ok(InstanceLease::reserved(slot, Allocation::Joined, false));
                 }
-                let cause = PlacementError::from_acquisition(error);
                 if matches!(cause, PlacementError::Pressure) {
                     self.metrics.memory_refusals.fetch_add(1, Ordering::Relaxed);
                 }

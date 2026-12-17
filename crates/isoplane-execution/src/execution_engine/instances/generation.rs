@@ -263,6 +263,8 @@ impl InstanceManager {
     /// Returns an instance to its pool warm. An instance the pool could not
     /// park was discarded there, so the executor lets go of it as well.
     fn release_to_pool(&self, entry: &Registration, slot: &Arc<ResidentInstance>) {
+        slot.idle
+            .ensure(slot.ctx.background.now() + self.idle_limit);
         if let Err(refused) = entry.generation().pool.release(slot.clone(), warm()) {
             self.note_refused_transition(entry.tenant(), refused);
         }
@@ -432,6 +434,9 @@ impl InstanceManager {
         }
         let (settlement, abandoned) = close(removal);
         let release = if !warm || abandoned || (!occupied && slot.is_retiring()) {
+            // Close admission while still holding placement. Teardown
+            // settles collateral owners after the guard is released.
+            slot.retire();
             Release::Evict
         } else if occupied {
             Release::Shared
