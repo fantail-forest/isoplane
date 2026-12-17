@@ -44,3 +44,6 @@ impl ApplicationMetadataSource for LocalApplicationCatalog {
         }
     }
 }
+
+mod installation;
+pub use installation::DeploymentInstallation;

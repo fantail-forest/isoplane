@@ -21,6 +21,9 @@ pub enum PrivateFileError {
         /// The operating system failure.
         source: std::io::Error,
     },
+    /// Replacement or mutation was observed while reading a private input.
+    #[error("private file changed during read: {}",.0.display())]
+    Changed(PathBuf),
     /// This build cannot enforce the required local protection.
     #[error("protected operator files require Unix filesystem ownership and modes")]
     Unsupported,
@@ -94,15 +97,35 @@ pub fn read(path: &Path, limit: usize) -> Result<Vec<u8>, PrivateFileError> {
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
         .map_err(|error| io(path, error))?;
-    protected(
-        path,
-        &file.metadata().map_err(|error| io(path, error))?,
-        false,
-    )?;
+    use std::os::unix::fs::MetadataExt;
+    let opened = file.metadata().map_err(|e| io(path, e))?;
+    protected(path, &opened, false)?;
+    let identity = |m: &std::fs::Metadata| {
+        (
+            m.dev(),
+            m.ino(),
+            m.len(),
+            m.mtime(),
+            m.mtime_nsec(),
+            m.ctime(),
+            m.ctime_nsec(),
+        )
+    };
+    if identity(&metadata) != identity(&opened) {
+        return Err(PrivateFileError::Changed(path.to_owned()));
+    }
     let mut bytes = Vec::new();
-    file.take(limit as u64)
+    (&file)
+        .take(limit as u64)
         .read_to_end(&mut bytes)
         .map_err(|error| io(path, error))?;
+    let after = file.metadata().map_err(|error| io(path, error))?;
+    let current = std::fs::symlink_metadata(path).map_err(|error| io(path, error))?;
+    protected(path, &after, false)?;
+    protected(path, &current, false)?;
+    if identity(&after) != identity(&opened) || identity(&after) != identity(&current) {
+        return Err(PrivateFileError::Changed(path.to_owned()));
+    }
     Ok(bytes)
 }
 

@@ -7,7 +7,7 @@ use isoplane_local::protected;
 use isoplane_prepare::PreparationOwner;
 use serde::{Deserialize, Serialize};
 
-use crate::deploy::PreparedReceipt;
+use isoplane_local::artifacts::DeploymentReceipt;
 
 pub(crate) const MAX_SELECTION_BYTES: usize = 1024 * 1024;
 
@@ -127,20 +127,20 @@ pub(crate) fn new_publication(
 #[serde(deny_unknown_fields)]
 struct Selection {
     owner: String,
-    receipt: PreparedReceipt,
+    receipt: DeploymentReceipt,
 }
 
 /// The selected artifact and the lease keeping its recovery pathname available.
 pub struct InstalledApplication {
     /// Preparation reference selected for the application.
-    pub receipt: PreparedReceipt,
+    pub receipt: DeploymentReceipt,
     lease: PreparationOwner,
     store: Option<InstalledApplications>,
 }
 
 impl InstalledApplication {
     #[cfg(any(test, feature = "test-util"))]
-    pub(crate) fn new(receipt: PreparedReceipt, lease: PreparationOwner) -> Self {
+    pub(crate) fn new(receipt: DeploymentReceipt, lease: PreparationOwner) -> Self {
         Self {
             receipt,
             lease,
@@ -148,7 +148,7 @@ impl InstalledApplication {
         }
     }
 
-    pub(crate) fn into_parts(self) -> (PreparedReceipt, ExecutionLease) {
+    pub(crate) fn into_parts(self) -> (DeploymentReceipt, ExecutionLease) {
         let lease = ExecutionLease {
             _owner: self.lease,
             _cleanup: self.store.map(|store| RetiredArtifact {
@@ -264,13 +264,13 @@ impl InstalledApplications {
 
     pub(crate) fn candidate(
         &self,
-        receipt: PreparedReceipt,
+        receipt: DeploymentReceipt,
     ) -> Result<InstalledApplication, InstallError> {
         let _transaction = self.transaction()?;
         self.pin(receipt)
     }
 
-    fn pin(&self, receipt: PreparedReceipt) -> Result<InstalledApplication, InstallError> {
+    fn pin(&self, receipt: DeploymentReceipt) -> Result<InstalledApplication, InstallError> {
         let directory = self.artifact(&receipt);
         let lease = PreparationOwner::try_acquire(&directory)
             .map_err(|e| io("pinning installed artifact", &directory, e))?
@@ -282,7 +282,7 @@ impl InstalledApplications {
         })
     }
 
-    fn artifact(&self, receipt: &PreparedReceipt) -> PathBuf {
+    fn artifact(&self, receipt: &DeploymentReceipt) -> PathBuf {
         self.registry
             .join(String::from(receipt.artifact_key.clone()))
     }
@@ -290,7 +290,7 @@ impl InstalledApplications {
     pub(crate) fn confirm_selection(
         &self,
         owner: &str,
-        receipt: &PreparedReceipt,
+        receipt: &DeploymentReceipt,
     ) -> Result<(), InstallError> {
         let _transaction = self.transaction()?;
         let app = &receipt.manifest.name;
@@ -308,7 +308,7 @@ impl InstalledApplications {
     fn selection_bytes(
         &self,
         owner: &str,
-        receipt: &PreparedReceipt,
+        receipt: &DeploymentReceipt,
     ) -> Result<Vec<u8>, InstallError> {
         let path = self.path(&receipt.manifest.name);
         let selection = Selection {
@@ -337,7 +337,7 @@ impl InstalledApplications {
     pub(crate) fn select_receipt(
         &self,
         owner: &str,
-        receipt: &PreparedReceipt,
+        receipt: &DeploymentReceipt,
     ) -> Result<(), InstallError> {
         self.prepare_selection(owner, receipt)?()
     }
@@ -347,7 +347,7 @@ impl InstalledApplications {
     pub(crate) fn prepare_selection(
         &self,
         owner: &str,
-        receipt: &PreparedReceipt,
+        receipt: &DeploymentReceipt,
     ) -> Result<impl FnOnce() -> Result<(), InstallError> + Send + use<>, InstallError> {
         let bytes = self.selection_bytes(owner, receipt)?;
         let owner = owner.to_owned();
@@ -523,7 +523,7 @@ impl InstalledApplications {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::deploy::ArtifactKey;
+    use isoplane_local::artifacts::ArtifactLocator;
 
     fn store() -> (tempfile::TempDir, InstalledApplications) {
         use std::os::unix::fs::PermissionsExt;
@@ -540,16 +540,16 @@ mod tests {
         store: &InstalledApplications,
         app: &str,
         version: &str,
-    ) -> (PreparedReceipt, PreparationOwner, PathBuf) {
+    ) -> (DeploymentReceipt, PreparationOwner, PathBuf) {
         let directory = tempfile::Builder::new()
             .prefix("artifact-")
             .tempdir_in(&store.registry)
             .unwrap();
         let lease = PreparationOwner::create(directory.path()).unwrap();
         let path = directory.keep();
-        let receipt = PreparedReceipt {
+        let receipt = DeploymentReceipt {
             version: version.into(),
-            artifact_key: ArtifactKey::try_from(
+            artifact_key: ArtifactLocator::try_from(
                 path.file_name().unwrap().to_str().unwrap().to_owned(),
             )
             .unwrap(),
@@ -659,7 +659,7 @@ mod tests {
 
     #[test]
     fn oversized_replacements_preserve_readable_selections_and_collection() {
-        fn sized(mut receipt: PreparedReceipt, bytes: usize) -> PreparedReceipt {
+        fn sized(mut receipt: DeploymentReceipt, bytes: usize) -> DeploymentReceipt {
             receipt.manifest.bindings.fetch_allowlist = Some(vec![String::new()]);
             let overhead = serde_json::to_vec(&Selection {
                 owner: "owner".into(),

@@ -8,6 +8,8 @@ license.workspace = true
 description = "Local application catalog, trust material and deployment inputs"
 
 [dependencies]
+blake3.workspace = true
+async-trait.workspace = true
 tempfile.workspace = true
 isoplane-providers.workspace = true
 isoplane-contracts = { workspace = true, features = ["host"] }
@@ -25,3 +27,7 @@ httpdate = { workspace = true }
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 rustix.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+isoplane-test-support.workspace = true

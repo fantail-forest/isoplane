@@ -7,7 +7,7 @@ use isoplaned::node::Node;
 )]
 pub struct Deployed {
     pub initialized: isoplane_prepare::Initialized,
-    pub prepared: isoplaned::deploy::PreparedReceipt,
+    pub prepared: isoplane_local::artifacts::DeploymentReceipt,
     pub stages: Vec<isoplaned::node::DeployStage>,
 }
 
@@ -145,7 +145,12 @@ impl LocalDeployment for Node {
         let cancellation = tokio_util::sync::CancellationToken::new();
         let context = isoplaned::deploy::PreparationContext {
             network: network(tenant, &manifest),
-            runtime_configuration: settings,
+            settings: isoplane_providers::application_secret_source::SettingsSnapshot::freeze(
+                tenant,
+                isoplane_contracts::identity::Revision::new(app, version),
+                settings,
+                vec![],
+            )?,
             application_files: guest.files.clone(),
             engine,
             provider: &provider,

@@ -197,7 +197,7 @@ async fn a_live_replacement_survives_restart_and_failed_preparation_preserves_li
     isoplane_local::protected::write_new(&source, br#"{"key":"captured-first"}"#).unwrap();
     config
         .application_settings
-        .push(isoplaned::settings::ApplicationSettings {
+        .push(isoplane_local::settings::ApplicationSettings {
             application: "quotes".into(),
             configuration_file: Some(source.clone()),
             allowed_destinations: Vec::new(),
@@ -436,7 +436,7 @@ async fn exercise_streaming_replacement(full: bool) {
     config.apps.push(quotes);
     config
         .application_settings
-        .push(isoplaned::settings::ApplicationSettings {
+        .push(isoplane_local::settings::ApplicationSettings {
             application: "quotes".into(),
             configuration_file: None,
             // TcpClient uses a dual-stack socket for the IPv4 gate.

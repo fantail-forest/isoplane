@@ -267,7 +267,7 @@ impl NodeCells {
         let module = Revision::new(&receipt.manifest.name, &receipt.version);
         let manifest = receipt.manifest.clone();
         let tenant = owner;
-        let settings = self.deployer.runtime_settings(tenant, &receipt).await?;
+        let grant = self.deployer.activation_grant(tenant, &receipt).await?;
         let _registration = self.registration.lock();
         anyhow::ensure!(
             !self.modules.read().contains(&module),
@@ -302,13 +302,6 @@ impl NodeCells {
             Some(callback) => activator.on_first_activation(callback),
             None => activator,
         };
-        let grant = isoplane_providers::application_secret_source::SettingsSnapshot::freeze(
-            tenant,
-            module.clone(),
-            settings.configuration,
-            settings.allowed_destinations,
-        )?
-        .authorize(tenant, &module)?;
         cell.register_with_grant(tenant, Arc::new(activator), manifest, grant)?;
         self.modules.write().insert(module.clone());
         tracing::info!(app = %module.app, version = %module.version, cell = %cell.cfg.name, "prepared module registered");

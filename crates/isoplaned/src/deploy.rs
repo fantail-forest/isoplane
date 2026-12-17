@@ -1,10 +1,13 @@
+use isoplane_local::artifacts::{ArtifactWriter, DeploymentReceipt};
+use isoplane_providers::application_secret_source::{
+    ApplicationSecretSource, HostGrant, SettingsSnapshot,
+};
 use std::path::Path;
 
 use isoplane_contracts::config::AppManifest;
 use isoplane_providers::application_metadata_source::PreparationScope;
 
 mod baseline;
-mod settings;
 
 /// The file in a layered version's artifact directory naming its baseline.
 const BASELINE_FILE: &str = "baseline";
@@ -31,7 +34,7 @@ pub struct PreparationContext<'a> {
     /// Application outbound policy and host resource limits used during initialization.
     pub network: isoplane_prepare::InitializationNetwork,
     /// Owner-selected settings bound to this preparation.
-    pub runtime_configuration: isoplane_providers::application_secret_source::GuestSettings,
+    pub settings: SettingsSnapshot,
     /// Engine configuration and decoder used by the consuming cells.
     pub engine: &'a isoplane_sandbox::wasm_sandbox::WasmSandbox,
     /// Controlled local preparation compiler selected by host composition.
@@ -80,7 +83,7 @@ impl Producer {
 /// A publication protected from collection until selected or discarded.
 pub struct PreparedInstallation {
     /// The exact immutable output to select.
-    pub receipt: PreparedReceipt,
+    pub receipt: DeploymentReceipt,
     pub(crate) lease: isoplane_prepare::PreparationOwner,
     /// Actual initialization observations.
     pub initialized: isoplane_prepare::Initialized,
@@ -110,64 +113,31 @@ impl PreparedInstallation {
 struct Published {
     lock: isoplane_prepare::PreparationOwner,
     publication: tempfile::TempDir,
-    receipt: PreparedReceipt,
+    receipt: DeploymentReceipt,
     publication_ms: f64,
 }
 
-/// An opaque directory name beneath this node's prepared-artifact registry.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub struct ArtifactKey(String);
-
-impl TryFrom<String> for ArtifactKey {
-    type Error = &'static str;
-    fn try_from(value: String) -> Result<Self, Self::Error> {
-        if value.is_empty()
-            || value.len() > 128
-            || !value
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
-        {
-            return Err("artifact key must contain only letters, digits, hyphens or underscores");
-        }
-        Ok(Self(value))
-    }
-}
-
-impl From<ArtifactKey> for String {
-    fn from(value: ArtifactKey) -> Self {
-        value.0
-    }
-}
-
-/// Immutable local preparation output selected for an application.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct PreparedReceipt {
-    /// Immutable deployment version.
-    pub version: String,
-    /// Node-local artifact identity; never an arbitrary filesystem path.
-    pub artifact_key: ArtifactKey,
-    /// SHA256 of the complete prepared manifest.
-    pub manifest_sha256: String,
-    /// Content digest of the owner-bound private settings snapshot alongside the artifact.
-    pub settings_digest: String,
-    /// Exact trusted producer provenance.
-    pub runtime_profile: isoplane_contracts::identity::RuntimeVersion,
-    /// Runtime policy and application registration data.
-    pub manifest: AppManifest,
-}
-
 impl Deployer {
+    pub(crate) async fn activation_grant(
+        &self,
+        owner: &str,
+        receipt: &DeploymentReceipt,
+    ) -> anyhow::Result<HostGrant> {
+        let reference = receipt.template()?;
+        let source =
+            isoplane_local::settings::LocalSecretStore::installed(owner, &self.root, receipt)?;
+        Ok(source.host_grant(&reference.revision, &reference).await?)
+    }
+
     pub(crate) fn restore_prepared(
         &self,
         engine: &isoplane_sandbox::wasm_sandbox::WasmSandbox,
-        receipt: &PreparedReceipt,
+        receipt: &DeploymentReceipt,
     ) -> anyhow::Result<isoplane_sandbox::wasm_sandbox::TemplateImage> {
         let digest: [u8; 32] = hex::decode(&receipt.manifest_sha256)?
             .try_into()
             .map_err(|_| anyhow::anyhow!("prepared manifest SHA256 must be 32 bytes"))?;
-        let artifact = self.root.join(&receipt.artifact_key.0);
+        let artifact = self.root.join(receipt.artifact_key.as_str());
         let runtime_profile = receipt.runtime_profile.digest()?;
         if let Some(name) = baseline::named_by(&artifact)? {
             let base = self.base(engine, &name, runtime_profile)?;
@@ -285,12 +255,14 @@ impl Deployer {
             !opts.tenant.trim().is_empty() && context.network.tenant == opts.tenant,
             "preparation requires the established application owner"
         );
+        let revision = isoplane_contracts::identity::Revision::new(&manifest.name, &opts.version.0);
+        let grant = context.settings.authorize(&opts.tenant, &revision)?;
         anyhow::ensure!(
-            matches!(
-                context.network.destinations,
-                isoplane_prepare::InitializationDestinations::Public { .. }
+            matches!(&context.network.destinations,
+                isoplane_prepare::InitializationDestinations::Public {exceptions,..}
+                if exceptions.as_slice() == grant.destinations().as_ref()
             ),
-            "daemon preparation requires explicit public destination policy"
+            "daemon preparation requires the revision's public destination policy"
         );
         let admitted = match producer {
             Producer::SharedRuntime => {
@@ -307,7 +279,8 @@ impl Deployer {
         };
         let mut runtime_config = Vec::new();
         context
-            .runtime_configuration
+            .settings
+            .configuration()
             .write_json(&mut runtime_config)?;
         let initialization = isoplane_prepare::Initialization {
             network: Some(context.network.clone()),
@@ -350,7 +323,7 @@ impl Deployer {
         let directory = publication.path().join("prepared");
         let clock = std::time::Instant::now();
         artifact.publish(&directory)?;
-        let mut receipt = PreparedReceipt {
+        let mut receipt = DeploymentReceipt {
             version: opts.version.0.clone(),
             artifact_key: publication
                 .path()
@@ -365,24 +338,8 @@ impl Deployer {
             runtime_profile: context.runtime.clone(),
             manifest: manifest.clone(),
         };
-        receipt.settings_digest = self
-            .write_runtime_settings(
-                publication.path(),
-                &opts.tenant,
-                &receipt,
-                &context.runtime_configuration,
-                match &context.network.destinations {
-                    isoplane_prepare::InitializationDestinations::Public { exceptions, .. } => {
-                        exceptions.clone()
-                    }
-                    isoplane_prepare::InitializationDestinations::LocalDevelopment => {
-                        anyhow::bail!(
-                            "daemon preparation requires explicit public destination policy"
-                        )
-                    }
-                },
-            )
-            .await?;
+        let writer = ArtifactWriter::new(publication.path(), &opts.tenant);
+        writer.seal_settings(&mut receipt, &context.settings)?;
         std::fs::File::open(publication.path())?.sync_all()?;
         std::fs::File::open(&self.root)?.sync_all()?;
         let publication_ms = clock.elapsed().as_secs_f64() * 1000.0;
@@ -392,37 +349,5 @@ impl Deployer {
             receipt,
             publication_ms,
         })
-    }
-}
-
-#[cfg(test)]
-mod receipt_tests {
-    use super::ArtifactKey;
-
-    #[test]
-    fn artifact_keys_cannot_escape_the_node_owned_registry() {
-        for key in [
-            "",
-            ".",
-            "..",
-            "../artifact",
-            "/etc/passwd",
-            "a/b",
-            "a\\b",
-            "a.b",
-        ] {
-            assert!(
-                ArtifactKey::try_from(key.to_owned()).is_err(),
-                "catalog artifact key must not name arbitrary paths: {key}"
-            );
-        }
-        assert!(
-            ArtifactKey::try_from("x".repeat(129)).is_err(),
-            "artifact key length must be bounded"
-        );
-        assert!(
-            ArtifactKey::try_from("artifact-abc_123".to_owned()).is_ok(),
-            "generated opaque artifact names must be accepted"
-        );
     }
 }

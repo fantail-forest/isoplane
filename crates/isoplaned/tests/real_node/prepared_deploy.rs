@@ -37,24 +37,28 @@ use isoplaned::deploy::PreparationContext;
 #[tokio::test(flavor = "multi_thread")]
 async fn prepared_deployment_serves_initialized_state_without_repeating_initialization() {
     let directory = crate::common::private_directory().expect("owned node files");
-    use isoplaned::settings::{LocalFiles, RuntimeSettingsSource, SettingsOwner};
+    use isoplane_providers::application_secret_source::ApplicationSecretSource;
     let settings_file = tempfile::NamedTempFile::new_in(directory.path()).expect("private source");
     let first = br#"{"key":"private-first"}"#;
     std::fs::write(settings_file.path(), first).expect("initial source");
     let mut cfg = config(directory.path());
     cfg.application_settings
-        .push(isoplaned::settings::ApplicationSettings {
+        .push(isoplane_local::settings::ApplicationSettings {
             application: "quotes".into(),
             configuration_file: Some(settings_file.path().to_owned()),
             allowed_destinations: Vec::new(),
         });
-    let source = LocalFiles::configured(cfg.owner.clone(), cfg.application_settings.clone())
-        .expect("operator source");
+    let revision = isoplane_contracts::identity::Revision::new("quotes", "v1");
+    let source = isoplane_local::catalog::DeploymentInstallation::configured(
+        &cfg.owner,
+        cfg.application_settings.clone(),
+    )
+    .unwrap();
     let snapshot = source
-        .settings(SettingsOwner {
-            tenant: "acme",
-            application: "quotes",
-        })
+        .freeze(&revision)
+        .unwrap()
+        .snapshot(&revision)
+        .await
         .expect("preparation selection");
     let node = Node::build(cfg).expect("real node");
     let cells = node.execution.clone();
@@ -86,7 +90,7 @@ async fn prepared_deployment_serves_initialized_state_without_repeating_initiali
     let cancellation = tokio_util::sync::CancellationToken::new();
     let context = PreparationContext {
         network: crate::common::preparation::network("acme", &manifest("quotes")),
-        runtime_configuration: snapshot.configuration,
+        settings: snapshot,
         application_files: isoplane_sandbox::wasm_sandbox::GuestFileSystem::default(),
         engine,
         provider: &provider,
@@ -166,7 +170,13 @@ async fn a_preparation_refusal_reaches_the_caller_without_publishing_artifacts()
     let engine = node.execution.engine();
     let context = PreparationContext {
         network: crate::common::preparation::network("acme", &manifest("quotes")),
-        runtime_configuration: Default::default(),
+        settings: isoplane_providers::application_secret_source::SettingsSnapshot::freeze(
+            "acme",
+            isoplane_contracts::identity::Revision::new("quotes", "v1"),
+            Default::default(),
+            vec![],
+        )
+        .unwrap(),
         application_files: isoplane_sandbox::wasm_sandbox::GuestFileSystem::default(),
         engine,
         provider: &Refusal,
@@ -228,7 +238,13 @@ async fn source_admission_rejects_invalid_input_before_calling_preparation() {
     let cancellation = tokio_util::sync::CancellationToken::new();
     let context = PreparationContext {
         network: crate::common::preparation::network("acme", &manifest("quotes")),
-        runtime_configuration: Default::default(),
+        settings: isoplane_providers::application_secret_source::SettingsSnapshot::freeze(
+            "acme",
+            isoplane_contracts::identity::Revision::new("quotes", "v1"),
+            Default::default(),
+            vec![],
+        )
+        .unwrap(),
         application_files: isoplane_sandbox::wasm_sandbox::GuestFileSystem::default(),
         engine: &engine,
         provider: &Refusal,

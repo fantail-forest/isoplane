@@ -133,7 +133,12 @@ impl super::NodeCells {
         let cancellation = tokio_util::sync::CancellationToken::new();
         let context = crate::deploy::PreparationContext {
             network: super::initialization_network(config, manifest, Vec::new()),
-            runtime_configuration: Default::default(),
+            settings: isoplane_providers::application_secret_source::SettingsSnapshot::freeze(
+                &config.owner,
+                isoplane_contracts::identity::Revision::new(&manifest.name, version),
+                Default::default(),
+                vec![],
+            )?,
             application_files: Default::default(),
             engine: &self.engine,
             provider: &provider,

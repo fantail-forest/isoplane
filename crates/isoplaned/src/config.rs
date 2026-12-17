@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 pub struct NodeConfig {
     /// Per-application protected local file references and exact endpoint exceptions.
     #[serde(default)]
-    pub application_settings: Vec<crate::settings::ApplicationSettings>,
+    pub application_settings: Vec<isoplane_local::settings::ApplicationSettings>,
     #[serde(default = "default_node_name")]
     pub node: String,
     /// Explicit local owner namespace for every application.
@@ -319,7 +319,7 @@ impl NodeConfig {
         }
         self.engine.validate()?;
         {
-            crate::settings::validate(&self.application_settings)
+            isoplane_local::settings::validate(&self.application_settings)
                 .map_err(|e| ConfigError::Settings(e.to_string()))?;
             for settings in &self.application_settings {
                 if !self

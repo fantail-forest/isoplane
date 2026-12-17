@@ -22,7 +22,5 @@ pub use config::{ConfigError, NodeConfig};
 pub use node::{DeployStage, Node};
 pub mod installed;
 
-pub mod settings;
-
 /// Process-wide execution grants and release.
 pub mod capacity;

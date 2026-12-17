@@ -1,12 +1,9 @@
+use isoplane_providers::application_secret_source::{
+    valid_destination, GuestSettings, InvalidSettings,
+};
+use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::Arc;
-
-use serde::{Deserialize, Serialize};
-use {
-    isoplane_providers::application_secret_source::GuestSettings,
-    isoplane_providers::application_secret_source::InvalidSettings,
-};
 
 /// Local configuration source and endpoint exceptions for one established application owner.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -24,7 +21,7 @@ pub struct ApplicationSettings {
 
 /// A source cannot provide a valid private snapshot for the requested owner.
 #[derive(Debug, thiserror::Error)]
-pub enum SettingsError {
+pub enum SourceError {
     /// Owner attribution is missing or duplicated in the source configuration.
     #[error("application settings need unique nonempty application identities")]
     Owner,
@@ -33,7 +30,7 @@ pub enum SettingsError {
     Destination,
     /// A selected file is missing, inaccessible or insufficiently protected.
     #[error(transparent)]
-    File(#[from] isoplane_local::protected::PrivateFileError),
+    File(#[from] crate::protected::PrivateFileError),
     /// A file is corrupt or exceeds the bounded configuration format.
     #[error("invalid application settings for `{tenant}/{application}`: {source}")]
     Configuration {
@@ -46,84 +43,67 @@ pub enum SettingsError {
     },
 }
 
-pub(crate) fn validate(entries: &[ApplicationSettings]) -> Result<(), SettingsError> {
+pub fn validate(entries: &[ApplicationSettings]) -> Result<(), SourceError> {
     let mut owners = std::collections::HashSet::new();
     for entry in entries {
         if entry.application.trim().is_empty() || !owners.insert(&entry.application) {
-            return Err(SettingsError::Owner);
+            return Err(SourceError::Owner);
         }
         for address in &entry.allowed_destinations {
-            if address.port() == 0 || address.ip().is_unspecified() || address.ip().is_multicast() {
-                return Err(SettingsError::Destination);
+            if !valid_destination(address) {
+                return Err(SourceError::Destination);
             }
         }
     }
     Ok(())
 }
 
-/// Established ownership passed to a configuration source; never inferred from guest input.
+/// An empty declaration still has an explicit application owner.
 #[derive(Clone, Copy)]
-pub struct SettingsOwner<'a> {
-    /// Established tenant identity.
-    pub tenant: &'a str,
-    /// Application within that tenant.
-    pub application: &'a str,
+pub(super) struct PrivateSource<'a> {
+    pub(super) tenant: &'a str,
+    pub(super) application: &'a str,
 }
 
-/// One immutable selection used for both initialization and activation of a deployment.
-#[derive(Clone, Default)]
-pub struct RuntimeSettings {
-    /// Guest-visible configuration; treat its bytes as secret-bearing.
-    pub configuration: GuestSettings,
-    /// Exact additional destinations bound to this selection.
-    pub allowed_destinations: Vec<SocketAddr>,
+pub(super) struct Input {
+    pub(super) configuration: GuestSettings,
+    pub(super) allowed_destinations: Vec<SocketAddr>,
 }
 
-/// Supplies a fresh snapshot for a new preparation. Existing deployments retain their snapshot.
-pub trait RuntimeSettingsSource: Send + Sync {
-    /// Reads only this owner's selected source. Missing configured data is an error.
-    fn settings(&self, owner: SettingsOwner<'_>) -> Result<RuntimeSettings, SettingsError>;
-}
-
-/// Protected local files, with explicit application ownership and no live-reload side effects.
-pub struct LocalFiles {
+/// Only a deployment producer holds source paths. Opening the store does
+/// not read siblings or access an existing deployment's source again.
+pub(super) struct SettingsReader {
     owner: String,
     entries: Vec<ApplicationSettings>,
 }
 
-impl LocalFiles {
-    /// Validates source definitions without opening other applications' dependencies.
-    pub fn configured(
+impl SettingsReader {
+    pub(super) fn configured(
         owner: String,
         entries: Vec<ApplicationSettings>,
-    ) -> Result<Arc<Self>, SettingsError> {
+    ) -> Result<Self, SourceError> {
         if owner.trim().is_empty() {
-            return Err(SettingsError::Owner);
+            return Err(SourceError::Owner);
         }
         validate(&entries)?;
-        Ok(Arc::new(Self { owner, entries }))
+        Ok(Self { owner, entries })
     }
-}
 
-impl RuntimeSettingsSource for LocalFiles {
-    fn settings(&self, owner: SettingsOwner<'_>) -> Result<RuntimeSettings, SettingsError> {
+    pub(super) fn source(&self, owner: PrivateSource<'_>) -> Result<Input, SourceError> {
         if owner.tenant != self.owner || owner.application.trim().is_empty() {
-            return Err(SettingsError::Owner);
+            return Err(SourceError::Owner);
         }
-        let Some(entry) = self
+        let entry = self
             .entries
             .iter()
-            .find(|entry| self.owner == owner.tenant && entry.application == owner.application)
-        else {
-            return Ok(RuntimeSettings::default());
-        };
-        let configuration = match &entry.configuration_file {
+            .find(|entry| entry.application == owner.application);
+        let configuration = match entry.and_then(|s| s.configuration_file.as_deref()) {
             Some(path) => {
-                let bytes = isoplane_local::protected::read(
+                let bytes = crate::protected::read(
                     path,
                     isoplane_contracts::guest::imports::MAX_RUNTIME_CONFIGURATION_BYTES + 1,
                 )?;
-                GuestSettings::from_json(&bytes).map_err(|source| SettingsError::Configuration {
+                GuestSettings::from_json(&bytes).map_err(|source| SourceError::Configuration {
                     tenant: owner.tenant.to_owned(),
                     application: owner.application.to_owned(),
                     source,
@@ -131,17 +111,19 @@ impl RuntimeSettingsSource for LocalFiles {
             }
             None => GuestSettings::default(),
         };
-        Ok(RuntimeSettings {
+        Ok(Input {
             configuration,
-            allowed_destinations: entry.allowed_destinations.clone(),
+            allowed_destinations: entry
+                .map(|entry| entry.allowed_destinations.clone())
+                .unwrap_or_default(),
         })
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use isoplane_local::protected::PrivateFileError;
+    use crate::protected::PrivateFileError;
     use std::io::Write;
 
     fn entry(path: PathBuf) -> ApplicationSettings {
@@ -151,13 +133,13 @@ mod tests {
             allowed_destinations: vec!["127.0.0.1:5432".parse().unwrap()],
         }
     }
-    fn owner() -> SettingsOwner<'static> {
-        SettingsOwner {
+    fn owner() -> PrivateSource<'static> {
+        PrivateSource {
             tenant: "owner",
             application: "app",
         }
     }
-    fn bytes(settings: &RuntimeSettings) -> Vec<u8> {
+    fn bytes(settings: &Input) -> Vec<u8> {
         let mut bytes = Vec::new();
         settings.configuration.write_json(&mut bytes).unwrap();
         bytes
@@ -168,16 +150,17 @@ mod tests {
         let mut file = tempfile::NamedTempFile::new().unwrap();
         file.write_all(br#"{"key":"private-first"}"#).unwrap();
         let source =
-            LocalFiles::configured("owner".into(), vec![entry(file.path().to_owned())]).unwrap();
-        let first = source.settings(owner()).unwrap();
+            SettingsReader::configured("owner".into(), vec![entry(file.path().to_owned())])
+                .unwrap();
+        let first = source.source(owner()).unwrap();
         std::fs::write(file.path(), br#"{"key":"private-second"}"#).unwrap();
         assert_eq!(bytes(&first), br#"{"key":"private-first"}"#);
         assert_eq!(
-            bytes(&source.settings(owner()).unwrap()),
+            bytes(&source.source(owner()).unwrap()),
             br#"{"key":"private-second"}"#
         );
         let sibling = source
-            .settings(SettingsOwner {
+            .source(PrivateSource {
                 tenant: "owner",
                 application: "another",
             })
@@ -185,18 +168,18 @@ mod tests {
         assert_eq!(bytes(&sibling), b"{}");
         assert!(sibling.allowed_destinations.is_empty());
         assert!(matches!(
-            source.settings(SettingsOwner {
+            source.source(PrivateSource {
                 tenant: "another",
                 application: "app"
             }),
-            Err(SettingsError::Owner)
+            Err(SourceError::Owner)
         ));
         assert!(matches!(
-            source.settings(SettingsOwner {
+            source.source(PrivateSource {
                 tenant: "",
                 application: "app"
             }),
-            Err(SettingsError::Owner)
+            Err(SourceError::Owner)
         ));
     }
 
@@ -205,9 +188,10 @@ mod tests {
         let mut file = tempfile::NamedTempFile::new().unwrap();
         file.write_all(br#"{"private-value":42}"#).unwrap();
         let source =
-            LocalFiles::configured("owner".into(), vec![entry(file.path().to_owned())]).unwrap();
-        let error = source.settings(owner()).err().unwrap();
-        assert!(matches!(error, SettingsError::Configuration { .. }));
+            SettingsReader::configured("owner".into(), vec![entry(file.path().to_owned())])
+                .unwrap();
+        let error = source.source(owner()).err().unwrap();
+        assert!(matches!(error, SourceError::Configuration { .. }));
         assert!(!error.to_string().contains("private-value"));
         std::fs::write(
             file.path(),
@@ -215,8 +199,8 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            source.settings(owner()),
-            Err(SettingsError::Configuration {
+            source.source(owner()),
+            Err(SourceError::Configuration {
                 source: InvalidSettings::TooLarge { .. },
                 ..
             })
@@ -225,14 +209,14 @@ mod tests {
             let _permissions =
                 isoplane_test_support::TemporaryPermissions::mode(file.path(), 0o644).unwrap();
             assert!(matches!(
-                source.settings(owner()),
-                Err(SettingsError::File(PrivateFileError::Protection(_)))
+                source.source(owner()),
+                Err(SourceError::File(PrivateFileError::Protection(_)))
             ));
         }
         let path = file.path().to_owned();
         drop(file);
         assert!(
-            matches!(source.settings(owner()), Err(SettingsError::File(PrivateFileError::Missing(missing))) if missing == path)
+            matches!(source.source(owner()), Err(SourceError::File(PrivateFileError::Missing(missing))) if missing == path)
         );
     }
 
@@ -245,11 +229,11 @@ mod tests {
         let mut sibling = entry(second.path().to_owned());
         sibling.application = "sibling".into();
         let entries = vec![entry(first.path().to_owned()), sibling];
-        LocalFiles::configured("owner".into(), entries.clone()).unwrap();
+        SettingsReader::configured("owner".into(), entries.clone()).unwrap();
         drop(second);
 
-        let source = LocalFiles::configured("owner".into(), entries).unwrap();
-        assert_eq!(bytes(&source.settings(owner()).unwrap()), b"{}");
+        let source = SettingsReader::configured("owner".into(), entries).unwrap();
+        assert_eq!(bytes(&source.source(owner()).unwrap()), b"{}");
     }
 
     #[test]
@@ -257,17 +241,17 @@ mod tests {
         let mut first = entry("unused".into());
         assert!(matches!(
             validate(&[first.clone(), first.clone()]),
-            Err(SettingsError::Owner)
+            Err(SourceError::Owner)
         ));
         for address in ["0.0.0.0:1", "224.0.0.1:1", "127.0.0.1:0"] {
             first.allowed_destinations = vec![address.parse().unwrap()];
             assert!(matches!(
                 validate(&[first.clone()]),
-                Err(SettingsError::Destination)
+                Err(SourceError::Destination)
             ));
         }
         first.allowed_destinations.clear();
         first.application = "  ".into();
-        assert!(matches!(validate(&[first]), Err(SettingsError::Owner)));
+        assert!(matches!(validate(&[first]), Err(SourceError::Owner)));
     }
 }

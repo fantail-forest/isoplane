@@ -12,16 +12,16 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 
 use crate::config::{AppConfig, NodeConfig};
-use crate::deploy::PreparedReceipt;
 use crate::execution::NodeCells;
 use crate::installed::{InstalledApplication, InstalledApplications};
 use crate::node::Node;
+use isoplane_local::artifacts::DeploymentReceipt;
 
 #[derive(Deserialize, Serialize)]
 struct Activation {
     owner: String,
     hosts: Vec<String>,
-    receipt: PreparedReceipt,
+    receipt: DeploymentReceipt,
 }
 
 type Reply = Result<(bool, Option<String>), String>;
@@ -80,7 +80,7 @@ async fn receive<T: DeserializeOwned>(stream: &mut UnixStream) -> anyhow::Result
 pub(super) async fn activate(
     cfg: &NodeConfig,
     app: &str,
-    receipt: PreparedReceipt,
+    receipt: DeploymentReceipt,
 ) -> anyhow::Result<(bool, Option<String>)> {
     let hosts = cfg
         .apps

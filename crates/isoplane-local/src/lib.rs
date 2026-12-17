@@ -6,3 +6,8 @@ pub mod trust;
 
 /// Owner-only filesystem operations used by local installation and settings.
 pub mod protected;
+
+/// Immutable application artifacts and private backing.
+pub mod artifacts;
+/// Frozen deployment settings and exact destination grants.
+pub mod settings;

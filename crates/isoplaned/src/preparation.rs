@@ -42,7 +42,7 @@ pub(crate) async fn prepare(
     options: isoplane_providers::application_metadata_source::PreparationScope,
     cancellation: &tokio_util::sync::CancellationToken,
 ) -> anyhow::Result<crate::deploy::PreparedInstallation> {
-    use crate::settings::RuntimeSettingsSource;
+    use isoplane_providers::application_secret_source::ApplicationSecretSource;
     let policy = cfg.preparation.as_ref().ok_or_else(|| {
         anyhow::anyhow!(
             "local deployment requires [preparation] runtime and initialization settings"
@@ -56,14 +56,13 @@ pub(crate) async fn prepare(
         bytes,
         isoplane_prepare::package::PackageLimits::of(manifest),
     )?;
-    let source = crate::settings::LocalFiles::configured(
-        cfg.owner.clone(),
+    let revision = isoplane_contracts::identity::Revision::new(&manifest.name, &options.version.0);
+    let installation = isoplane_local::catalog::DeploymentInstallation::configured(
+        &cfg.owner,
         cfg.application_settings.clone(),
     )?;
-    let settings = source.settings(crate::settings::SettingsOwner {
-        tenant: &cfg.owner,
-        application: &manifest.name,
-    })?;
+    let source = installation.freeze(&revision)?;
+    let settings = source.snapshot(&revision).await?;
     let trust = cfg.trust_bundle()?;
     let engine = isoplane_sandbox::wasm_sandbox::WasmSandbox::new(
         crate::execution::engine_config(cfg, &trust)?,
@@ -80,9 +79,9 @@ pub(crate) async fn prepare(
         network: crate::execution::initialization_network(
             cfg,
             manifest,
-            settings.allowed_destinations,
+            settings.destinations().to_vec(),
         ),
-        runtime_configuration: settings.configuration,
+        settings,
         engine: &engine,
         provider: &provider,
         runtime: package.profile,
@@ -96,7 +95,7 @@ pub(crate) async fn prepare(
         .prepare_application(manifest, &package.runtime, &options, &context)
         .await?;
     deployer
-        .runtime_settings(&cfg.owner, &prepared.receipt)
+        .activation_grant(&cfg.owner, &prepared.receipt)
         .await?;
     let _template = deployer.restore_prepared(&engine, &prepared.receipt)?;
     Ok(prepared)
