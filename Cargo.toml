@@ -6,7 +6,6 @@ members = [
     "crates/isoplane-sandbox",
     "crates/isoplane-runtime-build",
     "crates/isoplane-execution",
-    "crates/isoplane-prepare",
     "crates/isoplane-local",
     "crates/isoplane-ingress",
     "crates/isoplane-standalone",
@@ -41,7 +40,6 @@ isoplane-runtime-build     = { path = "crates/isoplane-runtime-build" }
 isoplane-sandbox    = { path = "crates/isoplane-sandbox" }
 isoplane-execution      = { path = "crates/isoplane-execution" }
 isoplane-local     = { path = "crates/isoplane-local" }
-isoplane-prepare   = { path = "crates/isoplane-prepare" }
 isoplane-ingress     = { path = "crates/isoplane-ingress" }
 isoplane-fixtures  = { path = "crates/isoplane-fixtures" }
 isoplane-test-support = { path = "crates/isoplane-test-support" }

@@ -55,10 +55,10 @@ impl ModuleHash {
 /// share one compiled module and memory image.
 #[derive(Clone)]
 pub struct TemplateImage {
-    pub hash: ModuleHash,
+    pub(in crate::wasm_sandbox) hash: ModuleHash,
     /// A hibernation delta is valid only against its own module hash and ABI
     /// rev.
-    pub abi_rev: u32,
+    pub(in crate::wasm_sandbox) abi_rev: u32,
     pub(crate) inner: Arc<ImageBacking>,
 }
 
@@ -150,6 +150,25 @@ impl ImageBacking {
 pub struct BackingFault;
 
 impl TemplateImage {
+    #[cfg(feature = "local-debug")]
+    pub(in crate::wasm_sandbox) fn is_raw_for(
+        &self,
+        engine: &crate::wasm_sandbox::WasmSandbox,
+    ) -> bool {
+        self.inner.prepared_for.is_none()
+            && self.inner.prepared_hash.is_none()
+            && self.inner.application_files.files().is_empty()
+            && wasmtime::Engine::same(&engine.inner.wasmtime, self.inner.module().engine())
+    }
+
+    /// Immutable content identity, including any private application layer.
+    pub fn identity(&self) -> ModuleHash {
+        self.hash
+    }
+    pub fn abi_revision(&self) -> u32 {
+        self.abi_rev
+    }
+
     /// Keep caller-owned backing storage alive until this template and its instances are released.
     pub fn retain_storage(&mut self, owner: Arc<dyn Send + Sync>) {
         if Arc::get_mut(&mut self.inner).is_none() {
@@ -337,7 +356,7 @@ pub(crate) fn structural_check(wasm: &[u8]) -> Result<()> {
 pub(crate) struct ArtifactMeta {
     pub magic: [u8; 8],
     pub format: u32,
-    pub abi_rev: u32,
+    pub(in crate::wasm_sandbox) abi_rev: u32,
     pub module_hash: [u8; 32],
     pub engine_fingerprint: String,
     /// blake3 of the `.cwasm`, checked before the file is mapped.

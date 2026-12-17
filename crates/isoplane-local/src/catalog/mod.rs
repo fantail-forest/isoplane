@@ -14,8 +14,27 @@ pub struct PublishedRoutes {
     binding: Scope,
 }
 enum Scope {
-    Project(Arc<RegistrationTarget>),
+    Project(ProjectRoute),
     Installed(Arc<RouteTable>),
+}
+
+/// Optional project turn, kept until both execution and the transport
+/// have released their exact target. Only a debugger needs exclusion.
+type Acquire = dyn Fn() -> Result<Arc<dyn Send + Sync>, LookupError> + Send + Sync;
+struct ProjectRoute {
+    target: Arc<RegistrationTarget>,
+    generation: u64,
+    acquire: Option<Box<Acquire>>,
+}
+
+impl ProjectRoute {
+    fn resolve(&self) -> Result<InvocationTarget, LookupError> {
+        let backing: Arc<dyn Send + Sync> = match &self.acquire {
+            Some(acquire) => acquire()?,
+            None => self.target.clone(),
+        };
+        self.target.pin(backing).ok_or(LookupError::Unavailable)
+    }
 }
 
 /// The read side of a published route set. It carries no control handle.
@@ -30,8 +49,20 @@ impl LocalApplicationCatalog {
 
     /// Bind a development listener to the current project revision.
     pub fn project(target: RegistrationTarget) -> Self {
+        Self::project_generation(target, 1, None)
+    }
+
+    pub fn project_generation(
+        target: RegistrationTarget,
+        generation: u64,
+        acquire: Option<Box<Acquire>>,
+    ) -> Self {
         Self(PublishedRoutes {
-            binding: Scope::Project(Arc::new(target)),
+            binding: Scope::Project(ProjectRoute {
+                target: Arc::new(target),
+                generation,
+                acquire,
+            }),
         })
     }
 }
@@ -40,14 +71,14 @@ impl LocalApplicationCatalog {
 impl ApplicationMetadataSource for LocalApplicationCatalog {
     async fn resolve(&self, key: &RouteKey) -> Result<InvocationTarget, LookupError> {
         match &self.0.binding {
-            Scope::Project(target) => target.pin(target.clone()).ok_or(LookupError::Unknown),
+            Scope::Project(route) => route.resolve(),
             Scope::Installed(routes) => routes.lookup(key).ok_or(LookupError::Unknown),
         }
     }
 
     fn generation(&self) -> u64 {
         match &self.0.binding {
-            Scope::Project(_) => 1,
+            Scope::Project(route) => route.generation,
             Scope::Installed(routes) => routes.generation(),
         }
     }

@@ -506,7 +506,7 @@ impl ReturnedGuest {
             )
             .expect("reserve backing for the parked guest");
         let binding = isoplane_sandbox::wasm_sandbox::image::checkpoint::Binding::new(
-            self.template.hash,
+            self.template.identity(),
             isoplane_contracts::guest::ABI_REV,
         );
         isoplane_sandbox::wasm_sandbox::image::checkpoint::codec::save(

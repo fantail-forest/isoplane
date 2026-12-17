@@ -72,6 +72,7 @@ pub(crate) fn clear(directory: &[u8]) -> Result<Cleared, Error> {
 
 /// What a shared runtime is compiled for: the settings a session of an
 /// application package on it would compile it with.
+#[cfg(feature = "local-debug")]
 struct Preparation {
     manifest: isoplane_contracts::config::AppManifest,
     runtime_library: PathBuf,
@@ -95,6 +96,7 @@ pub struct NativeRuntimeOptions {
     pub runtime_identity: NativeText,
 }
 
+#[cfg(feature = "local-debug")]
 impl NativeRuntimeOptions {
     /// # Safety
     /// Every text is readable for its length for this call.
@@ -117,6 +119,7 @@ impl NativeRuntimeOptions {
 ///
 /// # Safety
 /// As for `NativeRuntimeOptions::read`.
+#[cfg(feature = "local-debug")]
 pub(crate) unsafe fn prepare(
     wasm: &[u8],
     debug_wasm: &[u8],
@@ -127,6 +130,18 @@ pub(crate) unsafe fn prepare(
     prepare_runtime(wasm, debug_wasm, options).map_err(Error::RuntimePreparation)
 }
 
+#[cfg(not(feature = "local-debug"))]
+pub(crate) unsafe fn prepare(
+    _: &[u8],
+    _: &[u8],
+    _: &NativeRuntimeOptions,
+) -> Result<crate::cache_report::RuntimePreparation, Error> {
+    Err(Error::RuntimePreparation(anyhow::anyhow!(
+        "runtime priming requires local debugger support"
+    )))
+}
+
+#[cfg(feature = "local-debug")]
 fn prepare_runtime(
     wasm: &[u8],
     debug_wasm: &[u8],
@@ -348,5 +363,8 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "local-debug"))]
 mod priming;
+
+#[cfg(test)]
+mod profiles;

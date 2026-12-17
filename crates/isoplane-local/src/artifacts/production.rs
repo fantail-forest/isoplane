@@ -21,7 +21,6 @@ use isoplane_providers::{
     application_secret_source::SettingsSnapshot,
     artifact_manager::{ArtifactError, ArtifactManager, Capture, Executable, PreparationInputs},
 };
-use isoplane_runtime_build::compilation_cache::retention::StorageLease;
 use isoplane_sandbox::wasm_sandbox::{
     image::{
         application::{ApplicationCapture, ApplicationPlan},
@@ -85,12 +84,12 @@ impl LocalArtifactStore<Production> {
         policy: AppManifest,
         settings: SettingsSnapshot,
         mut plan: ApplicationPlan,
-        storage: Arc<StorageLease>,
     ) -> Result<Self, ArtifactError> {
         settings.authorize(&owner, settings.revision())?;
         if plan.base.baseline().is_none() {
             return Err(ArtifactError::Incompatible);
         }
+        let storage = ProjectLayers::reserve(&plan.storage)?;
         plan.storage = storage.directory().to_owned();
         let identity = plan
             .bundle

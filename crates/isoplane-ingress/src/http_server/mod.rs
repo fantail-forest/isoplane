@@ -16,7 +16,8 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::application_router::ApplicationRouter;
+pub use crate::application_router::RoutePublisher;
+use crate::application_router::{ApplicationRouter, Routing};
 use crate::metrics::IngressMetrics;
 use admission::RequestAdmission;
 use bytes::Bytes;
@@ -31,7 +32,7 @@ use isoplane_providers::application_metadata_source::ApplicationMetadataSource;
 use listener::RequestListener;
 use tokio::net::TcpListener;
 
-pub type Body = UnsyncBoxBody<Bytes, anyhow::Error>;
+type Body = UnsyncBoxBody<Bytes, anyhow::Error>;
 
 /// Default maximum wait for the next frame of an application upload.
 pub const fn default_body_idle_secs() -> NonZeroU32 {
@@ -82,13 +83,33 @@ impl HTTPServer {
         limits: AdmissionLimits,
         observer: Arc<dyn ExecutionObserver>,
     ) -> Arc<Self> {
+        let routing = Routing::Fixed(Arc::new(ApplicationRouter::new(lookup, dispatcher)));
+        Self::configured(routing, metrics, limits, observer)
+    }
+
+    /// Keep the connection pool, admission queue and metrics across project
+    /// reloads. A single publisher installs each verified routing generation.
+    pub fn reloadable(
+        metrics: Arc<IngressMetrics>,
+        limits: AdmissionLimits,
+        observer: Arc<dyn ExecutionObserver>,
+    ) -> (Arc<Self>, RoutePublisher) {
+        let (routing, publisher) = Routing::reloadable();
+        (
+            Self::configured(routing, metrics, limits, observer),
+            publisher,
+        )
+    }
+
+    fn configured(
+        routing: Routing,
+        metrics: Arc<IngressMetrics>,
+        limits: AdmissionLimits,
+        observer: Arc<dyn ExecutionObserver>,
+    ) -> Arc<Self> {
         let stop = Cancellation::new();
         let admission = RequestAdmission::new(limits, metrics.clone(), stop.clone());
-        let delivery = ResponseDelivery::new(
-            ApplicationRouter::new(lookup, dispatcher),
-            admission,
-            metrics.clone(),
-        );
+        let delivery = ResponseDelivery::new(routing, admission, metrics.clone());
         let listener = RequestListener::new(delivery, stop.clone(), observer, metrics);
         Arc::new(Self {
             listener,
@@ -149,14 +170,6 @@ impl HTTPServer {
     pub async fn serve(&self, connection: Connection) -> Result<(), HttpError> {
         let _active = self.connections.token();
         connection.serve(self).await
-    }
-
-    /// Handle one request from an embedding service.
-    pub async fn handle(
-        self: Arc<Self>,
-        req: Request<Incoming>,
-    ) -> Result<Response<Body>, HttpError> {
-        self.respond(req).await
     }
 
     async fn respond(&self, req: Request<Incoming>) -> Result<Response<Body>, HttpError> {

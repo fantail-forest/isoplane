@@ -2,7 +2,9 @@
 //! under exclusive ownership and never supplies an installation receipt.
 use super::baseline::{identity_key, read_error, storage};
 use isoplane_providers::artifact_manager::ArtifactError;
-use isoplane_runtime_build::compilation_cache::retention::StorageLease;
+use isoplane_runtime_build::compilation_cache::retention::{
+    Retention, StorageKey, StorageLease, PROJECT_CACHE_BYTES,
+};
 use isoplane_sandbox::wasm_sandbox::{
     image::{
         application::ApplicationPlan,
@@ -19,6 +21,21 @@ pub(super) struct ProjectLayers {
 }
 
 impl ProjectLayers {
+    pub(super) fn reserve(root: &std::path::Path) -> Result<Arc<StorageLease>, ArtifactError> {
+        if !root.is_absolute() || root.parent().is_none() {
+            return Err(ArtifactError::Denied);
+        }
+        let storage = Retention::new(root.to_owned(), PROJECT_CACHE_BYTES)
+            .map_err(|_| ArtifactError::Storage)?;
+        let key = StorageKey(blake3::derive_key(
+            "isoplane local application layers v1",
+            &[],
+        ));
+        Ok(Arc::new(
+            storage.lease(key).map_err(|_| ArtifactError::Storage)?,
+        ))
+    }
+
     /// # Safety
     /// The lease belongs to the private project cache of the invoking
     /// user. No project input can supply a native payload.
@@ -94,6 +111,7 @@ impl ProjectLayers {
                 .map_err(read_error)?;
             template.retain_storage(Arc::new(lock));
             self.collect();
+            tracing::info!(path=%self.directory.display(), "reusing the prepared application");
             return Ok(Some((template, digest)));
         }
         if !self.available()? {

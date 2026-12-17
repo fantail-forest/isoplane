@@ -52,8 +52,9 @@ pub use shutdown::ShutdownStatus;
 mod state;
 
 #[cfg(feature = "local-debug")]
-pub use instances::debug::{DebugTemplate, DEBUG_BUDGET_MS};
-pub use operations::preparation::{PreparationIo, PreparationIoConfig};
+use isoplane_sandbox::wasm_sandbox::api::{DebugCapability, DebugModule, DEBUG_BUDGET_MS};
+#[cfg(feature = "local-debug")]
+pub use lifecycle::DebugRegistration;
 pub use reclamation::ReclaimProgress;
 pub use scheduling::parallelism::ThreadAllocation;
 
@@ -261,6 +262,28 @@ impl ExecutionEngine {
         Self::launch(cfg, services, capacity, observer, Some(images))
     }
 
+    /// A debugger owns a dedicated pool with no installation or artifact
+    /// reader. The backstop is chosen here and never changes a running pool.
+    #[cfg(feature = "local-debug")]
+    pub fn start_debug(
+        mut cfg: ExecutionConfig,
+        services: Arc<ExecutionServices>,
+        capacity: Arc<dyn isoplane_contracts::capacity::ExecutionCapacity>,
+        observer: Arc<dyn isoplane_contracts::observation::ExecutionObserver>,
+    ) -> anyhow::Result<Arc<Self>> {
+        cfg.slice_wall_ms_cap = DEBUG_BUDGET_MS;
+        Self::launch(cfg, services, capacity, observer, None)
+    }
+
+    #[cfg(feature = "local-debug")]
+    pub fn register_debug(
+        &self,
+        capability: DebugCapability,
+        module: DebugModule,
+    ) -> Result<DebugRegistration, isoplane_contracts::lifecycle::LifecycleError> {
+        self.lifecycle.register_debug(capability, module)
+    }
+
     fn launch(
         cfg: ExecutionConfig,
         services: Arc<ExecutionServices>,
@@ -370,6 +393,8 @@ impl ExecutionEngine {
             reports.clone(),
             metrics.clone(),
             shutdown.clone(),
+            #[cfg(feature = "local-debug")]
+            cfg.slice_wall_ms_cap,
             images,
         );
         let completion_clock: Arc<RwLock<accounting::CompletionClock>> =

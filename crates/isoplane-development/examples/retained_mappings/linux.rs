@@ -18,8 +18,8 @@ use {
 
 fn initialization_budget() -> SliceBudget {
     SliceBudget {
-        occupancy_ms: isoplane_prepare::preinit::DEFAULT_INITIALIZATION_OCCUPANCY_MS,
-        slice_wall_ms_cap: isoplane_prepare::preinit::DEFAULT_INITIALIZATION_WALL_MS,
+        occupancy_ms: isoplane_contracts::capacity::InitializationLimits::default().occupancy_ms,
+        slice_wall_ms_cap: isoplane_contracts::capacity::InitializationLimits::default().wall_ms,
         spent_ns: 0,
     }
 }

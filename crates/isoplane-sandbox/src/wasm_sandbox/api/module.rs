@@ -57,6 +57,8 @@ pub struct AdmittedModule {
     pub(crate) source: ModuleInput,
     pub(crate) report: ValidationReport,
     pub(crate) instrumented: Option<Vec<u8>>,
+    #[cfg(feature = "local-debug")]
+    pub(in crate::wasm_sandbox) debug: Option<super::debug::DebugAdmission>,
 }
 
 impl AdmittedModule {
@@ -89,7 +91,7 @@ pub enum AdmissionFault {
     Memory(#[source] AdmissionError),
     #[error("the guest memory limit's ceiling exceeds the selected worker engine capacity")]
     Capacity,
-    #[error("a runtime baseline requires both initialization exports")]
+    #[error("the installed runtime requires both runtime and application initialization exports")]
     MissingStage,
     #[error("unsupported snapshot state: {0:#}")]
     State(#[source] anyhow::Error),

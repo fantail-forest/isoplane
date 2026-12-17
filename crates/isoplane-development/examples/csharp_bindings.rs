@@ -7,7 +7,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     csbindgen::Builder::default()
         .input_extern_file(source("lib.rs"))
         .input_extern_file(source("interop.rs"))
-        .input_extern_file(source("session.rs"))
+        .input_extern_file(source("session_options.rs"))
         .input_extern_file(source("session_events.rs"))
         .input_extern_file(source("process_records.rs"))
         .input_extern_file(source("runtime_cache.rs"))

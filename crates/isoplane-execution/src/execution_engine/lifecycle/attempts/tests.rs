@@ -150,7 +150,7 @@ impl ArtifactManager<Arc<dyn InstanceSource>, ApplicationPlan, ApplicationCaptur
             revision: capture.revision.clone(),
             runtime: capture.runtime,
             settings: SettingsDigest(self.settings.epoch().0),
-            manifest_sha256: template.hash.0,
+            manifest_sha256: template.identity().0,
             scope: TemplateScope::Session,
         };
         let image = ActivationImage::new(

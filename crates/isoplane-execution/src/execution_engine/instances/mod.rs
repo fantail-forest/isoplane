@@ -65,8 +65,6 @@ pub(super) struct InstanceManager {
     requests_per_instance: std::num::NonZeroU16,
     instances_per_application: u32,
     max_idle: usize,
-    #[cfg(feature = "local-debug")]
-    wall_cap: u32,
     name: String,
     guest_resources: isoplane_sandbox::wasm_sandbox::resources::GuestResourceLimits,
     runtime: Arc<OperationRuntime>,
@@ -98,8 +96,6 @@ impl InstanceManager {
             requests_per_instance: cfg.requests_per_instance,
             instances_per_application: cfg.instances_per_application,
             max_idle: cfg.max_idle_per_module,
-            #[cfg(feature = "local-debug")]
-            wall_cap: cfg.slice_wall_ms_cap,
             name: cfg.name.clone(),
             guest_resources: cfg.guest_resources,
             runtime,
@@ -461,9 +457,6 @@ impl InstanceManager {
         }
     }
 }
-
-#[cfg(feature = "local-debug")]
-pub(super) mod debug;
 
 /// A functioning store, still private until selection. Dropping a probe,
 /// cancelled start, or superseded generation releases all residency leases.

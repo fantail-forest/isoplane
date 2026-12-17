@@ -93,7 +93,7 @@ impl LocalArtifactStore {
         loader.load(descriptor, grant, pin).await
     }
 
-    pub fn bind_session(
+    pub(super) fn bind_session(
         &self,
         lease: TemplateLease<Image>,
     ) -> Result<Arc<TemplateLease<Image>>, ArtifactError> {

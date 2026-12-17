@@ -201,7 +201,7 @@ impl ExecutableLoader {
                 .restore_prepared(&path, source.digest, runtime, &[], self.native)
         }
         .map_err(read_error)?;
-        if base.hash.0 != source.image || !base.has_initialize() {
+        if base.identity().0 != source.image || !base.has_initialize() {
             return Err(ArtifactError::Corrupt);
         }
         let base = Arc::new(base);

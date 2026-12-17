@@ -147,9 +147,14 @@ fn a_mapped_artifact_is_equivalent_to_the_compiled_template() {
     let (a, b) = (first.template, second.template);
 
     for m in [&a, &b] {
-        assert_eq!(m.hash, t.hash, "the mapped template is the same module");
         assert_eq!(
-            m.abi_rev, t.abi_rev,
+            m.identity(),
+            t.identity(),
+            "the mapped template is the same module"
+        );
+        assert_eq!(
+            m.abi_revision(),
+            t.abi_revision(),
             "the mapped template has the same ABI rev"
         );
         assert_eq!(

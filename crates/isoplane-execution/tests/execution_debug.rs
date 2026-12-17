@@ -2,7 +2,21 @@ mod common;
 
 use isoplane_contracts::guest::invocation::HttpRequest;
 use isoplane_contracts::guest::result::ResultRecord;
-use isoplane_execution::execution_engine::{DebugTemplate, DEBUG_BUDGET_MS};
+use isoplane_contracts::{
+    config::AppManifest,
+    guest::{filesystem::DEBUG_AGENT_PATH, LOCAL_DEBUG_SECTION},
+    identity::RuntimeVersion,
+    lifecycle::LifecycleError,
+};
+use isoplane_execution::execution_engine::DebugRegistration;
+use isoplane_providers::application_secret_source::SettingsSnapshot;
+use isoplane_sandbox::wasm_sandbox::{
+    api::{
+        DebugCapability, DebugFault, DebugModule, ModuleInput, ModuleProfile, ModulePurpose,
+        DEBUG_BUDGET_MS,
+    },
+    GuestFile, GuestFileSystem,
+};
 use isoplane_sandbox::wasm_sandbox::{Completion, SandboxProfile, WasmSandbox};
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,24 +30,72 @@ use {
 struct Rig {
     cell: Arc<ExecutionEngine>,
     module: Revision,
+    debug: Option<DebugRegistration>,
 }
 impl Drop for Rig {
     fn drop(&mut self) {
+        drop(self.debug.take());
         self.cell.shutdown_blocking();
     }
 }
 
-fn rig(park: bool) -> Rig {
+const ENDPOINT: &str = "127.0.0.1:54121";
+
+fn manifest() -> AppManifest {
+    let mut policy = common::manifest("debug-cell");
+    policy.guest_memory_bytes = Some((2u64 << 20).try_into().unwrap());
+    policy
+}
+
+fn capability(endpoint: &str) -> Result<DebugCapability, DebugFault> {
+    let settings = SettingsSnapshot::freeze(
+        "owner",
+        Revision::new("debug-cell", "v1"),
+        Default::default(),
+        vec![],
+    )
+    .unwrap();
+    DebugCapability::for_session(
+        endpoint.parse().unwrap(),
+        "owner".into(),
+        manifest(),
+        settings,
+    )
+}
+
+fn sandbox(pooling: bool) -> Arc<WasmSandbox> {
+    Arc::new(
+        WasmSandbox::new(SandboxProfile {
+            max_instances: 4,
+            max_memory_bytes: isoplane_contracts::config::memory_ceiling_bytes(
+                manifest().memory_max_bytes(),
+            ),
+            guard_size_bytes: 65536,
+            pooling,
+            platform_files: GuestFileSystem::new(vec![GuestFile {
+                path: DEBUG_AGENT_PATH.into(),
+                bytes: ENDPOINT.as_bytes().into(),
+                modified_ns: 0,
+            }])
+            .unwrap(),
+            ..Default::default()
+        })
+        .expect("start sandbox"),
+    )
+}
+
+fn wasm(park: bool) -> Vec<u8> {
     let handler = if park {
         "i64.const 600000 call $timer drop i64.const 1"
     } else {
         "i64.const 0"
     };
-    let wasm = wat::parse_str(format!(
+    wat::parse_str(format!(
         r#"(module
+        (@custom "{LOCAL_DEBUG_SECTION}")
         (import "isoplane" "clock_deadline_in" (func $timer (param i64) (result i64)))
         (memory (export "memory") 2 2)
-        (global $initialized (mut i32) (i32.const 0))
+        (global $initialized (export "initialized") (mut i32) (i32.const 0))
         (func (export "isoplane_alloc") (param i32 i32) (result i32) i32.const 4096)
         (func (export "isoplane_initialize") (result i64) i32.const 42 global.set $initialized i64.const 0)
         (func (export "isoplane_handle") (param i32 i32) (result i64)
@@ -41,27 +103,35 @@ fn rig(park: bool) -> Rig {
         (func (export "isoplane_wake") (param i64 i32 i32) (result i64) i64.const 0)
         (func (export "isoplane_gc_hint") (param i32) unreachable))"#
     ))
-    .expect("the raw cell fixture must assemble");
-    let engine = Arc::new(
-        WasmSandbox::new(SandboxProfile {
-            max_instances: 4,
-            max_memory_bytes: 2 << 20,
-            guard_size_bytes: 65536,
-            ..Default::default()
-        })
-        .expect("the real engine must start"),
-    );
+    .expect("assemble debug module")
+}
+
+fn profile() -> ModuleProfile {
+    let manifest = manifest();
+    ModuleProfile {
+        purpose: ModulePurpose::Debug,
+        runtime: RuntimeVersion::SharedRuntime {
+            sdk_version: "1.0.0".into(),
+        },
+        memory_limit: manifest.memory_limit(),
+        guest_memory_bytes: manifest.guest_memory_bytes,
+        limits: manifest.validation_limits,
+    }
+}
+
+fn program(park: bool) -> DebugModule {
+    let wasm = wasm(park);
+    let engine = sandbox(false);
+    let admitted = engine
+        .admit_module(ModuleInput::new(&wasm), &profile())
+        .expect("validate debug guest");
+    engine
+        .debug_module(&admitted, engine.load_template(&wasm).unwrap())
+        .unwrap()
+}
+
+fn rig(park: bool) -> Rig {
     let module = Revision::new("debug-cell", "v1");
-    let activator = Arc::new(
-        DebugTemplate::new(
-            engine.clone(),
-            module.clone(),
-            engine
-                .load_template(&wasm)
-                .expect("the raw debug fixture must compile"),
-        )
-        .expect("the raw debug fixture must load"),
-    );
     let (cell, _) = common::rig_resolving(
         ExecutionConfig {
             slice_wall_ms_cap: DEBUG_BUDGET_MS,
@@ -69,14 +139,14 @@ fn rig(park: bool) -> Rig {
         },
         "93.184.216.34:80",
     );
-    cell.stage_debug(
-        "owner",
-        activator.clone(),
-        common::manifest("debug-cell"),
-        grant(&module),
-    )
-    .expect("debug registration must succeed under the debug wall backstop");
-    Rig { cell, module }
+    let debug = cell
+        .register_debug(capability(ENDPOINT).unwrap(), program(park))
+        .expect("register an approved guest");
+    Rig {
+        cell,
+        module,
+        debug: Some(debug),
+    }
 }
 
 fn request() -> HttpRequest {
@@ -187,61 +257,75 @@ async fn await_terminal_cleanup(
 
 #[test]
 fn debug_registration_refuses_a_production_wall_backstop() {
-    let raw = wat::parse_str(
-        r#"(module
-        (memory (export "memory") 1 1)
-        (func (export "isoplane_alloc") (param i32 i32) (result i32) i32.const 1024)
-        (func (export "isoplane_initialize") (result i64) i64.const 0)
-        (func (export "isoplane_handle") (param i32 i32) (result i64) i64.const 0)
-        (func (export "isoplane_wake") (param i64 i32 i32) (result i64) i64.const 0))"#,
-    )
-    .expect("raw registration fixture must assemble");
-    let engine = Arc::new(
-        WasmSandbox::new(SandboxProfile {
-            max_instances: 1,
-            max_memory_bytes: 65536,
-            guard_size_bytes: 65536,
-            ..Default::default()
-        })
-        .expect("the registration engine must start"),
-    );
-    let module = Revision::new("debug-registration", "v1");
-    let activator = Arc::new(
-        DebugTemplate::new(
-            engine.clone(),
-            module.clone(),
-            engine
-                .load_template(&raw)
-                .expect("the debug fixture must compile"),
-        )
-        .expect("the debug fixture must load"),
-    );
     let (cell, _) = common::rig_resolving(
         isoplane_harness::fakes::execution_config("ordinary"),
         "93.184.216.34:80",
     );
-    let rig = Rig { cell, module };
-    assert!(
+    let rig = Rig {
+        cell,
+        module: Revision::new("debug-cell", "v1"),
+        debug: None,
+    };
+    assert!(matches!(
         rig.cell
-            .stage_debug(
-                "owner",
-                activator,
-                common::manifest("debug-registration"),
-                grant(&rig.module)
-            )
-            .is_err(),
-        "debug registration must not silently inherit production wall limits"
-    );
+            .register_debug(capability(ENDPOINT).unwrap(), program(false)),
+        Err(LifecycleError::Denied)
+    ));
 }
 
-fn grant(module: &Revision) -> isoplane_providers::application_secret_source::HostGrant {
-    isoplane_providers::application_secret_source::SettingsSnapshot::freeze(
-        "owner",
-        module.clone(),
-        Default::default(),
-        vec![],
-    )
-    .unwrap()
-    .authorize("owner", module)
-    .unwrap()
+#[test]
+fn debug_registration_requires_matching_loopback_authority_and_an_exclusive_engine() {
+    for address in ["0.0.0.0:54121", "[::1]:54121", "127.0.0.1:0"] {
+        assert!(matches!(capability(address), Err(DebugFault::Endpoint)));
+    }
+    assert!(matches!(
+        program(false).bind(capability("127.0.0.1:54120").unwrap()),
+        Err(DebugFault::Denied)
+    ));
+    let mut rig = rig(false);
+    assert!(matches!(
+        rig.cell
+            .register_debug(capability(ENDPOINT).unwrap(), program(false)),
+        Err(LifecycleError::Denied)
+    ));
+    let target = rig.debug.as_ref().unwrap().target().clone();
+    assert!(target.pin(Arc::new(())).is_some());
+    drop(rig.debug.take());
+    assert!(target.pin(Arc::new(())).is_none());
+    rig.cell.shutdown_blocking();
+    assert!(matches!(
+        rig.cell
+            .register_debug(capability(ENDPOINT).unwrap(), program(false)),
+        Err(LifecycleError::Stopped)
+    ));
+}
+
+#[test]
+fn debug_registration_binds_to_one_admitted_source_and_unpooled_sandbox() {
+    let wasm1 = wasm(false);
+    let first = sandbox(false);
+    let second = sandbox(false);
+    let admission = first
+        .admit_module(ModuleInput::new(&wasm1), &profile())
+        .unwrap();
+    assert!(matches!(
+        second.debug_module(&admission, second.load_template(&wasm1).unwrap()),
+        Err(DebugFault::Incompatible)
+    ));
+    assert!(matches!(
+        first.debug_module(&admission, second.load_template(&wasm1).unwrap()),
+        Err(DebugFault::Incompatible)
+    ));
+    assert!(matches!(
+        first.debug_module(&admission, first.load_template(&wasm(true)).unwrap()),
+        Err(DebugFault::Incompatible)
+    ));
+    let pooled = sandbox(true);
+    let admission = pooled
+        .admit_module(ModuleInput::new(&wasm1), &profile())
+        .unwrap();
+    assert!(matches!(
+        pooled.debug_module(&admission, pooled.load_template(&wasm1).unwrap()),
+        Err(DebugFault::Incompatible)
+    ));
 }

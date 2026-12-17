@@ -6,7 +6,7 @@ use super::{
     transport::Delivery,
     Body, HttpError,
 };
-use crate::application_router::{ApplicationRouter, RouteError};
+use crate::application_router::{RouteError, Routing};
 use crate::metrics::IngressMetrics;
 use http_body_util::BodyExt;
 use hyper::header::{HeaderValue, RETRY_AFTER};
@@ -47,19 +47,19 @@ impl ClientReply {
 }
 
 pub(super) struct ResponseDelivery {
-    router: ApplicationRouter,
+    routing: Routing,
     admission: RequestAdmission,
     metrics: Arc<IngressMetrics>,
 }
 
 impl ResponseDelivery {
     pub(super) fn new(
-        router: ApplicationRouter,
+        routing: Routing,
         admission: RequestAdmission,
         metrics: Arc<IngressMetrics>,
     ) -> Self {
         Self {
-            router,
+            routing,
             admission,
             metrics,
         }
@@ -67,10 +67,6 @@ impl ResponseDelivery {
 
     pub(super) fn close(&self) {
         self.admission.close();
-    }
-
-    pub(super) fn generation(&self) -> u64 {
-        self.router.generation()
     }
 
     pub(super) async fn open(&self, exchange: Exchange) -> Result<ClientReply, HttpError> {
@@ -85,7 +81,18 @@ impl ResponseDelivery {
             deadline,
             mut trace,
         } = exchange;
-        let target = match self.router.resolve(&selector).await {
+        // A reload can occur during lookup or the capacity wait. Snapshot
+        // the pair once, then keep all locks out of those waits.
+        let router = self.routing.snapshot();
+        self.metrics
+            .received(router.as_ref().map_or(0, |r| r.generation()));
+        let Some(router) = router else {
+            return Ok(ClientReply::local(
+                trace,
+                self.failure(LookupError::Unavailable.into()),
+            ));
+        };
+        let target = match router.resolve(&selector).await {
             Ok(target) => target,
             Err(error) => return Ok(ClientReply::local(trace, self.failure(error))),
         };
@@ -118,7 +125,7 @@ impl ResponseDelivery {
         };
         let work = Invocation::http(id, head, upload, permit);
         let waiting = cancel.clone().drop_guard();
-        let response = match self.router.dispatch(target, work, deadline, cancel).await {
+        let response = match router.dispatch(target, work, deadline, cancel).await {
             Ok(mut accepted) => {
                 self.metrics.accepted();
                 match accepted.reply().await {

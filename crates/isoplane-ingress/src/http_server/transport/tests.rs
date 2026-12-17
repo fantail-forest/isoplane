@@ -84,7 +84,7 @@ async fn probe_peer(proxy: Arc<crate::HTTPServer>) -> hyper::StatusCode {
         admitted(stream),
         ListenerLimits::default(),
         CancellationToken::new(),
-        |request, _| proxy.clone().handle(request),
+        |request, _| proxy.respond(request),
     );
     let client = async {
         let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(peer))
@@ -149,7 +149,7 @@ async fn a_delivery_slot_is_released_on_flush_while_the_connection_stays_open() 
         admitted(stream),
         ListenerLimits::default(),
         CancellationToken::new(),
-        |request, _| proxy.clone().handle(request),
+        |request, _| proxy.respond(request),
     );
     tokio::pin!(serving);
     assert!(futures::poll!(&mut serving).is_pending());
@@ -162,7 +162,7 @@ async fn a_delivery_slot_is_released_on_flush_while_the_connection_stays_open() 
         admitted(slow_stream),
         ListenerLimits::default(),
         CancellationToken::new(),
-        |request, _| proxy.clone().handle(request),
+        |request, _| proxy.respond(request),
     );
     tokio::pin!(second);
     assert!(futures::poll!(&mut second).is_pending());

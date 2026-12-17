@@ -15,36 +15,38 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 async-trait.workspace = true
 isoplane-providers.workspace = true
-isoplane-runtime-build = { workspace=true, features=["local-debug"] }
+isoplane-runtime-build.workspace = true
 isoplane-contracts = { workspace = true, features = ["host"] }
 serde_json.workspace = true
 thiserror.workspace = true
 
 anyhow.workspace = true
-isoplane-sandbox = {workspace = true,features = ["local-debug"]}
-isoplane-execution = { workspace = true, features = ["local-debug"] }
-isoplane-prepare.workspace = true
+isoplane-sandbox.workspace = true
+isoplane-execution.workspace = true
+rand.workspace = true
 isoplane-ingress.workspace = true
 isoplane-local.workspace = true
 parking_lot.workspace = true
 blake3.workspace = true
-sha2.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
-hyper.workspace = true
-hyper-util.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 fd-lock.workspace = true
 libc.workspace = true
 
 [features]
+default = ["local-debug"]
+local-debug = [
+    "isoplane-runtime-build/local-debug",
+    "isoplane-sandbox/local-debug",
+    "isoplane-execution/local-debug",
+]
 # Experimental: Rust guests are not a supported guest language yet.
 rust-guests = [
     "isoplane-contracts/rust-guests",
     "isoplane-sandbox/rust-guests",
     "isoplane-execution/rust-guests",
-    "isoplane-prepare/rust-guests",
 ]
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -61,6 +63,9 @@ windows-sys.workspace = true
 win32job.workspace = true
 
 [dev-dependencies]
+sha2.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
 isoplane-execution = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true
 csbindgen.workspace = true

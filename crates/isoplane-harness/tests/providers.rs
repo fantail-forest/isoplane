@@ -156,7 +156,8 @@ async fn layered_preparation_accepts_a_guest_without_an_initializer() {
         .with_application_files(files)
         .expect("bind application asset");
     assert_eq!(
-        template.hash, expected.hash,
+        template.identity(),
+        expected.identity(),
         "the artifact must retain application files in its identity"
     );
 }

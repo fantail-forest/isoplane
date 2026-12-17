@@ -195,3 +195,110 @@ async fn losing_a_queued_connection_releases_the_wait_and_cancels_no_other_work(
     server.shutdown();
     server.wait_for_shutdown().await;
 }
+
+#[tokio::test]
+async fn a_queued_request_keeps_its_dispatcher_while_a_project_reloads() {
+    use crate::common::quotes_target;
+    use isoplane_contracts::identity::CodeTier;
+    use isoplane_local::catalog::LocalApplicationCatalog;
+
+    let (reports, _events) = mpsc::channel(64);
+    let (server, mut routes) = HTTPServer::reloadable(
+        Arc::default(),
+        AdmissionLimits {
+            max_in_flight: 1,
+            max_queued: 1,
+        },
+        Arc::new(reports),
+    );
+    let (looked, mut lookups) = mpsc::channel(2);
+    let original = LocalApplicationCatalog::project_generation(
+        quotes_target("v1", CodeTier::Fast),
+        1,
+        Some(Box::new(move || {
+            looked.try_send(()).unwrap();
+            Ok(Arc::new(()))
+        })),
+    );
+    let (attempted, mut attempts) = mpsc::channel(2);
+    routes.publish(Arc::new(original), Arc::new(Submissions(attempted)));
+    let (first, transport) = connect(REQUEST).await;
+    let active = server.clone();
+    let serving = tokio::spawn(async move { active.serve(transport).await });
+    lookups.recv().await.unwrap();
+    assert!(matches!(
+        attempts.recv().await,
+        Some((MatchDeadline::None, _))
+    ));
+
+    let (mut second, queued) = connect(REQUEST).await;
+    let waiting = server.clone();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let waiting = tokio::spawn(async move {
+        waiting
+            .serve(queued.single_request(MatchDeadline::At(deadline)))
+            .await
+    });
+    lookups
+        .recv()
+        .await
+        .expect("second head must resolve while work capacity is exhausted");
+    assert!(attempts.try_recv().is_err());
+    let new = Arc::new(FakeDispatcher::new());
+    routes.publish(
+        Arc::new(LocalApplicationCatalog::project_generation(
+            quotes_target("v2", CodeTier::Fast),
+            2,
+            None,
+        )),
+        new.clone(),
+    );
+    drop(first);
+    assert!(matches!(
+        serving.await.unwrap(),
+        Err(HttpError::Disconnected)
+    ));
+    tokio::time::timeout(Duration::from_secs(5), waiting)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let mut response = String::new();
+    second.read_to_string(&mut response).await.unwrap();
+    assert_eq!(
+        new.http_dispatches(),
+        0,
+        "a new engine cannot inherit old work"
+    );
+    assert!(
+        matches!(attempts.recv().await,Some((MatchDeadline::At(actual),_)) if actual==deadline)
+    );
+    assert!(response.starts_with("HTTP/1.1 503"), "{response}");
+
+    let (mut next, transport) = connect(REQUEST).await;
+    server
+        .serve(transport.single_request(MatchDeadline::None))
+        .await
+        .unwrap();
+    response.clear();
+    next.read_to_string(&mut response).await.unwrap();
+    assert!(
+        response.starts_with("HTTP/1.1 200") && response.contains(r#""version":"v2""#),
+        "{response}"
+    );
+    routes.withdraw();
+    let (mut stopped, transport) = connect(REQUEST).await;
+    server
+        .serve(transport.single_request(MatchDeadline::None))
+        .await
+        .unwrap();
+    response.clear();
+    stopped.read_to_string(&mut response).await.unwrap();
+    assert!(
+        response.starts_with("HTTP/1.1 503") && !response.to_lowercase().contains("retry-after"),
+        "{response}"
+    );
+    assert_eq!(new.http_dispatches(), 1);
+    server.shutdown();
+    server.wait_for_shutdown().await;
+}

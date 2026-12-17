@@ -66,9 +66,9 @@ impl RequestListener {
             return Err(HttpError::Shutdown);
         }
         let id = InvocationId::issue();
-        self.metrics.received(self.delivery.generation());
         let trace = RequestTrace::new(&req, self.observer.clone(), self.metrics.clone(), id);
         let Some(id) = id else {
+            self.metrics.received(0);
             trace.span().record("refusal", "attempts_exhausted");
             self.metrics.failed();
             return Ok(ClientReply::local(

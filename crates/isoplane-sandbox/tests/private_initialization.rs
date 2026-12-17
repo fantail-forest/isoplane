@@ -22,7 +22,7 @@ fn private(engine: &WasmSandbox, body: &str) -> (PreparationId, InstanceStore<In
     );
     let code = engine.load_template(&wasm).unwrap();
     let identity = PreparedIdentity {
-        input_hash: code.hash.0,
+        input_hash: code.identity().0,
         runtime_profile: [0; 32],
         initialization_hash: [0; 32],
     };

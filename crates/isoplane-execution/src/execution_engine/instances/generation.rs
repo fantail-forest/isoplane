@@ -78,11 +78,6 @@ impl InstanceManager {
         Ok(image)
     }
 
-    #[cfg(feature = "local-debug")]
-    pub(in crate::execution_engine) fn wall_cap(&self) -> u32 {
-        self.wall_cap
-    }
-
     pub(in crate::execution_engine) fn open_generation(
         &self,
         image: &ServingImage,

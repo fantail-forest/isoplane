@@ -21,19 +21,17 @@ use isoplane_sandbox::wasm_sandbox::resources::{
 };
 
 /// Caller-established authority and budgets for one initialization run.
-pub struct PreparationIoConfig {
+struct PreparationIoConfig {
     /// Tenant and instance attributed to all outbound connections.
-    pub owner: ConnectionOwner,
+    owner: ConnectionOwner,
     /// Host policy shared with normal application execution.
-    pub egress: Arc<OutboundConnections>,
+    egress: Arc<OutboundConnections>,
     /// Application destination restrictions, intersected with host policy.
-    pub allowlist: Option<Vec<String>>,
+    allowlist: Option<Vec<String>>,
     /// Maximum outstanding native operations.
-    pub pending_futures: u32,
+    pending_futures: u32,
     /// Maximum retained native handles and resolved addresses.
-    pub native_handles: usize,
-    /// Maximum buffered future result bytes.
-    pub buffered_bytes: usize,
+    native_handles: usize,
 }
 
 struct PreparationWake(Notify);
@@ -49,7 +47,7 @@ impl ReadySignal for PreparationWake {
 }
 
 /// Owns preparation's reactor work until disposal or successful capture.
-pub struct PreparationIo {
+struct PreparationIo {
     config: PreparationIoConfig,
     resources: Mutex<GuestResourceTable>,
     operations: Arc<PendingOperations>,
@@ -60,12 +58,6 @@ pub struct PreparationIo {
 }
 
 impl PreparationIo {
-    /// Bind initialization to a supplied reactor and application egress policy.
-    pub fn new(config: PreparationIoConfig, reactor: tokio::runtime::Handle) -> Self {
-        let operations = Arc::new(PendingOperations::new(config.buffered_bytes));
-        Self::attach(config, reactor, operations)
-    }
-
     fn attach(
         config: PreparationIoConfig,
         reactor: tokio::runtime::Handle,
@@ -106,13 +98,13 @@ impl PreparationIo {
 
     /// Perform a nonblocking native operation through the production resource table.
     /// Fixes what the guest observes of timers for the slice it is entering.
-    pub fn begin_slice(&self) {
+    fn begin_slice(&self) {
         self.resources.lock().begin_slice(
             isoplane_sandbox::wasm_sandbox::resources::reactor_now_on(&self.reactor),
         );
     }
 
-    pub fn call(&self, request: Request) -> Result<Response, Error> {
+    fn call(&self, request: Request) -> Result<Response, Error> {
         let mut resources = self.resources.lock();
         if self.polls.state.lock().closed {
             return Err(Error::InvalidState("preparation closed"));
@@ -121,7 +113,7 @@ impl PreparationIo {
     }
 
     /// Wait for the next completion, or return None when no work remains.
-    pub async fn next_completion(&self) -> Option<crate::execution_engine::operations::Ready> {
+    async fn next_completion(&self) -> Option<crate::execution_engine::operations::Ready> {
         let _parked = self.polls.park();
         loop {
             let notified = self.wake.0.notified();
@@ -137,17 +129,17 @@ impl PreparationIo {
     }
 
     /// Active reactor-poll occupancy; time waiting for I/O is excluded.
-    pub fn reactor_occupancy_ns(&self) -> u64 {
+    fn reactor_occupancy_ns(&self) -> u64 {
         self.usage.occupancy_ns()
     }
 
     /// Count operations whose reactor work has not completed.
-    pub fn pending_count(&self) -> usize {
+    fn pending_count(&self) -> usize {
         self.operations.pending_total(self.instance())
     }
 
     /// Capture handle identity after all live I/O resources have been disposed.
-    pub fn finish(&self) -> Result<PreparedResources, Error> {
+    fn finish(&self) -> Result<PreparedResources, Error> {
         let resources = self.resources.lock();
         let prepared = resources.prepared(
             isoplane_sandbox::wasm_sandbox::resources::reactor_now_on(&self.reactor),
@@ -364,7 +356,6 @@ impl PendingOperations {
                     allowlist: policy.allowlist.clone(),
                     pending_futures: policy.pending_futures,
                     native_handles: policy.native_handles,
-                    buffered_bytes: policy.buffered_bytes,
                 };
                 Ok::<_, CaptureError>(Arc::new(PreparationIo::attach(
                     config,
@@ -449,16 +440,16 @@ mod tests {
     use crate::execution_engine::state::scope::LivePlatform;
 
     fn preparation(policy: OutboundConnections) -> PreparationIo {
-        PreparationIo::new(
+        PreparationIo::attach(
             PreparationIoConfig {
                 owner: ConnectionOwner::new("preparation-test".into(), InstanceId(1)).unwrap(),
                 egress: Arc::new(policy),
                 allowlist: None,
                 pending_futures: 4,
                 native_handles: 16,
-                buffered_bytes: 1024,
             },
             tokio::runtime::Handle::current(),
+            Arc::new(PendingOperations::new(1024)),
         )
     }
 

@@ -283,3 +283,8 @@ impl WasmSandbox {
         report
     }
 }
+
+#[cfg(feature = "local-debug")]
+pub(crate) mod debug;
+#[cfg(all(feature = "local-debug", feature = "test-util"))]
+pub use debug::DebugProgram;

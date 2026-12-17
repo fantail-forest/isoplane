@@ -91,7 +91,8 @@ fn applications_on_one_engine_read_only_their_own_content() {
     let first = template(&engine, &wasm, b"first");
     let second = template(&engine, &wasm, b"second");
     assert_ne!(
-        first.hash, second.hash,
+        first.identity(),
+        second.identity(),
         "different content must have different snapshot identities"
     );
     assert_eq!(

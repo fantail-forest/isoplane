@@ -111,7 +111,7 @@ fn a_disk_delta_restores_the_final_grown_page_and_globals_into_retained_and_fres
     .unwrap();
     let storage = LocalSnapshotStorage::new(directory.path()).unwrap();
     let mut reservation = storage.reserve(SnapshotBytes(capacity)).unwrap();
-    let binding = Binding::new(template.hash, isoplane_contracts::guest::ABI_REV);
+    let binding = Binding::new(template.identity(), isoplane_contracts::guest::ABI_REV);
     let image = instance.capture_mutable_state().unwrap();
     let changed = instance.changed_ranges();
     save(

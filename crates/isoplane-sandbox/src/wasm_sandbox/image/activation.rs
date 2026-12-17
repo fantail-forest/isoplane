@@ -8,6 +8,12 @@ use crate::wasm_sandbox::{
 /// instance is `Send` because a parked instance is woken onto whichever pool
 /// thread takes the wake.
 pub trait InstanceSource: Send + Sync + 'static {
+    /// Raw debugger code must never be admitted as an ordinary artifact.
+    #[cfg(feature = "local-debug")]
+    fn requires_debug_session(&self) -> bool {
+        false
+    }
+
     /// Pre-map one captured instance at registration when supported.
     fn map_activation(
         &self,
@@ -17,10 +23,6 @@ pub trait InstanceSource: Send + Sync + 'static {
     }
     fn module(&self) -> &Revision;
 
-    /// A debugger session has its own wall backstop and cannot pool initialized guests.
-    fn debugging(&self) -> bool {
-        false
-    }
     /// Brings the template's working set into the page cache, so instances
     /// activated from it fault in memory rather than storage. An activator
     /// with no template files has nothing to warm.
@@ -81,10 +83,7 @@ impl ActivationImage {
 
     /// Restore with the supplied platform. Debug startup wraps the uninitialized
     /// store before submitting the first accounted invocation.
-    pub fn activate_raw(
-        &self,
-        bindings: Box<dyn PlatformServices>,
-    ) -> anyhow::Result<UnsharedStore> {
+    fn activate_raw(&self, bindings: Box<dyn PlatformServices>) -> anyhow::Result<UnsharedStore> {
         self.engine.activate(&*self.current()?, bindings)
     }
 

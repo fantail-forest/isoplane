@@ -102,12 +102,15 @@ async fn an_actual_http_guest_completion_crosses_the_otlp_boundary() {
     let address = listener.local_addr().unwrap();
     let proxy = node.http();
     let server = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
-        let service = hyper::service::service_fn(move |request| proxy.clone().handle(request));
-        hyper::server::conn::http1::Builder::new()
-            .serve_connection(TokioIo::new(stream), service)
-            .await
-            .unwrap();
+        use isoplane_ingress::http_server::{
+            default_body_idle_secs, IncomingConnections, ListenerSettings,
+        };
+        let connections = IncomingConnections::new(ListenerSettings {
+            socket: listener,
+            limits: Default::default(),
+            body_idle_secs: default_body_idle_secs(),
+        });
+        proxy.serve(connections.accept().await).await.unwrap();
     });
     let stream = tokio::net::TcpStream::connect(address).await.unwrap();
     let (mut client, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))

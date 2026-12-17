@@ -1499,7 +1499,6 @@ dependencies = [
  "isoplane-fixtures",
  "isoplane-ingress",
  "isoplane-local",
- "isoplane-prepare",
  "isoplane-providers",
  "isoplane-runtime-build",
  "isoplane-sandbox",
@@ -1510,6 +1509,7 @@ dependencies = [
  "portable-pty",
  "postcard",
  "procfs",
+ "rand 0.9.5",
  "reqwest 0.12.28",
  "rustix",
  "serde_json",
@@ -1660,38 +1660,6 @@ dependencies = [
  "tokio-util",
  "toml",
  "tracing",
- "wat",
-]
-
-[[package]]
-name = "isoplane-prepare"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "blake3",
- "hex",
- "isoplane-contracts",
- "isoplane-execution",
- "isoplane-fixtures",
- "isoplane-harness",
- "isoplane-prepare",
- "isoplane-providers",
- "isoplane-runtime-build",
- "isoplane-sandbox",
- "isoplane-test-support",
- "parking_lot",
- "postcard",
- "rayon",
- "rustls-pki-types",
- "serde",
- "serde_json",
- "sha1 0.10.7",
- "tempfile",
- "thiserror 2.0.20",
- "tokio",
- "tokio-util",
- "wasmparser 0.244.0",
  "wat",
 ]
 

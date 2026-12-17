@@ -28,7 +28,7 @@ scc = { workspace = true }
 serde_json = { workspace = true }
 
 [features]
-local-debug = []
+local-debug = ["isoplane-sandbox/local-debug"]
 # Entry points and observations the test suites drive the engine through. No shipped build enables it.
 test-util = ["isoplane-sandbox/test-util"]
 # Experimental: Rust guests are not a supported guest language yet.

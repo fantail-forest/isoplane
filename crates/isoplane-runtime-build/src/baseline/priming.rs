@@ -3,6 +3,11 @@ use super::*;
 use crate::runtime_validation::SdkRuntime;
 use isoplane_sandbox::wasm_sandbox::api::ModuleInput;
 
+pub struct DebugCompilation {
+    pub module: isoplane_sandbox::wasm_sandbox::api::DebugModule,
+    pub compilation: crate::compilation_cache::Compilation,
+}
+
 pub struct RuntimePair<P> {
     pub identity: SdkRuntime,
     pub ordinary: BaselineRequest,
@@ -39,7 +44,7 @@ impl BaselinePreparation<ProjectCompiler> {
             .map_err(|e| BaselineBuildError::Compile(CacheError::Compile(e.into())))??;
         Ok(RuntimePreparation {
             baseline_compiled: baseline.compiled,
-            debug_compiled: debug.compilation().compiled(),
+            debug_compiled: debug.compilation.compiled(),
         })
     }
 
@@ -49,12 +54,20 @@ impl BaselinePreparation<ProjectCompiler> {
         &self,
         profile: BuildProfile,
         module: ModuleInput,
-    ) -> Result<CodeLease, BaselineBuildError> {
+    ) -> Result<DebugCompilation, BaselineBuildError> {
         if profile.module.purpose != ModulePurpose::Debug {
             return Err(ValidationError::UnauthorizedProfile.into());
         }
         let validated =
             RuntimeValidation::for_profile(&profile).validate(RuntimeInput(module), &profile)?;
-        Ok(self.cache.compiled_debug(&validated)?)
+        let lease = self.cache.compiled_debug(&validated)?;
+        let module = profile
+            .engine
+            .debug_module(validated.admitted(), lease.template().clone())
+            .map_err(|_| ValidationError::UnauthorizedProfile)?;
+        Ok(DebugCompilation {
+            module,
+            compilation: lease.compilation(),
+        })
     }
 }

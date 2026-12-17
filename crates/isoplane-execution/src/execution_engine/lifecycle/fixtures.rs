@@ -44,20 +44,6 @@ impl ExecutionEngine {
             .map(drop)
     }
 
-    /// Registers a local debug guest with no idle pooling, so each
-    /// dispatch activates a new guest. The caller must use the local debug wall
-    /// backstop for its executor.
-    #[cfg(all(feature = "local-debug", any(test, feature = "test-util")))]
-    pub fn stage_debug(
-        self: &Arc<Self>,
-        tenant: &str,
-        activator: Arc<crate::execution_engine::instances::debug::DebugTemplate>,
-        manifest: AppManifest,
-        grant: HostGrant,
-    ) -> anyhow::Result<()> {
-        self.register_with_grant(tenant, activator, manifest, grant)
-    }
-
     #[cfg(any(test, feature = "test-util"))]
     pub fn register_generation(
         self: &Arc<Self>,
@@ -69,7 +55,7 @@ impl ExecutionEngine {
     ) -> anyhow::Result<RevisionRegistration> {
         let image = Self::fixture_image(tenant, activator, manifest, grant);
         self.lifecycle
-            .admit_image(image, candidate)
+            .admit_image(image, RegistrationMode::from_candidate(candidate))
             .map_err(Into::into)
     }
 

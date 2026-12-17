@@ -263,3 +263,8 @@ pub use capture::{
 
 mod budget;
 pub use budget::remaining_budget;
+
+#[cfg(feature = "local-debug")]
+pub(in crate::wasm_sandbox) mod debug;
+#[cfg(feature = "local-debug")]
+pub use debug::{DebugCapability, DebugFault, DebugModule, DebugStop, DEBUG_BUDGET_MS};

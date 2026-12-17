@@ -12,6 +12,9 @@ impl DeploymentLifecycle {
         let Some(current) = modules.get(&reference.revision) else {
             return Ok(None);
         };
+        if current.debug_occupancy_ms.is_some() {
+            return Err(LifecycleError::Denied);
+        }
         if current.candidate != candidate
             || &current.lease.reference != reference
             || current.closed.load(Ordering::Acquire)
@@ -64,7 +67,7 @@ impl DeploymentLifecycle {
         if let Some(pin) = self.existing(&template, candidate)? {
             return Ok(pin);
         }
-        self.admit_image(lease, candidate)
+        self.admit_image(lease, RegistrationMode::from_candidate(candidate))
     }
 
     pub(in crate::execution_engine) async fn check_ready(

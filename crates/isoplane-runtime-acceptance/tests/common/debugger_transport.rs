@@ -7,9 +7,9 @@ use std::time::Duration;
 use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord, HttpRequest};
 use isoplane_contracts::guest::native_io::{ByteCount, Error, Request, Response};
 use isoplane_execution::execution_engine::testing::LivePlatform;
-use isoplane_execution::execution_engine::DebugTemplate;
 use isoplane_harness::{Network, Reactor};
 use isoplane_sandbox::wasm_sandbox::network::{AdditionalDestinations, PublicDestinations};
+use isoplane_sandbox::wasm_sandbox::store::DebugProgram;
 use isoplane_sandbox::wasm_sandbox::{
     GuestFile, GuestFileSystem, GuestImport, PlatformServices, SliceBudget,
 };
@@ -82,7 +82,7 @@ impl PlatformServices for FragmentedReads {
     }
 }
 
-pub(super) struct StopOnDrop(pub(super) Arc<DebugTemplate>);
+pub(super) struct StopOnDrop(pub(super) Arc<DebugProgram>);
 
 impl Drop for StopOnDrop {
     fn drop(&mut self) {
@@ -161,7 +161,7 @@ pub(super) async fn exchange(listener: &TcpListener) {
 
 /// The debug runtime serving the `package` fixture under a debug session
 /// whose debugger listens at `endpoint`.
-pub(super) fn debug_activator(package: &str, endpoint: SocketAddr) -> Arc<DebugTemplate> {
+pub(super) fn debug_activator(package: &str, endpoint: SocketAddr) -> Arc<DebugProgram> {
     let mut files = super::package(package);
     files.push(GuestFile {
         path: isoplane_contracts::guest::filesystem::DEBUG_AGENT_PATH.into(),
@@ -177,7 +177,9 @@ pub(super) fn debug_activator(package: &str, endpoint: SocketAddr) -> Arc<DebugT
     let template = engine
         .load_template(&isoplane_fixtures::mono_debug_runtime())
         .unwrap();
-    Arc::new(DebugTemplate::new(engine, Revision::new("debug-transport", "v1"), template).unwrap())
+    Arc::new(
+        DebugProgram::fixture(engine, Revision::new("debug-transport", "v1"), template).unwrap(),
+    )
 }
 
 /// A reactor whose guest may connect to the debugger at `endpoint`, with its

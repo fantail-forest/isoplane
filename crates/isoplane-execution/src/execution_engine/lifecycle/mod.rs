@@ -1,5 +1,35 @@
 //! Generation-specific registration, probing, reuse and retirement.
 mod attempts;
+#[cfg(feature = "local-debug")]
+mod debug;
+#[cfg(feature = "local-debug")]
+pub use debug::DebugRegistration;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RegistrationMode {
+    Candidate,
+    Selected,
+    #[cfg(feature = "local-debug")]
+    Debug,
+}
+
+impl RegistrationMode {
+    fn from_candidate(candidate: bool) -> Self {
+        if candidate {
+            Self::Candidate
+        } else {
+            Self::Selected
+        }
+    }
+    fn backstop(self) -> Option<u32> {
+        match self {
+            Self::Candidate | Self::Selected => None,
+            #[cfg(feature = "local-debug")]
+            Self::Debug => Some(DEBUG_BUDGET_MS),
+        }
+    }
+}
+
 #[cfg(any(test, feature = "test-util"))]
 mod fixtures;
 mod registration;
@@ -64,6 +94,8 @@ pub(super) struct Registrations {
     reports: accounting::ExecutionReports,
     metrics: Arc<ExecutionMetrics>,
     selection: Option<isoplane_contracts::lifecycle::SelectionVerifier>,
+    #[cfg(feature = "local-debug")]
+    dedicated_debug: bool,
     register: Mutex<()>,
     current: RwLock<HashMap<Revision, Arc<Registration>>>,
     // Weak references keep an outstanding pin usable after withdrawal
@@ -77,6 +109,7 @@ impl DeploymentLifecycle {
         reports: accounting::ExecutionReports,
         metrics: Arc<ExecutionMetrics>,
         shutdown: Arc<AtomicBool>,
+        #[cfg(feature = "local-debug")] wall_cap: u32,
         images: Option<Arc<ServingArtifacts>>,
     ) -> Arc<Self> {
         Arc::new(Self {
@@ -88,6 +121,8 @@ impl DeploymentLifecycle {
                 reports,
                 metrics,
                 selection: images.as_ref().and_then(|provider| provider.verifier()),
+                #[cfg(feature = "local-debug")]
+                dedicated_debug: images.is_none() && wall_cap == DEBUG_BUDGET_MS,
                 register: Mutex::new(()),
                 current: RwLock::default(),
                 issued: RwLock::default(),
@@ -112,7 +147,7 @@ impl DeploymentLifecycle {
     fn admit_image(
         self: &Arc<Self>,
         lease: Arc<ServingImage>,
-        candidate: bool,
+        mode: RegistrationMode,
     ) -> Result<RevisionRegistration, LifecycleError> {
         if self.shutdown.load(Ordering::Acquire) {
             return Err(LifecycleError::Stopped);
@@ -122,22 +157,12 @@ impl DeploymentLifecycle {
         lease
             .verify(&module, &lease.reference.runtime)
             .map_err(read_error)?;
-        let debug_occupancy_ms = if lease.image.debugging() {
-            #[cfg(feature = "local-debug")]
-            {
-                if self.serving.instances.wall_cap() != DEBUG_BUDGET_MS
-                    || lease.reference.scope
-                        != isoplane_contracts::lifecycle::TemplateScope::Session
-                {
-                    return Err(LifecycleError::Incompatible);
-                }
-                Some(DEBUG_BUDGET_MS)
-            }
-            #[cfg(not(feature = "local-debug"))]
-            return Err(LifecycleError::Incompatible);
-        } else {
-            None
-        };
+        let candidate = mode == RegistrationMode::Candidate;
+        let debug_occupancy_ms = mode.backstop();
+        #[cfg(feature = "local-debug")]
+        if lease.image.requires_debug_session() != debug_occupancy_ms.is_some() {
+            return Err(LifecycleError::Denied);
+        }
         let entry = Registration {
             lease: lease.clone(),
             candidate,
@@ -157,7 +182,7 @@ impl DeploymentLifecycle {
                 self.serving.metrics.tenant_accounting(tenant),
             )),
         };
-        if !candidate {
+        if mode == RegistrationMode::Selected {
             self.serving.instances.prefetch(&entry)?;
         }
         let entry = Arc::new(entry);

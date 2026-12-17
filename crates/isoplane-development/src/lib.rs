@@ -1,7 +1,8 @@
 mod cache_report;
+#[cfg(feature = "local-debug")]
+mod debug;
 mod error;
 mod interop;
-mod local;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod process;
 #[cfg(windows)]
@@ -11,6 +12,7 @@ mod process_records;
 mod runtime_cache;
 mod session;
 mod session_events;
+mod session_options;
 
 use std::ffi::c_void;
 use std::mem::MaybeUninit;
@@ -130,7 +132,7 @@ pub unsafe extern "C" fn isoplane_result_free(result: NativeResult) {
 /// Creates a local session lifetime. Free it only after its run call returns.
 #[no_mangle]
 pub extern "C" fn isoplane_session_create() -> *mut c_void {
-    Box::into_raw(Box::new(session::Session::new())).cast()
+    Box::into_raw(Box::new(session::DevelopmentSession::new())).cast()
 }
 
 /// Runs a local application's native host until stopped, including across
@@ -146,7 +148,7 @@ pub unsafe extern "C" fn isoplane_session_run(
     session: *mut c_void,
     wasm: *const u8,
     wasm_length: usize,
-    options: *const session::NativeSessionOptions,
+    options: *const session_options::NativeSessionOptions,
     callback: extern "C" fn(*mut c_void, *const session_events::NativeEvent),
     context: *mut c_void,
 ) -> NativeResult {
@@ -154,7 +156,7 @@ pub unsafe extern "C" fn isoplane_session_run(
         // SAFETY: the managed owner retains the session and pins the module and options.
         let (session, wasm, options) = unsafe {
             (
-                record(session.cast::<session::Session>())?,
+                record(session.cast::<session::DevelopmentSession>())?,
                 interop::lent(wasm, wasm_length)?,
                 record(options)?.read()?,
             )
@@ -178,13 +180,13 @@ pub unsafe extern "C" fn isoplane_session_reload(
     session: *mut c_void,
     wasm: *const u8,
     wasm_length: usize,
-    options: *const session::NativeSessionOptions,
+    options: *const session_options::NativeSessionOptions,
 ) -> NativeResult {
     boundary(|| {
         // SAFETY: the managed owner retains the session and pins the module and options.
         let (session, wasm, options) = unsafe {
             (
-                record(session.cast::<session::Session>())?,
+                record(session.cast::<session::DevelopmentSession>())?,
                 interop::lent(wasm, wasm_length)?,
                 record(options)?.read()?,
             )
@@ -201,8 +203,8 @@ pub unsafe extern "C" fn isoplane_session_reload(
 pub unsafe extern "C" fn isoplane_session_stop(session: *mut c_void) -> NativeResult {
     boundary(|| {
         // SAFETY: the managed owner retains the session for this call.
-        let session = unsafe { record(session.cast::<session::Session>())? };
-        session.cancellation.cancel();
+        let session = unsafe { record(session.cast::<session::DevelopmentSession>())? };
+        session.stop();
         Ok(())
     })
 }
@@ -214,7 +216,7 @@ pub unsafe extern "C" fn isoplane_session_stop(session: *mut c_void) -> NativeRe
 #[no_mangle]
 pub unsafe extern "C" fn isoplane_session_free(session: *mut c_void) {
     // SAFETY: the managed owner joins the run task before transferring sole ownership.
-    unsafe { drop(Box::from_raw(session.cast::<session::Session>())) };
+    unsafe { drop(Box::from_raw(session.cast::<session::DevelopmentSession>())) };
 }
 
 /// Launches an owned build-tool process group and transfers its pipe descriptors.

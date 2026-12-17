@@ -347,6 +347,8 @@ impl super::WasmSandbox {
             source: input,
             report,
             instrumented,
+            #[cfg(feature = "local-debug")]
+            debug: debug.then(|| super::api::debug::DebugAdmission::new(self, profile)),
         })
     }
 }
