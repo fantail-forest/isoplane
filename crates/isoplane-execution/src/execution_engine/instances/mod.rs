@@ -76,6 +76,7 @@ pub(super) struct InstanceManager {
     metrics: Arc<ExecutionMetrics>,
     returns: state::ReserveReturns,
     pressure: reclamation::MemoryReclamation,
+    maintenance: Mutex<Option<std::thread::JoinHandle<()>>>,
     templates_warmed_ms: AtomicU64,
 }
 
@@ -109,6 +110,7 @@ impl InstanceManager {
             metrics,
             returns,
             pressure: Default::default(),
+            maintenance: Mutex::default(),
             templates_warmed_ms: AtomicU64::new(0),
         })
     }

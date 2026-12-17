@@ -1,6 +1,6 @@
 use crate::execution_engine::*;
 
-impl ExecutionEngine {
+impl SliceScheduler {
     pub(in crate::execution_engine) fn run_dispatch(self: &Arc<Self>, job: UnstartedInvocation) {
         let owner = job.completion.clone();
         owner.in_scope(|| self.run_owned_dispatch(job));
@@ -30,7 +30,7 @@ impl ExecutionEngine {
             }
         };
         job.provisional = Some(restored);
-        self.scheduler.return_unstarted(Box::new(job));
+        self.return_unstarted(Box::new(job));
     }
 
     fn run_owned_dispatch(self: &Arc<Self>, mut job: UnstartedInvocation) {
@@ -125,7 +125,7 @@ impl ExecutionEngine {
             if let Err(cause) = decision {
                 InvocationCompletion::finish_unstarted(job, UnstartedCause::Placement(cause));
             } else {
-                self.scheduler.return_unstarted(Box::new(job));
+                self.return_unstarted(Box::new(job));
             }
             return;
         };
@@ -141,8 +141,7 @@ impl ExecutionEngine {
         // the stack.
         let mut job = job;
         job.rec.cancel_future = self
-            .rt
-            .futures
+            .operations
             .alloc_cancellation(slot.id, job.rec.dispatch_id);
 
         self.instances.insert_active(
@@ -170,7 +169,10 @@ impl ExecutionEngine {
         if matches!(job.rec.kind, DispatchKind::Http(_)) {
             entry.meters.record_dispatch();
         }
-        self.metrics.dispatches.fetch_add(1, Ordering::Relaxed);
+        self.ready
+            .metrics
+            .dispatches
+            .fetch_add(1, Ordering::Relaxed);
 
         let dispatch = slot
             .ctx
@@ -190,22 +192,22 @@ impl ExecutionEngine {
 
         if let Some(stream) = &job.stream {
             dispatch.scope.streams.attach_reply(stream.clone());
-            let executor = Arc::downgrade(self);
+            let scheduler = Arc::downgrade(self);
             let owner = Arc::downgrade(slot);
             let cancelled = Arc::downgrade(&dispatch);
             let response = Arc::downgrade(stream);
             let did = job.rec.dispatch_id;
             stream.on_end_requested(Box::new(move || {
-                if let (Some(executor), Some(slot), Some(response)) =
-                    (executor.upgrade(), owner.upgrade(), response.upgrade())
+                if let (Some(scheduler), Some(slot), Some(response)) =
+                    (scheduler.upgrade(), owner.upgrade(), response.upgrade())
                 {
                     if response.is_cancelled() || response.failure().is_some() {
                         if let Some(dispatch) = cancelled.upgrade() {
                             dispatch.request_cancellation();
                         }
-                        executor.completion.arm_grace(&slot, did);
+                        scheduler.completion.arm_grace(&slot, did);
                     }
-                    executor.queue_wake(slot);
+                    scheduler.queue_wake(slot);
                 }
             }));
         }
@@ -229,10 +231,8 @@ impl ExecutionEngine {
                 }
             };
             job.completion.begin_slice();
-            tracing::info_span!("guest_slice").in_scope(|| {
-                self.scheduler
-                    .enter(guard, GuestCall::Start(&job.rec), budget)
-            })
+            tracing::info_span!("guest_slice")
+                .in_scope(|| self.enter(guard, GuestCall::Start(&job.rec), budget))
         };
 
         // A completion that landed while the dispatch was Hot waited on the
@@ -248,7 +248,7 @@ impl ExecutionEngine {
     }
 
     pub(in crate::execution_engine) fn queue_wake(&self, slot: Arc<ResidentInstance>) {
-        self.scheduler.push_wake(WakeItem { slot });
+        self.ready.push_wake(WakeItem { slot });
     }
 
     /// Runs one guest slice, then returns remaining work to the queue.
@@ -257,7 +257,7 @@ impl ExecutionEngine {
         wake: crate::execution_engine::instances::resident::WakeReservation,
     ) {
         let slot = wake.slot.clone();
-        let queue = self.scheduler.clone();
+        let queue = self.ready.clone();
         let Some(_execution) = slot.claim_wake(move || queue.push_reserved(wake)) else {
             return;
         };
@@ -266,17 +266,13 @@ impl ExecutionEngine {
 
     #[cfg(test)]
     pub(in crate::execution_engine) fn run_queued_wake(self: &Arc<Self>, slot: &ResidentInstance) {
-        assert_eq!(
-            self.scheduler.depth(),
-            1,
-            "expected one queued notification"
-        );
-        let Visit::Wake(wake) = self.scheduler.pop(0).expect("queued notification") else {
+        assert_eq!(self.ready.depth(), 1, "expected one queued notification");
+        let Visit::Wake(wake) = self.ready.pop(0).expect("queued notification") else {
             panic!("expected wake");
         };
         assert_eq!(wake.slot.id, slot.id);
         self.run_reserved_wake(wake);
-        self.scheduler.job_done(0);
+        self.ready.job_done(0);
     }
 
     fn visit_wake(self: &Arc<Self>, slot: &Arc<ResidentInstance>) {
@@ -352,7 +348,7 @@ impl ExecutionEngine {
                     return true;
                 }
             };
-            let Some(ready) = self.rt.futures.take_ready(slot.id) else {
+            let Some(ready) = self.operations.take_ready(slot.id) else {
                 // The first wake's loop drained every completion it can run.
                 return true;
             };
@@ -387,7 +383,7 @@ impl ExecutionEngine {
 
         owner.begin_slice();
         let outcome = tracing::info_span!("guest_slice").in_scope(|| {
-            self.scheduler.enter(
+            self.enter(
                 guard,
                 GuestCall::Resume {
                     dispatch: ready.dispatch,
@@ -415,7 +411,7 @@ impl ExecutionEngine {
 
     /// Whether a request has a result it can run now.
     pub(in crate::execution_engine) fn has_runnable(&self, slot: &ResidentInstance) -> bool {
-        self.rt.futures.has_runnable(slot.id)
+        self.operations.has_runnable(slot.id)
     }
 }
 

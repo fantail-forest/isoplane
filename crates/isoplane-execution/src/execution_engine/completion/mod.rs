@@ -30,6 +30,7 @@ pub(super) struct InvocationCompletion {
     tasks: state::tasks::TaskScope,
     metrics: Arc<ExecutionMetrics>,
     grace: Duration,
+    clock: Arc<RwLock<CompletionClock>>,
 }
 
 impl InvocationCompletion {
@@ -39,6 +40,7 @@ impl InvocationCompletion {
         tasks: state::tasks::TaskScope,
         metrics: Arc<ExecutionMetrics>,
         grace: Duration,
+        clock: Arc<RwLock<CompletionClock>>,
     ) -> Arc<Self> {
         Arc::new(Self {
             instances,
@@ -47,7 +49,21 @@ impl InvocationCompletion {
             tasks,
             metrics,
             grace,
+            clock,
         })
+    }
+
+    pub(super) fn background_owner(
+        &self,
+        entry: Arc<Registration>,
+        record: &DispatchRecord,
+        budget: SliceBudget,
+    ) -> anyhow::Result<Arc<InvocationOwner>> {
+        InvocationOwner::new(entry, record, budget, None, self.clock.read().clone())
+    }
+    #[cfg(test)]
+    pub(super) fn use_clock(&self, clock: CompletionClock) {
+        *self.clock.write() = clock;
     }
 
     fn cancel_operation(&self, id: u64) {

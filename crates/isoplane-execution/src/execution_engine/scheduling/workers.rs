@@ -5,49 +5,44 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-impl ExecutionEngine {
-    pub(in crate::execution_engine) fn start_exec_pool(self: &Arc<Self>) -> anyhow::Result<()> {
-        let mut handles = Vec::new();
-        for i in 0..self.cfg.exec_threads {
+impl SliceScheduler {
+    pub(in crate::execution_engine) fn start_workers(self: &Arc<Self>) -> anyhow::Result<()> {
+        let mut handles = self.workers.lock();
+        for i in 0..self.worker_count {
             let me = Arc::downgrade(self);
-            let queue = self.scheduler.clone();
-            let name = format!("{}-exec-{i}", self.cfg.name);
+            let queue = self.ready.clone();
+            let name = format!("{}-exec-{i}", self.name);
             let subscriber = tracing::dispatcher::get_default(Clone::clone);
             handles.push(std::thread::Builder::new().name(name).spawn(move || {
                 tracing::dispatcher::with_default(&subscriber, || {
-                    ExecutionEngine::exec_loop(me, queue, i);
+                    SliceScheduler::exec_loop(me, queue, i);
                 });
             })?);
         }
-        *self.scheduler.workers.lock() = handles;
         Ok(())
     }
 
-    pub(in crate::execution_engine) fn start_idle_sweeper(self: &Arc<Self>) -> anyhow::Result<()> {
-        let me = Arc::downgrade(self);
-        let interval = Duration::from_millis(self.cfg.sweep_interval_ms.max(1));
-        let stop = self.shutdown.clone();
-        let name = format!("{}-idle", self.cfg.name);
-        let subscriber = tracing::dispatcher::get_default(Clone::clone);
-        let h = std::thread::Builder::new().name(name).spawn(move || {
-            let _subscriber = tracing::dispatcher::set_default(&subscriber);
-            while !stop.load(Ordering::Relaxed) {
-                std::thread::park_timeout(interval);
-                if stop.load(Ordering::Acquire) {
-                    return;
-                }
-                let Some(executor) = me.upgrade() else { return };
-                // A warm-up fault must not disable later maintenance passes.
-                let swept = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    executor.instances.sweep_idle()
-                }));
-                if swept.is_err() {
-                    executor.note_caught_panic("sweep");
-                }
+    /// Stop wakes the queue before joining. Pre-existing grants and
+    /// dispatches in a closed lane still carry accepted ownership.
+    pub(in crate::execution_engine) fn join_workers(&self) -> ShutdownStatus {
+        let mut result = ShutdownStatus::Stopped;
+        let current = std::thread::current().id();
+        let workers = std::mem::take(&mut *self.workers.lock());
+        for handle in workers {
+            if handle.thread().id() != current && handle.join().is_err() {
+                result = ShutdownStatus::Failed;
+                tracing::error!(engine=%self.name,"a scheduler worker panicked while stopping");
             }
-        })?;
-        self.scheduler.workers.lock().push(h);
-        Ok(())
+        }
+        for job in self.ready.drain_stopped() {
+            InvocationCompletion::stop_unstarted(job);
+        }
+        result
+    }
+
+    #[cfg(test)]
+    pub(in crate::execution_engine) fn include_worker(&self, handle: std::thread::JoinHandle<()>) {
+        self.workers.lock().push(handle);
     }
 
     /// One execution thread. The job body is caught: a host panic inside a
@@ -56,27 +51,27 @@ impl ExecutionEngine {
     /// before an instance exists.
     pub(in crate::execution_engine) fn exec_loop(
         me: Weak<Self>,
-        queue: Arc<SliceScheduler>,
+        queue: Arc<super::ReadyQueue>,
         worker: usize,
     ) {
         queue.attach_worker(worker);
         while let Some(selection) = queue.take_turn(worker) {
-            let executor = me.upgrade();
-            if let Some(executor) = &executor {
+            let scheduler = me.upgrade();
+            if let Some(scheduler) = &scheduler {
                 let unanswered = match &selection.visit {
                     Visit::Dispatch(job) => Some((job.responder.clone(), job.completion.clone())),
                     Visit::Wake(_) => None,
                 };
                 let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    queue.run_turn(executor, selection);
+                    scheduler.run_turn(selection);
                 }));
                 let holding = IN_FLIGHT.replace(None).and_then(|owner| owner.upgrade());
                 if ran.is_err() {
-                    executor.note_caught_panic("dispatch");
+                    scheduler.note_caught_panic("dispatch");
                     if let Some(owner) = &holding {
                         owner.select(TerminalReason::HostPanic, 500);
                     }
-                    executor.completion.answer_after_panic(holding.clone());
+                    scheduler.completion.answer_after_panic(holding.clone());
                     if let Some((responder, owner)) = unanswered {
                         owner.select(TerminalReason::HostPanic, 500);
                         owner.finish();
@@ -87,7 +82,7 @@ impl ExecutionEngine {
                 InvocationCompletion::stop_unstarted(*job);
             }
             // Released whether the job ran, panicked, or was dropped with the
-            // executor, or the lane reads busy to every later placement.
+            // scheduler, or the lane reads busy to every later placement.
             queue.job_done(worker);
         }
     }
@@ -96,15 +91,13 @@ impl ExecutionEngine {
         #[cfg(test)]
         self.caught_panics.fetch_add(1, Ordering::Relaxed);
         tracing::error!(
-            cell = %self.cfg.name, stage,
+            cell = %self.name, stage,
             "a host panic was caught at the thread boundary; a guest fault is a trap, so this \
              is a host bug"
         );
     }
 
-    /// Host panics caught and contained; not zero is a host bug. On the executor
-    /// rather than [`ExecutionMetrics`] because it is a fact about this build, not a
-    /// tenant.
+    /// Host faults counted independently of the application.
     #[cfg(test)]
     pub(in crate::execution_engine) fn caught_panics(&self) -> u64 {
         self.caught_panics.load(Ordering::Relaxed)
@@ -275,7 +268,7 @@ pub(in crate::execution_engine) mod worker_tests {
         );
 
         assert_eq!(
-            executor.caught_panics(),
+            executor.scheduler.caught_panics(),
             1,
             "exactly one panic is counted; an uncounted contained fault is a silently slower \
              executor"
@@ -319,7 +312,7 @@ pub(in crate::execution_engine) mod worker_tests {
             .expect("register reusable guest");
         let run = |id, upload| {
             let (responder, response) = std::sync::mpsc::sync_channel(1);
-            executor.run_dispatch(UnstartedInvocation {
+            executor.scheduler.run_dispatch(UnstartedInvocation {
                 provisional: None,
                 stream: None,
                 upload,
@@ -767,7 +760,7 @@ pub(in crate::execution_engine) mod worker_tests {
         executor
             .instances
             .queue_start(slot.id, Instant::now() - Duration::from_millis(5), start);
-        executor.queue_wake(joined);
+        executor.scheduler.queue_wake(joined);
         let joined = answer
             .recv_timeout(Duration::from_secs(10))
             .expect("the joined dispatch must be answered");

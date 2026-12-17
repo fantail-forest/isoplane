@@ -1,7 +1,7 @@
 use crate::execution_engine::operations::INSTANCE_WORK;
 use crate::execution_engine::*;
 
-/// How [`ExecutionEngine::enter_background`] ended.
+/// How [`SliceScheduler::enter_background`] ended.
 enum BackgroundEntry {
     Began(Arc<InvocationOwner>),
     /// The instance was idle past its limit and is discarded.
@@ -11,7 +11,7 @@ enum BackgroundEntry {
     Unavailable,
 }
 
-impl ExecutionEngine {
+impl SliceScheduler {
     pub(in crate::execution_engine) fn schedule_remaining(
         self: &Arc<Self>,
         slot: &Arc<ResidentInstance>,
@@ -43,7 +43,7 @@ impl ExecutionEngine {
         let budget_ms = allowance.as_nanos().div_ceil(1_000_000) as u32;
         let budget = SliceBudget {
             occupancy_ms: budget_ms,
-            slice_wall_ms_cap: self.cfg.slice_wall_ms_cap,
+            slice_wall_ms_cap: self.wall_cap,
             spent_ns: u64::from(budget_ms) * 1_000_000 - allowance.as_nanos() as u64,
         };
         let record = DispatchRecord {
@@ -61,7 +61,10 @@ impl ExecutionEngine {
         };
         owner.acquired(slot.id, "background");
         self.waited_for_thread(&owner, slot.ctx.background.take_thread_wait());
-        self.metrics.dispatches.fetch_add(1, Ordering::Relaxed);
+        self.ready
+            .metrics
+            .dispatches
+            .fetch_add(1, Ordering::Relaxed);
         slot.ctx.background.begin_turn();
         let dispatch = slot
             .ctx
@@ -79,7 +82,7 @@ impl ExecutionEngine {
                     return;
                 }
             };
-            let ready = self.rt.futures.take_background_ready(slot.id);
+            let ready = self.operations.take_background_ready(slot.id);
             let (future, result) = ready.map_or(
                 (
                     0,
@@ -88,7 +91,7 @@ impl ExecutionEngine {
                 |ready| (ready.future, ready.result),
             );
             owner.begin_slice();
-            let outcome = self.scheduler.enter(
+            let outcome = self.enter(
                 guard,
                 GuestCall::Resume {
                     dispatch: INSTANCE_WORK,
@@ -126,13 +129,10 @@ impl ExecutionEngine {
                 return BackgroundEntry::Stopped;
             }
         }
-        let owner = match InvocationOwner::new(
-            entry.clone(),
-            record,
-            budget,
-            None,
-            self.completion_clock.read().clone(),
-        ) {
+        let owner = match self
+            .completion
+            .background_owner(entry.clone(), record, budget)
+        {
             Ok(owner) => owner,
             Err(error) => {
                 tracing::error!(instance = %slot.id, %error, "background execution could not acquire accounting");
@@ -185,14 +185,13 @@ mod tests {
         for id in 2..=200 {
             assert!(
                 wait_for(
-                    || executor.idle_instances(&module) == Some(1)
-                        && !slot.ctx.background.requested.load(Ordering::Acquire),
+                    || executor.idle_instances(&module) == Some(1) && !slot.ctx.background.ready(),
                     Duration::from_secs(10)
                 ),
                 "the instance must be idle before request {id}"
             );
             slot.ctx.background.request();
-            executor.schedule_remaining(&slot);
+            executor.scheduler.schedule_remaining(&slot);
             let result = request(id);
             assert_eq!(
                 result.instance, first.instance,
@@ -236,17 +235,17 @@ mod tests {
                     http(1),
                 )
                 .expect("admission");
-            let Visit::Dispatch(job) = executor.scheduler.pop(0).expect("request") else {
+            let Visit::Dispatch(job) = executor.scheduler.ready().pop(0).expect("request") else {
                 panic!("request job");
             };
-            executor.run_dispatch(*job);
-            executor.scheduler.job_done(0);
+            executor.scheduler.run_dispatch(*job);
+            executor.scheduler.ready().job_done(0);
             let slot = executor
                 .slot(response.recv().expect("response").instance)
                 .expect("warm instance");
             slot.ctx.background.request();
             let _execution = slot.lock_execution();
-            assert!(executor.run_background(&slot));
+            assert!(executor.scheduler.run_background(&slot));
             assert_eq!(
                 *executor.metrics_raw().dispatch_outcomes.lock(),
                 std::collections::BTreeMap::from([(("success", 200), 1), ((reason, status), 1)]),

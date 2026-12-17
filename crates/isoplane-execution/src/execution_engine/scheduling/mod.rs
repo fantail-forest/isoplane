@@ -1,6 +1,7 @@
+mod background;
 pub(super) mod notifications;
 pub(super) mod parallelism;
-pub(super) mod turns;
+mod turns;
 mod worker_turns;
 pub(super) mod workers;
 use worker_turns::{PendingTurns, Selection};
@@ -39,13 +40,105 @@ pub(super) struct WakeItem {
     pub(super) slot: Arc<ResidentInstance>,
 }
 
+/// Assign one worker turn to one invocation or wake. Capacity is held
+/// through a single guest call, never across a park or a selection wait.
+/// Only the admission port accepts new work.
+pub(super) struct SliceScheduler {
+    ready: Arc<ReadyQueue>,
+    capacity: Arc<dyn isoplane_contracts::capacity::ExecutionCapacity>,
+    instances: Arc<super::InstanceManager>,
+    operations: Arc<super::PendingOperations>,
+    completion: Arc<InvocationCompletion>,
+    tasks: super::state::tasks::TaskScope,
+    wall_cap: u32,
+    worker_count: usize,
+    name: String,
+    workers: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    #[cfg(test)]
+    caught_panics: AtomicU64,
+}
+
+impl SliceScheduler {
+    pub(super) fn new(
+        cfg: &super::ExecutionConfig,
+        ready: Arc<ReadyQueue>,
+        instances: Arc<super::InstanceManager>,
+        operations: Arc<super::PendingOperations>,
+        completion: Arc<InvocationCompletion>,
+        capacity: Arc<dyn isoplane_contracts::capacity::ExecutionCapacity>,
+        tasks: super::state::tasks::TaskScope,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            ready,
+            instances,
+            operations,
+            completion,
+            capacity,
+            tasks,
+            wall_cap: cfg.slice_wall_ms_cap,
+            worker_count: cfg.exec_threads,
+            name: cfg.name.clone(),
+            workers: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            caught_panics: AtomicU64::new(0),
+        })
+    }
+
+    pub(super) fn close(&self) {
+        self.ready.close();
+    }
+
+    #[cfg(test)]
+    pub(super) fn ready(&self) -> &Arc<ReadyQueue> {
+        &self.ready
+    }
+
+    /// The submission is consumed on either decision. A successful slot
+    /// loan makes only the displaced invocation eligible for settlement.
+    pub(super) fn enqueue(&self, job: Box<UnstartedInvocation>) -> Result<(), Refusal> {
+        match self.ready.push_dispatch(job) {
+            Ok(victim) => {
+                if let Some(job) = victim {
+                    self.shed(*job);
+                }
+                Ok(())
+            }
+            Err((reason, job)) => {
+                job.completion
+                    .reject(super::completion::AdmissionRejection::QueueUnavailable);
+                #[cfg(any(test, feature = "test-util"))]
+                self.ready.metrics.shed.fetch_add(1, Ordering::Relaxed);
+                job.completion.answer(
+                    &job.responder,
+                    super::InvocationReply::shed(job.rec.dispatch_id),
+                );
+                Err(reason)
+            }
+        }
+    }
+
+    /// A reserved start has already passed admission. It has no second
+    /// breaker check, charge or refusal channel.
+    pub(super) fn return_unstarted(&self, job: Box<UnstartedInvocation>) {
+        match self.ready.push_dispatch(job) {
+            Ok(None) => (),
+            Ok(Some(job)) | Err((Refusal::Overloaded, job)) => self.shed(*job),
+            Err((cause, job)) => InvocationCompletion::finish_unstarted(*job, cause.into()),
+        }
+    }
+
+    fn shed(&self, job: UnstartedInvocation) {
+        #[cfg(any(test, feature = "test-util"))]
+        self.ready.metrics.shed.fetch_add(1, Ordering::Relaxed);
+        InvocationCompletion::finish_unstarted(job, UnstartedCause::Shed);
+    }
+}
+
 /// Runnable applications share a bounded dispatch backlog. Wake reservations
 /// remain coalesced per instance and never consume dispatch capacity.
-pub(super) struct SliceScheduler {
-    pub(super) stopping: isoplane_contracts::dispatch::Cancellation,
-    #[cfg(any(test, feature = "test-util"))]
+pub(super) struct ReadyQueue {
+    stopping: isoplane_contracts::dispatch::Cancellation,
     metrics: Arc<super::ExecutionMetrics>,
-    pub(super) workers: Mutex<Vec<std::thread::JoinHandle<()>>>,
     state: Mutex<RunnableSet>,
     available: Condvar,
     capacity: usize,
@@ -201,7 +294,7 @@ struct QueuedWake {
 use super::state::{ReserveReturns, ReturnError};
 
 struct ReturnReservation {
-    queue: Arc<SliceScheduler>,
+    queue: Arc<ReadyQueue>,
     remaining: usize,
 }
 
@@ -251,7 +344,7 @@ impl Drop for ReturnReservation {
     }
 }
 
-impl SliceScheduler {
+impl ReadyQueue {
     #[cfg(test)]
     fn new(depth_per_worker: usize, workers: usize) -> Self {
         Self::for_host(
@@ -264,13 +357,11 @@ impl SliceScheduler {
     pub(super) fn for_host(
         depth_per_worker: usize,
         workers: usize,
-        #[cfg(any(test, feature = "test-util"))] metrics: Arc<super::ExecutionMetrics>,
+        metrics: Arc<super::ExecutionMetrics>,
     ) -> Self {
         let workers = workers.max(1);
         Self {
-            workers: Mutex::new(Vec::new()),
             stopping: Default::default(),
-            #[cfg(any(test, feature = "test-util"))]
             metrics,
             capacity: depth_per_worker.max(1).saturating_mul(workers),
             available: Condvar::new(),
@@ -294,7 +385,11 @@ impl SliceScheduler {
         }
     }
 
-    pub(super) fn attach_worker(&self, worker: usize) {
+    pub(super) fn cancellation(&self) -> isoplane_contracts::dispatch::Cancellation {
+        self.stopping.clone()
+    }
+
+    fn attach_worker(&self, worker: usize) {
         HANDOFF.with_borrow_mut(|local| *local = Some(self.handoffs[worker].clone()));
     }
 
@@ -364,49 +459,9 @@ impl SliceScheduler {
         }
     }
 
-    /// The submission is consumed on either decision. A successful slot
-    /// loan makes only the displaced invocation eligible for settlement.
-    pub(super) fn enqueue(&self, job: Box<UnstartedInvocation>) -> Result<(), Refusal> {
-        match self.push_dispatch(job) {
-            Ok(victim) => {
-                if let Some(job) = victim {
-                    self.shed(*job);
-                }
-                Ok(())
-            }
-            Err((reason, job)) => {
-                job.completion
-                    .reject(super::completion::AdmissionRejection::QueueUnavailable);
-                #[cfg(any(test, feature = "test-util"))]
-                self.metrics.shed.fetch_add(1, Ordering::Relaxed);
-                job.completion.answer(
-                    &job.responder,
-                    super::InvocationReply::shed(job.rec.dispatch_id),
-                );
-                Err(reason)
-            }
-        }
-    }
-
-    /// A reserved start has already passed admission. It has no second
-    /// breaker check, charge or refusal channel.
-    pub(super) fn return_unstarted(&self, job: Box<UnstartedInvocation>) {
-        match self.push_dispatch(job) {
-            Ok(None) => (),
-            Ok(Some(job)) | Err((Refusal::Overloaded, job)) => self.shed(*job),
-            Err((cause, job)) => InvocationCompletion::finish_unstarted(*job, cause.into()),
-        }
-    }
-
-    fn shed(&self, job: UnstartedInvocation) {
-        #[cfg(any(test, feature = "test-util"))]
-        self.metrics.shed.fetch_add(1, Ordering::Relaxed);
-        InvocationCompletion::finish_unstarted(job, UnstartedCause::Shed);
-    }
-
     /// A refusal returns the submitted job. A successful enqueue may
     /// displace a different owner for settlement outside the lock.
-    pub(super) fn push_dispatch(&self, j: Box<UnstartedInvocation>) -> Submission {
+    fn push_dispatch(&self, j: Box<UnstartedInvocation>) -> Submission {
         use isoplane_contracts::dispatch::Refusal;
         let mut state = self.state.lock();
         if let Some(cause) = j.completion.pre_entry_refusal() {
@@ -466,7 +521,7 @@ impl SliceScheduler {
     }
 
     /// A wake is never shed, so it is placed regardless of the lane's depth.
-    pub(super) fn push_wake(self: &Arc<Self>, item: WakeItem) -> ScheduleResult {
+    fn push_wake(self: &Arc<Self>, item: WakeItem) -> ScheduleResult {
         if self.state.lock().closed {
             return ScheduleResult::Stopped;
         }
@@ -483,7 +538,7 @@ impl SliceScheduler {
         ScheduleResult::Queued
     }
 
-    pub(super) fn push_reserved(
+    fn push_reserved(
         &self,
         reservation: crate::execution_engine::instances::resident::WakeReservation,
     ) {
@@ -542,13 +597,13 @@ impl SliceScheduler {
         }
     }
 
-    pub(super) fn close(&self) {
+    fn close(&self) {
         self.state.lock().closed = true;
         self.stopping.cancel();
         self.available.notify_all();
     }
 
-    pub(super) fn drain_stopped(&self) -> Vec<UnstartedInvocation> {
+    fn drain_stopped(&self) -> Vec<UnstartedInvocation> {
         let mut state = self.state.lock();
         state.ready.clear();
         state.queued = 0;
@@ -576,7 +631,7 @@ impl SliceScheduler {
 }
 
 impl SliceScheduler {
-    pub(super) fn enter(
+    fn enter(
         &self,
         permit: isoplane_sandbox::wasm_sandbox::store::SlicePermit<'_>,
         call: isoplane_sandbox::wasm_sandbox::store::GuestCall<'_>,
@@ -703,7 +758,7 @@ mod queue_tests {
         h.join().expect("thread panicked")
     }
 
-    fn await_waiters(q: &SliceScheduler, within: Duration) {
+    fn await_waiters(q: &ReadyQueue, within: Duration) {
         let deadline = Instant::now() + within;
         let mut state = q.state.lock();
         while state.waiting < state.turns.len() {
@@ -714,7 +769,7 @@ mod queue_tests {
 
     #[test]
     fn a_lane_sheds_the_dispatch_past_its_depth() {
-        let q = SliceScheduler::new(4, 1);
+        let q = ReadyQueue::new(4, 1);
         for i in 0..4 {
             assert!(
                 q.push_dispatch(job()).is_ok(),
@@ -739,7 +794,7 @@ mod queue_tests {
 
     #[test]
     fn a_wake_is_never_shed() {
-        let q = Arc::new(SliceScheduler::new(1, 1));
+        let q = Arc::new(ReadyQueue::new(1, 1));
         assert!(q.push_dispatch(job()).is_ok(), "the one slot");
         assert!(q.push_dispatch(job()).is_err(), "the lane is full");
         let slot = a_slot();
@@ -753,7 +808,7 @@ mod queue_tests {
 
     #[test]
     fn a_newcomer_borrows_a_full_queue_slot_and_receives_the_next_worker() {
-        let q = SliceScheduler::new(1, 1);
+        let q = ReadyQueue::new(1, 1);
         assert!(q.push_dispatch(job()).is_ok());
         let _running = q.pop(0).unwrap();
         assert!(q.push_dispatch(job()).is_ok());
@@ -771,7 +826,7 @@ mod queue_tests {
 
     #[test]
     fn a_sole_application_uses_every_worker_and_only_a_waiting_peer_requests_a_handoff() {
-        let q = SliceScheduler::new(4, 4);
+        let q = ReadyQueue::new(4, 4);
         for worker in 0..4 {
             assert!(q.push_dispatch(job()).is_ok());
             assert!(matches!(q.pop(worker), Some(Visit::Dispatch(_))));
@@ -794,14 +849,14 @@ mod queue_tests {
     #[test]
     fn a_signal_preserves_the_ready_record_and_distinguishes_closed_and_stale() {
         use super::super::ScheduleNotification;
-        let queue = Arc::new(SliceScheduler::new(1, 1));
+        let queue = Arc::new(ReadyQueue::new(1, 1));
         let slot = a_slot();
         let index = super::super::instances::Residents::containing(
             slot.clone(),
             job().completion.registration().clone(),
         );
         let signal = ScheduleNotification {
-            queue: queue.clone(),
+            queue: Arc::downgrade(&queue),
             index: Arc::downgrade(&index),
             metrics: Arc::new(super::super::ExecutionMetrics::new()),
         };
@@ -816,7 +871,7 @@ mod queue_tests {
 
     #[test]
     fn repeated_wakes_coalesce_into_one_queued_notification() {
-        let q = Arc::new(SliceScheduler::new(8, 4));
+        let q = Arc::new(ReadyQueue::new(8, 4));
         let slot = a_slot();
         for _ in 0..400 {
             q.push_wake(wake_of(&slot));
@@ -827,7 +882,7 @@ mod queue_tests {
     #[test]
     fn continued_wakes_requeue_behind_a_waiting_dispatch_without_losing_notifications() {
         let slot = a_slot();
-        let q = Arc::new(SliceScheduler::new(8, 1));
+        let q = Arc::new(ReadyQueue::new(8, 1));
         assert!(q.push_dispatch(job()).is_ok());
         q.push_wake(wake_of(&slot));
         assert!(matches!(q.pop(0), Some(Visit::Wake(_))));
@@ -846,7 +901,7 @@ mod queue_tests {
     #[test]
     fn a_wake_is_popped_before_a_dispatch() {
         let slot = a_slot();
-        let q = Arc::new(SliceScheduler::new(8, 1));
+        let q = Arc::new(ReadyQueue::new(8, 1));
         assert!(q.push_dispatch(job()).is_ok(), "the dispatch");
         q.push_wake(wake_of(&slot));
         assert!(
@@ -862,7 +917,7 @@ mod queue_tests {
 
     #[test]
     fn closing_the_queue_releases_its_workers() {
-        let q = Arc::new(SliceScheduler::new(64, 4));
+        let q = Arc::new(ReadyQueue::new(64, 4));
         let hs: Vec<_> = (0..4)
             .map(|w| {
                 let q = q.clone();
@@ -886,7 +941,7 @@ mod queue_tests {
 
     #[test]
     fn a_dispatch_admitted_before_the_close_is_still_served() {
-        let q = SliceScheduler::new(8, 1);
+        let q = ReadyQueue::new(8, 1);
         assert!(q.push_dispatch(job()).is_ok(), "admitted");
         q.close();
         assert!(

@@ -245,7 +245,9 @@ fn completion_events_keep_queue_and_park_wall_separate_from_hot_occupancy() {
         .expect("the reactor's one thread is held");
     let now = Arc::new(AtomicU64::new(100));
     let clock = now.clone();
-    *executor.completion_clock.write() = Arc::new(move || Some(clock.load(Ordering::SeqCst)));
+    executor
+        .completion
+        .use_clock(Arc::new(move || Some(clock.load(Ordering::SeqCst))));
     let mut behaviour = FakeBehaviour::program([
         Step::Park {
             imports: vec![("clock_deadline_in", 600_000)],
@@ -269,10 +271,10 @@ fn completion_events_keep_queue_and_park_wall_separate_from_hot_occupancy() {
         )
         .expect("admitted");
     now.store(200, Ordering::SeqCst);
-    let Visit::Dispatch(job) = executor.scheduler.pop(0).expect("queued dispatch") else {
+    let Visit::Dispatch(job) = executor.scheduler.ready().pop(0).expect("queued dispatch") else {
         panic!("expected dispatch");
     };
-    executor.run_dispatch(*job);
+    executor.scheduler.run_dispatch(*job);
     assert!(
         events.records().is_empty(),
         "a parked slice is not dispatch completion"
@@ -292,7 +294,7 @@ fn completion_events_keep_queue_and_park_wall_separate_from_hot_occupancy() {
             future,
             isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
         );
-        executor.run_queued_wake(&slot);
+        executor.scheduler.run_queued_wake(&slot);
         if end == 400 {
             assert!(
                 events.records().is_empty(),
@@ -375,10 +377,10 @@ fn a_parked_dispatch_completes_once_as_a_guest_trap_only_when_it_trapped() {
                 http(1),
             )
             .expect("admission");
-        let Visit::Dispatch(job) = executor.scheduler.pop(0).expect("initial slice") else {
+        let Visit::Dispatch(job) = executor.scheduler.ready().pop(0).expect("initial slice") else {
             panic!("initial dispatch job");
         };
-        executor.run_dispatch(*job);
+        executor.scheduler.run_dispatch(*job);
         let slot = executor
             .slot(executor.resident_ids()[0])
             .expect("parked instance");
@@ -390,7 +392,7 @@ fn a_parked_dispatch_completes_once_as_a_guest_trap_only_when_it_trapped() {
             future,
             isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
         );
-        executor.run_queued_wake(&slot);
+        executor.scheduler.run_queued_wake(&slot);
         let result = response
             .recv_timeout(Duration::from_secs(10))
             .expect("final response");
@@ -414,7 +416,7 @@ fn unavailable_admission_clock_is_reported_as_missing_total_wall() {
         exec_threads: 1,
         ..crate::fakes::execution_config("completion-no-clock")
     });
-    *executor.completion_clock.write() = Arc::new(|| None);
+    executor.completion.use_clock(Arc::new(|| None));
     let events = Events::new("completion-no-clock");
     let module = app(&executor, events.app(), FakeBehaviour::done());
     executor
@@ -912,11 +914,12 @@ fn rejecting_a_requeued_dispatch_emits_one_completion() {
             http(301),
         )
         .expect("initial admission");
-    let Some(crate::execution_engine::scheduling::Visit::Dispatch(job)) = executor.scheduler.pop(0)
+    let Some(crate::execution_engine::scheduling::Visit::Dispatch(job)) =
+        executor.scheduler.ready().pop(0)
     else {
         panic!("queued request");
     };
-    executor.scheduler.job_done(0);
+    executor.scheduler.ready().job_done(0);
     executor.scheduler.close();
     executor.scheduler.return_unstarted(job);
     assert_eq!(response.recv().expect("refusal").status, 503);
@@ -949,10 +952,10 @@ fn shutdown_ends_parked_owners_and_late_futures_cannot_complete_them_again() {
             http(303),
         )
         .expect("accepted");
-    let Visit::Dispatch(job) = executor.scheduler.pop(0).expect("queued owner") else {
+    let Visit::Dispatch(job) = executor.scheduler.ready().pop(0).expect("queued owner") else {
         panic!("expected dispatch");
     };
-    executor.run_dispatch(*job);
+    executor.scheduler.run_dispatch(*job);
     let future = executor.futures().live_guest_future_ids()[0];
     assert!(
         events.records().is_empty(),
@@ -999,7 +1002,7 @@ fn a_worker_that_loses_its_cell_still_finalizes_accepted_queued_owners() {
         )
         .expect("accepted");
     executor.scheduler.close();
-    ExecutionEngine::exec_loop(Weak::new(), executor.scheduler.clone(), 0);
+    SliceScheduler::exec_loop(Weak::new(), executor.scheduler.ready().clone(), 0);
     assert_eq!(
         response
             .recv_timeout(Duration::from_secs(10))
@@ -1091,10 +1094,10 @@ fn a_discarded_wake_ends_its_owned_dispatch() {
             http(401),
         )
         .expect("accepted dispatch");
-    let Visit::Dispatch(job) = executor.scheduler.pop(0).expect("queued dispatch") else {
+    let Visit::Dispatch(job) = executor.scheduler.ready().pop(0).expect("queued dispatch") else {
         panic!("expected dispatch");
     };
-    executor.run_dispatch(*job);
+    executor.scheduler.run_dispatch(*job);
     let slot = executor
         .slot(executor.resident_ids()[0])
         .expect("parked slot");
@@ -1103,8 +1106,8 @@ fn a_discarded_wake_ends_its_owned_dispatch() {
         .first_active(slot.id, |dispatch| dispatch.completion.usage().occupancy_ns)
         .expect("active owner usage");
     slot.discard();
-    executor.queue_wake(slot.clone());
-    executor.run_queued_wake(&slot);
+    executor.scheduler.queue_wake(slot.clone());
+    executor.scheduler.run_queued_wake(&slot);
     let result = response
         .recv_timeout(Duration::from_secs(10))
         .expect("refused wake answer");
@@ -1125,8 +1128,8 @@ fn a_discarded_wake_ends_its_owned_dispatch() {
         0,
         "terminal refusal must release owned timers"
     );
-    executor.queue_wake(slot.clone());
-    executor.run_queued_wake(&slot);
+    executor.scheduler.queue_wake(slot.clone());
+    executor.scheduler.run_queued_wake(&slot);
     let records = events.completed(1);
     assert_eq!(
         records.len(),

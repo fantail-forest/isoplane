@@ -81,12 +81,16 @@ fn replacing_a_registered_module_discards_its_previous_idle_guests() {
             http(1),
         )
         .expect("request");
-    assert_eq!(executor.scheduler.depth(), 1, "one request is queued");
-    let Visit::Dispatch(job) = executor.scheduler.pop(0).expect("request job") else {
+    assert_eq!(
+        executor.scheduler.ready().depth(),
+        1,
+        "one request is queued"
+    );
+    let Visit::Dispatch(job) = executor.scheduler.ready().pop(0).expect("request job") else {
         panic!("expected request");
     };
-    executor.run_dispatch(*job);
-    executor.scheduler.job_done(0);
+    executor.scheduler.run_dispatch(*job);
+    executor.scheduler.ready().job_done(0);
     let slot = executor
         .slot(response.try_recv().expect("response").instance)
         .expect("idle guest");

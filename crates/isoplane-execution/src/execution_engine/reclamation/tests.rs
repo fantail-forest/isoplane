@@ -31,7 +31,7 @@ fn dispatch(
 ) -> Receiver<InvocationReply> {
     let (responder, response) = std::sync::mpsc::sync_channel(1);
     let rec = http(id);
-    executor.run_dispatch(UnstartedInvocation {
+    executor.scheduler.run_dispatch(UnstartedInvocation {
         provisional: None,
         stream: None,
         upload: None,
@@ -233,7 +233,7 @@ fn background_work_remains_chargeable_to_the_original_registration() {
     {
         let _execution = slot.lock_execution();
         slot.ctx.background.request();
-        assert!(executor.run_background(&slot));
+        assert!(executor.scheduler.run_background(&slot));
         assert!(matches!(response.try_recv(), Err(TryRecvError::Empty)));
         executor.completion.end_instance(
             &slot,

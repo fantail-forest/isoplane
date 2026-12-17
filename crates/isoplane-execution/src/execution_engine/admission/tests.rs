@@ -156,11 +156,11 @@ async fn only_cancellation_after_acceptance_has_a_terminal_result() {
         .await,
         Err(Refusal::Cancelled)
     ));
-    let Some(Visit::Dispatch(job)) = engine.scheduler.pop(0) else {
+    let Some(Visit::Dispatch(job)) = engine.scheduler.ready().pop(0) else {
         panic!("missing accepted invocation")
     };
-    engine.run_dispatch(*job);
-    engine.scheduler.job_done(0);
+    engine.scheduler.run_dispatch(*job);
+    engine.scheduler.ready().job_done(0);
     let outcome = pending.finish().await;
     assert_eq!(outcome.reason, TerminalReason::RequestCancelled);
     assert_eq!((outcome.instance, outcome.slices), (None, 0));
@@ -198,12 +198,12 @@ async fn an_old_dispatch_right_cannot_name_a_new_registration_of_the_same_revisi
         )
         .await
         .expect("a pre-drain pin can run once");
-        let Some(Visit::Dispatch(job)) = engine.scheduler.pop(0) else {
+        let Some(Visit::Dispatch(job)) = engine.scheduler.ready().pop(0) else {
             panic!("expected a dispatch")
         };
         assert_eq!(job.completion.registration().id(), generation);
-        engine.run_dispatch(*job);
-        engine.scheduler.job_done(0);
+        engine.scheduler.run_dispatch(*job);
+        engine.scheduler.ready().job_done(0);
         assert_eq!(accepted.reply().await.unwrap().unwrap().head.status, status);
         assert_eq!(accepted.finish().await.reason, TerminalReason::Success);
     }
@@ -236,7 +236,7 @@ async fn a_right_cannot_cross_engines_or_reuse_the_instance_work_id() {
         dispatch(target(&b, "first")).await,
         Err(Refusal::Unavailable)
     ));
-    assert_eq!(b.scheduler.depth(), 0);
+    assert_eq!(b.scheduler.ready().depth(), 0);
     assert_eq!(a.shutdown().await, ShutdownStatus::Stopped);
     assert_eq!(b.shutdown().await, ShutdownStatus::Stopped);
 }
@@ -255,17 +255,17 @@ async fn cancelling_a_reserved_start_cannot_be_misreported_as_load_shedding() {
     )
     .await
     .unwrap();
-    let Some(Visit::Dispatch(job)) = engine.scheduler.pop(0) else {
+    let Some(Visit::Dispatch(job)) = engine.scheduler.ready().pop(0) else {
         panic!("missing invocation")
     };
-    engine.scheduler.job_done(0);
+    engine.scheduler.ready().job_done(0);
     assert!(matches!(
         released.try_recv(),
         Err(oneshot::error::TryRecvError::Empty)
     ));
     cancel.cancel();
     engine.scheduler.return_unstarted(job);
-    assert_eq!(engine.scheduler.depth(), 0);
+    assert_eq!(engine.scheduler.ready().depth(), 0);
     let outcome = accepted.finish().await;
     assert_eq!(outcome.reason, TerminalReason::RequestCancelled);
     assert_eq!(outcome.slices, 0);
@@ -455,11 +455,11 @@ async fn observations_follow_receipts_and_report_refusals_without_a_terminal() {
     .await
     .unwrap();
     let id = accepted.id();
-    let Some(Visit::Dispatch(job)) = engine.scheduler.pop(0) else {
+    let Some(Visit::Dispatch(job)) = engine.scheduler.ready().pop(0) else {
         panic!("expected a dispatch")
     };
-    engine.run_dispatch(*job);
-    engine.scheduler.job_done(0);
+    engine.scheduler.run_dispatch(*job);
+    engine.scheduler.ready().job_done(0);
     assert_eq!(accepted.reply().await.unwrap().unwrap().head.status, 200);
     let outcome = accepted.finish().await;
     let mut next = || {
@@ -784,7 +784,7 @@ async fn concurrent_stops_join_the_last_poll_even_when_the_initiator_is_dropped(
 async fn worker_failure_is_shared_with_concurrent_and_late_stop_callers() {
     let engine = engine();
     let worker = std::thread::spawn(|| panic!("failure outside guest execution"));
-    engine.scheduler.workers.lock().push(worker);
+    engine.scheduler.include_worker(worker);
     let joined = tokio::join!(engine.shutdown(), engine.shutdown());
     assert_eq!(joined, (ShutdownStatus::Failed, ShutdownStatus::Failed));
     assert_eq!(engine.shutdown().await, ShutdownStatus::Failed);
@@ -803,11 +803,11 @@ async fn a_named_resident_is_never_redirected_after_eviction() {
         )
     };
     let run = || {
-        let Some(Visit::Dispatch(job)) = engine.scheduler.pop(0) else {
+        let Some(Visit::Dispatch(job)) = engine.scheduler.ready().pop(0) else {
             panic!("a single scheduled start")
         };
-        engine.run_dispatch(*job);
-        engine.scheduler.job_done(0);
+        engine.scheduler.run_dispatch(*job);
+        engine.scheduler.ready().job_done(0);
     };
     let first = dispatch(target(&engine, "first")).await.unwrap();
     run();
@@ -890,11 +890,11 @@ async fn cancelling_during_slot_reservation_cannot_renew_an_idle_window() {
         )
     };
     let run = || {
-        let Some(Visit::Dispatch(job)) = engine.scheduler.pop(0) else {
+        let Some(Visit::Dispatch(job)) = engine.scheduler.ready().pop(0) else {
             panic!("queued start")
         };
-        engine.run_dispatch(*job);
-        engine.scheduler.job_done(0);
+        engine.scheduler.run_dispatch(*job);
+        engine.scheduler.ready().job_done(0);
     };
     let warm = dispatch(Cancellation::new()).await.unwrap();
     run();

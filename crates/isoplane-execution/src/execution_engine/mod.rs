@@ -198,7 +198,6 @@ const TEMPLATE_WARM_INTERVAL_MS: u64 = 10_000;
 /// Callers submit invocations through [`isoplane_contracts::dispatch::InvocationDispatcher`].
 pub struct ExecutionEngine {
     handle: Weak<ExecutionEngine>,
-    capacity: Arc<dyn isoplane_contracts::capacity::ExecutionCapacity>,
     reports: accounting::ExecutionReports,
     pub cfg: ExecutionConfig,
     rt: Arc<OperationRuntime>,
@@ -206,16 +205,12 @@ pub struct ExecutionEngine {
     scheduler: Arc<SliceScheduler>,
     instances: Arc<InstanceManager>,
     lifecycle: Arc<DeploymentLifecycle>,
-    completion_clock: Arc<RwLock<accounting::CompletionClock>>,
     admission: admission::InvocationAdmission,
     completion: Arc<InvocationCompletion>,
     metrics: Arc<ExecutionMetrics>,
     shutdown: Arc<AtomicBool>,
-    tasks: state::tasks::TaskScope,
     cleanup: tokio_util::task::TaskTracker,
     termination: tokio::sync::watch::Sender<Option<ShutdownStatus>>,
-    #[cfg(test)]
-    caught_panics: AtomicU64,
 }
 
 impl ExecutionEngine {
@@ -244,8 +239,10 @@ impl ExecutionEngine {
             accounting::ExecutionReports(observer),
             images,
         )?;
-        executor.start_exec_pool()?;
-        executor.start_idle_sweeper()?;
+        executor.scheduler.start_workers()?;
+        executor
+            .instances
+            .start_maintenance(Duration::from_millis(executor.cfg.sweep_interval_ms.max(1)))?;
         Ok(executor)
     }
 
@@ -290,10 +287,9 @@ impl ExecutionEngine {
             .build()?;
 
         let metrics = Arc::new(ExecutionMetrics::new());
-        let queue = Arc::new(SliceScheduler::for_host(
+        let queue = Arc::new(scheduling::ReadyQueue::for_host(
             cfg.queue_depth_per_worker,
             cfg.exec_threads,
-            #[cfg(any(test, feature = "test-util"))]
             metrics.clone(),
         ));
         let residents = Arc::new(instances::Residents::default());
@@ -306,7 +302,7 @@ impl ExecutionEngine {
             #[cfg(any(test, feature = "test-util"))]
             metrics: metrics.clone(),
             wake: Arc::new(ScheduleNotification {
-                queue: queue.clone(),
+                queue: Arc::downgrade(&queue),
                 index: Arc::downgrade(&residents),
                 #[cfg(any(test, feature = "test-util"))]
                 metrics: metrics.clone(),
@@ -316,7 +312,7 @@ impl ExecutionEngine {
 
         let cleanup = tokio_util::task::TaskTracker::new();
         let tasks = state::tasks::TaskScope::new(
-            queue.stopping.clone(),
+            queue.cancellation(),
             shutdown.clone(),
             cleanup.clone(),
             rt.reactor.clone(),
@@ -348,34 +344,39 @@ impl ExecutionEngine {
             tasks.clone(),
             metrics.clone(),
             Duration::from_millis(cfg.cancellation_grace_ms),
+            completion_clock.clone(),
+        );
+        let scheduler = SliceScheduler::new(
+            &cfg,
+            queue,
+            instances.clone(),
+            rt.futures.clone(),
+            completion.clone(),
+            capacity,
+            tasks.clone(),
         );
         let admission = admission::InvocationAdmission::new(
             &cfg,
             lifecycle.clone(),
-            queue.clone(),
+            scheduler.clone(),
             metrics.clone(),
-            tasks.clone(),
-            completion_clock.clone(),
+            tasks,
+            completion_clock,
         );
         let executor = Arc::new_cyclic(|handle| ExecutionEngine {
             handle: handle.clone(),
-            capacity: capacity.clone(),
             reports,
-            completion_clock,
             admission,
             completion,
             instances,
             rt,
             runtime: Some(runtime),
-            scheduler: queue,
+            scheduler,
             lifecycle,
             metrics,
             shutdown,
-            tasks,
             cleanup,
             termination: tokio::sync::watch::channel(None).0,
-            #[cfg(test)]
-            caught_panics: AtomicU64::new(0),
             cfg,
         });
 

@@ -36,7 +36,7 @@ fn wake_after_the_requester_leaves(
     use futures::FutureExt;
     let stream = isoplane_sandbox::wasm_sandbox::streams::ReplyStream::new(1);
     let (job, response, owner) = job(executor, module, 1, Some(stream.clone()));
-    executor.run_dispatch(job);
+    executor.scheduler.run_dispatch(job);
     let slot = executor
         .slot(owner.instance().expect("instance acquired"))
         .expect("resident");
@@ -48,12 +48,13 @@ fn wake_after_the_requester_leaves(
     assert!(stream.is_cancelled(), "the requester left before headers");
     let Visit::Wake(wake) = executor
         .scheduler
+        .ready()
         .pop(0)
         .expect("the departure wakes the instance")
     else {
         panic!("wake expected")
     };
-    executor.run_reserved_wake(wake);
+    executor.scheduler.run_reserved_wake(wake);
     (slot, response)
 }
 
@@ -177,7 +178,7 @@ fn hold_the_last_slice(
         let executor = executor.clone();
         let subscriber = tracing::dispatcher::get_default(Clone::clone);
         std::thread::spawn(move || {
-            tracing::dispatcher::with_default(&subscriber, || executor.run_dispatch(job))
+            tracing::dispatcher::with_default(&subscriber, || executor.scheduler.run_dispatch(job))
         })
     };
     entered
@@ -231,7 +232,7 @@ fn assert_instance_fully_released(
         "no dispatch or reserved place stays on the lost instance"
     );
     assert!(
-        !executor.has_starts(slot.id),
+        !executor.scheduler.has_starts(slot.id),
         "no start stays queued for it"
     );
     assert!(
@@ -272,7 +273,7 @@ fn joins_queued_behind_the_last_slice_of_a_discarded_instance_are_all_refused() 
     let (running, slot, last) = hold_the_last_slice(&executor, &module, 1, &entered);
     let joins = [2, 3].map(|did| {
         let (job, response, _) = job(&executor, &module, did, None);
-        executor.run_dispatch(job);
+        executor.scheduler.run_dispatch(job);
         (did, response)
     });
     assert_eq!(
@@ -298,7 +299,7 @@ fn joins_queued_behind_the_last_slice_of_a_discarded_instance_are_all_refused() 
         "the refused park is counted once"
     );
     assert_instance_fully_released(&executor, &module, &slot);
-    executor.run_queued_wake(&slot);
+    executor.scheduler.run_queued_wake(&slot);
     assert_instance_fully_released(&executor, &module, &slot);
     executor.shutdown_blocking();
     let mut outcomes: Vec<_> = events
@@ -327,7 +328,7 @@ fn pressure_returns_unstarted_joins_in_order_only_when_the_queue_can_hold_them()
     let (running, slot, first) = hold_the_last_slice(&executor, &module, 1, &entered);
     let joined = [2, 3].map(|id| {
         let (job, answer, _) = job(&executor, &module, id, None);
-        executor.run_dispatch(job);
+        executor.scheduler.run_dispatch(job);
         answer
     });
     assert!(executor.reclamation_candidates().is_empty());
@@ -339,18 +340,22 @@ fn pressure_returns_unstarted_joins_in_order_only_when_the_queue_can_hold_them()
         .pop()
         .expect("two unstarted joins");
     let (extra, _, _) = job(&executor, &module, 4, None);
-    assert!(executor.scheduler.push_dispatch(Box::new(extra)).is_ok());
+    assert!(executor
+        .scheduler
+        .ready()
+        .push_dispatch(Box::new(extra))
+        .is_ok());
     assert!(!executor.reclaim_candidate(candidate));
     assert_eq!(executor.instances.waiting_starts(slot.id), Some(2));
     // Hold the queued wake while taking the extra dispatch out of the queue.
-    let wake = match executor.scheduler.pop(0) {
+    let wake = match executor.scheduler.ready().pop(0) {
         Some(Visit::Wake(wake)) => Some(wake),
         Some(Visit::Dispatch(_)) => None,
         None => panic!("expected work"),
     };
     if wake.is_some() {
         assert!(matches!(
-            executor.scheduler.pop(0),
+            executor.scheduler.ready().pop(0),
             Some(Visit::Dispatch(_))
         ));
     }
@@ -359,13 +364,13 @@ fn pressure_returns_unstarted_joins_in_order_only_when_the_queue_can_hold_them()
     drop(wake);
     for (id, answer) in [2, 3].into_iter().zip(joined) {
         let queued = loop {
-            match executor.scheduler.pop(0).unwrap() {
+            match executor.scheduler.ready().pop(0).unwrap() {
                 Visit::Dispatch(job) => break job,
-                Visit::Wake(wake) => executor.run_reserved_wake(wake),
+                Visit::Wake(wake) => executor.scheduler.run_reserved_wake(wake),
             }
         };
         assert_eq!(queued.rec.dispatch_id, id);
-        executor.run_dispatch(*queued);
+        executor.scheduler.run_dispatch(*queued);
         assert_eq!(answer.try_recv().unwrap().status, 200);
     }
     executor.shutdown_blocking();
@@ -411,11 +416,11 @@ fn starts_queued_after_their_instance_ended_are_all_refused_by_its_next_wake() {
     let answers = {
         let _execution = slot.lock_execution();
         late.map(|(did, job, response)| {
-            executor.start_shared(&slot, &entry, job);
+            executor.scheduler.start_shared(&slot, &entry, job);
             (did, response)
         })
     };
-    executor.run_queued_wake(&slot);
+    executor.scheduler.run_queued_wake(&slot);
     for (did, response) in &answers {
         assert_refused_for_a_discarded_instance(response, *did);
     }
@@ -498,7 +503,7 @@ fn a_refused_park_fails_the_dispatches_still_on_the_instance() {
         ]),
     );
     let (waiting, waiting_response, waiting_owner) = job(&executor, &module, 1, None);
-    executor.run_dispatch(waiting);
+    executor.scheduler.run_dispatch(waiting);
     let (slot, result) = discard_during_the_last_slice(&executor, &module, 2, &entered, release);
     assert_eq!(
         waiting_owner.instance(),
@@ -587,7 +592,7 @@ fn queued_instances_are_joined_only_when_activation_cannot_serve() {
             )
         };
         let (first, _first_response, first_owner) = make_job(1);
-        executor.run_dispatch(first);
+        executor.scheduler.run_dispatch(first);
         let slot = executor
             .slot(first_owner.instance().expect("first instance"))
             .expect("resident");
@@ -599,9 +604,9 @@ fn queued_instances_are_joined_only_when_activation_cannot_serve() {
             future,
             isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
         );
-        assert!(executor.has_runnable(&slot));
+        assert!(executor.scheduler.has_runnable(&slot));
         let (second, second_response, second_owner) = make_job(2);
-        executor.run_dispatch(second);
+        executor.scheduler.run_dispatch(second);
         if limit == 1 {
             assert_eq!(
                 second_response.try_recv().expect("joined response").status,
@@ -688,16 +693,16 @@ fn a_queued_join_rechecks_memory_before_starting() {
             completion: owner,
         }
     };
-    executor.run_dispatch(make_job(1));
+    executor.scheduler.run_dispatch(make_job(1));
     let slot = executor
         .slot(executor.resident_ids()[0])
         .expect("first instance");
     let entry = executor.lifecycle.current(&module).unwrap();
     let execution = slot.lock_execution();
     assert!(slot.below_memory_limit());
-    executor.run_dispatch(make_job(2));
+    executor.scheduler.run_dispatch(make_job(2));
     assert!(
-        executor.has_starts(slot.id),
+        executor.scheduler.has_starts(slot.id),
         "join waits for the running slice"
     );
     {
@@ -715,14 +720,14 @@ fn a_queued_join_rechecks_memory_before_starting() {
     }
     assert!(!slot.below_memory_limit());
     drop(execution);
-    executor.run_queued_wake(&slot);
+    executor.scheduler.run_queued_wake(&slot);
     assert_eq!(
         executor.instances.active_dispatch_ids(slot.id),
         vec![1],
         "the join did not start"
     );
     executor.scheduler.close();
-    let mut rerouted = executor.scheduler.drain_stopped();
+    let mut rerouted = executor.scheduler.ready().drain_stopped();
     assert_eq!(
         rerouted.len(),
         1,
@@ -730,7 +735,7 @@ fn a_queued_join_rechecks_memory_before_starting() {
     );
     let job = rerouted.pop().expect("one rerouted job");
     let owner = job.completion.clone();
-    executor.run_dispatch(job);
+    executor.scheduler.run_dispatch(job);
     assert_ne!(
         owner.instance(),
         Some(slot.id),
@@ -792,7 +797,7 @@ fn a_worker_serves_another_request_while_a_reserved_wake_waits_for_its_instance(
         ]),
     );
     let (start, answer, owner) = job(&executor, &module, 1, None);
-    executor.run_dispatch(start);
+    executor.scheduler.run_dispatch(start);
     let slot = executor
         .slot(owner.instance().expect("instance acquired"))
         .expect("parked");
@@ -807,15 +812,19 @@ fn a_worker_serves_another_request_while_a_reserved_wake_waits_for_its_instance(
         first,
         isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
     );
-    assert_eq!(executor.scheduler.depth(), 1);
+    assert_eq!(executor.scheduler.ready().depth(), 1);
     let execution = slot.lock_execution();
     let other = app(&executor, "unrelated", FakeBehaviour::done());
     let (unrelated, response, _) = job(&executor, &other, 2, None);
     assert!(executor
         .scheduler
+        .ready()
         .push_dispatch(Box::new(unrelated))
         .is_ok());
-    executor.start_exec_pool().expect("start the queue worker");
+    executor
+        .scheduler
+        .start_workers()
+        .expect("start the queue worker");
     assert_eq!(
         response
             .recv_timeout(Duration::from_secs(10))
@@ -828,7 +837,7 @@ fn a_worker_serves_another_request_while_a_reserved_wake_waits_for_its_instance(
         isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
     );
     assert_eq!(
-        executor.scheduler.depth(),
+        executor.scheduler.ready().depth(),
         0,
         "the owner retains one deferred wake"
     );
@@ -866,7 +875,7 @@ fn a_wake_visit_runs_one_slice_and_requeues_remaining_completions() {
         .completion_owner(&module, &rec)
         .expect("dispatch owner");
     let (sender, response) = std::sync::mpsc::sync_channel(1);
-    executor.run_dispatch(UnstartedInvocation {
+    executor.scheduler.run_dispatch(UnstartedInvocation {
         provisional: None,
         route: "/".into(),
         rec,
@@ -891,16 +900,16 @@ fn a_wake_visit_runs_one_slice_and_requeues_remaining_completions() {
         );
     }
     assert_eq!(
-        executor.scheduler.depth(),
+        executor.scheduler.ready().depth(),
         0,
         "notifications wait with the owner"
     );
     drop(execution);
-    assert_eq!(executor.scheduler.depth(), 1);
-    let Visit::Wake(wake) = executor.scheduler.pop(0).expect("first wake") else {
+    assert_eq!(executor.scheduler.ready().depth(), 1);
+    let Visit::Wake(wake) = executor.scheduler.ready().pop(0).expect("first wake") else {
         panic!("wake expected")
     };
-    executor.run_reserved_wake(wake);
+    executor.scheduler.run_reserved_wake(wake);
     assert_eq!(
         owner.usage().slices,
         2,
@@ -911,14 +920,14 @@ fn a_wake_visit_runs_one_slice_and_requeues_remaining_completions() {
         std::sync::mpsc::TryRecvError::Empty
     );
     assert_eq!(
-        executor.scheduler.depth(),
+        executor.scheduler.ready().depth(),
         1,
         "remaining completion is requeued"
     );
-    let Visit::Wake(wake) = executor.scheduler.pop(0).expect("second wake") else {
+    let Visit::Wake(wake) = executor.scheduler.ready().pop(0).expect("second wake") else {
         panic!("wake expected")
     };
-    executor.run_reserved_wake(wake);
+    executor.scheduler.run_reserved_wake(wake);
     assert_eq!(owner.usage().slices, 3);
     assert_eq!(
         response
@@ -1027,7 +1036,7 @@ fn a_grace_kill_opens_only_the_responsible_routes_breaker() {
             .start_grace(slot.id, 2, tokio::time::Instant::now()));
         slot.ctx.background.request();
     }
-    executor.queue_wake(slot.clone());
+    executor.scheduler.queue_wake(slot.clone());
     assert_eq!(
         ignoring
             .recv_timeout(Duration::from_secs(10))
@@ -1087,12 +1096,12 @@ fn a_fatal_background_turn_discards_a_parked_request_without_charging_it_for_the
         FakeBehaviour::program([Step::Park { imports: vec![] }, Step::HardKill]),
     );
     let (job, response, owner) = job(&engine, &module, 7, None);
-    engine.run_dispatch(job);
+    engine.scheduler.run_dispatch(job);
     let slot = engine.slot(owner.instance().unwrap()).unwrap();
     slot.ctx.background.request();
     {
         let _execution = slot.lock_execution();
-        assert!(engine.run_background(&slot));
+        assert!(engine.scheduler.run_background(&slot));
     }
     assert_eq!(response.try_recv().unwrap().status, 503);
     assert_eq!(owner.outcome(), Some(("instance_discarded", 503)));
@@ -1127,31 +1136,40 @@ fn a_grace_hold_started_after_reservation_returns_the_unentered_join() {
         ]),
     );
     let (first, _response, active) = job(&engine, &module, 1, None);
-    engine.run_dispatch(first);
+    engine.scheduler.run_dispatch(first);
     let slot = engine.slot(active.instance().unwrap()).unwrap();
     let (second, waiting, next) = job(&engine, &module, 2, None);
     {
         let _exclusive = slot.lock_execution();
-        engine.run_dispatch(second);
-        assert!(engine.has_starts(slot.id));
+        engine.scheduler.run_dispatch(second);
+        assert!(engine.scheduler.has_starts(slot.id));
         assert!(engine.instances.start_grace(
             slot.id,
             1,
             tokio::time::Instant::now() + Duration::from_secs(3600)
         ));
     }
-    engine.run_queued_wake(&slot);
-    assert_eq!(engine.scheduler.depth(), 1, "one unentered join returned");
-    let Visit::Dispatch(returned) = engine.scheduler.pop(0).expect("returned to placement") else {
+    engine.scheduler.run_queued_wake(&slot);
+    assert_eq!(
+        engine.scheduler.ready().depth(),
+        1,
+        "one unentered join returned"
+    );
+    let Visit::Dispatch(returned) = engine
+        .scheduler
+        .ready()
+        .pop(0)
+        .expect("returned to placement")
+    else {
         panic!("expected a dispatch")
     };
     assert!(Arc::ptr_eq(&next, &returned.completion));
     assert!(next.instance().is_none());
     assert_eq!(next.usage().slices, 0);
     assert!(waiting.try_recv().is_err());
-    engine.run_dispatch(*returned);
+    engine.scheduler.run_dispatch(*returned);
     assert_ne!(next.instance().unwrap(), slot.id);
-    engine.scheduler.job_done(0);
+    engine.scheduler.ready().job_done(0);
     engine.shutdown_blocking();
 }
 
@@ -1167,11 +1185,11 @@ fn a_host_panic_settles_a_waiting_join_without_another_turn() {
         FakeBehaviour::program([Step::Park { imports: vec![] }]),
     );
     let (start, first, active) = job(&engine, &revision, 1, None);
-    engine.run_dispatch(start);
+    engine.scheduler.run_dispatch(start);
     let slot = engine.slot(active.instance().unwrap()).unwrap();
     let execution = slot.lock_execution();
     let (join, second, waiting) = job(&engine, &revision, 2, None);
-    engine.run_dispatch(join);
+    engine.scheduler.run_dispatch(join);
     assert!(engine.instances.has_starts(slot.id));
     active.select(TerminalReason::HostPanic, 500);
     engine.completion.answer_after_panic(Some(active));

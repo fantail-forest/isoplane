@@ -414,11 +414,12 @@ mod tests {
         let mut request = std::pin::pin!(request);
         let mut context = Context::from_waker(Waker::noop());
         assert!(request.as_mut().poll(&mut context).is_pending());
-        let Visit::Dispatch(job) = executor.scheduler.pop(0).expect("queued request") else {
+        let Visit::Dispatch(job) = executor.scheduler.ready().pop(0).expect("queued request")
+        else {
             panic!("expected request");
         };
-        executor.run_dispatch(*job);
-        executor.scheduler.job_done(0);
+        executor.scheduler.run_dispatch(*job);
+        executor.scheduler.ready().job_done(0);
         let slot = executor
             .slot(executor.resident_ids()[0])
             .expect("parked instance");
@@ -433,11 +434,16 @@ mod tests {
             future,
             isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
         );
-        let Visit::Wake(wake) = executor.scheduler.pop(0).expect("queued completion") else {
+        let Visit::Wake(wake) = executor
+            .scheduler
+            .ready()
+            .pop(0)
+            .expect("queued completion")
+        else {
             panic!("expected wake");
         };
-        executor.run_reserved_wake(wake);
-        executor.scheduler.job_done(0);
+        executor.scheduler.run_reserved_wake(wake);
+        executor.scheduler.ready().job_done(0);
         let Poll::Ready(result) = request.as_mut().poll(&mut context) else {
             panic!("completed request must answer");
         };

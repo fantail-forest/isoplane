@@ -1,15 +1,13 @@
 //! A visit has two owners in succession. The scheduler retains the work
 //! while the reactor waits on the capacity authority. Only a granted visit
 //! can run, and returning from the turn releases its CPU lease.
-use super::{Arc, HashMap, RunnableSet, SliceScheduler, Turn, VecDeque, Visit};
+use super::{Arc, HashMap, ReadyQueue, RunnableSet, SliceScheduler, Turn, VecDeque, Visit};
 use crate::execution_engine::{
-    ExecutionEngine, InvocationCompletion, PlacementError, TerminalReason, UnstartedCause,
-    UnstartedInvocation,
+    InvocationCompletion, PlacementError, TerminalReason, UnstartedCause, UnstartedInvocation,
 };
 use futures::FutureExt;
 use isoplane_contracts::capacity::{CapacityLease, CapacityRequest, ReservationPolicy, WorkClass};
 use isoplane_contracts::identity::Revision;
-use std::sync::atomic::Ordering;
 
 use crate::execution_engine::first_activation::RestorePermit;
 
@@ -54,7 +52,7 @@ impl Visit {
         }
     }
 
-    fn refuse(self, engine: &Arc<ExecutionEngine>, cause: PlacementError) {
+    fn refuse(self, scheduler: &Arc<SliceScheduler>, cause: PlacementError) {
         match self {
             Self::Dispatch(job) => {
                 InvocationCompletion::finish_unstarted(*job, UnstartedCause::Placement(cause))
@@ -63,9 +61,9 @@ impl Visit {
                 // A wake has no start expiry. A failed authority may have
                 // interrupted several owners. No guest is responsible.
                 let slot = wake.slot.clone();
-                let queue = engine.scheduler.clone();
+                let queue = scheduler.ready.clone();
                 if let Some(_guard) = slot.claim_wake(move || queue.push_reserved(wake)) {
-                    engine.completion.end_instance(
+                    scheduler.completion.end_instance(
                         &slot,
                         TerminalReason::Stopped,
                         503,
@@ -118,9 +116,9 @@ impl RunnableSet {
 }
 
 impl SliceScheduler {
-    pub(super) fn run_turn(self: &Arc<Self>, engine: &Arc<ExecutionEngine>, selected: Selection) {
+    pub(super) fn run_turn(self: &Arc<Self>, selected: Selection) {
         let Selection { visit, grant } = selected;
-        if engine.shutdown.load(Ordering::Acquire) {
+        if self.tasks.stopped() {
             if let Visit::Dispatch(job) = visit {
                 InvocationCompletion::finish_unstarted(
                     *job,
@@ -136,7 +134,7 @@ impl SliceScheduler {
                     Visit::Dispatch(job) => {
                         let request = match job.completion.placement() {
                             Ok(request) => request,
-                            Err(cause) => return visit.refuse(engine, cause),
+                            Err(cause) => return visit.refuse(self, cause),
                         };
                         (
                             WorkClass::Start(request.invocation),
@@ -151,8 +149,8 @@ impl SliceScheduler {
                     revision: visit.revision().clone(),
                     work,
                 };
-                let provider = engine.capacity.clone();
-                let instances = engine.instances.clone();
+                let provider = self.capacity.clone();
+                let instances = self.instances.clone();
                 let reserve = async move {
                     let acquire = async {
                         let restore = match gate {
@@ -187,35 +185,31 @@ impl SliceScheduler {
                 let mut pending = Box::pin(std::panic::AssertUnwindSafe(reserve).catch_unwind());
                 // First poll handles uncontested grants without a reactor hop.
                 let first = {
-                    let _reactor = engine.rt.reactor.enter();
+                    let _reactor = self.tasks.reactor().enter();
                     pending.as_mut().now_or_never()
                 };
                 match first {
                     Some(result) => result.unwrap_or(Err(PlacementError::HostPanic)),
                     None => {
                         let ticket = {
-                            let mut state = self.state.lock();
+                            let mut state = self.ready.state.lock();
                             let ticket = state.grants.next;
                             let Some(next) = ticket.checked_add(1).filter(|_| !state.closed) else {
                                 drop(state);
-                                return visit.refuse(engine, PlacementError::Stopped);
+                                return visit.refuse(self, PlacementError::Stopped);
                             };
                             state.grants.next = next;
                             state.returning += usize::from(matches!(visit, Visit::Dispatch(_)));
                             state.grants.pending.insert(ticket, visit);
                             ticket
                         };
-                        let queue = Arc::downgrade(self);
-                        let stop = self.stopping.clone();
-                        engine.cleanup.spawn_on(async move {
-                            let grant = tokio::select! {
-                                () = stop.cancelled() => return,
-                                result = pending => result.unwrap_or(Err(PlacementError::HostPanic)),
-                            };
+                        let queue = Arc::downgrade(&self.ready);
+                        self.tasks.spawn(async move {
+                            let grant = pending.await.unwrap_or(Err(PlacementError::HostPanic));
                             if let Some(queue) = queue.upgrade() {
-                                queue.resume(ticket,grant);
+                                queue.resume(ticket, grant);
                             }
-                        }, &engine.rt.reactor);
+                        });
                         return;
                     }
                 }
@@ -223,17 +217,19 @@ impl SliceScheduler {
         };
         let TurnGrant { _worker, restore } = match grant {
             Ok(grant) => grant,
-            Err(error) => return visit.refuse(engine, error),
+            Err(error) => return visit.refuse(self, error),
         };
         match visit {
             Visit::Dispatch(job) => match restore {
-                Some(permit) => engine.restore_candidate(*job, permit),
-                None => engine.run_dispatch(*job),
+                Some(permit) => self.restore_candidate(*job, permit),
+                None => self.run_dispatch(*job),
             },
-            Visit::Wake(wake) => engine.run_reserved_wake(wake),
+            Visit::Wake(wake) => self.run_reserved_wake(wake),
         }
     }
+}
 
+impl ReadyQueue {
     fn resume(&self, ticket: u64, grant: Grant) {
         let mut state = self.state.lock();
         if state.closed {

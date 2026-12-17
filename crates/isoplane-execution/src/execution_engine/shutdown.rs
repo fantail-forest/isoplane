@@ -80,23 +80,14 @@ impl ExecutionEngine {
 
     fn stop_workers(&self) -> ShutdownStatus {
         self.instances.fence_reclamation();
-        let mut result = ShutdownStatus::Stopped;
-        let me = std::thread::current().id();
-        for h in self.scheduler.workers.lock().drain(..) {
-            // The last strong reference can live on a pool thread, so `Drop`
-            // runs there; joining yourself is a deadlock.
-            if h.thread().id() == me {
-                continue;
-            }
-            h.thread().unpark();
-            if h.join().is_err() {
-                result = ShutdownStatus::Failed;
-                tracing::error!(cell = %self.cfg.name, "an executor thread panicked on its way out");
-            }
-        }
-        for job in self.scheduler.drain_stopped() {
-            InvocationCompletion::stop_unstarted(job);
-        }
+        let workers = self.scheduler.join_workers();
+        let maintenance = self.instances.join_maintenance();
+        let result = if workers == ShutdownStatus::Stopped && maintenance == ShutdownStatus::Stopped
+        {
+            ShutdownStatus::Stopped
+        } else {
+            ShutdownStatus::Failed
+        };
         self.completion.stop_active();
         self.lifecycle.release_mappings();
         self.instances.stop();

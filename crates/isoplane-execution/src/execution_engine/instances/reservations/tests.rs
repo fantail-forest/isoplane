@@ -61,12 +61,12 @@ fn exercise(
             http(1),
         )
         .unwrap();
-    let Visit::Dispatch(job) = engine.scheduler.pop(0).unwrap() else {
+    let Visit::Dispatch(job) = engine.scheduler.ready().pop(0).unwrap() else {
         panic!("missing accepted owner")
     };
     let owner = job.completion.clone();
-    engine.run_dispatch(*job);
-    engine.scheduler.job_done(0);
+    engine.scheduler.run_dispatch(*job);
+    engine.scheduler.ready().job_done(0);
     (engine, owner)
 }
 
