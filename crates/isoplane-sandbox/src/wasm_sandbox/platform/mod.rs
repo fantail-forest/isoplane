@@ -171,7 +171,11 @@ pub use state::{ApplicationPolicy, DispatchScope, InstancePlatform};
 mod traces;
 
 mod serving;
-pub use serving::{ServingPlatform, GUEST_LOG_TARGET};
+pub use serving::ServingPlatform;
+
+/// The application's log lines, apart from the host's own records.
+mod guest_log;
+pub use guest_log::GUEST_LOG_TARGET;
 
 mod native;
 pub use native::NativeResources;
