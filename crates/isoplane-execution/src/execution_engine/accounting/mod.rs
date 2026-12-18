@@ -71,25 +71,25 @@ type CompletionClock = Box<dyn Fn() -> Option<u64> + Send + Sync>;
 #[derive(Clone, Copy, Default)]
 pub(super) struct Usage {
     pub(super) occupancy_ns: u64,
-    pub(super) worker_occupancy_ns: u64,
-    pub(super) reactor_occupancy_ns: u64,
+    worker_occupancy_ns: u64,
+    reactor_occupancy_ns: u64,
     pub(super) slice_wall_ns: u64,
     /// The longest of the dispatch's slices.
-    pub(super) slice_wall_max_ns: u64,
+    slice_wall_max_ns: u64,
     /// Time the dispatch's slices spent ready to run, waiting for the
     /// instance's thread while other dispatches' slices ran.
     pub(super) thread_wait_ns: u64,
     pub(super) slices: u32,
-    pub(super) incomplete: bool,
-    pub(super) in_slice: bool,
-    pub(super) overage_ns: u64,
-    pub(super) limit: Option<ExecutionLimit>,
+    incomplete: bool,
+    in_slice: bool,
+    overage_ns: u64,
+    limit: Option<ExecutionLimit>,
     pub(super) grace_end: Option<BudgetEnd>,
-    pub(super) trap_kind: Option<GuestTrap>,
+    trap_kind: Option<GuestTrap>,
 }
 
 impl Usage {
-    pub(super) fn occupied_ns(self) -> Option<u64> {
+    fn occupied_ns(self) -> Option<u64> {
         (!self.incomplete && !self.in_slice).then_some(self.occupancy_ns)
     }
 }
@@ -131,7 +131,7 @@ impl ExecutionRecord {
         self.usage.incomplete |= charge(&mut self.usage.thread_wait_ns, ns);
     }
 
-    pub(super) fn begin_slice(&mut self) {
+    fn begin_slice(&mut self) {
         self.usage.in_slice = true;
         self.usage.incomplete |= self.usage.slices == u32::MAX;
         self.usage.slices = self.usage.slices.saturating_add(1);
@@ -301,9 +301,16 @@ impl ExecutionAccounting {
             .and_then(|(start, end)| end.checked_sub(start))
     }
 
-    pub(super) fn remaining(&self, usage: Usage) -> RemainingBudget {
-        self.budget
-            .after(self.budget.spent_ns.saturating_add(usage.occupancy_ns))
+    /// Snapshot the charges and mark entry under the same record lock.
+    /// A wake includes earlier slices and attributed reactor polls. The
+    /// original debit also preserves fractional background allowances.
+    pub(super) fn begin_slice(&self, record: &mut ExecutionRecord) -> RemainingBudget {
+        record.begin_slice();
+        self.budget.after(
+            self.budget
+                .spent_ns
+                .saturating_add(record.usage.occupancy_ns),
+        )
     }
 
     pub(super) fn charge(&self, record: &mut ExecutionRecord, slice: &SliceReport) {
@@ -345,6 +352,11 @@ pub(super) struct FinalRecord {
 }
 
 impl ExecutionRecord {
+    pub(super) fn limit(&self) -> Option<ExecutionLimit> {
+        self.usage.limit
+    }
+
+    #[cfg(any(test, feature = "test-util"))]
     pub(super) fn usage(&self) -> Usage {
         self.usage
     }

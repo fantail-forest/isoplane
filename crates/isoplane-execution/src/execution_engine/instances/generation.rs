@@ -415,7 +415,7 @@ impl BackgroundPlan<'_> {
             &DispatchRecord,
             RemainingBudget,
         ) -> anyhow::Result<Arc<InvocationOwner>>,
-    ) -> Option<(SlicePermit<'store>, Arc<InvocationOwner>, RemainingBudget)> {
+    ) -> Option<(SlicePermit<'store>, Arc<InvocationOwner>)> {
         let Self {
             manager,
             slot,
@@ -449,7 +449,7 @@ impl BackgroundPlan<'_> {
         };
         manager.insert_active(slot.id(), InFlight::background(owner.clone()), false);
         shared.offer(slot);
-        Some((permit, owner, budget))
+        Some((permit, owner))
     }
 }
 

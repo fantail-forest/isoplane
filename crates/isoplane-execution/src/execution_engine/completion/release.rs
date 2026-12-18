@@ -97,7 +97,7 @@ impl InvocationCompletion {
 
     /// Close one dispatch. If its store is lost, settle the other owners
     /// before releasing the terminal, stream and capacity guards.
-    pub(in crate::execution_engine) fn finish_and_release(
+    pub(super) fn finish_and_release(
         self: &Arc<Self>,
         slot: &SettlementLease<'_>,
         entry: &Arc<Registration>,

@@ -38,8 +38,7 @@ impl SliceScheduler {
         let Some(permit) = self.claim_pending(execution) else {
             return true;
         };
-        let Some((guard, owner, budget)) =
-            plan.enter(permit, InvocationCompletion::background_owner)
+        let Some((guard, owner)) = plan.enter(permit, InvocationCompletion::background_owner)
         else {
             return false;
         };
@@ -63,7 +62,7 @@ impl SliceScheduler {
             let (future, result) = ready
                 .as_ref()
                 .map_or((0, &empty), |item| (item.future, &item.result));
-            owner.begin_slice();
+            let budget = owner.begin_slice();
             let outcome = WasmSandbox::run(
                 guard,
                 SliceEntry::Background {

@@ -2,7 +2,7 @@ use super::*;
 use std::collections::BTreeMap;
 
 use isoplane_contracts::identity::Revision;
-use isoplane_sandbox::wasm_sandbox::{Completion, RemainingBudget};
+use isoplane_sandbox::wasm_sandbox::Completion;
 use isoplane_test_support::wait_for;
 use parking_lot::Mutex;
 
@@ -12,10 +12,7 @@ use crate::{
         admission::fixtures::ScriptedExchange,
         completion::InvocationReply,
         fixtures::{app, executor, http},
-        instances::{
-            fixtures::{LifecycleTier, ResidentInstance},
-            Reuse,
-        },
+        instances::fixtures::{LifecycleTier, ResidentInstance},
         route_breaker::{RouteBreakerConfig, RouteKeyId},
         EngineSource, ExecutionConfig, ExecutionEngine,
     },
@@ -659,7 +656,9 @@ fn a_queued_join_rechecks_memory_before_starting() {
             (func (export "isoplane_alloc") (param i32 i32) (result i32) i32.const 4096)
             (func (export "isoplane_handle") (param i32 i32) (result i64) i64.const 1)
             (func (export "isoplane_wake") (param i64 i32 i32) (result i64)
-                (drop (memory.grow (i32.const 1))) i64.const 1))"#,
+                (if (result i64) (i32.eq (memory.size) (i32.const 1))
+                    (then (drop (memory.grow (i32.const 1))) (i64.const 1))
+                    (else (i64.const 0)))))"#,
     )
     .expect("memory growth guest");
     let engine = Arc::new(
@@ -698,27 +697,20 @@ fn a_queued_join_rechecks_memory_before_starting() {
             manifest,
         )
         .expect("register");
-    let make_job = |did| {
-        let rec = http(did);
-        let owner = executor
-            .completion_owner(&module, &rec)
-            .expect("completion");
-        let (sender, _) = std::sync::mpsc::sync_channel(1);
-        UnstartedInvocation::fixture(rec, owner, sender.into(), ScriptedExchange::default())
-    };
-    executor.scheduler.run_dispatch(make_job(1));
+    let (first, _answer, first_owner) = job(&executor, &module, 1, None);
+    executor.scheduler.run_dispatch(first);
     let slot = executor
-        .slot(executor.resident_ids()[0])
-        .expect("first instance");
-    let entry = executor.lifecycle.current(&module).unwrap();
+        .slot(first_owner.instance().expect("first instance"))
+        .expect("resident instance");
     let execution = slot.lock_execution();
     assert!(slot.below_memory_limit());
-    executor.scheduler.run_dispatch(make_job(2));
+    let (second, _response, _) = job(&executor, &module, 2, None);
+    executor.scheduler.run_dispatch(second);
     assert!(
         executor.scheduler.has_starts(slot.id()),
         "join waits for the running slice"
     );
-    {
+    let resume = |execution: &ExecutionLease<'_>| {
         let guard = WasmSandbox::claim(execution.store()).expect("memory growth slice");
         let result = WasmSandbox::run(
             guard,
@@ -727,10 +719,16 @@ fn a_queued_join_rechecks_memory_before_starting() {
                 operation: 0,
                 result: &isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
             },
-            RemainingBudget::default(),
+            first_owner.begin_slice(),
         );
-        assert_eq!(result.completion, Completion::Parked);
-    }
+        let completion = result.completion;
+        executor.scheduler.completion().settle(
+            &executor.instances.settlement(execution),
+            Ok((&first_owner, result)),
+        );
+        completion
+    };
+    assert_eq!(resume(&execution), Completion::Parked);
     assert!(!slot.below_memory_limit());
     drop(execution);
     executor.scheduler.run_queued_wake(&slot);
@@ -759,12 +757,7 @@ fn a_queued_join_rechecks_memory_before_starting() {
         0,
         "a rerouted reservation is not served"
     );
-    executor.scheduler.completion().finish_and_release(
-        &executor.instances.settlement(&slot.lock_execution()),
-        &entry,
-        1,
-        Reuse::Eligible,
-    );
+    assert_eq!(resume(&slot.lock_execution()), Completion::Done);
     assert!(
         !executor.instances.occupied(slot.id()),
         "the reservation is released when the join returns to scheduling"

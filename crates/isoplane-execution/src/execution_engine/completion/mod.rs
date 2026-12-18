@@ -93,7 +93,9 @@ impl InvocationCompletion {
     }
 }
 
-use super::accounting::{ExecutionAccounting, ExecutionRecord, Usage};
+#[cfg(test)]
+use super::accounting::Usage;
+use super::accounting::{ExecutionAccounting, ExecutionRecord};
 
 pub(super) use isoplane_contracts::outcome::TerminalReason;
 
@@ -286,8 +288,9 @@ impl InvocationOwner {
         self.state.lock().record.activated_for_hold();
     }
 
-    pub(super) fn begin_slice(&self) {
-        self.state.lock().record.begin_slice();
+    #[must_use]
+    pub(super) fn begin_slice(&self) -> RemainingBudget {
+        self.accounting.begin_slice(&mut self.state.lock().record)
     }
 
     fn add_slice(&self, outcome: &SliceReport) {
@@ -305,15 +308,12 @@ impl InvocationOwner {
         }
     }
 
-    pub(super) fn next_budget(&self) -> RemainingBudget {
-        self.accounting.remaining(self.usage())
-    }
-
+    #[cfg(test)]
     pub(super) fn usage(&self) -> Usage {
         self.state.lock().record.usage()
     }
 
-    pub(super) fn select(&self, reason: TerminalReason, status: u16) {
+    fn select(&self, reason: TerminalReason, status: u16) {
         let mut state = self.state.lock();
         if !state.record.closing() {
             state.outcome = Some((reason, status));
@@ -418,7 +418,7 @@ impl InvocationOwner {
             Completion::Failed => TerminalReason::RequestFailed,
             Completion::Trapped => TerminalReason::GuestTrap,
             Completion::BudgetKill | Completion::BudgetExit => {
-                Self::limit_reason(state.record.usage().limit)
+                Self::limit_reason(state.record.limit())
             }
             Completion::Parked => return,
         };
@@ -448,7 +448,7 @@ impl InvocationOwner {
     /// The last attributed reactor poll resumes here if one was already in
     /// progress. Take every right under the same gate, then drop the lock
     /// before any callbacks, permit releases or terminal notifications.
-    pub(super) fn finish(&self) {
+    fn finish(&self) {
         let mut state = self.state.lock();
         let Some((reason, status)) = state.outcome else {
             return;

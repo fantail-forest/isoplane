@@ -795,15 +795,25 @@ mod activation {
 #[tokio::test]
 async fn concurrent_stops_join_the_last_poll_even_when_the_initiator_is_dropped() {
     let engine = engine();
-    let issued = target(&engine, "first");
+    app(
+        &engine,
+        "polling",
+        FakeBehaviour::program([crate::fakes::Step::Park { imports: vec![] }]),
+    );
+    let issued = target(&engine, "polling");
     let entry = engine.lifecycle.current(issued.revision()).unwrap();
-    let owner = engine
-        .completion_owner(&Revision::new("first", "v1"), &http(8))
-        .unwrap();
+    let accepted = submit(
+        engine.as_ref(),
+        target(&engine, "polling"),
+        (),
+        MatchDeadline::None,
+        Cancellation::new(),
+    )
+    .await
+    .unwrap();
+    let owner = engine.scheduler.run_queued_dispatch();
     use crate::execution_engine::accounting::reactor::Observer;
     assert!(owner.started());
-    owner.select(TerminalReason::Stopped, 503);
-    owner.finish();
     assert_eq!(entry.work_count(), 1);
 
     {
@@ -835,6 +845,7 @@ async fn concurrent_stops_join_the_last_poll_even_when_the_initiator_is_dropped(
     .await
     .expect("cleanup was abandoned");
     assert_eq!(joined, (ShutdownStatus::Stopped, ShutdownStatus::Stopped));
+    assert_eq!(accepted.finish().await.reason, TerminalReason::Stopped);
     assert_eq!(entry.work_count(), 0);
     assert_eq!(engine.shutdown().await, ShutdownStatus::Stopped);
 }

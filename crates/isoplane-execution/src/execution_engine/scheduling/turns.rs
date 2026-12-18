@@ -167,8 +167,7 @@ impl SliceScheduler {
         if self.completion.before_start(&lease, &owner).is_some() {
             return;
         }
-        let budget = owner.next_budget();
-        owner.begin_slice();
+        let budget = owner.begin_slice();
         let outcome = tracing::info_span!("guest_slice")
             .in_scope(|| WasmSandbox::run(permit, SliceEntry::Start(&record), budget));
 
@@ -287,15 +286,11 @@ impl SliceScheduler {
         ready: crate::execution_engine::operations::Ready,
         owner: &Arc<InvocationOwner>,
     ) {
-        // The budget binds the dispatch, so a wake resumes with what earlier
-        // slices burned; otherwise a guest could park and wake indefinitely on
-        // a fresh budget each time.
-        let budget = owner.next_budget();
         if let Some(waited) = ready.waited {
             owner.add_thread_wait(waited);
         }
 
-        owner.begin_slice();
+        let budget = owner.begin_slice();
         let outcome = tracing::info_span!("guest_slice").in_scope(|| {
             WasmSandbox::run(
                 guard,
