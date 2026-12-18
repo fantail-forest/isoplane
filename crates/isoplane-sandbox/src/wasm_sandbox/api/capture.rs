@@ -78,9 +78,15 @@ pub enum CaptureError {
 
 impl CaptureError {
     pub(in crate::wasm_sandbox) fn activation(error: super::ActivationError) -> Self {
+        use super::ActivationError;
         match error {
-            super::ActivationError::StorageFault(_) => Self::StorageFault,
-            other => Self::State(other.into()),
+            ActivationError::Capacity => {
+                Self::Capacity(isoplane_contracts::capacity::CapacityError::Exhausted)
+            }
+            ActivationError::StorageFault(_) => Self::StorageFault,
+            ActivationError::Corrupt(_)
+            | ActivationError::Incompatible
+            | ActivationError::MemoryLimit => Self::State(error.into()),
         }
     }
 

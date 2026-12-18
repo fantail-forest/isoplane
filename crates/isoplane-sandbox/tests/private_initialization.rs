@@ -1,13 +1,15 @@
 //! Only the originating attempt may resume a private store.
 mod common;
-use common::{guest, test_engine, DONE};
+use common::{guest, small_engine_config, test_engine, DONE};
+use isoplane_contracts::capacity::CapacityError;
 use isoplane_contracts::guest::result::ResultRecord;
 use isoplane_sandbox::wasm_sandbox::{
     ApplicationInitialization, CaptureError, Completion, InitializationStep, InitializationTurn,
-    Initializing, InstanceStore, PreparationId, PreparedIdentity, RemainingBudget, WasmSandbox,
+    Initializing, InstanceStore, PreparationId, PreparedIdentity, RemainingBudget, SandboxProfile,
+    WasmSandbox,
 };
 
-fn private(engine: &WasmSandbox, body: &str) -> (PreparationId, InstanceStore<Initializing>) {
+fn initializer(engine: &WasmSandbox, body: &str) -> impl Fn() -> ApplicationInitialization {
     let wasm = guest(
         4,
         "",
@@ -21,15 +23,33 @@ fn private(engine: &WasmSandbox, body: &str) -> (PreparationId, InstanceStore<In
         runtime_profile: [0; 32],
         initialization_hash: [0; 32],
     };
+    move || ApplicationInitialization::fixture(code.clone(), identity, 4 * 65536)
+}
+
+fn private(engine: &WasmSandbox, body: &str) -> (PreparationId, InstanceStore<Initializing>) {
+    let input = initializer(engine, body);
     let owner = PreparationId::issue().unwrap();
-    let store = engine
-        .begin_initialization(
-            ApplicationInitialization::fixture(code, identity, 4 * 65536),
-            owner,
-            None,
-        )
-        .unwrap();
+    let store = engine.begin_initialization(input(), owner, None).unwrap();
     (owner, store)
+}
+
+#[test]
+fn a_full_store_pool_only_refuses_initialization_until_a_slot_is_released() {
+    let engine = WasmSandbox::new(SandboxProfile {
+        max_instances: 1,
+        ..small_engine_config()
+    })
+    .unwrap();
+    let input = initializer(&engine, "i64.const 0");
+    let start = || engine.begin_initialization(input(), PreparationId::issue().unwrap(), None);
+    let occupied = start().unwrap();
+    let refusal = start().err().expect("the only store is in use");
+    assert!(
+        matches!(refusal, CaptureError::Capacity(CapacityError::Exhausted)),
+        "a busy store pool must be reported as capacity: {refusal:?}"
+    );
+    drop(occupied);
+    start().expect("the same initializer can acquire the released slot");
 }
 
 #[test]
