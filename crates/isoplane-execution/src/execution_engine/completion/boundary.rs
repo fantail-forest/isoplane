@@ -1,7 +1,5 @@
-use std::{
-    sync::{atomic::Ordering, Arc},
-    time::Duration,
-};
+use crate::execution_engine::accounting::statistics::Count;
+use std::{sync::Arc, time::Duration};
 
 use isoplane_contracts::guest::status::PollStatus;
 use isoplane_sandbox::wasm_sandbox::{Completion, EntryError, ExecutionControl, SliceReport};
@@ -219,7 +217,7 @@ impl InvocationCompletion {
             Completion::Trapped | Completion::BudgetKill => {
                 let killed = completion == Completion::BudgetKill;
                 if !killed {
-                    self.metrics.traps.fetch_add(1, Ordering::Relaxed);
+                    self.metrics.count(Count::Trap);
                 }
                 // Refuses entry from here; `finish_and_release` settles the
                 // pool's books.
@@ -287,7 +285,7 @@ impl InvocationCompletion {
             Completion::Done | Completion::Parked => (TerminalReason::Success, 204),
             Completion::BudgetExit => (TerminalReason::BudgetExit, 503),
             Completion::Trapped => {
-                self.metrics.traps.fetch_add(1, Ordering::Relaxed);
+                self.metrics.count(Count::Trap);
                 if report.trap.is_some_and(|trap| {
                     trap.kind == isoplane_sandbox::wasm_sandbox::GuestTrap::ClockFailure
                 }) {

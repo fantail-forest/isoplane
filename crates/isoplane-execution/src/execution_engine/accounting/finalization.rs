@@ -68,15 +68,11 @@ impl ExecutionAccounting {
         };
         #[cfg(any(test, feature = "test-util"))]
         if measurement.instance.is_some() {
-            let metrics = &self.source.metrics;
-            *metrics
-                .dispatch_outcomes
-                .lock()
-                .entry((record.reason.label(), record.status))
-                .or_default() += 1;
-            if let Some(elapsed) = measurement.elapsed_ns {
-                metrics.dispatch_us.record(elapsed / 1_000);
-            }
+            self.source.metrics.terminal(
+                record.reason.label(),
+                record.status,
+                measurement.elapsed_ns,
+            );
         }
         self.source.reports.publish(
             self.source.registration,

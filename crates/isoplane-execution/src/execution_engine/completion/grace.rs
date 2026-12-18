@@ -1,5 +1,5 @@
 #[cfg(any(test, feature = "test-util"))]
-use std::sync::atomic::Ordering;
+use crate::execution_engine::accounting::statistics::Count;
 use std::sync::Arc;
 
 use super::{InvocationCompletion, TerminalReason};
@@ -70,9 +70,7 @@ impl InvocationCompletion {
 
     fn fail_grace_expired(&self, slot: &SettlementLease<'_>, dispatch: u64) {
         #[cfg(any(test, feature = "test-util"))]
-        self.metrics
-            .cancellation_grace_kills
-            .fetch_add(1, Ordering::Relaxed);
+        self.metrics.count(Count::GraceExpiry);
         self.fail_dispatch(
             slot,
             dispatch,

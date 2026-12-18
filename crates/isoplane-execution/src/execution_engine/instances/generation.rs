@@ -1,7 +1,8 @@
 //! Per-generation placement and reuse. Withdrawing a publication closes
 //! issuance. Accepted pins still own the image and can finish their work.
+use crate::execution_engine::accounting::statistics::Count;
 use std::{
-    sync::{atomic::Ordering, Arc, Weak},
+    sync::{Arc, Weak},
     time::Instant,
 };
 
@@ -231,9 +232,7 @@ impl InstanceManager {
 
     /// Counts and reports a lifecycle transition a slot refused.
     pub(super) fn note_refused_transition(&self, tenant: &str, refused: TransitionError) {
-        self.metrics
-            .refused_transitions
-            .fetch_add(1, Ordering::Relaxed);
+        self.metrics.count(Count::TransitionRefusal);
         tracing::warn!(
             engine = %self.name, tenant, instance = %refused.instance,
             from = %refused.from, to = %refused.to,

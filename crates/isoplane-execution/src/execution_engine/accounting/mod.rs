@@ -45,9 +45,9 @@ impl DispatchToken {
     }
 }
 
-fn add_occupied(total: &AtomicU64, ns: u64) {
+fn add_saturating(total: &AtomicU64, increment: u64) {
     let _ = total.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
-        Some(old.saturating_add(ns))
+        Some(old.saturating_add(increment))
     });
 }
 

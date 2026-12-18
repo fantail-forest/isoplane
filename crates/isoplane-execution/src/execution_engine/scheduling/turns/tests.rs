@@ -124,7 +124,7 @@ fn a_trap_in_the_slice_that_stops_for_a_departed_requester_discards_the_instance
     );
     executor.shutdown_blocking();
     assert_eq!(
-        *executor.metrics_raw().dispatch_outcomes.lock(),
+        executor.counters().dispatch_outcomes(),
         BTreeMap::from([(("request_cancelled", 499), 1)]),
         "the requester's departure ended the one dispatch before the trap"
     );
@@ -174,7 +174,7 @@ fn a_guest_that_answers_a_departed_requester_keeps_its_instance() {
     assert_eq!(executor.futures().live_futures(), 0);
     executor.shutdown_blocking();
     assert_eq!(
-        *executor.metrics_raw().dispatch_outcomes.lock(),
+        executor.counters().dispatch_outcomes(),
         BTreeMap::from([(("request_cancelled", 499), 1)]),
         "one completion for the one dispatch"
     );
@@ -502,7 +502,7 @@ fn an_instance_discarded_during_its_last_slice_is_not_pooled() {
     assert_eq!(executor.futures().live_futures(), 0);
     executor.shutdown_blocking();
     assert_eq!(
-        *executor.metrics_raw().dispatch_outcomes.lock(),
+        executor.counters().dispatch_outcomes(),
         BTreeMap::from([(("success", 200), 1)]),
         "one completion for the one dispatch"
     );
@@ -559,7 +559,7 @@ fn a_refused_park_fails_the_dispatches_still_on_the_instance() {
     assert_eq!(executor.futures().live_futures(), 0);
     executor.shutdown_blocking();
     assert_eq!(
-        *executor.metrics_raw().dispatch_outcomes.lock(),
+        executor.counters().dispatch_outcomes(),
         BTreeMap::from([(("instance_discarded", 503), 1), (("success", 200), 1)]),
         "each dispatch completes exactly once"
     );
@@ -1119,7 +1119,7 @@ fn a_fatal_background_turn_discards_a_parked_request_without_charging_it_for_the
     assert_eq!(slot.state(), LifecycleTier::Discarded);
     assert_eq!(engine.futures().live_futures(), 0);
     assert_eq!(
-        *engine.metrics_raw().dispatch_outcomes.lock(),
+        engine.counters().dispatch_outcomes(),
         BTreeMap::from([
             (("instance_discarded", 503), 1),
             (("occupancy_limit", 503), 1)
@@ -1273,7 +1273,7 @@ fn clock_loss_with_a_ready_operation_ends_every_affected_owner_once() {
         engine.scheduler.queue_wake(slot.clone());
         engine.scheduler.run_queued_wake(&slot);
         assert_eq!(
-            *engine.metrics_raw().dispatch_outcomes.lock(),
+            engine.counters().dispatch_outcomes(),
             BTreeMap::from([(("occupancy_clock_unavailable", 500), 1)]),
             "only the parked request acquired an instance"
         );
@@ -1317,7 +1317,7 @@ fn a_background_clock_refusal_withdraws_an_idle_store_without_inventing_a_turn()
     assert_instance_fully_released(&engine, &module, &slot);
     assert_eq!(slot.state(), LifecycleTier::Discarded);
     assert_eq!(
-        *engine.metrics_raw().dispatch_outcomes.lock(),
+        engine.counters().dispatch_outcomes(),
         BTreeMap::from([(("success", 200), 1)])
     );
     engine.shutdown_blocking();

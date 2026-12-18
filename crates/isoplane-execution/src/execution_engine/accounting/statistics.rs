@@ -3,11 +3,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use parking_lot::Mutex;
+use strum::EnumCount;
 
 /// Exact percentiles over the most recent 4096 observations, with lifetime
 /// count and mean. Recording stops if the lifetime count reaches `u64::MAX`.
 #[derive(Debug)]
-pub struct Histogram {
+struct Histogram {
     state: Mutex<HistogramState>,
     cap: usize,
 }
@@ -88,16 +89,19 @@ impl Histogram {
         self.state.lock().count
     }
 
+    #[cfg(test)]
     /// Returns the sum of accepted lifetime observations in this field's units.
     pub fn sum(&self) -> u128 {
         self.state.lock().sum
     }
 
+    #[cfg(test)]
     /// Returns the lower-inclusive median of the retained window, or zero if empty.
     pub fn p50(&self) -> u64 {
         self.summary().p50
     }
 
+    #[cfg(test)]
     /// Returns the lower-inclusive 99th percentile of the window, or zero if empty.
     pub fn p99(&self) -> u64 {
         self.summary().p99
@@ -110,80 +114,59 @@ impl Default for Histogram {
     }
 }
 
+/// A component reports the transition it observed. The accounting module
+/// owns the counters, their arithmetic and the values exposed to diagnostics.
+#[derive(EnumCount)]
+pub(in crate::execution_engine) enum Count {
+    RequestStart,
+    Trap,
+    /// Pressure blocked a new store and the final join also failed.
+    MemoryRefusal,
+    BreakerRefusal,
+    /// An invalid lifecycle transition refused by an instance.
+    TransitionRefusal,
+    #[cfg(any(test, feature = "test-util"))]
+    Wake,
+    #[cfg(any(test, feature = "test-util"))]
+    /// The owner retired or the scheduler stopped before delivery.
+    DroppedWake,
+    #[cfg(any(test, feature = "test-util"))]
+    BudgetExit,
+    #[cfg(any(test, feature = "test-util"))]
+    BudgetKill,
+    #[cfg(any(test, feature = "test-util"))]
+    GraceExpiry,
+    #[cfg(any(test, feature = "test-util"))]
+    InstanceHold,
+    #[cfg(any(test, feature = "test-util"))]
+    ActivationForHold,
+    #[cfg(any(test, feature = "test-util"))]
+    MemoryRetirement,
+    #[cfg(any(test, feature = "test-util"))]
+    Join,
+    #[cfg(any(test, feature = "test-util"))]
+    Shed,
+    #[cfg(any(test, feature = "test-util"))]
+    LaunchRefusal,
+    #[cfg(any(test, feature = "test-util"))]
+    DestinationRefusal,
+}
+
 #[derive(Debug, Default)]
-pub struct ExecutionMetrics {
-    pub dispatches: AtomicU64,
-    pub traps: AtomicU64,
-    /// Requests refused while activation is paused for memory pressure.
-    pub memory_refusals: AtomicU64,
-
-    pub breaker_rejections: AtomicU64,
-    /// Lifecycle transitions slots refused. A refusal is a host path acting
-    /// on an instance another path already moved, so any count is a host
-    /// defect.
-    pub refused_transitions: AtomicU64,
-
+pub(in crate::execution_engine) struct ExecutionMetrics {
+    counts: [AtomicU64; Count::COUNT],
     population: Arc<isoplane_sandbox::wasm_sandbox::StorePopulation>,
-
-    pub activation_us: Histogram,
-
+    activation_us: Histogram,
     by_tenant: Mutex<BTreeMap<String, Arc<TenantMetrics>>>,
-
-    /// Wakes the wake router enqueued.
+    /// Overage is included in measured occupancy.
     #[cfg(any(test, feature = "test-util"))]
-    pub wakes: AtomicU64,
-    /// Completions for an instance nobody could hand them to. The result is
-    /// already in the future table, so for a live instance this is a dispatch
-    /// that is never answered; for a discarded one it is the correct outcome.
-    #[cfg(any(test, feature = "test-util"))]
-    pub wakes_dropped: AtomicU64,
-    /// Dispatches that entered grace and returned inside it; the instance
-    /// stayed.
-    #[cfg(any(test, feature = "test-util"))]
-    pub budget_exits: AtomicU64,
-    /// Dispatches still executing at the end of grace, terminated without
-    /// unwinding and discarded. The hang breaker counts these. Disjoint from
-    /// `traps`: a kill is not a trap.
-    #[cfg(any(test, feature = "test-util"))]
-    pub budget_kills: AtomicU64,
-    /// Occupancy consumed past the budget by exits and kills; already inside
-    /// the tenant's occupancy.
-    #[cfg(any(test, feature = "test-util"))]
-    pub overage_ns: AtomicU64,
-    /// Dispatches still in progress when the grace after their cancellation
-    /// ran out; each evicted its instance.
-    #[cfg(any(test, feature = "test-util"))]
-    pub cancellation_grace_kills: AtomicU64,
-    /// Times an instance stopped taking new dispatches because one of its
-    /// dispatches entered the grace after its cancellation.
-    #[cfg(any(test, feature = "test-util"))]
-    pub instance_holds: AtomicU64,
-    /// Activations made because the instances that had room were held.
-    #[cfg(any(test, feature = "test-util"))]
-    pub activations_for_holds: AtomicU64,
-    /// Instances whose memory passed their memory limit, retired once their
-    /// dispatches finished.
-    #[cfg(any(test, feature = "test-util"))]
-    pub memory_limit_retirements: AtomicU64,
-    /// Dispatches that activated an instance.
-    #[cfg(any(test, feature = "test-util"))]
-    pub served_activated: AtomicU64,
-    /// Dispatches that joined an instance already running another dispatch.
-    #[cfg(any(test, feature = "test-util"))]
-    pub served_shared: AtomicU64,
-    #[cfg(any(test, feature = "test-util"))]
-    pub shed: AtomicU64,
-    #[cfg(any(test, feature = "test-util"))]
-    pub pending_cap_rejections: AtomicU64,
-    /// Egress-policy refusals, including connection-limit refusals.
-    #[cfg(any(test, feature = "test-util"))]
-    pub egress_denials: AtomicU64,
+    overage_ns: AtomicU64,
     /// Admission to final response.
     #[cfg(any(test, feature = "test-util"))]
-    pub dispatch_us: Histogram,
+    dispatch_us: Histogram,
     /// Ended dispatches by the outcome and status their completion events carry.
     #[cfg(any(test, feature = "test-util"))]
-    pub dispatch_outcomes: Mutex<BTreeMap<(&'static str, u16), u64>>,
+    dispatch_outcomes: Mutex<BTreeMap<(&'static str, u16), u64>>,
 }
 
 #[derive(Debug, Default)]
@@ -193,7 +176,7 @@ pub(crate) struct TenantMetrics {
 
 impl TenantMetrics {
     pub(crate) fn record_occupancy(&self, ns: u64) {
-        super::add_occupied(&self.occupancy_ns, ns);
+        super::add_saturating(&self.occupancy_ns, ns);
     }
 
     fn occupancy_ns(&self) -> u64 {
@@ -214,25 +197,53 @@ impl ExecutionMetrics {
             .clone()
     }
 
-    pub(in crate::execution_engine) fn observe_residence(
+    pub(in crate::execution_engine) fn count(&self, event: Count) {
+        super::add_saturating(&self.counts[event as usize], 1);
+    }
+
+    #[cfg(any(test, feature = "test-util"))]
+    pub(super) fn grace_end(&self, end: isoplane_contracts::outcome::BudgetEnd, overage: u64) {
+        use isoplane_contracts::outcome::BudgetEnd;
+        self.count(match end {
+            BudgetEnd::Exited => Count::BudgetExit,
+            BudgetEnd::Killed => Count::BudgetKill,
+        });
+        super::add_saturating(&self.overage_ns, overage);
+    }
+
+    #[cfg(any(test, feature = "test-util"))]
+    pub(super) fn terminal(&self, outcome: &'static str, status: u16, elapsed_ns: Option<u64>) {
+        let mut totals = self.dispatch_outcomes.lock();
+        let count = totals.entry((outcome, status)).or_default();
+        *count = count.saturating_add(1);
+        if let Some(elapsed) = elapsed_ns {
+            self.dispatch_us.record(elapsed / 1_000);
+        }
+    }
+
+    pub(in crate::execution_engine) fn activated(&self, elapsed: std::time::Duration) {
+        self.activation_us
+            .record(u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX))
+    }
+
+    pub(in crate::execution_engine) fn population(
         &self,
-        store: &isoplane_sandbox::wasm_sandbox::InstanceStore,
-    ) {
-        store.observe_residence(&self.population)
+    ) -> &Arc<isoplane_sandbox::wasm_sandbox::StorePopulation> {
+        &self.population
     }
 
     pub fn snapshot(&self) -> ExecutionSnapshot {
         let stores = self.population.snapshot();
         let activation = self.activation_us.summary();
-        let l = |a: &AtomicU64| a.load(Ordering::Relaxed);
+        let read = |event: Count| self.counts[event as usize].load(Ordering::Relaxed);
         ExecutionSnapshot {
-            dispatches: l(&self.dispatches),
-            traps: l(&self.traps),
-            breaker_rejections: l(&self.breaker_rejections),
-            refused_transitions: l(&self.refused_transitions),
+            dispatches: read(Count::RequestStart),
+            traps: read(Count::Trap),
+            breaker_rejections: read(Count::BreakerRefusal),
+            refused_transitions: read(Count::TransitionRefusal),
             parked: stores.parked,
             hot: stores.hot,
-            memory_refusals: l(&self.memory_refusals),
+            memory_refusals: read(Count::MemoryRefusal),
             activation_count: activation.count,
             activation_sum_us: activation.sum,
             activation_p50_us: activation.p50,
@@ -244,33 +255,33 @@ impl ExecutionMetrics {
                 .map(|(tenant, metrics)| (tenant.clone(), metrics.occupancy_ns()))
                 .collect(),
             #[cfg(any(test, feature = "test-util"))]
-            wakes: l(&self.wakes),
+            wakes: read(Count::Wake),
             #[cfg(any(test, feature = "test-util"))]
-            wakes_dropped: l(&self.wakes_dropped),
+            wakes_dropped: read(Count::DroppedWake),
             #[cfg(any(test, feature = "test-util"))]
-            budget_exits: l(&self.budget_exits),
+            budget_exits: read(Count::BudgetExit),
             #[cfg(any(test, feature = "test-util"))]
-            budget_kills: l(&self.budget_kills),
+            budget_kills: read(Count::BudgetKill),
             #[cfg(any(test, feature = "test-util"))]
-            overage_ns: l(&self.overage_ns),
+            overage_ns: self.overage_ns.load(Ordering::Relaxed),
             #[cfg(any(test, feature = "test-util"))]
-            cancellation_grace_kills: l(&self.cancellation_grace_kills),
+            cancellation_grace_kills: read(Count::GraceExpiry),
             #[cfg(any(test, feature = "test-util"))]
-            instance_holds: l(&self.instance_holds),
+            instance_holds: read(Count::InstanceHold),
             #[cfg(any(test, feature = "test-util"))]
-            activations_for_holds: l(&self.activations_for_holds),
+            activations_for_holds: read(Count::ActivationForHold),
             #[cfg(any(test, feature = "test-util"))]
-            memory_limit_retirements: l(&self.memory_limit_retirements),
+            memory_limit_retirements: read(Count::MemoryRetirement),
             #[cfg(any(test, feature = "test-util"))]
-            served_activated: l(&self.served_activated),
+            served_activated: activation.count,
             #[cfg(any(test, feature = "test-util"))]
-            served_shared: l(&self.served_shared),
+            served_shared: read(Count::Join),
             #[cfg(any(test, feature = "test-util"))]
-            shed: l(&self.shed),
+            shed: read(Count::Shed),
             #[cfg(any(test, feature = "test-util"))]
-            pending_cap_rejections: l(&self.pending_cap_rejections),
+            pending_cap_rejections: read(Count::LaunchRefusal),
             #[cfg(any(test, feature = "test-util"))]
-            egress_denials: l(&self.egress_denials),
+            egress_denials: read(Count::DestinationRefusal),
         }
     }
 }
@@ -328,6 +339,17 @@ impl ExecutionCounters {
     pub(in crate::execution_engine) fn new(source: &Arc<ExecutionMetrics>) -> Self {
         Self(source.clone())
     }
+    /// Only measurements with both clock readings contribute a sample.
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn measured_dispatches(&self) -> u64 {
+        self.0.dispatch_us.count()
+    }
+
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn dispatch_outcomes(&self) -> BTreeMap<(&'static str, u16), u64> {
+        self.0.dispatch_outcomes.lock().clone()
+    }
+
     pub fn snapshot(&self) -> ExecutionSnapshot {
         self.0.snapshot()
     }

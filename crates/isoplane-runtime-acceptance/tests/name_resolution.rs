@@ -160,8 +160,7 @@ in_mono_runtime! {
             assert_eq!(
                 reactor
                     .runtime().metrics()
-                    .egress_denials
-                    .load(std::sync::atomic::Ordering::Relaxed),
+                    .egress_denials,
                 0,
                 "a resolver failure is not a policy denial"
             );
@@ -192,8 +191,7 @@ in_mono_runtime! {
         assert_eq!(
             reactor
                 .runtime().metrics()
-                .egress_denials
-                .load(std::sync::atomic::Ordering::Relaxed),
+                .egress_denials,
             1,
             "the policy refusal must be recorded exactly once"
         );

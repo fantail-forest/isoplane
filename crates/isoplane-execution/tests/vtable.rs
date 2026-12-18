@@ -306,10 +306,7 @@ async fn an_http_dns_failure_is_io_and_does_not_count_as_a_policy_denial() {
     );
     let runtime = v.ctx.test_runtime();
     assert_eq!(
-        runtime
-            .metrics()
-            .egress_denials
-            .load(std::sync::atomic::Ordering::Relaxed),
+        runtime.metrics().egress_denials,
         0,
         "a missing DNS name must not inflate destination policy denials"
     );

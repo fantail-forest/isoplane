@@ -182,7 +182,7 @@ mod tests {
             let execution = slot.lock_execution();
             assert!(executor.scheduler.run_background(&execution, &mut None));
             assert_eq!(
-                *executor.metrics_raw().dispatch_outcomes.lock(),
+                executor.counters().dispatch_outcomes(),
                 std::collections::BTreeMap::from([(("success", 200), 1), ((reason, status), 1)]),
                 "the request and the background work each end once, the work with its failure"
             );

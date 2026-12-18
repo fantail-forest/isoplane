@@ -1,3 +1,4 @@
+use crate::execution_engine::accounting::statistics::Count;
 #[cfg(any(test, feature = "test-util"))]
 pub(super) mod fixtures;
 
@@ -195,9 +196,7 @@ impl InvocationAdmission {
         match self.breaker.check(key) {
             Ok(ticket) => job.owner().protect(ticket),
             Err(reason) => {
-                self.metrics
-                    .breaker_rejections
-                    .fetch_add(1, Ordering::Relaxed);
+                self.metrics.count(Count::BreakerRefusal);
                 job.reject(AdmissionRejection::Breaker(reason));
                 return Err(reason);
             }

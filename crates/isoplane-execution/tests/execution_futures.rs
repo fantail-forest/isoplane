@@ -209,7 +209,7 @@ fn response_completion_hands_work_to_background_without_holding_the_request_open
     );
     assert!(
         wait_for(
-            || r.cell.metrics_raw().dispatch_us.count() == 1
+            || r.cell.counters().measured_dispatches() == 1
                 && r.cell.idle_instances(&module) == Some(1),
             T
         ),
@@ -223,7 +223,7 @@ fn response_completion_hands_work_to_background_without_holding_the_request_open
     );
     assert!(
         wait_for(
-            || r.cell.metrics_raw().dispatch_us.count() == 2
+            || r.cell.counters().measured_dispatches() == 2
                 && r.cell.idle_instances(&module) == Some(1),
             T
         ),

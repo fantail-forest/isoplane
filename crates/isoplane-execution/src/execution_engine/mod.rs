@@ -83,9 +83,7 @@ pub mod testing {
         .await
     }
 
-    pub use super::accounting::{
-        statistics::ExecutionMetrics, ApplicationUsage, OccupancyInterval,
-    };
+    pub use super::accounting::{ApplicationUsage, OccupancyInterval};
     pub use super::admission::fixtures::RequestRoute;
     pub use super::completion::InvocationReply;
     pub use super::operations::{
@@ -440,12 +438,6 @@ impl ExecutionEngine {
 
     pub fn metrics(&self) -> ExecutionSnapshot {
         self.metrics.snapshot()
-    }
-
-    /// Lets test fixtures inspect the recording machinery.
-    #[cfg(any(test, feature = "test-util"))]
-    pub fn metrics_raw(&self) -> &Arc<ExecutionMetrics> {
-        &self.metrics
     }
 
     /// Warm instances waiting for a dispatch. An instance is Parked from the

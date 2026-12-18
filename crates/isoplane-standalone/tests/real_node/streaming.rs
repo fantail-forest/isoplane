@@ -287,7 +287,7 @@ async fn dropping_a_requester_before_headers_cancels_the_parked_dispatch() {
             matches!(request.await, Err(error) if error.is_cancelled()),
             "the requester must leave before headers arrive"
         );
-        while cell.metrics_raw().dispatch_us.count() == 0 || cell.futures().live_futures() != 0 {
+        while cell.counters().measured_dispatches() == 0 || cell.futures().live_futures() != 0 {
             tokio::task::yield_now().await;
         }
         assert_eq!(
@@ -320,12 +320,10 @@ async fn depart(rig: &common::Rig, path: &'static str) -> Departure {
         matches!(request.await, Err(error) if error.is_cancelled()),
         "the requester must leave before headers arrive"
     );
-    while cell.metrics_raw().dispatch_outcomes.lock().is_empty()
-        || cell.futures().live_futures() != 0
-    {
+    while cell.counters().dispatch_outcomes().is_empty() || cell.futures().live_futures() != 0 {
         tokio::task::yield_now().await;
     }
-    let outcomes = cell.metrics_raw().dispatch_outcomes.lock().clone();
+    let outcomes = cell.counters().dispatch_outcomes();
     let report = common::get(address, "quotes.isoplane.dev", "/departure").await;
     assert_eq!(report.status, StatusCode::OK, "{}", report.body);
     assert_eq!(

@@ -209,7 +209,7 @@ impl ResidentInstance {
         &self,
         metrics: &crate::execution_engine::accounting::statistics::ExecutionMetrics,
     ) {
-        metrics.observe_residence(&self.store);
+        self.store.observe_residence(metrics.population());
     }
 
     /// Last store transition, for the instance manager.

@@ -1,7 +1,7 @@
 //! Cancellation can arrive while the guest is running. A callback holds
 //! only the right to signal that owner, even if a dispatch number is reused.
 #[cfg(any(test, feature = "test-util"))]
-use std::sync::atomic::Ordering;
+use crate::execution_engine::accounting::statistics::Count;
 use std::sync::{Arc, Weak};
 
 use crate::execution_engine::{
@@ -76,10 +76,7 @@ impl GraceTarget {
                 }
                 #[cfg(any(test, feature = "test-util"))]
                 if !active.held {
-                    manager
-                        .metrics
-                        .instance_holds
-                        .fetch_add(1, Ordering::Relaxed);
+                    manager.metrics.count(Count::InstanceHold);
                     flight.owner.registration().usage().record_instance_hold();
                 }
                 active.held = true;

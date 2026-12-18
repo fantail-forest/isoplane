@@ -7,7 +7,7 @@ use isoplane_sandbox::wasm_sandbox::{InstancePlatform, OperationContext};
 use std::sync::Arc;
 
 #[cfg(any(test, feature = "test-util"))]
-use crate::execution_engine::accounting::statistics::ExecutionMetrics;
+use crate::execution_engine::accounting::statistics::{Count, ExecutionMetrics};
 use crate::execution_engine::operations::PendingOperations;
 use crate::execution_engine::state::{BackgroundTurn, ReadyWork, ScheduleResult};
 use isoplane_sandbox::wasm_sandbox::OperationServices;
@@ -32,7 +32,7 @@ pub struct OperationRuntime {
 }
 
 impl OperationRuntime {
-    pub fn new(
+    pub(in crate::execution_engine) fn new(
         services: Arc<OperationServices>,
         futures: Arc<PendingOperations>,
         wake: Arc<dyn ReadySignal>,
@@ -105,9 +105,7 @@ impl OperationRuntime {
         let context = {
             let metrics = self.metrics.clone();
             context.with_denial_observer(Arc::new(move || {
-                metrics
-                    .egress_denials
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                metrics.count(Count::DestinationRefusal);
             }))
         };
         context
@@ -134,8 +132,11 @@ impl OperationRuntime {
         &self.futures
     }
 
-    pub fn metrics(&self) -> &ExecutionMetrics {
-        &self.metrics
+    pub fn metrics(&self) -> crate::execution_engine::ExecutionSnapshot {
+        self.metrics.snapshot()
+    }
+    pub(super) fn launch_refused(&self) {
+        self.metrics.count(Count::LaunchRefusal);
     }
 
     pub fn services(&self) -> &Arc<OperationServices> {

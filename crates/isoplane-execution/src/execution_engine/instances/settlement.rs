@@ -1,7 +1,7 @@
 //! The settlement phase borrows one worker turn. It can inspect and
 //! release its occupants but cannot acquire another store or enter a guest.
 #[cfg(any(test, feature = "test-util"))]
-use std::sync::atomic::Ordering;
+use crate::execution_engine::accounting::statistics::Count;
 use std::sync::Arc;
 
 use isoplane_contracts::identity::InstanceId;
@@ -86,11 +86,7 @@ impl SettlementLease<'_> {
             return;
         }
         #[cfg(any(test, feature = "test-util"))]
-        self.0
-            .manager
-            .metrics
-            .memory_limit_retirements
-            .fetch_add(1, Ordering::Relaxed);
+        self.0.manager.metrics.count(Count::MemoryRetirement);
         tracing::info!(tenant=%slot.tenant(),instance=%slot.id(),
             memory_mib=bytes>>20,limit_mib=slot.memory_limit()>>20,
             "instance reached its memory limit and will retire after active requests");

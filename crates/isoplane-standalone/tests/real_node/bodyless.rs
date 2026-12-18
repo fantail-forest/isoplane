@@ -70,7 +70,7 @@ async fn no_body_framing_returns_the_wire_response_and_preserves_background_work
             assert_eq!(response.status.as_u16(), status, "{method}/{status} must finish successfully rather than being classified as requester cancellation");
             assert!(response.body.is_empty(), "HTTP no-body framing must suppress the guest's queued payload");
             let cell = rig.node.engine();
-            while cell.metrics_raw().dispatch_us.count() == 0 {
+            while cell.counters().measured_dispatches() == 0 {
                 tokio::task::yield_now().await;
             }
             assert_eq!(cell.futures().live_futures(), 1, "response framing must preserve the handed-over timer");
@@ -98,11 +98,11 @@ async fn a_same_slice_trap_cannot_be_hidden_by_no_body_response_headers() {
         );
         // The host answers before the dispatch's books close, so its
         // settlement is awaited rather than expected with the 502.
-        while cell.metrics_raw().dispatch_us.count() == 0 {
+        while cell.counters().measured_dispatches() == 0 {
             tokio::task::yield_now().await;
         }
         assert_eq!(
-            (cell.metrics_raw().dispatch_us.count(), cell.metrics().traps),
+            (cell.counters().measured_dispatches(), cell.metrics().traps),
             (1, 1),
             "the dispatch behind a failed no-body response settles once, as the trap it was"
         );

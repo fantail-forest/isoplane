@@ -148,14 +148,14 @@ async fn check_work_after_the_response(runtime: GuestRuntime, operation: &str) {
     // Returning the store precedes terminal accounting. Require both
     // milestones while the operation is still held by this test.
     tokio::time::timeout(Duration::from_secs(10), async {
-        while cell.metrics_raw().dispatch_us.count() == 0 {
+        while cell.counters().measured_dispatches() == 0 {
             tokio::task::yield_now().await;
         }
     })
     .await
     .expect("the request's measurement must not wait for the retained operation");
     assert_eq!(
-        cell.metrics_raw().dispatch_us.count(),
+        cell.counters().measured_dispatches(),
         1,
         "request completion does not wait for the pending operation"
     );

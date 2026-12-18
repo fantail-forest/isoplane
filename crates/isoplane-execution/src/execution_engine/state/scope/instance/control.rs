@@ -24,10 +24,7 @@ impl ExecutionControl for InstanceExecution {
     fn launch_refused(&self) {
         #[cfg(any(test, feature = "test-util"))]
         if let Some(runtime) = &self.runtime {
-            runtime
-                .metrics()
-                .pending_cap_rejections
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            runtime.launch_refused();
         }
     }
     fn entering(&self) {

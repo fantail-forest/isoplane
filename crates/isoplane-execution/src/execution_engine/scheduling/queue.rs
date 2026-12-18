@@ -1,5 +1,6 @@
 //! Serialize acceptance, displacement, worker selection and closure.
 //! Terminal settlement and releasing stopped work happen after unlocking.
+use crate::execution_engine::accounting::statistics::Count;
 mod lanes;
 
 use super::{
@@ -18,7 +19,7 @@ use lanes::ApplicationTurns;
 use parking_lot::{Condvar, Mutex};
 use std::{
     collections::{HashMap, VecDeque},
-    sync::{atomic::Ordering, Arc},
+    sync::Arc,
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
@@ -171,11 +172,11 @@ impl ReadyQueue {
 
     #[cfg(any(test, feature = "test-util"))]
     pub(super) fn note_shed(&self) {
-        self.metrics.shed.fetch_add(1, Ordering::Relaxed);
+        self.metrics.count(Count::Shed);
     }
 
     pub(super) fn note_dispatch(&self) {
-        self.metrics.dispatches.fetch_add(1, Ordering::Relaxed);
+        self.metrics.count(Count::RequestStart);
     }
 
     fn update_handoff(&self, state: &mut QueueState) {

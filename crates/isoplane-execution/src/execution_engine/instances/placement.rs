@@ -1,7 +1,8 @@
 //! Bounded placement. Pressure affects fresh residency only, and a
 //! fallback join never changes the cause of a failed acquisition.
+use crate::execution_engine::accounting::statistics::Count;
 use std::{
-    sync::{atomic::Ordering, Arc},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -275,7 +276,7 @@ impl InstanceManager {
                     return Ok(InstanceLease::reserved(slot, Allocation::Joined));
                 }
                 if matches!(cause, PlacementError::Pressure) {
-                    self.metrics.memory_refusals.fetch_add(1, Ordering::Relaxed);
+                    self.metrics.count(Count::MemoryRefusal);
                 }
                 return Err(cause);
             }
@@ -285,9 +286,7 @@ impl InstanceManager {
         if held && allocation == Allocation::Restored {
             #[cfg(any(test, feature = "test-util"))]
             {
-                self.metrics
-                    .activations_for_holds
-                    .fetch_add(1, Ordering::Relaxed);
+                self.metrics.count(Count::ActivationForHold);
                 entry.usage().record_activation_for_hold();
             }
             return Ok(lease.activated_for_hold());
@@ -300,15 +299,11 @@ impl InstanceManager {
         match src {
             Allocation::Reused => {}
             Allocation::Restored => {
-                self.metrics.activation_us.record(took.as_micros() as u64);
-                #[cfg(any(test, feature = "test-util"))]
-                self.metrics
-                    .served_activated
-                    .fetch_add(1, Ordering::Relaxed);
+                self.metrics.activated(took);
             }
             Allocation::Joined => {
                 #[cfg(any(test, feature = "test-util"))]
-                self.metrics.served_shared.fetch_add(1, Ordering::Relaxed);
+                self.metrics.count(Count::Join);
             }
         }
     }

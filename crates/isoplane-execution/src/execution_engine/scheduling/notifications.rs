@@ -4,7 +4,7 @@ use std::sync::{
 };
 
 #[cfg(any(test, feature = "test-util"))]
-use crate::execution_engine::accounting::statistics::ExecutionMetrics;
+use crate::execution_engine::accounting::statistics::{Count, ExecutionMetrics};
 use crate::execution_engine::instances::resident::ResidentInstance;
 use crate::execution_engine::{
     instances, operations,
@@ -117,11 +117,11 @@ impl ReadySignal for ScheduleNotification {
         match result {
             ScheduleResult::Queued | ScheduleResult::Coalesced => {
                 #[cfg(any(test, feature = "test-util"))]
-                self.metrics.wakes.fetch_add(1, Ordering::Relaxed);
+                self.metrics.count(Count::Wake);
             }
             ScheduleResult::Stale | ScheduleResult::Stopped => {
                 #[cfg(any(test, feature = "test-util"))]
-                self.metrics.wakes_dropped.fetch_add(1, Ordering::Relaxed);
+                self.metrics.count(Count::DroppedWake);
                 tracing::debug!(instance=%owner,"completion owner has left the scheduler");
             }
         }

@@ -41,7 +41,7 @@ impl ApplicationUsage {
     }
 
     fn record_measured_occupancy(&self, ns: u64) {
-        super::add_occupied(&self.occupancy_ns, ns);
+        super::add_saturating(&self.occupancy_ns, ns);
         if let Some(tenant) = &self.tenant {
             tenant.record_occupancy(ns);
         }
@@ -57,14 +57,8 @@ impl ApplicationUsage {
         self.record_occupancy(out);
         #[cfg(any(test, feature = "test-util"))]
         if let Some(end) = out.grace_end {
-            use isoplane_contracts::outcome::BudgetEnd;
             self.record_grace_end(end, out.overage_ns);
-            let counter = match end {
-                BudgetEnd::Exited => &_metrics.budget_exits,
-                BudgetEnd::Killed => &_metrics.budget_kills,
-            };
-            counter.fetch_add(1, Ordering::Relaxed);
-            super::add_occupied(&_metrics.overage_ns, out.overage_ns);
+            _metrics.grace_end(end, out.overage_ns);
         }
     }
 

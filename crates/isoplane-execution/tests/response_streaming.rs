@@ -183,7 +183,7 @@ async fn finishing_a_response_hands_pending_work_to_background() {
             body, b"A",
             "the completed response must deliver its initial body"
         );
-        while cell.metrics_raw().dispatch_us.count() < 2 {
+        while cell.counters().measured_dispatches() < 2 {
             tokio::task::yield_now().await;
         }
         assert_eq!(
@@ -238,7 +238,7 @@ async fn suppressing_a_response_body_keeps_leftover_work_running() {
             .pending_of_dispatch(instance, dispatch, "clock_deadline_in");
         assert_eq!(timers.len(), 1);
         cell.complete_future(timers[0], isoplane_contracts::guest::result::ResultRecord::Ok(vec![]));
-        while cell.metrics_raw().dispatch_us.count() == 0 {
+        while cell.counters().measured_dispatches() == 0 {
             tokio::task::yield_now().await;
         }
         assert!(

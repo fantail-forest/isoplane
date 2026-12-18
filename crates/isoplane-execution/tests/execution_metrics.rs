@@ -76,7 +76,7 @@ fn sequential_dispatches_are_counted_and_pay_for_one_activation() {
     assert_eq!(
         (
             r.cell.metrics().dispatches,
-            r.cell.metrics_raw().activation_us.count()
+            r.cell.metrics().activation_count
         ),
         (5, 1),
         "the cell counts every dispatch and the one activation"

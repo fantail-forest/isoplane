@@ -812,11 +812,7 @@ async fn managed_dns_error(
         "the ordinary DNS API must expose the matching SocketErrorCode"
     );
     assert_eq!(
-        reactor
-            .runtime()
-            .metrics()
-            .egress_denials
-            .load(std::sync::atomic::Ordering::Relaxed),
+        reactor.runtime().metrics().egress_denials,
         denials,
         "only a destination policy refusal must increment denial accounting"
     );
@@ -935,10 +931,7 @@ async fn a_native_tcp_policy_refusal_counts_once_without_starting_owned_work() {
     );
     let runtime = reactor.runtime();
     assert_eq!(
-        runtime
-            .metrics()
-            .egress_denials
-            .load(std::sync::atomic::Ordering::Relaxed),
+        runtime.metrics().egress_denials,
         1,
         "a refused native connection must record one denial"
     );
@@ -1237,13 +1230,7 @@ async fn an_instance_at_its_open_connection_limit_is_refused_and_another_instanc
         |policy| policy.limits.instance_open_connections = limit,
     );
     let egress = reactor.runtime().services().clone();
-    let denials = || {
-        reactor
-            .runtime()
-            .metrics()
-            .egress_denials
-            .load(std::sync::atomic::Ordering::Relaxed)
-    };
+    let denials = || reactor.runtime().metrics().egress_denials;
     let mut sockets = NativeSockets::new(&reactor);
     let mut open = Vec::new();
     for index in 0..limit {

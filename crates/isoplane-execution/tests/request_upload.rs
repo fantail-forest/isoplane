@@ -216,7 +216,7 @@ async fn an_early_response_releases_the_unread_upload_at_dispatch_settlement() {
         .expect("dispatch settlement must promptly release unread upload ownership")
         .expect("the actual upload body must be dropped before cell shutdown");
     tokio::time::timeout(Duration::from_secs(10), async {
-        while cell.metrics_raw().dispatch_us.count() == 0 {
+        while cell.counters().measured_dispatches() == 0 {
             tokio::task::yield_now().await;
         }
     })
