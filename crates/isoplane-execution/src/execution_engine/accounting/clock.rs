@@ -36,7 +36,7 @@ fn read_clock_ns(read: impl FnOnce() -> Option<u64>) -> Option<u64> {
 
 /// Monotonic timestamp for measuring occupied worker intervals.
 /// Time descheduled by the OS still occupies the worker and consumes its budget.
-pub fn try_read_occupancy_ns() -> Option<u64> {
+fn try_read_occupancy_ns() -> Option<u64> {
     #[cfg(test)]
     if let Some(value) = TEST_READINGS.with(|readings| {
         readings
@@ -55,7 +55,7 @@ thread_local! {
 }
 
 #[cfg(test)]
-pub(crate) fn with_readings<T>(
+pub(in crate::execution_engine) fn with_readings<T>(
     values: impl IntoIterator<Item = u64>,
     test: impl FnOnce() -> T,
 ) -> T {
@@ -86,7 +86,7 @@ pub(crate) fn with_readings<T>(
 
 /// Native monotonic nanoseconds without a per-process origin subtraction.
 /// Returns `None` if the clock cannot be read or its value cannot be represented.
-pub fn try_read_mono_ns() -> Option<u64> {
+pub(in crate::execution_engine) fn try_read_mono_ns() -> Option<u64> {
     read_clock_ns(monotonic_ns)
 }
 

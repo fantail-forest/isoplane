@@ -22,7 +22,7 @@ impl std::fmt::Display for RequestId {
 }
 
 /// Owns a local request span until its response body ends, fails, or is dropped.
-pub struct RequestTrace {
+pub(super) struct RequestTrace {
     metrics: Arc<crate::IngressMetrics>,
     span: tracing::Span,
     observer: Arc<dyn ExecutionObserver>,
@@ -100,12 +100,15 @@ impl RequestTrace {
     }
 
     /// The current process's span; it is never propagated as a remote trace parent.
-    pub fn span(&self) -> tracing::Span {
+    pub(super) fn span(&self) -> tracing::Span {
         self.span.clone()
     }
 
     /// Retain this request through response framing, including early body cancellation.
-    pub fn response<B: Body + Unpin>(mut self, response: Response<B>) -> Response<TracedBody<B>> {
+    pub(super) fn response<B: Body + Unpin>(
+        mut self,
+        response: Response<B>,
+    ) -> Response<TracedBody<B>> {
         self.metrics.committed(response.status());
         self.committed = Some(response.status().as_u16());
         self.span.record("status", response.status().as_u16());
@@ -150,7 +153,7 @@ impl Drop for RequestTrace {
 }
 
 /// HTTP body ownership that records completion without observing body contents.
-pub struct TracedBody<B: Body + Unpin> {
+pub(super) struct TracedBody<B: Body + Unpin> {
     inner: B,
     trace: RequestTrace,
     remaining_bytes: Option<u64>,

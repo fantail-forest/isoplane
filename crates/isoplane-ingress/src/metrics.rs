@@ -26,7 +26,7 @@ impl Default for Histogram {
 
 impl Histogram {
     /// Creates an empty histogram covering every `u64` microsecond value.
-    pub fn new() -> Self {
+    fn new() -> Self {
         let distribution = histogram::Histogram::new(2, 64)
             .expect("grouping power 2 is below maximum power 64, within the supported range");
         Self {
@@ -39,7 +39,7 @@ impl Histogram {
     }
 
     /// Records one microsecond observation without narrowing its range.
-    pub fn record_us(&self, us: u64) {
+    fn record_us(&self, us: u64) {
         let mut state = self.state.lock();
         let Some(count) = state.count.checked_add(1) else {
             tracing::warn!("proxy histogram lifetime count exhausted; observation dropped");
@@ -54,7 +54,7 @@ impl Histogram {
     }
 
     /// Records a duration, saturating values beyond `u64::MAX` microseconds.
-    pub fn record(&self, duration: std::time::Duration) {
+    fn record(&self, duration: std::time::Duration) {
         self.record_us(duration.as_micros().min(u128::from(u64::MAX)) as u64);
     }
 

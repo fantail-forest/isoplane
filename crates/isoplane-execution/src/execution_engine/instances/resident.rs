@@ -8,7 +8,7 @@ use crate::execution_engine::state::scope::InstanceExecution;
 use isoplane_contracts::identity::{InstanceId, Revision};
 
 /// Lifecycle state shared with the host interface.
-pub use isoplane_contracts::config::LifecycleTier;
+pub(in crate::execution_engine) use isoplane_contracts::config::LifecycleTier;
 
 use isoplane_sandbox::wasm_sandbox::{ExecutionControl, InstanceStore};
 
@@ -293,12 +293,12 @@ impl ResidentInstance {
     }
 
     /// Uses the last empty-stack reading; admitted work may still grow memory.
-    pub(crate) fn below_memory_limit(&self) -> bool {
+    pub(in crate::execution_engine) fn below_memory_limit(&self) -> bool {
         self.memory_bytes() < self.memory_limit()
     }
 
     /// Retires the instance; true if it was not already retiring.
-    pub(crate) fn retire(&self) -> bool {
+    pub(super) fn retire(&self) -> bool {
         !self.retiring.swap(true, Ordering::Relaxed)
     }
 
@@ -312,7 +312,10 @@ impl ResidentInstance {
     }
 
     /// Records demand from requests without treating other dispatches as demand.
-    pub(crate) fn record_dispatch(&self, record: &isoplane_contracts::guest::DispatchRecord) {
+    pub(in crate::execution_engine) fn record_dispatch(
+        &self,
+        record: &isoplane_contracts::guest::DispatchRecord,
+    ) {
         match record.kind {
             isoplane_contracts::guest::DispatchKind::Http(_) => {
                 self.last_used_ms

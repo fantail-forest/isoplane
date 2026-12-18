@@ -65,7 +65,7 @@ impl Histogram {
     }
 
     /// Records one observation in this field's units.
-    pub fn record(&self, value: u64) {
+    fn record(&self, value: u64) {
         let mut state = self.state.lock();
         let Some(count) = state.count.checked_add(1) else {
             tracing::warn!("host histogram lifetime count exhausted; observation dropped");
@@ -85,25 +85,25 @@ impl Histogram {
 #[cfg(any(test, feature = "test-util"))]
 impl Histogram {
     /// Returns the number of accepted lifetime observations.
-    pub fn count(&self) -> u64 {
+    fn count(&self) -> u64 {
         self.state.lock().count
     }
 
     #[cfg(test)]
     /// Returns the sum of accepted lifetime observations in this field's units.
-    pub fn sum(&self) -> u128 {
+    fn sum(&self) -> u128 {
         self.state.lock().sum
     }
 
     #[cfg(test)]
     /// Returns the lower-inclusive median of the retained window, or zero if empty.
-    pub fn p50(&self) -> u64 {
+    fn p50(&self) -> u64 {
         self.summary().p50
     }
 
     #[cfg(test)]
     /// Returns the lower-inclusive 99th percentile of the window, or zero if empty.
-    pub fn p99(&self) -> u64 {
+    fn p99(&self) -> u64 {
         self.summary().p99
     }
 }
@@ -170,12 +170,12 @@ pub(in crate::execution_engine) struct ExecutionMetrics {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct TenantMetrics {
+pub(super) struct TenantMetrics {
     occupancy_ns: AtomicU64,
 }
 
 impl TenantMetrics {
-    pub(crate) fn record_occupancy(&self, ns: u64) {
+    pub(super) fn record_occupancy(&self, ns: u64) {
         super::add_saturating(&self.occupancy_ns, ns);
     }
 
@@ -185,11 +185,11 @@ impl TenantMetrics {
 }
 
 impl ExecutionMetrics {
-    pub fn new() -> Self {
+    pub(in crate::execution_engine) fn new() -> Self {
         Self::default()
     }
 
-    pub(crate) fn tenant_accounting(&self, tenant: &str) -> Arc<TenantMetrics> {
+    pub(super) fn tenant_accounting(&self, tenant: &str) -> Arc<TenantMetrics> {
         self.by_tenant
             .lock()
             .entry(tenant.to_owned())
@@ -232,7 +232,7 @@ impl ExecutionMetrics {
         &self.population
     }
 
-    pub fn snapshot(&self) -> ExecutionSnapshot {
+    pub(in crate::execution_engine) fn snapshot(&self) -> ExecutionSnapshot {
         let stores = self.population.snapshot();
         let activation = self.activation_us.summary();
         let read = |event: Count| self.counts[event as usize].load(Ordering::Relaxed);

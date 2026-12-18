@@ -5,7 +5,7 @@ use parking_lot::Mutex;
 
 /// `InstanceId`s come from a counter, so their low bits already spread
 /// evenly; a key type whose low bits do not folds its own hash in here.
-pub(crate) trait ShardKey {
+pub(in crate::execution_engine) trait ShardKey {
     fn shard_key(&self) -> u64;
 }
 
@@ -22,14 +22,14 @@ struct Shard<K, V> {
 
 /// One mutex per shard, because every use is a single-key operation and
 /// nothing holds an invariant across two keys.
-pub(crate) struct ShardedMap<K, V> {
+pub(in crate::execution_engine) struct ShardedMap<K, V> {
     shards: Box<[Shard<K, V>]>,
     mask: u64,
 }
 
 impl<K: ShardKey + Hash + Eq, V> ShardedMap<K, V> {
     /// `shards` is rounded up to a power of two.
-    pub(crate) fn new(shards: usize) -> ShardedMap<K, V> {
+    pub(in crate::execution_engine) fn new(shards: usize) -> ShardedMap<K, V> {
         let n = shards.max(1).next_power_of_two();
         ShardedMap {
             shards: (0..n)
@@ -46,16 +46,20 @@ impl<K: ShardKey + Hash + Eq, V> ShardedMap<K, V> {
         &self.shards[(k.shard_key() & self.mask) as usize].map
     }
 
-    pub(crate) fn contains_key(&self, k: &K) -> bool {
+    pub(in crate::execution_engine) fn contains_key(&self, k: &K) -> bool {
         self.shard(k).lock().contains_key(k)
     }
 
     #[cfg(test)]
-    pub(crate) fn insert(&self, k: K, v: V) -> Option<V> {
+    pub(in crate::execution_engine) fn insert(&self, k: K, v: V) -> Option<V> {
         self.shard(&k).lock().insert(k, v)
     }
 
-    pub(crate) fn get_or_insert_with(&self, key: K, init: impl FnOnce() -> V) -> V
+    pub(in crate::execution_engine) fn get_or_insert_with(
+        &self,
+        key: K,
+        init: impl FnOnce() -> V,
+    ) -> V
     where
         V: Clone,
     {
@@ -67,7 +71,7 @@ impl<K: ShardKey + Hash + Eq, V> ShardedMap<K, V> {
     }
 
     #[cfg(any(test, feature = "test-util"))]
-    pub(crate) fn values(&self) -> Vec<V>
+    pub(in crate::execution_engine) fn values(&self) -> Vec<V>
     where
         V: Clone,
     {
@@ -77,11 +81,11 @@ impl<K: ShardKey + Hash + Eq, V> ShardedMap<K, V> {
             .collect()
     }
 
-    pub(crate) fn remove(&self, k: &K) -> Option<V> {
+    pub(in crate::execution_engine) fn remove(&self, k: &K) -> Option<V> {
         self.shard(k).lock().remove(k)
     }
 
-    pub(crate) fn drain(&self) -> Vec<(K, V)> {
+    pub(in crate::execution_engine) fn drain(&self) -> Vec<(K, V)> {
         self.shards
             .iter()
             .flat_map(|shard| shard.map.lock().drain().collect::<Vec<_>>())
@@ -89,17 +93,21 @@ impl<K: ShardKey + Hash + Eq, V> ShardedMap<K, V> {
     }
 
     /// `f` runs with the shard locked, so a reference never leaves the lock.
-    pub(crate) fn with<R>(&self, k: &K, f: impl FnOnce(&V) -> R) -> Option<R> {
+    pub(in crate::execution_engine) fn with<R>(&self, k: &K, f: impl FnOnce(&V) -> R) -> Option<R> {
         self.shard(k).lock().get(k).map(f)
     }
 
-    pub(crate) fn with_mut<R>(&self, k: &K, f: impl FnOnce(&mut V) -> R) -> Option<R> {
+    pub(in crate::execution_engine) fn with_mut<R>(
+        &self,
+        k: &K,
+        f: impl FnOnce(&mut V) -> R,
+    ) -> Option<R> {
         self.shard(k).lock().get_mut(k).map(f)
     }
 
     /// Runs `f` on the value for `k`, inserting `V::default()` first if there
     /// is none, under one lock.
-    pub(crate) fn upsert<R>(&self, k: K, f: impl FnOnce(&mut V) -> R) -> R
+    pub(in crate::execution_engine) fn upsert<R>(&self, k: K, f: impl FnOnce(&mut V) -> R) -> R
     where
         V: Default,
     {
@@ -108,7 +116,7 @@ impl<K: ShardKey + Hash + Eq, V> ShardedMap<K, V> {
 
     /// Runs `f` on the value for `k` and removes the entry when `f` leaves it
     /// satisfying `empty`, under one lock.
-    pub(crate) fn with_mut_or_remove<R>(
+    pub(in crate::execution_engine) fn with_mut_or_remove<R>(
         &self,
         k: &K,
         f: impl FnOnce(&mut V) -> R,

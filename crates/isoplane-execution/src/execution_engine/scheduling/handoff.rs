@@ -47,7 +47,7 @@ thread_local! {
     static TEST_HANDOFF: std::cell::RefCell<Option<Box<dyn Fn() -> bool>>> = const { std::cell::RefCell::new(None) };
 }
 
-pub(crate) fn handoff_requested() -> bool {
+pub(in crate::execution_engine) fn handoff_requested() -> bool {
     #[cfg(feature = "test-util")]
     if TEST_HANDOFF.with_borrow(|probe| probe.as_ref().is_some_and(|probe| probe())) {
         return true;

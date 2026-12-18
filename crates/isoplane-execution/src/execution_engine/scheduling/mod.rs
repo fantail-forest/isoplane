@@ -10,7 +10,7 @@ mod turns;
 mod worker_turns;
 mod workers;
 
-pub(crate) use handoff::handoff_requested;
+pub(super) use handoff::handoff_requested;
 #[cfg(feature = "test-util")]
 pub use handoff::with_requested_handoff;
 use queue::{QueueError, ReadyQueue};

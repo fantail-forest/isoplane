@@ -32,7 +32,7 @@ impl InvocationState {
         })
     }
 
-    pub(crate) fn id(&self) -> u64 {
+    pub(in crate::execution_engine) fn id(&self) -> u64 {
         self.scope.dispatch()
     }
 
@@ -49,17 +49,17 @@ impl InvocationState {
 
     /// Requests cancellation; the guest sees it from the dispatch's next
     /// slice. Returns false if it was already requested.
-    pub(crate) fn request_cancellation(&self) -> bool {
+    pub(in crate::execution_engine) fn request_cancellation(&self) -> bool {
         self.cancellation.request()
     }
 
-    pub(crate) fn cancellation_requested(&self) -> bool {
+    pub(in crate::execution_engine) fn cancellation_requested(&self) -> bool {
         self.cancellation.is_requested()
     }
 
     /// Publish cancellation only after the running slice has released its
     /// observation of the previous value, or immediately while parked.
-    pub(crate) fn deliver_cancellation(&self) {
+    pub(in crate::execution_engine) fn deliver_cancellation(&self) {
         if self.cancellation.take_undelivered() {
             if let Some(port) = &self.operations {
                 port.signal(ControlSignal::Cancellation);

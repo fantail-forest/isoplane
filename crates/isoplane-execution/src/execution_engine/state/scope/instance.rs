@@ -117,7 +117,7 @@ impl InstanceExecution {
     }
 
     #[cfg(test)]
-    pub(crate) fn configure_resources(&mut self, limits: GuestResourceLimits) {
+    pub(in crate::execution_engine) fn configure_resources(&mut self, limits: GuestResourceLimits) {
         self.platform.configure_resources(limits);
     }
 
@@ -354,7 +354,7 @@ impl InstanceExecution {
     }
 
     /// Ends a dispatch's state, closing what it held open.
-    pub(crate) fn end_dispatch(&self, dispatch: u64) {
+    pub(in crate::execution_engine) fn end_dispatch(&self, dispatch: u64) {
         let ended = self.dispatches.lock().active.remove(&dispatch);
         if let Some(state) = &ended {
             let background: Arc<dyn crate::execution_engine::accounting::reactor::Observer> =
@@ -370,12 +370,15 @@ impl InstanceExecution {
     }
 
     /// A dispatch in progress on this instance.
-    pub(crate) fn dispatch(&self, dispatch: u64) -> Option<Arc<InvocationState>> {
+    pub(in crate::execution_engine) fn dispatch(
+        &self,
+        dispatch: u64,
+    ) -> Option<Arc<InvocationState>> {
         self.dispatches.lock().active.get(&dispatch).cloned()
     }
 
     /// The dispatch the current slice runs.
-    pub(crate) fn current(&self) -> Arc<InvocationState> {
+    pub(in crate::execution_engine) fn current(&self) -> Arc<InvocationState> {
         self.current.lock().clone()
     }
 

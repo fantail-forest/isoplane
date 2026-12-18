@@ -31,7 +31,7 @@ impl ApplicationUsage {
         Self::default()
     }
 
-    pub(crate) fn for_tenant(
+    pub(super) fn for_tenant(
         tenant: Arc<crate::execution_engine::accounting::statistics::TenantMetrics>,
     ) -> Self {
         Self {

@@ -8,7 +8,7 @@ use isoplane_contracts::identity::InstanceId;
 
 /// What a dispatch paid for its instance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Allocation {
+pub(in crate::execution_engine) enum Allocation {
     /// A parked handler eligible for reuse.
     Reused,
     /// A cold activation from the template.
@@ -18,7 +18,7 @@ pub enum Allocation {
 }
 
 impl Allocation {
-    pub fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             Allocation::Reused => "warm",
             Allocation::Restored => "activated",
@@ -52,7 +52,7 @@ struct IdleList {
 /// Exclusive ownership of one idle pool entry during reclamation.
 /// Returning the claim preserves its list and lifecycle state; a discarded
 /// entry, or one claimed before a pool drain, is discarded instead.
-pub(crate) struct IdleClaim<'a> {
+pub(super) struct IdleClaim<'a> {
     list: &'a Mutex<IdleList>,
     slot: Arc<ResidentInstance>,
     generation: Arc<()>,
@@ -61,7 +61,7 @@ pub(crate) struct IdleClaim<'a> {
 impl IdleClaim<'_> {
     #[cfg(test)]
     /// The entry reserved from acquisition until this claim is dropped.
-    pub(crate) fn slot(&self) -> &Arc<ResidentInstance> {
+    fn slot(&self) -> &Arc<ResidentInstance> {
         &self.slot
     }
 }
@@ -92,25 +92,25 @@ impl IdleInstances {
 
     /// Discards the idle instances and every instance released from now on.
     /// Returns how many idle instances were discarded.
-    pub fn retire(&self) -> usize {
+    pub(super) fn retire(&self) -> usize {
         // Set before draining takes each list lock, and read under that lock by
         // `offer`, so an instance released concurrently is drained or refused.
         self.retired.store(true, Ordering::Release);
         self.drain_idle()
     }
 
-    pub(crate) fn resume(&self) {
+    pub(super) fn resume(&self) {
         self.retired.store(false, Ordering::Release);
     }
 
     /// Warm instances waiting for a dispatch.
     #[cfg(any(test, feature = "test-util"))]
-    pub fn idle(&self) -> usize {
+    pub(super) fn idle(&self) -> usize {
         self.warm.lock().slots.len()
     }
 
     /// Removes an idle entry from acquisition until its claim is returned.
-    pub(crate) fn claim_idle(&self, id: InstanceId) -> Option<IdleClaim<'_>> {
+    pub(super) fn claim_idle(&self, id: InstanceId) -> Option<IdleClaim<'_>> {
         let list = &self.warm;
         let mut entries = list.lock();
         let index = entries.slots.iter().position(|slot| slot.id() == id)?;
@@ -124,13 +124,13 @@ impl IdleInstances {
     }
 
     /// Takes the warm instance acquisition would try first.
-    pub(crate) fn pop_idle(&self) -> Option<Arc<ResidentInstance>> {
+    pub(super) fn pop_idle(&self) -> Option<Arc<ResidentInstance>> {
         self.warm.lock().slots.pop()
     }
 
     /// Takes this warm instance for a dispatch, if it is still idle and
     /// `eligible`; [`IdleInstances::offer`] returns it.
-    pub(crate) fn take_idle(
+    pub(super) fn take_idle(
         &self,
         id: InstanceId,
         eligible: impl Fn(&ResidentInstance) -> bool,
@@ -190,7 +190,7 @@ impl IdleInstances {
 
     /// Discards available idle entries and invalidates outstanding idle claims.
     /// Returns the number discarded synchronously; claims discard on return.
-    pub fn drain_idle(&self) -> usize {
+    fn drain_idle(&self) -> usize {
         let slots = {
             let mut list = self.warm.lock();
             list.generation = Arc::new(());

@@ -15,11 +15,12 @@ mod account;
 pub(super) mod preparation;
 
 use account::OperationAccount;
+pub(super) use account::OperationNotice;
+pub use account::Ready;
 pub(super) use account::{
     OperationAuthority, OperationRead, OperationReadiness, RetainedOperations, RetainedWork,
     Selection,
 };
-pub use account::{OperationNotice, Ready};
 pub use isoplane_contracts::guest::invocation::INSTANCE_WORK;
 #[cfg(any(test, feature = "test-util"))]
 pub use isoplane_contracts::guest::invocation::INVALID_FUTURE;
@@ -129,7 +130,7 @@ impl PendingOperations {
         self.has_result(instance, Selection::Foreground)
     }
 
-    pub(crate) fn has_background_ready(&self, instance: InstanceId) -> bool {
+    pub(super) fn has_background_ready(&self, instance: InstanceId) -> bool {
         self.has_result(instance, Selection::Background)
     }
 

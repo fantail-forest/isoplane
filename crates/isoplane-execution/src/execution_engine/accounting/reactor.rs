@@ -6,9 +6,9 @@ use parking_lot::Mutex;
 
 use crate::execution_engine::accounting::{ApplicationUsage, OccupancyInterval};
 
-pub(crate) type AllowanceWait = Pin<Box<dyn Future<Output = ()> + Send>>;
+pub(in crate::execution_engine) type AllowanceWait = Pin<Box<dyn Future<Output = ()> + Send>>;
 
-pub(crate) trait Observer: Send + Sync {
+pub(in crate::execution_engine) trait Observer: Send + Sync {
     /// Request polls run immediately; background observers can defer until credit returns.
     fn wait_for_allowance(self: Arc<Self>) -> Option<AllowanceWait> {
         None
@@ -21,7 +21,7 @@ pub(crate) trait Observer: Send + Sync {
 
 /// Operations and their children follow this scope; an active poll retains its owner.
 #[derive(Clone, Default)]
-pub(crate) struct Attribution(Arc<Mutex<Option<Weak<dyn Observer>>>>);
+pub(in crate::execution_engine) struct Attribution(Arc<Mutex<Option<Weak<dyn Observer>>>>);
 
 enum PollOwner {
     /// A scope without a per-invocation record still feeds aggregate meters.
@@ -31,7 +31,7 @@ enum PollOwner {
 }
 
 impl Attribution {
-    pub(crate) fn set(&self, observer: &Arc<dyn Observer>) {
+    pub(in crate::execution_engine) fn set(&self, observer: &Arc<dyn Observer>) {
         *self.0.lock() = Some(Arc::downgrade(observer));
     }
 
@@ -58,24 +58,27 @@ impl OperationScope for TaskUsage {
 }
 
 #[derive(Clone)]
-pub(crate) struct TaskUsage {
+pub(in crate::execution_engine) struct TaskUsage {
     meters: Arc<ApplicationUsage>,
     attribution: Attribution,
 }
 
 impl TaskUsage {
-    pub(crate) fn new(meters: Arc<ApplicationUsage>, attribution: Attribution) -> Self {
+    pub(in crate::execution_engine) fn new(
+        meters: Arc<ApplicationUsage>,
+        attribution: Attribution,
+    ) -> Self {
         Self {
             meters,
             attribution,
         }
     }
 
-    pub(crate) fn occupancy_ns(&self) -> u64 {
+    pub(in crate::execution_engine) fn occupancy_ns(&self) -> u64 {
         self.meters.occupancy_ns()
     }
 
-    pub(crate) async fn measure(self, future: impl Future<Output = ()>) {
+    pub(in crate::execution_engine) async fn measure(self, future: impl Future<Output = ()>) {
         scoped(Arc::new(self.clone()), async {
             let mut future = pin!(future);
             let mut waiting: Option<AllowanceWait> = None;

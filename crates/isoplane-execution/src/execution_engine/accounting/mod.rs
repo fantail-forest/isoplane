@@ -18,7 +18,8 @@ use isoplane_sandbox::wasm_sandbox::{
 };
 
 pub use aggregate::ApplicationUsage;
-pub use clock::{try_read_mono_ns, wall_millis, OccupancyInterval};
+pub(super) use clock::try_read_mono_ns;
+pub use clock::{wall_millis, OccupancyInterval};
 
 use isoplane_contracts::{
     dispatch::Refusal,
