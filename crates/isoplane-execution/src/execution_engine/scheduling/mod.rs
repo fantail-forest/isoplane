@@ -236,10 +236,9 @@ impl SliceScheduler {
             Ok(None) => (),
             Ok(Some(job)) | Err((QueueError::Full, job)) => self.shed(*job),
             Err((QueueError::Closed, job)) => InvocationCompletion::stop_unstarted(*job),
-            Err((QueueError::Invalid(cause), job)) => InvocationCompletion::finish_unstarted(
-                *job,
-                UnstartedCause::Placement(cause.into()),
-            ),
+            Err((QueueError::Invalid(cause), job)) => {
+                InvocationCompletion::finish_unstarted(*job, cause.into())
+            }
         }
     }
 

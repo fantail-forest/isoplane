@@ -213,7 +213,9 @@ impl PlacementSetup<'_> {
     }
 }
 
-pub(super) use occupancy::{GraceTarget, InFlight, InterruptedTurn, Removal, StoppedWork};
+pub(super) use occupancy::{
+    GraceTarget, InFlight, InterruptedTurn, Removal, StoppedWork, WithdrawnStart,
+};
 use occupancy::{JoinDecision, Occupants};
 
 /// Whether a dispatch found an instance already running others to join.

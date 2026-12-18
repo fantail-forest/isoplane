@@ -1,9 +1,7 @@
 use super::*;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
-use isoplane_contracts::{
-    guest::invocation::DispatchKind, identity::Revision, outcome::TerminalReason,
-};
+use isoplane_contracts::{guest::invocation::DispatchKind, identity::Revision};
 use isoplane_sandbox::wasm_sandbox::testing::InstanceSource;
 
 use crate::{
@@ -242,12 +240,10 @@ fn background_work_remains_chargeable_to_the_original_registration() {
     {
         let execution = slot.lock_execution();
         assert!(matches!(response.try_recv(), Err(TryRecvError::Empty)));
-        executor.scheduler.completion().end_instance(
-            &executor.instances.settlement(&execution),
-            TerminalReason::InstanceDiscarded,
-            503,
-            "instance_discarded",
-        );
+        executor
+            .scheduler
+            .completion()
+            .discard_instance(&executor.instances.settlement(&execution));
     }
     assert_eq!(response.try_recv().unwrap().status, 503);
     let records = events.completed(3);

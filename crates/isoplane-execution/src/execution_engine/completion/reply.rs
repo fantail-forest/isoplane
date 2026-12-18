@@ -36,32 +36,12 @@ pub struct InvocationReply {
 }
 
 impl InvocationReply {
-    pub(super) fn retry_headers() -> Vec<(String, String)> {
-        vec![(
+    pub(super) fn with_retry_after(mut self) -> Self {
+        self.headers.push((
             "retry-after".into(),
             isoplane_contracts::dispatch::OVERLOAD_RETRY_SECONDS.into(),
-        )]
-    }
-
-    pub(super) fn shed(dispatch_id: u64) -> Self {
-        Self {
-            dispatch_id,
-            status: 503,
-            headers: Self::retry_headers(),
-            body: bytes::Bytes::from_static(b"cell shed load"),
-            completion: Completion::Trapped,
-            #[cfg(any(test, feature = "test-util"))]
-            occupancy_ns: 0,
-            #[cfg(any(test, feature = "test-util"))]
-            wall_ns: 0,
-            trap: Some("shed".into()),
-            #[cfg(any(test, feature = "test-util"))]
-            instance: InstanceId(0),
-            #[cfg(any(test, feature = "test-util"))]
-            acquired: "none",
-            #[cfg(any(test, feature = "test-util"))]
-            slices: 0,
-        }
+        ));
+        self
     }
 }
 
@@ -162,7 +142,7 @@ impl Responder {
             | super::Refusal::Forbidden
             | super::Refusal::Overloaded
             | super::Refusal::Capacity
-            | super::Refusal::Unavailable => InvocationReply::shed(owner.dispatch_id()),
+            | super::Refusal::Unavailable => owner.failure_result(503, "shed").with_retry_after(),
         };
         self.send(reply);
     }

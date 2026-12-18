@@ -191,12 +191,7 @@ impl SliceScheduler {
         recovery: &mut Option<TurnRecovery>,
     ) {
         if self.tasks.stopped() {
-            if let Visit::Dispatch(job) = selected.release() {
-                InvocationCompletion::finish_unstarted(
-                    *job,
-                    UnstartedCause::Placement(PlacementError::Stopped),
-                );
-            }
+            selected.stop();
             return;
         }
         let (work, grant) = match selected {

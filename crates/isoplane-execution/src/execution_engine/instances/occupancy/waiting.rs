@@ -1,6 +1,6 @@
 //! Transfer a place between a worker and its instance queue. No backlog
 //! may leave under pressure while any of its starts is held by a worker.
-use super::{InstanceManager, Occupants};
+use super::{InstanceManager, Occupants, WithdrawnStart};
 use crate::execution_engine::{
     reclamation::ReclaimKind,
     state::{StartLease, UnstartedInvocation},
@@ -84,10 +84,10 @@ impl InstanceManager {
 
     /// Remove the entire backlog before any callback can publish a reply.
     /// An owner between reservation and queueing still has its own place.
-    pub(in crate::execution_engine) fn withdraw_starts(
+    pub(in crate::execution_engine::instances) fn withdraw_starts(
         &self,
         instance: InstanceId,
-        mut settle: impl FnMut(UnstartedInvocation, bool),
+        mut settle: impl FnMut(WithdrawnStart),
     ) {
         let waiting = self.active.with_mut_or_remove(
             &instance,
@@ -96,8 +96,11 @@ impl InstanceManager {
         );
         if let Some(waiting) = waiting {
             for item in waiting {
-                let joined = item.start.joined();
-                settle(item.release(), joined);
+                settle(if item.start.joined() {
+                    WithdrawnStart::Joined(item.release())
+                } else {
+                    WithdrawnStart::Primary(item.release())
+                });
             }
         }
     }

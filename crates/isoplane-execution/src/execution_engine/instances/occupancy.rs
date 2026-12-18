@@ -123,6 +123,13 @@ impl Occupants {
     }
 }
 
+/// Placement has released the reservation. A lost join is collateral
+/// to another turn, even though neither request entered on this visit.
+pub(in crate::execution_engine) enum WithdrawnStart {
+    Primary(UnstartedInvocation),
+    Joined(UnstartedInvocation),
+}
+
 /// Transfer every started owner of one stopped instance. A late waiting
 /// start can outlive a discarded store, in which case there are no scopes.
 pub(in crate::execution_engine) struct StoppedWork<'a> {
@@ -152,7 +159,7 @@ impl InterruptedTurn<'_> {
     pub(in crate::execution_engine) fn finish(
         self,
         settle: impl FnOnce(StoppedWork<'_>),
-        refuse: impl FnMut(UnstartedInvocation, bool),
+        refuse: impl FnMut(WithdrawnStart),
     ) -> Option<Responder> {
         if let Some(slot) = self.slot {
             self.manager.withdraw_stopped(slot, settle, refuse);
@@ -333,7 +340,7 @@ impl InstanceManager {
         &self,
         slot: &Arc<ResidentInstance>,
         settle: impl FnOnce(StoppedWork<'_>),
-        refuse: impl FnMut(UnstartedInvocation, bool),
+        refuse: impl FnMut(WithdrawnStart),
     ) {
         settle(self.withdraw_active(slot));
         self.withdraw_starts(slot.id(), refuse);
@@ -480,7 +487,7 @@ impl SettlementLease<'_> {
     pub(in crate::execution_engine) fn withdraw_refused(
         &self,
         settle: impl FnOnce(StoppedWork<'_>),
-        refuse: impl FnMut(UnstartedInvocation, bool),
+        refuse: impl FnMut(WithdrawnStart),
     ) {
         if self.0.manager.retire_refused(self.0.slot) {
             self.0.manager.withdraw_stopped(self.0.slot, settle, refuse);

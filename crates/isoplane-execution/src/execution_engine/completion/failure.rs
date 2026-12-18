@@ -7,7 +7,7 @@ use super::{
     TerminalReason,
 };
 use crate::execution_engine::{
-    instances,
+    instances::{self, WithdrawnStart},
     state::{PlacementError, SettlementLease, UnstartedCause, UnstartedInvocation},
 };
 
@@ -41,6 +41,92 @@ impl TurnRecovery {
     }
 }
 
+/// A single decision supplies the terminal reason, pre-commit status
+/// and retry hint. Failed acquisition carries the hint even on a 500.
+#[derive(Clone, Copy)]
+pub(super) struct HostFailure {
+    reason: TerminalReason,
+    status: u16,
+    retry_after: bool,
+}
+
+impl HostFailure {
+    pub(super) const DISCARDED: Self = Self::unavailable(TerminalReason::InstanceDiscarded);
+    pub(super) const GRACE_EXPIRED: Self =
+        Self::unavailable(TerminalReason::CancellationGraceExpired);
+    pub(super) const PANIC: Self = Self::internal(TerminalReason::HostPanic);
+    const STOPPED: Self = Self::unavailable(TerminalReason::Stopped);
+    const ENTRY_REFUSED: Self = Self::unavailable(TerminalReason::EntryRefused);
+    const BUSY: Self = Self::unavailable(TerminalReason::InstanceCapacityUnavailable);
+    const ACQUISITION: Self = Self::internal(TerminalReason::AcquisitionFailed);
+
+    const fn unavailable(reason: TerminalReason) -> Self {
+        Self {
+            reason,
+            status: 503,
+            retry_after: false,
+        }
+    }
+
+    const fn internal(reason: TerminalReason) -> Self {
+        Self {
+            reason,
+            status: 500,
+            retry_after: false,
+        }
+    }
+
+    fn with_retry_after(self) -> Self {
+        Self {
+            retry_after: true,
+            ..self
+        }
+    }
+
+    pub(super) fn select(self, owner: &InvocationOwner) {
+        owner.select(self.reason, self.status);
+    }
+
+    fn code(self) -> &'static str {
+        match self.reason {
+            TerminalReason::EntryRefused => "instance_unavailable",
+            TerminalReason::Shed => "shed",
+            _ => self.reason.label(),
+        }
+    }
+
+    pub(super) fn reply(self, owner: &InvocationOwner) -> InvocationReply {
+        let reply = owner.failure_result(self.status, self.code());
+        if self.retry_after {
+            reply.with_retry_after()
+        } else {
+            reply
+        }
+    }
+
+    fn before_entry(self, job: UnstartedInvocation) {
+        let (owner, responder) = job.withdraw();
+        self.select(&owner);
+        owner.finish();
+        owner.answer(&responder, self.reply(&owner));
+    }
+
+    pub(super) fn lost_start(start: WithdrawnStart) {
+        Self::ENTRY_REFUSED.withdraw(start);
+    }
+
+    fn withdraw(self, start: WithdrawnStart) {
+        let (failure, job) = match start {
+            WithdrawnStart::Joined(job) if self.reason == TerminalReason::EntryRefused => {
+                (Self::DISCARDED.with_retry_after(), job)
+            }
+            WithdrawnStart::Joined(job) | WithdrawnStart::Primary(job) => (self, job),
+        };
+        let owner = job.owner().clone();
+        owner.in_scope(|| failure.before_entry(job));
+    }
+}
+
 impl InvocationCompletion {
     /// A failed claim is terminal for every owner tied to this store.
     /// No slice ran, so there is no new usage or budget donation.
@@ -49,16 +135,14 @@ impl InvocationCompletion {
         slot: &SettlementLease<'_>,
         error: EntryError,
     ) -> BoundaryAction {
-        let (reason, status, code) = match error {
-            EntryError::Discarded => (TerminalReason::EntryRefused, 503, "instance_unavailable"),
-            EntryError::ClockUnavailable => (
-                TerminalReason::OccupancyClockUnavailable,
-                500,
-                "occupancy_clock_unavailable",
-            ),
+        let failure = match error {
+            EntryError::Discarded => HostFailure::ENTRY_REFUSED,
+            EntryError::ClockUnavailable => {
+                HostFailure::internal(TerminalReason::OccupancyClockUnavailable)
+            }
             EntryError::Busy => return BoundaryAction::Retry,
         };
-        self.withdraw_turn(slot, reason, status, code)
+        self.withdraw_turn(slot, failure)
     }
 
     /// A worker lease was refused before a store could be claimed. This
@@ -68,64 +152,26 @@ impl InvocationCompletion {
         slot: &SettlementLease<'_>,
         cause: PlacementError,
     ) {
-        let (reason, status) = match cause {
-            PlacementError::Stopped => (TerminalReason::Stopped, 503),
-            PlacementError::HostPanic => (TerminalReason::HostPanic, 500),
-            PlacementError::Busy => (TerminalReason::InstanceCapacityUnavailable, 503),
+        let failure = match cause {
+            PlacementError::Stopped => HostFailure::STOPPED,
+            PlacementError::HostPanic => HostFailure::PANIC,
+            PlacementError::Busy => HostFailure::BUSY,
             other => {
                 tracing::warn!(instance = %slot.id(), error = %other, "worker turn unavailable");
-                (TerminalReason::AcquisitionFailed, 500)
+                HostFailure::ACQUISITION
             }
         };
-        self.withdraw_turn(slot, reason, status, reason.label());
+        self.withdraw_turn(slot, failure);
     }
 
     /// Claim disposal before touching the active set. An intervening
     /// placement or reclamation claim owns a withdrawn idle store.
-    fn withdraw_turn(
-        &self,
-        slot: &SettlementLease<'_>,
-        reason: TerminalReason,
-        status: u16,
-        code: &'static str,
-    ) -> BoundaryAction {
+    fn withdraw_turn(&self, slot: &SettlementLease<'_>, failure: HostFailure) -> BoundaryAction {
         slot.withdraw_refused(
-            |work| self.end_stopped(work, reason, status, code),
-            |job, joined| Self::end_queued_start(job, joined, reason, status),
+            |work| self.end_stopped(work, failure),
+            |start| failure.withdraw(start),
         );
         BoundaryAction::Discard
-    }
-
-    pub(super) fn end_queued_start(
-        job: UnstartedInvocation,
-        joined: bool,
-        reason: TerminalReason,
-        status: u16,
-    ) {
-        let owner = job.owner().clone();
-        owner.in_scope(|| {
-            if reason == TerminalReason::EntryRefused && joined {
-                Self::refuse_joined_start(job);
-            } else {
-                Self::finish_before_entry(job, reason, status);
-            }
-        });
-    }
-
-    /// Answers a dispatch that reserved a place on an instance which ended
-    /// before the dispatch began there, and gives the place up.
-    fn refuse_joined_start(job: UnstartedInvocation) {
-        let (owner, responder) = job.withdraw();
-        owner.select(TerminalReason::InstanceDiscarded, 503);
-        let _completion = owner.settlement();
-        owner.answer(
-            &responder,
-            InvocationReply {
-                status: 503,
-                body: bytes::Bytes::from_static(b"instance_discarded"),
-                ..InvocationReply::shed(owner.dispatch_id())
-            },
-        );
     }
 
     /// The worker and store guards have unwound. Classify the responsible
@@ -136,7 +182,8 @@ impl InvocationCompletion {
         turn: Option<instances::InterruptedTurn<'_>>,
     ) {
         let TurnRecovery { owner, pending } = interrupted;
-        owner.select(TerminalReason::HostPanic, 500);
+        let failure = HostFailure::PANIC;
+        failure.select(&owner);
         let _response_settlement;
         let _completion = owner.settlement();
         if let Some(turn) = turn {
@@ -147,47 +194,32 @@ impl InvocationCompletion {
                     .and_then(|dispatch| dispatch.scope.take_reply());
                 scopes.end_dispatch(did);
                 stream.map(|stream| {
-                    stream.fail("host_panic".into());
+                    stream.fail(failure.code().into());
                     stream.settlement()
                 })
             });
             self.operations.finish(turn.instance(), did, None);
             let sender = turn.finish(
-                |work| {
-                    self.end_stopped(
-                        work,
-                        TerminalReason::InstanceDiscarded,
-                        503,
-                        "instance_discarded",
-                    )
-                },
-                |job, joined| {
-                    Self::end_queued_start(job, joined, TerminalReason::EntryRefused, 503)
-                },
+                |work| self.end_stopped(work, HostFailure::DISCARDED),
+                HostFailure::lost_start,
             );
             // Answer last, so a caller never sees its instance still resident.
             if let Some(sender) = sender {
-                owner.answer(&sender, owner.failure_result(500, "host_panic"));
+                owner.answer(&sender, failure.reply(&owner));
             }
         }
         if let Some(sender) = pending {
-            owner.answer(&sender, owner.failure_result(500, "host_panic"));
+            owner.answer(&sender, failure.reply(&owner));
         }
     }
 
     pub(in crate::execution_engine) fn stop_active(&self, stopped: instances::StoppedWork<'_>) {
-        self.end_stopped(stopped, TerminalReason::Stopped, 503, "cell_stopped");
+        self.end_stopped(stopped, HostFailure::STOPPED);
     }
 
     /// Complete the group outside the occupancy lock. Retain the request
     /// lease through final accounting and transport settlement.
-    fn end_stopped(
-        &self,
-        stopped: instances::StoppedWork<'_>,
-        reason: TerminalReason,
-        status: u16,
-        code: &'static str,
-    ) {
+    fn end_stopped(&self, stopped: instances::StoppedWork<'_>, failure: HostFailure) {
         let instances::StoppedWork {
             instance,
             scopes,
@@ -195,13 +227,13 @@ impl InvocationCompletion {
         } = stopped;
         for dispatch in dispatches {
             let owner = dispatch.owner();
-            owner.select(reason, status);
+            failure.select(owner);
             let state = scopes.and_then(|scopes| scopes.dispatch(owner.dispatch_id()));
             let stream = state.as_ref().and_then(|state| state.scope.take_reply());
             let _response = stream.as_ref().map(|stream| stream.clone().settlement());
             let _completion = owner.settlement();
             if let Some(stream) = stream {
-                stream.fail(code.into());
+                stream.fail(failure.code().into());
             }
             if let Some(state) = state {
                 state.request_cancellation();
@@ -211,7 +243,7 @@ impl InvocationCompletion {
             }
             self.operations.finish(instance, owner.dispatch_id(), None);
             if let Some(sender) = dispatch.responder() {
-                owner.answer(sender, owner.failure_result(status, code));
+                owner.answer(sender, failure.reply(owner));
             }
         }
         if scopes.is_none() {
@@ -229,50 +261,41 @@ impl InvocationCompletion {
         job: UnstartedInvocation,
         cause: UnstartedCause,
     ) {
-        let (reason, status) = match cause {
-            UnstartedCause::HostStop => (TerminalReason::Stopped, 503),
-            UnstartedCause::Shed => (TerminalReason::Shed, 503),
-            UnstartedCause::Placement(failure) => match failure {
-                PlacementError::Cancelled => (TerminalReason::RequestCancelled, 499),
-                PlacementError::Expired => (TerminalReason::Expired, 503),
+        use UnstartedCause::Placement;
+        let failure = match cause {
+            UnstartedCause::Shed => {
+                HostFailure::unavailable(TerminalReason::Shed).with_retry_after()
+            }
+            UnstartedCause::HostStop | Placement(PlacementError::Stopped) => HostFailure::STOPPED,
+            UnstartedCause::Cancelled | Placement(PlacementError::Cancelled) => HostFailure {
+                reason: TerminalReason::RequestCancelled,
+                status: 499,
+                retry_after: false,
+            },
+            UnstartedCause::Expired | Placement(PlacementError::Expired) => {
+                HostFailure::unavailable(TerminalReason::Expired)
+            }
+            Placement(
                 PlacementError::Stale
-                | PlacementError::Selection(isoplane_contracts::lifecycle::LifecycleError::Stale) => {
-                    (TerminalReason::InstanceDiscarded, 503)
-                }
-                PlacementError::Selection(_) => (TerminalReason::AcquisitionFailed, 500),
-                PlacementError::HostPanic => (TerminalReason::HostPanic, 500),
-                PlacementError::Stopped => (TerminalReason::Stopped, 503),
-                PlacementError::Pressure => (TerminalReason::MemoryCapacityUnavailable, 503),
-                PlacementError::Busy => (TerminalReason::InstanceCapacityUnavailable, 503),
+                | PlacementError::Selection(isoplane_contracts::lifecycle::LifecycleError::Stale),
+            ) => HostFailure::DISCARDED,
+            Placement(PlacementError::HostPanic) => HostFailure::PANIC,
+            Placement(PlacementError::Pressure) => {
+                HostFailure::unavailable(TerminalReason::MemoryCapacityUnavailable)
+                    .with_retry_after()
+            }
+            Placement(PlacementError::Busy) => HostFailure::BUSY.with_retry_after(),
+            Placement(
                 PlacementError::IdentifiersExhausted
                 | PlacementError::CapacityUnavailable
-                | PlacementError::Settings(_) => (TerminalReason::AcquisitionFailed, 500),
-                PlacementError::Activation(error) => {
-                    job.owner().record_activation_error(&error);
-                    (TerminalReason::AcquisitionFailed, 500)
-                }
-            },
-        };
-        Self::finish_before_entry(job, reason, status);
-    }
-
-    fn finish_before_entry(job: UnstartedInvocation, reason: TerminalReason, status: u16) {
-        let (owner, responder) = job.withdraw();
-        owner.select(reason, status);
-        owner.finish();
-        let reply = match reason {
-            TerminalReason::Shed => InvocationReply::shed(owner.dispatch_id()),
-            // A failed acquisition preserves the host retry hint even
-            // when an unexpected failure gives it a different status.
-            TerminalReason::AcquisitionFailed
-            | TerminalReason::InstanceCapacityUnavailable
-            | TerminalReason::MemoryCapacityUnavailable => {
-                let mut reply = owner.failure_result(status, reason.label());
-                reply.headers = InvocationReply::retry_headers();
-                reply
+                | PlacementError::Selection(_)
+                | PlacementError::Settings(_),
+            ) => HostFailure::ACQUISITION.with_retry_after(),
+            Placement(PlacementError::Activation(error)) => {
+                job.owner().record_activation_error(&error);
+                HostFailure::ACQUISITION.with_retry_after()
             }
-            _ => owner.failure_result(status, reason.label()),
         };
-        owner.answer(&responder, reply);
+        failure.before_entry(job);
     }
 }

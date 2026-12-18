@@ -1,8 +1,6 @@
 use std::sync::Arc;
 
-use isoplane_sandbox::wasm_sandbox::Completion;
-
-use super::{BoundaryAction, InvocationCompletion, TerminalReason};
+use super::{failure::HostFailure, BoundaryAction, InvocationCompletion};
 use crate::execution_engine::{
     instances::{self, InFlight, Removal, Reuse},
     lifecycle::Registration,
@@ -25,62 +23,36 @@ impl InvocationCompletion {
         if slot.park() {
             return BoundaryAction::Park;
         }
-        self.end_instance(
-            slot,
-            TerminalReason::InstanceDiscarded,
-            503,
-            "instance_discarded",
-        );
+        self.discard_instance(slot);
         BoundaryAction::Discard
     }
 
-    /// Ends an instance the executor holds outside its pool, once: its dispatches
-    /// in progress fail with `reason`, the starts queued for it are refused,
-    /// and it leaves the executor and its pool. A place reserved by a dispatch
-    /// that has not queued its start yet stays on the books until that
-    /// dispatch finds the instance gone and gives the place up.
-    pub(in crate::execution_engine) fn end_instance(
-        self: &Arc<Self>,
-        slot: &SettlementLease<'_>,
-        reason: TerminalReason,
-        status: u16,
-        code: &'static str,
-    ) {
+    /// Fail remaining dispatches before withdrawing the queued starts.
+    /// Reservations still held by workers are released when they find
+    /// that placement can no longer enter the store.
+    pub(in crate::execution_engine) fn discard_instance(&self, slot: &SettlementLease<'_>) {
         for dispatch in slot.active_dispatch_ids() {
-            self.fail_dispatch(slot, dispatch, reason, status, code);
+            self.fail_dispatch(slot, dispatch, HostFailure::DISCARDED);
             self.detach(slot, dispatch);
         }
         self.evict_instance(slot);
     }
 
-    /// Takes an instance with no dispatch left in progress out of the executor
-    /// and its pool, refusing the starts still queued for it.
     pub(in crate::execution_engine) fn evict_instance(&self, slot: &SettlementLease<'_>) {
-        slot.evict(|job, joined| {
-            Self::end_queued_start(job, joined, TerminalReason::EntryRefused, 503)
-        });
+        slot.evict(HostFailure::lost_start);
     }
 
     pub(super) fn fail_dispatch(
         &self,
         slot: &SettlementLease<'_>,
         dispatch: u64,
-        reason: TerminalReason,
-        status: u16,
-        code: &'static str,
+        failure: HostFailure,
     ) {
         let Some(owner) = slot.owner(dispatch) else {
             return;
         };
-        owner.select(reason, status);
-        let result = owner.result(
-            status,
-            vec![],
-            code.as_bytes().to_vec(),
-            Completion::Trapped,
-            Some(code.into()),
-        );
-        self.respond(slot, dispatch, result);
+        failure.select(&owner);
+        self.respond(slot, dispatch, failure.reply(&owner));
     }
 
     /// Teardown of an instance already chosen for disposal needs no
@@ -162,12 +134,7 @@ impl InvocationCompletion {
                 _ => BoundaryAction::Finish,
             },
             instances::Release::Evict => {
-                self.end_instance(
-                    slot,
-                    TerminalReason::InstanceDiscarded,
-                    503,
-                    "instance_discarded",
-                );
+                self.discard_instance(slot);
                 BoundaryAction::Discard
             }
         }

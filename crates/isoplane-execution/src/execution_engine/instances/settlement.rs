@@ -8,11 +8,11 @@ use isoplane_contracts::identity::InstanceId;
 
 use super::{
     resident::{LifecycleTier, ResidentInstance},
-    InstanceLease, InstanceManager,
+    InstanceLease, InstanceManager, WithdrawnStart,
 };
 use crate::execution_engine::{
     background::BackgroundWork,
-    state::{scope::InstanceExecution, ExecutionLease, SettlementLease, UnstartedInvocation},
+    state::{scope::InstanceExecution, ExecutionLease, SettlementLease},
 };
 
 pub(in crate::execution_engine) struct Settling<'a> {
@@ -68,7 +68,7 @@ impl SettlementLease<'_> {
     }
 
     /// Remove the last reservations and resident once every owner has ended.
-    pub(in crate::execution_engine) fn evict(&self, refuse: impl FnMut(UnstartedInvocation, bool)) {
+    pub(in crate::execution_engine) fn evict(&self, refuse: impl FnMut(WithdrawnStart)) {
         self.0.manager.withdraw_starts(self.id(), refuse);
         self.0.manager.discard(self.0.slot);
     }

@@ -290,7 +290,7 @@ impl InvocationOwner {
         self.state.lock().record.begin_slice();
     }
 
-    pub(super) fn add_slice(&self, outcome: &SliceReport) {
+    fn add_slice(&self, outcome: &SliceReport) {
         let mut state = self.state.lock();
         state.feedback = match outcome.completion {
             Completion::BudgetKill => RouteOutcome::Killed,
@@ -320,7 +320,7 @@ impl InvocationOwner {
         }
     }
 
-    pub(super) fn result(
+    fn result(
         &self,
         status: u16,
         headers: Vec<(String, String)>,
@@ -350,7 +350,7 @@ impl InvocationOwner {
         }
     }
 
-    pub(super) fn answer(&self, sender: &Responder, result: InvocationReply) {
+    fn answer(&self, sender: &Responder, result: InvocationReply) {
         self.handoff(ReplyHandoff::new(sender.clone(), result, None));
     }
 
@@ -377,11 +377,11 @@ impl InvocationOwner {
         reply.send();
     }
 
-    pub(super) fn disposed(&self) {
+    fn disposed(&self) {
         self.state.lock().feedback = RouteOutcome::Completed;
     }
 
-    pub(super) fn host_trap(&self, code: TrapCode) {
+    fn host_trap(&self, code: TrapCode) {
         self.state.lock().record.host_trap(code);
     }
 
@@ -389,17 +389,17 @@ impl InvocationOwner {
         self.state.lock().record.activation_error(error);
     }
 
-    pub(super) fn failure_result(&self, status: u16, code: &'static str) -> InvocationReply {
+    fn failure_result(&self, status: u16, code: &'static str) -> InvocationReply {
         self.result(
             status,
             vec![],
-            code.as_bytes().to_vec(),
+            bytes::Bytes::from_static(code.as_bytes()),
             Completion::Trapped,
             Some(code.into()),
         )
     }
 
-    pub(super) fn select_result(&self, result: &InvocationReply) {
+    fn select_result(&self, result: &InvocationReply) {
         let mut state = self.state.lock();
         // A bodyless reply can finish before the guest. Only provisional
         // success can be superseded here. A cancellation or transport loss
@@ -441,10 +441,7 @@ impl InvocationOwner {
             .map(|(reason, status)| (reason.label(), status))
     }
 
-    pub(super) fn donate_to(
-        &self,
-        background: &Arc<crate::execution_engine::background::BackgroundWork>,
-    ) {
+    fn donate_to(&self, background: &Arc<crate::execution_engine::background::BackgroundWork>) {
         self.state.lock().donation = Some(Arc::downgrade(background));
     }
 
@@ -505,7 +502,7 @@ impl InvocationOwner {
         }
     }
 
-    pub(super) fn settlement(self: &Arc<Self>) -> Settlement {
+    fn settlement(self: &Arc<Self>) -> Settlement {
         Settlement(self.clone())
     }
 }
@@ -527,12 +524,12 @@ impl crate::execution_engine::accounting::reactor::Observer for InvocationOwner 
     }
 }
 
-pub(super) struct Settlement(Arc<InvocationOwner>);
+struct Settlement(Arc<InvocationOwner>);
 
 impl Drop for Settlement {
     fn drop(&mut self) {
         if std::thread::panicking() {
-            self.0.select(TerminalReason::HostPanic, 500);
+            failure::HostFailure::PANIC.select(&self.0);
         }
         self.0.finish();
     }

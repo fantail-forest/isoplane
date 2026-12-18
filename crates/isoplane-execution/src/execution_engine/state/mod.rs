@@ -145,7 +145,19 @@ pub enum ScheduleResult {
 pub(super) enum UnstartedCause {
     Placement(PlacementError),
     Shed,
+    Cancelled,
+    Expired,
     HostStop,
+}
+
+impl From<InvalidStart> for UnstartedCause {
+    fn from(error: InvalidStart) -> Self {
+        match error {
+            InvalidStart::Cancelled => Self::Cancelled,
+            InvalidStart::Expired => Self::Expired,
+            InvalidStart::Stale => Self::Placement(PlacementError::Stale),
+        }
+    }
 }
 
 /// The failed acquisition, retained across the final bounded join attempt.

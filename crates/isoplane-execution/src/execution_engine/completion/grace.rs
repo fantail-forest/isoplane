@@ -2,7 +2,7 @@
 use crate::execution_engine::accounting::statistics::Count;
 use std::sync::Arc;
 
-use super::{InvocationCompletion, TerminalReason};
+use super::{failure::HostFailure, InvocationCompletion};
 use crate::execution_engine::{
     instances::{GraceTarget, Reuse},
     lifecycle::Registration,
@@ -49,13 +49,7 @@ impl InvocationCompletion {
             "dispatch still in progress after the grace for its cancellation: killing its instance"
         );
         for (dispatch, _) in others {
-            self.fail_dispatch(
-                slot,
-                dispatch,
-                TerminalReason::InstanceDiscarded,
-                503,
-                "instance_discarded",
-            );
+            self.fail_dispatch(slot, dispatch, HostFailure::DISCARDED);
             self.detach(slot, dispatch);
         }
         for &(dispatch, _) in expired {
@@ -71,12 +65,6 @@ impl InvocationCompletion {
     fn fail_grace_expired(&self, slot: &SettlementLease<'_>, dispatch: u64) {
         #[cfg(any(test, feature = "test-util"))]
         self.metrics.count(Count::GraceExpiry);
-        self.fail_dispatch(
-            slot,
-            dispatch,
-            TerminalReason::CancellationGraceExpired,
-            503,
-            "cancellation_grace_expired",
-        );
+        self.fail_dispatch(slot, dispatch, HostFailure::GRACE_EXPIRED);
     }
 }

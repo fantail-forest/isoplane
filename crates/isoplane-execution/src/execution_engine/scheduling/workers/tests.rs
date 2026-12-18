@@ -601,44 +601,38 @@ fn a_dispatch_joins_only_an_instance_with_nothing_waiting_for_its_thread() {
         );
         (lease, answer)
     };
-    let (waiting, _) = reserve(2);
-    executor.instances.queue_start(waiting, Instant::now());
+    let (waiting, answer) = reserve(2);
+    executor
+        .instances
+        .queue_start(waiting, Instant::now() - Duration::from_millis(5));
     executor.instances.assert_join_full(
         &entry,
         false,
         "a dispatch waiting to start means the instance is behind",
     );
-    executor.instances.withdraw_starts(slot.id(), |job, _| {
-        InvocationCompletion::stop_unstarted(job)
-    });
-
-    let (start, answer) = reserve(3);
-    let (last, _) = reserve(4);
-    executor.instances.assert_join_full(
-        &entry,
-        true,
-        "one parked request and two reservations fill the configured three slots",
-    );
-    // As a dispatch that joined while a slice ran: it starts from the wake.
-    executor
-        .instances
-        .queue_start(start, Instant::now() - Duration::from_millis(5));
     executor.scheduler.queue_wake(slot.clone());
     let joined = answer
         .recv_timeout(Duration::from_secs(10))
         .expect("the joined dispatch must be answered");
     assert_eq!(joined.status, 200);
-    // The cancelled start and the joined dispatch have each completed.
-    let completed = events.completed(2);
+    let completed = events.completed(1);
     let joined = completed
         .iter()
-        .find(|event| event["dispatch_id"] == 3)
+        .find(|event| event["dispatch_id"] == 2)
         .expect("the joined dispatch's completion");
     assert!(
         joined["thread_wait_ns"].as_u64() >= Some(5_000_000),
         "the joined dispatch's wait for the thread must be measured: {joined:?}"
     );
 
+    let (next, _) = reserve(3);
+    let (last, _) = reserve(4);
+    executor.instances.assert_join_full(
+        &entry,
+        true,
+        "one parked request and two reservations fill the configured three slots",
+    );
+    executor.instances.queue_start(next, Instant::now());
     executor.instances.queue_start(last, Instant::now());
     executor.shutdown_blocking();
 }
