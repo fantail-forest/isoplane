@@ -21,6 +21,46 @@ use isoplane_contracts::identity::Revision;
 use isoplane_execution::execution_engine::testing::OccupancyInterval;
 use isoplane_sandbox::wasm_sandbox::testing::InstanceSource;
 
+use isoplane_contracts::config::{AppManifest, Bindings};
+use isoplane_sandbox::wasm_sandbox::{
+    ConnectionLimits, ConnectionSettings, OperationServices, Resolver,
+};
+
+pub fn manifest(name: &str) -> AppManifest {
+    AppManifest {
+        guest_memory_bytes: None,
+        resource_limits: Default::default(),
+        validation_limits: Default::default(),
+        name: name.into(),
+        bindings: Bindings::default(),
+    }
+}
+
+struct Fixed(Vec<std::net::SocketAddr>);
+#[async_trait::async_trait]
+impl Resolver for Fixed {
+    async fn resolve(
+        &self,
+        _h: &str,
+        _p: u16,
+    ) -> Result<Vec<std::net::SocketAddr>, isoplane_sandbox::wasm_sandbox::DnsError> {
+        Ok(self.0.clone())
+    }
+}
+
+pub(crate) fn scripted_services(
+    addresses: Vec<std::net::SocketAddr>,
+    connections: u64,
+) -> (Arc<OperationServices>, Arc<FakeFetcher>) {
+    let fetcher = Arc::new(FakeFetcher::default());
+    let settings = ConnectionSettings::new(
+        Box::new(Fixed(addresses)),
+        ConnectionLimits::uniform(connections).expect("test connection limits"),
+    );
+    let services = OperationServices::new(settings).with_http(fetcher.clone());
+    (Arc::new(services), fetcher)
+}
+
 /// Use few execution threads and a short sweep interval in tests.
 pub fn execution_config(name: &str) -> isoplane_execution::execution_engine::ExecutionConfig {
     isoplane_execution::execution_engine::ExecutionConfig {

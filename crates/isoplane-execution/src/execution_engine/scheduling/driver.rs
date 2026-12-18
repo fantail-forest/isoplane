@@ -1,0 +1,72 @@
+//! Single-threaded turns for tests that need to pause between admissions,
+//! reservations and wakes. Only scheduler tests inspect the queue itself.
+
+use super::{queue::RunningTurn, SliceScheduler, Visit};
+use crate::execution_engine::{
+    completion::InvocationOwner,
+    instances::resident::ResidentInstance,
+    state::{PlacementError, StartLease, UnstartedInvocation},
+};
+use std::sync::{Arc, Weak};
+
+impl SliceScheduler {
+    pub(in crate::execution_engine) fn queued_count(&self) -> usize {
+        self.ready.depth()
+    }
+
+    fn queued_dispatch(&self) -> (Box<UnstartedInvocation>, RunningTurn<'_>) {
+        assert!(self.ready.depth() > 0, "expected a waiting dispatch");
+        let (selection, turn) = self.ready.take_turn(0).expect("queued work");
+        let Visit::Dispatch(job) = selection.release() else {
+            panic!("expected a dispatch");
+        };
+        (job, turn)
+    }
+
+    pub(in crate::execution_engine) fn run_queued_dispatch(
+        self: &Arc<Self>,
+    ) -> Arc<InvocationOwner> {
+        let (job, _turn) = self.queued_dispatch();
+        let owner = job.owner().clone();
+        self.run_dispatch(*job);
+        owner
+    }
+
+    pub(in crate::execution_engine) fn reserve_queued_start(
+        &self,
+    ) -> Result<StartLease, (Box<UnstartedInvocation>, PlacementError)> {
+        let (job, _turn) = self.queued_dispatch();
+        self.reserve_start(*job)
+    }
+
+    pub(in crate::execution_engine) fn retry_queued_start(&self, before_return: impl FnOnce()) {
+        let (job, turn) = self.queued_dispatch();
+        drop(turn);
+        before_return();
+        self.return_unstarted(job);
+    }
+
+    pub(in crate::execution_engine) fn run_queued_wake(self: &Arc<Self>, slot: &ResidentInstance) {
+        assert_eq!(self.ready.depth(), 1, "expected one queued notification");
+        let (selection, _turn) = self.ready.take_turn(0).expect("queued work");
+        let Visit::Wake(wake) = selection.release() else {
+            panic!("expected a wake");
+        };
+        assert_eq!(wake.slot.id(), slot.id());
+        self.run_reserved_wake(wake, &mut None);
+    }
+
+    /// Model a notification already in transit when its instance left.
+    pub(in crate::execution_engine) fn deliver_late_wake(
+        self: &Arc<Self>,
+        slot: &Arc<ResidentInstance>,
+    ) {
+        self.queue_wake(slot.clone());
+        self.run_queued_wake(slot);
+    }
+
+    pub(in crate::execution_engine) fn finish_without_scheduler(&self) {
+        self.close();
+        Self::exec_loop(Weak::new(), self.ready.clone(), 0);
+    }
+}

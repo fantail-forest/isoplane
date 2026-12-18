@@ -287,10 +287,7 @@ mod tests {
     fn a_killed_instance_leaves_the_pool_entirely() {
         use crate::execution_engine::{
             admission::fixtures::RequestRoute,
-            scheduling::{
-                workers::worker_tests::{app, executor, http},
-                Visit,
-            },
+            fixtures::{app, executor, http},
             ExecutionConfig,
         };
 
@@ -310,11 +307,7 @@ mod tests {
                 http(1),
             )
             .expect("admission");
-        let Visit::Dispatch(job) = engine.scheduler.ready().pop(0).expect("first slice") else {
-            panic!("expected a dispatch");
-        };
-        engine.scheduler.run_dispatch(*job);
-        engine.scheduler.ready().job_done(0);
+        engine.scheduler.run_queued_dispatch();
         let reply = response.try_recv().expect("terminal result");
         assert_eq!(reply.completion, Completion::BudgetKill);
         assert_eq!(engine.idle_instances(&module), Some(0));

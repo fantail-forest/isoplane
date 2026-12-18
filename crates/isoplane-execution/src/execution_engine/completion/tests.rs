@@ -1,10 +1,7 @@
 use super::*;
-use crate::execution_engine::scheduling::workers::worker_tests::{app, executor, http, manifest};
+use crate::execution_engine::fixtures::{app, executor, http, manifest};
 use crate::fakes::*;
-use std::sync::{
-    atomic::{AtomicU64, Ordering},
-    Weak,
-};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use isoplane_contracts::{guest::status::PollStatus, identity::Revision};
 use isoplane_sandbox::wasm_sandbox::{testing::InstanceSource, SliceEntry};
@@ -15,7 +12,6 @@ use crate::{
         accounting::wall_millis,
         admission::fixtures::RequestRoute,
         route_breaker::{RouteBreakerConfig, RouteKeyId},
-        scheduling::{SliceScheduler, Visit},
         ExecutionConfig, ExecutionEngine,
     },
     test_events::Events,
@@ -243,10 +239,7 @@ fn completion_events_keep_queue_and_park_wall_separate_from_hot_occupancy() {
         )
         .expect("admitted");
     now.store(200, Ordering::SeqCst);
-    let Visit::Dispatch(job) = executor.scheduler.ready().pop(0).expect("queued dispatch") else {
-        panic!("expected dispatch");
-    };
-    executor.scheduler.run_dispatch(*job);
+    executor.scheduler.run_queued_dispatch();
     assert!(
         events.records().is_empty(),
         "a parked slice is not dispatch completion"
@@ -349,10 +342,7 @@ fn a_parked_dispatch_completes_once_as_a_guest_trap_only_when_it_trapped() {
                 http(1),
             )
             .expect("admission");
-        let Visit::Dispatch(job) = executor.scheduler.ready().pop(0).expect("initial slice") else {
-            panic!("initial dispatch job");
-        };
-        executor.scheduler.run_dispatch(*job);
+        executor.scheduler.run_queued_dispatch();
         let slot = executor
             .slot(executor.resident_ids()[0])
             .expect("parked instance");
@@ -891,14 +881,9 @@ fn rejecting_a_requeued_dispatch_emits_one_completion() {
             http(301),
         )
         .expect("initial admission");
-    let Some(crate::execution_engine::scheduling::Visit::Dispatch(job)) =
-        executor.scheduler.ready().pop(0)
-    else {
-        panic!("queued request");
-    };
-    executor.scheduler.ready().job_done(0);
-    executor.scheduler.close();
-    executor.scheduler.return_unstarted(job);
+    executor
+        .scheduler
+        .retry_queued_start(|| executor.scheduler.close());
     assert_eq!(response.recv().expect("refusal").status, 503);
     let records = events.records();
     assert_eq!(records.len(), 1, "admitted work needs a final outcome");
@@ -929,10 +914,7 @@ fn shutdown_ends_parked_owners_and_late_futures_cannot_complete_them_again() {
             http(303),
         )
         .expect("accepted");
-    let Visit::Dispatch(job) = executor.scheduler.ready().pop(0).expect("queued owner") else {
-        panic!("expected dispatch");
-    };
-    executor.scheduler.run_dispatch(*job);
+    executor.scheduler.run_queued_dispatch();
     let future = executor.futures().live_guest_future_ids()[0];
     assert!(
         events.records().is_empty(),
@@ -964,7 +946,7 @@ fn shutdown_ends_parked_owners_and_late_futures_cannot_complete_them_again() {
 }
 
 #[test]
-fn a_worker_that_loses_its_cell_still_finalizes_accepted_queued_owners() {
+fn a_worker_that_loses_its_scheduler_still_finalizes_accepted_queued_owners() {
     let events = Events::new("lost-executor");
     let executor = executor(ExecutionConfig {
         exec_threads: 0,
@@ -978,8 +960,7 @@ fn a_worker_that_loses_its_cell_still_finalizes_accepted_queued_owners() {
             http(304),
         )
         .expect("accepted");
-    executor.scheduler.close();
-    SliceScheduler::exec_loop(Weak::new(), executor.scheduler.ready().clone(), 0);
+    executor.scheduler.finish_without_scheduler();
     assert_eq!(
         response
             .recv_timeout(Duration::from_secs(10))
@@ -1071,10 +1052,7 @@ fn a_discarded_wake_ends_its_owned_dispatch() {
             http(401),
         )
         .expect("accepted dispatch");
-    let Visit::Dispatch(job) = executor.scheduler.ready().pop(0).expect("queued dispatch") else {
-        panic!("expected dispatch");
-    };
-    executor.scheduler.run_dispatch(*job);
+    executor.scheduler.run_queued_dispatch();
     let slot = executor
         .slot(executor.resident_ids()[0])
         .expect("parked slot");
@@ -1083,8 +1061,7 @@ fn a_discarded_wake_ends_its_owned_dispatch() {
         .first_active(slot.id(), |dispatch| dispatch.usage().occupancy_ns)
         .expect("active owner usage");
     slot.discard();
-    executor.scheduler.queue_wake(slot.clone());
-    executor.scheduler.run_queued_wake(&slot);
+    executor.scheduler.deliver_late_wake(&slot);
     let result = response
         .recv_timeout(Duration::from_secs(10))
         .expect("refused wake answer");
@@ -1105,8 +1082,7 @@ fn a_discarded_wake_ends_its_owned_dispatch() {
         0,
         "terminal refusal must release owned timers"
     );
-    executor.scheduler.queue_wake(slot.clone());
-    executor.scheduler.run_queued_wake(&slot);
+    executor.scheduler.deliver_late_wake(&slot);
     let records = events.completed(1);
     assert_eq!(
         records.len(),
@@ -1145,12 +1121,8 @@ fn a_clock_entry_refusal_reports_no_guest_execution() {
             http(8),
         )
         .expect("accepted");
-    let Visit::Dispatch(start) = engine.scheduler.ready().pop(0).expect("start") else {
-        panic!("no dispatch");
-    };
-    let owner = start.owner().clone();
-    isoplane_sandbox::wasm_sandbox::testing::with_clock_failure(0, || {
-        engine.scheduler.run_dispatch(*start)
+    let owner = isoplane_sandbox::wasm_sandbox::testing::with_clock_failure(0, || {
+        engine.scheduler.run_queued_dispatch()
     });
     let result = response.try_recv().expect("clock refusal");
     assert_eq!(result.status, 500);

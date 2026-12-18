@@ -4,11 +4,8 @@ use std::time::Duration;
 use crate::{
     execution_engine::{
         admission::fixtures::RequestRoute,
+        fixtures::{executor, http, manifest},
         instances::{idle::Allocation, resident::LifecycleTier},
-        scheduling::{
-            workers::worker_tests::{executor, http, manifest},
-            Visit,
-        },
         ExecutionConfig, ExecutionEngine,
     },
     fakes::{FakeActivator, FakeBehaviour},
@@ -72,7 +69,7 @@ fn replacing_a_registered_module_discards_its_previous_idle_guests() {
             exec_threads: 1,
             ..crate::fakes::execution_config("replacement")
         },
-        crate::execution_engine::scheduling::workers::worker_tests::services(),
+        crate::execution_engine::fixtures::services(),
     )
     .expect("executor without workers");
     let register = |tenant: &str, app: &str| {
@@ -95,15 +92,11 @@ fn replacing_a_registered_module_discards_its_previous_idle_guests() {
         )
         .expect("request");
     assert_eq!(
-        executor.scheduler.ready().depth(),
+        executor.scheduler.queued_count(),
         1,
         "one request is queued"
     );
-    let Visit::Dispatch(job) = executor.scheduler.ready().pop(0).expect("request job") else {
-        panic!("expected request");
-    };
-    executor.scheduler.run_dispatch(*job);
-    executor.scheduler.ready().job_done(0);
+    executor.scheduler.run_queued_dispatch();
     let slot = executor
         .slot(response.try_recv().expect("response").instance)
         .expect("idle guest");

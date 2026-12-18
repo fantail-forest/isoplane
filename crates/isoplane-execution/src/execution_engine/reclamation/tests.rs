@@ -8,10 +8,10 @@ use isoplane_sandbox::wasm_sandbox::testing::InstanceSource;
 
 use crate::{
     execution_engine::{
+        admission::fixtures::RequestRoute,
         completion::InvocationReply,
+        fixtures::{http, manifest, services},
         instances::resident::{LifecycleTier, ResidentInstance},
-        scheduling::workers::worker_tests::{http, manifest, services},
-        state::UnstartedInvocation,
         ExecutionConfig, ExecutionEngine,
     },
     fakes::{FakeActivator, FakeBehaviour, Step},
@@ -42,19 +42,14 @@ fn dispatch(
     module: &Revision,
     id: u64,
 ) -> Receiver<InvocationReply> {
-    let (responder, response) = std::sync::mpsc::sync_channel(1);
-    let rec = http(id);
-    let owner = executor
-        .completion_owner(module, &rec)
-        .expect("registered completion owner");
-    executor
-        .scheduler
-        .run_dispatch(UnstartedInvocation::fixture(
-            rec,
-            owner,
-            responder.into(),
-            Default::default(),
-        ));
+    let response = executor
+        .submit(
+            module,
+            RequestRoute::Handler { route: "/".into() },
+            http(id),
+        )
+        .expect("admit the reclamation fixture");
+    executor.scheduler.run_queued_dispatch();
     response
 }
 
@@ -242,10 +237,10 @@ fn background_work_remains_chargeable_to_the_original_registration() {
     assert_ne!(new.instance, slot.id());
     assert!(executor.reclaim_candidate(candidate(&executor, new.instance)));
     assert_eq!(slot.state(), LifecycleTier::Parked);
+    assert!(slot.background().request_turn());
+    executor.scheduler.run_queued_wake(&slot);
     {
         let execution = slot.lock_execution();
-        slot.background().request();
-        assert!(executor.scheduler.run_background(&execution, &mut None));
         assert!(matches!(response.try_recv(), Err(TryRecvError::Empty)));
         executor.scheduler.completion().end_instance(
             &executor.instances.settlement(&execution),

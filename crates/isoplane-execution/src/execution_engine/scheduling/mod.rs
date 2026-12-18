@@ -1,4 +1,6 @@
 mod background;
+#[cfg(test)]
+mod driver;
 mod notifications;
 use notifications::WakeReservation;
 pub(super) use notifications::WakeState;
@@ -7,7 +9,7 @@ pub(super) mod parallelism;
 mod queue;
 mod turns;
 mod worker_turns;
-pub(super) mod workers;
+mod workers;
 
 pub(crate) use handoff::handoff_requested;
 #[cfg(feature = "test-util")]
@@ -34,7 +36,7 @@ use super::{
     },
 };
 
-pub(super) enum Visit<Start = Box<UnstartedInvocation>> {
+enum Visit<Start = Box<UnstartedInvocation>> {
     Dispatch(Start),
     /// A host future completed for this instance; deliver it.
     Wake(WakeReservation),
@@ -189,11 +191,6 @@ impl SliceScheduler {
     pub(super) fn completion(&self) -> &Arc<InvocationCompletion> {
         &self.completion
     }
-
-    #[cfg(test)]
-    pub(super) fn ready(&self) -> &Arc<ReadyQueue> {
-        &self.ready
-    }
 }
 
 /// Admission receives this interface alone. It cannot requeue accepted
@@ -228,7 +225,7 @@ impl InvocationQueue for SliceScheduler {
 impl SliceScheduler {
     /// A reserved start has already passed admission. It has no second
     /// breaker check, charge or refusal channel.
-    pub(super) fn return_unstarted(&self, job: Box<UnstartedInvocation>) {
+    fn return_unstarted(&self, job: Box<UnstartedInvocation>) {
         match self.ready.push_dispatch(ScheduledInvocation::waiting(job)) {
             Ok(None) => (),
             Ok(Some(job)) | Err((Refusal::Overloaded, job)) => self.shed(*job),

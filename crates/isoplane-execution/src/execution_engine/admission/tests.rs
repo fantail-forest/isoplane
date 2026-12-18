@@ -12,12 +12,9 @@ use isoplane_contracts::{
 use crate::{
     execution_engine::{
         completion::TerminalReason,
+        fixtures::{app, executor, http},
         instances,
         reclamation::ReclaimProgress,
-        scheduling::{
-            workers::worker_tests::{app, executor, http},
-            Visit,
-        },
         shutdown::ShutdownStatus,
         EngineSource, ExecutionEngine,
     },
@@ -188,11 +185,7 @@ async fn only_cancellation_after_acceptance_has_a_terminal_result() {
         .await,
         Err(Refusal::Cancelled)
     ));
-    let Some(Visit::Dispatch(job)) = engine.scheduler.ready().pop(0) else {
-        panic!("missing accepted invocation")
-    };
-    engine.scheduler.run_dispatch(*job);
-    engine.scheduler.ready().job_done(0);
+    engine.scheduler.run_queued_dispatch();
     let outcome = pending.finish().await;
     assert_eq!(outcome.reason, TerminalReason::RequestCancelled);
     assert_eq!((outcome.instance, outcome.slices), (None, 0));
@@ -230,12 +223,8 @@ async fn an_old_dispatch_right_cannot_name_a_new_registration_of_the_same_revisi
         )
         .await
         .expect("a pre-drain pin can run once");
-        let Some(Visit::Dispatch(job)) = engine.scheduler.ready().pop(0) else {
-            panic!("expected a dispatch")
-        };
-        assert_eq!(job.owner().registration().id(), generation);
-        engine.scheduler.run_dispatch(*job);
-        engine.scheduler.ready().job_done(0);
+        let owner = engine.scheduler.run_queued_dispatch();
+        assert_eq!(owner.registration().id(), generation);
         assert_eq!(accepted.reply().await.unwrap().unwrap().head.status, status);
         assert_eq!(accepted.finish().await.reason, TerminalReason::Success);
     }
@@ -268,7 +257,7 @@ async fn a_right_cannot_cross_engines_or_reuse_the_instance_work_id() {
         dispatch(target(&b, "first")).await,
         Err(Refusal::Unavailable)
     ));
-    assert_eq!(b.scheduler.ready().depth(), 0);
+    assert_eq!(b.scheduler.queued_count(), 0);
     assert_eq!(a.shutdown().await, ShutdownStatus::Stopped);
     assert_eq!(b.shutdown().await, ShutdownStatus::Stopped);
 }
@@ -287,17 +276,14 @@ async fn cancelling_a_reserved_start_cannot_be_misreported_as_load_shedding() {
     )
     .await
     .unwrap();
-    let Some(Visit::Dispatch(job)) = engine.scheduler.ready().pop(0) else {
-        panic!("missing invocation")
-    };
-    engine.scheduler.ready().job_done(0);
-    assert!(matches!(
-        released.try_recv(),
-        Err(oneshot::error::TryRecvError::Empty)
-    ));
-    cancel.cancel();
-    engine.scheduler.return_unstarted(job);
-    assert_eq!(engine.scheduler.ready().depth(), 0);
+    engine.scheduler.retry_queued_start(|| {
+        assert!(matches!(
+            released.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        cancel.cancel();
+    });
+    assert_eq!(engine.scheduler.queued_count(), 0);
     let outcome = accepted.finish().await;
     assert_eq!(outcome.reason, TerminalReason::RequestCancelled);
     assert_eq!(outcome.slices, 0);
@@ -349,7 +335,7 @@ impl isoplane_contracts::capacity::ExecutionCapacity for Contended {
 }
 
 fn contended(depth: usize) -> (Arc<ExecutionEngine>, Arc<Contended>) {
-    use crate::execution_engine::scheduling::workers::worker_tests::services;
+    use crate::execution_engine::fixtures::services;
     let capacity = Arc::new(Contended {
         first_poll: Mutex::default(),
         blocked: tokio::sync::Notify::new(),
@@ -451,7 +437,7 @@ async fn cancelled_or_stopped_waiters_never_enter_the_guest() {
 
 #[tokio::test]
 async fn observations_follow_receipts_and_report_refusals_without_a_terminal() {
-    use crate::execution_engine::scheduling::workers::worker_tests::services;
+    use crate::execution_engine::fixtures::services;
     use isoplane_contracts::observation::{ExecutionEvent, ExecutionPhase, ExecutionWork};
     let (sender, mut events) = tokio::sync::mpsc::channel(8);
     let config = ExecutionConfig {
@@ -493,11 +479,7 @@ async fn observations_follow_receipts_and_report_refusals_without_a_terminal() {
     .await
     .unwrap();
     let id = accepted.id();
-    let Some(Visit::Dispatch(job)) = engine.scheduler.ready().pop(0) else {
-        panic!("expected a dispatch")
-    };
-    engine.scheduler.run_dispatch(*job);
-    engine.scheduler.ready().job_done(0);
+    engine.scheduler.run_queued_dispatch();
     assert_eq!(accepted.reply().await.unwrap().unwrap().head.status, 200);
     let outcome = accepted.finish().await;
     let mut next = || {
@@ -541,7 +523,7 @@ async fn observations_follow_receipts_and_report_refusals_without_a_terminal() {
 
 #[tokio::test]
 async fn panicking_observers_cannot_change_admission_or_settlement() {
-    use crate::execution_engine::scheduling::workers::worker_tests::services;
+    use crate::execution_engine::fixtures::services;
     use isoplane_contracts::observation::*;
     struct Broken;
     impl ExecutionObserver for Broken {
@@ -579,7 +561,7 @@ async fn panicking_observers_cannot_change_admission_or_settlement() {
 
 mod activation {
     use super::*;
-    use crate::execution_engine::scheduling::workers::worker_tests::{manifest, services};
+    use crate::execution_engine::fixtures::{manifest, services};
     use crate::fakes::FakeActivator;
     use isoplane_contracts::lifecycle::ApplicationLifecycle;
     use isoplane_contracts::lifecycle::{
@@ -880,11 +862,7 @@ async fn a_named_resident_is_never_redirected_after_eviction() {
         )
     };
     let run = || {
-        let Some(Visit::Dispatch(job)) = engine.scheduler.ready().pop(0) else {
-            panic!("a single scheduled start")
-        };
-        engine.scheduler.run_dispatch(*job);
-        engine.scheduler.ready().job_done(0);
+        engine.scheduler.run_queued_dispatch();
     };
     let first = dispatch(target(&engine, "first")).await.unwrap();
     run();
@@ -923,7 +901,7 @@ async fn a_named_resident_is_never_redirected_after_eviction() {
 
 #[tokio::test]
 async fn cancelling_during_slot_reservation_cannot_renew_an_idle_window() {
-    use crate::execution_engine::scheduling::workers::worker_tests::services;
+    use crate::execution_engine::fixtures::services;
     use isoplane_contracts::capacity::*;
 
     struct CancelOnGrant(Mutex<Option<Cancellation>>);
@@ -967,11 +945,7 @@ async fn cancelling_during_slot_reservation_cannot_renew_an_idle_window() {
         )
     };
     let run = || {
-        let Some(Visit::Dispatch(job)) = engine.scheduler.ready().pop(0) else {
-            panic!("queued start")
-        };
-        engine.scheduler.run_dispatch(*job);
-        engine.scheduler.ready().job_done(0);
+        engine.scheduler.run_queued_dispatch();
     };
     let warm = dispatch(Cancellation::new()).await.unwrap();
     run();
@@ -993,7 +967,7 @@ async fn cancelling_during_slot_reservation_cannot_renew_an_idle_window() {
 /// work permit while it is receiving the final measurement.
 #[tokio::test]
 async fn terminal_reporting_follows_store_release_and_precedes_return_of_the_permit() {
-    use crate::execution_engine::scheduling::workers::worker_tests::services;
+    use crate::execution_engine::fixtures::services;
     use isoplane_contracts::observation::*;
     struct Terminal {
         host: Mutex<Weak<ExecutionEngine>>,
@@ -1045,11 +1019,7 @@ async fn terminal_reporting_follows_store_release_and_precedes_return_of_the_per
     )
     .await
     .unwrap();
-    let Some(Visit::Dispatch(job)) = engine.scheduler.ready().pop(0) else {
-        panic!("expected a dispatch")
-    };
-    engine.scheduler.run_dispatch(*job);
-    engine.scheduler.ready().job_done(0);
+    engine.scheduler.run_queued_dispatch();
     assert_eq!(accepted.finish().await.reason, TerminalReason::Success);
     assert_eq!(observer.observations.lock().as_slice(), &[(1, true)]);
     assert!(observer.permit.upgrade().is_none());
@@ -1161,7 +1131,7 @@ async fn a_work_permit_cannot_be_retargeted_even_within_the_same_registration() 
             released.try_recv(),
             Err(oneshot::error::TryRecvError::Closed)
         ));
-        assert_eq!(engine.scheduler.ready().depth(), 0);
+        assert_eq!(engine.scheduler.queued_count(), 0);
     }
     let cancelled = Cancellation::new();
     cancelled.cancel();

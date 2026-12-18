@@ -124,7 +124,7 @@ impl DeploymentLifecycle {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::execution_engine::scheduling::workers::worker_tests::{manifest, services};
+    use crate::execution_engine::fixtures::{manifest, services};
     use crate::fakes::{execution_config, FakeActivator, FakeBehaviour};
     use isoplane_contracts::identity::RuntimeVersion;
     use isoplane_contracts::lifecycle::ApplicationLifecycle;

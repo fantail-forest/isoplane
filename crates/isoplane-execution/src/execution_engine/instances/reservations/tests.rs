@@ -5,11 +5,8 @@ use crate::{
     execution_engine::{
         admission::fixtures::RequestRoute,
         completion::{InvocationCompletion, InvocationOwner},
+        fixtures::{app, http, services},
         instances::resident::LifecycleTier,
-        scheduling::{
-            workers::worker_tests::{app, http, services},
-            Visit,
-        },
         state::UnstartedCause,
         EngineSource, ExecutionConfig, ExecutionEngine,
     },
@@ -81,12 +78,7 @@ fn exercise(
             http(1),
         )
         .unwrap();
-    let Visit::Dispatch(job) = engine.scheduler.ready().pop(0).unwrap() else {
-        panic!("missing accepted owner")
-    };
-    let owner = job.owner().clone();
-    engine.scheduler.run_dispatch(*job);
-    engine.scheduler.ready().job_done(0);
+    let owner = engine.scheduler.run_queued_dispatch();
     (engine, owner)
 }
 
@@ -182,12 +174,8 @@ fn a_failed_acquisition_gets_one_final_join_unless_the_attempt_ended() {
             http(2),
         )
         .unwrap();
-    let Visit::Dispatch(job) = engine.scheduler.ready().pop(0).unwrap() else {
-        panic!("missing second dispatch")
-    };
     let execution = slot.lock_execution();
-    engine.scheduler.run_dispatch(*job);
-    engine.scheduler.ready().job_done(0);
+    engine.scheduler.run_queued_dispatch();
     assert!(engine.instances.has_starts(slot.id()));
     for (id, error) in [
         (3, CapacityError::Stopped),
@@ -201,12 +189,8 @@ fn a_failed_acquisition_gets_one_final_join_unless_the_attempt_ended() {
                 http(id),
             )
             .unwrap();
-        let Visit::Dispatch(job) = engine.scheduler.ready().pop(0).unwrap() else {
-            panic!("missing dispatch {id}")
-        };
         *ledger.fresh.lock() = Some(error);
-        let attempt = engine.scheduler.reserve_start(*job);
-        engine.scheduler.ready().job_done(0);
+        let attempt = engine.scheduler.reserve_queued_start();
         assert!(
             ledger.fresh.lock().is_none(),
             "ordinary placement skips the queue"

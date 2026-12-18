@@ -21,14 +21,14 @@ use super::Visit;
 use std::time::Duration;
 
 impl SliceScheduler {
-    pub(in crate::execution_engine) fn run_dispatch(self: &Arc<Self>, job: UnstartedInvocation) {
+    pub(super) fn run_dispatch(self: &Arc<Self>, job: UnstartedInvocation) {
         let owner = job.owner().clone();
         owner.in_scope(|| self.run_owned_dispatch(job));
     }
 
     /// Consume a worker turn only for the restore. Permission to enter
     /// the restored store is sought on a fresh turn after selection.
-    pub(in crate::execution_engine) fn restore_candidate(
+    pub(super) fn restore_candidate(
         self: &Arc<Self>,
         mut job: UnstartedInvocation,
         permit: first_activation::RestorePermit,
@@ -51,7 +51,7 @@ impl SliceScheduler {
     }
 
     /// Failed placement never takes the accepted owner away from this turn.
-    pub(in crate::execution_engine) fn reserve_start(
+    pub(super) fn reserve_start(
         &self,
         mut job: UnstartedInvocation,
     ) -> Result<StartLease, (Box<UnstartedInvocation>, PlacementError)> {
@@ -185,12 +185,12 @@ impl SliceScheduler {
         }
     }
 
-    pub(in crate::execution_engine) fn queue_wake(&self, slot: Arc<ResidentInstance>) {
+    pub(super) fn queue_wake(&self, slot: Arc<ResidentInstance>) {
         self.ready.push_wake(&slot);
     }
 
     /// Runs one guest slice, then returns remaining work to the queue.
-    pub(in crate::execution_engine) fn run_reserved_wake(
+    pub(super) fn run_reserved_wake(
         self: &Arc<Self>,
         wake: WakeReservation,
         recovery: &mut Option<TurnRecovery>,
@@ -201,17 +201,6 @@ impl SliceScheduler {
             return;
         };
         self.visit_wake(&execution, recovery);
-    }
-
-    #[cfg(test)]
-    pub(in crate::execution_engine) fn run_queued_wake(self: &Arc<Self>, slot: &ResidentInstance) {
-        assert_eq!(self.ready.depth(), 1, "expected one queued notification");
-        let Visit::Wake(wake) = self.ready.pop(0).expect("queued notification") else {
-            panic!("expected wake");
-        };
-        assert_eq!(wake.slot.id(), slot.id());
-        self.run_reserved_wake(wake, &mut None);
-        self.ready.job_done(0);
     }
 
     fn visit_wake(
@@ -260,7 +249,7 @@ impl SliceScheduler {
         true
     }
 
-    pub(in crate::execution_engine) fn has_starts(&self, instance: InstanceId) -> bool {
+    pub(super) fn has_starts(&self, instance: InstanceId) -> bool {
         self.instances.has_starts(instance)
     }
 
@@ -339,7 +328,7 @@ impl SliceScheduler {
     }
 
     /// Whether a request has a result it can run now.
-    pub(in crate::execution_engine) fn has_runnable(&self, slot: &ResidentInstance) -> bool {
+    pub(super) fn has_runnable(&self, slot: &ResidentInstance) -> bool {
         self.operations.has_runnable(slot.id())
     }
 }

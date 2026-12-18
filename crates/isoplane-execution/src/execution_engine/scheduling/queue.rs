@@ -27,7 +27,7 @@ type Submission = Result<Option<Box<UnstartedInvocation>>, (Refusal, Box<Unstart
 
 /// Runnable applications share a bounded dispatch backlog. Wake reservations
 /// remain coalesced per instance and never consume dispatch capacity.
-pub(in crate::execution_engine) struct ReadyQueue {
+pub(super) struct ReadyQueue {
     stopping: Cancellation,
     metrics: Arc<ExecutionMetrics>,
     state: Mutex<QueueState>,
@@ -36,6 +36,21 @@ pub(in crate::execution_engine) struct ReadyQueue {
     handoffs: Vec<Arc<WorkerSignal>>,
     #[cfg(test)]
     waiter_arrived: Condvar,
+}
+
+/// One selected worker holds its place in the application's running count
+/// until it yields or finishes. Releasing the place also clears handoff state
+/// on unwind or when the scheduler can no longer be upgraded.
+#[must_use]
+pub(super) struct RunningTurn<'a> {
+    queue: &'a ReadyQueue,
+    worker: usize,
+}
+
+impl Drop for RunningTurn<'_> {
+    fn drop(&mut self) {
+        self.queue.job_done(self.worker);
+    }
 }
 
 struct QueueState {
@@ -186,7 +201,7 @@ impl ReadyQueue {
         }
     }
 
-    pub(in crate::execution_engine) fn job_done(&self, worker: usize) {
+    pub(super) fn job_done(&self, worker: usize) {
         clear_observation();
         let mut state = self.state.lock();
         state.lanes.finish(worker);
@@ -275,11 +290,22 @@ impl ReadyQueue {
     }
 
     #[cfg(test)]
-    pub(in crate::execution_engine) fn pop(&self, worker: usize) -> Option<Visit> {
-        self.take_turn(worker).map(Selection::release)
+    pub(super) fn pop(&self, worker: usize) -> Option<Visit> {
+        self.select(worker).map(Selection::release)
     }
 
-    pub(super) fn take_turn(&self, worker: usize) -> Option<Selection> {
+    pub(super) fn take_turn(&self, worker: usize) -> Option<(Selection, RunningTurn<'_>)> {
+        let work = self.select(worker)?;
+        Some((
+            work,
+            RunningTurn {
+                queue: self,
+                worker,
+            },
+        ))
+    }
+
+    fn select(&self, worker: usize) -> Option<Selection> {
         clear_observation();
         let mut state = self.state.lock();
         state.lanes.finish(worker);
@@ -322,7 +348,7 @@ impl ReadyQueue {
     }
 
     #[cfg(test)]
-    pub(in crate::execution_engine) fn depth(&self) -> usize {
+    pub(super) fn depth(&self) -> usize {
         self.state.lock().lanes.depth()
     }
 

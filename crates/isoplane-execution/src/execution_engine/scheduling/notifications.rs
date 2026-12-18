@@ -34,7 +34,7 @@ impl WakeState {
 
 /// Retain one place for queued, deferred or waiting work. Dropping the
 /// reservation allows a later notification to request a fresh visit.
-pub(in crate::execution_engine) struct WakeReservation {
+pub(super) struct WakeReservation {
     pub(super) slot: Arc<ResidentInstance>,
 }
 

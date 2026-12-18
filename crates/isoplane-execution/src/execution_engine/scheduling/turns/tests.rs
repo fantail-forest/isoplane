@@ -11,9 +11,9 @@ use crate::{
         admission::fixtures::RequestRoute,
         admission::fixtures::ScriptedExchange,
         completion::InvocationReply,
+        fixtures::{app, executor, http},
         instances::{resident::LifecycleTier, Reuse},
         route_breaker::{RouteBreakerConfig, RouteKeyId},
-        scheduling::workers::worker_tests::{app, executor, http},
         EngineSource, ExecutionConfig, ExecutionEngine,
     },
     fakes::{FakeBehaviour, Step},
@@ -63,7 +63,7 @@ fn wake_after_the_requester_leaves(
     assert!(stream.is_cancelled(), "the requester left before headers");
     let Visit::Wake(wake) = executor
         .scheduler
-        .ready()
+        .ready
         .pop(0)
         .expect("the departure wakes the instance")
     else {
@@ -260,7 +260,7 @@ fn assert_instance_fully_released(
 
 #[test]
 fn joins_queued_behind_the_last_slice_of_a_discarded_instance_are_all_refused() {
-    use crate::execution_engine::scheduling::workers::worker_tests::manifest;
+    use crate::execution_engine::fixtures::manifest;
     use crate::fakes::FakeActivator;
     let events = crate::test_events::Events::new("discarded-with-joins");
     let executor = executor(ExecutionConfig {
@@ -359,7 +359,7 @@ async fn pressure_returns_unstarted_joins_in_order_only_when_the_queue_can_hold_
     let (extra, _, _) = job(&executor, &module, 4, None);
     assert!(executor
         .scheduler
-        .ready()
+        .ready
         .push_dispatch(
             crate::execution_engine::scheduling::ScheduledInvocation::waiting(Box::new(extra))
         )
@@ -367,14 +367,14 @@ async fn pressure_returns_unstarted_joins_in_order_only_when_the_queue_can_hold_
     assert!(!executor.reclaim_candidate(candidate));
     assert_eq!(executor.instances.waiting_starts(slot.id()), Some(2));
     // Hold the queued wake while taking the extra dispatch out of the queue.
-    let wake = match executor.scheduler.ready().pop(0) {
+    let wake = match executor.scheduler.ready.pop(0) {
         Some(Visit::Wake(wake)) => Some(wake),
         Some(Visit::Dispatch(_)) => None,
         None => panic!("expected work"),
     };
     if wake.is_some() {
         assert!(matches!(
-            executor.scheduler.ready().pop(0),
+            executor.scheduler.ready.pop(0),
             Some(Visit::Dispatch(_))
         ));
     }
@@ -383,7 +383,7 @@ async fn pressure_returns_unstarted_joins_in_order_only_when_the_queue_can_hold_
     drop(wake);
     for (id, answer) in [2, 3].into_iter().zip(joined) {
         let queued = loop {
-            match executor.scheduler.ready().pop(0).unwrap() {
+            match executor.scheduler.ready.pop(0).unwrap() {
                 Visit::Dispatch(job) => break job,
                 Visit::Wake(wake) => executor.scheduler.run_reserved_wake(wake, &mut None),
             }
@@ -567,7 +567,7 @@ fn a_refused_park_fails_the_dispatches_still_on_the_instance() {
 
 #[test]
 fn queued_instances_are_joined_only_when_activation_cannot_serve() {
-    use crate::execution_engine::scheduling::workers::worker_tests::manifest;
+    use crate::execution_engine::fixtures::manifest;
     use crate::fakes::FakeActivator;
     for limit in [1, 2] {
         let executor = executor(ExecutionConfig {
@@ -647,7 +647,7 @@ fn a_queued_join_rechecks_memory_before_starting() {
             exec_threads: 1,
             ..crate::fakes::execution_config("join-recheck")
         },
-        crate::execution_engine::scheduling::workers::worker_tests::services(),
+        crate::execution_engine::fixtures::services(),
     )
     .expect("executor without workers");
     let wasm = wat::parse_str(
@@ -670,8 +670,7 @@ fn a_queued_join_rechecks_memory_before_starting() {
         .expect("engine"),
     );
     let module = Revision::new("join-recheck", "v1");
-    let mut manifest =
-        crate::execution_engine::scheduling::workers::worker_tests::manifest("join-recheck");
+    let mut manifest = crate::execution_engine::fixtures::manifest("join-recheck");
     manifest.guest_memory_bytes = Some(
         isoplane_contracts::config::GuestMemoryBytes::new(
             2 * isoplane_contracts::guest::WASM_PAGE_SIZE as u64,
@@ -738,7 +737,7 @@ fn a_queued_join_rechecks_memory_before_starting() {
         "the join did not start"
     );
     executor.scheduler.close();
-    let mut rerouted = executor.scheduler.ready().drain_stopped();
+    let mut rerouted = executor.scheduler.ready.drain_stopped();
     assert_eq!(
         rerouted.len(),
         1,
@@ -786,7 +785,7 @@ fn before_starting_worker(name: &str) -> Arc<ExecutionEngine> {
             exec_threads: 1,
             ..crate::fakes::execution_config(name)
         },
-        crate::execution_engine::scheduling::workers::worker_tests::services(),
+        crate::execution_engine::fixtures::services(),
     )
     .expect("executor without worker threads")
 }
@@ -825,13 +824,13 @@ fn a_worker_serves_another_request_while_a_reserved_wake_waits_for_its_instance(
         first,
         isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
     );
-    assert_eq!(executor.scheduler.ready().depth(), 1);
+    assert_eq!(executor.scheduler.ready.depth(), 1);
     let execution = slot.lock_execution();
     let other = app(&executor, "unrelated", FakeBehaviour::done());
     let (unrelated, response, _) = job(&executor, &other, 2, None);
     assert!(executor
         .scheduler
-        .ready()
+        .ready
         .push_dispatch(
             crate::execution_engine::scheduling::ScheduledInvocation::waiting(Box::new(unrelated))
         )
@@ -852,7 +851,7 @@ fn a_worker_serves_another_request_while_a_reserved_wake_waits_for_its_instance(
         isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
     );
     assert_eq!(
-        executor.scheduler.ready().depth(),
+        executor.scheduler.ready.depth(),
         0,
         "the owner retains one deferred wake"
     );
@@ -913,13 +912,13 @@ fn a_wake_visit_runs_one_slice_and_requeues_remaining_completions() {
         );
     }
     assert_eq!(
-        executor.scheduler.ready().depth(),
+        executor.scheduler.ready.depth(),
         0,
         "notifications wait with the owner"
     );
     drop(execution);
-    assert_eq!(executor.scheduler.ready().depth(), 1);
-    let Visit::Wake(wake) = executor.scheduler.ready().pop(0).expect("first wake") else {
+    assert_eq!(executor.scheduler.ready.depth(), 1);
+    let Visit::Wake(wake) = executor.scheduler.ready.pop(0).expect("first wake") else {
         panic!("wake expected")
     };
     executor.scheduler.run_reserved_wake(wake, &mut None);
@@ -933,11 +932,11 @@ fn a_wake_visit_runs_one_slice_and_requeues_remaining_completions() {
         std::sync::mpsc::TryRecvError::Empty
     );
     assert_eq!(
-        executor.scheduler.ready().depth(),
+        executor.scheduler.ready.depth(),
         1,
         "remaining completion is requeued"
     );
-    let Visit::Wake(wake) = executor.scheduler.ready().pop(0).expect("second wake") else {
+    let Visit::Wake(wake) = executor.scheduler.ready.pop(0).expect("second wake") else {
         panic!("wake expected")
     };
     executor.scheduler.run_reserved_wake(wake, &mut None);
@@ -1161,13 +1160,13 @@ fn a_grace_hold_started_after_reservation_returns_the_unentered_join() {
     }
     engine.scheduler.run_queued_wake(&slot);
     assert_eq!(
-        engine.scheduler.ready().depth(),
+        engine.scheduler.ready.depth(),
         1,
         "one unentered join returned"
     );
     let Visit::Dispatch(returned) = engine
         .scheduler
-        .ready()
+        .ready
         .pop(0)
         .expect("returned to placement")
     else {
@@ -1179,7 +1178,7 @@ fn a_grace_hold_started_after_reservation_returns_the_unentered_join() {
     assert!(waiting.try_recv().is_err());
     engine.scheduler.run_dispatch(*returned);
     assert_ne!(next.instance().unwrap(), slot.id());
-    engine.scheduler.ready().job_done(0);
+    engine.scheduler.ready.job_done(0);
     engine.shutdown_blocking();
 }
 
@@ -1361,7 +1360,7 @@ impl RefuseWake {
                 exec_threads: 1,
                 ..crate::fakes::execution_config(name)
             },
-            crate::execution_engine::scheduling::workers::worker_tests::services(),
+            crate::execution_engine::fixtures::services(),
             provider.clone(),
             Default::default(),
             EngineSource::Isolated,
@@ -1372,11 +1371,12 @@ impl RefuseWake {
     }
 
     fn drive(&self, engine: &ExecutionEngine, id: InstanceId) {
-        let queue = engine.scheduler.ready();
+        let queue = &engine.scheduler.ready;
         assert_eq!(queue.depth(), 1);
-        let selection = queue.take_turn(0).expect("queued wake");
-        engine.scheduler.run_turn(selection, &mut None);
-        queue.job_done(0);
+        {
+            let (selection, _turn) = queue.take_turn(0).expect("queued wake");
+            engine.scheduler.run_turn(selection, &mut None);
+        }
         assert_eq!(
             &*self.observed.lock(),
             &[(

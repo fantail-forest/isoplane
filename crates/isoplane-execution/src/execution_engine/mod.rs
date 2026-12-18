@@ -21,6 +21,8 @@ mod background;
 mod callbacks;
 mod completion;
 mod first_activation;
+#[cfg(test)]
+mod fixtures;
 mod instances;
 mod lifecycle;
 mod operations;

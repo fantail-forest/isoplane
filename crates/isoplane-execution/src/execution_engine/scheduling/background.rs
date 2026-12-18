@@ -19,10 +19,7 @@ use super::Visit;
 use crate::execution_engine::{admission::fixtures::RequestRoute, ExecutionConfig};
 
 impl SliceScheduler {
-    pub(in crate::execution_engine) fn schedule_remaining(
-        self: &Arc<Self>,
-        slot: &Arc<ResidentInstance>,
-    ) {
+    pub(super) fn schedule_remaining(self: &Arc<Self>, slot: &Arc<ResidentInstance>) {
         if slot.state() == LifecycleTier::Discarded {
             return;
         }
@@ -32,7 +29,7 @@ impl SliceScheduler {
         slot.background().schedule(&self.tasks);
     }
 
-    pub(in crate::execution_engine) fn run_background(
+    pub(super) fn run_background(
         self: &Arc<Self>,
         execution: &ExecutionLease<'_>,
         recovery: &mut Option<TurnRecovery>,
@@ -96,7 +93,7 @@ impl SliceScheduler {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::execution_engine::scheduling::workers::worker_tests::{app, executor, http};
+    use crate::execution_engine::fixtures::{app, executor, http};
     use crate::fakes::{FakeBehaviour, Step};
     use isoplane_contracts::guest::status::PollStatus;
 
@@ -170,11 +167,11 @@ mod tests {
                     http(1),
                 )
                 .expect("admission");
-            let Visit::Dispatch(job) = executor.scheduler.ready().pop(0).expect("request") else {
+            let Visit::Dispatch(job) = executor.scheduler.ready.pop(0).expect("request") else {
                 panic!("request job");
             };
             executor.scheduler.run_dispatch(*job);
-            executor.scheduler.ready().job_done(0);
+            executor.scheduler.ready.job_done(0);
             let slot = executor
                 .slot(response.recv().expect("response").instance)
                 .expect("warm instance");

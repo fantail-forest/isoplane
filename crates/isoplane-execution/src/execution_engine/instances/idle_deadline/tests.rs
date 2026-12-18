@@ -5,7 +5,7 @@ use crate::execution_engine::{admission::fixtures::RequestRoute, ExecutionConfig
 
 #[test]
 fn retained_non_timer_work_arms_the_idle_stop() {
-    use crate::execution_engine::scheduling::workers::worker_tests::{app, executor, http};
+    use crate::execution_engine::fixtures::{app, executor, http};
     use crate::fakes::FakeBehaviour;
     use isoplane_test_support::wait_for;
     let executor = executor(crate::fakes::execution_config("background-idle-stop"));
@@ -79,7 +79,7 @@ async fn request_completion_starts_a_fresh_idle_window() {
 
 #[test]
 fn an_idle_instance_with_no_work_is_evicted_without_another_request() {
-    use crate::execution_engine::scheduling::workers::worker_tests::{app, executor, http};
+    use crate::execution_engine::fixtures::{app, executor, http};
     use crate::fakes::FakeBehaviour;
     let executor = executor(ExecutionConfig {
         background_idle_limit_ms: 30,
@@ -108,7 +108,7 @@ fn an_idle_instance_with_no_work_is_evicted_without_another_request() {
 
 #[test]
 fn expiry_while_reserved_prevents_entry_and_cannot_claim_a_reused_instance() {
-    use crate::execution_engine::scheduling::workers::worker_tests::{app, executor, http};
+    use crate::execution_engine::fixtures::{app, executor, http};
     use crate::fakes::FakeBehaviour;
     let executor = executor(crate::fakes::execution_config("late-idle"));
     let module = app(&executor, "late-idle", FakeBehaviour::done());
