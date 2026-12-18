@@ -1,20 +1,20 @@
 //! Immutable template state, native code and verified image mappings.
-pub mod capture;
+pub(super) mod capture;
 // Standalone checkpoint exercises never run during serving or reclamation.
 #[cfg(any(test, feature = "test-util"))]
 pub mod checkpoint;
-pub(crate) mod executable;
+pub(super) mod executable;
 #[cfg(target_os = "linux")]
-pub(crate) mod fault;
-pub mod format;
+pub(super) mod fault;
+pub(super) mod format;
 mod mapping;
 use capture::mutable::MutableExports;
 pub(super) use mapping::{ImageResources, MappedMemory, MappedState};
 mod memory;
 #[cfg(target_os = "linux")]
-pub(crate) mod pages;
-pub mod runtime;
-pub mod state;
+pub(super) mod pages;
+pub(super) mod runtime;
+pub(super) mod state;
 
 pub use memory::MemoryLayer;
 #[cfg(any(test, feature = "test-util"))]
@@ -29,20 +29,20 @@ use crate::wasm_sandbox::image::state::GlobalValue;
 
 /// An exported mutable global and the value its template holds.
 #[derive(Clone, Serialize, Deserialize)]
-pub struct TemplateGlobal {
+struct TemplateGlobal {
     /// The global's export name.
-    pub name: String,
+    name: String,
     /// The value an instance of the template starts with.
-    pub value: GlobalValue,
+    value: GlobalValue,
 }
 
 /// An exported table and its size once the template is instantiated.
 #[derive(Clone, Serialize, Deserialize)]
-pub struct TemplateTable {
+struct TemplateTable {
     /// The table's export name.
-    pub name: String,
+    name: String,
     /// The number of elements the instantiated table holds.
-    pub elements: u64,
+    elements: u64,
 }
 
 /// Identity of a module and its immutable application content.
@@ -322,4 +322,4 @@ impl TemplateImage {
 mod publication;
 pub(super) use publication::PublishedImage;
 pub use publication::{ImageReload, ReloadedTemplateDiffers};
-pub mod application;
+pub(super) mod application;

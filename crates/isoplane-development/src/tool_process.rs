@@ -19,15 +19,15 @@ pub(crate) use windows::ProcessTree;
 
 /// The build-tool process to start and own.
 pub(crate) struct ToolCommand {
-    pub executable: String,
-    pub arguments: Vec<String>,
-    pub directory: String,
+    pub(crate) executable: String,
+    pub(crate) arguments: Vec<String>,
+    pub(crate) directory: String,
     /// The child's whole environment; it inherits nothing.
-    pub environment: BTreeMap<String, String>,
-    pub capture_output: bool,
-    pub capture_errors: bool,
+    pub(crate) environment: BTreeMap<String, String>,
+    pub(crate) capture_output: bool,
+    pub(crate) capture_errors: bool,
     /// How long descendants may outlive the leader before its group is killed.
-    pub cleanup_grace: Duration,
+    pub(crate) cleanup_grace: Duration,
 }
 
 pub(crate) struct RunningTool {

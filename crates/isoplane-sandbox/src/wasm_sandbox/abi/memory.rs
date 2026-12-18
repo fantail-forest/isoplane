@@ -24,29 +24,31 @@ pub(in crate::wasm_sandbox) struct ImportContext<'a> {
 }
 
 impl<'a> ImportContext<'a> {
-    pub fn new(caller: wasmtime::Caller<'a, StoreState>) -> Self {
+    pub(in crate::wasm_sandbox) fn new(caller: wasmtime::Caller<'a, StoreState>) -> Self {
         Self { caller }
     }
 
-    pub fn platform(&mut self) -> Result<&mut PlatformAbstractionLayer, AbiFault> {
+    pub(in crate::wasm_sandbox) fn platform(
+        &mut self,
+    ) -> Result<&mut PlatformAbstractionLayer, AbiFault> {
         self.caller
             .data_mut()
             .platform_mut()
             .ok_or(AbiFault::InvalidStatus("unbound store"))
     }
 
-    pub fn clock_ms(&self) -> u64 {
+    pub(in crate::wasm_sandbox) fn clock_ms(&self) -> u64 {
         self.caller.data().clock_ms
     }
-    pub fn advance_clock(&mut self, ms: u64) {
+    pub(in crate::wasm_sandbox) fn advance_clock(&mut self, ms: u64) {
         self.caller.data_mut().clock_ms = self.clock_ms().max(ms);
     }
-    pub fn memory_limit(&self) -> u64 {
+    pub(in crate::wasm_sandbox) fn memory_limit(&self) -> u64 {
         self.caller.data().limits.memory_limit_bytes as u64
     }
 
     #[cfg(feature = "rust-guests")]
-    pub fn defer_grace(&mut self, deferred: bool) {
+    pub(in crate::wasm_sandbox) fn defer_grace(&mut self, deferred: bool) {
         self.caller.data_mut().unsafe_to_trap = deferred;
     }
 
@@ -64,7 +66,7 @@ impl<'a> ImportContext<'a> {
 
     /// Split the store and its checked byte range. Neither borrow can survive
     /// another guest call or asynchronous suspension.
-    pub fn window(
+    pub(in crate::wasm_sandbox) fn window(
         &mut self,
         ptr: usize,
         len: usize,

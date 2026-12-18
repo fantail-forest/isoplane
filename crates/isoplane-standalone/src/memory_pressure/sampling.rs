@@ -5,20 +5,20 @@ mod linux;
 
 /// A quantity of host memory in bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct MemoryBytes(pub u64);
+pub(super) struct MemoryBytes(pub(super) u64);
 
 /// Available memory and capacity after applying host and container limits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MemorySample {
+pub(super) struct MemorySample {
     /// Headroom before either the host or a visible cgroup exhausts memory.
-    pub available: MemoryBytes,
+    pub(super) available: MemoryBytes,
     /// The smallest host or visible cgroup memory capacity.
-    pub total: MemoryBytes,
+    pub(super) total: MemoryBytes,
 }
 
 /// Failure to obtain a trustworthy memory sample.
 #[derive(Debug, thiserror::Error)]
-pub enum MemoryPressureError {
+pub(super) enum MemoryPressureError {
     /// A required kernel interface could not be read.
     #[error("cannot read memory pressure interface {path}: {source}")]
     Read {
@@ -41,14 +41,14 @@ pub enum MemoryPressureError {
 }
 
 /// Supplies host-wide memory pressure without exposing platform mechanisms.
-pub trait MemoryPressureSource: Send + Sync {
+pub(super) trait MemoryPressureSource: Send + Sync {
     /// Reads a fresh sample, returning an error rather than invented headroom.
     fn sample(&self) -> Result<MemorySample, MemoryPressureError>;
 }
 
 /// Samples the running host and the process's effective container limits.
 #[derive(Debug, Default)]
-pub struct SystemMemoryPressure;
+pub(super) struct SystemMemoryPressure;
 
 impl MemoryPressureSource for SystemMemoryPressure {
     fn sample(&self) -> Result<MemorySample, MemoryPressureError> {
@@ -100,7 +100,7 @@ impl ReclamationConfig {
     }
 
     /// Whether this sample calls for reclaiming, including recovery hysteresis.
-    pub fn pressure_requested(&self, sample: MemorySample, reclaiming: bool) -> bool {
+    pub(super) fn pressure_requested(&self, sample: MemorySample, reclaiming: bool) -> bool {
         let threshold = if reclaiming {
             self.recover_above_percent
         } else {

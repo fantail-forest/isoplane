@@ -2,7 +2,7 @@
 //! and each accept task receives its own listener and its direct dependencies.
 mod supervision;
 #[cfg(any(test, feature = "test-util"))]
-pub mod testing;
+pub(crate) mod testing;
 
 use crate::{
     capacity::{CapacityLimits, LocalExecutionCapacity},

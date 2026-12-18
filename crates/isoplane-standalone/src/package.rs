@@ -3,16 +3,16 @@ use crate::configuration::{InstalledRuntime, RuntimeInventory, RuntimeRead};
 use isoplane_contracts::identity::SdkRuntime;
 use std::path::Path;
 
-pub struct ApplicationPackageReader {
+pub(crate) struct ApplicationPackageReader {
     inventory: RuntimeInventory,
 }
 
 use isoplane_local::catalog::archive::{ApplicationArchive, ArchiveError, ArchiveLimits};
-pub use isoplane_local::catalog::AdmittedPackage;
+use isoplane_local::catalog::AdmittedPackage;
 
-pub struct PackageInput<'a> {
-    pub path: &'a Path,
-    pub policy: &'a isoplane_contracts::config::AppManifest,
+pub(crate) struct PackageInput<'a> {
+    pub(crate) path: &'a Path,
+    pub(crate) policy: &'a isoplane_contracts::config::AppManifest,
 }
 
 /// Why a package is not prepared on any runtime this node installs.
@@ -76,7 +76,7 @@ pub enum RuntimeError {
 }
 
 impl ApplicationPackageReader {
-    pub fn new(inventory: RuntimeInventory) -> Self {
+    pub(crate) fn new(inventory: RuntimeInventory) -> Self {
         Self { inventory }
     }
 
@@ -93,7 +93,7 @@ impl ApplicationPackageReader {
     }
 
     /// Read bounded portable content. The archive cannot supply the module.
-    pub fn read(&self, input: PackageInput<'_>) -> Result<AdmittedPackage, PackageError> {
+    pub(crate) fn read(&self, input: PackageInput<'_>) -> Result<AdmittedPackage, PackageError> {
         self.admit(ArchiveLimits::of(input.policy).read(input.path)?)
     }
 

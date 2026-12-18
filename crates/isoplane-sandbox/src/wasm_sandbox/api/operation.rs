@@ -228,12 +228,12 @@ pub trait ReadReservation: Send {
 
 /// The sandbox end of a launched operation. All reports use its original ticket.
 #[derive(Clone)]
-pub struct Operation {
+pub(in crate::wasm_sandbox) struct Operation {
     pub(crate) context: super::OperationContext,
     ticket: OperationTicket,
 }
 impl Operation {
-    pub fn begin(
+    pub(in crate::wasm_sandbox) fn begin(
         context: super::OperationContext,
         import: &'static str,
     ) -> Result<Self, OperationError> {
@@ -242,17 +242,17 @@ impl Operation {
             .register(OperationKind::for_import(import), import)?;
         Ok(Self { context, ticket })
     }
-    pub fn id(&self) -> u64 {
+    pub(in crate::wasm_sandbox) fn id(&self) -> u64 {
         self.ticket.id.0
     }
-    pub fn complete(&self, result: ResultRecord) -> u64 {
+    pub(in crate::wasm_sandbox) fn complete(&self, result: ResultRecord) -> u64 {
         self.settle(OperationValue::from_record(result))
     }
     pub(in crate::wasm_sandbox) fn settle(&self, result: OperationResult) -> u64 {
         self.context.operations.ready(self.ticket, result);
         self.id()
     }
-    pub fn spawn(
+    pub(in crate::wasm_sandbox) fn spawn(
         &self,
         task: impl std::future::Future<Output = ()> + Send + 'static,
     ) -> AbortHandle {
@@ -260,7 +260,7 @@ impl Operation {
         self.context.operations.attach(self.ticket, handle.clone());
         handle
     }
-    pub async fn reserve_read(
+    pub(in crate::wasm_sandbox) async fn reserve_read(
         &self,
         available: usize,
     ) -> Result<Box<dyn ReadReservation>, isoplane_contracts::guest::result::FutureError> {

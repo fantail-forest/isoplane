@@ -3,10 +3,9 @@
 //! the tracing pipeline, which has separate collection and console filters.
 mod events;
 mod snapshot;
-pub use snapshot::MetricsSnapshot;
+pub(crate) use snapshot::MetricsSnapshot;
 
-pub use events::EventTotals;
-use events::Outcomes;
+use events::{EventTotals, Outcomes};
 use isoplane_contracts::observation::{ExecutionEvent, ExecutionObserver, ObservationError};
 use parking_lot::{Mutex, RwLock};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -23,7 +22,7 @@ mod diagnostics;
 mod export;
 mod traces;
 pub use export::OtlpEndpoint;
-pub use traces::TraceLimits;
+pub(crate) use traces::TraceLimits;
 
 /// Subscriber, observer or exporter failure.
 #[derive(Debug, thiserror::Error)]

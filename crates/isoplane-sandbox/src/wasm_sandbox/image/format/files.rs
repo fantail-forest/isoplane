@@ -221,14 +221,14 @@ fn read_manifest_bytes(directory: &Path) -> Result<Vec<u8>> {
 /// All three payloads belong to one manifest. An existing linked module
 /// can satisfy the native payload without reading the same code again.
 pub(super) struct Verified {
-    pub native: Option<NativeCopy>,
-    pub baseline: Baseline,
-    pub state: File,
+    pub(super) native: Option<NativeCopy>,
+    pub(super) baseline: Baseline,
+    pub(super) state: File,
 }
 
 impl Verified {
     /// The payload files still read from storage, in `PAYLOAD_NAMES` order.
-    pub fn each(&self) -> [Option<&File>; 3] {
+    pub(super) fn each(&self) -> [Option<&File>; 3] {
         [None, Some(&self.baseline.source), Some(&self.state)]
     }
 }

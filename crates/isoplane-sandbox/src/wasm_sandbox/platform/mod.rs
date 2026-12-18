@@ -37,12 +37,12 @@ enum Services {
 }
 
 impl PlatformAbstractionLayer {
-    pub fn runtime(services: Box<dyn PlatformServices>, files: GuestFileSystem) -> Self {
+    pub(super) fn runtime(services: Box<dyn PlatformServices>, files: GuestFileSystem) -> Self {
         Self::new(Services::Runtime(services), files)
     }
 
     #[cfg(feature = "local-debug")]
-    pub fn debugging(
+    pub(super) fn debugging(
         services: Box<dyn PlatformServices>,
         files: GuestFileSystem,
         wait: DebugWait,
@@ -52,7 +52,10 @@ impl PlatformAbstractionLayer {
         platform
     }
 
-    pub fn initializing(services: Box<dyn InitializationBindings>, files: GuestFileSystem) -> Self {
+    pub(super) fn initializing(
+        services: Box<dyn InitializationBindings>,
+        files: GuestFileSystem,
+    ) -> Self {
         Self::new(Services::Initialization(services), files)
     }
 
@@ -68,14 +71,14 @@ impl PlatformAbstractionLayer {
         }
     }
 
-    pub fn memory_limit_bytes(&self) -> Option<u64> {
+    pub(super) fn memory_limit_bytes(&self) -> Option<u64> {
         match &self.services {
             Services::Runtime(runtime) => runtime.memory_limit_bytes(),
             Services::Initialization(initializer) => initializer.memory_limit_bytes(),
         }
     }
 
-    pub fn initialization_calls(&self) -> Vec<CapabilityCount> {
+    pub(super) fn initialization_calls(&self) -> Vec<CapabilityCount> {
         self.counts
             .iter()
             .map(|(import, calls)| CapabilityCount {
@@ -85,7 +88,7 @@ impl PlatformAbstractionLayer {
             .collect()
     }
 
-    pub fn violation(&self) -> Option<&'static str> {
+    pub(super) fn violation(&self) -> Option<&'static str> {
         self.violation
     }
 
@@ -116,7 +119,7 @@ impl PlatformAbstractionLayer {
         Ok(())
     }
 
-    pub fn restore_prepared_resources(
+    pub(super) fn restore_prepared_resources(
         &mut self,
         resources: &isoplane_contracts::guest::native_io::PreparedResources,
     ) -> Result<(), BindingError> {
@@ -126,7 +129,7 @@ impl PlatformAbstractionLayer {
         }
     }
 
-    pub fn is_init_sandbox(&self) -> bool {
+    pub(super) fn is_init_sandbox(&self) -> bool {
         matches!(self.services, Services::Initialization(_))
     }
     fn slice_clock_ms(&self) -> u64 {
@@ -135,7 +138,7 @@ impl PlatformAbstractionLayer {
             Services::Initialization(bindings) => bindings.slice_clock_ms(),
         }
     }
-    pub fn begin_slice(&mut self) -> u64 {
+    pub(super) fn begin_slice(&mut self) -> u64 {
         self.violation = None;
         match &mut self.services {
             Services::Runtime(bindings) => bindings.begin_slice(),
@@ -143,13 +146,13 @@ impl PlatformAbstractionLayer {
         }
         self.slice_clock_ms()
     }
-    pub fn end_slice(&mut self) {
+    pub(super) fn end_slice(&mut self) {
         match &mut self.services {
             Services::Runtime(bindings) => bindings.end_slice(),
             Services::Initialization(_) => {}
         }
     }
-    pub fn enter_grace(&mut self) {
+    pub(super) fn enter_grace(&mut self) {
         match &mut self.services {
             Services::Runtime(bindings) => bindings.enter_grace(),
             Services::Initialization(_) => {}
@@ -196,7 +199,7 @@ impl PlatformAbstractionLayer {
 }
 
 /// Exact fills from a process-local, periodically reseeded generator.
-pub mod entropy;
+mod entropy;
 
 mod state;
 #[cfg(any(test, feature = "test-util"))]

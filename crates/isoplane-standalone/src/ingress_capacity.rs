@@ -7,7 +7,7 @@ use crate::configuration::ValidatedConfiguration;
 
 /// Effective admission budgets for the public HTTP listener.
 #[derive(Clone, Copy, Debug)]
-pub struct ListenerSettings {
+pub(crate) struct ListenerSettings {
     pub(crate) requests: AdmissionLimits,
     pub(crate) listener: ListenerLimits,
     descriptor_limited: bool,
@@ -31,7 +31,7 @@ impl std::fmt::Display for ListenerSettings {
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
-pub enum CapacityDerivationError {
+pub(crate) enum CapacityDerivationError {
     #[error("the public descriptor share must be between 1 and 100 percent")]
     InvalidShare,
     #[error("no public request capacity for {guest_slots} guest slots, open-file limit {descriptors:?} and {reserved} diagnostics sockets")]
@@ -42,7 +42,7 @@ pub enum CapacityDerivationError {
     },
 }
 
-pub struct IngressCapacityPolicy;
+pub(crate) struct IngressCapacityPolicy;
 
 /// The daemon splits its asynchronous budget between the public listener
 /// and guest I/O. A one-CPU host still needs a worker in each pool.
@@ -75,7 +75,7 @@ impl IngressCapacityPolicy {
         *WORKERS
     }
 
-    pub fn derive(
+    pub(crate) fn derive(
         config: &ValidatedConfiguration,
         descriptors: Option<u64>,
     ) -> Result<ListenerSettings, CapacityDerivationError> {

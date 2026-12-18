@@ -156,7 +156,8 @@ pub use operation::{
 mod context;
 pub use context::{OperationContext, OperationServices, ResourceOwner};
 
-pub use operation::{Operation, OperationValue, ReadReservation, ResultDelivery};
+pub(super) use operation::Operation;
+pub use operation::{OperationValue, ReadReservation, ResultDelivery};
 
 mod execution;
 pub use execution::{ExecutionControl, InvocationControl};
@@ -166,9 +167,10 @@ pub use module::{AdmissionFault, AdmittedModule, ModuleInput, ModuleProfile, Mod
 
 mod network;
 pub use super::platform::PreparationOperations;
+pub(super) use network::Reach;
 pub use network::{
     AdditionalDestinations, DenyReason, DestinationPolicy, LocalDevelopmentDestinations,
-    NetworkAuthority, NetworkLimits, PreparationNetwork, PublicDestinations, Reach,
+    NetworkAuthority, NetworkLimits, PreparationNetwork, PublicDestinations,
 };
 mod connector;
 pub use connector::{ConnectionFactory, ConnectionOwner, DnsError, Resolver};

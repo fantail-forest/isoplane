@@ -1,9 +1,9 @@
 /// Default for [`NetworkLimits::instance_pending_connections`], the number of
 /// connections Cloudflare Workers lets one invocation have waiting at once.
-pub const DEFAULT_INSTANCE_PENDING_CONNECTIONS: u64 = 6;
+const DEFAULT_INSTANCE_PENDING_CONNECTIONS: u64 = 6;
 
 /// Default for [`NetworkLimits::instance_open_connections`].
-pub use isoplane_contracts::config::DEFAULT_INSTANCE_OPEN_CONNECTIONS;
+use isoplane_contracts::config::DEFAULT_INSTANCE_OPEN_CONNECTIONS;
 
 /// Limits used when constructing the host's egress policy.
 ///

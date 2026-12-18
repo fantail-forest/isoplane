@@ -16,7 +16,8 @@ use crate::{
 };
 
 mod report;
-pub use report::{DeployError, DeployReport, InitializationFailure};
+use report::DeployReport;
+pub use report::{DeployError, InitializationFailure};
 
 #[cfg(any(test, feature = "test-util"))]
 mod testing;

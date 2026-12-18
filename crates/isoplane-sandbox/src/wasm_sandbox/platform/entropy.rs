@@ -8,7 +8,7 @@ const RESEED_STREAM_BYTES: usize = 64 * 1024;
 
 /// A secure entropy draw failed before its output could be returned to the guest.
 #[derive(Debug, thiserror::Error)]
-pub enum EntropyError {
+pub(super) enum EntropyError {
     /// The operating system refused initial seeding or reseeding.
     #[error("seeding host entropy from the operating system: {0}")]
     OperatingSystem(#[source] io::Error),
@@ -33,7 +33,7 @@ thread_local! {
 /// Stream consumption includes bytes discarded by partial-word draws.
 /// Generator state is never serialized or included in guest captures. On error,
 /// the caller must discard the buffer; an earlier portion may have been filled.
-pub fn fill(output: &mut [u8]) -> Result<(), EntropyError> {
+pub(super) fn fill(output: &mut [u8]) -> Result<(), EntropyError> {
     GENERATOR
         .try_with(|generator| {
             let mut generator = generator

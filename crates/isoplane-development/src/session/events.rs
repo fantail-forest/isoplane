@@ -39,13 +39,13 @@ pub(crate) struct Events {
 pub(crate) struct EventOutput(Events);
 
 impl EventOutput {
-    pub fn new(report: impl Fn(SessionEvent) + Send + Sync + 'static) -> Self {
+    pub(crate) fn new(report: impl Fn(SessionEvent) + Send + Sync + 'static) -> Self {
         Self(Events {
             sink: Arc::new(RwLock::new(Some(Box::new(report)))),
         })
     }
 
-    pub fn emitter(&self) -> &Events {
+    pub(crate) fn emitter(&self) -> &Events {
         &self.0
     }
 }
@@ -57,7 +57,7 @@ impl Drop for EventOutput {
 }
 
 impl Events {
-    pub fn emit(&self, event: SessionEvent) {
+    pub(crate) fn emit(&self, event: SessionEvent) {
         if let Some(report) = self.sink.read().as_ref() {
             report(event);
         }
@@ -65,7 +65,7 @@ impl Events {
 
     /// Delivers the records `filter` admits: the application's log lines as
     /// application logs, and every other record as a diagnostic line.
-    pub fn subscriber(
+    pub(crate) fn subscriber(
         &self,
         filter: &str,
     ) -> Result<tracing::Dispatch, tracing_subscriber::filter::ParseError> {

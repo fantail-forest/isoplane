@@ -39,13 +39,13 @@ pub(crate) struct Meter {
 
 impl Meter {
     #[inline]
-    pub fn dispatch_occupancy_ns(&self, now_ns: u64) -> u64 {
+    fn dispatch_occupancy_ns(&self, now_ns: u64) -> u64 {
         self.spent_ns
             .saturating_add(now_ns.saturating_sub(self.occupancy0_ns))
     }
 
     #[inline]
-    pub fn hard_ns(&self) -> u64 {
+    fn hard_ns(&self) -> u64 {
         self.occupancy_budget_ns.saturating_add(self.grace_ns)
     }
 }

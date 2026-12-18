@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 impl GuestResourceTable {
     /// The resources initialization leaves for the template, at `now` on the
     /// reactor's clock.
-    pub fn prepared(
+    pub(in crate::wasm_sandbox) fn prepared(
         &self,
         now: tokio::time::Instant,
     ) -> Result<isoplane_contracts::guest::native_io::PreparedResources, Error> {
@@ -80,7 +80,7 @@ impl GuestResourceTable {
 
     /// Restores the template's resources in an instance activated at `now` on
     /// the reactor's clock.
-    pub fn restore_prepared(
+    pub(in crate::wasm_sandbox) fn restore_prepared(
         &mut self,
         prepared: &isoplane_contracts::guest::native_io::PreparedResources,
         now: tokio::time::Instant,

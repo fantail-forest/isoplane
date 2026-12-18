@@ -122,11 +122,11 @@ impl RemainingBudget {
 }
 
 /// The floor on the grace window.
-pub const GRACE_FLOOR_NS: u64 = 2_000_000;
+const GRACE_FLOOR_NS: u64 = 2_000_000;
 
 /// Minimum nominal epoch ticks within the smallest grace window.
 /// Scheduling delays can still prevent grace delivery.
-pub const MIN_GRACE_TICKS: u64 = 4;
+const MIN_GRACE_TICKS: u64 = 4;
 
 // Grace is delivered by epoch ticks, so the watchdog's tick has to fit the
 // minimum number of them inside the smallest grace window.

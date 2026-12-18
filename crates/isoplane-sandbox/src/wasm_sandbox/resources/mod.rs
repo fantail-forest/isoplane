@@ -11,10 +11,11 @@ pub(super) use bodies::{BodyClaim, BodyHandle};
 
 pub(super) use access::{HandleAccess, Readiness};
 pub use limits::{GuestResourceLimits, ResourceCount, ResourceLimits};
+pub(super) use timers::reactor_now;
+pub use timers::reactor_now_on;
 #[cfg(feature = "rust-guests")]
 pub use timers::DEADLINE_IMPORT;
 use timers::{arm_timer, quantized, Timer};
-pub use timers::{reactor_now, reactor_now_on};
 
 use crate::wasm_sandbox::api::ResourceOwner;
 use isoplane_contracts::{
@@ -92,7 +93,7 @@ pub struct IdleTimers {
 
 impl GuestResourceTable {
     #[cfg(feature = "rust-guests")]
-    pub fn slice_start(&self) -> Option<tokio::time::Instant> {
+    pub(super) fn slice_start(&self) -> Option<tokio::time::Instant> {
         self.slice
     }
 
@@ -103,7 +104,7 @@ impl GuestResourceTable {
         not(feature = "rust-guests"),
         expect(unused_variables, reason = "only a Rust guest holds deadline futures")
     )]
-    pub fn timers(&self, bindings: &dyn ResourceOwner) -> usize {
+    pub(super) fn timers(&self, bindings: &dyn ResourceOwner) -> usize {
         let timers = self
             .entries
             .values()
@@ -118,7 +119,7 @@ impl GuestResourceTable {
     }
 
     /// Fixes what the guest observes of timers for the slice beginning `now`.
-    pub fn begin_slice(&mut self, now: tokio::time::Instant) {
+    pub(super) fn begin_slice(&mut self, now: tokio::time::Instant) {
         self.slice = Some(now);
     }
 
@@ -131,7 +132,7 @@ impl GuestResourceTable {
         })
     }
 
-    pub fn idle_timers(&self) -> Option<IdleTimers> {
+    pub(super) fn idle_timers(&self) -> Option<IdleTimers> {
         // A timer the guest already saw as ready has been handled or ignored.
         let earliest_deadline = self
             .entries
@@ -157,7 +158,7 @@ impl GuestResourceTable {
     }
 
     /// Revoke authority before dropping any operation registrations or backing.
-    pub fn revoke(&mut self) {
+    pub(super) fn revoke(&mut self) {
         self.revoked = true;
         #[cfg(feature = "rust-guests")]
         self.bodies.revoke();
@@ -168,7 +169,7 @@ impl GuestResourceTable {
         self.resolved.clear();
     }
 
-    pub fn new(instance: InstanceId, limits: ResourceLimits) -> Self {
+    pub(super) fn new(instance: InstanceId, limits: ResourceLimits) -> Self {
         Self {
             instance,
             revoked: false,

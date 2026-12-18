@@ -9,7 +9,7 @@ use std::{
 pub(crate) const INVENTORY: &str = "inventory.json";
 pub(crate) const IDENTITY: &str = "runtime.json";
 
-pub struct RuntimeInventory(BTreeMap<String, InstalledRuntime>);
+pub(crate) struct RuntimeInventory(BTreeMap<String, InstalledRuntime>);
 
 pub(crate) struct InstalledRuntime {
     release: semver::Version,

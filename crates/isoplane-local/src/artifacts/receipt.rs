@@ -75,15 +75,15 @@ pub(crate) struct StoredInputs {
 #[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, Hash)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct StoredBase {
-    pub key: [u8; 32],
-    pub release: Option<isoplane_contracts::identity::BaselineId>,
-    pub digest: [u8; 32],
-    pub image: [u8; 32],
+    pub(super) key: [u8; 32],
+    pub(super) release: Option<isoplane_contracts::identity::BaselineId>,
+    pub(super) digest: [u8; 32],
+    pub(super) image: [u8; 32],
 }
 
 #[cfg(unix)]
 impl StoredBase {
-    pub fn name(&self) -> String {
+    pub(super) fn name(&self) -> String {
         let kind = if self.release.is_some() {
             "release"
         } else {

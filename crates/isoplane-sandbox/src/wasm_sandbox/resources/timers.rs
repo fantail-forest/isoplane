@@ -60,7 +60,7 @@ pub(super) fn quantized(
     std::time::Duration::from_nanos(duration.0.div_ceil(quantum_ns).saturating_mul(quantum_ns))
 }
 
-pub fn reactor_now(runtime: &OperationContext) -> tokio::time::Instant {
+pub(in crate::wasm_sandbox) fn reactor_now(runtime: &OperationContext) -> tokio::time::Instant {
     runtime.reactor_now()
 }
 

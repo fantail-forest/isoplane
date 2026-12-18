@@ -125,7 +125,7 @@ impl ProcessTree {
 }
 
 impl ProcessTree {
-    pub fn terminate(&self) -> io::Result<()> {
+    pub(crate) fn terminate(&self) -> io::Result<()> {
         // SAFETY: the owned job is alive, identifies only this process tree, and can be cancelled concurrently with wait.
         if unsafe { TerminateJobObject(self.job.handle() as HANDLE, 1) } == 0 {
             return Err(io::Error::last_os_error());
@@ -174,7 +174,7 @@ impl ProcessTree {
         Ok(true)
     }
 
-    pub fn wait(&self) -> io::Result<i32> {
+    pub(crate) fn wait(&self) -> io::Result<i32> {
         let status = self.child.lock().wait()?;
         let finished = self.wait_for_descendants(self.cleanup_grace)?;
         if !finished {

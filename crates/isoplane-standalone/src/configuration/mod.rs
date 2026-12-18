@@ -3,8 +3,7 @@
 mod inputs;
 pub use inputs::*;
 mod inventory;
-pub use inventory::RuntimeInventory;
-pub(crate) use inventory::{InstalledRuntime, RuntimeRead};
+pub(crate) use inventory::{InstalledRuntime, RuntimeInventory, RuntimeRead};
 #[cfg(test)]
 pub(crate) use inventory::{IDENTITY, INVENTORY};
 mod releases;
@@ -65,12 +64,12 @@ pub enum FieldViolation {
 }
 
 /// A loaded, verified trust bundle stays pinned to one immutable input set.
-pub struct ValidatedConfiguration {
+pub(crate) struct ValidatedConfiguration {
     inputs: Arc<CommandInputs>,
     profile: isoplane_sandbox::wasm_sandbox::SandboxProfile,
 }
 impl ValidatedConfiguration {
-    pub fn inputs(&self) -> &CommandInputs {
+    pub(crate) fn inputs(&self) -> &CommandInputs {
         &self.inputs
     }
     pub(crate) fn shared_inputs(&self) -> Arc<CommandInputs> {
@@ -81,12 +80,12 @@ impl ValidatedConfiguration {
     }
 }
 
-pub struct ServerConfiguration;
+pub(crate) struct ServerConfiguration;
 
 impl ServerConfiguration {
     /// Clap resolves flags ahead of environment defaults. Parse them
     /// here so its diagnostics cannot print rejected credentials.
-    pub fn serving(
+    pub(crate) fn serving(
         command: &crate::cli::ServeArgs,
     ) -> Result<ValidatedConfiguration, ConfigurationError> {
         fn endpoint(
@@ -108,7 +107,7 @@ impl ServerConfiguration {
         Self::validate(inputs)
     }
     /// Loads local paths relative to the configuration file's directory.
-    pub fn load(path: &Path) -> Result<CommandInputs, ConfigurationError> {
+    pub(crate) fn load(path: &Path) -> Result<CommandInputs, ConfigurationError> {
         let path = path
             .canonicalize()
             .map_err(|source| ConfigurationError::Read {
@@ -148,7 +147,9 @@ impl ServerConfiguration {
         Ok(config)
     }
 
-    pub fn validate(inputs: CommandInputs) -> Result<ValidatedConfiguration, ConfigurationError> {
+    pub(crate) fn validate(
+        inputs: CommandInputs,
+    ) -> Result<ValidatedConfiguration, ConfigurationError> {
         Self::limits(&inputs)?;
         Self::applications(&inputs.apps, inputs.engine.memory_limit_mib << 20)?;
         if !inputs.apps.is_empty()
@@ -172,7 +173,7 @@ impl ServerConfiguration {
         })
     }
 
-    pub fn inventory(
+    pub(crate) fn inventory(
         config: &ValidatedConfiguration,
     ) -> Result<Option<RuntimeInventory>, ConfigurationError> {
         config

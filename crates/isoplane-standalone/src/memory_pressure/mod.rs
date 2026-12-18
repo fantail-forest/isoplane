@@ -1,12 +1,10 @@
 //! Pressure monitoring belongs to the server. It samples the operating
 //! system and adjusts fresh admission without ever seeing a candidate list.
 mod sampling;
-pub use sampling::{
-    InvalidThresholds, MemoryPressureError, MemoryPressureSource, ReclamationConfig,
-    SystemMemoryPressure,
-};
+pub(crate) use sampling::{InvalidThresholds, ReclamationConfig};
 #[cfg(test)]
 use sampling::{MemoryBytes, MemorySample};
+use sampling::{MemoryPressureError, MemoryPressureSource, SystemMemoryPressure};
 
 use crate::capacity::StartControl;
 use isoplane_execution::execution_engine::{PressureRelief, ReclaimProgress};

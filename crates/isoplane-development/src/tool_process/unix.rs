@@ -37,7 +37,7 @@ impl ProcessTree {
 }
 
 impl ProcessTree {
-    pub fn terminate(&self) -> io::Result<()> {
+    pub(crate) fn terminate(&self) -> io::Result<()> {
         let reaped = self.reaped.lock();
         if !*reaped {
             self.kill_group()?;
@@ -62,7 +62,7 @@ impl ProcessTree {
         Ok(())
     }
 
-    pub fn wait(&self) -> io::Result<i32> {
+    pub(crate) fn wait(&self) -> io::Result<i32> {
         loop {
             let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::uninit();
             // SAFETY: writable siginfo storage; WNOWAIT retains this owned PID

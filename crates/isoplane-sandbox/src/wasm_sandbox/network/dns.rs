@@ -33,7 +33,7 @@ fn classify(
 }
 
 /// Startup-loaded system DNS settings, search domains, and hosts records.
-pub struct SystemResolver {
+pub(super) struct SystemResolver {
     config: ResolverConfig,
     options: ResolverOpts,
     hosts: Arc<Hosts>,
@@ -41,7 +41,7 @@ pub struct SystemResolver {
 
 impl SystemResolver {
     /// Load and validate the node's DNS configuration before acquiring service resources.
-    pub fn new() -> Result<Self, DnsError> {
+    pub(super) fn new() -> Result<Self, DnsError> {
         let (config, mut options) = hickory_resolver::system_conf::read_system_conf()
             .map_err(|error| DnsError::Configuration(error.to_string()))?;
         let hosts = Arc::new(Hosts::from_system().map_err(DnsError::Hosts)?);

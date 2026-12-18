@@ -33,29 +33,29 @@ enum Command {
 
 /// Foreground host options.
 #[derive(clap::Args, Debug)]
-pub struct ServeArgs {
+pub(crate) struct ServeArgs {
     /// Host configuration file; relative paths resolve beside this file.
     #[arg(long, value_name = "PATH")]
-    pub config: PathBuf,
+    pub(crate) config: PathBuf,
     /// Validate static configuration without opening or changing installation state.
     #[arg(long, conflicts_with = "print_config")]
-    pub check: bool,
+    pub(crate) check: bool,
     /// Print merged nonsecret configuration without starting services.
     #[arg(long)]
-    pub print_config: bool,
+    pub(crate) print_config: bool,
     /// Use human-readable logs instead of JSON.
     #[arg(long)]
-    pub plain_logs: bool,
+    pub(crate) plain_logs: bool,
     /// Full dispatch-event endpoint; flag overrides environment, then file.
     #[arg(long, env = "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", hide_env_values = true)]
-    pub otlp_logs_endpoint: Option<std::ffi::OsString>,
+    pub(crate) otlp_logs_endpoint: Option<std::ffi::OsString>,
     /// Full lifecycle-trace endpoint; flag overrides environment, then file.
     #[arg(
         long,
         env = "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
         hide_env_values = true
     )]
-    pub otlp_traces_endpoint: Option<std::ffi::OsString>,
+    pub(crate) otlp_traces_endpoint: Option<std::ffi::OsString>,
 }
 
 /// Local bundle deployment options.
@@ -63,13 +63,13 @@ pub struct ServeArgs {
 struct DeployArgs {
     /// Host configuration file.
     #[arg(long, value_name = "PATH")]
-    pub config: PathBuf,
+    config: PathBuf,
     /// Configured application receiving this bundle.
     #[arg(long)]
-    pub app: String,
+    app: String,
     /// Portable IL archive built by `isoplane bundle`.
     #[arg(long, value_name = "FILE")]
-    pub bundle: PathBuf,
+    bundle: PathBuf,
 }
 
 /// Run the operator command selected by the isoplaned arguments.

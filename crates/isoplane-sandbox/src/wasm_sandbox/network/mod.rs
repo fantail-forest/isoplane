@@ -4,7 +4,7 @@ mod dns;
 mod quota;
 pub use connection::LocalConnections;
 mod error;
-pub use dns::SystemResolver;
+use dns::SystemResolver;
 pub use error::NetworkError;
 pub use quota::{
     ConnectionCeilings, ConnectionLimit, ConnectionLimitProblem, ConnectionLimits,
@@ -767,7 +767,7 @@ mod transfer;
 pub(super) use operations::SocketOperation;
 
 #[cfg(feature = "test-util")]
-pub mod fixture;
+pub(super) mod fixture;
 
 mod lifetime;
 pub use lifetime::NetworkLifetime;
