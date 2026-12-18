@@ -5,8 +5,8 @@ pub use baseline::{RuntimeCode, RuntimeInitialization};
 pub(crate) mod mutable;
 use super::format::{PreparedIdentity, PreparedTemplate};
 use crate::wasm_sandbox::{
-    api::CaptureError, platform::InitializationPlatform, StoreBackend, TemplateImage,
-    UnsharedStore, WasmSandbox,
+    api::CaptureError, platform::InitializationPlatform, MappedState, StoreBackend, TemplateImage,
+    WasmSandbox,
 };
 use std::path::Path;
 
@@ -23,7 +23,7 @@ pub(in crate::wasm_sandbox) struct CaptureState {
     template: TemplateImage,
     source: CaptureBasis,
     identity: PreparedIdentity,
-    guest: UnsharedStore,
+    guest: MappedState,
     bindings: InitializationPlatform,
     resources: isoplane_contracts::guest::native_io::PreparedResources,
 }
@@ -33,7 +33,7 @@ impl CaptureState {
         template: TemplateImage,
         source: CaptureBasis,
         identity: PreparedIdentity,
-        guest: UnsharedStore,
+        guest: MappedState,
         bindings: InitializationPlatform,
     ) -> Result<Self, CaptureError> {
         let resources = bindings.resources()?;
@@ -105,8 +105,11 @@ impl TemplateImage {
             sandbox.load_prepared_product_in(&prepared, storage)
         }
         .map_err(|e| CaptureError::mapping(e.into()))?;
-        let mut probe = sandbox
-            .open_initializer(&restored, Box::new(state.bindings.probe()))
+        let mut probe = restored
+            .map(
+                sandbox,
+                super::MapAccess::Initialization(Box::new(state.bindings.probe())),
+            )
             .map_err(CaptureError::mapping)?;
         let equal = probe.memory() == guest.memory();
         if guest.backing_failed() || probe.backing_failed() {

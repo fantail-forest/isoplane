@@ -33,7 +33,7 @@ pub(crate) struct LiveState {
 
 /// A freshly restored store. Preparation can inspect and seal it. Once bound
 /// to a serving instance only the single-use call API can reach this state.
-pub struct UnsharedStore {
+pub struct MappedState {
     pub(crate) live: LiveState,
     // Unmap the live store before the template releases its storage leases.
     pub(crate) template: Arc<ImageBacking>,
@@ -48,7 +48,7 @@ pub struct UnsharedStore {
 
 use isoplane_contracts::lifecycle::CapabilityCount;
 
-impl UnsharedStore {
+impl MappedState {
     /// Reading a mapped page can also fail during capture and verification,
     /// when there is no active guest call to classify the failure.
     pub(in crate::wasm_sandbox) fn backing_failed(&self) -> bool {
@@ -191,7 +191,7 @@ pub trait StoreBackend {
     fn restore_mutable_state(&mut self, img: &CapturedState) -> Result<()>;
 }
 
-impl StoreBackend for UnsharedStore {
+impl StoreBackend for MappedState {
     #[cfg(any(test, feature = "test-util"))]
     fn evict(self: Box<Self>) -> Option<Box<dyn crate::wasm_sandbox::ReservedMapping>> {
         crate::wasm_sandbox::store::reservation::evict(*self)

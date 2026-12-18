@@ -1,6 +1,6 @@
 //! A private preparation has one linear sequence of calls. Only a store
 //! at its final boundary can transfer its state to the image encoder.
-use super::{InstanceStore, UnsharedStore};
+use super::{InstanceStore, MappedState};
 use crate::wasm_sandbox::{
     api::{
         ApplicationInitialization, ApplicationSource, CaptureError, InitializationStep,
@@ -36,7 +36,7 @@ pub struct Initializing {
     identity: PreparedIdentity,
     source: CaptureBasis,
     template: TemplateImage,
-    guest: UnsharedStore,
+    guest: MappedState,
     bindings: InitializationPlatform,
     boundary: Boundary,
 }
@@ -100,8 +100,11 @@ impl InstanceStore<Initializing> {
         source: CaptureBasis,
         bindings: InitializationPlatform,
     ) -> Result<Self, CaptureError> {
-        let guest = sandbox
-            .open_initializer(&template, Box::new(bindings.clone()))
+        let guest = template
+            .map(
+                sandbox,
+                crate::wasm_sandbox::image::MapAccess::Initialization(Box::new(bindings.clone())),
+            )
             .map_err(CaptureError::mapping)?;
         let boundary = match &source {
             CaptureBasis::Runtime
@@ -146,10 +149,7 @@ impl InstanceStore<Initializing> {
         &mut self,
         sandbox: &WasmSandbox,
         step: InitializationStep<'_>,
-        run: impl FnOnce(
-            &mut UnsharedStore,
-            InitializationStep<'_>,
-        ) -> Result<SliceReport, CaptureError>,
+        run: impl FnOnce(&mut MappedState, InitializationStep<'_>) -> Result<SliceReport, CaptureError>,
     ) -> Result<SliceReport, CaptureError> {
         let state = &mut self.content;
         state.verify_engine(sandbox)?;

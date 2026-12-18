@@ -227,7 +227,7 @@ fn initialize_layer(
     engine: &WasmSandbox,
     base: &TemplateImage,
     marker: u8,
-) -> isoplane_sandbox::wasm_sandbox::UnsharedStore {
+) -> isoplane_sandbox::wasm_sandbox::MappedState {
     let mut instance = activate(engine, base);
     assert_eq!(
         instance

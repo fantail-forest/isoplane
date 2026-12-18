@@ -7,7 +7,7 @@ use crate::wasm_sandbox::api::{
     InitializationStep, Metering, RemainingBudget, SliceEntry, SliceReport,
 };
 use crate::wasm_sandbox::guest::GuestInterface;
-use crate::wasm_sandbox::store::{context::Meter, InstanceStore, StoreGuard, UnsharedStore};
+use crate::wasm_sandbox::store::{context::Meter, InstanceStore, MappedState, StoreGuard};
 use clock::interval_occupancy_ns;
 use isoplane_contracts::guest::invocation::DispatchRecord;
 use isoplane_contracts::guest::result::ResultRecord;
@@ -159,7 +159,7 @@ impl SliceExecutor {
     /// Initialization owns a private store. It needs no serving loan,
     /// but must obtain its clock before beginning a platform slice.
     pub(super) fn private(
-        store: &mut UnsharedStore,
+        store: &mut MappedState,
         entry: Entry<'_>,
         budget: RemainingBudget,
     ) -> SliceReport {
@@ -170,7 +170,7 @@ impl SliceExecutor {
     }
 
     pub(super) fn execute(
-        store: &mut UnsharedStore,
+        store: &mut MappedState,
         entry: Entry<'_>,
         budget: RemainingBudget,
         occupancy_start_ns: u64,

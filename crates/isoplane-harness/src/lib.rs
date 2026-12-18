@@ -13,8 +13,8 @@ use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord, HttpRe
 use isoplane_contracts::guest::result::ResultRecord;
 use isoplane_sandbox::wasm_sandbox::image::format::PreparedTemplate;
 use isoplane_sandbox::wasm_sandbox::{
-    CapturedState, Completion, GuestFileSystem, RemainingBudget, SliceReport, StoreBackend,
-    TemplateImage, UnsharedStore, WasmSandbox,
+    CapturedState, Completion, GuestFileSystem, MappedState, RemainingBudget, SliceReport,
+    StoreBackend, TemplateImage, WasmSandbox,
 };
 
 use isoplane_contracts::identity::{InstanceId, Revision};
@@ -659,7 +659,7 @@ impl ReturnedGuest {
         self.snapshot = snapshot;
     }
 
-    fn activate(&mut self) -> UnsharedStore {
+    fn activate(&mut self) -> MappedState {
         let mut instance = self
             .engine
             .open_fixture(&self.template, LivePlatform::boxed(self.context.clone()))
@@ -717,10 +717,7 @@ pub fn request(method: &str, path: &str, headers: Vec<(String, String)>) -> Http
     }
 }
 
-fn capture(
-    instance: &mut UnsharedStore,
-    outcome: &SliceReport,
-) -> Option<(CapturedState, Vec<u8>)> {
+fn capture(instance: &mut MappedState, outcome: &SliceReport) -> Option<(CapturedState, Vec<u8>)> {
     matches!(outcome.completion, Completion::Parked | Completion::Done).then(|| {
         (
             instance

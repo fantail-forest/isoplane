@@ -1,68 +1,87 @@
-use std::sync::Arc;
-
-use anyhow::Context;
-use wasmtime::{CallHook, Store, UpdateDeadline};
-
-use crate::wasm_sandbox::image::{ImageBacking, TemplateGlobal, TemplateTable};
-use crate::wasm_sandbox::store::context::{Kill, StoreState, WallCapExceeded};
-use crate::wasm_sandbox::store::LiveState;
-use crate::wasm_sandbox::{Result, SandboxRuntime, TemplateImage, UnsharedStore, WasmSandbox};
-use {
-    crate::wasm_sandbox::api::InitializationBindings, crate::wasm_sandbox::api::PlatformServices,
-    crate::wasm_sandbox::platform::PlatformAbstractionLayer,
+//! Resolve a verified image into one private Wasmtime store. Activation,
+//! preparation and speculative mapping use the same backing and limits.
+use super::{ImageBacking, TemplateGlobal, TemplateImage, TemplateTable};
+use crate::wasm_sandbox::{
+    api::{ActivationError, InitializationBindings, PlatformServices},
+    platform::PlatformAbstractionLayer,
+    store::{context::StoreState, LiveState, MappedState},
+    BackingFault, Result, SandboxRuntime, WasmSandbox,
 };
+use anyhow::Context;
+use isoplane_contracts::config::GuestMemoryBytes;
+use std::sync::Arc;
+use wasmtime::Store;
 
-impl WasmSandbox {
-    /// Map the template copy-on-write and bind `b` as this instance's import
-    /// vtable.
-    pub(in crate::wasm_sandbox) fn open_private(
+/// A reservation has no platform access until a serving scope binds it.
+pub(in crate::wasm_sandbox) enum MapAccess {
+    Reserved(GuestMemoryBytes),
+    Initialization(Box<dyn InitializationBindings>),
+    Serving(Box<dyn PlatformServices>),
+}
+
+impl TemplateImage {
+    pub(super) fn check_engine(
         &self,
-        t: &TemplateImage,
-        b: Box<dyn PlatformServices>,
-    ) -> Result<UnsharedStore> {
-        if t.inner.storage_failed() {
-            return Err(crate::wasm_sandbox::BackingFault.into());
+        sandbox: &WasmSandbox,
+    ) -> std::result::Result<(), ActivationError> {
+        if self.abi_revision() != isoplane_contracts::guest::ABI_REV
+            || !wasmtime::Engine::same(&sandbox.inner.wasmtime, self.inner.module().engine())
+        {
+            return Err(ActivationError::Incompatible);
         }
-        self.activate_with(
-            t,
-            PlatformAbstractionLayer::runtime(b, t.inner.filesystem_files.clone()),
-        )
+        Ok(())
     }
 
-    /// Activate for restricted preparation without host resource authority.
-    pub(in crate::wasm_sandbox) fn open_initializer(
+    pub(in crate::wasm_sandbox) fn map(
         &self,
-        t: &TemplateImage,
-        b: Box<dyn InitializationBindings>,
-    ) -> Result<UnsharedStore> {
-        self.activate_with(
-            t,
-            PlatformAbstractionLayer::initializing(b, t.inner.filesystem_files.clone()),
-        )
-    }
-
-    fn activate_with(
-        &self,
-        t: &TemplateImage,
-        mut bindings: PlatformAbstractionLayer,
-    ) -> Result<UnsharedStore> {
-        bindings.restore_prepared_resources(&t.inner.prepared_resources)?;
-        let data = StoreState::with_platform(bindings, &self.inner.cfg);
-        let live = instantiate(&self.inner, &t.inner, data)?;
-        Ok(UnsharedStore {
-            engine: self.inner.clone(),
-            template: t.inner.clone(),
+        sandbox: &WasmSandbox,
+        access: MapAccess,
+    ) -> Result<MappedState> {
+        self.check_engine(sandbox)?;
+        if self.storage_failed() {
+            return Err(BackingFault.into());
+        }
+        let engine = &sandbox.inner;
+        let data = match access {
+            MapAccess::Reserved(limit) => StoreState::unbound(&engine.cfg, limit.get()),
+            MapAccess::Initialization(bindings) => StoreState::with_platform(
+                PlatformAbstractionLayer::initializing(
+                    bindings,
+                    self.inner.filesystem_files.clone(),
+                ),
+                &engine.cfg,
+            ),
+            MapAccess::Serving(bindings) => {
+                let mut platform = PlatformAbstractionLayer::runtime(
+                    bindings,
+                    self.inner.filesystem_files.clone(),
+                );
+                platform.restore_prepared_resources(&self.inner.prepared_resources)?;
+                StoreState::with_platform(platform, &engine.cfg)
+            }
+        };
+        if self.inner.image.len() > data.limits.memory_limit_bytes {
+            return Err(ActivationError::MemoryLimit.into());
+        }
+        let live = instantiate(engine, &self.inner, data)?;
+        let store = MappedState {
+            engine: engine.clone(),
+            template: self.inner.clone(),
             live,
             discarded: None,
             last: None,
             last_violation: None,
-        })
+        };
+        if store.backing_failed() {
+            return Err(BackingFault.into());
+        }
+        Ok(store)
     }
 }
 
 /// The shared activation path: a `Store`, the hooks, an instantiation, and
 /// the export resolution the hot path needs.
-pub(crate) fn instantiate(
+fn instantiate(
     engine: &Arc<SandboxRuntime>,
     t: &Arc<ImageBacking>,
     data: StoreState,
@@ -78,40 +97,7 @@ pub(crate) fn instantiate(
     );
     let _activation = activation.enter();
     let mut store =
-        tracing::info_span!("activation_store").in_scope(|| Store::new(&engine.wasmtime, data));
-    store.limiter(|d| &mut d.limits);
-
-    // The depth behind `is_parked` comes from wasmtime's own transition hook,
-    // so it reflects the engine's view of the native stack rather than this
-    // crate's bookkeeping around a call.
-    store.call_hook(|mut ctx, hook| {
-        let d = ctx.data_mut();
-        match hook {
-            CallHook::CallingWasm => d.wasm_depth += 1,
-            CallHook::ReturningFromWasm => d.wasm_depth -= 1,
-            _ => {}
-        }
-        Ok(())
-    });
-
-    // Epochs request a best-effort check; the monotonic meter determines usage.
-    store.epoch_deadline_callback(|mut ctx| {
-        let m = ctx.data().meter;
-        ctx.data_mut()
-            .check_occupancy(crate::wasm_sandbox::entry::clock::occupancy_nanos()?)?;
-
-        if let Some(w) = m.wall0 {
-            let wall = w.elapsed().as_nanos() as u64;
-            if wall >= m.slice_wall_cap_ns {
-                ctx.data_mut().kill.get_or_insert(Kill::Wall);
-                return Err(WallCapExceeded { wall_ns: wall }.into());
-            }
-        }
-        Ok(UpdateDeadline::Continue(m.check_ticks))
-    });
-
-    // With epoch interruption on, a store starts with an expired deadline.
-    store.set_epoch_deadline(u64::MAX / 2);
+        tracing::info_span!("activation_store").in_scope(|| data.attach(&engine.wasmtime));
 
     let inst = tracing::info_span!("activation_instantiate").in_scope(|| {
         engine
@@ -195,17 +181,13 @@ pub(crate) fn instantiate(
 /// memory limit. The ceiling above the limit is room for dispatches to finish
 /// in, not for the template, so no instance of it could start.
 fn within_memory_limit(bytes: u64, store: &Store<StoreState>) -> Result<()> {
-    let limit = store.data().limits.memory_limit_bytes as u64;
-    anyhow::ensure!(
-        bytes <= limit,
-        "initialization left {} MiB in memory, more than the application's memory limit of {} MiB",
-        bytes >> 20,
-        limit >> 20
-    );
+    if bytes > store.data().limits.memory_limit_bytes as u64 {
+        return Err(ActivationError::MemoryLimit.into());
+    }
     Ok(())
 }
 
-pub(crate) fn restore_globals(
+pub(in crate::wasm_sandbox) fn restore_globals(
     store: &mut Store<StoreState>,
     globals: &[wasmtime::Global],
     template: &ImageBacking,
@@ -222,14 +204,14 @@ impl WasmSandbox {
         &self,
         template: &TemplateImage,
         bindings: Box<dyn PlatformServices>,
-    ) -> Result<UnsharedStore> {
-        self.open_private(template, bindings)
+    ) -> Result<MappedState> {
+        template.map(self, MapAccess::Serving(bindings))
     }
     pub fn activate_initialization(
         &self,
         template: &TemplateImage,
         bindings: Box<dyn InitializationBindings>,
-    ) -> Result<UnsharedStore> {
-        self.open_initializer(template, bindings)
+    ) -> Result<MappedState> {
+        template.map(self, MapAccess::Initialization(bindings))
     }
 }

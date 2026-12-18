@@ -2,10 +2,10 @@ use anyhow::{bail, Context};
 use wasmtime::{Ref, Store, Table};
 
 use crate::wasm_sandbox::image::state::GlobalValue;
-use crate::wasm_sandbox::store::UnsharedStore;
+use crate::wasm_sandbox::store::MappedState;
 use crate::wasm_sandbox::{CapturedState, Result};
 
-pub(crate) fn capture_mutable_state(inst: &mut UnsharedStore) -> Result<CapturedState> {
+pub(crate) fn capture_mutable_state(inst: &mut MappedState) -> Result<CapturedState> {
     if let Some(why) = inst.discarded {
         bail!(
             "refusing to capture a discarded instance ({why}); its memory is a state no \
@@ -31,7 +31,7 @@ pub(crate) fn capture_mutable_state(inst: &mut UnsharedStore) -> Result<Captured
 }
 
 #[cfg(any(test, feature = "test-util"))]
-pub(crate) fn restore_mutable_state(inst: &mut UnsharedStore, img: &CapturedState) -> Result<()> {
+pub(crate) fn restore_mutable_state(inst: &mut MappedState, img: &CapturedState) -> Result<()> {
     if inst.discarded.is_some() {
         bail!("refusing to restore into a discarded instance");
     }

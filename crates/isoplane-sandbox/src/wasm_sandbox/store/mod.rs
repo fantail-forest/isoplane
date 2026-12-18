@@ -7,7 +7,6 @@ mod population;
 mod private;
 pub use population::{PopulationSnapshot, StorePopulation};
 pub(crate) mod reservation;
-pub(crate) mod restore;
 
 use super::api::{EntryError, RemainingBudget, SliceEntry, SliceReport};
 use isoplane_contracts::config::LifecycleTier;
@@ -18,9 +17,9 @@ use std::sync::Arc;
 
 pub(crate) use private::LiveState;
 #[cfg(any(test, feature = "test-util"))]
-pub use private::{StoreBackend, UnsharedStore};
+pub use private::{MappedState, StoreBackend};
 #[cfg(not(any(test, feature = "test-util")))]
-pub(in crate::wasm_sandbox) use private::{StoreBackend, UnsharedStore};
+pub(in crate::wasm_sandbox) use private::{MappedState, StoreBackend};
 
 /// The byte encoding for `state_hint`; private so the order never becomes
 /// contract surface.

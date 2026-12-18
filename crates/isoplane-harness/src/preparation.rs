@@ -12,7 +12,7 @@ use {
 use {
     isoplane_runtime_build::compilation_cache::CompilationCache,
     isoplane_sandbox::wasm_sandbox::{
-        Completion, RemainingBudget, SandboxProfile, StoreBackend, TemplateImage, UnsharedStore,
+        Completion, MappedState, RemainingBudget, SandboxProfile, StoreBackend, TemplateImage,
         WasmSandbox,
     },
 };
@@ -71,14 +71,14 @@ impl Prepared {
 }
 
 /// A new instance of `template` in `engine`, which is answered no host call.
-pub fn activate(engine: &WasmSandbox, template: &TemplateImage) -> UnsharedStore {
+pub fn activate(engine: &WasmSandbox, template: &TemplateImage) -> MappedState {
     engine
         .activate_initialization(template, Box::new(NoImports))
         .expect("the template must activate")
 }
 
 /// Runs one background dispatch in `instance` and returns how it completed.
-pub fn dispatch(instance: &mut UnsharedStore) -> Completion {
+pub fn dispatch(instance: &mut MappedState) -> Completion {
     let record = isoplane_contracts::guest::invocation::DispatchRecord {
         dispatch_id: 1,
         kind: isoplane_contracts::guest::invocation::DispatchKind::Background,

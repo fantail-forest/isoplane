@@ -128,7 +128,7 @@ mod tests {
         }
     }
 
-    fn instance(imports: &str, initialize: &str) -> crate::wasm_sandbox::UnsharedStore {
+    fn instance(imports: &str, initialize: &str) -> crate::wasm_sandbox::MappedState {
         instance_with_bindings(imports, initialize, Box::new(DenyImports))
     }
 
@@ -136,7 +136,7 @@ mod tests {
         imports: &str,
         initialize: &str,
         bindings: Box<dyn PlatformServices>,
-    ) -> crate::wasm_sandbox::UnsharedStore {
+    ) -> crate::wasm_sandbox::MappedState {
         let engine = WasmSandbox::new(SandboxProfile {
             max_instances: 2,
             max_memory_bytes: 65536,

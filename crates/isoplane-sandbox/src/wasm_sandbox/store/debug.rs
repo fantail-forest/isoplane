@@ -2,8 +2,8 @@
 //! initialization nor its suspended debugger state can be snapshotted.
 use super::InstanceStore;
 use crate::wasm_sandbox::{
-    api::DebugFault, image::InstanceSource, CapturedState, Completion, GuestImport, Metering,
-    PlatformServices, RemainingBudget, SliceReport, StoreBackend, TemplateImage, UnsharedStore,
+    api::DebugFault, image::InstanceSource, CapturedState, Completion, GuestImport, MappedState,
+    Metering, PlatformServices, RemainingBudget, SliceReport, StoreBackend, TemplateImage,
     WasmSandbox,
 };
 use crate::wasm_sandbox::{
@@ -106,9 +106,10 @@ impl InstanceStore {
             "debug session closed"
         );
         let bindings = DebugBindings(bindings, module.stopped.clone());
-        let instance = module
-            .engine
-            .open_private(&module.code, Box::new(bindings))?;
+        let instance = module.code.map(
+            &module.engine,
+            crate::wasm_sandbox::image::MapAccess::Serving(Box::new(bindings)),
+        )?;
         Ok(Box::new(DebugStore {
             instance,
             dispatch: DebugDispatch::Fresh,
@@ -204,7 +205,7 @@ impl PlatformServices for DebugBindings {
 }
 
 struct DebugStore {
-    instance: UnsharedStore,
+    instance: MappedState,
     dispatch: DebugDispatch,
 }
 

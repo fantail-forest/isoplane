@@ -172,7 +172,10 @@ impl StoreState {
         )
     }
 
-    pub(super) fn with_platform(bindings: PlatformAbstractionLayer, cfg: &SandboxProfile) -> Self {
+    pub(in crate::wasm_sandbox) fn with_platform(
+        bindings: PlatformAbstractionLayer,
+        cfg: &SandboxProfile,
+    ) -> Self {
         let memory_limit = bindings
             .memory_limit_bytes()
             .unwrap_or(cfg.max_memory_bytes);
@@ -404,5 +407,52 @@ mod occupancy_tests {
         assert_eq!(error.occupancy_ns, 9_030);
         assert_eq!(calls.load(Ordering::Relaxed), 0);
         assert_eq!(state.kill, Some(Kill::OccupancyHard));
+    }
+}
+
+impl StoreState {
+    /// Install the same depth counter, limiter and time accounting on
+    /// fresh, reserved and preparation stores before instantiation.
+    pub(in crate::wasm_sandbox) fn attach(
+        self,
+        engine: &wasmtime::Engine,
+    ) -> wasmtime::Store<Self> {
+        use wasmtime::{CallHook, Store, UpdateDeadline};
+        let mut store = Store::new(engine, self);
+        store.limiter(|d| &mut d.limits);
+
+        // The depth behind `is_parked` comes from wasmtime's own transition hook,
+        // so it reflects the engine's view of the native stack rather than this
+        // crate's bookkeeping around a call.
+        store.call_hook(|mut ctx, hook| {
+            let d = ctx.data_mut();
+            match hook {
+                CallHook::CallingWasm => d.wasm_depth += 1,
+                CallHook::ReturningFromWasm => d.wasm_depth -= 1,
+                _ => {}
+            }
+            Ok(())
+        });
+
+        // Epochs request a best-effort check; the monotonic meter determines usage.
+        store.epoch_deadline_callback(|mut ctx| {
+            let m = ctx.data().meter;
+            ctx.data_mut()
+                .check_occupancy(crate::wasm_sandbox::entry::clock::occupancy_nanos()?)?;
+
+            if let Some(w) = m.wall0 {
+                let wall = w.elapsed().as_nanos() as u64;
+                if wall >= m.slice_wall_cap_ns {
+                    ctx.data_mut().kill.get_or_insert(Kill::Wall);
+                    return Err(WallCapExceeded { wall_ns: wall }.into());
+                }
+            }
+            Ok(UpdateDeadline::Continue(m.check_ticks))
+        });
+
+        // With epoch interruption on, a store starts with an expired deadline.
+        store.set_epoch_deadline(u64::MAX / 2);
+
+        store
     }
 }

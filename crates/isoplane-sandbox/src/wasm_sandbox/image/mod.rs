@@ -5,6 +5,8 @@ pub(crate) mod executable;
 #[cfg(target_os = "linux")]
 pub(crate) mod fault;
 pub mod format;
+mod mapping;
+pub(super) use mapping::{restore_globals, MapAccess};
 mod memory;
 #[cfg(target_os = "linux")]
 pub(crate) mod pages;

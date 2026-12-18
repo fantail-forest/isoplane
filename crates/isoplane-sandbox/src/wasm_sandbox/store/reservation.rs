@@ -2,10 +2,11 @@ use anyhow::ensure;
 #[cfg(target_os = "linux")]
 use anyhow::Context;
 
+use crate::wasm_sandbox::image::MapAccess;
 use crate::wasm_sandbox::platform::PlatformAbstractionLayer;
 use crate::wasm_sandbox::store::context::StoreState;
 use crate::wasm_sandbox::{
-    PlatformServices, Result, StoreBackend, TemplateImage, UnsharedStore, WasmSandbox,
+    MappedState, PlatformServices, Result, StoreBackend, TemplateImage, WasmSandbox,
 };
 
 /// A retained address space. Activation restores bindings; a hibernated instance
@@ -19,7 +20,7 @@ pub trait ReservedMapping: Send {
     ) -> Result<Box<dyn StoreBackend + Send>>;
 }
 
-struct Mapped(UnsharedStore);
+struct Mapped(MappedState);
 
 impl WasmSandbox {
     /// Map a captured application before dispatch admission, without host resources.
@@ -33,29 +34,16 @@ impl WasmSandbox {
         if !self.inner.cfg.pooling || !supported(template) {
             return Ok(None);
         }
-        let live = crate::wasm_sandbox::store::restore::instantiate(
-            &self.inner,
-            &template.inner,
-            StoreState::unbound(&self.inner.cfg, memory_limit_bytes.get()),
-        )?;
-        #[cfg(target_os = "linux")]
-        let mut live = live;
+        let mut instance = template.map(self, MapAccess::Reserved(memory_limit_bytes))?;
         #[cfg(target_os = "linux")]
         {
+            let live = &mut instance.live;
             let ceiling_bytes = live.store.data().limits.ceiling_bytes;
             live.memory
                 .prepare_growth(&mut live.store, ceiling_bytes)
                 .map_err(anyhow::Error::from)
                 .context("preparing guest memory growth before admission")?;
         }
-        let mut instance = UnsharedStore {
-            engine: self.inner.clone(),
-            template: template.inner.clone(),
-            live,
-            discarded: None,
-            last: None,
-            last_violation: None,
-        };
         discard_pages(&mut instance)?;
         Ok(Some(Box::new(Mapped(instance))))
     }
@@ -74,7 +62,7 @@ fn supported(template: &TemplateImage) -> bool {
 }
 
 #[cfg(any(test, feature = "test-util"))]
-pub(crate) fn evict(instance: UnsharedStore) -> Option<Box<dyn ReservedMapping>> {
+pub(crate) fn evict(instance: MappedState) -> Option<Box<dyn ReservedMapping>> {
     #[cfg(target_os = "linux")]
     let mut instance = instance;
     #[cfg(target_os = "linux")]
@@ -94,7 +82,7 @@ pub(crate) fn evict(instance: UnsharedStore) -> Option<Box<dyn ReservedMapping>>
     None
 }
 
-fn discard_pages(instance: &mut UnsharedStore) -> Result<()> {
+fn discard_pages(instance: &mut MappedState) -> Result<()> {
     let live = &mut instance.live;
     discard_linear_pages(live)?;
     live.store.data_mut().detach();
@@ -137,7 +125,7 @@ impl ReservedMapping for Mapped {
         bindings: Box<dyn PlatformServices>,
     ) -> Result<Box<dyn StoreBackend + Send>> {
         let instance = &mut self.0;
-        if instance.template.storage_failed() {
+        if instance.backing_failed() {
             return Err(crate::wasm_sandbox::BackingFault.into());
         }
         let mut bindings =
@@ -157,7 +145,7 @@ impl ReservedMapping for Mapped {
         );
         data.memory = Some(live.memory);
         *live.store.data_mut() = data;
-        crate::wasm_sandbox::store::restore::restore_globals(
+        crate::wasm_sandbox::image::restore_globals(
             &mut live.store,
             &live.globals,
             &instance.template,

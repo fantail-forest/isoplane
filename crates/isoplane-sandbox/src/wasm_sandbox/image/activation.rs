@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::wasm_sandbox::{
-    PlatformServices, StoreBackend, TemplateImage, UnsharedStore, WasmSandbox,
+    MappedState, PlatformServices, StoreBackend, TemplateImage, WasmSandbox,
 };
 
 /// What the executor needs from a compiled, pre-initialized module. A produced
@@ -90,8 +90,9 @@ impl ActivationImage {
 
     /// Restore with the supplied platform. Debug startup wraps the uninitialized
     /// store before submitting the first accounted invocation.
-    fn activate_raw(&self, bindings: Box<dyn PlatformServices>) -> anyhow::Result<UnsharedStore> {
-        self.engine.open_private(&*self.current()?, bindings)
+    fn activate_raw(&self, bindings: Box<dyn PlatformServices>) -> anyhow::Result<MappedState> {
+        self.current()?
+            .map(&self.engine, super::MapAccess::Serving(bindings))
     }
 
     pub fn template(&self) -> Arc<TemplateImage> {
@@ -115,27 +116,13 @@ impl ActivationImage {
             }
             .into());
         }
-        self.ensure_compatible(&reloaded)?;
+        reloaded.check_engine(&self.engine)?;
         if reloaded.storage_failed() {
             return Err(crate::wasm_sandbox::BackingFault.into());
         }
         tracing::info!(module = %self.module, "template reloaded after its storage failed");
         *current = reloaded.clone();
         Ok(reloaded)
-    }
-    fn ensure_compatible(
-        &self,
-        template: &TemplateImage,
-    ) -> Result<(), super::super::api::ActivationError> {
-        if template.abi_revision() != isoplane_contracts::guest::ABI_REV
-            || !wasmtime::Engine::same(
-                &self.engine.inner.wasmtime,
-                template.inner.module().engine(),
-            )
-        {
-            return Err(super::super::api::ActivationError::Incompatible);
-        }
-        Ok(())
     }
 }
 
@@ -146,7 +133,7 @@ impl InstanceSource for ActivationImage {
     ) -> Result<(), super::super::api::ActivationError> {
         use super::super::api::ActivationError;
         let template = self.template();
-        self.ensure_compatible(&template)?;
+        template.check_engine(&self.engine)?;
         if template.inner.image.len() as u64 > memory_limit {
             return Err(ActivationError::MemoryLimit);
         }
