@@ -1,17 +1,11 @@
 use std::sync::Arc;
 
-use isoplane_sandbox::wasm_sandbox::testing::GlobalValue;
-use isoplane_sandbox::wasm_sandbox::{ImageSelection, PreparedIdentity};
-use {
-    isoplane_contracts::identity::RuntimeVersion,
-    isoplane_sandbox::wasm_sandbox::{CaptureOutput, PreparationStatistics, RuntimeImage},
-};
-use {
-    isoplane_runtime_build::baseline::NativeStorage,
-    isoplane_sandbox::wasm_sandbox::{
-        testing::{MappedState, StoreBackend, TemplateImage},
-        Completion, RemainingBudget, RestoredImage, SandboxProfile, WasmSandbox,
-    },
+use isoplane_contracts::identity::RuntimeVersion;
+use isoplane_runtime_build::baseline::NativeStorage;
+use isoplane_sandbox::wasm_sandbox::{
+    testing::{GlobalValue, MappedState, StoreBackend, TemplateImage},
+    BaselineRequest, CaptureOutput, Completion, ImageSelection, PreparationStatistics,
+    PreparedIdentity, RemainingBudget, RestoredImage, RuntimeImage, SandboxProfile, WasmSandbox,
 };
 
 mod inputs;
@@ -134,7 +128,8 @@ pub fn request(
 /// [`application_refusal`] say which.
 pub fn prepare(request: &FixturePlan) -> Result<Prepared, CaptureError> {
     let (directory, cache) = temporary_cache();
-    let mut prepared = application(&baseline(request, &cache)?, request, &cache)?;
+    let runtime = baseline(request.baseline(), &cache)?;
+    let mut prepared = application(&runtime, request, &cache)?;
     prepared.template.retain_storage(Arc::new(directory));
     Ok(prepared)
 }
@@ -143,7 +138,7 @@ pub fn prepare(request: &FixturePlan) -> Result<Prepared, CaptureError> {
 /// refused.
 pub fn baseline_refusal(request: &FixturePlan) -> CaptureError {
     let (_directory, cache) = temporary_cache();
-    match baseline(request, &cache) {
+    match baseline(request.baseline(), &cache) {
         Ok(_) => panic!("the runtime stage must be refused as a baseline"),
         Err(error) => error,
     }
@@ -153,7 +148,13 @@ pub fn baseline_refusal(request: &FixturePlan) -> CaptureError {
 /// the baseline its runtime stage prepared as.
 pub fn application_refusal(request: &FixturePlan) -> CaptureError {
     let (_directory, cache) = temporary_cache();
-    let baseline = baseline(request, &cache).unwrap_or_else(|error| {
+    // Prepare the prerequisite with its own limits. A short budget for
+    // the application must exercise that stage even under scheduler load.
+    let runtime = BaselineRequest {
+        limits: Default::default(),
+        ..request.baseline()
+    };
+    let baseline = baseline(runtime, &cache).unwrap_or_else(|error| {
         panic!("the runtime stage must prepare as a baseline before the application stage can be refused: {error}")
     });
     match application(&baseline, request, &cache) {
@@ -172,10 +173,10 @@ fn temporary_cache() -> (tempfile::TempDir, NativeStorage) {
     (directory, cache)
 }
 
-fn baseline(request: &FixturePlan, cache: &NativeStorage) -> Result<RuntimeImage, CaptureError> {
+fn baseline(request: BaselineRequest, cache: &NativeStorage) -> Result<RuntimeImage, CaptureError> {
     Ok(
         isoplane_runtime_build::baseline::BaselinePreparation::new(cache)
-            .build_blocking(request.baseline())?
+            .build_blocking(request)?
             .baseline,
     )
 }
