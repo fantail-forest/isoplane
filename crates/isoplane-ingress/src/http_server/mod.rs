@@ -15,15 +15,13 @@ pub use transport::{
 
 use std::num::NonZeroU32;
 use std::sync::Arc;
-use std::time::Duration;
 
 use crate::metrics::IngressMetrics;
 use admission::RequestAdmission;
 use bytes::Bytes;
 use delivery::ResponseDelivery;
 use http_body_util::combinators::UnsyncBoxBody;
-use hyper::body::Incoming;
-use hyper::{Request, Response};
+use hyper::Response;
 use isoplane_contracts::dispatch::Cancellation;
 use isoplane_contracts::dispatch::InvocationDispatcher;
 use isoplane_contracts::observation::ExecutionObserver;
@@ -32,18 +30,13 @@ use listener::{ListenerState, RequestListener};
 pub use routes::RoutePublisher;
 use routes::Routing;
 use tokio::net::TcpListener;
+use transport::IncomingRequest;
 
 type Body = UnsyncBoxBody<Bytes, anyhow::Error>;
 
 /// Default maximum wait for the next frame of an application upload.
 pub const fn default_body_idle_secs() -> NonZeroU32 {
     NonZeroU32::new(30).expect("30 is positive")
-}
-
-#[derive(Clone)]
-pub(crate) struct UploadDeadline {
-    pub(crate) idle: Duration,
-    pub(crate) expired: tokio_util::sync::CancellationToken,
 }
 
 /// A failed listener is a process concern. Per-connection failures stay in transport.
@@ -156,11 +149,11 @@ impl HTTPServer {
         tokio::pin!(serving);
         tokio::select! {
             biased;
-            ()=stop.cancelled()=> {
+            () = stop.cancelled() => {
                 self.shutdown();
                 serving.await;
             }
-            ()=&mut serving=>{}
+            () = &mut serving => {}
         }
         self.wait_for_shutdown().await;
         Ok(())
@@ -179,7 +172,7 @@ impl HTTPServer {
             .await
     }
 
-    async fn respond(&self, req: Request<Incoming>) -> Result<Response<Body>, HttpError> {
+    async fn respond(&self, req: IncomingRequest) -> Result<Response<Body>, HttpError> {
         let (listener, head, upload) = RequestListener::receive(&self.listener, &self.stop, req)?;
         Ok(listener.handle(head, upload).await?.commit())
     }

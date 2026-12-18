@@ -47,13 +47,20 @@ pub(super) enum HttpAdmissionError {
     Overloaded,
 }
 
+/// Only admission can issue this charge. The transport returns it on
+/// final flush or connection teardown, independently of execution.
+#[must_use = "dropping this permit releases HTTP delivery capacity"]
+pub(super) struct DeliveryPermit {
+    _slot: OwnedSemaphorePermit,
+}
+
 pub(super) struct HttpPermits {
     work: WorkPermit,
-    delivery: OwnedSemaphorePermit,
+    delivery: DeliveryPermit,
 }
 
 impl HttpPermits {
-    pub(super) fn split(self) -> (WorkPermit, OwnedSemaphorePermit) {
+    pub(super) fn split(self) -> (WorkPermit, DeliveryPermit) {
         (self.work, self.delivery)
     }
 }
@@ -72,7 +79,7 @@ impl Interest {
         if self.cancel.is_cancelled() {
             return Err(HttpAdmissionError::Cancelled);
         }
-        if matches!(self.deadline,MatchDeadline::At(limit) if Instant::now().into_std()>=limit) {
+        if matches!(self.deadline, MatchDeadline::At(limit) if Instant::now().into_std() >= limit) {
             return Err(HttpAdmissionError::Expired);
         }
         Ok(())
@@ -118,10 +125,10 @@ impl Pending {
     async fn receive(mut self, interest: &Interest) -> Grant {
         tokio::select! {
             biased;
-            ()=self.capacity.stop.cancelled()=>Err(HttpAdmissionError::Shutdown),
-            ()=interest.cancel.cancelled()=>Err(HttpAdmissionError::Cancelled),
-            ()=interest.expiry()=>Err(HttpAdmissionError::Expired),
-            result=&mut self.grant=>result.unwrap_or(Err(HttpAdmissionError::Shutdown)),
+            () = self.capacity.stop.cancelled() => Err(HttpAdmissionError::Shutdown),
+            () = interest.cancel.cancelled() => Err(HttpAdmissionError::Cancelled),
+            () = interest.expiry() => Err(HttpAdmissionError::Expired),
+            result = &mut self.grant => result.unwrap_or(Err(HttpAdmissionError::Shutdown)),
         }
     }
 }
@@ -255,7 +262,7 @@ impl RequestAdmission {
         interest.check(&self.work.stop)?;
         Ok(HttpPermits {
             work: WorkPermit::hold(target, Box::new(work)),
-            delivery,
+            delivery: DeliveryPermit { _slot: delivery },
         })
     }
 }

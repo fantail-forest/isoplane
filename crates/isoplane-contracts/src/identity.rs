@@ -210,10 +210,27 @@ impl RegistrationTarget {
             local: LocalTarget {
                 address: self.address.clone(),
                 instance,
-                backing: Arc::new((backing, registration)),
+                backing: Arc::new(LookupBacking {
+                    _route: backing,
+                    _registration: registration,
+                }),
             },
         })
     }
+}
+
+/// The route and its registration are released together when both execution
+/// and transport have finished. Each successful lookup allocates its own pair.
+struct LookupBacking {
+    _route: Arc<dyn Send + Sync>,
+    _registration: Arc<dyn Send + Sync>,
+}
+
+/// A read-only hold on the selected generation through body end. It cannot
+/// mint a dispatch right or recover either provider's underlying lease.
+#[must_use = "dropping this lease releases the delivery hold on the route"]
+pub struct DeliveryLease {
+    _backing: Arc<LookupBacking>,
 }
 
 /// A single dispatch right. Its delivery lease alone cannot start work.
@@ -222,15 +239,15 @@ pub struct InvocationTarget {
 }
 
 impl InvocationTarget {
-    /// Each successful lookup creates a distinct allocation enclosing its
-    /// backing leases, including for repeated lookups of one registration.
     pub(crate) fn binding(&self) -> DispatchBinding {
         DispatchBinding(Arc::downgrade(&self.local.backing))
     }
 
     /// Retain backing independently of the execution permit.
-    pub fn retain(&self) -> Arc<dyn Send + Sync> {
-        self.local.backing.clone()
+    pub fn retain(&self) -> DeliveryLease {
+        DeliveryLease {
+            _backing: self.local.backing.clone(),
+        }
     }
 
     pub fn application(&self) -> &ApplicationId {
@@ -260,11 +277,11 @@ impl InvocationTarget {
 pub struct LocalTarget {
     address: Arc<LocalAddress>,
     instance: Option<InstanceId>,
-    backing: Arc<dyn Send + Sync>,
+    backing: Arc<LookupBacking>,
 }
 
 /// Correlate a charge with a lookup without extending its registration pin.
-pub(crate) struct DispatchBinding(std::sync::Weak<dyn Send + Sync>);
+pub(crate) struct DispatchBinding(std::sync::Weak<LookupBacking>);
 
 impl LocalTarget {
     pub(crate) fn matches(&self, binding: &DispatchBinding) -> bool {

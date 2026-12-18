@@ -1,5 +1,6 @@
 mod peer;
-use super::{HttpError, ListenerSettings};
+use super::{admission::DeliveryPermit, HttpError, ListenerSettings};
+use isoplane_contracts::dispatch::MatchDeadline;
 use std::future::Future;
 use std::io;
 use std::num::{NonZeroU32, NonZeroUsize};
@@ -62,35 +63,21 @@ impl Default for HttpTimeouts {
 
 /// Hyper may finish polling a body before its last frame is written.
 #[derive(Clone, Default)]
-pub(crate) struct PendingFlush(Arc<parking_lot::Mutex<Vec<OwnedSemaphorePermit>>>);
+pub(super) struct PendingFlush(Arc<parking_lot::Mutex<Vec<DeliveryPermit>>>);
 
-pub(crate) struct Delivery {
-    pending: Option<PendingFlush>,
-    permit: Option<OwnedSemaphorePermit>,
-}
-
-impl Delivery {
-    pub(crate) fn new(pending: Option<PendingFlush>, permit: OwnedSemaphorePermit) -> Self {
-        Self {
-            pending,
-            permit: Some(permit),
-        }
+impl PendingFlush {
+    pub(super) fn defer(&self, permit: DeliveryPermit) {
+        self.0.lock().push(permit);
     }
-}
 
-impl Drop for Delivery {
-    fn drop(&mut self) {
-        if let (Some(pending), Some(permit)) = (&self.pending, self.permit.take()) {
-            pending.0.lock().push(permit);
-        }
+    fn complete(&self) {
+        self.0.lock().clear();
     }
 }
 
 // Hyper takes ownership of the transport on upgrade.
 struct Admitted<S> {
     stream: S,
-    accepted: Instant,
-    keep_alive: bool,
     _slot: OwnedSemaphorePermit,
     pending: PendingFlush,
 }
@@ -128,7 +115,7 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Admitted<S> {
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let result = Pin::new(&mut self.stream).poll_flush(cx);
         if result.is_ready() {
-            self.pending.0.lock().clear();
+            self.pending.complete();
         }
         result
     }
@@ -144,19 +131,38 @@ pub struct IncomingConnections {
     slots: Arc<Semaphore>,
 }
 
-/// Owns one accepted socket, its admission place and transport limits.
+/// The socket and its listener's admission travel together to the host.
 pub struct Connection {
-    admitted: Admitted<TcpStream>,
-    limits: ListenerLimits,
+    stream: TcpStream,
+    transport: Transport,
+}
+
+/// One accepted socket. The host can require an exclusive request but
+/// cannot renew its timeouts or substitute a different connection slot.
+struct Transport {
+    slot: OwnedSemaphorePermit,
+    accepted: Instant,
+    timeouts: HttpTimeouts,
     body_idle: Duration,
-    deadline: isoplane_contracts::dispatch::MatchDeadline,
+    keep_alive: bool,
+    deadline: MatchDeadline,
+}
+
+/// Hyper supplies the message. Connection policy and flush ownership
+/// reach the listener directly, independently of the request headers.
+pub(super) struct IncomingRequest {
+    pub(super) request: Request<Incoming>,
+    pub(super) expired: CancellationToken,
+    pub(super) flush: PendingFlush,
+    pub(super) body_idle: Duration,
+    pub(super) deadline: MatchDeadline,
 }
 
 impl Connection {
     /// Stop after the first request, for an exclusive debug attachment.
-    pub fn single_request(mut self, deadline: isoplane_contracts::dispatch::MatchDeadline) -> Self {
-        self.deadline = deadline;
-        self.admitted.keep_alive = false;
+    pub fn single_request(mut self, deadline: MatchDeadline) -> Self {
+        self.transport.deadline = deadline;
+        self.transport.keep_alive = false;
         self
     }
 
@@ -166,36 +172,16 @@ impl Connection {
         respond: F,
     ) -> Result<(), HttpError>
     where
-        F: Fn(Request<Incoming>) -> Fut,
+        F: Fn(IncomingRequest) -> Fut,
         Fut: Future<Output = Result<Response<super::Body>, HttpError>>,
     {
-        let Self {
-            admitted,
-            limits,
-            body_idle,
-            deadline,
-        } = self;
-        let (read, write) = admitted.stream.into_split();
+        let (read, write) = self.stream.into_split();
         let reader = peer::Reader::new(read);
-        let transport = Admitted {
-            stream: tokio::io::join(reader.clone(), write),
-            accepted: admitted.accepted,
-            keep_alive: admitted.keep_alive,
-            _slot: admitted._slot,
-            pending: admitted.pending,
-        };
-        let serving = serve_connection(transport, limits, stop, |mut request, expired| {
-            request.extensions_mut().insert(super::UploadDeadline {
-                idle: body_idle,
-                expired,
-            });
-            request.extensions_mut().insert(deadline);
-            respond(request)
-        });
+        let stream = tokio::io::join(reader.clone(), write);
         tokio::select! {
             biased;
-            result=serving=>result,
-            closed=reader.disconnected()=>Err(closed),
+            result = self.transport.serve(stream, stop, respond) => result,
+            closed = reader.disconnected() => Err(closed),
         }
     }
 }
@@ -223,16 +209,12 @@ impl IncomingConnections {
             .expect("this listener owns the semaphore and never closes it");
         let (stream, _) = retry_accept("HTTP", || self.settings.socket.accept()).await;
         Connection {
-            admitted: Admitted {
-                stream,
-                accepted: Instant::now(),
-                keep_alive: true,
-                _slot: slot,
-                pending: PendingFlush::default(),
-            },
-            limits: self.settings.limits,
-            deadline: Default::default(),
-            body_idle: Duration::from_secs(self.settings.body_idle_secs.get().into()),
+            stream,
+            transport: Transport::new(
+                slot,
+                self.settings.limits.timeouts,
+                self.settings.body_idle_secs,
+            ),
         }
     }
 
@@ -248,13 +230,13 @@ impl IncomingConnections {
         loop {
             let connection = tokio::select! {
                 biased;
-                ()=shutdown.cancelled()=>return,
-                connection=self.accept()=>connection,
+                () = shutdown.cancelled() => return,
+                connection = self.accept() => connection,
             };
             let task = serve(connection);
             connections.spawn(async move {
                 if let Err(error) = task.await {
-                    tracing::debug!(%error,"HTTP connection closed");
+                    tracing::debug!(%error, "HTTP connection closed");
                 }
             });
         }
@@ -284,12 +266,12 @@ pub async fn serve_http<F, Fut, B, E>(
     });
     transport
         .listen(shutdown.clone(), connections, move |connection| {
-            serve_connection(
-                connection.admitted,
-                limits,
-                shutdown.clone(),
-                handle.clone(),
-            )
+            let handle = handle.clone();
+            connection
+                .transport
+                .serve(connection.stream, shutdown.clone(), move |incoming| {
+                    handle(incoming.request, incoming.expired)
+                })
         })
         .await;
 }
@@ -312,58 +294,79 @@ pub async fn retry_accept<T, Fut: Future<Output = io::Result<T>>>(
     }
 }
 
-async fn serve_connection<S, F, Fut, B, E>(
-    stream: Admitted<S>,
-    limits: ListenerLimits,
-    shutdown: CancellationToken,
-    handle: F,
-) -> Result<(), HttpError>
-where
-    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-    F: Fn(Request<Incoming>, CancellationToken) -> Fut,
-    Fut: Future<Output = Result<Response<B>, E>>,
-    B: Body + 'static,
-    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
-    E: Into<Box<dyn std::error::Error + Send + Sync>> + 'static,
-{
-    let header_interval = Duration::from_secs(limits.timeouts.header_timeout_secs.get().into());
-    let first_deadline = stream.accepted + header_interval;
-    let received = Notify::new();
-    let first_head = &received;
-    let keep_alive = stream.keep_alive;
-    let pending = stream.pending.clone();
-    let mut writer = TimeoutWriter::new(stream);
-    writer.set_timeout(Some(Duration::from_secs(
-        limits.timeouts.write_idle_secs.get().into(),
-    )));
-    let expired = CancellationToken::new();
-    let close = expired.clone();
-    let service = hyper::service::service_fn(move |mut request: Request<Incoming>| {
-        first_head.notify_one();
-        request.extensions_mut().insert(pending.clone());
-        handle(request, close.clone())
-    });
-    let connection = http1::Builder::new()
-        .timer(TokioTimer::new())
-        .keep_alive(keep_alive)
-        .header_read_timeout(header_interval)
-        .serve_connection(TokioIo::new(Box::pin(writer)), service)
-        .with_upgrades();
-    tokio::select! {
-        biased;
-        () = shutdown.cancelled() => Err(HttpError::Shutdown),
-        () = expired.cancelled() => Err(HttpError::UploadTimeout),
-        () = first_header_timeout(first_deadline, &received) => {
-            Err(HttpError::Io(io::Error::new(io::ErrorKind::TimedOut, "HTTP request head timed out")))
+impl Transport {
+    fn new(slot: OwnedSemaphorePermit, timeouts: HttpTimeouts, body_idle_secs: NonZeroU32) -> Self {
+        Self {
+            slot,
+            accepted: Instant::now(),
+            timeouts,
+            body_idle: Duration::from_secs(body_idle_secs.get().into()),
+            keep_alive: true,
+            deadline: MatchDeadline::None,
         }
-        result = connection => {
-            // A service can signal timeout or stop and complete on the same poll.
-            if shutdown.is_cancelled() {
-                Err(HttpError::Shutdown)
-            } else if expired.is_cancelled() {
-                Err(HttpError::UploadTimeout)
-            } else {
-                result.map_err(classify)
+    }
+
+    async fn serve<S, F, Fut, B, E>(
+        self,
+        stream: S,
+        shutdown: CancellationToken,
+        handle: F,
+    ) -> Result<(), HttpError>
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+        F: Fn(IncomingRequest) -> Fut,
+        Fut: Future<Output = Result<Response<B>, E>>,
+        B: Body + 'static,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+        E: Into<Box<dyn std::error::Error + Send + Sync>> + 'static,
+    {
+        let header_interval = Duration::from_secs(self.timeouts.header_timeout_secs.get().into());
+        let first_deadline = self.accepted + header_interval;
+        let received = Notify::new();
+        let first_head = &received;
+        let pending = PendingFlush::default();
+        let mut writer = TimeoutWriter::new(Admitted {
+            stream,
+            _slot: self.slot,
+            pending: pending.clone(),
+        });
+        writer.set_timeout(Some(Duration::from_secs(
+            self.timeouts.write_idle_secs.get().into(),
+        )));
+        let expired = CancellationToken::new();
+        let close = expired.clone();
+        let service = hyper::service::service_fn(move |request| {
+            first_head.notify_one();
+            handle(IncomingRequest {
+                request,
+                expired: close.clone(),
+                flush: pending.clone(),
+                body_idle: self.body_idle,
+                deadline: self.deadline,
+            })
+        });
+        let connection = http1::Builder::new()
+            .timer(TokioTimer::new())
+            .keep_alive(self.keep_alive)
+            .header_read_timeout(header_interval)
+            .serve_connection(TokioIo::new(Box::pin(writer)), service)
+            .with_upgrades();
+        tokio::select! {
+            biased;
+            () = shutdown.cancelled() => Err(HttpError::Shutdown),
+            () = expired.cancelled() => Err(HttpError::UploadTimeout),
+            () = first_header_timeout(first_deadline, &received) => {
+                Err(HttpError::Io(io::Error::new(io::ErrorKind::TimedOut, "HTTP request head timed out")))
+            }
+            result = connection => {
+                // A service can signal timeout or stop and complete on the same poll.
+                if shutdown.is_cancelled() {
+                    Err(HttpError::Shutdown)
+                } else if expired.is_cancelled() {
+                    Err(HttpError::UploadTimeout)
+                } else {
+                    result.map_err(classify)
+                }
             }
         }
     }

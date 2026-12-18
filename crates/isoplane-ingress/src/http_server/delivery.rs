@@ -1,10 +1,10 @@
 use super::{
-    admission::{HttpAdmissionError, RequestAdmission},
+    admission::{DeliveryPermit, HttpAdmissionError, RequestAdmission},
     listener::Exchange,
     reply::{guest_stream_response, hold_until_body_end, host_response},
     routes::Routing,
     trace::RequestTrace,
-    transport::Delivery,
+    transport::PendingFlush,
     Body, HttpError,
 };
 use crate::application_router::RouteError;
@@ -13,14 +13,24 @@ use http_body_util::BodyExt;
 use hyper::header::{HeaderValue, RETRY_AFTER};
 use hyper::{Response, StatusCode};
 use isoplane_contracts::dispatch::{Invocation, Refusal};
+use isoplane_contracts::identity::DeliveryLease;
 use isoplane_providers::application_metadata_source::LookupError;
 use std::sync::Arc;
 
 /// The work permit has left ingress. The remaining hold covers only
 /// delivery. Dropping it queues the transport permit for the final flush.
 struct DeliveryHold {
-    _route: Arc<dyn Send + Sync>,
-    _transport: Delivery,
+    _route: DeliveryLease,
+    flush: PendingFlush,
+    permit: Option<DeliveryPermit>,
+}
+
+impl Drop for DeliveryHold {
+    fn drop(&mut self) {
+        if let Some(permit) = self.permit.take() {
+            self.flush.defer(permit);
+        }
+    }
 }
 
 pub(super) struct ClientReply {
@@ -70,7 +80,7 @@ impl ResponseDelivery {
         self.admission.close();
     }
 
-    pub(super) async fn open(&self, exchange: Exchange<'_>) -> Result<ClientReply, HttpError> {
+    pub(super) async fn open(&self, exchange: Exchange) -> Result<ClientReply, HttpError> {
         let Exchange {
             selector,
             method,
@@ -93,7 +103,7 @@ impl ResponseDelivery {
                 self.failure(LookupError::Unavailable.into()),
             ));
         };
-        let target = match router.resolve(selector).await {
+        let target = match router.resolve(&selector).await {
             Ok(target) => target,
             Err(error) => return Ok(ClientReply::local(trace, self.failure(error))),
         };
@@ -122,7 +132,8 @@ impl ResponseDelivery {
         self.metrics.note_tier(target.tier());
         let hold = DeliveryHold {
             _route: target.retain(),
-            _transport: Delivery::new(flush.cloned(), delivery),
+            flush,
+            permit: Some(delivery),
         };
         let work = Invocation::http(id, head, upload, permit);
         let waiting = cancel.clone().drop_guard();
@@ -130,7 +141,7 @@ impl ResponseDelivery {
             Ok(mut accepted) => {
                 self.metrics.accepted();
                 match accepted.reply().await {
-                    Ok(Some(reply)) => guest_stream_response(method, reply).await,
+                    Ok(Some(reply)) => guest_stream_response(&method, reply).await,
                     Ok(None) | Err(_) => {
                         self.metrics.failed();
                         host_response(StatusCode::BAD_GATEWAY, &[])

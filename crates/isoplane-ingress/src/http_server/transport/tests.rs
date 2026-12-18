@@ -7,14 +7,13 @@ use tokio::net::TcpStream;
 
 use super::*;
 
-fn admitted<S>(stream: S) -> Admitted<S> {
-    Admitted {
-        stream,
-        accepted: Instant::now(),
-        keep_alive: true,
-        _slot: Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap(),
-        pending: PendingFlush::default(),
-    }
+fn transport(limits: ListenerLimits) -> Transport {
+    let slot = Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap();
+    Transport::new(
+        slot,
+        limits.timeouts,
+        super::super::default_body_idle_secs(),
+    )
 }
 
 async fn reply(
@@ -37,11 +36,13 @@ async fn an_accept_failure_backs_off_then_admits_the_next_connection() {
 async fn a_partial_header_expires_even_when_the_peer_makes_progress() {
     let (mut peer, stream) = duplex(1024);
     let limits = ListenerLimits::default();
-    let connection = admitted(stream);
+    let connection = transport(limits);
     let deadline = Duration::from_secs(limits.timeouts.header_timeout_secs.get().into());
     // The host owns the accepted socket briefly before it supplies it to HTTP.
     tokio::time::advance(deadline / 3).await;
-    let serving = serve_connection(connection, limits, CancellationToken::new(), reply);
+    let serving = connection.serve(stream, CancellationToken::new(), |incoming| {
+        reply(incoming.request, incoming.expired)
+    });
     tokio::pin!(serving);
     peer.write_all(b"GET /").await.unwrap();
     assert!(futures::poll!(&mut serving).is_pending());
@@ -59,12 +60,9 @@ async fn a_stalled_response_write_closes_the_transport() {
         .await
         .unwrap();
     let limits = ListenerLimits::default();
-    let serving = serve_connection(
-        admitted(stream),
-        limits,
-        CancellationToken::new(),
-        |_, _| async { Ok::<_, Infallible>(Response::new(Full::new(Bytes::from(vec![0; 1024])))) },
-    );
+    let serving = transport(limits).serve(stream, CancellationToken::new(), |_| async {
+        Ok::<_, Infallible>(Response::new(Full::new(Bytes::from(vec![0; 1024]))))
+    });
     tokio::pin!(serving);
     assert!(futures::poll!(&mut serving).is_pending());
     let mut head = [0; 12];
@@ -84,12 +82,10 @@ mod fake;
 async fn probe_peer(proxy: crate::HTTPServer) -> hyper::StatusCode {
     use http_body_util::BodyExt;
     let (peer, stream) = duplex(4096);
-    let server = serve_connection(
-        admitted(stream),
-        ListenerLimits::default(),
-        CancellationToken::new(),
-        |request, _| proxy.respond(request),
-    );
+    let server =
+        transport(ListenerLimits::default()).serve(stream, CancellationToken::new(), |incoming| {
+            proxy.respond(incoming)
+        });
     let client = async {
         let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(peer))
             .await
@@ -149,12 +145,10 @@ async fn a_delivery_slot_is_released_on_flush_while_the_connection_stays_open() 
     peer.write_all(b"GET / HTTP/1.1\r\nHost: test\r\n\r\n")
         .await
         .unwrap();
-    let serving = serve_connection(
-        admitted(stream),
-        ListenerLimits::default(),
-        CancellationToken::new(),
-        |request, _| proxy.respond(request),
-    );
+    let serving =
+        transport(ListenerLimits::default()).serve(stream, CancellationToken::new(), |incoming| {
+            proxy.respond(incoming)
+        });
     tokio::pin!(serving);
     assert!(futures::poll!(&mut serving).is_pending());
     let (mut slow_peer, slow_stream) = duplex(64);
@@ -162,11 +156,10 @@ async fn a_delivery_slot_is_released_on_flush_while_the_connection_stays_open() 
         .write_all(b"GET / HTTP/1.1\r\nHost: test\r\n\r\n")
         .await
         .unwrap();
-    let second = serve_connection(
-        admitted(slow_stream),
-        ListenerLimits::default(),
+    let second = transport(ListenerLimits::default()).serve(
+        slow_stream,
         CancellationToken::new(),
-        |request, _| proxy.respond(request),
+        |incoming| proxy.respond(incoming),
     );
     tokio::pin!(second);
     assert!(futures::poll!(&mut second).is_pending());
@@ -227,7 +220,9 @@ async fn a_full_listener_waits_for_a_socket_to_close_before_admitting_another() 
 async fn an_idle_keep_alive_connection_expires_after_its_response() {
     let (mut peer, stream) = duplex(1024);
     let limits = ListenerLimits::default();
-    let serving = serve_connection(admitted(stream), limits, CancellationToken::new(), reply);
+    let serving = transport(limits).serve(stream, CancellationToken::new(), |incoming| {
+        reply(incoming.request, incoming.expired)
+    });
     tokio::pin!(serving);
     peer.write_all(b"GET / HTTP/1.1\r\nHost: test\r\n\r\n")
         .await
