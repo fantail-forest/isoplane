@@ -170,7 +170,12 @@ async fn a_stale_backlog_returns_every_reserved_place_and_an_ineligible_one_is_n
     let backlog = || {
         vec![pressure.candidate(
             ReclaimSample {
-                generation: RegistrationAuthority::issue().unwrap().id(),
+                generation: RegistrationAuthority::issue(
+                    "tenant".into(),
+                    isoplane_contracts::identity::Revision::new("app", "queued"),
+                )
+                .unwrap()
+                .id(),
                 instance: InstanceId::issue().unwrap(),
                 last_used_ms: 111,
                 parks: 1,

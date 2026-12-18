@@ -101,14 +101,12 @@ pub fn quotes_target(version: &str, tier: CodeTier) -> RegistrationTarget {
 }
 
 pub fn local_target(app: &str, version: &str, tier: CodeTier) -> RegistrationTarget {
-    isoplane_contracts::identity::RegistrationAuthority::issue()
-        .unwrap()
-        .publish(
-            "acme".into(),
-            isoplane_contracts::identity::Revision::new(app, version),
-            tier,
-            || Some(std::sync::Arc::new(())),
-        )
+    isoplane_contracts::identity::RegistrationAuthority::issue(
+        "acme".into(),
+        isoplane_contracts::identity::Revision::new(app, version),
+    )
+    .unwrap()
+    .publish(tier, || Some(std::sync::Arc::new(())))
 }
 
 /// One installed application on its expected Host.

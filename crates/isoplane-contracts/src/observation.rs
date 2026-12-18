@@ -1,9 +1,10 @@
-//! Trusted execution events. HTTP status, arbitrary guest text, request
-//! headers, private bindings and host error strings have no place here.
+//! HTTP delivery records carry the committed status independently of
+//! execution outcomes. Neither event carries request contents or guest text.
 
 use crate::dispatch::Refusal;
-use crate::identity::{InstanceId, InvocationId, RegistrationId, Revision};
+use crate::identity::{InstanceId, InvocationId, RegistrationIdentity};
 use crate::outcome::{BudgetEnd, TerminalReason};
+use std::sync::Arc;
 use std::time::Instant;
 
 /// Stable tracing filters for the two redacted execution events exported
@@ -21,8 +22,7 @@ pub enum ExecutionEvent {
 
 #[derive(Clone, Debug)]
 pub struct WorkEvent {
-    pub revision: Revision,
-    pub registration: RegistrationId,
+    pub target: Arc<RegistrationIdentity>,
     pub observed: Instant,
     pub phase: ExecutionPhase,
 }
@@ -83,7 +83,7 @@ impl ExecutionObserver for tokio::sync::mpsc::Sender<ExecutionEvent> {
 pub struct HttpEvent {
     pub request: u128,
     pub invocation: Option<InvocationId>,
-    pub target: Option<(Revision, RegistrationId)>,
+    pub target: Option<Arc<RegistrationIdentity>>,
     pub observed: Instant,
     pub elapsed_ns: Option<u64>,
     pub phase: HttpPhase,

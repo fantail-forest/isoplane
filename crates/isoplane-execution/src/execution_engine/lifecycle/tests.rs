@@ -297,7 +297,11 @@ fn only_the_current_reuse_hold_can_resume_the_predecessor() {
         engine.instances.return_fixture(&entry, &slot);
         entry.generation().idle()
     };
-    let successor = || RegistrationAuthority::issue().unwrap().id();
+    let successor = || {
+        RegistrationAuthority::issue(entry.tenant().to_owned(), revision.clone())
+            .unwrap()
+            .id()
+    };
     assert_eq!(release(), 1);
     let first = registration.hold_reuse(successor()).unwrap();
     assert_eq!(entry.generation().idle(), 0);

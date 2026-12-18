@@ -15,14 +15,9 @@ fn queue(active: usize, waiting: usize) -> RequestAdmission {
 }
 
 fn target(tenant: &str, app: &str) -> InvocationTarget {
-    RegistrationAuthority::issue()
+    RegistrationAuthority::issue(tenant.to_owned(), Revision::new(app, "revision"))
         .unwrap()
-        .publish(
-            tenant.to_owned(),
-            Revision::new(app, "revision"),
-            CodeTier::Fast,
-            || Some(Arc::new(())),
-        )
+        .publish(CodeTier::Fast, || Some(Arc::new(())))
         .pin(Arc::new(()))
         .unwrap()
 }

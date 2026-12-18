@@ -1,4 +1,4 @@
-use isoplane_contracts::identity::{RegistrationId, Revision};
+use isoplane_contracts::identity::RegistrationIdentity;
 use isoplane_contracts::observation::{ExecutionEvent, ExecutionObserver, ExecutionPhase};
 use std::sync::Arc;
 use std::time::Instant;
@@ -13,13 +13,11 @@ impl ExecutionReports {
     /// failure. The provider counts refusals at its own intake.
     pub(in crate::execution_engine) fn publish(
         &self,
-        registration: RegistrationId,
-        revision: Revision,
+        target: Arc<RegistrationIdentity>,
         phase: ExecutionPhase,
     ) {
         let event = ExecutionEvent::Work(isoplane_contracts::observation::WorkEvent {
-            registration,
-            revision,
+            target,
             phase,
             observed: Instant::now(),
         });

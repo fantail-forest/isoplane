@@ -1,19 +1,27 @@
 use super::*;
-use isoplane_contracts::identity::{InvocationId, RegistrationAuthority, RegistrationId, Revision};
+use isoplane_contracts::identity::{
+    InvocationId, RegistrationAuthority, RegistrationIdentity, Revision,
+};
 use isoplane_contracts::observation::{
     ExecutionMeasurement, ExecutionPhase, ExecutionWork, WorkEvent,
 };
 use isoplane_contracts::outcome::{BudgetEnd, TerminalReason};
 use std::time::Duration;
 
+fn registered() -> Arc<RegistrationIdentity> {
+    RegistrationAuthority::issue("owner".into(), Revision::new("example", "v1"))
+        .unwrap()
+        .identity()
+        .clone()
+}
+
 fn sample(
-    registration: RegistrationId,
+    target: Arc<RegistrationIdentity>,
     work: ExecutionWork,
     budget: Option<BudgetEnd>,
 ) -> ExecutionEvent {
     ExecutionEvent::Work(WorkEvent {
-        registration,
-        revision: Revision::new("example", "v1"),
+        target,
         observed: Instant::now(),
         phase: ExecutionPhase::Terminal(ExecutionMeasurement {
             work,
@@ -39,11 +47,7 @@ async fn an_overflow_and_a_closed_offer_count_once_even_if_final_flush_times_out
         sink: Default::default(),
         drained,
     };
-    let event = sample(
-        RegistrationAuthority::issue().unwrap().id(),
-        ExecutionWork::Background(4),
-        None,
-    );
+    let event = sample(registered(), ExecutionWork::Background(4), None);
     observer.try_record(event.clone()).unwrap();
     assert_eq!(
         observer.try_record(event.clone()),
@@ -63,15 +67,11 @@ async fn an_overflow_and_a_closed_offer_count_once_even_if_final_flush_times_out
 async fn flush_preserves_incomplete_work_and_deduplicates_within_a_generation() {
     let observer = LocalExecutionObserver::new(Default::default()).unwrap();
     let work = ExecutionWork::Invocation(InvocationId::issue().unwrap());
-    let registration = RegistrationAuthority::issue().unwrap().id();
-    let first = sample(registration, work, Some(BudgetEnd::Exited));
+    let registration = registered();
+    let first = sample(registration.clone(), work, Some(BudgetEnd::Exited));
     observer.try_record(first.clone()).unwrap();
     observer.try_record(first).unwrap();
-    let another = sample(
-        RegistrationAuthority::issue().unwrap().id(),
-        work,
-        Some(BudgetEnd::Killed),
-    );
+    let another = sample(registered(), work, Some(BudgetEnd::Killed));
     observer.try_record(another).unwrap();
     observer
         .try_record(sample(registration, ExecutionWork::Background(17), None))

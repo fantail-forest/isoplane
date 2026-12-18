@@ -24,7 +24,7 @@ pub use clock::{wall_millis, OccupancyInterval};
 use isoplane_contracts::{
     dispatch::Refusal,
     guest::{invocation::DispatchRecord, status::TrapCode},
-    identity::{InstanceId, InvocationId, RegistrationId, Revision},
+    identity::{InstanceId, InvocationId, RegistrationAuthority, RegistrationIdentity},
     observation::ExecutionWork,
     outcome::TerminalReason,
 };
@@ -169,9 +169,8 @@ impl ExecutionRecord {
 /// Attribution is fixed at registration. No observer receives a request
 /// path, the grant, a response or the exception behind a host failure.
 pub(super) struct GenerationAccounting {
-    registration: RegistrationId,
+    target: Arc<RegistrationIdentity>,
     tenant: String,
-    revision: Revision,
     reports: ExecutionReports,
     metrics: Arc<ExecutionMetrics>,
     meters: Arc<ApplicationUsage>,
@@ -181,21 +180,18 @@ pub(super) struct GenerationAccounting {
 
 impl GenerationAccounting {
     pub(super) fn new(
-        registration: RegistrationId,
-        tenant: &str,
-        revision: &Revision,
+        authority: &RegistrationAuthority,
         reports: ExecutionReports,
         metrics: Arc<ExecutionMetrics>,
     ) -> Arc<Self> {
         Arc::new(Self {
-            registration,
-            tenant: tenant.to_owned(),
-            revision: revision.clone(),
+            target: authority.identity().clone(),
+            tenant: authority.tenant().to_owned(),
             #[cfg(test)]
             clock: std::sync::OnceLock::new(),
             reports,
             meters: Arc::new(ApplicationUsage::for_tenant(
-                metrics.tenant_accounting(tenant),
+                metrics.tenant_accounting(authority.tenant()),
             )),
             metrics,
         })
@@ -251,7 +247,7 @@ impl ExecutionAccounting {
             ExecutionWork::Background(token.0),
             ExecutionWork::Invocation,
         );
-        let revision = &source.revision;
+        let revision = source.target.revision();
         let span = tracing::info_span!("dispatch",tenant=%source.tenant,app=%revision.app,
             version=%revision.version,dispatch_id=record.dispatch_id,dispatch_token=token.0,
             dispatch_kind=record.kind.label(),instance=tracing::field::Empty);
@@ -296,8 +292,8 @@ impl ExecutionAccounting {
             tracing::warn!(
                 event = "dispatch_rejected",
                 tenant = %self.source.tenant,
-                app = %self.source.revision.app,
-                version = %self.source.revision.version,
+                app = %self.source.target.revision().app,
+                version = %self.source.target.revision().version,
                 dispatch_id = self.dispatch_id,
                 dispatch_token = self.token.0,
                 reason = refusal_label(reason),

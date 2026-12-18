@@ -25,14 +25,12 @@ impl RoutePublication {
 }
 
 fn target(app: &str, version: &str) -> RegistrationTarget {
-    isoplane_contracts::identity::RegistrationAuthority::issue()
-        .unwrap()
-        .publish(
-            "owner".into(),
-            isoplane_contracts::identity::Revision::new(app, version),
-            CodeTier::Fast,
-            || Some(std::sync::Arc::new(())),
-        )
+    isoplane_contracts::identity::RegistrationAuthority::issue(
+        "owner".into(),
+        isoplane_contracts::identity::Revision::new(app, version),
+    )
+    .unwrap()
+    .publish(CodeTier::Fast, || Some(std::sync::Arc::new(())))
 }
 
 #[test]
@@ -244,14 +242,12 @@ fn a_late_decision_cannot_select_another_registration_of_the_same_version() {
 #[tokio::test]
 async fn an_existing_route_without_a_registration_pin_is_unavailable() {
     let publication = RoutePublication::new();
-    let unavailable = isoplane_contracts::identity::RegistrationAuthority::issue()
-        .unwrap()
-        .publish(
-            "owner".into(),
-            isoplane_contracts::identity::Revision::new("app", "lost"),
-            CodeTier::Fast,
-            || None,
-        );
+    let unavailable = isoplane_contracts::identity::RegistrationAuthority::issue(
+        "owner".into(),
+        isoplane_contracts::identity::Revision::new("app", "lost"),
+    )
+    .unwrap()
+    .publish(CodeTier::Fast, || None);
     publication
         .insert(unavailable, &["app.local".into()])
         .unwrap();
@@ -274,17 +270,15 @@ async fn replacement_allows_dispatched_work_and_delivery_to_release_the_old_sele
     let key = RouteKey::authority("a.test");
     let hosts = ["a.test".to_string()];
     let lease = Arc::new(());
-    let old = isoplane_contracts::identity::RegistrationAuthority::issue()
-        .unwrap()
-        .publish(
-            "owner".into(),
-            isoplane_contracts::identity::Revision::new("a", "old"),
-            CodeTier::Fast,
-            {
-                let lease = Arc::downgrade(&lease);
-                move || Some(lease.upgrade()?)
-            },
-        );
+    let old = isoplane_contracts::identity::RegistrationAuthority::issue(
+        "owner".into(),
+        isoplane_contracts::identity::Revision::new("a", "old"),
+    )
+    .unwrap()
+    .publish(CodeTier::Fast, {
+        let lease = Arc::downgrade(&lease);
+        move || Some(lease.upgrade()?)
+    });
     routes.insert(old, &hosts).unwrap();
     let pending = catalog.resolve(&key).await.unwrap();
     routes.insert(target("a", "new"), &hosts).unwrap();

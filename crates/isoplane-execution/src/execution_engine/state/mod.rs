@@ -253,10 +253,7 @@ impl PlacementRequest {
         if self.deadline.expired() {
             return Err(InvalidStart::Expired);
         }
-        if self.entry.id() != self.target.registration()
-            || self.entry.tenant() != self.target.tenant()
-            || self.entry.revision() != self.target.revision()
-        {
+        if !self.entry.owns(&self.target) {
             return Err(InvalidStart::Stale);
         }
         Ok(())

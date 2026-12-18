@@ -23,19 +23,14 @@ impl Registration {
         tier: CodeTier,
     ) -> RegistrationTarget {
         let registration = Arc::downgrade(self);
-        self.authority.publish(
-            self.tenant().to_owned(),
-            self.revision().clone(),
-            tier,
-            move || {
-                let entry = registration.upgrade()?;
-                let pin = entry.pins.subscribe();
-                if entry.closed.load(Ordering::Acquire) {
-                    return None;
-                }
-                Some(Arc::new((entry, pin)))
-            },
-        )
+        self.authority.publish(tier, move || {
+            let entry = registration.upgrade()?;
+            let pin = entry.pins.subscribe();
+            if entry.closed.load(Ordering::Acquire) {
+                return None;
+            }
+            Some(Arc::new((entry, pin)))
+        })
     }
 
     pub(super) fn handle(

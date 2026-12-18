@@ -75,7 +75,7 @@ impl Outcomes {
                 decision: Err(_), ..
             } => &mut totals.refused,
             ExecutionPhase::Terminal(measurement) => {
-                let key = (event.registration, measurement.work);
+                let key = (event.target.id(), measurement.work);
                 if !self.recent.insert(key) {
                     return;
                 }

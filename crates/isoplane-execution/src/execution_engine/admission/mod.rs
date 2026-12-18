@@ -98,13 +98,11 @@ impl InvocationAdmission {
         deadline: MatchDeadline,
         cancel: Cancellation,
     ) -> Result<Accepted, Refusal> {
-        let revision = target.revision().clone();
-        let registration = target.registration();
+        let identity = target.identity().clone();
         let invocation = work.id;
         let accepted = self.submit(target, work, deadline, cancel);
         self.reports.publish(
-            registration,
-            revision,
+            identity,
             isoplane_contracts::observation::ExecutionPhase::Admission {
                 invocation,
                 decision: accepted.as_ref().map(|_| ()).map_err(|reason| *reason),

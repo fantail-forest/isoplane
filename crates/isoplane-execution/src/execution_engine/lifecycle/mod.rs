@@ -63,11 +63,16 @@ pub(super) struct Registration {
 
 impl Registration {
     pub(super) fn tenant(&self) -> &str {
-        self.generation.tenant()
+        self.authority.tenant()
     }
 
     pub(super) fn revision(&self) -> &Revision {
-        &self.generation.template().revision
+        self.authority.identity().revision()
+    }
+
+    /// Drain closes issuance but preserves the identity on existing pins.
+    pub(super) fn owns(&self, target: &isoplane_contracts::identity::LocalTarget) -> bool {
+        Arc::ptr_eq(self.authority.identity(), target.identity())
     }
 
     pub(super) fn limits(&self) -> isoplane_contracts::config::Limits {
@@ -222,17 +227,18 @@ impl DeploymentLifecycle {
         }
         let tenant = generation.tenant();
         let module = generation.template().revision.clone();
-        let authority = isoplane_contracts::identity::RegistrationAuthority::issue()
-            .ok_or(LifecycleError::Unavailable)?;
+        let authority = isoplane_contracts::identity::RegistrationAuthority::issue(
+            tenant.to_owned(),
+            module.clone(),
+        )
+        .ok_or(LifecycleError::Unavailable)?;
         let (first, role) = first_activation::FirstActivation::open(authority.id(), mode);
         let entry = Registration {
             mode,
             first,
             work: tokio::sync::watch::Sender::new(()),
             accounting: accounting::GenerationAccounting::new(
-                authority.id(),
-                tenant,
-                &module,
+                &authority,
                 self.serving.reports.clone(),
                 self.serving.metrics.clone(),
             ),
@@ -318,7 +324,7 @@ impl super::state::RegisteredTargets for DeploymentLifecycle {
         let revision = target.revision();
         match generation {
             Some(entry) if entry.tenant() != target.tenant() => TargetMatch::WrongOwner,
-            Some(entry) if entry.revision() == revision => TargetMatch::Pinned(entry),
+            Some(entry) if entry.owns(target) => TargetMatch::Pinned(entry),
             _ if self
                 .serving
                 .current

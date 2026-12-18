@@ -160,7 +160,11 @@ impl ExecutionEngine {
 #[cfg(test)]
 impl Registration {
     pub(in crate::execution_engine) fn fixture(lease: Arc<ServingImage>) -> Arc<Self> {
-        let authority = isoplane_contracts::identity::RegistrationAuthority::issue().unwrap();
+        let authority = isoplane_contracts::identity::RegistrationAuthority::issue(
+            lease.owner.clone(),
+            lease.image.revision().clone(),
+        )
+        .unwrap();
         Arc::new(Self {
             first: first_activation::FirstActivation::open(
                 authority.id(),
@@ -169,9 +173,7 @@ impl Registration {
             .0,
             work: tokio::sync::watch::Sender::new(()),
             accounting: accounting::GenerationAccounting::new(
-                authority.id(),
-                &lease.owner,
-                lease.image.revision(),
+                &authority,
                 Default::default(),
                 Arc::new(ExecutionMetrics::new()),
             ),

@@ -39,7 +39,7 @@ pub(crate) async fn observe(mut events: mpsc::Receiver<ExecutionEvent>) {
         };
         match event.phase {
             ExecutionPhase::Terminal(measurement) => tracing::debug!(
-                app=%event.revision.app,work=?measurement.work,outcome=measurement.reason.label(),
+                app=%event.target.revision().app,work=?measurement.work,outcome=measurement.reason.label(),
                 occupied_ns=measurement.occupied_ns,"development execution settled"),
             ExecutionPhase::Admission {
                 invocation,

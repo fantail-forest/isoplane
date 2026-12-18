@@ -75,8 +75,7 @@ impl ExecutionAccounting {
             );
         }
         self.source.reports.publish(
-            self.source.registration,
-            self.source.revision.clone(),
+            self.source.target.clone(),
             ExecutionPhase::Terminal(measurement),
         );
         self.log(&record, elapsed_ns);
@@ -153,9 +152,9 @@ impl ExecutionAccounting {
         };
         self.in_scope(|| tracing::info!(target: isoplane_contracts::observation::COMPLETION_TARGET,
             event = "dispatch_completed", tenant = %self.source.tenant,
-            app = %self.source.revision.app, version = %self.source.revision.version,
+            app = %self.source.target.revision().app, version = %self.source.target.revision().version,
             dispatch_token = self.token.0, dispatch_id = self.dispatch_id, dispatch_kind = self.kind,
-            invocation = self.invocation().map(|id| id.to_string()), registration = ?self.source.registration,
+            invocation = self.invocation().map(|id| id.to_string()), registration = ?self.source.target.id(),
             instance, acquired, activated_for_hold, outcome = reason.label(), status,
             error_kind, error_classification_complete, acquisition_operation, io_kind, os_error, guest_trap_code,
             occupancy_scope = "dispatch_slices_and_reactor_polls", activation_occupancy_included = false,

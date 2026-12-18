@@ -486,8 +486,8 @@ async fn observations_follow_receipts_and_report_refusals_without_a_terminal() {
         let ExecutionEvent::Work(event) = events.try_recv().expect("missing report") else {
             panic!("unexpected ingress event")
         };
-        assert_eq!(event.registration, registration);
-        assert_eq!(event.revision, Revision::new("first", "v1"));
+        assert_eq!(event.target.id(), registration);
+        assert_eq!(event.target.revision(), &Revision::new("first", "v1"));
         event.phase
     };
     assert_eq!(
@@ -991,7 +991,9 @@ async fn terminal_reporting_follows_store_release_and_precedes_return_of_the_per
             if let ExecutionEvent::Work(measurement) = event {
                 if let ExecutionPhase::Terminal(_) = measurement.phase {
                     let engine = self.host.lock().upgrade().unwrap();
-                    let available = engine.idle_instances(&measurement.revision).unwrap();
+                    let available = engine
+                        .idle_instances(measurement.target.revision())
+                        .unwrap();
                     self.observations
                         .lock()
                         .push((available, self.permit.upgrade().is_some()));

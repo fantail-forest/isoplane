@@ -109,56 +109,91 @@ pub struct RegistrationId(u64);
 
 impl OpaqueId for RegistrationId {}
 
-/// Only the owner of an installed generation can publish a destination
-/// for it. Knowing the numeric correlation ID grants no dispatch rights.
-pub struct RegistrationAuthority(RegistrationId);
+/// Trusted attribution shared by the route, admission and accounting.
+/// An observer can keep it without retaining a lookup or any executable data.
+pub struct RegistrationIdentity {
+    application: ApplicationId,
+    revision: Revision,
+    id: RegistrationId,
+}
 
-impl RegistrationAuthority {
-    pub fn issue() -> Option<Self> {
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        issue(&NEXT).map(|n| Self(RegistrationId(n)))
+impl RegistrationIdentity {
+    /// The generation that admitted this deployment, even after replacement.
+    pub fn id(&self) -> RegistrationId {
+        self.id
     }
 
+    /// The immutable deployment bound to this generation.
+    pub fn revision(&self) -> &Revision {
+        &self.revision
+    }
+}
+
+impl fmt::Debug for RegistrationIdentity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RegistrationIdentity")
+            .field("id", &self.id)
+            .field("revision", &self.revision)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Only the owner of an installed generation can publish a destination
+/// for it. Knowing the numeric correlation ID grants no dispatch rights.
+pub struct RegistrationAuthority(Arc<RegistrationIdentity>);
+
+impl RegistrationAuthority {
+    /// Bind a fresh generation to this owner and revision. Exhaustion
+    /// refuses registration before any target is published.
+    pub fn issue(tenant: String, revision: Revision) -> Option<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let id = RegistrationId(issue(&NEXT)?);
+        Some(Self(Arc::new(RegistrationIdentity {
+            application: ApplicationId {
+                owner: tenant.into(),
+                name: revision.app.as_str().into(),
+            },
+            revision,
+            id,
+        })))
+    }
+
+    /// Identifies this generation through its final drain.
     pub fn id(&self) -> RegistrationId {
-        self.0
+        self.0.id
+    }
+
+    /// Attribute work before exposing the registration to route lookup.
+    pub fn identity(&self) -> &Arc<RegistrationIdentity> {
+        &self.0
+    }
+
+    /// Namespace to charge for work performed under this authority.
+    pub fn tenant(&self) -> &str {
+        &self.0.application.owner
     }
 
     /// Each lookup checks the generation fence and obtains a new hold. A
     /// publisher can retain this address without preventing retirement.
     pub fn publish(
         &self,
-        tenant: String,
-        revision: Revision,
         tier: CodeTier,
         acquire: impl Fn() -> Option<Arc<dyn Send + Sync>> + Send + Sync + 'static,
     ) -> RegistrationTarget {
         RegistrationTarget {
-            address: Arc::new(LocalAddress {
-                application: ApplicationId {
-                    owner: tenant.into(),
-                    name: revision.app.as_str().into(),
-                },
-                revision,
-                tier,
-                registration: self.id(),
-            }),
+            address: self.0.clone(),
+            tier,
             acquire: Arc::new(acquire),
         }
     }
-}
-
-struct LocalAddress {
-    application: ApplicationId,
-    revision: Revision,
-    tier: CodeTier,
-    registration: RegistrationId,
 }
 
 /// A trusted local publisher can verify the owner before exposing routes.
 /// The source receives only the resulting one-shot invocation target.
 #[derive(Clone)]
 pub struct RegistrationTarget {
-    address: Arc<LocalAddress>,
+    address: Arc<RegistrationIdentity>,
+    tier: CodeTier,
     acquire: Arc<dyn Fn() -> Option<Arc<dyn Send + Sync>> + Send + Sync>,
 }
 
@@ -166,7 +201,7 @@ impl fmt::Debug for RegistrationTarget {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RegistrationTarget")
             .field("revision", self.revision())
-            .field("tier", &self.address.tier)
+            .field("tier", &self.tier)
             .field("registration", &self.id())
             .finish_non_exhaustive()
     }
@@ -174,7 +209,7 @@ impl fmt::Debug for RegistrationTarget {
 
 impl RegistrationTarget {
     pub fn id(&self) -> RegistrationId {
-        self.address.registration
+        self.address.id
     }
 
     pub fn tenant(&self) -> &str {
@@ -209,6 +244,7 @@ impl RegistrationTarget {
         Some(InvocationTarget {
             local: LocalTarget {
                 address: self.address.clone(),
+                tier: self.tier,
                 instance,
                 backing: Arc::new(LookupBacking {
                     _route: backing,
@@ -250,6 +286,12 @@ impl InvocationTarget {
         }
     }
 
+    /// Correlate the lookup without extending its backing lease.
+    pub fn identity(&self) -> &Arc<RegistrationIdentity> {
+        self.local.identity()
+    }
+
+    /// The admission key shared across overlapping deployments.
     pub fn application(&self) -> &ApplicationId {
         &self.local.address.application
     }
@@ -275,7 +317,8 @@ impl InvocationTarget {
 /// The exact generation, optional resident constraint and backing of a
 /// consumed dispatch right. No API converts this back into a fresh lookup.
 pub struct LocalTarget {
-    address: Arc<LocalAddress>,
+    address: Arc<RegistrationIdentity>,
+    tier: CodeTier,
     instance: Option<InstanceId>,
     backing: Arc<LookupBacking>,
 }
@@ -284,6 +327,11 @@ pub struct LocalTarget {
 pub(crate) struct DispatchBinding(std::sync::Weak<LookupBacking>);
 
 impl LocalTarget {
+    /// Attribute the admission decision even when dispatch is refused.
+    pub fn identity(&self) -> &Arc<RegistrationIdentity> {
+        &self.address
+    }
+
     pub(crate) fn matches(&self, binding: &DispatchBinding) -> bool {
         binding.0.ptr_eq(&Arc::downgrade(&self.backing))
     }
@@ -295,13 +343,13 @@ impl LocalTarget {
         &self.address.application.owner
     }
     pub fn tier(&self) -> CodeTier {
-        self.address.tier
+        self.tier
     }
     pub fn instance(&self) -> Option<InstanceId> {
         self.instance
     }
     pub fn registration(&self) -> RegistrationId {
-        self.address.registration
+        self.address.id
     }
 }
 

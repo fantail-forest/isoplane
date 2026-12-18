@@ -4,7 +4,7 @@ use std::task::{Context, Poll};
 use bytes::Buf;
 use hyper::body::{Body, Frame, SizeHint};
 use hyper::{Method, Response, StatusCode};
-use isoplane_contracts::identity::{InvocationId, InvocationTarget, RegistrationId, Revision};
+use isoplane_contracts::identity::{InvocationId, InvocationTarget, RegistrationIdentity};
 use isoplane_contracts::observation::{
     DeliveryOutcome, ExecutionEvent, ExecutionObserver, HttpEvent, HttpPhase,
 };
@@ -34,7 +34,7 @@ pub(super) struct RequestTrace {
     span: tracing::Span,
     request: RequestId,
     started: Instant,
-    target: Option<(Revision, RegistrationId)>,
+    target: Option<Arc<RegistrationIdentity>>,
     invocation: Option<InvocationId>,
     committed: Option<u16>,
     finished: bool,
@@ -89,7 +89,7 @@ impl RequestTrace {
             .record("version", target.revision().version.as_str());
         self.span
             .record("tier", tracing::field::debug(target.tier()));
-        self.target = Some((target.revision().clone(), target.registration()));
+        self.target = Some(target.identity().clone());
         self.span
             .record("registration", tracing::field::debug(target.registration()));
     }
