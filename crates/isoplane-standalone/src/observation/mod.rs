@@ -13,9 +13,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::Instant;
 
-use opentelemetry::trace::TracerProvider as _;
-use tracing_subscriber::fmt::MakeWriter;
-use tracing_subscriber::prelude::*;
+mod output;
+#[cfg(test)]
+use output::build;
+#[cfg(any(test, feature = "test-util"))]
+pub use output::init_with_limits;
 
 mod diagnostics;
 mod export;
@@ -28,10 +30,6 @@ pub use traces::TraceLimits;
 pub enum TelemetryError {
     #[error("telemetry export exceeded the configured shutdown deadline")]
     ExportTimeout,
-    #[error("telemetry export worker stopped before reporting shutdown")]
-    ExportStopped,
-    #[error("cannot start telemetry shutdown: {0}")]
-    ExportWorker(std::io::Error),
     #[error("execution event flush timed out with {unsent} unprocessed")]
     Timeout { unsent: u64 },
     #[error("execution event processing stopped before flush with {unsent} unprocessed")]
@@ -47,197 +45,11 @@ pub enum TelemetryError {
     #[error("could not install tracing subscriber: {0}")]
     Subscriber(#[from] tracing::subscriber::SetGlobalDefaultError),
     #[error("could not flush or stop OTLP export: {0:?}")]
-    Shutdown(Vec<opentelemetry_sdk::error::OTelSdkError>),
-}
-
-/// Owns shutdown of the optional batch exporters.
-pub struct ExportSession {
-    provider: Option<opentelemetry_sdk::logs::SdkLoggerProvider>,
-    trace_provider: Option<opentelemetry_sdk::trace::SdkTracerProvider>,
-}
-
-impl ExportSession {
-    /// A blocking OTLP client must not extend the process shutdown deadline.
-    /// A dedicated thread avoids an implicit unbounded join on runtime drop.
-    pub(crate) async fn finish(self, timeout: std::time::Duration) -> Result<(), TelemetryError> {
-        let (result, wait) = tokio::sync::oneshot::channel();
-        std::thread::Builder::new()
-            .name("isoplaned-final-export".into())
-            .spawn(move || {
-                if result.send(self.shutdown()).is_err() {
-                    tracing::debug!("export completed after the supervisor deadline");
-                }
-            })
-            .map_err(TelemetryError::ExportWorker)?;
-        tokio::time::timeout(timeout, wait)
-            .await
-            .map_err(|_| TelemetryError::ExportTimeout)?
-            .map_err(|_| TelemetryError::ExportStopped)?
-    }
-
-    /// Flushes queued events and stops the exporter. Call outside an async reactor.
-    pub fn shutdown(self) -> Result<(), TelemetryError> {
-        let mut errors = Vec::new();
-        if let Some(provider) = self.provider {
-            // Force-flush preserves export errors; batch shutdown only acknowledges worker exit.
-            errors.extend(
-                [provider.force_flush(), provider.shutdown()]
-                    .into_iter()
-                    .filter_map(Result::err),
-            );
-        }
-        if let Some(provider) = self.trace_provider {
-            errors.extend(
-                [provider.force_flush(), provider.shutdown()]
-                    .into_iter()
-                    .filter_map(Result::err),
-            );
-        }
-        if !errors.is_empty() {
-            return Err(TelemetryError::Shutdown(errors));
-        }
-        Ok(())
-    }
-}
-
-/// Installs diagnostic output through `writer` and optional OTLP exporters, with
-/// operator-supplied bounds on complete-trace buffering.
-/// Construction uses a blocking HTTP client; call outside an async reactor.
-pub fn init_with_limits<W>(
-    json: bool,
-    writer: W,
-    node: &str,
-    endpoint: Option<&OtlpEndpoint>,
-    traces_endpoint: Option<&OtlpEndpoint>,
-    limits: TraceLimits,
-) -> Result<ExportSession, TelemetryError>
-where
-    W: for<'writer> MakeWriter<'writer> + Send + Sync + 'static,
-{
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-        tracing_subscriber::EnvFilter::new(
-            "info,isoplane_standalone=debug,isoplaned=debug,isoplane_ingress=debug",
-        )
-    });
-    let (logging, subscriber) = build_with_limits(
-        json,
-        writer,
-        node,
-        endpoint,
-        traces_endpoint,
-        filter,
-        limits,
-    )?;
-    if let Err(error) = tracing::dispatcher::set_global_default(subscriber) {
-        if let Err(cleanup) = logging.shutdown() {
-            eprintln!("telemetry setup cleanup failed: {cleanup}");
-        }
-        return Err(error.into());
-    }
-    Ok(logging)
-}
-
-fn build_with_limits<W>(
-    json: bool,
-    writer: W,
-    node: &str,
-    endpoint: Option<&OtlpEndpoint>,
-    traces_endpoint: Option<&OtlpEndpoint>,
-    filter: tracing_subscriber::EnvFilter,
-    limits: TraceLimits,
-) -> Result<(ExportSession, tracing::Dispatch), TelemetryError>
-where
-    W: for<'writer> MakeWriter<'writer> + Send + Sync + 'static,
-{
-    let safe = tracing_subscriber::filter::filter_fn(diagnostics::contains_no_collector_payload);
-    let text = if json {
-        tracing_subscriber::fmt::layer()
-            .json()
-            .with_current_span(true)
-            .with_writer(writer)
-            .with_filter(safe)
-            .with_filter(filter)
-            .boxed()
-    } else {
-        tracing_subscriber::fmt::layer()
-            .with_writer(writer)
-            .with_filter(safe)
-            .with_filter(filter)
-            .boxed()
-    };
-    let resource = export::resource(node);
-    let provider = endpoint
-        .map(|endpoint| export::provider(resource.clone(), endpoint))
-        .transpose()?;
-    let events = provider.as_ref().map(|provider| {
-        opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge::new(provider)
-            .with_filter(
-                tracing_subscriber::filter::Targets::new()
-                    .with_target(
-                        isoplane_contracts::observation::COMPLETION_TARGET,
-                        tracing::Level::INFO,
-                    )
-                    .with_target(
-                        isoplane_contracts::observation::TRANSITION_TARGET,
-                        tracing::Level::INFO,
-                    ),
-            )
-    });
-    let trace_provider = traces_endpoint
-        .map(|endpoint| export::trace_provider(resource.clone(), endpoint, limits))
-        .transpose()?;
-    let traces = trace_provider.as_ref().map(|provider| {
-        tracing_opentelemetry::layer()
-            .with_tracer(provider.tracer("isoplaned"))
-            .with_filter(tracing_subscriber::filter::filter_fn(|metadata| {
-                metadata.is_span() && metadata.target().starts_with("isoplane")
-            }))
-    });
-    let subscriber = tracing::Dispatch::new(
-        tracing_subscriber::registry()
-            .with(text)
-            .with(events)
-            .with(traces)
-            .with(diagnostics::CollectorDiagnostics.with_filter(
-                tracing_subscriber::filter::filter_fn(|metadata| {
-                    !diagnostics::contains_no_collector_payload(metadata)
-                }),
-            )),
-    );
-    Ok((
-        ExportSession {
-            provider,
-            trace_provider,
-        },
-        subscriber,
-    ))
+    Shutdown(output::ExportErrors),
 }
 
 #[cfg(test)]
 mod export_tests;
-
-#[cfg(test)]
-fn build<W>(
-    json: bool,
-    writer: W,
-    node: &str,
-    endpoint: Option<&OtlpEndpoint>,
-    traces_endpoint: Option<&OtlpEndpoint>,
-    filter: tracing_subscriber::EnvFilter,
-) -> Result<(ExportSession, tracing::Dispatch), TelemetryError>
-where
-    W: for<'writer> MakeWriter<'writer> + Send + Sync + 'static,
-{
-    build_with_limits(
-        json,
-        writer,
-        node,
-        endpoint,
-        traces_endpoint,
-        filter,
-        TraceLimits::default(),
-    )
-}
 
 #[cfg(test)]
 mod tests {
@@ -333,22 +145,34 @@ impl Default for ExportLimits {
     }
 }
 
+#[derive(Default)]
+struct ObserverSink {
+    totals: EventTotals,
+    output: Option<output::OperatorOutput>,
+}
+
+#[derive(Clone)]
+enum Drain {
+    Open,
+    Complete(Result<(), output::ExportErrors>),
+}
+
 /// Buffers execution events and collects read-only measurements for scrapes.
 pub struct LocalExecutionObserver {
     sources: std::sync::OnceLock<snapshot::Sources>,
     input: RwLock<Option<mpsc::SyncSender<ExecutionEvent>>>,
     dropped: AtomicU64,
     pending: Arc<AtomicU64>,
-    totals: Arc<Mutex<EventTotals>>,
-    drained: tokio::sync::watch::Receiver<bool>,
+    sink: Arc<Mutex<ObserverSink>>,
+    drained: tokio::sync::watch::Receiver<Drain>,
 }
 
 impl LocalExecutionObserver {
     pub fn new(limits: ExportLimits) -> Result<Self, TelemetryError> {
         let (sender, receiver) = mpsc::sync_channel(limits.events.get());
-        let (complete, drained) = tokio::sync::watch::channel(false);
-        let totals = Arc::new(Mutex::new(EventTotals::default()));
-        let worker = totals.clone();
+        let (complete, drained) = tokio::sync::watch::channel(Drain::Open);
+        let sink = Arc::new(Mutex::new(ObserverSink::default()));
+        let worker = sink.clone();
         let pending = Arc::new(AtomicU64::new(0));
         let unprocessed = pending.clone();
         std::thread::Builder::new()
@@ -356,20 +180,41 @@ impl LocalExecutionObserver {
             .spawn(move || {
                 let mut outcomes = Outcomes::new(limits.recent_terminals.get());
                 for event in receiver {
-                    outcomes.add(event, &mut worker.lock());
+                    outcomes.add(event, &mut worker.lock().totals);
                     unprocessed.fetch_sub(1, Ordering::Release);
                 }
-                complete.send_replace(true);
+                let output = worker.lock().output.take();
+                let result = output.map_or(Ok(()), output::OperatorOutput::finish);
+                complete.send_replace(Drain::Complete(result));
             })
             .map_err(TelemetryError::Observer)?;
         Ok(Self {
             sources: Default::default(),
             input: RwLock::new(Some(sender)),
-            totals,
+            sink,
             dropped: AtomicU64::new(0),
             pending,
             drained,
         })
+    }
+
+    /// Construct the bounded worker before installing the process subscriber.
+    /// If setup fails, dropping the sole sender releases the worker.
+    pub fn for_server<W>(
+        json: bool,
+        writer: W,
+        node: &str,
+        logs: Option<&OtlpEndpoint>,
+        traces: Option<&OtlpEndpoint>,
+        limits: TraceLimits,
+    ) -> Result<Self, TelemetryError>
+    where
+        W: for<'writer> tracing_subscriber::fmt::MakeWriter<'writer> + Send + Sync + 'static,
+    {
+        let observer = Self::new(ExportLimits::default())?;
+        let output = output::init_with_limits(json, writer, node, logs, traces, limits)?;
+        observer.sink.lock().output = Some(output);
+        Ok(observer)
     }
 
     fn enqueue(&self, event: ExecutionEvent) -> Result<(), ObservationError> {
@@ -387,24 +232,36 @@ impl LocalExecutionObserver {
         })
     }
 
-    /// Called after execution joins and before shutting down the exporters.
-    /// A timeout never opens intake or removes events from a later flush.
+    /// Seal once. All callers observe the same terminal result. One deadline
+    /// bounds draining events and finishing both exporters, even if a
+    /// blocking collector outlives its caller.
     pub async fn flush(&self, deadline: Instant) -> Result<(), TelemetryError> {
         self.input.write().take();
         let mut drained = self.drained.clone();
-        tokio::time::timeout_at(deadline.into(), drained.wait_for(|done| *done))
-            .await
-            .map_err(|_| TelemetryError::Timeout {
+        let result = tokio::time::timeout_at(
+            deadline.into(),
+            drained.wait_for(|state| matches!(state, Drain::Complete(_))),
+        )
+        .await;
+        match result {
+            Err(_) => match self.pending.load(Ordering::Acquire) {
+                0 => Err(TelemetryError::ExportTimeout),
+                unsent => Err(TelemetryError::Timeout { unsent }),
+            },
+            Ok(Ok(state)) => match &*state {
+                Drain::Complete(result) => result.clone().map_err(TelemetryError::Shutdown),
+                Drain::Open => Err(TelemetryError::Flush {
+                    unsent: self.pending.load(Ordering::Acquire),
+                }),
+            },
+            Ok(Err(_)) => Err(TelemetryError::Flush {
                 unsent: self.pending.load(Ordering::Acquire),
-            })?
-            .map_err(|_| TelemetryError::Flush {
-                unsent: self.pending.load(Ordering::Acquire),
-            })?;
-        Ok(())
+            }),
+        }
     }
 
     fn events(&self) -> EventTotals {
-        let mut result = *self.totals.lock();
+        let mut result = self.sink.lock().totals;
         result.dropped = self.dropped.load(Ordering::Relaxed);
         result
     }

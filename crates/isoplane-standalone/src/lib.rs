@@ -30,7 +30,7 @@ pub mod testing {
             ApplicationPolicy, CommandInputs, PreparationPolicy, RuntimeRelease, SandboxLimits,
         },
         deployment::{DeployError, DeployRequest, DeploymentProducer, InitializationFailure},
-        observation::{init_with_limits, OtlpEndpoint, TelemetryError},
+        observation::{init_with_limits, LocalExecutionObserver, OtlpEndpoint, TelemetryError},
         runtime_assembly::testing::StandaloneFixture,
     };
 }

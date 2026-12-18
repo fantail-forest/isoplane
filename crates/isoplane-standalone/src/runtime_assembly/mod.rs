@@ -10,7 +10,7 @@ use crate::{
     configuration::{CommandInputs, ServerConfiguration, ValidatedConfiguration},
     control_channel::{ControlChannel, OperatorBinding, OperatorSocket, Server, StartupReport},
     ingress_capacity::{IngressCapacityPolicy, ListenerSettings},
-    observation::{self, LocalExecutionObserver, TelemetryError},
+    observation::{LocalExecutionObserver, TelemetryError},
 };
 use anyhow::Context;
 use isoplane_contracts::{dispatch::InvocationDispatcher, lifecycle::ApplicationLifecycle};
@@ -50,9 +50,8 @@ pub(crate) async fn serve(
         return Ok(());
     }
     let settings = verified.shared_inputs();
-    let timeout = Duration::from_millis(settings.trace_limits.flush_timeout_ms.get());
-    let export = tokio::task::spawn_blocking(move || {
-        observation::init_with_limits(
+    let observer = tokio::task::spawn_blocking(move || {
+        LocalExecutionObserver::for_server(
             !args.plain_logs,
             std::io::stderr,
             &settings.node,
@@ -62,12 +61,7 @@ pub(crate) async fn serve(
         )
     })
     .await??;
-    let result = RuntimeAssembly::run(verified, signal).await;
-    let flushed = export.finish(timeout).await;
-    if let Err(error) = &flushed {
-        eprintln!("telemetry shutdown failed: {error}");
-    }
-    result.and(flushed.map_err(Into::into))
+    RuntimeAssembly::run(verified, Arc::new(observer), signal).await
 }
 
 /// Raise the open-file soft limit to the hard limit, which needs no
@@ -157,10 +151,10 @@ enum ShutdownFailure {
 }
 
 impl RuntimeAssembly {
-    async fn run(
+    async fn open(
         verified: ValidatedConfiguration,
-        signal: impl Future<Output = io::Result<()>>,
-    ) -> anyhow::Result<()> {
+        observer: Arc<LocalExecutionObserver>,
+    ) -> anyhow::Result<(Bound, TcpListener, TcpListener)> {
         raise_and_log_open_file_limit();
         let limits = IngressCapacityPolicy::derive(&verified, getrlimit(Resource::Nofile).current)?;
         let inputs = verified.inputs();
@@ -171,17 +165,40 @@ impl RuntimeAssembly {
             .await
             .with_context(|| format!("binding diagnostic listener {}", inputs.admin.listen))?;
         let destinations = Arc::new(inputs.egress.clone());
-        let mut bound =
-            tokio::task::spawn_blocking(move || Self::assemble(verified, limits, destinations))
-                .await??;
-        let result=async {
-            let runtime=&bound.runtime;
-            let operator=bound.startup.control()?;
-            let report=runtime.reconcile(&mut bound.startup).await?;
-            let listeners=runtime.listen(public,diagnostics,operator,&mut bound.startup);
-            tracing::info!(node=%runtime.settings.node,proxy=%runtime.settings.proxy.listen,apps=report.restored,"local host serving");
-            runtime.supervise(listeners,signal).await
-        }.await;
+        let bound = tokio::task::spawn_blocking(move || {
+            Self::assemble(verified, limits, destinations, observer)
+        })
+        .await??;
+        Ok((bound, public, diagnostics))
+    }
+
+    async fn run(
+        verified: ValidatedConfiguration,
+        observer: Arc<LocalExecutionObserver>,
+        signal: impl Future<Output = io::Result<()>>,
+    ) -> anyhow::Result<()> {
+        let timeout = verified.inputs().trace_limits.flush_timeout_ms;
+        let (mut bound, public, diagnostics) = match Self::open(verified, observer.clone()).await {
+            Ok(bound) => bound,
+            Err(primary) => {
+                if let Err(cleanup) = Self::flush(&observer, timeout).await {
+                    eprintln!("telemetry shutdown failed: {cleanup}");
+                }
+                return Err(primary);
+            }
+        };
+        let result = async {
+            let runtime = &bound.runtime;
+            let operator = bound.startup.control()?;
+            let report = runtime.reconcile(&mut bound.startup).await?;
+            let listeners = runtime.listen(public, diagnostics, operator, &mut bound.startup);
+            tracing::info!(
+                node = %runtime.settings.node, proxy = %runtime.settings.proxy.listen,
+                apps = report.restored, "local host serving"
+            );
+            runtime.supervise(listeners, signal).await
+        }
+        .await;
         let cleanup = bound.runtime.shutdown().await;
         drop(bound);
         result.and(cleanup.map_err(Into::into))
@@ -191,6 +208,7 @@ impl RuntimeAssembly {
         verified: ValidatedConfiguration,
         limits: ListenerSettings,
         destinations: Arc<dyn DestinationPolicy>,
+        observer: Arc<LocalExecutionObserver>,
     ) -> anyhow::Result<Bound> {
         let settings = verified.shared_inputs();
         let names: Vec<_> = settings
@@ -230,7 +248,6 @@ impl RuntimeAssembly {
         let capacity = Arc::new(LocalExecutionCapacity::new(CapacityLimits::server(
             &settings,
         )));
-        let observer = Arc::new(LocalExecutionObserver::new(Default::default())?);
         let engine = ExecutionEngine::start(
             ExecutionConfig {
                 response_queue_bytes: settings.response_queue_bytes,
@@ -306,6 +323,19 @@ impl RuntimeAssembly {
         self.capacity.close();
     }
 
+    async fn flush(
+        observer: &LocalExecutionObserver,
+        timeout_ms: std::num::NonZeroU64,
+    ) -> Result<(), ShutdownFailure> {
+        let deadline = Instant::now()
+            .checked_add(Duration::from_millis(timeout_ms.get()))
+            .ok_or(ShutdownFailure::Deadline)?;
+        observer
+            .flush(deadline)
+            .await
+            .map_err(|error| ShutdownFailure::Observation(Arc::new(error)))
+    }
+
     async fn shutdown(&self) -> Result<(), ShutdownFailure> {
         self.request_stop();
         self.completed
@@ -315,19 +345,15 @@ impl RuntimeAssembly {
                 self.http.wait_for_shutdown().await;
                 self.routes.shutdown().await;
                 let workers = self.engine.shutdown().await;
-                let timeout =
-                    Duration::from_millis(self.settings.trace_limits.flush_timeout_ms.get());
-                let deadline = Instant::now()
-                    .checked_add(timeout)
-                    .ok_or(ShutdownFailure::Deadline)?;
-                let flush = self.observer.flush(deadline).await;
+                let flush =
+                    Self::flush(&self.observer, self.settings.trace_limits.flush_timeout_ms).await;
                 if let Err(error) = &flush {
-                    tracing::error!(%error,"execution observation flush failed");
+                    eprintln!("telemetry shutdown failed: {error}");
                 }
                 if workers != ShutdownStatus::Stopped {
                     return Err(ShutdownFailure::Workers);
                 }
-                flush.map_err(|error| ShutdownFailure::Observation(Arc::new(error)))
+                flush
             })
             .await
             .clone()

@@ -30,13 +30,13 @@ fn sample(
 #[tokio::test]
 async fn an_overflow_and_a_closed_offer_count_once_even_if_final_flush_times_out() {
     let (input, _stalled) = mpsc::sync_channel(1);
-    let (_worker, drained) = tokio::sync::watch::channel(false);
+    let (_worker, drained) = tokio::sync::watch::channel(Drain::Open);
     let observer = LocalExecutionObserver {
         sources: Default::default(),
         input: RwLock::new(Some(input)),
         dropped: AtomicU64::new(0),
         pending: Arc::new(AtomicU64::new(0)),
-        totals: Default::default(),
+        sink: Default::default(),
         drained,
     };
     let event = sample(

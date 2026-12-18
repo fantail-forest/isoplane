@@ -24,7 +24,14 @@ fn open(root: &tempfile::TempDir) -> anyhow::Result<Bound> {
     let destinations = Arc::new(config.egress.clone());
     let verified = ServerConfiguration::validate(config)?;
     let limits = IngressCapacityPolicy::derive(&verified, None)?;
-    RuntimeAssembly::assemble(verified, limits, destinations)
+    RuntimeAssembly::assemble(
+        verified,
+        limits,
+        destinations,
+        Arc::new(crate::observation::LocalExecutionObserver::new(
+            Default::default(),
+        )?),
+    )
 }
 
 async fn listener() -> TcpListener {

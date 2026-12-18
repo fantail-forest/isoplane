@@ -24,7 +24,14 @@ impl StandaloneFixture {
     ) -> anyhow::Result<Arc<Self>> {
         let verified = ServerConfiguration::validate(config)?;
         let limits = IngressCapacityPolicy::derive(&verified, getrlimit(Resource::Nofile).current)?;
-        let Bound { runtime, startup } = RuntimeAssembly::assemble(verified, limits, destinations)?;
+        let Bound { runtime, startup } = RuntimeAssembly::assemble(
+            verified,
+            limits,
+            destinations,
+            Arc::new(crate::observation::LocalExecutionObserver::new(
+                Default::default(),
+            )?),
+        )?;
         Ok(Arc::new(Self {
             runtime,
             startup: tokio::sync::Mutex::new(startup),
@@ -143,7 +150,7 @@ impl StandaloneFixture {
     }
 
     #[cfg(test)]
-    pub(crate) fn snapshot(&self) -> observation::MetricsSnapshot {
+    pub(crate) fn snapshot(&self) -> crate::observation::MetricsSnapshot {
         self.runtime.observer.snapshot()
     }
 }

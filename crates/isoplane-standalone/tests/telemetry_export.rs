@@ -204,8 +204,8 @@ fn a_refused_final_batch_is_reported_as_export_failure() {
 async fn refuse_batch() {
     let mut collector = Collector::<ExportLogsServiceRequest>::start(StatusCode::BAD_REQUEST).await;
     let endpoint = collector.endpoint.parse::<OtlpEndpoint>().unwrap();
-    let logging = tokio::task::spawn_blocking(move || {
-        init_with_limits(
+    let observer = tokio::task::spawn_blocking(move || {
+        isoplane_standalone::testing::LocalExecutionObserver::for_server(
             true,
             std::io::sink,
             "export-node",
@@ -218,9 +218,9 @@ async fn refuse_batch() {
     .await
     .unwrap();
     tracing::warn!(target: isoplane_contracts::observation::COMPLETION_TARGET, event = "dispatch_rejected", tenant = "tenant-a");
-    let result = tokio::task::spawn_blocking(move || logging.shutdown())
-        .await
-        .unwrap();
+    let result = observer
+        .flush(std::time::Instant::now() + std::time::Duration::from_secs(10))
+        .await;
     let payload = collector.receive().await;
     assert!(
         matches!(result, Err(TelemetryError::Shutdown(_))),
