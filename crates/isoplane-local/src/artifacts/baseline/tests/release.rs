@@ -20,7 +20,7 @@ struct Installation {
     profile: BuildProfile,
     key: ring::pkcs8::Document,
     authority: ReleaseAuthority,
-    cache: CompilationCache,
+    cache: Compiler,
     directory: tempfile::TempDir,
 }
 
@@ -42,9 +42,8 @@ impl Installation {
         )
         .unwrap();
         // SAFETY: private test-only directory populated by this compiler.
-        let cache = unsafe {
-            CompilationCache::from_trusted_directory(directory.path().join("compiler")).unwrap()
-        };
+        let cache =
+            unsafe { Compiler::from_trusted_directory(directory.path().join("compiler")).unwrap() };
         Self {
             records,
             profile,

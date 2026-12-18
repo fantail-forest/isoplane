@@ -3,7 +3,7 @@
 use super::{AcquisitionError, BaselineLease, LocalBaselineCache};
 use isoplane_runtime_build::{
     baseline::{BaselineBuildError, RuntimeBaselines},
-    compilation_cache::{CompilationCache, ProjectCompiler},
+    compilation_cache::ProjectCompiler,
 };
 use isoplane_sandbox::wasm_sandbox::{BaselineRequest, CaptureError, RuntimeImage, WasmSandbox};
 use std::{path::PathBuf, sync::Arc};
@@ -21,7 +21,7 @@ pub struct ProjectBaselines {
 impl RuntimeBaselines for ProjectBaselines {
     async fn acquire(
         &self,
-        cache: &CompilationCache<ProjectCompiler>,
+        compiler: &ProjectCompiler,
         request: BaselineRequest,
     ) -> Result<BaselineLease, BaselineBuildError> {
         use BaselineBuildError::{Initialization, Verification};
@@ -30,7 +30,7 @@ impl RuntimeBaselines for ProjectBaselines {
             .identity()
             .map_err(|error| Verification(CaptureError::Encoding(error)))?;
         let mut current = self.current.lock().await;
-        let lease = cache.lease(&super::identity_key(&identity))?;
+        let lease = compiler.lease(&super::identity_key(&identity))?;
         if let Some(held) = current
             .as_ref()
             .filter(|held| held.directory == lease.directory() && held.image.identity() == identity)

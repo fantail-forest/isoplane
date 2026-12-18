@@ -18,7 +18,7 @@ fn setup() -> (tempfile::TempDir, FixtureCompiler) {
     let directory = tempfile::tempdir().expect("owned compiler cache");
     // SAFETY: this unique empty directory is written only by the cache's atomic compiler path.
     let cache = unsafe {
-        isoplane_runtime_build::compilation_cache::CompilationCache::from_trusted_directory(
+        isoplane_runtime_build::compilation_cache::Compiler::from_trusted_directory(
             directory.path().join(CACHE_SUBDIRECTORY),
         )
     }

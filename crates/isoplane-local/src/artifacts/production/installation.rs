@@ -130,12 +130,10 @@ impl InstallationInput {
                 let admitted = engine
                     .admit_module(source.module, &source.policy)
                     .map_err(|_| ArtifactError::Incompatible)?;
-                let image = compiler
-                    .load(&engine, admitted.compiler_input())
-                    .map_err(|error| {
-                        tracing::warn!(%error,"self-contained application compilation failed");
-                        ArtifactError::Storage
-                    })?;
+                let image = compiler.application(&engine, &admitted).map_err(|error| {
+                    tracing::warn!(%error,"self-contained application compilation failed");
+                    ArtifactError::Storage
+                })?;
                 Ok(ApplicationBase::Whole {
                     sandbox: engine,
                     code: image.template,

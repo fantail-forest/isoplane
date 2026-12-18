@@ -8,7 +8,7 @@ license.workspace = true
 description = "Test support: locates and reads the fixtures Task prepared"
 
 [dependencies]
-isoplane-runtime-build.workspace = true
+isoplane-runtime-build = { workspace = true, features = ["test-util"] }
 tar.workspace = true
 isoplane-contracts.workspace = true
 isoplane-sandbox.workspace = true

@@ -24,7 +24,7 @@ pub fn local_preparation() -> LocalProvider {
     let directory = tempfile::tempdir().expect("a compilation cache directory");
     // SAFETY: only the cache's compiler writes into this new, private directory.
     let cache = unsafe {
-        isoplane_runtime_build::compilation_cache::CompilationCache::from_trusted_directory(
+        isoplane_runtime_build::compilation_cache::Compiler::from_trusted_directory(
             directory.path().join("cache"),
         )
     }
@@ -59,10 +59,10 @@ pub async fn prepare_whole_module(request: &FixturePlan) -> Result<Prepared, Cap
 }
 
 /// Test-owned build authority. All guest calls go through execution.
-pub struct FixtureCompiler(Arc<isoplane_runtime_build::compilation_cache::CompilationCache>);
+pub struct FixtureCompiler(Arc<isoplane_runtime_build::compilation_cache::Compiler>);
 
 impl FixtureCompiler {
-    pub fn new(cache: Arc<isoplane_runtime_build::compilation_cache::CompilationCache>) -> Self {
+    pub fn new(cache: Arc<isoplane_runtime_build::compilation_cache::Compiler>) -> Self {
         Self(cache)
     }
 

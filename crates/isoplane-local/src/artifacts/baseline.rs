@@ -3,7 +3,7 @@
 use isoplane_providers::artifact_manager::ArtifactError;
 use isoplane_runtime_build::{
     baseline::{BaselineBuildError, BaselinePreparation},
-    compilation_cache::{retention::StorageLease, CompilationCache},
+    compilation_cache::{retention::StorageLease, Compiler},
 };
 use isoplane_sandbox::wasm_sandbox::{
     BaselineRequest, ImageMismatch, PreparedError, PreparedIdentity, RuntimeImage, TemplateImage,
@@ -366,13 +366,12 @@ impl LocalBaselineCache {
                 let directory = builder.tempdir_in(lease.directory()).map_err(storage)?;
                 // SAFETY: the new temporary directory is private and empty.
                 // Only BaselinePreparation's compiler can write native code.
-                let cache = unsafe {
-                    CompilationCache::from_trusted_directory(directory.path().to_owned())
-                }
-                .map_err(|error| {
-                    tracing::warn!(%error, "cannot create runtime compilation scratch");
-                    ArtifactError::Storage
-                })?;
+                let cache =
+                    unsafe { Compiler::from_trusted_directory(directory.path().to_owned()) }
+                        .map_err(|error| {
+                            tracing::warn!(%error, "cannot create runtime compilation scratch");
+                            ArtifactError::Storage
+                        })?;
                 (cache, Some(directory))
             }
         };

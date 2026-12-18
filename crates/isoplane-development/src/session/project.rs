@@ -14,10 +14,7 @@ use isoplane_local::{
     catalog::archive::ArchiveLimits,
 };
 use isoplane_providers::application_secret_source::{GuestSettings, SettingsSnapshot};
-use isoplane_runtime_build::{
-    baseline::RuntimeBaselines,
-    compilation_cache::{CompilationCache, ProjectCompiler},
-};
+use isoplane_runtime_build::{baseline::RuntimeBaselines, compilation_cache::ProjectCompiler};
 use isoplane_sandbox::wasm_sandbox::{
     ApplicationBase, ApplicationBundle, ApplicationPlan, GuestFileSystem, ModuleInput,
     NetworkAuthority, PreparationNetwork,
@@ -47,7 +44,7 @@ struct Package {
     module: ModuleInput,
     platform: GuestFileSystem,
     files: GuestFileSystem,
-    cache: CompilationCache<ProjectCompiler>,
+    compiler: ProjectCompiler,
     storage: PathBuf,
 }
 
@@ -151,7 +148,7 @@ impl Project {
                         platform: package.platform,
                         files: package.files,
                         module: package.module,
-                        cache: package.cache,
+                        compiler: package.compiler,
                         stop: stop.clone(),
                     })
                     .await?,
@@ -217,7 +214,7 @@ impl Package {
         .files();
         let settings = GuestSettings::from_json(&serde_json::to_vec(&options.configuration)?)?;
         let settings = SettingsSnapshot::freeze(&owner, revision, settings, vec![])?;
-        let cache = developer_cache(&options.runtime_cache_directory, &options.runtime_library)?
+        let compiler = developer_cache(&options.runtime_cache_directory, &options.runtime_library)?
             .into_compiler();
         Ok(Self {
             owner,
@@ -227,7 +224,7 @@ impl Package {
             platform,
             files: package.files,
             module: ModuleInput::new(&build.wasm),
-            cache,
+            compiler,
             storage: options.compilation_directory,
         })
     }
@@ -262,7 +259,7 @@ impl Package {
         let baseline = tokio::select! {
             biased;
             ()=stop.cancelled()=>anyhow::bail!("local session has stopped"),
-            result=baselines.acquire(&self.cache,bundle.baseline())=>result?,
+            result=baselines.acquire(&self.compiler,bundle.baseline())=>result?,
         };
         let revision = self.settings.revision().clone();
         let plan = ApplicationPlan {

@@ -15,18 +15,18 @@ pub struct BuildProfile {
     pub module: ModuleProfile,
 }
 
-pub struct RuntimeInput(pub ModuleInput);
+pub(crate) struct RuntimeInput(pub ModuleInput);
 
-pub struct ValidatedRuntime {
+pub(crate) struct ValidatedRuntime {
     input: AdmittedModule,
     profile: BuildProfile,
 }
 
 impl ValidatedRuntime {
-    pub fn admitted(&self) -> &AdmittedModule {
+    pub(crate) fn admitted(&self) -> &AdmittedModule {
         &self.input
     }
-    pub fn profile(&self) -> &BuildProfile {
+    pub(crate) fn profile(&self) -> &BuildProfile {
         &self.profile
     }
 }
@@ -45,14 +45,14 @@ pub enum ValidationError {
 
 /// The issuing host picks the approved target. The offline signer can
 /// further restrict which runtime and release identity may be built.
-pub struct RuntimeValidation(BuildProfile);
+pub(crate) struct RuntimeValidation(BuildProfile);
 
 impl RuntimeValidation {
-    pub fn for_profile(profile: &BuildProfile) -> Self {
+    pub(crate) fn for_profile(profile: &BuildProfile) -> Self {
         Self(profile.clone())
     }
 
-    pub fn validate(
+    pub(crate) fn validate(
         &self,
         input: RuntimeInput,
         profile: &BuildProfile,

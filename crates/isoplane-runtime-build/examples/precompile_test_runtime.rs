@@ -4,7 +4,7 @@
 //! Usage: precompile_test_runtime <Isoplane.MonoRuntime.wasm> <directory>
 
 use isoplane_contracts::identity::RuntimeVersion;
-use isoplane_runtime_build::{compilation_cache::CompilationCache, runtime_validation::SdkRuntime};
+use isoplane_runtime_build::{compilation_cache::Compiler, runtime_validation::SdkRuntime};
 use isoplane_sandbox::wasm_sandbox::{ModuleInput, ModuleProfile, ModulePurpose, WasmSandbox};
 
 fn main() -> anyhow::Result<()> {
@@ -37,7 +37,7 @@ fn main() -> anyhow::Result<()> {
             limits: Default::default(),
         },
     )?;
-    CompilationCache::write(&engine, admitted.compiler_input(), &directory)?;
+    Compiler::write(&engine, admitted.compiler_input(), &directory)?;
     std::fs::write(directory.join("runtime.wasm"), admitted.compiler_input())?;
     Ok(())
 }

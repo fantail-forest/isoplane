@@ -10,7 +10,7 @@ use isoplane_local::catalog::{
     DeploymentInstallation, InstallationLease, InstallationRequest, OfflineSelection,
     StagedRevision,
 };
-use isoplane_runtime_build::compilation_cache::CompilationCache;
+use isoplane_runtime_build::compilation_cache::Compiler;
 use isoplane_sandbox::wasm_sandbox::WasmSandbox;
 use std::{path::Path, sync::Arc};
 use tokio_util::sync::CancellationToken;
@@ -74,7 +74,7 @@ impl DeploymentProducer {
                 // SAFETY: this protected cache receives only the local
                 // compiler's atomic output, never package-supplied code.
                 RuntimeProvision::Local(unsafe {
-                    CompilationCache::from_trusted_directory(cfg.data_dir.join("artifacts"))?
+                    Compiler::from_trusted_directory(cfg.data_dir.join("artifacts"))?
                 })
             }
         };

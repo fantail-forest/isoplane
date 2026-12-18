@@ -1,5 +1,5 @@
 use super::*;
-use crate::compilation_cache::{ArtifactPaths, CacheError, Compilation, CompilationCache};
+use crate::compilation_cache::{ArtifactPaths, CacheError, Compilation, Compiler};
 use isoplane_contracts::config::GuestMemoryBytes;
 
 use crate::test_runtime::{baseline, portable};
@@ -39,41 +39,49 @@ fn partial_native_entries_complete_only_for_identical_content() {
     let directory = tempfile::tempdir().unwrap();
     // SAFETY: this private cache has only the compiler and this test's
     // controlled, never mapped metadata mutations as writers.
-    let cache = unsafe { CompilationCache::from_trusted_directory(directory.path().join("cache")) }
-        .unwrap();
+    let compiler =
+        unsafe { Compiler::from_trusted_directory(directory.path().join("cache")) }.unwrap();
     let profile = baseline();
     let check = RuntimeValidation::for_profile(&profile);
     let runtime = check.validate(portable(""), &profile).unwrap();
     let other = check.validate(portable("nop"), &profile).unwrap();
     let paths = |runtime: &ValidatedRuntime| {
         ArtifactPaths::new(
-            cache.directory(),
-            &CompilationCache::key(&profile.engine, runtime.admitted().compiler_input()),
+            compiler.directory(),
+            &Compiler::key(&profile.engine, runtime.admitted().compiler_input()),
         )
     };
-    let first = cache.get_or_compile(&runtime).unwrap();
+    let first = compiler.cache().get_or_compile(&runtime).unwrap();
     assert_eq!(first.compilation(), Compilation::Compiled);
     drop(first);
     assert_eq!(
-        cache.get_or_compile(&runtime).unwrap().compilation(),
+        compiler
+            .cache()
+            .get_or_compile(&runtime)
+            .unwrap()
+            .compilation(),
         Compilation::Reused
     );
     let entry = paths(&runtime);
     std::fs::remove_file(&entry.cwasm).unwrap();
     assert_eq!(
-        cache.get_or_compile(&runtime).unwrap().compilation(),
+        compiler
+            .cache()
+            .get_or_compile(&runtime)
+            .unwrap()
+            .compilation(),
         Compilation::Compiled
     );
-    let _other = cache.get_or_compile(&other).unwrap();
+    let _other = compiler.cache().get_or_compile(&other).unwrap();
     std::fs::copy(paths(&other).meta, &entry.meta).unwrap();
     assert!(matches!(
-        cache.get_or_compile(&runtime),
+        compiler.cache().get_or_compile(&runtime),
         Err(CacheError::Incompatible)
     ));
     std::fs::write(&entry.meta, b"invalid").unwrap();
     std::fs::remove_file(&entry.cwasm).unwrap();
     assert!(matches!(
-        cache.get_or_compile(&runtime),
+        compiler.cache().get_or_compile(&runtime),
         Err(CacheError::Corrupt(_))
     ));
     assert!(
@@ -89,9 +97,8 @@ async fn a_leased_runtime_cannot_be_substituted_or_relabelled_for_publication() 
     use isoplane_sandbox::wasm_sandbox::{BaselineRequest, RuntimeImage, RuntimeSource};
     let directory = tempfile::tempdir().unwrap();
     // SAFETY: only this test's compiler writes to the private directory.
-    let cache =
-        unsafe { CompilationCache::from_trusted_directory(directory.path().join("compiler")) }
-            .unwrap();
+    let compiler =
+        unsafe { Compiler::from_trusted_directory(directory.path().join("compiler")) }.unwrap();
     let profile = baseline();
     let source = portable("i32.const 42 i32.const 13 i32.store");
     let request = BaselineRequest {
@@ -105,8 +112,8 @@ async fn a_leased_runtime_cannot_be_substituted_or_relabelled_for_publication() 
     let authorized = RuntimeValidation::for_profile(&profile)
         .validate(source, &profile)
         .unwrap();
-    let code = cache.get_or_compile(&authorized).unwrap();
-    let builder = BaselinePreparation::new(&cache);
+    let code = compiler.cache().get_or_compile(&authorized).unwrap();
+    let builder = BaselinePreparation::new(&compiler);
     let mut replaced = request.clone();
     replaced.source.module = portable("nop").0;
     let mut retargeted = request.clone();
@@ -146,9 +153,8 @@ async fn overlapping_offline_builds_share_the_compiler_reservation() {
     use isoplane_sandbox::wasm_sandbox::{BaselineRequest, RuntimeSource};
     let directory = tempfile::tempdir().unwrap();
     // SAFETY: only this test's compiler writes to the private directory.
-    let cache =
-        unsafe { CompilationCache::from_trusted_directory(directory.path().join("compiler")) }
-            .unwrap();
+    let compiler =
+        unsafe { Compiler::from_trusted_directory(directory.path().join("compiler")) }.unwrap();
     let profile = baseline();
     let request = BaselineRequest {
         source: RuntimeSource {
@@ -158,8 +164,8 @@ async fn overlapping_offline_builds_share_the_compiler_reservation() {
         },
         limits: Default::default(),
     };
-    let builder = BaselinePreparation::new(&cache);
-    let held = cache.reservations().try_acquire_owned().unwrap();
+    let builder = BaselinePreparation::new(&compiler);
+    let held = compiler.reservations().try_acquire_owned().unwrap();
     assert!(matches!(
         builder.build_blocking(request.clone()),
         Err(BaselineBuildError::Capacity)
@@ -188,14 +194,17 @@ async fn overlapping_offline_builds_share_the_compiler_reservation() {
 fn native_code_requires_the_exact_issuing_sandbox_and_admitted_role() {
     let directory = tempfile::tempdir().unwrap();
     // SAFETY: this test is the only writer and stores only compiler output.
-    let cache = unsafe { CompilationCache::from_trusted_directory(directory.path().join("cache")) }
-        .unwrap();
+    let compiler =
+        unsafe { Compiler::from_trusted_directory(directory.path().join("cache")) }.unwrap();
     let profile = baseline();
     let engine = &profile.engine;
     let admit = |input: RuntimeInput| engine.admit_module(input.0, &profile.module).unwrap();
     let first = admit(portable(""));
     let other = admit(portable("i32.const 17 drop"));
-    let code = cache.load(engine, first.compiler_input()).unwrap().template;
+    let code = compiler
+        .load(engine, first.compiler_input())
+        .unwrap()
+        .template;
     let sibling = baseline().engine;
     let identical = sibling
         .admit_module(first.source().clone(), &profile.module)
@@ -234,15 +243,22 @@ async fn runtime_entry_consumes_a_nonempty_reservation_on_the_issuing_sandbox() 
     use isoplane_sandbox::wasm_sandbox::{BaselineRequest, CaptureError, RuntimeSource};
     let directory = tempfile::tempdir().unwrap();
     // SAFETY: the compiler alone writes to this fresh directory.
-    let cache = unsafe { CompilationCache::from_trusted_directory(directory.path().join("cache")) }
-        .unwrap();
+    let compiler =
+        unsafe { Compiler::from_trusted_directory(directory.path().join("cache")) }.unwrap();
     let profile = baseline();
     let admission = RuntimeValidation::for_profile(&profile)
         .validate(portable("unreachable"), &profile)
         .unwrap();
-    let code = cache.get_or_compile(&admission).unwrap().into_code();
+    let code = compiler
+        .cache()
+        .get_or_compile(&admission)
+        .unwrap()
+        .into_code();
     let bind = |slots| {
-        let reservation = cache.reservations().try_acquire_many_owned(slots).unwrap();
+        let reservation = compiler
+            .reservations()
+            .try_acquire_many_owned(slots)
+            .unwrap();
         let request = BaselineRequest {
             source: RuntimeSource {
                 module: admission.admitted().source().clone(),
@@ -262,7 +278,7 @@ async fn runtime_entry_consumes_a_nonempty_reservation_on_the_issuing_sandbox() 
 
     assert!(matches!(bind(0), Err(CaptureError::Capacity(_))));
     let input = bind(1).unwrap();
-    assert_eq!(cache.reservations().available_permits(), 0);
+    assert_eq!(compiler.reservations().available_permits(), 0);
     assert!(matches!(
         baseline().engine.initialize_runtime(input).await,
         Err(CaptureError::InvalidRequest(
@@ -273,5 +289,5 @@ async fn runtime_entry_consumes_a_nonempty_reservation_on_the_issuing_sandbox() 
         profile.engine.initialize_runtime(bind(1).unwrap()).await,
         Err(CaptureError::Initialization { .. })
     ));
-    assert_eq!(cache.reservations().available_permits(), 1);
+    assert_eq!(compiler.reservations().available_permits(), 1);
 }

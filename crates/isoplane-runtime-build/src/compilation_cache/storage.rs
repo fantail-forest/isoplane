@@ -56,7 +56,7 @@ pub(super) fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
 
 /// Publishes a staged artifact without replacing an existing destination.
 /// Returns a filesystem error if publication fails, including when the destination exists.
-pub fn publish_staged_artifact(
+fn publish_staged_artifact(
     temporary: tempfile::TempPath,
     path: &std::path::Path,
 ) -> std::io::Result<()> {

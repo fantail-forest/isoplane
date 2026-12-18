@@ -34,7 +34,7 @@ macro_rules! operations {
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         #[repr(u32)]
         pub enum Operation {
-            $(#[doc = $name] $variant = $id,)*
+            $(#[doc = concat!("`", $name, "`")] $variant = $id,)*
         }
         /// The single definition used by the engine adapter and native wrapper generator.
         pub const IMPORTS: &[Definition] = &[

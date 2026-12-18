@@ -21,7 +21,7 @@ use isoplane_local::{
 };
 use isoplane_providers::application_metadata_source::{ApplicationMetadataSource, LookupError};
 use isoplane_providers::artifact_manager::{ArtifactError, ArtifactManager, Executable};
-use isoplane_runtime_build::compilation_cache::CompilationCache;
+use isoplane_runtime_build::compilation_cache::Compiler;
 use isoplane_sandbox::wasm_sandbox::{
     ModuleInput, NetworkAuthority, PreparationNetwork, SandboxProfile, WasmSandbox,
 };
@@ -90,9 +90,8 @@ impl Site {
         };
         // SAFETY: the cache is private to this site. Only the runtime
         // builder can create entries there.
-        let compiler = unsafe {
-            CompilationCache::from_trusted_directory(self.root().join("artifacts")).unwrap()
-        };
+        let compiler =
+            unsafe { Compiler::from_trusted_directory(self.root().join("artifacts")).unwrap() };
         let request = InstallationRequest {
             network: PreparationNetwork {
                 tenant: "owner".into(),

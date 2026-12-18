@@ -71,7 +71,7 @@ rust-guests = [
 futures.workspace = true
 tokio = {workspace = true, features = ["test-util"]}
 isoplane-sandbox = { workspace = true, features = ["test-util", "rust-guests","local-debug"] }
-isoplane-runtime-build.workspace = true
+isoplane-runtime-build = { workspace = true, features = ["test-util"] }
 # Hand-written .wat fixtures, so a guest-SDK bug is never mistaken for an
 # engine bug.
 wat = { workspace = true }

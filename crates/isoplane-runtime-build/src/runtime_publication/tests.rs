@@ -92,20 +92,22 @@ async fn the_offline_signer_refuses_substitutions_before_validation_or_cache_acc
     let publication = RuntimePublication::authorize(policy, profile.clone(), &pkcs8).unwrap();
     let directory = tempfile::tempdir().unwrap();
     // SAFETY: no other process has access to this fresh compilation root.
-    let cache =
-        unsafe { CompilationCache::from_trusted_directory(directory.path().join("code")) }.unwrap();
+    let compiler =
+        unsafe { Compiler::from_trusted_directory(directory.path().join("code")) }.unwrap();
     request.source.module = ModuleInput::new(b"invalid");
     assert!(matches!(
-        publication.publish(request.clone(), &cache, &store).await,
+        publication
+            .publish(request.clone(), &compiler, &store)
+            .await,
         Err(PublicationError::Denied)
     ));
     let permitted = approve(&profile, &request, &pkcs8);
     let publisher = RuntimePublication::authorize(permitted, profile, &pkcs8).unwrap();
     assert!(matches!(
-        publisher.publish(request, &cache, &store).await,
+        publisher.publish(request, &compiler, &store).await,
         Err(PublicationError::Validation(_))
     ));
-    assert_eq!(std::fs::read_dir(cache.directory()).unwrap().count(), 0);
+    assert_eq!(std::fs::read_dir(compiler.directory()).unwrap().count(), 0);
     assert!(store.received.lock().is_empty());
 }
 
@@ -119,18 +121,18 @@ async fn publication_preserves_the_first_failed_phase_and_never_installs_a_parti
     let publisher = RuntimePublication::authorize(policy, profile, &pkcs8).unwrap();
     let directory = tempfile::tempdir().unwrap();
     // SAFETY: this test is the sole writer to this private compilation directory.
-    let cache =
-        unsafe { CompilationCache::from_trusted_directory(directory.path().join("code")) }.unwrap();
+    let compiler =
+        unsafe { Compiler::from_trusted_directory(directory.path().join("code")) }.unwrap();
     assert!(matches!(
-        publisher.publish(request.clone(), &cache, &store).await,
+        publisher.publish(request.clone(), &compiler, &store).await,
         Err(PublicationError::Preparation(
             BaselineBuildError::Initialization(_)
         ))
     ));
-    std::fs::remove_dir_all(cache.directory()).unwrap();
-    std::fs::write(cache.directory(), b"foreign").unwrap();
+    std::fs::remove_dir_all(compiler.directory()).unwrap();
+    std::fs::write(compiler.directory(), b"foreign").unwrap();
     assert!(matches!(
-        publisher.publish(request, &cache, &store).await,
+        publisher.publish(request, &compiler, &store).await,
         Err(PublicationError::Cache(_))
     ));
     assert!(store.received.lock().is_empty());
@@ -147,11 +149,11 @@ async fn an_uncertain_installation_reuses_the_identical_signed_image_and_checks_
     let publisher = RuntimePublication::authorize(policy.clone(), profile, &pkcs8).unwrap();
     let directory = tempfile::tempdir().unwrap();
     // SAFETY: this private directory receives only this compiler's output.
-    let cache =
-        unsafe { CompilationCache::from_trusted_directory(directory.path().join("code")) }.unwrap();
+    let compiler =
+        unsafe { Compiler::from_trusted_directory(directory.path().join("code")) }.unwrap();
     let store = Installer::new(&policy, vec![Unknown, Confirm]);
     let id = publisher
-        .publish(request.clone(), &cache, &store)
+        .publish(request.clone(), &compiler, &store)
         .await
         .unwrap();
     {
@@ -172,7 +174,7 @@ async fn an_uncertain_installation_reuses_the_identical_signed_image_and_checks_
     ] {
         let installer = Installer::new(&policy, replies);
         assert!(
-            matches!(publisher.publish(request.clone(), &cache, &installer).await,
+            matches!(publisher.publish(request.clone(), &compiler, &installer).await,
             Err(PublicationError::Install(error)) if error == expected)
         );
         assert_eq!(installer.replies.lock().len(), 0);

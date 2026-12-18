@@ -11,7 +11,7 @@ use isoplane_execution::execution_engine::{DebugRegistration, ExecutionEngine};
 use isoplane_providers::application_secret_source::SettingsSnapshot;
 use isoplane_runtime_build::{
     baseline::{BaselineBuildError, BaselinePreparation},
-    compilation_cache::{CompilationCache, ProjectCompiler},
+    compilation_cache::ProjectCompiler,
     runtime_validation::BuildProfile,
 };
 use isoplane_sandbox::wasm_sandbox::{
@@ -49,7 +49,7 @@ pub(crate) struct DebugRequest {
     pub(crate) platform: GuestFileSystem,
     pub(crate) files: GuestFileSystem,
     pub(crate) module: ModuleInput,
-    pub(crate) cache: CompilationCache<ProjectCompiler>,
+    pub(crate) compiler: ProjectCompiler,
     pub(crate) stop: CancellationToken,
 }
 
@@ -91,7 +91,7 @@ impl DebugSession {
             platform,
             files,
             module,
-            cache,
+            compiler,
             stop,
         } = request;
         let capability = DebugCapability::for_session(endpoint, owner, policy.clone(), settings)
@@ -117,7 +117,7 @@ impl DebugSession {
         if stop.is_cancelled() {
             return Err(DebugError::Stopped);
         }
-        let output = BaselinePreparation::new(&cache)
+        let output = BaselinePreparation::for_development(&compiler)
             .debug(build, module)
             .map_err(|error| match error {
                 BaselineBuildError::Cancelled => DebugError::Stopped,

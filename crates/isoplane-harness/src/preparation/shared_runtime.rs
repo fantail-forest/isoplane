@@ -10,7 +10,7 @@ use {
     },
 };
 use {
-    isoplane_runtime_build::compilation_cache::CompilationCache,
+    isoplane_runtime_build::compilation_cache::Compiler,
     isoplane_sandbox::wasm_sandbox::{GuestFileSystem, TemplateImage, WasmSandbox},
 };
 
@@ -56,7 +56,7 @@ struct PreparedBaseline {
 impl Baseline {
     /// Prepares the baseline `request` derives, compiling the runtime
     /// through `cache`. Panics if the runtime does not prepare.
-    pub fn prepare(request: &BaselineRequest, cache: &CompilationCache) -> Self {
+    pub fn prepare(request: &BaselineRequest, cache: &Compiler) -> Self {
         on_its_own_thread(|| {
             let prepared = isoplane_runtime_build::baseline::BaselinePreparation::new(cache)
                 .build_blocking(request.clone())

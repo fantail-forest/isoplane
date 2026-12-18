@@ -36,5 +36,8 @@ wat.workspace = true
 isoplane-test-support.workspace = true
 
 [features]
+rust-guests = ["isoplane-sandbox/rust-guests"]
+# Raw portable inputs and precompiled fixture writers. Never enabled for release.
+test-util = []
 offline-publication = ["dep:ring"]
 local-debug = ["isoplane-sandbox/local-debug"]

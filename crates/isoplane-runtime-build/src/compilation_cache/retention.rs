@@ -20,7 +20,7 @@ pub const PROJECT_CACHE_BYTES: CacheBytes = CacheBytes(5 * 1024 * 1024 * 1024);
 /// 80 MB, so this holds those of the SDK in use and of the three before it.
 pub const RUNTIME_CACHE_BYTES: CacheBytes = CacheBytes(1024 * 1024 * 1024);
 
-/// One entry a cache owns, as [`Retention::entries`] reports it.
+/// One entry reported by a cache inventory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Entry {
     /// Bytes the entry's files occupy.

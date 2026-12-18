@@ -22,6 +22,13 @@ pub struct RuntimePreparation {
 }
 
 impl BaselinePreparation<ProjectCompiler> {
+    /// Only a compiler issued for this development host can prepare debug code.
+    pub fn for_development(compiler: &ProjectCompiler) -> Self {
+        Self {
+            compiler: compiler.clone(),
+        }
+    }
+
     pub async fn prime(
         &self,
         pair: RuntimePair<impl RuntimeBaselines>,
@@ -30,7 +37,10 @@ impl BaselinePreparation<ProjectCompiler> {
         if profile.purpose != ModulePurpose::Baseline {
             return Err(ValidationError::UnauthorizedProfile.into());
         }
-        let baseline = pair.baselines.acquire(&self.cache, pair.ordinary).await?;
+        let baseline = pair
+            .baselines
+            .acquire(&self.compiler, pair.ordinary)
+            .await?;
         // Nothing in debug validation or compilation invalidates the
         // completed ordinary entry. In particular never initialize debug code.
         profile.purpose = ModulePurpose::Debug;
@@ -60,7 +70,7 @@ impl BaselinePreparation<ProjectCompiler> {
         }
         let validated =
             RuntimeValidation::for_profile(&profile).validate(RuntimeInput(module), &profile)?;
-        let lease = self.cache.compiled_debug(&validated)?;
+        let lease = self.compiler.compiled_debug(&validated)?;
         let module = profile
             .engine
             .debug_module(validated.admitted(), lease.template)

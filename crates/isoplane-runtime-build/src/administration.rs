@@ -1,7 +1,7 @@
 //! Local cache commands, separate from credentials for a deployment or
 //! for loading a native artifact.
 use crate::compilation_cache::{
-    Administrator, CacheError, CacheInventory, ClearReport, CompilationCache, ProjectCompiler,
+    CacheError, CacheInventory, ClearReport, CompilationCache, ProjectCompiler,
 };
 use std::path::{Component, Path};
 
@@ -30,9 +30,14 @@ impl From<CacheError> for AdminError {
     }
 }
 
+/// A read or clear command holds only an inventory handle.
+pub struct Administrator {
+    cache: CompilationCache<()>,
+}
+
 /// Bound to one host-selected root for the lifetime of the command.
 pub struct CacheAdministration<C = Administrator> {
-    cache: CompilationCache<C>,
+    access: C,
 }
 
 impl CacheAdministration {
@@ -44,7 +49,9 @@ impl CacheAdministration {
             return Err(AdminError::InvalidRoot);
         }
         Ok(Self {
-            cache: CompilationCache::for_administration(root.into()),
+            access: Administrator {
+                cache: CompilationCache::for_administration(root.into()),
+            },
         })
     }
 
@@ -58,22 +65,22 @@ impl CacheAdministration {
         library: &Path,
     ) -> Result<CacheAdministration<ProjectCompiler>, AdminError> {
         // SAFETY: the caller guarantees compiler-only storage.
-        let cache = unsafe { self.cache.compiler(library) }?;
-        Ok(CacheAdministration { cache })
+        let access = unsafe { self.access.cache.compiler(library) }?;
+        Ok(CacheAdministration { access })
     }
 
     pub fn inventory(&self) -> Result<CacheInventory, AdminError> {
-        self.cache.inventory().map_err(Into::into)
+        self.access.cache.inventory().map_err(Into::into)
     }
 
     pub fn clear(&self) -> Result<ClearReport, AdminError> {
-        self.cache.clear().map_err(Into::into)
+        self.access.cache.clear().map_err(Into::into)
     }
 }
 
 impl CacheAdministration<ProjectCompiler> {
-    pub fn into_compiler(self) -> CompilationCache<ProjectCompiler> {
-        self.cache
+    pub fn into_compiler(self) -> ProjectCompiler {
+        self.access
     }
 
     /// Check the SDK before acquiring a build lease. Ordinary and debug
@@ -92,7 +99,7 @@ impl CacheAdministration<ProjectCompiler> {
         {
             return Err(AdminError::InvalidRuntime);
         }
-        BaselinePreparation::new(&self.cache)
+        BaselinePreparation::for_development(&self.access)
             .prime(pair)
             .await
             .map_err(|error| match error {
