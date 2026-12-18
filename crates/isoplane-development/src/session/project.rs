@@ -224,8 +224,7 @@ impl Package {
         endpoint: std::net::SocketAddr,
         stop: CancellationToken,
     ) -> crate::debug::DebugRequest {
-        use crate::debug::{DebugError, DebugRequest};
-        use isoplane_runtime_build::baseline::BaselineBuildError;
+        use crate::debug::DebugRequest;
         DebugRequest {
             endpoint,
             owner: self.owner,
@@ -235,12 +234,7 @@ impl Package {
             runtime: self.runtime,
             files: self.files,
             build: Box::new(move |sandbox, profile| {
-                self.cache
-                    .prepare_debug(self.module, sandbox, profile)
-                    .map_err(|error| match error {
-                        BaselineBuildError::Cancelled => DebugError::Stopped,
-                        other => DebugError::Preparation(other.into()),
-                    })
+                self.cache.prepare_debug(self.module, sandbox, profile)
             }),
             stop,
         }

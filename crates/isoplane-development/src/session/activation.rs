@@ -19,12 +19,12 @@ use {
     isoplane_sandbox::wasm_sandbox::OperationServices,
 };
 
-#[derive(Default, Clone)]
+#[derive(Default)]
 pub(super) enum EntryPolicy {
     #[default]
     Ordinary,
     #[cfg(feature = "local-debug")]
-    Debug(Arc<crate::debug::ActiveDebug>),
+    Debug(crate::debug::DebugControl),
 }
 
 impl EntryPolicy {
@@ -64,10 +64,19 @@ impl EntryPolicy {
 
 pub(super) struct ActiveRevision {
     engine: Arc<ExecutionEngine>,
-    target: RegistrationTarget,
     generation: u64,
-    entry: EntryPolicy,
-    first_use: Option<JoinHandle<()>>,
+    binding: Binding,
+}
+
+/// Ordinary startup must join the task deciding first use. Debug startup
+/// owns an interruptible registration and has no publication decision.
+enum Binding {
+    Application {
+        target: RegistrationTarget,
+        first_use: JoinHandle<()>,
+    },
+    #[cfg(feature = "local-debug")]
+    Debug(crate::debug::ActiveDebug),
 }
 
 fn services() -> anyhow::Result<Arc<OperationServices>> {
@@ -126,10 +135,8 @@ impl ActiveRevision {
                 });
                 Ok(Self {
                     engine,
-                    target,
                     generation,
-                    entry: EntryPolicy::Ordinary,
-                    first_use: Some(first_use),
+                    binding: Binding::Application { target, first_use },
                 })
             }
             #[cfg(feature = "local-debug")]
@@ -144,36 +151,48 @@ impl ActiveRevision {
                 };
                 Ok(Self {
                     engine,
-                    target: debug.target(),
                     generation,
-                    entry: EntryPolicy::Debug(debug),
-                    first_use: None,
+                    binding: Binding::Debug(debug),
                 })
             }
         }
     }
 
     pub(super) fn policy(&self) -> EntryPolicy {
-        self.entry.clone()
+        match &self.binding {
+            Binding::Application { .. } => EntryPolicy::Ordinary,
+            #[cfg(feature = "local-debug")]
+            Binding::Debug(debug) => EntryPolicy::Debug(debug.control()),
+        }
     }
 
     pub(super) fn publish(&self, routes: &mut RoutePublisher) {
-        let route = catalog::project(
-            self.target.clone(),
-            self.generation,
-            match self.entry.clone() {
-                EntryPolicy::Ordinary => None,
-                #[cfg(feature = "local-debug")]
-                EntryPolicy::Debug(debug) => Some(Box::new(move || debug.lease())),
-            },
-        );
+        let route = match &self.binding {
+            Binding::Application { target, .. } => {
+                catalog::project(target.clone(), self.generation, None)
+            }
+            #[cfg(feature = "local-debug")]
+            Binding::Debug(debug) => catalog::project(
+                debug.target(),
+                self.generation,
+                Some(Box::new(debug.admission())),
+            ),
+        };
         routes.publish(route, self.engine.clone());
     }
 
     pub(super) async fn shutdown(self) -> anyhow::Result<()> {
-        self.entry.stop();
+        let decision = match self.binding {
+            Binding::Application { first_use, .. } => Some(first_use),
+            #[cfg(feature = "local-debug")]
+            Binding::Debug(debug) => {
+                // Interrupt a paused request before waiting for its worker.
+                drop(debug);
+                None
+            }
+        };
         let status = self.engine.shutdown().await;
-        if let Some(task) = self.first_use {
+        if let Some(task) = decision {
             task.await?;
         }
         anyhow::ensure!(

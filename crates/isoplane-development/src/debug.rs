@@ -7,14 +7,15 @@ use isoplane_contracts::{
     lifecycle::LifecycleError,
 };
 use isoplane_execution::execution_engine::{DebugRegistration, ExecutionEngine};
+use isoplane_runtime_build::baseline::BaselineBuildError;
 use isoplane_sandbox::wasm_sandbox::{
-    DebugCapability, DebugFault, DebugModule, GuestFile, GuestFiles, ModuleProfile, ModulePurpose,
-    SandboxProfile, WasmSandbox,
+    DebugCapability, DebugFault, DebugModule, FileSystemError, GuestFile, GuestFiles,
+    ModuleProfile, ModulePurpose, SandboxProfile, SandboxStartError, WasmSandbox,
 };
 use parking_lot::Mutex;
 use std::{
     net::{Ipv4Addr, SocketAddr},
-    sync::Arc,
+    sync::{Arc, Weak},
 };
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
@@ -26,15 +27,31 @@ pub(crate) enum DebugError {
     #[error("the project cannot run under this debugger")]
     Unsupported,
     #[error("debug preparation failed: {0:#}")]
-    Preparation(#[source] anyhow::Error),
+    Preparation(#[from] DebugPreparation),
     #[error("the debug session stopped")]
     Stopped,
 }
 
+/// Keep preparation failures distinct until the session renders its event.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum DebugPreparation {
+    #[error(transparent)]
+    Files(#[from] FileSystemError),
+    #[error(transparent)]
+    Sandbox(#[from] SandboxStartError),
+    #[error(transparent)]
+    Compilation(#[from] BaselineBuildError),
+    #[error(transparent)]
+    Worker(#[from] tokio::task::JoinError),
+    #[error(transparent)]
+    Registration(#[from] LifecycleError),
+}
+
 /// The project binds the portable bytes and its own compiler before
 /// attachment. The debugger supplies the single-use store profile.
-pub(crate) type DebugBuild =
-    Box<dyn FnOnce(Arc<WasmSandbox>, ModuleProfile) -> Result<DebugModule, DebugError> + Send>;
+pub(crate) type DebugBuild = Box<
+    dyn FnOnce(Arc<WasmSandbox>, ModuleProfile) -> Result<DebugModule, BaselineBuildError> + Send,
+>;
 
 pub(crate) struct DebugRequest {
     pub(crate) endpoint: SocketAddr,
@@ -72,7 +89,7 @@ impl DebugSession {
         tokio::select! {
             biased;
             ()=stop.cancelled()=>Err(DebugError::Stopped),
-            result=compiler=>result.map_err(|error|DebugError::Preparation(error.into()))?,
+            result=compiler=>result.map_err(DebugPreparation::from)?,
         }
     }
 
@@ -101,14 +118,16 @@ impl DebugSession {
         profile.platform_files = GuestFiles::new(vec![address])
             .and_then(|agent| profile.platform_files.merge(&agent))
             .and_then(|platform| platform.merge(&files))
-            .map_err(|error| DebugError::Preparation(error.into()))?;
-        let sandbox =
-            WasmSandbox::new(profile).map_err(|error| DebugError::Preparation(error.into()))?;
+            .map_err(DebugPreparation::from)?;
+        let sandbox = WasmSandbox::new(profile).map_err(DebugPreparation::from)?;
         let module = ModuleProfile::for_application(runtime, &policy, ModulePurpose::Debug);
         if stop.is_cancelled() {
             return Err(DebugError::Stopped);
         }
-        let module = build(Arc::new(sandbox), module)?;
+        let module = build(Arc::new(sandbox), module).map_err(|cause| match cause {
+            BaselineBuildError::Cancelled => DebugError::Stopped,
+            other => DebugError::Preparation(other.into()),
+        })?;
         if stop.is_cancelled() {
             return Err(DebugError::Stopped);
         }
@@ -123,7 +142,7 @@ impl DebugSession {
         self,
         engine: &ExecutionEngine,
         changed: Arc<Notify>,
-    ) -> Result<Arc<ActiveDebug>, DebugError> {
+    ) -> Result<ActiveDebug, DebugError> {
         let registration = engine
             .register_debug(self.capability, self.module)
             .map_err(|error| match error {
@@ -131,26 +150,62 @@ impl DebugSession {
                 LifecycleError::Denied | LifecycleError::Incompatible => DebugError::Unsupported,
                 other => DebugError::Preparation(other.into()),
             })?;
-        Ok(Arc::new(ActiveDebug {
+        Ok(ActiveDebug {
             endpoint: self.endpoint,
-            registration,
+            registration: Arc::new(registration),
             gate: DebugGate::new(changed),
-        }))
+        })
     }
 }
 
+/// Owned by the active revision alone. Ending the revision interrupts the
+/// debugger and retires its registration even if a route snapshot survives.
 pub(crate) struct ActiveDebug {
     endpoint: SocketAddr,
-    registration: DebugRegistration,
+    registration: Arc<DebugRegistration>,
     gate: Arc<DebugGate>,
 }
 
 impl ActiveDebug {
-    pub(crate) fn endpoint(&self) -> SocketAddr {
-        self.endpoint
-    }
     pub(crate) fn target(&self) -> RegistrationTarget {
         self.registration.target().clone()
+    }
+
+    pub(crate) fn control(&self) -> DebugControl {
+        DebugControl {
+            endpoint: self.endpoint,
+            gate: self.gate.clone(),
+            interrupt: Arc::downgrade(&self.registration),
+        }
+    }
+
+    /// An old listener can keep only the gate. Acquiring a turn cannot
+    /// extend the lifetime of the registration itself.
+    pub(crate) fn admission(
+        &self,
+    ) -> impl Fn() -> Option<Arc<dyn Send + Sync>> + Send + Sync + 'static {
+        let gate = self.gate.clone();
+        move || gate.try_enter()
+    }
+}
+
+impl Drop for ActiveDebug {
+    fn drop(&mut self) {
+        self.gate.pause();
+    }
+}
+
+/// The change queue can pause entry and interrupt an attached debugger.
+/// It cannot issue a request, publish a route or retain guest state.
+pub(crate) struct DebugControl {
+    endpoint: SocketAddr,
+    gate: Arc<DebugGate>,
+    interrupt: Weak<DebugRegistration>,
+}
+
+impl DebugControl {
+    pub(crate) fn endpoint(&self) -> SocketAddr {
+        self.endpoint
     }
     pub(crate) fn pause(&self) {
         self.gate.pause()
@@ -163,10 +218,9 @@ impl ActiveDebug {
     }
     pub(crate) fn stop(&self) {
         self.pause();
-        self.registration.stop();
-    }
-    pub(crate) fn lease(&self) -> Option<Arc<dyn Send + Sync>> {
-        self.gate.try_enter()
+        if let Some(registration) = self.interrupt.upgrade() {
+            registration.stop();
+        }
     }
 }
 
