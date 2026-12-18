@@ -11,16 +11,12 @@ use isoplane_contracts::{
     lifecycle::{ApplicationLifecycle, PreparationReport, TemplateScope},
 };
 use isoplane_execution::execution_engine::ExecutionEngine;
-use isoplane_local::{
-    artifacts::LocalArtifactStore,
-    catalog::{
-        AdmittedPackage, DeploymentInstallation, DeploymentRecords, InstallationError,
-        InstallationLease, InstallationRequest, LocalApplicationCatalog, OfflineSelection,
-        StagedRevision,
-    },
+use isoplane_local::catalog::{
+    self, AdmittedPackage, DeploymentInstallation, InstallationError, InstallationLease,
+    InstallationRequest, OfflineSelection, ServingCatalog, StagedRevision,
 };
-use isoplane_providers::application_metadata_source::{ApplicationMetadataSource, LookupError};
-use isoplane_providers::artifact_manager::{ArtifactError, ArtifactManager, Executable};
+use isoplane_providers::application_metadata_source::LookupError;
+use isoplane_providers::artifact_manager::{ArtifactError, Executable};
 use isoplane_runtime_build::compilation_cache::Compiler;
 use isoplane_sandbox::wasm_sandbox::{
     ModuleInput, NetworkAuthority, PreparationNetwork, SandboxProfile, WasmSandbox,
@@ -70,8 +66,8 @@ impl Site {
         // compilation and publication create native bytes under its root.
         unsafe { self.install.begin(&self.root()) }
     }
-    fn records(&self) -> DeploymentRecords {
-        DeploymentRecords::open(&self.root()).unwrap()
+    fn serving(&self) -> ServingCatalog {
+        catalog::serving(&self.root(), "owner", 1, &["example"]).unwrap()
     }
     async fn stage(&self, lease: &InstallationLease) -> StagedRevision {
         let mut policy: AppManifest = serde_json::from_str(r#"{"name":"example"}"#).unwrap();
@@ -155,9 +151,7 @@ async fn private_staging_does_not_compile_and_an_offline_receipt_loads_after_res
     assert_eq!(report.template.scope, TemplateScope::Installation);
     assert_eq!(artifacts(&site.root()), 1);
     assert!(matches!(
-        LocalApplicationCatalog::startup(&site.records(), "owner", &["example"])
-            .selected()
-            .await,
+        site.serving().startup.selected().await,
         Err(LookupError::Unknown)
     ));
     let reused = prepare(&stage).await;
@@ -178,23 +172,28 @@ async fn private_staging_does_not_compile_and_an_offline_receipt_loads_after_res
             .expect("a released provider must no longer keep the producer lock"),
     );
     drop(provider);
-    let records = site.records();
-    let pin = LocalApplicationCatalog::startup(&records, "owner", &["example"])
+    let server = site.serving();
+    let guard = server.routes.begin_startup().unwrap();
+    let _daemon = guard.daemon().unwrap();
+    // SAFETY: only the installation under test supplied this registry.
+    let reader = unsafe {
+        server
+            .artifacts
+            .reader(&guard, engine(), Default::default())
+            .unwrap()
+    };
+    assert!(matches!(
+        reader.executable(&revision, &runtime).await,
+        Ok(Executable::Unprepared)
+    ));
+    let offered = server
+        .startup
         .selected()
         .await
         .unwrap()
         .pop()
         .unwrap()
         .backing;
-    // SAFETY: only the installation under test supplied this registry.
-    let reader = unsafe {
-        LocalArtifactStore::installed(&records, "owner", engine(), Default::default()).unwrap()
-    };
-    assert!(matches!(
-        reader.executable(&revision, &runtime).await,
-        Ok(Executable::Unprepared)
-    ));
-    let offered = reader.offer(pin).unwrap();
     let Executable::Ready(image) = reader.executable(&revision, &runtime).await.unwrap() else {
         panic!("the selected release must load");
     };
@@ -237,9 +236,7 @@ async fn wrong_receipts_and_cancelled_handoffs_leave_no_selection() {
         drop(lease);
         assert_eq!(artifacts(&site.root()), 0);
         assert!(matches!(
-            LocalApplicationCatalog::startup(&site.records(), "owner", &["example"])
-                .selected()
-                .await,
+            site.serving().startup.selected().await,
             Err(LookupError::Unknown)
         ));
     }
@@ -248,11 +245,14 @@ async fn wrong_receipts_and_cancelled_handoffs_leave_no_selection() {
 #[tokio::test]
 async fn a_delayed_live_handoff_can_pin_the_receipt_and_cannot_fall_back_to_offline() {
     let site = Site::new();
+    let server = site.serving();
+    let mut guard = server.routes.begin_startup().unwrap();
+    let _daemon = guard.daemon().unwrap();
+    server.routes.finish_startup(&mut guard, &[]).unwrap();
+    drop(guard);
     let lease = site.begin().unwrap();
     let stage = site.stage(&lease).await;
     let report = prepare(&stage).await;
-    let records = site.records();
-    let _daemon = records.daemon().unwrap();
     let outcome = site
         .install
         .select_offline(&lease, stage, &report.template, &CancellationToken::new())
@@ -268,22 +268,16 @@ async fn a_delayed_live_handoff_can_pin_the_receipt_and_cannot_fall_back_to_offl
         1,
         "an unanswered exchange still needs its receipt"
     );
-    let candidates = LocalApplicationCatalog::candidates(&records);
-    // SAFETY: the installation and compiler belong to this site.
-    let reader = unsafe {
-        LocalArtifactStore::installed(&records, "owner", engine(), Default::default()).unwrap()
-    };
+    let candidates = server.candidates;
     let first = candidates.candidate((*receipt).clone()).await.unwrap();
-    drop(reader.offer(first).unwrap());
+    drop(first);
     let pin = candidates
         .candidate(*receipt)
         .await
         .expect("a retry after cancellation before registration must still find the receipt");
     assert_eq!(pin.receipt().template().unwrap(), report.template);
     assert!(matches!(
-        LocalApplicationCatalog::startup(&records, "owner", &["example"])
-            .selected()
-            .await,
+        site.serving().startup.selected().await,
         Err(LookupError::Unknown)
     ));
 }
@@ -381,9 +375,7 @@ async fn a_corrupt_stored_base_refuses_readback_and_never_binds_the_reference() 
         Ok(Executable::Inputs(_))
     ));
     assert!(matches!(
-        LocalApplicationCatalog::startup(&site.records(), "owner", &["example"])
-            .selected()
-            .await,
+        site.serving().startup.selected().await,
         Err(LookupError::Unknown)
     ));
     drop((stage, provider, lifecycle, lease));
@@ -403,8 +395,11 @@ async fn a_malformed_baseline_reference_is_refused_before_serving() {
         .unwrap();
     assert!(matches!(selected, OfflineSelection::Committed));
     drop(lease);
-    let records = site.records();
-    let pin = LocalApplicationCatalog::startup(&records, "owner", &["example"])
+    let server = site.serving();
+    let guard = server.routes.begin_startup().unwrap();
+    let _daemon = guard.daemon().unwrap();
+    let pin = server
+        .startup
         .selected()
         .await
         .unwrap()
@@ -419,17 +414,19 @@ async fn a_malformed_baseline_reference_is_refused_before_serving() {
     std::fs::write(link, "../elsewhere").unwrap();
     // SAFETY: only the installation supplied this registry. Its native
     // contents are intact. The reference is untrusted selection metadata.
-    let reader =
-        unsafe { LocalArtifactStore::installed(&records, "owner", engine(), Default::default()) }
-            .unwrap();
-    let offered = reader.offer(pin).unwrap();
+    let reader = unsafe {
+        server
+            .artifacts
+            .reader(&guard, engine(), Default::default())
+            .unwrap()
+    };
     assert!(matches!(
         reader
             .executable(&report.template.revision, &report.template.runtime)
             .await,
         Err(ArtifactError::Corrupt)
     ));
-    drop(offered);
+    drop(pin);
     assert!(matches!(
         reader
             .executable(&report.template.revision, &report.template.runtime)

@@ -4,7 +4,7 @@ use crate::{
     ingress_capacity::IngressCapacityPolicy,
     runtime_assembly::Bound,
 };
-use isoplane_local::catalog::{DeploymentRecords, RecordError};
+use isoplane_local::catalog::{testing::DeploymentRecords, RecordError};
 use std::{os::unix::fs::PermissionsExt, sync::Arc, time::Duration};
 use tokio::io::AsyncWriteExt;
 

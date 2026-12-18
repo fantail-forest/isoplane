@@ -41,6 +41,20 @@ impl RestoredSet<'_> {
 }
 
 impl StartupGuard {
+    /// Daemon ownership follows startup exclusion. It can outlive the
+    /// startup guard, which is released at readiness.
+    pub fn daemon(&self) -> Result<crate::catalog::DaemonLease, RecordError> {
+        self.exclusion.verify()?.daemon()
+    }
+
+    pub(crate) fn authorizes(&self, records: &DeploymentRecords) -> bool {
+        self.provisional.is_some()
+            && self
+                .exclusion
+                .verify()
+                .is_ok_and(|bound| bound.same_installation(records))
+    }
+
     /// Retire provisional registrations while retaining startup exclusion
     /// through worker cleanup and removal of the owned control socket.
     pub fn rollback(&mut self) {

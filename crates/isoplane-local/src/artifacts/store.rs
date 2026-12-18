@@ -14,7 +14,7 @@ use std::sync::{Arc, Weak};
 pub(super) type Image = Arc<ServingTemplate>;
 pub(super) type ImageLease = TemplateLease<Image>;
 
-pub struct LocalArtifactStore<Access = Serving>(pub(super) Access);
+pub(crate) struct LocalArtifactStore<Access = Serving>(pub(super) Access);
 
 /// The project handoff keeps the first lease until registration takes it.
 pub(super) struct ProjectImage {
@@ -62,56 +62,30 @@ use isoplane_contracts::lifecycle::SelectionVerifier;
 #[cfg(unix)]
 use std::collections::HashMap;
 
-pub struct Serving {
+pub(crate) struct Serving {
     #[cfg(unix)]
     verifier: SelectionVerifier,
     #[cfg(unix)]
     loader: Arc<ExecutableLoader>,
     #[cfg(unix)]
-    registrations: parking_lot::Mutex<HashMap<Revision, Weak<RegistrationPin>>>,
+    registrations: Arc<RegistrationIndex>,
+}
+
+/// Both inventory readers offer pins here. Only the installation reader can
+/// turn those pins into executable leases. The index never owns a lease.
+#[cfg(unix)]
+#[derive(Default)]
+pub(crate) struct RegistrationIndex {
+    entries: parking_lot::Mutex<HashMap<Revision, Weak<RegistrationPin>>>,
 }
 
 #[cfg(unix)]
-impl LocalArtifactStore {
-    /// # Safety
-    /// Only the controlled builder or verified runtime publisher can write
-    /// to this installation. No submitted package may contain native code.
-    pub unsafe fn installed(
-        records: &DeploymentRecords,
-        owner: &str,
-        engine: Arc<isoplane_sandbox::wasm_sandbox::WasmSandbox>,
-        policies: HashMap<String, isoplane_providers::artifact_manager::ReleaseAuthority>,
-    ) -> Result<Self, ArtifactError> {
-        // SAFETY: this constructor requires a trusted registry as above.
-        let loader = unsafe {
-            ExecutableLoader::installed(
-                records.artifacts(),
-                owner,
-                engine,
-                isoplane_sandbox::wasm_sandbox::NativeLoad::ShareVerified,
-                policies
-                    .into_iter()
-                    .map(|(app, policy)| {
-                        (
-                            app,
-                            super::release::InstalledRelease::at(records.registry(), policy),
-                        )
-                    })
-                    .collect(),
-            )
-        }?;
-        Ok(Self(Serving {
-            verifier: records.verifier(),
-            registrations: Default::default(),
-            loader: Arc::new(loader),
-        }))
-    }
-
+impl RegistrationIndex {
     /// A catalog pin proves that the receipt and file lease came from one
     /// selection read. Hold an existing mapping only for the identical input.
-    pub fn offer(&self, pin: DeploymentPin) -> Result<Arc<RegistrationPin>, ArtifactError> {
+    pub(crate) fn offer(&self, pin: DeploymentPin) -> Result<Arc<RegistrationPin>, ArtifactError> {
         let revision = pin.receipt().revision();
-        let mut index = self.0.registrations.lock();
+        let mut index = self.entries.lock();
         if let Some(existing) = index.get(&revision).and_then(Weak::upgrade) {
             drop(index);
             if !existing.matches(&pin) {
@@ -127,6 +101,75 @@ impl LocalArtifactStore {
         Ok(request)
     }
 
+    fn find(&self, revision: &Revision) -> Option<Arc<RegistrationPin>> {
+        self.entries.lock().get(revision).and_then(Weak::upgrade)
+    }
+}
+
+/// Single-use serving constructor for the installation that issued the
+/// startup guard. No compiler or preparation input crosses this boundary.
+#[cfg(unix)]
+pub struct InstalledArtifacts {
+    records: DeploymentRecords,
+    owner: String,
+    registrations: Arc<RegistrationIndex>,
+}
+
+#[cfg(unix)]
+impl InstalledArtifacts {
+    pub(crate) fn bound(
+        records: DeploymentRecords,
+        owner: &str,
+        registrations: Arc<RegistrationIndex>,
+    ) -> Self {
+        Self {
+            records,
+            owner: owner.to_owned(),
+            registrations,
+        }
+    }
+
+    /// # Safety
+    /// Only the controlled builder or verified runtime publisher can write
+    /// to this installation. No submitted package may contain native code.
+    pub unsafe fn reader(
+        self,
+        guard: &crate::catalog::StartupGuard,
+        engine: Arc<isoplane_sandbox::wasm_sandbox::WasmSandbox>,
+        policies: HashMap<String, isoplane_providers::artifact_manager::ReleaseAuthority>,
+    ) -> Result<Arc<dyn ArtifactManager<Image>>, ArtifactError> {
+        if !guard.authorizes(&self.records) {
+            return Err(ArtifactError::Denied);
+        }
+        let records = &self.records;
+        // SAFETY: this constructor requires a trusted registry as above.
+        let loader = unsafe {
+            ExecutableLoader::installed(
+                records.artifacts(),
+                &self.owner,
+                engine,
+                isoplane_sandbox::wasm_sandbox::NativeLoad::ShareVerified,
+                policies
+                    .into_iter()
+                    .map(|(app, policy)| {
+                        (
+                            app,
+                            super::release::InstalledRelease::at(records.registry(), policy),
+                        )
+                    })
+                    .collect(),
+            )
+        }?;
+        Ok(Arc::new(LocalArtifactStore(Serving {
+            verifier: records.verifier(),
+            registrations: self.registrations,
+            loader: Arc::new(loader),
+        })))
+    }
+}
+
+#[cfg(unix)]
+impl LocalArtifactStore {
     pub(super) async fn readback(
         loader: &Arc<ExecutableLoader>,
         pin: Arc<RegistrationPin>,
@@ -153,13 +196,7 @@ impl ArtifactManager<Image> for LocalArtifactStore {
         revision: &Revision,
         runtime: &RuntimeVersion,
     ) -> Result<Executable<Image>, ArtifactError> {
-        let Some(pin) = self
-            .0
-            .registrations
-            .lock()
-            .get(revision)
-            .and_then(Weak::upgrade)
-        else {
+        let Some(pin) = self.0.registrations.find(revision) else {
             return Ok(Executable::Unprepared);
         };
         if pin.receipt().runtime_profile != *runtime {

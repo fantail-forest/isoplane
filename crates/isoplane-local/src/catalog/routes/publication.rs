@@ -81,7 +81,11 @@ impl From<RecordError> for PublicationError {
 
 impl RoutePublication {
     /// Bind a server's writer to the installation which issued startup proofs.
-    pub fn installed(records: DeploymentRecords, owner: &str, limit: usize) -> Self {
+    pub(in crate::catalog) fn installed(
+        records: DeploymentRecords,
+        owner: &str,
+        limit: usize,
+    ) -> Self {
         Self {
             routes: Arc::new(RouteTable {
                 installation: Some(Installation {

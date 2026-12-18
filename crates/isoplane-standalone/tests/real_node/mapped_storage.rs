@@ -88,11 +88,12 @@ async fn an_application_serves_again_once_its_failed_storage_reads_back() {
         "the application must serve while its storage is intact"
     );
     {
-        let records =
-            isoplane_local::catalog::DeploymentRecords::open(&rig.node.settings().data_dir)
-                .unwrap();
+        let records = isoplane_local::catalog::testing::DeploymentRecords::open(
+            &rig.node.settings().data_dir,
+        )
+        .unwrap();
         let producer = records.deployment().unwrap();
-        let report = isoplane_local::artifacts::LocalArtifactStore::collect(&producer);
+        let report = isoplane_local::catalog::testing::collect(&producer);
         assert!(report.scan_fault.is_none(), "{report:?}");
         assert_eq!(report.failed, 0);
         assert!(report.deferred > 0, "{report:?}");

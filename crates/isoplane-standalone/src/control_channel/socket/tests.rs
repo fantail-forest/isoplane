@@ -1,5 +1,5 @@
 use super::*;
-use isoplane_local::catalog::DeploymentRecords;
+use isoplane_local::catalog::testing::DeploymentRecords;
 use tokio::net::UnixListener;
 
 struct Endpoint {

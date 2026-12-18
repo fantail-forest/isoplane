@@ -1,17 +1,14 @@
 //! Restoration only reads installed selections. A configured application
 //! cannot fall back to an unselected candidate or to a package build.
 use super::{ApplicationLifecycle, ApplicationPolicy, Installation, Rejection, StartupInventory};
-use isoplane_contracts::lifecycle::RevisionRegistration;
-use isoplane_local::catalog::{
-    LocalApplicationCatalog, PublicationIntent, RoutePublication, StartupGuard,
-};
-use isoplane_providers::application_metadata_source::ApplicationMetadataSource;
+use isoplane_contracts::lifecycle::{RegistrationSource, RevisionRegistration};
+use isoplane_local::catalog::{PublicationIntent, RoutePublication, StartupGuard};
 use std::{collections::VecDeque, sync::Arc};
 
 pub(super) struct StartupReconciliation {
     installed: Arc<Installation>,
     applications: Vec<ApplicationPolicy>,
-    selected: LocalApplicationCatalog<StartupInventory>,
+    selected: StartupInventory,
     lifecycle: Arc<dyn ApplicationLifecycle>,
     routes: Arc<RoutePublication>,
 }
@@ -32,7 +29,7 @@ impl StartupReconciliation {
     pub(super) fn new(
         installed: Arc<Installation>,
         applications: Vec<ApplicationPolicy>,
-        selected: LocalApplicationCatalog<StartupInventory>,
+        selected: StartupInventory,
         lifecycle: Arc<dyn ApplicationLifecycle>,
         routes: Arc<RoutePublication>,
     ) -> Self {
@@ -73,21 +70,12 @@ impl StartupReconciliation {
                 hosts: app.hosts.clone(),
                 receipt: receipt.clone(),
             };
-            let source = selection.backing.source();
-            let offered = self.installed.images.offer(selection.backing)?;
-            if offered
-                .receipt()
-                .template()
-                .map_err(|_| Rejection::Receipt)?
-                != selection.template
-            {
-                return Err(Rejection::Receipt);
-            }
+            let source = RegistrationSource::Selected(selection.proof);
             let registration = self
                 .lifecycle
                 .register(&selection.revision, selection.template, source)
                 .await?;
-            drop(offered);
+            drop(selection.backing);
             restored.0.push_back((intent, registration));
         }
         while let Some((intent, registration)) = restored.0.pop_front() {

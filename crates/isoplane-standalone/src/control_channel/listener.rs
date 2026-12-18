@@ -5,14 +5,15 @@ use super::{
 };
 use crate::configuration::ApplicationPolicy;
 use isoplane_contracts::dispatch::Cancellation;
-use isoplane_local::catalog::{CandidateInventory, LocalApplicationCatalog};
+use isoplane_contracts::lifecycle::RegistrationSource;
+use isoplane_local::catalog::CandidateInventory;
 use isoplane_local::catalog::{PublicationIntent, RoutePublication};
 use std::sync::Arc;
 
 pub(super) struct CommandListener {
     installed: Arc<Installation>,
     memory_ceiling: u64,
-    candidates: LocalApplicationCatalog<CandidateInventory>,
+    candidates: Arc<CandidateInventory>,
     lifecycle: Arc<dyn ApplicationLifecycle>,
     routes: Arc<RoutePublication>,
 }
@@ -21,7 +22,7 @@ impl CommandListener {
     pub(super) fn new(
         installed: Arc<Installation>,
         memory_ceiling: u64,
-        candidates: LocalApplicationCatalog<CandidateInventory>,
+        candidates: Arc<CandidateInventory>,
         lifecycle: Arc<dyn ApplicationLifecycle>,
         routes: Arc<RoutePublication>,
     ) -> Self {
@@ -103,18 +104,17 @@ impl CommandListener {
             .candidate(intent.receipt.clone())
             .await
             .map_err(Rejection::Candidate)?;
-        let source = pin.source();
-        let offered = self.installed.images.offer(pin).map_err(Rejection::from)?;
-        let template = offered
-            .receipt()
-            .template()
-            .map_err(|_| Rejection::Receipt)?;
+        let template = pin.receipt().template().map_err(|_| Rejection::Receipt)?;
         let registration = self
             .lifecycle
-            .register(&template.revision, template.clone(), source)
+            .register(
+                &template.revision,
+                template.clone(),
+                RegistrationSource::Candidate,
+            )
             .await
             .map_err(Rejection::from)?;
-        drop(offered);
+        drop(pin);
         let status = self
             .routes
             .stage(intent, registration)

@@ -3,10 +3,10 @@
 use crate::configuration::{ApplicationPolicy, RuntimeInventory};
 use isoplane_contracts::lifecycle::{ApplicationLifecycle, LifecycleError};
 use isoplane_local::{
-    artifacts::{DeploymentReceipt, LocalArtifactStore},
+    artifacts::DeploymentReceipt,
     catalog::{
-        CandidateInventory, LocalApplicationCatalog, PublicationError, RecordError,
-        RoutePublication, RouteStatus, StartupGuard, StartupInventory,
+        CandidateInventory, PublicationError, RecordError, RoutePublication, RouteStatus,
+        StartupGuard, StartupInventory,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -130,7 +130,6 @@ pub struct Server {
 struct Installation {
     owner: String,
     inventory: Option<RuntimeInventory>,
-    images: Arc<LocalArtifactStore>,
 }
 
 impl Installation {
@@ -162,21 +161,19 @@ pub(crate) struct OperatorInputs {
     pub(crate) memory_ceiling: u64,
     pub(crate) applications: Vec<ApplicationPolicy>,
     pub(crate) inventory: Option<RuntimeInventory>,
-    pub(crate) selected: LocalApplicationCatalog<StartupInventory>,
-    pub(crate) candidates: LocalApplicationCatalog<CandidateInventory>,
+    pub(crate) selected: StartupInventory,
+    pub(crate) candidates: Arc<CandidateInventory>,
 }
 
 impl ControlChannel<Server> {
     pub(crate) fn server(
         inputs: OperatorInputs,
-        images: Arc<LocalArtifactStore>,
         lifecycle: Arc<dyn ApplicationLifecycle>,
         routes: Arc<RoutePublication>,
     ) -> Self {
         let installed = Arc::new(Installation {
             owner: inputs.owner,
             inventory: inputs.inventory,
-            images,
         });
         Self(Server {
             commands: CommandListener::new(

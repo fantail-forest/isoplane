@@ -13,7 +13,7 @@ pub use routes::{RouteError, RoutePublication};
 use std::sync::Arc;
 
 /// The project listener owns its entire address. A shared server requires an exact host.
-pub struct PublishedRoutes {
+pub(crate) struct PublishedRoutes {
     binding: Scope,
 }
 enum Scope {
@@ -42,7 +42,7 @@ impl ProjectRoute {
 }
 
 /// The read side of a published route set. It carries no control handle.
-pub struct LocalApplicationCatalog<Access = PublishedRoutes>(Access);
+pub(crate) struct LocalApplicationCatalog<Access = PublishedRoutes>(Access);
 
 impl LocalApplicationCatalog {
     #[cfg(any(unix, test, feature = "test-util"))]
@@ -97,7 +97,7 @@ mod records;
 
 /// Access to the selected applications of a protected local installation.
 #[cfg(unix)]
-pub type DeploymentRecords = records::DeploymentRecords<records::installation::Installation>;
+pub(crate) type DeploymentRecords = records::DeploymentRecords<records::installation::Installation>;
 #[cfg(unix)]
 pub use crate::artifacts::DeploymentPin;
 #[cfg(unix)]
@@ -115,7 +115,7 @@ pub use routes::publication::{
 mod metadata;
 pub(crate) use metadata::RevisionMetadata;
 #[cfg(unix)]
-pub use metadata::{CandidateInventory, StartupInventory};
+pub use metadata::{serving, CandidateInventory, ServingCatalog, StartupInventory};
 
 pub mod archive;
 
@@ -124,3 +124,12 @@ pub use installation::{
     InputError, InstallationError, InstallationLease, InstallationRequest, OfflineSelection,
     StagedRevision,
 };
+
+#[cfg(all(unix, feature = "test-util"))]
+pub mod testing {
+    pub type DeploymentRecords = super::DeploymentRecords;
+
+    pub fn collect(lock: &super::DeploymentLock) -> crate::artifacts::CollectionReport {
+        crate::artifacts::LocalArtifactStore::collect(lock)
+    }
+}

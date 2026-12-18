@@ -18,10 +18,7 @@ use isoplane_execution::execution_engine::{
     ExecutionConfig, ExecutionEngine, ExecutionServices, ShutdownStatus,
 };
 use isoplane_ingress::{HTTPServer, IngressMetrics};
-use isoplane_local::{
-    artifacts::LocalArtifactStore,
-    catalog::{DeploymentRecords, RoutePublication, StartupGuard},
-};
+use isoplane_local::catalog::{self, RoutePublication, StartupGuard};
 use isoplane_providers::application_metadata_source::ApplicationMetadataSource;
 use isoplane_sandbox::wasm_sandbox::{DestinationPolicy, OutboundConnections, WasmSandbox};
 use rustix::process::{getrlimit, setrlimit, Resource, Rlimit};
@@ -122,7 +119,7 @@ struct RuntimeAssembly {
     #[cfg(any(test, feature = "test-util"))]
     sandbox: Arc<WasmSandbox>,
     #[cfg(any(test, feature = "test-util"))]
-    images: Arc<LocalArtifactStore>,
+    candidates: Arc<catalog::CandidateInventory>,
 }
 
 // On startup failure Rust drops fields in declaration order. Worker
@@ -195,14 +192,20 @@ impl RuntimeAssembly {
         destinations: Arc<dyn DestinationPolicy>,
     ) -> anyhow::Result<Bound> {
         let settings = verified.shared_inputs();
-        let records = DeploymentRecords::open(&settings.data_dir)?;
-        let routes = Arc::new(RoutePublication::installed(
-            records.clone(),
+        let names: Vec<_> = settings
+            .apps
+            .iter()
+            .map(|app| app.manifest.name.as_str())
+            .collect();
+        let providers = catalog::serving(
+            &settings.data_dir,
             &settings.owner,
             settings.max_applications,
-        ));
+            &names,
+        )?;
+        let routes = Arc::new(providers.routes);
         let exclusion = routes.begin_startup()?;
-        let daemon = records.daemon()?;
+        let daemon = exclusion.daemon()?;
         let (binding, control) = OperatorBinding::bind(daemon)?;
         let sandbox = Arc::new(WasmSandbox::new(verified.profile())?);
         let inventory = ServerConfiguration::inventory(&verified)?;
@@ -218,9 +221,11 @@ impl RuntimeAssembly {
         let services = services.with_inline_response_bytes(settings.network.inline_response_bytes);
         // SAFETY: only the installation's private compiler registry can
         // supply native outputs, each verified against the admitted inputs.
-        let images = Arc::new(unsafe {
-            LocalArtifactStore::installed(&records, &settings.owner, sandbox.clone(), pins)
-        }?);
+        let images = unsafe {
+            providers
+                .artifacts
+                .reader(&exclusion, sandbox.clone(), pins)
+        }?;
         let capacity = Arc::new(LocalExecutionCapacity::new(CapacityLimits::server(
             &settings,
         )));
@@ -233,32 +238,19 @@ impl RuntimeAssembly {
             Arc::new(services),
             capacity.clone(),
             observer.clone(),
-            images.clone(),
+            images,
         )?;
         let lifecycle: Arc<dyn ApplicationLifecycle> = engine.clone();
-        let names: Vec<_> = settings
-            .apps
-            .iter()
-            .map(|app| app.manifest.name.as_str())
-            .collect();
+        let candidates = Arc::new(providers.candidates);
         let inputs = crate::control_channel::OperatorInputs {
             owner: settings.owner.clone(),
             memory_ceiling: settings.engine.memory_limit_mib << 20,
             applications: settings.apps.clone(),
             inventory,
-            selected: isoplane_local::catalog::LocalApplicationCatalog::startup(
-                &records,
-                &settings.owner,
-                &names,
-            ),
-            candidates: isoplane_local::catalog::LocalApplicationCatalog::candidates(&records),
+            selected: providers.startup,
+            candidates: candidates.clone(),
         };
-        let commands = Arc::new(ControlChannel::server(
-            inputs,
-            images.clone(),
-            lifecycle,
-            routes.clone(),
-        ));
+        let commands = Arc::new(ControlChannel::server(inputs, lifecycle, routes.clone()));
         let catalog: Arc<dyn ApplicationMetadataSource> = routes.catalog();
         let dispatch: Arc<dyn InvocationDispatcher> = engine.clone();
         let ingress = Arc::new(IngressMetrics::new());
@@ -286,7 +278,7 @@ impl RuntimeAssembly {
                 #[cfg(any(test, feature = "test-util"))]
                 sandbox,
                 #[cfg(any(test, feature = "test-util"))]
-                images,
+                candidates,
             },
             startup: Startup {
                 control: Some(control),

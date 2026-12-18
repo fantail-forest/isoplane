@@ -27,7 +27,11 @@ mod loader;
 mod store;
 #[cfg(unix)]
 pub use pins::RegistrationPin;
-pub use store::LocalArtifactStore;
+#[cfg(unix)]
+pub use store::InstalledArtifacts;
+pub(crate) use store::LocalArtifactStore;
+#[cfg(unix)]
+pub(crate) use store::RegistrationIndex;
 
 mod baseline;
 #[cfg(unix)]
