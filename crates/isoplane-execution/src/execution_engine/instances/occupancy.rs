@@ -303,7 +303,7 @@ impl InstanceManager {
         finish: impl FnOnce(Option<InterruptedTurn<'_>>),
     ) {
         let instance = owner.instance();
-        let slot = instance.and_then(|id| self.resident(id));
+        let slot = instance.and_then(|id| self.residents.locate(id));
         let _execution = slot.as_ref().map(|slot| slot.lock_execution());
         let turn = instance.and_then(|instance| {
             let _placement = self.placement(owner.registration());
@@ -377,7 +377,7 @@ impl InstanceManager {
             }
         }
         for (id, group) in self.active.drain() {
-            let slot = self.resident(id);
+            let slot = self.residents.locate(id);
             running(StoppedWork {
                 instance: id,
                 scopes: slot.as_ref().map(|slot| slot.scopes()),

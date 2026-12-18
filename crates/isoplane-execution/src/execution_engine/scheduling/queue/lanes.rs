@@ -152,7 +152,7 @@ impl ApplicationTurns {
     }
 
     pub(super) fn wake(&mut self, reservation: WakeReservation, waiting: tracing::Span) {
-        self.queue_for(&reservation.slot.revision().app)
+        self.queue_for(&reservation.handle().revision().app)
             .wakes
             .push_back(QueuedWake {
                 reservation,

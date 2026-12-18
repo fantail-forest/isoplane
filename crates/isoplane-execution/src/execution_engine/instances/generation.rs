@@ -8,10 +8,11 @@ use std::{
 
 use isoplane_contracts::{
     capacity::{CapacityError, CapacityRequest, ReservationPolicy, WorkClass},
+    guest::invocation::DispatchRecord,
     identity::{InstanceId, RegistrationId, Revision},
     lifecycle::{DrainReport, LifecycleError, ReuseHold, SelectionDecision},
 };
-use isoplane_sandbox::wasm_sandbox::{Prefetched, ServingTemplate, SlicePermit};
+use isoplane_sandbox::wasm_sandbox::{Prefetched, RemainingBudget, ServingTemplate, SlicePermit};
 use parking_lot::Mutex;
 
 use super::{
@@ -370,17 +371,63 @@ impl InstanceManager {
         true
     }
 
+    /// Check the live registration and allowance under the exclusive turn.
+    /// Planning leaves demand intact until the scheduler claims the store.
+    pub(in crate::execution_engine) fn plan_background<'a>(
+        &'a self,
+        execution: &'a super::ExecutionLease<'_>,
+        wall_cap: u32,
+    ) -> Option<BackgroundPlan<'a>> {
+        let slot = execution.resident();
+        if !slot.state().is_resident() {
+            return None;
+        }
+        let limit = slot
+            .scopes()
+            .pending_futures_limit(crate::execution_engine::operations::INSTANCE_WORK);
+        let (record, budget) = slot.background().plan(wall_cap, limit)?;
+        let entry = self.registration(slot.id())?;
+        Some(BackgroundPlan {
+            manager: self,
+            slot,
+            entry,
+            record,
+            budget,
+        })
+    }
+}
+
+/// Holds the eligible generation for just this turn. The scheduler can
+/// abandon the plan without spending credit or taking the idle store.
+pub(in crate::execution_engine) struct BackgroundPlan<'a> {
+    manager: &'a InstanceManager,
+    slot: &'a Arc<ResidentInstance>,
+    entry: Arc<Registration>,
+    record: DispatchRecord,
+    budget: RemainingBudget,
+}
+
+impl BackgroundPlan<'_> {
     /// Transfer an eligible idle store directly to the shared set. Only
     /// the owner of its slice reservation can make this transition.
-    pub(in crate::execution_engine) fn begin_background<'store>(
-        &self,
-        slot: &Arc<ResidentInstance>,
-        entry: &Arc<Registration>,
+    pub(in crate::execution_engine) fn enter<'store>(
+        self,
         permit: SlicePermit<'store>,
-        open: impl FnOnce() -> anyhow::Result<Arc<InvocationOwner>>,
-    ) -> Option<(SlicePermit<'store>, Arc<InvocationOwner>)> {
-        let mut shared = self.placement(entry);
-        let idle = !self.occupied(slot.id());
+        open: impl FnOnce(
+            Arc<Registration>,
+            &DispatchRecord,
+            RemainingBudget,
+        ) -> anyhow::Result<Arc<InvocationOwner>>,
+    ) -> Option<(SlicePermit<'store>, Arc<InvocationOwner>, RemainingBudget)> {
+        let Self {
+            manager,
+            slot,
+            entry,
+            record,
+            budget,
+        } = self;
+        let mut shared = manager.placement(&entry);
+        let idle = !manager.occupied(slot.id());
         if !permit.permits(slot.id()) || (idle && !shared.take_idle(slot.id(), &permit)) {
             return None;
         }
@@ -388,24 +435,24 @@ impl InstanceManager {
             drop(permit);
             drop(shared);
             if idle {
-                self.stop_idle(entry, slot.clone());
+                manager.stop_idle(&entry, slot.clone());
             }
             return None;
         }
-        let owner = match open() {
+        let owner = match open(entry.clone(), &record, budget) {
             Ok(owner) => owner,
             Err(error) => {
-                tracing::error!(instance=%slot.id(),%error,"background accounting refused a turn");
+                tracing::error!(instance = %slot.id(), %error, "background accounting refused a turn");
                 drop(permit);
                 if idle {
-                    self.release_to_pool(shared, slot);
+                    manager.release_to_pool(shared, slot);
                 }
                 return None;
             }
         };
-        self.insert_active(slot.id(), InFlight::background(owner.clone()), false);
+        manager.insert_active(slot.id(), InFlight::background(owner.clone()), false);
         shared.offer(slot);
-        Some((permit, owner))
+        Some((permit, owner, budget))
     }
 }
 

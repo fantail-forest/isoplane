@@ -79,7 +79,7 @@ impl Waiting {
     fn revision(&self) -> &Revision {
         match self {
             Self::Dispatch(start) => start.job.revision(),
-            Self::Wake(wake) => wake.slot.revision(),
+            Self::Wake(wake) => wake.handle().revision(),
         }
     }
 
@@ -93,7 +93,9 @@ impl Waiting {
     fn request(&self) -> Result<TurnRequest, PlacementError> {
         Ok(match self {
             Self::Dispatch(start) => TurnRequest::Start(start.job.owner().placement()?),
-            Self::Wake(wake) => TurnRequest::Wake(wake.slot.id(), wake.slot.revision().clone()),
+            Self::Wake(wake) => {
+                TurnRequest::Wake(wake.handle().id(), wake.handle().revision().clone())
+            }
         })
     }
 }
@@ -172,13 +174,11 @@ impl Visit {
             Self::Wake(wake) => {
                 // A wake has no start expiry. A failed authority may have
                 // interrupted several owners. No guest is responsible.
-                let slot = wake.slot.clone();
-                let queue = scheduler.ready.clone();
-                if let Some(guard) = slot.claim_wake(move || queue.push_reserved(wake)) {
+                wake.visit(&scheduler.ready, |turn| {
                     scheduler
                         .completion
-                        .refuse_wake(&scheduler.instances.settlement(&guard), cause);
-                };
+                        .refuse_wake(&scheduler.instances.settlement(turn), cause);
+                });
             }
         }
     }

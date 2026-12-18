@@ -27,8 +27,43 @@ pub(in crate::execution_engine) struct Exclusive<'a> {
 }
 
 impl InstanceLease<Exclusive<'_>> {
-    pub(in crate::execution_engine) fn resident(&self) -> &Arc<ResidentInstance> {
+    pub(super) fn resident(&self) -> &Arc<ResidentInstance> {
         self.0.slot
+    }
+
+    pub(in crate::execution_engine) fn id(&self) -> InstanceId {
+        self.0.slot.id()
+    }
+
+    pub(in crate::execution_engine) fn wake_handle(&self) -> WakeHandle {
+        self.0.slot.wake_handle()
+    }
+
+    pub(in crate::execution_engine) fn wakes(
+        &self,
+    ) -> &crate::execution_engine::scheduling::WakeState {
+        &self.0.slot.wakes
+    }
+
+    /// Install the background scope only after idle eligibility, store
+    /// ownership and recovery of the accounting owner are established.
+    pub(in crate::execution_engine) fn start_background(&self) {
+        self.0.slot.scopes.start_background();
+    }
+
+    pub(in crate::execution_engine) fn report_background(&self) {
+        self.0.slot.scopes.report_background();
+    }
+
+    /// Scheduling more work is meaningful only if settlement kept the store.
+    pub(in crate::execution_engine) fn can_continue(&self) -> bool {
+        self.0.slot.state() != LifecycleTier::Discarded
+    }
+
+    pub(in crate::execution_engine) fn background(
+        &self,
+    ) -> &Arc<crate::execution_engine::background::BackgroundWork> {
+        self.0.slot.background()
     }
 
     pub(in crate::execution_engine) fn store(&self) -> &InstanceStore {
@@ -48,6 +83,72 @@ impl Drop for Exclusive<'_> {
         if let Some(enqueue) = wake {
             enqueue();
         }
+    }
+}
+
+/// A live notification can reserve a visit or defer it behind the current
+/// turn. Its holder can never obtain the resident or touch guest state.
+/// Only a claimed ExecutionLease grants access to the sandbox store.
+#[derive(Clone)]
+pub(in crate::execution_engine) struct WakeHandle(Arc<ResidentInstance>);
+
+impl WakeHandle {
+    pub(in crate::execution_engine) fn id(&self) -> InstanceId {
+        self.0.id()
+    }
+
+    pub(in crate::execution_engine) fn revision(&self) -> &Revision {
+        self.0.revision()
+    }
+
+    pub(in crate::execution_engine) fn tenant(&self) -> &str {
+        self.0.tenant()
+    }
+
+    pub(in crate::execution_engine) fn dispatch_id(&self) -> u64 {
+        self.0.scopes.dispatch_id()
+    }
+
+    pub(in crate::execution_engine) fn wakes(
+        &self,
+    ) -> &crate::execution_engine::scheduling::WakeState {
+        &self.0.wakes
+    }
+
+    pub(in crate::execution_engine) fn observe_queue(&self) {
+        self.0.background().observe_queue();
+    }
+
+    pub(in crate::execution_engine) async fn available(&self) {
+        isoplane_sandbox::wasm_sandbox::WasmSandbox::available(&self.0.store).await
+    }
+
+    /// Holds the reserved notification off the worker lanes until the owner releases the slot.
+    pub(in crate::execution_engine) fn enqueue_when_idle(
+        &self,
+        enqueue: impl FnOnce() + Send + 'static,
+    ) {
+        let mut state = self.0.execution.lock();
+        if state.owned {
+            state.deferred_wake = Some(Box::new(enqueue));
+        } else {
+            drop(state);
+            enqueue();
+        }
+    }
+
+    /// Couples a failed acquisition to the owner's unlock so neither can miss the handoff.
+    pub(in crate::execution_engine) fn claim_wake(
+        &self,
+        enqueue: impl FnOnce() + Send + 'static,
+    ) -> Option<InstanceLease<Exclusive<'_>>> {
+        let mut state = self.0.execution.lock();
+        if state.owned {
+            state.deferred_wake = Some(Box::new(enqueue));
+            return None;
+        }
+        state.owned = true;
+        Some(InstanceLease(Exclusive { slot: &self.0 }))
     }
 }
 
@@ -125,14 +226,8 @@ impl ResidentInstance {
         &self.scopes
     }
 
-    pub(in crate::execution_engine) fn wakes(
-        &self,
-    ) -> &crate::execution_engine::scheduling::WakeState {
-        &self.wakes
-    }
-
-    pub(in crate::execution_engine) async fn available(&self) {
-        isoplane_sandbox::wasm_sandbox::WasmSandbox::available(&self.store).await
+    pub(in crate::execution_engine) fn wake_handle(self: &Arc<Self>) -> WakeHandle {
+        WakeHandle(self.clone())
     }
 
     /// Serializes a dispatch slice with its settlement and pool release, so
@@ -153,31 +248,6 @@ impl ResidentInstance {
     ) -> Option<InstanceLease<Exclusive<'_>>> {
         let mut state = self.execution.lock();
         if state.owned {
-            return None;
-        }
-        state.owned = true;
-        Some(InstanceLease(Exclusive { slot: self }))
-    }
-
-    /// Holds the reserved notification off the worker lanes until the owner releases the slot.
-    pub(crate) fn enqueue_when_idle(&self, enqueue: impl FnOnce() + Send + 'static) {
-        let mut state = self.execution.lock();
-        if state.owned {
-            state.deferred_wake = Some(Box::new(enqueue));
-        } else {
-            drop(state);
-            enqueue();
-        }
-    }
-
-    /// Couples a failed acquisition to the owner's unlock so neither can miss the handoff.
-    pub(in crate::execution_engine) fn claim_wake(
-        self: &Arc<Self>,
-        enqueue: impl FnOnce() + Send + 'static,
-    ) -> Option<InstanceLease<Exclusive<'_>>> {
-        let mut state = self.execution.lock();
-        if state.owned {
-            state.deferred_wake = Some(Box::new(enqueue));
             return None;
         }
         state.owned = true;

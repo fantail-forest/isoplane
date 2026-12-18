@@ -48,8 +48,8 @@ pub(in crate::execution_engine) struct ReservedStart {
 }
 
 impl StartLease {
-    pub(in crate::execution_engine) fn resident(&self) -> &Arc<ResidentInstance> {
-        &self.0.place.slot
+    pub(in crate::execution_engine) fn instance(&self) -> InstanceId {
+        self.0.place.slot.id()
     }
 
     pub(in crate::execution_engine) fn joined(&self) -> bool {
@@ -92,10 +92,32 @@ impl WaitingStart {
 }
 
 impl InstanceManager {
+    /// Hold the resident exclusively for a start and its settlement. A
+    /// busy join stays with the manager. Give the scheduler only the right
+    /// to arrange another visit after the running turn leaves.
+    pub(in crate::execution_engine) fn claim_start(
+        &self,
+        start: StartLease,
+        enter: impl FnOnce(&super::ExecutionLease<'_>, StartLease),
+    ) -> Option<super::WakeHandle> {
+        let slot = start.0.place.slot.clone();
+        let execution = if start.joined() {
+            let Some(turn) = slot.try_lock_execution() else {
+                self.queue_start(start, Instant::now());
+                return Some(slot.wake_handle());
+            };
+            turn
+        } else {
+            slot.lock_execution()
+        };
+        enter(&execution, start);
+        None
+    }
+
     /// A join already counts towards occupancy. A private or idle start
     /// first needs to account for its place when it enters this queue.
     pub(in crate::execution_engine) fn queue_start(&self, start: StartLease, queued: Instant) {
-        let instance = start.resident().id();
+        let instance = start.instance();
         if !start.joined() {
             self.reserve_wait(instance);
         }

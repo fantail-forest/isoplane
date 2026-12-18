@@ -4,7 +4,7 @@
 use super::{queue::RunningTurn, SliceScheduler, Visit};
 use crate::execution_engine::{
     completion::InvocationOwner,
-    instances::resident::ResidentInstance,
+    instances::fixtures::ResidentInstance,
     state::{PlacementError, StartLease, UnstartedInvocation},
 };
 use std::sync::{Arc, Weak};
@@ -52,8 +52,12 @@ impl SliceScheduler {
         let Visit::Wake(wake) = selection.release() else {
             panic!("expected a wake");
         };
-        assert_eq!(wake.slot.id(), slot.id());
+        assert_eq!(wake.handle().id(), slot.id());
         self.run_reserved_wake(wake, &mut None);
+    }
+
+    pub(super) fn queue_wake(&self, slot: Arc<ResidentInstance>) {
+        self.ready.push_wake(&slot.wake_handle());
     }
 
     /// Model a notification already in transit when its instance left.

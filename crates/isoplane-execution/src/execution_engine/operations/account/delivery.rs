@@ -169,7 +169,7 @@ impl PendingOperations {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::execution_engine::instances::idle::FixturePool;
+    use crate::execution_engine::instances::fixtures::FixturePool;
     use crate::fakes::{FakeActivator, FakeBehaviour};
     use isoplane_contracts::guest::result::ResultRecord;
     use isoplane_sandbox::wasm_sandbox::OperationId;

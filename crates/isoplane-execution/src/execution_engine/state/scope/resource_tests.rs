@@ -1633,7 +1633,7 @@ mod readiness {
     /// its real socket closes, its pending input is cancelled and its open
     /// permit is returned.
     async fn host_cleanup_closes_the_socket_and_returns_its_permit(
-        cleanup: impl FnOnce(&crate::execution_engine::instances::resident::ResidentInstance),
+        cleanup: impl FnOnce(&crate::execution_engine::instances::fixtures::ResidentInstance),
     ) {
         use isoplane_sandbox::wasm_sandbox::testing::InstanceSource;
         use isoplane_sandbox::wasm_sandbox::testing::PlatformServices;
@@ -1653,7 +1653,7 @@ mod readiness {
         let instance = activator
             .activate(LivePlatform::boxed(bindings.execution().clone()))
             .expect("the slot fixture must activate");
-        let slot = crate::execution_engine::instances::resident::ResidentInstance::fixture(
+        let slot = crate::execution_engine::instances::fixtures::ResidentInstance::fixture(
             bindings.execution().clone(),
             isoplane_sandbox::wasm_sandbox::InstanceStore::fixture(
                 bindings.execution().clone(),
@@ -1696,7 +1696,7 @@ mod readiness {
     #[tokio::test]
     async fn evicting_a_slot_closes_its_real_socket_and_returns_its_permit() {
         host_cleanup_closes_the_socket_and_returns_its_permit(
-            crate::execution_engine::instances::resident::ResidentInstance::discard,
+            crate::execution_engine::instances::fixtures::ResidentInstance::discard,
         )
         .await;
     }

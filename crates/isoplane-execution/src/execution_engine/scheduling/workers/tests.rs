@@ -2,7 +2,7 @@ use super::*;
 use crate::execution_engine::{
     admission::fixtures::{RequestRoute, ScriptedExchange},
     fixtures::{app, executor, http},
-    instances::{self, idle::Allocation, resident::LifecycleTier},
+    instances::fixtures::{Allocation, LifecycleTier},
     state::UnstartedInvocation,
     ExecutionConfig,
 };
@@ -595,7 +595,7 @@ fn a_dispatch_joins_only_an_instance_with_nothing_waiting_for_its_thread() {
             .unwrap_or_else(|(_, cause)| panic!("{cause}"));
         assert!(lease.joined());
         assert_eq!(
-            lease.resident().id(),
+            lease.instance(),
             slot.id(),
             "the parked instance takes the dispatch"
         );
@@ -603,12 +603,10 @@ fn a_dispatch_joins_only_an_instance_with_nothing_waiting_for_its_thread() {
     };
     let (waiting, _) = reserve(2);
     executor.instances.queue_start(waiting, Instant::now());
-    assert!(
-        matches!(
-            executor.instances.join_shared(&entry, false),
-            instances::Join::Unavailable { held: false }
-        ),
-        "a dispatch waiting to start means the instance is behind"
+    executor.instances.assert_join_full(
+        &entry,
+        false,
+        "a dispatch waiting to start means the instance is behind",
     );
     executor.instances.withdraw_starts(slot.id(), |job, _| {
         InvocationCompletion::stop_unstarted(job)
@@ -616,12 +614,10 @@ fn a_dispatch_joins_only_an_instance_with_nothing_waiting_for_its_thread() {
 
     let (start, answer) = reserve(3);
     let (last, _) = reserve(4);
-    assert!(
-        matches!(
-            executor.instances.join_shared(&entry, true),
-            instances::Join::Unavailable { held: false }
-        ),
-        "one parked request and two reservations fill the configured three slots"
+    executor.instances.assert_join_full(
+        &entry,
+        true,
+        "one parked request and two reservations fill the configured three slots",
     );
     // As a dispatch that joined while a slice ran: it starts from the wake.
     executor

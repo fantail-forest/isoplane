@@ -12,7 +12,10 @@ use crate::{
         admission::fixtures::ScriptedExchange,
         completion::InvocationReply,
         fixtures::{app, executor, http},
-        instances::{resident::LifecycleTier, Reuse},
+        instances::{
+            fixtures::{LifecycleTier, ResidentInstance},
+            Reuse,
+        },
         route_breaker::{RouteBreakerConfig, RouteKeyId},
         EngineSource, ExecutionConfig, ExecutionEngine,
     },
@@ -416,7 +419,7 @@ fn starts_queued_after_their_instance_ended_are_all_refused_by_its_next_wake() {
             .reserve_start(job)
             .unwrap_or_else(|(_, cause)| panic!("{cause}"));
         assert!(
-            lease.joined() && lease.resident().id() == slot.id(),
+            lease.joined() && lease.instance() == slot.id(),
             "dispatch {did} reserves a place on the running instance"
         );
         (did, lease, response)
@@ -623,7 +626,7 @@ fn queued_instances_are_joined_only_when_activation_cannot_serve() {
             future,
             isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
         );
-        assert!(executor.scheduler.has_runnable(&slot));
+        assert!(executor.scheduler.has_runnable(slot.id()));
         let (second, second_response, second_owner) = make_job(2);
         executor.scheduler.run_dispatch(second);
         if limit == 1 {
@@ -1419,7 +1422,7 @@ fn a_late_worker_refusal_cannot_discard_an_instance_reserved_for_a_new_start() {
         .scheduler
         .reserve_start(start)
         .unwrap_or_else(|(_, cause)| panic!("{cause}"));
-    assert_eq!(lease.resident().id(), slot.id());
+    assert_eq!(lease.instance(), slot.id());
     assert_eq!(engine.idle_instances(&module), Some(0));
     provider.drive(&engine, slot.id());
     assert_eq!(

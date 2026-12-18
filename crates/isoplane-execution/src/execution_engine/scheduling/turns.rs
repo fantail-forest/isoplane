@@ -10,7 +10,7 @@ use super::{SliceScheduler, WakeReservation};
 use crate::execution_engine::{
     completion::{BoundaryAction, InvocationCompletion, InvocationOwner, TurnRecovery},
     first_activation,
-    instances::{self, resident::ResidentInstance},
+    instances::{self, WakeHandle},
     operations,
     state::{ExecutionLease, PlacementError, StartLease, UnstartedCause, UnstartedInvocation},
 };
@@ -76,26 +76,20 @@ impl SliceScheduler {
     }
 
     fn begin_dispatch(self: &Arc<Self>, start: StartLease) {
-        let slot = start.resident().clone();
-        let execution = if start.joined() {
-            let Some(execution) = slot.try_lock_execution() else {
-                self.instances.queue_start(start, Instant::now());
-                self.queue_wake(slot.clone());
-                return;
-            };
-            execution
-        } else {
-            slot.lock_execution()
-        };
-        match WasmSandbox::claim(execution.store()) {
-            Ok(permit) => self.enter_start(&execution, start, permit),
-            Err(error) => {
-                // Completion either drains this exact reservation or leaves
-                // it with the instance until a later wake can claim the store.
-                self.instances.queue_start(start, Instant::now());
-                self.refused_claim(&execution, error);
+        let deferred = self.instances.claim_start(start, |execution, start| {
+            match WasmSandbox::claim(execution.store()) {
+                Ok(permit) => self.enter_start(execution, start, permit),
+                Err(error) => {
+                    // The instance owns this reservation until a later
+                    // wake can enter the store or completion withdraws it.
+                    self.instances.queue_start(start, Instant::now());
+                    self.refused_claim(execution, error);
+                }
             }
-        };
+        });
+        if let Some(handle) = deferred {
+            self.ready.push_wake(&handle);
+        }
     }
 
     fn refused_claim(&self, execution: &ExecutionLease<'_>, error: EntryError) {
@@ -104,7 +98,7 @@ impl SliceScheduler {
             .settle(&self.instances.settlement(execution), Err(error))
             == BoundaryAction::Retry
         {
-            self.wait_for_store(execution.resident());
+            self.wait_for_store(&execution.wake_handle());
         }
     }
 
@@ -125,13 +119,13 @@ impl SliceScheduler {
 
     /// Keep a single wake off the runnable lanes until the reservation
     /// returns. Shutdown owns all queued starts even if this wait is cancelled.
-    pub(super) fn wait_for_store(&self, slot: &Arc<ResidentInstance>) {
-        let Some(wake) = WakeReservation::reserve(slot) else {
+    fn wait_for_store(&self, handle: &WakeHandle) {
+        let Some(wake) = WakeReservation::reserve(handle) else {
             return;
         };
         let ready = Arc::downgrade(&self.ready);
         self.tasks.spawn(async move {
-            wake.slot.available().await;
+            wake.handle().available().await;
             if let Some(queue) = ready.upgrade() {
                 queue.push_reserved(wake);
             }
@@ -144,7 +138,6 @@ impl SliceScheduler {
         start: StartLease,
         guard: SlicePermit<'_>,
     ) {
-        let slot = execution.resident();
         let lease = self.instances.settlement(execution);
         let (permit, record, owner) = match self.instances.start(start, guard) {
             instances::StartDecision::Enter {
@@ -182,12 +175,8 @@ impl SliceScheduler {
         // A completion that landed while the dispatch was Hot waited on the
         // reentrancy rule; hand the instance to the wake lane for it.
         if self.completion.settle(&lease, Ok((&owner, outcome))) != BoundaryAction::Discard {
-            self.schedule_remaining(slot);
+            self.schedule_remaining(execution);
         }
-    }
-
-    pub(super) fn queue_wake(&self, slot: Arc<ResidentInstance>) {
-        self.ready.push_wake(&slot);
     }
 
     /// Runs one guest slice, then returns remaining work to the queue.
@@ -196,12 +185,7 @@ impl SliceScheduler {
         wake: WakeReservation,
         recovery: &mut Option<TurnRecovery>,
     ) {
-        let slot = wake.slot.clone();
-        let queue = self.ready.clone();
-        let Some(execution) = slot.claim_wake(move || queue.push_reserved(wake)) else {
-            return;
-        };
-        self.visit_wake(&execution, recovery);
+        wake.visit(&self.ready, |turn| self.visit_wake(turn, recovery));
     }
 
     fn visit_wake(
@@ -209,7 +193,6 @@ impl SliceScheduler {
         execution: &ExecutionLease<'_>,
         recovery: &mut Option<TurnRecovery>,
     ) {
-        let slot = execution.resident();
         let lease = self.instances.settlement(execution);
         if lease
             .active_registration()
@@ -217,15 +200,17 @@ impl SliceScheduler {
         {
             return;
         }
-        let request_ready = self.has_starts(slot.id()) || self.has_runnable(slot);
-        let background_first = slot.wakes().prefer_background(request_ready);
+        let request_ready = self.has_starts(execution.id()) || self.has_runnable(execution.id());
+        let background_first = execution.wakes().prefer_background(request_ready);
         if !(background_first && self.run_background(execution, recovery)) {
-            slot.wakes().selected(operations::Selection::Foreground);
+            execution
+                .wakes()
+                .selected(operations::Selection::Foreground);
             if !self.begin_joined(execution, recovery) {
                 self.run_woken(execution, recovery);
             }
         }
-        self.schedule_remaining(slot);
+        self.schedule_remaining(execution);
     }
 
     /// Begins one dispatch that joined while another slice held the instance.
@@ -234,14 +219,13 @@ impl SliceScheduler {
         execution: &ExecutionLease<'_>,
         recovery: &mut Option<TurnRecovery>,
     ) -> bool {
-        let slot = execution.resident();
-        if !self.instances.has_starts(slot.id()) {
+        if !self.instances.has_starts(execution.id()) {
             return false;
         }
         let Some(permit) = self.claim_pending(execution) else {
             return true;
         };
-        let Some(start) = self.instances.next_start(slot.id()) else {
+        let Some(start) = self.instances.next_start(execution.id()) else {
             return false;
         };
         *recovery = Some(start.recovery());
@@ -260,7 +244,6 @@ impl SliceScheduler {
         execution: &ExecutionLease<'_>,
         recovery: &mut Option<TurnRecovery>,
     ) {
-        let slot = execution.resident();
         if !self
             .completion
             .check_parked(&self.instances.settlement(execution))
@@ -277,7 +260,7 @@ impl SliceScheduler {
             };
             let Some(ticket) = self
                 .operations
-                .next(slot.id(), operations::Selection::Foreground)
+                .next(execution.id(), operations::Selection::Foreground)
             else {
                 return;
             };
@@ -329,8 +312,8 @@ impl SliceScheduler {
     }
 
     /// Whether a request has a result it can run now.
-    pub(super) fn has_runnable(&self, slot: &ResidentInstance) -> bool {
-        self.operations.has_runnable(slot.id())
+    pub(super) fn has_runnable(&self, instance: InstanceId) -> bool {
+        self.operations.has_runnable(instance)
     }
 }
 

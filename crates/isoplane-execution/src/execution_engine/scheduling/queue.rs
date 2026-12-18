@@ -10,7 +10,7 @@ use super::{
 };
 use crate::execution_engine::{
     completion::InvocationCompletion,
-    instances::resident::ResidentInstance,
+    instances::WakeHandle,
     state::{
         InvalidStart, ReserveReturns, ReturnError, ReturnReservation, ScheduleResult,
         UnstartedInvocation,
@@ -271,32 +271,32 @@ impl ReadyQueue {
     }
 
     /// A wake is never shed, so it is placed regardless of the lane's depth.
-    pub(super) fn push_wake(self: &Arc<Self>, slot: &Arc<ResidentInstance>) -> ScheduleResult {
+    pub(super) fn push_wake(self: &Arc<Self>, handle: &WakeHandle) -> ScheduleResult {
         if self.state.lock().closed {
             return ScheduleResult::Stopped;
         }
-        slot.background().observe_queue();
-        let Some(reservation) = WakeReservation::reserve(slot) else {
+        handle.observe_queue();
+        let Some(reservation) = WakeReservation::reserve(handle) else {
             return ScheduleResult::Coalesced;
         };
         let queue = self.clone();
-        slot.enqueue_when_idle(move || queue.push_reserved(reservation));
+        handle.enqueue_when_idle(move || queue.push_reserved(reservation));
         ScheduleResult::Queued
     }
 
     pub(super) fn push_reserved(&self, reservation: WakeReservation) {
-        let slot = &reservation.slot;
+        let handle = reservation.handle();
         let mut state = self.state.lock();
         if state.closed {
             return;
         }
         let waiting = tracing::info_span!(
             "wake_queue",
-            tenant = %slot.tenant(),
-            app = %slot.revision().app,
-            version = %slot.revision().version,
-            instance = %slot.id(),
-            dispatch_id = slot.scopes().dispatch_id(),
+            tenant = %handle.tenant(),
+            app = %handle.revision().app,
+            version = %handle.revision().version,
+            instance = %handle.id(),
+            dispatch_id = handle.dispatch_id(),
         );
         state.lanes.wake(reservation, waiting);
         self.update_handoff(&mut state);

@@ -197,7 +197,7 @@ fn a_failed_acquisition_gets_one_final_join_unless_the_attempt_ended() {
         );
         match (error, attempt) {
             (CapacityError::Unavailable, Ok(lease)) => {
-                assert_eq!(lease.resident().id(), slot.id());
+                assert_eq!(lease.instance(), slot.id());
                 assert!(lease.joined());
                 engine
                     .instances

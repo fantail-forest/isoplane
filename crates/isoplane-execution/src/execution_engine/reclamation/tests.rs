@@ -11,7 +11,7 @@ use crate::{
         admission::fixtures::RequestRoute,
         completion::InvocationReply,
         fixtures::{http, manifest, services},
-        instances::resident::{LifecycleTier, ResidentInstance},
+        instances::fixtures::{LifecycleTier, ResidentInstance},
         ExecutionConfig, ExecutionEngine,
     },
     fakes::{FakeActivator, FakeBehaviour, Step},

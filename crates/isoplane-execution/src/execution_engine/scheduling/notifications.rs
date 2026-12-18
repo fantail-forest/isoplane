@@ -5,11 +5,11 @@ use std::sync::{
 
 #[cfg(any(test, feature = "test-util"))]
 use crate::execution_engine::accounting::statistics::{Count, ExecutionMetrics};
-use crate::execution_engine::instances::resident::ResidentInstance;
 use crate::execution_engine::{
     instances, operations,
     state::{self, scope::ReadySignal},
 };
+use crate::execution_engine::{instances::WakeHandle, state::ExecutionLease};
 
 /// Per-resident scheduler state. Queue membership is independent from
 /// turn order. Neither readiness nor fairness spends background credit.
@@ -35,22 +35,45 @@ impl WakeState {
 /// Retain one place for queued, deferred or waiting work. Dropping the
 /// reservation allows a later notification to request a fresh visit.
 pub(super) struct WakeReservation {
-    pub(super) slot: Arc<ResidentInstance>,
+    handle: WakeHandle,
 }
 
 impl WakeReservation {
-    pub(super) fn reserve(slot: &Arc<ResidentInstance>) -> Option<Self> {
-        slot.wakes()
+    pub(super) fn reserve(handle: &WakeHandle) -> Option<Self> {
+        handle
+            .wakes()
             .reserved
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .ok()
-            .map(|_| Self { slot: slot.clone() })
+            .map(|_| Self {
+                handle: handle.clone(),
+            })
+    }
+
+    pub(super) fn handle(&self) -> &WakeHandle {
+        &self.handle
+    }
+
+    /// On contention transfer this exact reservation to the running turn.
+    /// A successful claim releases the queue place before invoking the
+    /// visitor, so another signal can request a follow-up turn.
+    pub(super) fn visit(
+        self,
+        ready: &Arc<super::ReadyQueue>,
+        enter: impl FnOnce(&ExecutionLease<'_>),
+    ) {
+        let handle = self.handle.clone();
+        let queue = ready.clone();
+        let Some(turn) = handle.claim_wake(move || queue.push_reserved(self)) else {
+            return;
+        };
+        enter(&turn);
     }
 }
 
 impl Drop for WakeReservation {
     fn drop(&mut self) {
-        self.slot.wakes().reserved.store(false, Ordering::Release);
+        self.handle.wakes().reserved.store(false, Ordering::Release);
     }
 }
 
@@ -83,7 +106,6 @@ impl ScheduleNotification {
     }
 
     fn enqueue(&self, work: state::ReadyWork) -> ScheduleResult {
-        let owner = work.instance();
         // Closure takes priority over a stale registration. Instance IDs
         // are unique, and only the owner index can supply a reservation.
         let Some(queue) = self.queue.upgrade() else {
@@ -92,21 +114,15 @@ impl ScheduleNotification {
         if queue.is_closed() {
             return ScheduleResult::Stopped;
         }
-        let Some(slot) = self.lookup.locate(owner) else {
+        let Some(handle) = self.lookup.locate(&work) else {
             return ScheduleResult::Stale;
         };
-        let current = match work {
-            state::ReadyWork::Operation(notice) => self.operations.deliverable(notice),
-            state::ReadyWork::Dispatch { dispatch, .. } => {
-                slot.scopes().dispatch(dispatch).is_some()
+        if let state::ReadyWork::Operation(notice) = work {
+            if !self.operations.deliverable(notice) {
+                return ScheduleResult::Stale;
             }
-            state::ReadyWork::Background(_) => !slot.idle_expired(),
-        };
-        if current {
-            queue.push_wake(&slot)
-        } else {
-            ScheduleResult::Stale
         }
+        queue.push_wake(&handle)
     }
 }
 

@@ -5,7 +5,7 @@ use crate::{
     execution_engine::{
         admission::fixtures::RequestRoute,
         fixtures::{executor, http, manifest},
-        instances::{idle::Allocation, resident::LifecycleTier},
+        instances::fixtures::{Allocation, LifecycleTier},
         ExecutionConfig, ExecutionEngine,
     },
     fakes::{FakeActivator, FakeBehaviour},

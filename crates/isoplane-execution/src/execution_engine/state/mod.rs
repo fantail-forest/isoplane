@@ -22,7 +22,7 @@ use super::{
 /// of that turn. Only the instance manager constructs these leases.
 pub(super) use super::instances::InstanceLease;
 pub(super) type StartLease = InstanceLease<super::instances::ReservedStart>;
-pub(super) type ExecutionLease<'a> = InstanceLease<super::instances::resident::Exclusive<'a>>;
+pub(super) use super::instances::ExecutionLease;
 pub(super) type SettlementLease<'a> = InstanceLease<super::instances::Settling<'a>>;
 
 /// A registration check cannot publish a revision or retire a generation.

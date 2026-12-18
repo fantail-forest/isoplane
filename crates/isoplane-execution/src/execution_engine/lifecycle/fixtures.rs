@@ -13,7 +13,7 @@ use super::RegistrationMode;
 use crate::execution_engine::{
     accounting::ApplicationUsage,
     completion::{self, InvocationOwner},
-    instances::resident::{LifecycleTier, ResidentInstance},
+    instances::fixtures::{LifecycleTier, ResidentInstance},
     ExecutionEngine, ServingImage,
 };
 

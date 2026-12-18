@@ -4,12 +4,10 @@ use isoplane_sandbox::wasm_sandbox::{SliceEntry, WasmSandbox};
 
 use super::SliceScheduler;
 use crate::execution_engine::completion::{InvocationCompletion, TurnRecovery};
-use crate::execution_engine::{
-    instances::resident::{LifecycleTier, ResidentInstance},
-    operations::{self, INSTANCE_WORK},
-    state::ExecutionLease,
-};
+use crate::execution_engine::{operations, state::ExecutionLease};
 
+#[cfg(test)]
+use crate::execution_engine::instances::fixtures::LifecycleTier;
 #[cfg(test)]
 use std::time::Duration;
 
@@ -19,14 +17,14 @@ use super::Visit;
 use crate::execution_engine::{admission::fixtures::RequestRoute, ExecutionConfig};
 
 impl SliceScheduler {
-    pub(super) fn schedule_remaining(self: &Arc<Self>, slot: &Arc<ResidentInstance>) {
-        if slot.state() == LifecycleTier::Discarded {
+    pub(super) fn schedule_remaining(&self, execution: &ExecutionLease<'_>) {
+        if !execution.can_continue() {
             return;
         }
-        if self.has_starts(slot.id()) || self.has_runnable(slot) {
-            self.queue_wake(slot.clone());
+        if self.has_starts(execution.id()) || self.has_runnable(execution.id()) {
+            self.ready.push_wake(&execution.wake_handle());
         }
-        slot.background().schedule(&self.tasks);
+        execution.background().schedule(&self.tasks);
     }
 
     pub(super) fn run_background(
@@ -34,37 +32,29 @@ impl SliceScheduler {
         execution: &ExecutionLease<'_>,
         recovery: &mut Option<TurnRecovery>,
     ) -> bool {
-        let slot = execution.resident();
-        if !slot.state().is_resident() {
-            return false;
-        }
-        let Some((record, budget)) = slot.background().plan(
-            self.wall_cap,
-            slot.scopes().pending_futures_limit(INSTANCE_WORK),
-        ) else {
-            return false;
-        };
-        let Some(entry) = self.instances.registration(slot.id()) else {
+        let Some(plan) = self.instances.plan_background(execution, self.wall_cap) else {
             return false;
         };
         let Some(permit) = self.claim_pending(execution) else {
             return true;
         };
-        let Some((guard, owner)) = self.instances.begin_background(slot, &entry, permit, || {
-            InvocationCompletion::background_owner(entry.clone(), &record, budget)
-        }) else {
+        let Some((guard, owner, budget)) =
+            plan.enter(permit, InvocationCompletion::background_owner)
+        else {
             return false;
         };
-        owner.acquired(slot.id(), "background");
+        owner.acquired(execution.id(), "background");
         *recovery = Some(TurnRecovery::active(&owner));
-        owner.add_thread_wait(slot.background().begin_turn());
-        slot.wakes().selected(operations::Selection::Background);
+        owner.add_thread_wait(execution.background().begin_turn());
+        execution
+            .wakes()
+            .selected(operations::Selection::Background);
         self.ready.note_dispatch();
-        slot.scopes().start_background();
+        execution.start_background();
         owner.in_scope(|| {
             let ready = self
                 .operations
-                .next(slot.id(), operations::Selection::Background)
+                .next(execution.id(), operations::Selection::Background)
                 .and_then(|ticket| match self.operations.take(&guard, &ticket) {
                     operations::OperationRead::Ready(ready) => Some(ready),
                     operations::OperationRead::Stale | operations::OperationRead::Pending => None,
@@ -84,7 +74,7 @@ impl SliceScheduler {
             );
             self.completion
                 .settle(&self.instances.settlement(execution), Ok((&owner, outcome)));
-            slot.scopes().report_background();
+            execution.report_background();
         });
         true
     }
@@ -123,7 +113,9 @@ mod tests {
                 "the instance must be idle before request {id}"
             );
             slot.background().request();
-            executor.scheduler.schedule_remaining(&slot);
+            executor
+                .scheduler
+                .schedule_remaining(&slot.lock_execution());
             let result = request(id);
             assert_eq!(
                 result.instance, first.instance,

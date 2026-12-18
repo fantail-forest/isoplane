@@ -10,13 +10,41 @@ pub(super) use starts::ReservedStart;
 /// before releasing any deferred wake.
 #[must_use]
 pub(super) struct InstanceLease<Phase = starts::Reservation>(Phase);
-pub(super) mod idle;
+mod idle;
 mod idle_deadline;
 pub(super) use idle_deadline::IdleDeadline;
 mod placement;
 pub(super) use placement::{StartDecision, Withdrawal};
 mod reservations;
-pub(super) mod resident;
+mod resident;
+#[cfg(any(test, feature = "test-util"))]
+pub(super) mod fixtures {
+    #[cfg(test)]
+    pub(in crate::execution_engine) use super::idle::{Allocation, FixturePool};
+
+    #[cfg(test)]
+    impl super::InstanceManager {
+        /// Exercise the real join attempt without exporting its resident.
+        #[track_caller]
+        pub(in crate::execution_engine) fn assert_join_full(
+            &self,
+            entry: &super::Registration,
+            allow_queued: bool,
+            message: &str,
+        ) {
+            assert!(
+                matches!(
+                    self.join_shared(entry, allow_queued),
+                    super::Join::Unavailable { held: false }
+                ),
+                "{message}"
+            );
+        }
+    }
+    pub(in crate::execution_engine) use super::resident::{LifecycleTier, ResidentInstance};
+}
+pub(super) use resident::WakeHandle;
+pub(super) type ExecutionLease<'a> = InstanceLease<resident::Exclusive<'a>>;
 #[cfg(any(test, feature = "test-util"))]
 pub(super) mod test_capacity;
 
@@ -76,11 +104,21 @@ impl Residents {
 pub(super) struct ResidentLookup(Weak<Residents>);
 
 impl ResidentLookup {
-    pub(super) fn locate(&self, id: InstanceId) -> Option<Arc<ResidentInstance>> {
-        self.0
-            .upgrade()?
-            .locate(id)
-            .filter(|slot| slot.state().is_resident())
+    /// A stopped resident, finished dispatch or expired idle period cannot
+    /// receive a visit. The operation account checks its own ticket separately.
+    pub(super) fn locate(&self, work: &state::ReadyWork) -> Option<WakeHandle> {
+        let slot = self.0.upgrade()?.locate(work.instance())?;
+        if !slot.state().is_resident() {
+            return None;
+        }
+        match work {
+            state::ReadyWork::Dispatch { dispatch, .. } => {
+                slot.scopes().dispatch(*dispatch)?;
+            }
+            state::ReadyWork::Background(_) if slot.idle_expired() => return None,
+            _ => {}
+        }
+        Some(slot.wake_handle())
     }
 
     #[cfg(test)]
@@ -187,7 +225,7 @@ pub(super) use occupancy::{GraceTarget, InFlight, InterruptedTurn, Removal, Stop
 use occupancy::{JoinDecision, Occupants};
 
 /// Whether a dispatch found an instance already running others to join.
-pub(super) enum Join {
+enum Join {
     Joined(Arc<ResidentInstance>),
     /// None had room. `held` is whether one would have, but for a dispatch
     /// in its grace.
@@ -211,7 +249,7 @@ impl InstanceManager {
     /// An instance of `entry` that already has dispatches in progress and room
     /// for another, with a place reserved for it, so the instance is not
     /// released before the dispatch begins. Instances are tried oldest first.
-    pub(super) fn join_shared(&self, entry: &Registration, allow_queued: bool) -> Join {
+    fn join_shared(&self, entry: &Registration, allow_queued: bool) -> Join {
         self.join_listed(&mut entry.generation().shared.lock(), allow_queued, None)
     }
 
@@ -364,11 +402,12 @@ impl InstanceManager {
 }
 
 impl InstanceManager {
+    #[cfg(any(test, feature = "test-util"))]
     pub(super) fn resident(&self, id: InstanceId) -> Option<Arc<ResidentInstance>> {
         self.residents.locate(id)
     }
 
-    pub(super) fn registration(&self, id: InstanceId) -> Option<Arc<Registration>> {
+    fn registration(&self, id: InstanceId) -> Option<Arc<Registration>> {
         self.residents
             .entries
             .lock()
@@ -401,7 +440,7 @@ impl InstanceManager {
 impl InstanceManager {
     /// Reservations can outlive the turn that made them eligible. A new
     /// template at its memory limit is permitted exactly one initial start.
-    pub(super) fn admit_start(&self, slot: &ResidentInstance, source: Allocation) -> bool {
+    fn admit_start(&self, slot: &ResidentInstance, source: Allocation) -> bool {
         if source != Allocation::Restored && (!slot.below_memory_limit() || slot.is_retiring()) {
             slot.retire();
             return false;

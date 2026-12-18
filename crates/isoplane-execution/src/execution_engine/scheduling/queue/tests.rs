@@ -2,7 +2,7 @@ use super::*;
 use crate::execution_engine::completion::InvocationReply;
 use isoplane_contracts::identity::Revision;
 
-use crate::execution_engine::instances::idle::FixturePool;
+use crate::execution_engine::instances::fixtures::{FixturePool, ResidentInstance};
 
 use std::time::{Duration, Instant};
 
@@ -159,7 +159,7 @@ fn a_wake_is_never_shed() {
         "the lane is full"
     );
     let slot = a_slot();
-    q.push_wake(&slot);
+    q.push_wake(&slot.wake_handle());
     assert!(
         matches!(q.pop(0), Some(Visit::Wake(_))),
         "a wake pushed onto a full lane must still be queued, and ahead of the dispatch"
@@ -267,7 +267,7 @@ fn repeated_wakes_coalesce_into_one_queued_notification() {
     let q = Arc::new(ReadyQueue::new(8, 4));
     let slot = a_slot();
     for _ in 0..400 {
-        q.push_wake(&slot);
+        q.push_wake(&slot.wake_handle());
     }
     assert_eq!(q.depth(), 1);
 }
@@ -277,16 +277,16 @@ fn continued_wakes_requeue_behind_a_waiting_dispatch_without_losing_notification
     let slot = a_slot();
     let q = Arc::new(ReadyQueue::new(8, 1));
     assert!(q.push_dispatch(ScheduledInvocation::waiting(job())).is_ok());
-    q.push_wake(&slot);
+    q.push_wake(&slot.wake_handle());
     assert!(matches!(q.pop(0), Some(Visit::Wake(_))));
-    q.push_wake(&slot);
+    q.push_wake(&slot.wake_handle());
     assert!(matches!(q.pop(0), Some(Visit::Dispatch(_))));
     assert!(matches!(q.pop(0), Some(Visit::Wake(_))));
     assert_eq!(q.depth(), 0);
     q.close();
-    q.push_wake(&slot);
+    q.push_wake(&slot.wake_handle());
     assert!(
-        WakeReservation::reserve(&slot).is_some(),
+        WakeReservation::reserve(&slot.wake_handle()).is_some(),
         "closed queues release reservations"
     );
 }
@@ -299,7 +299,7 @@ fn a_wake_is_popped_before_a_dispatch() {
         q.push_dispatch(ScheduledInvocation::waiting(job())).is_ok(),
         "the dispatch"
     );
-    q.push_wake(&slot);
+    q.push_wake(&slot.wake_handle());
     assert!(
         matches!(q.pop(0), Some(Visit::Wake(_))),
         "the wake queued second must come out first"
