@@ -537,7 +537,7 @@ impl InstanceManager {
         let entry = shared.entry;
         let release = self.release_to_pool(shared, slot);
         if matches!(release, Release::Pooled) && slot.state() != LifecycleTier::Discarded {
-            self.watch_idle_timers(slot, entry);
+            self.watch_idle(slot, entry);
         }
         release
     }

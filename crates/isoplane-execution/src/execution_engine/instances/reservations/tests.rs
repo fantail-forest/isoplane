@@ -223,9 +223,7 @@ fn a_delayed_timer_installation_cannot_arm_an_occupied_instance() {
     );
     let slot = engine.slot(owner.instance().unwrap()).unwrap();
     assert!(slot.idle_stop_at().is_none());
-    engine
-        .instances
-        .watch_idle_timers(&slot, owner.registration());
+    engine.instances.watch_idle(&slot, owner.registration());
     assert!(
         slot.idle_stop_at().is_none(),
         "a delayed callback must not create a deadline"

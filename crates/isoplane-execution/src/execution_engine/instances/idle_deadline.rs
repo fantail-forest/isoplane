@@ -1,12 +1,13 @@
 use std::sync::Arc;
 
 use parking_lot::Mutex;
+use tokio::{task::AbortHandle, time::Instant};
 
 use super::{
     resident::{LifecycleTier, ResidentInstance},
     InstanceManager,
 };
-use crate::execution_engine::{background::BackgroundWork, lifecycle::Registration};
+use crate::execution_engine::lifecycle::Registration;
 
 /// Only requests renew an idle window. A watcher can be superseded by
 /// a background turn without moving the absolute stop time.
@@ -14,23 +15,37 @@ use crate::execution_engine::{background::BackgroundWork, lifecycle::Registratio
 pub(in crate::execution_engine) struct IdleDeadline(Mutex<Option<Window>>);
 
 struct Window {
-    stop_at: tokio::time::Instant,
+    stop_at: Instant,
     watch: Option<Watch>,
 }
 
+/// The identity of this particular return to the pool. Successive returns
+/// may have the same stop time but different pending callbacks.
+pub(in crate::execution_engine) struct IdleWindow(Instant);
+
+impl IdleWindow {
+    pub(in crate::execution_engine) fn deadline(&self) -> Instant {
+        self.0
+    }
+}
+
 struct Watch {
-    generation: Arc<()>,
-    task: tokio::task::AbortHandle,
+    generation: Arc<IdleWindow>,
+    expiry: AbortHandle,
+    callback: Option<AbortHandle>,
 }
 
 impl Drop for Watch {
     fn drop(&mut self) {
-        self.task.abort();
+        self.expiry.abort();
+        if let Some(callback) = &self.callback {
+            callback.abort();
+        }
     }
 }
 
 impl IdleDeadline {
-    pub(super) fn begin(&self, stop_at: tokio::time::Instant) {
+    pub(super) fn begin(&self, stop_at: Instant) {
         *self.0.lock() = Some(Window {
             stop_at,
             watch: None,
@@ -39,7 +54,7 @@ impl IdleDeadline {
 
     /// A cancelled initial start can return a fresh store. Returning an
     /// existing idle store or running background work never extends its life.
-    pub(super) fn ensure(&self, stop_at: tokio::time::Instant) {
+    pub(super) fn ensure(&self, stop_at: Instant) {
         self.0.lock().get_or_insert(Window {
             stop_at,
             watch: None,
@@ -51,11 +66,11 @@ impl IdleDeadline {
     }
 
     #[cfg(test)]
-    pub(super) fn stop_at(&self) -> Option<tokio::time::Instant> {
+    pub(super) fn stop_at(&self) -> Option<Instant> {
         self.0.lock().as_ref().map(|window| window.stop_at)
     }
 
-    pub(in crate::execution_engine) fn expired(&self, now: tokio::time::Instant) -> bool {
+    pub(in crate::execution_engine) fn expired(&self, now: Instant) -> bool {
         self.0
             .lock()
             .as_ref()
@@ -64,7 +79,7 @@ impl IdleDeadline {
 
     /// Called under the same guard as the new request. A waiting callback
     /// must lose its authority before the guest becomes active.
-    pub(super) fn admit(&self, now: tokio::time::Instant) -> bool {
+    pub(super) fn admit(&self, now: Instant) -> bool {
         let mut current = self.0.lock();
         if current.as_ref().is_some_and(|window| now >= window.stop_at) {
             return false;
@@ -73,12 +88,36 @@ impl IdleDeadline {
         true
     }
 
-    fn current(&self, generation: &Arc<()>) -> bool {
+    fn watch(
+        &self,
+        expire: impl FnOnce(Arc<IdleWindow>) -> AbortHandle,
+        callback: impl FnOnce(Arc<IdleWindow>) -> Option<AbortHandle>,
+    ) {
+        let mut current = self.0.lock();
+        let Some(window) = current.as_mut() else {
+            // A new admission or discard already invalidated this window.
+            return;
+        };
+        let generation = Arc::new(IdleWindow(window.stop_at));
+        window.watch = Some(Watch {
+            expiry: expire(generation.clone()),
+            callback: callback(generation.clone()),
+            generation,
+        });
+    }
+
+    /// Check and claim atomically with respect to admission. Only record
+    /// demand under the guard. Notify the scheduler after returning.
+    pub(in crate::execution_engine) fn if_current(
+        &self,
+        generation: &Arc<IdleWindow>,
+        claim: impl FnOnce() -> bool,
+    ) -> bool {
         self.0
             .lock()
             .as_ref()
             .and_then(|w| w.watch.as_ref())
-            .is_some_and(|watch| Arc::ptr_eq(&watch.generation, generation))
+            .is_some_and(|watch| Arc::ptr_eq(&watch.generation, generation) && claim())
     }
 }
 
@@ -87,72 +126,46 @@ impl InstanceManager {
         slot.idle.begin(slot.background().now() + self.idle_limit);
     }
 
-    /// Install exactly one watcher. Its stop is independent of the presence
-    /// of timers, retained operations, refill debt and background activity.
-    pub(in crate::execution_engine) fn watch_idle_timers(
+    /// Always arm the stop, even for a resident without background work.
+    /// The callback task, if any, has no role in enforcing this deadline.
+    pub(super) fn watch_idle(
         self: &Arc<Self>,
         slot: &Arc<ResidentInstance>,
         entry: &Arc<Registration>,
     ) {
-        let has_host_work = slot.scopes().has_background_work();
-        let timers = slot.scopes().idle_timers();
-        if has_host_work || timers.is_some() {
-            slot.scopes().report_background();
-        }
+        let timers = slot.scopes().retained_timers();
         slot.background().schedule(&self.tasks);
-        let mut state = slot.idle.0.lock();
-        let Some(window) = state.as_mut() else {
-            // A new admission or discard already invalidated this window.
-            return;
-        };
-        let stop_at = window.stop_at;
-        let timer = BackgroundWork::next_timer(timers, stop_at);
-        let manager = Arc::downgrade(self);
-        let watched = Arc::downgrade(slot);
-        let entry = Arc::downgrade(entry);
-        let generation = Arc::new(());
-        let check = generation.clone();
-        let task = self.tasks.spawn(async move {
-            if let Some(at) = timer {
-                tokio::time::sleep_until(at).await;
-                let (Some(manager), Some(slot)) = (manager.upgrade(), watched.upgrade()) else {
-                    return;
-                };
-                let due = {
-                    let current = slot.idle.0.lock();
-                    if !current
-                        .as_ref()
-                        .and_then(|w| w.watch.as_ref())
-                        .is_some_and(|watch| Arc::ptr_eq(&watch.generation, &check))
-                    {
+        slot.idle.watch(
+            |window| {
+                let manager = Arc::downgrade(self);
+                let watched = Arc::downgrade(slot);
+                let entry = Arc::downgrade(entry);
+                self.tasks.spawn(async move {
+                    tokio::time::sleep_until(window.deadline()).await;
+                    let (Some(manager), Some(slot), Some(entry)) =
+                        (manager.upgrade(), watched.upgrade(), entry.upgrade())
+                    else {
                         return;
-                    }
-                    slot.background().timer_due(stop_at)
-                };
-                if due {
-                    slot.background().schedule(&manager.tasks);
-                }
-            }
-            tokio::time::sleep_until(stop_at).await;
-            let (Some(manager), Some(slot), Some(entry)) =
-                (manager.upgrade(), watched.upgrade(), entry.upgrade())
-            else {
-                return;
-            };
-            let tasks = manager.tasks.clone();
-            tasks.blocking(move || manager.expire_idle(&entry, &slot, &check));
-        });
-        window.watch = Some(Watch { generation, task });
+                    };
+                    let tasks = manager.tasks.clone();
+                    tasks.blocking(move || manager.expire_idle(&entry, &slot, &window));
+                })
+            },
+            |window| slot.background().arm_timer(window, timers, &self.tasks),
+        );
     }
 
     fn expire_idle(
         &self,
         entry: &Arc<Registration>,
         slot: &Arc<ResidentInstance>,
-        generation: &Arc<()>,
+        window: &Arc<IdleWindow>,
     ) {
         let _execution = slot.lock_execution();
-        if !slot.idle.current(generation) || !slot.idle_expired() {
+        if !slot
+            .idle
+            .if_current(window, || slot.background().now() >= window.deadline())
+        {
             return;
         }
         let shared = entry.generation().shared.lock();

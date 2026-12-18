@@ -5,9 +5,10 @@ use std::time::Duration;
 use parking_lot::Mutex;
 use tokio::time::Instant;
 
-use crate::execution_engine::instances::IdleDeadline;
+use crate::execution_engine::instances::{IdleDeadline, IdleWindow};
 use crate::execution_engine::operations::{RetainedOperations, RetainedWork};
 use crate::execution_engine::state::scope::ReadySignal;
+use crate::execution_engine::state::tasks::TaskScope;
 use isoplane_contracts::{
     guest::invocation::{DispatchKind, DispatchRecord, INSTANCE_WORK},
     identity::InstanceId,
@@ -140,21 +141,36 @@ impl BackgroundWork {
         self.requested.load(Ordering::Acquire) || self.active_polls.load(Ordering::Acquire) > 0
     }
 
-    pub(in crate::execution_engine) fn next_timer(
-        timers: Option<IdleTimers>,
-        stop_at: Instant,
-    ) -> Option<Instant> {
+    fn next_timer(timers: Option<IdleTimers>, stop_at: Instant) -> Option<Instant> {
         timers?.earliest_deadline.filter(|at| *at < stop_at)
     }
 
-    /// The manager has revalidated the exact idle generation under its
-    /// lock. Do not notify the scheduler until it releases that lock.
-    pub(in crate::execution_engine) fn timer_due(&self, stop_at: Instant) -> bool {
-        if self.now() >= stop_at {
-            return false;
-        }
-        self.request();
-        true
+    /// Only an eligible guest callback needs a task. A late wake must
+    /// still belong to the same idle period before it can request a turn.
+    pub(in crate::execution_engine) fn arm_timer(
+        self: &Arc<Self>,
+        window: Arc<IdleWindow>,
+        timers: Option<IdleTimers>,
+        tasks: &TaskScope,
+    ) -> Option<tokio::task::AbortHandle> {
+        let at = Self::next_timer(timers, window.deadline())?;
+        let work = Arc::downgrade(self);
+        let scope = tasks.clone();
+        Some(tasks.spawn(async move {
+            tokio::time::sleep_until(at).await;
+            let Some(work) = work.upgrade() else {
+                return;
+            };
+            if work.idle.if_current(&window, || {
+                if work.now() >= window.deadline() {
+                    return false;
+                }
+                work.request();
+                true
+            }) {
+                work.schedule(&scope);
+            }
+        }))
     }
 
     pub(in crate::execution_engine) fn request(&self) {
@@ -251,10 +267,7 @@ impl BackgroundWork {
 
     /// Refill waits live with the allowance. One observer per instance can
     /// arm a timer, and a donation wakes it without waiting for the timer.
-    pub(in crate::execution_engine) fn schedule(
-        self: &Arc<Self>,
-        tasks: &crate::execution_engine::state::tasks::TaskScope,
-    ) {
+    pub(in crate::execution_engine) fn schedule(self: &Arc<Self>, tasks: &TaskScope) {
         if !self.ready()
             || self.credit.lock().retired
             || tasks.stopped()

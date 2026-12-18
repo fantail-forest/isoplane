@@ -48,7 +48,7 @@ fn retained_non_timer_work_arms_the_idle_stop() {
         );
     }
     let entry = executor.lifecycle.current(&module).unwrap();
-    executor.instances.watch_idle_timers(&slot, &entry);
+    executor.instances.watch_idle(&slot, &entry);
     assert!(wait_for(
         || executor.slot(slot.id()).is_none(),
         Duration::from_secs(10)

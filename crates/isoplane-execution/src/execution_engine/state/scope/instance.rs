@@ -93,7 +93,7 @@ impl InstanceExecution {
             .is_some_and(|host| host.has_runnable(self.platform.instance()))
     }
 
-    pub(in crate::execution_engine) fn has_background_work(&self) -> bool {
+    fn has_background_work(&self) -> bool {
         #[cfg(feature = "rust-guests")]
         if self.platform.has_outbound_http() {
             return true;
@@ -105,7 +105,7 @@ impl InstanceExecution {
                 .is_some_and(|host| host.has_retained(self.platform.instance()))
     }
 
-    pub(crate) fn report_background(&self) {
+    pub(in crate::execution_engine) fn report_background(&self) {
         let connections = self.runtime.as_ref().map_or(0, |runtime| {
             runtime.instance_connections(self.platform.instance())
         });
@@ -128,9 +128,13 @@ impl InstanceExecution {
         self.current().begin_slice();
     }
 
-    /// The timers an idle instance is woken for, when its template opted in.
-    pub(crate) fn idle_timers(&self) -> Option<IdleTimers> {
-        self.platform.idle_timers()
+    /// Observe retained host operations even if no timer can run.
+    pub(in crate::execution_engine) fn retained_timers(&self) -> Option<IdleTimers> {
+        let timers = self.platform.idle_timers();
+        if timers.is_some() || self.has_background_work() {
+            self.report_background();
+        }
+        timers
     }
 
     pub(super) fn release_native_resources(&self) {

@@ -12,7 +12,7 @@ pub(super) use starts::ReservedStart;
 pub(super) struct InstanceLease<Phase = starts::Reservation>(Phase);
 mod idle;
 mod idle_deadline;
-pub(super) use idle_deadline::IdleDeadline;
+pub(super) use idle_deadline::{IdleDeadline, IdleWindow};
 mod placement;
 pub(super) use placement::{StartDecision, Withdrawal};
 mod reservations;
