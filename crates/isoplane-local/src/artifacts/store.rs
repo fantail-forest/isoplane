@@ -68,6 +68,8 @@ impl ArtifactManager<Image> for LocalArtifactStore<ProjectImage> {
 #[cfg(unix)]
 mod collection;
 #[cfg(unix)]
+mod retirement;
+#[cfg(unix)]
 use super::{
     loader::{ExecutableLoader, InstalledLoader},
     ArtifactLocator, RegistrationPin,
@@ -84,11 +86,17 @@ pub use collection::CollectionReport;
 #[cfg(unix)]
 use isoplane_contracts::lifecycle::SelectionVerifier;
 #[cfg(unix)]
+pub use retirement::ArtifactRetirements;
+#[cfg(unix)]
+pub(super) use retirement::LastReader;
+#[cfg(unix)]
 use std::collections::HashMap;
 
 pub(crate) struct Serving {
     #[cfg(unix)]
     verifier: SelectionVerifier,
+    #[cfg(unix)]
+    retirements: ArtifactRetirements,
     #[cfg(unix)]
     loader: Arc<InstalledLoader>,
     #[cfg(unix)]
@@ -136,6 +144,7 @@ impl RegistrationIndex {
 pub struct InstalledArtifacts {
     records: DeploymentRecords,
     owner: String,
+    retirements: ArtifactRetirements,
     registrations: Arc<RegistrationIndex>,
 }
 
@@ -149,8 +158,14 @@ impl InstalledArtifacts {
         Self {
             records,
             owner: owner.to_owned(),
+            retirements: ArtifactRetirements::default(),
             registrations,
         }
+    }
+
+    /// Join cleanup for this installation after releasing serving registrations.
+    pub fn retirements(&self) -> ArtifactRetirements {
+        self.retirements.clone()
     }
 
     /// # Safety
@@ -187,6 +202,7 @@ impl InstalledArtifacts {
         Ok(Arc::new(LocalArtifactStore {
             access: Serving {
                 verifier: records.verifier(),
+                retirements: self.retirements,
                 registrations: self.registrations,
                 loader: Arc::new(loader),
             },
@@ -235,7 +251,10 @@ impl ArtifactManager<Image> for LocalArtifactStore {
             return Err(ArtifactError::Incompatible);
         }
         let lease = pin
-            .acquire(Self::readback(&self.access.loader, pin.clone()))
+            .acquire(
+                &self.access.retirements,
+                Self::readback(&self.access.loader, pin.clone()),
+            )
             .await?;
         Ok(Executable::Ready(lease))
     }
@@ -270,7 +289,7 @@ impl LocalArtifactStore {
         )
     }
 
-    pub(super) fn retired(records: &DeploymentRecords, key: &ArtifactLocator, id: FileId) {
+    fn retired(records: &DeploymentRecords, key: &ArtifactLocator, id: FileId) {
         Self::collect_in(
             records
                 .retired_references()

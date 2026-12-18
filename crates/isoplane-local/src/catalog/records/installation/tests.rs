@@ -1,6 +1,6 @@
 use super::*;
-use crate::artifacts::ArtifactLocator;
 use crate::artifacts::{new_publication, ArtifactLease};
+use crate::artifacts::{ArtifactLocator, ArtifactRetirements};
 
 fn store() -> (tempfile::TempDir, DeploymentRecords) {
     use std::os::unix::fs::PermissionsExt;
@@ -266,8 +266,8 @@ fn pending_selection_owns_the_checked_bytes_until_a_single_commit() {
     assert!(records.confirm_selection(&intent).is_err());
 }
 
-#[test]
-fn replacement_retains_only_the_selected_and_live_backing_artifacts() {
+#[tokio::test]
+async fn replacement_retains_only_the_selected_and_live_backing_artifacts() {
     let (_root, store) = store();
     let (old, producer, old_path) = publication(&store, "one", "first");
     store.select_receipt("owner", &old, &producer).unwrap();
@@ -293,8 +293,21 @@ fn replacement_retains_only_the_selected_and_live_backing_artifacts() {
         "selection survives without a running daemon"
     );
     let execution = running.into_iter().next().unwrap().registration();
-    execution.retain_for_execution();
-    drop(execution);
+    let retirements = ArtifactRetirements::default();
+    execution.retain_for_execution(&retirements);
+    // A worker returning the last reader must make progress while a
+    // selection holds the installation transaction.
+    let selection = store.transaction().unwrap();
+    let (released, returned) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        drop(execution);
+        released.send(()).unwrap();
+    });
+    let result = returned.recv_timeout(std::time::Duration::from_secs(5));
+    drop(selection);
+    worker.join().unwrap();
+    result.expect("reader release waited for a selection");
+    retirements.finish().await;
     assert!(!old_path.exists(), "retirement follows the last live owner");
     assert_eq!(
         store.load("owner", &["one"]).unwrap()[0]
@@ -565,8 +578,8 @@ fn a_guard_is_bound_to_the_routes_that_acquired_it() {
     routes.finish_startup(&mut fresh, &[]).unwrap();
 }
 
-#[test]
-fn retirement_checks_all_selections_and_defers_until_the_next_clean_pass() {
+#[tokio::test]
+async fn retirement_checks_all_selections_and_defers_until_the_next_clean_pass() {
     let (_root, store) = store();
     let (old, producer, old_path) = publication(&store, "one", "first");
     store.select_receipt("owner", &old, &producer).unwrap();
@@ -576,12 +589,14 @@ fn retirement_checks_all_selections_and_defers_until_the_next_clean_pass() {
         .unwrap()
         .remove(0)
         .registration();
-    reader.retain_for_execution();
+    let retirements = ArtifactRetirements::default();
+    reader.retain_for_execution(&retirements);
     let (new, held_producer, _) = publication(&store, "one", "next");
     store.select_receipt("owner", &new, &held_producer).unwrap();
     let unrelated = store.path("two");
     protected::write_new(&unrelated, b"{").unwrap();
     drop(reader);
+    retirements.finish().await;
     assert!(
         old_path.is_dir(),
         "a failed installation scan must retain retired artifacts"

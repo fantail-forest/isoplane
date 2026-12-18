@@ -1,7 +1,7 @@
 //! Each pin carries a specific receipt and its file lease. Only readers
 //! can trigger collection, and only on release of their final backing.
-use super::store::ImageLease;
-use super::{ArtifactLease, ArtifactLocator, DeploymentReceipt, LocalArtifactStore, PendingClaim};
+use super::store::{ArtifactRetirements, ImageLease, LastReader};
+use super::{ArtifactLease, DeploymentReceipt, LocalArtifactStore, PendingClaim};
 use crate::{
     catalog::{DeploymentLock, DeploymentRecords, RecordError, Transaction},
     protected::{Directory, PrivateFileError},
@@ -110,7 +110,7 @@ impl DeploymentPin {
 pub struct RegistrationPin {
     // Release the file lease before the collector tries to reclaim it.
     pin: DeploymentPin,
-    retired: std::sync::OnceLock<RetiredArtifact>,
+    retired: std::sync::OnceLock<LastReader>,
     loaded: tokio::sync::Mutex<Weak<ImageLease>>,
 }
 
@@ -147,12 +147,15 @@ impl RegistrationPin {
         self.pin.verify(registry)
     }
 
-    pub(crate) fn retain_for_execution(&self) {
+    pub(crate) fn retain_for_execution(&self, tasks: &ArtifactRetirements) {
         if let PinAuthority::Reader(store) = &self.pin.authority {
-            self.retired.get_or_init(|| RetiredArtifact {
-                id: self.pin.lease.id(),
-                key: self.receipt().artifact_key.clone(),
-                store: store.clone(),
+            self.retired.get_or_init(|| {
+                LastReader::new(
+                    tasks,
+                    store.clone(),
+                    self.receipt().artifact_key.clone(),
+                    self.pin.lease.id(),
+                )
             });
         }
     }
@@ -161,6 +164,7 @@ impl RegistrationPin {
     /// holds the pin through its recovery closure, so the reverse link is weak.
     pub(super) async fn acquire(
         &self,
+        tasks: &ArtifactRetirements,
         read: impl std::future::Future<Output = Result<ImageLease, ArtifactError>>,
     ) -> Result<Arc<ImageLease>, ArtifactError> {
         let mut loaded = self.loaded.lock().await;
@@ -169,21 +173,9 @@ impl RegistrationPin {
         }
         let lease = Arc::new(read.await?);
         lease.verify(&self.receipt().revision(), &self.receipt().runtime_profile)?;
-        self.retain_for_execution();
+        self.retain_for_execution(tasks);
         *loaded = Arc::downgrade(&lease);
         Ok(lease)
-    }
-}
-
-struct RetiredArtifact {
-    id: crate::protected::FileId,
-    key: ArtifactLocator,
-    store: DeploymentRecords,
-}
-
-impl Drop for RetiredArtifact {
-    fn drop(&mut self) {
-        LocalArtifactStore::retired(&self.store, &self.key, self.id);
     }
 }
 

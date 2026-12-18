@@ -32,7 +32,7 @@ pub(crate) use store::LocalArtifactStore;
 #[cfg(unix)]
 pub(crate) use store::RegistrationIndex;
 #[cfg(unix)]
-pub use store::{CollectionReport, InstalledArtifacts};
+pub use store::{ArtifactRetirements, CollectionReport, InstalledArtifacts};
 
 #[cfg(any(unix, feature = "development"))]
 mod baseline;

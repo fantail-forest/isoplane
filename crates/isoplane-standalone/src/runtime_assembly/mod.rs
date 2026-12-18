@@ -20,7 +20,7 @@ use crate::{
 use anyhow::Context;
 use isoplane_contracts::{dispatch::InvocationDispatcher, lifecycle::ApplicationLifecycle};
 use isoplane_ingress::{HTTPServer, IngressMetrics};
-use isoplane_local::artifacts::InstallationRequest;
+use isoplane_local::artifacts::{ArtifactRetirements, InstallationRequest};
 use isoplane_local::catalog::{
     self, AdmittedPackage, RoutePublication, StagedRevision, StartupGuard,
 };
@@ -173,6 +173,7 @@ struct RuntimeAssembly {
     http: HTTPServer,
     stop: CancellationToken,
     accepting: TaskTracker,
+    retirements: ArtifactRetirements,
     completed: OnceCell<Result<(), ShutdownFailure>>,
     #[cfg(any(test, feature = "test-util"))]
     sandbox: Arc<WasmSandbox>,
@@ -309,6 +310,7 @@ impl RuntimeAssembly {
             .unwrap_or_default();
         let outgoing = ConnectionSettings::system(settings.connection_limits()?)?
             .with_destinations(destinations);
+        let retirements = providers.artifacts.retirements();
         let services = OperationServices::new(outgoing);
         #[cfg(feature = "rust-guests")]
         let services = services.with_inline_response_bytes(settings.network.inline_response_bytes);
@@ -362,6 +364,7 @@ impl RuntimeAssembly {
                 http,
                 stop: CancellationToken::new(),
                 accepting: TaskTracker::new(),
+                retirements,
                 completed: OnceCell::new(),
                 #[cfg(any(test, feature = "test-util"))]
                 sandbox,
@@ -420,6 +423,7 @@ impl RuntimeAssembly {
                 self.http.wait_for_shutdown().await;
                 self.routes.shutdown().await;
                 let workers = self.engine.shutdown().await;
+                self.retirements.finish().await;
                 let flush =
                     Self::flush(&self.observer, self.settings.trace_limits.flush_timeout_ms).await;
                 if let Err(error) = &flush {

@@ -126,6 +126,13 @@ the route generation for diagnostics. The artifact loader receives a verified gr
 the pinned revision. A later edit to an application's settings takes effect
 through a new deployment.
 
+The store schedules [artifact collection](../crates/isoplane-local/src/artifacts/store/collection.rs)
+during recovery, after a publication and when the last reader releases a
+retired image. A worker can return immediately after releasing its lease.
+The store serializes cleanup with selection and checks the artifact identity,
+durable references and exclusive lease again before removal. A failed cleanup
+can be retried during the next pass.
+
 ## Local development and debugging
 
 The [.NET CLI](../tools/Isoplane.Cli/), [test host](../tools/Isoplane.Testing/)
@@ -144,7 +151,9 @@ preparation fails.
 
 ## Capacity and shutdown
 
-The host supplies `ExecutionCapacity`. Execution holds worker time for one turn,
+The standalone host decodes the operator's `[host]` table and keeps the source
+line for invalid fields. It translates the settings into execution limits
+and supplies `ExecutionCapacity`. Execution holds worker time for one turn,
 a request slot from placement through settlement, and memory for the lifetime
 of a resident. The standalone memory sampler asks `MemoryReclamation` to release
 safe candidates and resamples before deciding whether to pause new starts.
@@ -152,6 +161,7 @@ An existing parked request can still resume during a pause.
 
 [`RuntimeAssembly`](../crates/isoplane-standalone/src/runtime_assembly/) owns
 listener supervision and shutdown. The scheduler stops accepting new work,
-joins workers and settles waiting requests. The host waits for cleanup and
-observation before releasing the installation. The development host also joins
+joins workers and settles waiting requests. The host waits for pending artifact
+collection and flushes observations before releasing the installation.
+The development host also joins
 outstanding native callbacks before returning control to the caller.
