@@ -11,12 +11,19 @@ const DOMAIN: &[u8] = b"isoplane.runtime-release\0";
 /// The admitted portable runtime, policy and native consumer.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BaselineProfile {
+    /// Digest of the portable runtime before native compilation.
     pub input_hash: [u8; 32],
+    /// Digest of the requested runtime version.
     pub runtime_profile: [u8; 32],
+    /// Digest of the runtime policy, engine settings and platform files used for capture.
     pub initialization_hash: [u8; 32],
+    /// Native target triple of the consuming sandbox.
     pub target: String,
+    /// Compiler compatibility fingerprint required to reopen the image.
     pub engine: String,
+    /// Guest interface revision supported by the consumer.
     pub abi: u32,
+    /// Bit set of WebAssembly features admitted by this sandbox.
     pub features: u64,
 }
 

@@ -3,12 +3,17 @@ use crate::identity::{InstanceId, InvocationId};
 /// Final accounting for an accepted invocation, including pre-entry failures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Outcome {
+    /// The identifier returned on acceptance, including for work that never started.
     pub invocation: InvocationId,
+    /// Instance charged with execution, if one was acquired.
     pub instance: Option<InstanceId>,
+    /// Terminal result independent of any HTTP status already delivered.
     pub reason: TerminalReason,
+    /// How execution ended if the guest reached a budget limit.
     pub budget: Option<BudgetEnd>,
     /// Absent if any interval was unmeasurable.
     pub occupied_ns: Option<u64>,
+    /// Number of guest turns recorded for this invocation.
     pub slices: u32,
 }
 
@@ -17,25 +22,43 @@ pub struct Outcome {
 pub enum TerminalReason {
     /// No terminal record was received. Execution cannot be ruled out.
     Indeterminate,
+    /// An accepted invocation reached its latest start while awaiting placement.
     Expired,
+    /// The request completed or the background turn returned normally.
     Success,
+    /// A trap ended execution in the sandbox.
     GuestTrap,
+    /// The guest reported a failed request.
     RequestFailed,
+    /// The guest reported a failed background turn.
     BackgroundFailed,
+    /// The background turn returned during budget grace.
     BudgetExit,
+    /// The guest acknowledged cancellation of background work.
     BackgroundCancelled,
+    /// The execution work allowance ran out.
     OccupancyLimit,
+    /// A slice reached its elapsed-time backstop.
     WallLimit,
+    /// The request stopped after cancellation.
     RequestCancelled,
+    /// Response transport failed while the invocation was active.
     TransportFailure,
+    /// Placement could not obtain a usable store for this generation.
     AcquisitionFailed,
+    /// Memory pressure prevented placement.
     MemoryCapacityUnavailable,
+    /// All eligible instance capacity was busy.
     InstanceCapacityUnavailable,
+    /// The selected store could no longer accept this entry.
     EntryRefused,
     /// An accepted invocation lost its place before guest entry.
     Shed,
+    /// A contained host failure interrupted the attempt.
     HostPanic,
+    /// The engine could not reliably measure guest work.
     OccupancyClockUnavailable,
+    /// The engine shut down before this invocation could complete.
     Stopped,
     /// Another dispatch on the same instance ended it.
     InstanceDiscarded,
@@ -83,6 +106,7 @@ pub enum BudgetEnd {
 }
 
 impl BudgetEnd {
+    /// Stable budget label for completion events.
     pub fn as_str(self) -> &'static str {
         match self {
             BudgetEnd::Exited => "exited",

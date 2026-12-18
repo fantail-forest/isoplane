@@ -11,9 +11,13 @@ use isoplane_contracts::{
 /// supply a verified grant only. They have no preparation authority.
 #[async_trait::async_trait]
 pub trait ApplicationSecretSource: Send + Sync {
+    /// Read one complete snapshot for preparation, including the settings epoch used in
+    /// publication.
     async fn snapshot(&self, _revision: &Revision) -> Result<SettingsSnapshot, SettingsError> {
         Err(SettingsError::Denied)
     }
+    /// Recover the grant for this receipt. Activation and guest configuration use the same
+    /// frozen snapshot.
     async fn host_grant(
         &self,
         _revision: &Revision,

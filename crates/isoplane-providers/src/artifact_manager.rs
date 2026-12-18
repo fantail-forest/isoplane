@@ -12,22 +12,31 @@ use std::sync::Arc;
 mod release;
 pub use release::{BaselineProfile, BaselinePublisher, Manifest, ReleaseAuthority};
 
+/// An artifact operation failed. Only a missing preparation record permits a new build.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum ArtifactError {
+    /// The caller lacks authority for the operation or requested revision.
     #[error("artifact operation denied")]
     Denied,
+    /// A referenced file, deployment or required input is absent.
     #[error("required deployment inputs are absent")]
     Missing,
+    /// The referenced content could not be read or verified against its identity.
     #[error("artifact integrity or identity check failed")]
     Corrupt,
+    /// A well-formed artifact requires another runtime, ABI or engine profile.
     #[error("incompatible runtime, ABI or engine profile")]
     Incompatible,
+    /// The condition changed or another publication won. Load the current descriptor.
     #[error("another publication won or its inputs changed")]
     Conflict,
+    /// A local storage operation failed before committing a reference.
     #[error("local storage operation failed")]
     Storage,
+    /// A dependency was unavailable before any possible commit.
     #[error("artifact provider temporarily unavailable")]
     Unavailable,
+    /// The reference may be visible. Reconcile it before attempting another write.
     #[error("publication may be visible, durability unconfirmed")]
     Unconfirmed,
 }
@@ -55,15 +64,23 @@ impl From<SettingsError> for ArtifactError {
 /// The image retains its admitted backing and the exact host policy read
 /// with it. Releasing the last holder allows the provider to collect it.
 pub struct TemplateLease<I> {
+    /// Verified identity of the prepared image and its bound settings.
     pub reference: TemplateReference,
+    /// Deployment owner against which the host grant is checked.
     pub owner: String,
+    /// Application limits and manifest captured for this revision.
     pub policy: AppManifest,
+    /// Frozen host authority, valid only for this owner and reference.
     pub grant: HostGrant,
+    /// Compilation tier carried into the registration and checked on activation.
     pub tier: CodeTier,
+    /// Opaque provider backing retained until the last reader releases the lease.
     pub image: I,
 }
 
 impl<I> TemplateLease<I> {
+    /// Check the requested revision, application, host grant and runtime before
+    /// registration. The sandbox verifies the concrete image separately.
     pub fn verify(
         &self,
         revision: &Revision,
@@ -90,24 +107,36 @@ impl<I> TemplateLease<I> {
 /// An admitted bundle includes its pinned baseline when required. Settings
 /// are supplied only for this authorized attempt.
 pub struct PreparationInputs<B> {
+    /// Principal that authorized the input snapshot.
     pub owner: String,
+    /// Manifest used for module admission and initialization limits.
     pub policy: AppManifest,
+    /// Private snapshot frozen for this attempt, including its host policy.
     pub settings: SettingsSnapshot,
+    /// Version and input identities required when publishing the result.
     pub condition: PublicationCondition,
+    /// Application inputs and any pinned runtime needed by the initializer.
     pub bundle: B,
 }
 
 /// A snapshot has no executable write authority. The provider binds its
 /// payload to the matching trusted baseline and publication condition.
 pub struct Capture<P> {
+    /// Revision that completed initialization.
     pub revision: Revision,
+    /// Runtime used to initialize and restore the captured state.
     pub runtime: RuntimeVersion,
+    /// Verified image output for this deployment.
     pub payload: P,
 }
 
+/// Lookup result for one revision. A failed read of a referenced image is an error.
 pub enum Executable<I, B = std::convert::Infallible> {
+    /// An image and its host policy are pinned for execution.
     Ready(Arc<TemplateLease<I>>),
+    /// An authorized producer can initialize these frozen inputs.
     Inputs(Box<PreparationInputs<B>>),
+    /// No reference exists and this read cannot request initialization inputs.
     Unprepared,
 }
 
@@ -126,12 +155,16 @@ where
         None
     }
 
+    /// Resolve an exact revision and runtime. Do not substitute a different revision or
+    /// rebuild an invalid image.
     async fn executable(
         &self,
         revision: &Revision,
         runtime: &RuntimeVersion,
     ) -> Result<Executable<I, B>, ArtifactError>;
 
+    /// Verify the capture and bind its reference to unchanged inputs. An installed
+    /// reference must be durable. Development may return a session-scoped result.
     async fn publish(
         &self,
         _capture: Capture<P>,
@@ -150,14 +183,18 @@ pub struct ExecutableRead<'a, I> {
 }
 
 impl<'a, I: Send + Sync + 'static> ExecutableRead<'a, I> {
+    /// Restrict a serving reader to one requested template.
     pub fn bind(images: &'a dyn ArtifactManager<I>, reference: &'a TemplateReference) -> Self {
         Self { images, reference }
     }
 
+    /// Identity against which the consumer must check a returned lease.
     pub fn reference(&self) -> &TemplateReference {
         self.reference
     }
 
+    /// Read the selected revision and runtime without granting access to preparation
+    /// inputs.
     pub async fn executable(&self) -> Result<Executable<I>, ArtifactError> {
         self.images
             .executable(&self.reference.revision, &self.reference.runtime)
@@ -169,20 +206,26 @@ impl<'a, I: Send + Sync + 'static> ExecutableRead<'a, I> {
 /// application bundle and deployment settings are never part of this request.
 #[derive(Clone)]
 pub struct BaselineRequest<S> {
+    /// Portable module and compatibility settings for this build.
     pub source: S,
+    /// One allowance shared across all runtime initialization turns.
     pub limits: isoplane_contracts::capacity::InitializationLimits,
 }
 
 /// A verified reusable baseline with its storage retained by the image.
 pub struct BaselineLease<I> {
+    /// Runtime image that holds the underlying storage lease.
     pub image: I,
+    /// Whether acquiring this baseline required native compilation.
     pub compiled: bool,
 }
 
 /// A verified reusable image and its publishable representation.
 #[derive(Clone)]
 pub struct BaselineImage<I, P> {
+    /// Live verified mapping for subsequent application initialization.
     pub baseline: I,
+    /// Encoded runtime-only image suitable for independent validation and publication.
     pub product: P,
 }
 

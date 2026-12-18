@@ -20,13 +20,15 @@ flowchart TD
     HTTP[HTTPServer] --> Listener[RequestListener]
     Listener --> Delivery[ResponseDelivery]
     Delivery -->|resolve and dispatch| Router[ApplicationRouter]
-    Router -->|ApplicationMetadataSource| Catalog[LocalApplicationCatalog]
+    Router -->|RouteLookup| Catalog[LocalApplicationCatalog]
     Delivery -->|admit pinned target| Admission[RequestAdmission]
     Router -->|InvocationDispatcher| Engine[ExecutionEngine]
     Engine --> Check[InvocationAdmission]
     Check -->|accepted start| Queue[SliceScheduler]
-    Queue -->|reserve instance| Instances[InstanceManager]
-    Instances -->|ArtifactManager| Store[LocalArtifactStore]
+    Queue -->|place on pinned generation| Instances[InstanceManager]
+    Engine -->|register| Lifecycle[DeploymentLifecycle]
+    Lifecycle -->|pin executable| Instances
+    Instances -->|ArtifactManager during registration| Store[LocalArtifactStore]
     Queue -->|run one slice| Sandbox[WasmSandbox]
     Sandbox -->|OperationCompletion| Ops[PendingOperations]
     Ops -->|schedule wake| Queue
@@ -45,16 +47,19 @@ flowchart TD
    displaces it under load, the scheduler settles it as shed. A matching
    deadline applies to waiting for a start. A resumed request keeps its
    remaining execution budget.
-3. The scheduler reserves a worker turn. The instance manager chooses a resident
-   or restores one from the pinned template. Each call into
+3. Registration has already pinned the verified image for this generation.
+   The scheduler reserves a worker turn. The instance manager chooses a resident
+   or restores one from that image. Placement never looks up a newer version.
+   Each call into
    [the sandbox](../crates/isoplane-sandbox/src/wasm_sandbox/) requires exclusive
    access to the store. A parked request keeps its request slot and gives up
    the worker. The sandbox returns with an empty guest stack.
-4. The host registers asynchronous work before starting it. A completion
-   carries the original operation ticket. `PendingOperations` retains the result
-   and notifies the scheduler, which can combine wakes for the same instance.
-   Only a subsequent turn can enter the guest. `BackgroundWork` owns the
-   separate allowance for work that outlives a request.
+4. The host registers asynchronous work before starting it. `PendingOperations`
+   tracks the original producer ticket and the current receiver. On handoff to
+   `BackgroundWork`, the instance becomes the receiver and the producer can
+   finish with its original ticket. Serving completions notify the scheduler,
+   which can combine wakes for the same instance. Initialization has a private
+   receiver. Only a subsequent turn can enter the guest.
 5. `InvocationCompletion` settles each slice and closes the invocation at its
    terminal outcome. `ExecutionAccounting` records usage. Delivery can still
    fail after the HTTP status has been sent. The
@@ -73,14 +78,26 @@ validates the command, takes the installation lock and admits the bundle
 against the configured runtime inventory. [`DeploymentInstallation`](../crates/isoplane-local/src/catalog/installation.rs)
 stages a new revision with immutable application files and settings.
 
-The producer receives a preparation handle. Through `ApplicationLifecycle`,
-`DeploymentLifecycle` joins matching requests and `TemplatePreparation` drives
-sandbox initialization and capture. [`isoplane-runtime-build`](../crates/isoplane-runtime-build/src/)
+`ApplicationLifecycle` has separate producer and serving implementations.
+Only a producer can start initialization. Its `DeploymentLifecycle` joins
+requests for the same frozen inputs and `TemplatePreparation` drives sandbox
+initialization and capture. If every waiter leaves before publication, the
+attempt stops. Once the write begins, the producer waits for its result.
+A serving host can verify an existing template and register it.
+
+[`isoplane-runtime-build`](../crates/isoplane-runtime-build/src/)
 owns runtime validation and compilation storage. The
 [local artifact store](../crates/isoplane-local/src/artifacts/) stages the image
 and verifies the published files through the ordinary loader. The catalog binds
-the revision to its settings.
-The candidate receipt identifies that exact publication.
+the revision to its settings. The candidate receipt identifies that exact
+publication.
+
+For a pinned runtime, the optional
+[`isoplane-publish-runtime`](../crates/isoplane-standalone/src/bin/publish_runtime.rs)
+command uses the server's validated inventory and target profile to run
+`RuntimePublication`. The offline command supplies the key and the local
+release writer. The server can load that installed runtime after both the key
+and the compiler cache have been removed.
 
 | Situation | Who changes the selection |
 | --- | --- |
@@ -92,8 +109,9 @@ The candidate receipt identifies that exact publication.
 | The daemon restarts | `StartupReconciliation` verifies the selected revisions under the startup guard. The route table publishes the complete set before traffic starts. |
 
 The [catalog](../crates/isoplane-local/src/catalog/) keeps route lookup,
-publication, startup inventory and revision access separate. A route lookup
-returns one dispatch right. The artifact loader receives a verified grant for
+publication, startup inventory and revision access separate. Ingress gets
+only a `RouteLookup` that resolves one dispatch right at a time and reports
+the route generation for diagnostics. The artifact loader receives a verified grant for
 the pinned revision. A later edit to an application's settings takes effect
 through a new deployment.
 

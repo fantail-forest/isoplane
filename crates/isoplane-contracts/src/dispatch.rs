@@ -17,6 +17,7 @@ pub struct WorkPermit {
 }
 
 impl WorkPermit {
+    /// Bind the admission charge to this lookup and release it when the permit drops.
     pub fn hold(target: &InvocationTarget, charge: Box<dyn Send + Sync>) -> Self {
         Self {
             lookup: target.binding(),
@@ -36,12 +37,19 @@ pub struct Invocation {
     pub id: InvocationId,
     /// Released by the execution owner at settlement or by refusal.
     pub permit: WorkPermit,
+    /// The accepted owner receives the input by value.
     pub payload: Payload,
 }
 
 /// Each kind owns its own input. HTTP is currently the only ingress source.
 pub enum Payload {
-    Http { head: HttpHead, upload: Upload },
+    /// A request with separate metadata and body ownership.
+    Http {
+        /// Method, path and headers as admitted by the source.
+        head: HttpHead,
+        /// The request body stays lazy until guest code asks for bytes.
+        upload: Upload,
+    },
 }
 
 impl Invocation {
@@ -58,13 +66,15 @@ impl Invocation {
 /// Latest permitted start, independent of execution and transport budgets.
 #[derive(Clone, Copy, Debug, Default)]
 pub enum MatchDeadline {
+    /// The source sets no placement deadline. Cancellation still applies.
     #[default]
     None,
+    /// Refuse or expire work that has yet to start at this instant.
     At(Instant),
 }
 
 impl MatchDeadline {
-    /// Standalone HTTP has no placement deadline.
+    /// Compare the latest permitted start with the monotonic clock.
     pub fn expired(self) -> bool {
         matches!(self,Self::At(limit) if Instant::now()>=limit)
     }
@@ -76,22 +86,31 @@ pub const OVERLOAD_RETRY_SECONDS: &str = "1";
 /// The engine did not accept this submission. No guest code ran.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Refusal {
+    /// The caller cannot use the target owner.
     #[error("caller is not authorized for the target")]
     Forbidden,
+    /// The caller withdrew the invocation before acceptance.
     #[error("caller cancelled before admission")]
     Cancelled,
+    /// The latest permitted start elapsed during admission.
     #[error("latest start elapsed")]
     Expired,
+    /// The target generation is unknown to this dispatcher.
     #[error("registration no longer available")]
     StaleTarget,
+    /// The route is temporarily refusing calls after repeated failures.
     #[error("route breaker open")]
     BreakerOpen,
+    /// The breaker cannot track another route.
     #[error("route breaker tracking limit reached")]
     BreakerCapacity,
+    /// The attempt lacks capacity bound to this target lookup.
     #[error("execution capacity unavailable")]
     Capacity,
+    /// The scheduler has no place for this attempt.
     #[error("execution queue full")]
     Overloaded,
+    /// The engine stopped or could not allocate an invocation owner.
     #[error("engine unavailable before admission")]
     Unavailable,
 }

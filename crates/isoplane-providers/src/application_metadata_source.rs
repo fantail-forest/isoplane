@@ -55,10 +55,14 @@ fn hostname(value: &str) -> Option<String> {
 /// Providers keep missing, inaccessible and unavailable records distinct.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum LookupError {
+    /// No route or configured selection exists within this scope.
     #[error("unknown application")]
     Unknown,
+    /// The caller cannot inspect this scope. Check authority before disclosing existence.
     #[error("application lookup denied")]
     Denied,
+    /// The provider could not return a consistent result. Startup receives no partial
+    /// list.
     #[error("application metadata unavailable")]
     Unavailable,
 }
@@ -87,41 +91,61 @@ impl RouteLookup {
 
 /// A startup selection holds its own backing until registration takes it.
 pub struct SelectedRevision<Pin> {
+    /// The exact revision selected before this startup.
     pub revision: Revision,
+    /// Manifest to compare in full with the configured application.
     pub policy: AppManifest,
+    /// Runtime version required to register the selected image.
     pub runtime: RuntimeVersion,
+    /// Durable reference for this selection, independent of the live route table.
     pub template: TemplateReference,
+    /// Evidence accepted by the installed reader for this exact selection.
     pub proof: SelectionProof,
+    /// Provider lease that keeps the selected files available across registration.
     pub backing: Pin,
 }
 
 /// Byte identities and policy contain no private configuration values.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Descriptor {
+    /// Owner of the deployment and its settings epoch.
     pub owner: String,
+    /// Manifest frozen at deployment.
     pub policy: AppManifest,
+    /// Immutable input identities and version to compare at publication.
     pub condition: PublicationCondition,
+    /// Published template, if any. A missing file behind a reference is a failed read.
     pub template: Option<TemplateReference>,
 }
 
-/// The condition and the snapshot are read in the same transaction.
+/// The descriptor and snapshot describe one immutable preparation attempt.
 pub struct PreparationRecord {
+    /// Descriptor validated before and after obtaining the snapshot.
     pub descriptor: Descriptor,
+    /// Private settings authorized for this descriptor and its epoch.
     pub settings: SettingsSnapshot,
 }
 
+/// Outcomes of a scoped metadata read or conditional template commit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum RecordError {
+    /// The requested action is outside the bound role or owner.
     #[error("metadata operation outside this authority")]
     Denied,
+    /// An authorized revision or one of its required inputs is absent.
     #[error("required revision is missing")]
     Missing,
+    /// A present record could not be decoded or verified.
     #[error("invalid deployment record")]
     Corrupt,
+    /// The settings epoch, frozen inputs or committed reference changed. Re-read the
+    /// record.
     #[error("input or publication no longer current")]
     Stale,
+    /// A dependency failed before the operation could commit.
     #[error("deployment metadata unavailable")]
     Unavailable,
+    /// The reference may already be visible. Read back the same identity before retrying.
     #[error("metadata write may be visible")]
     Unconfirmed,
 }
@@ -147,6 +171,8 @@ pub trait ApplicationMetadataSource<
     SelectionError: From<LookupError> + Send + 'static = LookupError,
 >: Send + Sync + 'static
 {
+    /// Pin the current registration for one request. The result contains no private
+    /// settings.
     async fn resolve(&self, _key: &RouteKey) -> Result<InvocationTarget, LookupError> {
         Err(LookupError::Denied)
     }
@@ -160,12 +186,15 @@ pub trait ApplicationMetadataSource<
     async fn selected(&self) -> Result<Vec<SelectedRevision<Pin>>, SelectionError> {
         Err(LookupError::Denied.into())
     }
+    /// Return the public descriptor for the authorized revision.
     async fn describe(&self, _revision: &Revision) -> Result<Descriptor, RecordError> {
         Err(RecordError::Denied)
     }
+    /// Obtain the descriptor and its matching private snapshot while still unpublished.
     async fn preparation(&self, _revision: &Revision) -> Result<PreparationRecord, RecordError> {
         Err(RecordError::Denied)
     }
+    /// Recover the host policy sealed for the exact revision and receipt.
     async fn host_grant(
         &self,
         _revision: &Revision,
@@ -173,6 +202,8 @@ pub trait ApplicationMetadataSource<
     ) -> Result<HostGrant, RecordError> {
         Err(RecordError::Denied)
     }
+    /// Bind a verified image to unchanged inputs. An identical repeat succeeds. A
+    /// different winner is stale. This operation never selects traffic.
     async fn commit_template(
         &self,
         _expected: PublicationCondition,
