@@ -63,6 +63,28 @@ pub enum LookupError {
     Unavailable,
 }
 
+/// The only metadata interface given to ingress. The provider stays
+/// private even when the same implementation supports other operations.
+/// The listener shares the lookup with its dispatcher as one routing snapshot.
+pub struct RouteLookup(Box<dyn ApplicationMetadataSource>);
+
+impl RouteLookup {
+    /// Give a source adapter just the route methods of this provider.
+    pub fn bind(source: impl ApplicationMetadataSource) -> Self {
+        Self(Box::new(source))
+    }
+
+    /// Pin the selected registration or preserve the provider's refusal.
+    pub async fn resolve(&self, key: &RouteKey) -> Result<InvocationTarget, LookupError> {
+        self.0.resolve(key).await
+    }
+
+    /// Latest route change observed by this provider, for diagnostics only.
+    pub fn generation(&self) -> u64 {
+        self.0.generation()
+    }
+}
+
 /// A startup selection holds its own backing until registration takes it.
 pub struct SelectedRevision<Pin> {
     pub revision: Revision,
@@ -116,8 +138,9 @@ impl From<SettingsError> for RecordError {
     }
 }
 
-/// Roles receive only the methods bound to their scope. A route result
-/// cannot be used to obtain a deployment record or publish an image.
+/// Host providers implement operations for a single role. Unsupported
+/// reads and writes default to denial. Bind a [RouteLookup] before
+/// passing a catalog to ingress.
 #[async_trait::async_trait]
 pub trait ApplicationMetadataSource<
     Pin: Send + 'static = (),

@@ -2,7 +2,7 @@
 //! can mutate a selection or issue a lookup pin.
 #[cfg(any(test, feature = "test-util"))]
 use isoplane_contracts::identity::RegistrationTarget;
-use isoplane_providers::application_metadata_source::{ApplicationMetadataSource, RouteKey};
+use isoplane_providers::application_metadata_source::{RouteKey, RouteLookup};
 use std::sync::Arc;
 
 #[cfg(unix)]
@@ -72,8 +72,9 @@ impl RoutePublication {
     pub fn new() -> Self {
         Self::default()
     }
-    pub fn catalog(&self) -> Arc<dyn ApplicationMetadataSource> {
-        Arc::new(super::LocalApplicationCatalog::installed(
+    /// Resolve the currently published hosts without holding the writer.
+    pub fn catalog(&self) -> RouteLookup {
+        RouteLookup::bind(super::LocalApplicationCatalog::installed(
             self.routes.clone(),
         ))
     }

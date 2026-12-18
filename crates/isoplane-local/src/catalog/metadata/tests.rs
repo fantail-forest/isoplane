@@ -16,7 +16,9 @@ async fn only_the_bound_attempt_may_publish_and_identical_replay_is_idempotent()
         catalog.preparation(&Revision::new("app", "old")).await,
         Err(RecordError::Denied)
     ));
-    let permissions = super::super::RoutePublication::new().catalog();
+    // Exercise the provider itself. The lookup handed to ingress
+    // exposes none of these methods.
+    let permissions = LocalApplicationCatalog::installed(Default::default());
     assert!(matches!(
         permissions.preparation(&revision).await,
         Err(RecordError::Denied)

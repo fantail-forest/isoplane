@@ -219,7 +219,7 @@ async fn a_queued_request_keeps_its_dispatcher_while_a_project_reloads() {
         })),
     );
     let (attempted, mut attempts) = mpsc::channel(2);
-    routes.publish(Arc::new(original), Arc::new(Submissions(attempted)));
+    routes.publish(original, Arc::new(Submissions(attempted)));
     let (first, transport) = connect(REQUEST).await;
     let active = server.clone();
     let serving = tokio::spawn(async move { active.serve(transport).await });
@@ -244,11 +244,7 @@ async fn a_queued_request_keeps_its_dispatcher_while_a_project_reloads() {
     assert!(attempts.try_recv().is_err());
     let new = Arc::new(FakeDispatcher::new());
     routes.publish(
-        Arc::new(catalog::project(
-            quotes_target("v2", CodeTier::Fast),
-            2,
-            None,
-        )),
+        catalog::project(quotes_target("v2", CodeTier::Fast), 2, None),
         new.clone(),
     );
     drop(first);

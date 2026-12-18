@@ -24,7 +24,6 @@ use isoplane_local::artifacts::InstallationRequest;
 use isoplane_local::catalog::{
     self, AdmittedPackage, RoutePublication, StagedRevision, StartupGuard,
 };
-use isoplane_providers::application_metadata_source::ApplicationMetadataSource;
 use isoplane_sandbox::wasm_sandbox::{ConnectionSettings, DestinationPolicy, WasmSandbox};
 use rustix::process::{getrlimit, setrlimit, Resource, Rlimit};
 use std::{
@@ -339,12 +338,11 @@ impl RuntimeAssembly {
             candidates: candidates.clone(),
         };
         let commands = ControlChannel::server(inputs, lifecycle, routes.clone());
-        let catalog: Arc<dyn ApplicationMetadataSource> = routes.catalog();
         let dispatch: Arc<dyn InvocationDispatcher> = engine.clone();
         let ingress = Arc::new(IngressMetrics::new());
         observer.attach(engine.counters(), ingress.clone(), capacity.start_gauge())?;
         let http = HTTPServer::new(
-            catalog,
+            routes.catalog(),
             dispatch,
             ingress,
             limits.requests,

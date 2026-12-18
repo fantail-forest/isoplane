@@ -25,7 +25,7 @@ use hyper::Response;
 use isoplane_contracts::dispatch::Cancellation;
 use isoplane_contracts::dispatch::InvocationDispatcher;
 use isoplane_contracts::observation::ExecutionObserver;
-use isoplane_providers::application_metadata_source::ApplicationMetadataSource;
+use isoplane_providers::application_metadata_source::RouteLookup;
 use listener::RequestListener;
 pub use routes::RoutePublisher;
 use routes::Routing;
@@ -74,7 +74,7 @@ pub struct HTTPServer {
 impl HTTPServer {
     /// Share one admission queue across all connections using this server.
     pub fn new(
-        lookup: Arc<dyn ApplicationMetadataSource>,
+        lookup: RouteLookup,
         dispatcher: Arc<dyn InvocationDispatcher>,
         metrics: Arc<IngressMetrics>,
         limits: AdmissionLimits,

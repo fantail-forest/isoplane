@@ -2,7 +2,7 @@
 //! receives a publisher. An application router never changes its generation.
 use crate::application_router::ApplicationRouter;
 use isoplane_contracts::dispatch::InvocationDispatcher;
-use isoplane_providers::application_metadata_source::ApplicationMetadataSource;
+use isoplane_providers::application_metadata_source::RouteLookup;
 use parking_lot::RwLock;
 use std::sync::Arc;
 
@@ -13,11 +13,8 @@ type Current = Arc<RwLock<Option<Arc<ApplicationRouter>>>>;
 pub struct RoutePublisher(Current);
 
 impl RoutePublisher {
-    pub fn publish(
-        &mut self,
-        lookup: Arc<dyn ApplicationMetadataSource>,
-        dispatcher: Arc<dyn InvocationDispatcher>,
-    ) {
+    /// Replace the lookup and dispatcher atomically for subsequent heads.
+    pub fn publish(&mut self, lookup: RouteLookup, dispatcher: Arc<dyn InvocationDispatcher>) {
         *self.0.write() = Some(Arc::new(ApplicationRouter::new(lookup, dispatcher)));
     }
 
@@ -42,10 +39,7 @@ enum Selection {
 }
 
 impl Routing {
-    pub(super) fn fixed(
-        lookup: Arc<dyn ApplicationMetadataSource>,
-        dispatcher: Arc<dyn InvocationDispatcher>,
-    ) -> Self {
+    pub(super) fn fixed(lookup: RouteLookup, dispatcher: Arc<dyn InvocationDispatcher>) -> Self {
         Self(Selection::Fixed(Arc::new(ApplicationRouter::new(
             lookup, dispatcher,
         ))))

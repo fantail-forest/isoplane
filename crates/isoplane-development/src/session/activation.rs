@@ -167,7 +167,7 @@ impl ActiveRevision {
                 EntryPolicy::Debug(debug) => Some(Box::new(move || debug.lease())),
             },
         );
-        routes.publish(Arc::new(route), self.engine.clone());
+        routes.publish(route, self.engine.clone());
     }
 
     pub(super) async fn shutdown(self) -> anyhow::Result<()> {

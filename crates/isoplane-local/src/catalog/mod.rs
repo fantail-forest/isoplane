@@ -4,7 +4,7 @@ mod routes;
 
 use isoplane_contracts::identity::{InvocationTarget, RegistrationTarget};
 use isoplane_providers::application_metadata_source::{
-    ApplicationMetadataSource, LookupError, RouteKey,
+    ApplicationMetadataSource, LookupError, RouteKey, RouteLookup,
 };
 #[cfg(any(unix, test, feature = "test-util"))]
 use routes::RouteTable;
@@ -59,14 +59,14 @@ pub fn project(
     target: RegistrationTarget,
     generation: u64,
     acquire: Option<Box<Acquire>>,
-) -> impl ApplicationMetadataSource {
-    LocalApplicationCatalog(PublishedRoutes {
+) -> RouteLookup {
+    RouteLookup::bind(LocalApplicationCatalog(PublishedRoutes {
         binding: Scope::Project(ProjectRoute {
             target: Arc::new(target),
             generation,
             acquire,
         }),
-    })
+    }))
 }
 
 #[async_trait::async_trait]
