@@ -160,7 +160,11 @@ impl SliceScheduler {
             .completion
             .placement()
             .and_then(|request| self.instances.authorize_start(slot, src, &request));
-        let Ok(instances::StartDecision::Enter(request)) = decision else {
+        let Ok(instances::StartDecision::Enter {
+            permit: request,
+            invocation,
+        }) = decision
+        else {
             drop(guard);
             if matches!(
                 self.instances.cancel_start(entry, slot, src),
@@ -185,9 +189,23 @@ impl SliceScheduler {
         // Bind execution and the implicit control slot to the same generation
         // before the first guest instruction or disconnect notification.
         let mut job = job;
+        let upload = match &job.rec.kind {
+            isoplane_contracts::guest::invocation::DispatchKind::Http(_) => {
+                Some(job.upload.take().unwrap_or_else(|| {
+                    isoplane_sandbox::wasm_sandbox::UploadReader::new(None, false)
+                }))
+            }
+            _ => None,
+        };
+        let scope = isoplane_sandbox::wasm_sandbox::DispatchScope::request(
+            did,
+            invocation,
+            upload,
+            job.stream.clone(),
+        );
         let dispatch = slot
             .ctx
-            .start_dispatch(crate::execution_engine::now_ms(), did);
+            .start_scope(crate::execution_engine::now_ms(), scope);
         job.rec.cancel_future = dispatch.arm_cancellation();
 
         self.instances.insert_active(
@@ -221,16 +239,7 @@ impl SliceScheduler {
         let observer: Arc<dyn crate::execution_engine::accounting::reactor::Observer> =
             job.completion.clone();
         dispatch.reactor_attribution.set(&observer);
-        if let isoplane_contracts::guest::invocation::DispatchKind::Http(_) = &job.rec.kind {
-            dispatch.scope.streams.attach_upload(
-                job.upload.clone().unwrap_or_else(|| {
-                    isoplane_sandbox::wasm_sandbox::UploadReader::new(None, false)
-                }),
-            );
-        }
-
         if let Some(stream) = &job.stream {
-            dispatch.scope.streams.attach_reply(stream.clone());
             let scheduler = Arc::downgrade(self);
             let owner = Arc::downgrade(slot);
             let cancelled = Arc::downgrade(&dispatch);

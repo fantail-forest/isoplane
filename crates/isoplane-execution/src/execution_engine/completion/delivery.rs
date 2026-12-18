@@ -14,7 +14,7 @@ impl InvocationCompletion {
             return self.finish_and_release(slot, entry, did, d);
         }
         if let Some(request) = slot.ctx.dispatch(did) {
-            request.scope.streams.close_upload();
+            request.scope.close_upload();
         }
         let work = self.operations.survivors(slot.id, did);
         // With no work to transfer, the instance still goes through
@@ -41,7 +41,7 @@ impl InvocationCompletion {
         let stream = slot
             .ctx
             .dispatch(did)
-            .and_then(|dispatch| dispatch.scope.streams.reply());
+            .and_then(|dispatch| dispatch.scope.reply_for(owner.accounting.invocation()?));
         if let Some(stream) = stream {
             if stream.has_started() {
                 if let Some(error) = &result.trap {
@@ -72,7 +72,7 @@ impl InvocationCompletion {
     ) -> Option<BoundaryAction> {
         let owner = self.instances.owner(slot.id, did)?;
         let dispatch = slot.ctx.dispatch(did)?;
-        let stream = dispatch.scope.streams.reply()?;
+        let stream = dispatch.scope.reply_for(owner.accounting.invocation()?)?;
         let failure = stream.failure();
         let ended_by_client = stream.is_cancelled() || failure.is_some();
         let head = if ended_by_client {

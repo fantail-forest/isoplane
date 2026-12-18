@@ -23,7 +23,10 @@ impl PlacementError {
 /// A rejected start keeps its unstarted owner. Only an unpinned,
 /// memory-ineligible reservation can return to ordinary scheduling.
 pub(in crate::execution_engine) enum StartDecision {
-    Enter(CapacityLease),
+    Enter {
+        permit: CapacityLease,
+        invocation: isoplane_contracts::identity::InvocationId,
+    },
     Return,
 }
 
@@ -120,7 +123,10 @@ impl InstanceManager {
                 Ok(StartDecision::Return)
             };
         }
-        Ok(StartDecision::Enter(lease))
+        Ok(StartDecision::Enter {
+            permit: lease,
+            invocation: request.invocation,
+        })
     }
 
     /// A named resident can join or be reused. Never activate on a miss.

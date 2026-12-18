@@ -166,7 +166,7 @@ impl InvocationCompletion {
             let stream = slot
                 .ctx
                 .dispatch(did)
-                .and_then(|dispatch| dispatch.scope.streams.take_reply());
+                .and_then(|dispatch| dispatch.scope.take_reply());
             slot.ctx.end_dispatch(did);
             stream.map(|stream| {
                 stream.fail("host_panic".into());
@@ -217,7 +217,7 @@ impl InvocationCompletion {
         let stream = slot
             .ctx
             .dispatch(dispatch)
-            .and_then(|state| state.scope.streams.take_reply());
+            .and_then(|state| state.scope.take_reply());
         let _response = stream.as_ref().map(|stream| stream.clone().settlement());
         let _completion = owner.settlement();
         if let Some(stream) = stream {
@@ -305,9 +305,7 @@ impl InvocationCompletion {
                     let state = slot
                         .as_ref()
                         .and_then(|slot| slot.ctx.dispatch(dispatch.dispatch_id));
-                    let stream = state
-                        .as_ref()
-                        .and_then(|state| state.scope.streams.take_reply());
+                    let stream = state.as_ref().and_then(|state| state.scope.take_reply());
                     let _response = stream.as_ref().map(|stream| stream.clone().settlement());
                     let _completion = owner.settlement();
                     if let Some(stream) = stream {

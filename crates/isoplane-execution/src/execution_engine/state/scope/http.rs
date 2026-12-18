@@ -59,11 +59,7 @@ mod tests {
             });
         context.begin_dispatch(1, 1);
         let transport = isoplane_sandbox::wasm_sandbox::ReplyStream::new(1024);
-        context
-            .current()
-            .scope
-            .streams
-            .attach_reply(transport.clone());
+        context.current().scope.attach_reply(transport.clone());
         let mut bindings = LivePlatform::new(context.clone());
         let head = ResponseHead {
             status: 200,
@@ -95,11 +91,7 @@ mod tests {
         let context = ctx();
         context.begin_dispatch(1, 1);
         let transport = isoplane_sandbox::wasm_sandbox::ReplyStream::new(1024);
-        context
-            .current()
-            .scope
-            .streams
-            .attach_reply(transport.clone());
+        context.current().scope.attach_reply(transport.clone());
         assert!(
             transport.exchange().now_or_never().is_none(),
             "no response headers exist for the requester to receive"
@@ -142,11 +134,7 @@ mod tests {
         let context = ctx();
         context.begin_dispatch(1, 1);
         let transport = isoplane_sandbox::wasm_sandbox::ReplyStream::new(1024);
-        context
-            .current()
-            .scope
-            .streams
-            .attach_reply(transport.clone());
+        context.current().scope.attach_reply(transport.clone());
         let mut bindings = LivePlatform::new(context.clone());
         let head = postcard::to_allocvec(&ResponseHead {
             status: 200,
@@ -174,17 +162,15 @@ mod tests {
         let second = context.start_dispatch(2, 202);
         let first_stream = isoplane_sandbox::wasm_sandbox::ReplyStream::new(1024);
         let second_stream = isoplane_sandbox::wasm_sandbox::ReplyStream::new(1024);
-        first.scope.streams.attach_reply(first_stream.clone());
-        second.scope.streams.attach_reply(second_stream.clone());
+        first.scope.attach_reply(first_stream.clone());
+        second.scope.attach_reply(second_stream.clone());
         first
             .scope
-            .streams
             .attach_upload(isoplane_sandbox::wasm_sandbox::UploadReader::new(
                 None, true,
             ));
         second
             .scope
-            .streams
             .attach_upload(isoplane_sandbox::wasm_sandbox::UploadReader::new(
                 None, false,
             ));
@@ -240,12 +226,12 @@ mod tests {
         let mut bindings = LivePlatform::new(context.clone());
         for (owner, bytes) in [(11, b"first".as_slice()), (22, b"second".as_slice())] {
             let dispatch = context.start_dispatch(0, owner);
-            dispatch.scope.streams.attach_upload(
-                isoplane_sandbox::wasm_sandbox::UploadReader::new(
+            dispatch
+                .scope
+                .attach_upload(isoplane_sandbox::wasm_sandbox::UploadReader::new(
                     Some(Box::new(Upload(Some(bytes.to_vec())))),
                     true,
-                ),
-            );
+                ));
         }
         for (owner, bytes) in [(11, b"first".as_slice()), (22, b"second".as_slice())] {
             let id = bindings.call_future(call("req_body_read", &[], [16, owner, 0]));

@@ -113,7 +113,7 @@ impl InvocationCompletion {
         let closed_response = slot
             .ctx
             .dispatch(did)
-            .filter(|dispatch| dispatch.scope.streams.reply().is_some())
+            .filter(|dispatch| dispatch.scope.has_reply())
             .and_then(|_| slot.ctx.platform.responses.lock().finished_stream(did));
         let completion = if slice_completion == Completion::Cancelled
             && !slot
@@ -166,7 +166,7 @@ impl InvocationCompletion {
                 let streams = slot
                     .ctx
                     .dispatch(did)
-                    .is_some_and(|dispatch| dispatch.scope.streams.reply().is_some());
+                    .is_some_and(|dispatch| dispatch.scope.has_reply());
                 let mut responses = slot.ctx.platform.responses.lock();
                 let streaming_open = response_handle
                     .and_then(|h| responses.get(h))

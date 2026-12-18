@@ -2,13 +2,13 @@ use crate::wasm_sandbox::api::ExecutableLease;
 use crate::wasm_sandbox::{
     platform::NativeResources,
     resources::{GuestResourceLimits, ResourceCount, ResourceLimits},
-    streams::{handles::ReplyHandles, RequestStreams},
+    streams::{handles::ReplyHandles, ReplyStream, RequestStreams, UploadReader},
 };
 use isoplane_contracts::lifecycle::TemplateReference;
 use isoplane_contracts::{
     config::Limits,
     guest::status::TrapCode,
-    identity::{HostGrant, InstanceId, Revision},
+    identity::{HostGrant, InstanceId, InvocationId, Revision},
 };
 use isoplane_providers::application_secret_source::SettingsError;
 use parking_lot::Mutex;
@@ -28,7 +28,7 @@ pub struct ApplicationPolicy {
 
 /// Only the active caller's platform state is visible at a guest entry.
 pub struct DispatchScope {
-    pub streams: RequestStreams,
+    pub(super) streams: RequestStreams,
     pub(super) log_bytes: AtomicU32,
     pub(super) log_level_reported: AtomicBool,
     #[cfg(feature = "rust-guests")]
@@ -39,9 +39,48 @@ impl DispatchScope {
     pub fn set_log_usage(&self, used: u32) {
         self.log_bytes.store(used, Ordering::Relaxed);
     }
+    /// A turn that carries no caller-owned HTTP exchange.
     pub fn new(dispatch: u64) -> Self {
+        Self::bind(RequestStreams::new(dispatch))
+    }
+
+    pub fn request(
+        dispatch: u64,
+        invocation: InvocationId,
+        upload: Option<Arc<UploadReader>>,
+        reply: Option<Arc<ReplyStream>>,
+    ) -> Self {
+        Self::bind(RequestStreams::request(dispatch, invocation, upload, reply))
+    }
+
+    pub fn dispatch(&self) -> u64 {
+        self.streams.dispatch()
+    }
+    pub fn close_upload(&self) {
+        self.streams.close_upload()
+    }
+    pub fn has_reply(&self) -> bool {
+        self.streams.reply().is_some()
+    }
+    pub fn reply_for(&self, invocation: InvocationId) -> Option<Arc<ReplyStream>> {
+        self.streams.reply_for(invocation)
+    }
+    pub fn take_reply(&self) -> Option<Arc<ReplyStream>> {
+        self.streams.take_reply()
+    }
+
+    #[cfg(feature = "test-util")]
+    pub fn attach_upload(&self, upload: Arc<UploadReader>) {
+        self.streams.attach_upload(upload)
+    }
+    #[cfg(feature = "test-util")]
+    pub fn attach_reply(&self, reply: Arc<ReplyStream>) {
+        self.streams.attach_reply(reply)
+    }
+
+    fn bind(streams: RequestStreams) -> Self {
         Self {
-            streams: RequestStreams::new(dispatch),
+            streams,
             log_bytes: AtomicU32::new(0),
             log_level_reported: AtomicBool::new(false),
             #[cfg(feature = "rust-guests")]

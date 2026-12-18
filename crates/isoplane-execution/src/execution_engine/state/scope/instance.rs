@@ -9,6 +9,7 @@ use super::OperationRuntime;
 use crate::execution_engine::accounting::ApplicationUsage;
 #[cfg(feature = "test-util")]
 use isoplane_contracts::identity::InstanceId;
+use isoplane_sandbox::wasm_sandbox::DispatchScope;
 
 #[cfg(feature = "test-util")]
 use isoplane_sandbox::wasm_sandbox::testing::ApplicationPolicy;
@@ -137,13 +138,15 @@ impl InstanceExecution {
         requests_per_instance: std::num::NonZeroU16,
     ) -> Self {
         let instance = platform.instance;
-        let no_dispatch = InvocationState::new(0, None);
+        let no_dispatch = InvocationState::new(DispatchScope::new(0), None);
         let background = Arc::new(crate::execution_engine::background::BackgroundWork::new(
             instance,
             rt.as_ref().map(|host| host.background_signals()),
         ));
-        let background_io =
-            InvocationState::new(crate::execution_engine::operations::INSTANCE_WORK, None);
+        let background_io = InvocationState::new(
+            DispatchScope::new(crate::execution_engine::operations::INSTANCE_WORK),
+            None,
+        );
         let observer: Arc<dyn crate::execution_engine::accounting::reactor::Observer> =
             background.clone();
         background_io.reactor_attribution.set(&observer);
@@ -168,12 +171,16 @@ impl InstanceExecution {
         self.platform.advance(now_ms);
         let state = match dispatch {
             0 => self.no_dispatch.clone(),
-            _ => self.dispatch_state(dispatch),
+            _ => self.dispatch_state(dispatch, || DispatchScope::new(dispatch)),
         };
         *self.current.lock() = state;
     }
 
-    fn dispatch_state(&self, dispatch: u64) -> Arc<InvocationState> {
+    fn dispatch_state(
+        &self,
+        dispatch: u64,
+        scope: impl FnOnce() -> DispatchScope,
+    ) -> Arc<InvocationState> {
         let mut dispatches = self.dispatches.lock();
         if dispatches.closed {
             return self.no_dispatch.clone();
@@ -181,7 +188,7 @@ impl InstanceExecution {
         if let Some(state) = dispatches.active.get(&dispatch) {
             return state.clone();
         }
-        let state = InvocationState::new(dispatch, self.open_callbacks(dispatch));
+        let state = InvocationState::new(scope(), self.open_callbacks(dispatch));
         dispatches.active.insert(dispatch, state.clone());
         state
     }
@@ -210,9 +217,11 @@ impl InstanceExecution {
     #[cfg(feature = "test-util")]
     pub fn begin_bodyless_http_slice(&self, now_ms: u64, dispatch: u64) {
         self.begin_slice(now_ms, dispatch);
-        self.current().scope.streams.attach_upload(
-            isoplane_sandbox::wasm_sandbox::UploadReader::new(None, false),
-        );
+        self.current()
+            .scope
+            .attach_upload(isoplane_sandbox::wasm_sandbox::UploadReader::new(
+                None, false,
+            ));
     }
 
     /// Starts a new dispatch and makes it current.
@@ -224,9 +233,20 @@ impl InstanceExecution {
     /// Starts the state for a new dispatch and makes it current. A dispatch
     /// with the same id that is still in progress is ended first.
     pub(crate) fn start_dispatch(&self, now_ms: u64, dispatch: u64) -> Arc<InvocationState> {
+        self.start_scope(now_ms, DispatchScope::new(dispatch))
+    }
+
+    pub(in crate::execution_engine) fn start_scope(
+        &self,
+        now_ms: u64,
+        scope: DispatchScope,
+    ) -> Arc<InvocationState> {
+        let dispatch = scope.dispatch();
         self.end_dispatch(dispatch);
-        self.begin_slice(now_ms, dispatch);
-        self.current()
+        self.platform.advance(now_ms);
+        let state = self.dispatch_state(dispatch, || scope);
+        *self.current.lock() = state.clone();
+        state
     }
 
     /// Ends a dispatch's state, closing what it held open.

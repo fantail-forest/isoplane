@@ -10,11 +10,13 @@ pub use upload::UploadReader;
 use super::api::{Operation, OperationContext, OperationValue};
 use handles::{ReplyHandles, ResponseError};
 use isoplane_contracts::guest::result::{FutureError, ResultRecord};
+use isoplane_contracts::identity::InvocationId;
 use parking_lot::Mutex;
 use std::sync::{Arc, OnceLock};
 
-pub struct RequestStreams {
+pub(super) struct RequestStreams {
     dispatch: u64,
+    invocation: Option<InvocationId>,
     upload: OnceLock<Arc<UploadReader>>,
     reply: Mutex<Option<Arc<ReplyStream>>>,
 }
@@ -23,16 +25,44 @@ impl RequestStreams {
     pub fn new(dispatch: u64) -> Self {
         Self {
             dispatch,
+            invocation: None,
             upload: OnceLock::new(),
             reply: Mutex::new(None),
         }
     }
 
+    /// Bind both directions before a request becomes runnable. The transport
+    /// and upload are transferred with the accepted invocation.
+    pub(super) fn request(
+        dispatch: u64,
+        invocation: InvocationId,
+        upload: Option<Arc<UploadReader>>,
+        reply: Option<Arc<ReplyStream>>,
+    ) -> Self {
+        Self {
+            dispatch,
+            invocation: Some(invocation),
+            upload: upload.map(OnceLock::from).unwrap_or_default(),
+            reply: Mutex::new(reply),
+        }
+    }
+
+    pub(super) fn dispatch(&self) -> u64 {
+        self.dispatch
+    }
+
+    pub(super) fn reply_for(&self, invocation: InvocationId) -> Option<Arc<ReplyStream>> {
+        self.invocation.filter(|owner| *owner == invocation)?;
+        self.reply()
+    }
+
+    #[cfg(feature = "test-util")]
     pub fn attach_upload(&self, body: Arc<UploadReader>) {
         if self.upload.set(body).is_err() {
             tracing::error!(dispatch = self.dispatch, "duplicate upload");
         }
     }
+    #[cfg(feature = "test-util")]
     pub fn attach_reply(&self, stream: Arc<ReplyStream>) {
         let mut current = self.reply.lock();
         if current.is_some() {

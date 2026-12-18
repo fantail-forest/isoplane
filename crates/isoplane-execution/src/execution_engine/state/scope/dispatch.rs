@@ -5,7 +5,6 @@ use std::sync::Arc;
 use super::cancellation::Cancellation;
 
 pub struct InvocationState {
-    id: u64,
     pub(crate) scope: isoplane_sandbox::wasm_sandbox::DispatchScope,
     cancellation: Cancellation,
     /// The dispatch's implicit cancellation future; the host cancels by
@@ -15,10 +14,12 @@ pub struct InvocationState {
 }
 
 impl InvocationState {
-    pub(super) fn new(id: u64, operations: Option<Arc<CompletionPort>>) -> Arc<Self> {
+    pub(super) fn new(
+        scope: isoplane_sandbox::wasm_sandbox::DispatchScope,
+        operations: Option<Arc<CompletionPort>>,
+    ) -> Arc<Self> {
         Arc::new(Self {
-            id,
-            scope: isoplane_sandbox::wasm_sandbox::DispatchScope::new(id),
+            scope,
             cancellation: Cancellation::default(),
             operations,
             reactor_attribution: crate::execution_engine::accounting::reactor::Attribution::default(
@@ -27,7 +28,7 @@ impl InvocationState {
     }
 
     pub(crate) fn id(&self) -> u64 {
-        self.id
+        self.scope.dispatch()
     }
 
     pub(super) fn operations(&self) -> Option<Arc<CompletionPort>> {
@@ -67,7 +68,7 @@ impl InvocationState {
 
     /// Releases the incoming request body.
     pub(super) fn close(&self) {
-        self.scope.streams.close_upload();
+        self.scope.close_upload();
     }
 }
 
