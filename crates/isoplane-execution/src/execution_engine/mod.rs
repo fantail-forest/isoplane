@@ -164,34 +164,48 @@ impl Default for ExecutionConfig {
     }
 }
 
+/// A host setting prevented construction of a worker pool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum InvalidExecutionConfig {
+    /// No worker can take a guest turn.
     #[error("exec_threads must be positive")]
     Workers,
+    /// No asynchronous worker can drive operations.
     #[error("reactor_threads must be positive")]
     Reactor,
+    /// Each execution worker must contribute at least one backlog place.
     #[error("queue_depth_per_worker must be positive")]
     QueueDepth,
+    /// The resulting backlog exceeds the supported semaphore size.
     #[error("queue_depth_per_worker times exec_threads exceeds the scheduler capacity")]
     QueueCapacity,
+    /// The interval between idle sweeps must be positive.
     #[error("sweep_interval_ms must be positive")]
     Maintenance,
+    /// A resident needs a positive idle allowance.
     #[error("background_idle_limit_ms must be positive")]
     BackgroundIdle,
+    /// A cancelled dispatch needs a positive grace period.
     #[error("cancellation_grace_ms must be positive")]
     Grace,
+    /// A streaming response requires space for at least one byte.
     #[error("response_queue_bytes must be positive")]
     ResponseQueue,
 }
 
+/// The engine failed to start and cannot accept work.
 #[derive(Debug, thiserror::Error)]
 pub enum EngineStartError {
+    /// Check host settings before trying again.
     #[error(transparent)]
     Configuration(#[from] InvalidExecutionConfig),
+    /// Failed to start the operation runtime.
     #[error("starting execution reactor: {0}")]
     Reactor(#[source] std::io::Error),
+    /// Failed to start all guest scheduling workers.
     #[error("starting guest workers: {0}")]
     Workers(#[source] std::io::Error),
+    /// Failed to start the resident maintenance loop.
     #[error("starting instance maintenance: {0}")]
     Maintenance(#[source] std::io::Error),
 }
@@ -305,6 +319,8 @@ impl ExecutionEngine {
         Self::launch(cfg, services, capacity, observer, EngineSource::Debug)
     }
 
+    /// Consume a session capability and register one module on its dedicated debug engine.
+    /// Dropping the returned guard ends the session.
     #[cfg(feature = "local-debug")]
     pub fn register_debug(
         &self,
@@ -453,10 +469,12 @@ impl ExecutionEngine {
         self.instances.reclaim_sample(candidate)
     }
 
+    /// Share a read-only source of snapshots without retaining the engine.
     pub fn counters(&self) -> ExecutionCounters {
         ExecutionCounters::new(&self.metrics)
     }
 
+    /// Take one sample of the execution counters and resident population.
     pub fn metrics(&self) -> ExecutionSnapshot {
         self.metrics.snapshot()
     }

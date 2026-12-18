@@ -19,18 +19,25 @@ use isoplane_sandbox::wasm_sandbox::{
 use std::{sync::Arc, time::Instant};
 use tokio_util::sync::CancellationToken;
 
+/// Stage at which a runtime build stopped.
 #[derive(Debug, thiserror::Error)]
 pub enum BaselineBuildError {
+    /// The portable runtime or its requested build profile was refused.
     #[error("validating runtime: {0}")]
     Validation(#[from] ValidationError),
+    /// Native compilation or the compiler cache failed.
     #[error("compiling runtime: {0}")]
     Compile(#[from] CacheError),
+    /// No initialization slot was available.
     #[error("runtime initialization capacity unavailable")]
     Capacity,
+    /// Initialization failed before producing a usable runtime.
     #[error("runtime initialization: {0}")]
     Initialization(#[source] CaptureError),
+    /// The runtime image or its identity could not be verified.
     #[error("verifying runtime image: {0}")]
     Verification(#[source] CaptureError),
+    /// The build owner requested cancellation.
     #[error("runtime build cancelled")]
     Cancelled,
 }
@@ -78,20 +85,24 @@ pub struct BaselineEntry<'a> {
 }
 
 impl BaselineEntry<'_> {
+    /// Opaque identity of the requested runtime and its preparation profile.
     pub fn identity(&self) -> PreparedIdentity {
         self.identity
     }
 
+    /// Pin the cache entry for this request and build of the host library.
     pub fn lease(&self) -> Result<Arc<StorageLease>, CacheError> {
         self.cache.lease(&self.identity.digest())
     }
 
+    /// Return the bound inputs for the provider to load or prepare.
     pub fn into_request(self) -> BaselineRequest {
         self.request
     }
 }
 
 impl BaselinePreparation {
+    /// Build baselines using this directory's cache and shared initialization slot.
     pub fn new(storage: &NativeStorage) -> Self {
         Self {
             cache: CompilationCache::native(storage),
@@ -243,6 +254,8 @@ impl From<BaselineBuildError> for CaptureError {
 /// The storage owner decides whether a baseline needs a build. It returns
 /// a pinned, verified image for the exact portable input and target profile.
 pub trait RuntimeBaselines: Send + Sync {
+    /// Return a verified baseline pinned for the life of the lease. Concurrent callers for
+    /// the same entry may reuse the winner.
     fn acquire(
         &self,
         entry: BaselineEntry<'_>,

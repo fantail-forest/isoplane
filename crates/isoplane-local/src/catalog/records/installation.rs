@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::artifacts::DeploymentReceipt;
 
+/// Encoded size limit applied both when recording a selection and when reopening it.
 pub const MAX_SELECTION_BYTES: usize = 1024 * 1024;
 
 /// A local installation could not be read, selected or reclaimed.

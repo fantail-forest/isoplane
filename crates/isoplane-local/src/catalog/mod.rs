@@ -126,6 +126,7 @@ pub(crate) use metadata::{installed_revision, staged_revision};
 #[cfg(unix)]
 pub use metadata::{serving, CandidateInventory, ServingCatalog, StartupInventory};
 
+/// Decode a bounded portable package and validate its layout before installation.
 pub mod archive;
 
 #[cfg(unix)]

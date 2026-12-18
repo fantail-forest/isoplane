@@ -10,6 +10,7 @@ use isoplane_sandbox::wasm_sandbox::{DebugCapability, DebugModule, DebugStop};
 
 use super::{DeploymentLifecycle, RegistrationMode};
 
+/// The session owns this route until it stops or drops the guard.
 #[must_use = "dropping the registration closes the debug session"]
 pub struct DebugRegistration {
     registration: RevisionRegistration,
@@ -17,9 +18,11 @@ pub struct DebugRegistration {
 }
 
 impl DebugRegistration {
+    /// Target used to obtain a dispatch pin for this debug session.
     pub fn target(&self) -> &RegistrationTarget {
         self.registration.target()
     }
+    /// Interrupt a host wait and retire the route. Repeating the call is safe.
     pub fn stop(&self) {
         self.interrupt.stop();
         self.registration.retire();

@@ -12,8 +12,10 @@ const RUNTIME_IDENTITY_BYTES: u64 = 64 * 1024;
 /// Why a package archive is refused.
 #[derive(Debug, thiserror::Error)]
 pub enum ArchiveError {
+    /// The encoded archive exceeded the host read limit.
     #[error("encoded application package exceeds {limit} bytes")]
     Encoded { limit: u64 },
+    /// The package could not be opened or read.
     #[error("reading the application package: {0}")]
     Read(#[source] std::io::Error),
     /// The archive is not a readable tar.
@@ -48,6 +50,7 @@ pub enum ArchiveError {
     /// The package's manifest is larger than its limit.
     #[error("the package's {MANIFEST} is larger than {limit_bytes} bytes")]
     ManifestTooLarge { limit_bytes: u64 },
+    /// A repeated or oversized record cannot identify the runtime.
     #[error("a package carries exactly one small runtime identity")]
     AmbiguousRuntime,
     /// The SDK record is malformed or incompatible.
@@ -86,6 +89,8 @@ impl ArchiveLimits {
             .saturating_add(10240)
     }
 
+    /// Read a bounded archive and validate its runtime identity and guest files before
+    /// returning them.
     pub fn read(self, path: &std::path::Path) -> Result<ApplicationArchive, ArchiveError> {
         use std::io::Read;
         let mut archive = Vec::new();

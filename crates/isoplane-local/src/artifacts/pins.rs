@@ -56,6 +56,7 @@ impl DeploymentPin {
         self.lease.pending()
     }
 
+    /// Whether registration needs a first-use decision or already has a durable selection.
     pub fn source(&self) -> RegistrationSource {
         self.source.clone()
     }
@@ -78,6 +79,7 @@ impl DeploymentPin {
         }
     }
 
+    /// Borrow the publication whose backing this pin keeps available.
     pub fn receipt(&self) -> &DeploymentReceipt {
         &self.receipt
     }
@@ -130,6 +132,7 @@ impl RegistrationPin {
         Ok(self.pin.pending())
     }
 
+    /// Borrow the receipt for this exact registration, even after route replacement.
     pub fn receipt(&self) -> &DeploymentReceipt {
         self.pin.receipt()
     }

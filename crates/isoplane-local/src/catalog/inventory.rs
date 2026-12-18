@@ -9,8 +9,10 @@ use std::sync::Arc;
 /// A failed inventory read carries its own installation diagnostic.
 #[derive(Debug, thiserror::Error)]
 pub enum SelectionError {
+    /// The inventory could not resolve the requested set of applications.
     #[error(transparent)]
     Lookup(#[from] LookupError),
+    /// A failure reading the selection or acquiring its artifact pin.
     #[error(transparent)]
     Storage(#[from] RecordError),
 }

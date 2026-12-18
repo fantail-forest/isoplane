@@ -11,7 +11,9 @@ use std::sync::Arc;
 /// compatibility fingerprint.
 #[derive(Clone)]
 pub struct BuildProfile {
+    /// Target sandbox and compiler identity.
     pub engine: Arc<WasmSandbox>,
+    /// Intended use and admission limits for this runtime.
     pub module: ModuleProfile,
 }
 
@@ -31,14 +33,19 @@ impl ValidatedRuntime {
     }
 }
 
+/// Why the portable runtime was refused before native compilation.
 #[derive(Debug, thiserror::Error)]
 pub enum ValidationError {
+    /// The caller is not authorized for this target or runtime.
     #[error("runtime profile is not authorized")]
     UnauthorizedProfile,
+    /// Portable code failed validation for the target.
     #[error("runtime module is invalid: {0}")]
     InvalidModule(#[source] AdmissionFault),
+    /// A required feature is outside the sandbox profile.
     #[error("runtime requires an unsupported feature: {0}")]
     UnsupportedFeature(#[source] AdmissionFault),
+    /// The declared memory exceeds the target limit.
     #[error("runtime exceeds the maximum permitted memory: {0}")]
     MemoryCeiling(#[source] AdmissionFault),
 }

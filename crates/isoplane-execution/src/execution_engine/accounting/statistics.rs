@@ -286,18 +286,33 @@ impl ExecutionMetrics {
     }
 }
 
+/// A sample of engine activity. Counts and sums span the lifetime of the engine.
+/// Activation percentiles use the most recent 4,096 restores. Counts can advance
+/// independently while the sample is collected.
 #[derive(Debug, Clone)]
 pub struct ExecutionSnapshot {
+    /// Placements refused under pressure after trying to join an existing resident.
     pub memory_refusals: u64,
+    /// Restores timed during placement. Warm reuse and joins do not contribute.
     pub activation_count: u64,
+    /// Cumulative elapsed microseconds for those restores.
     pub activation_sum_us: u128,
+    /// New request starts and background turns selected for execution. Resuming an
+    /// existing request does not increment the count.
     pub dispatches: u64,
+    /// Guest traps observed at settlement.
     pub traps: u64,
+    /// Requests declined by the per-route circuit breaker.
     pub breaker_rejections: u64,
+    /// Attempts to change instance state from an incompatible state.
     pub refused_transitions: u64,
+    /// Resident instances between guest turns, including those waiting for operations.
     pub parked: u64,
+    /// Instances currently running a guest turn.
     pub hot: u64,
+    /// Lower median restore duration in microseconds, or zero before any restore.
     pub activation_p50_us: u64,
+    /// 99th percentile restore duration in microseconds, or zero before any restore.
     pub activation_p99_us: u64,
     /// Each tenant's measured slice and reactor occupancy, including work
     /// after a dispatch ends.
@@ -350,6 +365,7 @@ impl ExecutionCounters {
         self.0.dispatch_outcomes.lock().clone()
     }
 
+    /// Read the latest totals even after the engine has shut down.
     pub fn snapshot(&self) -> ExecutionSnapshot {
         self.0.snapshot()
     }

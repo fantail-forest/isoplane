@@ -22,6 +22,7 @@ impl RouteKeyId {
     }
 }
 
+/// Limit repeated hard stops on one revision and raw request path.
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RouteBreakerConfig {

@@ -113,14 +113,21 @@ pub struct HostLibrary {
     fingerprint: std::sync::Arc<blake3::Hasher>,
 }
 
+/// Runtime storage observed at the time of an inventory or clear.
 pub struct CacheInventory {
+    /// Target byte limit for retained entries.
     pub budget: retention::CacheBytes,
+    /// Size and last-use information for each compiled runtime.
     pub entries: Vec<retention::Entry>,
 }
 
+/// Cache contents and removal outcomes after a clear attempt.
 pub struct ClearReport {
+    /// Inventory after processing the removal requests.
     pub remaining: CacheInventory,
+    /// Bytes attributed to removed entries.
     pub removed_bytes: u64,
+    /// Entry-specific removal errors.
     pub failures: Vec<retention::RemovalFailure>,
 }
 

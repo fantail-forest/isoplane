@@ -9,9 +9,13 @@ use crate::catalog::RoutePublication;
 /// Independent capabilities for a single host. The assembly distributes
 /// them before accepting traffic. A lookup never receives the writer.
 pub struct ServingCatalog {
+    /// Writer for startup and live route changes.
     pub routes: RoutePublication,
+    /// One inventory of the configured applications in startup order.
     pub startup: StartupInventory,
+    /// Verify and pin a staged receipt for a live command.
     pub candidates: CandidateInventory,
+    /// Serving reader bound to the same installation and registration index.
     pub artifacts: InstalledArtifacts,
 }
 
@@ -107,6 +111,8 @@ pub struct CandidateInventory {
 }
 
 impl CandidateInventory {
+    /// Read the candidate and enter its lease in the registration index. Hold the returned
+    /// pin through registration and staging.
     pub async fn candidate(
         &self,
         receipt: crate::artifacts::DeploymentReceipt,

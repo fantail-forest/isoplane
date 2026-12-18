@@ -80,25 +80,42 @@ impl Histogram {
 /// Lifetime totals and inclusive quantile bounds sampled together.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LatencySnapshot {
+    /// Number of observations represented in the distribution.
     pub count: u64,
+    /// Total elapsed microseconds across the observations.
     pub sum_us: u128,
+    /// Inclusive upper bound of the median bucket, or zero before any samples.
     pub p50_us: u64,
+    /// Inclusive upper bound of the 99th percentile bucket, or zero before any samples.
     pub p99_us: u64,
 }
 
 /// Fixed-size values with no connection, request or application handles.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct IngressSnapshot {
+    /// Requests received, including those refused before dispatch.
     pub requests_total: u64,
+    /// Requests that transferred to an invocation owner.
     pub accepted: u64,
+    /// Committed HTTP responses by status class. Index 2 counts 2xx and index 5 includes
+    /// 5xx and higher codes.
     pub committed: [u64; 6],
+    /// Requests hidden or unknown at lookup or dispatch. A handler returning 404 does not
+    /// count.
     pub requests_404: u64,
+    /// Requests refused for overload by HTTP admission.
     pub requests_shed: u64,
+    /// Host failures obtaining an invocation ID, a route or an accepted reply.
     pub requests_failed: u64,
+    /// Dispatch attempts after HTTP admission to a fast-tier target.
     pub dispatches_tier_fast: u64,
+    /// Dispatch attempts after HTTP admission to an optimized target.
     pub dispatches_tier_optimized: u64,
+    /// Greatest catalog generation observed at request intake.
     pub route_generation: u64,
+    /// Lifetime of requests observed through response delivery or cancellation.
     pub request_latency: LatencySnapshot,
+    /// Queue delays for waiters that obtained permission to proceed.
     pub admission_wait: LatencySnapshot,
 }
 
@@ -125,6 +142,7 @@ pub struct IngressMetrics {
 }
 
 impl IngressMetrics {
+    /// Start recording HTTP activity for a listener.
     pub fn new() -> Self {
         Self::default()
     }

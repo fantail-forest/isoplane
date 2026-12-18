@@ -10,6 +10,8 @@ struct Held {
     image: RuntimeImage,
 }
 
+/// Retain one verified runtime across project rebuilds. Clones share the same lease. A
+/// change of cache directory or runtime identity prevents reuse.
 #[derive(Default, Clone)]
 pub struct ProjectBaselines {
     current: Arc<tokio::sync::Mutex<Option<Held>>>,

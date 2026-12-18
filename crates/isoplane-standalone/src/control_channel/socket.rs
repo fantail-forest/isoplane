@@ -143,15 +143,20 @@ pub(super) fn authorize(stream: &UnixStream) -> Result<(), ControlError> {
     Ok(())
 }
 
+/// Operator client borrowing one deployment's directory authority.
 pub struct Client<'a> {
     root: OperatorDirectory<'a>,
 }
 
 impl<'a> ControlChannel<Client<'a>> {
+    /// Use the installation endpoint for this lease only.
     pub fn client(root: OperatorDirectory<'a>) -> Self {
         Self(Client { root })
     }
 
+    /// Send one request and retry a failed exchange at most once with the same frame. A
+    /// lost acknowledgement after sending remains unconfirmed unless a definite reply
+    /// follows.
     pub async fn activate(
         &self,
         command: Activation,

@@ -9,11 +9,18 @@ use crate::{
 
 pub(super) struct ArtifactCollection;
 
+/// The outcome of one removal pass. Selected artifacts and paths already absent do not
+/// contribute to the counts. Cleanup never changes the outcome of selection.
 #[derive(Debug, Default)]
 pub struct CollectionReport {
+    /// Unreferenced application directories removed under exclusive leases.
     pub removed: usize,
+    /// Candidates still held by a live lease or no longer matching the original
+    /// observation.
     pub deferred: usize,
+    /// Individual removals to revisit on a subsequent pass.
     pub failed: usize,
+    /// A failure to obtain durable references or enumerate candidates stopped the pass.
     pub scan_fault: Option<RecordError>,
 }
 

@@ -43,22 +43,30 @@ pub const fn default_body_idle_secs() -> NonZeroU32 {
 /// A failed listener is a process concern. Per-connection failures stay in transport.
 #[derive(Debug, thiserror::Error)]
 pub enum HttpError {
+    /// The server could not parse the request.
     #[error("malformed HTTP request")]
     Malformed,
+    /// Body input made no progress within the configured interval.
     #[error("HTTP upload timed out")]
     UploadTimeout,
+    /// The caller left before delivery completed.
     #[error("HTTP peer disconnected")]
     Disconnected,
+    /// The listener is stopping intake.
     #[error("HTTP intake is closed")]
     Shutdown,
+    /// The transport returned an I/O failure.
     #[error("HTTP transport failed: {0}")]
     Io(#[from] std::io::Error),
 }
 
 /// An already-bound application socket with its effective transport limits.
 pub struct ListenerSettings {
+    /// The host binds the address and transfers the listening socket.
     pub socket: TcpListener,
+    /// Concurrent socket limit and header and write deadlines.
     pub limits: ListenerLimits,
+    /// Maximum idle time in seconds while waiting for request body data.
     pub body_idle_secs: NonZeroU32,
 }
 

@@ -14,18 +14,24 @@ use std::path::{Component, Path};
 #[cfg(feature = "local-debug")]
 use isoplane_sandbox::wasm_sandbox::{DebugModule, ModuleInput, ModuleProfile, WasmSandbox};
 
+/// Failure to inspect, clear or prime a development cache.
 #[derive(Debug, thiserror::Error)]
 pub enum AdminError {
+    /// The path must be absolute, below a filesystem root and free of parent components.
     #[error("the runtime cache directory must be an absolute path")]
     InvalidRoot,
+    /// The path or its contents cannot be used as a compiler cache.
     #[error("the selected directory is not a private compiler cache")]
     Denied,
+    /// The SDK identity or the runtime module failed validation.
     #[cfg(feature = "local-debug")]
     #[error("runtime module, SDK version or host ABI does not match the supplied SDK identity")]
     InvalidRuntime,
+    /// A validated runtime could not be built.
     #[cfg(feature = "local-debug")]
     #[error("runtime preparation: {0}")]
     Preparation(#[source] crate::baseline::BaselineBuildError),
+    /// An operation on the cache failed.
     #[error("runtime cache operation failed: {0}")]
     Io(#[source] CacheError),
 }
@@ -46,6 +52,8 @@ pub struct CacheAdministration<Scope = std::path::PathBuf> {
 }
 
 impl CacheAdministration {
+    /// Select a root without creating storage. An inventory or clear operation checks
+    /// existing directory contents before use.
     pub fn at(root: &Path) -> Result<Self, AdminError> {
         if !root.is_absolute()
             || root.parent().is_none()
@@ -72,10 +80,14 @@ impl CacheAdministration {
         Ok(CacheAdministration { cache })
     }
 
+    /// Snapshot the current cache budget and entries. An absent directory yields an empty
+    /// inventory.
     pub fn inventory(&self) -> Result<CacheInventory, AdminError> {
         self.cache.inventory().map_err(Into::into)
     }
 
+    /// Attempt to remove each entry and return an inventory of what remains. Inspect the
+    /// report for individual removal failures.
     pub fn clear(&self) -> Result<ClearReport, AdminError> {
         self.cache.clear().map_err(Into::into)
     }

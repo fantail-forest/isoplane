@@ -187,6 +187,7 @@ impl Connection {
 }
 
 impl IncomingConnections {
+    /// Create a shared pool of connection permits for the bound socket.
     pub fn new(settings: ListenerSettings) -> Self {
         let places = settings
             .limits

@@ -10,41 +10,59 @@ use std::sync::Arc;
 /// Verified command data. Registration generations are never caller inputs.
 #[derive(Clone)]
 pub struct PublicationIntent {
+    /// Installation owner named by the deployment command.
     pub owner: String,
+    /// Complete host list from the application policy, in configuration order.
     pub hosts: Vec<String>,
+    /// Exact publication offered for activation.
     pub receipt: DeploymentReceipt,
 }
 
+/// The current route and any unfinished handoff to it.
 #[derive(Debug, PartialEq, Eq)]
 pub struct RouteStatus {
+    /// True while first use can still commit or roll back this route.
     pub pending: bool,
+    /// Previous deployment still retained by existing requests.
     pub draining: Option<DeploymentId>,
 }
 
+/// A configured or storage limit prevents installing the change.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum PublicationLimit {
+    /// The routing table already holds this many applications.
     #[error("host application limit {0} reached")]
     Applications(usize),
+    /// The encoded selection would exceed one MiB.
     #[error("installed application record exceeds one MiB")]
     SelectionSize,
 }
 
+/// Why the writer refused a route change or could not confirm a selection.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum PublicationError {
+    /// The writer cannot publish for this owner.
     #[error("route publication denied")]
     Denied,
+    /// The requested host set is empty, malformed or contains a duplicate.
     #[error("invalid or repeated deployment hosts")]
     InvalidHosts,
+    /// The requested deployment is unavailable for registration.
     #[error("deployment has no active registration")]
     Missing,
+    /// The offered receipt, registration or pin is no longer current.
     #[error("registration or publication no longer current")]
     Stale,
+    /// A different application already holds one of the requested hosts.
     #[error("a deployment host belongs to another application")]
     HostConflict,
+    /// The change exceeds an installation limit.
     #[error(transparent)]
     Limit(PublicationLimit),
+    /// The writer has stopped or a required resource is unavailable.
     #[error("route publication unavailable")]
     Unavailable,
+    /// The visible selection may be durable. Repeat the exact request to confirm it.
     #[error("could not confirm selection durability")]
     Unconfirmed,
 }
@@ -100,6 +118,8 @@ impl RoutePublication {
         Ok(normalized(&intent.hosts)?)
     }
 
+    /// Check for an exact repeat before registering a candidate. A new route has no
+    /// matching status. For a selected route, confirm the durable record before replying.
     pub fn repeated(
         &self,
         intent: &PublicationIntent,
@@ -108,6 +128,9 @@ impl RoutePublication {
         self.routes.repeated(intent, &hosts)
     }
 
+    /// Transfer a candidate registration to the route table under the matching publication
+    /// pin. A pending reply leaves the first-use decision with the table even if the
+    /// caller disconnects.
     pub fn stage(
         &self,
         intent: PublicationIntent,
@@ -133,6 +156,8 @@ impl RoutePublication {
         self.routes.begin_startup()
     }
 
+    /// Add an already selected registration to this startup transaction. A failed check
+    /// retires that registration. The set remains private until startup commits.
     pub fn restore(
         &self,
         guard: &mut StartupGuard,

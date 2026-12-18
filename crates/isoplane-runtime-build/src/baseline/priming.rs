@@ -8,16 +8,24 @@ pub(crate) struct DebugCompilation {
     pub compilation: crate::compilation_cache::Compilation,
 }
 
+/// Inputs for priming the two compiler profiles shipped with one SDK.
 pub struct RuntimePair<P> {
+    /// SDK metadata checked against the ordinary runtime before priming.
     pub identity: SdkRuntime,
+    /// Runtime module, preparation settings and files for ordinary execution.
     pub ordinary: BaselineRequest,
+    /// Portable debugger module. Priming compiles it without starting a session.
     pub debug: ModuleInput,
+    /// Provider responsible for acquiring the ordinary runtime image.
     pub baselines: P,
 }
 
+/// Independent cache outcomes for a completed priming request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RuntimePreparation {
+    /// True if the ordinary runtime needed compilation.
     pub baseline_compiled: bool,
+    /// True if the debugger module needed compilation.
     pub debug_compiled: bool,
 }
 

@@ -60,12 +60,16 @@ pub struct StagedRevision {
 }
 
 impl StagedRevision {
+    /// New revision reserved for this producer.
     pub fn revision(&self) -> &Revision {
         &self.revision
     }
+    /// Runtime required by the admitted package.
     pub fn runtime(&self) -> &RuntimeVersion {
         &self.runtime
     }
+    /// Read the staged inputs and conditionally publish their prepared image. Selection
+    /// requires the original installation lease.
     pub fn artifacts(&self) -> Arc<PreparationArtifacts> {
         self.provider.artifacts()
     }
@@ -102,6 +106,7 @@ impl StagedRevision {
 pub enum OfflineSelection {
     /// The exact receipt is durable and will take effect at startup.
     Committed,
+    /// The daemon owns selection. Hand off this receipt while keeping the lease.
     LiveOwner(Box<DeploymentReceipt>),
 }
 

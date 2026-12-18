@@ -44,6 +44,8 @@ pub enum SourceError {
     },
 }
 
+/// Check application identities and individual endpoint rules before opening any
+/// configuration files.
 pub fn validate(entries: &[ApplicationSettings]) -> Result<(), SourceError> {
     let mut owners = std::collections::HashSet::new();
     for entry in entries {

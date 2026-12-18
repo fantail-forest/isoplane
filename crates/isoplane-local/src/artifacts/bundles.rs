@@ -8,14 +8,20 @@ use isoplane_contracts::{
 use isoplane_sandbox::wasm_sandbox::{AdmissionError, WasmSandbox};
 use parking_lot::Mutex;
 
+/// Why the producer could not bind the submitted files to the requested revision.
 #[derive(Debug, thiserror::Error)]
 pub enum BundleError {
+    /// The requested revision or guest mode lies outside the producer's authority.
     #[error("package outside the installation's authority")]
     Denied,
+    /// The input violates the configured package bounds or lacks a required runtime
+    /// export.
     #[error("invalid package or package limits exceeded")]
     Invalid,
+    /// The same producer has already staged another input.
     #[error("the producer already staged different content")]
     Conflict,
+    /// The sandbox rejected the portable module before staging.
     #[error(transparent)]
     Admission(#[from] AdmissionError),
 }

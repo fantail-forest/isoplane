@@ -67,10 +67,13 @@ pub enum UnconfirmedWrite {
 /// the private settings or the selection itself.
 #[derive(Debug, thiserror::Error)]
 pub enum InputError {
+    /// The package could not be staged under this installation.
     #[error("staging the application package: {0}")]
     Package(#[source] BundleError),
+    /// The application settings could not be frozen.
     #[error("freezing application settings: {0}")]
     Settings(#[source] SourceError),
+    /// The encoded record exceeds the installation limit.
     #[error("installed application record exceeds one MiB")]
     SelectionSize,
 }

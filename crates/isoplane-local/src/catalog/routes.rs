@@ -33,8 +33,10 @@ pub enum RouteError {
     /// Routing requires explicit application and owner attribution.
     #[error("a route requires nonempty application, owner and deployment identities and at least one host")]
     Identity,
+    /// The registration can no longer authorize this change.
     #[error("stale route registration")]
     Stale,
+    /// Route publication has stopped accepting changes.
     #[error("route publication closed")]
     Closed,
 }

@@ -14,16 +14,22 @@ use ring::signature::{Ed25519KeyPair, KeyPair};
 /// acknowledgement is always an uncertain installation.
 #[derive(Debug, thiserror::Error)]
 pub enum PublicationError {
+    /// The key or requested runtime does not match the approved target.
     #[error("release signer, runtime or target not authorized")]
     Denied,
+    /// The portable input failed admission before compilation.
     #[error("runtime validation failed: {0}")]
     Validation(#[from] ValidationError),
+    /// The compiler could not provide a compatible code lease.
     #[error("runtime compilation failed: {0}")]
     Cache(#[from] CacheError),
+    /// Initialization or verification failed before signing.
     #[error("runtime preparation failed: {0}")]
     Preparation(#[from] BaselineBuildError),
+    /// The key could not be decoded or the signed binding failed its own verification.
     #[error("signing the runtime release failed")]
     SigningFailed,
+    /// The provider declined installation or could not confirm the published identity.
     #[error("runtime installation failed: {0}")]
     Install(#[from] ArtifactError),
 }

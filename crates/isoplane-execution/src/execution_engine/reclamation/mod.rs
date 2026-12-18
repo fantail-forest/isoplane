@@ -43,8 +43,11 @@ pub struct ReclaimSample {
 /// the resulting headroom is sufficient for further starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReclaimProgress {
+    /// A backing was released. Sample host headroom again before choosing another victim.
     Released,
+    /// No eligible victim could be released under the current reservations.
     Exhausted,
+    /// Engine shutdown ended the pass before it could reclaim a resource.
     Stopped,
 }
 

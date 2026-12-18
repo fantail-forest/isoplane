@@ -150,10 +150,13 @@ impl DeploymentReceipt {
         }
     }
 
+    /// Identify the exact application deployment independently of the selected version.
     pub fn revision(&self) -> Revision {
         Revision::new(&self.manifest.name, self.version.clone())
     }
 
+    /// Decode the installed reference. The loader still has to verify its digests against
+    /// the stored files.
     pub fn template(&self) -> Result<TemplateReference, ReceiptError> {
         fn digest(s: &str) -> Result<[u8; 32], ReceiptError> {
             let mut d = [0; 32];
@@ -170,6 +173,7 @@ impl DeploymentReceipt {
     }
 }
 
+/// Either the prepared image digest or the settings digest is malformed.
 #[derive(Debug, thiserror::Error)]
 #[error("invalid prepared manifest or settings digest")]
 pub struct ReceiptError;

@@ -11,6 +11,8 @@ pub struct DeploymentInstallation {
     owner: String,
 }
 impl DeploymentInstallation {
+    /// Bind a producer to the owner and validated application settings. A later stage
+    /// freezes values for one revision.
     pub fn configured(owner: &str, entries: Vec<ApplicationSettings>) -> Result<Self, SourceError> {
         Ok(Self {
             #[cfg(unix)]
@@ -29,8 +31,11 @@ impl DeploymentInstallation {
 
 /// Admitted content has no authority to publish or select executable bytes.
 pub struct AdmittedPackage {
+    /// Portable runtime input matched to this package.
     pub module: isoplane_sandbox::wasm_sandbox::ModuleInput,
+    /// Runtime profile named by the package.
     pub runtime: isoplane_contracts::identity::RuntimeVersion,
+    /// Validated application files mounted for initialization and execution.
     pub files: isoplane_sandbox::wasm_sandbox::GuestFiles,
 }
 

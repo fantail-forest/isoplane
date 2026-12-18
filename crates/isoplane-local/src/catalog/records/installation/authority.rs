@@ -17,6 +17,8 @@ pub struct OperatorDirectory<'a> {
 }
 
 impl OperatorDirectory<'_> {
+    /// Recheck both the lock and installation before lending the root path and duplicating
+    /// the directory handle.
     pub fn open(&self) -> std::io::Result<(&Path, File)> {
         self.held.verify().map_err(std::io::Error::other)?;
         self.records.verify().map_err(std::io::Error::other)?;
@@ -26,6 +28,7 @@ impl OperatorDirectory<'_> {
 }
 
 impl DaemonLease {
+    /// Borrow the control endpoint for the lifetime of daemon ownership.
     pub fn operator(&self) -> OperatorDirectory<'_> {
         OperatorDirectory {
             held: &self.held,
@@ -39,6 +42,7 @@ impl DaemonLease {
 }
 
 impl DeploymentLock {
+    /// Borrow the control endpoint under the deployment lock.
     pub fn operator(&self) -> OperatorDirectory<'_> {
         OperatorDirectory {
             held: &self.held,
