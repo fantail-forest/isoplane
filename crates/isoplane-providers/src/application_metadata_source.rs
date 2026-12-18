@@ -119,7 +119,11 @@ impl From<SettingsError> for RecordError {
 /// Roles receive only the methods bound to their scope. A route result
 /// cannot be used to obtain a deployment record or publish an image.
 #[async_trait::async_trait]
-pub trait ApplicationMetadataSource<Pin: Send + 'static = ()>: Send + Sync + 'static {
+pub trait ApplicationMetadataSource<
+    Pin: Send + 'static = (),
+    SelectionError: From<LookupError> + Send + 'static = LookupError,
+>: Send + Sync + 'static
+{
     async fn resolve(&self, _key: &RouteKey) -> Result<InvocationTarget, LookupError> {
         Err(LookupError::Denied)
     }
@@ -128,8 +132,10 @@ pub trait ApplicationMetadataSource<Pin: Send + 'static = ()>: Send + Sync + 'st
         0
     }
 
-    async fn selected(&self) -> Result<Vec<SelectedRevision<Pin>>, LookupError> {
-        Err(LookupError::Denied)
+    /// Read the configured set atomically. An installation may carry its
+    /// local diagnostic with the failure without exposing it to route lookup.
+    async fn selected(&self) -> Result<Vec<SelectedRevision<Pin>>, SelectionError> {
+        Err(LookupError::Denied.into())
     }
     async fn describe(&self, _revision: &Revision) -> Result<Descriptor, RecordError> {
         Err(RecordError::Denied)

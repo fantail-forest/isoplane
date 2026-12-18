@@ -1,6 +1,6 @@
 //! The directory handle keeps the short Linux address valid across
 //! rename. Socket cleanup is subordinate to daemon ownership.
-use super::{Activation, ActivationReply, ControlChannel, ControlError};
+use super::{Activation, ActivationReply, ControlCause, ControlChannel, ControlError};
 use isoplane_local::catalog::{DaemonLease, OperatorDirectory};
 use serde::{de::DeserializeOwned, Serialize};
 use std::{
@@ -117,13 +117,13 @@ pub(super) async fn send_reply(stream: &mut UnixStream, reply: &Reply) -> Result
     stream
         .write_all(&frame(reply)?)
         .await
-        .map_err(ControlError::Unavailable)
+        .map_err(|e| ControlCause::Transport(e).into())
 }
 
 pub(super) async fn receive<T: DeserializeOwned>(
     stream: &mut UnixStream,
 ) -> Result<T, ControlError> {
-    let len = stream.read_u32().await.map_err(ControlError::Unavailable)? as usize;
+    let len = stream.read_u32().await.map_err(ControlCause::Transport)? as usize;
     if len == 0 || len > MAX_MESSAGE_BYTES {
         return Err(ControlError::InvalidFrame);
     }
@@ -136,9 +136,9 @@ pub(super) async fn receive<T: DeserializeOwned>(
 }
 
 pub(super) fn authorize(stream: &UnixStream) -> Result<(), ControlError> {
-    let credentials = stream.peer_cred().map_err(|_| ControlError::Denied)?;
+    let credentials = stream.peer_cred().map_err(|_| ControlCause::Owner)?;
     if credentials.uid() != rustix::process::geteuid().as_raw() {
-        return Err(ControlError::Denied);
+        return Err(ControlCause::Owner.into());
     }
     Ok(())
 }
@@ -166,7 +166,7 @@ impl<'a> ControlChannel<Client<'a>> {
         stop: &CancellationToken,
     ) -> Result<ActivationReply, ControlError> {
         let try_once = || async {
-            let address = Address::open(&self.0.root).map_err(ControlError::Unavailable)?;
+            let address = Address::open(&self.0.root).map_err(ControlCause::Transport)?;
             // A partial frame cannot be dispatched. Once all bytes are
             // written a lost reply is ambiguous, including at shutdown.
             let mut stream = tokio::select! {
@@ -193,19 +193,19 @@ impl<'a> ControlChannel<Client<'a>> {
                 }
             }
         };
-        reply.map_err(|reason| ControlError::Rejected(super::Rejection::Remote(reason)))
+        reply.map_err(|reason| ControlCause::Remote(reason).into())
     }
 }
 
 async fn send(address: &Address, bytes: &[u8]) -> Result<UnixStream, ControlError> {
     let mut stream = UnixStream::connect(&address.path)
         .await
-        .map_err(ControlError::Unavailable)?;
+        .map_err(ControlCause::Transport)?;
     authorize(&stream)?;
     stream
         .write_all(bytes)
         .await
-        .map_err(ControlError::Unavailable)?;
+        .map_err(ControlCause::Transport)?;
     Ok(stream)
 }
 

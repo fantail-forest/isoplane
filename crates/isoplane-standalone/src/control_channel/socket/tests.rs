@@ -76,7 +76,7 @@ async fn a_negative_reply_is_definitive() {
     };
     let (result, ()) = tokio::join!(endpoint.exchange(&stop), server);
     assert!(
-        matches!(result,Err(ControlError::Rejected(super::super::Rejection::Remote(reason))) if reason=="bad receipt")
+        matches!(result,Err(ControlError::Rejected(super::super::ControlCause::Remote(reason))) if reason=="bad receipt")
     );
 }
 

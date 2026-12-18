@@ -88,11 +88,15 @@ async fn the_complete_inventory_is_pinned_in_configuration_order_or_nothing_is_h
     let startup = |names: &[&str]| LocalApplicationCatalog::startup(&records, "owner", names);
     assert!(startup(&[]).selected().await.unwrap().is_empty());
     let incomplete = startup(&["alpha", "beta"]);
-    assert!(matches!(
-        incomplete.selected().await,
-        Err(LookupError::Unknown)
-    ));
-    assert!(matches!(incomplete.failure(),Some(RecordError::Missing(app)) if app=="beta"));
+    let failure = incomplete
+        .selected()
+        .await
+        .err()
+        .expect("missing beta must fail the complete read");
+    assert_eq!(failure.reason(), LookupError::Unknown);
+    assert!(
+        matches!(failure,crate::catalog::SelectionError::Storage(RecordError::Missing(app)) if app=="beta")
+    );
     assert!(ArtifactLease::try_acquire(&path).unwrap().is_some());
 
     let (mut beta, pin, _) = publication(&records, "beta", "second");
@@ -117,7 +121,7 @@ async fn the_complete_inventory_is_pinned_in_configuration_order_or_nothing_is_h
     drop(complete);
     assert!(ArtifactLease::try_acquire(&path).unwrap().is_some());
     let foreign = LocalApplicationCatalog::startup(&records, "other", &["alpha"]);
-    assert!(matches!(foreign.selected().await, Err(LookupError::Denied)));
+    assert!(matches!(foreign.selected().await, Err(error) if error.reason()==LookupError::Denied));
 }
 
 #[test]

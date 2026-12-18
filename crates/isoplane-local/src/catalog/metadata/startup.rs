@@ -1,5 +1,5 @@
 use super::*;
-use crate::catalog::inventory::SelectionInventory;
+use crate::catalog::inventory::{SelectionError, SelectionInventory};
 use crate::catalog::{DeploymentPin, DeploymentRecords, RecordError as StorageError};
 use isoplane_providers::application_metadata_source::{LookupError, SelectedRevision};
 
@@ -47,9 +47,11 @@ pub struct StartupInventory {
 }
 
 impl StartupInventory {
+    /// Consume the startup authority and offer the entire set to the
+    /// registration reader. A failed offer releases all provisional pins.
     pub async fn selected(
-        &self,
-    ) -> Result<Vec<SelectedRevision<Arc<RegistrationPin>>>, LookupError> {
+        self,
+    ) -> Result<Vec<SelectedRevision<Arc<RegistrationPin>>>, SelectionError> {
         let selected = self.catalog.selected().await?;
         selected
             .into_iter()
@@ -67,10 +69,6 @@ impl StartupInventory {
                 })
             })
             .collect()
-    }
-
-    pub fn failure(&self) -> Option<StorageError> {
-        self.catalog.failure()
     }
 }
 
@@ -90,16 +88,13 @@ impl LocalApplicationCatalog<Selections> {
             inventory: SelectionInventory::new(records, owner, configured),
         })
     }
-
-    /// Return the original local storage failure for operator diagnostics.
-    pub(in crate::catalog) fn failure(&self) -> Option<StorageError> {
-        self.0.inventory.failure()
-    }
 }
 
 #[async_trait::async_trait]
-impl ApplicationMetadataSource<DeploymentPin> for LocalApplicationCatalog<Selections> {
-    async fn selected(&self) -> Result<Vec<SelectedRevision<DeploymentPin>>, LookupError> {
+impl ApplicationMetadataSource<DeploymentPin, SelectionError>
+    for LocalApplicationCatalog<Selections>
+{
+    async fn selected(&self) -> Result<Vec<SelectedRevision<DeploymentPin>>, SelectionError> {
         self.0.inventory.selected().await
     }
 }

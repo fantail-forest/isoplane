@@ -147,7 +147,7 @@ async fn private_staging_does_not_compile_and_an_offline_receipt_loads_after_res
     assert_eq!(artifacts(&site.root()), 1);
     assert!(matches!(
         site.serving().startup.selected().await,
-        Err(LookupError::Unknown)
+        Err(error) if error.reason() == LookupError::Unknown
     ));
     let reused = prepare(&stage).await;
     assert!(reused.reused && reused.stages.publish_ms.is_none());
@@ -232,7 +232,7 @@ async fn wrong_receipts_and_cancelled_handoffs_leave_no_selection() {
         assert_eq!(artifacts(&site.root()), 0);
         assert!(matches!(
             site.serving().startup.selected().await,
-            Err(LookupError::Unknown)
+            Err(error) if error.reason() == LookupError::Unknown
         ));
     }
 }
@@ -273,7 +273,7 @@ async fn a_delayed_live_handoff_can_pin_the_receipt_and_cannot_fall_back_to_offl
     assert_eq!(pin.receipt().template().unwrap(), report.template);
     assert!(matches!(
         site.serving().startup.selected().await,
-        Err(LookupError::Unknown)
+        Err(error) if error.reason() == LookupError::Unknown
     ));
 }
 
@@ -371,7 +371,7 @@ async fn a_corrupt_stored_base_refuses_readback_and_never_binds_the_reference() 
     ));
     assert!(matches!(
         site.serving().startup.selected().await,
-        Err(LookupError::Unknown)
+        Err(error) if error.reason() == LookupError::Unknown
     ));
     drop((stage, provider, lifecycle, lease));
     assert_eq!(artifacts(&site.root()), 0);

@@ -8,7 +8,7 @@ use isoplane_contracts::{
 use isoplane_local::{
     artifacts::DeploymentReceipt,
     catalog::{
-        CandidateInventory, PublicationError, RecordError, RoutePublication, RouteStatus,
+        CandidateInventory, PublicationError, RoutePublication, RouteStatus, SelectionError,
         StartupGuard, StartupInventory,
     },
 };
@@ -30,20 +30,42 @@ pub enum ControlError {
     Bind(#[source] io::Error),
     #[error("invalid or oversized activation frame")]
     InvalidFrame,
-    #[error("activation belongs to another owner")]
-    Denied,
-    #[error("running daemon unavailable for activation: {0}")]
-    Unavailable(#[source] io::Error),
+    #[error(transparent)]
+    Denied(ControlCause),
+    #[error(transparent)]
+    Unavailable(ControlCause),
     #[error("no activation acknowledgement: {0}")]
     Unconfirmed(#[source] Box<ControlError>),
     #[error(transparent)]
-    Rejected(#[from] Rejection),
+    Rejected(ControlCause),
     #[error("control channel shut down")]
     Shutdown,
 }
 
+impl From<ControlCause> for ControlError {
+    fn from(cause: ControlCause) -> Self {
+        use isoplane_providers::application_metadata_source::LookupError;
+        match &cause {
+            ControlCause::Owner => Self::Denied(cause),
+            ControlCause::Transport(_) => Self::Unavailable(cause),
+            ControlCause::Inventory(failure) => match failure.reason() {
+                LookupError::Unknown => Self::Rejected(cause),
+                LookupError::Denied => Self::Denied(cause),
+                LookupError::Unavailable => Self::Unavailable(cause),
+            },
+            _ => Self::Rejected(cause),
+        }
+    }
+}
+
+/// The local reason survives classification. A decoded negative reply
+/// carries only the text sent by the installation owner.
 #[derive(Debug, thiserror::Error)]
-pub enum Rejection {
+pub enum ControlCause {
+    #[error("activation belongs to another owner")]
+    Owner,
+    #[error("running daemon unavailable for activation: {0}")]
+    Transport(#[source] io::Error),
     #[error(transparent)]
     Policy(#[from] crate::configuration::ConfigurationError),
     #[error("invalid deployment receipt")]
@@ -55,13 +77,9 @@ pub enum Rejection {
     #[error("installed deployment {version} was prepared on SDK {sdk}'s runtime, which this server does not install")]
     Runtime { version: DeploymentId, sdk: String },
     #[error(transparent)]
-    Storage(#[from] RecordError),
-    #[error(transparent)]
-    Inventory(#[from] isoplane_providers::application_metadata_source::LookupError),
+    Inventory(#[from] SelectionError),
     #[error("activation candidate: {0}")]
     Candidate(isoplane_providers::application_metadata_source::RecordError),
-    #[error(transparent)]
-    Artifact(#[from] isoplane_providers::artifact_manager::ArtifactError),
     #[error(transparent)]
     Lifecycle(#[from] LifecycleError),
     #[error(transparent)]
@@ -144,20 +162,20 @@ struct Installation {
 }
 
 impl Installation {
-    fn check_runtime(&self, receipt: &DeploymentReceipt) -> Result<(), Rejection> {
+    fn check_runtime(&self, receipt: &DeploymentReceipt) -> Result<(), ControlCause> {
         if receipt.version.as_str().trim().is_empty() || receipt.template().is_err() {
-            return Err(Rejection::Receipt);
+            return Err(ControlCause::Receipt);
         }
         let sdk = receipt
             .runtime_profile
             .shared_runtime_sdk_version()
-            .ok_or(Rejection::Platform)?;
+            .ok_or(ControlCause::Platform)?;
         if !self
             .inventory
             .as_ref()
             .is_some_and(|reader| reader.supports(sdk))
         {
-            return Err(Rejection::Runtime {
+            return Err(ControlCause::Runtime {
                 sdk: sdk.to_owned(),
                 version: receipt.version.clone(),
             });

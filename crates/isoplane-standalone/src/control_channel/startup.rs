@@ -1,6 +1,8 @@
 //! Restoration only reads installed selections. A configured application
 //! cannot fall back to an unselected candidate or to a package build.
-use super::{ApplicationLifecycle, ApplicationPolicy, Installation, Rejection, StartupInventory};
+use super::{
+    ApplicationLifecycle, ApplicationPolicy, ControlCause, Installation, StartupInventory,
+};
 use isoplane_contracts::lifecycle::{RegistrationSource, RevisionRegistration};
 use isoplane_local::catalog::{PublicationIntent, RoutePublication, StartupGuard};
 use std::{collections::VecDeque, sync::Arc};
@@ -44,24 +46,20 @@ impl StartupReconciliation {
     pub(super) async fn reconcile(
         self,
         guard: &mut StartupGuard,
-    ) -> Result<super::StartupReport, Rejection> {
+    ) -> Result<super::StartupReport, ControlCause> {
         let names: Vec<_> = self
             .applications
             .iter()
             .map(|app| app.manifest.name.as_str())
             .collect();
-        let selected = self.selected.selected().await.map_err(|reason| {
-            self.selected
-                .failure()
-                .map_or(Rejection::Inventory(reason), Rejection::Storage)
-        })?;
+        let selected = self.selected.selected().await?;
         if selected.len() != names.len() {
-            return Err(Rejection::Receipt);
+            return Err(ControlCause::Receipt);
         }
         let mut restored = Restored::default();
         for (app, selection) in self.applications.iter().zip(selected) {
             if app.manifest != selection.policy {
-                return Err(Rejection::Drift(app.manifest.name.clone()));
+                return Err(ControlCause::Drift(app.manifest.name.clone()));
             }
             let receipt = selection.backing.receipt();
             self.installed.check_runtime(receipt)?;

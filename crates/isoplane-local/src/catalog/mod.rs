@@ -93,6 +93,8 @@ pub use installation::{AdmittedPackage, DeploymentInstallation};
 
 #[cfg(unix)]
 mod inventory;
+#[cfg(unix)]
+pub use inventory::SelectionError;
 mod records;
 
 /// Access to the selected applications of a protected local installation.

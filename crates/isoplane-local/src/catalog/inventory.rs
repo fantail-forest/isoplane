@@ -4,14 +4,44 @@ use super::{DeploymentPin, DeploymentRecords, RecordError};
 use crate::{artifacts::LocalArtifactStore, protected::PrivateFileError};
 use isoplane_contracts::lifecycle::RegistrationSource;
 use isoplane_providers::application_metadata_source::{LookupError, SelectedRevision};
-use parking_lot::Mutex;
 use std::sync::Arc;
+
+/// A failed inventory read carries its own installation diagnostic.
+#[derive(Debug, thiserror::Error)]
+pub enum SelectionError {
+    #[error(transparent)]
+    Lookup(#[from] LookupError),
+    #[error(transparent)]
+    Storage(#[from] RecordError),
+}
+
+impl SelectionError {
+    /// Classify a failed read for the control channel while retaining
+    /// the installation diagnostic for the operator.
+    pub fn reason(&self) -> LookupError {
+        match self {
+            Self::Lookup(reason) => *reason,
+            Self::Storage(error) => match error {
+                RecordError::Missing(_) | RecordError::Protection(PrivateFileError::Missing(_)) => {
+                    LookupError::Unknown
+                }
+                RecordError::Io { source, .. } if source.kind() == std::io::ErrorKind::NotFound => {
+                    LookupError::Unknown
+                }
+                RecordError::Identity(_)
+                | RecordError::Protection(
+                    PrivateFileError::Protection(_) | PrivateFileError::Unsupported,
+                ) => LookupError::Denied,
+                _ => LookupError::Unavailable,
+            },
+        }
+    }
+}
 
 pub(super) struct SelectionInventory {
     records: DeploymentRecords,
     owner: String,
     configured: Vec<String>,
-    failure: Mutex<Option<RecordError>>,
 }
 
 impl SelectionInventory {
@@ -20,33 +50,17 @@ impl SelectionInventory {
             records: records.clone(),
             owner: owner.into(),
             configured: configured.iter().map(|s| s.to_string()).collect(),
-            failure: Mutex::default(),
         })
-    }
-
-    pub(super) fn failure(&self) -> Option<RecordError> {
-        self.failure.lock().take()
     }
 
     pub(super) async fn selected(
         self: &Arc<Self>,
-    ) -> Result<Vec<SelectedRevision<DeploymentPin>>, LookupError> {
+    ) -> Result<Vec<SelectedRevision<DeploymentPin>>, SelectionError> {
         let inventory = self.clone();
         tokio::task::spawn_blocking(move || inventory.load())
             .await
             .map_err(|_| LookupError::Unavailable)?
-            .map_err(|error| {
-                let reason = match error {
-                    RecordError::Missing(_) => LookupError::Unknown,
-                    RecordError::Identity(_)
-                    | RecordError::Protection(
-                        PrivateFileError::Protection(_) | PrivateFileError::Unsupported,
-                    ) => LookupError::Denied,
-                    _ => LookupError::Unavailable,
-                };
-                *self.failure.lock() = Some(error);
-                reason
-            })
+            .map_err(SelectionError::from)
     }
 
     pub(in crate::catalog) fn load(

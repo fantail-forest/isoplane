@@ -1,7 +1,7 @@
 use super::OperatorSocket;
 use super::{
-    socket, Activation, ActivationReply, ApplicationLifecycle, ControlError, Installation,
-    Rejection,
+    socket, Activation, ActivationReply, ApplicationLifecycle, ControlCause, ControlError,
+    Installation,
 };
 use crate::configuration::ApplicationPolicy;
 use isoplane_contracts::dispatch::Cancellation;
@@ -81,7 +81,7 @@ impl CommandListener {
             receipt,
         } = request;
         if owner != self.installed.owner {
-            return Err(ControlError::Denied);
+            return Err(ControlCause::Owner.into());
         }
         let app = ApplicationPolicy {
             runtime_release: None,
@@ -89,22 +89,25 @@ impl CommandListener {
             hosts: hosts.clone(),
         };
         crate::configuration::ServerConfiguration::applications(&[app], self.memory_ceiling)
-            .map_err(Rejection::from)?;
+            .map_err(ControlCause::from)?;
         self.installed.check_runtime(&receipt)?;
         let intent = PublicationIntent {
             owner,
             hosts,
             receipt,
         };
-        if let Some(reply) = self.routes.repeated(&intent).map_err(Rejection::from)? {
+        if let Some(reply) = self.routes.repeated(&intent).map_err(ControlCause::from)? {
             return Ok(reply.into());
         }
         let pin = self
             .candidates
             .candidate(intent.receipt.clone())
             .await
-            .map_err(Rejection::Candidate)?;
-        let template = pin.receipt().template().map_err(|_| Rejection::Receipt)?;
+            .map_err(ControlCause::Candidate)?;
+        let template = pin
+            .receipt()
+            .template()
+            .map_err(|_| ControlCause::Receipt)?;
         let registration = self
             .lifecycle
             .register(
@@ -113,11 +116,11 @@ impl CommandListener {
                 RegistrationSource::Candidate,
             )
             .await
-            .map_err(Rejection::from)?;
+            .map_err(ControlCause::from)?;
         let status = self
             .routes
             .stage(intent, registration, &pin)
-            .map_err(Rejection::from)?;
+            .map_err(ControlCause::from)?;
         Ok(status.into())
     }
 }
