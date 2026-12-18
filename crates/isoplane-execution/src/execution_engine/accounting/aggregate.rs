@@ -93,7 +93,7 @@ impl ApplicationUsage {
     /// One of the module's instances stopped taking new dispatches while a
     /// dispatch on it was in the grace after its cancellation.
     #[cfg(any(test, feature = "test-util"))]
-    pub fn record_instance_hold(&self) {
+    pub(super) fn record_instance_hold(&self) {
         self.instance_holds.fetch_add(1, Ordering::Relaxed);
     }
     /// An activation made because the module's instances with room were held.

@@ -51,7 +51,7 @@ impl InstanceManager {
             platform,
             entry.usage(),
             self.runtime.clone(),
-            self.requests_per_instance,
+            self.occupancy.request_limit(),
             idle.clone(),
         ));
         let mut request = StoreRequest::new(id, ctx.clone(), backing);

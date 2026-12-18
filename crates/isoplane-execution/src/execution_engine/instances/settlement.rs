@@ -69,7 +69,7 @@ impl SettlementLease<'_> {
 
     /// Remove the last reservations and resident once every owner has ended.
     pub(in crate::execution_engine) fn evict(&self, refuse: impl FnMut(WithdrawnStart)) {
-        self.0.manager.withdraw_starts(self.id(), refuse);
+        self.0.manager.occupancy.withdraw_starts(self.id(), refuse);
         self.0.manager.discard(self.0.slot);
     }
 

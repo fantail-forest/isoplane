@@ -163,7 +163,7 @@ impl InstanceManager {
             owner,
             responder,
         } = job.enter(slot.scopes(), source.label());
-        self.insert_active(
+        self.occupancy.insert_active(
             slot.id(),
             InFlight::request(owner.clone(), request, responder),
             joined,

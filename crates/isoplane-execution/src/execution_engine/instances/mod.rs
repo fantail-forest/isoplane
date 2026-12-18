@@ -67,7 +67,7 @@ use super::{
     accounting::statistics::ExecutionMetrics,
     lifecycle::Registration,
     reclamation,
-    state::{self, index::ShardedMap, scope::OperationRuntime, PlacementError},
+    state::{self, scope::OperationRuntime, PlacementError},
     ExecutionConfig,
 };
 
@@ -77,8 +77,6 @@ mod generation;
 mod maintenance;
 pub(super) use generation::{Closed, GenerationPool, Release, Reuse};
 mod occupancy;
-
-const ACTIVE_SHARDS: usize = 256;
 
 /// Issue the read-only lookup before binding a runtime that can send wakes.
 pub(super) struct PlacementSetup<'a> {
@@ -90,8 +88,7 @@ pub(super) struct PlacementSetup<'a> {
 
 pub(super) struct InstanceManager {
     residents: Arc<Residents>,
-    active: ShardedMap<InstanceId, Occupants>,
-    requests_per_instance: std::num::NonZeroU16,
+    occupancy: Arc<Occupancy>,
     instances_per_application: u32,
     max_idle: usize,
     name: String,
@@ -140,8 +137,7 @@ impl PlacementSetup<'_> {
         } = self;
         Arc::new(InstanceManager {
             residents,
-            active: ShardedMap::new(ACTIVE_SHARDS),
-            requests_per_instance: cfg.requests_per_instance,
+            occupancy: Arc::new(Occupancy::new(cfg.requests_per_instance)),
             instances_per_application: cfg.instances_per_application,
             max_idle: cfg.max_idle_per_module,
             name: cfg.name.clone(),
@@ -161,7 +157,7 @@ impl PlacementSetup<'_> {
 pub(super) use occupancy::{
     GraceTarget, InFlight, InterruptedTurn, Removal, StoppedWork, WithdrawnStart,
 };
-use occupancy::{JoinDecision, Occupants};
+use occupancy::{JoinDecision, Occupancy};
 
 /// Whether a dispatch found an instance already running others to join.
 enum Join {
@@ -223,7 +219,7 @@ impl InstanceManager {
             if slot.state() == LifecycleTier::Discarded || slot.is_retiring() {
                 return false;
             }
-            match self.reserve_join(&slot, allow_queued) {
+            match self.occupancy.reserve_join(&slot, allow_queued) {
                 None => false,
                 Some(JoinDecision::Reserved) => {
                     joined = Some(slot);
@@ -344,7 +340,7 @@ impl InstanceManager {
             slot.retire();
             return false;
         }
-        if source == Allocation::Joined && !self.can_start_join(slot.id()) {
+        if source == Allocation::Joined && !self.occupancy.can_start_join(slot.id()) {
             return false;
         }
         if !slot.idle.admit(slot.background().now()) {

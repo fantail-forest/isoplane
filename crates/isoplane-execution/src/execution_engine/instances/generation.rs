@@ -447,7 +447,9 @@ impl BackgroundPlan<'_> {
                 return None;
             }
         };
-        manager.insert_active(slot.id(), InFlight::background(owner.clone()), false);
+        manager
+            .occupancy
+            .insert_active(slot.id(), InFlight::background(owner.clone()), false);
         shared.offer(slot);
         Some((permit, owner))
     }
@@ -518,7 +520,7 @@ impl InstanceManager {
         source: Allocation,
     ) -> Release {
         let shared = self.placement(entry);
-        if source == Allocation::Joined && self.release_reservation(slot.id()) != 0 {
+        if source == Allocation::Joined && self.occupancy.release_reservation(slot.id()) != 0 {
             return Release::Shared;
         }
         if slot.is_retiring() {

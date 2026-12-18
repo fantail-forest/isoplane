@@ -44,7 +44,7 @@ impl ReleaseResident for InstanceManager {
             }
             kind @ ReclaimKind::Queued { .. } => {
                 let places = places?;
-                Some((places, self.detach_backlog(id, kind)?))
+                Some((places, self.occupancy.detach_backlog(id, kind)?))
             }
         };
         let bytes = slot.memory_bytes();
@@ -73,7 +73,7 @@ impl InstanceManager {
                 let sample = ReclaimSample {
                     instance: observed.instance,
                     generation: observed.generation,
-                    kind: self.reclaim_kind(observed.instance)?,
+                    kind: self.occupancy.reclaim_kind(observed.instance)?,
                     last_used_ms: observed.last_used_ms,
                     parks: observed.parks,
                 };

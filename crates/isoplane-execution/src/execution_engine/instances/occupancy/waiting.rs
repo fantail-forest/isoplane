@@ -1,6 +1,6 @@
 //! Transfer a place between a worker and its instance queue. No backlog
 //! may leave under pressure while any of its starts is held by a worker.
-use super::{InstanceManager, Occupants, WithdrawnStart};
+use super::{InstanceManager, Occupancy, Occupants, WithdrawnStart};
 use crate::execution_engine::{
     reclamation::ReclaimKind,
     state::{StartLease, UnstartedInvocation},
@@ -60,7 +60,8 @@ impl Occupants {
 
 impl InstanceManager {
     pub(in crate::execution_engine) fn queue_start(&self, start: StartLease, queued: Instant) {
-        self.active
+        self.occupancy
+            .active
             .upsert(start.instance(), |group| group.enqueue(start, queued));
     }
 
@@ -68,20 +69,34 @@ impl InstanceManager {
         &self,
         instance: InstanceId,
     ) -> Option<StartLease> {
-        let waiting =
-            self.active
-                .with_mut_or_remove(&instance, Occupants::take_next, |group| {
-                    group.count() == 0
-                })??;
+        let waiting = self.occupancy.active.with_mut_or_remove(
+            &instance,
+            Occupants::take_next,
+            |group| group.count() == 0,
+        )??;
         Some(waiting.resume())
     }
 
     pub(in crate::execution_engine) fn has_starts(&self, instance: InstanceId) -> bool {
-        self.active
+        self.occupancy
+            .active
             .with(&instance, |group| !group.waiting.is_empty())
             .unwrap_or_default()
     }
 
+    #[cfg(test)]
+    pub(in crate::execution_engine) fn waiting_starts(
+        &self,
+        instance: InstanceId,
+    ) -> Option<usize> {
+        self.occupancy
+            .active
+            .with(&instance, |group| group.waiting.len())
+            .filter(|count| *count != 0)
+    }
+}
+
+impl Occupancy {
     /// Remove the entire backlog before any callback can publish a reply.
     /// An owner between reservation and queueing still has its own place.
     pub(in crate::execution_engine::instances) fn withdraw_starts(
@@ -131,15 +146,5 @@ impl InstanceManager {
             |group| group.count() == 0,
         )??;
         Some(waiting.into_iter().map(WaitingStart::release))
-    }
-
-    #[cfg(test)]
-    pub(in crate::execution_engine) fn waiting_starts(
-        &self,
-        instance: InstanceId,
-    ) -> Option<usize> {
-        self.active
-            .with(&instance, |group| group.waiting.len())
-            .filter(|count| *count != 0)
     }
 }

@@ -3,7 +3,7 @@
 mod grace;
 mod waiting;
 pub(in crate::execution_engine) use grace::GraceTarget;
-use std::{collections::VecDeque, sync::Arc};
+use std::{collections::VecDeque, num::NonZeroU16, sync::Arc};
 use waiting::WaitingStart;
 
 use super::{
@@ -17,6 +17,7 @@ use crate::execution_engine::{
     completion::{InvocationOwner, Responder, TurnRecovery},
     lifecycle::Registration,
     state::{
+        index::ShardedMap,
         scope::{InstanceExecution, ParkedScope},
         DispatchAddress, SettlementLease, UnstartedInvocation,
     },
@@ -86,7 +87,7 @@ pub(super) enum JoinDecision {
 /// The dispatches in progress on one instance, and the ones that have joined
 /// it and wait for their first slice.
 #[derive(Default)]
-pub(super) struct Occupants {
+struct Occupants {
     dispatches: Vec<InFlight>,
     /// Places held by joined starts in transit to the turn or queue.
     reserved: usize,
@@ -184,8 +185,27 @@ pub(in crate::execution_engine) struct Removal {
     pub(in crate::execution_engine) remaining: usize,
 }
 
-impl InstanceManager {
-    /// Reserve before leaving the directory lock. A busy store with
+/// All owners and unentered places for one instance share one shard.
+/// Grace callbacks have no access to admission, stores or reclamation.
+pub(super) struct Occupancy {
+    active: ShardedMap<InstanceId, Occupants>,
+    requests_per_instance: NonZeroU16,
+}
+
+impl Occupancy {
+    pub(super) fn new(requests_per_instance: NonZeroU16) -> Self {
+        const SHARDS: usize = 256;
+        Self {
+            active: ShardedMap::new(SHARDS),
+            requests_per_instance,
+        }
+    }
+
+    pub(super) fn request_limit(&self) -> NonZeroU16 {
+        self.requests_per_instance
+    }
+
+    /// Reserve before releasing placement. A busy store with
     /// pending work is considered only by the final bounded join.
     pub(super) fn reserve_join(
         &self,
@@ -245,18 +265,6 @@ impl InstanceManager {
             .unwrap_or(0)
     }
 
-    /// Match accounting and guest state before consuming a foreground
-    /// result. The turn excludes dispatch completion until entry or release.
-    pub(in crate::execution_engine) fn parked<'a>(
-        &self,
-        execution: &'a InstanceLease<Exclusive<'_>>,
-        target: DispatchAddress,
-    ) -> Option<ParkedInvocation<'a>> {
-        let scope = execution.resident().scopes().parked(target)?;
-        let owner = self.owner(target.instance, target.dispatch_id)?;
-        Some(ParkedInvocation { owner, scope })
-    }
-
     /// A control signal can only address a live owner. Never run
     /// accounting or delivery code while the directory is locked.
     fn owner(&self, instance: InstanceId, dispatch: u64) -> Option<Arc<InvocationOwner>> {
@@ -267,6 +275,42 @@ impl InstanceManager {
             .flatten()
     }
 
+    /// The instance has been withdrawn from placement. Transfer the active
+    /// dispatches together, leaving reservations with their unentered owners.
+    fn withdraw_active<'a>(&self, slot: &'a ResidentInstance) -> StoppedWork<'a> {
+        let instance = slot.id();
+        let dispatches = self
+            .active
+            .with_mut_or_remove(
+                &instance,
+                |group| {
+                    group.held = false;
+                    std::mem::take(&mut group.dispatches)
+                },
+                |group| group.count() == 0,
+            )
+            .unwrap_or_default();
+        StoppedWork {
+            instance,
+            scopes: Some(slot.scopes()),
+            dispatches,
+        }
+    }
+}
+
+impl InstanceManager {
+    /// Match accounting and guest state before consuming a foreground
+    /// result. The turn excludes dispatch completion until entry or release.
+    pub(in crate::execution_engine) fn parked<'a>(
+        &self,
+        execution: &'a InstanceLease<Exclusive<'_>>,
+        target: DispatchAddress,
+    ) -> Option<ParkedInvocation<'a>> {
+        let scope = execution.resident().scopes().parked(target)?;
+        let owner = self.occupancy.owner(target.instance, target.dispatch_id)?;
+        Some(ParkedInvocation { owner, scope })
+    }
+
     #[cfg(test)]
     /// Runs `f` on the earliest of `instance`'s dispatches in progress.
     pub(in crate::execution_engine) fn first_active<R>(
@@ -274,7 +318,8 @@ impl InstanceManager {
         instance: InstanceId,
         f: impl FnOnce(&Arc<InvocationOwner>) -> R,
     ) -> Option<R> {
-        self.active
+        self.occupancy
+            .active
             .with(&instance, |active| {
                 active.iter().next().map(|a| f(&a.owner))
             })
@@ -285,7 +330,8 @@ impl InstanceManager {
         &self,
         instance: InstanceId,
     ) -> Vec<u64> {
-        self.active
+        self.occupancy
+            .active
             .with(&instance, |active| {
                 active
                     .iter()
@@ -296,7 +342,7 @@ impl InstanceManager {
     }
 
     pub(in crate::execution_engine) fn occupied(&self, instance: InstanceId) -> bool {
-        self.active.contains_key(&instance)
+        self.occupancy.active.contains_key(&instance)
     }
 
     /// The worker guards have unwound. Reacquire the turn before checking
@@ -312,7 +358,7 @@ impl InstanceManager {
         let _execution = slot.as_ref().map(|slot| slot.lock_execution());
         let turn = instance.and_then(|instance| {
             let _placement = self.placement(owner.registration());
-            let active = self.active.with_mut_or_remove(
+            let active = self.occupancy.active.with_mut_or_remove(
                 &instance,
                 |group| {
                     let index = group
@@ -342,31 +388,9 @@ impl InstanceManager {
         settle: impl FnOnce(StoppedWork<'_>),
         refuse: impl FnMut(WithdrawnStart),
     ) {
-        settle(self.withdraw_active(slot));
-        self.withdraw_starts(slot.id(), refuse);
+        settle(self.occupancy.withdraw_active(slot));
+        self.occupancy.withdraw_starts(slot.id(), refuse);
         self.discard(slot);
-    }
-
-    /// The instance has been withdrawn from placement. Transfer the active
-    /// dispatches together, leaving reservations with their unentered owners.
-    fn withdraw_active<'a>(&self, slot: &'a ResidentInstance) -> StoppedWork<'a> {
-        let instance = slot.id();
-        let dispatches = self
-            .active
-            .with_mut_or_remove(
-                &instance,
-                |group| {
-                    group.held = false;
-                    std::mem::take(&mut group.dispatches)
-                },
-                |group| group.count() == 0,
-            )
-            .unwrap_or_default();
-        StoppedWork {
-            instance,
-            scopes: Some(slot.scopes()),
-            dispatches,
-        }
     }
 
     /// Workers have joined. Transfer each pending start and each occupied
@@ -376,7 +400,7 @@ impl InstanceManager {
         mut unstarted: impl FnMut(UnstartedInvocation),
         mut running: impl FnMut(StoppedWork<'_>),
     ) {
-        let mut groups = self.active.drain();
+        let mut groups = self.occupancy.active.drain();
         for (_, group) in &mut groups {
             for waiting in group.waiting.drain(..) {
                 unstarted(waiting.release());
@@ -398,12 +422,13 @@ impl InstanceManager {
 
 impl SettlementLease<'_> {
     pub(in crate::execution_engine) fn owner(&self, dispatch: u64) -> Option<Arc<InvocationOwner>> {
-        self.0.manager.owner(self.id(), dispatch)
+        self.0.manager.occupancy.owner(self.id(), dispatch)
     }
 
     pub(in crate::execution_engine) fn has_responder(&self, dispatch: u64) -> bool {
         self.0
             .manager
+            .occupancy
             .active
             .with(&self.id(), |active| {
                 active.get(dispatch).is_some_and(|v| v.responder.is_some())
@@ -417,6 +442,7 @@ impl SettlementLease<'_> {
     ) -> Option<Responder> {
         self.0
             .manager
+            .occupancy
             .active
             .with_mut(&self.id(), |active| {
                 active
@@ -431,6 +457,7 @@ impl SettlementLease<'_> {
     pub(in crate::execution_engine) fn active_registration(&self) -> Option<Arc<Registration>> {
         self.0
             .manager
+            .occupancy
             .active
             .with(&self.id(), |active| {
                 active
@@ -451,6 +478,7 @@ impl SettlementLease<'_> {
         let removal = self
             .0
             .manager
+            .occupancy
             .active
             .with_mut_or_remove(
                 &self.id(),

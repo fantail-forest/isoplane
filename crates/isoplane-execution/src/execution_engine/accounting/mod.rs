@@ -213,6 +213,12 @@ impl GenerationAccounting {
         assert!(self.clock.set(Box::new(read)).is_ok());
     }
 
+    #[cfg(any(test, feature = "test-util"))]
+    pub(super) fn record_instance_hold(&self) {
+        self.metrics.count(statistics::Count::InstanceHold);
+        self.meters.record_instance_hold();
+    }
+
     pub(super) fn meters(&self) -> Arc<ApplicationUsage> {
         self.meters.clone()
     }
