@@ -39,8 +39,8 @@ type Submission = Result<
     ),
 >;
 
-pub(super) enum Visit {
-    Dispatch(Box<UnstartedInvocation>),
+pub(super) enum Visit<Start = Box<UnstartedInvocation>> {
+    Dispatch(Start),
     /// A host future completed for this instance; deliver it.
     Wake(WakeReservation),
 }
@@ -576,7 +576,7 @@ impl ReadyQueue {
 
     #[cfg(test)]
     pub(super) fn pop(&self, worker: usize) -> Option<Visit> {
-        self.take_turn(worker).map(|selected| selected.visit)
+        self.take_turn(worker).map(Selection::release)
     }
 
     fn take_turn(&self, worker: usize) -> Option<Selection> {

@@ -1,6 +1,6 @@
 use std::sync::{Arc, Weak};
 
-use super::{SliceScheduler, Visit};
+use super::SliceScheduler;
 use crate::execution_engine::{completion::InvocationCompletion, shutdown::ShutdownStatus};
 
 #[cfg(test)]
@@ -76,10 +76,7 @@ impl SliceScheduler {
         while let Some(selection) = queue.take_turn(worker) {
             let scheduler = me.upgrade();
             if let Some(scheduler) = &scheduler {
-                let mut recovery = match &selection.visit {
-                    Visit::Dispatch(job) => Some(job.recovery()),
-                    Visit::Wake(_) => None,
-                };
+                let mut recovery = selection.recovery();
                 let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     scheduler.run_turn(selection, &mut recovery);
                 }));
@@ -89,8 +86,8 @@ impl SliceScheduler {
                         scheduler.completion.recover(interrupted);
                     }
                 }
-            } else if let Visit::Dispatch(job) = selection.visit {
-                InvocationCompletion::stop_unstarted(*job);
+            } else {
+                selection.stop();
             }
             // Released whether the job ran, panicked, or was dropped with the
             // scheduler, or the lane reads busy to every later placement.
