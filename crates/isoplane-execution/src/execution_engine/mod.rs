@@ -170,14 +170,20 @@ impl ExecutionConfig {
         }
     }
 
+    fn scheduling(&self) -> anyhow::Result<scheduling::SchedulerPlan<'_>> {
+        scheduling::SchedulerPlan::new(
+            &self.name,
+            self.exec_threads,
+            self.queue_depth_per_worker,
+            self.slice_wall_ms_cap,
+        )
+    }
+
     /// Validates settings for an executor driven by its own execution workers.
     pub fn validate(&self) -> anyhow::Result<()> {
         anyhow::ensure!(self.exec_threads > 0, "exec_threads must be positive");
         anyhow::ensure!(self.reactor_threads > 0, "reactor_threads must be positive");
-        anyhow::ensure!(
-            self.queue_depth_per_worker > 0,
-            "queue_depth_per_worker must be positive"
-        );
+        self.scheduling()?;
         anyhow::ensure!(
             self.sweep_interval_ms > 0,
             "sweep_interval_ms must be positive"
@@ -354,6 +360,7 @@ impl ExecutionEngine {
             cfg.response_queue_bytes > 0,
             "response_queue_bytes must be positive"
         );
+        let plan = cfg.scheduling()?;
         let reactor = state::tasks::Reactor::start(cfg.reactor_threads, &cfg.name)?;
 
         let metrics = Arc::new(ExecutionMetrics::new());
@@ -362,7 +369,7 @@ impl ExecutionEngine {
         let images = source.reader();
         let placement = InstanceManager::configure(&cfg, capacity.clone(), source, metrics.clone());
         let scheduling = SliceScheduler::configure(
-            &cfg,
+            plan,
             capacity,
             operations.clone(),
             placement.lookup(),

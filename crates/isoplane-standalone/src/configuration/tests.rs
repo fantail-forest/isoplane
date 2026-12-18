@@ -101,6 +101,14 @@ fn static_validation_checks_overflow_before_loading_trust_files() {
         ))
     ));
     config.engine.guard_mib = 32;
+    config.host.execution.exec_threads = 2;
+    config.host.execution.queue_depth_per_worker = tokio::sync::Semaphore::MAX_PERMITS / 2 + 1;
+    assert!(matches!(
+        ServerConfiguration::validate(config.clone()),
+        Err(ConfigurationError::InvalidField(FieldViolation::InvalidHost(message)))
+            if message.contains("queue_depth_per_worker")
+    ));
+    config.host.execution.queue_depth_per_worker = 64;
     config.admin.limits.max_connections =
         std::num::NonZeroUsize::new(tokio::sync::Semaphore::MAX_PERMITS + 1).unwrap();
     assert!(matches!(

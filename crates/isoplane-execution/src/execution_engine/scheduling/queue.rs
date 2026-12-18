@@ -6,7 +6,7 @@ mod lanes;
 use super::{
     handoff::{clear_observation, WorkerSignal},
     worker_turns::{Grant, Selection, Waiting},
-    ScheduledInvocation, Visit, WakeReservation,
+    ScheduledInvocation, SchedulerPlan, Visit, WakeReservation,
 };
 use crate::execution_engine::{
     completion::InvocationCompletion,
@@ -125,24 +125,16 @@ impl QueuePlaces {
 impl ReadyQueue {
     #[cfg(test)]
     fn new(depth_per_worker: usize, workers: usize) -> Self {
-        Self::for_host(depth_per_worker, workers, Arc::new(ExecutionMetrics::new()))
+        let plan = SchedulerPlan::new("test", workers, depth_per_worker, 0).unwrap();
+        Self::for_host(&plan, Arc::new(ExecutionMetrics::new()))
     }
 
-    pub(super) fn for_host(
-        depth_per_worker: usize,
-        workers: usize,
-        metrics: Arc<ExecutionMetrics>,
-    ) -> Self {
-        let workers = workers.max(1);
+    pub(super) fn for_host(plan: &SchedulerPlan<'_>, metrics: Arc<ExecutionMetrics>) -> Self {
+        let workers = SchedulerPlan::lanes(plan.workers);
         Self {
             stopping: Default::default(),
             metrics,
-            places: Arc::new(Semaphore::new(
-                depth_per_worker
-                    .max(1)
-                    .saturating_mul(workers)
-                    .min(Semaphore::MAX_PERMITS),
-            )),
+            places: Arc::new(Semaphore::new(plan.dispatch_places)),
             available: Condvar::new(),
             handoffs: (0..workers).map(|_| Arc::default()).collect(),
             state: Mutex::new(QueueState {

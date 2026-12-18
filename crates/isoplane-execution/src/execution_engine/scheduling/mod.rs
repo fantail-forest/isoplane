@@ -32,7 +32,6 @@ use super::{
         scope::ReadySignal, tasks::TaskScope, AdmissionRejection, ReserveReturns, UnstartedCause,
         UnstartedInvocation,
     },
-    ExecutionConfig,
 };
 
 pub(super) enum Visit<Start = Box<UnstartedInvocation>> {
@@ -59,10 +58,52 @@ pub(super) struct SliceScheduler {
     caught_panics: AtomicU64,
 }
 
+/// The same plan bounds static configuration and every live queue. A
+/// dispatch place represents one waiting start, including reserved returns.
+pub(super) struct SchedulerPlan<'a> {
+    name: &'a str,
+    workers: usize,
+    wall_cap: u32,
+    dispatch_places: usize,
+}
+
+impl<'a> SchedulerPlan<'a> {
+    pub(super) fn new(
+        name: &'a str,
+        workers: usize,
+        depth_per_worker: usize,
+        wall_cap: u32,
+    ) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            depth_per_worker > 0,
+            "queue_depth_per_worker must be positive"
+        );
+        let dispatch_places = depth_per_worker
+            .checked_mul(Self::lanes(workers))
+            .filter(|&places| places <= tokio::sync::Semaphore::MAX_PERMITS)
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "queue_depth_per_worker times exec_threads exceeds the scheduler capacity"
+                )
+            })?;
+        Ok(Self {
+            name,
+            workers,
+            wall_cap,
+            dispatch_places,
+        })
+    }
+
+    // Fixtures can drive a single lane by hand with no worker threads.
+    fn lanes(workers: usize) -> usize {
+        workers.max(1)
+    }
+}
+
 /// Wire the scheduler's cancellation, return and wake ports before any
 /// worker may take a turn. Binding consumes this queue exactly once.
 pub(super) struct SchedulerSetup<'a> {
-    cfg: &'a ExecutionConfig,
+    plan: SchedulerPlan<'a>,
     ready: Arc<ReadyQueue>,
     capacity: Arc<dyn ExecutionCapacity>,
     operations: Arc<PendingOperations>,
@@ -71,17 +112,13 @@ pub(super) struct SchedulerSetup<'a> {
 
 impl SliceScheduler {
     pub(super) fn configure(
-        cfg: &ExecutionConfig,
+        plan: SchedulerPlan<'_>,
         capacity: Arc<dyn ExecutionCapacity>,
         operations: Arc<PendingOperations>,
         lookup: ResidentLookup,
         metrics: Arc<ExecutionMetrics>,
     ) -> SchedulerSetup<'_> {
-        let ready = Arc::new(ReadyQueue::for_host(
-            cfg.queue_depth_per_worker,
-            cfg.exec_threads,
-            metrics.clone(),
-        ));
+        let ready = Arc::new(ReadyQueue::for_host(&plan, metrics.clone()));
         let wake = notifications::ScheduleNotification::for_host(
             &ready,
             lookup,
@@ -90,7 +127,7 @@ impl SliceScheduler {
             metrics,
         );
         SchedulerSetup {
-            cfg,
+            plan,
             ready,
             capacity,
             operations,
@@ -118,7 +155,6 @@ impl SchedulerSetup<'_> {
         completion: Arc<InvocationCompletion>,
         tasks: TaskScope,
     ) -> Arc<SliceScheduler> {
-        let cfg = self.cfg;
         Arc::new(SliceScheduler {
             ready: self.ready,
             instances,
@@ -126,9 +162,9 @@ impl SchedulerSetup<'_> {
             completion,
             capacity: self.capacity,
             tasks,
-            wall_cap: cfg.slice_wall_ms_cap,
-            worker_count: cfg.exec_threads,
-            name: cfg.name.clone(),
+            wall_cap: self.plan.wall_cap,
+            worker_count: self.plan.workers,
+            name: self.plan.name.into(),
             workers: Mutex::new(Vec::new()),
             #[cfg(test)]
             caught_panics: AtomicU64::new(0),
