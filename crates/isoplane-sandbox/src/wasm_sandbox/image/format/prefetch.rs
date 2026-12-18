@@ -77,6 +77,11 @@ impl Payloads {
                 return Err(PreparedError::Invalid("overlapping learned prefetch"));
             }
         }
+        // Keep checking the learned ranges against the verified file even
+        // when this host keeps the image in memory. Only file-backed data
+        // benefits from warming the source on later activations.
+        #[cfg(windows)]
+        self.0[super::PreparedPayload::Baseline.index()].take();
         Ok(self)
     }
 

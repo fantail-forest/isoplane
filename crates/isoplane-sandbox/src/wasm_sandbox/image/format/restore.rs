@@ -6,7 +6,7 @@ use super::layer;
 use super::{
     files, matching_base, native, prefetch, state, ImageMismatch, ImageTarget, Manifest,
     NativeLoad, PreparedError, PreparedIdentity, PreparedTemplate, PreparedTemplateData, ReadAhead,
-    Result, BASELINE, STATE,
+    Result, STATE,
 };
 use crate::wasm_sandbox::{GuestFiles, RestoredImage, TemplateImage, WasmSandbox};
 use std::path::Path;
@@ -108,8 +108,8 @@ impl WasmSandbox {
         Ok(digest)
     }
 
-    /// Check the selected manifest and map the verified baseline and state
-    /// files. Load native code from a private verified copy. When sharing is
+    /// Check the selected manifest and retain the verified sparse baseline.
+    /// Load native code from a private verified copy. When sharing is
     /// allowed the same engine can reuse a module with the recorded digest.
     ///
     /// On Linux a watched fault from a lost baseline page prevents further
@@ -301,25 +301,14 @@ impl ImageReader<'_> {
             state,
         } = files;
         #[cfg(target_os = "linux")]
-        let layer_file = baseline
-            .try_clone()
-            .map_err(|error| PreparedError::Engine(error.into()))?;
-        // SAFETY: the caller guarantees unchanged contents of this verified held inode and contains I/O faults.
-        let baseline =
-            unsafe { memmap2::Mmap::map(&baseline) }.map_err(|source| PreparedError::Io {
-                operation: "map baseline",
-                path: directory.join(BASELINE),
-                source,
-            })?;
+        let layer_file = baseline.layer_file()?;
+        // SAFETY: the provider keeps verified backing immutable. The caller
+        // contains faults during use of the mapping.
+        let baseline = unsafe { baseline.into_storage(directory)? };
         // SAFETY: this is the verified held inode; the caller guarantees unchanged contents and contains I/O faults.
         let state = unsafe { memmap2::Mmap::map(&state) }.map_err(|source| PreparedError::Io {
             operation: "map state",
             path: directory.join(STATE),
-            source,
-        })?;
-        let baseline = ImageStorage::mapped(baseline).map_err(|source| PreparedError::Io {
-            operation: "watch baseline",
-            path: directory.join(BASELINE),
             source,
         })?;
         let (image, state) = self.target.contents(baseline, base, &state)?;
