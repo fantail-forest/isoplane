@@ -3,9 +3,11 @@ mod activation;
 mod settlement;
 mod starts;
 pub(super) use settlement::Settling;
-/// Only the instance manager can issue a lease. A reservation owns
-/// the accepted job while it waits. An exclusive lease spans a claim,
-/// guest entry and settlement before releasing any deferred wake.
+pub(super) use starts::ReservedStart;
+
+/// Only placement can issue a reservation. The scheduler binds an accepted
+/// invocation on success. An exclusive turn spans claim, entry and settlement
+/// before releasing any deferred wake.
 #[must_use]
 pub(super) struct InstanceLease<Phase = starts::Reservation>(Phase);
 pub(super) mod idle;

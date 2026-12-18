@@ -12,7 +12,7 @@ use crate::execution_engine::{
     first_activation,
     instances::{self, resident::ResidentInstance},
     operations,
-    state::{ExecutionLease, InstanceLease, UnstartedCause, UnstartedInvocation},
+    state::{ExecutionLease, PlacementError, StartLease, UnstartedCause, UnstartedInvocation},
 };
 
 #[cfg(test)]
@@ -35,19 +35,38 @@ impl SliceScheduler {
     ) {
         let owner = job.owner().clone();
         let result = owner.in_scope(|| {
+            let request = owner.placement()?;
             tracing::info_span!("acquire", placement = "first_restore")
-                .in_scope(|| self.instances.restore_candidate(&mut job, permit))
+                .in_scope(|| self.instances.restore_candidate(&request, permit))
         });
         match result {
-            Ok(()) => self.return_unstarted(Box::new(job)),
+            Ok(store) => {
+                job.hold_restored(store);
+                self.return_unstarted(Box::new(job));
+            }
             Err(cause) => {
                 InvocationCompletion::finish_unstarted(job, UnstartedCause::Placement(cause))
             }
         }
     }
 
+    /// Failed placement never takes the accepted owner away from this turn.
+    pub(in crate::execution_engine) fn reserve_start(
+        &self,
+        mut job: UnstartedInvocation,
+    ) -> Result<StartLease, (Box<UnstartedInvocation>, PlacementError)> {
+        let lease = job
+            .owner()
+            .placement()
+            .and_then(|request| self.instances.acquire(&request, job.take_restored()));
+        match lease {
+            Ok(lease) => Ok(lease.bind(job)),
+            Err(error) => Err((Box::new(job), error)),
+        }
+    }
+
     fn run_owned_dispatch(self: &Arc<Self>, job: UnstartedInvocation) {
-        match self.instances.acquire(job) {
+        match self.reserve_start(job) {
             Ok(lease) => self.begin_dispatch(lease),
             Err((job, cause)) => {
                 InvocationCompletion::finish_unstarted(*job, UnstartedCause::Placement(cause))
@@ -55,7 +74,7 @@ impl SliceScheduler {
         }
     }
 
-    fn begin_dispatch(self: &Arc<Self>, start: InstanceLease) {
+    fn begin_dispatch(self: &Arc<Self>, start: StartLease) {
         let slot = start.resident().clone();
         let execution = if start.joined() {
             let Some(execution) = slot.try_lock_execution() else {
@@ -121,7 +140,7 @@ impl SliceScheduler {
     fn enter_start(
         self: &Arc<Self>,
         execution: &ExecutionLease<'_>,
-        start: InstanceLease,
+        start: StartLease,
         guard: SlicePermit<'_>,
     ) {
         let slot = execution.resident();

@@ -772,8 +772,8 @@ pub(in crate::execution_engine) mod worker_tests {
         let reserve = |id| {
             let (job, answer) = job(id);
             let lease = executor
-                .instances
-                .acquire(job)
+                .scheduler
+                .reserve_start(job)
                 .unwrap_or_else(|(_, cause)| panic!("{cause}"));
             assert!(lease.joined());
             assert_eq!(

@@ -15,13 +15,13 @@ use isoplane_sandbox::wasm_sandbox::{DispatchScope, SlicePermit, UploadReader};
 use super::{
     idle::Allocation,
     resident::{LifecycleTier, ResidentInstance},
-    InFlight, InstanceLease, InstanceManager, Join, Placement, Release,
+    InFlight, InstanceLease, InstanceManager, Join, Placement, ProvisionalStore, Release,
 };
 use crate::execution_engine::{
     completion::InvocationOwner,
     first_activation::{RestorePermit, RestoreResult},
     lifecycle::Registration,
-    state::{PlacementError, PlacementRequest, UnstartedInvocation},
+    state::{PlacementError, PlacementRequest, StartLease, UnstartedInvocation},
 };
 
 struct StartPermit {
@@ -98,11 +98,10 @@ impl InstanceManager {
 
     pub(in crate::execution_engine) fn restore_candidate(
         &self,
-        job: &mut UnstartedInvocation,
+        request: &PlacementRequest,
         permit: RestorePermit,
-    ) -> Result<(), PlacementError> {
-        let request = job.owner().placement()?;
-        self.check(&request)?;
+    ) -> Result<ProvisionalStore, PlacementError> {
+        self.check(request)?;
         let started = Instant::now();
         let gate = request.entry.first_activation();
         let restore = self.restore_private(&request.entry, request.expires());
@@ -112,9 +111,8 @@ impl InstanceManager {
                 self.note_acquired(Allocation::Restored, started.elapsed());
                 // Cancellation after restore began can skip entry, but
                 // cannot undo the deployment's first successful restore.
-                self.check(&request)?;
-                job.hold_restored(store);
-                Ok(())
+                self.check(request)?;
+                Ok(store)
             }
             Err(error) => {
                 if matches!(error, PlacementError::Activation(_)) {
@@ -161,7 +159,7 @@ impl InstanceManager {
     /// refusal must relinquish the store before returning it to the pool.
     pub(in crate::execution_engine) fn start<'s>(
         self: &Arc<Self>,
-        start: InstanceLease,
+        start: StartLease,
         permit: SlicePermit<'s>,
     ) -> StartDecision<'s> {
         let (resident, source, job) = start.into_parts();
@@ -232,7 +230,7 @@ impl InstanceManager {
         &self,
         entry: &Arc<Registration>,
         id: InstanceId,
-    ) -> Result<(Arc<ResidentInstance>, Allocation), PlacementError> {
+    ) -> Result<InstanceLease, PlacementError> {
         if self
             .registration(id)
             .is_none_or(|current| !Arc::ptr_eq(entry, &current))
@@ -241,42 +239,33 @@ impl InstanceManager {
         }
         let mut shared = entry.generation().shared.lock();
         if let Join::Joined(slot) = self.join_listed(&mut shared, true, Some(id)) {
-            return Ok((slot, Allocation::Joined));
+            return Ok(InstanceLease::reserved(slot, Allocation::Joined));
         }
         if let Some(slot) = entry
             .generation()
             .pool
             .take_idle(id, |slot| slot.state() == LifecycleTier::Parked)
         {
-            return Ok((slot, Allocation::Reused));
+            return Ok(InstanceLease::reserved(slot, Allocation::Reused));
         }
         Err(PlacementError::Busy)
     }
 
-    /// A successful placement transfers the original owner into its lease.
-    /// Every miss returns that same owner for settlement by the caller.
+    /// The scheduler retains the unstarted invocation throughout placement.
+    /// First-use waiting has already completed off-worker. Pressure, failed
+    /// activation and exhaustion are terminal after the last bounded join.
     pub(in crate::execution_engine) fn acquire(
         &self,
-        mut job: UnstartedInvocation,
-    ) -> Result<InstanceLease, (Box<UnstartedInvocation>, PlacementError)> {
-        match self.assign(&mut job) {
-            Ok((slot, source)) => Ok(InstanceLease::reserved(slot, source, job)),
-            Err(error) => Err((Box::new(job), error)),
-        }
-    }
-
-    fn assign(
-        &self,
-        job: &mut UnstartedInvocation,
-    ) -> Result<(Arc<ResidentInstance>, Allocation), PlacementError> {
-        let request = job.owner().placement()?;
-        self.check(&request)?;
+        request: &PlacementRequest,
+        restored: Option<ProvisionalStore>,
+    ) -> Result<InstanceLease, PlacementError> {
+        self.check(request)?;
         let entry = &request.entry;
         // The publication fence has completed off-worker. Only this start
         // can publish the store it restored on its previous turn.
-        if let Some(store) = job.take_restored() {
+        if let Some(store) = restored {
             self.track(entry, &store.0);
-            return Ok((store.0, Allocation::Restored));
+            return Ok(InstanceLease::reserved(store.0, Allocation::Restored));
         }
         let _acquisition = tracing::info_span!("acquire").entered();
         let started = Instant::now();
@@ -284,14 +273,16 @@ impl InstanceManager {
             return self.acquire_exact(entry, id);
         }
         let (idle, held) = match self.place(entry) {
-            Placement::Joined(slot) => return Ok((slot, Allocation::Joined)),
+            Placement::Joined(slot) => {
+                return Ok(InstanceLease::reserved(slot, Allocation::Joined))
+            }
             Placement::Acquire { idle, held } => (idle, held),
         };
         let acquired = self.acquire_resident(entry, idle, request.expires());
         let (slot, allocation) = match acquired {
             Ok(v) => v,
             Err(cause) => {
-                self.check(&request)?;
+                self.check(request)?;
                 if matches!(
                     cause,
                     PlacementError::Stopped | PlacementError::Expired | PlacementError::Cancelled
@@ -301,7 +292,7 @@ impl InstanceManager {
                 // A failed attempt to create fresh residency leaves the
                 // existing generation eligible for one queued join.
                 if let Join::Joined(slot) = self.join_shared(entry, true) {
-                    return Ok((slot, Allocation::Joined));
+                    return Ok(InstanceLease::reserved(slot, Allocation::Joined));
                 }
                 if matches!(cause, PlacementError::Pressure) {
                     self.metrics.memory_refusals.fetch_add(1, Ordering::Relaxed);
@@ -310,8 +301,8 @@ impl InstanceManager {
             }
         };
         self.note_acquired(allocation, started.elapsed());
+        let lease = InstanceLease::reserved(slot, allocation);
         if held && allocation == Allocation::Restored {
-            job.owner().activated_for_hold();
             #[cfg(any(test, feature = "test-util"))]
             {
                 self.metrics
@@ -319,8 +310,9 @@ impl InstanceManager {
                     .fetch_add(1, Ordering::Relaxed);
                 entry.usage().record_activation_for_hold();
             }
+            return Ok(lease.activated_for_hold());
         }
-        Ok((slot, allocation))
+        Ok(lease)
     }
 
     /// The metrics for how a dispatch got its instance.

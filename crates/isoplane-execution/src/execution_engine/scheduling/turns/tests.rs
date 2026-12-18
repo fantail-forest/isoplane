@@ -412,8 +412,8 @@ fn starts_queued_after_their_instance_ended_are_all_refused_by_its_next_wake() {
     let late = [2, 3].map(|did| {
         let (job, response, _) = job(&executor, &module, did, None);
         let lease = executor
-            .instances
-            .acquire(job)
+            .scheduler
+            .reserve_start(job)
             .unwrap_or_else(|(_, cause)| panic!("{cause}"));
         assert!(
             lease.joined() && lease.resident().id() == slot.id(),
@@ -1414,8 +1414,8 @@ fn a_late_worker_refusal_cannot_discard_an_instance_reserved_for_a_new_start() {
     engine.scheduler.queue_wake(slot.clone());
     let (start, response, owner) = job(&engine, &module, 2, None);
     let lease = engine
-        .instances
-        .acquire(start)
+        .scheduler
+        .reserve_start(start)
         .unwrap_or_else(|(_, cause)| panic!("{cause}"));
     assert_eq!(lease.resident().id(), slot.id());
     assert_eq!(engine.idle_instances(&module), Some(0));

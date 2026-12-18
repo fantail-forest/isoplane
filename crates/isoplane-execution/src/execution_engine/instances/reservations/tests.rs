@@ -205,7 +205,7 @@ fn a_failed_acquisition_gets_one_final_join_unless_the_attempt_ended() {
             panic!("missing dispatch {id}")
         };
         *ledger.fresh.lock() = Some(error);
-        let attempt = engine.instances.acquire(*job);
+        let attempt = engine.scheduler.reserve_start(*job);
         engine.scheduler.ready().job_done(0);
         assert!(
             ledger.fresh.lock().is_none(),

@@ -20,6 +20,7 @@ use super::{
 /// through guest return. Completion can only borrow the settlement phase
 /// of that turn. Only the instance manager constructs these leases.
 pub(super) use super::instances::InstanceLease;
+pub(super) type StartLease = InstanceLease<super::instances::ReservedStart>;
 pub(super) type ExecutionLease<'a> = InstanceLease<super::instances::resident::Exclusive<'a>>;
 pub(super) type SettlementLease<'a> = InstanceLease<super::instances::Settling<'a>>;
 
