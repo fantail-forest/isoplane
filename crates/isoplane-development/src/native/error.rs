@@ -1,5 +1,5 @@
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum Error {
+pub(super) enum Error {
     #[error("owned process operation failed: {0}")]
     Process(#[from] std::io::Error),
     #[error("local session failed: {0:#}")]

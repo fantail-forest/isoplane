@@ -4,10 +4,13 @@ mod capacity;
 mod changes;
 mod project;
 
-pub use crate::session_events::SessionEvent;
-use crate::session_events::{self, Events};
+mod events;
+pub(crate) mod runtime;
 use activation::ActiveRevision;
 use changes::{Action, Change, Changes};
+pub(crate) use events::EventOutput;
+use events::Events;
+pub use events::SessionEvent;
 use project::{Build, PreparedRevision, Project};
 
 use anyhow::Context;
@@ -95,14 +98,14 @@ impl DevelopmentSession {
                 .context("another local development session owns this application")?;
             // Runtime destruction joins any uninterruptible compiler work.
             // Revoke the callback and join concurrent emitters before unlock.
-            let events = Events::new(report);
-            let _callbacks = events.lifetime();
+            let output = EventOutput::new(report);
+            let events = output.emitter();
             let filter = options.log_filter.clone();
             let initial = Build {
                 wasm: wasm.to_vec(),
                 options,
             };
-            events.run(&filter, self.serve(project, initial, &events))
+            events.run(&filter, self.serve(project, initial, events))
         };
         let result = run();
         self.stop();
@@ -131,7 +134,7 @@ impl DevelopmentSession {
             body_idle_secs: default_body_idle_secs(),
         });
         let (reports, rx) = tokio::sync::mpsc::channel(256);
-        let observer = tokio::spawn(session_events::observe(rx));
+        let observer = tokio::spawn(events::observe(rx));
         let reports: Arc<dyn ExecutionObserver> = Arc::new(reports);
         let (server, routes) = HTTPServer::reloadable(
             Arc::new(IngressMetrics::new()),

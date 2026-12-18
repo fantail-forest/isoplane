@@ -1,6 +1,6 @@
 //! The plain records shared by several entry points, laid out for C.
 
-use crate::error::Error;
+use super::error::Error;
 
 /// UTF-8 text. Text the managed caller lends lasts for the call; text this
 /// library returns lasts until the record that holds it is released.
@@ -15,7 +15,7 @@ pub struct NativeText {
 
 impl NativeText {
     /// Text that borrows `text`, for as long as `text` lives.
-    pub(crate) fn borrowed(text: &str) -> Self {
+    pub(super) fn borrowed(text: &str) -> Self {
         Self {
             data: text.as_ptr(),
             length: text.len(),
@@ -23,7 +23,7 @@ impl NativeText {
     }
 
     /// Text that owns `text` until `release` is called.
-    pub(crate) fn owned(text: String) -> Self {
+    pub(super) fn owned(text: String) -> Self {
         let text = Box::leak(text.into_boxed_str());
         Self::borrowed(text)
     }
@@ -32,7 +32,7 @@ impl NativeText {
     ///
     /// # Safety
     /// `self` came from `owned` and is released once.
-    pub(crate) unsafe fn release(self) {
+    pub(super) unsafe fn release(self) {
         // SAFETY: `owned` leaked a boxed string of exactly this pointer and length.
         drop(unsafe {
             Box::from_raw(std::ptr::slice_from_raw_parts_mut(
@@ -46,7 +46,7 @@ impl NativeText {
     ///
     /// # Safety
     /// A nonempty text points to readable memory of its length for `'a`.
-    pub(crate) unsafe fn read<'a>(self) -> Result<&'a str, Error> {
+    pub(super) unsafe fn read<'a>(self) -> Result<&'a str, Error> {
         // SAFETY: forwarded from the caller.
         std::str::from_utf8(unsafe { lent(self.data, self.length)? }).map_err(|_| Error::Text)
     }
@@ -55,7 +55,7 @@ impl NativeText {
     ///
     /// # Safety
     /// As for `read`.
-    pub(crate) unsafe fn optional<'a>(self) -> Result<Option<&'a str>, Error> {
+    pub(super) unsafe fn optional<'a>(self) -> Result<Option<&'a str>, Error> {
         // SAFETY: forwarded from the caller.
         Ok(Some(unsafe { self.read()? }).filter(|text| !text.is_empty()))
     }
@@ -73,7 +73,7 @@ pub struct NativeSetting {
 ///
 /// # Safety
 /// As for `lent`, and each setting's text as for `NativeText::read`.
-pub(crate) unsafe fn settings(
+pub(super) unsafe fn settings(
     data: *const NativeSetting,
     length: usize,
 ) -> Result<std::collections::BTreeMap<String, String>, Error> {
@@ -95,7 +95,7 @@ pub struct NativeManifest {
 impl NativeManifest {
     /// # Safety
     /// As for `NativeText::read`.
-    pub(crate) unsafe fn read(&self) -> Result<isoplane_contracts::config::AppManifest, Error> {
+    pub(super) unsafe fn read(&self) -> Result<isoplane_contracts::config::AppManifest, Error> {
         let limits = self.limits;
         Ok(isoplane_contracts::config::AppManifest {
             // SAFETY: forwarded from the caller.
@@ -138,7 +138,7 @@ pub struct LimitOverrides {
 ///
 /// # Safety
 /// A nonempty buffer points to `length` readable records that stay unchanged for `'a`.
-pub(crate) unsafe fn lent<'a, T>(data: *const T, length: usize) -> Result<&'a [T], Error> {
+pub(super) unsafe fn lent<'a, T>(data: *const T, length: usize) -> Result<&'a [T], Error> {
     if length == 0 {
         return Ok(&[]);
     }
@@ -151,7 +151,7 @@ pub(crate) unsafe fn lent<'a, T>(data: *const T, length: usize) -> Result<&'a [T
 }
 
 /// Moves `records` into an allocation `release` frees.
-pub(crate) fn owned<T>(records: Vec<T>) -> (*mut T, usize) {
+pub(super) fn owned<T>(records: Vec<T>) -> (*mut T, usize) {
     let records = Box::leak(records.into_boxed_slice());
     (records.as_mut_ptr(), records.len())
 }
@@ -160,7 +160,7 @@ pub(crate) fn owned<T>(records: Vec<T>) -> (*mut T, usize) {
 ///
 /// # Safety
 /// The pointer and length came from `owned` and are released once.
-pub(crate) unsafe fn release<T>(data: *mut T, length: usize) -> Vec<T> {
+pub(super) unsafe fn release<T>(data: *mut T, length: usize) -> Vec<T> {
     // SAFETY: `owned` leaked a boxed slice of exactly this pointer and length.
     unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(data, length)) }.into_vec()
 }

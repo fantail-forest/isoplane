@@ -1,6 +1,6 @@
 //! A debugger can authorize a single raw dispatch at a time. All native
 //! compilation and store access stays with the compiler and the sandbox.
-use crate::runtime_cache::profile;
+use crate::session::runtime::profile;
 use isoplane_contracts::{
     config::AppManifest,
     guest::filesystem::DEBUG_AGENT_PATH,

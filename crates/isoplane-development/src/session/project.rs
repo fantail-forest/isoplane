@@ -1,7 +1,7 @@
 //! A locked project has a stable route and a fresh private identity for
 //! every attempted build. Only the baseline and verified layers are reusable.
+use super::runtime::{developer_cache, profile};
 use super::{capacity::ProjectCapacity, Options};
-use crate::runtime_cache::{developer_cache, profile};
 use anyhow::{ensure, Context};
 use isoplane_contracts::{
     config::AppManifest,
