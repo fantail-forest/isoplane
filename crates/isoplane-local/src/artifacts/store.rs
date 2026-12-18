@@ -177,25 +177,11 @@ impl LocalArtifactStore {
         loader: &Arc<InstalledLoader>,
         pin: Arc<RegistrationPin>,
     ) -> Result<ImageLease, ArtifactError> {
-        use isoplane_providers::application_metadata_source::{
-            ApplicationMetadataSource, Descriptor,
-        };
+        use isoplane_providers::application_metadata_source::ApplicationMetadataSource;
 
         let (owner, registry) = loader.location(&pin)?;
-        let receipt = pin.receipt();
-        let reference = receipt.template().map_err(|_| ArtifactError::Corrupt)?;
-        let (reader, recheck) =
-            crate::settings::LocalSecretStore::readback(owner, registry, receipt)?;
-        let source = crate::catalog::LocalApplicationCatalog::readback(
-            Descriptor {
-                owner: owner.to_owned(),
-                policy: receipt.manifest.clone(),
-                condition: receipt.condition(),
-                template: Some(reference),
-            },
-            Arc::new(reader),
-        )?;
-        let revision = receipt.revision();
+        let (source, recheck) = crate::catalog::installed_revision(owner, registry, pin.receipt())?;
+        let revision = pin.receipt().revision();
         let descriptor = source.describe(&revision).await?;
         let reference = descriptor.template.as_ref().ok_or(ArtifactError::Missing)?;
         let grant = source.host_grant(&revision, reference).await?;

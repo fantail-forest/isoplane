@@ -1,8 +1,6 @@
 //! Only an authorized preparation read can issue a base. This binding
 //! retains the producer lock throughout compilation and durable staging.
-use super::{
-    ArtifactError, ArtifactWriter, BoundInputs, ExecutableLoader, LocalApplicationCatalog, Target,
-};
+use super::{ArtifactError, ArtifactWriter, BoundInputs, ExecutableLoader, Target};
 use crate::{
     artifacts::{release::InstalledRelease, LocalBaselineCache, RuntimeProvision},
     catalog::StagedRecord,
@@ -98,11 +96,8 @@ impl InstallationInput {
         let condition = plan
             .condition(&self.settings, descriptor.condition.record_version)
             .map_err(|_| ArtifactError::Corrupt)?;
-        let catalog = LocalApplicationCatalog::staged_revision(
-            &self.record,
-            &condition,
-            self.settings.clone(),
-        )?;
+        let catalog =
+            crate::catalog::staged_revision(&self.record, &condition, self.settings.clone())?;
         Ok(BoundInputs {
             catalog,
             inputs: ExecutableLoader::preparation(plan),

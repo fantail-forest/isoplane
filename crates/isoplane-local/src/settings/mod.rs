@@ -81,7 +81,7 @@ impl LocalSecretStore {
         receipt: &DeploymentReceipt,
     ) -> Result<
         (
-            Self,
+            impl ApplicationSecretSource,
             impl Fn() -> Result<(), SettingsError> + Send + Sync + 'static,
         ),
         SettingsError,

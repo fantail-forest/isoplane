@@ -13,7 +13,7 @@ pub use routes::{RouteError, RoutePublication};
 use std::sync::Arc;
 
 /// The project listener owns its entire address. A shared server requires an exact host.
-pub(crate) struct PublishedRoutes {
+struct PublishedRoutes {
     binding: Scope,
 }
 enum Scope {
@@ -42,7 +42,7 @@ impl ProjectRoute {
 }
 
 /// The read side of a published route set. It carries no control handle.
-pub(crate) struct LocalApplicationCatalog<Access = PublishedRoutes>(Access);
+struct LocalApplicationCatalog<Access = PublishedRoutes>(Access);
 
 impl LocalApplicationCatalog {
     #[cfg(any(unix, test, feature = "test-util"))]
@@ -113,7 +113,9 @@ pub use routes::publication::{PublicationError, PublicationIntent, PublicationLi
 pub use routes::StartupGuard;
 
 mod metadata;
-pub(crate) use metadata::RevisionMetadata;
+pub(crate) use metadata::session_revision;
+#[cfg(unix)]
+pub(crate) use metadata::{installed_revision, staged_revision};
 #[cfg(unix)]
 pub use metadata::{serving, CandidateInventory, ServingCatalog, StartupInventory};
 

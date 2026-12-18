@@ -11,7 +11,6 @@ use super::{
 use super::{loader::InstalledLoader, writer::ArtifactWriter};
 #[cfg(unix)]
 use crate::catalog::DeploymentPin;
-use crate::catalog::{LocalApplicationCatalog, RevisionMetadata};
 use isoplane_contracts::{
     config::AppManifest,
     identity::{CodeTier, Revision, RuntimeVersion},
@@ -68,7 +67,7 @@ pub(crate) struct Production {
 }
 
 struct BoundInputs {
-    catalog: LocalApplicationCatalog<RevisionMetadata>,
+    catalog: Box<dyn ApplicationMetadataSource>,
     inputs: ExecutableLoader<ApplicationPlan>,
     target: Target,
     publication: Option<Publication>,
@@ -132,7 +131,7 @@ pub unsafe fn project(
     let condition = plan
         .condition(&settings, 1)
         .map_err(|_| ArtifactError::Corrupt)?;
-    let catalog = LocalApplicationCatalog::session_revision(owner, policy, condition, settings)?;
+    let catalog = crate::catalog::session_revision(owner, policy, condition, settings)?;
     let inputs = BoundInputs {
         catalog,
         inputs: ExecutableLoader::preparation(plan),

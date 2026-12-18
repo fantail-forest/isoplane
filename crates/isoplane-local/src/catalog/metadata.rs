@@ -18,57 +18,95 @@ use isoplane_providers::{
 };
 use std::sync::Arc;
 
-pub(crate) struct RevisionMetadata {
+struct RevisionMetadata {
     records: BoundRevision,
     secrets: Arc<dyn ApplicationSecretSource>,
 }
 
+fn frozen(
+    owner: &str,
+    condition: &PublicationCondition,
+    settings: SettingsSnapshot,
+    scope: TemplateScope,
+) -> Result<Arc<dyn ApplicationSecretSource>, RecordError> {
+    settings.authorize(owner, &condition.revision)?;
+    if condition.settings != settings.epoch() {
+        return Err(RecordError::Stale);
+    }
+    Ok(Arc::new(LocalSecretStore::frozen(owner, settings, scope)))
+}
+
+pub(crate) fn session_revision(
+    owner: String,
+    policy: AppManifest,
+    condition: PublicationCondition,
+    settings: SettingsSnapshot,
+) -> Result<Box<dyn ApplicationMetadataSource>, RecordError> {
+    let scope = TemplateScope::Session;
+    let secrets = frozen(&owner, &condition, settings, scope)?;
+    let descriptor = Descriptor {
+        owner,
+        policy,
+        condition,
+        template: None,
+    };
+    let records = DeploymentRecords::publishable(descriptor, scope)?;
+    Ok(Box::new(LocalApplicationCatalog(RevisionMetadata {
+        records,
+        secrets,
+    })))
+}
+
+#[cfg(unix)]
+pub(crate) fn staged_revision(
+    staged: &super::StagedRecord,
+    condition: &PublicationCondition,
+    settings: SettingsSnapshot,
+) -> Result<Box<dyn ApplicationMetadataSource>, RecordError> {
+    let secrets = frozen(
+        &staged.descriptor().owner,
+        condition,
+        settings,
+        TemplateScope::Installation,
+    )?;
+    let records = staged.bind(condition)?;
+    Ok(Box::new(LocalApplicationCatalog(RevisionMetadata {
+        records,
+        secrets,
+    })))
+}
+
+/// Bind both the initial grant and any later reload to the pinned receipt.
+/// Neither read consults current routes or a preparation snapshot.
+#[cfg(unix)]
+pub(crate) fn installed_revision(
+    owner: &str,
+    registry: &std::path::Path,
+    receipt: &crate::artifacts::DeploymentReceipt,
+) -> Result<
+    (
+        impl ApplicationMetadataSource,
+        impl Fn() -> Result<(), isoplane_providers::application_secret_source::SettingsError>
+            + Send
+            + Sync
+            + 'static,
+    ),
+    RecordError,
+> {
+    let descriptor = Descriptor {
+        owner: owner.to_owned(),
+        policy: receipt.manifest.clone(),
+        condition: receipt.condition(),
+        template: Some(receipt.template().map_err(|_| RecordError::Corrupt)?),
+    };
+    let (reader, recheck) = LocalSecretStore::readback(owner, registry, receipt)?;
+    let catalog = LocalApplicationCatalog::readback(descriptor, Arc::new(reader))?;
+    Ok((catalog, recheck))
+}
+
+#[cfg(unix)]
 impl LocalApplicationCatalog<RevisionMetadata> {
-    pub(crate) fn session_revision(
-        owner: String,
-        policy: AppManifest,
-        condition: PublicationCondition,
-        settings: SettingsSnapshot,
-    ) -> Result<Self, RecordError> {
-        let scope = TemplateScope::Session;
-        settings.authorize(&owner, &condition.revision)?;
-        if condition.settings != settings.epoch() {
-            return Err(RecordError::Stale);
-        }
-        let secrets = LocalSecretStore::frozen(&owner, settings, scope);
-        let descriptor = Descriptor {
-            owner,
-            policy,
-            condition,
-            template: None,
-        };
-        Ok(Self(RevisionMetadata {
-            records: DeploymentRecords::publishable(descriptor, scope)?,
-            secrets: Arc::new(secrets),
-        }))
-    }
-
-    #[cfg(unix)]
-    pub(crate) fn staged_revision(
-        staged: &super::StagedRecord,
-        condition: &PublicationCondition,
-        settings: SettingsSnapshot,
-    ) -> Result<Self, RecordError> {
-        let owner = &staged.descriptor().owner;
-        settings.authorize(owner, &condition.revision)?;
-        if condition.settings != settings.epoch() {
-            return Err(RecordError::Stale);
-        }
-        let records = staged.bind(condition)?;
-        let secrets = LocalSecretStore::frozen(owner, settings, TemplateScope::Installation);
-        Ok(Self(RevisionMetadata {
-            records,
-            secrets: Arc::new(secrets),
-        }))
-    }
-
-    #[cfg(unix)]
-    pub(crate) fn readback(
+    fn readback(
         descriptor: Descriptor,
         secrets: Arc<dyn ApplicationSecretSource>,
     ) -> Result<Self, RecordError> {
