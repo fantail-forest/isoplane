@@ -9,10 +9,7 @@ use super::{
 };
 #[cfg(feature = "local-debug")]
 use crate::session::runtime;
-use isoplane_runtime_build::{
-    administration::CacheAdministration,
-    compilation_cache::{CacheInventory, ClearReport},
-};
+use isoplane_runtime_build::administration::{CacheAdministration, CacheInventory, ClearReport};
 use std::path::PathBuf;
 use std::time::UNIX_EPOCH;
 
@@ -328,13 +325,11 @@ mod tests {
     #[test]
     fn clearing_reports_the_bytes_it_removed_and_leaves_the_cache_empty() {
         let root = tempfile::tempdir().expect("directory");
-        use isoplane_runtime_build::compilation_cache::retention::{
-            Retention, RUNTIME_CACHE_BYTES,
-        };
+        use isoplane_runtime_build::administration::retention::{Retention, RUNTIME_CACHE_BYTES};
         let storage =
             Retention::new(root.path().join("runtimes"), RUNTIME_CACHE_BYTES).expect("cache");
         let lease = storage
-            .lease(isoplane_runtime_build::compilation_cache::retention::StorageKey([7; 32]))
+            .lease(isoplane_runtime_build::administration::retention::StorageKey([7; 32]))
             .expect("lease");
         std::fs::write(lease.directory().join("runtime.cwasm"), [0; 4096]).expect("artifact");
         drop(lease);

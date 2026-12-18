@@ -6,7 +6,7 @@ const _: () = assert!(
     "isoplane-runtime-build/test-util cannot be shipped in a release artifact"
 );
 
-pub mod compilation_cache;
+mod compilation_cache;
 
 pub mod runtime_validation;
 

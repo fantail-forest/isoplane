@@ -9,8 +9,7 @@ use {
     isoplane_harness::preparation::{ApplicationCapture, CaptureError, FixturePlan},
 };
 use {
-    isoplane_runtime_build::compilation_cache::CompilationCache,
-    isoplane_sandbox::wasm_sandbox::RestoredImage,
+    isoplane_runtime_build::baseline::NativeStorage, isoplane_sandbox::wasm_sandbox::RestoredImage,
 };
 
 const ENTROPY: &str = r#"(import "isoplane" "entropy_fill" (func $entropy (param i32 i32)))"#;
@@ -51,11 +50,11 @@ impl Baseline {
     }
 }
 
-fn temporary_cache() -> (tempfile::TempDir, CompilationCache) {
+fn temporary_cache() -> (tempfile::TempDir, NativeStorage) {
     let directory = tempfile::tempdir().expect("an isolated compilation cache");
     // SAFETY: the cache creates this directory privately, empty, for this test,
     // and only the native cache writer writes to it.
-    let cache = unsafe { CompilationCache::from_trusted_directory(directory.path().join("cache")) }
+    let cache = unsafe { NativeStorage::from_trusted_directory(directory.path().join("cache")) }
         .expect("create the compilation cache");
     (directory, cache)
 }

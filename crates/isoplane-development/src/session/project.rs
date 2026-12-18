@@ -15,7 +15,8 @@ use isoplane_local::{
 };
 use isoplane_providers::application_secret_source::{GuestSettings, SettingsSnapshot};
 use isoplane_runtime_build::{
-    administration::CacheAdministration, baseline::RuntimeBaselines, compilation_cache::HostLibrary,
+    administration::{CacheAdministration, HostLibrary},
+    baseline::RuntimeBaselines,
 };
 use isoplane_sandbox::wasm_sandbox::{
     ApplicationBase, ApplicationBundle, ApplicationPlan, GuestFiles, ModuleInput, NetworkAuthority,
@@ -269,11 +270,13 @@ impl Package {
             Some(network),
             Default::default(),
         );
-        let cache = self.cache.into_cache();
         let baseline = tokio::select! {
             biased;
             ()=stop.cancelled()=>anyhow::bail!("local session has stopped"),
-            result=baselines.acquire(&cache,bundle.baseline())=>result?,
+            result=async {
+                let entry = self.cache.baseline(bundle.baseline())?;
+                baselines.acquire(entry).await
+            }=>result?,
         };
         let revision = self.settings.revision().clone();
         let plan = ApplicationPlan {

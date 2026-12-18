@@ -1,8 +1,11 @@
 //! Local cache commands, separate from credentials for a deployment or
 //! for loading a native artifact.
-use crate::compilation_cache::{
-    CacheError, CacheInventory, ClearReport, CompilationCache, HostLibrary,
+pub use crate::compilation_cache::{retention, CacheInventory, ClearReport, HostLibrary};
+use crate::{
+    baseline::{BaselineBuildError, BaselineEntry, BaselinePreparation},
+    compilation_cache::{CacheError, CompilationCache},
 };
+use isoplane_sandbox::wasm_sandbox::BaselineRequest;
 use std::path::{Component, Path};
 
 #[cfg(feature = "local-debug")]
@@ -35,7 +38,7 @@ impl From<CacheError> for AdminError {
 
 /// Bound to one host-selected root. Inventory commands cannot compile.
 /// Binding the native library consumes the administrator's clear authority.
-pub struct CacheAdministration<Scope = ()> {
+pub struct CacheAdministration<Scope = std::path::PathBuf> {
     cache: CompilationCache<Scope>,
 }
 
@@ -76,9 +79,13 @@ impl CacheAdministration {
 }
 
 impl CacheAdministration<HostLibrary> {
-    /// Transfer the project cache to the provider building the ordinary baseline.
-    pub fn into_cache(self) -> CompilationCache<HostLibrary> {
-        self.cache
+    /// Bind an ordinary development request to one entry. The provider
+    /// can neither clear the cache nor select another compiler key.
+    pub fn baseline(
+        &self,
+        request: BaselineRequest,
+    ) -> Result<BaselineEntry<'_>, BaselineBuildError> {
+        BaselinePreparation::entry(&self.cache, request)
     }
 
     /// Consume the development cache for one debug attachment. Priming and
@@ -95,8 +102,7 @@ impl CacheAdministration<HostLibrary> {
             engine: sandbox,
             module,
         };
-        let output =
-            crate::baseline::BaselinePreparation::new(&self.cache).debug(profile, source)?;
+        let output = BaselinePreparation::for_library(self.cache).debug(profile, source)?;
         tracing::info!(
             compiled = output.compilation.compiled(),
             "local debug runtime compilation ready"
@@ -111,7 +117,6 @@ impl CacheAdministration<HostLibrary> {
         &self,
         pair: crate::baseline::RuntimePair<impl crate::baseline::RuntimeBaselines>,
     ) -> Result<crate::baseline::RuntimePreparation, AdminError> {
-        use crate::baseline::{BaselineBuildError, BaselinePreparation};
         let source = &pair.ordinary.source;
         if !pair.identity.supports_host()
             || source.policy.runtime.shared_runtime_sdk_version()
@@ -120,7 +125,7 @@ impl CacheAdministration<HostLibrary> {
         {
             return Err(AdminError::InvalidRuntime);
         }
-        BaselinePreparation::new(&self.cache)
+        BaselinePreparation::for_library(self.cache.clone())
             .prime(pair)
             .await
             .map_err(|error| match error {

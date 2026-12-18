@@ -39,7 +39,7 @@ fn cache(root: &std::path::Path, request: &BaselineRequest) -> LocalBaselineCach
     // SAFETY: each test owns a fresh private installation. Only the local
     // compiler and publisher can create an image there.
     unsafe {
-        let compiler = CompilationCache::from_trusted_directory(root.join("compiler")).unwrap();
+        let compiler = NativeStorage::from_trusted_directory(root.join("compiler")).unwrap();
         LocalBaselineCache::installed(
             engine,
             &root.join("registry"),
@@ -117,13 +117,13 @@ async fn a_remaining_application_reference_blocks_rebuilding_a_lost_baseline() {
 
 #[tokio::test]
 async fn private_project_cache_can_recover_without_replacing_a_live_mapping() {
-    use isoplane_runtime_build::compilation_cache::retention::{
+    use isoplane_runtime_build::administration::retention::{
         Retention, StorageKey, RUNTIME_CACHE_BYTES,
     };
     let root = tempfile::tempdir().unwrap();
     let request = request();
     let retention = Retention::new(root.path().join("private"), RUNTIME_CACHE_BYTES).unwrap();
-    let key = StorageKey(identity_key(&request.source.identity().unwrap()));
+    let key = StorageKey(request.source.identity().unwrap().digest());
     let lease = Arc::new(retention.lease(key).unwrap());
     let directory = lease.directory().join("baseline");
     let engine = Arc::new(WasmSandbox::new(request.source.engine.clone()).unwrap());

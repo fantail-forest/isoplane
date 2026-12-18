@@ -59,14 +59,14 @@ pub enum CacheError {
 /// Pins a verified native mapping and its exact admitted identity until
 /// the baseline has been built. The code remains private to the sandbox.
 #[derive(Clone)]
-pub struct CodeLease {
+pub(crate) struct CodeLease {
     code: RuntimeCode,
     compilation: Compilation,
 }
 
 impl CodeLease {
     /// Report whether this lease required a new native compilation.
-    pub fn compilation(&self) -> Compilation {
+    pub(crate) fn compilation(&self) -> Compilation {
         self.compilation
     }
     pub(crate) fn into_code(self) -> RuntimeCode {
@@ -77,8 +77,7 @@ impl CodeLease {
 /// Storage for one compilation domain. The scope fixes the operations
 /// available on this handle. Inventory access alone cannot map native code.
 #[derive(Clone)]
-pub struct CompilationCache<Scope = NativeStorage> {
-    directory: std::path::PathBuf,
+pub(crate) struct CompilationCache<Scope = NativeStorage> {
     scope: Scope,
 }
 
@@ -86,6 +85,7 @@ pub struct CompilationCache<Scope = NativeStorage> {
 /// Builders using this directory handle share one initialization slot.
 #[derive(Clone)]
 pub struct NativeStorage {
+    directory: std::path::PathBuf,
     backing: Option<std::sync::Arc<retention::StorageLease>>,
     initialization: InitializationSlot,
 }
@@ -94,6 +94,7 @@ pub struct NativeStorage {
 /// It grants entry leases for that build and has no clear operation.
 #[derive(Clone)]
 pub struct HostLibrary {
+    directory: std::path::PathBuf,
     fingerprint: std::sync::Arc<blake3::Hasher>,
 }
 
@@ -108,16 +109,13 @@ pub struct ClearReport {
     pub failures: Vec<retention::Error>,
 }
 
-impl CompilationCache<()> {
+impl CompilationCache<std::path::PathBuf> {
     pub(crate) fn for_administration(directory: std::path::PathBuf) -> Self {
-        Self {
-            scope: (),
-            directory,
-        }
+        Self { scope: directory }
     }
 
     fn open(&self) -> Result<Option<retention::Retention>, CacheError> {
-        let directory = &self.directory;
+        let directory = &self.scope;
         match std::fs::symlink_metadata(directory) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(CacheError::Io(error.into())),
@@ -165,8 +163,8 @@ impl CompilationCache<()> {
             .update_reader(file)
             .map_err(|e| CacheError::Io(e.into()))?;
         Ok(CompilationCache {
-            directory: self.directory,
             scope: HostLibrary {
+                directory: self.scope,
                 fingerprint: std::sync::Arc::new(native),
             },
         })
@@ -201,14 +199,14 @@ impl CompilationCache<()> {
 impl CompilationCache<HostLibrary> {
     /// The host library and the artifact digest together select the entry.
     /// Its mapped code remains pinned even after a clear.
-    pub fn lease(
+    pub(crate) fn lease(
         &self,
         artifact: &[u8; 32],
     ) -> Result<std::sync::Arc<retention::StorageLease>, CacheError> {
         let mut key = (*self.scope.fingerprint).clone();
         key.update(artifact);
         let storage =
-            retention::Retention::new(self.directory.clone(), retention::RUNTIME_CACHE_BYTES)
+            retention::Retention::new(self.scope.directory.clone(), retention::RUNTIME_CACHE_BYTES)
                 .map_err(|e| CacheError::Io(e.into()))?;
         let lease = storage
             .lease(retention::StorageKey(*key.finalize().as_bytes()))
@@ -227,32 +225,20 @@ impl CompilationCache<HostLibrary> {
         let lease = self.lease(&runtime.admitted().source().digest().0)?;
         // SAFETY: the authorization for this compiler covers all entries
         // under its root. The code lease retains the verified entry.
-        let compiler = unsafe { CompilationCache::from_lease(lease) }.map_err(CacheError::Io)?;
+        let compiler = unsafe { NativeStorage::from_lease(lease) }.map_err(CacheError::Io)?;
         let input = runtime
             .profile()
             .engine
             .compilation(runtime.admitted(), ModulePurpose::Debug)
             .ok_or(CacheError::Incompatible)?;
-        compiler.lookup(input)
+        CompilationCache::native(&compiler).lookup(input)
     }
 }
 
-impl CompilationCache<NativeStorage> {
-    /// The artifact-cache key, including the module, engine, ABI and storage format.
-    /// Computing it does not compile the module.
-    fn artifact_key(module: ModuleHash, fingerprint: &str) -> String {
-        format!(
-            "{}-{}-abi{}-format{}",
-            module.hex(),
-            fingerprint,
-            isoplane_contracts::guest::ABI_REV,
-            isoplane_sandbox::wasm_sandbox::ARTIFACT_FORMAT
-        )
-    }
-
+impl NativeStorage {
     #[cfg(any(test, feature = "test-util"))]
     pub fn key(engine: &WasmSandbox, template_wasm: &[u8]) -> String {
-        Self::artifact_key(ModuleHash::of(template_wasm), engine.compiler_fingerprint())
+        CompilationCache::artifact_key(ModuleHash::of(template_wasm), engine.compiler_fingerprint())
     }
 
     #[cfg(feature = "test-util")]
@@ -310,10 +296,8 @@ impl CompilationCache<NativeStorage> {
             directory: directory
                 .canonicalize()
                 .context("resolving compiler-owned cache")?,
-            scope: NativeStorage {
-                backing: None,
-                initialization: InitializationSlot::default(),
-            },
+            backing: None,
+            initialization: InitializationSlot::default(),
         })
     }
 
@@ -323,16 +307,16 @@ impl CompilationCache<NativeStorage> {
     ///
     /// # Safety
     /// All writers must obey the trusted directory contract of
-    /// [CompilationCache::from_trusted_directory].
+    /// [NativeStorage::from_trusted_directory].
     pub unsafe fn from_lease(lease: std::sync::Arc<retention::StorageLease>) -> Result<Self> {
         // SAFETY: the caller established provenance for this lease.
         let mut compiler = unsafe { Self::from_trusted_directory(lease.directory().into()) }?;
-        compiler.scope.backing = Some(lease);
+        compiler.backing = Some(lease);
         Ok(compiler)
     }
 
     pub(crate) fn initialization_slot(&self) -> &InitializationSlot {
-        &self.scope.initialization
+        &self.initialization
     }
 
     #[cfg(feature = "rust-guests")]
@@ -345,14 +329,39 @@ impl CompilationCache<NativeStorage> {
         let input = engine
             .compilation(admitted, ModulePurpose::Application)
             .ok_or(CacheError::Incompatible)?;
-        self.lookup(input)
+        CompilationCache::native(self).lookup(input)
     }
 
     /// Raw portable inputs are confined to the host's fixture builders.
     #[cfg(any(test, feature = "test-util"))]
     pub fn load(&self, engine: &WasmSandbox, wasm: &[u8]) -> Result<CompilationOutput> {
-        Ok(self.lookup(engine.fixture_compilation(wasm)?)?)
+        Ok(CompilationCache::native(self).lookup(engine.fixture_compilation(wasm)?)?)
     }
+}
+
+impl CompilationCache<NativeStorage> {
+    /// The artifact-cache key, including the module, engine, ABI and storage format.
+    /// Computing it does not compile the module.
+    fn artifact_key(module: ModuleHash, fingerprint: &str) -> String {
+        format!(
+            "{}-{}-abi{}-format{}",
+            module.hex(),
+            fingerprint,
+            isoplane_contracts::guest::ABI_REV,
+            isoplane_sandbox::wasm_sandbox::ARTIFACT_FORMAT
+        )
+    }
+
+    pub(crate) fn native(storage: &NativeStorage) -> Self {
+        Self {
+            scope: storage.clone(),
+        }
+    }
+
+    pub(crate) fn storage(&self) -> &NativeStorage {
+        &self.scope
+    }
+
     /// Pin only the code matching this exact baseline admission and profile.
     pub(crate) fn get_or_compile(
         &self,
@@ -377,9 +386,9 @@ impl CompilationCache<NativeStorage> {
 
     fn lookup(&self, input: CompilerInput<'_>) -> Result<CompilationOutput, CacheError> {
         use isoplane_sandbox::wasm_sandbox::NativeInputError;
-        check_cache_path(&self.directory, true).map_err(CacheError::Io)?;
+        check_cache_path(&self.scope.directory, true).map_err(CacheError::Io)?;
         let paths = ArtifactPaths::new(
-            &self.directory,
+            &self.scope.directory,
             &Self::artifact_key(input.digest(), input.fingerprint()),
         );
         let mut present = true;
@@ -478,7 +487,7 @@ mod tests {
     fn an_unversioned_cache_entry_cannot_block_compilation_for_the_current_abi() {
         let directory = tempfile::tempdir().expect("private compiler cache");
         let cache_directory = directory.path().join("cache");
-        CompilationCache::create_directory(&cache_directory).expect("private cache directory");
+        NativeStorage::create_directory(&cache_directory).expect("private cache directory");
         let engine = WasmSandbox::new(isoplane_sandbox::wasm_sandbox::SandboxProfile {
             pooling: false,
             ..Default::default()
@@ -498,8 +507,8 @@ mod tests {
         write_atomic(&old.cwasm, &native).expect("local native bytes");
         // SAFETY: the fixture's native bytes come only from the local compiler;
         // only its compatibility metadata is deliberately marked obsolete.
-        let cache = unsafe { CompilationCache::from_trusted_directory(cache_directory) }
-            .expect("owned cache");
+        let cache =
+            unsafe { NativeStorage::from_trusted_directory(cache_directory) }.expect("owned cache");
         assert_eq!(
             cache
                 .load(&engine, &wasm)

@@ -1,13 +1,20 @@
 //! Trusted runtime initialization. This worker has no authority to read
 //! an application, sign a release or publish its result.
+#[cfg(feature = "test-util")]
+pub use crate::compilation_cache::ArtifactPaths;
+pub use crate::compilation_cache::{CacheError, NativeStorage};
+#[cfg(any(feature = "test-util", feature = "rust-guests"))]
+pub use crate::compilation_cache::{Compilation, CompilationOutput};
 use crate::{
-    compilation_cache::{CacheError, CodeLease, CompilationCache, HostLibrary, NativeStorage},
+    compilation_cache::retention::StorageLease,
+    compilation_cache::{CodeLease, CompilationCache, HostLibrary},
     runtime_validation::{BuildProfile, RuntimeInput, RuntimeValidation, ValidationError},
 };
 use isoplane_contracts::capacity::InitializationReservation;
 pub use isoplane_sandbox::wasm_sandbox::BaselineImage;
 use isoplane_sandbox::wasm_sandbox::{
-    BaselineRequest, CaptureError, ModulePurpose, RuntimeImage, RuntimeInitialization, WasmSandbox,
+    BaselineRequest, CaptureError, ModulePurpose, PreparedIdentity, RuntimeImage,
+    RuntimeInitialization, WasmSandbox,
 };
 use std::{sync::Arc, time::Instant};
 use tokio_util::sync::CancellationToken;
@@ -35,15 +42,62 @@ pub struct BaselinePreparation<Scope = NativeStorage> {
     cache: CompilationCache<Scope>,
 }
 
-impl<Scope: Clone> BaselinePreparation<Scope> {
-    pub fn new(cache: &CompilationCache<Scope>) -> Self {
-        Self {
-            cache: cache.clone(),
+impl BaselinePreparation<HostLibrary> {
+    #[cfg(feature = "local-debug")]
+    pub(crate) fn for_library(cache: CompilationCache<HostLibrary>) -> Self {
+        Self { cache }
+    }
+
+    /// Bind the requested SDK baseline before the storage provider sees it.
+    /// Key derivation stays with the compiler and includes the host library.
+    pub(crate) fn entry(
+        cache: &CompilationCache<HostLibrary>,
+        request: BaselineRequest,
+    ) -> Result<BaselineEntry<'_>, BaselineBuildError> {
+        if request.source.policy.purpose != ModulePurpose::Baseline {
+            return Err(ValidationError::UnauthorizedProfile.into());
         }
+        let identity = request
+            .source
+            .identity()
+            .map_err(|error| BaselineBuildError::Verification(CaptureError::Encoding(error)))?;
+        Ok(BaselineEntry {
+            cache,
+            request,
+            identity,
+        })
+    }
+}
+
+/// A storage provider can open only this ordinary baseline. Defer the
+/// lease until it holds its session lock, so queued reloads pin nothing.
+pub struct BaselineEntry<'a> {
+    cache: &'a CompilationCache<HostLibrary>,
+    identity: PreparedIdentity,
+    request: BaselineRequest,
+}
+
+impl BaselineEntry<'_> {
+    pub fn identity(&self) -> PreparedIdentity {
+        self.identity
+    }
+
+    pub fn lease(&self) -> Result<Arc<StorageLease>, CacheError> {
+        self.cache.lease(&self.identity.digest())
+    }
+
+    pub fn into_request(self) -> BaselineRequest {
+        self.request
     }
 }
 
 impl BaselinePreparation {
+    pub fn new(storage: &NativeStorage) -> Self {
+        Self {
+            cache: CompilationCache::native(storage),
+        }
+    }
+
     /// Validate and compile the chosen runtime if necessary. The native
     /// lease and all private state are retained through verification.
     pub async fn build(
@@ -54,7 +108,8 @@ impl BaselinePreparation {
     }
 
     /// Offline publication can use an existing authorized native lease.
-    pub async fn initialize(
+    #[cfg(any(test, feature = "offline-publication"))]
+    pub(crate) async fn initialize(
         &self,
         code: &CodeLease,
         request: BaselineRequest,
@@ -67,7 +122,7 @@ impl BaselinePreparation {
         code: Option<CodeLease>,
         request: BaselineRequest,
     ) -> Result<BaselineImage, BaselineBuildError> {
-        let reservation = self.cache.initialization_slot().reserve().await;
+        let reservation = self.cache.storage().initialization_slot().reserve().await;
         let cancel = CancellationToken::new();
         let _abandon = cancel.clone().drop_guard();
         let worker = self.clone();
@@ -95,6 +150,7 @@ impl BaselinePreparation {
     ) -> Result<BaselineImage, BaselineBuildError> {
         let reservation = self
             .cache
+            .storage()
             .initialization_slot()
             .try_reserve()
             .map_err(|_| BaselineBuildError::Capacity)?;
@@ -139,7 +195,7 @@ impl BaselinePreparation {
             .bind(
                 request,
                 reservation,
-                self.cache.directory().to_owned(),
+                self.cache.storage().directory().to_owned(),
                 started,
                 compiled,
             )
@@ -189,8 +245,7 @@ impl From<BaselineBuildError> for CaptureError {
 pub trait RuntimeBaselines: Send + Sync {
     fn acquire(
         &self,
-        cache: &CompilationCache<HostLibrary>,
-        request: BaselineRequest,
+        entry: BaselineEntry<'_>,
     ) -> impl std::future::Future<
         Output = Result<
             isoplane_providers::artifact_manager::BaselineLease<RuntimeImage>,

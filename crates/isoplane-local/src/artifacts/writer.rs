@@ -94,7 +94,7 @@ impl ArtifactWriter {
             .source
             .identity()
             .map_err(|_| ArtifactError::Corrupt)?;
-        let key = super::baseline::identity_key(&identity);
+        let key = identity.digest();
         let name = super::baseline::name(&identity);
         let digest = protected::read(&self.registry.path().join(format!(".{name}.sha256")), 33)
             .map_err(private)?

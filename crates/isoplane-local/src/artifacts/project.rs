@@ -1,8 +1,8 @@
 //! Optional development reuse. A disposable layer can be repaired only
 //! under exclusive ownership and never supplies an installation receipt.
-use super::baseline::{identity_key, read_error, storage};
+use super::baseline::{read_error, storage};
 use isoplane_providers::artifact_manager::ArtifactError;
-use isoplane_runtime_build::compilation_cache::retention::{
+use isoplane_runtime_build::administration::retention::{
     Retention, StorageKey, StorageLease, PROJECT_CACHE_BYTES,
 };
 use isoplane_sandbox::wasm_sandbox::{
@@ -47,7 +47,7 @@ impl ProjectLayers {
         if !root.is_absolute() || root.parent().is_none() {
             return Err(ArtifactError::Denied);
         }
-        use isoplane_runtime_build::compilation_cache::retention::Error;
+        use isoplane_runtime_build::administration::retention::Error;
         let key = StorageKey(blake3::derive_key(
             "isoplane local application layers v1",
             &[],
@@ -77,7 +77,7 @@ impl ProjectLayers {
     /// The lease belongs to the private project cache of the invoking
     /// user. No project input can supply a native payload.
     pub(super) unsafe fn new(lease: Arc<ProjectStorage>, identity: PreparedIdentity) -> Self {
-        let directory = lease.directory().join(hex::encode(identity_key(&identity)));
+        let directory = lease.directory().join(hex::encode(identity.digest()));
         Self {
             lease,
             directory,
@@ -98,7 +98,7 @@ impl ProjectLayers {
     }
 
     fn current(&self) -> Result<File, ArtifactError> {
-        self.lock(&hex::encode(identity_key(&self.identity)))
+        self.lock(&hex::encode(self.identity.digest()))
     }
 
     fn available(&self) -> Result<bool, ArtifactError> {

@@ -1,5 +1,7 @@
 use super::*;
-use crate::compilation_cache::{ArtifactPaths, CacheError, Compilation, CompilationCache};
+use crate::compilation_cache::{
+    ArtifactPaths, CacheError, Compilation, CompilationCache, NativeStorage,
+};
 use isoplane_contracts::config::GuestMemoryBytes;
 
 use crate::test_runtime::{baseline, portable};
@@ -40,8 +42,7 @@ fn partial_native_entries_complete_only_for_identical_content() {
     // SAFETY: this private cache has only the compiler and this test's
     // controlled, never mapped metadata mutations as writers.
     let compiler =
-        unsafe { CompilationCache::from_trusted_directory(directory.path().join("cache")) }
-            .unwrap();
+        unsafe { NativeStorage::from_trusted_directory(directory.path().join("cache")) }.unwrap();
     let profile = baseline();
     let check = RuntimeValidation::for_profile(&profile);
     let runtime = check.validate(portable(""), &profile).unwrap();
@@ -49,32 +50,33 @@ fn partial_native_entries_complete_only_for_identical_content() {
     let paths = |runtime: &ValidatedRuntime| {
         ArtifactPaths::new(
             compiler.directory(),
-            &CompilationCache::key(&profile.engine, runtime.admitted().compiler_input()),
+            &NativeStorage::key(&profile.engine, runtime.admitted().compiler_input()),
         )
     };
-    let first = compiler.get_or_compile(&runtime).unwrap();
+    let cache = CompilationCache::native(&compiler);
+    let first = cache.get_or_compile(&runtime).unwrap();
     assert_eq!(first.compilation(), Compilation::Compiled);
     drop(first);
     assert_eq!(
-        compiler.get_or_compile(&runtime).unwrap().compilation(),
+        cache.get_or_compile(&runtime).unwrap().compilation(),
         Compilation::Reused
     );
     let entry = paths(&runtime);
     std::fs::remove_file(&entry.cwasm).unwrap();
     assert_eq!(
-        compiler.get_or_compile(&runtime).unwrap().compilation(),
+        cache.get_or_compile(&runtime).unwrap().compilation(),
         Compilation::Compiled
     );
-    let _other = compiler.get_or_compile(&other).unwrap();
+    let _other = cache.get_or_compile(&other).unwrap();
     std::fs::copy(paths(&other).meta, &entry.meta).unwrap();
     assert!(matches!(
-        compiler.get_or_compile(&runtime),
+        cache.get_or_compile(&runtime),
         Err(CacheError::Incompatible)
     ));
     std::fs::write(&entry.meta, b"invalid").unwrap();
     std::fs::remove_file(&entry.cwasm).unwrap();
     assert!(matches!(
-        compiler.get_or_compile(&runtime),
+        cache.get_or_compile(&runtime),
         Err(CacheError::Corrupt(_))
     ));
     assert!(
@@ -91,7 +93,7 @@ async fn a_leased_runtime_cannot_be_substituted_or_relabelled_for_publication() 
     let directory = tempfile::tempdir().unwrap();
     // SAFETY: only this test's compiler writes to the private directory.
     let compiler =
-        unsafe { CompilationCache::from_trusted_directory(directory.path().join("compiler")) }
+        unsafe { NativeStorage::from_trusted_directory(directory.path().join("compiler")) }
             .unwrap();
     let profile = baseline();
     let source = portable("i32.const 42 i32.const 13 i32.store");
@@ -106,7 +108,9 @@ async fn a_leased_runtime_cannot_be_substituted_or_relabelled_for_publication() 
     let authorized = RuntimeValidation::for_profile(&profile)
         .validate(source, &profile)
         .unwrap();
-    let code = compiler.get_or_compile(&authorized).unwrap();
+    let code = CompilationCache::native(&compiler)
+        .get_or_compile(&authorized)
+        .unwrap();
     let builder = BaselinePreparation::new(&compiler);
     let mut replaced = request.clone();
     replaced.source.module = portable("nop").0;
@@ -152,7 +156,7 @@ async fn overlapping_offline_builds_share_the_compiler_reservation() {
     let directory = tempfile::tempdir().unwrap();
     // SAFETY: only this test's compiler writes to the private directory.
     let compiler =
-        unsafe { CompilationCache::from_trusted_directory(directory.path().join("compiler")) }
+        unsafe { NativeStorage::from_trusted_directory(directory.path().join("compiler")) }
             .unwrap();
     let profile = baseline();
     let request = BaselineRequest {
@@ -194,8 +198,7 @@ fn native_code_requires_the_exact_issuing_sandbox_and_admitted_role() {
     let directory = tempfile::tempdir().unwrap();
     // SAFETY: this test is the only writer and stores only compiler output.
     let compiler =
-        unsafe { CompilationCache::from_trusted_directory(directory.path().join("cache")) }
-            .unwrap();
+        unsafe { NativeStorage::from_trusted_directory(directory.path().join("cache")) }.unwrap();
     let profile = baseline();
     let engine = &profile.engine;
     let admit = |input: RuntimeInput| engine.admit_module(input.0, &profile.module).unwrap();
@@ -241,13 +244,15 @@ async fn runtime_entry_consumes_a_nonempty_reservation_on_the_issuing_sandbox() 
     let directory = tempfile::tempdir().unwrap();
     // SAFETY: the compiler alone writes to this fresh directory.
     let compiler =
-        unsafe { CompilationCache::from_trusted_directory(directory.path().join("cache")) }
-            .unwrap();
+        unsafe { NativeStorage::from_trusted_directory(directory.path().join("cache")) }.unwrap();
     let profile = baseline();
     let admission = RuntimeValidation::for_profile(&profile)
         .validate(portable("unreachable"), &profile)
         .unwrap();
-    let code = compiler.get_or_compile(&admission).unwrap().into_code();
+    let code = CompilationCache::native(&compiler)
+        .get_or_compile(&admission)
+        .unwrap()
+        .into_code();
     let bind = || {
         let reservation = compiler.initialization_slot().try_reserve().unwrap();
         let request = BaselineRequest {

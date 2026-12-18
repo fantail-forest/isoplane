@@ -9,17 +9,32 @@ fn an_active_rebuild_does_not_pin_previous_compilation_entries() {
     let library = directory.path().join("runtime");
     std::fs::write(&library, b"runtime").unwrap();
     let root = directory.path().join("runtimes");
-    let cache = developer_cache(&root, &library).unwrap().into_cache();
-    let runtime_cache = |id: &[u8]| cache.lease(blake3::hash(id).as_bytes());
-    let previous = runtime_cache(b"previous").unwrap();
+    let cache = developer_cache(&root, &library).unwrap();
+    let runtime_cache = |version: &str| {
+        use isoplane_sandbox::wasm_sandbox::ApplicationBundle;
+        let request = ApplicationBundle::new(
+            ModuleInput::new(&wat::parse_str("(module)").unwrap()),
+            Default::default(),
+            RuntimeVersion::SharedRuntime {
+                sdk_version: version.to_owned(),
+            },
+            &serde_json::from_str(r#"{"name":"rebuild"}"#).unwrap(),
+            Default::default(),
+            None,
+            Default::default(),
+        )
+        .baseline();
+        cache.baseline(request).unwrap().lease().unwrap()
+    };
+    let previous = runtime_cache("1.0.0");
     let old = previous.directory().to_path_buf();
     std::fs::write(old.join("artifact"), b"compiled").unwrap();
-    let current = runtime_cache(b"current").unwrap();
+    let current = runtime_cache("1.1.0");
     std::fs::write(current.directory().join("artifact"), b"compiled").unwrap();
     drop(previous);
-    isoplane_runtime_build::compilation_cache::retention::Retention::new(
+    isoplane_runtime_build::administration::retention::Retention::new(
         root,
-        isoplane_runtime_build::compilation_cache::retention::CacheBytes(0),
+        isoplane_runtime_build::administration::retention::CacheBytes(0),
     )
     .unwrap()
     .prune()

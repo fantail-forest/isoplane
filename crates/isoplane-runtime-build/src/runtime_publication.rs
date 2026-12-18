@@ -2,7 +2,7 @@
 //! choose a different release or pass an application to preparation.
 use crate::{
     baseline::{BaselineBuildError, BaselinePreparation},
-    compilation_cache::{CacheError, CodeLease, CompilationCache},
+    compilation_cache::{CacheError, CodeLease, CompilationCache, NativeStorage},
     runtime_validation::{BuildProfile, RuntimeInput, RuntimeValidation, ValidationError},
 };
 use isoplane_contracts::identity::BaselineId;
@@ -58,7 +58,7 @@ impl RuntimePublication {
     async fn compile(
         &self,
         request: &BaselineRequest,
-        cache: &CompilationCache,
+        storage: &NativeStorage,
     ) -> Result<CodeLease, PublicationError> {
         let source = &request.source;
         if source.policy != self.profile.module
@@ -70,7 +70,7 @@ impl RuntimePublication {
         }
         let input = RuntimeInput(source.module.clone());
         let profile = self.profile.clone();
-        let cache = cache.clone();
+        let cache = CompilationCache::native(storage);
         tokio::task::spawn_blocking(move || {
             let validated = RuntimeValidation::for_profile(&profile).validate(input, &profile)?;
             Ok(cache.get_or_compile(&validated)?)
@@ -85,11 +85,11 @@ impl RuntimePublication {
     pub async fn publish(
         &self,
         request: BaselineRequest,
-        cache: &CompilationCache,
+        storage: &NativeStorage,
         destination: &dyn BaselinePublisher<RuntimeImage, CaptureOutput>,
     ) -> Result<BaselineId, PublicationError> {
-        let lease = self.compile(&request, cache).await?;
-        let image = BaselinePreparation::new(cache)
+        let lease = self.compile(&request, storage).await?;
+        let image = BaselinePreparation::new(storage)
             .initialize(&lease, request)
             .await?;
         let output = image.product.manifest_sha256();

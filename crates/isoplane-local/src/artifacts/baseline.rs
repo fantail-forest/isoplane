@@ -2,8 +2,8 @@
 //! A project cache can be discarded only while no reader holds its entry.
 use isoplane_providers::artifact_manager::ArtifactError;
 use isoplane_runtime_build::{
-    baseline::{BaselineBuildError, BaselinePreparation},
-    compilation_cache::{retention::StorageLease, CompilationCache},
+    administration::retention::StorageLease,
+    baseline::{BaselineBuildError, BaselinePreparation, NativeStorage},
 };
 use isoplane_sandbox::wasm_sandbox::{
     BaselineRequest, ImageMismatch, ImageSelection, PreparedError, PreparedIdentity, RestoredImage,
@@ -73,7 +73,7 @@ pub(super) fn storage(_: io::Error) -> ArtifactError {
 }
 
 fn build_error(error: BaselineBuildError) -> ArtifactError {
-    use isoplane_runtime_build::compilation_cache::CacheError;
+    use isoplane_runtime_build::baseline::CacheError;
     match error {
         BaselineBuildError::Cancelled | BaselineBuildError::Capacity => ArtifactError::Unavailable,
         BaselineBuildError::Compile(CacheError::Io(_)) => ArtifactError::Storage,
@@ -84,17 +84,9 @@ fn build_error(error: BaselineBuildError) -> ArtifactError {
 }
 
 /// The tuple also keys the project runtime retention lease.
-pub(super) fn identity_key(identity: &PreparedIdentity) -> [u8; 32] {
-    let mut hash = blake3::Hasher::new();
-    hash.update(&identity.input_hash);
-    hash.update(&identity.runtime_profile);
-    hash.update(&identity.initialization_hash);
-    *hash.finalize().as_bytes()
-}
-
 #[cfg(unix)]
 pub(super) fn name(identity: &PreparedIdentity) -> String {
-    format!("baseline-{}", hex::encode(identity_key(identity)))
+    format!("baseline-{}", hex::encode(identity.digest()))
 }
 
 #[derive(Clone)]
@@ -360,13 +352,12 @@ impl LocalBaselineCache {
                 let directory = builder.tempdir_in(lease.directory()).map_err(storage)?;
                 // SAFETY: the new temporary directory is private and empty.
                 // Only BaselinePreparation's compiler can write native code.
-                let cache = unsafe {
-                    CompilationCache::from_trusted_directory(directory.path().to_owned())
-                }
-                .map_err(|error| {
-                    tracing::warn!(%error, "cannot create runtime compilation scratch");
-                    ArtifactError::Storage
-                })?;
+                let cache =
+                    unsafe { NativeStorage::from_trusted_directory(directory.path().to_owned()) }
+                        .map_err(|error| {
+                        tracing::warn!(%error, "cannot create runtime compilation scratch");
+                        ArtifactError::Storage
+                    })?;
                 (cache, Some(directory))
             }
         };

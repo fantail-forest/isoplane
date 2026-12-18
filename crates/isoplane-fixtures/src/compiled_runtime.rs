@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use {
-    isoplane_runtime_build::compilation_cache::{ArtifactPaths, CompilationCache},
+    isoplane_runtime_build::baseline::{ArtifactPaths, NativeStorage},
     isoplane_sandbox::wasm_sandbox::{testing::TemplateImage, SandboxProfile, WasmSandbox},
 };
 
@@ -48,18 +48,18 @@ pub fn instrumented_runtime() -> Vec<u8> {
 /// A cache holding the compiled shared runtime for preparation, which also
 /// keeps working files beside the artifacts it loads. It is a writable
 /// test-cache directory whose entries link to Task's.
-pub fn compiled_runtime_cache() -> Arc<CompilationCache> {
-    static CACHE: OnceLock<Arc<CompilationCache>> = OnceLock::new();
+pub fn compiled_runtime_cache() -> Arc<NativeStorage> {
+    static CACHE: OnceLock<Arc<NativeStorage>> = OnceLock::new();
     CACHE
         .get_or_init(|| {
             let cache = crate::cache_directory().join("test-preparation-cache");
-            CompilationCache::create_directory(&cache).expect("create the test preparation cache");
+            NativeStorage::create_directory(&cache).expect("create the test preparation cache");
             unlink_replaced_artifacts(&directory(), &cache);
             link_compiled_runtime(&cache);
             // SAFETY: its entries are links to what `task fixtures:compiled-runtime` wrote
-            // through `CompilationCache::write`, and preparation in tests writes
+            // through `NativeStorage::write`, and preparation in tests writes
             // here only through the same compiler path.
-            let cache = unsafe { CompilationCache::from_trusted_directory(cache) }
+            let cache = unsafe { NativeStorage::from_trusted_directory(cache) }
                 .expect("open the test preparation cache");
             Arc::new(cache)
         })
@@ -68,7 +68,7 @@ pub fn compiled_runtime_cache() -> Arc<CompilationCache> {
 
 /// Gives the artifact store at `store` the compiled artifacts of
 /// [`instrumented_runtime`] for [`engine_config`], in the layout a node's
-/// artifact store and a [`CompilationCache`] share, so that a deploy there
+/// artifact store and a [`NativeStorage`] share, so that a deploy there
 /// serves the shared runtime without compiling it again. Entries `store`
 /// already holds stay.
 pub fn link_compiled_runtime(store: &Path) {
@@ -102,23 +102,23 @@ fn unlink_replaced_artifacts(artifacts: &Path, cache: &Path) {
 pub fn load_compiled_runtime(engine: &WasmSandbox) -> TemplateImage {
     let wasm = instrumented_runtime();
     let directory = directory();
-    let paths = ArtifactPaths::new(&directory, &CompilationCache::key(engine, &wasm));
+    let paths = ArtifactPaths::new(&directory, &NativeStorage::key(engine, &wasm));
     assert!(
         paths.meta.is_file() && paths.cwasm.is_file(),
         "the shared runtime was not compiled for this engine; configure it with \
          isoplane_fixtures::engine_config, or rerun task fixtures:compiled-runtime"
     );
     // SAFETY: only `task fixtures:compiled-runtime` writes this directory, through
-    // `CompilationCache::write`, and the entry for this engine is present,
+    // `NativeStorage::write`, and the entry for this engine is present,
     // so loading maps it and compiles nothing.
-    let artifacts = unsafe { CompilationCache::from_trusted_directory(directory) }
+    let artifacts = unsafe { NativeStorage::from_trusted_directory(directory) }
         .expect("open the compiled shared runtime");
     let loaded = artifacts
         .load(engine, &wasm)
         .expect("load the shared runtime Task compiled");
     assert_eq!(
         loaded.compilation,
-        isoplane_runtime_build::compilation_cache::Compilation::Reused,
+        isoplane_runtime_build::baseline::Compilation::Reused,
         "the shared runtime compiled at test time; rerun task fixtures:compiled-runtime"
     );
     loaded.code.into_fixture()

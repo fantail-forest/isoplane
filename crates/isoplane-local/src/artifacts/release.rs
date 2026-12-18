@@ -3,7 +3,7 @@
 use super::{baseline::read_error, loader::private, receipt::StoredBase, BaselineLease};
 use crate::protected;
 use isoplane_providers::artifact_manager::{ArtifactError, Manifest, ReleaseAuthority};
-use isoplane_runtime_build::compilation_cache::CompilationCache;
+use isoplane_runtime_build::baseline::NativeStorage;
 use isoplane_sandbox::wasm_sandbox::{
     BaselineRequest, ImageSelection, PreparedIdentity, RestoredImage, RuntimeImage, WasmSandbox,
 };
@@ -16,7 +16,7 @@ use std::{
 #[derive(Clone)]
 pub(crate) enum RuntimeProvision {
     /// Permit local compilation from the verified SDK.
-    Local(CompilationCache),
+    Local(NativeStorage),
     /// Only an already authenticated release may satisfy this request.
     Released(Arc<ReleaseAuthority>),
 }

@@ -2,9 +2,8 @@ use super::developer_cache;
 use isoplane_contracts::identity::RuntimeVersion;
 use isoplane_local::artifacts::ProjectBaselines;
 use isoplane_runtime_build::{
-    administration::{AdminError, CacheAdministration},
+    administration::{AdminError, CacheAdministration, HostLibrary},
     baseline::{BaselineBuildError, RuntimePair, RuntimePreparation},
-    compilation_cache::HostLibrary,
     runtime_validation::{SdkRuntime, RUNTIME_MODULE},
 };
 use isoplane_sandbox::wasm_sandbox::{ApplicationBundle, ModuleInput, SandboxProfile};

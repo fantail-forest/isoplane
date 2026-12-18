@@ -34,6 +34,18 @@ pub struct PreparedIdentity {
     pub initialization_hash: [u8; 32],
 }
 
+impl PreparedIdentity {
+    /// One stable key for the complete input, target and initialization
+    /// identity. Each digest occupies exactly 32 bytes.
+    pub fn digest(&self) -> [u8; 32] {
+        let mut hash = blake3::Hasher::new();
+        hash.update(&self.input_hash);
+        hash.update(&self.runtime_profile);
+        hash.update(&self.initialization_hash);
+        *hash.finalize().as_bytes()
+    }
+}
+
 /// Distinguish a mismatch with a trusted reference from a valid image
 /// built for a different engine, ABI or runtime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]

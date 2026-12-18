@@ -5,7 +5,7 @@ use anyhow::Context;
 use isoplane_contracts::identity::BaselineId;
 use isoplane_local::{artifacts, protected};
 use isoplane_runtime_build::{
-    compilation_cache::CompilationCache, runtime_publication::RuntimePublication,
+    baseline::NativeStorage, runtime_publication::RuntimePublication,
     runtime_validation::BuildProfile,
 };
 use isoplane_sandbox::wasm_sandbox::{BaselineRequest, WasmSandbox};
@@ -52,7 +52,7 @@ pub async fn publish_runtime(
     // install immutable releases. Its code cache receives compiler output.
     let destination = unsafe { artifacts::offline(&settings.data_dir, authority)? };
     let cache = unsafe {
-        CompilationCache::from_trusted_directory(settings.data_dir.join("runtime-compiler"))?
+        NativeStorage::from_trusted_directory(settings.data_dir.join("runtime-compiler"))?
     };
     Ok(producer
         .publish(BaselineRequest { source, limits }, &cache, &destination)

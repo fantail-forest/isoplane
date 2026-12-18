@@ -1,11 +1,8 @@
 //! Session-local reuse of the last verified runtime. Layers never enter
 //! this cache, so changing application settings retains the runtime.
 use super::{AcquisitionError, BaselineLease, LocalBaselineCache};
-use isoplane_runtime_build::{
-    baseline::{BaselineBuildError, RuntimeBaselines},
-    compilation_cache::{CompilationCache, HostLibrary},
-};
-use isoplane_sandbox::wasm_sandbox::{BaselineRequest, CaptureError, RuntimeImage, WasmSandbox};
+use isoplane_runtime_build::baseline::{BaselineBuildError, BaselineEntry, RuntimeBaselines};
+use isoplane_sandbox::wasm_sandbox::{CaptureError, RuntimeImage, WasmSandbox};
 use std::{path::PathBuf, sync::Arc};
 
 struct Held {
@@ -19,18 +16,11 @@ pub struct ProjectBaselines {
 }
 
 impl RuntimeBaselines for ProjectBaselines {
-    async fn acquire(
-        &self,
-        cache: &CompilationCache<HostLibrary>,
-        request: BaselineRequest,
-    ) -> Result<BaselineLease, BaselineBuildError> {
+    async fn acquire(&self, entry: BaselineEntry<'_>) -> Result<BaselineLease, BaselineBuildError> {
         use BaselineBuildError::{Initialization, Verification};
-        let identity = request
-            .source
-            .identity()
-            .map_err(|error| Verification(CaptureError::Encoding(error)))?;
+        let identity = entry.identity();
         let mut current = self.current.lock().await;
-        let lease = cache.lease(&super::identity_key(&identity))?;
+        let lease = entry.lease()?;
         if let Some(held) = current
             .as_ref()
             .filter(|held| held.directory == lease.directory() && held.image.identity() == identity)
@@ -41,6 +31,7 @@ impl RuntimeBaselines for ProjectBaselines {
             });
         }
         let directory = lease.directory().to_owned();
+        let request = entry.into_request();
         let engine = WasmSandbox::new(request.source.engine.clone())
             .map_err(|error| Initialization(CaptureError::Engine(error)))?;
         // SAFETY: only a compiler bound to the developer's trusted root

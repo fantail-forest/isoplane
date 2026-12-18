@@ -27,10 +27,10 @@ impl BaselinePreparation<HostLibrary> {
         pair: RuntimePair<impl RuntimeBaselines>,
     ) -> Result<RuntimePreparation, BaselineBuildError> {
         let mut profile = pair.ordinary.source.policy.clone();
-        if profile.purpose != ModulePurpose::Baseline {
-            return Err(ValidationError::UnauthorizedProfile.into());
-        }
-        let baseline = pair.baselines.acquire(&self.cache, pair.ordinary).await?;
+        let baseline = pair
+            .baselines
+            .acquire(Self::entry(&self.cache, pair.ordinary)?)
+            .await?;
         // Nothing in debug validation or compilation invalidates the
         // completed ordinary entry. In particular never initialize debug code.
         profile.purpose = ModulePurpose::Debug;
