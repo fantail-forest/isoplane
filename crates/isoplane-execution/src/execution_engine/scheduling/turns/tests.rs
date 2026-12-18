@@ -431,7 +431,7 @@ fn starts_queued_after_their_instance_ended_are_all_refused_by_its_next_wake() {
     let answers = {
         let _execution = slot.lock_execution();
         late.map(|(did, job, response)| {
-            executor.scheduler.start_shared(&slot, &entry, job);
+            executor.scheduler.start_shared(&slot, job);
             (did, response)
         })
     };
@@ -1425,12 +1425,9 @@ fn a_late_worker_refusal_cannot_discard_an_instance_reserved_for_a_new_start() {
     assert!(engine.slot(slot.id).is_some());
     {
         let _execution = slot.lock_execution();
-        engine.scheduler.begin_dispatch(
-            &lease.slot,
-            owner.registration(),
-            start,
-            lease.phase.allocation,
-        );
+        engine
+            .scheduler
+            .begin_dispatch(&lease.slot, start, lease.phase.allocation);
     }
     assert_eq!(response.try_recv().unwrap().status, 200);
     assert_eq!(owner.usage().slices, 1);

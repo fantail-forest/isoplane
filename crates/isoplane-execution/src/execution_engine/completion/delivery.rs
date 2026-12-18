@@ -4,15 +4,77 @@ use isoplane_sandbox::wasm_sandbox::Completion;
 
 use super::{
     disposition::{evict, warm},
-    BoundaryAction, InvocationCompletion, TerminalReason,
+    BoundaryAction, InvocationCompletion, InvocationOwner, TerminalReason,
 };
 use crate::execution_engine::{
     admission::request::InvocationReply,
     instances::{self, resident::ResidentInstance},
     lifecycle::Registration,
+    state::ReadyWork,
 };
 
 impl InvocationCompletion {
+    /// Subscribe after the dispatch becomes visible. The callback can fire
+    /// immediately if the client left during placement. It owns no store,
+    /// request slot or scheduler reference.
+    pub(in crate::execution_engine) fn before_start(
+        self: &Arc<Self>,
+        slot: &Arc<ResidentInstance>,
+        owner: &InvocationOwner,
+    ) -> Option<BoundaryAction> {
+        let did = owner.dispatch_id();
+        let dispatch = slot.ctx.dispatch(did)?;
+        let stream = dispatch.scope.reply_for(owner.accounting.invocation()?)?;
+        let completion = Arc::downgrade(self);
+        let instance = Arc::downgrade(slot);
+        let response = Arc::downgrade(&stream);
+        let active = Arc::downgrade(&dispatch);
+        stream.on_end_requested(Box::new(move || {
+            let (Some(completion), Some(slot), Some(stream), Some(dispatch)) = (
+                completion.upgrade(),
+                instance.upgrade(),
+                response.upgrade(),
+                active.upgrade(),
+            ) else {
+                return;
+            };
+            if stream.is_cancelled() || stream.failure().is_some() {
+                dispatch.request_cancellation();
+                completion.arm_grace(&slot, did);
+            }
+            completion.wake.wake(ReadyWork::Dispatch {
+                instance: slot.id,
+                dispatch: did,
+            });
+        }));
+        drop(dispatch);
+        self.end_stream_at_boundary(slot, owner.registration(), did, None)
+    }
+
+    /// Settle any pending disconnects before selecting a delivery. An
+    /// instance can lose its last owner while those events are handled.
+    pub(in crate::execution_engine) fn check_parked(
+        self: &Arc<Self>,
+        slot: &Arc<ResidentInstance>,
+    ) -> bool {
+        let Some(entry) = self.instances.active_registration(slot.id) else {
+            return false;
+        };
+        if self.kill_after_grace(slot, &entry) {
+            return false;
+        }
+        for dispatch in self.instances.active_dispatch_ids(slot.id) {
+            if self
+                .end_stream_at_boundary(slot, &entry, dispatch, None)
+                .is_some()
+                && !self.instances.occupied(slot.id)
+            {
+                return false;
+            }
+        }
+        true
+    }
+
     /// Ends the dispatch and, when retaining its instance, hands remaining
     /// futures to the separately budgeted instance work.
     pub(in crate::execution_engine) fn finish_request(
@@ -75,7 +137,7 @@ impl InvocationCompletion {
     /// A bodyless response settles successfully without cancelling guest work.
     /// Transport failure or requester loss asks the guest to stop within grace.
     /// Return the action only if the stream settled the dispatch.
-    pub(in crate::execution_engine) fn end_stream_at_boundary(
+    pub(super) fn end_stream_at_boundary(
         self: &Arc<Self>,
         slot: &Arc<ResidentInstance>,
         entry: &Arc<Registration>,

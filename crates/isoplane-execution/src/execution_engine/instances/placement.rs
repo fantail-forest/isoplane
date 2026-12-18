@@ -5,18 +5,25 @@ use std::{
     time::{Duration, Instant},
 };
 
-use isoplane_contracts::{capacity::CapacityLease, identity::InstanceId};
+use isoplane_contracts::{
+    capacity::CapacityLease,
+    guest::invocation::{DispatchKind, DispatchRecord},
+    identity::{InstanceId, InvocationId},
+};
+use isoplane_sandbox::wasm_sandbox::{DispatchScope, SlicePermit, UploadReader};
 
 use super::{
     idle::Allocation,
     reservations,
     resident::{LifecycleTier, ResidentInstance},
-    InstanceManager, Join, Placement, ProvisionalStore,
+    InstanceManager, Join, Placement, ProvisionalStore, Release,
 };
 use crate::execution_engine::{
+    accounting::reactor::Observer,
+    completion::InvocationOwner,
     first_activation::RestorePermit,
     lifecycle::Registration,
-    state::{self, InstanceLease, PlacementError, PlacementRequest},
+    state::{self, InFlight, InstanceLease, PlacementError, PlacementRequest, UnstartedInvocation},
 };
 
 impl PlacementError {
@@ -35,14 +42,35 @@ impl PlacementError {
     }
 }
 
-/// A rejected start keeps its unstarted owner. Only an unpinned,
-/// memory-ineligible reservation can return to ordinary scheduling.
-pub(in crate::execution_engine) enum StartDecision {
+struct StartPermit {
+    request: CapacityLease,
+    invocation: InvocationId,
+}
+
+pub(in crate::execution_engine) enum Withdrawal {
+    Retry,
+    Failed(PlacementError),
+}
+
+impl From<PlacementError> for Withdrawal {
+    fn from(error: PlacementError) -> Self {
+        Self::Failed(error)
+    }
+}
+
+/// Enter carries exactly the record that is now active on this instance.
+/// A withdrawn reservation never transfers the responder or the request slot.
+pub(in crate::execution_engine) enum StartDecision<'s> {
     Enter {
-        permit: CapacityLease,
-        invocation: isoplane_contracts::identity::InvocationId,
+        permit: SlicePermit<'s>,
+        record: DispatchRecord,
+        owner: Arc<InvocationOwner>,
     },
-    Return,
+    Withdraw {
+        job: Box<UnstartedInvocation>,
+        release: Release,
+        reason: Withdrawal,
+    },
 }
 
 impl InstanceManager {
@@ -111,37 +139,119 @@ impl InstanceManager {
         }
     }
 
-    /// Recheck under the instance execution guard after any join wait.
-    /// Reserve before entry. The grant must survive every subsequent park.
-    pub(in crate::execution_engine) fn authorize_start(
+    /// Recheck the pin with both the instance guard and sandbox claim held.
+    /// The request lease stays local until all checks, including the second
+    /// cancellation check after reservation, have succeeded.
+    fn authorize_start(
         &self,
         slot: &Arc<ResidentInstance>,
         source: Allocation,
         request: &PlacementRequest,
-    ) -> Result<StartDecision, PlacementError> {
+    ) -> Result<StartPermit, Withdrawal> {
         self.check(request)?;
         if request.target.instance().is_some_and(|id| id != slot.id)
             || self
                 .registration(slot.id)
                 .is_none_or(|entry| !Arc::ptr_eq(&entry, &request.entry))
         {
-            return Err(PlacementError::Stale);
+            return Err(PlacementError::Stale.into());
         }
-        // Only an entering request may consume an existing idle window.
-        // Even a nonblocking provider may observe a concurrent cancellation.
         let lease = self.reserve_request(slot, request)?;
         self.check(request)?;
         if !self.admit_start(slot, source) {
             return if request.target.instance().is_some() {
-                Err(PlacementError::Stale)
+                Err(PlacementError::Stale.into())
             } else {
-                Ok(StartDecision::Return)
+                Err(Withdrawal::Retry)
             };
         }
-        Ok(StartDecision::Enter {
-            permit: lease,
+        Ok(StartPermit {
+            request: lease,
             invocation: request.invocation,
         })
+    }
+
+    /// Commit one reserved start to the generation that accepted it. A
+    /// refusal must relinquish the store before returning it to the pool.
+    pub(in crate::execution_engine) fn start<'s>(
+        self: &Arc<Self>,
+        slot: &Arc<ResidentInstance>,
+        source: Allocation,
+        job: UnstartedInvocation,
+        permit: SlicePermit<'s>,
+    ) -> StartDecision<'s> {
+        let plan = job
+            .completion
+            .placement()
+            .map_err(Withdrawal::Failed)
+            .and_then(|request| self.authorize_start(slot, source, &request));
+        let StartPermit {
+            request,
+            invocation,
+        } = match plan {
+            Ok(plan) => plan,
+            Err(reason) => {
+                drop(permit);
+                let release = self.cancel_start(job.completion.registration(), slot, source);
+                return StartDecision::Withdraw {
+                    job: Box::new(job),
+                    release,
+                    reason,
+                };
+            }
+        };
+
+        let UnstartedInvocation {
+            mut rec,
+            responder,
+            stream,
+            upload,
+            completion: owner,
+            ..
+        } = job;
+        let joined = source == Allocation::Joined;
+        if joined {
+            self.note_acquired(source, Duration::ZERO);
+        }
+        owner.acquired(slot.id, source.label());
+        let upload = match &rec.kind {
+            DispatchKind::Http(_) => Some(upload.unwrap_or_else(|| UploadReader::new(None, false))),
+            DispatchKind::Background => None,
+        };
+        let scope = DispatchScope::request(rec.dispatch_id, invocation, upload, stream);
+        let dispatch = slot
+            .ctx
+            .start_scope(crate::execution_engine::now_ms(), scope);
+        rec.cancel_future = dispatch.arm_cancellation();
+        let observer: Arc<dyn Observer> = owner.clone();
+        dispatch.reactor_attribution.set(&observer);
+        self.insert_active(
+            slot.id,
+            InFlight {
+                _request: Some(request),
+                dispatch_id: rec.dispatch_id,
+                responder: Some(responder),
+                completion: owner.clone(),
+            },
+            joined,
+        );
+
+        // A join must never observe an offered instance without its owner.
+        // Debug initialization runs inside the exclusive first request.
+        let entry = owner.registration();
+        if entry.debug_backstop().is_none() {
+            self.share(entry, slot);
+        }
+        slot.record_dispatch(&rec);
+        #[cfg(any(test, feature = "test-util"))]
+        if matches!(rec.kind, DispatchKind::Http(_)) {
+            entry.usage().record_dispatch();
+        }
+        StartDecision::Enter {
+            permit,
+            record: rec,
+            owner,
+        }
     }
 
     /// A named resident can join or be reused. Never activate on a miss.
@@ -228,7 +338,7 @@ impl InstanceManager {
     }
 
     /// The metrics for how a dispatch got its instance.
-    pub(in crate::execution_engine) fn note_acquired(&self, src: Allocation, took: Duration) {
+    fn note_acquired(&self, src: Allocation, took: Duration) {
         match src {
             Allocation::Reused => {}
             Allocation::Restored => {

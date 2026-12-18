@@ -3,7 +3,7 @@ mod activation;
 pub(super) mod idle;
 pub(super) mod idle_deadline;
 mod placement;
-pub(super) use placement::StartDecision;
+pub(super) use placement::{StartDecision, Withdrawal};
 pub(super) mod reservations;
 pub(super) mod resident;
 #[cfg(any(test, feature = "test-util"))]
@@ -269,7 +269,7 @@ impl InstanceManager {
     }
 
     /// Offers an instance that has begun a dispatch to later dispatches.
-    pub(super) fn share(&self, entry: &Registration, slot: &Arc<ResidentInstance>) {
+    fn share(&self, entry: &Registration, slot: &Arc<ResidentInstance>) {
         Self::list_shared(&mut entry.generation().shared.lock(), slot);
     }
 

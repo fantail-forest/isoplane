@@ -61,7 +61,7 @@ impl ScheduleNotification {
                 id,
                 ticket,
             } => self.operations.deliverable(instance, id, ticket),
-            state::ReadyWork::Grace { dispatch, .. } => slot.ctx.dispatch(dispatch).is_some(),
+            state::ReadyWork::Dispatch { dispatch, .. } => slot.ctx.dispatch(dispatch).is_some(),
             state::ReadyWork::Background(_) => !slot.idle.expired(slot.ctx.background.now()),
         };
         if current {

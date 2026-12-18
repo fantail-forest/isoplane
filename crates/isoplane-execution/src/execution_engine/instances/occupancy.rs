@@ -62,12 +62,7 @@ pub(in crate::execution_engine) struct Removal {
 impl InstanceManager {
     /// Starts tracking a dispatch on its instance; `joined` releases the place
     /// [`InstanceManager::join_shared`] reserved for it.
-    pub(in crate::execution_engine) fn insert_active(
-        &self,
-        instance: InstanceId,
-        dispatch: InFlight,
-        joined: bool,
-    ) {
+    pub(super) fn insert_active(&self, instance: InstanceId, dispatch: InFlight, joined: bool) {
         self.active.upsert(instance, |active| {
             active.dispatches.push(dispatch);
             if joined {

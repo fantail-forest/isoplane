@@ -36,7 +36,7 @@ impl InvocationCompletion {
                 .upgrade()
                 .is_some_and(|instances| instances.owner(instance, did).is_some())
             {
-                wake.wake(state::ReadyWork::Grace {
+                wake.wake(state::ReadyWork::Dispatch {
                     instance,
                     dispatch: did,
                 });

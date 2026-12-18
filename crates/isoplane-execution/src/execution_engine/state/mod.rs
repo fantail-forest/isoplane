@@ -198,7 +198,8 @@ pub enum ReadyWork {
         id: isoplane_sandbox::wasm_sandbox::OperationId,
         ticket: Option<isoplane_sandbox::wasm_sandbox::OperationTicket>,
     },
-    Grace {
+    /// A stream state change or a cancellation grace deadline.
+    Dispatch {
         instance: InstanceId,
         dispatch: u64,
     },
@@ -210,7 +211,7 @@ pub struct BackgroundTurn(pub(in crate::execution_engine) InstanceId);
 impl ReadyWork {
     pub fn instance(&self) -> InstanceId {
         match self {
-            Self::Operation { instance, .. } | Self::Grace { instance, .. } => *instance,
+            Self::Operation { instance, .. } | Self::Dispatch { instance, .. } => *instance,
             Self::Background(turn) => turn.0,
         }
     }

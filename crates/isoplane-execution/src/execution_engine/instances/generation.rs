@@ -483,7 +483,7 @@ impl InstanceManager {
 
     /// Relinquish a provisional start without acquiring another grant or
     /// losing a join that arrived before the reservation was cancelled.
-    pub(in crate::execution_engine) fn cancel_start(
+    pub(super) fn cancel_start(
         self: &Arc<Self>,
         entry: &Arc<Registration>,
         slot: &Arc<ResidentInstance>,

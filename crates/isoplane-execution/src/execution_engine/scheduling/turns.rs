@@ -3,7 +3,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[cfg(any(test, feature = "test-util"))]
+#[cfg(test)]
 use isoplane_contracts::guest::invocation::DispatchKind;
 use isoplane_contracts::identity::InstanceId;
 use isoplane_sandbox::wasm_sandbox::{EntryError, SliceEntry, SlicePermit, WasmSandbox};
@@ -13,9 +13,8 @@ use crate::execution_engine::{
     completion::{BoundaryAction, InvocationCompletion, InvocationOwner},
     first_activation,
     instances::{self, idle::Allocation, resident::ResidentInstance},
-    lifecycle::Registration,
     operations,
-    state::{self, InFlight, InstanceLease, UnstartedCause, UnstartedInvocation},
+    state::{self, InstanceLease, UnstartedCause, UnstartedInvocation},
 };
 
 #[cfg(test)]
@@ -56,9 +55,10 @@ impl SliceScheduler {
 
     fn run_owned_dispatch(self: &Arc<Self>, mut job: UnstartedInvocation) {
         IN_FLIGHT.replace(Some(Arc::downgrade(&job.completion)));
-        let entry = job.completion.registration().clone();
         let lease = match job.provisional.take() {
-            Some(restored) => self.instances.publish(&entry, restored),
+            Some(restored) => self
+                .instances
+                .publish(job.completion.registration(), restored),
             None => match job
                 .completion
                 .placement()
@@ -85,21 +85,16 @@ impl SliceScheduler {
             job.completion.activated_for_hold();
         }
         if allocation == Allocation::Joined {
-            self.start_shared(&slot, &entry, job);
+            self.start_shared(&slot, job);
         } else {
             let _execution = slot.lock_execution();
-            self.begin_dispatch(&slot, &entry, job, allocation);
+            self.begin_dispatch(&slot, job, allocation);
         }
     }
 
-    fn start_shared(
-        self: &Arc<Self>,
-        slot: &Arc<ResidentInstance>,
-        entry: &Arc<Registration>,
-        job: UnstartedInvocation,
-    ) {
+    fn start_shared(self: &Arc<Self>, slot: &Arc<ResidentInstance>, job: UnstartedInvocation) {
         match slot.try_lock_execution() {
-            Some(_execution) => self.begin_dispatch(slot, entry, job, Allocation::Joined),
+            Some(_execution) => self.begin_dispatch(slot, job, Allocation::Joined),
             None => {
                 self.instances
                     .queue_start(slot.id, Allocation::Joined, Instant::now(), job);
@@ -115,12 +110,11 @@ impl SliceScheduler {
     fn begin_dispatch(
         self: &Arc<Self>,
         slot: &Arc<ResidentInstance>,
-        entry: &Arc<Registration>,
         job: UnstartedInvocation,
         src: Allocation,
     ) {
         match WasmSandbox::claim(&slot.store) {
-            Ok(permit) => self.enter_start(slot, entry, job, src, permit),
+            Ok(permit) => self.enter_start(slot, job, src, permit),
             Err(error) => {
                 // Preserve the same reservation on the same instance.
                 // Completion either drains it or leaves it there for retry.
@@ -170,137 +164,51 @@ impl SliceScheduler {
     fn enter_start(
         self: &Arc<Self>,
         slot: &Arc<ResidentInstance>,
-        entry: &Arc<Registration>,
         job: UnstartedInvocation,
         src: Allocation,
         guard: SlicePermit<'_>,
     ) {
-        let did = job.rec.dispatch_id;
-        let joined = src == Allocation::Joined;
-        let decision = job
-            .completion
-            .placement()
-            .and_then(|request| self.instances.authorize_start(slot, src, &request));
-        let Ok(instances::StartDecision::Enter {
-            permit: request,
-            invocation,
-        }) = decision
-        else {
-            drop(guard);
-            if matches!(
-                self.instances.cancel_start(entry, slot, src),
-                instances::Release::Evict
-            ) {
-                self.completion.evict_instance(slot);
+        let (permit, record, owner) = match self.instances.start(slot, src, job, guard) {
+            instances::StartDecision::Enter {
+                permit,
+                record,
+                owner,
+            } => (permit, record, owner),
+            instances::StartDecision::Withdraw {
+                job,
+                release,
+                reason,
+            } => {
+                if matches!(release, instances::Release::Evict) {
+                    self.completion.evict_instance(slot);
+                }
+                match reason {
+                    instances::Withdrawal::Retry => self.return_unstarted(job),
+                    instances::Withdrawal::Failed(error) => InvocationCompletion::finish_unstarted(
+                        *job,
+                        UnstartedCause::Placement(error),
+                    ),
+                }
+                return;
             }
-            if let Err(cause) = decision {
-                InvocationCompletion::finish_unstarted(job, UnstartedCause::Placement(cause));
-            } else {
-                self.return_unstarted(Box::new(job));
-            }
-            return;
         };
-        if joined {
-            self.instances
-                .note_acquired(Allocation::Joined, Duration::ZERO);
-        }
-        let acquired = src.label();
-        job.completion.acquired(slot.id, acquired);
-        let budget = job.completion.next_budget();
-        // Bind execution and the implicit control slot to the same generation
-        // before the first guest instruction or disconnect notification.
-        let mut job = job;
-        let upload = match &job.rec.kind {
-            isoplane_contracts::guest::invocation::DispatchKind::Http(_) => {
-                Some(job.upload.take().unwrap_or_else(|| {
-                    isoplane_sandbox::wasm_sandbox::UploadReader::new(None, false)
-                }))
-            }
-            _ => None,
-        };
-        let scope = isoplane_sandbox::wasm_sandbox::DispatchScope::request(
-            did,
-            invocation,
-            upload,
-            job.stream.clone(),
-        );
-        let dispatch = slot
-            .ctx
-            .start_scope(crate::execution_engine::now_ms(), scope);
-        job.rec.cancel_future = dispatch.arm_cancellation();
-
-        self.instances.insert_active(
-            slot.id,
-            InFlight {
-                _request: Some(request),
-                dispatch_id: job.rec.dispatch_id,
-                responder: Some(job.responder),
-                completion: job.completion.clone(),
-            },
-            joined,
-        );
-        // Offered only once the dispatch is tracked: a dispatch that tried to
-        // join before then would find the instance idle and drop it. A local
-        // debugger instance runs initialization inside its one dispatch, and
-        // accepts no other.
-        if entry.debug_backstop().is_none() {
-            self.instances.share(entry, slot);
-        }
-
-        slot.record_dispatch(&job.rec);
-        #[cfg(any(test, feature = "test-util"))]
-        if matches!(job.rec.kind, DispatchKind::Http(_)) {
-            entry.usage().record_dispatch();
-        }
         self.ready
             .metrics
             .dispatches
             .fetch_add(1, Ordering::Relaxed);
-
-        let observer: Arc<dyn crate::execution_engine::accounting::reactor::Observer> =
-            job.completion.clone();
-        dispatch.reactor_attribution.set(&observer);
-        if let Some(stream) = &job.stream {
-            let scheduler = Arc::downgrade(self);
-            let owner = Arc::downgrade(slot);
-            let cancelled = Arc::downgrade(&dispatch);
-            let response = Arc::downgrade(stream);
-            let did = job.rec.dispatch_id;
-            stream.on_end_requested(Box::new(move || {
-                if let (Some(scheduler), Some(slot), Some(response)) =
-                    (scheduler.upgrade(), owner.upgrade(), response.upgrade())
-                {
-                    if response.is_cancelled() || response.failure().is_some() {
-                        if let Some(dispatch) = cancelled.upgrade() {
-                            dispatch.request_cancellation();
-                        }
-                        scheduler.completion.arm_grace(&slot, did);
-                    }
-                    scheduler.queue_wake(slot);
-                }
-            }));
-        }
-        drop(dispatch);
-
-        if self
-            .completion
-            .end_stream_at_boundary(slot, entry, did, None)
-            .is_some()
-        {
+        if self.completion.before_start(slot, &owner).is_some() {
             return;
         }
-
-        let outcome = {
-            job.completion.begin_slice();
-            tracing::info_span!("guest_slice")
-                .in_scope(|| WasmSandbox::run(guard, SliceEntry::Start(&job.rec), budget))
-        };
+        let budget = owner.next_budget();
+        owner.begin_slice();
+        let outcome = tracing::info_span!("guest_slice")
+            .in_scope(|| WasmSandbox::run(permit, SliceEntry::Start(&record), budget));
 
         // A completion that landed while the dispatch was Hot waited on the
         // reentrancy rule; hand the instance to the wake lane for it.
         if self
             .completion
-            .settle(InstanceLease::returned(slot, &job.completion, outcome))
+            .settle(InstanceLease::returned(slot, &owner, outcome))
             != BoundaryAction::Discard
         {
             self.schedule_remaining(slot);
@@ -373,8 +281,7 @@ impl SliceScheduler {
         let owner = job.completion.clone();
         self.waited_for_thread(&owner, queued.elapsed());
         IN_FLIGHT.replace(Some(Arc::downgrade(&owner)));
-        let entry = owner.registration().clone();
-        owner.in_scope(|| self.enter_start(slot, &entry, job, source, permit));
+        owner.in_scope(|| self.enter_start(slot, job, source, permit));
         true
     }
 
@@ -385,21 +292,8 @@ impl SliceScheduler {
     /// Runs the instance's ready slices; true when none remain.
     fn run_woken(self: &Arc<Self>, slot: &Arc<ResidentInstance>) -> bool {
         let slot = slot.clone();
-        let Some(entry) = self.instances.active_registration(slot.id) else {
+        if !self.completion.check_parked(&slot) {
             return true;
-        };
-        if self.completion.kill_after_grace(&slot, &entry) {
-            return true;
-        }
-        for dispatch in self.instances.active_dispatch_ids(slot.id) {
-            if self
-                .completion
-                .end_stream_at_boundary(&slot, &entry, dispatch, None)
-                .is_some()
-                && !self.instances.occupied(slot.id)
-            {
-                return true;
-            }
         }
 
         loop {
