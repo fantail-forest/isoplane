@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Manifest, PreparedError, Result};
 use crate::wasm_sandbox::image::{ImageBacking, TemplateGlobal, TemplateTable};
-use crate::wasm_sandbox::{MemoryLayer, ModuleHash, RestoredImage, TemplateImage, WasmSandbox};
+use crate::wasm_sandbox::{GuestFiles, MemoryLayer, ModuleHash, RestoredImage, TemplateImage};
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct State {
@@ -75,15 +75,15 @@ impl State {
     }
 }
 
-impl WasmSandbox {
-    pub(super) fn finish_prepared(
-        &self,
+impl TemplateImage {
+    pub(super) fn restore(
+        platform: &GuestFiles,
         native: Arc<super::native::SharedNative>,
         manifest: &Manifest,
         state: State,
         image: MemoryLayer,
     ) -> Result<RestoredImage> {
-        let filesystem = state.filesystem(&self.inner.cfg.platform_files)?;
+        let filesystem = state.filesystem(platform)?;
         Ok(RestoredImage {
             identity: manifest.identity,
             template: TemplateImage {

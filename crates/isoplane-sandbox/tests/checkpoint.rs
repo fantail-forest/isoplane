@@ -72,7 +72,7 @@ fn template(engine: &WasmSandbox, directory: &Path) -> TemplateImage {
         )
         .unwrap();
     engine
-        .load_prepared_product_in(&product, directory)
+        .restore_capture(&product, None, directory)
         .unwrap()
         .into_fixture()
 }

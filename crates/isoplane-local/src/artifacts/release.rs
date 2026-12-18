@@ -5,7 +5,7 @@ use crate::protected;
 use isoplane_providers::artifact_manager::{ArtifactError, Manifest, ReleaseAuthority};
 use isoplane_runtime_build::compilation_cache::Compiler;
 use isoplane_sandbox::wasm_sandbox::{
-    BaselineRequest, PreparedIdentity, RestoredImage, RuntimeImage, WasmSandbox,
+    BaselineRequest, ImageSelection, PreparedIdentity, RestoredImage, RuntimeImage, WasmSandbox,
 };
 use std::{
     path::{Path, PathBuf},
@@ -101,9 +101,17 @@ impl InstalledRelease {
         // profile independent of these files. The authenticated manifest
         // digest and all payloads are checked before native load. Installed
         // releases are immutable in the protected registry.
-        let template =
-            unsafe { engine.restore_prepared_by_digest(&path, verified.output(), identity) }
-                .map_err(read_error)?;
+        let template = unsafe {
+            engine.restore_image(
+                &path,
+                ImageSelection::Baseline {
+                    manifest_sha256: verified.output(),
+                    identity,
+                },
+                &[],
+            )
+        }
+        .map_err(read_error)?;
         if !template.has_initialize() {
             return Err(ArtifactError::Corrupt);
         }

@@ -7,7 +7,7 @@ use std::path::Path;
 use common::*;
 use isoplane_sandbox::wasm_sandbox::{
     testing::{StoreBackend, TemplateImage},
-    Completion, RemainingBudget, RestoredImage, WasmSandbox,
+    Completion, ImageSelection, RemainingBudget, RestoredImage, WasmSandbox,
 };
 use isoplane_sandbox::wasm_sandbox::{PreparedError, PreparedIdentity};
 
@@ -60,7 +60,17 @@ fn baseline(engine: &WasmSandbox, wasm: &[u8], directory: &Path) -> RestoredImag
         .publish(directory)
         .expect("publish the baseline");
     // SAFETY: the test never changes the published files.
-    unsafe { engine.load_prepared(directory, identity(3), &[]) }.expect("map the baseline")
+    unsafe {
+        engine.restore_image(
+            directory,
+            ImageSelection::Inputs {
+                identity: identity(3),
+                base: None,
+            },
+            &[],
+        )
+    }
+    .expect("map the baseline")
 }
 
 /// Runs the application stage on `base`, publishes it as a layer over `base`,
@@ -93,8 +103,17 @@ fn load_over(
     directory: &Path,
 ) -> Result<TemplateImage, PreparedError> {
     // SAFETY: the test never changes the published files.
-    unsafe { engine.load_prepared_over(base, directory, identity(4), &[]) }
-        .map(RestoredImage::into_fixture)
+    unsafe {
+        engine.restore_image(
+            directory,
+            ImageSelection::Inputs {
+                identity: identity(4),
+                base: Some(base),
+            },
+            &[],
+        )
+    }
+    .map(RestoredImage::into_fixture)
 }
 
 #[test]
@@ -141,9 +160,18 @@ fn distinct_layers_keep_their_mappings_and_release_private_pages_across_eviction
         let path = directory.path().join(marker.to_string());
         product.publish(&path).expect("publish layer");
         // SAFETY: the fixture owns and keeps every published backing file unchanged.
-        let template = unsafe { engine.load_prepared_over(&base, &path, identity(marker), &[]) }
-            .expect("load distinct layer")
-            .into_fixture();
+        let template = unsafe {
+            engine.restore_image(
+                &path,
+                ImageSelection::Inputs {
+                    identity: identity(marker),
+                    base: Some(&base),
+                },
+                &[],
+            )
+        }
+        .expect("load distinct layer")
+        .into_fixture();
         let mapped = engine
             .map_activation(
                 &template,
@@ -293,7 +321,16 @@ fn a_layer_refuses_to_load_without_or_over_another_base() {
     );
     layer(&engine, &base, &directory.path().join("app"));
     // SAFETY: the test never changes the published files.
-    let alone = unsafe { engine.load_prepared(&directory.path().join("app"), identity(4), &[]) };
+    let alone = unsafe {
+        engine.restore_image(
+            &directory.path().join("app"),
+            ImageSelection::Inputs {
+                identity: identity(4),
+                base: None,
+            },
+            &[],
+        )
+    };
     assert!(
         matches!(alone, Err(PreparedError::Incompatible(_))),
         "a layer must refuse to load without its base"

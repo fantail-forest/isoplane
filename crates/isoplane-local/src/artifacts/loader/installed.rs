@@ -15,7 +15,7 @@ use isoplane_providers::{
     artifact_manager::{ArtifactError, TemplateLease},
 };
 use isoplane_sandbox::wasm_sandbox::{
-    ImageReload, NativeLoad, RestoredImage, ServingTemplate, WasmSandbox,
+    ImageReload, ImageSelection, NativeLoad, RestoredImage, ServingTemplate, WasmSandbox,
 };
 use parking_lot::Mutex;
 use std::{
@@ -167,22 +167,17 @@ impl ExecutableLoader {
             .as_ref()
             .map(|source| self.baseline(&artifact, source, runtime, release))
             .transpose()?;
-        let digest = reference.manifest_sha256;
+        let selection = ImageSelection::Installed {
+            manifest_sha256: reference.manifest_sha256,
+            runtime_profile: runtime,
+            native: self.native,
+            base: base.as_deref(),
+        };
         // SAFETY: the loader is issued only for the private trusted registry.
         // The caller pins this exact immutable publication through the last
         // reload. The baseline has its own durable digest and never changes.
-        let mut image = unsafe {
-            match &base {
-                Some(base) => {
-                    self.engine
-                        .restore_prepared_over(base, &directory, digest, runtime, &[])
-                }
-                None => self
-                    .engine
-                    .restore_prepared(&directory, digest, runtime, &[], self.native),
-            }
-        }
-        .map_err(read_error)?;
+        let mut image =
+            unsafe { self.engine.restore_image(&directory, selection, &[]) }.map_err(read_error)?;
         if !image.matches_application(&receipt.condition(), base.as_deref()) {
             return Err(ArtifactError::Corrupt);
         }
@@ -231,8 +226,16 @@ impl ExecutableLoader {
                 // Only the trusted builder publishes these immutable local
                 // images and the application collector cannot remove them.
                 unsafe {
-                    self.engine
-                        .restore_prepared(&path, source.digest, runtime, &[], self.native)
+                    self.engine.restore_image(
+                        &path,
+                        ImageSelection::Installed {
+                            manifest_sha256: source.digest,
+                            runtime_profile: runtime,
+                            native: self.native,
+                            base: None,
+                        },
+                        &[],
+                    )
                 }
                 .map_err(read_error)?
             }

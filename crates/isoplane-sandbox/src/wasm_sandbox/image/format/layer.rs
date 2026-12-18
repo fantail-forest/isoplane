@@ -2,7 +2,9 @@ use super::{
     files, state::State, Manifest, PreparedError, PreparedIdentity, PreparedPayload,
     PreparedTemplate, PreparedTemplateData, ReadAhead, Result, FORMAT, MAGIC,
 };
-use crate::wasm_sandbox::{MappedState, TemplateImage, WasmSandbox};
+#[cfg(any(test, feature = "test-util"))]
+use crate::wasm_sandbox::WasmSandbox;
+use crate::wasm_sandbox::{MappedState, TemplateImage};
 
 #[cfg(any(test, feature = "test-util"))]
 impl WasmSandbox {
@@ -203,18 +205,6 @@ impl TemplateImage {
                 payloads,
             },
         })
-    }
-}
-
-impl WasmSandbox {
-    /// As [`WasmSandbox::load_prepared_product_in`], for a template captured as a layer over `base`.
-    pub fn load_prepared_product_over_in(
-        &self,
-        base: &crate::wasm_sandbox::RestoredImage,
-        product: &PreparedTemplate,
-        storage: &std::path::Path,
-    ) -> Result<crate::wasm_sandbox::RestoredImage> {
-        self.load_product(product, Some(base), storage)
     }
 }
 

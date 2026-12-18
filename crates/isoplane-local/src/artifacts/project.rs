@@ -6,7 +6,8 @@ use isoplane_runtime_build::compilation_cache::retention::{
     Retention, StorageKey, StorageLease, PROJECT_CACHE_BYTES,
 };
 use isoplane_sandbox::wasm_sandbox::{
-    ApplicationPlan, PreparedError, PreparedIdentity, PreparedTemplate, RestoredImage,
+    ApplicationPlan, ImageSelection, PreparedError, PreparedIdentity, PreparedTemplate,
+    RestoredImage,
 };
 use std::{
     fs::File,
@@ -117,9 +118,14 @@ impl ProjectLayers {
         // SAFETY: new requires a private compiler-owned directory. The
         // caller holds the layer lock throughout decode and pins it on hit.
         let result = unsafe {
-            plan.base
-                .sandbox()
-                .load_prepared_over(base, &self.directory, self.identity, &[])
+            plan.base.sandbox().restore_image(
+                &self.directory,
+                ImageSelection::Inputs {
+                    identity: self.identity,
+                    base: Some(base),
+                },
+                &[],
+            )
         };
         match result {
             Ok(template) => Ok(Some(template)),

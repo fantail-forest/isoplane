@@ -96,13 +96,11 @@ async fn compiled_input_is_reused_while_each_initialization_draws_fresh_entropy_
         let engine = common::engine();
         let mut expected = request.clone();
         expected.initialization.runtime_config = config.to_vec();
-        // SAFETY: the local preparation provider above produced this native code.
-        let prepared = unsafe {
-            engine.decode_builder_output(product.prepared_bytes(), expected.identity().unwrap())
-        }
-        .unwrap();
+        let prepared = product
+            .decode(&engine, expected.identity().unwrap(), None)
+            .unwrap();
         let template = engine
-            .load_prepared_product_in(&prepared, &std::env::temp_dir())
+            .restore_capture(&prepared, None, &std::env::temp_dir())
             .unwrap();
         let memory = template.fixture().memory_image_arc().to_dense();
         draws.push(memory[64..80].to_vec());

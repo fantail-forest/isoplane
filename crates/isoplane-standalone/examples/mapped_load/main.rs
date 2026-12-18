@@ -3,7 +3,9 @@
 
 mod linux;
 
-use isoplane_sandbox::wasm_sandbox::{PreparedIdentity, PreparedPayload, ReadAhead};
+use isoplane_sandbox::wasm_sandbox::{
+    ImageSelection, PreparedIdentity, PreparedPayload, ReadAhead,
+};
 use serde::Deserialize;
 use std::io::Read;
 use std::time::Instant;
@@ -93,9 +95,12 @@ fn main() -> anyhow::Result<()> {
             // SAFETY: the local preparation engine compiled the native payload above, and this run owns
             // its private directory. Cache eviction does not modify the published contents.
             let template = unsafe {
-                engine.load_prepared(
+                engine.restore_image(
                     &directory,
-                    identity,
+                    ImageSelection::Inputs {
+                        identity,
+                        base: None,
+                    },
                     if mode == "evicted-read-ahead" {
                         &ahead
                     } else {

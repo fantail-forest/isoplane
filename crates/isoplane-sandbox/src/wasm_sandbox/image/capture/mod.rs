@@ -94,12 +94,14 @@ impl TemplateImage {
         let captured = guest
             .capture_mutable_state()
             .map_err(CaptureError::mapping)?;
-        let restored = if let CaptureBasis::Over(base) = &state.source {
-            sandbox.load_prepared_product_over_in(base, &prepared, storage)
-        } else {
-            sandbox.load_prepared_product_in(&prepared, storage)
-        }
-        .map_err(|e| CaptureError::mapping(e.into()))?;
+        let base = match &state.source {
+            CaptureBasis::Over(base) => Some(base),
+            _ => None,
+        };
+        let restored = sandbox
+            .image_reader()
+            .product(&prepared, base, storage)
+            .map_err(|e| CaptureError::mapping(e.into()))?;
         let mut probe = restored
             .template
             .map(

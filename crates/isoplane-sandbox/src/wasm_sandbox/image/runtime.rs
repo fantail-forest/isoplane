@@ -108,7 +108,14 @@ impl PublishedBaseline {
         // SAFETY: `PublishedBaseline::new`'s caller keeps the directory's
         // files unchanged while any preparation or template uses them.
         let template = unsafe {
-            engine.restore_prepared_by_digest(&self.directory, self.manifest_sha256, identity)
+            engine.restore_image(
+                &self.directory,
+                crate::wasm_sandbox::ImageSelection::Baseline {
+                    manifest_sha256: self.manifest_sha256,
+                    identity,
+                },
+                &[],
+            )
         }
         .map_err(|error| CaptureError::Input(error.into()))?;
         RuntimeImage::loaded(Arc::new(engine), template, request)

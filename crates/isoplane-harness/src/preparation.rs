@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use isoplane_sandbox::wasm_sandbox::GlobalValue;
-use isoplane_sandbox::wasm_sandbox::PreparedIdentity;
+use isoplane_sandbox::wasm_sandbox::{ImageSelection, PreparedIdentity};
 use {
     isoplane_contracts::identity::RuntimeVersion,
     isoplane_sandbox::wasm_sandbox::{CaptureOutput, PreparationStatistics, RuntimeImage},
@@ -232,27 +232,16 @@ pub unsafe fn load_in(
     base: Option<&RestoredImage>,
     directory: &std::path::Path,
 ) -> RestoredImage {
-    let bytes = product.prepared_bytes();
-    // SAFETY: preparation in this process produced these bytes.
-    let prepared = unsafe {
-        match base {
-            Some(base) => engine.decode_builder_output_over(base, bytes, identity),
-            None => engine.decode_builder_output(bytes, identity),
-        }
-    }
-    .expect("the prepared output must decode");
+    let prepared = product
+        .decode(engine, identity, base)
+        .expect("the prepared output must decode");
     prepared
         .publish(directory)
         .expect("the prepared output must publish");
     // SAFETY: preparation in this process produced the decoded native code,
     // and this function's caller keeps the files in `directory` unchanged.
-    unsafe {
-        match base {
-            Some(base) => engine.load_prepared_over(base, directory, identity, &[]),
-            None => engine.load_prepared(directory, identity, &[]),
-        }
-    }
-    .expect("the prepared output must load")
+    unsafe { engine.restore_image(directory, ImageSelection::Inputs { identity, base }, &[]) }
+        .expect("the prepared output must load")
 }
 
 /// A guest whose runtime stage runs `runtime` once, through either

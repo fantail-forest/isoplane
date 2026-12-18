@@ -145,7 +145,7 @@ fn an_application_initialized_to_its_limit_grows_to_its_ceiling_once_it_serves_d
         .expect("the initialized application must be captured");
     drop(initializing);
     let template = engine
-        .load_prepared_product_in(&prepared, &std::env::temp_dir())
+        .restore_capture(&prepared, None, &std::env::temp_dir())
         .expect("the captured application must load");
     let mut bindings = TestBindings::new(Recorder::default());
     bindings.memory_limit_bytes = Some(limit_bytes);

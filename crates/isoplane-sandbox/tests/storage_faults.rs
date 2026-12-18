@@ -10,7 +10,7 @@ use dispatch::http_dispatch;
 use isoplane_sandbox::wasm_sandbox::PreparedIdentity;
 use isoplane_sandbox::wasm_sandbox::{
     testing::{StoreBackend, TemplateImage},
-    BackingFault, Completion, GuestTrap, RemainingBudget, WasmSandbox,
+    BackingFault, Completion, GuestTrap, ImageSelection, RemainingBudget, WasmSandbox,
 };
 use isoplane_test_support::mapped_backing::truncate;
 use isoplane_test_support::ChildTest;
@@ -27,9 +27,18 @@ fn identity() -> PreparedIdentity {
 fn load(engine: &WasmSandbox, path: &Path) -> TemplateImage {
     // SAFETY: these tests change published files only to observe that the
     // resulting faults are contained.
-    unsafe { engine.load_prepared(path, identity(), &[]) }
-        .expect("map the published template")
-        .into_fixture()
+    unsafe {
+        engine.restore_image(
+            path,
+            ImageSelection::Inputs {
+                identity: identity(),
+                base: None,
+            },
+            &[],
+        )
+    }
+    .expect("map the published template")
+    .into_fixture()
 }
 
 /// Publishes at `path` a layered template whose initializer wrote the page

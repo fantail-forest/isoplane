@@ -6,8 +6,8 @@ use isoplane_runtime_build::{
     compilation_cache::{retention::StorageLease, Compiler},
 };
 use isoplane_sandbox::wasm_sandbox::{
-    BaselineRequest, ImageMismatch, PreparedError, PreparedIdentity, RestoredImage, RuntimeImage,
-    WasmSandbox,
+    BaselineRequest, ImageMismatch, ImageSelection, PreparedError, PreparedIdentity, RestoredImage,
+    RuntimeImage, WasmSandbox,
 };
 use std::{fs::File, io, path::PathBuf, sync::Arc};
 
@@ -267,13 +267,17 @@ impl LocalBaselineCache {
         // The caller holds the entry lock through verification and transfers
         // its shared lease into the template before a reader can use it.
         unsafe {
-            match digest {
-                Some(digest) => {
-                    self.engine
-                        .restore_prepared_by_digest(&entry.directory, digest, identity)
-                }
-                None => self.engine.load_prepared(&entry.directory, identity, &[]),
-            }
+            let selection = match digest {
+                Some(manifest_sha256) => ImageSelection::Baseline {
+                    manifest_sha256,
+                    identity,
+                },
+                None => ImageSelection::Inputs {
+                    identity,
+                    base: None,
+                },
+            };
+            self.engine.restore_image(&entry.directory, selection, &[])
         }
         .map_err(|error| match error {
             PreparedError::Io { ref source, .. }

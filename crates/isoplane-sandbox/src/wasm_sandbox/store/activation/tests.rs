@@ -124,7 +124,7 @@ fn product(engine: &WasmSandbox) -> PreparedTemplate {
 fn load(engine: &WasmSandbox, product: &PreparedTemplate) -> RestoredImage {
     let directory = tempfile::tempdir().unwrap();
     engine
-        .load_prepared_product_in(product, directory.path())
+        .restore_capture(product, None, directory.path())
         .unwrap()
 }
 
@@ -311,7 +311,17 @@ fn a_quarantined_mapping_cannot_be_rebound_or_replaced_by_identical_bytes_from_a
     let identity = recovered.prepared_identity();
     // SAFETY: this sandbox compiled the fixture into a private directory.
     // Only whole baseline pages are lost under the Linux read watch below.
-    let original = unsafe { sandbox.load_prepared(&path, identity, &[]) }.unwrap();
+    let original = unsafe {
+        sandbox.restore_image(
+            &path,
+            crate::wasm_sandbox::ImageSelection::Inputs {
+                identity,
+                base: None,
+            },
+            &[],
+        )
+    }
+    .unwrap();
     let backing = original.fixture().memory_image_arc();
     let attempts = Arc::new(AtomicUsize::new(0));
     let calls = attempts.clone();

@@ -3,7 +3,7 @@ use isoplane_test_support::published_files;
 
 use common::*;
 use isoplane_sandbox::wasm_sandbox::testing::StoreBackend;
-use isoplane_sandbox::wasm_sandbox::{PreparedError, PreparedIdentity};
+use isoplane_sandbox::wasm_sandbox::{ImageSelection, PreparedError, PreparedIdentity};
 
 /// Maps a template published at `path`.
 fn load(
@@ -13,7 +13,17 @@ fn load(
 ) -> Result<isoplane_sandbox::wasm_sandbox::testing::TemplateImage, PreparedError> {
     // SAFETY: callers use this test fixture's local compiler output and private storage;
     // they change files only before loading to check refusal, and retain mapped backing.
-    unsafe { engine.load_prepared(path, expected, &[]) }.map(|image| image.into_fixture())
+    unsafe {
+        engine.restore_image(
+            path,
+            ImageSelection::Inputs {
+                identity: expected,
+                base: None,
+            },
+            &[],
+        )
+    }
+    .map(|image| image.into_fixture())
 }
 
 /// Maps a locally compiled fixture selected by its receipt.
@@ -25,12 +35,15 @@ fn restore(
 ) -> Result<isoplane_sandbox::wasm_sandbox::testing::TemplateImage, PreparedError> {
     // SAFETY: as for `load`.
     unsafe {
-        engine.restore_prepared(
+        engine.restore_image(
             path,
-            manifest_sha256,
-            runtime_profile,
+            ImageSelection::Installed {
+                manifest_sha256,
+                runtime_profile,
+                native: isoplane_sandbox::wasm_sandbox::NativeLoad::ShareVerified,
+                base: None,
+            },
             &[],
-            isoplane_sandbox::wasm_sandbox::NativeLoad::ShareVerified,
         )
     }
     .map(|image| image.into_fixture())
@@ -271,8 +284,17 @@ fn restore_by_digest(
     expected: PreparedIdentity,
 ) -> Result<isoplane_sandbox::wasm_sandbox::testing::TemplateImage, PreparedError> {
     // SAFETY: as for `load`.
-    unsafe { engine.restore_prepared_by_digest(path, manifest_sha256, expected) }
-        .map(|image| image.into_fixture())
+    unsafe {
+        engine.restore_image(
+            path,
+            ImageSelection::Baseline {
+                manifest_sha256,
+                identity: expected,
+            },
+            &[],
+        )
+    }
+    .map(|image| image.into_fixture())
 }
 
 #[test]
@@ -574,12 +596,15 @@ fn publication_readback_must_verify_its_native_copy_even_while_the_source_is_hel
     // SAFETY: only this fixture's compiler wrote the artifacts. The second
     // copy was changed before loading and must fail digest verification.
     let result = unsafe {
-        engine.restore_prepared(
+        engine.restore_image(
             &second,
-            digest,
-            second_identity.runtime_profile,
+            ImageSelection::Installed {
+                manifest_sha256: digest,
+                runtime_profile: second_identity.runtime_profile,
+                native: NativeLoad::VerifyPublication,
+                base: None,
+            },
             &[],
-            NativeLoad::VerifyPublication,
         )
     };
     assert!(matches!(result, Err(PreparedError::Invalid(_))));

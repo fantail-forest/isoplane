@@ -4,9 +4,9 @@ pub(super) use layer::LayerKind;
 pub(crate) mod native;
 pub(crate) mod prefetch;
 mod residency;
+mod restore;
+pub use restore::ImageSelection;
 mod state;
-
-use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
@@ -94,7 +94,7 @@ struct Manifest {
 /// General deserialization cannot create a trusted product:
 ///
 /// ```compile_fail,E0277
-/// use isoplane_sandbox::wasm_sandbox::image::format::PreparedTemplate;
+/// use isoplane_sandbox::wasm_sandbox::PreparedTemplate;
 ///
 /// fn deserialize_untrusted(bytes: &[u8]) -> Result<PreparedTemplate, postcard::Error> {
 ///     postcard::from_bytes(bytes)
@@ -252,422 +252,27 @@ impl TemplateImage {
     }
 }
 
-impl WasmSandbox {
-    /// Decodes successful output from the host's local preparation compiler.
-    ///
-    /// # Safety
-    /// The bytes must come exclusively from the controlled local compiler selected by the host.
-    /// Customer-supplied native output is never admissible; checksums do not establish its origin.
-    pub unsafe fn decode_builder_output(
-        &self,
-        bytes: &[u8],
-        expected: PreparedIdentity,
-    ) -> Result<PreparedTemplate> {
-        // SAFETY: the caller guarantees these bytes originate exclusively from the trusted builder.
-        unsafe { self.decode_prepared(bytes, expected, None) }
-    }
-
-    /// As [`WasmSandbox::decode_builder_output`], for output captured as a
-    /// layer over `base`.
-    ///
-    /// # Safety
-    /// As for [`WasmSandbox::decode_builder_output`].
-    pub unsafe fn decode_builder_output_over(
-        &self,
-        base: &RestoredImage,
-        bytes: &[u8],
-        expected: PreparedIdentity,
-    ) -> Result<PreparedTemplate> {
-        // SAFETY: the caller guarantees these bytes originate exclusively from the trusted builder.
-        unsafe { self.decode_prepared(bytes, expected, Some(base)) }
-    }
-
-    /// # Safety
-    /// The bytes have the trusted-builder provenance required by `decode_builder_output`.
-    unsafe fn decode_prepared(
-        &self,
-        bytes: &[u8],
-        expected: PreparedIdentity,
-        base: Option<&RestoredImage>,
-    ) -> Result<PreparedTemplate> {
-        let prepared: PreparedTemplateData = postcard::from_bytes(bytes)?;
-        self.check_prepared(&prepared.manifest, expected)?;
-        let base = matching_base(&prepared.manifest, base)?;
-        prepared.verify_payloads()?;
-        let image = crate::wasm_sandbox::MemoryLayer::from_storage_over(
-            crate::wasm_sandbox::image::memory::ImageStorage::Owned(prepared.payloads[1].clone()),
-            base.map(|base| std::sync::Arc::clone(&base.inner.image)),
-            self.inner.cfg.max_memory_bytes as usize,
-        )
-        .map_err(PreparedError::Invalid)?;
-        let state: state::State = postcard::from_bytes(&prepared.payloads[2])?;
-        state.validate(&image, self.inner.cfg.max_memory_bytes)?;
-        state.filesystem(&self.inner.cfg.platform_files)?;
-        Ok(PreparedTemplate { data: prepared })
-    }
-
-    /// Restore preparation output, using temporary backing files within
-    /// `storage` where the platform maps templates from files.
-    pub fn load_prepared_product_in(
-        &self,
-        product: &PreparedTemplate,
-        storage: &std::path::Path,
-    ) -> Result<RestoredImage> {
-        self.load_product(product, None, storage)
-    }
-
-    /// Loads `product`, over `base` when it is a layer over one. Linux maps a
-    /// template copy-on-write from files, which it keeps in a directory under
-    /// `storage` and unlinks at once.
-    #[cfg(target_os = "linux")]
-    fn load_product(
-        &self,
-        product: &PreparedTemplate,
-        base: Option<&RestoredImage>,
-        storage: &Path,
-    ) -> Result<RestoredImage> {
-        let directory =
-            tempfile::tempdir_in(storage).map_err(|error| PreparedError::Engine(error.into()))?;
-        let path = directory.path().join("prepared");
-        product.publish_discarded(&path)?;
-        let manifest = files::read_manifest_receipt(&path)?.0;
-        self.check_prepared(&manifest, product.data.manifest.identity)?;
-        // SAFETY: the directory is private to this call and nothing writes its published files;
-        // removing it with the call's end unlinks them, which leaves the mappings intact. `base`
-        // retains its own files. PreparedTemplate admits native code only from engine capture
-        // or the unsafe decoder of output from the controlled local compiler.
-        unsafe { self.map_prepared(&path, manifest, &[], base, NativeLoad::ShareVerified) }
-    }
-
-    /// Loads `product`, over `base` when it is a layer over one. Platforms
-    /// other than Linux copy a template into each activation, so the template
-    /// is held in memory and nothing is written to `_storage`: a file it was
-    /// mapped from could not be removed on Windows while the template lived,
-    /// and would be left behind by a session that was killed.
-    #[cfg(not(target_os = "linux"))]
-    fn load_product(
-        &self,
-        product: &PreparedTemplate,
-        base: Option<&RestoredImage>,
-        _storage: &Path,
-    ) -> Result<RestoredImage> {
-        use std::io::Write;
-        let manifest = &product.data.manifest;
-        self.check_prepared(manifest, manifest.identity)?;
-        let base = matching_base(manifest, base)?;
-        product.data.verify_payloads()?;
-        let [native, baseline, state] = &product.data.payloads;
-        let image = crate::wasm_sandbox::MemoryLayer::from_storage_over(
-            crate::wasm_sandbox::image::memory::ImageStorage::Owned(baseline.clone()),
-            base.map(|base| base.inner.image.clone()),
-            self.inner.cfg.max_memory_bytes as usize,
-        )
-        .map_err(PreparedError::Invalid)?;
-        let state: state::State = postcard::from_bytes(state)?;
-        state.validate(&image, self.inner.cfg.max_memory_bytes)?;
-        let native_hash = manifest.files[0].hash;
-        let held = match base {
-            Some(base) => Some(base.inner.native.clone()),
-            None => self.inner.natives.get(&native_hash),
-        };
-        let native = match held {
-            Some(held) => held,
-            None => {
-                let mut copy = native::NativeCopy::new()
-                    .map_err(|error| PreparedError::Engine(error.into()))?;
-                copy.write_all(native)
-                    .map_err(|error| PreparedError::Engine(error.into()))?;
-                // SAFETY: the bytes hash to what the product's manifest records, and a
-                // product comes only from this engine's own capture or its trusted builder.
-                let module = unsafe { copy.deserialize(&self.inner.wasmtime) }
-                    .map_err(|error| PreparedError::Engine(error.into()))?;
-                self.inner.natives.insert(native_hash, module)
-            }
-        };
-        self.finish_prepared(native, manifest, state, image)
-    }
-
-    /// Checks a published manifest and returns its content digest for local selection.
-    pub fn prepared_manifest_sha256(&self, directory: &Path) -> Result<[u8; 32]> {
-        let (manifest, digest) = files::read_manifest_receipt(directory)?;
-        self.check_prepared(&manifest, manifest.identity)?;
-        Ok(digest)
-    }
-
-    /// Maps the selected local artifact without compilation or
-    /// initialization, as [`WasmSandbox::load_prepared`] does.
-    ///
-    /// # Safety
-    /// As for [`WasmSandbox::load_prepared`].
-    #[tracing::instrument(name = "template_load", skip_all)]
-    pub unsafe fn restore_prepared(
-        &self,
-        directory: &Path,
-        manifest_sha256: [u8; 32],
-        runtime_profile: [u8; 32],
-        prefetch: &[ReadAhead],
-        native: NativeLoad,
-    ) -> Result<RestoredImage> {
-        let manifest = self.catalog_manifest(directory, manifest_sha256, runtime_profile)?;
-        // SAFETY: the caller upholds this function's contract, which is the mapping's.
-        unsafe { self.map_prepared(directory, manifest, prefetch, None, native) }
-    }
-
-    /// As [`WasmSandbox::restore_prepared`], for a template captured as a
-    /// layer over `base`.
-    ///
-    /// # Safety
-    /// As for [`WasmSandbox::load_prepared`].
-    #[tracing::instrument(name = "template_load", skip_all)]
-    pub unsafe fn restore_prepared_over(
-        &self,
-        base: &RestoredImage,
-        directory: &Path,
-        manifest_sha256: [u8; 32],
-        runtime_profile: [u8; 32],
-        prefetch: &[ReadAhead],
-    ) -> Result<RestoredImage> {
-        let manifest = self.catalog_manifest(directory, manifest_sha256, runtime_profile)?;
-        // SAFETY: the caller upholds this function's contract, which is the mapping's.
-        unsafe {
-            self.map_prepared(
-                directory,
-                manifest,
-                prefetch,
-                Some(base),
-                NativeLoad::ShareVerified,
-            )
-        }
-    }
-
-    /// Maps a published local artifact matching the recorded manifest digest
-    /// and complete expected identity. Refuses different engine compatibility.
-    ///
-    /// # Safety
-    /// As for [`WasmSandbox::load_prepared`].
-    #[tracing::instrument(name = "template_load", skip_all)]
-    pub unsafe fn restore_prepared_by_digest(
-        &self,
-        directory: &Path,
-        manifest_sha256: [u8; 32],
-        expected: PreparedIdentity,
-    ) -> Result<RestoredImage> {
-        let manifest = files::read_manifest_by_digest(directory, manifest_sha256)?;
-        self.check_prepared(&manifest, expected)?;
-        // SAFETY: the caller upholds this function's contract, which is the mapping's.
-        unsafe {
-            self.map_prepared(
-                directory,
-                manifest,
-                &[],
-                None,
-                NativeLoad::VerifyPublication,
-            )
-        }
-    }
-
-    fn catalog_manifest(
-        &self,
-        directory: &Path,
-        manifest_sha256: [u8; 32],
-        runtime_profile: [u8; 32],
-    ) -> Result<Manifest> {
-        let (manifest, digest) = files::read_manifest_receipt(directory)?;
-        if digest != manifest_sha256 {
-            return Err(PreparedError::Incompatible(ImageMismatch::Digest));
-        }
-        if manifest.identity.runtime_profile != runtime_profile {
-            return Err(PreparedError::Incompatible(ImageMismatch::Profile(
-                "prepared runtime profile",
-            )));
-        }
-        self.check_prepared(&manifest, manifest.identity)?;
-        Ok(manifest)
-    }
-
-    /// Checks a published local template and its payload hashes, then
-    /// maps the same open baseline and state files. Native code is loaded from
-    /// a private copy taken as it was verified; when a live template of this
-    /// engine already holds the native payload the manifest records, it shares
-    /// that module without reading this artifact's copy.
-    ///
-    /// On Linux, watched SIGBUS/BUS_ADRERR faults from lost whole baseline pages mark the
-    /// template storage-failed; further activation is refused until it is loaded again.
-    ///
-    /// # Safety
-    /// Native bytes must originate from the controlled local compiler and remain in trusted
-    /// operator-owned storage. Checksums do not establish compiler origin.
-    /// Keep state and readable baseline bytes unchanged for every returned template and
-    /// instance; publication read-only permissions are not an isolation boundary.
-    /// On Linux, loss of whole baseline backing pages is a supported failure only through
-    /// watched reads, which mark the template storage-failed. Such data is invalid and must
-    /// not be used for capture or further activation. Partial-page truncation and byte
-    /// overwrites remain forbidden, as do native-code and state-file mutation.
-    #[tracing::instrument(name = "template_load", skip_all)]
-    pub unsafe fn load_prepared(
-        &self,
-        directory: &Path,
-        expected: PreparedIdentity,
-        prefetch: &[ReadAhead],
-    ) -> Result<RestoredImage> {
-        let (manifest, _) = files::read_manifest_receipt(directory)?;
-        self.check_prepared(&manifest, expected)?;
-        // SAFETY: the caller upholds this function's contract, which is the mapping's.
-        unsafe {
-            self.map_prepared(
-                directory,
-                manifest,
-                prefetch,
-                None,
-                NativeLoad::ShareVerified,
-            )
-        }
-    }
-
-    /// As [`WasmSandbox::load_prepared`], for a template captured as a
-    /// layer over `base`: its native code is `base`'s, and memory it left
-    /// unchanged maps from `base`'s baseline file.
-    ///
-    /// # Safety
-    /// As for [`WasmSandbox::load_prepared`], for this template's files and `base`'s.
-    #[tracing::instrument(name = "template_load", skip_all)]
-    pub unsafe fn load_prepared_over(
-        &self,
-        base: &RestoredImage,
-        directory: &Path,
-        expected: PreparedIdentity,
-        prefetch: &[ReadAhead],
-    ) -> Result<RestoredImage> {
-        let (manifest, _) = files::read_manifest_receipt(directory)?;
-        self.check_prepared(&manifest, expected)?;
-        // SAFETY: the caller upholds this function's contract, which is the mapping's.
-        unsafe {
-            self.map_prepared(
-                directory,
-                manifest,
-                prefetch,
-                Some(base),
-                NativeLoad::ShareVerified,
-            )
-        }
-    }
-
-    /// # Safety
-    /// As for [`WasmSandbox::load_prepared`].
-    unsafe fn map_prepared(
-        &self,
-        directory: &Path,
-        manifest: Manifest,
-        prefetch: &[ReadAhead],
-        base: Option<&RestoredImage>,
-        native: NativeLoad,
-    ) -> Result<RestoredImage> {
-        let base = matching_base(&manifest, base)?;
-        let native_hash = manifest.files[0].hash;
-        let held = match base {
-            Some(base) => Some(base.inner.native.clone()),
-            None if native == NativeLoad::VerifyPublication => None,
-            None => self.inner.natives.get(&native_hash),
-        };
-        let files = files::open_verified(directory, &manifest, held.is_none())?;
-        files::advise(&files, &manifest, prefetch)?;
-        let activation_prefetch = prefetch::Payloads::new(files.each(), directory)?;
-        let files::Verified {
-            native,
-            baseline,
-            state,
-        } = files;
-        #[cfg(target_os = "linux")]
-        let layer_file = baseline
-            .try_clone()
-            .map_err(|error| PreparedError::Engine(error.into()))?;
-        // SAFETY: the caller guarantees unchanged contents of this verified held inode and contains I/O faults.
-        let baseline =
-            unsafe { memmap2::Mmap::map(&baseline) }.map_err(|source| PreparedError::Io {
-                operation: "map baseline",
-                path: directory.join(BASELINE),
-                source,
-            })?;
-        // SAFETY: this is the verified held inode; the caller guarantees unchanged contents and contains I/O faults.
-        let state = unsafe { memmap2::Mmap::map(&state) }.map_err(|source| PreparedError::Io {
-            operation: "map state",
-            path: directory.join(STATE),
-            source,
-        })?;
-        let state: state::State = postcard::from_bytes(&state)?;
-        let baseline = crate::wasm_sandbox::image::memory::ImageStorage::mapped(baseline).map_err(
-            |source| PreparedError::Io {
-                operation: "watch baseline",
-                path: directory.join(BASELINE),
-                source,
-            },
-        )?;
-        let image = crate::wasm_sandbox::MemoryLayer::from_storage_over(
-            baseline,
-            base.map(|base| base.inner.image.clone()),
-            self.inner.cfg.max_memory_bytes as usize,
-        )
-        .map_err(PreparedError::Invalid)?;
-        state.validate(&image, self.inner.cfg.max_memory_bytes)?;
-        let native = match (held, native) {
-            (Some(held), _) => held,
-            (None, Some(native)) => {
-                let module = tracing::info_span!("template_native_deserialize")
-                    .in_scope(|| {
-                        // SAFETY: the caller guarantees controlled local compiler origin; the verified
-                        // private copy holds exactly the payload recorded in the manifest.
-                        unsafe { native.deserialize(&self.inner.wasmtime) }
-                    })
-                    .map_err(|e| PreparedError::Engine(e.into()))?;
-                self.inner.natives.insert(native_hash, module)
-            }
-            (None, None) => return Err(PreparedError::Invalid("native payload was not verified")),
-        };
-        #[cfg(target_os = "linux")]
-        let layer = if image.is_layer() {
-            let base_source = match base {
-                Some(base) => Some(base.inner.layer_source.as_ref().ok_or(
-                    PreparedError::Invalid("a base template must map its baseline"),
-                )?),
-                None => None,
-            };
-            Some(layer::from_file(layer_file, &image, base_source)?)
-        } else {
-            None
-        };
-        let activation_prefetch = activation_prefetch.select(&state.prefetch)?;
-        activation_prefetch.warm()?;
-        let mut restored = self.finish_prepared(native, &manifest, state, image)?;
-        #[cfg(target_os = "linux")]
-        if let Some(layer) = layer {
-            layer::attach(&mut restored.template, layer)?;
-        }
-        let inner = std::sync::Arc::get_mut(&mut restored.template.inner)
-            .ok_or(PreparedError::Invalid("new template is already shared"))?;
-        inner.activation_prefetch = Some(std::sync::Arc::new(activation_prefetch));
-        Ok(restored)
-    }
-
-    fn check_prepared(&self, manifest: &Manifest, expected: PreparedIdentity) -> Result<()> {
-        if manifest.magic != MAGIC || manifest.format != FORMAT {
+impl Manifest {
+    fn check(&self, target: ImageTarget<'_>, expected: PreparedIdentity) -> Result<()> {
+        if self.magic != MAGIC || self.format != FORMAT {
             return Err(PreparedError::Incompatible(ImageMismatch::Profile(
                 "schema",
             )));
         }
-        if manifest.abi_rev != isoplane_contracts::guest::ABI_REV {
+        if self.abi_rev != isoplane_contracts::guest::ABI_REV {
             return Err(PreparedError::Incompatible(ImageMismatch::Profile("ABI")));
         }
-        if manifest.engine != self.inner.fingerprint {
+        if self.engine != target.compiler {
             return Err(PreparedError::Incompatible(ImageMismatch::Profile(
                 "engine/CPU profile",
             )));
         }
-        if manifest.identity.runtime_profile != expected.runtime_profile {
+        if self.identity.runtime_profile != expected.runtime_profile {
             return Err(PreparedError::Incompatible(ImageMismatch::Profile(
                 "runtime profile",
             )));
         }
-        if manifest.identity != expected {
+        if self.identity != expected {
             return Err(PreparedError::Incompatible(ImageMismatch::Inputs));
         }
         Ok(())

@@ -290,7 +290,7 @@ impl Source {
                 let engine = WasmSandbox::new(engine_configuration(files))
                     .expect("the returned-guest engine must initialize");
                 let template = engine
-                    .load_prepared_product_in(prepared, &std::env::temp_dir())
+                    .restore_capture(prepared, None, &std::env::temp_dir())
                     .unwrap_or_else(|error| panic!("the prepared template must load: {error:#}"));
                 (engine, template.into_fixture())
             }

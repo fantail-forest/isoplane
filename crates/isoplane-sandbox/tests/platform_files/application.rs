@@ -6,7 +6,8 @@ use isoplane_contracts::guest::filesystem::Operation;
 use isoplane_sandbox::wasm_sandbox::PreparedIdentity;
 use isoplane_sandbox::wasm_sandbox::{
     testing::{MappedState, StoreBackend, TemplateImage},
-    Completion, GuestFile, GuestFiles, RemainingBudget, SandboxProfile, WasmSandbox,
+    Completion, GuestFile, GuestFiles, ImageSelection, RemainingBudget, SandboxProfile,
+    WasmSandbox,
 };
 
 fn files(entries: &[(&str, &[u8])]) -> GuestFiles {
@@ -165,8 +166,17 @@ fn published_application_content_restores_with_the_current_host_trust_file() {
     })
     .expect("replacement engine");
     // SAFETY: unlinking the artifact preserves the contents of retained mappings.
-    let template = unsafe { replacement.load_prepared(&directory, identity, &[]) }
-        .expect("restore published artifact");
+    let template = unsafe {
+        replacement.restore_image(
+            &directory,
+            ImageSelection::Inputs {
+                identity,
+                base: None,
+            },
+            &[],
+        )
+    }
+    .expect("restore published artifact");
     std::fs::remove_dir_all(&directory).expect("remove backing artifact");
     assert!(
         !directory.exists(),
@@ -237,7 +247,17 @@ fn changed_application_bytes_are_rejected_before_loading() {
     std::fs::write(state_path, bytes).expect("simulate modified backing content");
     assert!(
         // SAFETY: the file changed before loading, which must refuse it.
-        unsafe { engine.load_prepared(&path, identity, &[]) }.is_err(),
+        unsafe {
+            engine.restore_image(
+                &path,
+                ImageSelection::Inputs {
+                    identity,
+                    base: None,
+                },
+                &[],
+            )
+        }
+        .is_err(),
         "changed content must be refused before an application becomes executable"
     );
 }
@@ -306,7 +326,17 @@ fn restored_artifacts_cannot_claim_a_path_reserved_by_the_receiving_host() {
     .expect("receiving host");
     assert!(
         // SAFETY: nothing changes the published files.
-        unsafe { receiver.load_prepared(&path, identity, &[]) }.is_err(),
+        unsafe {
+            receiver.restore_image(
+                &path,
+                ImageSelection::Inputs {
+                    identity,
+                    base: None,
+                },
+                &[],
+            )
+        }
+        .is_err(),
         "application files cannot replace paths reserved by the receiving host"
     );
 }

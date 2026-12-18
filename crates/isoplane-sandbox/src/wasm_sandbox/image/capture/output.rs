@@ -40,10 +40,9 @@ impl CaptureOutput {
         // SAFETY: only VerifiedCapture::encode can construct this immutable
         // buffer. Its native bytes come from the sandbox's compiled module.
         unsafe {
-            match baseline {
-                Some(base) => engine.decode_builder_output_over(base, &self.prepared, expected),
-                None => engine.decode_builder_output(&self.prepared, expected),
-            }
+            engine
+                .image_reader()
+                .decode(&self.prepared, expected, baseline)
         }
     }
 

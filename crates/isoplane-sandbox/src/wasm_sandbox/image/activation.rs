@@ -253,8 +253,17 @@ mod tests {
         // Native code and state stay unchanged. Only whole baseline pages are
         // lost; the Linux read watch contains that fault and marks the template
         // failed before any guest execution below.
-        let template =
-            unsafe { engine.load_prepared(&path, identity, &[]) }.expect("map the template");
+        let template = unsafe {
+            engine.restore_image(
+                &path,
+                crate::wasm_sandbox::ImageSelection::Inputs {
+                    identity,
+                    base: None,
+                },
+                &[],
+            )
+        }
+        .expect("map the template");
         isoplane_test_support::mapped_backing::truncate(&path.join("baseline.bin"));
         template
             .fixture()

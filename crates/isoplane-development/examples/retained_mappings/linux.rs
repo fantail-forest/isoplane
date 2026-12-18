@@ -97,7 +97,7 @@ fn templates(engine: &WasmSandbox, count: usize, storage: &Path) -> Result<Vec<G
     let product =
         engine.prepare_runtime_baseline(&source, &mut initial, identity(0), Default::default())?;
     drop(initial);
-    let base = engine.load_prepared_product_in(&product, storage)?;
+    let base = engine.restore_capture(&product, None, storage)?;
     let mut guests = Vec::with_capacity(count);
     for id in 1..=count {
         let mut instance = engine.open_fixture(base.fixture(), bindings(id))?;
@@ -116,7 +116,7 @@ fn templates(engine: &WasmSandbox, count: usize, storage: &Path) -> Result<Vec<G
             Default::default(),
         )?;
         drop(instance);
-        let template = engine.load_prepared_product_over_in(&base, &product, storage)?;
+        let template = engine.restore_capture(&product, Some(&base), storage)?;
         guests.push(Guest {
             id,
             template: template.into_fixture(),

@@ -6,7 +6,7 @@ mod dispatch;
 use common::*;
 use isoplane_sandbox::wasm_sandbox::{
     testing::{MappedState, StoreBackend, TemplateImage},
-    Completion, RemainingBudget, WasmSandbox,
+    Completion, ImageSelection, RemainingBudget, WasmSandbox,
 };
 use isoplane_sandbox::wasm_sandbox::{PreparedIdentity, PreparedTemplate};
 
@@ -82,8 +82,17 @@ fn layer_publication_preserves_compiled_code_and_restores_globals_and_memory() {
     drop(instance);
     drop(source);
     // SAFETY: the test owns the published files and never changes their contents.
-    let restored = unsafe { engine.load_prepared(&path, identity(), &[]) }
-        .expect("load layer from published files");
+    let restored = unsafe {
+        engine.restore_image(
+            &path,
+            ImageSelection::Inputs {
+                identity: identity(),
+                base: None,
+            },
+            &[],
+        )
+    }
+    .expect("load layer from published files");
     assert!(
         !restored.has_initialize(),
         "activation must not rerun captured initialization"
@@ -117,10 +126,10 @@ fn prepared_product_uses_only_the_callers_storage_and_removes_its_scratch() {
     drop(instance);
     let storage = tempfile::tempdir().expect("storage");
     let missing = storage.path().join("missing");
-    assert!(engine.load_prepared_product_in(&product, &missing).is_err(),
+    assert!(engine.restore_capture(&product, None, &missing).is_err(),
         "an unavailable caller directory must fail instead of falling back to system temporary storage");
     let restored = engine
-        .load_prepared_product_in(&product, storage.path())
+        .restore_capture(&product, None, storage.path())
         .expect("restore");
     isoplane_test_support::assert_empty_directory(
         storage.path(),
@@ -143,7 +152,7 @@ fn a_pre_mapped_guest_still_enforces_its_activation_memory_limit() {
     let product = capture(&engine, &source, &mut instance);
     drop(instance);
     let template = engine
-        .load_prepared_product_in(&product, &std::env::temp_dir())
+        .restore_capture(&product, None, &std::env::temp_dir())
         .expect("load layer");
     let mapped = engine
         .map_activation(
@@ -172,7 +181,7 @@ fn layer_private_writes_do_not_survive_pool_slot_reuse() {
     let product = capture(&engine, &source, &mut instance);
     drop(instance);
     let restored = engine
-        .load_prepared_product_in(&product, &std::env::temp_dir())
+        .restore_capture(&product, None, &std::env::temp_dir())
         .expect("load layer");
     for _ in 0..3 {
         let mut fresh = activate(&engine, restored.fixture());
@@ -241,7 +250,7 @@ fn activation_restores_memory_grown_by_initialization() {
     let mut instance = initialize(&engine, &source);
     let product = capture(&engine, &source, &mut instance);
     let restored = engine
-        .load_prepared_product_in(&product, &std::env::temp_dir())
+        .restore_capture(&product, None, &std::env::temp_dir())
         .expect("load layer");
     let mut fresh = activate(&engine, restored.fixture());
     assert_eq!(
@@ -297,7 +306,7 @@ fn simultaneous_layer_instances_keep_private_writes_isolated() {
     let product = capture(&engine, &source, &mut initialized);
     drop(initialized);
     let template = engine
-        .load_prepared_product_in(&product, &std::env::temp_dir())
+        .restore_capture(&product, None, &std::env::temp_dir())
         .expect("layer");
     let mut first = activate(&engine, template.fixture());
     let mut second = activate(&engine, template.fixture());
@@ -346,7 +355,7 @@ fn preparing_growth_preserves_the_guest_heap_and_captured_state() {
     let product = capture(&engine, &source, &mut initialized);
     drop(initialized);
     let template = engine
-        .load_prepared_product_in(&product, &std::env::temp_dir())
+        .restore_capture(&product, None, &std::env::temp_dir())
         .expect("captured template");
     for ceiling_bytes in [128 << 20, 512 << 20] {
         let mapped = engine

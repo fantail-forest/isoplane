@@ -47,8 +47,8 @@ pub use image::{
     checkpoint,
     executable::{CompiledModule, NativeInputError, PrecompiledTemplate},
     format::{
-        ImageMismatch, NativeLoad, PreparedError, PreparedIdentity, PreparedPayload,
-        PreparedTemplate, ReadAhead,
+        ImageMismatch, ImageSelection, NativeLoad, PreparedError, PreparedIdentity,
+        PreparedPayload, PreparedTemplate, ReadAhead,
     },
     runtime::{BaselineImage, BaselineRequest, RuntimeImage, RuntimeSource},
     state::{CapturedState, GlobalValue, SnapshotError},

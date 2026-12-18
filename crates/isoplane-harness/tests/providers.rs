@@ -6,6 +6,7 @@ mod guest;
 #[path = "common/packets.rs"]
 mod packets;
 
+use isoplane_sandbox::wasm_sandbox::ImageSelection;
 use tokio_util::sync::CancellationToken;
 use {
     isoplane_contracts::identity::RuntimeVersion,
@@ -79,15 +80,24 @@ async fn preserves_application_state(provider: &FixtureCompiler) {
         .await
         .expect("the selected provider must satisfy the shared preparation contract");
     let identity = request.identity().expect("input identity");
-    // SAFETY: this contract receives output only from the local trusted producer below.
-    let prepared = unsafe { engine.decode_builder_output(product.prepared_bytes(), identity) }
+    let prepared = product
+        .decode(&engine, identity, None)
         .expect("trusted prepared output");
     let root = tempfile::tempdir().expect("publication");
     let path = root.path().join("prepared");
     prepared.publish(&path).expect("publish");
     // SAFETY: nothing changes the published files while the template maps them.
-    let loaded =
-        unsafe { engine.load_prepared(&path, identity, &[]) }.expect("load prepared output");
+    let loaded = unsafe {
+        engine.restore_image(
+            &path,
+            ImageSelection::Inputs {
+                identity,
+                base: None,
+            },
+            &[],
+        )
+    }
+    .expect("load prepared output");
     let memory = loaded.fixture().memory_image_arc().to_dense();
     assert_eq!(
         memory[100], b'a',
@@ -139,11 +149,11 @@ async fn layered_preparation_accepts_a_guest_without_an_initializer() {
         .await
         .expect("a guest without an initializer needs no initialized capture boundary");
     let identity = request.identity().expect("identity");
-    // SAFETY: the local trusted preparation provider produced these artifact bytes.
-    let prepared = unsafe { engine.decode_builder_output(product.prepared_bytes(), identity) }
+    let prepared = product
+        .decode(&engine, identity, None)
         .expect("decode prepared output");
     let template = engine
-        .load_prepared_product_in(&prepared, &std::env::temp_dir())
+        .restore_capture(&prepared, None, &std::env::temp_dir())
         .expect("load prepared guest");
     assert_eq!(
         &template.fixture().memory_image_arc().to_dense()[64..69],

@@ -39,7 +39,7 @@ impl Application {
         let storage = std::env::temp_dir();
         let base = self.baseline.load(engine);
         engine
-            .load_prepared_product_over_in(&base, &self.layer, &storage)
+            .restore_capture(&self.layer, Some(&base), &storage)
             .unwrap_or_else(|error| {
                 panic!("the application must load over its baseline: {error:#}")
             })
@@ -67,14 +67,10 @@ impl Baseline {
                     panic!("the shared runtime must prepare as a baseline: {error:?}")
                 });
             let identity = request.source.identity().expect("the baseline's identity");
-            // SAFETY: `BaselinePreparation` in this process produced these bytes.
-            let product = unsafe {
-                prepared
-                    .baseline
-                    .engine()
-                    .decode_builder_output(prepared.product.prepared_bytes(), identity)
-            }
-            .expect("the runtime baseline must decode");
+            let product = prepared
+                .product
+                .decode(prepared.baseline.engine(), identity, None)
+                .expect("the runtime baseline must decode");
             Self(Arc::new(PreparedBaseline {
                 product,
                 initialized: prepared.product.initialized,
@@ -115,7 +111,7 @@ impl Baseline {
 
     fn load(&self, engine: &WasmSandbox) -> RestoredImage {
         engine
-            .load_prepared_product_in(&self.0.product, &std::env::temp_dir())
+            .restore_capture(&self.0.product, None, &std::env::temp_dir())
             .unwrap_or_else(|error| panic!("the runtime baseline must load: {error:#}"))
     }
 }
