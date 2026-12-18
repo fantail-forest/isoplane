@@ -82,6 +82,7 @@ impl ExecutionCapacity for ProjectCapacity {
             WorkerTurn { .. } => (&self.workers, 1),
             Memory { bytes, .. } => {
                 if bytes == 0 || bytes > isoplane_contracts::config::WASM32_MEMORY_MAX_BYTES {
+                    policy.check(self.pages.is_closed())?;
                     return Err(CapacityError::Exhausted);
                 }
                 (&self.pages, bytes.div_ceil(WASM_PAGE_SIZE as u64) as u32)

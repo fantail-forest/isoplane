@@ -242,27 +242,34 @@ impl ExecutionCapacity for LocalExecutionCapacity {
         request: CapacityRequest,
         policy: ReservationPolicy,
     ) -> Result<CapacityLease, CapacityError> {
-        loop {
-            let changed = self.0.changed.notified();
-            tokio::pin!(changed);
-            changed.as_mut().enable();
-            if self.try_grant(&request, policy)? {
-                return Ok(CapacityLease::hold(Charge {
-                    authority: self.0.clone(),
-                    request,
-                }));
-            }
-            match policy {
-                ReservationPolicy::TryNow(_) => return Err(CapacityError::Exhausted),
-                ReservationPolicy::Wait(None) => changed.await,
-                ReservationPolicy::Wait(Some(at)) => {
-                    tokio::select! {
-                        () = changed => {},
-                        () = tokio::time::sleep_until(at) => {},
-                    }
+        match policy {
+            ReservationPolicy::TryNow(_) => {
+                if !self.try_grant(&request, policy)? {
+                    return Err(CapacityError::Exhausted);
                 }
             }
+            ReservationPolicy::Wait(deadline) => loop {
+                // Subscribe before checking the ledger so a concurrent
+                // return or close cannot strand this waiter.
+                let changed = self.0.changed.notified();
+                tokio::pin!(changed);
+                changed.as_mut().enable();
+                if self.try_grant(&request, policy)? {
+                    break;
+                }
+                match deadline {
+                    None => changed.await,
+                    Some(at) => tokio::select! {
+                        () = changed => {},
+                        () = tokio::time::sleep_until(at) => {},
+                    },
+                }
+            },
         }
+        Ok(CapacityLease::hold(Charge {
+            authority: self.0.clone(),
+            request,
+        }))
     }
 }
 
