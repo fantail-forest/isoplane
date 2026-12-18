@@ -5,9 +5,11 @@ use isoplane_sandbox::wasm_sandbox::{SliceEntry, WasmSandbox};
 use super::SliceScheduler;
 use crate::execution_engine::completion::TurnRecovery;
 use crate::execution_engine::{
-    instances::resident::{ExecutionGuard, LifecycleTier, ResidentInstance},
+    instances::{
+        resident::{Exclusive, LifecycleTier, ResidentInstance},
+        InstanceLease,
+    },
     operations::{self, INSTANCE_WORK},
-    state::InstanceLease,
 };
 
 #[cfg(test)]
@@ -34,7 +36,7 @@ impl SliceScheduler {
 
     pub(in crate::execution_engine) fn run_background(
         self: &Arc<Self>,
-        execution: &ExecutionGuard<'_>,
+        execution: &InstanceLease<Exclusive<'_>>,
         recovery: &mut Option<TurnRecovery>,
     ) -> bool {
         let slot = execution.resident();
@@ -89,8 +91,7 @@ impl SliceScheduler {
                 },
                 budget,
             );
-            self.completion
-                .settle(InstanceLease::returned(slot, &owner, outcome));
+            self.completion.settle(execution, Ok((&owner, outcome)));
             slot.scopes().report_background();
         });
         true

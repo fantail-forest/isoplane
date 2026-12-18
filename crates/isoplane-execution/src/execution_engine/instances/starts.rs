@@ -4,15 +4,16 @@ use isoplane_contracts::identity::InstanceId;
 use std::{collections::VecDeque, sync::Arc};
 use tokio::time::Instant;
 
-use super::{idle::Allocation, resident::ResidentInstance, InstanceManager};
+use super::{idle::Allocation, resident::ResidentInstance, InstanceLease, InstanceManager};
 use crate::execution_engine::{
     completion::{InvocationOwner, TurnRecovery},
-    state::{InstanceLease, UnstartedInvocation},
+    state::UnstartedInvocation,
 };
 
 /// A reservation binds exactly one accepted start to the selected store.
 /// The scheduler can wait with it, but only placement can take it apart.
 pub(in crate::execution_engine) struct Reservation {
+    slot: Arc<ResidentInstance>,
     allocation: Allocation,
     job: UnstartedInvocation,
 }
@@ -23,30 +24,31 @@ impl InstanceLease {
         allocation: Allocation,
         job: UnstartedInvocation,
     ) -> Self {
-        Self {
+        Self(Reservation {
             slot,
-            phase: Reservation { allocation, job },
-        }
+            allocation,
+            job,
+        })
     }
 
     pub(in crate::execution_engine) fn resident(&self) -> &Arc<ResidentInstance> {
-        &self.slot
+        &self.0.slot
     }
 
     pub(in crate::execution_engine) fn joined(&self) -> bool {
-        self.phase.allocation == Allocation::Joined
+        self.0.allocation == Allocation::Joined
     }
 
     pub(in crate::execution_engine) fn owner(&self) -> &Arc<InvocationOwner> {
-        self.phase.job.owner()
+        self.0.job.owner()
     }
 
     pub(in crate::execution_engine) fn recovery(&self) -> TurnRecovery {
-        self.phase.job.recovery()
+        self.0.job.recovery()
     }
 
     pub(super) fn into_parts(self) -> (Arc<ResidentInstance>, Allocation, UnstartedInvocation) {
-        (self.slot, self.phase.allocation, self.phase.job)
+        (self.0.slot, self.0.allocation, self.0.job)
     }
 }
 
@@ -64,7 +66,7 @@ impl WaitingStart {
     }
 
     pub(super) fn release(self) -> UnstartedInvocation {
-        self.resume().phase.job
+        self.resume().0.job
     }
 
     pub(super) fn arrival(&self) -> u64 {

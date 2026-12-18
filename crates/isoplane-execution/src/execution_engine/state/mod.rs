@@ -11,7 +11,7 @@ use isoplane_contracts::{
 
 use super::{
     completion::{InvocationOwner, Responder, TurnRecovery},
-    instances::{resident::ResidentInstance, ProvisionalStore, Reservation},
+    instances::ProvisionalStore,
     lifecycle::Registration,
 };
 
@@ -98,14 +98,6 @@ pub enum ScheduleResult {
     Coalesced,
     Stale,
     Stopped,
-}
-
-/// A single place removed from idle, freshly restored or reserved on an
-/// occupied instance. Transfer it to the start or give back its reservation.
-#[must_use]
-pub(super) struct InstanceLease<Phase = Reservation> {
-    pub(super) slot: Arc<ResidentInstance>,
-    pub(super) phase: Phase,
 }
 
 pub(super) enum UnstartedCause {

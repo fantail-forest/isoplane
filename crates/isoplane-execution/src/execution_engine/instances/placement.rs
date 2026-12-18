@@ -15,13 +15,13 @@ use isoplane_sandbox::wasm_sandbox::{DispatchScope, SlicePermit, UploadReader};
 use super::{
     idle::Allocation,
     resident::{LifecycleTier, ResidentInstance},
-    InFlight, InstanceManager, Join, Placement, Release,
+    InFlight, InstanceLease, InstanceManager, Join, Placement, Release,
 };
 use crate::execution_engine::{
     completion::InvocationOwner,
     first_activation::{RestorePermit, RestoreResult},
     lifecycle::Registration,
-    state::{InstanceLease, PlacementError, PlacementRequest, UnstartedInvocation},
+    state::{PlacementError, PlacementRequest, UnstartedInvocation},
 };
 
 struct StartPermit {

@@ -1,7 +1,11 @@
 //! Placement, grace holds and exclusive reservations on live instances.
 mod activation;
 mod starts;
-pub(super) use starts::Reservation;
+/// Only the instance manager can issue a lease. A reservation owns
+/// the accepted job while it waits. An exclusive lease spans a claim,
+/// guest entry and settlement before releasing any deferred wake.
+#[must_use]
+pub(super) struct InstanceLease<Phase = starts::Reservation>(Phase);
 pub(super) mod idle;
 mod idle_deadline;
 pub(super) use idle_deadline::IdleDeadline;

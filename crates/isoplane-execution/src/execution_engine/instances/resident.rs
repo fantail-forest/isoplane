@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use parking_lot::Mutex;
 
+use super::InstanceLease;
 use crate::execution_engine::state::scope::InstanceExecution;
 use isoplane_contracts::identity::{InstanceId, Revision};
 
@@ -21,21 +22,23 @@ struct Execution {
 
 /// Exclusive turn ownership extends through settlement. A sandbox permit
 /// borrows this guard, so it must be released before the next turn can run.
-pub(in crate::execution_engine) struct ExecutionGuard<'a>(&'a Arc<ResidentInstance>);
+pub(in crate::execution_engine) struct Exclusive<'a> {
+    slot: &'a Arc<ResidentInstance>,
+}
 
-impl ExecutionGuard<'_> {
+impl InstanceLease<Exclusive<'_>> {
     pub(in crate::execution_engine) fn resident(&self) -> &Arc<ResidentInstance> {
-        self.0
+        self.0.slot
     }
 
     pub(in crate::execution_engine) fn store(&self) -> &InstanceStore {
-        &self.0.store
+        &self.resident().store
     }
 }
 
-impl Drop for ExecutionGuard<'_> {
+impl Drop for Exclusive<'_> {
     fn drop(&mut self) {
-        let slot = self.0;
+        let slot = self.slot;
         let wake = {
             let mut state = slot.execution.lock();
             state.owned = false;
@@ -134,24 +137,26 @@ impl ResidentInstance {
 
     /// Serializes a dispatch slice with its settlement and pool release, so
     /// a queued wake cannot enter between a guest return and its release.
-    pub(in crate::execution_engine) fn lock_execution(self: &Arc<Self>) -> ExecutionGuard<'_> {
+    pub(in crate::execution_engine) fn lock_execution(
+        self: &Arc<Self>,
+    ) -> InstanceLease<Exclusive<'_>> {
         let mut state = self.execution.lock();
         self.execution_available
             .wait_while(&mut state, |state| state.owned);
         state.owned = true;
-        ExecutionGuard(self)
+        InstanceLease(Exclusive { slot: self })
     }
 
     /// Acquires idle lifecycle ownership without waiting for a running dispatch.
     pub(in crate::execution_engine) fn try_lock_execution(
         self: &Arc<Self>,
-    ) -> Option<ExecutionGuard<'_>> {
+    ) -> Option<InstanceLease<Exclusive<'_>>> {
         let mut state = self.execution.lock();
         if state.owned {
             return None;
         }
         state.owned = true;
-        Some(ExecutionGuard(self))
+        Some(InstanceLease(Exclusive { slot: self }))
     }
 
     /// Holds the reserved notification off the worker lanes until the owner releases the slot.
@@ -169,14 +174,14 @@ impl ResidentInstance {
     pub(in crate::execution_engine) fn claim_wake(
         self: &Arc<Self>,
         enqueue: impl FnOnce() + Send + 'static,
-    ) -> Option<ExecutionGuard<'_>> {
+    ) -> Option<InstanceLease<Exclusive<'_>>> {
         let mut state = self.execution.lock();
         if state.owned {
             state.deferred_wake = Some(Box::new(enqueue));
             return None;
         }
         state.owned = true;
-        Some(ExecutionGuard(self))
+        Some(InstanceLease(Exclusive { slot: self }))
     }
 
     pub(in crate::execution_engine) fn idle_expired(&self) -> bool {

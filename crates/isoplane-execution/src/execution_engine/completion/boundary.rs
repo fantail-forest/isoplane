@@ -10,51 +10,22 @@ use super::{
     disposition::{decide, evict, warm, DispatchEnd},
     BoundaryAction, InvocationCompletion, InvocationOwner, TerminalReason,
 };
-use crate::execution_engine::{
-    instances::resident::{LifecycleTier, ResidentInstance},
-    state::InstanceLease,
+use crate::execution_engine::instances::{
+    resident::{Exclusive, LifecycleTier, ResidentInstance},
+    InstanceLease,
 };
 
-/// Only a returned call can carry an active owner and measured usage.
-/// A refusal leaves the start queue or operation directory untouched.
-pub(in crate::execution_engine) struct ReturnedSlice<'owner> {
-    owner: &'owner InvocationOwner,
-    report: SliceReport,
-}
-
-impl<'owner> InstanceLease<Result<ReturnedSlice<'owner>, EntryError>> {
-    pub(in crate::execution_engine) fn returned(
-        slot: &Arc<ResidentInstance>,
-        owner: &'owner InvocationOwner,
-        report: SliceReport,
-    ) -> Self {
-        Self {
-            slot: slot.clone(),
-            phase: Ok(ReturnedSlice { owner, report }),
-        }
-    }
-
-    pub(in crate::execution_engine) fn refused(
-        slot: &Arc<ResidentInstance>,
-        error: EntryError,
-    ) -> Self {
-        Self {
-            slot: slot.clone(),
-            phase: Err(error),
-        }
-    }
-}
-
 impl InvocationCompletion {
-    /// Consume one turn. Apply usage only for calls that crossed the
-    /// sandbox boundary. A failed claim cannot have consumed its payload.
+    /// Settle under the same exclusive lease that granted entry. A failed
+    /// claim leaves its payload with the queue or operation directory.
     pub(in crate::execution_engine) fn settle(
         self: &Arc<Self>,
-        lease: InstanceLease<Result<ReturnedSlice<'_>, EntryError>>,
+        lease: &InstanceLease<Exclusive<'_>>,
+        result: Result<(&InvocationOwner, SliceReport), EntryError>,
     ) -> BoundaryAction {
-        let InstanceLease { slot, phase } = lease;
-        let ReturnedSlice { owner, report } = match phase {
-            Err(error) => return self.end_refused_turn(&slot, error),
+        let slot = lease.resident();
+        let (owner, report) = match result {
+            Err(error) => return self.end_refused_turn(slot, error),
             Ok(slice) => slice,
         };
         // Only instance work lacks a caller. An explicit timer still
@@ -64,13 +35,13 @@ impl InvocationCompletion {
         if !has_caller {
             slot.background()
                 .charge(Duration::from_nanos(report.occupancy_ns));
-            return self.settle_background(owner, &slot, report);
+            return self.settle_background(owner, slot, report);
         }
         if slot.state() != LifecycleTier::Discarded {
             self.instances
-                .observe_memory(&slot, &owner.entry, report.memory_high_water_bytes);
+                .observe_memory(slot, &owner.entry, report.memory_high_water_bytes);
         }
-        self.settle_request(owner, &slot, report)
+        self.settle_request(owner, slot, report)
     }
 
     fn settle_request(
