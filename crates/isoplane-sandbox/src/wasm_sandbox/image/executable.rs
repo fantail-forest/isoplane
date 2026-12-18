@@ -29,7 +29,10 @@ impl CompiledModule {
         admission: &crate::wasm_sandbox::AdmittedModule,
         purpose: crate::wasm_sandbox::ModulePurpose,
     ) -> Option<(TemplateImage, crate::wasm_sandbox::ModuleProfile)> {
-        let profile = admission.authorizes(engine, &self.0, purpose)?;
+        let profile = admission.authorizes(engine.admission(), self.0.identity(), purpose)?;
+        if !self.0.is_raw_for(engine.stores()) {
+            return None;
+        }
         Some((self.0, profile.clone()))
     }
 

@@ -1,14 +1,10 @@
 //! Owned portable input and the policy the sandbox applies before entry.
-use crate::wasm_sandbox::{
-    admission::{AdmissionError, CaptureExports, Inspection, ValidationReport},
-    runtime::StoreRuntime,
-    ModuleHash, TemplateImage, WasmSandbox,
-};
+use crate::wasm_sandbox::{admission::AdmissionError, ModuleHash};
 use isoplane_contracts::{
     config::{GuestMemoryBytes, ValidationLimits},
     identity::RuntimeVersion,
 };
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
 /// Clones share both bytes and identity. A policy check cannot be detached
 /// from the byte buffer whose structure it examined.
@@ -90,87 +86,6 @@ impl ModuleProfile {
             #[cfg(not(feature = "rust-guests"))]
             module_bytes_compressed: None,
         }
-    }
-}
-
-/// Exact original bytes and the matching, possibly instrumented, code.
-pub struct AdmittedModule {
-    source: ModuleInput,
-    inspection: Inspection,
-    instrumented: Option<(Vec<u8>, ModuleHash)>,
-    issuer: Weak<StoreRuntime>,
-    policy: ModuleProfile,
-}
-
-impl AdmittedModule {
-    pub(in crate::wasm_sandbox) fn issue(
-        engine: &WasmSandbox,
-        policy: &ModuleProfile,
-        source: ModuleInput,
-        inspection: Inspection,
-        instrumented: Option<Vec<u8>>,
-    ) -> Self {
-        Self {
-            source,
-            inspection,
-            instrumented: instrumented.map(|code| {
-                let digest = ModuleHash::of(&code);
-                (code, digest)
-            }),
-            issuer: Arc::downgrade(engine.stores()),
-            policy: policy.clone(),
-        }
-    }
-
-    pub(in crate::wasm_sandbox) fn exports_for(
-        &self,
-        sandbox: &WasmSandbox,
-        purpose: ModulePurpose,
-    ) -> Option<&CaptureExports> {
-        (self.policy.purpose == purpose && self.issuer.ptr_eq(&Arc::downgrade(sandbox.stores())))
-            .then_some(&self.inspection.exports)
-    }
-
-    pub(in crate::wasm_sandbox) fn matches(
-        &self,
-        engine: &WasmSandbox,
-        input: &ModuleInput,
-        policy: &ModuleProfile,
-    ) -> bool {
-        self.issuer.ptr_eq(&Arc::downgrade(engine.stores()))
-            && self.source.digest() == input.digest()
-            && &self.policy == policy
-    }
-
-    /// Verify the native image against the bytes actually sent to the
-    /// compiler. Instrumented runtime bytes differ from the signed input.
-    pub(in crate::wasm_sandbox) fn authorizes(
-        &self,
-        engine: &WasmSandbox,
-        code: &TemplateImage,
-        purpose: ModulePurpose,
-    ) -> Option<&ModuleProfile> {
-        self.exports_for(engine, purpose)?;
-        (code.is_raw_for(engine) && code.identity() == self.compiler_code().1)
-            .then_some(&self.policy)
-    }
-
-    pub fn source(&self) -> &ModuleInput {
-        &self.source
-    }
-    pub fn report(&self) -> &ValidationReport {
-        &self.inspection.report
-    }
-    pub(in crate::wasm_sandbox) fn compiler_code(&self) -> (&[u8], ModuleHash) {
-        match &self.instrumented {
-            Some((bytes, digest)) => (bytes, *digest),
-            None => (self.source.wasm(), self.source.digest()),
-        }
-    }
-
-    #[cfg(any(test, feature = "test-util"))]
-    pub fn compiler_input(&self) -> &[u8] {
-        self.compiler_code().0
     }
 }
 

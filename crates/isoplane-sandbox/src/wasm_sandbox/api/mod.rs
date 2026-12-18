@@ -163,7 +163,8 @@ mod execution;
 pub use execution::{ExecutionControl, InvocationControl};
 
 mod module;
-pub use module::{AdmissionFault, AdmittedModule, ModuleInput, ModuleProfile, ModulePurpose};
+pub use super::admission::AdmittedModule;
+pub use module::{AdmissionFault, ModuleInput, ModuleProfile, ModulePurpose};
 
 mod network;
 pub use super::platform::PreparationOperations;

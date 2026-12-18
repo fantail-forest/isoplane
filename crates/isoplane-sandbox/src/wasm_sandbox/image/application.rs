@@ -219,8 +219,11 @@ impl ApplicationPlan {
         settings: GuestSettings,
     ) -> Result<ApplicationInitialization, CaptureError> {
         let source = &self.bundle.runtime;
-        if !module.matches(self.base.sandbox(), &source.module, &source.policy)
-            || source.policy.purpose != ModulePurpose::Application
+        if !module.matches(
+            self.base.sandbox().admission(),
+            &source.module,
+            &source.policy,
+        ) || source.policy.purpose != ModulePurpose::Application
         {
             return Err(CaptureError::InvalidRequest(
                 "the admitted module and application differ",

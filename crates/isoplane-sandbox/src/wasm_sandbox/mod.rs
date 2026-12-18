@@ -170,7 +170,7 @@ impl WasmSandbox {
         input: api::ModuleInput,
         profile: &api::ModuleProfile,
     ) -> std::result::Result<api::AdmittedModule, api::AdmissionFault> {
-        admission::ModuleAdmission::for_sandbox(self).admit_module(input, profile)
+        self.admission().admit_module(input, profile)
     }
 }
 

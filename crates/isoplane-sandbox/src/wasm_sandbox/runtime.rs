@@ -20,6 +20,7 @@ mod probe;
 /// One configured Wasmtime engine, its guest interface and its image cache.
 pub struct WasmSandbox {
     stores: Arc<StoreRuntime>,
+    admission: Arc<admission::ModuleAdmission>,
     fingerprint: String,
     natives: NativeIndex,
 }
@@ -71,6 +72,7 @@ impl WasmSandbox {
         let watchdog = Watchdog::start(wasmtime.clone())?;
         let fingerprint = admission::profile::engine_fingerprint(&wasmtime, &cfg);
         Ok(Self {
+            admission: admission::ModuleAdmission::new(cfg.max_memory_bytes),
             stores: Arc::new(StoreRuntime {
                 engine: wasmtime,
                 profile: cfg,
@@ -89,6 +91,10 @@ impl WasmSandbox {
     /// Compatibility tuple for native artifacts produced by this sandbox.
     pub fn compiler_fingerprint(&self) -> &str {
         &self.fingerprint
+    }
+
+    pub(super) fn admission(&self) -> &Arc<admission::ModuleAdmission> {
+        &self.admission
     }
 
     pub(super) fn stores(&self) -> &Arc<StoreRuntime> {

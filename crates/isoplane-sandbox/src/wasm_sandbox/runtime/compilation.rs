@@ -51,7 +51,7 @@ impl WasmSandbox {
         admitted: &'a AdmittedModule,
         purpose: ModulePurpose,
     ) -> Option<CompilerInput<'a>> {
-        let exports = admitted.exports_for(self, purpose)?;
+        let exports = admitted.exports_for(self.admission(), purpose)?;
         let (wasm, digest) = admitted.compiler_code();
         Some(CompilerInput {
             sandbox: self,

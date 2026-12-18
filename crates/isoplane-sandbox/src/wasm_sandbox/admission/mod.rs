@@ -1,13 +1,13 @@
 //! Admission and instrumentation of portable inputs before compilation.
-pub(crate) mod compiler;
+mod admitted;
+pub(super) mod compiler;
 mod instrumentation;
-pub(crate) mod profile;
-use super::{
-    api::{AdmissionFault, AdmittedModule, ModuleInput, ModuleProfile, ModulePurpose},
-    WasmSandbox,
-};
+pub(super) mod profile;
+use super::api::{AdmissionFault, ModuleInput, ModuleProfile, ModulePurpose};
+pub use admitted::AdmittedModule;
 use isoplane_contracts::config::{AppManifest, GuestMemoryBytes};
 use isoplane_contracts::identity::RuntimeVersion;
+use std::sync::Arc;
 mod checks;
 mod report;
 mod scan;
@@ -22,9 +22,9 @@ pub(super) use scan::CaptureExports;
 
 /// The private export layout is useful only for the exact compiler input.
 /// Package screening returns just the public report.
-pub(super) struct Inspection {
-    pub(super) report: ValidationReport,
-    pub(super) exports: CaptureExports,
+struct Inspection {
+    report: ValidationReport,
+    exports: CaptureExports,
 }
 
 /// The WebAssembly proposals the platform speaks, enforced here as V2 and
@@ -104,13 +104,14 @@ pub enum AdmissionError {
     Compress(#[source] std::io::Error),
 }
 
-/// One policy for offline compilation, installation and local sessions.
-pub struct ModuleAdmission<'host> {
-    sandbox: &'host WasmSandbox,
+/// One issuer per sandbox, including when two sandboxes have equal limits.
+/// Admitted code needs no reference to the compiler, watchdog or store pool.
+pub struct ModuleAdmission {
+    memory_ceiling_bytes: u64,
 }
 
 #[cfg(any(test, feature = "test-util"))]
-impl ModuleAdmission<'_> {
+impl ModuleAdmission {
     /// Inspect an executable module with the production structural rules.
     pub fn portable(
         wasm: &[u8],
@@ -329,9 +330,11 @@ fn size_budget(input: &ModuleInput, profile: &ModuleProfile) -> Result<(), Admis
     }
 }
 
-impl ModuleAdmission<'_> {
-    pub(super) fn for_sandbox(sandbox: &WasmSandbox) -> ModuleAdmission<'_> {
-        ModuleAdmission { sandbox }
+impl ModuleAdmission {
+    pub(super) fn new(memory_ceiling_bytes: u64) -> Arc<Self> {
+        Arc::new(Self {
+            memory_ceiling_bytes,
+        })
     }
 
     pub(super) fn screen(
@@ -348,7 +351,7 @@ impl ModuleAdmission<'_> {
     }
 
     pub(super) fn admit_module(
-        &self,
+        self: &Arc<Self>,
         input: ModuleInput,
         profile: &ModuleProfile,
     ) -> Result<AdmittedModule, AdmissionFault> {
@@ -365,7 +368,7 @@ impl ModuleAdmission<'_> {
         let mut inspection = inspect(&input, profile, phase).map_err(Refusal::classify)?;
         if profile.guest_memory_bytes.is_some_and(|limit| {
             isoplane_contracts::config::memory_ceiling_bytes(limit.get())
-                > self.sandbox.memory_ceiling()
+                > self.memory_ceiling_bytes
         }) {
             return Err(AdmissionFault::Capacity);
         }
@@ -396,7 +399,7 @@ impl ModuleAdmission<'_> {
             None
         };
         Ok(AdmittedModule::issue(
-            self.sandbox,
+            self,
             profile,
             input,
             inspection,

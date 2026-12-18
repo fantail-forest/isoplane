@@ -202,11 +202,11 @@ pub struct BackingFault;
 impl TemplateImage {
     pub(in crate::wasm_sandbox) fn is_raw_for(
         &self,
-        engine: &crate::wasm_sandbox::WasmSandbox,
+        runtime: &crate::wasm_sandbox::runtime::StoreRuntime,
     ) -> bool {
         self.inner.origin.is_none()
             && !self.inner.filesystem.has_application()
-            && engine.stores().owns_module(self.inner.module())
+            && runtime.owns_module(self.inner.module())
     }
 
     /// Immutable content identity, including any private application layer.
