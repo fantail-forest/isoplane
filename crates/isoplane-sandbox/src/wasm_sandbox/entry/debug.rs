@@ -1,7 +1,7 @@
 //! A single debugger dispatch may span initializer wakes and handler wakes.
 //! Each guest call is metered, even when both execute on the same loan.
 use super::{
-    Completion, Entry, GuestTrap, MappedState, Metering, RemainingBudget, SliceEntry,
+    Completion, Entry, GuestTrap, Metering, PrivateStore, RemainingBudget, SliceEntry,
     SliceExecutor, SliceReport,
 };
 #[cfg(any(test, feature = "test-util"))]
@@ -9,7 +9,7 @@ use crate::wasm_sandbox::{CapturedState, StoreBackend};
 use isoplane_contracts::guest::{invocation::DispatchRecord, result::ResultRecord};
 
 pub(in crate::wasm_sandbox) struct DebugDispatch {
-    instance: MappedState,
+    instance: PrivateStore,
     dispatch: Phase,
 }
 
@@ -23,7 +23,7 @@ enum Phase {
 }
 
 impl DebugDispatch {
-    pub(in crate::wasm_sandbox) fn new(instance: MappedState) -> Self {
+    pub(in crate::wasm_sandbox) fn new(instance: PrivateStore) -> Self {
         Self {
             instance,
             dispatch: Phase::Fresh,

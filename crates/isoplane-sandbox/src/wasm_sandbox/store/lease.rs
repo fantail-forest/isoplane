@@ -1,6 +1,6 @@
 //! Bind a published image to the store runtime that will map it. The
 //! store owns prefetch and chooses the entry path for this lease.
-use super::{reservation::ReservedMapping, MappedState, ResidentGuest};
+use super::{reservation::ReservedMapping, PrivateStore, ResidentGuest};
 use crate::wasm_sandbox::{
     api::{ActivationError, ExecutableLease, PlatformServices},
     image::{ImageReload, PublishedImage, RestoredImage},
@@ -32,9 +32,9 @@ impl ActivationImage {
         self.source.check(&self.runtime, limit)
     }
 
-    fn map(&self, bindings: Box<dyn PlatformServices>) -> anyhow::Result<MappedState> {
+    fn map(&self, bindings: Box<dyn PlatformServices>) -> anyhow::Result<PrivateStore> {
         let template = self.source.acquire(&self.runtime)?;
-        Ok(MappedState::restore(&self.runtime, &template, bindings)?)
+        Ok(PrivateStore::restore(&self.runtime, &template, bindings)?)
     }
 
     fn map_activation(

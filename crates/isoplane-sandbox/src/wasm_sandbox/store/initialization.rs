@@ -1,6 +1,6 @@
 //! A private preparation has one linear sequence of calls. Only a store
 //! at its final boundary can transfer its state to the image encoder.
-use super::{InstanceStore, MappedState};
+use super::{InstanceStore, PrivateStore};
 use crate::wasm_sandbox::{
     api::{
         ApplicationInitialization, CaptureError, InitializationStep, InitializationTurn,
@@ -36,7 +36,7 @@ pub struct Initializing {
     owner: PreparationId,
     identity: PreparedIdentity,
     source: CaptureBasis,
-    guest: MappedState,
+    guest: PrivateStore,
     bindings: InitializationPlatform,
     boundary: Boundary,
 }
@@ -94,7 +94,7 @@ impl InstanceStore<Initializing> {
         source: CaptureBasis,
         bindings: InitializationPlatform,
     ) -> Result<Self, CaptureError> {
-        let guest = MappedState::initializing(runtime, &template, Box::new(bindings.clone()))
+        let guest = PrivateStore::initializing(runtime, &template, Box::new(bindings.clone()))
             .map_err(CaptureError::activation)?;
         let boundary = match &source {
             CaptureBasis::Runtime
@@ -138,7 +138,7 @@ impl InstanceStore<Initializing> {
         &mut self,
         runtime: &Arc<StoreRuntime>,
         step: InitializationStep<'_>,
-        run: impl FnOnce(&mut MappedState, InitializationStep<'_>) -> Result<SliceReport, CaptureError>,
+        run: impl FnOnce(&mut PrivateStore, InitializationStep<'_>) -> Result<SliceReport, CaptureError>,
     ) -> Result<SliceReport, CaptureError> {
         let state = &mut self.content;
         state.verify_engine(runtime)?;
@@ -192,7 +192,12 @@ impl InstanceStore<Initializing> {
                 "capture requires completed initialization",
             ));
         }
-        CaptureState::seal(state.source, state.identity, state.guest, state.bindings)
+        let calls = state
+            .guest
+            .initialization_pal_calls()
+            .map_err(CaptureError::mapping)?;
+        let memory = state.guest.into_capture_memory()?;
+        CaptureState::seal(state.source, state.identity, memory, state.bindings, calls)
     }
 }
 

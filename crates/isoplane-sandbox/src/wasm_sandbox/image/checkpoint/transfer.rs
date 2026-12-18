@@ -3,7 +3,7 @@ use super::{
     codec::{self, Snapshot, SnapshotShape},
     Binding, Result,
 };
-use crate::wasm_sandbox::{BackingFault, CapturedState, MappedState, StoreBackend, TemplateImage};
+use crate::wasm_sandbox::{BackingFault, CapturedState, PrivateStore, StoreBackend, TemplateImage};
 use std::{ops::Range, path::Path};
 
 /// Detached state between calls. Cloning it creates an independent guest
@@ -15,7 +15,7 @@ pub struct GuestSnapshot {
 }
 
 impl GuestSnapshot {
-    pub fn capture(guest: &mut MappedState) -> Result<Self> {
+    pub fn capture(guest: &mut PrivateStore) -> Result<Self> {
         anyhow::ensure!(guest.is_capture_eligible(), "guest has no completed return");
         let mutable = guest.capture_mutable_state()?;
         let memory = guest.memory().to_vec();
@@ -25,7 +25,7 @@ impl GuestSnapshot {
         Ok(Self { mutable, memory })
     }
 
-    pub fn restore(&self, guest: &mut MappedState) -> Result<()> {
+    pub fn restore(&self, guest: &mut PrivateStore) -> Result<()> {
         guest.restore_mutable_state(&self.mutable)?;
         let memory = guest.memory();
         anyhow::ensure!(
@@ -58,7 +58,7 @@ pub struct LocalCheckpoint {
 impl LocalCheckpoint {
     /// A live mapping can narrow comparison to pages privately copied by the guest.
     pub fn capture(
-        guest: &mut MappedState,
+        guest: &mut PrivateStore,
         template: &TemplateImage,
         root: &Path,
         memory_ceiling: u64,

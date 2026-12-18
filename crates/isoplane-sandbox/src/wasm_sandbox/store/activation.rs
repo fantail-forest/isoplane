@@ -4,7 +4,7 @@ use super::super::{
     api::{ActivationError, ExecutableLease},
     WasmSandbox,
 };
-use super::{InstanceStore, MappedState, Prefetched, ServingTemplate};
+use super::{InstanceStore, Prefetched, PrivateStore, ServingTemplate};
 use std::sync::Arc;
 
 use isoplane_contracts::identity::InstanceId;
@@ -91,7 +91,7 @@ impl<E: super::super::api::ExecutionControl> StoreResources for E {
 /// Only the sandbox can construct a resident. An execution turn can
 /// observe its size and enter once, never inspect its memory.
 pub(in crate::wasm_sandbox) enum ResidentGuest {
-    Prepared(Box<MappedState>),
+    Prepared(Box<PrivateStore>),
     #[cfg(feature = "local-debug")]
     Debug(Box<super::super::entry::DebugDispatch>),
     #[cfg(any(test, feature = "test-util"))]

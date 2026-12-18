@@ -80,7 +80,7 @@ pub use streams::{ReplyOutput, ReplySettlement, ReplyStream, UploadReader};
 use api::{GuestImport, PlatformServices};
 #[cfg(any(test, feature = "test-util"))]
 use store::reservation::ReservedMapping;
-use store::MappedState;
+use store::PrivateStore;
 #[cfg(any(test, feature = "test-util"))]
 use store::StoreBackend;
 
@@ -223,6 +223,8 @@ impl WasmSandbox {
         storage: &std::path::Path,
     ) -> std::result::Result<image::capture::VerifiedCapture, api::CaptureError> {
         let state = store.into_capture_state(self.stores())?;
-        TemplateImage::capture(state, self.image_reader(), storage)
+        TemplateImage::capture(state, self.image_reader(), storage, |image, bindings| {
+            store::probe(self.stores(), image, bindings)
+        })
     }
 }

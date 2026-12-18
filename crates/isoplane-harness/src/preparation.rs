@@ -3,7 +3,7 @@ use std::sync::Arc;
 use isoplane_contracts::identity::RuntimeVersion;
 use isoplane_runtime_build::baseline::NativeStorage;
 use isoplane_sandbox::wasm_sandbox::{
-    testing::{GlobalValue, MappedState, StoreBackend, TemplateImage},
+    testing::{GlobalValue, PrivateStore, StoreBackend, TemplateImage},
     BaselineRequest, CaptureOutput, Completion, ImageSelection, PreparationStatistics,
     PreparedIdentity, RemainingBudget, RestoredImage, RuntimeImage, SandboxProfile, WasmSandbox,
 };
@@ -61,14 +61,14 @@ impl Prepared {
 }
 
 /// A new instance of `template` in `engine`, which is answered no host call.
-pub fn activate(engine: &WasmSandbox, template: &TemplateImage) -> MappedState {
+pub fn activate(engine: &WasmSandbox, template: &TemplateImage) -> PrivateStore {
     engine
         .activate_initialization(template, Box::new(NoImports))
         .expect("the template must activate")
 }
 
 /// Runs one background dispatch in `instance` and returns how it completed.
-pub fn dispatch(instance: &mut MappedState) -> Completion {
+pub fn dispatch(instance: &mut PrivateStore) -> Completion {
     let record = isoplane_contracts::guest::invocation::DispatchRecord {
         dispatch_id: 1,
         kind: isoplane_contracts::guest::invocation::DispatchKind::Background,

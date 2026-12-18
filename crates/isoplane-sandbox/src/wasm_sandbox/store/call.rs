@@ -2,7 +2,7 @@
 //! Wasmtime call context of an already claimed store.
 use super::{
     context::{Kill, Meter, StoreState},
-    MappedState,
+    PrivateStore,
 };
 use crate::wasm_sandbox::{
     abi::{self, GuestFailure, GuestTrap},
@@ -18,7 +18,14 @@ pub(in crate::wasm_sandbox) struct CallGuard<'store> {
     memory: Memory,
 }
 
-impl CallGuard<'_> {
+impl<'store> CallGuard<'store> {
+    pub(in crate::wasm_sandbox) fn new(
+        store: &'store mut Store<StoreState>,
+        memory: Memory,
+    ) -> Self {
+        Self { store, memory }
+    }
+
     pub(in crate::wasm_sandbox) fn invoke<P: WasmParams, R: WasmResults>(
         &mut self,
         export: &TypedFunc<P, R>,
@@ -49,7 +56,7 @@ pub(in crate::wasm_sandbox) struct CallEvidence {
     pub(in crate::wasm_sandbox) memory_bytes: u64,
 }
 
-impl MappedState {
+impl PrivateStore {
     pub(in crate::wasm_sandbox) fn begin_call(
         &mut self,
         export: &'static str,
@@ -62,7 +69,7 @@ impl MappedState {
                 ),
             });
         }
-        let state = self.live.store.data_mut();
+        let state = self.mapping.context_mut();
         let depth = state.wasm_depth;
         if depth != 0 {
             return Err(GuestFailure {
@@ -86,34 +93,20 @@ impl MappedState {
         clock_ms: u64,
         meter: Meter,
     ) -> (&GuestInterface, CallGuard<'_>) {
-        let live = &mut self.live;
-        live.store.data_mut().begin_slice(clock_ms, meter);
-        live.store.set_epoch_deadline(meter.check_ticks);
-        (
-            &live.exports,
-            CallGuard {
-                store: &mut live.store,
-                memory: live.memory,
-            },
-        )
+        self.mapping.context_mut().begin_slice(clock_ms, meter);
+        self.mapping.set_deadline(meter.check_ticks);
+        self.mapping.call_window()
     }
 
     pub(in crate::wasm_sandbox) fn disarm_call(&mut self) -> CallEvidence {
-        let live = &mut self.live;
-        live.store.set_epoch_deadline(u64::MAX / 2);
-        let state = live.store.data();
+        self.mapping.set_deadline(u64::MAX / 2);
+        let state = self.mapping.context();
         CallEvidence {
             kill: state.kill,
             growth_refused: state.limits.oom,
             entered_grace: state.grace_at_ns.is_some(),
-            memory_bytes: live.memory.data_size(&live.store) as u64,
-            #[cfg(target_os = "linux")]
-            storage_failed: live
-                .storage
-                .as_ref()
-                .is_some_and(crate::wasm_sandbox::image::fault::Watch::faulted),
-            #[cfg(not(target_os = "linux"))]
-            storage_failed: false,
+            memory_bytes: self.mapping.pages().memory_len() as u64,
+            storage_failed: self.mapping.pages().faulted(),
         }
     }
 
@@ -123,7 +116,7 @@ impl MappedState {
         collecting: bool,
         request_grace: bool,
     ) {
-        if let Some(platform) = self.live.store.data_mut().platform_mut() {
+        if let Some(platform) = self.mapping.context_mut().platform_mut() {
             self.last_violation = platform.violation();
             if request_grace {
                 platform.enter_grace();
@@ -144,7 +137,7 @@ impl MappedState {
 
     #[cfg(test)]
     pub(in crate::wasm_sandbox) fn epoch_driver(&self) -> wasmtime::Engine {
-        self.live.store.engine().clone()
+        self.mapping.epoch_driver()
     }
 
     #[cfg(test)]

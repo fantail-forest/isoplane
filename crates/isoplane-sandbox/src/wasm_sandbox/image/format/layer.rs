@@ -2,9 +2,9 @@ use super::{
     files, state::State, Manifest, PreparedError, PreparedIdentity, PreparedPayload,
     PreparedTemplate, PreparedTemplateData, ReadAhead, Result, FORMAT, MAGIC,
 };
+use crate::wasm_sandbox::{image::MappedMemory, TemplateImage};
 #[cfg(any(test, feature = "test-util"))]
-use crate::wasm_sandbox::WasmSandbox;
-use crate::wasm_sandbox::{MappedState, TemplateImage};
+use crate::wasm_sandbox::{PrivateStore, WasmSandbox};
 
 #[cfg(any(test, feature = "test-util"))]
 impl WasmSandbox {
@@ -27,13 +27,13 @@ impl WasmSandbox {
     pub fn prepare_initialized_template(
         &self,
         template: &TemplateImage,
-        instance: &mut MappedState,
+        instance: &mut PrivateStore,
         identity: PreparedIdentity,
         resources: isoplane_contracts::guest::native_io::PreparedResources,
     ) -> Result<PreparedTemplate> {
         template.encode_layer(
             self.image_target(),
-            instance,
+            instance.completed_mapping()?,
             identity,
             resources,
             LayerKind::Application,
@@ -46,13 +46,13 @@ impl WasmSandbox {
     pub fn prepare_runtime_baseline(
         &self,
         template: &TemplateImage,
-        instance: &mut MappedState,
+        instance: &mut PrivateStore,
         identity: PreparedIdentity,
         resources: isoplane_contracts::guest::native_io::PreparedResources,
     ) -> Result<PreparedTemplate> {
         template.encode_layer(
             self.image_target(),
-            instance,
+            instance.completed_mapping()?,
             identity,
             resources,
             LayerKind::RuntimeBaseline,
@@ -66,13 +66,13 @@ impl WasmSandbox {
     pub fn prepare_initialized_template_over(
         &self,
         base: &TemplateImage,
-        instance: &mut MappedState,
+        instance: &mut PrivateStore,
         identity: PreparedIdentity,
         resources: isoplane_contracts::guest::native_io::PreparedResources,
     ) -> Result<PreparedTemplate> {
         base.encode_layer(
             self.image_target(),
-            instance,
+            instance.completed_mapping()?,
             identity,
             resources,
             LayerKind::Over,
@@ -84,12 +84,12 @@ impl TemplateImage {
     pub(in crate::wasm_sandbox::image) fn encode_layer(
         &self,
         target: super::ImageTarget<'_>,
-        instance: &mut MappedState,
+        instance: &mut MappedMemory,
         identity: PreparedIdentity,
         resources: isoplane_contracts::guest::native_io::PreparedResources,
         capture: LayerKind,
     ) -> Result<PreparedTemplate> {
-        if !instance.completed_for(self) {
+        if !instance.template().same_backing(self) {
             return Err(PreparedError::Invalid(
                 "layer requires its own successfully completed initializer",
             ));

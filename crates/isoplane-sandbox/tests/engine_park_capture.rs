@@ -6,7 +6,7 @@ use common::*;
 use isoplane_contracts::guest::result::ResultRecord;
 use isoplane_contracts::guest::status::PollStatus;
 use isoplane_sandbox::wasm_sandbox::{
-    testing::{MappedState, StoreBackend},
+    testing::{PrivateStore, StoreBackend},
     Completion, RemainingBudget, SliceReport,
 };
 
@@ -345,7 +345,7 @@ fn aspnet_cancellation_after_restore_disposes_the_request_scope() {
 }
 
 fn acknowledge_response_writes(
-    instance: &mut MappedState,
+    instance: &mut PrivateStore,
     recorder: &Recorder,
     dispatch: u64,
     mut outcome: SliceReport,

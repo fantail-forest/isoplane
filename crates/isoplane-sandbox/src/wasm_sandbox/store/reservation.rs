@@ -1,17 +1,17 @@
-use anyhow::ensure;
-#[cfg(target_os = "linux")]
-use anyhow::Context;
-
 #[cfg(any(test, feature = "test-util"))]
 use crate::wasm_sandbox::WasmSandbox;
 use crate::wasm_sandbox::{
-    runtime::StoreRuntime, MappedState, PlatformServices, Result, TemplateImage,
+    image::MappedState, runtime::StoreRuntime, PlatformServices, PrivateStore, Result,
+    TemplateImage,
 };
 use std::sync::Arc;
 
 /// An unbound address space. Only a fresh platform can rebind it.
 /// A checkpoint restore additionally reapplies the saved page delta.
-pub struct ReservedMapping(MappedState);
+pub struct ReservedMapping {
+    mapping: MappedState,
+    runtime: Arc<StoreRuntime>,
+}
 
 impl ReservedMapping {
     /// Map a captured application before dispatch admission, without host resources.
@@ -25,34 +25,35 @@ impl ReservedMapping {
         if !runtime.pooled() || !template.supports_reservation() {
             return Ok(None);
         }
-        let mut instance = template.map(runtime, |runtime, _| {
+        let mut mapping = template.map(runtime, |runtime, _| {
             Ok(runtime.reserved(memory_limit_bytes.get()))
         })?;
         #[cfg(target_os = "linux")]
-        {
-            let live = &mut instance.live;
-            let ceiling_bytes = live.store.data().limits.ceiling_bytes;
-            live.memory
-                .prepare_growth(&mut live.store, ceiling_bytes)
-                .map_err(anyhow::Error::from)
-                .context("preparing guest memory growth before admission")?;
-        }
-        discard_pages(&mut instance)?;
-        Ok(Some(Box::new(ReservedMapping(instance))))
+        mapping.prepare_growth()?;
+        discard_pages(&mut mapping)?;
+        Ok(Some(Box::new(Self {
+            mapping,
+            runtime: runtime.clone(),
+        })))
     }
 }
 
 #[cfg(any(test, feature = "test-util"))]
-pub(crate) fn evict(instance: MappedState) -> Option<Box<ReservedMapping>> {
+pub(crate) fn evict(instance: PrivateStore) -> Option<Box<ReservedMapping>> {
     #[cfg(target_os = "linux")]
     let mut instance = instance;
     #[cfg(target_os = "linux")]
     if instance.runtime.pooled()
-        && instance.template.supports_reservation()
+        && instance.mapping.pages().template().supports_reservation()
         && instance.is_capture_eligible()
     {
-        match discard_pages(&mut instance) {
-            Ok(()) => return Some(Box::new(ReservedMapping(instance))),
+        match discard_pages(&mut instance.mapping) {
+            Ok(()) => {
+                return Some(Box::new(ReservedMapping {
+                    mapping: instance.mapping,
+                    runtime: instance.runtime,
+                }))
+            }
             Err(error) => {
                 tracing::warn!(%error, "page eviction failed; releasing saved instance mappings")
             }
@@ -63,72 +64,36 @@ pub(crate) fn evict(instance: MappedState) -> Option<Box<ReservedMapping>> {
     None
 }
 
-fn discard_pages(instance: &mut MappedState) -> Result<()> {
-    let live = &mut instance.live;
-    discard_linear_pages(live)?;
-    live.store.data_mut().detach();
-    Ok(())
-}
-
-fn discard_linear_pages(live: &mut crate::wasm_sandbox::store::LiveState) -> Result<()> {
-    ensure!(
-        live.store.data().wasm_depth == 0,
+fn discard_pages(mapping: &mut MappedState) -> Result<()> {
+    anyhow::ensure!(
+        mapping.context().wasm_depth == 0,
         "cannot evict an executing guest"
     );
     #[cfg(target_os = "linux")]
-    {
-        let length = live.memory.data_size(&live.store);
-        if length != 0 {
-            // SAFETY: exclusive ownership of the idle store excludes guest entry.
-            // The full page-aligned range is owned by its private template mapping;
-            // callers have saved the mutable state they keep.
-            let result = unsafe {
-                libc::madvise(
-                    live.memory.data_ptr(&live.store).cast(),
-                    length,
-                    libc::MADV_DONTNEED,
-                )
-            };
-            if result != 0 {
-                return Err(std::io::Error::last_os_error()).context("discarding guest pages");
-            }
-        }
-    }
+    mapping.discard_private_pages()?;
+    mapping.context_mut().detach();
     Ok(())
 }
 
 impl ReservedMapping {
     pub fn memory_len(&self) -> usize {
-        self.0.memory_len()
+        self.mapping.pages().memory_len()
     }
     pub fn activate(
         mut self: Box<Self>,
         bindings: Box<dyn PlatformServices>,
-    ) -> Result<Box<MappedState>> {
-        let instance = &mut self.0;
-        if instance.backing_failed() {
+    ) -> Result<Box<PrivateStore>> {
+        let memory = self.mapping.pages();
+        if memory.backing_failed() {
             return Err(crate::wasm_sandbox::BackingFault.into());
         }
-        let mut data =
-            super::bindings::serving(&instance.runtime, instance.template.resources(), bindings)?;
-        let live = &mut instance.live;
-        let retained = &live.store.data().limits;
-        data.limits.ceiling_bytes = data.limits.ceiling_bytes.min(retained.ceiling_bytes);
-        data.limits.memory_limit_bytes = data
-            .limits
-            .memory_limit_bytes
-            .min(retained.memory_limit_bytes);
-        ensure!(
-            live.memory.data_size(&live.store) <= data.limits.memory_limit_bytes,
-            "retained memory exceeds the instance's memory limit"
-        );
-        data.memory = Some(live.memory);
-        *live.store.data_mut() = data;
-        live.mutable
-            .reset_globals(&mut live.store, &instance.template)?;
-        instance.last = None;
-        instance.last_violation = None;
-        Ok(Box::new(self.0))
+        let data =
+            super::bindings::serving(&self.runtime, memory.template().resources(), bindings)?;
+        self.mapping.rebind(data)?;
+        Ok(Box::new(PrivateStore::from_mapping(
+            &self.runtime,
+            self.mapping,
+        )))
     }
 }
 

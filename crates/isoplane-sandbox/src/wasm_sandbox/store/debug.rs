@@ -92,7 +92,9 @@ impl DebugProgram {
                 self.wait.clone(),
             )))
         })?;
-        Ok(Box::new(DebugDispatch::new(instance)))
+        Ok(Box::new(DebugDispatch::new(
+            super::PrivateStore::from_mapping(&self.runtime, instance),
+        )))
     }
 }
 

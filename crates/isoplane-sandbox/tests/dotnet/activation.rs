@@ -1,7 +1,7 @@
 use crate::bindings::Recorder;
 use crate::dotnet::{budget, fixture, Fixture, GuestRuntime, Request};
 use isoplane_sandbox::wasm_sandbox::{
-    testing::{MappedState, StoreBackend},
+    testing::{PrivateStore, StoreBackend},
     Completion,
 };
 
@@ -9,14 +9,14 @@ fn activation(runtime: GuestRuntime) -> &'static Fixture {
     fixture("isoplane_guest_dotnet_activation", runtime)
 }
 
-fn request(instance: &mut MappedState, recorder: &Recorder, path: &str) -> Vec<u8> {
+fn request(instance: &mut PrivateStore, recorder: &Recorder, path: &str) -> Vec<u8> {
     Request::get(path)
         .now_ms(1_700_000_000_000)
         .answer(instance, recorder)
 }
 
 /// Returns the probe after initialization and before it receives its first dispatch.
-fn prepared_activation(runtime: GuestRuntime) -> MappedState {
+fn prepared_activation(runtime: GuestRuntime) -> PrivateStore {
     let (mut original, recorder) = activation(runtime).activate_with_entropy(0x21);
     *recorder.runtime_configuration.lock() = Some(br#"{"probe":"captured"}"#.to_vec());
     let initialized = original.run_initialize(budget());
@@ -32,16 +32,16 @@ fn prepared_activation(runtime: GuestRuntime) -> MappedState {
     original
 }
 
-fn cloned_instance(runtime: GuestRuntime) -> (MappedState, Recorder) {
+fn cloned_instance(runtime: GuestRuntime) -> (PrivateStore, Recorder) {
     activation(runtime).restore_from(prepared_activation(runtime), 0x31)
 }
 
-fn cloned_instances(runtime: GuestRuntime) -> Vec<(MappedState, Recorder)> {
+fn cloned_instances(runtime: GuestRuntime) -> Vec<(PrivateStore, Recorder)> {
     clone_twice(activation(runtime), prepared_activation(runtime))
 }
 
 /// Initializes the ASP.NET fixture through its warmup requests before capture.
-fn initialized_aspnet(fixture: &Fixture, settings: Option<Vec<u8>>) -> MappedState {
+fn initialized_aspnet(fixture: &Fixture, settings: Option<Vec<u8>>) -> PrivateStore {
     let (mut original, recorder) = fixture.activate_with_entropy(0x21);
     *recorder.runtime_configuration.lock() = settings;
     let initialized = original.run_initialize(budget());
@@ -53,7 +53,7 @@ fn initialized_aspnet(fixture: &Fixture, settings: Option<Vec<u8>>) -> MappedSta
     original
 }
 
-fn clone_twice(fixture: &Fixture, mut original: MappedState) -> Vec<(MappedState, Recorder)> {
+fn clone_twice(fixture: &Fixture, mut original: PrivateStore) -> Vec<(PrivateStore, Recorder)> {
     let state = original
         .capture_mutable_state()
         .expect("the warm heap must be capturable");
@@ -74,7 +74,7 @@ fn clone_twice(fixture: &Fixture, mut original: MappedState) -> Vec<(MappedState
 
 /// Reads a fixture response header, acknowledging each write of the ASP.NET response.
 fn response_header(
-    instance: &mut MappedState,
+    instance: &mut PrivateStore,
     recorder: &Recorder,
     path: &str,
     header: &str,

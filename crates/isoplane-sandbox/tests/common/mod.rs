@@ -1,5 +1,5 @@
 use isoplane_sandbox::wasm_sandbox::{
-    testing::{MappedState, TemplateImage},
+    testing::{PrivateStore, TemplateImage},
     SandboxProfile, WasmSandbox,
 };
 
@@ -22,7 +22,7 @@ pub fn test_engine() -> WasmSandbox {
     WasmSandbox::new(small_engine_config()).expect("engine")
 }
 
-pub fn activate(e: &WasmSandbox, t: &TemplateImage) -> MappedState {
+pub fn activate(e: &WasmSandbox, t: &TemplateImage) -> PrivateStore {
     e.open_fixture(t, Box::new(TestBindings::new(Recorder::default())))
         .expect("activation")
 }

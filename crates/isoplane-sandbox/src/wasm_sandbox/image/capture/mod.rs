@@ -5,8 +5,12 @@ pub use baseline::{RuntimeCode, RuntimeInitialization};
 pub(super) mod mutable;
 use super::format::{ImageReader, LayerKind, PreparedIdentity, PreparedTemplate};
 use crate::wasm_sandbox::{
-    api::CaptureError, platform::InitializationPlatform, MappedState, RestoredImage, TemplateImage,
+    api::{ActivationError, CaptureError},
+    image::MappedMemory,
+    platform::InitializationPlatform,
+    RestoredImage, TemplateImage,
 };
+use isoplane_contracts::lifecycle::CapabilityCount;
 use std::path::Path;
 
 pub(in crate::wasm_sandbox) enum CaptureBasis {
@@ -21,24 +25,27 @@ pub(in crate::wasm_sandbox) enum CaptureBasis {
 pub(in crate::wasm_sandbox) struct CaptureState {
     source: CaptureBasis,
     identity: PreparedIdentity,
-    guest: MappedState,
+    memory: MappedMemory,
     bindings: InitializationPlatform,
     resources: isoplane_contracts::guest::native_io::PreparedResources,
+    calls: Vec<CapabilityCount>,
 }
 
 impl CaptureState {
     pub(in crate::wasm_sandbox) fn seal(
         source: CaptureBasis,
         identity: PreparedIdentity,
-        guest: MappedState,
+        memory: MappedMemory,
         bindings: InitializationPlatform,
+        calls: Vec<CapabilityCount>,
     ) -> Result<Self, CaptureError> {
         let resources = bindings.resources()?;
         Ok(Self {
             source,
             identity,
-            guest,
+            memory,
             bindings,
+            calls,
             resources,
         })
     }
@@ -48,7 +55,7 @@ impl CaptureState {
 pub struct VerifiedCapture {
     prepared: PreparedTemplate,
     restored: RestoredImage,
-    pal_calls: Vec<isoplane_contracts::lifecycle::CapabilityCount>,
+    pal_calls: Vec<CapabilityCount>,
     logs: Vec<String>,
 }
 
@@ -67,11 +74,15 @@ impl TemplateImage {
         mut state: CaptureState,
         reader: ImageReader<'_>,
         storage: &Path,
+        probe: impl FnOnce(
+            &TemplateImage,
+            InitializationPlatform,
+        ) -> Result<MappedMemory, ActivationError>,
     ) -> Result<VerifiedCapture, CaptureError> {
         let resources = state.resources;
-        let guest = &mut state.guest;
+        let guest = &mut state.memory;
         let target = reader.target();
-        let template = guest.capture_source();
+        let template = guest.template().clone();
         let layer = |kind| template.encode_layer(target, guest, state.identity, resources, kind);
         let prepared = match &state.source {
             CaptureBasis::Runtime => layer(LayerKind::RuntimeBaseline),
@@ -94,9 +105,8 @@ impl TemplateImage {
         let restored = reader
             .product(&prepared, base, storage)
             .map_err(|e| CaptureError::mapping(e.into()))?;
-        let mut probe = guest
-            .map_probe(&restored.template, &state.bindings)
-            .map_err(CaptureError::activation)?;
+        let mut probe =
+            probe(&restored.template, state.bindings.probe()).map_err(CaptureError::activation)?;
         let equal = probe.memory() == guest.memory();
         if guest.backing_failed() || probe.backing_failed() {
             return Err(CaptureError::StorageFault);
@@ -112,13 +122,10 @@ impl TemplateImage {
         {
             return Err(CaptureError::RestoreMismatch("mutable state"));
         }
-        let pal_calls = guest
-            .initialization_pal_calls()
-            .map_err(CaptureError::mapping)?;
         Ok(VerifiedCapture {
             prepared,
             restored,
-            pal_calls,
+            pal_calls: state.calls,
             logs: state.bindings.logs(),
         })
     }

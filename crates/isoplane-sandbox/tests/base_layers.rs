@@ -263,7 +263,7 @@ fn initialize_layer(
     engine: &WasmSandbox,
     base: &RestoredImage,
     marker: u8,
-) -> isoplane_sandbox::wasm_sandbox::testing::MappedState {
+) -> isoplane_sandbox::wasm_sandbox::testing::PrivateStore {
     let mut instance = activate(engine, base.fixture());
     assert_eq!(
         instance

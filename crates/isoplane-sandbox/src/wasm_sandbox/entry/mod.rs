@@ -11,7 +11,7 @@ use crate::wasm_sandbox::api::{
     InitializationStep, Metering, RemainingBudget, SliceEntry, SliceReport,
 };
 use crate::wasm_sandbox::store::{
-    context::Meter, InstanceStore, MappedState, ResidentGuest, StoreGuard,
+    context::Meter, InstanceStore, PrivateStore, ResidentGuest, StoreGuard,
 };
 use clock::interval_occupancy_ns;
 use isoplane_contracts::guest::invocation::DispatchRecord;
@@ -171,7 +171,7 @@ impl SliceExecutor {
     /// A call without a separate claim (initialization or a debugger
     /// handler following initialization) needs its own clock reading.
     pub(super) fn private(
-        store: &mut MappedState,
+        store: &mut PrivateStore,
         entry: Entry<'_>,
         budget: RemainingBudget,
     ) -> SliceReport {
@@ -182,7 +182,7 @@ impl SliceExecutor {
     }
 
     pub(super) fn execute(
-        store: &mut MappedState,
+        store: &mut PrivateStore,
         entry: Entry<'_>,
         budget: RemainingBudget,
         occupancy_start_ns: u64,

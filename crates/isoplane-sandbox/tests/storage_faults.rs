@@ -79,7 +79,7 @@ fn failed_layer(
     directory: &Path,
 ) -> (
     TemplateImage,
-    isoplane_sandbox::wasm_sandbox::testing::MappedState,
+    isoplane_sandbox::wasm_sandbox::testing::PrivateStore,
 ) {
     let path = directory.join("layer");
     publish_layer(engine, &path);

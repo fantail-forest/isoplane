@@ -8,8 +8,8 @@ pub(crate) mod executable;
 pub(crate) mod fault;
 pub mod format;
 mod mapping;
-pub(super) use capture::mutable::MutableExports;
-pub(super) use mapping::ImageResources;
+use capture::mutable::MutableExports;
+pub(super) use mapping::{ImageResources, MappedMemory, MappedState};
 mod memory;
 #[cfg(target_os = "linux")]
 pub(crate) mod pages;

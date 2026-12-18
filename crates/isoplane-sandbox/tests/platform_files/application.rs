@@ -5,7 +5,7 @@ use filesystem::{call, dispatch, ROOT};
 use isoplane_contracts::guest::filesystem::Operation;
 use isoplane_sandbox::wasm_sandbox::PreparedIdentity;
 use isoplane_sandbox::wasm_sandbox::{
-    testing::{MappedState, StoreBackend, TemplateImage},
+    testing::{PrivateStore, StoreBackend, TemplateImage},
     Completion, GuestFile, GuestFiles, ImageSelection, RemainingBudget, SandboxProfile,
     WasmSandbox,
 };
@@ -61,7 +61,7 @@ fn guest(paths: &[&str]) -> Vec<u8> {
     filesystem::module(&body, &strings)
 }
 
-fn result(instance: &mut MappedState, index: usize) -> Vec<u8> {
+fn result(instance: &mut PrivateStore, index: usize) -> Vec<u8> {
     assert_eq!(
         instance
             .dispatch(&dispatch(), RemainingBudget::default())

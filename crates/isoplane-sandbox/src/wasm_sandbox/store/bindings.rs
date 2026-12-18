@@ -1,10 +1,10 @@
 //! Bind live services only for the entry path chosen by the store.
 //! Prefetch has no services. Its first activation uses the same restoration
 //! of prepared resources as an ordinary serving store.
-use super::{context::StoreState, MappedState};
+use super::{context::StoreState, PrivateStore};
 use crate::wasm_sandbox::{
     api::{ActivationError, InitializationBindings, PlatformServices},
-    image::{ImageResources, TemplateImage},
+    image::{ImageResources, MappedMemory, MappedState, TemplateImage},
     platform::PlatformAbstractionLayer,
     runtime::StoreRuntime,
 };
@@ -22,15 +22,16 @@ pub(super) fn serving(
     Ok(runtime.bind(platform))
 }
 
-impl MappedState {
+impl PrivateStore {
     pub(super) fn restore(
         runtime: &Arc<StoreRuntime>,
         template: &TemplateImage,
         bindings: Box<dyn PlatformServices>,
     ) -> Result<Self, ActivationError> {
-        template.map(runtime, |runtime, resources| {
+        let mapping = template.map(runtime, |runtime, resources| {
             serving(runtime, resources, bindings)
-        })
+        })?;
+        Ok(Self::from_mapping(runtime, mapping))
     }
 
     pub(super) fn initializing(
@@ -38,13 +39,32 @@ impl MappedState {
         template: &TemplateImage,
         bindings: Box<dyn InitializationBindings>,
     ) -> Result<Self, ActivationError> {
-        template.map(runtime, |runtime, resources| {
-            Ok(runtime.bind(PlatformAbstractionLayer::initializing(
-                bindings,
-                resources.files.clone(),
-            )))
-        })
+        let mapping = initialization(runtime, template, bindings)?;
+        Ok(Self::from_mapping(runtime, mapping))
     }
+}
+
+fn initialization(
+    runtime: &Arc<StoreRuntime>,
+    template: &TemplateImage,
+    bindings: Box<dyn InitializationBindings>,
+) -> Result<MappedState, ActivationError> {
+    template.map(runtime, |runtime, resources| {
+        Ok(runtime.bind(PlatformAbstractionLayer::initializing(
+            bindings,
+            resources.files.clone(),
+        )))
+    })
+}
+
+/// Verify with the same bindings as initialization. A probe has no
+/// operation channel and the caller receives no guest entry points.
+pub(in crate::wasm_sandbox) fn probe(
+    runtime: &Arc<StoreRuntime>,
+    template: &TemplateImage,
+    bindings: crate::wasm_sandbox::platform::InitializationPlatform,
+) -> Result<MappedMemory, ActivationError> {
+    Ok(initialization(runtime, template, Box::new(bindings))?.into_memory())
 }
 
 #[cfg(any(test, feature = "test-util"))]
@@ -53,16 +73,16 @@ impl crate::wasm_sandbox::WasmSandbox {
         &self,
         template: &TemplateImage,
         bindings: Box<dyn PlatformServices>,
-    ) -> anyhow::Result<MappedState> {
-        Ok(MappedState::restore(self.stores(), template, bindings)?)
+    ) -> anyhow::Result<PrivateStore> {
+        Ok(PrivateStore::restore(self.stores(), template, bindings)?)
     }
 
     pub fn activate_initialization(
         &self,
         template: &TemplateImage,
         bindings: Box<dyn InitializationBindings>,
-    ) -> anyhow::Result<MappedState> {
-        Ok(MappedState::initializing(
+    ) -> anyhow::Result<PrivateStore> {
+        Ok(PrivateStore::initializing(
             self.stores(),
             template,
             bindings,

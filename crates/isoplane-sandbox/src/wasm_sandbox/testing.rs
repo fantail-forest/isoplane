@@ -21,7 +21,7 @@ pub use super::{
     platform::{ApplicationPolicy, NativeResources, ServingPlatform},
     resources::{ResourceCount, ResourceLimits},
     store::{
-        reservation::ReservedMapping, ActivationImage, InstanceSource, MappedState, StoreBackend,
+        reservation::ReservedMapping, ActivationImage, InstanceSource, PrivateStore, StoreBackend,
     },
     streams::handles::{ReplyHandles, Response, ResponseError},
 };

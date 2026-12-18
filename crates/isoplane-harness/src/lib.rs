@@ -16,7 +16,7 @@ use isoplane_sandbox::wasm_sandbox::PreparedTemplate;
 use isoplane_sandbox::wasm_sandbox::{
     testing::{
         checkpoint::{GuestSnapshot, LocalCheckpoint},
-        MappedState, StoreBackend, TemplateImage,
+        PrivateStore, StoreBackend, TemplateImage,
     },
     Completion, GuestFiles, RemainingBudget, SliceReport, WasmSandbox,
 };
@@ -614,7 +614,7 @@ impl ReturnedGuest {
         self.snapshot = snapshot;
     }
 
-    fn activate(&mut self) -> MappedState {
+    fn activate(&mut self) -> PrivateStore {
         let mut instance = self
             .engine
             .open_fixture(&self.template, LivePlatform::boxed(self.context.clone()))
@@ -691,7 +691,7 @@ pub fn request(method: &str, path: &str, headers: Vec<(String, String)>) -> Http
     }
 }
 
-fn capture(instance: &mut MappedState, outcome: &SliceReport) -> Option<GuestSnapshot> {
+fn capture(instance: &mut PrivateStore, outcome: &SliceReport) -> Option<GuestSnapshot> {
     matches!(outcome.completion, Completion::Parked | Completion::Done)
         .then(|| GuestSnapshot::capture(instance).expect("capture an empty-stack return"))
 }

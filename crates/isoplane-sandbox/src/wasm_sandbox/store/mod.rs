@@ -1,6 +1,7 @@
 //! Store exclusivity. No scheduler operation can borrow the guest's memory.
 mod activation;
 mod bindings;
+pub(super) use bindings::probe;
 mod lease;
 pub use activation::StoreRequest;
 #[cfg(any(test, feature = "test-util"))]
@@ -27,11 +28,10 @@ use parking_lot::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use private::LiveState;
 #[cfg(any(test, feature = "test-util"))]
-pub use private::MappedState;
+pub use private::PrivateStore;
 #[cfg(not(any(test, feature = "test-util")))]
-pub(in crate::wasm_sandbox) use private::MappedState;
+pub(in crate::wasm_sandbox) use private::PrivateStore;
 
 /// The byte encoding for `state_hint`; private so the order never becomes
 /// contract surface.

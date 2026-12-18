@@ -1,12 +1,12 @@
 use crate::bindings::Recorder;
 use crate::dotnet::{fixture, Fixture, GuestRuntime, Request};
-use isoplane_sandbox::wasm_sandbox::testing::MappedState;
+use isoplane_sandbox::wasm_sandbox::testing::PrivateStore;
 
 fn certificates(runtime: GuestRuntime) -> &'static Fixture {
     fixture("isoplane_guest_dotnet_bcl", runtime)
 }
 
-fn request(instance: &mut MappedState, recorder: &Recorder, path: &str) -> Vec<u8> {
+fn request(instance: &mut PrivateStore, recorder: &Recorder, path: &str) -> Vec<u8> {
     Request::post(path).answer(instance, recorder)
 }
 
@@ -40,7 +40,7 @@ in_mono_runtime! {
 
     fn certificate_operations_beyond_the_der_value_are_available(runtime: GuestRuntime) {
         let (mut instance, recorder) = certificates(runtime).activate();
-        let answer = |instance: &mut MappedState, path: &str| {
+        let answer = |instance: &mut PrivateStore, path: &str| {
             String::from_utf8_lossy(&request(instance, &recorder, path)).to_string()
         };
         // A foreign native handle is undefined in .NET itself and is not probed.

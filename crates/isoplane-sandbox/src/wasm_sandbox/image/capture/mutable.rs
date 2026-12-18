@@ -5,7 +5,7 @@ use crate::wasm_sandbox::{store::context::StoreState, CapturedState, Result};
 use anyhow::{bail, Context};
 use wasmtime::{Global, Memory, Ref, Store, Table};
 
-pub(in crate::wasm_sandbox) struct MutableExports {
+pub(in crate::wasm_sandbox::image) struct MutableExports {
     globals: Vec<Global>,
     tables: Vec<Table>,
     baseline: TableBaseline,
@@ -25,7 +25,7 @@ impl MutableExports {
         })
     }
 
-    pub(in crate::wasm_sandbox) fn reset_globals(
+    pub(in crate::wasm_sandbox::image) fn reset_globals(
         &self,
         store: &mut Store<StoreState>,
         template: &TemplateImage,
@@ -33,7 +33,7 @@ impl MutableExports {
         super::super::mapping::restore_globals(store, &self.globals, &template.inner)
     }
 
-    pub(in crate::wasm_sandbox) fn capture(
+    pub(in crate::wasm_sandbox::image) fn capture(
         &self,
         store: &mut Store<StoreState>,
         memory: Memory,
@@ -52,7 +52,7 @@ impl MutableExports {
     }
 
     #[cfg(any(test, feature = "test-util"))]
-    pub(in crate::wasm_sandbox) fn restore(
+    pub(in crate::wasm_sandbox::image) fn restore(
         &self,
         store: &mut Store<StoreState>,
         memory: Memory,

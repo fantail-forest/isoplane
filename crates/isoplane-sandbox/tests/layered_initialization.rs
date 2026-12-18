@@ -5,7 +5,7 @@ mod dispatch;
 
 use common::*;
 use isoplane_sandbox::wasm_sandbox::{
-    testing::{MappedState, StoreBackend, TemplateImage},
+    testing::{PrivateStore, StoreBackend, TemplateImage},
     Completion, ImageSelection, RemainingBudget, WasmSandbox,
 };
 use isoplane_sandbox::wasm_sandbox::{PreparedIdentity, PreparedTemplate};
@@ -38,14 +38,14 @@ fn source(engine: &WasmSandbox, body: &str) -> (Vec<u8>, TemplateImage) {
 fn capture(
     engine: &WasmSandbox,
     source: &TemplateImage,
-    instance: &mut MappedState,
+    instance: &mut PrivateStore,
 ) -> PreparedTemplate {
     engine
         .prepare_initialized_template(source, instance, identity(), Default::default())
         .expect("capture completed initializer")
 }
 
-fn initialize(engine: &WasmSandbox, source: &TemplateImage) -> MappedState {
+fn initialize(engine: &WasmSandbox, source: &TemplateImage) -> PrivateStore {
     let mut instance = activate(engine, source);
     assert_eq!(
         instance

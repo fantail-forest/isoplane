@@ -1,5 +1,5 @@
 //! Inspection, snapshot exercises and custom store implementations for tests.
-use super::MappedState;
+use super::PrivateStore;
 use crate::wasm_sandbox::{
     entry::SliceExecutor, CapturedState, Completion, RemainingBudget, Result, SliceEntry,
     SliceReport,
@@ -80,7 +80,7 @@ pub trait StoreBackend {
     fn restore_mutable_state(&mut self, img: &CapturedState) -> Result<()>;
 }
 
-impl StoreBackend for MappedState {
+impl StoreBackend for PrivateStore {
     fn evict(self: Box<Self>) -> Option<Box<crate::wasm_sandbox::ReservedMapping>> {
         crate::wasm_sandbox::store::reservation::evict(*self)
     }
@@ -103,12 +103,12 @@ impl StoreBackend for MappedState {
     /// stack and it is never a capture candidate; it dies at its occupancy budget.
     fn is_parked(&self) -> bool {
         self.discarded.is_none()
-            && self.live.store.data().wasm_depth == 0
+            && self.mapping.context().wasm_depth == 0
             && self.last == Some(Completion::Parked)
     }
 
     fn is_capture_eligible(&self) -> bool {
-        MappedState::is_capture_eligible(self)
+        PrivateStore::is_capture_eligible(self)
     }
 
     fn storage_failed(&self) -> bool {
@@ -116,21 +116,21 @@ impl StoreBackend for MappedState {
     }
 
     fn memory(&mut self) -> &mut [u8] {
-        MappedState::memory(self)
+        PrivateStore::memory(self)
     }
 
     fn memory_len(&self) -> usize {
-        MappedState::memory_len(self)
+        PrivateStore::memory_len(self)
     }
 
     fn changed_ranges(&mut self) -> Option<Vec<std::ops::Range<u64>>> {
         // A layered template maps its memory privately from the layer file, so
         // a page the guest never wrote still reads the template.
         #[cfg(target_os = "linux")]
-        if self.template.supports_reservation() {
-            let live = &self.live;
-            let address = live.memory.data_ptr(&live.store) as usize;
-            let length_bytes = live.memory.data_size(&live.store);
+        if self.mapping.pages().template().supports_reservation() {
+            let memory = self.mapping.pages().memory();
+            let address = memory.as_ptr() as usize;
+            let length_bytes = memory.len();
             match crate::wasm_sandbox::image::pages::ranges(
                 address,
                 length_bytes,
@@ -147,15 +147,14 @@ impl StoreBackend for MappedState {
     }
 
     fn capture_mutable_state(&mut self) -> Result<CapturedState> {
-        MappedState::capture_mutable_state(self)
+        PrivateStore::capture_mutable_state(self)
     }
 
     fn restore_mutable_state(&mut self, img: &CapturedState) -> Result<()> {
         if self.discarded.is_some() {
             anyhow::bail!("refusing to restore into a discarded instance");
         }
-        let live = &mut self.live;
-        live.mutable.restore(&mut live.store, live.memory, img)
+        self.mapping.pages_mut().restore_mutable_state(img)
     }
 }
 
