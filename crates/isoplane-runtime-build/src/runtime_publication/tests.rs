@@ -93,7 +93,7 @@ async fn the_offline_signer_refuses_substitutions_before_validation_or_cache_acc
     let directory = tempfile::tempdir().unwrap();
     // SAFETY: no other process has access to this fresh compilation root.
     let compiler =
-        unsafe { Compiler::from_trusted_directory(directory.path().join("code")) }.unwrap();
+        unsafe { CompilationCache::from_trusted_directory(directory.path().join("code")) }.unwrap();
     request.source.module = ModuleInput::new(b"invalid");
     assert!(matches!(
         publication
@@ -122,7 +122,7 @@ async fn publication_preserves_the_first_failed_phase_and_never_installs_a_parti
     let directory = tempfile::tempdir().unwrap();
     // SAFETY: this test is the sole writer to this private compilation directory.
     let compiler =
-        unsafe { Compiler::from_trusted_directory(directory.path().join("code")) }.unwrap();
+        unsafe { CompilationCache::from_trusted_directory(directory.path().join("code")) }.unwrap();
     assert!(matches!(
         publisher.publish(request.clone(), &compiler, &store).await,
         Err(PublicationError::Preparation(
@@ -150,7 +150,7 @@ async fn an_uncertain_installation_reuses_the_identical_signed_image_and_checks_
     let directory = tempfile::tempdir().unwrap();
     // SAFETY: this private directory receives only this compiler's output.
     let compiler =
-        unsafe { Compiler::from_trusted_directory(directory.path().join("code")) }.unwrap();
+        unsafe { CompilationCache::from_trusted_directory(directory.path().join("code")) }.unwrap();
     let store = Installer::new(&policy, vec![Unknown, Confirm]);
     let id = publisher
         .publish(request.clone(), &compiler, &store)

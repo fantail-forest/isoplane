@@ -39,7 +39,7 @@ fn cache(root: &std::path::Path, request: &BaselineRequest) -> LocalBaselineCach
     // SAFETY: each test owns a fresh private installation. Only the local
     // compiler and publisher can create an image there.
     unsafe {
-        let compiler = Compiler::from_trusted_directory(root.join("compiler")).unwrap();
+        let compiler = CompilationCache::from_trusted_directory(root.join("compiler")).unwrap();
         LocalBaselineCache::installed(
             engine,
             &root.join("registry"),

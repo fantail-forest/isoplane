@@ -4,7 +4,7 @@ use isoplane_local::artifacts::ProjectBaselines;
 use isoplane_runtime_build::{
     administration::{AdminError, CacheAdministration},
     baseline::{BaselineBuildError, RuntimePair, RuntimePreparation},
-    compilation_cache::ProjectCompiler,
+    compilation_cache::HostLibrary,
     runtime_validation::{SdkRuntime, RUNTIME_MODULE},
 };
 use isoplane_sandbox::wasm_sandbox::{ApplicationBundle, ModuleInput, SandboxProfile};
@@ -55,7 +55,7 @@ fn pair(ordinary: &[u8], debug: &[u8]) -> RuntimePair<ProjectBaselines> {
     }
 }
 
-fn cache(root: &tempfile::TempDir) -> CacheAdministration<ProjectCompiler> {
+fn cache(root: &tempfile::TempDir) -> CacheAdministration<HostLibrary> {
     let host = root.path().join("library");
     std::fs::write(&host, b"test native build").unwrap();
     developer_cache(&root.path().join("runtimes"), &host).unwrap()

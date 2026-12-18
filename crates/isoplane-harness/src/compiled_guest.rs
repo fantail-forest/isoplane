@@ -8,7 +8,7 @@ use isoplane_runtime_build::compilation_cache::retention::{
     Retention, StorageKey, PROJECT_CACHE_BYTES,
 };
 use {
-    isoplane_runtime_build::compilation_cache::{CompilationOutput, Compiler},
+    isoplane_runtime_build::compilation_cache::{CompilationCache, CompilationOutput},
     isoplane_sandbox::wasm_sandbox::{
         testing::TemplateImage, GuestFiles, ModuleHash, SandboxProfile, WasmSandbox,
     },
@@ -57,7 +57,7 @@ impl CompiledGuests {
             .expect("open guest compilation lock");
         fs4::FileExt::lock(&lock).expect("serialize guest compilation across binaries");
         // SAFETY: only the compiler writes into this private, leased fixture directory.
-        let cache = unsafe { Compiler::from_trusted_directory(path.into()) }
+        let cache = unsafe { CompilationCache::from_trusted_directory(path.into()) }
             .expect("open compiled guest cache");
         let mut loaded = cache
             .load(engine, module)

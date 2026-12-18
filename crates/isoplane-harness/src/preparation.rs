@@ -7,7 +7,7 @@ use {
     isoplane_sandbox::wasm_sandbox::{CaptureOutput, PreparationStatistics, RuntimeImage},
 };
 use {
-    isoplane_runtime_build::compilation_cache::Compiler,
+    isoplane_runtime_build::compilation_cache::CompilationCache,
     isoplane_sandbox::wasm_sandbox::{
         testing::{MappedState, StoreBackend, TemplateImage},
         Completion, RemainingBudget, RestoredImage, SandboxProfile, WasmSandbox,
@@ -164,15 +164,15 @@ pub fn application_refusal(request: &FixturePlan) -> CaptureError {
 
 /// An empty compilation cache in a new directory, which preparation also
 /// keeps its working files in. Templates compiled through it map files there.
-fn temporary_cache() -> (tempfile::TempDir, Compiler) {
+fn temporary_cache() -> (tempfile::TempDir, CompilationCache) {
     let directory = tempfile::tempdir().expect("a compilation cache directory");
     // SAFETY: only the cache's compiler writes into this new, private directory.
-    let cache = unsafe { Compiler::from_trusted_directory(directory.path().join("cache")) }
+    let cache = unsafe { CompilationCache::from_trusted_directory(directory.path().join("cache")) }
         .expect("the compilation cache must open");
     (directory, cache)
 }
 
-fn baseline(request: &FixturePlan, cache: &Compiler) -> Result<RuntimeImage, CaptureError> {
+fn baseline(request: &FixturePlan, cache: &CompilationCache) -> Result<RuntimeImage, CaptureError> {
     Ok(
         isoplane_runtime_build::baseline::BaselinePreparation::new(cache)
             .build_blocking(request.baseline())?
@@ -183,7 +183,7 @@ fn baseline(request: &FixturePlan, cache: &Compiler) -> Result<RuntimeImage, Cap
 fn application(
     baseline: &RuntimeImage,
     request: &FixturePlan,
-    cache: &Compiler,
+    cache: &CompilationCache,
 ) -> Result<Prepared, CaptureError> {
     let (product, template) = request.over(baseline, cache.directory())?.into_parts();
     Ok(Prepared {

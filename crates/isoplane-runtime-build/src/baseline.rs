@@ -1,7 +1,7 @@
 //! Trusted runtime initialization. This worker has no authority to read
 //! an application, sign a release or publish its result.
 use crate::{
-    compilation_cache::{CacheError, CodeLease, Compiler, ProjectCompiler},
+    compilation_cache::{CacheError, CodeLease, CompilationCache, HostLibrary, NativeStorage},
     runtime_validation::{BuildProfile, RuntimeInput, RuntimeValidation, ValidationError},
 };
 use isoplane_contracts::capacity::InitializationReservation;
@@ -28,20 +28,22 @@ pub enum BaselineBuildError {
     Cancelled,
 }
 
-/// The compiler scopes a single bounded offline worker. Runtime entry can
-/// never park on external IO, so one reservation covers the whole build.
+/// The storage scope determines whether the builder can create a native
+/// baseline or prime a development cache tied to one host library.
 #[derive(Clone)]
-pub struct BaselinePreparation<C = Compiler> {
-    compiler: C,
+pub struct BaselinePreparation<Scope = NativeStorage> {
+    cache: CompilationCache<Scope>,
+}
+
+impl<Scope: Clone> BaselinePreparation<Scope> {
+    pub fn new(cache: &CompilationCache<Scope>) -> Self {
+        Self {
+            cache: cache.clone(),
+        }
+    }
 }
 
 impl BaselinePreparation {
-    pub fn new(compiler: &Compiler) -> Self {
-        Self {
-            compiler: compiler.clone(),
-        }
-    }
-
     /// Validate and compile the chosen runtime if necessary. The native
     /// lease and all private state are retained through verification.
     pub async fn build(
@@ -65,7 +67,7 @@ impl BaselinePreparation {
         code: Option<CodeLease>,
         request: BaselineRequest,
     ) -> Result<BaselineImage, BaselineBuildError> {
-        let reservation = self.compiler.initialization_slot().reserve().await;
+        let reservation = self.cache.initialization_slot().reserve().await;
         let cancel = CancellationToken::new();
         let _abandon = cancel.clone().drop_guard();
         let worker = self.clone();
@@ -92,7 +94,7 @@ impl BaselinePreparation {
         request: BaselineRequest,
     ) -> Result<BaselineImage, BaselineBuildError> {
         let reservation = self
-            .compiler
+            .cache
             .initialization_slot()
             .try_reserve()
             .map_err(|_| BaselineBuildError::Capacity)?;
@@ -113,7 +115,7 @@ impl BaselinePreparation {
         };
         let validated = RuntimeValidation::for_profile(&profile)
             .validate(RuntimeInput(request.source.module.clone()), &profile)?;
-        Ok(self.compiler.cache().get_or_compile(&validated)?)
+        Ok(self.cache.get_or_compile(&validated)?)
     }
 
     /// The return value owns the reservation even if the async caller
@@ -137,7 +139,7 @@ impl BaselinePreparation {
             .bind(
                 request,
                 reservation,
-                self.compiler.directory().to_owned(),
+                self.cache.directory().to_owned(),
                 started,
                 compiled,
             )
@@ -187,7 +189,7 @@ impl From<BaselineBuildError> for CaptureError {
 pub trait RuntimeBaselines: Send + Sync {
     fn acquire(
         &self,
-        compiler: &ProjectCompiler,
+        cache: &CompilationCache<HostLibrary>,
         request: BaselineRequest,
     ) -> impl std::future::Future<
         Output = Result<

@@ -9,7 +9,7 @@ use {
     isoplane_harness::preparation::{ApplicationCapture, CaptureError, FixturePlan},
 };
 use {
-    isoplane_runtime_build::compilation_cache::Compiler,
+    isoplane_runtime_build::compilation_cache::CompilationCache,
     isoplane_sandbox::wasm_sandbox::RestoredImage,
 };
 
@@ -51,11 +51,11 @@ impl Baseline {
     }
 }
 
-fn temporary_cache() -> (tempfile::TempDir, Compiler) {
+fn temporary_cache() -> (tempfile::TempDir, CompilationCache) {
     let directory = tempfile::tempdir().expect("an isolated compilation cache");
     // SAFETY: the cache creates this directory privately, empty, for this test,
-    // and only Compiler's compiler path writes to it.
-    let cache = unsafe { Compiler::from_trusted_directory(directory.path().join("cache")) }
+    // and only the native cache writer writes to it.
+    let cache = unsafe { CompilationCache::from_trusted_directory(directory.path().join("cache")) }
         .expect("create the compilation cache");
     (directory, cache)
 }

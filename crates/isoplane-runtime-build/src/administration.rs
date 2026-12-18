@@ -1,7 +1,7 @@
 //! Local cache commands, separate from credentials for a deployment or
 //! for loading a native artifact.
 use crate::compilation_cache::{
-    CacheError, CacheInventory, ClearReport, CompilationCache, ProjectCompiler,
+    CacheError, CacheInventory, ClearReport, CompilationCache, HostLibrary,
 };
 use std::path::{Component, Path};
 
@@ -33,14 +33,10 @@ impl From<CacheError> for AdminError {
     }
 }
 
-/// A read or clear command holds only an inventory handle.
-pub struct Administrator {
-    cache: CompilationCache<()>,
-}
-
-/// Bound to one host-selected root for the lifetime of the command.
-pub struct CacheAdministration<C = Administrator> {
-    access: C,
+/// Bound to one host-selected root. Inventory commands cannot compile.
+/// Binding the native library consumes the administrator's clear authority.
+pub struct CacheAdministration<Scope = ()> {
+    cache: CompilationCache<Scope>,
 }
 
 impl CacheAdministration {
@@ -52,9 +48,7 @@ impl CacheAdministration {
             return Err(AdminError::InvalidRoot);
         }
         Ok(Self {
-            access: Administrator {
-                cache: CompilationCache::for_administration(root.into()),
-            },
+            cache: CompilationCache::for_administration(root.into()),
         })
     }
 
@@ -66,28 +60,28 @@ impl CacheAdministration {
     pub unsafe fn for_development(
         self,
         library: &Path,
-    ) -> Result<CacheAdministration<ProjectCompiler>, AdminError> {
+    ) -> Result<CacheAdministration<HostLibrary>, AdminError> {
         // SAFETY: the caller guarantees compiler-only storage.
-        let access = unsafe { self.access.cache.compiler(library) }?;
-        Ok(CacheAdministration { access })
+        let cache = unsafe { self.cache.bind_library(library) }?;
+        Ok(CacheAdministration { cache })
     }
 
     pub fn inventory(&self) -> Result<CacheInventory, AdminError> {
-        self.access.cache.inventory().map_err(Into::into)
+        self.cache.inventory().map_err(Into::into)
     }
 
     pub fn clear(&self) -> Result<ClearReport, AdminError> {
-        self.access.cache.clear().map_err(Into::into)
+        self.cache.clear().map_err(Into::into)
     }
 }
 
-impl CacheAdministration<ProjectCompiler> {
+impl CacheAdministration<HostLibrary> {
     /// Transfer the project cache to the provider building the ordinary baseline.
-    pub fn into_compiler(self) -> ProjectCompiler {
-        self.access
+    pub fn into_cache(self) -> CompilationCache<HostLibrary> {
+        self.cache
     }
 
-    /// Consume the project compiler for one debug attachment. Priming and
+    /// Consume the development cache for one debug attachment. Priming and
     /// attachment admit the same portable bytes under the debug profile.
     /// Only validated code leaves this call. No application state is cached.
     #[cfg(feature = "local-debug")]
@@ -101,8 +95,8 @@ impl CacheAdministration<ProjectCompiler> {
             engine: sandbox,
             module,
         };
-        let output = crate::baseline::BaselinePreparation::for_development(&self.access)
-            .debug(profile, source)?;
+        let output =
+            crate::baseline::BaselinePreparation::new(&self.cache).debug(profile, source)?;
         tracing::info!(
             compiled = output.compilation.compiled(),
             "local debug runtime compilation ready"
@@ -126,7 +120,7 @@ impl CacheAdministration<ProjectCompiler> {
         {
             return Err(AdminError::InvalidRuntime);
         }
-        BaselinePreparation::for_development(&self.access)
+        BaselinePreparation::new(&self.cache)
             .prime(pair)
             .await
             .map_err(|error| match error {

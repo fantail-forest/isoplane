@@ -21,14 +21,7 @@ pub struct RuntimePreparation {
     pub debug_compiled: bool,
 }
 
-impl BaselinePreparation<ProjectCompiler> {
-    /// Only a compiler issued for this development host can prepare debug code.
-    pub(crate) fn for_development(compiler: &ProjectCompiler) -> Self {
-        Self {
-            compiler: compiler.clone(),
-        }
-    }
-
+impl BaselinePreparation<HostLibrary> {
     pub(crate) async fn prime(
         &self,
         pair: RuntimePair<impl RuntimeBaselines>,
@@ -37,10 +30,7 @@ impl BaselinePreparation<ProjectCompiler> {
         if profile.purpose != ModulePurpose::Baseline {
             return Err(ValidationError::UnauthorizedProfile.into());
         }
-        let baseline = pair
-            .baselines
-            .acquire(&self.compiler, pair.ordinary)
-            .await?;
+        let baseline = pair.baselines.acquire(&self.cache, pair.ordinary).await?;
         // Nothing in debug validation or compilation invalidates the
         // completed ordinary entry. In particular never initialize debug code.
         profile.purpose = ModulePurpose::Debug;
@@ -48,8 +38,8 @@ impl BaselinePreparation<ProjectCompiler> {
             engine: baseline.image.engine().clone(),
             module: profile,
         };
-        let compiler = self.clone();
-        let debug = tokio::task::spawn_blocking(move || compiler.debug(profile, pair.debug))
+        let builder = self.clone();
+        let debug = tokio::task::spawn_blocking(move || builder.debug(profile, pair.debug))
             .await
             .map_err(|e| BaselineBuildError::Compile(CacheError::Compile(e.into())))??;
         Ok(RuntimePreparation {
@@ -70,7 +60,7 @@ impl BaselinePreparation<ProjectCompiler> {
         }
         let validated =
             RuntimeValidation::for_profile(&profile).validate(RuntimeInput(module), &profile)?;
-        let lease = self.compiler.compiled_debug(&validated)?;
+        let lease = self.cache.compiled_debug(&validated)?;
         let module = profile
             .engine
             .debug_module(validated.admitted(), lease.code)

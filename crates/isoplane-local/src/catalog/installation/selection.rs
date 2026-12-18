@@ -372,7 +372,9 @@ impl InstallationLease {
         // SAFETY: begin established operator ownership of this installation.
         // Only the local compiler populates its private code cache.
         let compiler = unsafe {
-            isoplane_runtime_build::compilation_cache::Compiler::from_trusted_directory(directory)
+            isoplane_runtime_build::compilation_cache::CompilationCache::from_trusted_directory(
+                directory,
+            )
         }
         .map_err(InstallationError::RuntimeCache)?;
         Ok(RuntimeProvision::Local(compiler))

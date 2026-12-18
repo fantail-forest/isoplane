@@ -62,7 +62,7 @@ pub(crate) fn developer_cache(
     root: &std::path::Path,
     library: &std::path::Path,
 ) -> Result<
-    CacheAdministration<isoplane_runtime_build::compilation_cache::ProjectCompiler>,
+    CacheAdministration<isoplane_runtime_build::compilation_cache::HostLibrary>,
     isoplane_runtime_build::administration::AdminError,
 > {
     // SAFETY: the managed CLI selects per-user runtime storage outside the

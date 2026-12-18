@@ -9,7 +9,7 @@ fn an_active_rebuild_does_not_pin_previous_compilation_entries() {
     let library = directory.path().join("runtime");
     std::fs::write(&library, b"runtime").unwrap();
     let root = directory.path().join("runtimes");
-    let cache = developer_cache(&root, &library).unwrap().into_compiler();
+    let cache = developer_cache(&root, &library).unwrap().into_cache();
     let runtime_cache = |id: &[u8]| cache.lease(blake3::hash(id).as_bytes());
     let previous = runtime_cache(b"previous").unwrap();
     let old = previous.directory().to_path_buf();
