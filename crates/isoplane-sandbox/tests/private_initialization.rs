@@ -9,10 +9,10 @@ use {
     isoplane_sandbox::wasm_sandbox::api::InitializationStep,
     isoplane_sandbox::wasm_sandbox::api::InitializationTurn,
     isoplane_sandbox::wasm_sandbox::api::PreparationId,
-    isoplane_sandbox::wasm_sandbox::image::capture::Initializing,
     isoplane_sandbox::wasm_sandbox::image::format::PreparedIdentity,
-    isoplane_sandbox::wasm_sandbox::Completion, isoplane_sandbox::wasm_sandbox::InstanceStore,
-    isoplane_sandbox::wasm_sandbox::RemainingBudget, isoplane_sandbox::wasm_sandbox::WasmSandbox,
+    isoplane_sandbox::wasm_sandbox::Completion, isoplane_sandbox::wasm_sandbox::Initializing,
+    isoplane_sandbox::wasm_sandbox::InstanceStore, isoplane_sandbox::wasm_sandbox::RemainingBudget,
+    isoplane_sandbox::wasm_sandbox::WasmSandbox,
 };
 
 fn private(engine: &WasmSandbox, body: &str) -> (PreparationId, InstanceStore<Initializing>) {

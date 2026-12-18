@@ -1,10 +1,10 @@
 //! Runtime-only preparation has no wake source or application stage. The
 //! reservation and the code lease live on the worker through verification.
-use super::{Bindings, Source};
+use crate::wasm_sandbox::store::{Initializing, InstanceStore};
 use crate::wasm_sandbox::{
     api::{
         remaining_budget, AdmittedModule, CaptureError, InitializationStep, InitializationTurn,
-        ModuleProfile, ModulePurpose, PreparationId,
+        ModuleProfile, ModulePurpose,
     },
     image::runtime::{BaselineImage, BaselineRequest, RuntimeImage},
     ModuleHash, TemplateImage, WasmSandbox,
@@ -78,7 +78,7 @@ impl RuntimeInitialization {
 
     fn verify(
         &self,
-        store: super::InstanceStore<super::Initializing>,
+        store: InstanceStore<Initializing>,
         spent: u64,
     ) -> Result<BaselineImage, CaptureError> {
         let engine = self.sandbox();
@@ -151,12 +151,12 @@ impl WasmSandbox {
             .unwrap_or(source.policy.memory_limit)
             .get();
         let begin = Instant::now();
-        let mut store = self.bind_initializer(
-            PreparationId::issue()?,
-            identity,
+        let mut store = InstanceStore::begin_runtime(
+            self,
             input.code.template.clone(),
-            Source::Runtime,
-            Bindings::runtime(memory_limit, limits.log_bytes),
+            identity,
+            memory_limit,
+            limits.log_bytes,
         )?;
         let mut spent = 0u64;
         loop {

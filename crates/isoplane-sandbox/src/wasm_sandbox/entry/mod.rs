@@ -3,8 +3,8 @@ pub(crate) mod clock;
 pub(crate) mod watchdog;
 
 use crate::wasm_sandbox::api::{
-    BudgetEnd, Completion, EntryError, ExecutionLimit, GuestFailure, GuestTrap, Metering,
-    RemainingBudget, SliceEntry, SliceReport,
+    BudgetEnd, CaptureError, Completion, EntryError, ExecutionLimit, GuestFailure, GuestTrap,
+    InitializationStep, Metering, RemainingBudget, SliceEntry, SliceReport,
 };
 use crate::wasm_sandbox::guest::GuestInterface;
 use crate::wasm_sandbox::store::{context::Meter, InstanceStore, StoreGuard, UnsharedStore};
@@ -125,6 +125,35 @@ impl SliceExecutor {
             grace_end: None,
             overage_ns: 0,
         }
+    }
+
+    /// Preparation enters the same metered call path as serving. A
+    /// mutable borrow suffices for an unpublished, single-owner store.
+    pub(super) fn initialize(
+        sandbox: &super::WasmSandbox,
+        store: &mut InstanceStore<super::store::Initializing>,
+        step: InitializationStep<'_>,
+        budget: RemainingBudget,
+    ) -> Result<SliceReport, CaptureError> {
+        store.with_initializer(sandbox, step, |guest, step| {
+            if budget.slice_wall_ms_cap == 0 {
+                return Err(CaptureError::Deadline);
+            }
+            if budget.spent_ns >= budget.budget_ns() {
+                return Err(CaptureError::Budget { completion: None });
+            }
+            let entry = match step {
+                InitializationStep::Runtime => Entry::InitializeRuntime,
+                InitializationStep::Application => Entry::Initialize,
+                InitializationStep::Resume {
+                    operation, result, ..
+                } => Entry::Wake(0, operation, result),
+                InitializationStep::Collect => {
+                    Entry::GcHint(isoplane_contracts::guest::exports::GC_HINT_SNAPSHOT)
+                }
+            };
+            Ok(Self::private(guest, entry, budget))
+        })
     }
 
     /// Initialization owns a private store. It needs no serving loan,

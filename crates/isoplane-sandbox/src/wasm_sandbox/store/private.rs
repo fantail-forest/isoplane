@@ -9,7 +9,9 @@ use isoplane_contracts::guest::invocation::DispatchRecord;
 #[cfg(any(test, feature = "test-util"))]
 use isoplane_contracts::guest::result::ResultRecord;
 
-use crate::wasm_sandbox::entry::{Entry, SliceExecutor};
+#[cfg(any(test, feature = "test-util"))]
+use crate::wasm_sandbox::entry::Entry;
+use crate::wasm_sandbox::entry::SliceExecutor;
 use crate::wasm_sandbox::guest::GuestInterface;
 use crate::wasm_sandbox::image::ImageBacking;
 use crate::wasm_sandbox::store::context::StoreState;
@@ -47,6 +49,20 @@ pub struct UnsharedStore {
 use isoplane_contracts::lifecycle::CapabilityCount;
 
 impl UnsharedStore {
+    /// Reading a mapped page can also fail during capture and verification,
+    /// when there is no active guest call to classify the failure.
+    pub(in crate::wasm_sandbox) fn backing_failed(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if self
+            .live
+            .storage
+            .as_ref()
+            .is_some_and(crate::wasm_sandbox::image::fault::Watch::faulted)
+        {
+            self.template.fail_storage();
+        }
+        self.template.storage_failed()
+    }
     /// Runtime capabilities answered during initialization, counted at the engine boundary.
     pub fn initialization_pal_calls(&self) -> Result<Vec<CapabilityCount>> {
         self.live
@@ -64,6 +80,7 @@ impl UnsharedStore {
 
     /// Run `isoplane_initialize`, for pre-initialisation. Ordinary activation
     /// never calls this; the template already ran it.
+    #[cfg(any(test, feature = "test-util"))]
     pub fn run_initialize(&mut self, budget: RemainingBudget) -> SliceReport {
         SliceExecutor::private(self, Entry::Initialize, budget)
     }
@@ -71,18 +88,19 @@ impl UnsharedStore {
     /// Run `isoplane_initialize_runtime`, which starts only the guest's runtime,
     /// before any application code or data loads. A guest without the export
     /// has no separate runtime stage and completes at once.
+    #[cfg(any(test, feature = "test-util"))]
     pub fn run_initialize_runtime(&mut self, budget: RemainingBudget) -> SliceReport {
         SliceExecutor::private(self, Entry::InitializeRuntime, budget)
     }
 
-    /// Whether the guest exports `isoplane_initialize_runtime`, so that
-    /// [`UnsharedStore::run_initialize_runtime`] runs guest code.
+    /// Whether the guest supplies a separate runtime stage.
     pub fn has_initialize_runtime(&self) -> bool {
         self.live.exports.has_runtime_initializer()
     }
 
     /// Run `isoplane_gc_hint` under `budget`, which preparation charges to
     /// initialization. A guest without the export completes at once.
+    #[cfg(any(test, feature = "test-util"))]
     pub fn run_gc_hint(&mut self, pressure: u8, budget: RemainingBudget) -> SliceReport {
         SliceExecutor::private(self, Entry::GcHint(pressure), budget)
     }
@@ -211,16 +229,7 @@ impl StoreBackend for UnsharedStore {
 
     #[cfg(any(test, feature = "test-util"))]
     fn storage_failed(&self) -> bool {
-        #[cfg(target_os = "linux")]
-        if self
-            .live
-            .storage
-            .as_ref()
-            .is_some_and(crate::wasm_sandbox::image::fault::Watch::faulted)
-        {
-            return true;
-        }
-        self.template.storage_failed()
+        self.backing_failed()
     }
 
     fn memory(&mut self) -> &mut [u8] {

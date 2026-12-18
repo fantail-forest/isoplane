@@ -1,7 +1,14 @@
 //! Initializer-specific PAL. A baseline has no private settings, application
 //! filesystem, entropy source or operation scope.
-use super::*;
 use crate::wasm_sandbox::api::{BindingError, GuestImport, InitializationBindings};
+use crate::wasm_sandbox::{
+    api::{
+        ApplicationInitialization, ApplicationSource, CaptureError, PreparationId,
+        PreparationOperations,
+    },
+    GuestFileSystem,
+};
+use isoplane_providers::application_secret_source::GuestSettings;
 use parking_lot::Mutex;
 use std::sync::Arc;
 
@@ -37,13 +44,13 @@ struct Transcript {
 }
 
 #[derive(Clone)]
-pub(super) struct Bindings {
+pub(in crate::wasm_sandbox) struct InitializationPlatform {
     io: Option<Arc<dyn PreparationOperations>>,
     state: Arc<Mutex<Transcript>>,
     memory_limit_bytes: u64,
     permits_entropy: bool,
 }
-impl InitializationBindings for Bindings {
+impl InitializationBindings for InitializationPlatform {
     fn permits_entropy(&self) -> bool {
         self.permits_entropy
     }
@@ -117,8 +124,8 @@ impl InitializationBindings for Bindings {
     }
 }
 
-impl Bindings {
-    pub(super) fn runtime(memory_limit_bytes: u64, log_bytes: usize) -> Self {
+impl InitializationPlatform {
+    pub(in crate::wasm_sandbox) fn runtime(memory_limit_bytes: u64, log_bytes: usize) -> Self {
         Self {
             io: None,
             state: Arc::new(Mutex::new(Transcript {
@@ -131,7 +138,7 @@ impl Bindings {
         }
     }
 
-    pub(super) fn application(
+    pub(in crate::wasm_sandbox) fn application(
         owner: PreparationId,
         input: ApplicationInitialization,
     ) -> Result<(Self, ApplicationSource, GuestFileSystem), CaptureError> {
@@ -160,7 +167,13 @@ impl Bindings {
         ))
     }
 
-    pub(super) fn logs(&self) -> Vec<String> {
+    /// Restore verification instantiates memory only. The probe has the
+    /// same memory ceiling with no application settings or I/O authority.
+    pub(in crate::wasm_sandbox) fn probe(&self) -> Self {
+        Self::runtime(self.memory_limit_bytes, 0)
+    }
+
+    pub(in crate::wasm_sandbox) fn logs(&self) -> Vec<String> {
         self.state
             .lock()
             .logs
@@ -169,11 +182,11 @@ impl Bindings {
             .collect()
     }
 
-    pub(super) fn failure(&self, detail: String) -> String {
+    pub(in crate::wasm_sandbox) fn failure(&self, detail: String) -> String {
         with_guest_logs(detail, self.state.lock().logs.iter())
     }
 
-    pub(super) fn resources(
+    pub(in crate::wasm_sandbox) fn resources(
         &self,
     ) -> Result<isoplane_contracts::guest::native_io::PreparedResources, CaptureError> {
         let Some(io) = &self.io else {

@@ -29,11 +29,11 @@ pub use filesystem::{FileSystemError, GuestFile, GuestFileSystem};
 pub use image::executable::{NativeInputError, PrecompiledTemplate};
 pub use image::state::CapturedState;
 pub use image::{BackingFault, MemoryLayer, ModuleHash, TemplateImage, IMAGE_PAGE_BYTES};
-pub use store::InstanceStore;
 #[cfg(any(test, feature = "test-util"))]
 pub use store::{reservation::ReservedMapping, StoreBackend, UnsharedStore};
 #[cfg(not(any(test, feature = "test-util")))]
 use store::{reservation::ReservedMapping, StoreBackend, UnsharedStore};
+pub use store::{Initializing, InstanceStore};
 pub use wasmtime::PoolConcurrencyLimitError;
 
 use store::context::StoreState;
@@ -169,5 +169,35 @@ impl WasmSandbox {
         budget: RemainingBudget,
     ) -> SliceReport {
         entry::SliceExecutor::run(permit, call, budget)
+    }
+}
+
+impl WasmSandbox {
+    /// Create a single-use application initializer in its own operation scope.
+    pub fn begin_initialization(
+        &self,
+        input: api::ApplicationInitialization,
+        owner: api::PreparationId,
+    ) -> std::result::Result<InstanceStore<Initializing>, api::CaptureError> {
+        InstanceStore::begin(self, input, owner)
+    }
+
+    /// Run a single initialization, resume or collection turn.
+    pub fn initialize(
+        &self,
+        store: &mut InstanceStore<Initializing>,
+        step: api::InitializationStep<'_>,
+        budget: RemainingBudget,
+    ) -> std::result::Result<SliceReport, api::CaptureError> {
+        entry::SliceExecutor::initialize(self, store, step, budget)
+    }
+
+    /// Only complete, independently restored images can reach publication.
+    pub fn capture(
+        &self,
+        store: InstanceStore<Initializing>,
+        storage: &std::path::Path,
+    ) -> std::result::Result<image::capture::VerifiedCapture, api::CaptureError> {
+        TemplateImage::capture(self, store.into_capture_state(self)?, storage)
     }
 }

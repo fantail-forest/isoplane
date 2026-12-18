@@ -31,10 +31,9 @@ use {
     isoplane_sandbox::wasm_sandbox::api::PreparationId,
     isoplane_sandbox::wasm_sandbox::image::application::ApplicationCapture,
     isoplane_sandbox::wasm_sandbox::image::application::ApplicationPlan,
-    isoplane_sandbox::wasm_sandbox::image::capture::Initializing,
     isoplane_sandbox::wasm_sandbox::image::capture::VerifiedCapture,
-    isoplane_sandbox::wasm_sandbox::InstanceStore, isoplane_sandbox::wasm_sandbox::RemainingBudget,
-    isoplane_sandbox::wasm_sandbox::WasmSandbox,
+    isoplane_sandbox::wasm_sandbox::Initializing, isoplane_sandbox::wasm_sandbox::InstanceStore,
+    isoplane_sandbox::wasm_sandbox::RemainingBudget, isoplane_sandbox::wasm_sandbox::WasmSandbox,
 };
 
 struct Initializer {

@@ -79,6 +79,18 @@ pub enum CaptureError {
     Encoding(#[source] postcard::Error),
 }
 
+impl CaptureError {
+    pub(in crate::wasm_sandbox) fn mapping(error: anyhow::Error) -> Self {
+        if error.is::<crate::wasm_sandbox::BackingFault>()
+            || error.chain().any(|cause| cause.is::<std::io::Error>())
+        {
+            Self::StorageFault
+        } else {
+            Self::State(error)
+        }
+    }
+}
+
 /// Never reissued. A completion from a prior attempt cannot resume this one.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct PreparationId(InstanceId);

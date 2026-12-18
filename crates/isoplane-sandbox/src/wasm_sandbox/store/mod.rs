@@ -1,6 +1,8 @@
 //! Store exclusivity. No scheduler operation can borrow the guest's memory.
 mod activation;
 pub(crate) mod context;
+mod initialization;
+pub use initialization::Initializing;
 mod population;
 mod private;
 pub use population::{PopulationSnapshot, StorePopulation};
@@ -59,7 +61,7 @@ enum Residence {
 /// one call. The atomic observations are hints for scheduling and diagnostics.
 /// Transitions and reservation decisions always use the locked state.
 pub struct InstanceStore<State = Serving> {
-    pub(crate) content: State,
+    content: State,
 }
 
 /// A resident guest may be entered by any scheduler thread that has
