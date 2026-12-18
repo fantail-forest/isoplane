@@ -6,7 +6,7 @@ use tokio::time::Instant;
 
 use super::{idle::Allocation, resident::ResidentInstance, InstanceManager};
 use crate::execution_engine::{
-    completion::InvocationOwner,
+    completion::{InvocationOwner, TurnRecovery},
     state::{InstanceLease, UnstartedInvocation},
 };
 
@@ -39,6 +39,10 @@ impl InstanceLease {
 
     pub(in crate::execution_engine) fn owner(&self) -> &Arc<InvocationOwner> {
         &self.phase.job.completion
+    }
+
+    pub(in crate::execution_engine) fn recovery(&self) -> TurnRecovery {
+        TurnRecovery::start(&self.phase.job)
     }
 
     pub(super) fn into_parts(self) -> (Arc<ResidentInstance>, Allocation, UnstartedInvocation) {

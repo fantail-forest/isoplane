@@ -450,7 +450,7 @@ mod tests {
         else {
             panic!("expected wake");
         };
-        executor.scheduler.run_reserved_wake(wake);
+        executor.scheduler.run_reserved_wake(wake, &mut None);
         executor.scheduler.ready().job_done(0);
         let Poll::Ready(result) = request.as_mut().poll(&mut context) else {
             panic!("completed request must answer");

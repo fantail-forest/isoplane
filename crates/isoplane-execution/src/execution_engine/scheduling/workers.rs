@@ -2,7 +2,7 @@ use std::sync::{Arc, Weak};
 
 use super::{SliceScheduler, Visit};
 use crate::execution_engine::{
-    completion::{InvocationCompletion, InvocationOwner, TerminalReason},
+    completion::{InvocationCompletion, TurnRecovery},
     shutdown::ShutdownStatus,
 };
 
@@ -22,11 +22,6 @@ use crate::execution_engine::{
     state::{scope::ExecutionServices, UnstartedInvocation},
     ExecutionConfig, ExecutionEngine,
 };
-
-thread_local! {
-    pub(in crate::execution_engine) static IN_FLIGHT: std::cell::RefCell<Option<Weak<InvocationOwner>>> =
-        const { std::cell::RefCell::new(None) };
-}
 
 impl SliceScheduler {
     pub(in crate::execution_engine) fn start_workers(self: &Arc<Self>) -> anyhow::Result<()> {
@@ -81,24 +76,17 @@ impl SliceScheduler {
         while let Some(selection) = queue.take_turn(worker) {
             let scheduler = me.upgrade();
             if let Some(scheduler) = &scheduler {
-                let unanswered = match &selection.visit {
-                    Visit::Dispatch(job) => Some((job.responder.clone(), job.completion.clone())),
+                let mut recovery = match &selection.visit {
+                    Visit::Dispatch(job) => Some(TurnRecovery::start(job)),
                     Visit::Wake(_) => None,
                 };
                 let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    scheduler.run_turn(selection);
+                    scheduler.run_turn(selection, &mut recovery);
                 }));
-                let holding = IN_FLIGHT.replace(None).and_then(|owner| owner.upgrade());
                 if ran.is_err() {
                     scheduler.note_caught_panic("dispatch");
-                    if let Some(owner) = &holding {
-                        owner.select(TerminalReason::HostPanic, 500);
-                    }
-                    scheduler.completion.answer_after_panic(holding.clone());
-                    if let Some((responder, owner)) = unanswered {
-                        owner.select(TerminalReason::HostPanic, 500);
-                        owner.finish();
-                        owner.answer(&responder, owner.failure_result(500, "host_panic"));
+                    if let Some(interrupted) = recovery {
+                        scheduler.completion.recover(interrupted);
                     }
                 }
             } else if let Visit::Dispatch(job) = selection.visit {
@@ -507,7 +495,7 @@ pub(in crate::execution_engine) mod worker_tests {
             .completion_owner(&m, &http(LIVE))
             .expect("same caller ID with distinct ownership");
         stale.acquired(id, "warm_parked");
-        executor.completion.answer_after_panic(Some(stale));
+        executor.completion.recover(TurnRecovery::active(&stale));
         assert!(
             matches!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)),
             "a handler holding a stale dispatch id answered the live dispatch's caller"
@@ -522,8 +510,7 @@ pub(in crate::execution_engine) mod worker_tests {
             .instances
             .first_active(id, Arc::clone)
             .expect("live owner");
-        current.select(TerminalReason::HostPanic, 500);
-        executor.completion.answer_after_panic(Some(current));
+        executor.completion.recover(TurnRecovery::active(&current));
         let out = rx
             .recv_timeout(Duration::from_secs(10))
             .expect("the owning handler must answer");

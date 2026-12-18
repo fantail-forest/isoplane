@@ -2,7 +2,8 @@ use std::sync::{atomic::Ordering, Arc};
 
 use isoplane_sandbox::wasm_sandbox::{SliceEntry, WasmSandbox};
 
-use super::{workers::IN_FLIGHT, SliceScheduler};
+use super::SliceScheduler;
+use crate::execution_engine::completion::TurnRecovery;
 use crate::execution_engine::{
     instances::resident::{ExecutionGuard, LifecycleTier, ResidentInstance},
     operations::{self, INSTANCE_WORK},
@@ -34,6 +35,7 @@ impl SliceScheduler {
     pub(in crate::execution_engine) fn run_background(
         self: &Arc<Self>,
         execution: &ExecutionGuard<'_>,
+        recovery: &mut Option<TurnRecovery>,
     ) -> bool {
         let slot = execution.resident();
         if !slot.state().is_resident() {
@@ -58,6 +60,7 @@ impl SliceScheduler {
             return false;
         };
         owner.acquired(slot.id(), "background");
+        *recovery = Some(TurnRecovery::active(&owner));
         owner.add_thread_wait(slot.background().begin_turn());
         slot.wakes().selected(operations::Selection::Background);
         self.ready
@@ -65,7 +68,6 @@ impl SliceScheduler {
             .dispatches
             .fetch_add(1, Ordering::Relaxed);
         slot.scopes().start_background();
-        IN_FLIGHT.replace(Some(Arc::downgrade(&owner)));
         owner.in_scope(|| {
             let ready = self
                 .operations
@@ -182,7 +184,7 @@ mod tests {
                 .expect("warm instance");
             slot.background().request();
             let execution = slot.lock_execution();
-            assert!(executor.scheduler.run_background(&execution));
+            assert!(executor.scheduler.run_background(&execution, &mut None));
             assert_eq!(
                 *executor.metrics_raw().dispatch_outcomes.lock(),
                 std::collections::BTreeMap::from([(("success", 200), 1), ((reason, status), 1)]),

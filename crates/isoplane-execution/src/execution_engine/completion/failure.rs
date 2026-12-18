@@ -5,7 +5,7 @@ use isoplane_sandbox::wasm_sandbox::EntryError;
 
 use super::{BoundaryAction, InvocationCompletion, InvocationOwner, TerminalReason};
 use crate::execution_engine::{
-    admission::request::{answer, InvocationReply},
+    admission::request::{answer, InvocationReply, Responder},
     instances::{
         self,
         resident::{ResidentInstance, TransitionError},
@@ -13,6 +13,29 @@ use crate::execution_engine::{
     lifecycle::Registration,
     state::{PlacementError, UnstartedCause, UnstartedInvocation},
 };
+
+/// Retained outside the unwind boundary of one worker turn. Before entry
+/// the request may still need an answer even if no instance was assigned.
+pub(in crate::execution_engine) struct TurnRecovery {
+    owner: Arc<InvocationOwner>,
+    pending: Option<Responder>,
+}
+
+impl TurnRecovery {
+    pub(in crate::execution_engine) fn start(job: &UnstartedInvocation) -> Self {
+        Self {
+            owner: job.completion.clone(),
+            pending: Some(job.responder.clone()),
+        }
+    }
+
+    pub(in crate::execution_engine) fn active(owner: &Arc<InvocationOwner>) -> Self {
+        Self {
+            owner: owner.clone(),
+            pending: None,
+        }
+    }
+}
 
 impl InvocationCompletion {
     /// Rejection precedes ownership transfer. No terminal outcome or
@@ -149,22 +172,26 @@ impl InvocationCompletion {
         );
     }
 
-    /// Finalizes only the owner whose slice unwound. Pointer identity
-    /// also protects a reused slot when callers repeat dispatch identifiers.
-    pub(in crate::execution_engine) fn answer_after_panic(
-        &self,
-        holding: Option<Arc<InvocationOwner>>,
-    ) {
-        let Some(owner) = holding else {
-            return;
-        };
+    /// The worker and store guards have unwound. Classify the responsible
+    /// owner here and give any other occupants their collateral failure.
+    pub(in crate::execution_engine) fn recover(&self, interrupted: TurnRecovery) {
+        let TurnRecovery { owner, pending } = interrupted;
+        owner.select(TerminalReason::HostPanic, 500);
+        self.end_interrupted(&owner);
+        if let Some(sender) = pending {
+            owner.answer(&sender, owner.failure_result(500, "host_panic"));
+        }
+    }
+
+    /// Match the exact owner even when a caller reused a dispatch ID.
+    fn end_interrupted(&self, owner: &Arc<InvocationOwner>) {
         let _response_settlement;
         let _completion = owner.settlement();
         let Some(id) = owner.instance() else {
             return;
         };
         let did = owner.dispatch_id();
-        let tx = match self.instances.claim_response(id, &owner) {
+        let tx = match self.instances.claim_response(id, owner) {
             instances::ResponseClaim::Stale => return,
             instances::ResponseClaim::Answered => None,
             instances::ResponseClaim::Open(sender) => Some(sender),

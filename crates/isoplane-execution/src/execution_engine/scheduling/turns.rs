@@ -6,9 +6,9 @@ use isoplane_contracts::guest::invocation::DispatchKind;
 use isoplane_contracts::identity::InstanceId;
 use isoplane_sandbox::wasm_sandbox::{EntryError, SliceEntry, SlicePermit, WasmSandbox};
 
-use super::{workers::IN_FLIGHT, SliceScheduler, WakeReservation};
+use super::{SliceScheduler, WakeReservation};
 use crate::execution_engine::{
-    completion::{BoundaryAction, InvocationCompletion, InvocationOwner},
+    completion::{BoundaryAction, InvocationCompletion, InvocationOwner, TurnRecovery},
     first_activation,
     instances::{
         self,
@@ -50,7 +50,6 @@ impl SliceScheduler {
     }
 
     fn run_owned_dispatch(self: &Arc<Self>, job: UnstartedInvocation) {
-        IN_FLIGHT.replace(Some(Arc::downgrade(&job.completion)));
         match self.instances.acquire(job) {
             Ok(lease) => self.begin_dispatch(lease),
             Err((job, cause)) => {
@@ -176,13 +175,17 @@ impl SliceScheduler {
     }
 
     /// Runs one guest slice, then returns remaining work to the queue.
-    pub(in crate::execution_engine) fn run_reserved_wake(self: &Arc<Self>, wake: WakeReservation) {
+    pub(in crate::execution_engine) fn run_reserved_wake(
+        self: &Arc<Self>,
+        wake: WakeReservation,
+        recovery: &mut Option<TurnRecovery>,
+    ) {
         let slot = wake.slot.clone();
         let queue = self.ready.clone();
         let Some(execution) = slot.claim_wake(move || queue.push_reserved(wake)) else {
             return;
         };
-        self.visit_wake(&execution);
+        self.visit_wake(&execution, recovery);
     }
 
     #[cfg(test)]
@@ -192,11 +195,15 @@ impl SliceScheduler {
             panic!("expected wake");
         };
         assert_eq!(wake.slot.id(), slot.id());
-        self.run_reserved_wake(wake);
+        self.run_reserved_wake(wake, &mut None);
         self.ready.job_done(0);
     }
 
-    fn visit_wake(self: &Arc<Self>, execution: &ExecutionGuard<'_>) {
+    fn visit_wake(
+        self: &Arc<Self>,
+        execution: &ExecutionGuard<'_>,
+        recovery: &mut Option<TurnRecovery>,
+    ) {
         let slot = execution.resident();
         if self
             .instances
@@ -207,17 +214,21 @@ impl SliceScheduler {
         }
         let request_ready = self.has_starts(slot.id()) || self.has_runnable(slot);
         let background_first = slot.wakes().prefer_background(request_ready);
-        if !(background_first && self.run_background(execution)) {
+        if !(background_first && self.run_background(execution, recovery)) {
             slot.wakes().selected(operations::Selection::Foreground);
-            if !self.begin_joined(execution) {
-                self.run_woken(execution);
+            if !self.begin_joined(execution, recovery) {
+                self.run_woken(execution, recovery);
             }
         }
         self.schedule_remaining(slot);
     }
 
     /// Begins one dispatch that joined while another slice held the instance.
-    fn begin_joined(self: &Arc<Self>, execution: &ExecutionGuard<'_>) -> bool {
+    fn begin_joined(
+        self: &Arc<Self>,
+        execution: &ExecutionGuard<'_>,
+        recovery: &mut Option<TurnRecovery>,
+    ) -> bool {
         let slot = execution.resident();
         if !self.instances.has_starts(slot.id()) {
             return false;
@@ -228,8 +239,8 @@ impl SliceScheduler {
         let Some(start) = self.instances.next_start(slot.id()) else {
             return false;
         };
+        *recovery = Some(start.recovery());
         let owner = start.owner().clone();
-        IN_FLIGHT.replace(Some(Arc::downgrade(&owner)));
         owner.in_scope(|| self.enter_start(slot, start, permit));
         true
     }
@@ -239,7 +250,11 @@ impl SliceScheduler {
     }
 
     /// Skip stale deliveries but run at most one guest slice per wake.
-    fn run_woken(self: &Arc<Self>, execution: &ExecutionGuard<'_>) {
+    fn run_woken(
+        self: &Arc<Self>,
+        execution: &ExecutionGuard<'_>,
+        recovery: &mut Option<TurnRecovery>,
+    ) {
         let slot = execution.resident();
         if !self.completion.check_parked(slot) {
             return;
@@ -267,7 +282,7 @@ impl SliceScheduler {
                 operations::OperationRead::Pending => return,
                 operations::OperationRead::Stale => continue,
             };
-            IN_FLIGHT.replace(Some(Arc::downgrade(&owner)));
+            *recovery = Some(TurnRecovery::active(&owner));
             return owner.in_scope(|| self.run_woken_slice(slot, guard, ready, &owner));
         }
     }

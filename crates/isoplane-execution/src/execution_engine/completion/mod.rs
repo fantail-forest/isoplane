@@ -1,7 +1,8 @@
 mod boundary;
 mod delivery;
 pub(super) mod disposition;
-pub(super) mod failure;
+mod failure;
+pub(super) use failure::TurnRecovery;
 mod grace;
 mod release;
 pub(super) mod reply;

@@ -9,7 +9,7 @@ use isoplane_contracts::{
 
 use super::{Arc, HashMap, ReadyQueue, RunnableSet, SliceScheduler, Turn, VecDeque, Visit};
 use crate::execution_engine::{
-    completion::InvocationCompletion,
+    completion::{InvocationCompletion, TurnRecovery},
     first_activation::RestorePermit,
     state::{PlacementError, UnstartedCause, UnstartedInvocation},
 };
@@ -130,7 +130,11 @@ impl RunnableSet {
 }
 
 impl SliceScheduler {
-    pub(super) fn run_turn(self: &Arc<Self>, mut selected: Selection) {
+    pub(super) fn run_turn(
+        self: &Arc<Self>,
+        mut selected: Selection,
+        recovery: &mut Option<TurnRecovery>,
+    ) {
         if self.tasks.stopped() {
             if let Visit::Dispatch(job) = selected.visit {
                 InvocationCompletion::finish_unstarted(
@@ -231,7 +235,7 @@ impl SliceScheduler {
                 Some(permit) => self.restore_candidate(*job, permit),
                 None => self.run_dispatch(*job),
             },
-            Visit::Wake(wake) => self.run_reserved_wake(wake),
+            Visit::Wake(wake) => self.run_reserved_wake(wake, recovery),
         }
     }
 }

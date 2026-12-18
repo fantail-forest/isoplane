@@ -9,7 +9,7 @@ use parking_lot::Mutex;
 use crate::{
     execution_engine::{
         admission::request::{InvocationReply, RequestRoute},
-        completion::{disposition::warm, TerminalReason},
+        completion::disposition::warm,
         instances::resident::LifecycleTier,
         route_breaker::{RouteBreakerConfig, RouteKeyId},
         scheduling::workers::worker_tests::{app, executor, http},
@@ -67,7 +67,7 @@ fn wake_after_the_requester_leaves(
     else {
         panic!("wake expected")
     };
-    executor.scheduler.run_reserved_wake(wake);
+    executor.scheduler.run_reserved_wake(wake, &mut None);
     (slot, response)
 }
 
@@ -383,7 +383,7 @@ async fn pressure_returns_unstarted_joins_in_order_only_when_the_queue_can_hold_
         let queued = loop {
             match executor.scheduler.ready().pop(0).unwrap() {
                 Visit::Dispatch(job) => break job,
-                Visit::Wake(wake) => executor.scheduler.run_reserved_wake(wake),
+                Visit::Wake(wake) => executor.scheduler.run_reserved_wake(wake, &mut None),
             }
         };
         assert_eq!(queued.rec.dispatch_id, id);
@@ -926,7 +926,7 @@ fn a_wake_visit_runs_one_slice_and_requeues_remaining_completions() {
     let Visit::Wake(wake) = executor.scheduler.ready().pop(0).expect("first wake") else {
         panic!("wake expected")
     };
-    executor.scheduler.run_reserved_wake(wake);
+    executor.scheduler.run_reserved_wake(wake, &mut None);
     assert_eq!(
         owner.usage().slices,
         2,
@@ -944,7 +944,7 @@ fn a_wake_visit_runs_one_slice_and_requeues_remaining_completions() {
     let Visit::Wake(wake) = executor.scheduler.ready().pop(0).expect("second wake") else {
         panic!("wake expected")
     };
-    executor.scheduler.run_reserved_wake(wake);
+    executor.scheduler.run_reserved_wake(wake, &mut None);
     assert_eq!(owner.usage().slices, 3);
     assert_eq!(
         response
@@ -1115,7 +1115,7 @@ fn a_fatal_background_turn_discards_a_parked_request_without_charging_it_for_the
     slot.background().request();
     {
         let execution = slot.lock_execution();
-        assert!(engine.scheduler.run_background(&execution));
+        assert!(engine.scheduler.run_background(&execution, &mut None));
     }
     assert_eq!(response.try_recv().unwrap().status, 503);
     assert_eq!(owner.outcome(), Some(("instance_discarded", 503)));
@@ -1205,8 +1205,7 @@ fn a_host_panic_settles_a_waiting_join_without_another_turn() {
     let (join, second, waiting) = job(&engine, &revision, 2, None);
     engine.scheduler.run_dispatch(join);
     assert!(engine.instances.has_starts(slot.id()));
-    active.select(TerminalReason::HostPanic, 500);
-    engine.completion.answer_after_panic(Some(active));
+    engine.completion.recover(TurnRecovery::active(&active));
     assert_eq!(first.try_recv().unwrap().status, 500);
     assert_eq!(second.try_recv().unwrap().status, 503);
     assert_eq!(waiting.outcome(), Some(("instance_discarded", 503)));
@@ -1315,7 +1314,7 @@ fn a_background_clock_refusal_withdraws_an_idle_store_without_inventing_a_turn()
         let execution = slot.lock_execution();
         assert!(isoplane_sandbox::wasm_sandbox::testing::with_clock_failure(
             0,
-            || engine.scheduler.run_background(&execution)
+            || engine.scheduler.run_background(&execution, &mut None)
         ));
     }
     assert_instance_fully_released(&engine, &module, &slot);
@@ -1379,7 +1378,7 @@ impl RefuseWake {
         let queue = engine.scheduler.ready();
         assert_eq!(queue.depth(), 1);
         let selection = queue.take_turn(0).expect("queued wake");
-        engine.scheduler.run_turn(selection);
+        engine.scheduler.run_turn(selection, &mut None);
         queue.job_done(0);
         assert_eq!(
             &*self.observed.lock(),

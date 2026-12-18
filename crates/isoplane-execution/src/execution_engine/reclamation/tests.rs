@@ -245,7 +245,7 @@ fn background_work_remains_chargeable_to_the_original_registration() {
     {
         let execution = slot.lock_execution();
         slot.background().request();
-        assert!(executor.scheduler.run_background(&execution));
+        assert!(executor.scheduler.run_background(&execution, &mut None));
         assert!(matches!(response.try_recv(), Err(TryRecvError::Empty)));
         executor.completion.end_instance(
             &slot,
