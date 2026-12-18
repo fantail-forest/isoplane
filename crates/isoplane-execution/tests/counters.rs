@@ -7,14 +7,17 @@ use isoplane_contracts::config::{AppManifest, Bindings};
 use isoplane_contracts::guest::invocation::{DispatchRecord, HttpRequest};
 use isoplane_contracts::guest::status::TrapCode;
 
-use isoplane_execution::execution_engine::{
-    testing::RequestRoute, ExecutionConfig, ExecutionEngine, ExecutionServices,
-};
 use isoplane_harness::fakes::*;
-use isoplane_sandbox::wasm_sandbox::OutboundConnections;
+use isoplane_sandbox::wasm_sandbox::ConnectionSettings;
 use {
     isoplane_contracts::identity::Revision,
     isoplane_sandbox::wasm_sandbox::{testing::InstanceSource, Resolver},
+};
+use {
+    isoplane_execution::execution_engine::{
+        testing::RequestRoute, ExecutionConfig, ExecutionEngine,
+    },
+    isoplane_sandbox::wasm_sandbox::OperationServices,
 };
 
 const T: Duration = Duration::from_secs(10);
@@ -39,13 +42,13 @@ struct Rig {
 
 fn rig(cfg: ExecutionConfig) -> Rig {
     let fetcher = Arc::new(FakeFetcher::default());
-    let svc = Arc::new(ExecutionServices {
-        egress: Arc::new(OutboundConnections::new(
+    let svc = Arc::new(
+        OperationServices::new(ConnectionSettings::new(
             Box::new(Fixed(vec!["93.184.216.34:80".parse().unwrap()])),
             isoplane_harness::uniform_connection_limits(1024),
-        )),
-        http: fetcher.clone(),
-    });
+        ))
+        .with_http(fetcher.clone()),
+    );
     Rig {
         cell: ExecutionEngine::new(cfg, svc).expect("a cell starts"),
     }

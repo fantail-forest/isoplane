@@ -59,7 +59,7 @@ mod tests {
     }
 
     async fn ipv4_round_trip(mapped: bool, hostname: bool) {
-        use crate::wasm_sandbox::network::{OutboundConnections, Resolver, SystemResolver};
+        use crate::wasm_sandbox::network::{ConnectionSettings, Resolver, SystemResolver};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
             .await
@@ -85,11 +85,12 @@ mod tests {
         } else {
             resolved
         };
-        let policy = OutboundConnections::system(
+        let policy = ConnectionSettings::system(
             crate::wasm_sandbox::network::ConnectionLimits::uniform(1).expect("connection limits"),
         )
         .unwrap()
-        .with_destinations(std::sync::Arc::new(OwnedPeer(address)));
+        .with_destinations(std::sync::Arc::new(OwnedPeer(address)))
+        .bind();
         let owner = ConnectionOwner::new(
             "ipv4-qualification".into(),
             isoplane_contracts::identity::InstanceId(1),
@@ -131,10 +132,11 @@ mod tests {
             .await
             .unwrap();
         let peer = listener.local_addr().unwrap();
-        let policy = crate::wasm_sandbox::network::OutboundConnections::system(
+        let policy = crate::wasm_sandbox::network::ConnectionSettings::system(
             crate::wasm_sandbox::network::ConnectionLimits::uniform(2).expect("connection limits"),
         )
-        .unwrap();
+        .unwrap()
+        .bind();
         let stranger = ConnectionOwner::new(
             "stranger".into(),
             isoplane_contracts::identity::InstanceId(1),

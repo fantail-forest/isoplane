@@ -11,17 +11,16 @@ use isoplane_execution::execution_engine::testing::ApplicationUsage;
 use isoplane_execution::execution_engine::testing::{PendingOperations, INVALID_FUTURE};
 use isoplane_harness::fakes::*;
 use isoplane_harness::logging::GuestLogs;
-use isoplane_sandbox::wasm_sandbox::OutboundConnections;
+use isoplane_sandbox::wasm_sandbox::ConnectionSettings;
 use {
     isoplane_contracts::identity::{InstanceId, Revision},
     isoplane_sandbox::wasm_sandbox::Resolver,
 };
 use {
-    isoplane_execution::execution_engine::{
-        testing::{InstanceExecution, LivePlatform, OperationRuntime},
-        ExecutionServices,
+    isoplane_execution::execution_engine::testing::{
+        InstanceExecution, LivePlatform, OperationRuntime,
     },
-    isoplane_sandbox::wasm_sandbox::testing::ApplicationPolicy,
+    isoplane_sandbox::wasm_sandbox::{testing::ApplicationPolicy, OperationServices},
 };
 
 struct Fixed(Vec<SocketAddr>);
@@ -64,14 +63,9 @@ fn vtable_with_resolver(
     allowlist: Option<Vec<String>>,
 ) -> Vt {
     let fetcher = Arc::new(FakeFetcher::default());
-    let egress = Arc::new(OutboundConnections::new(
-        resolver,
-        isoplane_harness::uniform_connection_limits(1024),
-    ));
-    let services = Arc::new(ExecutionServices {
-        egress,
-        http: fetcher.clone(),
-    });
+    let egress =
+        ConnectionSettings::new(resolver, isoplane_harness::uniform_connection_limits(1024));
+    let services = Arc::new(OperationServices::new(egress).with_http(fetcher.clone()));
     let futures = Arc::new(PendingOperations::new(256 * 1024));
     let wake = Arc::new(RecordingWake::default());
     let meters = Arc::new(ApplicationUsage::new());
@@ -320,7 +314,7 @@ async fn an_http_dns_failure_is_io_and_does_not_count_as_a_policy_denial() {
         "a missing DNS name must not inflate destination policy denials"
     );
     assert_eq!(
-        runtime.connections().instance_connections(v.ctx.instance()),
+        runtime.services().instance_connections(v.ctx.instance()),
         0,
         "a failed DNS lookup must hold no connection permit"
     );

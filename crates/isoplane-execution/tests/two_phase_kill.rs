@@ -6,15 +6,18 @@ use isoplane_contracts::config::{AppManifest, Bindings};
 use isoplane_contracts::guest::invocation::HttpRequest;
 use isoplane_sandbox::wasm_sandbox::{Completion, SandboxProfile, WasmSandbox};
 
-use isoplane_execution::execution_engine::{
-    testing::{InvocationReply, RequestRoute},
-    ExecutionEngine, ExecutionServices,
-};
 use isoplane_harness::fakes::*;
 use isoplane_sandbox::wasm_sandbox::ActivationImage;
-use isoplane_sandbox::wasm_sandbox::OutboundConnections;
+use isoplane_sandbox::wasm_sandbox::ConnectionSettings;
 use isoplane_test_support::wait_for;
 use {isoplane_contracts::identity::Revision, isoplane_sandbox::wasm_sandbox::Resolver};
+use {
+    isoplane_execution::execution_engine::{
+        testing::{InvocationReply, RequestRoute},
+        ExecutionEngine,
+    },
+    isoplane_sandbox::wasm_sandbox::OperationServices,
+};
 
 /// Large enough that the grace window takes its 10% branch rather than the
 /// floor: B = 40 ms, G = 4 ms.
@@ -36,14 +39,14 @@ fn misbehaver_wasm() -> Vec<u8> {
     isoplane_fixtures::rust("misbehaver")
 }
 
-fn services() -> Arc<ExecutionServices> {
-    Arc::new(ExecutionServices {
-        egress: Arc::new(OutboundConnections::new(
+fn services() -> Arc<OperationServices> {
+    Arc::new(
+        OperationServices::new(ConnectionSettings::new(
             Box::new(NoDns),
             isoplane_harness::uniform_connection_limits(1024),
-        )),
-        http: Arc::new(FakeFetcher::default()),
-    })
+        ))
+        .with_http(Arc::new(FakeFetcher::default())),
+    )
 }
 
 fn manifest(name: &str) -> AppManifest {

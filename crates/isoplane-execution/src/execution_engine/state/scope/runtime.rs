@@ -10,7 +10,7 @@ use std::sync::Arc;
 use crate::execution_engine::accounting::statistics::ExecutionMetrics;
 use crate::execution_engine::operations::PendingOperations;
 use crate::execution_engine::state::{BackgroundTurn, ReadyWork, ScheduleResult};
-use isoplane_sandbox::wasm_sandbox::OutboundConnections;
+use isoplane_sandbox::wasm_sandbox::OperationServices;
 
 /// How a completed host future gets back to an execution-pool thread.
 pub trait ReadySignal: Send + Sync + 'static {
@@ -20,39 +20,10 @@ pub trait ReadySignal: Send + Sync + 'static {
     }
 }
 
-/// Host-selected services available to guest operations.
-pub struct ExecutionServices {
-    pub egress: Arc<OutboundConnections>,
-    #[cfg(feature = "rust-guests")]
-    pub http: Arc<dyn isoplane_sandbox::wasm_sandbox::HttpTransport>,
-}
-
-impl ExecutionServices {
-    /// A node's services over `egress`. A host built for Rust guests also
-    /// fetches HTTP over the real transport, returning inline the response
-    /// bodies within the default threshold.
-    pub fn new(egress: Arc<OutboundConnections>) -> Self {
-        Self {
-            egress,
-            #[cfg(feature = "rust-guests")]
-            http: Arc::new(isoplane_sandbox::wasm_sandbox::PlainHttp::new(
-                isoplane_contracts::config::DEFAULT_INLINE_RESPONSE_BYTES,
-            )),
-        }
-    }
-
-    /// Returns inline the fetched response bodies of at most `bytes`.
-    #[cfg(feature = "rust-guests")]
-    pub fn with_inline_response_bytes(mut self, bytes: usize) -> Self {
-        self.http = Arc::new(isoplane_sandbox::wasm_sandbox::PlainHttp::new(bytes));
-        self
-    }
-}
-
 /// The host lends the sandbox an operation context for just one generation.
 /// The reactor, pending operations and scheduler are fixed when a host starts.
 pub struct OperationRuntime {
-    services: Arc<ExecutionServices>,
+    services: Arc<OperationServices>,
     futures: Arc<PendingOperations>,
     #[cfg(any(test, feature = "test-util"))]
     metrics: Arc<ExecutionMetrics>,
@@ -62,7 +33,7 @@ pub struct OperationRuntime {
 
 impl OperationRuntime {
     pub fn new(
-        services: Arc<ExecutionServices>,
+        services: Arc<OperationServices>,
         futures: Arc<PendingOperations>,
         wake: Arc<dyn ReadySignal>,
         reactor: tokio::runtime::Handle,
@@ -95,7 +66,7 @@ impl OperationRuntime {
     }
 
     pub(super) fn instance_connections(&self, instance: InstanceId) -> u64 {
-        self.services.egress.instance_connections(instance)
+        self.services.instance_connections(instance)
     }
 
     pub(super) fn release_instance(&self, instance: InstanceId) {
@@ -122,15 +93,11 @@ impl OperationRuntime {
         &self,
         operations: Arc<CompletionPort>,
         usage: crate::execution_engine::accounting::reactor::TaskUsage,
+        lifetime: isoplane_sandbox::wasm_sandbox::NetworkLifetime,
     ) -> OperationContext {
-        let context = OperationContext::new(
-            self.services.egress.clone(),
-            operations,
-            self.reactor.clone(),
-            Arc::new(usage),
-        );
-        #[cfg(feature = "rust-guests")]
-        let context = context.with_http(self.services.http.clone());
+        let context =
+            self.services
+                .dispatch(operations, self.reactor.clone(), Arc::new(usage), lifetime);
         #[cfg(any(test, feature = "test-util"))]
         let context = {
             let metrics = self.metrics.clone();
@@ -147,7 +114,7 @@ impl OperationRuntime {
 #[cfg(any(test, feature = "test-util"))]
 impl OperationRuntime {
     pub fn for_test(
-        services: Arc<ExecutionServices>,
+        services: Arc<OperationServices>,
         futures: Arc<PendingOperations>,
         wake: Arc<dyn ReadySignal>,
     ) -> Arc<Self> {
@@ -168,7 +135,7 @@ impl OperationRuntime {
         &self.metrics
     }
 
-    pub fn connections(&self) -> &Arc<OutboundConnections> {
-        &self.services.egress
+    pub fn services(&self) -> &Arc<OperationServices> {
+        &self.services
     }
 }

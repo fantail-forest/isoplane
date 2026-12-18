@@ -78,11 +78,11 @@ impl ExecutionControl for InstanceExecution {
     fn context_for(&self, owner: &super::dispatch::InvocationState) -> Option<OperationContext> {
         let runtime = self.rt.as_ref()?;
         let operations = self.callbacks_for(owner)?;
-        Some(
-            runtime
-                .context(operations, self.reactor_usage_for(owner))
-                .with_network_lifetime(owner.cancellation().network_lifetime()),
-        )
+        Some(runtime.context(
+            operations,
+            self.reactor_usage_for(owner),
+            owner.cancellation().network_lifetime(),
+        ))
     }
 }
 

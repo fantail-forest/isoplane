@@ -10,15 +10,14 @@ use isoplane_execution::execution_engine::testing::ApplicationUsage;
 use isoplane_execution::execution_engine::testing::PendingOperations;
 use isoplane_sandbox::wasm_sandbox::testing::{GuestImport, PlatformServices};
 use isoplane_sandbox::wasm_sandbox::{
-    DenyReason, DestinationPolicy, DnsError, OutboundConnections, Resolver,
+    ConnectionSettings, DenyReason, DestinationPolicy, DnsError, Resolver,
 };
 use tokio::sync::{mpsc, oneshot, Notify};
 use {
-    isoplane_execution::execution_engine::{
-        testing::{InstanceExecution, LivePlatform, OperationRuntime, ReadySignal},
-        ExecutionServices,
+    isoplane_execution::execution_engine::testing::{
+        InstanceExecution, LivePlatform, OperationRuntime, ReadySignal,
     },
-    isoplane_sandbox::wasm_sandbox::testing::ApplicationPolicy,
+    isoplane_sandbox::wasm_sandbox::{testing::ApplicationPolicy, OperationServices},
 };
 
 pub async fn deadline<T>(future: impl std::future::Future<Output = T>) -> T {
@@ -109,15 +108,13 @@ impl Server {
     }
 }
 
-pub fn services(address: SocketAddr) -> Arc<ExecutionServices> {
-    let policy = Arc::new(
-        OutboundConnections::new(
-            Box::new(Endpoint(address)),
-            isoplane_harness::uniform_connection_limits(1),
-        )
-        .with_destinations(Arc::new(Endpoint(address))),
-    );
-    Arc::new(ExecutionServices::new(policy).with_inline_response_bytes(0))
+pub fn services(address: SocketAddr) -> Arc<OperationServices> {
+    let policy = ConnectionSettings::new(
+        Box::new(Endpoint(address)),
+        isoplane_harness::uniform_connection_limits(1),
+    )
+    .with_destinations(Arc::new(Endpoint(address)));
+    Arc::new(OperationServices::new(policy).with_inline_response_bytes(0))
 }
 
 #[derive(Default)]
@@ -139,12 +136,12 @@ pub struct Rig {
     wake: Arc<Wake>,
 }
 impl Rig {
-    pub fn new(services: Arc<ExecutionServices>, tenant: &str, instance: InstanceId) -> Self {
+    pub fn new(services: Arc<OperationServices>, tenant: &str, instance: InstanceId) -> Self {
         Self::with_budget(services, tenant, instance, 256 * 1024)
     }
 
     pub fn with_budget(
-        services: Arc<ExecutionServices>,
+        services: Arc<OperationServices>,
         tenant: &str,
         instance: InstanceId,
         result_bytes: usize,
@@ -251,7 +248,7 @@ pub fn register(
 }
 
 pub fn cell(
-    services: Arc<ExecutionServices>,
+    services: Arc<OperationServices>,
     activator: Arc<dyn isoplane_sandbox::wasm_sandbox::testing::InstanceSource>,
 ) -> (
     Arc<isoplane_execution::execution_engine::ExecutionEngine>,

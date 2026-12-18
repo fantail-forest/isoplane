@@ -29,9 +29,10 @@ pub use api::{
     GuestFailure, GuestTrap, InitializationStep, InitializationTurn, InvocationControl, Metering,
     ModuleInput, ModuleProfile, ModulePurpose, OperationCompletion, OperationContext,
     OperationError, OperationGeneration, OperationId, OperationKind, OperationOwner,
-    OperationResult, OperationTicket, OperationValue, PreparationCompletion, PreparationId,
-    PreparationOperations, ReadReservation, RemainingBudget, ResultDelivery, RuntimeCode,
-    RuntimeInitialization, SignalResult, SliceEntry, SlicePermit, SliceReport, StoreRequest,
+    OperationResult, OperationServices, OperationTicket, OperationValue, PreparationCompletion,
+    PreparationId, PreparationOperations, ReadReservation, RemainingBudget, ResultDelivery,
+    RuntimeCode, RuntimeInitialization, SignalResult, SliceEntry, SlicePermit, SliceReport,
+    StoreRequest,
 };
 #[cfg(feature = "local-debug")]
 pub use api::{DebugCapability, DebugFault, DebugModule, DebugStop, DEBUG_BUDGET_MS};
@@ -67,7 +68,7 @@ pub use api::{HttpTransport, OutboundBody, OutboundRequest, OutboundResponse, Re
 pub use network::PinnedConnection;
 pub use network::{
     ConnectionCeilings, ConnectionLimit, ConnectionLimitProblem, ConnectionLimits,
-    ConnectionLimitsError, NetworkError, NetworkLifetime, OutboundConnections,
+    ConnectionLimitsError, ConnectionSettings, NetworkError, NetworkLifetime,
 };
 #[cfg(feature = "rust-guests")]
 pub use outbound_http::PlainHttp;

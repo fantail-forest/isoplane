@@ -60,7 +60,7 @@ async fn http_exchange(runtime: GuestRuntime, mode: &str) -> String {
     )
     .await;
     if mode == "request-cancel" {
-        let egress = reactor.runtime().connections().clone();
+        let egress = reactor.runtime().services().clone();
         let instance = reactor.context.instance();
         assert!(
             reactor.futures.end_dispatch(reactor.context.instance(), 1),

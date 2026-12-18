@@ -22,13 +22,12 @@ use isoplane_contracts::identity::{InstanceId, Revision};
 use isoplane_execution::execution_engine::testing::ApplicationUsage;
 use isoplane_execution::execution_engine::testing::{PendingOperations, Ready};
 use isoplane_sandbox::wasm_sandbox::testing::Response;
-use isoplane_sandbox::wasm_sandbox::OutboundConnections;
+use isoplane_sandbox::wasm_sandbox::ConnectionSettings;
 use {
-    isoplane_execution::execution_engine::{
-        testing::{InstanceExecution, LivePlatform, OperationRuntime, ReadySignal},
-        ExecutionServices,
+    isoplane_execution::execution_engine::testing::{
+        InstanceExecution, LivePlatform, OperationRuntime, ReadySignal,
     },
-    isoplane_sandbox::wasm_sandbox::testing::ApplicationPolicy,
+    isoplane_sandbox::wasm_sandbox::{testing::ApplicationPolicy, OperationServices},
 };
 
 /// How long a test waits on the reactor, a peer or a resolver before it is a hung test.
@@ -38,10 +37,10 @@ pub const WAKE_DEADLINE: Duration = Duration::from_secs(60);
 ///
 /// ```compile_fail
 /// let limits = isoplane_harness::production_connection_limits();
-/// let policy = isoplane_sandbox::wasm_sandbox::OutboundConnections::system(limits).unwrap();
+/// let policy = isoplane_sandbox::wasm_sandbox::ConnectionSettings::system(limits).unwrap();
 /// let network = isoplane_harness::Network(policy);
 /// ```
-pub struct Network(OutboundConnections);
+pub struct Network(ConnectionSettings);
 
 /// The node's default outbound connection limits, which [`Network`] enforces.
 pub fn production_connection_limits() -> isoplane_sandbox::wasm_sandbox::ConnectionLimits {
@@ -72,7 +71,7 @@ pub fn uniform_connection_limits(
 impl Default for Network {
     fn default() -> Self {
         Self(
-            OutboundConnections::system(production_connection_limits())
+            ConnectionSettings::system(production_connection_limits())
                 .expect("the production egress policy must initialize"),
         )
     }
@@ -81,7 +80,7 @@ impl Default for Network {
 impl Network {
     /// Uses a controlled resolver while retaining the production network budgets.
     pub fn with_resolver(resolver: Box<dyn isoplane_sandbox::wasm_sandbox::Resolver>) -> Self {
-        Self(OutboundConnections::new(
+        Self(ConnectionSettings::new(
             resolver,
             production_connection_limits(),
         ))
@@ -176,13 +175,13 @@ impl Reactor {
         };
         configure(&mut policy);
         logging::LogCapture::global();
-        let egress = Arc::new(network.0);
+        let egress = network.0;
         let futures = Arc::new(PendingOperations::new(
             isoplane_execution::execution_engine::ExecutionConfig::default().buffered_future_bytes,
         ));
         let wake = Arc::new(Wake(tokio::sync::Notify::new()));
         let runtime = OperationRuntime::for_test(
-            Arc::new(ExecutionServices::new(egress)),
+            Arc::new(OperationServices::new(egress)),
             futures.clone(),
             wake.clone(),
         );

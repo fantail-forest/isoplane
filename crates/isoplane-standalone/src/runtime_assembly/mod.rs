@@ -14,13 +14,10 @@ use crate::{
 };
 use anyhow::Context;
 use isoplane_contracts::{dispatch::InvocationDispatcher, lifecycle::ApplicationLifecycle};
-use isoplane_execution::execution_engine::{
-    ExecutionConfig, ExecutionEngine, ExecutionServices, ShutdownStatus,
-};
 use isoplane_ingress::{HTTPServer, IngressMetrics};
 use isoplane_local::catalog::{self, RoutePublication, StartupGuard};
 use isoplane_providers::application_metadata_source::ApplicationMetadataSource;
-use isoplane_sandbox::wasm_sandbox::{DestinationPolicy, OutboundConnections, WasmSandbox};
+use isoplane_sandbox::wasm_sandbox::{ConnectionSettings, DestinationPolicy, WasmSandbox};
 use rustix::process::{getrlimit, setrlimit, Resource, Rlimit};
 use std::{
     future::Future,
@@ -30,6 +27,10 @@ use std::{
 };
 use tokio::{net::TcpListener, sync::OnceCell};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
+use {
+    isoplane_execution::execution_engine::{ExecutionConfig, ExecutionEngine, ShutdownStatus},
+    isoplane_sandbox::wasm_sandbox::OperationServices,
+};
 
 /// Execute a foreground serve command, including its static validation modes.
 pub(crate) async fn serve(
@@ -214,9 +215,9 @@ impl RuntimeAssembly {
             .map(|inventory| inventory.policies(&settings.apps, &sandbox))
             .transpose()?
             .unwrap_or_default();
-        let outgoing = OutboundConnections::system(settings.connection_limits()?)?
+        let outgoing = ConnectionSettings::system(settings.connection_limits()?)?
             .with_destinations(destinations);
-        let services = ExecutionServices::new(Arc::new(outgoing));
+        let services = OperationServices::new(outgoing);
         #[cfg(feature = "rust-guests")]
         let services = services.with_inline_response_bytes(settings.network.inline_response_bytes);
         // SAFETY: only the installation's private compiler registry can

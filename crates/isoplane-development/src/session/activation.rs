@@ -5,16 +5,19 @@ use isoplane_contracts::{
     lifecycle::{ApplicationLifecycle, RegistrationSource, SelectionDecision},
     observation::ExecutionObserver,
 };
-use isoplane_execution::execution_engine::{ExecutionEngine, ExecutionServices, ShutdownStatus};
 use isoplane_ingress::http_server::RoutePublisher;
 use isoplane_local::catalog;
 use isoplane_providers::application_metadata_source::ApplicationMetadataSource;
 use isoplane_sandbox::wasm_sandbox::{
-    ConnectionCeilings, ConnectionLimits, LocalDevelopmentDestinations, NetworkLimits,
-    OutboundConnections,
+    ConnectionCeilings, ConnectionLimits, ConnectionSettings, LocalDevelopmentDestinations,
+    NetworkLimits,
 };
 use std::{net::SocketAddr, sync::Arc};
 use tokio::{sync::Notify, task::JoinHandle};
+use {
+    isoplane_execution::execution_engine::{ExecutionEngine, ShutdownStatus},
+    isoplane_sandbox::wasm_sandbox::OperationServices,
+};
 
 #[derive(Default, Clone)]
 pub(super) enum EntryPolicy {
@@ -66,15 +69,15 @@ pub(super) struct ActiveRevision {
     first_use: Option<JoinHandle<()>>,
 }
 
-fn services() -> anyhow::Result<Arc<ExecutionServices>> {
+fn services() -> anyhow::Result<Arc<OperationServices>> {
     let network = NetworkLimits::default();
     let limits = ConnectionLimits::new(ConnectionCeilings {
         in_progress: network.instance_pending_connections,
         open: network.instance_open_connections,
     })?;
-    let outbound = OutboundConnections::system(limits)?
+    let outbound = ConnectionSettings::system(limits)?
         .with_destinations(Arc::new(LocalDevelopmentDestinations));
-    Ok(Arc::new(ExecutionServices::new(Arc::new(outbound))))
+    Ok(Arc::new(OperationServices::new(outbound)))
 }
 
 impl ActiveRevision {

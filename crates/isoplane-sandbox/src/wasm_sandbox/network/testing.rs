@@ -27,7 +27,11 @@ pub(in crate::wasm_sandbox) fn only(list: &[String]) -> Reach<'_> {
 }
 
 pub(in crate::wasm_sandbox) fn policy(r: impl Resolver) -> OutboundConnections {
-    OutboundConnections::new(
+    settings(r).bind()
+}
+
+pub(super) fn settings(r: impl Resolver) -> ConnectionSettings {
+    ConnectionSettings::new(
         Box::new(r),
         crate::wasm_sandbox::network::ConnectionLimits::uniform(100).expect("connection limits"),
     )

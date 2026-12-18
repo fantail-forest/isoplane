@@ -150,7 +150,7 @@ impl TcpSocket {
             .ok_or(Error::Unsupported("outbound connect without reactor"))?;
         let reach = bindings.reach();
         runtime
-            .egress
+            .network()
             .check_socket(
                 destination,
                 Reach {
@@ -267,8 +267,8 @@ impl Readiness for TcpSocket {
         let runtime = bindings
             .runtime()
             .ok_or(Error::Unsupported("outbound connect without reactor"))?;
-        let policy = runtime.egress.clone();
-        let lifetime = runtime.lifetime.clone();
+        let policy = runtime.network().clone();
+        let lifetime = runtime.lifetime().clone();
         let endpoint = self.endpoint.clone();
         #[cfg(any(test, feature = "test-util"))]
         let counts = runtime.clone();

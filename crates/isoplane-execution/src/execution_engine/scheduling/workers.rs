@@ -4,6 +4,8 @@ use super::{SliceScheduler, Visit};
 use crate::execution_engine::{completion::InvocationCompletion, shutdown::ShutdownStatus};
 
 #[cfg(test)]
+use isoplane_sandbox::wasm_sandbox::OperationServices;
+#[cfg(test)]
 use std::{sync::atomic::Ordering, time::Duration};
 
 #[cfg(test)]
@@ -17,7 +19,7 @@ use crate::execution_engine::{
     admission::fixtures::RequestRoute,
     completion::TurnRecovery,
     instances::{self, idle::Allocation, resident::LifecycleTier},
-    state::{scope::ExecutionServices, HttpExchange, UnstartedInvocation},
+    state::{HttpExchange, UnstartedInvocation},
     ExecutionConfig, ExecutionEngine,
 };
 
@@ -135,15 +137,15 @@ pub(in crate::execution_engine) mod worker_tests {
         }
     }
 
-    pub(in crate::execution_engine) fn services() -> Arc<ExecutionServices> {
-        Arc::new(ExecutionServices {
-            egress: Arc::new(isoplane_sandbox::wasm_sandbox::OutboundConnections::new(
+    pub(in crate::execution_engine) fn services() -> Arc<OperationServices> {
+        Arc::new(
+            OperationServices::new(isoplane_sandbox::wasm_sandbox::ConnectionSettings::new(
                 Box::new(NoResolver),
                 isoplane_sandbox::wasm_sandbox::ConnectionLimits::uniform(64)
                     .expect("connection limits"),
-            )),
-            http: Arc::new(FakeFetcher::default()),
-        })
+            ))
+            .with_http(Arc::new(FakeFetcher::default())),
+        )
     }
 
     pub(in crate::execution_engine) fn manifest(name: &str) -> AppManifest {

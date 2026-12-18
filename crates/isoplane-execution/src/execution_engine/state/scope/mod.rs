@@ -13,7 +13,7 @@ mod runtime;
 mod trace_spans;
 
 pub use instance::InstanceExecution;
-pub use runtime::{ExecutionServices, OperationRuntime, ReadySignal};
+pub use runtime::{OperationRuntime, ReadySignal};
 
 /// Serving import adapter specialized for execution's invocation scopes.
 #[cfg(any(test, feature = "test-util"))]
@@ -52,20 +52,18 @@ mod tests {
         Arc<crate::execution_engine::state::scope::InstanceExecution>,
         Arc<Woken>,
     ) {
-        let egress = Arc::new(
-            isoplane_sandbox::wasm_sandbox::OutboundConnections::system(
-                isoplane_sandbox::wasm_sandbox::ConnectionLimits::uniform(1)
-                    .expect("connection limits"),
-            )
-            .expect("egress policy"),
-        );
+        let egress = isoplane_sandbox::wasm_sandbox::ConnectionSettings::system(
+            isoplane_sandbox::wasm_sandbox::ConnectionLimits::uniform(1)
+                .expect("connection limits"),
+        )
+        .expect("egress policy");
         reactor_bindings_with(egress, isoplane_contracts::config::Limits::default())
     }
 
     /// A reactor-backed context in dispatch 1, under `limits` and reaching
     /// what `egress` allows.
     pub(super) fn reactor_bindings_with(
-        egress: Arc<isoplane_sandbox::wasm_sandbox::OutboundConnections>,
+        egress: isoplane_sandbox::wasm_sandbox::ConnectionSettings,
         limits: isoplane_contracts::config::Limits,
     ) -> (
         Arc<crate::execution_engine::state::scope::InstanceExecution>,
@@ -73,10 +71,10 @@ mod tests {
     ) {
         let woken = Arc::new(Woken(parking_lot::Mutex::new(Vec::new())));
         let runtime = crate::execution_engine::state::scope::OperationRuntime::for_test(
-            Arc::new(crate::execution_engine::state::scope::ExecutionServices {
-                egress,
-                http: Arc::new(crate::fakes::FakeFetcher::default()),
-            }),
+            Arc::new(
+                isoplane_sandbox::wasm_sandbox::OperationServices::new(egress)
+                    .with_http(Arc::new(crate::fakes::FakeFetcher::default())),
+            ),
             Arc::new(crate::execution_engine::operations::PendingOperations::new(
                 1 << 20,
             )),

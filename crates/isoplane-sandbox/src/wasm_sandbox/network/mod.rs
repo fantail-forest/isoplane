@@ -42,23 +42,67 @@ pub(super) use super::api::{
     ConnectionFactory, ConnectionOwner, DenyReason, DestinationPolicy, DnsError, Reach, Resolver,
 };
 
-pub struct OutboundConnections {
-    connections_factory: Arc<dyn ConnectionFactory>,
+/// Host input to a single set of guest services. There are no active
+/// sockets, permits or waiters until the sandbox binds these settings.
+pub struct ConnectionSettings {
     resolver: Box<dyn Resolver>,
+    connector: Arc<dyn ConnectionFactory>,
     destinations: Arc<dyn DestinationPolicy>,
-    open: quota::OpenConnections,
+    limits: ConnectionLimits,
+}
+
+impl ConnectionSettings {
+    pub fn new(resolver: Box<dyn Resolver>, limits: ConnectionLimits) -> Self {
+        Self {
+            resolver,
+            connector: Arc::new(LocalConnections),
+            destinations: Arc::new(PublicDestinations::default()),
+            limits,
+        }
+    }
+
+    pub fn system(limits: ConnectionLimits) -> Result<Self, DnsError> {
+        Ok(Self::new(Box::new(SystemResolver::new()?), limits))
+    }
+
+    pub fn with_connections(mut self, connector: Arc<dyn ConnectionFactory>) -> Self {
+        self.connector = connector;
+        self
+    }
+
+    pub fn with_destinations(mut self, destinations: Arc<dyn DestinationPolicy>) -> Self {
+        self.destinations = destinations;
+        self
+    }
+
+    pub(super) fn bind(self) -> OutboundConnections {
+        OutboundConnections {
+            open: Arc::new(quota::OpenConnections::new(self.limits)),
+            pending: Arc::new(attempts::PendingConnections::new(
+                self.limits.ceilings().in_progress,
+            )),
+            settings: self,
+        }
+    }
+}
+
+/// Shared by this installation's dispatches. Preparation binds a fresh
+/// instance with its own limits and no serving connections.
+pub(super) struct OutboundConnections {
+    settings: ConnectionSettings,
+    open: Arc<quota::OpenConnections>,
     pending: Arc<attempts::PendingConnections>,
 }
 
 /// Counts one open connection against its instance until the host socket is released.
 pub struct ConnectionPermit {
-    policy: Arc<OutboundConnections>,
+    open: Arc<quota::OpenConnections>,
     holding: quota::Holding,
 }
 
 impl Drop for ConnectionPermit {
     fn drop(&mut self) {
-        self.policy.open.release(&self.holding);
+        self.open.release(&self.holding);
     }
 }
 
@@ -99,7 +143,7 @@ impl ConnectAttempt {
 
 impl OutboundConnections {
     /// Resolve an allowed name and refuse the complete answer if any address is forbidden.
-    pub async fn resolve_name(
+    async fn resolve_name(
         &self,
         name: &str,
         reach: Reach<'_>,
@@ -124,7 +168,8 @@ impl OutboundConnections {
         let addresses = match name.parse::<IpAddr>() {
             Ok(ip) => vec![SocketAddr::new(ip, port.unwrap_or_default())],
             Err(_) => {
-                self.resolver
+                self.settings
+                    .resolver
                     .resolve(&name, port.unwrap_or_default())
                     .await?
             }
@@ -140,17 +185,12 @@ impl OutboundConnections {
                 .iter()
                 .any(|exception| exception.ip() == address.ip())
             {
-                self.destinations.authorize_resolution(address.ip())?;
+                self.settings
+                    .destinations
+                    .authorize_resolution(address.ip())?;
             }
         }
         Ok(addresses)
-    }
-
-    /// Select where both native TCP and HTTP sockets are opened.
-    #[cfg(any(test, feature = "test-util"))]
-    pub fn with_connections(mut self, connections: Arc<dyn ConnectionFactory>) -> Self {
-        self.connections_factory = connections;
-        self
     }
 
     /// Waits, first in, first out, until the owner's instance has fewer than its
@@ -160,7 +200,7 @@ impl OutboundConnections {
     /// A waiting attempt holds no open permit, and a refused one returns its
     /// place in the queue, so neither can hold anything an instance must wait
     /// for. Dropping the future while it waits leaves the queue.
-    pub async fn begin_connect(
+    pub(super) async fn begin_connect(
         self: &Arc<Self>,
         owner: ConnectionOwner,
     ) -> Result<ConnectAttempt, NetworkError> {
@@ -172,7 +212,7 @@ impl OutboundConnections {
             .map_err(std::io::Error::other)?;
         let permit = ConnectionPermit {
             holding: self.open.acquire(&owner)?,
-            policy: self.clone(),
+            open: self.open.clone(),
         };
         Ok(ConnectAttempt {
             policy: self.clone(),
@@ -188,7 +228,7 @@ impl OutboundConnections {
         destination: SocketAddr,
     ) -> Result<tokio::net::TcpStream, NetworkError> {
         self.authorize(destination, owner.exceptions())?;
-        let stream = self.connections_factory.connect(owner, destination).await?;
+        let stream = self.settings.connector.connect(owner, destination).await?;
         let peer = stream.peer_addr()?;
         if connection::canonical_destination(peer)?
             != connection::canonical_destination(destination)?
@@ -202,22 +242,16 @@ impl OutboundConnections {
         Ok(stream)
     }
 
-    /// Select the address policy used by every checked destination.
-    pub fn with_destinations(mut self, destinations: Arc<dyn DestinationPolicy>) -> Self {
-        self.destinations = destinations;
-        self
-    }
-
     fn authorize(&self, address: SocketAddr, exceptions: &[SocketAddr]) -> Result<(), DenyReason> {
         if exceptions.contains(&address) {
             Ok(())
         } else {
-            self.destinations.authorize(address)
+            self.settings.destinations.authorize(address)
         }
     }
 
     /// Checks a numeric socket destination, without performing DNS.
-    pub fn check_socket(&self, address: SocketAddr, reach: Reach<'_>) -> Result<(), DenyReason> {
+    fn check_socket(&self, address: SocketAddr, reach: Reach<'_>) -> Result<(), DenyReason> {
         self.authorize(address, reach.exceptions)?;
         let host = address.ip().to_string();
         if !Self::allowlisted(&host, reach.allowlist) {
@@ -226,26 +260,11 @@ impl OutboundConnections {
         Ok(())
     }
 
-    /// Creates an egress policy enforcing `limits`.
-    pub fn new(resolver: Box<dyn Resolver>, limits: ConnectionLimits) -> Self {
-        Self {
-            connections_factory: Arc::new(LocalConnections),
-            resolver,
-            destinations: Arc::new(PublicDestinations::default()),
-            open: quota::OpenConnections::new(limits),
-            pending: Arc::new(attempts::PendingConnections::new(
-                limits.ceilings().in_progress,
-            )),
-        }
-    }
-
-    /// Creates an egress policy using the system DNS resolver.
-    pub fn system(limits: ConnectionLimits) -> Result<Self, DnsError> {
-        Ok(Self::new(Box::new(SystemResolver::new()?), limits))
-    }
-
     /// Open outbound connections `instance` holds.
-    pub fn instance_connections(&self, instance: isoplane_contracts::identity::InstanceId) -> u64 {
+    pub(super) fn instance_connections(
+        &self,
+        instance: isoplane_contracts::identity::InstanceId,
+    ) -> u64 {
         self.open.instance(instance)
     }
 
@@ -385,7 +404,9 @@ mod tests {
         ] {
             let ip: IpAddr = ip.parse().unwrap();
             let peer = SocketAddr::new(ip, 443);
-            let policy = policy(Fixed(vec![peer])).with_connections(Arc::new(UnexpectedDial));
+            let policy = testing::settings(Fixed(vec![peer]))
+                .with_connections(Arc::new(UnexpectedDial))
+                .bind();
             assert!(
                 matches!(policy.resolve_name("service.example", Reach::default()).await,
                 Err(NetworkError::Denied(DenyReason::AddressDeniedByPolicy(address))) if address == ip),
@@ -403,7 +424,9 @@ mod tests {
     fn numeric_allowlists_match_only_the_same_ipv4_or_mapped_address() {
         let destinations: PublicDestinations =
             serde_json::from_str(r#"{"nat64_prefix":"64:ff9b::/96"}"#).unwrap();
-        let policy = policy(Fixed(vec![])).with_destinations(Arc::new(destinations));
+        let policy = testing::settings(Fixed(vec![]))
+            .with_destinations(Arc::new(destinations))
+            .bind();
         for (allowed, destination) in [
             ("93.184.216.34", "::ffff:93.184.216.34"),
             ("::ffff:93.184.216.34", "93.184.216.34"),
@@ -447,11 +470,14 @@ mod tests {
     }
 
     fn limited(in_progress: u64, open: u64) -> Arc<OutboundConnections> {
-        Arc::new(OutboundConnections::new(
-            Box::new(Fixed(vec![])),
-            ConnectionLimits::new(ConnectionCeilings { in_progress, open })
-                .expect("fixture limits"),
-        ))
+        Arc::new(
+            ConnectionSettings::new(
+                Box::new(Fixed(vec![])),
+                ConnectionLimits::new(ConnectionCeilings { in_progress, open })
+                    .expect("fixture limits"),
+            )
+            .bind(),
+        )
     }
 
     fn refused(tenant: &str, instance: u64, limit: u64) -> DenyReason {
@@ -662,7 +688,7 @@ mod tests {
         let peer = listener.local_addr().expect("peer address");
         let (arrivals, mut arrived) = tokio::sync::mpsc::unbounded_channel();
         let policy = Arc::new(
-            OutboundConnections::new(
+            ConnectionSettings::new(
                 Box::new(Fixed(vec![])),
                 ConnectionLimits::new(ConnectionCeilings {
                     in_progress: 6,
@@ -671,7 +697,8 @@ mod tests {
                 .expect("fixture limits"),
             )
             .with_connections(Arc::new(Gated(arrivals)))
-            .with_destinations(Arc::new(LocalDevelopmentDestinations)),
+            .with_destinations(Arc::new(LocalDevelopmentDestinations))
+            .bind(),
         );
         let mut attempts: Vec<_> = (0..7)
             .map(|_| Box::pin(open(policy.clone(), owner("a", 1), peer)))

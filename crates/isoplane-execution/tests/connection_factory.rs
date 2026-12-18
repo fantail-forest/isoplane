@@ -3,16 +3,15 @@ mod connection_factory;
 
 use connection_factory::RecordingConnections;
 use isoplane_sandbox::wasm_sandbox::{
-    testing::ConnectAttempt, ConnectionOwner, DenyReason, DestinationPolicy, DnsError,
-    OutboundConnections, Resolver,
+    testing::ConnectAttempt, ConnectionOwner, ConnectionSettings, DenyReason, DestinationPolicy,
+    DnsError, Resolver,
+};
+use isoplane_sandbox::wasm_sandbox::{
+    HttpTransport, OperationServices, OutboundBody, ResponseBody,
 };
 use std::net::SocketAddr;
 use std::sync::Arc;
 use {isoplane_contracts::identity::InstanceId, isoplane_sandbox::wasm_sandbox::PlainHttp};
-use {
-    isoplane_execution::execution_engine::ExecutionServices,
-    isoplane_sandbox::wasm_sandbox::{HttpTransport, OutboundBody, ResponseBody},
-};
 
 struct NoDns;
 #[async_trait::async_trait]
@@ -43,7 +42,7 @@ fn owner() -> ConnectionOwner {
     ConnectionOwner::new("factory-tenant".into(), InstanceId(91))
         .expect("the test has an explicit tenant")
 }
-async fn attempt(policy: &Arc<OutboundConnections>) -> ConnectAttempt {
+async fn attempt(policy: &OperationServices) -> ConnectAttempt {
     policy
         .begin_connect(owner())
         .await
@@ -81,22 +80,22 @@ async fn provider_server() -> (SocketAddr, tokio::task::JoinHandle<()>) {
 /// Whether the services `configure` makes over a node's defaults return the
 /// eight-byte `provider` response inline.
 async fn returns_provider_inline(
-    configure: impl FnOnce(ExecutionServices) -> ExecutionServices,
+    configure: impl FnOnce(OperationServices) -> OperationServices,
 ) -> bool {
     let (address, server) = provider_server().await;
-    let policy = Arc::new(
-        OutboundConnections::new(
+    let policy = OperationServices::new(
+        ConnectionSettings::new(
             Box::new(NoDns),
             isoplane_harness::uniform_connection_limits(1),
         )
         .with_destinations(Arc::new(ExactPeer(address))),
     );
-    let services = configure(ExecutionServices::new(policy.clone()));
+    let services = configure(policy);
     let response = tokio::time::timeout(
         std::time::Duration::from_secs(60),
         services
-            .http
-            .send(attempt(&policy).await.pin(address), request()),
+            .transport()
+            .send(attempt(&services).await.pin(address), request()),
     )
     .await
     .expect("the fetch must finish before its test deadline")
@@ -132,8 +131,8 @@ async fn a_nodes_services_return_a_response_inline_only_within_their_threshold()
 async fn http_uses_the_injected_connection_provider_with_dispatch_identity() {
     let (address, server) = provider_server().await;
     let connections = Arc::new(RecordingConnections::default());
-    let policy = Arc::new(
-        OutboundConnections::new(
+    let policy = OperationServices::new(
+        ConnectionSettings::new(
             Box::new(NoDns),
             isoplane_harness::uniform_connection_limits(1),
         )
@@ -177,8 +176,8 @@ async fn http_refuses_a_connection_provider_that_returns_a_different_peer() {
         substitute: Some(wrong),
         ..Default::default()
     });
-    let policy = Arc::new(
-        OutboundConnections::new(
+    let policy = OperationServices::new(
+        ConnectionSettings::new(
             Box::new(NoDns),
             isoplane_harness::uniform_connection_limits(1),
         )
@@ -215,8 +214,8 @@ async fn http_refuses_a_connection_provider_that_returns_a_different_peer() {
 #[tokio::test]
 async fn http_denies_a_private_destination_before_invoking_the_connection_provider() {
     let connections = Arc::new(RecordingConnections::default());
-    let policy = Arc::new(
-        OutboundConnections::new(
+    let policy = OperationServices::new(
+        ConnectionSettings::new(
             Box::new(NoDns),
             isoplane_harness::uniform_connection_limits(1),
         )
@@ -282,8 +281,8 @@ async fn streamed_response(
             .await
             .expect("the response server must complete");
     });
-    let policy = Arc::new(
-        OutboundConnections::new(
+    let policy = OperationServices::new(
+        ConnectionSettings::new(
             Box::new(NoDns),
             isoplane_harness::uniform_connection_limits(1),
         )

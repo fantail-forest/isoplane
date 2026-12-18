@@ -57,7 +57,7 @@ impl<E: ExecutionControl> ServingPlatform<E> {
         let Some(ctx) = self.execution.context_for(&target) else {
             return INVALID_FUTURE;
         };
-        match ctx.operations.signal(signal) {
+        match ctx.signal(signal) {
             SignalResult::ControlId(id) => id.0,
             SignalResult::BackgroundRequested | SignalResult::Inactive => INVALID_FUTURE,
         }
@@ -291,7 +291,7 @@ impl<E: ExecutionControl> PlatformServices for ServingPlatform<E> {
 
             "future_cancel" => {
                 if let Some(ctx) = self.execution.context_for(&self.execution.current()) {
-                    ctx.operations.discard_id(call.scalars[0].into());
+                    ctx.discard_id(call.scalars[0].into());
                 }
                 0
             }

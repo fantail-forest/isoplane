@@ -333,7 +333,7 @@ mod tests {
         identity::InstanceId,
     };
     use isoplane_sandbox::wasm_sandbox::{
-        testing::ResourceOwner, NetworkAuthority, OutboundConnections,
+        testing::ResourceOwner, ConnectionSettings, NetworkAuthority,
     };
 
     fn network_policy() -> PreparationNetwork {
@@ -430,8 +430,8 @@ mod tests {
             .unwrap();
     }
 
-    fn system_policy() -> OutboundConnections {
-        OutboundConnections::system(
+    fn system_policy() -> ConnectionSettings {
+        ConnectionSettings::system(
             isoplane_sandbox::wasm_sandbox::ConnectionLimits::uniform(4)
                 .expect("connection limits"),
         )
@@ -443,10 +443,10 @@ mod tests {
     fn activated(native_handles: usize) -> (LivePlatform, Arc<PendingOperations>) {
         let futures = Arc::new(PendingOperations::new(1024));
         let runtime = crate::execution_engine::state::scope::OperationRuntime::for_test(
-            Arc::new(crate::execution_engine::state::scope::ExecutionServices {
-                egress: Arc::new(system_policy()),
-                http: Arc::new(crate::fakes::FakeFetcher::default()),
-            }),
+            Arc::new(
+                isoplane_sandbox::wasm_sandbox::OperationServices::new(system_policy())
+                    .with_http(Arc::new(crate::fakes::FakeFetcher::default())),
+            ),
             futures.clone(),
             Arc::new(PreparationWake(Notify::new())),
         );

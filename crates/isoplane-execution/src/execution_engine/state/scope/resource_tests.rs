@@ -104,8 +104,8 @@ mod tests {
             .await
             .unwrap();
         let remote = listener.local_addr().unwrap();
-        let policy = Arc::new(
-            isoplane_sandbox::wasm_sandbox::OutboundConnections::system(
+        let policy = isoplane_sandbox::wasm_sandbox::OperationServices::new(
+            isoplane_sandbox::wasm_sandbox::ConnectionSettings::system(
                 isoplane_sandbox::wasm_sandbox::ConnectionLimits::uniform(1)
                     .expect("connection limits"),
             )
@@ -681,13 +681,11 @@ mod timer_tests {
     #[tokio::test(start_paused = true)]
     async fn timers_past_the_dispatch_cap_arm_their_wakes_as_earlier_ones_complete() {
         let (context, woken) = reactor_bindings_with(
-            Arc::new(
-                isoplane_sandbox::wasm_sandbox::OutboundConnections::system(
-                    isoplane_sandbox::wasm_sandbox::ConnectionLimits::uniform(1)
-                        .expect("connection limits"),
-                )
-                .expect("egress policy"),
-            ),
+            isoplane_sandbox::wasm_sandbox::ConnectionSettings::system(
+                isoplane_sandbox::wasm_sandbox::ConnectionLimits::uniform(1)
+                    .expect("connection limits"),
+            )
+            .expect("egress policy"),
             capped(2),
         );
         let bindings = LivePlatform::new(context.clone());
@@ -760,14 +758,12 @@ mod timer_tests {
             .await
             .expect("a loopback listener");
         let remote = listener.local_addr().expect("the listener's address");
-        let egress = Arc::new(
-            isoplane_sandbox::wasm_sandbox::OutboundConnections::system(
-                isoplane_sandbox::wasm_sandbox::ConnectionLimits::uniform(1)
-                    .expect("connection limits"),
-            )
-            .expect("egress policy")
-            .with_destinations(Arc::new(super::tests::EndpointPeer(remote))),
-        );
+        let egress = isoplane_sandbox::wasm_sandbox::ConnectionSettings::system(
+            isoplane_sandbox::wasm_sandbox::ConnectionLimits::uniform(1)
+                .expect("connection limits"),
+        )
+        .expect("egress policy")
+        .with_destinations(Arc::new(super::tests::EndpointPeer(remote)));
         let (context, _woken) = reactor_bindings_with(egress, capped(1));
         let bindings = LivePlatform::new(context.clone());
         let futures = context.test_runtime().futures().clone();
@@ -1213,9 +1209,9 @@ mod timer_tests {
 #[cfg(test)]
 mod readiness {
     use super::*;
-    use crate::execution_engine::state::scope::{ExecutionServices, OperationRuntime, ReadySignal};
+    use crate::execution_engine::state::scope::{OperationRuntime, ReadySignal};
     use crate::fakes::FakeFetcher;
-    use isoplane_sandbox::wasm_sandbox::{DestinationPolicy, OutboundConnections, Resolver};
+    use isoplane_sandbox::wasm_sandbox::{ConnectionSettings, DestinationPolicy, Resolver};
     use parking_lot::Mutex;
 
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1277,8 +1273,8 @@ mod readiness {
             .set_send_buffer_size(4096)
             .expect("the test must control its socket's send capacity");
         let (client, peer) = tokio::join!(socket.connect(address), listener.accept());
-        let policy = Arc::new(
-            OutboundConnections::new(
+        let policy = isoplane_sandbox::wasm_sandbox::OperationServices::new(
+            ConnectionSettings::new(
                 Box::new(NoDns),
                 isoplane_sandbox::wasm_sandbox::ConnectionLimits::uniform(1)
                     .expect("connection limits"),
@@ -1299,10 +1295,7 @@ mod readiness {
             .expect("the instance must acquire its open permit")
             .established();
         let runtime = OperationRuntime::for_test(
-            Arc::new(ExecutionServices {
-                egress: policy,
-                http: Arc::new(FakeFetcher::default()),
-            }),
+            Arc::new(policy.with_http(Arc::new(FakeFetcher::default()))),
             Arc::new(PendingOperations::new(1 << 20)),
             wake.clone(),
         );
@@ -1357,7 +1350,7 @@ mod readiness {
         ));
         let runtime = bindings.execution().test_runtime();
         assert_eq!(runtime.futures().pending_total(owner), 1);
-        assert_eq!(runtime.connections().instance_connections(owner), 1);
+        assert_eq!(runtime.services().instance_connections(owner), 1);
         resources
             .apply(
                 Request::Drop {
@@ -1373,7 +1366,7 @@ mod readiness {
             "close must discard the outstanding read"
         );
         assert_eq!(
-            runtime.connections().instance_connections(owner),
+            runtime.services().instance_connections(owner),
             0,
             "readiness cannot retain quota after close"
         );
@@ -1669,7 +1662,7 @@ mod readiness {
         );
         let runtime = bindings.execution().test_runtime().clone();
         assert_eq!(
-            runtime.connections().instance_connections(slot.id()),
+            runtime.services().instance_connections(slot.id()),
             1,
             "the connected socket holds its instance's open permit"
         );
@@ -1684,7 +1677,7 @@ mod readiness {
             "cleanup must invalidate every guest reference to the old input"
         );
         tokio::time::timeout(std::time::Duration::from_secs(60), async {
-            while runtime.connections().instance_connections(slot.id()) != 0 {
+            while runtime.services().instance_connections(slot.id()) != 0 {
                 tokio::task::yield_now().await;
             }
             let mut byte = [0];
@@ -1755,7 +1748,7 @@ mod readiness {
             "late peer data must not recreate a dropped input wake"
         );
         assert_eq!(
-            runtime.connections().instance_connections(InstanceId(83)),
+            runtime.services().instance_connections(InstanceId(83)),
             0,
             "host cleanup must release the connection without managed disposal"
         );
@@ -1796,7 +1789,7 @@ mod readiness {
         );
         drop(input);
         assert_eq!(
-            runtime.connections().instance_connections(InstanceId(83)),
+            runtime.services().instance_connections(InstanceId(83)),
             0,
             "the reset connection must release quota when its last owner drops"
         );
@@ -1901,7 +1894,7 @@ async fn next_address_preserves_an_answer_when_its_provenance_charge_is_refused(
 #[tokio::test(start_paused = true)]
 async fn a_cancelled_dispatch_stops_its_own_lookup_before_instance_teardown() {
     use isoplane_sandbox::wasm_sandbox::{
-        ConnectionLimits, DnsError, OutboundConnections, Resolver,
+        ConnectionLimits, ConnectionSettings, DnsError, Resolver,
     };
     use std::net::SocketAddr;
     use tokio::sync::Notify;
@@ -1923,10 +1916,10 @@ async fn a_cancelled_dispatch_stops_its_own_lookup_before_instance_teardown() {
     }
     let started = Arc::new(Notify::new());
     let stopped = Arc::new(Notify::new());
-    let service = Arc::new(OutboundConnections::new(
+    let service = ConnectionSettings::new(
         Box::new(Waiting(started.clone(), stopped.clone())),
         ConnectionLimits::uniform(1).unwrap(),
-    ));
+    );
     let (context, _) = super::tests::reactor_bindings_with(service, Default::default());
     let bindings = LivePlatform::new(context.clone());
     let resources = context.platform.native_resources();

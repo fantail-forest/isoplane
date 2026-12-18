@@ -190,7 +190,8 @@ mod tests {
     use super::*;
     use crate::wasm_sandbox::network::ConnectAttempt;
     use crate::wasm_sandbox::network::{
-        ConnectionFactory, ConnectionOwner, DnsError, OutboundConnections, Resolver,
+        ConnectionFactory, ConnectionOwner, ConnectionSettings, DnsError, OutboundConnections,
+        Resolver,
     };
     use std::future::Future;
     use std::net::SocketAddr;
@@ -233,12 +234,13 @@ mod tests {
     #[tokio::test]
     async fn legacy_https_fetch_is_refused_before_any_host_tls_or_connection() {
         let egress = Arc::new(
-            OutboundConnections::new(
+            ConnectionSettings::new(
                 Box::new(NoNetwork),
                 crate::wasm_sandbox::network::ConnectionLimits::uniform(8)
                     .expect("connection limits"),
             )
-            .with_connections(Arc::new(NoNetwork)),
+            .with_connections(Arc::new(NoNetwork))
+            .bind(),
         );
         let fetcher = PlainHttp::new(INLINE_BODY_LIMIT);
         let url = "https://public.example/".to_string();
@@ -297,12 +299,13 @@ mod tests {
                 .expect("the peer HTTP exchange");
         });
         let egress = Arc::new(
-            OutboundConnections::new(
+            ConnectionSettings::new(
                 Box::new(NoNetwork),
                 crate::wasm_sandbox::network::ConnectionLimits::uniform(8)
                     .expect("connection limits"),
             )
-            .with_destinations(Arc::new(OnlyPeer(address))),
+            .with_destinations(Arc::new(OnlyPeer(address)))
+            .bind(),
         );
         let response = tokio::time::timeout(std::time::Duration::from_secs(60), async {
             let response = PlainHttp::new(INLINE_BODY_LIMIT)
@@ -402,12 +405,13 @@ mod tests {
                 .expect("the peer HTTP exchange");
         });
         let egress = Arc::new(
-            OutboundConnections::new(
+            ConnectionSettings::new(
                 Box::new(NoNetwork),
                 crate::wasm_sandbox::network::ConnectionLimits::uniform(8)
                     .expect("connection limits"),
             )
-            .with_destinations(Arc::new(OnlyPeer(address))),
+            .with_destinations(Arc::new(OnlyPeer(address)))
+            .bind(),
         );
         let fetcher = PlainHttp::new(INLINE_BODY_LIMIT);
         let url = format!("http://pinned.example:{}/echo?x=1", address.port());
@@ -476,7 +480,7 @@ mod tests {
                 .await
         });
         let egress = Arc::new(
-            OutboundConnections::new(
+            ConnectionSettings::new(
                 Box::new(NoNetwork),
                 crate::wasm_sandbox::network::ConnectionLimits::new(
                     crate::wasm_sandbox::network::ConnectionCeilings {
@@ -486,7 +490,8 @@ mod tests {
                 )
                 .expect("connection limits"),
             )
-            .with_destinations(Arc::new(OnlyPeer(address))),
+            .with_destinations(Arc::new(OnlyPeer(address)))
+            .bind(),
         );
         let fetcher = PlainHttp::new(INLINE_BODY_LIMIT);
         let url = format!("http://pinned.example:{}/", address.port());

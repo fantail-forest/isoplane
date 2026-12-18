@@ -1,6 +1,8 @@
 //! Network policy supplied by the application host. It is part of the
 //! preparation identity and independent of a particular reactor attempt.
-use crate::wasm_sandbox::network::{ConnectionCeilings, ConnectionLimits, OutboundConnections};
+use crate::wasm_sandbox::network::{
+    ConnectionCeilings, ConnectionLimits, ConnectionSettings, OutboundConnections,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     net::{IpAddr, SocketAddr},
@@ -152,9 +154,7 @@ impl NetworkAuthority {
 impl PreparationNetwork {
     /// Intersect host and application limits before opening an operation
     /// scope. Never borrow the credentials of a serving dispatch.
-    pub(in crate::wasm_sandbox) fn connections(
-        &self,
-    ) -> Result<Arc<OutboundConnections>, super::CaptureError> {
+    pub(super) fn connections(&self) -> Result<Arc<OutboundConnections>, super::CaptureError> {
         let limits = ConnectionLimits::new(ConnectionCeilings {
             in_progress: self
                 .limits
@@ -166,9 +166,9 @@ impl PreparationNetwork {
                 .min(self.open_connections),
         })
         .map_err(|error| super::CaptureError::State(error.into()))?;
-        let network = OutboundConnections::system(limits)
+        let network = ConnectionSettings::system(limits)
             .map_err(|error| super::CaptureError::State(error.into()))?
             .with_destinations(self.destinations.policy());
-        Ok(Arc::new(network))
+        Ok(Arc::new(network.bind()))
     }
 }

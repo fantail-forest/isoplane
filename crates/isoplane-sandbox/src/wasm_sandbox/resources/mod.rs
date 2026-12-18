@@ -111,9 +111,9 @@ impl GuestResourceTable {
             .count();
         #[cfg(feature = "rust-guests")]
         let timers = timers
-            + bindings.runtime().map_or(0, |runtime| {
-                runtime.operations.pending_for_import(DEADLINE_IMPORT)
-            });
+            + bindings
+                .runtime()
+                .map_or(0, |runtime| runtime.pending_for_import(DEADLINE_IMPORT));
         timers
     }
 

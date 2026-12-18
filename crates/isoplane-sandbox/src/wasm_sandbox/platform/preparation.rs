@@ -8,7 +8,7 @@ use crate::wasm_sandbox::{
         PreparationNetwork, ResourceOwner,
     },
     network::{ConnectionOwner, NetworkLifetime, Reach},
-    resources::{reactor_now_on, ResourceCount, ResourceLimits},
+    resources::{ResourceCount, ResourceLimits},
 };
 use isoplane_contracts::{
     guest::native_io::{Error, PreparedResources, Request, Response},
@@ -37,13 +37,8 @@ impl PreparationOperations {
     ) -> Result<Arc<Self>, CaptureError> {
         let owner = ConnectionOwner::new(policy.tenant.clone(), id.instance())
             .map_err(|error| CaptureError::State(error.into()))?;
-        let runtime = OperationContext::new(
-            policy.connections()?,
-            completion.clone(),
-            tokio::runtime::Handle::current(),
-            usage,
-        )
-        .with_network_lifetime(lifetime);
+        let runtime =
+            OperationContext::for_preparation(policy, completion.clone(), usage, lifetime)?;
         let resources = NativeResources::new(
             id.instance(),
             ResourceLimits {
@@ -65,8 +60,7 @@ impl PreparationOperations {
     }
 
     pub(super) fn begin_slice(&self) {
-        self.resources
-            .begin_slice(reactor_now_on(&self.runtime.reactor));
+        self.resources.begin_slice(self.runtime.reactor_now());
     }
 
     pub(super) fn call(&self, request: Request) -> Result<Response, Error> {
@@ -74,9 +68,7 @@ impl PreparationOperations {
     }
 
     pub(super) fn finish(&self) -> Result<PreparedResources, Error> {
-        let prepared = self
-            .resources
-            .prepared(reactor_now_on(&self.runtime.reactor))?;
+        let prepared = self.resources.prepared(self.runtime.reactor_now())?;
         if !self.completion.can_capture(self.id) {
             return Err(Error::InvalidState(
                 "initialization has undelivered native completions",

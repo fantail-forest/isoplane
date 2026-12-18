@@ -38,7 +38,7 @@ async fn an_unread_response_holds_its_connection_permit_until_eof() {
             .expect("the fetch must await its headers");
         let response = rig.response(fetch).await;
         assert_eq!(
-            svc.egress.instance_connections(InstanceId(1)),
+            svc.instance_connections(InstanceId(1)),
             1,
             "headers must not release a streaming response's permit"
         );
@@ -73,7 +73,7 @@ async fn an_unread_response_holds_its_connection_permit_until_eof() {
             "small reads must preserve the entire response"
         );
         assert_eq!(
-            svc.egress.instance_connections(InstanceId(1)),
+            svc.instance_connections(InstanceId(1)),
             0,
             "EOF must release the connection permit"
         );
@@ -157,7 +157,7 @@ async fn reusing_an_instance_preserves_bodies_until_eof_without_reassigning_hand
         let old = rig.response(fetch).await.body_handle;
         rig.ctx.begin_dispatch(0, 1);
         assert_eq!(
-            svc.egress.instance_connections(InstanceId(1)),
+            svc.instance_connections(InstanceId(1)),
             1,
             "request completion preserves the instance's unread body"
         );
@@ -173,7 +173,7 @@ async fn reusing_an_instance_preserves_bodies_until_eof_without_reassigning_hand
                 break;
             }
         }
-        assert_eq!(svc.egress.instance_connections(InstanceId(1)), 0);
+        assert_eq!(svc.instance_connections(InstanceId(1)), 0);
         let fetch = rig.fetch();
         let second = server
             .requests
@@ -228,7 +228,7 @@ async fn a_body_transport_error_releases_its_connection_permit() {
             "a response transport failure must reach the reader"
         );
         assert_eq!(
-            svc.egress.instance_connections(InstanceId(1)),
+            svc.instance_connections(InstanceId(1)),
             0,
             "a failed body must release its admission permit"
         );
@@ -265,14 +265,14 @@ async fn completing_a_cell_dispatch_preserves_its_body_until_instance_discard() 
             result.status, 200,
             "the guest must complete after receiving headers"
         );
-        assert_eq!(svc.egress.instance_connections(result.instance), 1);
+        assert_eq!(svc.instance_connections(result.instance), 1);
         let module = isoplane_sandbox::wasm_sandbox::testing::InstanceSource::module(&*activator).clone();
         while cell.idle_instances(&module) != Some(1) {
             tokio::task::yield_now().await;
         }
         common::register(&cell, activator);
         assert_eq!(
-            svc.egress.instance_connections(result.instance),
+            svc.instance_connections(result.instance),
             0,
             "discarding the instance with its replaced registration must release the retained response's permit"
         );
@@ -312,13 +312,13 @@ async fn a_discarded_slot_releases_its_body_while_its_context_remains_reachable(
             tokio::task::yield_now().await;
         }
         let instance = cell.resident_ids()[0];
-        assert_eq!(svc.egress.instance_connections(instance), 1);
+        assert_eq!(svc.instance_connections(instance), 1);
         let slot = cell
             .slot(instance)
             .expect("the body owner must be resident");
         slot.discard();
         assert_eq!(
-            svc.egress.instance_connections(instance),
+            svc.instance_connections(instance),
             0,
             "a discarded slot cannot retain the outbound transport in its surviving context"
         );
@@ -385,7 +385,7 @@ async fn a_pending_fetch_survives_handover_and_request_state_cleanup() {
             }
         }
         assert_eq!(received, b"handed over");
-        assert_eq!(svc.egress.instance_connections(rig.ctx.instance()), 0);
+        assert_eq!(svc.instance_connections(rig.ctx.instance()), 0);
     })
     .await;
 }
@@ -405,10 +405,10 @@ async fn discarding_undelivered_headers_disposes_the_unreachable_response() {
             .expect("fetch reached the server");
         exchange.headers.send(()).expect("send headers");
         rig.wait_ready().await;
-        assert_eq!(svc.egress.instance_connections(instance), 1);
+        assert_eq!(svc.instance_connections(instance), 1);
         assert!(rig.runtime.futures().cancel_owned(instance, fetch.into()));
         assert_eq!(
-            svc.egress.instance_connections(instance),
+            svc.instance_connections(instance),
             0,
             "a discarded header result conveyed no right to the response"
         );
@@ -437,7 +437,7 @@ async fn oversized_undelivered_headers_do_not_leave_a_body_or_permit() {
             Err(FutureError::BufferLimit)
         ));
         assert_eq!(
-            svc.egress.instance_connections(instance),
+            svc.instance_connections(instance),
             0,
             "the guest never received a usable handle"
         );

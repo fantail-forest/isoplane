@@ -442,11 +442,7 @@ async fn an_aspnet_request_that_calls_out_through_a_factory_client_leaves_its_in
         ),
     );
     let module = isoplane_contracts::identity::Revision::new("http-pooling", "v1");
-    let services = std::sync::Arc::new(
-        isoplane_execution::execution_engine::ExecutionServices::new(
-            reactor.runtime().connections().clone(),
-        ),
-    );
+    let services = reactor.runtime().services().clone();
     let cell = prepared_cell(
         &application,
         &module,
@@ -492,7 +488,7 @@ async fn an_aspnet_request_that_calls_out_through_a_factory_client_leaves_its_in
         )
         .await;
         assert_eq!(
-            services.egress.instance_connections(response.instance),
+            services.instance_connections(response.instance),
             1,
             "request {dispatch} retains its pooled connection"
         );
@@ -946,13 +942,15 @@ fn serving_cell(
     module: &isoplane_contracts::identity::Revision,
     background_idle_limit_ms: u64,
 ) -> Arc<isoplane_execution::execution_engine::ExecutionEngine> {
-    let services = Arc::new(isoplane_execution::execution_engine::ExecutionServices {
-        http: Arc::new(isoplane_harness::fakes::FakeFetcher::default()),
-        egress: Arc::new(isoplane_sandbox::wasm_sandbox::OutboundConnections::new(
-            Box::new(fixed_dns::FixedDns(vec![])),
-            isoplane_harness::uniform_connection_limits(8),
-        )),
-    });
+    let services = Arc::new(
+        isoplane_sandbox::wasm_sandbox::OperationServices::new(
+            isoplane_sandbox::wasm_sandbox::ConnectionSettings::new(
+                Box::new(fixed_dns::FixedDns(vec![])),
+                isoplane_harness::uniform_connection_limits(8),
+            ),
+        )
+        .with_http(Arc::new(isoplane_harness::fakes::FakeFetcher::default())),
+    );
     prepared_cell(
         application,
         module,
@@ -968,7 +966,7 @@ fn prepared_cell(
     application: &Application,
     module: &isoplane_contracts::identity::Revision,
     config: isoplane_execution::execution_engine::ExecutionConfig,
-    services: Arc<isoplane_execution::execution_engine::ExecutionServices>,
+    services: Arc<isoplane_sandbox::wasm_sandbox::OperationServices>,
 ) -> Arc<isoplane_execution::execution_engine::ExecutionEngine> {
     isoplane_harness::logging::LogCapture::global();
     let engine = Arc::new(

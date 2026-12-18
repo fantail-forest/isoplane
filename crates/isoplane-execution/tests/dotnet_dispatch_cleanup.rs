@@ -65,15 +65,15 @@ fn cleanup_cell_with(
     let cell = if operation == "/timer" {
         common::rig_resolving(config, "93.184.216.34:80").0
     } else {
-        let egress = isoplane_sandbox::wasm_sandbox::OutboundConnections::new(
+        let egress = isoplane_sandbox::wasm_sandbox::ConnectionSettings::new(
             Box::new(PendingResolver(work.clone())),
             isoplane_harness::uniform_connection_limits(32),
         )
         .with_connections(Arc::new(PendingConnection(work)));
-        let services = Arc::new(isoplane_execution::execution_engine::ExecutionServices {
-            http: Arc::new(isoplane_harness::fakes::FakeFetcher::default()),
-            egress: Arc::new(egress),
-        });
+        let services = Arc::new(
+            isoplane_sandbox::wasm_sandbox::OperationServices::new(egress)
+                .with_http(Arc::new(isoplane_harness::fakes::FakeFetcher::default())),
+        );
         ExecutionEngine::new(config, services).expect("the production cell must start")
     };
     cell.register_module(

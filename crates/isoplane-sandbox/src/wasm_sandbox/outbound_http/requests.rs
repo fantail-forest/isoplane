@@ -145,7 +145,7 @@ impl<'a> OutboundHttp<'a> {
     ) -> Result<Delivery<FetchResponse>, FetchError> {
         let PendingFetch { request, metadata } = pending;
         let context = &operation.context;
-        let transport = context.http.as_ref().ok_or(FetchError::Cancelled)?;
+        let transport = context.http().ok_or(FetchError::Cancelled)?;
         let parsed = super::destination::parse_url(&request.url)
             .map_err(|reason| FetchError::InvalidRequest(reason.to_string()))?;
         if parsed.scheme() != "http" {
@@ -158,19 +158,19 @@ impl<'a> OutboundHttp<'a> {
             exceptions: owner.exceptions(),
         };
         let target = context
-            .lifetime
-            .guard(super::destination::pin(&context.egress, &parsed, reach))
+            .lifetime()
+            .guard(super::destination::pin(context.network(), &parsed, reach))
             .await??;
         let attempt = context
-            .lifetime
-            .guard(context.egress.begin_connect(owner))
+            .lifetime()
+            .guard(context.network().begin_connect(owner))
             .await??;
         let OutboundResponse {
             status,
             headers,
             body,
         } = context
-            .lifetime
+            .lifetime()
             .guard(transport.send(attempt.pin(target), request))
             .await??;
         drop(metadata);
@@ -221,7 +221,7 @@ impl<'a> OutboundHttp<'a> {
         max: usize,
     ) -> Result<(Box<dyn ReadReservation>, Delivery<BodyChunk>), FetchError> {
         // A quiet peer must not monopolize the instance's result budget.
-        let lifetime = &operation.context.lifetime;
+        let lifetime = operation.context.lifetime();
         let available = lifetime.guard(body.available()).await??;
         let wanted = if max == 0 {
             available

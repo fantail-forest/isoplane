@@ -61,7 +61,7 @@ pub(super) fn quantized(
 }
 
 pub fn reactor_now(runtime: &OperationContext) -> tokio::time::Instant {
-    reactor_now_on(&runtime.reactor)
+    runtime.reactor_now()
 }
 
 /// Now, on the reactor's clock, which tests pause and advance.

@@ -1,53 +1,169 @@
 //! The scope supplied to native guest services for the active dispatch.
 use super::{task::OperationScope, OperationCompletion};
-use crate::wasm_sandbox::network::{ConnectionOwner, NetworkLifetime, OutboundConnections, Reach};
+use crate::wasm_sandbox::network::{
+    ConnectionOwner, ConnectionSettings, NetworkLifetime, OutboundConnections, Reach,
+};
 use isoplane_contracts::identity::InstanceId;
 use std::sync::Arc;
+
+/// A serving host binds its network once. All dispatches on that host
+/// share connection accounting. Each receives its own completion sink and
+/// reactor attribution through [OperationServices::dispatch].
+pub struct OperationServices {
+    connections: Arc<OutboundConnections>,
+    #[cfg(feature = "rust-guests")]
+    http: Arc<dyn super::HttpTransport>,
+}
+
+impl OperationServices {
+    pub fn new(settings: ConnectionSettings) -> Self {
+        Self {
+            connections: Arc::new(settings.bind()),
+            #[cfg(feature = "rust-guests")]
+            http: Arc::new(crate::wasm_sandbox::PlainHttp::new(
+                isoplane_contracts::config::DEFAULT_INLINE_RESPONSE_BYTES,
+            )),
+        }
+    }
+
+    #[cfg(feature = "rust-guests")]
+    pub fn with_inline_response_bytes(mut self, bytes: usize) -> Self {
+        self.http = Arc::new(crate::wasm_sandbox::PlainHttp::new(bytes));
+        self
+    }
+
+    pub fn instance_connections(&self, instance: InstanceId) -> u64 {
+        self.connections.instance_connections(instance)
+    }
+
+    pub fn dispatch(
+        &self,
+        operations: Arc<dyn OperationCompletion>,
+        reactor: tokio::runtime::Handle,
+        usage: Arc<dyn OperationScope>,
+        lifetime: NetworkLifetime,
+    ) -> OperationContext {
+        OperationContext::new(
+            self.connections.clone(),
+            operations,
+            reactor,
+            usage,
+            lifetime,
+            #[cfg(feature = "rust-guests")]
+            Some(self.http.clone()),
+        )
+    }
+}
+
+#[cfg(feature = "test-util")]
+impl OperationServices {
+    #[cfg(feature = "rust-guests")]
+    pub fn with_http(mut self, transport: Arc<dyn super::HttpTransport>) -> Self {
+        self.http = transport;
+        self
+    }
+
+    #[cfg(feature = "rust-guests")]
+    pub fn transport(&self) -> &dyn super::HttpTransport {
+        self.http.as_ref()
+    }
+
+    pub async fn begin_connect(
+        &self,
+        owner: ConnectionOwner,
+    ) -> Result<crate::wasm_sandbox::network::ConnectAttempt, crate::wasm_sandbox::NetworkError>
+    {
+        self.connections.begin_connect(owner).await
+    }
+}
 
 /// Nonblocking host work stays on the reactor, with execution's attribution.
 #[derive(Clone)]
 pub struct OperationContext {
-    pub(in crate::wasm_sandbox) lifetime: NetworkLifetime,
-    pub(in crate::wasm_sandbox) egress: Arc<OutboundConnections>,
-    pub(in crate::wasm_sandbox) operations: Arc<dyn OperationCompletion>,
-    pub(in crate::wasm_sandbox) reactor: tokio::runtime::Handle,
+    lifetime: NetworkLifetime,
+    egress: Arc<OutboundConnections>,
+    pub(super) operations: Arc<dyn OperationCompletion>,
+    reactor: tokio::runtime::Handle,
     usage: Arc<dyn OperationScope>,
     #[cfg(feature = "rust-guests")]
-    pub(in crate::wasm_sandbox) http: Option<Arc<dyn super::HttpTransport>>,
+    http: Option<Arc<dyn super::HttpTransport>>,
     #[cfg(any(test, feature = "test-util", feature = "rust-guests"))]
     on_denial: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl OperationContext {
-    pub fn new(
+    pub(in crate::wasm_sandbox) fn for_preparation(
+        policy: &super::PreparationNetwork,
+        operations: Arc<dyn OperationCompletion>,
+        usage: Arc<dyn OperationScope>,
+        lifetime: NetworkLifetime,
+    ) -> Result<Self, super::CaptureError> {
+        Ok(Self::new(
+            policy.connections()?,
+            operations,
+            tokio::runtime::Handle::current(),
+            usage,
+            lifetime,
+            #[cfg(feature = "rust-guests")]
+            None,
+        ))
+    }
+
+    fn new(
         egress: Arc<OutboundConnections>,
         operations: Arc<dyn OperationCompletion>,
         reactor: tokio::runtime::Handle,
         usage: Arc<dyn OperationScope>,
+        lifetime: NetworkLifetime,
+        #[cfg(feature = "rust-guests")] http: Option<Arc<dyn super::HttpTransport>>,
     ) -> Self {
         Self {
-            lifetime: NetworkLifetime::default(),
+            lifetime,
             egress,
             operations,
             reactor,
             usage,
             #[cfg(feature = "rust-guests")]
-            http: None,
+            http,
             #[cfg(any(test, feature = "test-util", feature = "rust-guests"))]
             on_denial: None,
         }
     }
 
-    pub fn with_network_lifetime(mut self, lifetime: NetworkLifetime) -> Self {
-        self.lifetime = lifetime;
-        self
+    pub(in crate::wasm_sandbox) fn signal(
+        &self,
+        signal: super::ControlSignal,
+    ) -> super::SignalResult {
+        self.operations.signal(signal)
     }
 
-    /// Serving contexts alone receive the Rust guest HTTP transport.
+    pub(in crate::wasm_sandbox) fn discard_id(
+        &self,
+        id: super::OperationId,
+    ) -> super::CompletionStatus {
+        self.operations.discard_id(id)
+    }
+
+    pub(in crate::wasm_sandbox) fn reactor_now(&self) -> tokio::time::Instant {
+        crate::wasm_sandbox::resources::reactor_now_on(&self.reactor)
+    }
+
     #[cfg(feature = "rust-guests")]
-    pub fn with_http(mut self, transport: Arc<dyn super::HttpTransport>) -> Self {
-        self.http = Some(transport);
-        self
+    pub(in crate::wasm_sandbox) fn pending_for_import(&self, import: &'static str) -> usize {
+        self.operations.pending_for_import(import)
+    }
+
+    pub(in crate::wasm_sandbox) fn network(&self) -> &Arc<OutboundConnections> {
+        &self.egress
+    }
+
+    pub(in crate::wasm_sandbox) fn lifetime(&self) -> &NetworkLifetime {
+        &self.lifetime
+    }
+
+    #[cfg(feature = "rust-guests")]
+    pub(in crate::wasm_sandbox) fn http(&self) -> Option<&dyn super::HttpTransport> {
+        self.http.as_deref()
     }
 
     #[cfg(feature = "test-util")]

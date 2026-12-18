@@ -486,7 +486,7 @@ in_mono_runtime! {
         );
         assert_eq!(
             reactor
-                .runtime().connections()
+                .runtime().services()
                 .instance_connections(reactor.context.instance()),
             0,
             "cancelled name resolution must retain no connection quota"
@@ -535,7 +535,7 @@ fn managed_network_refusal(runtime: GuestRuntime, path: &str, expected: &[u8]) {
     assert_eq!(
         reactor
             .runtime()
-            .connections()
+            .services()
             .instance_connections(reactor.context.instance()),
         0,
         "a refused listener must acquire no host connection quota"
@@ -602,7 +602,7 @@ in_mono_runtime! {
         );
         assert_eq!(
             reactor
-                .runtime().connections()
+                .runtime().services()
                 .instance_connections(reactor.context.instance()),
             0,
             "a refused connection must release its reserved quota"
@@ -733,7 +733,7 @@ async fn assert_stream_failure(
     tokio::time::timeout(WAKE_DEADLINE, async {
         while reactor
             .runtime()
-            .connections()
+            .services()
             .instance_connections(reactor.context.instance())
             != 0
         {
@@ -745,7 +745,7 @@ async fn assert_stream_failure(
     assert_eq!(
         reactor
             .runtime()
-            .connections()
+            .services()
             .instance_connections(reactor.context.instance()),
         0,
         "a terminal stream operation must release its connection quota"
@@ -823,7 +823,7 @@ async fn managed_dns_error(
     assert_eq!(
         reactor
             .runtime()
-            .connections()
+            .services()
             .instance_connections(reactor.context.instance()),
         0,
         "a failed or denied DNS answer must acquire no outbound connection"
@@ -943,7 +943,7 @@ async fn a_native_tcp_policy_refusal_counts_once_without_starting_owned_work() {
         "a refused native connection must record one denial"
     );
     assert_eq!(
-        runtime.connections().instance_connections(owner),
+        runtime.services().instance_connections(owner),
         0,
         "a denied native destination must acquire no connection quota"
     );
@@ -1040,7 +1040,7 @@ async fn dropping_a_socket_cancels_its_pending_connection_provider_and_releases_
     assert_eq!(
         reactor
             .runtime()
-            .connections()
+            .services()
             .instance_connections(reactor.context.instance()),
         0,
         "cancelling a pending connect must release its connection permit"
@@ -1109,7 +1109,7 @@ async fn connects_beyond_the_instances_pending_limit_wait_instead_of_failing() {
         "every attempt, queued or in progress, is one pending wake"
     );
     assert_eq!(
-        reactor.runtime().connections().instance_connections(owner),
+        reactor.runtime().services().instance_connections(owner),
         pending_limit,
         "only attempts in progress hold open permits; queued ones hold none"
     );
@@ -1132,7 +1132,7 @@ async fn connects_beyond_the_instances_pending_limit_wait_instead_of_failing() {
     tokio::time::timeout(WAKE_DEADLINE, async {
         while reactor
             .runtime()
-            .connections()
+            .services()
             .instance_connections(reactor.context.instance())
             != open
         {
@@ -1236,7 +1236,7 @@ async fn an_instance_at_its_open_connection_limit_is_refused_and_another_instanc
             .with_destinations(Arc::new(ExactPeer(peer))),
         |policy| policy.limits.instance_open_connections = limit,
     );
-    let egress = reactor.runtime().connections().clone();
+    let egress = reactor.runtime().services().clone();
     let denials = || {
         reactor
             .runtime()

@@ -10,10 +10,10 @@ use std::{
 
 use accounting::statistics::ExecutionMetrics;
 pub use accounting::statistics::{ExecutionCounters, ExecutionSnapshot};
+use isoplane_sandbox::wasm_sandbox::OperationServices;
 use operations::PendingOperations;
 use parking_lot::RwLock;
 pub use route_breaker::RouteBreakerConfig;
-pub use state::scope::ExecutionServices;
 use state::scope::{OperationRuntime, ReadySignal};
 
 mod accounting;
@@ -258,7 +258,7 @@ impl ExecutionEngine {
     /// Start the host's scheduling pool against its shared resource authority.
     pub fn start(
         cfg: ExecutionConfig,
-        services: Arc<ExecutionServices>,
+        services: Arc<OperationServices>,
         capacity: Arc<dyn isoplane_contracts::capacity::ExecutionCapacity>,
         observer: Arc<dyn isoplane_contracts::observation::ExecutionObserver>,
         images: Arc<ServingArtifacts>,
@@ -278,7 +278,7 @@ impl ExecutionEngine {
     #[cfg(feature = "local-debug")]
     pub fn start_debug(
         mut cfg: ExecutionConfig,
-        services: Arc<ExecutionServices>,
+        services: Arc<OperationServices>,
         capacity: Arc<dyn isoplane_contracts::capacity::ExecutionCapacity>,
         observer: Arc<dyn isoplane_contracts::observation::ExecutionObserver>,
     ) -> anyhow::Result<Arc<Self>> {
@@ -298,7 +298,7 @@ impl ExecutionEngine {
 
     fn launch(
         cfg: ExecutionConfig,
-        services: Arc<ExecutionServices>,
+        services: Arc<OperationServices>,
         capacity: Arc<dyn isoplane_contracts::capacity::ExecutionCapacity>,
         observer: Arc<dyn isoplane_contracts::observation::ExecutionObserver>,
         source: EngineSource,
@@ -322,7 +322,7 @@ impl ExecutionEngine {
     #[cfg(any(test, feature = "test-util"))]
     pub fn new(
         cfg: ExecutionConfig,
-        services: Arc<ExecutionServices>,
+        services: Arc<OperationServices>,
     ) -> anyhow::Result<Arc<Self>> {
         let capacity = instances::test_capacity::TestCapacity::for_host(&cfg);
         Self::launch(
@@ -335,7 +335,7 @@ impl ExecutionEngine {
     }
 
     #[cfg(test)]
-    fn build(cfg: ExecutionConfig, services: Arc<ExecutionServices>) -> anyhow::Result<Arc<Self>> {
+    fn build(cfg: ExecutionConfig, services: Arc<OperationServices>) -> anyhow::Result<Arc<Self>> {
         let capacity = instances::test_capacity::TestCapacity::for_host(&cfg);
         Self::assemble(
             cfg,
@@ -348,7 +348,7 @@ impl ExecutionEngine {
 
     fn assemble(
         cfg: ExecutionConfig,
-        services: Arc<ExecutionServices>,
+        services: Arc<OperationServices>,
         capacity: Arc<dyn isoplane_contracts::capacity::ExecutionCapacity>,
         reports: accounting::ExecutionReports,
         source: EngineSource,

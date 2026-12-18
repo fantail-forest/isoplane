@@ -84,8 +84,8 @@ impl Readiness for Lookup {
             isoplane_contracts::guest::native_io::canonical::SOCKET_IMPORT,
             async move {
                 let result = context
-                    .lifetime
-                    .guard(context.egress.resolve_name(
+                    .lifetime()
+                    .guard(context.network().resolve_name(
                         &name,
                         Reach {
                             allowlist: allowlist.as_deref(),

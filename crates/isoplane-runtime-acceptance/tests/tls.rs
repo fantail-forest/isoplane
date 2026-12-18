@@ -1016,7 +1016,7 @@ in_mono_runtime! {
         );
         assert_eq!(
             reactor
-                .runtime().connections()
+                .runtime().services()
                 .instance_connections(reactor.context.instance()),
             0,
             "a failed handshake releases its connection"
@@ -1183,7 +1183,7 @@ in_mono_runtime! {
         );
         assert_eq!(
             reactor
-                .runtime().connections()
+                .runtime().services()
                 .instance_connections(reactor.context.instance()),
             0,
             "the refused session releases its connection"
@@ -1318,7 +1318,7 @@ in_mono_runtime! {
         );
         assert_eq!(
             reactor
-                .runtime().connections()
+                .runtime().services()
                 .instance_connections(reactor.context.instance()),
             0,
             "the connection is released"
