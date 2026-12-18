@@ -155,7 +155,7 @@ fn application_admission_counts_versions_and_releases_discarded_instances() {
         .instances
         .reuse_or_restore(&new, None)
         .expect("discard frees capacity");
-    assert_ne!(replacement.id, retained_context.platform.instance);
+    assert_ne!(replacement.id, retained_context.platform.instance());
     new.generation()
         .release(replacement.clone(), warm())
         .expect("release warm");

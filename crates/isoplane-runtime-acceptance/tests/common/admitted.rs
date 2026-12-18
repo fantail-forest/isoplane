@@ -63,7 +63,7 @@ pub async fn released(reactor: &Reactor) {
         while reactor
             .runtime()
             .connections()
-            .instance_connections(reactor.context.platform.instance)
+            .instance_connections(reactor.context.platform.instance())
             != 0
         {
             tokio::task::yield_now().await;

@@ -114,8 +114,7 @@ in_mono_runtime! {
                 );
             };
             let body = context
-                .platform.responses
-                .lock()
+                .platform.inspect_responses()
                 .take(response)
                 .expect("the timer probe must produce a response")
                 .body();
@@ -272,8 +271,7 @@ async fn socket_transfer(
             assert_eq!(
                 context
                     .platform
-                    .responses
-                    .lock()
+                    .inspect_responses()
                     .get(1)
                     .expect("the half-close fixture must respond")
                     .body(),
@@ -292,7 +290,7 @@ async fn socket_transfer(
             );
         }
     }
-    assert_eq!(*connections.calls.lock(), vec![(isoplane_sandbox::wasm_sandbox::ConnectionOwner::new(context.platform.tenant.clone(), owner).expect("the dispatch establishes the connection owner").with_application_limits(&context.platform.limits), peer)],
+    assert_eq!(*connections.calls.lock(), vec![(isoplane_sandbox::wasm_sandbox::ConnectionOwner::new(context.platform.tenant().to_owned(), owner).expect("the dispatch establishes the connection owner").with_application_limits(context.platform.limits()), peer)],
         "managed TCP must open exactly one connection through the injected provider with its tenant and instance");
     let mut byte = [0];
     let read = tokio::time::timeout(WAKE_DEADLINE, server.read(&mut byte))
@@ -397,8 +395,7 @@ in_mono_runtime! {
         );
         assert_eq!(
             context
-                .platform.responses
-                .lock()
+                .platform.inspect_responses()
                 .get(1)
                 .expect("the DNS handler must produce a response")
                 .body(),
@@ -490,14 +487,13 @@ in_mono_runtime! {
         assert_eq!(
             reactor
                 .runtime().connections()
-                .instance_connections(reactor.context.platform.instance),
+                .instance_connections(reactor.context.platform.instance()),
             0,
             "cancelled name resolution must retain no connection quota"
         );
         assert_eq!(
             context
-                .platform.responses
-                .lock()
+                .platform.inspect_responses()
                 .get(1)
                 .expect("the cancellation handler must respond")
                 .body(),
@@ -524,8 +520,7 @@ fn managed_network_refusal(runtime: GuestRuntime, path: &str, expected: &[u8]) {
     assert_eq!(
         context
             .platform
-            .responses
-            .lock()
+            .inspect_responses()
             .get(1)
             .expect("the refusal fixture must report its exception")
             .body(),
@@ -541,7 +536,7 @@ fn managed_network_refusal(runtime: GuestRuntime, path: &str, expected: &[u8]) {
         reactor
             .runtime()
             .connections()
-            .instance_connections(reactor.context.platform.instance),
+            .instance_connections(reactor.context.platform.instance()),
         0,
         "a refused listener must acquire no host connection quota"
     );
@@ -593,8 +588,7 @@ in_mono_runtime! {
             "the connection refusal must reach the restored managed continuation: {outcome:?}; logs: {:?}", context.logs());
         assert_eq!(
             context
-                .platform.responses
-                .lock()
+                .platform.inspect_responses()
                 .get(1)
                 .expect("the connection fixture must report its error")
                 .body(),
@@ -609,7 +603,7 @@ in_mono_runtime! {
         assert_eq!(
             reactor
                 .runtime().connections()
-                .instance_connections(reactor.context.platform.instance),
+                .instance_connections(reactor.context.platform.instance()),
             0,
             "a refused connection must release its reserved quota"
         );
@@ -724,8 +718,7 @@ async fn assert_stream_failure(
     assert_eq!(
         context
             .platform
-            .responses
-            .lock()
+            .inspect_responses()
             .get(1)
             .expect("the managed stream must report its outcome")
             .body(),
@@ -741,7 +734,7 @@ async fn assert_stream_failure(
         while reactor
             .runtime()
             .connections()
-            .instance_connections(reactor.context.platform.instance)
+            .instance_connections(reactor.context.platform.instance())
             != 0
         {
             tokio::task::yield_now().await;
@@ -753,7 +746,7 @@ async fn assert_stream_failure(
         reactor
             .runtime()
             .connections()
-            .instance_connections(reactor.context.platform.instance),
+            .instance_connections(reactor.context.platform.instance()),
         0,
         "a terminal stream operation must release its connection quota"
     );
@@ -811,8 +804,7 @@ async fn managed_dns_error(
     assert_eq!(
         context
             .platform
-            .responses
-            .lock()
+            .inspect_responses()
             .get(1)
             .expect("the DNS fixture must respond")
             .body(),
@@ -832,7 +824,7 @@ async fn managed_dns_error(
         reactor
             .runtime()
             .connections()
-            .instance_connections(reactor.context.platform.instance),
+            .instance_connections(reactor.context.platform.instance()),
         0,
         "a failed or denied DNS answer must acquire no outbound connection"
     );
@@ -1049,7 +1041,7 @@ async fn dropping_a_socket_cancels_its_pending_connection_provider_and_releases_
         reactor
             .runtime()
             .connections()
-            .instance_connections(reactor.context.platform.instance),
+            .instance_connections(reactor.context.platform.instance()),
         0,
         "cancelling a pending connect must release its connection permit"
     );
@@ -1141,7 +1133,7 @@ async fn connects_beyond_the_instances_pending_limit_wait_instead_of_failing() {
         while reactor
             .runtime()
             .connections()
-            .instance_connections(reactor.context.platform.instance)
+            .instance_connections(reactor.context.platform.instance())
             != open
         {
             tokio::task::yield_now().await;
@@ -1238,16 +1230,12 @@ async fn an_instance_at_its_open_connection_limit_is_refused_and_another_instanc
     let peer = listener.local_addr().expect("the owned peer's endpoint");
     let limit = 2;
     let owner = InstanceId::issue().unwrap();
-    let mut reactor = Reactor::with_network(
+    let reactor = Reactor::with_application(
         owner,
         isoplane_harness::Network::with_resolver(Box::new(NoDns))
             .with_destinations(Arc::new(ExactPeer(peer))),
+        |policy| policy.limits.instance_open_connections = limit,
     );
-    Arc::get_mut(&mut reactor.context)
-        .expect("unshared context")
-        .platform
-        .limits
-        .instance_open_connections = limit;
     let egress = reactor.runtime().connections().clone();
     let denials = || {
         reactor
@@ -1288,12 +1276,7 @@ async fn an_instance_at_its_open_connection_limit_is_refused_and_another_instanc
     sockets.drop_handle(refused, ResourceKind::Tcp);
 
     let sibling = InstanceId::issue().unwrap();
-    let mut sibling_reactor = reactor.sibling(sibling);
-    Arc::get_mut(&mut sibling_reactor.context)
-        .expect("unshared sibling")
-        .platform
-        .limits
-        .instance_open_connections = limit;
+    let sibling_reactor = reactor.sibling(sibling);
     let mut other = NativeSockets::new(&sibling_reactor);
     let (_, settled) = other.connect(peer).await;
     assert!(

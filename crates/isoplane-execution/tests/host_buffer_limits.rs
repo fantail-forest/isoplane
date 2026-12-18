@@ -186,7 +186,7 @@ fn repeating_a_small_response_write_cannot_exceed_the_effective_application_buff
         ((65536 - size_of::<isoplane_sandbox::wasm_sandbox::testing::Response>()) / 4096) * 4096;
     assert_eq!(result.body.len(), accepted_bytes, "the same 4KiB guest buffer cannot create 96KiB of retained host body under a 64KiB allowance");
     let slot = cell.slot(result.instance).expect("the producing instance");
-    let mut responses = slot.ctx.platform.responses.lock();
+    let mut responses = slot.ctx.platform.inspect_responses();
     let next_response = || ResponseHead {
         status: 200,
         headers: vec![],

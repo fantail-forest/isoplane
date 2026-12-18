@@ -17,8 +17,7 @@ mod tests {
         );
         let response = context
             .platform
-            .responses
-            .lock()
+            .inspect_responses()
             .create(
                 1,
                 isoplane_contracts::guest::invocation::ResponseHead {
@@ -31,7 +30,7 @@ mod tests {
             .expect("retain response");
         context.release_native_resources();
         assert_eq!(context.platform.trace_usage(), (0, 0));
-        assert!(context.platform.responses.lock().get(response).is_none());
+        assert!(context.platform.inspect_responses().get(response).is_none());
     }
 
     #[test]

@@ -87,7 +87,7 @@ fn active(
         .resident_ids()
         .into_iter()
         .filter_map(|id| executor.slot(id))
-        .find(|slot| slot.ctx.platform.module == module)
+        .find(|slot| slot.ctx.platform.revision() == &module)
         .expect("parked handler resident");
     let mut request = http(2);
     request.now_ms = last_used_ms;

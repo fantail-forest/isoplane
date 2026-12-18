@@ -85,7 +85,7 @@ fn shared_runtime_growth_obeys_local_application_limits_above_the_default() {
         })
         .unwrap();
         let template = engine.load_template(&wasm).unwrap();
-        let mut context = InstanceExecution::new(
+        let context = InstanceExecution::new(
             isoplane_contracts::identity::InstanceId(1),
             ApplicationPolicy {
                 module: Revision::new("app", "test"),
@@ -96,7 +96,6 @@ fn shared_runtime_growth_obeys_local_application_limits_above_the_default() {
             Arc::default(),
             None,
         );
-        context.platform.limits = policy.effective_limits();
         let mut instance = engine
             .open_fixture(&template, LivePlatform::boxed(Arc::new(context)))
             .unwrap();

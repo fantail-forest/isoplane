@@ -46,7 +46,7 @@ in_mono_runtime! {
             reactor.context.logs()
         );
         assert_eq!(
-            reactor.futures.pending_total(reactor.context.platform.instance),
+            reactor.futures.pending_total(reactor.context.platform.instance()),
             1,
             "a connecting socket registers one wake source"
         );
@@ -63,7 +63,7 @@ in_mono_runtime! {
             "the connected socket must report real local and remote endpoints: {answer}"
         );
         assert_eq!(
-            reactor.runtime().connections().instance_connections(reactor.context.platform.instance),
+            reactor.runtime().connections().instance_connections(reactor.context.platform.instance()),
             0,
             "disposing the socket must release its host connection"
         );
@@ -89,7 +89,7 @@ in_mono_runtime! {
             "every byte written must come back through the read"
         );
         assert_eq!(
-            reactor.futures.pending_total(reactor.context.platform.instance),
+            reactor.futures.pending_total(reactor.context.platform.instance()),
             0,
             "a finished transfer must leave no registration"
         );
@@ -101,7 +101,7 @@ in_mono_runtime! {
     async fn a_parked_read_survives_a_hibernation_delta_round_trip(runtime: GuestRuntime) {
         let (peer, gate) = gated_peer().await;
         let reactor = reactor_for_peers(25, vec![peer]);
-        let owner = reactor.context.platform.instance;
+        let owner = reactor.context.platform.instance();
         reactor.context.begin_slice(1, 1);
         let mut guest = guest(&reactor, runtime);
         let connecting = guest.start(&format!("/sockets/half/{}/{}", peer.ip(), peer.port()));
@@ -167,12 +167,12 @@ in_mono_runtime! {
         assert_eq!(
             reactor
                 .runtime().connections()
-                .instance_connections(reactor.context.platform.instance),
+                .instance_connections(reactor.context.platform.instance()),
             0,
             "a refused connection must release its quota"
         );
         assert_eq!(
-            reactor.futures.pending_total(reactor.context.platform.instance),
+            reactor.futures.pending_total(reactor.context.platform.instance()),
             0,
             "a refused connection must leave no wake behind"
         );
@@ -255,10 +255,10 @@ in_mono_runtime! {
             silent.port()
         ));
         assert_eq!(outcome.completion, Completion::Parked, "{outcome:?}");
-        if reactor.futures.pending_total(reactor.context.platform.instance) != 2 {
+        if reactor.futures.pending_total(reactor.context.platform.instance()) != 2 {
             // Real TCP readiness must arrive before virtual time can skip ahead.
             tokio::time::timeout(std::time::Duration::from_secs(60), async {
-                while !reactor.futures.has_ready(reactor.context.platform.instance) {
+                while !reactor.futures.has_ready(reactor.context.platform.instance()) {
                     tokio::task::yield_now().await;
                 }
             })
@@ -271,7 +271,7 @@ in_mono_runtime! {
             tokio::time::pause();
         }
         assert_eq!(
-            reactor.futures.pending_total(reactor.context.platform.instance),
+            reactor.futures.pending_total(reactor.context.platform.instance()),
             2,
             "the pending read and its cancellation timer must both be host-owned"
         );
@@ -290,7 +290,7 @@ in_mono_runtime! {
             "the read must observe its cancellation"
         );
         assert_eq!(
-            reactor.futures.pending_total(reactor.context.platform.instance),
+            reactor.futures.pending_total(reactor.context.platform.instance()),
             0,
             "cancellation must release the read's wake and the timer"
         );
@@ -322,7 +322,7 @@ in_mono_runtime! {
             "a hook whose socket was disposed must not break the next socket's readiness"
         );
         assert_eq!(
-            reactor.futures.pending_total(reactor.context.platform.instance),
+            reactor.futures.pending_total(reactor.context.platform.instance()),
             0,
             "neither socket may leave a registration"
         );
@@ -507,7 +507,7 @@ in_mono_runtime! {
             reactor.context.logs()
         );
         assert_eq!(
-            reactor.futures.pending_total(reactor.context.platform.instance),
+            reactor.futures.pending_total(reactor.context.platform.instance()),
             1,
             "the parked zero-byte receive holds exactly one host future; logs: {:?}",
             reactor.context.logs()
@@ -752,7 +752,7 @@ async fn a_large_send_under_backpressure(runtime: GuestRuntime, owner: u64, wake
         reactor.context.logs()
     );
     assert_eq!(
-        reactor.futures.pending_total(reactor.context.platform.instance),
+        reactor.futures.pending_total(reactor.context.platform.instance()),
         2,
         "the parked write holds the socket's two readiness wakes: output to resume the write, and input because the engine polls both directions"
     );
@@ -781,7 +781,7 @@ async fn a_large_send_under_backpressure(runtime: GuestRuntime, owner: u64, wake
     assert_eq!(
         reactor
             .futures
-            .pending_total(reactor.context.platform.instance),
+            .pending_total(reactor.context.platform.instance()),
         0,
         "the finished write and its disposed socket must leave no registration"
     );
@@ -836,7 +836,7 @@ in_mono_runtime! {
             "reading a large stream 1 KiB at a time must deliver every byte once, in order, up to the peer's EOF"
         );
         assert_eq!(
-            reactor.futures.pending_total(reactor.context.platform.instance),
+            reactor.futures.pending_total(reactor.context.platform.instance()),
             0,
             "a stream read to EOF must leave no registration"
         );
@@ -888,7 +888,7 @@ async fn a_synchronous_call_fails_fast(
     assert_eq!(
         reactor
             .futures
-            .pending_total(reactor.context.platform.instance),
+            .pending_total(reactor.context.platform.instance()),
         0,
         "{what} must leave no wake behind"
     );
@@ -952,30 +952,29 @@ async fn configured_tcp_client(runtime: GuestRuntime, mode: &str, ipv6: bool) {
                 .into(),
         );
     }
-    let mut reactor = if mode == "dns" {
-        isoplane_harness::Reactor::with_network(
-            isoplane_contracts::identity::InstanceId::issue().unwrap(),
-            admitted::admitting(
-                admitted,
-                Box::new(fixed_dns::FixedDns(vec![
-                    std::net::Ipv4Addr::LOCALHOST.into()
-                ])),
-            ),
+    use isoplane_contracts::identity::InstanceId;
+    let (owner, resolver): (_, Box<dyn isoplane_sandbox::wasm_sandbox::Resolver>) = if mode == "dns"
+    {
+        (
+            InstanceId::issue().unwrap(),
+            Box::new(fixed_dns::FixedDns(vec![
+                std::net::Ipv4Addr::LOCALHOST.into()
+            ])),
         )
     } else {
-        reactor_for_peers(880, admitted)
+        (InstanceId(880), Box::new(no_dns::NoDns))
     };
-    if mode == "dns" || mode == "literal" {
-        let allowed = if mode == "dns" {
-            "approved.test".to_owned()
-        } else {
-            endpoint.ip().to_string()
-        };
-        std::sync::Arc::get_mut(&mut reactor.context)
-            .expect("the context is not shared before guest creation")
-            .platform
-            .allowlist = Some(vec![allowed]);
-    }
+    let reactor = isoplane_harness::Reactor::with_application(
+        owner,
+        admitted::admitting(admitted, resolver),
+        |policy| {
+            policy.allowlist = match mode {
+                "dns" => Some(vec!["approved.test".to_owned()]),
+                "literal" => Some(vec![endpoint.ip().to_string()]),
+                _ => None,
+            };
+        },
+    );
     reactor.context.begin_slice(1, 1);
     let mut guest = guest(&reactor, runtime);
     let answer = guest

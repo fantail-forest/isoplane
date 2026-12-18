@@ -142,7 +142,7 @@ impl ResidentInstance {
 
     /// Uses the last empty-stack reading; admitted work may still grow memory.
     pub(crate) fn below_memory_limit(&self) -> bool {
-        (self.store.memory_len() as u64) < self.ctx.platform.limits.instance_memory_max
+        (self.store.memory_len() as u64) < self.ctx.platform.limits().instance_memory_max
     }
 
     /// Retires the instance; true if it was not already retiring.

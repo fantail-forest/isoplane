@@ -48,7 +48,7 @@ impl Visit {
     fn revision(&self) -> &Revision {
         match self {
             Self::Dispatch(job) => job.revision(),
-            Self::Wake(wake) => &wake.slot.ctx.platform.module,
+            Self::Wake(wake) => wake.slot.ctx.platform.revision(),
         }
     }
 

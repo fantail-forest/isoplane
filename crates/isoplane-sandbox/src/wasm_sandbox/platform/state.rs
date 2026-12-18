@@ -97,14 +97,14 @@ impl DispatchScope {
 /// parking and restore. The platform reads the revision's frozen settings.
 pub struct InstancePlatform {
     executable: std::sync::Weak<ExecutableLease>,
-    pub instance: InstanceId,
-    pub module: Revision,
-    pub tenant: String,
-    pub limits: Limits,
-    pub allowlist: Option<Vec<String>>,
+    pub(super) instance: InstanceId,
+    pub(super) module: Revision,
+    pub(super) tenant: String,
+    pub(super) limits: Limits,
+    pub(super) allowlist: Option<Vec<String>>,
     grant: HostGrant,
-    pub guest_resources: GuestResourceLimits,
-    pub responses: Mutex<ReplyHandles>,
+    pub(super) guest_resources: GuestResourceLimits,
+    pub(super) responses: Mutex<ReplyHandles>,
     pub(super) resources: NativeResources,
     clock_ms: AtomicU64,
     trap_latch: Mutex<Option<TrapCode>>,
@@ -113,6 +113,27 @@ pub struct InstancePlatform {
 }
 
 impl InstancePlatform {
+    pub fn instance(&self) -> InstanceId {
+        self.instance
+    }
+    pub fn revision(&self) -> &Revision {
+        &self.module
+    }
+    pub fn tenant(&self) -> &str {
+        &self.tenant
+    }
+    pub fn limits(&self) -> &Limits {
+        &self.limits
+    }
+    pub fn resource_limits(&self) -> &GuestResourceLimits {
+        &self.guest_resources
+    }
+
+    #[cfg(feature = "test-util")]
+    pub fn inspect_responses(&self) -> parking_lot::MutexGuard<'_, ReplyHandles> {
+        self.responses.lock()
+    }
+
     /// Freeze the complete host policy from one lease. An attempted restore
     /// with resources from another publication must fail before binding.
     pub fn for_lease(
@@ -278,6 +299,22 @@ impl InstancePlatform {
     #[cfg(feature = "test-util")]
     pub fn native_resources(&self) -> &NativeResources {
         &self.resources
+    }
+
+    pub fn is_foreign(&self, dispatch: u64, handle: u32) -> bool {
+        self.responses.lock().is_foreign(dispatch, handle)
+    }
+
+    pub fn finished_stream(&self, dispatch: u64) -> Option<u32> {
+        self.responses.lock().finished_stream(dispatch)
+    }
+
+    pub fn collect_reply(
+        &self,
+        handle: Option<u32>,
+        attached: bool,
+    ) -> crate::wasm_sandbox::ReplyOutput {
+        self.responses.lock().collect(handle, attached)
     }
 
     pub fn end_dispatch(&self, dispatch: u64, scope: Option<&DispatchScope>) {

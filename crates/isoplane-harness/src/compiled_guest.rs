@@ -107,7 +107,7 @@ mod tests {
         let engine = super::engine_configuration(Default::default());
         assert_eq!(
             isoplane_contracts::config::memory_ceiling_bytes(
-                reactor.context.platform.limits.instance_memory_max
+                reactor.context.platform.limits().instance_memory_max
             ),
             engine.max_memory_bytes,
             "fixture tenancy must fit the engine profile Task compiled"

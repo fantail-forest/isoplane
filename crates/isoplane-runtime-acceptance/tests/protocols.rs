@@ -36,7 +36,7 @@ async fn exchange(runtime: GuestRuntime, mode: &str) -> (String, ProtocolPeer) {
     )
     .await;
     if mode == "ws-default" {
-        assert_eq!(reactor.futures.pending_total(reactor.context.platform.instance), 0, "closing the default WebSocket must dispose its keepalive timer without an end_dispatch cleanup");
+        assert_eq!(reactor.futures.pending_total(reactor.context.platform.instance()), 0, "closing the default WebSocket must dispose its keepalive timer without an end_dispatch cleanup");
     }
     (answer, peer)
 }

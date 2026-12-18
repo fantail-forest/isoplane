@@ -54,15 +54,12 @@ fn handle(response: Response) -> ResourceHandle {
 impl Probe {
     fn new(answer: IpAddr, allowlist: &str) -> Self {
         let (tx, connections) = mpsc::unbounded_channel();
-        let mut reactor = Reactor::with_network(
+        let reactor = Reactor::with_application(
             InstanceId::issue().unwrap(),
             isoplane_harness::Network::with_resolver(Box::new(Dns(answer)))
                 .with_connections(Arc::new(Connector(tx))),
+            |policy| policy.allowlist = Some(vec![allowlist.into()]),
         );
-        Arc::get_mut(&mut reactor.context)
-            .expect("the new reactor context must be unshared")
-            .platform
-            .allowlist = Some(vec![allowlist.into()]);
         reactor.context.begin_dispatch(1, 1);
         let mut bindings = LivePlatform::new(reactor.context.clone());
         let network = handle(
@@ -91,7 +88,7 @@ impl Probe {
             while !self
                 .reactor
                 .futures
-                .has_ready(self.reactor.context.platform.instance)
+                .has_ready(self.reactor.context.platform.instance())
             {
                 tokio::task::yield_now().await;
             }

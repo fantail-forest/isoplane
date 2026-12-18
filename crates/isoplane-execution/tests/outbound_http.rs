@@ -15,7 +15,7 @@ async fn an_unread_response_holds_its_connection_permit_until_eof() {
         let svc = services(server.address);
         let mut rig = Rig::new(svc.clone(), "tenant", InstanceId(1));
         // One GET (method and URL) fits, two exceed this instance's allowance.
-        *rig.ctx.platform.responses.lock() =
+        *rig.ctx.platform.inspect_responses() =
             isoplane_sandbox::wasm_sandbox::testing::ReplyHandles::new(4, 32);
         let fetch = rig.fetch();
         let exchange = server
@@ -342,13 +342,13 @@ async fn a_pending_fetch_survives_handover_and_request_state_cleanup() {
         assert_eq!(
             rig.runtime
                 .futures()
-                .finish_retaining(rig.ctx.platform.instance, 1),
+                .finish_retaining(rig.ctx.platform.instance(), 1),
             1
         );
         assert!(!rig
             .runtime
             .futures()
-            .end_dispatch(rig.ctx.platform.instance, 1));
+            .end_dispatch(rig.ctx.platform.instance(), 1));
         rig.ctx.begin_dispatch(0, 1);
         exchange
             .headers
@@ -358,7 +358,7 @@ async fn a_pending_fetch_survives_handover_and_request_state_cleanup() {
             if let Some(ready) = rig
                 .runtime
                 .futures()
-                .take_background_ready(rig.ctx.platform.instance)
+                .take_background_ready(rig.ctx.platform.instance())
             {
                 break ready;
             }
@@ -389,7 +389,7 @@ async fn a_pending_fetch_survives_handover_and_request_state_cleanup() {
         }
         assert_eq!(received, b"handed over");
         assert_eq!(
-            svc.egress.instance_connections(rig.ctx.platform.instance),
+            svc.egress.instance_connections(rig.ctx.platform.instance()),
             0
         );
     })

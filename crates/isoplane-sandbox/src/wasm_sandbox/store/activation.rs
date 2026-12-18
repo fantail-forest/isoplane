@@ -74,7 +74,7 @@ pub(in crate::wasm_sandbox) trait StoreResources:
 
 impl<E: super::super::api::ExecutionControl> StoreResources for E {
     fn instance(&self) -> isoplane_contracts::identity::InstanceId {
-        self.platform().instance
+        self.platform().instance()
     }
     fn belongs_to(&self, lease: &Arc<ExecutableLease>) -> bool {
         self.platform().belongs_to(lease)

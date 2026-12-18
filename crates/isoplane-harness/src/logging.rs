@@ -110,7 +110,7 @@ pub trait GuestLogs {
 
 impl GuestLogs for InstanceExecution {
     fn logs(&self) -> Vec<GuestLog> {
-        let instance = self.platform.instance.to_string();
+        let instance = self.platform.instance().to_string();
         LogCapture::global()
             .records()
             .into_iter()

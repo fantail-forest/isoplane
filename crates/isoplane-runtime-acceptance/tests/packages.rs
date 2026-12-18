@@ -572,7 +572,7 @@ impl SessionVisitor {
             left_work_pending: self
                 .reactor
                 .futures
-                .end_dispatch(self.reactor.context.platform.instance, self.dispatch),
+                .end_dispatch(self.reactor.context.platform.instance(), self.dispatch),
         }
     }
 
@@ -850,7 +850,7 @@ async fn answer_at(
     };
     reactor
         .futures
-        .end_dispatch(reactor.context.platform.instance, dispatch);
+        .end_dispatch(reactor.context.platform.instance(), dispatch);
     body
 }
 

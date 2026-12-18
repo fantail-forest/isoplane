@@ -284,15 +284,20 @@ mod tests {
                 assert_eq!(records.len(), 1);
                 let record = &records[0];
                 assert_eq!(
-                    (&record.tenant, &record.app, &record.version, &record.module),
                     (
-                        &context.platform.tenant,
-                        &context.platform.module.app,
-                        &context.platform.module.version,
-                        &context.platform.module.to_string()
+                        record.tenant.as_str(),
+                        &record.app,
+                        &record.version,
+                        &record.module
+                    ),
+                    (
+                        context.platform.tenant(),
+                        &context.platform.revision().app,
+                        &context.platform.revision().version,
+                        &context.platform.revision().to_string()
                     )
                 );
-                assert_eq!(record.instance, context.platform.instance.to_string());
+                assert_eq!(record.instance, context.platform.instance().to_string());
                 assert_eq!((record.dispatch, record.at_ms, record.level), (42, 400, 3));
                 assert_eq!(record.fields, payload, "guest JSON remains untrusted text");
             } else {
@@ -301,9 +306,9 @@ mod tests {
                     "plain output must preserve guest text: {output}"
                 );
                 assert!(
-                    output.contains(&context.platform.tenant)
-                        && output.contains(&context.platform.module.to_string())
-                        && output.contains(&context.platform.instance.to_string()),
+                    output.contains(context.platform.tenant())
+                        && output.contains(&context.platform.revision().to_string())
+                        && output.contains(&context.platform.instance().to_string()),
                     "plain output must attribute the real host owner: {output}"
                 );
             }

@@ -345,7 +345,7 @@ in_mono_runtime! {
             "a refused connection must reach the client as HttpRequestException over the socket error: {text}; logs: {:?}",
             reactor.context.logs()
         );
-        assert_eq!(reactor.runtime().connections().instance_connections(reactor.context.platform.instance), 0, "a failed request holds no permit");
+        assert_eq!(reactor.runtime().connections().instance_connections(reactor.context.platform.instance()), 0, "a failed request holds no permit");
     }
 
     #[tokio::test]
@@ -361,7 +361,7 @@ in_mono_runtime! {
             reactor.context.logs()
         );
         assert_eq!(peer.connections(), 0, "a denied request must never reach the peer");
-        assert_eq!(reactor.runtime().connections().instance_connections(reactor.context.platform.instance), 0, "a denied request holds no permit");
+        assert_eq!(reactor.runtime().connections().instance_connections(reactor.context.platform.instance()), 0, "a denied request holds no permit");
     }
 
     #[tokio::test]
@@ -402,10 +402,10 @@ in_mono_runtime! {
         // .NET's does; the lookup ends with the dispatch, as every wake
         // source a request leaves behind does.
         assert!(
-            reactor.futures.pending_total(reactor.context.platform.instance) >= 1,
+            reactor.futures.pending_total(reactor.context.platform.instance()) >= 1,
             "the pool's connection attempt outlives the cancelled request"
         );
-        reactor.futures.end_dispatch(reactor.context.platform.instance, 1);
+        reactor.futures.end_dispatch(reactor.context.platform.instance(), 1);
         tokio::time::timeout(WAKE_DEADLINE, stopped.notified())
             .await
             .expect("ending the dispatch must stop the host lookup the pool left behind");
@@ -461,7 +461,7 @@ in_mono_runtime! {
             "a TLS request must complete against the root the application supplied, with the host holding no anchor; logs: {:?}",
             reactor.context.logs()
         );
-        assert_eq!(reactor.runtime().connections().instance_connections(reactor.context.platform.instance), 0, "the TLS connection is released with the client");
+        assert_eq!(reactor.runtime().connections().instance_connections(reactor.context.platform.instance()), 0, "the TLS connection is released with the client");
     }
 
     #[tokio::test]

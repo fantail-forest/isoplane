@@ -2,7 +2,9 @@
 //! Execution takes the reply during settlement. Requester loss, failure,
 //! and intentional body suppression stay distinct until then.
 pub mod handles;
+mod output;
 mod reply;
+pub use output::ReplyOutput;
 mod upload;
 pub use reply::{ReplySettlement, ReplyStream};
 pub use upload::UploadReader;

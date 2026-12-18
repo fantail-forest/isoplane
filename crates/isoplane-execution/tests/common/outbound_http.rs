@@ -199,7 +199,11 @@ impl Rig {
     }
 
     pub async fn wait_ready(&self) {
-        while !self.runtime.futures().has_ready(self.ctx.platform.instance) {
+        while !self
+            .runtime
+            .futures()
+            .has_ready(self.ctx.platform.instance())
+        {
             self.wake.0.notified().await;
         }
     }
@@ -209,7 +213,7 @@ impl Rig {
             if let Some(ready) = self
                 .runtime
                 .futures()
-                .take_ready(self.ctx.platform.instance)
+                .take_ready(self.ctx.platform.instance())
             {
                 assert_eq!(
                     ready.future, id,

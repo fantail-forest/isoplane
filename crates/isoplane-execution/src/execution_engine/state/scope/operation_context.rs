@@ -66,7 +66,7 @@ impl ExecutionControl for InstanceExecution {
         }
         if self.current().request_cancellation() {
             tracing::debug!(
-                tenant = %self.platform.tenant, instance = %self.platform.instance,
+                tenant = %self.platform.tenant(), instance = %self.platform.instance(),
                 dispatch = self.dispatch_id(),
                 "dispatch entered its grace window: cancellation requested"
             );
@@ -87,7 +87,7 @@ impl ExecutionControl for InstanceExecution {
 impl InstanceExecution {
     pub(super) fn open_callbacks(&self, dispatch: u64) -> Option<Arc<CompletionPort>> {
         let runtime = self.rt.as_ref()?;
-        let instance = self.platform.instance;
+        let instance = self.platform.instance();
         let operation_owner = if dispatch == INSTANCE_WORK {
             OperationOwner::Retained(instance)
         } else {
@@ -97,8 +97,8 @@ impl InstanceExecution {
             operation_owner,
             self.pending_futures_limit(dispatch),
             crate::execution_engine::operations::retained_entry_limit(
-                self.platform.guest_resources.native_handles,
-                self.platform.limits.pending_futures_per_dispatch,
+                self.platform.resource_limits().native_handles,
+                self.platform.limits().pending_futures_per_dispatch,
                 self.requests_per_instance,
             ),
             (dispatch == INSTANCE_WORK).then(|| Arc::downgrade(&self.background)),

@@ -99,7 +99,7 @@ impl InvocationCompletion {
         let slice_completion = match out.status {
             PollStatus::Done { response }
                 if slice_completion == Completion::Done
-                    && slot.ctx.platform.responses.lock().is_foreign(did, response) =>
+                    && slot.ctx.platform.is_foreign(did, response) =>
             {
                 tracing::warn!(
                     tenant = %entry.tenant(), instance = %slot.id, dispatch = did, response,
@@ -114,7 +114,7 @@ impl InvocationCompletion {
             .ctx
             .dispatch(did)
             .filter(|dispatch| dispatch.scope.has_reply())
-            .and_then(|_| slot.ctx.platform.responses.lock().finished_stream(did));
+            .and_then(|_| slot.ctx.platform.finished_stream(did));
         let completion = if slice_completion == Completion::Cancelled
             && !slot
                 .ctx
@@ -167,33 +167,27 @@ impl InvocationCompletion {
                     .ctx
                     .dispatch(did)
                     .is_some_and(|dispatch| dispatch.scope.has_reply());
-                let mut responses = slot.ctx.platform.responses.lock();
-                let streaming_open = response_handle
-                    .and_then(|h| responses.get(h))
-                    .is_some_and(|r| r.head.streaming && !r.finished);
-                let reply = (!streaming_open || !streams).then(|| {
-                    response_handle
-                        .and_then(|handle| {
-                            if streaming_open {
-                                let response = responses.get(handle)?;
-                                return Some((
-                                    response.head.status,
-                                    response.head.headers.clone(),
-                                    response.body().into(),
-                                ));
-                            }
-                            let body = responses.take_body(handle)?;
-                            let response = responses.take(handle)?;
-                            Some((response.head.status, response.head.headers, body))
-                        })
-                        .unwrap_or((204, vec![], bytes::Bytes::new()))
-                });
-                drop(responses);
-                if let Some((status, headers, body)) = reply {
+                use isoplane_sandbox::wasm_sandbox::ReplyOutput;
+                let (streaming_open, reply) =
+                    match slot.ctx.platform.collect_reply(response_handle, streams) {
+                        ReplyOutput::Empty => (
+                            false,
+                            Some((
+                                isoplane_contracts::streams::ReplyHead {
+                                    status: 204,
+                                    headers: Vec::new(),
+                                },
+                                bytes::Bytes::new(),
+                            )),
+                        ),
+                        ReplyOutput::Buffered(head, body) => (false, Some((head, body))),
+                        ReplyOutput::Streaming(initial) => (true, initial),
+                    };
+                if let Some((head, body)) = reply {
                     self.respond(
                         slot,
                         did,
-                        owner.result(status, headers, body, completion, None),
+                        owner.result(head.status, head.headers, body, completion, None),
                     );
                 }
 

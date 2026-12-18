@@ -237,7 +237,7 @@ mod tests {
             let id = bindings.call_future(call("req_body_read", &[], [16, owner, 0]));
             let ready = tokio::time::timeout(std::time::Duration::from_secs(5), async {
                 loop {
-                    if let Some(ready) = futures.take_ready(context.platform.instance) {
+                    if let Some(ready) = futures.take_ready(context.platform.instance()) {
                         break ready;
                     }
                     tokio::task::yield_now().await;
@@ -259,14 +259,13 @@ mod tests {
             let handle = bindings.call_sync(call("resp_new", &head, [owner, 0, 0]));
             let write = bindings.call_future(call("resp_write", bytes, [handle as u64, 0, 0]));
             let ready = futures
-                .take_ready(context.platform.instance)
+                .take_ready(context.platform.instance())
                 .expect("buffered write completion");
             assert_eq!((ready.future, ready.dispatch), (write, owner));
             assert_eq!(
                 context
                     .platform
-                    .responses
-                    .lock()
+                    .inspect_responses()
                     .take(handle as u32)
                     .expect("response")
                     .head
@@ -305,8 +304,7 @@ mod tests {
         );
         let r = c
             .platform
-            .responses
-            .lock()
+            .inspect_responses()
             .take(h as u32)
             .expect("the response");
         assert_eq!(r.head.status, 201, "the head is the guest's");

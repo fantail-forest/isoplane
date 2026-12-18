@@ -51,7 +51,7 @@ impl InstanceExecution {
     pub(in crate::execution_engine) fn has_runnable_operation(&self) -> bool {
         self.rt
             .as_ref()
-            .is_some_and(|host| host.has_runnable(self.platform.instance))
+            .is_some_and(|host| host.has_runnable(self.platform.instance()))
     }
 
     pub(in crate::execution_engine) fn has_background_work(&self) -> bool {
@@ -63,16 +63,19 @@ impl InstanceExecution {
             || self
                 .rt
                 .as_ref()
-                .is_some_and(|host| host.has_retained(self.platform.instance))
+                .is_some_and(|host| host.has_retained(self.platform.instance()))
     }
 
     pub(crate) fn report_background(&self) {
         let connections = self
             .rt
             .as_ref()
-            .map_or(0, |rt| rt.instance_connections(self.platform.instance));
-        self.background
-            .report(&self.platform.tenant, &self.platform.module, connections);
+            .map_or(0, |rt| rt.instance_connections(self.platform.instance()));
+        self.background.report(
+            self.platform.tenant(),
+            self.platform.revision(),
+            connections,
+        );
     }
 
     #[cfg(test)]
@@ -110,7 +113,7 @@ impl InstanceExecution {
     /// pending while idle.
     pub(super) fn release_futures(&self) {
         if let Some(rt) = &self.rt {
-            rt.release_instance(self.platform.instance);
+            rt.release_instance(self.platform.instance());
         }
     }
 
@@ -137,7 +140,7 @@ impl InstanceExecution {
         rt: Option<Arc<OperationRuntime>>,
         requests_per_instance: std::num::NonZeroU16,
     ) -> Self {
-        let instance = platform.instance;
+        let instance = platform.instance();
         let no_dispatch = InvocationState::new(DispatchScope::new(0), None);
         let background = Arc::new(crate::execution_engine::background::BackgroundWork::new(
             instance,
@@ -300,11 +303,11 @@ impl InstanceExecution {
     pub fn pending_futures_limit(&self, dispatch: u64) -> u32 {
         if dispatch == crate::execution_engine::operations::INSTANCE_WORK {
             self.platform
-                .guest_resources
+                .resource_limits()
                 .native_handles
                 .min(u32::MAX as usize) as u32
         } else {
-            self.platform.limits.pending_futures_per_dispatch
+            self.platform.limits().pending_futures_per_dispatch
         }
     }
 

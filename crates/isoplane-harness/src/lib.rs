@@ -120,6 +120,7 @@ impl ReadySignal for Wake {
 
 /// One instance's host resources with production limits and a real reactor.
 pub struct Reactor {
+    policy: ApplicationPolicy,
     /// The instance's host context: resources and responses.
     pub context: Arc<InstanceExecution>,
     /// The future table the reactor completes host work into.
@@ -149,6 +150,35 @@ impl Reactor {
         network: Network,
         files: GuestFileSystem,
     ) -> Self {
+        Self::configured(owner, network, files, |_| {})
+    }
+
+    /// Select application policy before opening the runtime. Each sibling
+    /// gets its own resources under the same fixed limits.
+    pub fn with_application(
+        owner: InstanceId,
+        network: Network,
+        configure: impl FnOnce(&mut ApplicationPolicy),
+    ) -> Self {
+        Self::configured(owner, network, GuestFileSystem::default(), configure)
+    }
+
+    fn configured(
+        owner: InstanceId,
+        network: Network,
+        files: GuestFileSystem,
+        configure: impl FnOnce(&mut ApplicationPolicy),
+    ) -> Self {
+        let mut policy = ApplicationPolicy {
+            module: Revision::new("returned-guest", "v1"),
+            tenant: "returned-guest-test".into(),
+            limits: isoplane_contracts::config::Limits {
+                instance_memory_max: isoplane_contracts::config::DEFAULT_MEMORY_LIMIT_BYTES,
+                ..Default::default()
+            },
+            allowlist: None,
+        };
+        configure(&mut policy);
         logging::LogCapture::global();
         let egress = Arc::new(network.0);
         let futures = Arc::new(PendingOperations::new(
@@ -161,7 +191,8 @@ impl Reactor {
             wake.clone(),
         );
         Self {
-            context: context(owner, runtime),
+            context: context(owner, policy.clone(), runtime),
+            policy,
             futures,
             wake,
             platform_files: files,
@@ -174,7 +205,8 @@ impl Reactor {
     pub fn sibling(&self, owner: InstanceId) -> Self {
         let runtime = self.context.test_runtime().clone();
         Self {
-            context: context(owner, runtime),
+            context: context(owner, self.policy.clone(), runtime),
+            policy: self.policy.clone(),
             futures: self.futures.clone(),
             wake: self.wake.clone(),
             platform_files: self.platform_files.clone(),
@@ -190,8 +222,7 @@ impl Reactor {
     pub fn response_body(&self, index: u32) -> Vec<u8> {
         self.context
             .platform
-            .responses
-            .lock()
+            .inspect_responses()
             .get(index)
             .unwrap_or_else(|| panic!("the guest must have created response {index}"))
             .body()
@@ -203,18 +234,14 @@ impl Reactor {
     }
 }
 
-fn context(owner: InstanceId, runtime: Arc<OperationRuntime>) -> Arc<InstanceExecution> {
+fn context(
+    owner: InstanceId,
+    policy: ApplicationPolicy,
+    runtime: Arc<OperationRuntime>,
+) -> Arc<InstanceExecution> {
     Arc::new(InstanceExecution::new(
         owner,
-        ApplicationPolicy {
-            module: Revision::new("returned-guest", "v1"),
-            tenant: "returned-guest-test".into(),
-            limits: isoplane_contracts::config::Limits {
-                instance_memory_max: isoplane_contracts::config::DEFAULT_MEMORY_LIMIT_BYTES,
-                ..Default::default()
-            },
-            allowlist: None,
-        },
+        policy,
         Arc::new(ApplicationUsage::new()),
         Some(runtime),
     ))
@@ -415,8 +442,8 @@ impl ReturnedGuest {
                 dispatch_id,
                 kind: DispatchKind::Http(request),
                 cancel_future: 0,
-                occupancy_budget_ms: self.context.platform.limits.occupancy_ms_per_dispatch,
-                pending_futures_limit: self.context.platform.limits.pending_futures_per_dispatch,
+                occupancy_budget_ms: self.context.platform.limits().occupancy_ms_per_dispatch,
+                pending_futures_limit: self.context.platform.limits().pending_futures_per_dispatch,
                 now_ms,
             },
             self.dispatch_budget,
@@ -431,7 +458,7 @@ impl ReturnedGuest {
             WAKE_DEADLINE,
             next_completion(
                 &reactor.futures,
-                self.context.platform.instance,
+                self.context.platform.instance(),
                 &reactor.wake.0,
             ),
         )
@@ -641,8 +668,7 @@ impl ReturnedGuest {
         };
         self.context
             .platform
-            .responses
-            .lock()
+            .inspect_responses()
             .take(response)
             .unwrap_or_else(|| panic!("{what} must produce a response"))
     }
@@ -727,7 +753,7 @@ fn capture(instance: &mut MappedState, outcome: &SliceReport) -> Option<(Capture
 
 fn budget(context: &InstanceExecution) -> RemainingBudget {
     RemainingBudget {
-        occupancy_ms: context.platform.limits.occupancy_ms_per_dispatch,
+        occupancy_ms: context.platform.limits().occupancy_ms_per_dispatch,
         slice_wall_ms_cap: isoplane_execution::execution_engine::ExecutionConfig::default()
             .slice_wall_ms_cap,
         spent_ns: 0,
