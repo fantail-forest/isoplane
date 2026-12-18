@@ -8,27 +8,29 @@ license.workspace = true
 description = "HTTP transport, fair request admission and source-independent dispatch routing"
 
 [dependencies]
-isoplane-providers.workspace = true
-tokio-io-timeout = { workspace = true }
-serde = { workspace = true }
-anyhow = { workspace = true }
-thiserror = { workspace = true }
-tracing = { workspace = true }
 isoplane-contracts = { workspace = true, features = ["host"] }
-tokio = { workspace = true }
-tokio-util = { workspace = true }
-hyper = { workspace = true }
-hyper-util = { workspace = true }
-http-body-util = { workspace = true }
-bytes = { workspace = true }
-parking_lot = { workspace = true }
-histogram = { workspace = true }
-async-trait = { workspace = true }
-futures = { workspace = true }
-rand = { workspace = true }
+isoplane-providers.workspace = true
+
+anyhow.workspace = true
+async-trait.workspace = true
+bytes.workspace = true
+futures.workspace = true
+histogram.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+parking_lot.workspace = true
+rand.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-io-timeout.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
-isoplane-local = { workspace=true,features=["test-util"] }
-serde_json = { workspace = true }
+isoplane-local = { workspace = true, features = ["test-util"] }
+
+serde_json.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
-tracing-subscriber = { workspace = true }
+tracing-subscriber.workspace = true

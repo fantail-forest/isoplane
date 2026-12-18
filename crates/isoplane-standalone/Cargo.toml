@@ -17,58 +17,15 @@ name = "isoplane-publish-runtime"
 path = "src/bin/publish_runtime.rs"
 required-features = ["offline-publication"]
 
-[dependencies]
-zeroize = {workspace = true, optional = true}
-isoplane-runtime-build.workspace = true
-isoplane-providers.workspace = true
-semver.workspace = true
-prometheus = { workspace = true }
-isoplane-local = { workspace = true }
-anyhow = { workspace = true }
-thiserror = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
-tracing = { workspace = true }
-tracing-subscriber = { workspace = true }
-tracing-opentelemetry = { workspace = true }
-opentelemetry = { workspace = true }
-opentelemetry_sdk = { workspace = true }
-opentelemetry-appender-tracing = { workspace = true }
-opentelemetry-otlp = { workspace = true }
-url = { workspace = true }
-reqwest-otlp = { workspace = true }
-rand = { workspace = true }
-tokio = { workspace = true }
-tokio-util = { workspace = true }
-clap = { workspace = true }
-libc = { workspace = true }
-rustix = { workspace = true }
-toml = { workspace = true }
-async-trait = { workspace = true }
-parking_lot = { workspace = true }
-futures = { workspace = true }
-hyper = { workspace = true }
-hyper-util = { workspace = true }
-http-body-util = { workspace = true }
-bytes = { workspace = true }
-blake3 = { workspace = true }
-hex = { workspace = true }
-sha2 = { workspace = true }
-rustls = { workspace = true }
-rustls-pki-types = { workspace = true }
-isoplane-contracts = { workspace = true, features = ["host"] }
-isoplane-ingress = { workspace = true }
-
-isoplane-execution      = { workspace = true }
-tempfile       = { workspace = true }
-isoplane-sandbox    = { workspace = true }
-
-
 [features]
 # Explicit offline tool only. Packaged serving artifacts omit this feature.
-offline-publication = ["isoplane-local/offline-publication","isoplane-runtime-build/offline-publication","dep:zeroize"]
+offline-publication = [
+    "isoplane-local/offline-publication",
+    "isoplane-runtime-build/offline-publication",
+    "dep:zeroize",
+]
 # Entry points the test suites install guests through. No shipped build enables it.
-test-util = ["isoplane-local/test-util","isoplane-execution/test-util"]
+test-util = ["isoplane-local/test-util", "isoplane-execution/test-util"]
 # Experimental: Rust guests are not a supported guest language yet.
 rust-guests = [
     "isoplane-local/rust-guests",
@@ -77,23 +34,71 @@ rust-guests = [
     "isoplane-execution/rust-guests",
 ]
 
+[dependencies]
+isoplane-contracts = { workspace = true, features = ["host"] }
+isoplane-execution.workspace = true
+isoplane-ingress.workspace = true
+isoplane-local.workspace = true
+isoplane-providers.workspace = true
+isoplane-runtime-build.workspace = true
+isoplane-sandbox.workspace = true
+
+anyhow.workspace = true
+async-trait.workspace = true
+bytes.workspace = true
+clap.workspace = true
+futures.workspace = true
+hex.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+opentelemetry.workspace = true
+opentelemetry-appender-tracing.workspace = true
+opentelemetry-otlp.workspace = true
+opentelemetry_sdk.workspace = true
+parking_lot.workspace = true
+prometheus.workspace = true
+rand.workspace = true
+# Select the HTTP client features used by the OTLP exporter.
+reqwest-otlp.workspace = true
+rustix.workspace = true
+rustls.workspace = true
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+toml.workspace = true
+tracing.workspace = true
+tracing-opentelemetry.workspace = true
+tracing-subscriber.workspace = true
+url.workspace = true
+
+zeroize = { workspace = true, optional = true }
+
 [dev-dependencies]
-ring.workspace = true
-tokio = { workspace = true, features = ["test-util"] }
-isoplane-standalone = { path = ".", features = ["test-util", "rust-guests"] }
 isoplane-execution = { workspace = true, features = ["test-util"] }
+isoplane-fixtures.workspace = true
+isoplane-harness.workspace = true
 isoplane-sandbox = { workspace = true, features = ["test-util"] }
-postcard = { workspace = true }
-isoplane-harness = { workspace = true }
-base64 = { workspace = true }
-reqwest = { workspace = true }
-opentelemetry-proto = { workspace = true }
-prost = { workspace = true }
-wat = { workspace = true }
-tempfile = { workspace = true }
-isoplane-fixtures = { workspace = true }
-isoplane-test-support = { workspace = true }
-tar = { workspace = true }
+isoplane-standalone = { path = ".", features = ["test-util", "rust-guests"] }
+isoplane-test-support.workspace = true
+
+base64.workspace = true
+blake3.workspace = true
+hyper-util.workspace = true
+libc.workspace = true
+opentelemetry-proto.workspace = true
+postcard.workspace = true
+prost.workspace = true
+reqwest.workspace = true
+ring.workspace = true
+rustls-pki-types.workspace = true
+sha2.workspace = true
+tar.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+wat.workspace = true
 
 [[example]]
 name = "mapped-load"

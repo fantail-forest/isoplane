@@ -5,36 +5,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Trusted interpreter validation, native code caching and baseline publication"
-
-[dependencies]
-ring = {workspace = true, optional = true}
-sha2.workspace = true
-hex.workspace = true
-serde_json.workspace = true
-serde.workspace = true
-semver.workspace = true
-isoplane-providers.workspace = true
-tokio.workspace = true
-tokio-util.workspace = true
-anyhow.workspace = true
-blake3.workspace = true
-isoplane-contracts = {workspace = true, features=["host"]}
-isoplane-sandbox.workspace = true
-libc.workspace = true
-tempfile.workspace = true
-fs4.workspace = true
-file-id.workspace = true
-parking_lot.workspace = true
-thiserror.workspace = true
-tracing.workspace = true
-
-[dev-dependencies]
-isoplane-sandbox = { workspace = true, features = ["test-util"] }
-async-trait.workspace = true
-isoplane-fixtures.workspace = true
-wat.workspace = true
-isoplane-test-support.workspace = true
+description = "Runtime validation, compiled code caching, baseline preparation and offline publication"
 
 [features]
 rust-guests = ["isoplane-sandbox/rust-guests"]
@@ -42,3 +13,35 @@ rust-guests = ["isoplane-sandbox/rust-guests"]
 test-util = ["isoplane-sandbox/test-util"]
 offline-publication = ["dep:ring"]
 local-debug = ["isoplane-sandbox/local-debug"]
+
+[dependencies]
+isoplane-contracts = { workspace = true, features = ["host"] }
+isoplane-providers.workspace = true
+isoplane-sandbox.workspace = true
+
+anyhow.workspace = true
+blake3.workspace = true
+file-id.workspace = true
+fs4.workspace = true
+hex.workspace = true
+libc.workspace = true
+parking_lot.workspace = true
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+
+ring = { workspace = true, optional = true }
+
+[dev-dependencies]
+isoplane-fixtures.workspace = true
+isoplane-sandbox = { workspace = true, features = ["test-util"] }
+isoplane-test-support.workspace = true
+
+async-trait.workspace = true
+wat.workspace = true

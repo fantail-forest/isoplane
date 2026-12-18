@@ -7,52 +7,6 @@ rust-version.workspace = true
 license.workspace = true
 description = "Wasm module admission, exclusive guest entry, template images and scoped platform operations"
 
-[dependencies]
-tokio-util.workspace = true
-isoplane-providers.workspace = true
-socket2.workspace = true
-ipnet.workspace = true
-rune-ip.workspace = true
-async-trait.workspace = true
-tokio.workspace = true
-bytes.workspace = true
-rand.workspace = true
-rand_chacha.workspace = true
-hickory-resolver.workspace = true
-hyper = { workspace = true, optional = true }
-hyper-util = { workspace = true, optional = true }
-http-body-util = { workspace = true, optional = true }
-url = { workspace = true, optional = true }
-wasm-encoder.workspace = true
-crc32fast = { workspace = true, optional = true }
-fs4 = { workspace = true, optional = true }
-zstd = {workspace = true, optional = true}
-anyhow = { workspace = true }
-thiserror = { workspace = true }
-serde = { workspace = true }
-serde_bytes = { workspace = true }
-tracing = { workspace = true }
-isoplane-contracts = { workspace = true, features = ["host"] }
-wasmtime = { workspace = true }
-wasmparser = { workspace = true }
-parking_lot = { workspace = true }
-rayon = { workspace = true }
-postcard = { workspace = true }
-blake3 = { workspace = true }
-sha2 = { workspace = true }
-
-memmap2 = { workspace = true }
-tempfile = { workspace = true }
-
-[target.'cfg(unix)'.dependencies]
-libc = { workspace = true }
-
-[target.'cfg(windows)'.dependencies]
-windows-sys.workspace = true
-
-[target.'cfg(target_os = "macos")'.dependencies]
-nix = { workspace = true, optional = true }
-
 [features]
 local-debug = []
 # Inspection the test suites use. No shipped build enables it.
@@ -67,17 +21,64 @@ rust-guests = [
     "dep:url",
 ]
 
-[dev-dependencies]
-futures.workspace = true
-tokio = {workspace = true, features = ["test-util"]}
-isoplane-sandbox = { workspace = true, features = ["test-util", "rust-guests","local-debug"] }
-isoplane-runtime-build = { workspace = true, features = ["test-util"] }
-# Hand-written .wat fixtures, so a guest-SDK bug is never mistaken for an
-# engine bug.
-wat = { workspace = true }
-isoplane-fixtures = { workspace = true }
-isoplane-test-support = { workspace = true }
-serde_json = { workspace = true }
+[dependencies]
+isoplane-contracts = { workspace = true, features = ["host"] }
+isoplane-providers.workspace = true
+
+anyhow.workspace = true
+async-trait.workspace = true
+blake3.workspace = true
+bytes.workspace = true
+hickory-resolver.workspace = true
+ipnet.workspace = true
+memmap2.workspace = true
+parking_lot.workspace = true
+postcard.workspace = true
+rand.workspace = true
+rand_chacha.workspace = true
+rayon.workspace = true
+rune-ip.workspace = true
+serde.workspace = true
+serde_bytes.workspace = true
+sha2.workspace = true
+socket2.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+wasm-encoder.workspace = true
+wasmparser.workspace = true
+wasmtime.workspace = true
+
+crc32fast = { workspace = true, optional = true }
+fs4 = { workspace = true, optional = true }
+http-body-util = { workspace = true, optional = true }
+hyper = { workspace = true, optional = true }
+hyper-util = { workspace = true, optional = true }
+url = { workspace = true, optional = true }
+zstd = { workspace = true, optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+nix = { workspace = true, optional = true }
 
 [build-dependencies]
 toml.workspace = true
+
+[dev-dependencies]
+isoplane-fixtures.workspace = true
+isoplane-runtime-build = { workspace = true, features = ["test-util"] }
+isoplane-sandbox = { workspace = true, features = ["test-util", "rust-guests", "local-debug"] }
+isoplane-test-support.workspace = true
+
+futures.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+# Hand-written Wasm exercises the engine independently of the guest SDK.
+wat.workspace = true

@@ -8,28 +8,30 @@ license.workspace = true
 description = "Test support for returned guest execution, host resources, injected networking and templates prepared the way the product prepares them"
 
 [dependencies]
+isoplane-contracts = { workspace = true, features = ["host", "rust-guests"] }
+isoplane-execution = { workspace = true, features = ["test-util", "rust-guests"] }
+isoplane-fixtures.workspace = true
 isoplane-providers.workspace = true
+isoplane-runtime-build = { workspace = true, features = ["test-util"] }
+isoplane-sandbox = { workspace = true, features = ["test-util", "rust-guests"] }
+
+anyhow.workspace = true
+async-trait.workspace = true
+fs4.workspace = true
+parking_lot.workspace = true
+postcard.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-anyhow = { workspace = true }
-async-trait = { workspace = true }
-postcard = { workspace = true }
-serde = { workspace = true }
-isoplane-runtime-build = { workspace = true, features = ["test-util"] }
-isoplane-contracts = { workspace = true, features = ["host", "rust-guests"] }
-isoplane-fixtures = { workspace = true }
-isoplane-sandbox = { workspace = true, features = ["test-util", "rust-guests"] }
-isoplane-execution = { workspace = true, features = ["test-util", "rust-guests"] }
-tempfile = { workspace = true }
-tokio-util = { workspace = true }
-wat = { workspace = true }
-tokio = { workspace = true }
-fs4 = { workspace = true }
-parking_lot.workspace = true
-serde_json = { workspace = true }
+wat.workspace = true
 
 [dev-dependencies]
 isoplane-local.workspace = true
-sha1.workspace = true
-rustls-pki-types.workspace = true
 isoplane-test-support.workspace = true
+
+rustls-pki-types.workspace = true
+sha1.workspace = true

@@ -24,8 +24,18 @@ license = "Apache-2.0"
 rust-version = "1.88"
 
 [workspace.dependencies]
-http = "1"
+isoplane-contracts = { path = "crates/isoplane-contracts" }
 isoplane-providers = { path = "crates/isoplane-providers" }
+isoplane-sandbox = { path = "crates/isoplane-sandbox" }
+isoplane-runtime-build = { path = "crates/isoplane-runtime-build" }
+isoplane-execution = { path = "crates/isoplane-execution" }
+isoplane-local = { path = "crates/isoplane-local" }
+isoplane-ingress = { path = "crates/isoplane-ingress" }
+isoplane-fixtures = { path = "crates/isoplane-fixtures" }
+isoplane-test-support = { path = "crates/isoplane-test-support" }
+isoplane-harness = { path = "crates/isoplane-harness" }
+
+http = "1"
 semver = { version = "1", features = ["serde"] }
 ipnet = { version = "2.12", features = ["serde"] }
 rune-ip = "0.1"
@@ -35,15 +45,6 @@ libproc = "0.14.11"
 fs4 = "1.1.0"
 file-id = "0.2.3"
 portable-pty = "0.9.0"
-isoplane-contracts       = { path = "crates/isoplane-contracts" }
-isoplane-runtime-build     = { path = "crates/isoplane-runtime-build" }
-isoplane-sandbox    = { path = "crates/isoplane-sandbox" }
-isoplane-execution      = { path = "crates/isoplane-execution" }
-isoplane-local     = { path = "crates/isoplane-local" }
-isoplane-ingress     = { path = "crates/isoplane-ingress" }
-isoplane-fixtures  = { path = "crates/isoplane-fixtures" }
-isoplane-test-support = { path = "crates/isoplane-test-support" }
-isoplane-harness   = { path = "crates/isoplane-harness" }
 
 anyhow      = "1"
 heck        = "0.5"
@@ -89,7 +90,6 @@ hex         = "0.4"
 httpdate    = "1"
 rand        = "0.9"
 rand_chacha = "0.9"
-rusqlite    = { version = "0.37", features = ["bundled"] }
 hyper       = { version = "1", features = ["full"] }
 brotli      = "8"
 h2          = "0.4"    # the HTTP/2 framing hyper speaks, for test peers that drive it directly
@@ -118,7 +118,6 @@ wat         = "1"
 tempfile    = "3"
 strip-ansi-escapes = "0.2.1"
 memmap2 = "0.9"
-linux-raw-sys = { version = "0.12", features = ["ioctl"] }
 fd-lock     = "4"
 nix = { version = "0.30.1", default-features = false, features = ["fs", "process", "resource", "time"] }
 rustix = { version = "1.1.4", features = ["process", "event", "fs"] }

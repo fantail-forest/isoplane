@@ -5,17 +5,18 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Capabilities for looking up application revisions and their inputs"
+description = "Application metadata, settings and executable storage contracts for host adapters"
 
 [dependencies]
-serde.workspace = true
-ring.workspace = true
-postcard.workspace = true
+isoplane-contracts = { workspace = true, features = ["host"] }
+
 async-trait.workspace = true
 blake3.workspace = true
-isoplane-contracts = { workspace = true, features = ["host"] }
-thiserror.workspace = true
 http.workspace = true
+postcard.workspace = true
+ring.workspace = true
+serde.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

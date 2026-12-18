@@ -8,32 +8,33 @@ license.workspace = true
 description = "Acceptance tests for the source-built guest runtime: its scheduling, socket, name-resolution, cryptography and HTTP integrations, and application packages on the shared interpreter runtime, driven through the real host reactor"
 
 [dev-dependencies]
+isoplane-contracts = { workspace = true, features = ["host"] }
+isoplane-execution = { workspace = true, features = ["local-debug", "test-util"] }
+isoplane-fixtures.workspace = true
+isoplane-harness.workspace = true
 isoplane-local.workspace = true
 isoplane-runtime-build.workspace = true
-brotli = { workspace = true }
-sha1 = { workspace = true }
-sha2 = { workspace = true }
-fs4 = { workspace = true }
-async-trait = { workspace = true }
-bytes = { workspace = true }
-flate2 = { workspace = true }
-futures = { workspace = true }
-h2 = { workspace = true }
-http-body-util = { workspace = true }
-hyper = { workspace = true }
-hyper-util = { workspace = true }
-rustls = { workspace = true }
-rustls-pki-types = { workspace = true }
-socket2 = { workspace = true }
-tokio = { workspace = true, features = ["test-util"] }
-tokio-rustls = { workspace = true }
-tokio-tungstenite = { workspace = true }
-isoplane-contracts = { workspace = true, features = ["host"] }
 isoplane-sandbox = { workspace = true, features = ["test-util"] }
-isoplane-test-support = { workspace = true }
-isoplane-fixtures = { workspace = true }
-isoplane-harness = { workspace = true }
-serde_json = { workspace = true }
-tempfile = { workspace = true }
-tokio-util = { workspace = true }
-isoplane-execution = { workspace = true, features = ["local-debug", "test-util"] }
+isoplane-test-support.workspace = true
+
+async-trait.workspace = true
+brotli.workspace = true
+bytes.workspace = true
+flate2.workspace = true
+fs4.workspace = true
+futures.workspace = true
+h2.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+socket2.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+tokio-rustls.workspace = true
+tokio-tungstenite.workspace = true
+tokio-util.workspace = true

@@ -5,27 +5,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Admission, execution, scheduling and deployment lifecycle for registered Isoplane revisions"
-
-[dependencies]
-tokio-util.workspace = true
-isoplane-providers.workspace = true
-anyhow = { workspace = true }
-thiserror = { workspace = true }
-serde = { workspace = true }
-strum.workspace = true
-tracing = { workspace = true }
-isoplane-contracts = { workspace = true, features = ["host"] }
-isoplane-sandbox = { workspace = true }
-async-trait = { workspace = true }
-tokio = { workspace = true }
-parking_lot = { workspace = true }
-postcard = { workspace = true }
-futures = { workspace = true }
-libc = { workspace = true }
-bytes.workspace = true
-rand = { workspace = true }
-serde_json = { workspace = true }
+description = "Invocation admission, placement, scheduling, completion and deployment lifecycle for registered revisions"
 
 [features]
 local-debug = ["isoplane-sandbox/local-debug"]
@@ -37,19 +17,41 @@ rust-guests = [
     "isoplane-sandbox/rust-guests",
 ]
 
-[dev-dependencies]
-socket2.workspace = true
-hyper.workspace = true
-hyper-util.workspace = true
-http-body-util.workspace = true
-tokio = { workspace = true, features = ["test-util"] }
-isoplane-execution = { workspace = true, features = ["local-debug", "test-util", "rust-guests"] }
-tempfile = { workspace = true }
-tracing-subscriber = { workspace = true }
-wat = { workspace = true }
-isoplane-fixtures = { workspace = true }
-isoplane-test-support = { workspace = true }
-isoplane-harness = { workspace = true }
+[dependencies]
+isoplane-contracts = { workspace = true, features = ["host"] }
+isoplane-providers.workspace = true
+isoplane-sandbox.workspace = true
+
+anyhow.workspace = true
+async-trait.workspace = true
+bytes.workspace = true
+futures.workspace = true
+libc.workspace = true
+parking_lot.workspace = true
+rand.workspace = true
+serde.workspace = true
+strum.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true }
+windows-sys.workspace = true
+
+[dev-dependencies]
+isoplane-execution = { workspace = true, features = ["local-debug", "test-util", "rust-guests"] }
+isoplane-fixtures.workspace = true
+isoplane-harness.workspace = true
+isoplane-test-support.workspace = true
+
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+postcard.workspace = true
+serde_json.workspace = true
+socket2.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+tracing-subscriber.workspace = true
+wat.workspace = true

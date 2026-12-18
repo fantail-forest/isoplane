@@ -5,33 +5,43 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Local application catalog, trust material and deployment inputs"
+description = "Application catalog, immutable deployments, artifact storage, settings and trust on a local host"
+
+[features]
+offline-publication = ["isoplane-runtime-build/offline-publication"]
+development = []
+rust-guests = [
+    "isoplane-runtime-build/rust-guests",
+    "isoplane-sandbox/rust-guests",
+    "isoplane-contracts/rust-guests",
+]
+test-util = []
 
 [dependencies]
-rand.workspace = true
-anyhow.workspace = true
+isoplane-contracts = { workspace = true, features = ["host"] }
+isoplane-providers.workspace = true
 isoplane-runtime-build.workspace = true
-tar.workspace = true
 isoplane-sandbox.workspace = true
+
+anyhow.workspace = true
+async-trait.workspace = true
+blake3.workspace = true
+fs4.workspace = true
+hex.workspace = true
+httpdate.workspace = true
+parking_lot.workspace = true
+rand.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tar.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
-fs4.workspace = true
 tracing.workspace = true
-blake3.workspace = true
-async-trait.workspace = true
-tempfile.workspace = true
-isoplane-providers.workspace = true
-isoplane-contracts = { workspace = true, features = ["host"] }
-parking_lot.workspace = true
-thiserror = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
-sha2 = { workspace = true }
-rustls-pki-types = { workspace = true }
-rustls = { workspace = true }
-hex = { workspace = true }
-httpdate = { workspace = true }
-
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
@@ -39,13 +49,8 @@ rustix.workspace = true
 
 [dev-dependencies]
 isoplane-sandbox = { workspace = true, features = ["test-util"] }
-ring.workspace = true
-wat.workspace = true
-toml.workspace = true
 isoplane-test-support.workspace = true
 
-[features]
-offline-publication = ["isoplane-runtime-build/offline-publication"]
-development = []
-rust-guests = ["isoplane-runtime-build/rust-guests", "isoplane-sandbox/rust-guests", "isoplane-contracts/rust-guests"]
-test-util = []
+ring.workspace = true
+toml.workspace = true
+wat.workspace = true

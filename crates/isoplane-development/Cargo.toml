@@ -12,29 +12,6 @@ description = "Loopback project sessions, reload, debugging and native bindings 
 name = "isoplane_native"
 crate-type = ["cdylib", "rlib"]
 
-[dependencies]
-async-trait.workspace = true
-isoplane-providers.workspace = true
-isoplane-runtime-build.workspace = true
-isoplane-contracts = { workspace = true, features = ["host"] }
-serde_json.workspace = true
-thiserror.workspace = true
-
-anyhow.workspace = true
-isoplane-sandbox.workspace = true
-isoplane-execution.workspace = true
-rand.workspace = true
-isoplane-ingress.workspace = true
-isoplane-local = { workspace = true, features = ["development"] }
-parking_lot.workspace = true
-blake3.workspace = true
-tokio.workspace = true
-tokio-util.workspace = true
-tracing.workspace = true
-tracing-subscriber.workspace = true
-fd-lock.workspace = true
-libc.workspace = true
-
 [features]
 default = ["local-debug"]
 local-debug = [
@@ -49,6 +26,29 @@ rust-guests = [
     "isoplane-execution/rust-guests",
 ]
 
+[dependencies]
+isoplane-contracts = { workspace = true, features = ["host"] }
+isoplane-execution.workspace = true
+isoplane-ingress.workspace = true
+isoplane-local = { workspace = true, features = ["development"] }
+isoplane-providers.workspace = true
+isoplane-runtime-build.workspace = true
+isoplane-sandbox.workspace = true
+
+anyhow.workspace = true
+async-trait.workspace = true
+blake3.workspace = true
+fd-lock.workspace = true
+libc.workspace = true
+parking_lot.workspace = true
+rand.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
 [target.'cfg(target_os = "linux")'.dependencies]
 procfs.workspace = true
 
@@ -59,23 +59,24 @@ rustix.workspace = true
 libproc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys.workspace = true
 win32job.workspace = true
+windows-sys.workspace = true
 
 [dev-dependencies]
-sha2.workspace = true
+isoplane-development = { path = ".", features = ["rust-guests"] }
+isoplane-execution = { workspace = true, features = ["test-util"] }
+isoplane-fixtures.workspace = true
+isoplane-sandbox = { workspace = true, features = ["test-util"] }
+isoplane-test-support.workspace = true
+
+csbindgen.workspace = true
+http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
-isoplane-execution = { workspace = true, features = ["test-util"] }
-tempfile.workspace = true
-csbindgen.workspace = true
-isoplane-development = { path = ".", features = ["rust-guests"] }
-isoplane-sandbox = { workspace = true, features = ["test-util"] }
-postcard = { workspace = true }
-http-body-util.workspace = true
-wat.workspace = true
-isoplane-fixtures.workspace = true
-isoplane-test-support.workspace = true
-reqwest.workspace = true
 portable-pty.workspace = true
+postcard.workspace = true
+reqwest.workspace = true
+sha2.workspace = true
 strip-ansi-escapes.workspace = true
+tempfile.workspace = true
+wat.workspace = true
