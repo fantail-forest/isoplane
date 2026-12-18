@@ -127,7 +127,7 @@ impl ReadyQueue {
         Self::for_host(depth_per_worker, workers, Arc::new(ExecutionMetrics::new()))
     }
 
-    pub(in crate::execution_engine) fn for_host(
+    pub(super) fn for_host(
         depth_per_worker: usize,
         workers: usize,
         metrics: Arc<ExecutionMetrics>,
@@ -157,7 +157,7 @@ impl ReadyQueue {
         }
     }
 
-    pub(in crate::execution_engine) fn cancellation(&self) -> Cancellation {
+    pub(super) fn cancellation(&self) -> Cancellation {
         self.stopping.clone()
     }
 
@@ -221,7 +221,7 @@ impl ReadyQueue {
     }
 
     /// Holds room for every unstarted join before its instance is evicted.
-    pub(in crate::execution_engine) fn return_port(self: &Arc<Self>) -> ReserveReturns {
+    pub(super) fn return_port(self: &Arc<Self>) -> ReserveReturns {
         let queue = Arc::downgrade(self);
         Box::new(move |count| {
             let queue = queue.upgrade().ok_or(ReturnError::Closed)?;

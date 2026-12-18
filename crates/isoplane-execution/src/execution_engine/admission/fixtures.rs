@@ -130,7 +130,7 @@ impl ExecutionEngine {
         id: u64,
         result: isoplane_contracts::guest::result::ResultRecord,
     ) {
-        self.completion.settle_test_result(id, result);
+        self.scheduler.completion().settle_test_result(id, result);
     }
 
     pub fn http_record(

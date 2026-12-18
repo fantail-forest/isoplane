@@ -58,25 +58,12 @@ struct Resident {
 /// One directory owns all live residents. A notification carries only
 /// the right to look up its exact instance and never keeps one alive.
 #[derive(Default)]
-pub(super) struct Residents {
+struct Residents {
     entries: Mutex<HashMap<InstanceId, Resident>>,
 }
 
 impl Residents {
-    #[cfg(test)]
-    pub(super) fn containing(
-        slot: Arc<ResidentInstance>,
-        registration: Arc<Registration>,
-    ) -> Arc<Self> {
-        let directory = Arc::new(Self::default());
-        directory
-            .entries
-            .lock()
-            .insert(slot.id(), Resident { slot, registration });
-        directory
-    }
-
-    pub(super) fn locate(&self, id: InstanceId) -> Option<Arc<ResidentInstance>> {
+    fn locate(&self, id: InstanceId) -> Option<Arc<ResidentInstance>> {
         self.entries
             .lock()
             .get(&id)
@@ -84,11 +71,39 @@ impl Residents {
     }
 }
 
-/// Only read and resource authority. The instance owner cannot prepare
-/// an application on a cache miss.
-pub(super) struct PlacementProviders {
-    pub(super) capacity: Arc<dyn isoplane_contracts::capacity::ExecutionCapacity>,
-    pub(super) source: EngineSource,
+/// A late wake cannot keep a live store in the resident set, or
+/// reintroduce one after removal. Only placement owns the strong index.
+pub(super) struct ResidentLookup(Weak<Residents>);
+
+impl ResidentLookup {
+    pub(super) fn locate(&self, id: InstanceId) -> Option<Arc<ResidentInstance>> {
+        self.0
+            .upgrade()?
+            .locate(id)
+            .filter(|slot| slot.state().is_resident())
+    }
+
+    #[cfg(test)]
+    pub(super) fn containing(
+        slot: Arc<ResidentInstance>,
+        registration: Arc<Registration>,
+    ) -> (Self, impl Send) {
+        let directory = Arc::new(Residents::default());
+        directory
+            .entries
+            .lock()
+            .insert(slot.id(), Resident { slot, registration });
+        (Self(Arc::downgrade(&directory)), directory)
+    }
+}
+
+/// Issue the read-only lookup before binding a runtime that can send wakes.
+pub(super) struct PlacementSetup<'a> {
+    cfg: &'a ExecutionConfig,
+    residents: Arc<Residents>,
+    capacity: Arc<dyn isoplane_contracts::capacity::ExecutionCapacity>,
+    source: EngineSource,
+    metrics: Arc<ExecutionMetrics>,
 }
 
 pub(super) struct InstanceManager {
@@ -112,16 +127,41 @@ pub(super) struct InstanceManager {
 }
 
 impl InstanceManager {
-    pub(super) fn new(
+    pub(super) fn configure(
         cfg: &ExecutionConfig,
-        runtime: Arc<OperationRuntime>,
-        residents: Arc<Residents>,
+        capacity: Arc<dyn isoplane_contracts::capacity::ExecutionCapacity>,
+        source: EngineSource,
         metrics: Arc<ExecutionMetrics>,
-        providers: PlacementProviders,
+    ) -> PlacementSetup<'_> {
+        PlacementSetup {
+            cfg,
+            residents: Arc::default(),
+            capacity,
+            source,
+            metrics,
+        }
+    }
+}
+
+impl PlacementSetup<'_> {
+    pub(super) fn lookup(&self) -> ResidentLookup {
+        ResidentLookup(Arc::downgrade(&self.residents))
+    }
+
+    pub(super) fn bind(
+        self,
+        runtime: Arc<OperationRuntime>,
         tasks: state::tasks::TaskScope,
         returns: state::ReserveReturns,
-    ) -> Arc<Self> {
-        Arc::new(Self {
+    ) -> Arc<InstanceManager> {
+        let Self {
+            cfg,
+            residents,
+            capacity,
+            source,
+            metrics,
+        } = self;
+        Arc::new(InstanceManager {
             residents,
             active: ShardedMap::new(ACTIVE_SHARDS),
             starts: ShardedMap::new(ACTIVE_SHARDS),
@@ -131,8 +171,8 @@ impl InstanceManager {
             name: cfg.name.clone(),
             guest_resources: cfg.guest_resources,
             runtime,
-            capacity: providers.capacity,
-            source: providers.source,
+            capacity,
+            source,
             tasks,
             idle_limit: Duration::from_millis(cfg.background_idle_limit_ms),
             metrics,

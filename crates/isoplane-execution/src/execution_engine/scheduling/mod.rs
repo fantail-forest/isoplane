@@ -1,7 +1,7 @@
 mod background;
 mod notifications;
 use notifications::WakeReservation;
-pub(super) use notifications::{ScheduleNotification, WakeState};
+pub(super) use notifications::WakeState;
 mod handoff;
 pub(super) mod parallelism;
 mod queue;
@@ -12,17 +12,27 @@ pub(super) mod workers;
 pub(crate) use handoff::handoff_requested;
 #[cfg(feature = "test-util")]
 pub use handoff::with_requested_handoff;
-pub(super) use queue::ReadyQueue;
+use queue::ReadyQueue;
 
-use isoplane_contracts::dispatch::Refusal;
+use isoplane_contracts::{
+    capacity::ExecutionCapacity,
+    dispatch::{Cancellation, Refusal},
+};
 use parking_lot::Mutex;
 #[cfg(test)]
 use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 
 use super::{
+    accounting::statistics::ExecutionMetrics,
     completion::InvocationCompletion,
-    state::{AdmissionRejection, UnstartedCause, UnstartedInvocation},
+    instances::{InstanceManager, ResidentLookup},
+    operations::PendingOperations,
+    state::{
+        scope::ReadySignal, tasks::TaskScope, AdmissionRejection, ReserveReturns, UnstartedCause,
+        UnstartedInvocation,
+    },
+    ExecutionConfig,
 };
 
 pub(super) enum Visit<Start = Box<UnstartedInvocation>> {
@@ -36,11 +46,11 @@ pub(super) enum Visit<Start = Box<UnstartedInvocation>> {
 /// Only the admission port accepts new work.
 pub(super) struct SliceScheduler {
     ready: Arc<ReadyQueue>,
-    capacity: Arc<dyn isoplane_contracts::capacity::ExecutionCapacity>,
-    instances: Arc<super::InstanceManager>,
-    operations: Arc<super::PendingOperations>,
+    capacity: Arc<dyn ExecutionCapacity>,
+    instances: Arc<InstanceManager>,
+    operations: Arc<PendingOperations>,
     completion: Arc<InvocationCompletion>,
-    tasks: super::state::tasks::TaskScope,
+    tasks: TaskScope,
     wall_cap: u32,
     worker_count: usize,
     name: String,
@@ -49,22 +59,72 @@ pub(super) struct SliceScheduler {
     caught_panics: AtomicU64,
 }
 
+/// Wire the scheduler's cancellation, return and wake ports before any
+/// worker may take a turn. Binding consumes this queue exactly once.
+pub(super) struct SchedulerSetup<'a> {
+    cfg: &'a ExecutionConfig,
+    ready: Arc<ReadyQueue>,
+    capacity: Arc<dyn ExecutionCapacity>,
+    operations: Arc<PendingOperations>,
+    wake: Arc<dyn ReadySignal>,
+}
+
 impl SliceScheduler {
-    pub(super) fn new(
-        cfg: &super::ExecutionConfig,
-        ready: Arc<ReadyQueue>,
-        instances: Arc<super::InstanceManager>,
-        operations: Arc<super::PendingOperations>,
-        completion: Arc<InvocationCompletion>,
-        capacity: Arc<dyn isoplane_contracts::capacity::ExecutionCapacity>,
-        tasks: super::state::tasks::TaskScope,
-    ) -> Arc<Self> {
-        Arc::new(Self {
+    pub(super) fn configure(
+        cfg: &ExecutionConfig,
+        capacity: Arc<dyn ExecutionCapacity>,
+        operations: Arc<PendingOperations>,
+        lookup: ResidentLookup,
+        metrics: Arc<ExecutionMetrics>,
+    ) -> SchedulerSetup<'_> {
+        let ready = Arc::new(ReadyQueue::for_host(
+            cfg.queue_depth_per_worker,
+            cfg.exec_threads,
+            metrics.clone(),
+        ));
+        let wake = notifications::ScheduleNotification::for_host(
+            &ready,
+            lookup,
+            operations.readiness(),
+            #[cfg(any(test, feature = "test-util"))]
+            metrics,
+        );
+        SchedulerSetup {
+            cfg,
             ready,
-            instances,
-            operations,
-            completion,
             capacity,
+            operations,
+            wake,
+        }
+    }
+}
+
+impl SchedulerSetup<'_> {
+    pub(super) fn wake(&self) -> Arc<dyn ReadySignal> {
+        self.wake.clone()
+    }
+
+    pub(super) fn cancellation(&self) -> Cancellation {
+        self.ready.cancellation()
+    }
+
+    pub(super) fn returns(&self) -> ReserveReturns {
+        self.ready.return_port()
+    }
+
+    pub(super) fn bind(
+        self,
+        instances: Arc<InstanceManager>,
+        completion: Arc<InvocationCompletion>,
+        tasks: TaskScope,
+    ) -> Arc<SliceScheduler> {
+        let cfg = self.cfg;
+        Arc::new(SliceScheduler {
+            ready: self.ready,
+            instances,
+            operations: self.operations,
+            completion,
+            capacity: self.capacity,
             tasks,
             wall_cap: cfg.slice_wall_ms_cap,
             worker_count: cfg.exec_threads,
@@ -74,9 +134,24 @@ impl SliceScheduler {
             caught_panics: AtomicU64::new(0),
         })
     }
+}
 
+impl SliceScheduler {
     pub(super) fn close(&self) {
         self.ready.close();
+    }
+
+    /// No worker or maintenance turn may still own a request here.
+    pub(super) fn settle_stopped(&self) {
+        self.instances
+            .close_requests(InvocationCompletion::stop_unstarted, |work| {
+                self.completion.stop_active(work)
+            });
+    }
+
+    #[cfg(any(test, feature = "test-util"))]
+    pub(super) fn completion(&self) -> &Arc<InvocationCompletion> {
+        &self.completion
     }
 
     #[cfg(test)]

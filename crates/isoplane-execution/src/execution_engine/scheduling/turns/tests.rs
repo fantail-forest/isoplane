@@ -757,7 +757,7 @@ fn a_queued_join_rechecks_memory_before_starting() {
         0,
         "a rerouted reservation is not served"
     );
-    executor.completion.finish_and_release(
+    executor.scheduler.completion().finish_and_release(
         &executor.instances.settlement(&slot.lock_execution()),
         &entry,
         1,

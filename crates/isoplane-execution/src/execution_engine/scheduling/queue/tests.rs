@@ -212,10 +212,10 @@ fn a_sole_application_uses_every_worker_and_only_a_waiting_peer_requests_a_hando
 
 #[test]
 fn a_signal_preserves_the_ready_record_and_distinguishes_closed_and_stale() {
-    use crate::execution_engine::ScheduleNotification;
+    use crate::execution_engine::scheduling::notifications::ScheduleNotification;
     let queue = Arc::new(ReadyQueue::new(1, 1));
     let slot = a_slot();
-    let index = crate::execution_engine::instances::Residents::containing(
+    let (lookup, index) = crate::execution_engine::instances::ResidentLookup::containing(
         slot.clone(),
         job().owner().registration().clone(),
     );
@@ -223,7 +223,7 @@ fn a_signal_preserves_the_ready_record_and_distinguishes_closed_and_stale() {
     let table = Arc::new(crate::execution_engine::PendingOperations::new(1));
     let signal = ScheduleNotification::for_host(
         &queue,
-        &index,
+        lookup,
         table.readiness(),
         Arc::new(crate::execution_engine::ExecutionMetrics::new()),
     );

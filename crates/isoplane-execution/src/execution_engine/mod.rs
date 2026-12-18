@@ -45,7 +45,7 @@ use completion::InvocationCompletion;
 use instances::InstanceManager;
 use isoplane_contracts::identity::Revision;
 use lifecycle::DeploymentLifecycle;
-use scheduling::{ScheduleNotification, SliceScheduler};
+use scheduling::SliceScheduler;
 pub use state::artifacts::{ServingArtifacts, ServingImage};
 
 /// Test drivers can exercise individual turns and inspect accounting. The
@@ -238,7 +238,6 @@ pub struct ExecutionEngine {
     instances: Arc<InstanceManager>,
     lifecycle: Arc<DeploymentLifecycle>,
     admission: admission::InvocationAdmission,
-    completion: Arc<InvocationCompletion>,
     metrics: Arc<ExecutionMetrics>,
     shutdown: Arc<AtomicBool>,
     termination: tokio::sync::watch::Sender<Option<ShutdownStatus>>,
@@ -361,45 +360,27 @@ impl ExecutionEngine {
         let reactor = state::tasks::Reactor::start(cfg.reactor_threads, &cfg.name)?;
 
         let metrics = Arc::new(ExecutionMetrics::new());
-        let queue = Arc::new(scheduling::ReadyQueue::for_host(
-            cfg.queue_depth_per_worker,
-            cfg.exec_threads,
-            metrics.clone(),
-        ));
-        let residents = Arc::new(instances::Residents::default());
         let shutdown = Arc::new(AtomicBool::new(false));
-        let futures = Arc::new(PendingOperations::new(cfg.buffered_future_bytes));
-
-        let wake = ScheduleNotification::for_host(
-            &queue,
-            &residents,
-            futures.readiness(),
-            #[cfg(any(test, feature = "test-util"))]
+        let operations = Arc::new(PendingOperations::new(cfg.buffered_future_bytes));
+        let images = source.reader();
+        let placement = InstanceManager::configure(&cfg, capacity.clone(), source, metrics.clone());
+        let scheduling = SliceScheduler::configure(
+            &cfg,
+            capacity,
+            operations.clone(),
+            placement.lookup(),
             metrics.clone(),
         );
-        let rt = Arc::new(OperationRuntime::new(
+        let tasks = reactor.scope(scheduling.cancellation(), shutdown.clone());
+        let runtime = Arc::new(OperationRuntime::new(
             services,
-            futures.clone(),
-            wake.clone(),
+            operations.clone(),
+            scheduling.wake(),
             reactor.handle().clone(),
             #[cfg(any(test, feature = "test-util"))]
             metrics.clone(),
         ));
-
-        let tasks = reactor.scope(queue.cancellation(), shutdown.clone());
-        let images = source.reader();
-        let instances = InstanceManager::new(
-            &cfg,
-            rt,
-            residents,
-            metrics.clone(),
-            instances::PlacementProviders {
-                capacity: capacity.clone(),
-                source,
-            },
-            tasks.clone(),
-            queue.return_port(),
-        );
+        let instances = placement.bind(runtime, tasks.clone(), scheduling.returns());
         let lifecycle = DeploymentLifecycle::new(
             instances.clone(),
             reports.clone(),
@@ -408,21 +389,13 @@ impl ExecutionEngine {
             images,
         );
         let completion = InvocationCompletion::new(
-            futures.clone(),
-            wake,
+            operations,
+            scheduling.wake(),
             tasks.clone(),
             metrics.clone(),
             Duration::from_millis(cfg.cancellation_grace_ms),
         );
-        let scheduler = SliceScheduler::new(
-            &cfg,
-            queue,
-            instances.clone(),
-            futures,
-            completion.clone(),
-            capacity,
-            tasks.clone(),
-        );
+        let scheduler = scheduling.bind(instances.clone(), completion, tasks.clone());
         let admission = admission::InvocationAdmission::new(
             &cfg,
             lifecycle.clone(),
@@ -435,7 +408,6 @@ impl ExecutionEngine {
             handle: handle.clone(),
             reactor,
             admission,
-            completion,
             instances,
             scheduler,
             lifecycle,
@@ -488,7 +460,7 @@ impl ExecutionEngine {
 
     #[cfg(any(test, feature = "test-util"))]
     pub fn futures(&self) -> &Arc<PendingOperations> {
-        self.completion.operations()
+        self.scheduler.completion().operations()
     }
     #[cfg(any(test, feature = "test-util"))]
     pub fn reactor(&self) -> &tokio::runtime::Handle {

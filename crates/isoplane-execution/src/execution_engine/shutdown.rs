@@ -90,10 +90,7 @@ impl ExecutionEngine {
         } else {
             ShutdownStatus::Failed
         };
-        self.instances.close_requests(
-            super::completion::InvocationCompletion::stop_unstarted,
-            |work| self.completion.stop_active(work),
-        );
+        self.scheduler.settle_stopped();
         self.lifecycle.release_mappings();
         self.instances.stop();
         result

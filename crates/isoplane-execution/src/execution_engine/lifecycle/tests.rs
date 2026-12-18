@@ -166,7 +166,8 @@ fn application_admission_counts_versions_and_releases_discarded_instances() {
         .is_ok());
     let retained_context = first.test_context().clone();
     executor
-        .completion
+        .scheduler
+        .completion()
         .evict_instance(&executor.instances.settlement(&first.lock_execution()));
     drop(first);
     let (replacement, _) = executor
@@ -189,7 +190,8 @@ fn application_admission_counts_versions_and_releases_discarded_instances() {
     assert_eq!(reused.id(), replacement.id());
     assert!(executor.instances.reuse_or_restore(&new, None).is_err());
     executor
-        .completion
+        .scheduler
+        .completion()
         .evict_instance(&executor.instances.settlement(&second.lock_execution()));
     drop(second);
     assert!(executor.instances.reuse_or_restore(&new, None).is_ok());

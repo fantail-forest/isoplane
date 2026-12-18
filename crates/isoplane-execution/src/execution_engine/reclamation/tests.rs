@@ -245,7 +245,7 @@ fn background_work_remains_chargeable_to_the_original_registration() {
         slot.background().request();
         assert!(executor.scheduler.run_background(&execution, &mut None));
         assert!(matches!(response.try_recv(), Err(TryRecvError::Empty)));
-        executor.completion.end_instance(
+        executor.scheduler.completion().end_instance(
             &executor.instances.settlement(&execution),
             TerminalReason::InstanceDiscarded,
             503,

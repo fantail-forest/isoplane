@@ -56,9 +56,9 @@ impl Drop for WakeReservation {
 
 /// Routes completions onto the exec pool. Weak references, so a discarded
 /// instance's late completion is a no-op rather than a resurrection.
-pub(in crate::execution_engine) struct ScheduleNotification {
+pub(super) struct ScheduleNotification {
     queue: Weak<super::ReadyQueue>,
-    index: Weak<instances::Residents>,
+    lookup: instances::ResidentLookup,
     operations: operations::OperationReadiness,
     #[cfg(any(test, feature = "test-util"))]
     metrics: Arc<ExecutionMetrics>,
@@ -67,15 +67,15 @@ pub(in crate::execution_engine) struct ScheduleNotification {
 use super::super::state::ScheduleResult;
 
 impl ScheduleNotification {
-    pub(in crate::execution_engine) fn for_host(
+    pub(super) fn for_host(
         queue: &Arc<super::ReadyQueue>,
-        index: &Arc<instances::Residents>,
+        lookup: instances::ResidentLookup,
         operations: operations::OperationReadiness,
         #[cfg(any(test, feature = "test-util"))] metrics: Arc<ExecutionMetrics>,
     ) -> Arc<dyn ReadySignal> {
         Arc::new(Self {
             queue: Arc::downgrade(queue),
-            index: Arc::downgrade(index),
+            lookup,
             operations,
             #[cfg(any(test, feature = "test-util"))]
             metrics,
@@ -92,11 +92,7 @@ impl ScheduleNotification {
         if queue.is_closed() {
             return ScheduleResult::Stopped;
         }
-        let slot = self
-            .index
-            .upgrade()
-            .and_then(|residents| residents.locate(owner));
-        let Some(slot) = slot.filter(|slot| slot.state().is_resident()) else {
+        let Some(slot) = self.lookup.locate(owner) else {
             return ScheduleResult::Stale;
         };
         let current = match work {
