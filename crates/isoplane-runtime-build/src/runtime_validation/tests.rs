@@ -169,7 +169,7 @@ async fn overlapping_offline_builds_share_the_compiler_reservation() {
         limits: Default::default(),
     };
     let builder = BaselinePreparation::new(&compiler);
-    let held = compiler.reservations().try_acquire_owned().unwrap();
+    let held = compiler.initialization_slot().try_reserve().unwrap();
     assert!(matches!(
         builder.build_blocking(request.clone()),
         Err(BaselineBuildError::Capacity)
@@ -255,11 +255,8 @@ async fn runtime_entry_consumes_a_nonempty_reservation_on_the_issuing_sandbox() 
         .get_or_compile(&admission)
         .unwrap()
         .into_code();
-    let bind = |slots| {
-        let reservation = compiler
-            .reservations()
-            .try_acquire_many_owned(slots)
-            .unwrap();
+    let bind = || {
+        let reservation = compiler.initialization_slot().try_reserve().unwrap();
         let request = BaselineRequest {
             source: RuntimeSource {
                 module: admission.admitted().source().clone(),
@@ -277,9 +274,11 @@ async fn runtime_entry_consumes_a_nonempty_reservation_on_the_issuing_sandbox() 
         )
     };
 
-    assert!(matches!(bind(0), Err(CaptureError::Capacity(_))));
-    let input = bind(1).unwrap();
-    assert_eq!(compiler.reservations().available_permits(), 0);
+    let input = bind().unwrap();
+    assert!(matches!(
+        compiler.initialization_slot().try_reserve(),
+        Err(isoplane_contracts::capacity::CapacityError::Exhausted)
+    ));
     assert!(matches!(
         baseline().engine.initialize_runtime(input).await,
         Err(CaptureError::InvalidRequest(
@@ -287,8 +286,8 @@ async fn runtime_entry_consumes_a_nonempty_reservation_on_the_issuing_sandbox() 
         ))
     ));
     assert!(matches!(
-        profile.engine.initialize_runtime(bind(1).unwrap()).await,
+        profile.engine.initialize_runtime(bind().unwrap()).await,
         Err(CaptureError::Initialization { .. })
     ));
-    assert_eq!(compiler.reservations().available_permits(), 1);
+    assert!(compiler.initialization_slot().try_reserve().is_ok());
 }

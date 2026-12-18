@@ -2,7 +2,11 @@
 //! to the point a lease is returned. Refusal never transfers an obligation.
 
 use crate::identity::{InstanceId, InvocationId, Revision};
-use tokio::time::Instant;
+use std::sync::Arc;
+use tokio::{
+    sync::{Mutex, OwnedMutexGuard},
+    time::Instant,
+};
 
 /// Work being scheduled. A wake selects a specific operation only after
 /// the scheduler has claimed the instance, so it has no request ID yet.
@@ -116,6 +120,39 @@ pub trait ExecutionCapacity: Send + Sync + 'static {
         request: CapacityRequest,
         policy: ReservationPolicy,
     ) -> Result<CapacityLease, CapacityError>;
+}
+
+/// One offline initializer per build authority. No application revision
+/// exists at this stage. Clones share both the limit and the wait queue.
+#[derive(Clone, Default)]
+pub struct InitializationSlot {
+    slot: Arc<Mutex<()>>,
+}
+
+impl InitializationSlot {
+    /// Abandoning a wait leaves the slot available to the next builder.
+    pub async fn reserve(&self) -> InitializationReservation {
+        InitializationReservation {
+            _slot: self.slot.clone().lock_owned().await,
+        }
+    }
+
+    /// A synchronous builder must never block its own initialization worker.
+    pub fn try_reserve(&self) -> Result<InitializationReservation, CapacityError> {
+        let slot = self
+            .slot
+            .clone()
+            .try_lock_owned()
+            .map_err(|_| CapacityError::Exhausted)?;
+        Ok(InitializationReservation { _slot: slot })
+    }
+}
+
+/// Moves from the builder to the sandbox. The worker holds this through
+/// verification or until it has stopped after an error or cancellation.
+#[must_use = "dropping the reservation releases initialization capacity"]
+pub struct InitializationReservation {
+    _slot: OwnedMutexGuard<()>,
 }
 
 /// Cumulative limits for one disposable initializer. A wake never renews them.

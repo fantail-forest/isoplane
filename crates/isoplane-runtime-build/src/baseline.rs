@@ -4,12 +4,12 @@ use crate::{
     compilation_cache::{CacheError, CodeLease, Compiler, ProjectCompiler},
     runtime_validation::{BuildProfile, RuntimeInput, RuntimeValidation, ValidationError},
 };
+use isoplane_contracts::capacity::InitializationReservation;
 pub use isoplane_sandbox::wasm_sandbox::BaselineImage;
 use isoplane_sandbox::wasm_sandbox::{
     BaselineRequest, CaptureError, ModulePurpose, RuntimeImage, RuntimeInitialization, WasmSandbox,
 };
 use std::{sync::Arc, time::Instant};
-use tokio::sync::OwnedSemaphorePermit;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Debug, thiserror::Error)]
@@ -65,12 +65,7 @@ impl BaselinePreparation {
         code: Option<CodeLease>,
         request: BaselineRequest,
     ) -> Result<BaselineImage, BaselineBuildError> {
-        let reservation = self
-            .compiler
-            .reservations()
-            .acquire_owned()
-            .await
-            .map_err(|_| BaselineBuildError::Capacity)?;
+        let reservation = self.compiler.initialization_slot().reserve().await;
         let cancel = CancellationToken::new();
         let _abandon = cancel.clone().drop_guard();
         let worker = self.clone();
@@ -78,7 +73,7 @@ impl BaselinePreparation {
             if cancel.is_cancelled() {
                 return Err(BaselineBuildError::Cancelled);
             }
-            worker.reserve(reservation, code, request)
+            worker.bind(reservation, code, request)
         })
         .await
         .map_err(|err| BaselineBuildError::Initialization(CaptureError::State(err.into())))??;
@@ -98,10 +93,10 @@ impl BaselinePreparation {
     ) -> Result<BaselineImage, BaselineBuildError> {
         let reservation = self
             .compiler
-            .reservations()
-            .try_acquire_owned()
+            .initialization_slot()
+            .try_reserve()
             .map_err(|_| BaselineBuildError::Capacity)?;
-        let input = self.reserve(reservation, None, request)?;
+        let input = self.bind(reservation, None, request)?;
         input
             .sandbox()
             .clone()
@@ -123,9 +118,9 @@ impl BaselinePreparation {
 
     /// The return value owns the reservation even if the async caller
     /// drops its future while a blocking worker is still compiling.
-    fn reserve(
+    fn bind(
         &self,
-        reservation: OwnedSemaphorePermit,
+        reservation: InitializationReservation,
         code: Option<CodeLease>,
         request: BaselineRequest,
     ) -> Result<RuntimeInitialization, BaselineBuildError> {

@@ -2,6 +2,7 @@
 //! both the portable module identity and the sandbox compatibility profile.
 //! Retention manages independent leases on sets of compiled artifacts.
 use anyhow::{bail, Context, Result};
+use isoplane_contracts::capacity::InitializationSlot;
 use isoplane_sandbox::wasm_sandbox::{
     CompiledModule, CompilerInput, ModuleHash, ModulePurpose, RuntimeCode,
 };
@@ -91,7 +92,7 @@ pub(crate) struct NativeStorage {
 #[derive(Clone)]
 pub struct Compiler {
     cache: CompilationCache<NativeStorage>,
-    reservations: std::sync::Arc<tokio::sync::Semaphore>,
+    initialization: InitializationSlot,
 }
 
 /// A developer can lease entries for this build of the native host.
@@ -328,7 +329,7 @@ impl Compiler {
                     .context("resolving compiler-owned cache")?,
                 scope: NativeStorage { backing: None },
             },
-            reservations: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            initialization: InitializationSlot::default(),
         })
     }
 
@@ -346,8 +347,8 @@ impl Compiler {
         Ok(compiler)
     }
 
-    pub(crate) fn reservations(&self) -> std::sync::Arc<tokio::sync::Semaphore> {
-        self.reservations.clone()
+    pub(crate) fn initialization_slot(&self) -> &InitializationSlot {
+        &self.initialization
     }
 
     #[cfg(feature = "rust-guests")]

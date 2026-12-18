@@ -9,12 +9,12 @@ use crate::wasm_sandbox::{
     image::runtime::{BaselineImage, BaselineRequest, RuntimeImage},
     ModuleHash, TemplateImage, WasmSandbox,
 };
+use isoplane_contracts::capacity::InitializationReservation;
 use std::{
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
 };
-use tokio::sync::OwnedSemaphorePermit;
 use tokio_util::sync::CancellationToken;
 
 /// Native code bound to one admission. There is no public constructor from
@@ -31,7 +31,7 @@ pub struct RuntimeCode {
 pub struct RuntimeInitialization {
     code: RuntimeCode,
     request: BaselineRequest,
-    _reservation: OwnedSemaphorePermit,
+    _reservation: InitializationReservation,
     directory: PathBuf,
     started: Instant,
     compiled: bool,
@@ -39,11 +39,11 @@ pub struct RuntimeInitialization {
 
 impl RuntimeCode {
     /// Seal a matching request, its private reconstruction directory and
-    /// an occupied worker slot. Refuse empty or mismatched reservations.
+    /// the occupied worker slot in one single-use initialization input.
     pub fn bind(
         self,
         request: BaselineRequest,
-        reservation: OwnedSemaphorePermit,
+        reservation: InitializationReservation,
         directory: PathBuf,
         started: Instant,
         compiled: bool,
@@ -54,11 +54,6 @@ impl RuntimeCode {
             ));
         }
         request.source.check_engine(&self.engine)?;
-        if reservation.num_permits() == 0 {
-            return Err(CaptureError::Capacity(
-                isoplane_contracts::capacity::CapacityError::Exhausted,
-            ));
-        }
         Ok(RuntimeInitialization {
             code: self,
             request,
