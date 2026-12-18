@@ -1,12 +1,6 @@
 //! Only the application entrypoint can supply settings, application
 //! files or a scoped native-operation table.
-use crate::wasm_sandbox::{
-    image::{application::ApplicationSource, format::PreparedIdentity},
-    GuestFiles,
-};
 use isoplane_contracts::{guest::result::ResultRecord, identity::InstanceId};
-use isoplane_providers::application_secret_source::GuestSettings;
-use std::sync::Arc;
 
 /// Preparation failures classified independently of guest error text.
 #[derive(Debug, thiserror::Error)]
@@ -112,16 +106,6 @@ impl PreparationId {
 /// delivered. Rearmable conditions can survive in a portable capture.
 pub trait PreparationCompletion: super::OperationCompletion {
     fn can_capture(&self, owner: PreparationId) -> bool;
-}
-
-pub struct ApplicationInitialization {
-    pub source: ApplicationSource,
-    pub files: GuestFiles,
-    pub settings: GuestSettings,
-    pub io: Option<Arc<super::PreparationOperations>>,
-    pub identity: PreparedIdentity,
-    pub memory_limit: u64,
-    pub log_bytes: usize,
 }
 
 /// The execution owner may submit one step only at its matching boundary.

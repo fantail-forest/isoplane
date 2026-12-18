@@ -11,7 +11,9 @@ use {
 };
 use {
     isoplane_runtime_build::compilation_cache::Compiler,
-    isoplane_sandbox::wasm_sandbox::{GuestFiles, TemplateImage, WasmSandbox},
+    isoplane_sandbox::wasm_sandbox::{
+        testing::TemplateImage, GuestFiles, RestoredImage, WasmSandbox,
+    },
 };
 
 /// An application prepared as a layer over the shared runtime's baseline,
@@ -41,6 +43,7 @@ impl Application {
             .unwrap_or_else(|error| {
                 panic!("the application must load over its baseline: {error:#}")
             })
+            .into_fixture()
     }
 }
 
@@ -100,7 +103,7 @@ impl Baseline {
             let identity = request.identity().expect("the application's identity");
             let (output, _) = application.into_parts();
             let layer = output
-                .decode(&engine, identity, Some(runtime.template()))
+                .decode(&engine, identity, Some(runtime.restored()))
                 .expect("the application's layer must decode over its baseline");
             Ok(Application {
                 initialized: Arc::new(output.initialized),
@@ -110,7 +113,7 @@ impl Baseline {
         })
     }
 
-    fn load(&self, engine: &WasmSandbox) -> TemplateImage {
+    fn load(&self, engine: &WasmSandbox) -> RestoredImage {
         engine
             .load_prepared_product_in(&self.0.product, &std::env::temp_dir())
             .unwrap_or_else(|error| panic!("the runtime baseline must load: {error:#}"))

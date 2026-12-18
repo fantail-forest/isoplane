@@ -112,7 +112,7 @@ impl ArtifactWriter<ReleaseAuthority> {
         protected::write_new(&pending.path().join(SIGNED_BINDING), &manifest.encode()?)
             .map_err(|_| ArtifactError::Storage)?;
         let restored = release.verify_at(pending.path(), engine, manifest)?;
-        if restored.identity() != image.baseline.template().identity() {
+        if restored.identity() != image.baseline.restored().identity() {
             return Err(ArtifactError::Corrupt);
         }
         drop(restored);

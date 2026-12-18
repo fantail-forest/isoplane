@@ -1,4 +1,4 @@
-use super::{CaptureError, TemplateImage, VerifiedCapture};
+use super::{CaptureError, RestoredImage, VerifiedCapture};
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
 
@@ -35,7 +35,7 @@ impl CaptureOutput {
         &self,
         engine: &crate::wasm_sandbox::WasmSandbox,
         expected: super::PreparedIdentity,
-        baseline: Option<&TemplateImage>,
+        baseline: Option<&RestoredImage>,
     ) -> Result<super::PreparedTemplate, crate::wasm_sandbox::image::format::PreparedError> {
         // SAFETY: only VerifiedCapture::encode can construct this immutable
         // buffer. Its native bytes come from the sandbox's compiled module.
@@ -67,7 +67,7 @@ impl VerifiedCapture {
         start: Instant,
         occupied_ns: u64,
         compiled: bool,
-    ) -> Result<(CaptureOutput, TemplateImage), CaptureError> {
+    ) -> Result<(CaptureOutput, RestoredImage), CaptureError> {
         let preinit_ms = start.elapsed().as_secs_f64() * 1000.0;
         let encoding = Instant::now();
         let prepared = self

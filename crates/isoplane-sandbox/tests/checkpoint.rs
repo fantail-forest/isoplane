@@ -13,8 +13,8 @@ use isoplane_sandbox::wasm_sandbox::checkpoint::codec::{
 use isoplane_sandbox::wasm_sandbox::checkpoint::Binding;
 use isoplane_sandbox::wasm_sandbox::PreparedIdentity;
 use isoplane_sandbox::wasm_sandbox::{
-    testing::{GuestImport, PlatformServices, StoreBackend},
-    Completion, RemainingBudget, SandboxProfile, TemplateImage, WasmSandbox,
+    testing::{GuestImport, PlatformServices, StoreBackend, TemplateImage},
+    Completion, RemainingBudget, SandboxProfile, WasmSandbox,
 };
 
 struct NoImports;
@@ -74,6 +74,7 @@ fn template(engine: &WasmSandbox, directory: &Path) -> TemplateImage {
     engine
         .load_prepared_product_in(&product, directory)
         .unwrap()
+        .into_fixture()
 }
 
 #[test]

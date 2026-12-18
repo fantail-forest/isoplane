@@ -5,7 +5,10 @@ use isoplane_contracts::config::GuestMemoryBytes;
 use isoplane_execution::execution_engine::testing::RequestRoute;
 use isoplane_sandbox::wasm_sandbox::{Completion, SandboxProfile, WasmSandbox};
 use isoplane_test_support::wait_for;
-use {isoplane_contracts::identity::Revision, isoplane_sandbox::wasm_sandbox::ActivationImage};
+use {
+    isoplane_contracts::identity::Revision,
+    isoplane_sandbox::wasm_sandbox::testing::ActivationImage,
+};
 
 mod common;
 

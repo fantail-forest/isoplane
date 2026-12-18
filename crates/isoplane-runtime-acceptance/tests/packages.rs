@@ -978,11 +978,13 @@ fn prepared_cell(
         .expect("the cell must start");
     cell.register_module(
         "tenant",
-        Arc::new(isoplane_sandbox::wasm_sandbox::ActivationImage::new(
-            engine,
-            template,
-            module.clone(),
-        )),
+        Arc::new(
+            isoplane_sandbox::wasm_sandbox::testing::ActivationImage::new(
+                engine,
+                template,
+                module.clone(),
+            ),
+        ),
         isoplane_contracts::config::AppManifest {
             guest_memory_bytes: None,
             resource_limits: Default::default(),

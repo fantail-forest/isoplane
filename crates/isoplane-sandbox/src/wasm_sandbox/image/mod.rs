@@ -65,19 +65,59 @@ pub struct TemplateImage {
     inner: Arc<ImageBacking>,
 }
 
-/// Evidence established together when the format reader has verified
-/// the manifest and all referenced payloads. Layered capture retains the
-/// original module identity while adding private application files.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct VerifiedManifest {
+/// An image verified against its manifest and all referenced payloads.
+/// The format reader issues this only after checking the target profile,
+/// native module, state and any required baseline. Providers can pin their
+/// own backing files, but cannot change the guest or its identity.
+#[derive(Clone)]
+pub struct RestoredImage {
+    template: TemplateImage,
     identity: format::PreparedIdentity,
+}
+
+impl RestoredImage {
+    pub fn prepared_identity(&self) -> format::PreparedIdentity {
+        self.identity
+    }
+
+    pub fn identity(&self) -> ModuleHash {
+        self.template.identity()
+    }
+
+    pub fn has_initialize(&self) -> bool {
+        self.template.has_initialize()
+    }
+
+    pub fn storage_failed(&self) -> bool {
+        self.template.storage_failed()
+    }
+
+    pub fn retain_storage(&mut self, storage: Arc<dyn Send + Sync>) {
+        self.template.retain_storage(storage);
+    }
+
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn fixture(&self) -> &TemplateImage {
+        &self.template
+    }
+
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn into_fixture(self) -> TemplateImage {
+        self.template
+    }
+}
+
+/// Backing keeps the exact origin even when binding application files
+/// gives the initializing store its own content hash.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct VerifiedOrigin {
     module: ModuleHash,
     sha256: [u8; 32],
 }
 
 struct ImageBacking {
     /// Issued only when a prepared manifest has actually been verified.
-    manifest: Option<VerifiedManifest>,
+    origin: Option<VerifiedOrigin>,
     #[cfg(target_os = "linux")]
     initialization_layer: Option<wasmtime::CowMemoryImage>,
     activation_prefetch: Option<Arc<crate::wasm_sandbox::image::format::prefetch::Payloads>>,
@@ -123,7 +163,7 @@ impl ImageBacking {
     /// A copy that shares this template's code, memory and mapped storage.
     fn share(&self) -> Self {
         Self {
-            manifest: self.manifest,
+            origin: self.origin,
             retained_storage: self.retained_storage.clone(),
             #[cfg(target_os = "linux")]
             initialization_layer: self.initialization_layer.clone(),
@@ -160,7 +200,7 @@ impl TemplateImage {
         &self,
         engine: &crate::wasm_sandbox::WasmSandbox,
     ) -> bool {
-        self.inner.manifest.is_none()
+        self.inner.origin.is_none()
             && !self.inner.filesystem.has_application()
             && wasmtime::Engine::same(&engine.inner.wasmtime, self.inner.module().engine())
     }
@@ -254,11 +294,13 @@ impl TemplateImage {
     }
 
     /// The pre-initialised linear memory, shared rather than copied.
+    #[cfg(any(test, feature = "test-util"))]
     pub fn memory_image_arc(&self) -> Arc<crate::wasm_sandbox::image::MemoryLayer> {
         Arc::clone(&self.inner.image)
     }
 
     /// Number of numeric mutable globals captured in every instance snapshot.
+    #[cfg(any(test, feature = "test-util"))]
     pub fn mutable_global_count(&self) -> usize {
         self.inner.mut_globals.len()
     }

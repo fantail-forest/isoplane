@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Manifest, PreparedError, Result};
 use crate::wasm_sandbox::image::{ImageBacking, TemplateGlobal, TemplateTable};
-use crate::wasm_sandbox::{MemoryLayer, ModuleHash, TemplateImage, WasmSandbox};
+use crate::wasm_sandbox::{MemoryLayer, ModuleHash, RestoredImage, TemplateImage, WasmSandbox};
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct State {
@@ -82,34 +82,36 @@ impl WasmSandbox {
         manifest: &Manifest,
         state: State,
         image: MemoryLayer,
-    ) -> Result<TemplateImage> {
+    ) -> Result<RestoredImage> {
         let filesystem = state.filesystem(&self.inner.cfg.platform_files)?;
-        Ok(TemplateImage {
-            hash: ModuleHash(manifest.module_hash),
-            abi_rev: manifest.abi_rev,
-            inner: Arc::new(ImageBacking {
-                manifest: Some(super::super::VerifiedManifest {
-                    identity: manifest.identity,
-                    module: ModuleHash(manifest.module_hash),
-                    sha256: manifest.sha256()?,
+        Ok(RestoredImage {
+            identity: manifest.identity,
+            template: TemplateImage {
+                hash: ModuleHash(manifest.module_hash),
+                abi_rev: manifest.abi_rev,
+                inner: Arc::new(ImageBacking {
+                    origin: Some(super::super::VerifiedOrigin {
+                        module: ModuleHash(manifest.module_hash),
+                        sha256: manifest.sha256()?,
+                    }),
+                    retained_storage: Vec::new(),
+                    #[cfg(target_os = "linux")]
+                    initialization_layer: None,
+                    activation_prefetch: None,
+                    filesystem,
+                    native,
+                    image: Arc::new(image),
+                    memory_pages: state.memory_pages,
+                    prepared_resources: state.prepared_resources,
+                    mut_globals: state.mut_globals,
+                    tables: state.tables,
+                    table_nullness: state.table_nullness,
+                    has_initialize: state.has_initialize,
+                    failed_storage: Default::default(),
+                    #[cfg(target_os = "linux")]
+                    layer_source: None,
                 }),
-                retained_storage: Vec::new(),
-                #[cfg(target_os = "linux")]
-                initialization_layer: None,
-                activation_prefetch: None,
-                filesystem,
-                native,
-                image: Arc::new(image),
-                memory_pages: state.memory_pages,
-                prepared_resources: state.prepared_resources,
-                mut_globals: state.mut_globals,
-                tables: state.tables,
-                table_nullness: state.table_nullness,
-                has_initialize: state.has_initialize,
-                failed_storage: Default::default(),
-                #[cfg(target_os = "linux")]
-                layer_source: None,
-            }),
+            },
         })
     }
 }

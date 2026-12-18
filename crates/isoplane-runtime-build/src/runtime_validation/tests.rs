@@ -135,11 +135,15 @@ async fn a_leased_runtime_cannot_be_substituted_or_relabelled_for_publication() 
     let baseline = &image.baseline;
     let mut initial = [0u8; 46];
     initial[42] = 13;
-    assert!(baseline.template().memory_image_arc().page_eq(0, &initial));
+    assert!(baseline
+        .restored()
+        .fixture()
+        .memory_image_arc()
+        .page_eq(0, &initial));
     assert!(
         RuntimeImage::loaded(
             baseline.engine().clone(),
-            baseline.template().clone(),
+            baseline.restored().clone(),
             &replaced
         )
         .is_err(),

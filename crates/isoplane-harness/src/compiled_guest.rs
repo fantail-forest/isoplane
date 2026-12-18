@@ -10,7 +10,7 @@ use isoplane_runtime_build::compilation_cache::retention::{
 use {
     isoplane_runtime_build::compilation_cache::{CompilationOutput, Compiler},
     isoplane_sandbox::wasm_sandbox::{
-        GuestFiles, ModuleHash, SandboxProfile, TemplateImage, WasmSandbox,
+        testing::TemplateImage, GuestFiles, ModuleHash, SandboxProfile, WasmSandbox,
     },
 };
 

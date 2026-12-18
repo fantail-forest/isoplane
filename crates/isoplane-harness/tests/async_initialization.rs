@@ -146,7 +146,7 @@ async fn layered_preparation_captures_the_completed_async_initializer() {
         .load_prepared_product_in(&artifact, &std::env::temp_dir())
         .unwrap();
     assert_eq!(
-        prepared.memory_image_arc().to_dense()[128],
+        prepared.fixture().memory_image_arc().to_dense()[128],
         42,
         "prepared state must contain initialization work performed after the timer wake"
     );

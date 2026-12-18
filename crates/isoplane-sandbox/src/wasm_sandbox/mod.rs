@@ -24,15 +24,14 @@ pub mod testing;
 pub use admission::{AdmissionError, ValidationReport, Violation, ViolationCode};
 pub use api::{
     remaining_budget, task, ActivationError, AdmissionFault, AdmittedModule,
-    ApplicationInitialization, ApplicationSource, BudgetEnd, CaptureError, Completion,
-    CompletionStatus, ControlSignal, EntryError, ExecutableLease, ExecutionControl, ExecutionLimit,
-    GuestFailure, GuestTrap, InitializationStep, InitializationTurn, InvocationControl, Metering,
-    ModuleInput, ModuleProfile, ModulePurpose, OperationCompletion, OperationContext,
-    OperationError, OperationGeneration, OperationId, OperationKind, OperationOwner,
-    OperationResult, OperationServices, OperationTicket, OperationValue, PreparationCompletion,
-    PreparationId, PreparationOperations, ReadReservation, RemainingBudget, ResultDelivery,
-    RuntimeCode, RuntimeInitialization, SignalResult, SliceEntry, SlicePermit, SliceReport,
-    StoreRequest,
+    ApplicationInitialization, BudgetEnd, CaptureError, Completion, CompletionStatus,
+    ControlSignal, EntryError, ExecutableLease, ExecutionControl, ExecutionLimit, GuestFailure,
+    GuestTrap, InitializationStep, InitializationTurn, InvocationControl, Metering, ModuleInput,
+    ModuleProfile, ModulePurpose, OperationCompletion, OperationContext, OperationError,
+    OperationGeneration, OperationId, OperationKind, OperationOwner, OperationResult,
+    OperationServices, OperationTicket, OperationValue, PreparationCompletion, PreparationId,
+    PreparationOperations, ReadReservation, RemainingBudget, ResultDelivery, RuntimeCode,
+    RuntimeInitialization, SignalResult, SliceEntry, SlicePermit, SliceReport, StoreRequest,
 };
 #[cfg(feature = "local-debug")]
 pub use api::{DebugCapability, DebugFault, DebugModule, DebugStop, DEBUG_BUDGET_MS};
@@ -41,6 +40,7 @@ pub use filesystem::{FileSystemError, GuestFile, GuestFiles};
 pub use store::{Initializing, InstanceStore, PopulationSnapshot, StorePopulation};
 
 // Immutable inputs, captured output and storage contracts.
+use image::TemplateImage;
 pub use image::{
     application::{ApplicationBase, ApplicationBundle, ApplicationCapture, ApplicationPlan},
     capture::{CaptureOutput, PreparationStatistics, VerifiedCapture},
@@ -52,8 +52,8 @@ pub use image::{
     },
     runtime::{BaselineImage, BaselineRequest, RuntimeImage, RuntimeSource},
     state::{CapturedState, GlobalValue, SnapshotError},
-    ActivationImage, BackingFault, ImageReload, MemoryLayer, ModuleHash, Prefetched,
-    ReloadedTemplateDiffers, ServingTemplate, TemplateImage, ARTIFACT_FORMAT, IMAGE_PAGE_BYTES,
+    BackingFault, ImageReload, MemoryLayer, ModuleHash, Prefetched, ReloadedTemplateDiffers,
+    RestoredImage, ServingTemplate, ARTIFACT_FORMAT, IMAGE_PAGE_BYTES,
 };
 
 // Host policies and opaque handles for engine callbacks.
@@ -243,8 +243,9 @@ impl WasmSandbox {
         &self,
         input: api::ApplicationInitialization,
         owner: api::PreparationId,
+        io: Option<std::sync::Arc<PreparationOperations>>,
     ) -> std::result::Result<InstanceStore<Initializing>, api::CaptureError> {
-        InstanceStore::begin(self, input, owner)
+        InstanceStore::begin(self, input, owner, io)
     }
 
     /// Run a single initialization, resume or collection turn.

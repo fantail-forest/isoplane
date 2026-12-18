@@ -304,7 +304,7 @@ impl WasmSandbox {
             hash,
             abi_rev: isoplane_contracts::guest::ABI_REV,
             inner: Arc::new(ImageBacking {
-                manifest: None,
+                origin: None,
                 retained_storage: Vec::new(),
                 #[cfg(target_os = "linux")]
                 initialization_layer: None,

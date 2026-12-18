@@ -7,7 +7,7 @@ use isoplane_contracts::guest::invocation::HttpRequest;
 use isoplane_sandbox::wasm_sandbox::{Completion, SandboxProfile, WasmSandbox};
 
 use isoplane_harness::fakes::*;
-use isoplane_sandbox::wasm_sandbox::ActivationImage;
+use isoplane_sandbox::wasm_sandbox::testing::ActivationImage;
 use isoplane_sandbox::wasm_sandbox::ConnectionSettings;
 use isoplane_test_support::wait_for;
 use {isoplane_contracts::identity::Revision, isoplane_sandbox::wasm_sandbox::Resolver};

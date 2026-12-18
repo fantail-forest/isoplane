@@ -13,9 +13,8 @@ use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord, HttpRe
 use isoplane_contracts::guest::result::ResultRecord;
 use isoplane_sandbox::wasm_sandbox::PreparedTemplate;
 use isoplane_sandbox::wasm_sandbox::{
-    testing::{MappedState, StoreBackend},
-    CapturedState, Completion, GuestFiles, RemainingBudget, SliceReport, TemplateImage,
-    WasmSandbox,
+    testing::{MappedState, StoreBackend, TemplateImage},
+    CapturedState, Completion, GuestFiles, RemainingBudget, SliceReport, WasmSandbox,
 };
 
 use isoplane_contracts::identity::{InstanceId, Revision};
@@ -293,7 +292,7 @@ impl Source {
                 let template = engine
                     .load_prepared_product_in(prepared, &std::env::temp_dir())
                     .unwrap_or_else(|error| panic!("the prepared template must load: {error:#}"));
-                (engine, template)
+                (engine, template.into_fixture())
             }
             Source::Application(application) => {
                 let engine = WasmSandbox::new(engine_configuration(files))

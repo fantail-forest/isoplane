@@ -14,7 +14,7 @@ use isoplane_sandbox::wasm_sandbox::{Completion, WasmSandbox};
 use isoplane_test_support::wait_for;
 use {
     isoplane_contracts::identity::{InstanceId, Revision},
-    isoplane_sandbox::wasm_sandbox::ActivationImage,
+    isoplane_sandbox::wasm_sandbox::testing::ActivationImage,
 };
 
 /// Long enough that a waiting dispatch is still waiting when the test checks.

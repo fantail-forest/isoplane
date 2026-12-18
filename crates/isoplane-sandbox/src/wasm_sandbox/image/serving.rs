@@ -1,8 +1,8 @@
 //! An installed or project image is bound to one trusted publication.
 //! No adapter outside this sandbox receives a mutable store or mapping.
-use super::ActivationImage;
 #[cfg(any(test, feature = "test-util"))]
 use super::InstanceSource;
+use super::{ActivationImage, ImageReload, RestoredImage};
 use crate::wasm_sandbox::{
     api::{ActivationError, ExecutableLease},
     store::ResidentGuest,
@@ -60,22 +60,39 @@ impl Prefetched {
 }
 
 impl ServingTemplate {
-    /// Freeze the verified policy and source associated with an executable.
+    /// Bind the verified image and its reload source to this publication.
+    /// The provider controls durable storage. The sandbox owns activation
+    /// and accepts recovery only from the same publication and engine.
     pub fn prepared(
-        lease: TemplateLease<Arc<ActivationImage>>,
+        lease: TemplateLease<RestoredImage>,
+        engine: Arc<crate::wasm_sandbox::WasmSandbox>,
+        reload: Option<ImageReload>,
     ) -> Result<ExecutableLease, ArtifactError> {
-        let template = lease.image.template();
-        let manifest = template.inner.manifest.ok_or(ArtifactError::Corrupt)?;
-        if manifest.sha256 != lease.reference.manifest_sha256
-            || manifest.module != template.identity()
-            || template.has_initialize()
+        let image = &lease.image;
+        let origin = image.template.inner.origin.ok_or(ArtifactError::Corrupt)?;
+        if origin.sha256 != lease.reference.manifest_sha256
+            || origin.module != image.identity()
+            || image.has_initialize()
         {
             return Err(ArtifactError::Corrupt);
         }
-        if lease.reference.runtime.digest().ok() != Some(manifest.identity.runtime_profile) {
+        if lease.reference.runtime.digest().ok() != Some(image.prepared_identity().runtime_profile)
+        {
             return Err(ArtifactError::Incompatible);
         }
-        Ok(Self::seal(lease, Program::Prepared))
+        let revision = lease.reference.revision.clone();
+        Ok(Self::seal(lease, |image| {
+            let source = match reload {
+                Some(restore) => ActivationImage::reloading(
+                    engine,
+                    image.template,
+                    revision,
+                    Box::new(move || restore().map(|verified| verified.template)),
+                ),
+                None => ActivationImage::new(engine, image.template, revision),
+            };
+            Program::Prepared(Arc::new(source))
+        }))
     }
 
     #[cfg(feature = "local-debug")]

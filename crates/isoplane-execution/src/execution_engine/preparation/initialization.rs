@@ -101,7 +101,7 @@ impl TemplatePreparation {
         check(&cancelled)?;
         let start = Instant::now();
         // A pinned baseline or a compiled whole module never waives admission.
-        let (plan, source, identity, admission_ns) = blocking(move || {
+        let (plan, input, admission_ns) = blocking(move || {
             let interval = OccupancyInterval::start();
             let runtime = &plan.bundle.runtime;
             let admitted = plan
@@ -109,9 +109,8 @@ impl TemplatePreparation {
                 .sandbox()
                 .admit_module(runtime.module.clone(), &runtime.policy)
                 .map_err(|error| CaptureError::Input(error.into()))?;
-            let source = plan.bind(&admitted)?;
-            let identity = plan.bundle.identity(&settings)?;
-            Ok((plan, (source, settings), identity, worker_ns(interval)?))
+            let input = plan.bind(&admitted, settings)?;
+            Ok((plan, input, worker_ns(interval)?))
         })
         .await?;
         check(&cancelled)?;
@@ -140,19 +139,6 @@ impl TemplatePreparation {
             worker_ns: admission_ns,
             reactor_ns: 0,
             incomplete: false,
-        };
-        let profile = &plan.bundle.runtime.policy;
-        let input = ApplicationInitialization {
-            source: source.0,
-            settings: source.1,
-            files: plan.bundle.files,
-            identity,
-            io: waiter.operations(),
-            log_bytes: limits.log_bytes,
-            memory_limit: profile
-                .guest_memory_bytes
-                .unwrap_or(profile.memory_limit)
-                .get(),
         };
         let result = attempt.drive(input, &mut waiter, plan.storage).await;
         attempt.charge(waiter.close().await);
@@ -251,16 +237,17 @@ impl Attempt {
             .grant(CapacityRequest::Memory {
                 revision: self.revision.clone(),
                 instance: None,
-                bytes: memory_ceiling_bytes(input.memory_limit),
+                bytes: memory_ceiling_bytes(input.memory_limit()),
             })
             .await?;
         let sandbox = self.sandbox.clone();
         let owner = self.owner;
+        let io = waiter.operations();
         let token = self.cancelled.clone();
         let (mut current, ns) = blocking(move || {
             check(&token)?;
             let interval = OccupancyInterval::start();
-            let store = sandbox.begin_initialization(input, owner)?;
+            let store = sandbox.begin_initialization(input, owner, io)?;
             Ok((
                 Initializer {
                     store,

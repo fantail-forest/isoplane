@@ -7,7 +7,10 @@ use isoplane_execution::execution_engine::testing::RequestRoute;
 use isoplane_sandbox::wasm_sandbox::{Completion, SandboxProfile, WasmSandbox};
 use std::sync::Arc;
 use std::time::Duration;
-use {isoplane_contracts::identity::Revision, isoplane_sandbox::wasm_sandbox::ActivationImage};
+use {
+    isoplane_contracts::identity::Revision,
+    isoplane_sandbox::wasm_sandbox::testing::ActivationImage,
+};
 
 #[test]
 fn request_body_reads_reject_zero_and_negative_sizes_through_the_real_import() {

@@ -10,7 +10,7 @@ use {
 };
 use {
     isoplane_runtime_build::compilation_cache::Compiler,
-    isoplane_sandbox::wasm_sandbox::TemplateImage,
+    isoplane_sandbox::wasm_sandbox::RestoredImage,
 };
 
 const ENTROPY: &str = r#"(import "isoplane" "entropy_fill" (func $entropy (param i32 i32)))"#;
@@ -115,8 +115,8 @@ async fn an_application_over_a_baseline_loads_to_the_memory_its_whole_initializa
     );
     let layer = load(&engine, &layer, identity, Some(&base));
     assert_eq!(
-        layer.memory_image_arc().to_dense(),
-        whole.memory_image_arc().to_dense(),
+        layer.fixture().memory_image_arc().to_dense(),
+        whole.fixture().memory_image_arc().to_dense(),
         "an application layer over its runtime baseline must hold the memory its whole initialization leaves"
     );
 }
@@ -229,7 +229,7 @@ mod published {
         engine: &WasmSandbox,
         request: &FixturePlan,
         directory: &std::path::Path,
-    ) -> (PublishedBaseline, TemplateImage) {
+    ) -> (PublishedBaseline, RestoredImage) {
         let product = preparation
             .prepare_runtime_baseline(&request.baseline(), &CancellationToken::new())
             .await
@@ -287,8 +287,8 @@ mod published {
         let layer = load(&engine, &layer, identity, Some(&base));
         let whole = load(&engine, &whole, whole_input.identity().unwrap(), None);
         assert_eq!(
-            layer.memory_image_arc().to_dense(),
-            whole.memory_image_arc().to_dense(),
+            layer.fixture().memory_image_arc().to_dense(),
+            whole.fixture().memory_image_arc().to_dense(),
             "a layer prepared over a published baseline must hold the memory its whole initialization leaves"
         );
     }
@@ -398,14 +398,14 @@ const COUNT_COLLECTION: &str =
     (i32.store (i32.const 304) (local.get $pressure))";
 
 /// The little-endian word at `offset` of `template`'s memory.
-fn word(template: &TemplateImage, offset: usize) -> u32 {
-    let memory = template.memory_image_arc().to_dense();
+fn word(template: &RestoredImage, offset: usize) -> u32 {
+    let memory = template.fixture().memory_image_arc().to_dense();
     u32::from_le_bytes(memory[offset..offset + 4].try_into().expect("four bytes"))
 }
 
 struct Layered {
-    base: TemplateImage,
-    layer: TemplateImage,
+    base: RestoredImage,
+    layer: RestoredImage,
 }
 
 /// Prepares `wasm`'s baseline and its application layer over it, loaded.

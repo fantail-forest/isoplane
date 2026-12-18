@@ -90,13 +90,12 @@ impl ArtifactWriter {
             return release.receipt(image).map(Some);
         }
         let request = plan.bundle.baseline();
-        let key = super::LocalBaselineCache::key(&request)?;
-        let name = super::baseline::name(
-            &request
-                .source
-                .identity()
-                .map_err(|_| ArtifactError::Corrupt)?,
-        );
+        let identity = request
+            .source
+            .identity()
+            .map_err(|_| ArtifactError::Corrupt)?;
+        let key = super::baseline::identity_key(&identity);
+        let name = super::baseline::name(&identity);
         let digest = protected::read(&self.registry.path().join(format!(".{name}.sha256")), 33)
             .map_err(private)?
             .try_into()

@@ -1,5 +1,6 @@
 use isoplane_sandbox::wasm_sandbox::{
-    testing::MappedState, SandboxProfile, TemplateImage, WasmSandbox,
+    testing::{MappedState, TemplateImage},
+    SandboxProfile, WasmSandbox,
 };
 
 mod bindings;

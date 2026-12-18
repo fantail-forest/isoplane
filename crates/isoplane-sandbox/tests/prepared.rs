@@ -10,10 +10,10 @@ fn load(
     engine: &isoplane_sandbox::wasm_sandbox::WasmSandbox,
     path: &std::path::Path,
     expected: PreparedIdentity,
-) -> Result<isoplane_sandbox::wasm_sandbox::TemplateImage, PreparedError> {
+) -> Result<isoplane_sandbox::wasm_sandbox::testing::TemplateImage, PreparedError> {
     // SAFETY: callers use this test fixture's local compiler output and private storage;
     // they change files only before loading to check refusal, and retain mapped backing.
-    unsafe { engine.load_prepared(path, expected, &[]) }
+    unsafe { engine.load_prepared(path, expected, &[]) }.map(|image| image.into_fixture())
 }
 
 /// Maps a locally compiled fixture selected by its receipt.
@@ -22,7 +22,7 @@ fn restore(
     path: &std::path::Path,
     manifest_sha256: [u8; 32],
     runtime_profile: [u8; 32],
-) -> Result<isoplane_sandbox::wasm_sandbox::TemplateImage, PreparedError> {
+) -> Result<isoplane_sandbox::wasm_sandbox::testing::TemplateImage, PreparedError> {
     // SAFETY: as for `load`.
     unsafe {
         engine.restore_prepared(
@@ -33,6 +33,7 @@ fn restore(
             isoplane_sandbox::wasm_sandbox::NativeLoad::ShareVerified,
         )
     }
+    .map(|image| image.into_fixture())
 }
 
 fn identity(wasm: &[u8]) -> PreparedIdentity {
@@ -268,9 +269,10 @@ fn restore_by_digest(
     path: &std::path::Path,
     manifest_sha256: [u8; 32],
     expected: PreparedIdentity,
-) -> Result<isoplane_sandbox::wasm_sandbox::TemplateImage, PreparedError> {
+) -> Result<isoplane_sandbox::wasm_sandbox::testing::TemplateImage, PreparedError> {
     // SAFETY: as for `load`.
     unsafe { engine.restore_prepared_by_digest(path, manifest_sha256, expected) }
+        .map(|image| image.into_fixture())
 }
 
 #[test]

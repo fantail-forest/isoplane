@@ -52,7 +52,9 @@ pub struct ReloadedTemplateDiffers {
 }
 
 /// Loads a module's template again from controlled local compiler output.
-pub type ImageReload = Box<dyn Fn() -> anyhow::Result<TemplateImage> + Send + Sync>;
+pub type ImageReload = Box<dyn Fn() -> anyhow::Result<super::RestoredImage> + Send + Sync>;
+
+type Reload = Box<dyn Fn() -> anyhow::Result<TemplateImage> + Send + Sync>;
 
 /// The immutable execution backing for one revision. Activation does no
 /// selection, configuration lookup or route publication.
@@ -60,7 +62,7 @@ pub struct ActivationImage {
     engine: Arc<WasmSandbox>,
     template: parking_lot::RwLock<Arc<TemplateImage>>,
     module: Revision,
-    reload: Option<ImageReload>,
+    reload: Option<Reload>,
 }
 
 impl ActivationImage {
@@ -80,7 +82,7 @@ impl ActivationImage {
         engine: Arc<WasmSandbox>,
         template: TemplateImage,
         module: Revision,
-        reload: ImageReload,
+        reload: Reload,
     ) -> Self {
         Self {
             reload: Some(reload),
@@ -110,7 +112,7 @@ impl ActivationImage {
             return Ok(current.clone());
         }
         let reloaded = Arc::new(reload()?);
-        if reloaded.hash != current.hash || reloaded.inner.manifest != current.inner.manifest {
+        if reloaded.hash != current.hash || reloaded.inner.origin != current.inner.origin {
             return Err(ReloadedTemplateDiffers {
                 module: self.module.clone(),
             }
@@ -255,6 +257,7 @@ mod tests {
             unsafe { engine.load_prepared(&path, identity, &[]) }.expect("map the template");
         isoplane_test_support::mapped_backing::truncate(&path.join("baseline.bin"));
         template
+            .fixture()
             .memory_image_arc()
             .page_eq(0, &[0; crate::wasm_sandbox::IMAGE_PAGE_BYTES]);
         assert!(
@@ -264,7 +267,7 @@ mod tests {
         let other = engine.clone();
         let activator = ActivationImage::reloading(
             engine.clone(),
-            template,
+            template.into_fixture(),
             Revision::new("reloaded", "v1"),
             Box::new(move || other.load_template(&guest(2))),
         );

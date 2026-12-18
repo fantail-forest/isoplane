@@ -9,8 +9,8 @@ use {
 use {
     isoplane_runtime_build::compilation_cache::Compiler,
     isoplane_sandbox::wasm_sandbox::{
-        testing::{MappedState, StoreBackend},
-        Completion, RemainingBudget, SandboxProfile, TemplateImage, WasmSandbox,
+        testing::{MappedState, StoreBackend, TemplateImage},
+        Completion, RemainingBudget, RestoredImage, SandboxProfile, WasmSandbox,
     },
 };
 
@@ -187,7 +187,7 @@ fn application(
 ) -> Result<Prepared, CaptureError> {
     let (product, template) = request.over(baseline, cache.directory())?.into_parts();
     Ok(Prepared {
-        template,
+        template: template.into_fixture(),
         initialized: product.initialized,
         engine: Arc::clone(baseline.engine()),
     })
@@ -200,8 +200,8 @@ pub fn load(
     engine: &WasmSandbox,
     product: &CaptureOutput,
     identity: PreparedIdentity,
-    base: Option<&TemplateImage>,
-) -> TemplateImage {
+    base: Option<&RestoredImage>,
+) -> RestoredImage {
     let publication = tempfile::tempdir().expect("a publication directory");
     // SAFETY: `publication` is new, and its path goes nowhere but to this
     // call, so nothing changes the files published there. The template keeps
@@ -229,9 +229,9 @@ pub unsafe fn load_in(
     engine: &WasmSandbox,
     product: &CaptureOutput,
     identity: PreparedIdentity,
-    base: Option<&TemplateImage>,
+    base: Option<&RestoredImage>,
     directory: &std::path::Path,
-) -> TemplateImage {
+) -> RestoredImage {
     let bytes = product.prepared_bytes();
     // SAFETY: preparation in this process produced these bytes.
     let prepared = unsafe {

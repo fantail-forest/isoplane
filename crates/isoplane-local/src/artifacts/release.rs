@@ -5,7 +5,7 @@ use crate::protected;
 use isoplane_providers::artifact_manager::{ArtifactError, Manifest, ReleaseAuthority};
 use isoplane_runtime_build::compilation_cache::Compiler;
 use isoplane_sandbox::wasm_sandbox::{
-    BaselineRequest, PreparedIdentity, RuntimeImage, TemplateImage, WasmSandbox,
+    BaselineRequest, PreparedIdentity, RestoredImage, RuntimeImage, WasmSandbox,
 };
 use std::{
     path::{Path, PathBuf},
@@ -72,7 +72,7 @@ impl InstalledRelease {
         directory: &Path,
         engine: &WasmSandbox,
         expected: &Manifest,
-    ) -> Result<TemplateImage, ArtifactError> {
+    ) -> Result<RestoredImage, ArtifactError> {
         let verified = Self::read(directory, &self.authority)?;
         if &verified != expected {
             return Err(ArtifactError::Conflict);
@@ -85,7 +85,7 @@ impl InstalledRelease {
         directory: &Path,
         engine: &WasmSandbox,
         verified: &Manifest,
-    ) -> Result<TemplateImage, ArtifactError> {
+    ) -> Result<RestoredImage, ArtifactError> {
         let profile = self.authority.profile();
         let identity = PreparedIdentity {
             input_hash: profile.input_hash,
@@ -164,7 +164,7 @@ pub(super) struct VerifiedRelease<'a> {
 }
 
 impl VerifiedRelease<'_> {
-    pub(super) fn restore(self, engine: &WasmSandbox) -> Result<TemplateImage, ArtifactError> {
+    pub(super) fn restore(self, engine: &WasmSandbox) -> Result<RestoredImage, ArtifactError> {
         self.release
             .load(&self.release.path, engine, &self.manifest)
     }

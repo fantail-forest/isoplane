@@ -580,7 +580,7 @@ fn real_completion_engine(
         engine
             .load_template(&wasm)
             .map(|template| {
-                isoplane_sandbox::wasm_sandbox::ActivationImage::new(
+                isoplane_sandbox::wasm_sandbox::testing::ActivationImage::new(
                     engine,
                     template,
                     module.clone(),

@@ -6,7 +6,7 @@ use isoplane_runtime_build::{
     compilation_cache::{retention::StorageLease, Compiler},
 };
 use isoplane_sandbox::wasm_sandbox::{
-    BaselineRequest, ImageMismatch, PreparedError, PreparedIdentity, RuntimeImage, TemplateImage,
+    BaselineRequest, ImageMismatch, PreparedError, PreparedIdentity, RestoredImage, RuntimeImage,
     WasmSandbox,
 };
 use std::{fs::File, io, path::PathBuf, sync::Arc};
@@ -45,7 +45,7 @@ enum Location {
 
 /// Build authority. Activation never receives a compiler or a cache miss path.
 #[derive(Clone)]
-pub struct LocalBaselineCache {
+pub(super) struct LocalBaselineCache {
     engine: Arc<WasmSandbox>,
     location: Location,
 }
@@ -84,7 +84,7 @@ fn build_error(error: BaselineBuildError) -> ArtifactError {
 }
 
 /// The tuple also keys the project runtime retention lease.
-pub fn identity_key(identity: &PreparedIdentity) -> [u8; 32] {
+pub(super) fn identity_key(identity: &PreparedIdentity) -> [u8; 32] {
     let mut hash = blake3::Hasher::new();
     hash.update(&identity.input_hash);
     hash.update(&identity.runtime_profile);
@@ -210,7 +210,7 @@ impl LocalBaselineCache {
     /// The installation must be operator-controlled. Only trusted local
     /// builders or the verified release writer may populate the registry.
     #[cfg(unix)]
-    pub unsafe fn installed(
+    pub(super) unsafe fn installed(
         engine: Arc<WasmSandbox>,
         registry: &std::path::Path,
         provision: super::RuntimeProvision,
@@ -228,27 +228,18 @@ impl LocalBaselineCache {
     /// # Safety
     /// The private project cache must contain only output from this host's
     /// runtime compiler. Retention protects this entry through every mapping.
-    pub unsafe fn project(engine: Arc<WasmSandbox>, lease: Arc<StorageLease>) -> Self {
+    unsafe fn project(engine: Arc<WasmSandbox>, lease: Arc<StorageLease>) -> Self {
         Self {
             engine,
             location: Location::Project(lease),
         }
     }
 
-    pub fn key(request: &BaselineRequest) -> Result<[u8; 32], ArtifactError> {
-        Ok(identity_key(
-            &request
-                .source
-                .identity()
-                .map_err(|_| ArtifactError::Corrupt)?,
-        ))
-    }
-
-    fn entry(&self, identity: &PreparedIdentity) -> Entry {
+    fn entry(&self, _identity: &PreparedIdentity) -> Entry {
         match &self.location {
             #[cfg(unix)]
             Location::Installation { registry, .. } => {
-                let name = name(identity);
+                let name = name(_identity);
                 Entry {
                     directory: registry.join(&name),
                     lock: registry.join(format!(".{name}.lock")),
@@ -256,7 +247,6 @@ impl LocalBaselineCache {
                 }
             }
             Location::Project(lease) => {
-                let _key = identity;
                 let root = lease.directory();
                 Entry {
                     directory: root.join("baseline"),
@@ -272,7 +262,7 @@ impl LocalBaselineCache {
         entry: &Entry,
         identity: PreparedIdentity,
         digest: Option<[u8; 32]>,
-    ) -> Result<TemplateImage, ArtifactError> {
+    ) -> Result<RestoredImage, ArtifactError> {
         // SAFETY: both constructors require a controlled native-code source.
         // The caller holds the entry lock through verification and transfers
         // its shared lease into the template before a reader can use it.
@@ -299,7 +289,7 @@ impl LocalBaselineCache {
         &self,
         entry: &Entry,
         identity: PreparedIdentity,
-    ) -> Result<Option<TemplateImage>, ArtifactError> {
+    ) -> Result<Option<RestoredImage>, ArtifactError> {
         let receipt = entry.receipt()?;
         if receipt.is_some() {
             if !entry.present()? {
@@ -406,7 +396,11 @@ impl LocalBaselineCache {
     /// Return only a verified shared lease. A competing producer may
     /// already have switched to a long-lived shared reader, so never wait
     /// for an exclusive lock after observing a miss.
-    pub async fn acquire(&self, request: BaselineRequest) -> Result<BaselineLease, ArtifactError> {
+    #[cfg(unix)]
+    pub(super) async fn acquire(
+        &self,
+        request: BaselineRequest,
+    ) -> Result<BaselineLease, ArtifactError> {
         self.acquire_with_diagnostics(request)
             .await
             .map_err(Into::into)

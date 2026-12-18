@@ -61,13 +61,11 @@ impl InstanceStore<Initializing> {
         sandbox: &WasmSandbox,
         input: ApplicationInitialization,
         owner: PreparationId,
+        io: Option<std::sync::Arc<crate::wasm_sandbox::PreparationOperations>>,
     ) -> Result<Self, CaptureError> {
-        let identity = input.identity;
-        let (bindings, source, files) = InitializationPlatform::application(owner, input)?;
-        let (code, basis) = source.into_parts();
-        let template = code
-            .with_application_files(files)
-            .map_err(CaptureError::State)?;
+        let (source, identity, settings) = input.into_parts();
+        let bindings = InitializationPlatform::application(owner, io, settings)?;
+        let (template, basis) = source.mount()?;
         Self::open(sandbox, owner, identity, template, basis, bindings)
     }
 

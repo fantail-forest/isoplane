@@ -2,11 +2,8 @@
 //! filesystem, entropy source or operation scope.
 use crate::wasm_sandbox::api::{BindingError, GuestImport, InitializationBindings};
 use crate::wasm_sandbox::{
-    api::{
-        ApplicationInitialization, ApplicationSource, CaptureError, PreparationId,
-        PreparationOperations,
-    },
-    GuestFiles,
+    api::{CaptureError, PreparationId, PreparationOperations},
+    image::application::InitializationSettings,
 };
 use isoplane_providers::application_secret_source::GuestSettings;
 use parking_lot::Mutex;
@@ -140,27 +137,24 @@ impl InitializationPlatform {
 
     pub(in crate::wasm_sandbox) fn application(
         owner: PreparationId,
-        input: ApplicationInitialization,
-    ) -> Result<(Self, ApplicationSource, GuestFiles), CaptureError> {
-        if input.io.as_ref().is_some_and(|io| io.owner() != owner) {
+        io: Option<Arc<PreparationOperations>>,
+        settings: InitializationSettings,
+    ) -> Result<Self, CaptureError> {
+        if io.as_ref().is_some_and(|scope| scope.owner() != owner) {
             return Err(CaptureError::InvalidRequest(
                 "operation scope does not belong to this attempt",
             ));
         }
-        Ok((
-            Self {
-                io: input.io,
-                state: Arc::new(Mutex::new(Transcript {
-                    settings: input.settings,
-                    logs: vec![],
-                    remaining_log_bytes: input.log_bytes,
-                })),
-                memory_limit_bytes: input.memory_limit,
-                permits_entropy: true,
-            },
-            input.source,
-            input.files,
-        ))
+        Ok(Self {
+            io,
+            state: Arc::new(Mutex::new(Transcript {
+                settings: settings.values,
+                logs: vec![],
+                remaining_log_bytes: settings.log_bytes,
+            })),
+            memory_limit_bytes: settings.memory_limit,
+            permits_entropy: true,
+        })
     }
 
     /// Restore verification instantiates memory only. The probe has the

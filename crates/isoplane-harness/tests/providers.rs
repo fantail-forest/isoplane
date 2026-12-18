@@ -88,7 +88,7 @@ async fn preserves_application_state(provider: &FixtureCompiler) {
     // SAFETY: nothing changes the published files while the template maps them.
     let loaded =
         unsafe { engine.load_prepared(&path, identity, &[]) }.expect("load prepared output");
-    let memory = loaded.memory_image_arc().to_dense();
+    let memory = loaded.fixture().memory_image_arc().to_dense();
     assert_eq!(
         memory[100], b'a',
         "initialization must read immutable application files through the PAL"
@@ -146,7 +146,7 @@ async fn layered_preparation_accepts_a_guest_without_an_initializer() {
         .load_prepared_product_in(&prepared, &std::env::temp_dir())
         .expect("load prepared guest");
     assert_eq!(
-        &template.memory_image_arc().to_dense()[64..69],
+        &template.fixture().memory_image_arc().to_dense()[64..69],
         b"ready",
         "the original guest memory must survive preparation"
     );

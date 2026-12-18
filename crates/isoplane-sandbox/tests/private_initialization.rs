@@ -3,9 +3,8 @@ mod common;
 use common::{guest, test_engine, DONE};
 use isoplane_contracts::guest::result::ResultRecord;
 use isoplane_sandbox::wasm_sandbox::{
-    ApplicationInitialization, ApplicationSource, CaptureError, Completion, InitializationStep,
-    InitializationTurn, Initializing, InstanceStore, PreparationId, PreparedIdentity,
-    RemainingBudget, WasmSandbox,
+    ApplicationInitialization, CaptureError, Completion, InitializationStep, InitializationTurn,
+    Initializing, InstanceStore, PreparationId, PreparedIdentity, RemainingBudget, WasmSandbox,
 };
 
 fn private(engine: &WasmSandbox, body: &str) -> (PreparationId, InstanceStore<Initializing>) {
@@ -25,16 +24,9 @@ fn private(engine: &WasmSandbox, body: &str) -> (PreparationId, InstanceStore<In
     let owner = PreparationId::issue().unwrap();
     let store = engine
         .begin_initialization(
-            ApplicationInitialization {
-                source: ApplicationSource::fixture(code),
-                files: Default::default(),
-                settings: Default::default(),
-                io: None,
-                identity,
-                memory_limit: 4 * 65536,
-                log_bytes: 0,
-            },
+            ApplicationInitialization::fixture(code, identity, 4 * 65536),
             owner,
+            None,
         )
         .unwrap();
     (owner, store)

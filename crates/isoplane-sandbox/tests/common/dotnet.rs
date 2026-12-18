@@ -5,8 +5,8 @@ use super::bindings::{Recorder, TestBindings};
 use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord, HttpRequest};
 pub use isoplane_fixtures::GuestRuntime;
 use isoplane_sandbox::wasm_sandbox::{
-    testing::{MappedState, StoreBackend},
-    Completion, RemainingBudget, SliceReport, TemplateImage, WasmSandbox,
+    testing::{MappedState, StoreBackend, TemplateImage},
+    Completion, RemainingBudget, SliceReport, WasmSandbox,
 };
 #[path = "managed.rs"]
 mod managed;

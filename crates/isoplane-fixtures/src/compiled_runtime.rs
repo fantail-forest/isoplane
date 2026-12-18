@@ -3,7 +3,7 @@ use std::sync::{Arc, OnceLock};
 
 use {
     isoplane_runtime_build::compilation_cache::{ArtifactPaths, Compiler},
-    isoplane_sandbox::wasm_sandbox::{SandboxProfile, TemplateImage, WasmSandbox},
+    isoplane_sandbox::wasm_sandbox::{testing::TemplateImage, SandboxProfile, WasmSandbox},
 };
 
 /// Pool tables for every test engine. Fixing them lets each test choose its

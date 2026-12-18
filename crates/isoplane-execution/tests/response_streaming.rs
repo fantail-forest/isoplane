@@ -14,7 +14,10 @@ use isoplane_contracts::identity::CodeTier;
 use isoplane_contracts::streams::{Disposition, Reply};
 use isoplane_execution::execution_engine::{ExecutionConfig, ExecutionEngine};
 use isoplane_sandbox::wasm_sandbox::{SandboxProfile, WasmSandbox};
-use {isoplane_contracts::identity::Revision, isoplane_sandbox::wasm_sandbox::ActivationImage};
+use {
+    isoplane_contracts::identity::Revision,
+    isoplane_sandbox::wasm_sandbox::testing::ActivationImage,
+};
 
 /// A request without content.
 struct NoUpload;

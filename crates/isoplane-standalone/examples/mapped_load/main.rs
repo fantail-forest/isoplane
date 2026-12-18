@@ -111,7 +111,7 @@ fn main() -> anyhow::Result<()> {
                     "resident_pages_before":resident_pages_before,
                     "payload_pages":payload_pages,
                     "payload_bytes":files.iter().map(|(_, _, bytes)| *bytes).sum::<u64>(),
-                    "memory_pages":template.memory_pages(),
+                    "memory_pages":template.fixture().memory_pages(),
                     "read_ahead_bytes":if mode == "evicted-read-ahead" {ahead.iter().map(|r| r.length_bytes).sum::<u64>()} else {0},
                     "scope":"existing-engine load; no activation/request; read-ahead included",
                 })

@@ -5,8 +5,8 @@ use filesystem::{call, dispatch, ROOT};
 use isoplane_contracts::guest::filesystem::Operation;
 use isoplane_sandbox::wasm_sandbox::PreparedIdentity;
 use isoplane_sandbox::wasm_sandbox::{
-    testing::{MappedState, StoreBackend},
-    Completion, GuestFile, GuestFiles, RemainingBudget, SandboxProfile, TemplateImage, WasmSandbox,
+    testing::{MappedState, StoreBackend, TemplateImage},
+    Completion, GuestFile, GuestFiles, RemainingBudget, SandboxProfile, WasmSandbox,
 };
 
 fn files(entries: &[(&str, &[u8])]) -> GuestFiles {
@@ -172,7 +172,7 @@ fn published_application_content_restores_with_the_current_host_trust_file() {
         !directory.exists(),
         "the original publication must no longer resolve"
     );
-    let mut instance = activate(&replacement, &template);
+    let mut instance = activate(&replacement, template.fixture());
     assert_eq!(
         result(&mut instance, 0),
         b"persisted",

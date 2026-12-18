@@ -65,7 +65,8 @@ async fn simultaneous_misses_build_once_and_never_run_the_application() {
     assert_eq!(a.image.identity(), b.image.identity());
     assert!(a
         .image
-        .template()
+        .restored()
+        .fixture()
         .memory_image_arc()
         .page_eq(0, &[0, 0, 0, 0, 17]));
 }
@@ -122,7 +123,7 @@ async fn private_project_cache_can_recover_without_replacing_a_live_mapping() {
     let root = tempfile::tempdir().unwrap();
     let request = request();
     let retention = Retention::new(root.path().join("private"), RUNTIME_CACHE_BYTES).unwrap();
-    let key = StorageKey(LocalBaselineCache::key(&request).unwrap());
+    let key = StorageKey(identity_key(&request.source.identity().unwrap()));
     let lease = Arc::new(retention.lease(key).unwrap());
     let directory = lease.directory().join("baseline");
     let engine = Arc::new(WasmSandbox::new(request.source.engine.clone()).unwrap());
@@ -136,7 +137,8 @@ async fn private_project_cache_can_recover_without_replacing_a_live_mapping() {
     assert!(recovered.compiled);
     assert!(recovered
         .image
-        .template()
+        .restored()
+        .fixture()
         .memory_image_arc()
         .page_eq(0, &[0, 0, 0, 0, 17]));
 }

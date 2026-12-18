@@ -166,11 +166,11 @@ fn gc_hint_is_optional() {
 /// The ASP.NET probe on the shared runtime Task compiled, loaded once for both ASP.NET tests in this binary.
 fn aspnet_guest() -> &'static (
     isoplane_sandbox::wasm_sandbox::WasmSandbox,
-    isoplane_sandbox::wasm_sandbox::TemplateImage,
+    isoplane_sandbox::wasm_sandbox::testing::TemplateImage,
 ) {
     static GUEST: std::sync::OnceLock<(
         isoplane_sandbox::wasm_sandbox::WasmSandbox,
-        isoplane_sandbox::wasm_sandbox::TemplateImage,
+        isoplane_sandbox::wasm_sandbox::testing::TemplateImage,
     )> = std::sync::OnceLock::new();
     GUEST.get_or_init(|| {
         let engine =

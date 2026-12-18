@@ -6,7 +6,8 @@ use std::path::Path;
 
 use common::*;
 use isoplane_sandbox::wasm_sandbox::{
-    testing::StoreBackend, Completion, RemainingBudget, TemplateImage, WasmSandbox,
+    testing::{StoreBackend, TemplateImage},
+    Completion, RemainingBudget, RestoredImage, WasmSandbox,
 };
 use isoplane_sandbox::wasm_sandbox::{PreparedError, PreparedIdentity};
 
@@ -43,7 +44,7 @@ fn guest_writing(marker: i64) -> Vec<u8> {
 }
 
 /// Publishes the runtime-only initialization of `wasm` and maps it back.
-fn baseline(engine: &WasmSandbox, wasm: &[u8], directory: &Path) -> TemplateImage {
+fn baseline(engine: &WasmSandbox, wasm: &[u8], directory: &Path) -> RestoredImage {
     let source = engine.load_layer_source(wasm).expect("layer source");
     let mut instance = activate(engine, &source);
     assert_eq!(
@@ -64,8 +65,8 @@ fn baseline(engine: &WasmSandbox, wasm: &[u8], directory: &Path) -> TemplateImag
 
 /// Runs the application stage on `base`, publishes it as a layer over `base`,
 /// and returns the fully initialized memory it was captured from.
-fn layer(engine: &WasmSandbox, base: &TemplateImage, directory: &Path) -> Vec<u8> {
-    let mut instance = activate(engine, base);
+fn layer(engine: &WasmSandbox, base: &RestoredImage, directory: &Path) -> Vec<u8> {
+    let mut instance = activate(engine, base.fixture());
     let outcome = instance.run_initialize(RemainingBudget::default());
     assert_eq!(
         outcome.completion,
@@ -74,7 +75,12 @@ fn layer(engine: &WasmSandbox, base: &TemplateImage, directory: &Path) -> Vec<u8
         outcome.trap
     );
     engine
-        .prepare_initialized_template_over(base, &mut instance, identity(4), Default::default())
+        .prepare_initialized_template_over(
+            base.fixture(),
+            &mut instance,
+            identity(4),
+            Default::default(),
+        )
         .expect("capture the application as a layer")
         .publish(directory)
         .expect("publish the layer");
@@ -83,11 +89,12 @@ fn layer(engine: &WasmSandbox, base: &TemplateImage, directory: &Path) -> Vec<u8
 
 fn load_over(
     engine: &WasmSandbox,
-    base: &TemplateImage,
+    base: &RestoredImage,
     directory: &Path,
 ) -> Result<TemplateImage, PreparedError> {
     // SAFETY: the test never changes the published files.
     unsafe { engine.load_prepared_over(base, directory, identity(4), &[]) }
+        .map(RestoredImage::into_fixture)
 }
 
 #[test]
@@ -125,7 +132,7 @@ fn distinct_layers_keep_their_mappings_and_release_private_pages_across_eviction
         let mut instance = initialize_layer(&engine, &base, marker);
         let product = engine
             .prepare_initialized_template_over(
-                &base,
+                base.fixture(),
                 &mut instance,
                 identity(marker),
                 Default::default(),
@@ -135,7 +142,8 @@ fn distinct_layers_keep_their_mappings_and_release_private_pages_across_eviction
         product.publish(&path).expect("publish layer");
         // SAFETY: the fixture owns and keeps every published backing file unchanged.
         let template = unsafe { engine.load_prepared_over(&base, &path, identity(marker), &[]) }
-            .expect("load distinct layer");
+            .expect("load distinct layer")
+            .into_fixture();
         let mapped = engine
             .map_activation(
                 &template,
@@ -225,10 +233,10 @@ fn distinct_layers_keep_their_mappings_and_release_private_pages_across_eviction
 #[cfg(target_os = "linux")]
 fn initialize_layer(
     engine: &WasmSandbox,
-    base: &TemplateImage,
+    base: &RestoredImage,
     marker: u8,
 ) -> isoplane_sandbox::wasm_sandbox::testing::MappedState {
-    let mut instance = activate(engine, base);
+    let mut instance = activate(engine, base.fixture());
     assert_eq!(
         instance
             .run_initialize(RemainingBudget::default())
@@ -336,7 +344,7 @@ fn an_instance_of_a_layer_keeps_its_writes_to_base_and_layer_pages_private() {
         &guest_writing(0x6170706c),
         &directory.path().join("base"),
     );
-    let base_memory = activate(&engine, &base).memory().to_vec();
+    let base_memory = activate(&engine, base.fixture()).memory().to_vec();
     let initialized = layer(&engine, &base, &directory.path().join("app"));
     let template =
         load_over(&engine, &base, &directory.path().join("app")).expect("load the layer");
@@ -393,7 +401,7 @@ fn an_instance_of_a_layer_keeps_its_writes_to_base_and_layer_pages_private() {
         "a later activation must start from the layer, not an earlier instance's writes"
     );
     assert!(
-        activate(&engine, &base).memory() == base_memory.as_slice(),
+        activate(&engine, base.fixture()).memory() == base_memory.as_slice(),
         "an instance of a layer must not write through to its base"
     );
 }

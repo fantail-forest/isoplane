@@ -2,10 +2,10 @@
 //! A plan can only travel on a preparation capability. No guest configuration
 //! or private content belongs in a runtime baseline or a compilation key.
 use super::{
-    capture::CaptureOutput,
+    capture::{CaptureBasis, CaptureOutput},
     format::PreparedIdentity,
     runtime::{BaselineRequest, RuntimeImage, RuntimeSource},
-    TemplateImage,
+    RestoredImage, TemplateImage,
 };
 use crate::wasm_sandbox::{
     api::PreparationNetwork,
@@ -116,7 +116,7 @@ impl ApplicationBase {
     }
 
     pub fn baseline_hash(&self) -> Option<[u8; 32]> {
-        self.baseline().map(|image| image.hash.0)
+        self.baseline().map(|image| image.identity().0)
     }
 
     pub fn compiled(&self) -> bool {
@@ -128,25 +128,65 @@ impl ApplicationBase {
     }
 }
 
-/// Only a successfully bound plan can provide a source. The basis stays
-/// with this code across every resume and determines the capture format.
-pub struct ApplicationSource {
+/// Only a successfully admitted plan can supply the code and capture
+/// basis. The file binding runs on the worker holding the memory grant.
+pub(in crate::wasm_sandbox) struct ApplicationSource {
     code: TemplateImage,
-    basis: super::capture::CaptureBasis,
+    basis: CaptureBasis,
+    files: GuestFiles,
 }
 
 impl ApplicationSource {
+    pub(in crate::wasm_sandbox) fn mount(
+        self,
+    ) -> Result<(TemplateImage, CaptureBasis), CaptureError> {
+        let image = self
+            .code
+            .with_application_files(self.files)
+            .map_err(CaptureError::State)?;
+        Ok((image, self.basis))
+    }
+}
+
+/// The immutable input for one application stage. The execution owner
+/// reserves memory before passing this to the sandbox with its I/O scope.
+pub struct ApplicationInitialization {
+    source: ApplicationSource,
+    identity: PreparedIdentity,
+    settings: InitializationSettings,
+}
+
+pub(in crate::wasm_sandbox) struct InitializationSettings {
+    pub values: GuestSettings,
+    pub memory_limit: u64,
+    pub log_bytes: usize,
+}
+
+impl ApplicationInitialization {
+    pub fn memory_limit(&self) -> u64 {
+        self.settings.memory_limit
+    }
+
     pub(in crate::wasm_sandbox) fn into_parts(
         self,
-    ) -> (TemplateImage, super::capture::CaptureBasis) {
-        (self.code, self.basis)
+    ) -> (ApplicationSource, PreparedIdentity, InitializationSettings) {
+        (self.source, self.identity, self.settings)
     }
 
     #[cfg(all(feature = "rust-guests", any(test, feature = "test-util")))]
-    pub fn fixture(code: TemplateImage) -> Self {
+    pub fn fixture(code: TemplateImage, identity: PreparedIdentity, memory_limit: u64) -> Self {
         Self {
-            code,
-            basis: super::capture::CaptureBasis::Whole,
+            source: ApplicationSource {
+                code,
+                basis: CaptureBasis::Whole,
+                files: GuestFiles::default(),
+            },
+            identity,
+            settings: InitializationSettings {
+                values: GuestSettings::default(),
+                memory_limit,
+                log_bytes: 0,
+            },
         }
     }
 }
@@ -176,7 +216,8 @@ impl ApplicationPlan {
     pub fn bind(
         &self,
         module: &crate::wasm_sandbox::api::AdmittedModule,
-    ) -> Result<ApplicationSource, CaptureError> {
+        settings: GuestSettings,
+    ) -> Result<ApplicationInitialization, CaptureError> {
         let source = &self.bundle.runtime;
         if !module.matches(self.base.sandbox(), &source.module, &source.policy)
             || source.policy.purpose != ModulePurpose::Application
@@ -186,7 +227,7 @@ impl ApplicationPlan {
             ));
         }
         let shared = source.policy.runtime.shared_runtime_sdk_version().is_some();
-        match &self.base {
+        let (code, basis) = match &self.base {
             ApplicationBase::Shared(image) => {
                 if !shared
                     || image.identity()
@@ -201,11 +242,8 @@ impl ApplicationPlan {
                         "the runtime baseline was prepared for a different runtime, engine or limits"
                     )));
                 }
-                let code = image.template().clone();
-                Ok(ApplicationSource {
-                    basis: super::capture::CaptureBasis::Over(code.clone()),
-                    code,
-                })
+                let base = image.restored();
+                (base.template.clone(), CaptureBasis::Over(base.clone()))
             }
             #[cfg(feature = "rust-guests")]
             ApplicationBase::Whole { sandbox, code, .. } => {
@@ -229,12 +267,26 @@ impl ApplicationPlan {
                     .ok_or(CaptureError::InvalidRequest(
                         "the whole image does not match the admitted code",
                     ))?;
-                Ok(ApplicationSource {
-                    code,
-                    basis: super::capture::CaptureBasis::Whole,
-                })
+                (code, CaptureBasis::Whole)
             }
-        }
+        };
+        let policy = &source.policy;
+        Ok(ApplicationInitialization {
+            source: ApplicationSource {
+                code,
+                basis,
+                files: self.bundle.files.clone(),
+            },
+            identity: self.bundle.identity(&settings)?,
+            settings: InitializationSettings {
+                values: settings,
+                memory_limit: policy
+                    .guest_memory_bytes
+                    .unwrap_or(policy.memory_limit)
+                    .get(),
+                log_bytes: self.bundle.limits.log_bytes,
+            },
+        })
     }
 }
 
@@ -242,7 +294,7 @@ impl ApplicationPlan {
 /// can keep the in-memory image even if the optional cache write fails.
 pub struct ApplicationCapture {
     product: CaptureOutput,
-    template: TemplateImage,
+    template: RestoredImage,
 }
 
 impl ApplicationCapture {
@@ -273,7 +325,7 @@ impl ApplicationCapture {
     }
 
     /// Transfer both products to the verified image provider.
-    pub fn into_parts(self) -> (CaptureOutput, TemplateImage) {
+    pub fn into_parts(self) -> (CaptureOutput, RestoredImage) {
         (self.product, self.template)
     }
 }
@@ -285,35 +337,28 @@ fn bundle_digest(identity: &PreparedIdentity, files: &GuestFiles) -> [u8; 32] {
     *hash.finalize().as_bytes()
 }
 
-impl TemplateImage {
-    /// The manifest identity exists only after the sandbox verifies a
-    /// prepared product. A compiled module alone has no such identity.
-    pub fn prepared_identity(&self) -> Option<PreparedIdentity> {
-        self.inner.manifest.map(|m| m.identity)
-    }
-
+impl RestoredImage {
     /// Compare the verified manifest and the restored file tree with the
     /// frozen descriptor. Only the provider can verify its settings grant.
     pub fn matches_application(
         &self,
         condition: &PublicationCondition,
-        base: Option<&TemplateImage>,
+        base: Option<&RestoredImage>,
     ) -> bool {
-        let Some(identity) = self.prepared_identity() else {
-            return false;
-        };
+        let identity = self.prepared_identity();
         !self.has_initialize()
-            && base.map(|image| image.hash.0) == condition.baseline
+            && base.map(|image| image.identity().0) == condition.baseline
             && condition.runtime.digest().ok() == Some(identity.runtime_profile)
             && condition.initialization == identity.initialization_hash
-            && condition.bundle == bundle_digest(&identity, self.inner.filesystem.application())
+            && condition.bundle
+                == bundle_digest(&identity, self.template.inner.filesystem.application())
     }
 }
 
 impl ApplicationBase {
-    pub fn baseline(&self) -> Option<&TemplateImage> {
+    pub fn baseline(&self) -> Option<&RestoredImage> {
         match self {
-            Self::Shared(runtime) => Some(runtime.template()),
+            Self::Shared(runtime) => Some(runtime.restored()),
             #[cfg(feature = "rust-guests")]
             Self::Whole { .. } => None,
         }

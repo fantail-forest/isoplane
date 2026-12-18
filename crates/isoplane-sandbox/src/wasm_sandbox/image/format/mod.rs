@@ -1,5 +1,6 @@
 mod files;
 mod layer;
+pub(super) use layer::LayerKind;
 pub(crate) mod native;
 pub(crate) mod prefetch;
 mod residency;
@@ -9,7 +10,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::wasm_sandbox::{TemplateImage, WasmSandbox};
+use crate::wasm_sandbox::{RestoredImage, TemplateImage, WasmSandbox};
 
 pub use files::{PreparedPayload, ReadAhead};
 
@@ -165,7 +166,23 @@ pub enum NativeLoad {
     ShareVerified,
 }
 
+/// The encoding needs only the target's stable compatibility key and
+/// memory ceiling, independent of the live sandbox and its store pool.
+#[derive(Clone, Copy)]
+pub(super) struct ImageTarget<'a> {
+    compiler: &'a str,
+    memory_limit: u64,
+}
+
 impl WasmSandbox {
+    pub(super) fn image_target(&self) -> ImageTarget<'_> {
+        ImageTarget {
+            compiler: self.compiler_fingerprint(),
+            memory_limit: self.inner.cfg.max_memory_bytes,
+        }
+    }
+
+    #[cfg(any(test, feature = "test-util"))]
     /// Compiles a module and captures the baseline it instantiates to, without running an
     /// initializer, with immutable application files recorded in the artifact.
     pub fn prepare_template_with_files(
@@ -193,25 +210,28 @@ impl WasmSandbox {
             .compile_native(template_wasm)
             .and_then(|template| template.bind_filesystem(filesystem))
             .map_err(PreparedError::Engine)?;
-        self.prepare_unchanged(&template, identity)
+        template.encode_unchanged(self.image_target(), identity)
     }
+}
 
+impl TemplateImage {
     /// Capture an admitted whole module without an initializer using its
     /// verified native mapping. No second compilation is needed.
-    pub(crate) fn prepare_unchanged(
+    #[cfg(any(test, feature = "test-util", feature = "rust-guests"))]
+    pub(super) fn encode_unchanged(
         &self,
-        template: &TemplateImage,
+        target: ImageTarget<'_>,
         identity: PreparedIdentity,
     ) -> Result<PreparedTemplate> {
-        let native = template
+        let native = self
             .inner
             .module()
             .serialize()
             .map_err(|e| PreparedError::Engine(e.into()))?;
-        let state = state::State::capture(template);
+        let state = state::State::capture(self);
         let payloads = [
             native,
-            template.inner.image.encoded().to_vec(),
+            self.inner.image.encoded().to_vec(),
             postcard::to_allocvec(&state)?,
         ];
         Ok(PreparedTemplate {
@@ -220,9 +240,9 @@ impl WasmSandbox {
                     magic: MAGIC,
                     format: FORMAT,
                     abi_rev: isoplane_contracts::guest::ABI_REV,
-                    engine: self.inner.fingerprint.clone(),
+                    engine: target.compiler.to_owned(),
                     identity,
-                    module_hash: template.hash.0,
+                    module_hash: self.hash.0,
                     files: std::array::from_fn(|index| files::FileRecord::new(&payloads[index])),
                     base: None,
                 },
@@ -230,7 +250,9 @@ impl WasmSandbox {
             },
         })
     }
+}
 
+impl WasmSandbox {
     /// Decodes successful output from the host's local preparation compiler.
     ///
     /// # Safety
@@ -252,7 +274,7 @@ impl WasmSandbox {
     /// As for [`WasmSandbox::decode_builder_output`].
     pub unsafe fn decode_builder_output_over(
         &self,
-        base: &TemplateImage,
+        base: &RestoredImage,
         bytes: &[u8],
         expected: PreparedIdentity,
     ) -> Result<PreparedTemplate> {
@@ -266,7 +288,7 @@ impl WasmSandbox {
         &self,
         bytes: &[u8],
         expected: PreparedIdentity,
-        base: Option<&TemplateImage>,
+        base: Option<&RestoredImage>,
     ) -> Result<PreparedTemplate> {
         let prepared: PreparedTemplateData = postcard::from_bytes(bytes)?;
         self.check_prepared(&prepared.manifest, expected)?;
@@ -290,7 +312,7 @@ impl WasmSandbox {
         &self,
         product: &PreparedTemplate,
         storage: &std::path::Path,
-    ) -> Result<TemplateImage> {
+    ) -> Result<RestoredImage> {
         self.load_product(product, None, storage)
     }
 
@@ -301,9 +323,9 @@ impl WasmSandbox {
     fn load_product(
         &self,
         product: &PreparedTemplate,
-        base: Option<&TemplateImage>,
+        base: Option<&RestoredImage>,
         storage: &Path,
-    ) -> Result<TemplateImage> {
+    ) -> Result<RestoredImage> {
         let directory =
             tempfile::tempdir_in(storage).map_err(|error| PreparedError::Engine(error.into()))?;
         let path = directory.path().join("prepared");
@@ -326,9 +348,9 @@ impl WasmSandbox {
     fn load_product(
         &self,
         product: &PreparedTemplate,
-        base: Option<&TemplateImage>,
+        base: Option<&RestoredImage>,
         _storage: &Path,
-    ) -> Result<TemplateImage> {
+    ) -> Result<RestoredImage> {
         use std::io::Write;
         let manifest = &product.data.manifest;
         self.check_prepared(manifest, manifest.identity)?;
@@ -385,7 +407,7 @@ impl WasmSandbox {
         runtime_profile: [u8; 32],
         prefetch: &[ReadAhead],
         native: NativeLoad,
-    ) -> Result<TemplateImage> {
+    ) -> Result<RestoredImage> {
         let manifest = self.catalog_manifest(directory, manifest_sha256, runtime_profile)?;
         // SAFETY: the caller upholds this function's contract, which is the mapping's.
         unsafe { self.map_prepared(directory, manifest, prefetch, None, native) }
@@ -399,12 +421,12 @@ impl WasmSandbox {
     #[tracing::instrument(name = "template_load", skip_all)]
     pub unsafe fn restore_prepared_over(
         &self,
-        base: &TemplateImage,
+        base: &RestoredImage,
         directory: &Path,
         manifest_sha256: [u8; 32],
         runtime_profile: [u8; 32],
         prefetch: &[ReadAhead],
-    ) -> Result<TemplateImage> {
+    ) -> Result<RestoredImage> {
         let manifest = self.catalog_manifest(directory, manifest_sha256, runtime_profile)?;
         // SAFETY: the caller upholds this function's contract, which is the mapping's.
         unsafe {
@@ -429,7 +451,7 @@ impl WasmSandbox {
         directory: &Path,
         manifest_sha256: [u8; 32],
         expected: PreparedIdentity,
-    ) -> Result<TemplateImage> {
+    ) -> Result<RestoredImage> {
         let manifest = files::read_manifest_by_digest(directory, manifest_sha256)?;
         self.check_prepared(&manifest, expected)?;
         // SAFETY: the caller upholds this function's contract, which is the mapping's.
@@ -487,7 +509,7 @@ impl WasmSandbox {
         directory: &Path,
         expected: PreparedIdentity,
         prefetch: &[ReadAhead],
-    ) -> Result<TemplateImage> {
+    ) -> Result<RestoredImage> {
         let (manifest, _) = files::read_manifest_receipt(directory)?;
         self.check_prepared(&manifest, expected)?;
         // SAFETY: the caller upholds this function's contract, which is the mapping's.
@@ -511,11 +533,11 @@ impl WasmSandbox {
     #[tracing::instrument(name = "template_load", skip_all)]
     pub unsafe fn load_prepared_over(
         &self,
-        base: &TemplateImage,
+        base: &RestoredImage,
         directory: &Path,
         expected: PreparedIdentity,
         prefetch: &[ReadAhead],
-    ) -> Result<TemplateImage> {
+    ) -> Result<RestoredImage> {
         let (manifest, _) = files::read_manifest_receipt(directory)?;
         self.check_prepared(&manifest, expected)?;
         // SAFETY: the caller upholds this function's contract, which is the mapping's.
@@ -537,9 +559,9 @@ impl WasmSandbox {
         directory: &Path,
         manifest: Manifest,
         prefetch: &[ReadAhead],
-        base: Option<&TemplateImage>,
+        base: Option<&RestoredImage>,
         native: NativeLoad,
-    ) -> Result<TemplateImage> {
+    ) -> Result<RestoredImage> {
         let base = matching_base(&manifest, base)?;
         let native_hash = manifest.files[0].hash;
         let held = match base {
@@ -615,23 +637,15 @@ impl WasmSandbox {
         };
         let activation_prefetch = activation_prefetch.select(&state.prefetch)?;
         activation_prefetch.warm()?;
-        let template = self.finish_prepared(native, &manifest, state, image)?;
+        let mut restored = self.finish_prepared(native, &manifest, state, image)?;
         #[cfg(target_os = "linux")]
-        let template = {
-            let mut template = template;
-            if let Some(layer) = layer {
-                layer::attach(&mut template, layer)?;
-            }
-            template
-        };
-        let template = {
-            let mut template = template;
-            let inner = std::sync::Arc::get_mut(&mut template.inner)
-                .ok_or(PreparedError::Invalid("new template is already shared"))?;
-            inner.activation_prefetch = Some(std::sync::Arc::new(activation_prefetch));
-            template
-        };
-        Ok(template)
+        if let Some(layer) = layer {
+            layer::attach(&mut restored.template, layer)?;
+        }
+        let inner = std::sync::Arc::get_mut(&mut restored.template.inner)
+            .ok_or(PreparedError::Invalid("new template is already shared"))?;
+        inner.activation_prefetch = Some(std::sync::Arc::new(activation_prefetch));
+        Ok(restored)
     }
 
     fn check_prepared(&self, manifest: &Manifest, expected: PreparedIdentity) -> Result<()> {
@@ -685,19 +699,17 @@ impl PreparedTemplate {
 /// refuses a layer without its base and a base for anything but a layer.
 fn matching_base<'a>(
     manifest: &Manifest,
-    base: Option<&'a TemplateImage>,
+    base: Option<&'a RestoredImage>,
 ) -> Result<Option<&'a TemplateImage>> {
     match (manifest.base, base) {
         (None, None) => Ok(None),
-        (Some(expected), Some(base))
-            if base.inner.manifest.is_some_and(|m| m.module.0 == expected) =>
-        {
+        (Some(expected), Some(base)) if base.identity().0 == expected => {
             if manifest.files[0].bytes != 0 {
                 return Err(PreparedError::Invalid(
                     "a layer over a base carries no native code",
                 ));
             }
-            Ok(Some(base))
+            Ok(Some(&base.template))
         }
         (Some(_), Some(_)) => Err(PreparedError::Incompatible(ImageMismatch::Base)),
         (Some(_), None) => Err(PreparedError::Incompatible(ImageMismatch::Base)),

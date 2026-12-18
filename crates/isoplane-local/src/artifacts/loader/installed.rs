@@ -15,7 +15,7 @@ use isoplane_providers::{
     artifact_manager::{ArtifactError, TemplateLease},
 };
 use isoplane_sandbox::wasm_sandbox::{
-    ActivationImage, NativeLoad, ServingTemplate, TemplateImage, WasmSandbox,
+    ImageReload, NativeLoad, RestoredImage, ServingTemplate, WasmSandbox,
 };
 use parking_lot::Mutex;
 use std::{
@@ -29,7 +29,7 @@ pub(in crate::artifacts) struct ExecutableLoader {
     registry: protected::Directory,
     engine: Arc<WasmSandbox>,
     native: NativeLoad,
-    bases: Mutex<HashMap<StoredBase, Weak<TemplateImage>>>,
+    bases: Mutex<HashMap<StoredBase, Weak<RestoredImage>>>,
     releases: HashMap<String, crate::artifacts::release::InstalledRelease>,
 }
 
@@ -109,43 +109,42 @@ impl ExecutableLoader {
         }
         grant.verify(&self.owner, &reference)?;
         let loader = self.clone();
-        let image = tokio::task::spawn_blocking(move || {
+        let (image, reload) = tokio::task::spawn_blocking(move || {
             pin.verify(&loader.registry).map_err(private)?;
             let template = loader.restore(pin.receipt())?;
             pin.verify(&loader.registry).map_err(private)?;
-            let image = ActivationImage::reloading(
-                loader.engine.clone(),
-                template,
-                pin.receipt().revision(),
-                Box::new(move || {
-                    pin.verify(&loader.registry).map_err(private)?;
-                    let receipt = pin.receipt();
-                    LocalSecretStore::verify_restoration(
-                        &loader.owner,
-                        loader.registry.path(),
-                        receipt,
-                    )
-                    .map_err(ArtifactError::from)?;
-                    let restored = loader.restore(receipt)?;
-                    pin.verify(&loader.registry).map_err(private)?;
-                    Ok(restored)
-                }),
-            );
-            Ok::<_, ArtifactError>(Arc::new(image))
+            let reload: ImageReload = Box::new(move || {
+                pin.verify(&loader.registry).map_err(private)?;
+                let receipt = pin.receipt();
+                LocalSecretStore::verify_restoration(
+                    &loader.owner,
+                    loader.registry.path(),
+                    receipt,
+                )
+                .map_err(ArtifactError::from)?;
+                let restored = loader.restore(receipt)?;
+                pin.verify(&loader.registry).map_err(private)?;
+                Ok(restored)
+            });
+            Ok::<_, ArtifactError>((template, reload))
         })
         .await
         .map_err(|_| ArtifactError::Unavailable)??;
-        ServingTemplate::prepared(TemplateLease {
-            reference,
-            owner: descriptor.owner,
-            policy: descriptor.policy,
-            grant,
-            tier: CodeTier::Optimized,
-            image,
-        })
+        ServingTemplate::prepared(
+            TemplateLease {
+                reference,
+                owner: descriptor.owner,
+                policy: descriptor.policy,
+                grant,
+                tier: CodeTier::Optimized,
+                image,
+            },
+            self.engine.clone(),
+            Some(reload),
+        )
     }
 
-    fn restore(&self, receipt: &DeploymentReceipt) -> Result<TemplateImage, ArtifactError> {
+    fn restore(&self, receipt: &DeploymentReceipt) -> Result<RestoredImage, ArtifactError> {
         let reference = receipt.template().map_err(|_| ArtifactError::Corrupt)?;
         self.registry.verify().map_err(private)?;
         let artifact = self.registry.path().join(receipt.artifact_key.as_str());
@@ -199,7 +198,7 @@ impl ExecutableLoader {
         source: &StoredBase,
         runtime: [u8; 32],
         release: Option<&crate::artifacts::release::InstalledRelease>,
-    ) -> Result<Arc<TemplateImage>, ArtifactError> {
+    ) -> Result<Arc<RestoredImage>, ArtifactError> {
         let name = source.name();
         let link = protected::read(&artifact.join("baseline"), name.len() + 1).map_err(private)?;
         if link != name.as_bytes() {

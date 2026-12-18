@@ -150,7 +150,7 @@ fn an_application_initialized_to_its_limit_grows_to_its_ceiling_once_it_serves_d
     let mut bindings = TestBindings::new(Recorder::default());
     bindings.memory_limit_bytes = Some(limit_bytes);
     let mut instance = engine
-        .open_fixture(&template, Box::new(bindings))
+        .open_fixture(template.fixture(), Box::new(bindings))
         .expect("the initialized application must activate");
     assert_eq!(
         instance.memory_len() as u64,

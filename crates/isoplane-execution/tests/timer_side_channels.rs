@@ -5,7 +5,10 @@ use isoplane_execution::execution_engine::testing::{InvocationReply, RequestRout
 use isoplane_sandbox::wasm_sandbox::{Completion, SandboxProfile, WasmSandbox};
 use std::sync::Arc;
 use std::time::Duration;
-use {isoplane_contracts::identity::Revision, isoplane_sandbox::wasm_sandbox::ActivationImage};
+use {
+    isoplane_contracts::identity::Revision,
+    isoplane_sandbox::wasm_sandbox::testing::ActivationImage,
+};
 
 /// The canonical `poll_call` operations these modules use.
 const SUBSCRIBE_DURATION: i32 = 0;

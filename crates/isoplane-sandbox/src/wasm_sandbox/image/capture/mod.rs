@@ -3,15 +3,16 @@
 mod baseline;
 pub use baseline::{RuntimeCode, RuntimeInitialization};
 pub(super) mod mutable;
-use super::format::{PreparedIdentity, PreparedTemplate};
+use super::format::{LayerKind, PreparedIdentity, PreparedTemplate};
 use crate::wasm_sandbox::{
-    api::CaptureError, platform::InitializationPlatform, MappedState, TemplateImage, WasmSandbox,
+    api::CaptureError, platform::InitializationPlatform, MappedState, RestoredImage, TemplateImage,
+    WasmSandbox,
 };
 use std::path::Path;
 
 pub(in crate::wasm_sandbox) enum CaptureBasis {
     Runtime,
-    Over(TemplateImage),
+    Over(RestoredImage),
     #[cfg(feature = "rust-guests")]
     Whole,
 }
@@ -50,16 +51,17 @@ impl CaptureState {
 /// Only a fully verified capture reaches this type.
 pub struct VerifiedCapture {
     prepared: PreparedTemplate,
-    restored: TemplateImage,
+    restored: RestoredImage,
     pal_calls: Vec<isoplane_contracts::lifecycle::CapabilityCount>,
     logs: Vec<String>,
 }
 
+#[cfg(any(test, feature = "test-util"))]
 impl VerifiedCapture {
     /// The image restored and checked while the initializer still owned
     /// the original store.
     pub fn restored(&self) -> &TemplateImage {
-        &self.restored
+        &self.restored.template
     }
 }
 
@@ -72,27 +74,21 @@ impl TemplateImage {
     ) -> Result<VerifiedCapture, CaptureError> {
         let resources = state.resources;
         let guest = &mut state.guest;
+        let target = sandbox.image_target();
+        let layer = |kind| {
+            state
+                .template
+                .encode_layer(target, guest, state.identity, resources, kind)
+        };
         let prepared = match &state.source {
-            CaptureBasis::Runtime => {
-                sandbox.prepare_runtime_baseline(&state.template, guest, state.identity, resources)
-            }
-            CaptureBasis::Over(_) => sandbox.prepare_initialized_template_over(
-                &state.template,
-                guest,
-                state.identity,
-                resources,
-            ),
+            CaptureBasis::Runtime => layer(LayerKind::RuntimeBaseline),
+            CaptureBasis::Over(_) => layer(LayerKind::Over),
             #[cfg(feature = "rust-guests")]
             CaptureBasis::Whole if !state.template.has_initialize() => {
-                sandbox.prepare_unchanged(&state.template, state.identity)
+                state.template.encode_unchanged(target, state.identity)
             }
             #[cfg(feature = "rust-guests")]
-            CaptureBasis::Whole => sandbox.prepare_initialized_template(
-                &state.template,
-                guest,
-                state.identity,
-                resources,
-            ),
+            CaptureBasis::Whole => layer(LayerKind::Application),
         }
         .map_err(|e| CaptureError::mapping(e.into()))?;
         let captured = guest
@@ -105,6 +101,7 @@ impl TemplateImage {
         }
         .map_err(|e| CaptureError::mapping(e.into()))?;
         let mut probe = restored
+            .template
             .map(
                 sandbox,
                 super::MapAccess::Initialization(Box::new(state.bindings.probe())),

@@ -9,7 +9,7 @@ use isoplane_execution::execution_engine::{
     testing::RequestRoute, ExecutionConfig, ExecutionEngine,
 };
 use isoplane_fixtures::GuestRuntime;
-use isoplane_sandbox::wasm_sandbox::ActivationImage;
+use isoplane_sandbox::wasm_sandbox::testing::ActivationImage;
 use isoplane_sandbox::wasm_sandbox::WasmSandbox;
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,11 +18,11 @@ use std::time::Duration;
 /// with room for each test's instances.
 fn shared_runtime() -> &'static (
     Arc<WasmSandbox>,
-    isoplane_sandbox::wasm_sandbox::TemplateImage,
+    isoplane_sandbox::wasm_sandbox::testing::TemplateImage,
 ) {
     static RUNTIME: std::sync::OnceLock<(
         Arc<WasmSandbox>,
-        isoplane_sandbox::wasm_sandbox::TemplateImage,
+        isoplane_sandbox::wasm_sandbox::testing::TemplateImage,
     )> = std::sync::OnceLock::new();
     RUNTIME.get_or_init(|| {
         let engine = Arc::new(

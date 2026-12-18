@@ -52,7 +52,7 @@ pub async fn prepare_whole_module(request: &FixturePlan) -> Result<Prepared, Cap
         None,
     );
     Ok(Prepared {
-        template,
+        template: template.into_fixture(),
         initialized: product.initialized,
         engine,
     })

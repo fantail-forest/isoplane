@@ -1,11 +1,8 @@
 use super::*;
 use crate::wasm_sandbox::{
-    image::{
-        format::{PreparedIdentity, PreparedTemplate},
-        ActivationImage,
-    },
+    image::format::{PreparedIdentity, PreparedTemplate},
     platform::InstancePlatform,
-    Completion, GuestImport, PlatformServices, RemainingBudget, SandboxProfile, TemplateImage,
+    Completion, GuestImport, PlatformServices, RemainingBudget, RestoredImage, SandboxProfile,
 };
 use isoplane_contracts::{
     identity::{CodeTier, InstanceId, Revision, RuntimeVersion},
@@ -124,17 +121,14 @@ fn product(engine: &WasmSandbox) -> PreparedTemplate {
         .unwrap()
 }
 
-fn load(engine: &WasmSandbox, product: &PreparedTemplate) -> TemplateImage {
+fn load(engine: &WasmSandbox, product: &PreparedTemplate) -> RestoredImage {
     let directory = tempfile::tempdir().unwrap();
     engine
         .load_prepared_product_in(product, directory.path())
         .unwrap()
 }
 
-fn input(
-    product: &PreparedTemplate,
-    image: ActivationImage,
-) -> TemplateLease<Arc<ActivationImage>> {
+fn input(product: &PreparedTemplate, image: RestoredImage) -> TemplateLease<RestoredImage> {
     let settings =
         SettingsSnapshot::freeze("owner", revision(), Default::default(), vec![]).unwrap();
     TemplateLease {
@@ -146,7 +140,7 @@ fn input(
             settings: SettingsDigest(settings.epoch().0),
             scope: TemplateScope::Session,
         },
-        image: Arc::new(image),
+        image,
         grant: settings.authorize("owner", &revision()).unwrap(),
         policy: serde_json::from_value(
             serde_json::json!({"name":"app","guest_memory_bytes":262144}),
@@ -157,24 +151,21 @@ fn input(
 }
 
 fn serving(engine: &Arc<WasmSandbox>, product: &PreparedTemplate) -> Arc<ExecutableLease> {
-    let image = ActivationImage::new(engine.clone(), load(engine, product), revision());
-    Arc::new(ServingTemplate::prepared(input(product, image)).unwrap())
+    Arc::new(
+        ServingTemplate::prepared(input(product, load(engine, product)), engine.clone(), None)
+            .unwrap(),
+    )
 }
 
 #[test]
 fn a_digest_or_runtime_cannot_be_substituted_when_issuing_a_serving_lease() {
     let engine = engine();
     let product = product(&engine);
-    let descriptor = || {
-        input(
-            &product,
-            ActivationImage::new(engine.clone(), load(&engine, &product), revision()),
-        )
-    };
+    let descriptor = || input(&product, load(&engine, &product));
     let mut changed = descriptor();
     changed.reference.manifest_sha256[1] ^= 1;
     assert!(matches!(
-        ServingTemplate::prepared(changed),
+        ServingTemplate::prepared(changed, engine.clone(), None),
         Err(ArtifactError::Corrupt)
     ));
     let mut changed = descriptor();
@@ -182,7 +173,7 @@ fn a_digest_or_runtime_cannot_be_substituted_when_issuing_a_serving_lease() {
         sdk_version: "other".into(),
     };
     assert!(matches!(
-        ServingTemplate::prepared(changed),
+        ServingTemplate::prepared(changed, engine.clone(), None),
         Err(ArtifactError::Incompatible)
     ));
 }
@@ -252,15 +243,10 @@ fn resources_cannot_be_moved_between_identical_publications_or_instance_ids() {
 fn restore_rechecks_the_original_policy_and_rejects_the_wrong_engine_or_an_oversize_image() {
     let sandbox = engine();
     let product = product(&sandbox);
-    let descriptor = |owner| {
-        input(
-            &product,
-            ActivationImage::new(owner, load(&sandbox, &product), revision()),
-        )
-    };
-    let mut changed = ServingTemplate::prepared(descriptor(sandbox.clone())).unwrap();
+    let descriptor = || input(&product, load(&sandbox, &product));
+    let mut changed = ServingTemplate::prepared(descriptor(), sandbox.clone(), None).unwrap();
     changed.policy.bindings.fetch_allowlist = Some(vec![]);
-    let mut small = descriptor(sandbox.clone());
+    let mut small = descriptor();
     small.policy.guest_memory_bytes = Some(
         isoplane_contracts::config::GuestMemoryBytes::new(
             isoplane_contracts::guest::WASM_PAGE_SIZE as u64,
@@ -281,11 +267,11 @@ fn restore_rechecks_the_original_policy_and_rejects_the_wrong_engine_or_an_overs
     };
     assert!(matches!(refusal(changed), ActivationError::Corrupt(_)));
     assert!(matches!(
-        refusal(ServingTemplate::prepared(descriptor(engine())).unwrap()),
+        refusal(ServingTemplate::prepared(descriptor(), engine(), None).unwrap()),
         ActivationError::Incompatible
     ));
     assert!(matches!(
-        refusal(ServingTemplate::prepared(small).unwrap()),
+        refusal(ServingTemplate::prepared(small, sandbox.clone(), None).unwrap()),
         ActivationError::MemoryLimit
     ));
 }
@@ -322,26 +308,24 @@ fn a_quarantined_mapping_cannot_be_rebound_or_replaced_by_identical_bytes_from_a
     product.publish(&path).unwrap();
     let recovered = load(&sandbox, &product);
     let foreign = load(&engine(), &product);
-    let identity = recovered.prepared_identity().unwrap();
+    let identity = recovered.prepared_identity();
     // SAFETY: this sandbox compiled the fixture into a private directory.
     // Only whole baseline pages are lost under the Linux read watch below.
     let original = unsafe { sandbox.load_prepared(&path, identity, &[]) }.unwrap();
-    let backing = original.memory_image_arc();
+    let backing = original.fixture().memory_image_arc();
     let attempts = Arc::new(AtomicUsize::new(0));
     let calls = attempts.clone();
-    let image = ActivationImage::reloading(
-        sandbox.clone(),
-        original,
-        revision(),
-        Box::new(move || {
-            if calls.fetch_add(1, Ordering::Relaxed) == 0 {
-                Ok(foreign.clone())
-            } else {
-                Ok(recovered.clone())
-            }
-        }),
+    let reload: crate::wasm_sandbox::ImageReload = Box::new(move || {
+        if calls.fetch_add(1, Ordering::Relaxed) == 0 {
+            Ok(foreign.clone())
+        } else {
+            Ok(recovered.clone())
+        }
+    });
+    let lease = Arc::new(
+        ServingTemplate::prepared(input(&product, original), sandbox.clone(), Some(reload))
+            .unwrap(),
     );
-    let lease = Arc::new(ServingTemplate::prepared(input(&product, image)).unwrap());
     let mapping = ServingTemplate::prefetch(&lease).unwrap().unwrap();
     isoplane_test_support::mapped_backing::truncate(&path.join("baseline.bin"));
     backing.page_eq(0, &[0; crate::wasm_sandbox::IMAGE_PAGE_BYTES]);

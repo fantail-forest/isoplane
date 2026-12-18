@@ -14,7 +14,10 @@ use isoplane_execution::execution_engine::{
 use isoplane_sandbox::wasm_sandbox::GuestResourceLimits;
 use isoplane_sandbox::wasm_sandbox::{Completion, SandboxProfile, WasmSandbox};
 use isoplane_test_support::wait_for;
-use {isoplane_contracts::identity::Revision, isoplane_sandbox::wasm_sandbox::ActivationImage};
+use {
+    isoplane_contracts::identity::Revision,
+    isoplane_sandbox::wasm_sandbox::testing::ActivationImage,
+};
 
 fn rig(
     memory_pages: u64,

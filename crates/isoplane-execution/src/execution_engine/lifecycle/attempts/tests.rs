@@ -15,8 +15,8 @@ use isoplane_providers::{
     },
 };
 use isoplane_sandbox::wasm_sandbox::{
-    ActivationImage, ApplicationBase, ApplicationBundle, ApplicationCapture, ApplicationPlan,
-    CaptureError, ModuleInput, SandboxProfile, ServingTemplate, WasmSandbox,
+    ApplicationBase, ApplicationBundle, ApplicationCapture, ApplicationPlan, CaptureError,
+    ModuleInput, SandboxProfile, ServingTemplate, WasmSandbox,
 };
 use std::{
     sync::atomic::{AtomicBool, AtomicUsize},
@@ -145,7 +145,7 @@ impl ArtifactManager<Arc<ServingTemplate>, ApplicationPlan, ApplicationCapture> 
             return Err(ArtifactError::Storage);
         }
         let (product, template) = capture.payload.into_parts();
-        assert_eq!(template.memory_image_arc().to_dense()[32], 42);
+        assert_eq!(template.fixture().memory_image_arc().to_dense()[32], 42);
         let reference = TemplateReference {
             revision: capture.revision.clone(),
             runtime: capture.runtime,
@@ -153,22 +153,21 @@ impl ArtifactManager<Arc<ServingTemplate>, ApplicationPlan, ApplicationCapture> 
             manifest_sha256: product.manifest_sha256(),
             scope: TemplateScope::Session,
         };
-        let image = ActivationImage::new(
+        *self.published.lock() = Some(Arc::new(ServingTemplate::prepared(
+            TemplateLease {
+                reference: reference.clone(),
+                owner: "private".into(),
+                policy: self.policy.clone(),
+                grant: self
+                    .settings
+                    .authorize("private", &capture.revision)
+                    .unwrap(),
+                tier: CodeTier::Fast,
+                image: template,
+            },
             self.plan.base.sandbox().clone(),
-            template,
-            capture.revision.clone(),
-        );
-        *self.published.lock() = Some(Arc::new(ServingTemplate::prepared(TemplateLease {
-            reference: reference.clone(),
-            owner: "private".into(),
-            policy: self.policy.clone(),
-            grant: self
-                .settings
-                .authorize("private", &capture.revision)
-                .unwrap(),
-            tier: CodeTier::Fast,
-            image: Arc::new(image),
-        })?));
+            None,
+        )?));
         if self.conflict.load(Ordering::Acquire) {
             return Err(ArtifactError::Conflict);
         }

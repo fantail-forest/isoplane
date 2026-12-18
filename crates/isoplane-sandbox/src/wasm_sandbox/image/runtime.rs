@@ -1,5 +1,5 @@
 //! A runtime-only source and its immutable, verified starting state.
-use super::{format::PreparedIdentity, TemplateImage};
+use super::{format::PreparedIdentity, RestoredImage};
 use crate::wasm_sandbox::{
     api::{CaptureError, ModuleInput, ModuleProfile, ModulePurpose},
     SandboxProfile, WasmSandbox,
@@ -120,42 +120,37 @@ impl PublishedBaseline {
 #[derive(Clone)]
 pub struct RuntimeImage {
     engine: Arc<WasmSandbox>,
-    template: TemplateImage,
-    identity: PreparedIdentity,
+    restored: RestoredImage,
 }
 
 impl RuntimeImage {
     pub fn loaded(
         engine: Arc<WasmSandbox>,
-        template: TemplateImage,
+        restored: RestoredImage,
         request: &BaselineRequest,
     ) -> Result<Self, CaptureError> {
         request.source.check_engine(&engine)?;
         let identity = request.source.identity().map_err(CaptureError::Encoding)?;
-        if template.prepared_identity() != Some(identity)
-            || !template.has_initialize()
-            || template.inner.filesystem.has_application()
-            || !wasmtime::Engine::same(template.inner.module().engine(), &engine.inner.wasmtime)
+        if restored.prepared_identity() != identity
+            || !restored.has_initialize()
+            || restored.template.inner.filesystem.has_application()
+            || restored.template.check_engine(&engine).is_err()
         {
             return Err(CaptureError::InvalidRequest(
                 "a runtime baseline must match its engine, source and application initializer",
             ));
         }
-        Ok(Self {
-            engine,
-            template,
-            identity,
-        })
+        Ok(Self { engine, restored })
     }
 
     pub fn identity(&self) -> PreparedIdentity {
-        self.identity
+        self.restored.prepared_identity()
     }
     pub fn engine(&self) -> &Arc<WasmSandbox> {
         &self.engine
     }
-    pub fn template(&self) -> &TemplateImage {
-        &self.template
+    pub fn restored(&self) -> &RestoredImage {
+        &self.restored
     }
 }
 

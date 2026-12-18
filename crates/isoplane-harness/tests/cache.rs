@@ -104,7 +104,7 @@ async fn compiled_input_is_reused_while_each_initialization_draws_fresh_entropy_
         let template = engine
             .load_prepared_product_in(&prepared, &std::env::temp_dir())
             .unwrap();
-        let memory = template.memory_image_arc().to_dense();
+        let memory = template.fixture().memory_image_arc().to_dense();
         draws.push(memory[64..80].to_vec());
         assert_eq!(
             &memory[128..128 + config.len()],

@@ -119,12 +119,13 @@ async fn retrying_a_release_verifies_the_winner_and_does_not_recompile_or_overwr
     assert!(!acquired.compiled);
     assert!(acquired
         .image
-        .template()
+        .restored()
+        .fixture()
         .memory_image_arc()
         .page_eq(0, &[0, 0, 0, 0, 17]));
     assert_eq!(
         release
-            .receipt(acquired.image.template().identity().0)
+            .receipt(acquired.image.restored().identity().0)
             .unwrap()
             .release,
         Some(expected)

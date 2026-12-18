@@ -5,8 +5,8 @@ use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord, HttpRe
 use isoplane_contracts::identity::{InstanceId, Revision};
 use isoplane_sandbox::wasm_sandbox::PreparedIdentity;
 use isoplane_sandbox::wasm_sandbox::{
-    testing::{PlatformServices, ReservedMapping, StoreBackend},
-    Completion, RemainingBudget, SandboxProfile, TemplateImage, WasmSandbox,
+    testing::{PlatformServices, ReservedMapping, StoreBackend, TemplateImage},
+    Completion, RemainingBudget, SandboxProfile, WasmSandbox,
 };
 use std::path::Path;
 use std::sync::{Arc, Barrier};
@@ -100,7 +100,7 @@ fn templates(engine: &WasmSandbox, count: usize, storage: &Path) -> Result<Vec<G
     let base = engine.load_prepared_product_in(&product, storage)?;
     let mut guests = Vec::with_capacity(count);
     for id in 1..=count {
-        let mut instance = engine.open_fixture(&base, bindings(id))?;
+        let mut instance = engine.open_fixture(base.fixture(), bindings(id))?;
         ensure!(
             instance.run_initialize(initialization_budget()).completion == Completion::Done,
             "app initialization failed"
@@ -110,7 +110,7 @@ fn templates(engine: &WasmSandbox, count: usize, storage: &Path) -> Result<Vec<G
             instance.memory()[offset..offset + 8].copy_from_slice(&(id as u64).to_le_bytes());
         }
         let product = engine.prepare_initialized_template_over(
-            &base,
+            base.fixture(),
             &mut instance,
             identity(id),
             Default::default(),
@@ -119,7 +119,7 @@ fn templates(engine: &WasmSandbox, count: usize, storage: &Path) -> Result<Vec<G
         let template = engine.load_prepared_product_over_in(&base, &product, storage)?;
         guests.push(Guest {
             id,
-            template,
+            template: template.into_fixture(),
             mapped: None,
         });
     }

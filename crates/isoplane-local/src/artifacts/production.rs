@@ -25,8 +25,7 @@ use isoplane_providers::{
     },
 };
 use isoplane_sandbox::wasm_sandbox::{
-    ActivationImage, ApplicationCapture, ApplicationPlan, PreparedTemplate, ServingTemplate,
-    TemplateImage,
+    ApplicationCapture, ApplicationPlan, PreparedTemplate, RestoredImage, ServingTemplate,
 };
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -211,7 +210,7 @@ impl BoundInputs {
         &self,
         layers: &ProjectLayers,
         descriptor: Descriptor,
-        mut template: TemplateImage,
+        mut template: RestoredImage,
         digest: [u8; 32],
     ) -> Result<Publication, ArtifactError> {
         let condition = descriptor.condition;
@@ -236,20 +235,19 @@ impl BoundInputs {
         if let Some(base) = self.plan.base.baseline() {
             template.retain_storage(Arc::new(base.clone()))
         }
-        let image = Arc::new(ActivationImage::new(
-            self.plan.base.sandbox().clone(),
-            template,
-            reference.revision.clone(),
-        ));
         Ok(Publication {
-            lease: Arc::new(ServingTemplate::prepared(TemplateLease {
-                reference,
-                owner: descriptor.owner,
-                policy: descriptor.policy,
-                grant,
-                tier: CodeTier::Fast,
-                image,
-            })?),
+            lease: Arc::new(ServingTemplate::prepared(
+                TemplateLease {
+                    reference,
+                    owner: descriptor.owner,
+                    policy: descriptor.policy,
+                    grant,
+                    tier: CodeTier::Fast,
+                    image: template,
+                },
+                self.plan.base.sandbox().clone(),
+                None,
+            )?),
             #[cfg(unix)]
             pin: None,
         })
@@ -259,7 +257,7 @@ impl BoundInputs {
         &self,
         inputs: PreparationInputs<ApplicationPlan>,
         product: PreparedTemplate,
-        template: TemplateImage,
+        template: RestoredImage,
         digest: [u8; 32],
     ) -> Result<Publication, ArtifactError> {
         let descriptor = Descriptor {
@@ -376,7 +374,7 @@ impl ArtifactManager<Image, ApplicationPlan, ApplicationCapture>
             return Err(ArtifactError::Corrupt);
         }
         let plan = access.plan.clone();
-        let identity = template.prepared_identity().ok_or(ArtifactError::Corrupt)?;
+        let identity = template.prepared_identity();
         let product = tokio::task::spawn_blocking(move || {
             output
                 .decode(plan.base.sandbox(), identity, plan.base.baseline())

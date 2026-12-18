@@ -6,7 +6,7 @@ use isoplane_runtime_build::compilation_cache::retention::{
     Retention, StorageKey, StorageLease, PROJECT_CACHE_BYTES,
 };
 use isoplane_sandbox::wasm_sandbox::{
-    ApplicationPlan, PreparedError, PreparedIdentity, PreparedTemplate, TemplateImage,
+    ApplicationPlan, PreparedError, PreparedIdentity, PreparedTemplate, RestoredImage,
 };
 use std::{
     fs::File,
@@ -109,7 +109,7 @@ impl ProjectLayers {
         }
     }
 
-    fn decode(&self, plan: &ApplicationPlan) -> Result<Option<TemplateImage>, ArtifactError> {
+    fn decode(&self, plan: &ApplicationPlan) -> Result<Option<RestoredImage>, ArtifactError> {
         if !self.available()? {
             return Ok(None);
         }
@@ -136,7 +136,7 @@ impl ProjectLayers {
     pub(super) fn load(
         &self,
         plan: &ApplicationPlan,
-    ) -> Result<Option<(TemplateImage, [u8; 32])>, ArtifactError> {
+    ) -> Result<Option<(RestoredImage, [u8; 32])>, ArtifactError> {
         if !self.lease.reusable() {
             return Ok(None);
         }
@@ -157,7 +157,7 @@ impl ProjectLayers {
     fn reuse(
         &self,
         plan: &ApplicationPlan,
-    ) -> Result<Option<(TemplateImage, [u8; 32])>, ArtifactError> {
+    ) -> Result<Option<(RestoredImage, [u8; 32])>, ArtifactError> {
         let lock = self.current()?;
         fs4::FileExt::lock_shared(&lock).map_err(storage)?;
         if let Some(mut template) = self.decode(plan)? {
@@ -188,7 +188,7 @@ impl ProjectLayers {
         Ok(None)
     }
 
-    pub(super) fn pin(&self, template: &mut TemplateImage) {
+    pub(super) fn pin(&self, template: &mut RestoredImage) {
         template.retain_storage(self.lease.clone());
     }
 

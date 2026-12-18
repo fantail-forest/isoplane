@@ -175,11 +175,10 @@ pub use connector::{ConnectionFactory, ConnectionOwner, DnsError, Resolver};
 
 mod capture;
 pub use capture::{
-    ApplicationInitialization, CaptureError, InitializationStep, InitializationTurn,
-    PreparationCompletion, PreparationId,
+    CaptureError, InitializationStep, InitializationTurn, PreparationCompletion, PreparationId,
 };
 
-pub use super::image::application::ApplicationSource;
+pub use super::image::application::ApplicationInitialization;
 pub use super::image::capture::{RuntimeCode, RuntimeInitialization};
 
 mod budget;

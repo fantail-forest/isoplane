@@ -5,8 +5,8 @@ mod dispatch;
 
 use common::*;
 use isoplane_sandbox::wasm_sandbox::{
-    testing::{MappedState, StoreBackend},
-    Completion, RemainingBudget, TemplateImage, WasmSandbox,
+    testing::{MappedState, StoreBackend, TemplateImage},
+    Completion, RemainingBudget, WasmSandbox,
 };
 use isoplane_sandbox::wasm_sandbox::{PreparedIdentity, PreparedTemplate};
 
@@ -88,7 +88,7 @@ fn layer_publication_preserves_compiled_code_and_restores_globals_and_memory() {
         !restored.has_initialize(),
         "activation must not rerun captured initialization"
     );
-    let mut fresh = activate(&engine, &restored);
+    let mut fresh = activate(&engine, restored.fixture());
     assert_eq!(
         fresh.memory()[100],
         42,
@@ -101,7 +101,7 @@ fn layer_publication_preserves_compiled_code_and_restores_globals_and_memory() {
         "activation must restore captured globals"
     );
     assert_eq!(
-        restored.memory_image_arc().to_dense(),
+        restored.fixture().memory_image_arc().to_dense(),
         fresh.memory(),
         "hibernation must compare against post-initialization memory"
     );
@@ -126,7 +126,7 @@ fn prepared_product_uses_only_the_callers_storage_and_removes_its_scratch() {
         storage.path(),
         "mapped preparation files must be unlinked after restoration",
     );
-    let mut fresh = activate(&engine, &restored);
+    let mut fresh = activate(&engine, restored.fixture());
     assert_eq!(
         fresh.memory()[100],
         42,
@@ -147,7 +147,7 @@ fn a_pre_mapped_guest_still_enforces_its_activation_memory_limit() {
         .expect("load layer");
     let mapped = engine
         .map_activation(
-            &template,
+            template.fixture(),
             isoplane_contracts::config::GuestMemoryBytes::new(4 << 20).expect("valid ceiling"),
         )
         .expect("map")
@@ -175,7 +175,7 @@ fn layer_private_writes_do_not_survive_pool_slot_reuse() {
         .load_prepared_product_in(&product, &std::env::temp_dir())
         .expect("load layer");
     for _ in 0..3 {
-        let mut fresh = activate(&engine, &restored);
+        let mut fresh = activate(&engine, restored.fixture());
         assert_eq!(
             fresh.memory()[100],
             42,
@@ -243,7 +243,7 @@ fn activation_restores_memory_grown_by_initialization() {
     let restored = engine
         .load_prepared_product_in(&product, &std::env::temp_dir())
         .expect("load layer");
-    let mut fresh = activate(&engine, &restored);
+    let mut fresh = activate(&engine, restored.fixture());
     assert_eq!(
         fresh.memory().len(),
         2 * 65536,
@@ -256,6 +256,7 @@ fn activation_restores_memory_grown_by_initialization() {
     );
     assert!(
         restored
+            .fixture()
             .memory_image_arc()
             .page_eq(100000 / 4096, &fresh.memory()[98304..102400]),
         "hibernation comparisons must recognize unchanged grown pages"
@@ -298,8 +299,8 @@ fn simultaneous_layer_instances_keep_private_writes_isolated() {
     let template = engine
         .load_prepared_product_in(&product, &std::env::temp_dir())
         .expect("layer");
-    let mut first = activate(&engine, &template);
-    let mut second = activate(&engine, &template);
+    let mut first = activate(&engine, template.fixture());
+    let mut second = activate(&engine, template.fixture());
     first.memory()[100] = 77;
     assert_eq!(
         second.memory()[100],
@@ -350,7 +351,7 @@ fn preparing_growth_preserves_the_guest_heap_and_captured_state() {
     for ceiling_bytes in [128 << 20, 512 << 20] {
         let mapped = engine
             .map_activation(
-                &template,
+                template.fixture(),
                 GuestMemoryBytes::new(ceiling_bytes).expect("ceiling"),
             )
             .expect("prepare growth")
