@@ -50,7 +50,10 @@ flowchart TD
 3. Registration has already pinned the verified image for this generation.
    The scheduler reserves a worker turn. The instance manager chooses a resident
    or restores one from that image. Placement never looks up a newer version.
-   Each call into
+   When a candidate restores for the first time, the scheduler releases the
+   worker and retains the original backlog place. The restored store stays
+   private until the host confirms selection and the manager rechecks the
+   same invocation. Each call into
    [the sandbox](../crates/isoplane-sandbox/src/wasm_sandbox/) requires exclusive
    access to the store. A parked request keeps its request slot and gives up
    the worker. The sandbox returns with an empty guest stack.

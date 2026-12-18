@@ -1,6 +1,6 @@
 //! A start keeps its backlog permit until a worker can enter or refuse it.
 //! A wake holds its own resident reservation through the same wait.
-use std::sync::Arc;
+use std::{future::Future, sync::Arc};
 
 use futures::FutureExt;
 use isoplane_contracts::{
@@ -12,13 +12,13 @@ use tokio::sync::OwnedSemaphorePermit;
 use super::{SliceScheduler, Visit, WakeReservation};
 use crate::execution_engine::{
     completion::{InvocationCompletion, TurnRecovery},
-    instances::{InstanceManager, PlacementTurn},
+    instances::{Acquisition, InstanceManager, PendingPlacement, PlacementTurn},
     state::{PlacementError, PlacementRequest, UnstartedCause, UnstartedInvocation},
 };
 
-pub(super) struct TurnGrant {
-    _worker: CapacityLease,
-    placement: Option<PlacementTurn>,
+pub(super) enum TurnGrant {
+    Start(PlacementTurn, CapacityLease),
+    Wake(CapacityLease),
 }
 
 pub(super) type Grant = Result<TurnGrant, PlacementError>;
@@ -26,6 +26,15 @@ pub(super) type Grant = Result<TurnGrant, PlacementError>;
 pub(super) struct WaitingStart {
     job: Box<UnstartedInvocation>,
     _place: OwnedSemaphorePermit,
+    selection: Option<PendingPlacement>,
+}
+
+impl WaitingStart {
+    /// Relinquish the backlog place and any provisional store before
+    /// transferring ownership to a resident or to terminal settlement.
+    fn release(self) -> Box<UnstartedInvocation> {
+        self.job
+    }
 }
 
 pub(super) type Waiting = Visit<WaitingStart>;
@@ -37,7 +46,11 @@ pub(super) enum Selection {
 
 impl Selection {
     pub(super) fn dispatch(job: Box<UnstartedInvocation>, place: OwnedSemaphorePermit) -> Self {
-        Self::New(Visit::Dispatch(WaitingStart { job, _place: place }))
+        Self::New(Visit::Dispatch(WaitingStart {
+            job,
+            _place: place,
+            selection: None,
+        }))
     }
 
     pub(super) fn wake(reservation: WakeReservation) -> Self {
@@ -84,7 +97,7 @@ impl Waiting {
 
     pub(super) fn release(self) -> Visit {
         match self {
-            Self::Dispatch(start) => Visit::Dispatch(start.job),
+            Self::Dispatch(start) => Visit::Dispatch(start.release()),
             Self::Wake(wake) => Visit::Wake(wake),
         }
     }
@@ -123,10 +136,7 @@ impl TurnRequest {
                         ReservationPolicy::Wait(None),
                     )
                     .await?;
-                Ok(TurnGrant {
-                    _worker: worker,
-                    placement: None,
-                })
+                Ok(TurnGrant::Wake(worker))
             }
             Self::Start(start) => {
                 let expires = start.expires();
@@ -141,10 +151,7 @@ impl TurnRequest {
                             ReservationPolicy::Wait(expires),
                         )
                         .await?;
-                    Ok(TurnGrant {
-                        _worker: worker,
-                        placement: Some(placement),
-                    })
+                    Ok(TurnGrant::Start(placement, worker))
                 };
                 let bounded = async {
                     match expires {
@@ -200,48 +207,101 @@ impl SliceScheduler {
                 None => return,
             },
         };
-        let visit = work.release();
-        let TurnGrant { _worker, placement } = match grant {
-            Ok(grant) => grant,
-            Err(error) => return visit.refuse(self, error),
-        };
-        match (visit, placement) {
-            (Visit::Dispatch(job), Some(turn)) => self.run_start(job, turn),
-            (Visit::Wake(wake), None) => self.run_reserved_wake(wake, recovery),
-            (unmatched, _) => unmatched.refuse(self, PlacementError::Stale),
+        match (work, grant) {
+            (Visit::Dispatch(start), Ok(TurnGrant::Start(turn, worker))) => {
+                if let Some(waiting) = self.run_start(start, turn) {
+                    // Release CPU during host selection, retaining the same
+                    // bounded place. A first restore is never a second submission.
+                    drop(worker);
+                    let work = Visit::Dispatch(waiting);
+                    let next = self.grant(&work);
+                    self.defer(work, next);
+                }
+            }
+            (Visit::Wake(wake), Ok(TurnGrant::Wake(_worker))) => {
+                self.run_reserved_wake(wake, recovery)
+            }
+            (work, Err(error)) => work.release().refuse(self, error),
+            (unmatched, _) => unmatched.release().refuse(self, PlacementError::Stale),
         }
+    }
+
+    fn run_start(
+        self: &Arc<Self>,
+        mut start: WaitingStart,
+        turn: PlacementTurn,
+    ) -> Option<WaitingStart> {
+        let owner = start.job.owner().clone();
+        owner.in_scope(|| {
+            match self.place(&start.job, turn, start.selection.take()) {
+                Ok(Acquisition::Reserved(lease)) => {
+                    self.begin_dispatch(lease.bind(*start.release()))
+                }
+                Ok(Acquisition::AwaitSelection(pending)) => {
+                    start.selection = Some(pending);
+                    return Some(start);
+                }
+                Err(cause) => InvocationCompletion::finish_unstarted(
+                    *start.release(),
+                    UnstartedCause::Placement(cause),
+                ),
+            }
+            None
+        })
+    }
+
+    pub(super) fn place(
+        &self,
+        job: &UnstartedInvocation,
+        turn: PlacementTurn,
+        pending: Option<PendingPlacement>,
+    ) -> Result<Acquisition, PlacementError> {
+        let request = job.owner().placement()?;
+        self.instances.acquire(&request, turn, pending)
+    }
+
+    fn grant(&self, work: &Waiting) -> impl Future<Output = Grant> + Send + 'static {
+        let request = work.request();
+        let instances = self.instances.clone();
+        let capacity = self.capacity.clone();
+        std::panic::AssertUnwindSafe(async move { request?.reserve(instances, capacity).await })
+            .catch_unwind()
+            .map(|result| result.unwrap_or(Err(PlacementError::HostPanic)))
     }
 
     /// The first poll runs on the worker. Only a blocked reservation
     /// needs a return ticket and an asynchronous wait.
     fn reserve_turn(self: &Arc<Self>, work: Waiting) -> Option<(Waiting, Grant)> {
-        let request = match work.request() {
-            Ok(request) => request,
-            Err(error) => return Some((work, Err(error))),
-        };
-        let reserve = request.reserve(self.instances.clone(), self.capacity.clone());
-        let mut pending = Box::pin(std::panic::AssertUnwindSafe(reserve).catch_unwind());
+        let mut pending = Box::pin(self.grant(&work));
         let first = {
             let _reactor = self.tasks.reactor().enter();
             pending.as_mut().now_or_never()
         };
         if let Some(result) = first {
-            return Some((work, result.unwrap_or(Err(PlacementError::HostPanic))));
+            return Some((work, result));
         }
+        self.defer(work, pending);
+        None
+    }
+
+    fn defer(
+        self: &Arc<Self>,
+        work: Waiting,
+        pending: impl Future<Output = Grant> + Send + 'static,
+    ) {
         let ticket = match self.ready.defer(work) {
             Ok(ticket) => ticket,
             Err(visit) => {
                 visit.refuse(self, PlacementError::Stopped);
-                return None;
+                return;
             }
         };
         let queue = Arc::downgrade(&self.ready);
         self.tasks.spawn(async move {
-            let grant = pending.await.unwrap_or(Err(PlacementError::HostPanic));
+            let grant = pending.await;
             if let Some(queue) = queue.upgrade() {
                 queue.resume(ticket, grant);
             }
         });
-        None
     }
 }

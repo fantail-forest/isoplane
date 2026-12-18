@@ -573,18 +573,19 @@ mod activation {
     const LIMIT: Duration = Duration::from_secs(5);
 
     fn candidate() -> (Arc<ExecutionEngine>, RevisionRegistration) {
-        candidate_with(None)
+        candidate_with(3, || {})
     }
 
     fn candidate_with(
-        cancel: Option<Cancellation>,
+        queue_depth_per_worker: usize,
+        during_first_restore: impl FnOnce() + Send + 'static,
     ) -> (Arc<ExecutionEngine>, RevisionRegistration) {
         use isoplane_sandbox::wasm_sandbox::testing::{
             InstanceSource, PlatformServices, StoreBackend,
         };
         struct Restoring {
             source: FakeActivator,
-            cancel: Option<Cancellation>,
+            first: Mutex<Option<Box<dyn FnOnce() + Send>>>,
         }
         impl InstanceSource for Restoring {
             fn module(&self) -> &Revision {
@@ -595,8 +596,8 @@ mod activation {
                 bindings: Box<dyn PlatformServices>,
             ) -> anyhow::Result<Box<dyn StoreBackend + Send>> {
                 let store = self.source.activate(bindings)?;
-                if let Some(client) = &self.cancel {
-                    client.cancel();
+                if let Some(during_restore) = self.first.lock().take() {
+                    during_restore();
                 }
                 Ok(store)
             }
@@ -605,6 +606,7 @@ mod activation {
         let engine = ExecutionEngine::new(
             ExecutionConfig {
                 exec_threads: 1,
+                queue_depth_per_worker,
                 ..execution_config("rollout")
             },
             services(),
@@ -620,7 +622,7 @@ mod activation {
                 "acme",
                 Arc::new(Restoring {
                     source: FakeActivator::named(revision, FakeBehaviour::done()),
-                    cancel,
+                    first: Mutex::new(Some(Box::new(during_first_restore))),
                 }),
                 manifest("candidate"),
                 grant,
@@ -699,10 +701,52 @@ mod activation {
     }
 
     #[tokio::test]
+    async fn a_new_request_cannot_displace_the_first_restore_waiting_for_selection() {
+        let (entered, restoring) = oneshot::channel();
+        let (release, resume) = std::sync::mpsc::channel();
+        let (engine, mut registration) = candidate_with(1, move || {
+            entered.send(()).unwrap();
+            resume.recv_timeout(LIMIT).unwrap();
+        });
+        let mut first = invoke(&engine, "candidate", Cancellation::new()).await;
+        timeout(LIMIT, restoring).await.unwrap().unwrap();
+        // The worker is restoring a private store. It still needs its
+        // original place while the publisher commits the selection.
+        let later = submit(
+            &engine,
+            target(&engine, "candidate"),
+            (),
+            MatchDeadline::None,
+            Cancellation::new(),
+        )
+        .await;
+        release.send(()).unwrap();
+        timeout(LIMIT, registration.first_use())
+            .await
+            .unwrap()
+            .unwrap();
+        registration.confirm(Decision::Selected).unwrap();
+        let reply = timeout(LIMIT, first.reply()).await.unwrap();
+        let outcome = timeout(LIMIT, first.finish()).await.unwrap();
+        assert_eq!(engine.shutdown().await, ShutdownStatus::Stopped);
+        assert_eq!(
+            (outcome.reason, outcome.slices),
+            (TerminalReason::Success, 1)
+        );
+        assert_eq!(reply.unwrap().unwrap().head.status, 200);
+        assert!(matches!(later, Err(Refusal::Overloaded)));
+    }
+
+    #[tokio::test]
     async fn a_cancelled_first_client_does_not_decide_the_rollout() {
         for during_restore in [true, false] {
             let cancel = Cancellation::new();
-            let (engine, mut registration) = candidate_with(during_restore.then(|| cancel.clone()));
+            let client = cancel.clone();
+            let (engine, mut registration) = candidate_with(1, move || {
+                if during_restore {
+                    client.cancel();
+                }
+            });
             let accepted = invoke(&engine, "candidate", cancel.clone()).await;
             timeout(LIMIT, registration.first_use())
                 .await

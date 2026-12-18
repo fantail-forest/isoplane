@@ -22,24 +22,25 @@ impl SliceScheduler {
     }
 
     pub(super) fn run_dispatch(self: &Arc<Self>, job: UnstartedInvocation) {
-        match self.immediate_turn(&job) {
-            Ok(turn) => self.run_start(Box::new(job), turn),
-            Err(cause) => {
-                InvocationCompletion::finish_unstarted(job, UnstartedCause::Placement(cause))
+        let owner = job.owner().clone();
+        owner.in_scope(|| match self.reserve_start(job) {
+            Ok(start) => self.begin_dispatch(start),
+            Err((job, cause)) => {
+                InvocationCompletion::finish_unstarted(*job, UnstartedCause::Placement(cause))
             }
-        }
+        });
     }
 
     pub(super) fn reserve_start(
         &self,
-        mut job: UnstartedInvocation,
+        job: UnstartedInvocation,
     ) -> Result<StartLease, (Box<UnstartedInvocation>, PlacementError)> {
         match self
             .immediate_turn(&job)
-            .and_then(|turn| self.place(&mut job, turn))
+            .and_then(|turn| self.place(&job, turn, None))
         {
             Ok(Acquisition::Reserved(lease)) => Ok(lease.bind(job)),
-            Ok(Acquisition::AwaitSelection) => panic!("fixture expected a selected generation"),
+            Ok(Acquisition::AwaitSelection(_)) => panic!("fixture expected a selected generation"),
             Err(error) => Err((Box::new(job), error)),
         }
     }

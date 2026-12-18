@@ -33,16 +33,16 @@ pub(in crate::execution_engine) struct PlacementTurn {
     restore: Option<RestorePermit>,
 }
 
-/// Travels with the unstarted owner while selection is pending. Withdrawal
-/// drops this state, including any unpublished instance and its charges.
-#[derive(Default)]
+/// Private restoration is part of the original acquisition. The scheduler
+/// can wait with this reservation or release it, but cannot publish the store.
 pub(in crate::execution_engine) struct PendingPlacement {
-    restored: Option<ProvisionalStore>,
+    invocation: InvocationId,
+    restored: ProvisionalStore,
 }
 
 pub(in crate::execution_engine) enum Acquisition {
     Reserved(InstanceLease),
-    AwaitSelection,
+    AwaitSelection(PendingPlacement),
 }
 
 pub(in crate::execution_engine) enum Withdrawal {
@@ -237,34 +237,40 @@ impl InstanceManager {
         &self,
         request: &PlacementRequest,
         turn: PlacementTurn,
-        pending: &mut PendingPlacement,
+        pending: Option<PendingPlacement>,
     ) -> Result<Acquisition, PlacementError> {
         self.check(request)?;
         if request.invocation() != turn.invocation {
             return Err(PlacementError::Stale);
         }
-        if let Some(permit) = turn.restore {
-            let store = tracing::info_span!("acquire", placement = "first_restore")
-                .in_scope(|| self.restore_candidate(request, permit))?;
-            pending.restored = Some(store);
-            return Ok(Acquisition::AwaitSelection);
+        match (turn.restore, pending) {
+            (Some(permit), None) => {
+                let restored = tracing::info_span!("acquire", placement = "first_restore")
+                    .in_scope(|| self.restore_candidate(request, permit))?;
+                Ok(Acquisition::AwaitSelection(PendingPlacement {
+                    invocation: turn.invocation,
+                    restored,
+                }))
+            }
+            (None, Some(selection)) if selection.invocation == turn.invocation => {
+                // FirstActivation granted another turn only after the decision.
+                let ProvisionalStore(slot) = selection.restored;
+                self.residents.track(request.entry(), &slot, &self.metrics);
+                Ok(Acquisition::Reserved(InstanceLease::reserved(
+                    slot,
+                    Allocation::Restored,
+                )))
+            }
+            (None, None) => self.reserve_instance(request).map(Acquisition::Reserved),
+            _ => Err(PlacementError::Stale),
         }
-        self.reserve_instance(request, pending.restored.take())
-            .map(Acquisition::Reserved)
     }
 
     fn reserve_instance(
         &self,
         request: &PlacementRequest,
-        restored: Option<ProvisionalStore>,
     ) -> Result<InstanceLease, PlacementError> {
         let entry = request.entry();
-        // The publication fence has completed off-worker. Only this start
-        // can publish the store it restored on its previous turn.
-        if let Some(store) = restored {
-            self.residents.track(entry, &store.0, &self.metrics);
-            return Ok(InstanceLease::reserved(store.0, Allocation::Restored));
-        }
         let _acquisition = tracing::info_span!("acquire").entered();
         let started = Instant::now();
         if let Some(id) = request.instance() {

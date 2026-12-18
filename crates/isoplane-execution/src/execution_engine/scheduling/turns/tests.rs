@@ -14,6 +14,7 @@ use crate::{
         fixtures::{app, executor, http},
         instances::fixtures::{LifecycleTier, ResidentInstance},
         route_breaker::{RouteBreakerConfig, RouteKeyId},
+        state::UnstartedInvocation,
         EngineSource, ExecutionConfig, ExecutionEngine,
     },
     fakes::{FakeBehaviour, Step},

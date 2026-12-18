@@ -9,9 +9,9 @@ use isoplane_sandbox::wasm_sandbox::{EntryError, SliceEntry, SlicePermit, WasmSa
 use super::{SliceScheduler, WakeReservation};
 use crate::execution_engine::{
     completion::{BoundaryAction, InvocationCompletion, InvocationOwner, TurnRecovery},
-    instances::{self, Acquisition, PlacementTurn, WakeHandle},
+    instances::{self, WakeHandle},
     operations,
-    state::{ExecutionLease, PlacementError, StartLease, UnstartedCause, UnstartedInvocation},
+    state::{ExecutionLease, StartLease, UnstartedCause},
 };
 
 #[cfg(test)]
@@ -20,35 +20,7 @@ use super::Visit;
 use std::time::Duration;
 
 impl SliceScheduler {
-    /// Keep the original owner until the manager returns an instance lease.
-    /// A selection wait goes back through the same bounded queue as any
-    /// other accepted start, without keeping this worker.
-    pub(super) fn run_start(
-        self: &Arc<Self>,
-        mut job: Box<UnstartedInvocation>,
-        turn: PlacementTurn,
-    ) {
-        let owner = job.owner().clone();
-        owner.in_scope(|| match self.place(&mut job, turn) {
-            Ok(Acquisition::Reserved(lease)) => self.begin_dispatch(lease.bind(*job)),
-            Ok(Acquisition::AwaitSelection) => self.return_unstarted(job),
-            Err(cause) => {
-                InvocationCompletion::finish_unstarted(*job, UnstartedCause::Placement(cause))
-            }
-        });
-    }
-
-    pub(super) fn place(
-        &self,
-        job: &mut UnstartedInvocation,
-        turn: PlacementTurn,
-    ) -> Result<Acquisition, PlacementError> {
-        let request = job.owner().placement()?;
-        self.instances
-            .acquire(&request, turn, job.pending_placement())
-    }
-
-    fn begin_dispatch(self: &Arc<Self>, start: StartLease) {
+    pub(super) fn begin_dispatch(self: &Arc<Self>, start: StartLease) {
         let deferred = self.instances.claim_start(start, |execution, start| {
             match WasmSandbox::claim(execution.store()) {
                 Ok(permit) => self.enter_start(execution, start, permit),
