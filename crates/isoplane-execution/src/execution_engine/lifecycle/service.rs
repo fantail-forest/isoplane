@@ -37,7 +37,7 @@ impl DeploymentLifecycle {
         let Some(current) = modules.get(&reference.revision) else {
             return Ok(None);
         };
-        if current.debug_backstop().is_some() {
+        if current.single_use() {
             return Err(LifecycleError::Denied);
         }
         if current.mode != mode

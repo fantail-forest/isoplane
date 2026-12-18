@@ -213,7 +213,7 @@ impl InstanceManager {
         // A join must never observe an offered instance without its owner.
         // Debug initialization runs inside the exclusive first request.
         let entry = owner.registration();
-        if entry.debug_backstop().is_none() {
+        if !entry.single_use() {
             self.share(entry, slot);
         }
         slot.record_dispatch(&rec);

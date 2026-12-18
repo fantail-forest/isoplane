@@ -74,6 +74,15 @@ impl Registration {
         self.generation.limits()
     }
 
+    /// A debugger owns the whole guest for the lifetime of one request.
+    pub(super) fn single_use(&self) -> bool {
+        match self.mode {
+            RegistrationMode::Candidate | RegistrationMode::Selected => false,
+            #[cfg(feature = "local-debug")]
+            RegistrationMode::Debug => true,
+        }
+    }
+
     pub(super) fn debug_backstop(&self) -> Option<u32> {
         self.mode.backstop()
     }

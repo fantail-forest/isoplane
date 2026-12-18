@@ -176,16 +176,22 @@ impl Receipt {
     }
 }
 
-/// A failure to deliver after committing protection does not change the
-/// terminal result. A retry in response to this failure sees the cooldown.
-struct KillReply {
+/// A retry must see the committed cooldown. A subsequent debug request
+/// must see the released execution turn. Neither waits on a client read.
+struct DeferredReply {
     sender: Responder,
     response: InvocationReply,
 }
 
+impl DeferredReply {
+    fn send(self) {
+        self.sender.send(self.response);
+    }
+}
+
 struct State {
     ownership: Option<tokio::sync::watch::Receiver<()>>,
-    after_kill: Option<Box<KillReply>>,
+    deferred: Option<Box<DeferredReply>>,
     receipt: Option<Receipt>,
     record: ExecutionRecord,
     outcome: Option<(TerminalReason, u16)>,
@@ -227,7 +233,7 @@ impl InvocationOwner {
                 outcome: None,
                 donation: None,
                 responded: false,
-                after_kill: None,
+                deferred: None,
                 route: None,
                 feedback: RouteOutcome::Neutral,
             }),
@@ -393,15 +399,18 @@ impl InvocationOwner {
             return;
         }
         state.responded = true;
-        if !state.record.closing()
-            && state.route.is_some()
+        let cooldown = state.route.is_some()
             && (state.feedback == RouteOutcome::Killed
                 || matches!(
                     state.outcome,
                     Some((TerminalReason::CancellationGraceExpired, _))
-                ))
-        {
-            state.after_kill = Some(Box::new(KillReply {
+                ));
+        // A completed single-use guest can otherwise send its entire
+        // buffered reply while the worker still owns the debug turn.
+        // Streaming heads remain independent of terminal accounting.
+        let single_use = self.entry.single_use() && result.completion != Completion::Parked;
+        if !state.record.closing() && (cooldown || single_use) {
+            state.deferred = Some(Box::new(DeferredReply {
                 sender: sender.clone(),
                 response: result,
             }));
@@ -500,7 +509,7 @@ impl InvocationOwner {
             (_, RouteOutcome::Completed) => RouteOutcome::Neutral,
             (_, feedback) => feedback,
         };
-        let after_kill = state.after_kill.take();
+        let mut deferred = state.deferred.take();
         let _ownership = state.ownership.take();
         let receipt = state.receipt.take();
         let recipient = state.donation.take();
@@ -509,8 +518,10 @@ impl InvocationOwner {
         if let Some(ticket) = route {
             ticket.record(feedback);
         }
-        if let Some(reply) = after_kill {
-            reply.sender.send(reply.response);
+        if !self.entry.single_use() {
+            if let Some(reply) = deferred.take() {
+                reply.send();
+            }
         }
         let mut measured = self.accounting.finish(record);
         if let (Some(pool), Some(credit)) = (
@@ -529,6 +540,11 @@ impl InvocationOwner {
                     );
                 }
             }
+        }
+        // Dropping the receipt above ends execution's share. The HTTP
+        // body retains its own share until delivery or abandonment.
+        if let Some(reply) = deferred {
+            reply.send();
         }
     }
 
