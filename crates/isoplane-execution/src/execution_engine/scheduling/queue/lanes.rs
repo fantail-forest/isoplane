@@ -193,7 +193,7 @@ impl ApplicationTurns {
         self.occupied += 1;
         self.turns[worker] = Some(Turn {
             app,
-            started_ns: crate::execution_engine::mono_ns().unwrap_or_default(),
+            started_ns: crate::execution_engine::accounting::try_read_mono_ns().unwrap_or_default(),
         });
         Some(selected)
     }

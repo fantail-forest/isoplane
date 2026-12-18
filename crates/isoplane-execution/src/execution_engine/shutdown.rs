@@ -19,13 +19,12 @@ pub enum ShutdownStatus {
 impl ExecutionEngine {
     /// Close intake immediately, cancel host operations and join cleanup.
     /// An unspent route pin is not accepted work and cannot delay shutdown.
-    pub async fn shutdown(&self) -> ShutdownStatus {
+    pub async fn shutdown(self: &Arc<Self>) -> ShutdownStatus {
         let mut status = self.termination.subscribe();
         if self.close_admission() {
-            let Some(engine) = self.handle.upgrade() else {
-                self.termination.send_replace(Some(ShutdownStatus::Failed));
-                return ShutdownStatus::Failed;
-            };
+            // The cleanup task owns the engine through settlement even if
+            // the initiating caller drops its wait and its last handle.
+            let engine = self.clone();
             self.reactor.handle().spawn(async move {
                 let stopped = std::panic::AssertUnwindSafe(engine.join_cleanup())
                     .catch_unwind()
@@ -46,7 +45,7 @@ impl ExecutionEngine {
 
     /// Drive the ordinary termination protocol in synchronous test fixtures.
     #[cfg(any(test, feature = "test-util"))]
-    pub fn shutdown_blocking(&self) {
+    pub fn shutdown_blocking(self: &Arc<Self>) {
         assert_eq!(
             futures::executor::block_on(self.shutdown()),
             ShutdownStatus::Stopped

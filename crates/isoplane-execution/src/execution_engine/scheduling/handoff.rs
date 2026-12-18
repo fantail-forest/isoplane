@@ -14,7 +14,7 @@ impl WorkerSignal {
     }
 
     pub(super) fn request(&self, started_ns: u64) -> bool {
-        let Some(now) = crate::execution_engine::mono_ns() else {
+        let Some(now) = crate::execution_engine::accounting::try_read_mono_ns() else {
             return false;
         };
         let earliest = now.max(started_ns.saturating_add(8_000_000));
@@ -57,7 +57,9 @@ pub(crate) fn handoff_requested() -> bool {
     }
     let requested = HANDOFF.with_borrow(|signal| {
         let deadline = signal.as_ref().map_or(0, |signal| signal.deadline());
-        deadline != 0 && crate::execution_engine::mono_ns().is_some_and(|now| now >= deadline)
+        deadline != 0
+            && crate::execution_engine::accounting::try_read_mono_ns()
+                .is_some_and(|now| now >= deadline)
     });
     OBSERVED.set(requested);
     requested

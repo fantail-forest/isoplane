@@ -6,7 +6,7 @@ use std::{
 };
 
 use super::InstanceManager;
-use crate::execution_engine::{now_ms, shutdown::ShutdownStatus};
+use crate::execution_engine::{accounting::wall_millis, shutdown::ShutdownStatus};
 
 // Re-warm live templates before a later activation needs to fault them in.
 const TEMPLATE_WARM_INTERVAL_MS: u64 = 10_000;
@@ -59,7 +59,7 @@ impl InstanceManager {
     /// Warm each in-use generation at most once per sweep. Retired and
     /// dormant deployments do not contribute speculative reads.
     pub(in crate::execution_engine) fn sweep_idle(&self) {
-        let now = now_ms();
+        let now = wall_millis();
         let last = self.templates_warmed_ms.load(Ordering::Relaxed);
         if now.saturating_sub(last) < TEMPLATE_WARM_INTERVAL_MS {
             return;

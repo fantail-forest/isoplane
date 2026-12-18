@@ -156,7 +156,10 @@ async fn each_instance_starts_its_own_tls_session_cache() {
 
         for _ in 0..2 {
             // Preparation uses the wall clock. A jump forward could expire a shared ticket.
-            let reactor = reactor_at(vec![peer], isoplane_execution::execution_engine::now_ms());
+            let reactor = reactor_at(
+                vec![peer],
+                isoplane_execution::execution_engine::testing::wall_millis(),
+            );
             let mut guest = ReturnedGuest::application(&application, &reactor);
             let route = format!("/tls/echo/{}/{}/01", peer.ip(), peer.port());
             for expected_resumed in [false, true] {

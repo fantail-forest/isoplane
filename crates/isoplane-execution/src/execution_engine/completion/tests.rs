@@ -12,8 +12,8 @@ use isoplane_test_support::{wait_for, WAT_DISPATCH_ID};
 
 use crate::{
     execution_engine::{
+        accounting::wall_millis,
         admission::fixtures::RequestRoute,
-        now_ms,
         route_breaker::{RouteBreakerConfig, RouteKeyId},
         scheduling::{SliceScheduler, Visit},
         ExecutionConfig, ExecutionEngine,
@@ -1334,7 +1334,7 @@ fn a_grace_kill_reply_cannot_race_a_retry_ahead_of_the_cooldown() {
         executor
             .admission
             .breaker()
-            .check_at(&key, now_ms())
+            .check_at(&key, wall_millis())
             .unwrap(),
     );
     owner.started();
@@ -1352,7 +1352,11 @@ fn a_grace_kill_reply_cannot_race_a_retry_ahead_of_the_cooldown() {
     owner.finished();
     assert_eq!(rx.try_recv().unwrap().status, 503);
     assert_eq!(
-        executor.admission.breaker().check_at(&key, now_ms()).err(),
+        executor
+            .admission
+            .breaker()
+            .check_at(&key, wall_millis())
+            .err(),
         Some(Refusal::BreakerOpen)
     );
     executor.shutdown_blocking();

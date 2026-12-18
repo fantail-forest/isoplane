@@ -18,7 +18,7 @@ use isoplane_sandbox::wasm_sandbox::{
 };
 
 pub use aggregate::ApplicationUsage;
-pub use clock::{try_read_mono_ns, OccupancyInterval};
+pub use clock::{try_read_mono_ns, wall_millis, OccupancyInterval};
 
 use isoplane_contracts::{
     guest::{invocation::DispatchRecord, status::TrapCode},

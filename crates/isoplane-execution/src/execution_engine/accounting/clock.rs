@@ -1,3 +1,13 @@
+/// Sample wall time for a dispatch or an idle observation. The platform
+/// freezes this reading for the guest turn. Worker budgets use a separate
+/// monotonic clock.
+pub fn wall_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 #[cfg(test)]
 thread_local! {
     /// Fault injection for the unreadable-clock path; thread-local so one

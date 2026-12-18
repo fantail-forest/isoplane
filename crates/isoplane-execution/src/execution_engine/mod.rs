@@ -4,7 +4,7 @@
 //! delivery use separate ownership from terminal execution. Registration
 //! identity stays pinned through placement, completion and reclamation.
 use std::{
-    sync::{atomic::AtomicBool, Arc, Weak},
+    sync::{atomic::AtomicBool, Arc},
     time::{Duration, Instant},
 };
 
@@ -83,7 +83,7 @@ pub mod testing {
         .await
     }
 
-    pub use super::accounting::{ApplicationUsage, OccupancyInterval};
+    pub use super::accounting::{wall_millis, ApplicationUsage, OccupancyInterval};
     pub use super::admission::fixtures::RequestRoute;
     pub use super::completion::InvocationReply;
     pub use super::operations::{
@@ -230,7 +230,6 @@ impl EngineSource {
 /// Owns the lifetime of registered application revisions and accepted work.
 /// Callers submit invocations through [`isoplane_contracts::dispatch::InvocationDispatcher`].
 pub struct ExecutionEngine {
-    handle: Weak<ExecutionEngine>,
     reactor: state::tasks::Reactor,
     scheduler: Arc<SliceScheduler>,
     instances: Arc<InstanceManager>,
@@ -402,8 +401,7 @@ impl ExecutionEngine {
             tasks,
             reports,
         );
-        let executor = Arc::new_cyclic(|handle| ExecutionEngine {
-            handle: handle.clone(),
+        Ok(Arc::new(Self {
             reactor,
             admission,
             instances,
@@ -412,9 +410,7 @@ impl ExecutionEngine {
             metrics,
             shutdown,
             termination: tokio::sync::watch::channel(None).0,
-        });
-
-        Ok(executor)
+        }))
     }
 
     /// Release one safe victim, allowing the host to resample before continuing.
@@ -464,23 +460,6 @@ impl Drop for ExecutionEngine {
     fn drop(&mut self) {
         self.stop_on_drop();
     }
-}
-
-/// Coarse wall clock in milliseconds. Guests never see it; they get the frozen
-/// slice clock, so no timer is constructible in-guest.
-pub fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
-/// Native monotonic nanoseconds, with no per-process origin subtracted.
-/// `None` is a failed read; every
-/// consumer subtracts on unsigned times, so a read flattened to zero would
-/// produce a duration near 2^64 rather than a missing one.
-pub fn mono_ns() -> Option<u64> {
-    accounting::try_read_mono_ns()
 }
 
 /// Maximum simultaneous request dispatches sharing one instance.

@@ -1088,7 +1088,7 @@ fn a_grace_kill_opens_only_the_responsible_routes_breaker() {
         .breaker()
         .check_at(
             &RouteKeyId::new(module, "/waiting".into()),
-            crate::execution_engine::now_ms()
+            crate::execution_engine::accounting::wall_millis()
         )
         .is_ok());
     executor.shutdown_blocking();

@@ -137,7 +137,7 @@ pub(super) struct RouteTicket {
 
 impl RouteTicket {
     pub(super) fn record(self, result: RouteOutcome) {
-        self.record_at(result, super::now_ms());
+        self.record_at(result, super::accounting::wall_millis());
     }
 
     pub(super) fn record_at(mut self, result: RouteOutcome, now_ms: u64) {
@@ -194,7 +194,7 @@ impl RouteBreaker {
     }
 
     pub(super) fn check(self: &Arc<Self>, key: RouteKeyId) -> Result<RouteTicket, Refusal> {
-        self.issue(key, super::now_ms())
+        self.issue(key, super::accounting::wall_millis())
     }
 
     #[cfg(test)]

@@ -238,7 +238,7 @@ impl InvocationAdmission {
             cancel_future: 0,
             occupancy_budget_ms: debug_occupancy_ms.unwrap_or(limits.occupancy_ms_per_dispatch),
             pending_futures_limit: limits.pending_futures_per_dispatch,
-            now_ms: crate::execution_engine::now_ms(),
+            now_ms: crate::execution_engine::accounting::wall_millis(),
         })
     }
 }

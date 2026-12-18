@@ -194,7 +194,7 @@ impl BackgroundWork {
             cancel_future: 0,
             occupancy_budget_ms: occupancy_ms,
             pending_futures_limit,
-            now_ms: crate::execution_engine::now_ms(),
+            now_ms: crate::execution_engine::accounting::wall_millis(),
         };
         Some((record, budget))
     }

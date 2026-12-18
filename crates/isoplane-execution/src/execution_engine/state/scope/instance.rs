@@ -40,8 +40,10 @@ pub(in crate::execution_engine) struct ParkedScope<'a> {
 
 impl ParkedScope<'_> {
     pub(in crate::execution_engine) fn enter(self) {
-        self.instance
-            .select(crate::execution_engine::now_ms(), self.state);
+        self.instance.select(
+            crate::execution_engine::accounting::wall_millis(),
+            self.state,
+        );
     }
 }
 
@@ -315,14 +317,14 @@ impl InstanceExecution {
         scope: DispatchScope,
         observer: Arc<dyn crate::execution_engine::accounting::reactor::Observer>,
     ) -> u64 {
-        let dispatch = self.start_scope(crate::execution_engine::now_ms(), scope);
+        let dispatch = self.start_scope(crate::execution_engine::accounting::wall_millis(), scope);
         dispatch.attribute_to(&observer);
         dispatch.arm_cancellation()
     }
 
     pub(in crate::execution_engine) fn start_background(&self) {
         let dispatch = self.start_scope(
-            crate::execution_engine::now_ms(),
+            crate::execution_engine::accounting::wall_millis(),
             DispatchScope::new(crate::execution_engine::operations::INSTANCE_WORK),
         );
         let observer: Arc<dyn crate::execution_engine::accounting::reactor::Observer> =
