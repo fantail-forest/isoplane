@@ -28,6 +28,9 @@ pub enum CaptureError {
     StorageFault,
     #[error("initialization capacity: {0}")]
     Capacity(#[from] isoplane_contracts::capacity::CapacityError),
+    /// Opening a preparation network requires the host resolver configuration.
+    #[error("initializing the system resolver: {0}")]
+    Resolver(#[source] super::DnsError),
     /// The module or the request was refused before anything ran.
     // The cause is part of each of these messages and not also a source: a
     // report that prints an error with its sources would otherwise repeat it.

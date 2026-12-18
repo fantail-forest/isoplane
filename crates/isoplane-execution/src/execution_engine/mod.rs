@@ -485,7 +485,10 @@ impl isoplane_contracts::lifecycle::ApplicationLifecycle for ExecutionEngine {
         isoplane_contracts::lifecycle::PreparationReport,
         isoplane_contracts::lifecycle::PreparationFailure,
     > {
-        self.lifecycle.prepare(revision, runtime).await
+        self.lifecycle
+            .prepare(revision, runtime)
+            .await
+            .map_err(|failure| failure.into_report())
     }
 
     async fn register(

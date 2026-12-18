@@ -168,23 +168,46 @@ pub enum PreparationPhase {
     Publish,
 }
 
-/// Safe for an operator result. Detailed trap information belongs to the
-/// deployment authority that supplied the inputs.
-#[derive(Debug, Clone, thiserror::Error)]
+/// Only the producer that supplied a preparation's inputs can receive its
+/// diagnostic. Public reporting and error chains expose the phase and reason.
+#[derive(Clone, thiserror::Error)]
 #[error("preparation failed at {phase:?}: {cause}")]
-pub struct PreparationFailure {
+pub struct PreparationFailure<Diagnostic = ()> {
     pub phase: PreparationPhase,
     pub stages: PreparationStages,
     #[source]
     pub cause: LifecycleError,
+    pub diagnostic: Diagnostic,
 }
 
-impl From<LifecycleError> for PreparationFailure {
+impl<D> std::fmt::Debug for PreparationFailure<D> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparationFailure")
+            .field("phase", &self.phase)
+            .field("stages", &self.stages)
+            .field("cause", &self.cause)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<D> PreparationFailure<D> {
+    pub fn into_report(self) -> PreparationFailure {
+        PreparationFailure {
+            phase: self.phase,
+            stages: self.stages,
+            cause: self.cause,
+            diagnostic: (),
+        }
+    }
+}
+
+impl<D: Default> From<LifecycleError> for PreparationFailure<D> {
     fn from(cause: LifecycleError) -> Self {
         Self {
             phase: PreparationPhase::Acquire,
             stages: PreparationStages::default(),
             cause,
+            diagnostic: D::default(),
         }
     }
 }
@@ -348,12 +371,12 @@ impl Drop for RevisionRegistration {
 /// The provider-bound host interface. Preparing or registering alone cannot
 /// switch traffic. A drain always addresses the exact registration generation.
 #[async_trait]
-pub trait ApplicationLifecycle: Send + Sync {
+pub trait ApplicationLifecycle<Diagnostic = ()>: Send + Sync {
     async fn prepare(
         &self,
         revision: &Revision,
         runtime: &RuntimeVersion,
-    ) -> Result<PreparationReport, PreparationFailure>;
+    ) -> Result<PreparationReport, PreparationFailure<Diagnostic>>;
     async fn register(
         &self,
         revision: &Revision,

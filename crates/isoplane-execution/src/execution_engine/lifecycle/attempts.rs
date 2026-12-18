@@ -1,13 +1,15 @@
 //! A flight belongs to one deployment authority and exact publication
 //! condition. Admission, last-waiter cancellation and commit are serialized.
 use super::{DeploymentLifecycle, LifecycleError};
-use crate::execution_engine::preparation::{Lookup, PreparationArtifacts, TemplatePreparation};
+use crate::execution_engine::preparation::{
+    CaptureDiagnostic, Lookup, PreparationArtifacts, PreparationResult, TemplatePreparation,
+};
 use isoplane_contracts::{
     capacity::ExecutionCapacity,
     identity::{RegistrationId, Revision, RuntimeVersion},
     lifecycle::{
-        ApplicationLifecycle, DrainReport, PreparationFailure, PreparationReport,
-        PublicationCondition, RegistrationSource, RevisionRegistration, TemplateReference,
+        ApplicationLifecycle, DrainReport, PublicationCondition, RegistrationSource,
+        RevisionRegistration, TemplateReference,
     },
 };
 use parking_lot::Mutex;
@@ -18,8 +20,6 @@ use std::{
 };
 use tokio::sync::watch;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
-
-type ResultOfAttempt = Result<PreparationReport, PreparationFailure>;
 
 #[derive(Default)]
 pub(super) struct Preparations {
@@ -36,7 +36,7 @@ struct Interest {
 struct Attempt {
     interest: Mutex<Interest>,
     cancel: CancellationToken,
-    outcome: watch::Sender<Option<ResultOfAttempt>>,
+    outcome: watch::Sender<Option<PreparationResult>>,
 }
 
 impl Attempt {
@@ -69,7 +69,7 @@ impl Drop for Waiter {
 }
 
 impl Waiter {
-    async fn wait(self) -> ResultOfAttempt {
+    async fn wait(self) -> PreparationResult {
         let mut results = self.0.outcome.subscribe();
         loop {
             if let Some(result) = results.borrow_and_update().clone() {
@@ -89,7 +89,7 @@ struct Election {
     owner: Arc<Preparations>,
     key: PublicationCondition,
     attempt: Arc<Attempt>,
-    result: Option<ResultOfAttempt>,
+    result: Option<PreparationResult>,
 }
 
 impl Drop for Election {
@@ -109,7 +109,7 @@ impl<S> DeploymentLifecycle<S> {
         &self,
         revision: &Revision,
         runtime: &RuntimeVersion,
-    ) -> ResultOfAttempt {
+    ) -> PreparationResult {
         if self.shutdown.load(Ordering::Acquire) {
             return Err(LifecycleError::Stopped.into());
         }
@@ -190,13 +190,6 @@ impl PreparationAccess {
         }
     }
 
-    pub fn diagnostic(
-        &self,
-        revision: &Revision,
-    ) -> Option<Arc<isoplane_sandbox::wasm_sandbox::CaptureError>> {
-        self.lifecycle.templates.diagnostic(revision)
-    }
-
     fn stop(&self) {
         self.lifecycle.shutdown.store(true, Ordering::Release);
         let active = self.lifecycle.attempts.active.lock();
@@ -220,8 +213,8 @@ impl Drop for PreparationAccess {
 }
 
 #[async_trait::async_trait]
-impl ApplicationLifecycle for PreparationAccess {
-    async fn prepare(&self, revision: &Revision, runtime: &RuntimeVersion) -> ResultOfAttempt {
+impl ApplicationLifecycle<CaptureDiagnostic> for PreparationAccess {
+    async fn prepare(&self, revision: &Revision, runtime: &RuntimeVersion) -> PreparationResult {
         self.lifecycle.prepare(revision, runtime).await
     }
 

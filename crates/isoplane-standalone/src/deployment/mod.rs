@@ -60,8 +60,8 @@ impl DeploymentProducer {
             () = stop.cancelled() => Err(DeployError::Cancelled),
             result=lifecycle.prepare(stage.revision(),stage.runtime()) => result.map_err(|failure| {
                 DeployError::Preparation {
-                    failure: Box::new(failure),
-                    initialization: InitializationFailure::from_capture(lifecycle.diagnostic(stage.revision()).as_deref()),
+                    initialization: InitializationFailure::from_capture(failure.diagnostic.as_deref()),
+                    failure: Box::new(failure.into_report()),
                 }
             }),
         };

@@ -68,6 +68,8 @@ pub enum InitializationFailure {
     Completion(Completion),
     #[error(" ({0})")]
     Capacity(CapacityError),
+    #[error(" (cannot initialize the system name resolver)")]
+    Resolver,
     #[error("")]
     NoDetails,
 }
@@ -83,6 +85,8 @@ impl InitializationFailure {
             },
             Some(CaptureError::Initialization { completion, .. }) => Self::Completion(*completion),
             Some(CaptureError::Capacity(reason)) => Self::Capacity(*reason),
+            Some(CaptureError::Resolver(_)) => Self::Resolver,
+            // Only validated names and typed outcomes cross the operator boundary.
             _ => Self::NoDetails,
         }
     }

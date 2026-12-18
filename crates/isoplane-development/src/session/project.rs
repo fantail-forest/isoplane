@@ -300,11 +300,13 @@ impl Package {
         producer.close().await;
         let prepared = match result.context("local session has stopped")? {
             Ok(report) => report,
-            Err(error) => {
-                if let Some(detail) = producer.diagnostic(&revision) {
-                    return Err(anyhow::Error::new(detail).context(error));
-                }
-                return Err(error.into());
+            Err(mut error) => {
+                let detail = error.diagnostic.take();
+                let report = error.into_report();
+                return Err(match detail {
+                    Some(cause) => anyhow::Error::new(cause).context(report),
+                    None => report.into(),
+                });
             }
         };
         ensure!(!stop.is_cancelled(), "local session has stopped");

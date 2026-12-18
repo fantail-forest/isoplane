@@ -20,7 +20,6 @@ use isoplane_sandbox::wasm_sandbox::{
     ApplicationCapture, ApplicationPlan, CaptureError, ModuleProfile, ModulePurpose,
     NetworkAuthority, ServingTemplate,
 };
-use parking_lot::Mutex;
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -30,6 +29,12 @@ use tokio_util::sync::CancellationToken;
 pub type PreparationArtifacts =
     dyn ArtifactManager<Arc<ServingTemplate>, ApplicationPlan, ApplicationCapture>;
 type Inputs = PreparationInputs<ApplicationPlan>;
+
+// Every waiter receives the same result of the elected attempt. A retry
+// can begin immediately, without replacing an earlier caller's evidence.
+pub(super) type CaptureDiagnostic = Option<Arc<CaptureError>>;
+pub(super) type PreparationResult =
+    Result<PreparationReport, PreparationFailure<CaptureDiagnostic>>;
 
 pub(super) enum Lookup {
     Ready(Box<PreparationReport>),
@@ -41,7 +46,6 @@ pub(super) enum TemplatePreparation {
     Producer {
         images: Arc<PreparationArtifacts>,
         capacity: Arc<dyn ExecutionCapacity>,
-        diagnostic: Mutex<Option<(Revision, Arc<CaptureError>)>>,
     },
 }
 
@@ -108,22 +112,7 @@ impl TemplatePreparation {
         images: Arc<PreparationArtifacts>,
         capacity: Arc<dyn ExecutionCapacity>,
     ) -> Self {
-        Self::Producer {
-            images,
-            capacity,
-            diagnostic: Mutex::default(),
-        }
-    }
-
-    pub(super) fn diagnostic(&self, revision: &Revision) -> Option<Arc<CaptureError>> {
-        let Self::Producer { diagnostic, .. } = self else {
-            return None;
-        };
-        diagnostic
-            .lock()
-            .as_ref()
-            .filter(|(id, _)| id == revision)
-            .map(|(_, error)| error.clone())
+        Self::Producer { images, capacity }
     }
 
     pub(super) async fn lookup(
@@ -160,16 +149,10 @@ impl TemplatePreparation {
         expected: &PublicationCondition,
         cancellation: CancellationToken,
         begin_publication: impl FnOnce() -> bool,
-    ) -> Result<PreparationReport, PreparationFailure> {
-        let Self::Producer {
-            images,
-            capacity,
-            diagnostic,
-        } = self
-        else {
+    ) -> PreparationResult {
+        let Self::Producer { images, capacity } = self else {
             return Err(LifecycleError::Denied.into());
         };
-        diagnostic.lock().take();
         let start = Instant::now();
         // Another attempt can commit between the initiating read and election.
         let current = tokio::select! {
@@ -197,29 +180,32 @@ impl TemplatePreparation {
         .map_err(|cause| {
             let error = match cause {
                 CaptureError::Cancelled => LifecycleError::Stopped,
-                CaptureError::Capacity(_) => LifecycleError::Unavailable,
+                CaptureError::Capacity(_) | CaptureError::Resolver(_) => {
+                    LifecycleError::Unavailable
+                }
                 CaptureError::Engine(_) | CaptureError::Input(_) => LifecycleError::Incompatible,
                 CaptureError::RestoreMismatch(_) | CaptureError::StorageFault => {
                     LifecycleError::Verification
                 }
                 _ => LifecycleError::Initialization,
             };
-            *diagnostic.lock() = Some((revision.clone(), Arc::new(cause)));
             PreparationFailure {
                 phase: PreparationPhase::Preinit,
                 stages,
                 cause: error,
+                diagnostic: Some(Arc::new(cause)),
             }
         })?;
         stages.preinit_ms = Some(preinit.elapsed().as_secs_f64() * 1000.);
-        let mut payload = initialized.encode().await.map_err(|cause| {
-            *diagnostic.lock() = Some((revision.clone(), Arc::new(cause)));
-            PreparationFailure {
+        let mut payload = initialized
+            .encode()
+            .await
+            .map_err(|cause| PreparationFailure {
                 phase: PreparationPhase::PreparedEncoding,
                 stages,
                 cause: LifecycleError::Verification,
-            }
-        })?;
+                diagnostic: Some(Arc::new(cause)),
+            })?;
         stages.preinit_ms = Some(payload.output().preinit_ms);
         stages.prepared_encoding_ms = Some(payload.output().compile_ms);
         let (capabilities, withheld) = payload.take_statistics();
@@ -238,6 +224,7 @@ impl TemplatePreparation {
         };
         let failed = |cause| PreparationFailure {
             phase: PreparationPhase::Publish,
+            diagnostic: None,
             stages,
             cause,
         };

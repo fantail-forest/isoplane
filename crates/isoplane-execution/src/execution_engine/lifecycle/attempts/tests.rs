@@ -4,7 +4,9 @@ use isoplane_contracts::{
     capacity::{CapacityError, CapacityLease, CapacityRequest, ReservationPolicy, WorkClass},
     config::{memory_ceiling_bytes, AppManifest, GuestMemoryBytes},
     identity::CodeTier,
-    lifecycle::{PreparationPhase, PreparationStages, PublicationFailure, TemplateScope},
+    lifecycle::{
+        PreparationFailure, PreparationPhase, PreparationStages, PublicationFailure, TemplateScope,
+    },
 };
 use isoplane_providers::{
     application_secret_source::SettingsSnapshot,
@@ -258,7 +260,7 @@ impl Fixture {
         }
     }
 
-    async fn prepare(&self) -> ResultOfAttempt {
+    async fn prepare(&self) -> PreparationResult {
         self.access
             .prepare(self.images.settings.revision(), &RuntimeVersion::RawWasm)
             .await
@@ -388,7 +390,7 @@ async fn a_pending_turn_without_any_wake_cannot_publish() {
     assert_eq!(failure.phase, PreparationPhase::Preinit);
     assert_eq!(failure.stages, PreparationStages::default());
     assert!(matches!(
-        f.access.diagnostic(f.images.settings.revision()).as_deref(),
+        failure.diagnostic.as_deref(),
         Some(CaptureError::NoWake)
     ));
     f.assert_counts(1, 1, 0);

@@ -167,7 +167,7 @@ impl PreparationNetwork {
         })
         .map_err(|error| super::CaptureError::State(error.into()))?;
         let network = ConnectionSettings::system(limits)
-            .map_err(|error| super::CaptureError::State(error.into()))?
+            .map_err(super::CaptureError::Resolver)?
             .with_destinations(self.destinations.policy());
         Ok(Arc::new(network.bind()))
     }
