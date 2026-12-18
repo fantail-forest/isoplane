@@ -1,11 +1,11 @@
 //! Bind the supported guest lifecycle and translate one host invocation.
 mod imports;
 mod status;
-use crate::wasm_sandbox::abi::{AbiFault, GuestFailure, GuestTrap};
+use crate::wasm_sandbox::abi::AbiFault;
 use status::GuestStatus;
 
 use crate::wasm_sandbox::entry::Entry;
-use crate::wasm_sandbox::store::{context::StoreState, LiveState};
+use crate::wasm_sandbox::store::{context::StoreState, CallGuard};
 use crate::wasm_sandbox::Result;
 
 use isoplane_contracts::guest::imports::exports as guest_exports;
@@ -122,33 +122,21 @@ impl GuestInterface {
         self.f_initialize_runtime.is_some()
     }
 
-    pub(super) fn check_entry(live: &LiveState) -> std::result::Result<(), GuestFailure> {
-        let depth = live.store.data().wasm_depth;
-        if depth != 0 {
-            return Err(GuestFailure {
-                kind: GuestTrap::Reentrant,
-                message: format!("entry with {depth} guest frames still on the stack"),
-            });
-        }
-        Ok(())
-    }
-
     /// Decode the packed word in the same adapter that owns the exports.
     /// The caller can stop the meter before asking for a trap diagnostic.
-    pub(super) fn enter(live: &mut LiveState, entry: Entry<'_>) -> GuestStatus {
-        GuestStatus::decode(Self::call(live, entry))
+    pub(super) fn enter(&self, guard: CallGuard<'_>, entry: Entry<'_>) -> GuestStatus {
+        GuestStatus::decode(self.call(guard, entry))
     }
 
-    fn call(live: &mut LiveState, entry: Entry<'_>) -> wasmtime::Result<u64> {
+    fn call(&self, mut guard: CallGuard<'_>, entry: Entry<'_>) -> wasmtime::Result<u64> {
         match entry {
             Entry::Handle(rec) => {
                 use wasmtime::error::Context;
                 let bytes = postcard::to_allocvec(rec)
                     .map_err(wasmtime::Error::new)
                     .context("encoding dispatch record")?;
-                let (ptr, len) = handoff(live, &bytes)?;
-                let f = live.exports.f_handle.clone();
-                Ok(f.call(&mut live.store, (ptr, len))? as u64)
+                let (ptr, len) = self.handoff(&mut guard, &bytes)?;
+                Ok(guard.invoke(&self.f_handle, (ptr, len))? as u64)
             }
             Entry::Wake(dispatch, future, res) => {
                 let record = isoplane_contracts::guest::result::WakeRecord {
@@ -159,42 +147,34 @@ impl GuestInterface {
                 let bytes = postcard::to_allocvec(&record)
                     .map_err(wasmtime::Error::new)
                     .context("encoding wake record")?;
-                let (ptr, len) = handoff(live, &bytes)?;
-                let f = live.exports.f_wake.clone();
-                Ok(f.call(&mut live.store, (future as i64, ptr, len))? as u64)
+                let (ptr, len) = self.handoff(&mut guard, &bytes)?;
+                Ok(guard.invoke(&self.f_wake, (future as i64, ptr, len))? as u64)
             }
             Entry::GcHint(pressure) => {
-                if let Some(f) = live.exports.f_gc_hint.clone() {
-                    f.call(&mut live.store, pressure as i32)?;
+                if let Some(f) = &self.f_gc_hint {
+                    guard.invoke(f, pressure as i32)?;
                 }
                 Ok(PollStatus::Done { response: 0 }.encode())
             }
-            Entry::Initialize => match live.exports.f_initialize.clone() {
-                Some(f) => Ok(f.call(&mut live.store, ())? as u64),
+            Entry::Initialize => match &self.f_initialize {
+                Some(f) => Ok(guard.invoke(f, ())? as u64),
                 None => Ok(PollStatus::Done { response: 0 }.encode()),
             },
-            Entry::InitializeRuntime => match live.exports.f_initialize_runtime.clone() {
-                Some(f) => Ok(f.call(&mut live.store, ())? as u64),
+            Entry::InitializeRuntime => match &self.f_initialize_runtime {
+                Some(f) => Ok(guard.invoke(f, ())? as u64),
                 None => Ok(PollStatus::Done { response: 0 }.encode()),
             },
         }
     }
-}
-
-/// Host-to-guest data enters via `isoplane_alloc` plus a copy; the guest owns the
-/// allocation.
-fn handoff(live: &mut LiveState, bytes: &[u8]) -> wasmtime::Result<(i32, i32)> {
-    let len = i32::try_from(bytes.len())
-        .map_err(|_| AbiFault::InvalidMemory("record too large for the guest ABI"))?;
-    let alloc = live.exports.f_alloc.clone();
-    let ptr = alloc.call(&mut live.store, (len, 8))?;
-    if ptr == 0 {
-        return Err(AbiFault::Allocation(bytes.len()).into());
+    /// The guest owns the allocation after the checked copy.
+    fn handoff(&self, guard: &mut CallGuard<'_>, bytes: &[u8]) -> wasmtime::Result<(i32, i32)> {
+        let len = i32::try_from(bytes.len())
+            .map_err(|_| AbiFault::InvalidMemory("record too large for the guest ABI"))?;
+        let ptr = guard.invoke(&self.f_alloc, (len, 8))?;
+        if ptr == 0 {
+            return Err(AbiFault::Allocation(bytes.len()).into());
+        }
+        guard.copy_record(ptr as u32, bytes)?;
+        Ok((ptr, len))
     }
-    let mem = live.memory;
-    let data = mem.data_mut(&mut live.store);
-    let start = ptr as u32 as usize;
-    let target = super::abi::region(start, bytes.len(), data.len())?;
-    data[target].copy_from_slice(bytes);
-    Ok((ptr, len))
 }

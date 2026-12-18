@@ -4,10 +4,12 @@ pub use activation::StoreRequest;
 pub(crate) mod context;
 mod initialization;
 pub use initialization::Initializing;
+mod call;
 #[cfg(any(test, feature = "test-util"))]
 mod inspection;
 mod population;
 mod private;
+pub(super) use call::{CallEvidence, CallGuard};
 #[cfg(any(test, feature = "test-util"))]
 pub use inspection::StoreBackend;
 pub use population::{PopulationSnapshot, StorePopulation};
@@ -20,7 +22,7 @@ use parking_lot::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::Arc;
 
-pub(crate) use private::LiveState;
+use private::LiveState;
 #[cfg(any(test, feature = "test-util"))]
 pub use private::MappedState;
 #[cfg(not(any(test, feature = "test-util")))]

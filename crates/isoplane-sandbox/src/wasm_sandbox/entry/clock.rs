@@ -262,7 +262,7 @@ mod tests {
                 }),
             );
             engine
-                .set(guest.engine.wasmtime.clone())
+                .set(guest.epoch_driver())
                 .expect("install engine once");
             let outcome = guest.run_initialize(budget);
             assert_eq!(outcome.completion, completion, "{:?}", outcome.trap);
@@ -271,9 +271,9 @@ mod tests {
             assert_eq!(observed_grace.load(Ordering::Relaxed), grace_calls);
             if phase == BudgetEnd::Exited {
                 assert_eq!(guest.memory()[0], 1, "cooperative cleanup executed");
-                assert!(guest.discarded.is_none(), "an exit keeps the instance");
+                assert!(!guest.discarded(), "an exit keeps the instance");
             } else {
-                assert!(guest.discarded.is_some(), "a kill discards the instance");
+                assert!(guest.discarded(), "a kill discards the instance");
             }
         }
     }
@@ -320,7 +320,7 @@ mod tests {
             "a missing clock must preserve its typed host-fault reason"
         );
         assert!(
-            guest.discarded.is_some(),
+            guest.discarded(),
             "execution interrupted by a clock failure must be discarded"
         );
     }
@@ -349,7 +349,7 @@ mod tests {
             r#"(import "isoplane" "clock_deadline_in" (func $timer (param i64) (result i64)))"#,
             "i64.const 0 call $timer drop",
         );
-        let watchdog = guest.engine.watchdog.shared().clone();
+        let watchdog = guest.watchdog();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             guest.run_initialize(RemainingBudget::default())
         }));

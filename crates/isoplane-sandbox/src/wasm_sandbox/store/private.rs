@@ -15,30 +15,30 @@ use crate::wasm_sandbox::{CapturedState, Result, SandboxRuntime};
 use crate::wasm_sandbox::{RemainingBudget, SliceReport};
 
 /// The wasmtime side of an activation.
-pub(crate) struct LiveState {
+pub(super) struct LiveState {
     /// Watches memory mapped from the template's storage; declared first so
     /// the range is released before the store frees it.
     #[cfg(target_os = "linux")]
-    pub(crate) storage: Option<crate::wasm_sandbox::image::fault::Watch>,
-    pub(crate) store: Store<StoreState>,
-    pub(crate) memory: Memory,
-    pub(crate) exports: GuestInterface,
+    pub(super) storage: Option<crate::wasm_sandbox::image::fault::Watch>,
+    pub(super) store: Store<StoreState>,
+    pub(super) memory: Memory,
+    pub(super) exports: GuestInterface,
     pub(super) mutable: MutableExports,
 }
 
 /// A freshly restored store. Preparation can inspect and seal it. Once bound
 /// to a serving instance only the single-use call API can reach this state.
 pub struct MappedState {
-    pub(crate) live: LiveState,
+    pub(super) live: LiveState,
     // Unmap the live store before the template releases its storage leases.
     pub(super) template: TemplateImage,
-    pub(crate) engine: Arc<SandboxRuntime>,
+    pub(super) engine: Arc<SandboxRuntime>,
     /// Set when a call ended in a way [`Completion::instance_survives`] says leaves
     /// the instance inconsistent. wasmtime does not poison a store after a
     /// trap, so every entry point checks this and refuses.
-    pub(crate) discarded: Option<&'static str>,
-    pub(crate) last: Option<Completion>,
-    pub(crate) last_violation: Option<&'static str>,
+    pub(super) discarded: Option<&'static str>,
+    pub(super) last: Option<Completion>,
+    pub(super) last_violation: Option<&'static str>,
 }
 
 use isoplane_contracts::lifecycle::CapabilityCount;

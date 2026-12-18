@@ -4,7 +4,7 @@ use crate::wasm_sandbox::{
     api::BindingError,
     store::{
         context::{BudgetExceeded, Kill, WallCapExceeded},
-        LiveState,
+        CallEvidence,
     },
 };
 use isoplane_contracts::guest::status::{PollStatus, TrapCode};
@@ -20,16 +20,11 @@ impl GuestStatus {
     /// Diagnostics are materialized after the occupied interval has closed.
     pub(in crate::wasm_sandbox) fn classify(
         self,
-        live: &LiveState,
+        evidence: &CallEvidence,
     ) -> (PollStatus, Option<GuestFailure>) {
         // Any host read after a mapping failure may have observed substitute
         // bytes. Nothing computed from those bytes can be committed.
-        #[cfg(target_os = "linux")]
-        if live
-            .storage
-            .as_ref()
-            .is_some_and(crate::wasm_sandbox::image::fault::Watch::faulted)
-        {
+        if evidence.storage_failed {
             return Self::failure(GuestFailure {
                 kind: GuestTrap::StorageFault,
                 message: "mapped guest storage unavailable".into(),
@@ -54,7 +49,7 @@ impl GuestStatus {
                 )
             }
             Ok(status) => (status, None),
-            Err(error) => Self::failure(classify(live, &error)),
+            Err(error) => Self::failure(classify(evidence, &error)),
         }
     }
 
@@ -68,8 +63,8 @@ impl GuestStatus {
     }
 }
 
-fn classify(live: &LiveState, err: &wasmtime::Error) -> GuestFailure {
-    if let Some(kill) = live.store.data().kill {
+fn classify(evidence: &CallEvidence, err: &wasmtime::Error) -> GuestFailure {
+    if let Some(kill) = evidence.kill {
         let kind = match kill {
             Kill::OccupancyHard => GuestTrap::Occupancy,
             Kill::Wall => GuestTrap::Wall,
@@ -113,7 +108,7 @@ fn classify(live: &LiveState, err: &wasmtime::Error) -> GuestFailure {
             message: error.to_string(),
         };
     }
-    if live.store.data().limits.oom {
+    if evidence.growth_refused {
         return GuestFailure {
             kind: GuestTrap::OutOfMemory,
             message: format!(

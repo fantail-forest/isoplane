@@ -6,7 +6,6 @@ use crate::wasm_sandbox::api::{
     BudgetEnd, CaptureError, Completion, EntryError, ExecutionLimit, GuestFailure, GuestTrap,
     InitializationStep, Metering, RemainingBudget, SliceEntry, SliceReport,
 };
-use crate::wasm_sandbox::guest::GuestInterface;
 use crate::wasm_sandbox::store::{context::Meter, InstanceStore, MappedState, StoreGuard};
 use clock::interval_occupancy_ns;
 use isoplane_contracts::guest::invocation::DispatchRecord;
@@ -175,26 +174,10 @@ impl SliceExecutor {
         budget: RemainingBudget,
         occupancy_start_ns: u64,
     ) -> SliceReport {
-        if let Some(why) = store.discarded {
-            return Self::refuse(
-                GuestTrap::Discarded,
-                format!(
-                    "`{}` called on a discarded instance, discarded because {why}",
-                    entry.export_name()
-                ),
-            );
-        }
-        let engine = store.engine.clone();
-        let live = &mut store.live;
-
-        if let Err(error) = GuestInterface::check_entry(live) {
-            return Self::refuse(error.kind, error.message);
-        }
-
-        let Some(platform) = live.store.data_mut().platform_mut() else {
-            return Self::refuse(GuestTrap::Discarded, "unbound store".into());
+        let clock_ms = match store.begin_call(entry.export_name()) {
+            Ok(clock) => clock,
+            Err(error) => return Self::refuse(error.kind, error.message),
         };
-        let clock_ms = platform.begin_slice();
 
         let meter = Meter {
             occupancy0_ns: 0,
@@ -206,16 +189,15 @@ impl SliceExecutor {
             check_ticks: 1,
         };
 
-        // A gc hint runs on a parked instance immediately before capture and
-        // must not clear the park state.
         let is_gc_hint = matches!(entry, Entry::GcHint(_));
 
         // The watchdog only ticks while something is hot, so this precedes
         // arming the deadline.
-        let hot = HotSlice::new(engine.watchdog.shared());
+        let watchdog = store.watchdog();
+        let hot = HotSlice::new(&watchdog);
 
         let wall0 = Instant::now();
-        live.store.data_mut().begin_slice(
+        let (guest, guard) = store.arm_call(
             clock_ms,
             Meter {
                 occupancy0_ns: occupancy_start_ns,
@@ -223,9 +205,7 @@ impl SliceExecutor {
                 ..meter
             },
         );
-        live.store.set_epoch_deadline(meter.check_ticks);
-
-        let returned = GuestInterface::enter(live, entry);
+        let returned = guest.enter(guard, entry);
 
         // Classification and teardown are outside the slice's occupancy meter.
         let occupancy_end_ns = interval_occupancy_ns(occupancy_start_ns);
@@ -235,16 +215,16 @@ impl SliceExecutor {
         };
         let wall_ns = wall0.elapsed().as_nanos() as u64;
 
-        live.store.set_epoch_deadline(u64::MAX / 2);
+        let evidence = store.disarm_call();
         drop(hot);
 
-        let (status, trap) = returned.classify(live);
-        let violation = live
-            .store
-            .data()
-            .platform()
-            .and_then(|platform| platform.violation());
-        let grace_at_ns = live.store.data().grace_at_ns;
+        let (status, trap) = returned.classify(&evidence);
+        if trap
+            .as_ref()
+            .is_some_and(|trap| trap.kind == GuestTrap::StorageFault)
+        {
+            store.report_storage_failure();
+        }
 
         // A `BudgetExceeded` trap comes only from the hard deadline. A slice
         // that entered grace and returned `done` is an exit; one that
@@ -259,15 +239,7 @@ impl SliceExecutor {
         // first: a guest can return between ticks, and classifying only on
         // `grace_at_ns` would report it as an ordinary `done` with unmeasured
         // overage.
-        let in_grace = grace_at_ns.is_some() || dispatch_occupancy_ns >= budget.budget_ns();
-        if let Some(bindings) = live.store.data_mut().platform_mut() {
-            // A slice can cross B between epoch ticks, so grace is entered here
-            // when no tick entered it. A kill has nothing left to cancel.
-            if in_grace && grace_at_ns.is_none() && !hard_kill {
-                bindings.enter_grace();
-            }
-            bindings.end_slice();
-        }
+        let in_grace = evidence.entered_grace || dispatch_occupancy_ns >= budget.budget_ns();
         let completion = if hard_kill {
             Completion::BudgetKill
         } else {
@@ -289,27 +261,19 @@ impl SliceExecutor {
             0
         };
 
-        if !(is_gc_hint && completion.instance_survives()) {
-            store.last = Some(completion);
-        }
-        store.last_violation = violation;
-        if !completion.instance_survives() {
-            store.discarded = Some(match completion {
-                Completion::BudgetKill => {
-                    "it was still executing at the B+G hard deadline and was terminated without \
-                     unwinding"
-                }
-                _ => "it trapped; traps are never retried on the same memory",
-            });
-        }
-
-        let report = SliceReport {
+        // A return can cross the budget between epoch checks.
+        store.end_call(
+            completion,
+            is_gc_hint,
+            in_grace && !evidence.entered_grace && !hard_kill,
+        );
+        SliceReport {
             status,
             completion,
             occupancy_ns,
             occupancy_measurement,
-            memory_high_water_bytes: live.memory.data_size(&live.store) as u64,
-            execution_limit: match live.store.data().kill {
+            memory_high_water_bytes: evidence.memory_bytes,
+            execution_limit: match evidence.kill {
                 Some(crate::wasm_sandbox::store::context::Kill::OccupancyHard) => {
                     Some(ExecutionLimit::Occupancy)
                 }
@@ -321,14 +285,6 @@ impl SliceExecutor {
             trap,
             grace_end,
             overage_ns,
-        };
-        if report
-            .trap
-            .as_ref()
-            .is_some_and(|trap| trap.kind == GuestTrap::StorageFault)
-        {
-            store.report_storage_failure();
         }
-        report
     }
 }
