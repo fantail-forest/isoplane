@@ -225,14 +225,14 @@ mod tests {
             .await
             .expect("bind owned HTTP listener");
         let address = listener.local_addr().expect("read owned HTTP endpoint");
-        let serving = tokio::spawn(node.http().run(
-            isoplane_ingress::http_server::ListenerSettings {
-                socket: listener,
-                limits: Default::default(),
-                body_idle_secs: node.settings().proxy.body_idle_secs,
-            },
-            CancellationToken::new(),
-        ));
+        let http = node.http();
+        let endpoint = isoplane_ingress::http_server::ListenerSettings {
+            socket: listener,
+            limits: Default::default(),
+            body_idle_secs: node.settings().proxy.body_idle_secs,
+        };
+        let serving =
+            tokio::spawn(async move { http.run(endpoint, CancellationToken::new()).await });
         let request = tokio::spawn(async move {
             reqwest::Client::builder()
                 .no_proxy()

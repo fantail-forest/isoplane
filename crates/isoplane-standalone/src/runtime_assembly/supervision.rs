@@ -102,11 +102,11 @@ impl RuntimeAssembly {
             limits: self.limits.listener,
             body_idle_secs: self.settings.proxy.body_idle_secs,
         };
-        listeners.spawn(
-            ready.clone(),
-            "application",
-            self.http.clone().run(endpoint, self.stop.child_token()),
-        );
+        let http = self.http.clone();
+        let stop = self.stop.child_token();
+        listeners.spawn(ready.clone(), "application", async move {
+            http.run(endpoint, stop).await
+        });
         listeners.spawn(
             ready.clone(),
             "diagnostic",

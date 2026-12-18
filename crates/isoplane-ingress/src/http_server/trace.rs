@@ -3,7 +3,7 @@ use std::task::{Context, Poll};
 
 use bytes::Buf;
 use hyper::body::{Body, Frame, SizeHint};
-use hyper::{Method, Request, Response, StatusCode};
+use hyper::{Method, Response, StatusCode};
 use isoplane_contracts::identity::{InvocationId, InvocationTarget, RegistrationId, Revision};
 use isoplane_contracts::observation::{
     DeliveryOutcome, ExecutionEvent, ExecutionObserver, HttpEvent, HttpPhase,
@@ -36,8 +36,8 @@ pub struct RequestTrace {
 }
 
 impl RequestTrace {
-    pub(crate) fn new<B>(
-        request: &Request<B>,
+    pub(super) fn new(
+        method: &Method,
         observer: Arc<dyn ExecutionObserver>,
         metrics: Arc<crate::IngressMetrics>,
         invocation: Option<InvocationId>,
@@ -55,7 +55,7 @@ impl RequestTrace {
                 app = tracing::field::Empty, version = tracing::field::Empty, tier = tracing::field::Empty,
                 refusal = tracing::field::Empty, status = tracing::field::Empty, outcome = tracing::field::Empty),
             finished: false,
-            head_request: request.method() == Method::HEAD,
+            head_request: method == Method::HEAD,
         };
         if let Some(id) = invocation {
             trace.span.record("invocation", tracing::field::display(id));

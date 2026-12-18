@@ -84,7 +84,7 @@ impl StandaloneFixture {
         &self.runtime.routes
     }
     /// Drive a single connection under a test tracing subscriber.
-    pub fn http(&self) -> Arc<HTTPServer> {
+    pub fn http(&self) -> HTTPServer {
         self.runtime.http.clone()
     }
     pub(crate) fn capacity(&self) -> Arc<LocalExecutionCapacity> {

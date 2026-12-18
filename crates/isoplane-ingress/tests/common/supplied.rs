@@ -36,9 +36,7 @@ async fn connect(bytes: &[u8]) -> (TcpStream, Connection) {
     (peer, transport)
 }
 
-fn server(
-    dispatch: Arc<dyn InvocationDispatcher>,
-) -> (Arc<HTTPServer>, mpsc::Receiver<ExecutionEvent>) {
+fn server(dispatch: Arc<dyn InvocationDispatcher>) -> (HTTPServer, mpsc::Receiver<ExecutionEvent>) {
     let (observer, events) = mpsc::channel(32);
     let server = HTTPServer::new(
         standard_routes().catalog(),

@@ -18,91 +18,67 @@ use isoplane_providers::application_metadata_source::RouteKey;
 use std::sync::Arc;
 use tracing::Instrument;
 
-/// Owns transport lifetime and translates only the head on receipt. Hyper
-/// checks framing before calling the service. The upload remains pull-driven.
-pub(super) struct RequestListener {
-    stop: Cancellation,
+/// All connections on one server share the delivery policy and observation sinks.
+pub(super) struct ListenerState {
     delivery: ResponseDelivery,
     observer: Arc<dyn ExecutionObserver>,
     metrics: Arc<IngressMetrics>,
 }
 
-/// A validated head and a single lazy upload. The server alone sets
-/// attribution, cancellation and the optional host-supplied latest start.
-pub(super) struct Exchange {
-    pub(super) trace: RequestTrace,
-    pub(super) selector: RouteKey,
-    pub(super) method: Method,
-    pub(super) id: InvocationId,
-    pub(super) head: HttpHead,
-    pub(super) upload: Upload,
-    pub(super) flush: Option<PendingFlush>,
-    pub(super) cancel: Cancellation,
-    pub(super) deadline: MatchDeadline,
-}
-
-impl RequestListener {
+impl ListenerState {
     pub(super) fn new(
         delivery: ResponseDelivery,
-        stop: Cancellation,
         observer: Arc<dyn ExecutionObserver>,
         metrics: Arc<IngressMetrics>,
     ) -> Self {
         Self {
             delivery,
-            stop,
             observer,
             metrics,
         }
     }
 
     pub(super) fn close(&self) {
-        self.stop.cancel();
         self.delivery.close();
     }
+}
 
-    pub(super) async fn handle(&self, req: Request<Incoming>) -> Result<ClientReply, HttpError> {
-        if self.stop.is_cancelled() {
+/// Transport metadata stays with this request. Its selector comes from
+/// the original authority, before connection options can remove headers.
+pub(super) struct RequestListener<'a> {
+    state: &'a ListenerState,
+    stop: &'a Cancellation,
+    cancel: Cancellation,
+    method: Method,
+    selector: RouteKey,
+    flush: Option<PendingFlush>,
+    deadline: MatchDeadline,
+}
+
+/// Only the invocation payload and delivery rights can outlive the listener.
+pub(super) struct Exchange<'a> {
+    pub(super) trace: RequestTrace,
+    pub(super) selector: &'a RouteKey,
+    pub(super) method: &'a Method,
+    pub(super) id: InvocationId,
+    pub(super) head: HttpHead,
+    pub(super) upload: Upload,
+    pub(super) flush: Option<&'a PendingFlush>,
+    pub(super) cancel: Cancellation,
+    pub(super) deadline: MatchDeadline,
+}
+
+impl<'a> RequestListener<'a> {
+    /// Hyper has checked the request line and framing. Don't poll the
+    /// body here, even to distinguish an empty upload from an unknown size.
+    pub(super) fn receive(
+        state: &'a ListenerState,
+        stop: &'a Cancellation,
+        req: Request<Incoming>,
+    ) -> Result<(Self, HttpHead, Upload), HttpError> {
+        if stop.is_cancelled() {
             return Err(HttpError::Shutdown);
         }
-        let id = InvocationId::issue();
-        let trace = RequestTrace::new(&req, self.observer.clone(), self.metrics.clone(), id);
-        let Some(id) = id else {
-            self.metrics.received(0);
-            trace.span().record("refusal", "attempts_exhausted");
-            self.metrics.failed();
-            return Ok(ClientReply::local(
-                trace,
-                super::reply::host_response(hyper::StatusCode::SERVICE_UNAVAILABLE, &[]),
-            ));
-        };
-        let span = trace.span();
-        let cancel = self.stop.child_token();
-        let exchange = Self::receive(id, req, cancel.clone(), trace);
-        tokio::select! {
-            biased;
-            ()=self.stop.cancelled()=>Err(HttpError::Shutdown),
-            ()=cancel.cancelled()=>Err(HttpError::Disconnected),
-            // Reading an upload can signal cancellation and settle the
-            // dispatcher on the very same poll. Never commit its fallback.
-            result=self.delivery.open(exchange).instrument(span)=>{
-                if self.stop.is_cancelled() {
-                    Err(HttpError::Shutdown)
-                } else if cancel.is_cancelled() {
-                    Err(HttpError::Disconnected)
-                } else {
-                    result
-                }
-            },
-        }
-    }
-
-    fn receive(
-        id: InvocationId,
-        req: Request<Incoming>,
-        cancel: Cancellation,
-        trace: RequestTrace,
-    ) -> Exchange {
         let host = match req.headers().get(hyper::header::HOST) {
             Some(header) => header.to_str().ok(),
             None => req.uri().host(),
@@ -127,25 +103,76 @@ impl RequestListener {
                 })
                 .collect(),
         };
-
-        Exchange {
-            id,
-            trace,
+        let cancel = stop.child_token();
+        let upload = Upload {
+            possible: can_have_body,
+            reader: Box::new(UploadBody {
+                cancel: cancel.clone(),
+                body,
+                deadline: parts.extensions.remove(),
+            }),
+        };
+        let listener = Self {
+            state,
+            stop,
+            cancel,
             selector,
             method: parts.method,
-            head,
-            upload: Upload {
-                possible: can_have_body,
-                reader: Box::new(UploadBody {
-                    cancel: cancel.clone(),
-                    body,
-                    deadline: parts.extensions.remove(),
-                }),
-            },
             flush: parts.extensions.remove(),
-            cancel,
             // Only the embedding adapter can provide a placement deadline.
             deadline: parts.extensions.remove().unwrap_or_default(),
+        };
+        Ok((listener, head, upload))
+    }
+
+    pub(super) async fn handle(
+        &self,
+        head: HttpHead,
+        upload: Upload,
+    ) -> Result<ClientReply, HttpError> {
+        let id = InvocationId::issue();
+        let trace = RequestTrace::new(
+            &self.method,
+            self.state.observer.clone(),
+            self.state.metrics.clone(),
+            id,
+        );
+        let Some(id) = id else {
+            self.state.metrics.received(0);
+            trace.span().record("refusal", "attempts_exhausted");
+            self.state.metrics.failed();
+            return Ok(ClientReply::local(
+                trace,
+                super::reply::host_response(hyper::StatusCode::SERVICE_UNAVAILABLE, &[]),
+            ));
+        };
+        let span = trace.span();
+        let exchange = Exchange {
+            id,
+            trace,
+            head,
+            upload,
+            selector: &self.selector,
+            method: &self.method,
+            flush: self.flush.as_ref(),
+            cancel: self.cancel.clone(),
+            deadline: self.deadline,
+        };
+        tokio::select! {
+            biased;
+            ()=self.stop.cancelled()=>Err(HttpError::Shutdown),
+            ()=self.cancel.cancelled()=>Err(HttpError::Disconnected),
+            // Reading an upload can signal cancellation and settle the
+            // dispatcher on the very same poll. Never commit its fallback.
+            result=self.state.delivery.open(exchange).instrument(span)=>{
+                if self.stop.is_cancelled() {
+                    Err(HttpError::Shutdown)
+                } else if self.cancel.is_cancelled() {
+                    Err(HttpError::Disconnected)
+                } else {
+                    result
+                }
+            },
         }
     }
 }

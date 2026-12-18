@@ -29,7 +29,7 @@ use isoplane_contracts::dispatch::Cancellation;
 use isoplane_contracts::dispatch::InvocationDispatcher;
 use isoplane_contracts::observation::ExecutionObserver;
 use isoplane_providers::application_metadata_source::ApplicationMetadataSource;
-use listener::RequestListener;
+use listener::{ListenerState, RequestListener};
 use tokio::net::TcpListener;
 
 type Body = UnsyncBoxBody<Bytes, anyhow::Error>;
@@ -68,8 +68,9 @@ pub struct ListenerSettings {
 }
 
 /// HTTP entry point for a pre-bound listener or a host-supplied connection.
+#[derive(Clone)]
 pub struct HTTPServer {
-    listener: RequestListener,
+    listener: Arc<ListenerState>,
     stop: Cancellation,
     connections: tokio_util::task::TaskTracker,
 }
@@ -82,7 +83,7 @@ impl HTTPServer {
         metrics: Arc<IngressMetrics>,
         limits: AdmissionLimits,
         observer: Arc<dyn ExecutionObserver>,
-    ) -> Arc<Self> {
+    ) -> Self {
         let routing = Routing::Fixed(Arc::new(ApplicationRouter::new(lookup, dispatcher)));
         Self::configured(routing, metrics, limits, observer)
     }
@@ -93,7 +94,7 @@ impl HTTPServer {
         metrics: Arc<IngressMetrics>,
         limits: AdmissionLimits,
         observer: Arc<dyn ExecutionObserver>,
-    ) -> (Arc<Self>, RoutePublisher) {
+    ) -> (Self, RoutePublisher) {
         let (routing, publisher) = Routing::reloadable();
         (
             Self::configured(routing, metrics, limits, observer),
@@ -106,21 +107,21 @@ impl HTTPServer {
         metrics: Arc<IngressMetrics>,
         limits: AdmissionLimits,
         observer: Arc<dyn ExecutionObserver>,
-    ) -> Arc<Self> {
+    ) -> Self {
         let stop = Cancellation::new();
         let admission = RequestAdmission::new(limits, metrics.clone(), stop.clone());
         let delivery = ResponseDelivery::new(routing, admission, metrics.clone());
-        let listener = RequestListener::new(delivery, stop.clone(), observer, metrics);
-        Arc::new(Self {
-            listener,
+        Self {
+            listener: Arc::new(ListenerState::new(delivery, observer, metrics)),
             stop,
             connections: tokio_util::task::TaskTracker::new(),
-        })
+        }
     }
 
     /// Stops HTTP admission and cancels accepted HTTP transports.
     /// This does not wait for guest activation or other host work to settle.
     pub fn shutdown(&self) {
+        self.stop.cancel();
         self.listener.close();
     }
 
@@ -133,9 +134,9 @@ impl HTTPServer {
     /// Runs the listener until cancellation. A cancelled run also revokes
     /// uploads, response bodies and all accepted transports.
     pub async fn run(
-        self: Arc<Self>,
+        &self,
         settings: ListenerSettings,
-        stop: isoplane_contracts::dispatch::Cancellation,
+        stop: Cancellation,
     ) -> Result<(), HttpError> {
         if self.stop.is_cancelled() && !stop.is_cancelled() {
             return Err(HttpError::Shutdown);
@@ -143,13 +144,12 @@ impl HTTPServer {
         let _http_stop = self.stop.clone().drop_guard();
         let local = settings.socket.local_addr()?;
         tracing::info!(addr = %local, "serving HTTP");
-        let server = self.clone();
         let serving = IncomingConnections::new(settings).listen(
             self.stop.clone(),
             self.connections.clone(),
             move |connection| {
-                let server = server.clone();
-                async move { connection.serve(&server).await }
+                let server = self.clone();
+                async move { server.process(connection).await }
             },
         );
         tokio::pin!(serving);
@@ -169,10 +169,17 @@ impl HTTPServer {
     /// policy. The caller drives the future and can drop it to disconnect.
     pub async fn serve(&self, connection: Connection) -> Result<(), HttpError> {
         let _active = self.connections.token();
-        connection.serve(self).await
+        self.process(connection).await
+    }
+
+    async fn process(&self, connection: Connection) -> Result<(), HttpError> {
+        connection
+            .serve(self.stop.clone(), |request| self.respond(request))
+            .await
     }
 
     async fn respond(&self, req: Request<Incoming>) -> Result<Response<Body>, HttpError> {
-        Ok(self.listener.handle(req).await?.commit())
+        let (listener, head, upload) = RequestListener::receive(&self.listener, &self.stop, req)?;
+        Ok(listener.handle(head, upload).await?.commit())
     }
 }

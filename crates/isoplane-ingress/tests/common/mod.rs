@@ -18,7 +18,7 @@ use tokio::net::TcpStream;
 
 pub struct Rig {
     pub addr: SocketAddr,
-    pub proxy: Arc<HTTPServer>,
+    pub proxy: HTTPServer,
     pub cell: Arc<FakeDispatcher>,
     pub routes: Arc<RoutePublication>,
     pub metrics: Arc<IngressMetrics>,
@@ -51,14 +51,18 @@ pub async fn start_with_dispatcher(
         cfg,
         std::sync::Arc::new(tokio::sync::mpsc::channel(1).0),
     );
-    let server = tokio::spawn(proxy.clone().run(
-        isoplane_ingress::http_server::ListenerSettings {
-            socket: listener,
-            limits: Default::default(),
-            body_idle_secs: isoplane_ingress::http_server::default_body_idle_secs(),
-        },
-        isoplane_contracts::dispatch::Cancellation::new(),
-    ));
+    let http = proxy.clone();
+    let server = tokio::spawn(async move {
+        http.run(
+            isoplane_ingress::http_server::ListenerSettings {
+                socket: listener,
+                limits: Default::default(),
+                body_idle_secs: isoplane_ingress::http_server::default_body_idle_secs(),
+            },
+            isoplane_contracts::dispatch::Cancellation::new(),
+        )
+        .await
+    });
     Rig {
         addr,
         proxy,

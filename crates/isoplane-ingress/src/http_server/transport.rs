@@ -158,7 +158,15 @@ impl Connection {
         self
     }
 
-    pub(super) async fn serve(self, server: &super::HTTPServer) -> Result<(), HttpError> {
+    pub(super) async fn serve<F, Fut>(
+        self,
+        stop: CancellationToken,
+        respond: F,
+    ) -> Result<(), HttpError>
+    where
+        F: Fn(Request<Incoming>) -> Fut,
+        Fut: Future<Output = Result<Response<super::Body>, HttpError>>,
+    {
         let Self {
             admitted,
             limits,
@@ -173,19 +181,14 @@ impl Connection {
             _slot: admitted._slot,
             pending: admitted.pending,
         };
-        let serving = serve_connection(
-            transport,
-            limits,
-            server.stop.clone(),
-            |mut request, expired| {
-                request.extensions_mut().insert(super::UploadDeadline {
-                    idle: body_idle,
-                    expired,
-                });
-                request.extensions_mut().insert(deadline);
-                server.respond(request)
-            },
-        );
+        let serving = serve_connection(transport, limits, stop, |mut request, expired| {
+            request.extensions_mut().insert(super::UploadDeadline {
+                idle: body_idle,
+                expired,
+            });
+            request.extensions_mut().insert(deadline);
+            respond(request)
+        });
         tokio::select! {
             biased;
             result=serving=>result,

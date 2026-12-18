@@ -154,7 +154,7 @@ impl ProjectHost<'_> {
         &mut self,
         prepared: PreparedRevision,
         connections: IncomingConnections,
-        server: Arc<HTTPServer>,
+        server: HTTPServer,
     ) -> anyhow::Result<()> {
         let active = self.start(prepared).await?;
         if !self.changes.publish(&active, &mut self.routes) {
@@ -245,7 +245,7 @@ impl ProjectHost<'_> {
     }
 }
 
-async fn accept(connections: IncomingConnections, server: Arc<HTTPServer>, changes: Arc<Changes>) {
+async fn accept(connections: IncomingConnections, server: HTTPServer, changes: Arc<Changes>) {
     let mut serving = JoinSet::new();
     loop {
         tokio::select! {

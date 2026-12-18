@@ -77,7 +77,7 @@ async fn a_stalled_response_write_closes_the_transport() {
 #[path = "../../../tests/common/fake.rs"]
 mod fake;
 
-async fn probe_peer(proxy: Arc<crate::HTTPServer>) -> hyper::StatusCode {
+async fn probe_peer(proxy: crate::HTTPServer) -> hyper::StatusCode {
     use http_body_util::BodyExt;
     let (peer, stream) = duplex(4096);
     let server = serve_connection(

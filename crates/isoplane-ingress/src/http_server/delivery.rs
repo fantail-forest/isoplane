@@ -69,7 +69,7 @@ impl ResponseDelivery {
         self.admission.close();
     }
 
-    pub(super) async fn open(&self, exchange: Exchange) -> Result<ClientReply, HttpError> {
+    pub(super) async fn open(&self, exchange: Exchange<'_>) -> Result<ClientReply, HttpError> {
         let Exchange {
             selector,
             method,
@@ -92,7 +92,7 @@ impl ResponseDelivery {
                 self.failure(LookupError::Unavailable.into()),
             ));
         };
-        let target = match router.resolve(&selector).await {
+        let target = match router.resolve(selector).await {
             Ok(target) => target,
             Err(error) => return Ok(ClientReply::local(trace, self.failure(error))),
         };
@@ -121,7 +121,7 @@ impl ResponseDelivery {
         self.metrics.note_tier(target.tier());
         let hold = DeliveryHold {
             _route: target.retain(),
-            _transport: Delivery::new(flush, delivery),
+            _transport: Delivery::new(flush.cloned(), delivery),
         };
         let work = Invocation::http(id, head, upload, permit);
         let waiting = cancel.clone().drop_guard();
@@ -129,7 +129,7 @@ impl ResponseDelivery {
             Ok(mut accepted) => {
                 self.metrics.accepted();
                 match accepted.reply().await {
-                    Ok(Some(reply)) => guest_stream_response(&method, reply).await,
+                    Ok(Some(reply)) => guest_stream_response(method, reply).await,
                     Ok(None) | Err(_) => {
                         self.metrics.failed();
                         host_response(StatusCode::BAD_GATEWAY, &[])

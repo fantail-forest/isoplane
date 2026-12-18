@@ -114,7 +114,7 @@ struct RuntimeAssembly {
     observer: Arc<LocalExecutionObserver>,
     engine: Arc<ExecutionEngine>,
     routes: Arc<RoutePublication>,
-    http: Arc<HTTPServer>,
+    http: HTTPServer,
     commands: Arc<ControlChannel<Server>>,
     stop: CancellationToken,
     accepting: TaskTracker,
