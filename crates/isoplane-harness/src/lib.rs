@@ -14,7 +14,7 @@ use isoplane_contracts::guest::result::ResultRecord;
 use isoplane_sandbox::wasm_sandbox::PreparedTemplate;
 use isoplane_sandbox::wasm_sandbox::{
     testing::{MappedState, StoreBackend},
-    CapturedState, Completion, GuestFileSystem, RemainingBudget, SliceReport, TemplateImage,
+    CapturedState, Completion, GuestFiles, RemainingBudget, SliceReport, TemplateImage,
     WasmSandbox,
 };
 
@@ -126,7 +126,7 @@ pub struct Reactor {
     /// The future table the reactor completes host work into.
     pub futures: Arc<PendingOperations>,
     wake: Arc<Wake>,
-    platform_files: GuestFileSystem,
+    platform_files: GuestFiles,
 }
 
 impl Reactor {
@@ -140,16 +140,12 @@ impl Reactor {
     /// transport. The guest's PAL filesystem holds no files, including no
     /// default trust bundle; TLS tests supply their trust explicitly.
     pub fn with_network(owner: InstanceId, network: Network) -> Self {
-        Self::with_platform_files(owner, network, GuestFileSystem::default())
+        Self::with_platform_files(owner, network, GuestFiles::default())
     }
 
     /// As [`Self::with_network`], with `files` served read-only through the guest's
     /// PAL filesystem.
-    pub fn with_platform_files(
-        owner: InstanceId,
-        network: Network,
-        files: GuestFileSystem,
-    ) -> Self {
+    pub fn with_platform_files(owner: InstanceId, network: Network, files: GuestFiles) -> Self {
         Self::configured(owner, network, files, |_| {})
     }
 
@@ -160,13 +156,13 @@ impl Reactor {
         network: Network,
         configure: impl FnOnce(&mut ApplicationPolicy),
     ) -> Self {
-        Self::configured(owner, network, GuestFileSystem::default(), configure)
+        Self::configured(owner, network, GuestFiles::default(), configure)
     }
 
     fn configured(
         owner: InstanceId,
         network: Network,
-        files: GuestFileSystem,
+        files: GuestFiles,
         configure: impl FnOnce(&mut ApplicationPolicy),
     ) -> Self {
         let mut policy = ApplicationPolicy {
@@ -261,18 +257,18 @@ enum WakePath {
 enum Source {
     Module {
         bytes: Arc<[u8]>,
-        application_files: GuestFileSystem,
+        application_files: GuestFiles,
     },
     /// The shared runtime as Task compiled it, serving an application's files.
     SharedRuntime {
-        application_files: GuestFileSystem,
+        application_files: GuestFiles,
     },
     Prepared(Arc<PreparedTemplate>),
     Application(preparation::shared_runtime::Application),
 }
 
 impl Source {
-    fn serve(&self, files: GuestFileSystem) -> (WasmSandbox, TemplateImage) {
+    fn serve(&self, files: GuestFiles) -> (WasmSandbox, TemplateImage) {
         match self {
             Source::Module {
                 bytes,
@@ -316,7 +312,7 @@ pub struct ReturnedGuest {
     engine: WasmSandbox,
     template: TemplateImage,
     source: Source,
-    platform_files: GuestFileSystem,
+    platform_files: GuestFiles,
     context: Arc<InstanceExecution>,
     snapshot: Option<(CapturedState, Vec<u8>)>,
     dispatch_budget: RemainingBudget,
@@ -331,7 +327,7 @@ impl ReturnedGuest {
     /// Loads a runtime or prepared module with its immutable application package.
     pub fn with_application_files(
         module: &[u8],
-        application_files: GuestFileSystem,
+        application_files: GuestFiles,
         reactor: &Reactor,
     ) -> Self {
         Self::serving(
@@ -360,7 +356,7 @@ impl ReturnedGuest {
             .collect();
         Self::serving(
             Source::SharedRuntime {
-                application_files: GuestFileSystem::new(application_files)
+                application_files: GuestFiles::new(application_files)
                     .expect("valid managed probe package"),
             },
             reactor,
@@ -401,7 +397,7 @@ impl ReturnedGuest {
     /// is rebuilt around the new set (a node's set is fixed for its life, so
     /// this is a new node process serving the guest's saved state) and the
     /// guest's saved memory carries over unchanged.
-    pub fn serve_platform_files(&mut self, files: GuestFileSystem) {
+    pub fn serve_platform_files(&mut self, files: GuestFiles) {
         let (engine, template) = self.source.serve(files.clone());
         self.engine = engine;
         self.template = template;

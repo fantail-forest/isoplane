@@ -258,7 +258,7 @@ fn a_future_import_traps_before_calling_an_initialization_provider() {
 #[test]
 fn engine_configuration_preserves_only_declared_platform_files() {
     let mut configuration = engine_config();
-    configuration.platform_files = isoplane_sandbox::wasm_sandbox::GuestFileSystem::new(vec![
+    configuration.platform_files = isoplane_sandbox::wasm_sandbox::GuestFiles::new(vec![
         isoplane_sandbox::wasm_sandbox::GuestFile {
             path: "/etc/ssl/certs/ca-certificates.crt".into(),
             bytes: std::sync::Arc::from(&b"declared root material"[..]),
@@ -307,7 +307,7 @@ fn initialization_identity_changes_with_the_declared_trust_snapshot() {
     let mut request = isoplane_harness::preparation::FixturePlan {
         guest_memory_bytes: None,
         validation_limits: Default::default(),
-        application_files: isoplane_sandbox::wasm_sandbox::GuestFileSystem::default(),
+        application_files: isoplane_sandbox::wasm_sandbox::GuestFiles::default(),
         engine: engine_config(),
         runtime: isoplane_contracts::identity::RuntimeVersion::RawWasm,
         memory_limit: isoplane_contracts::config::GuestMemoryBytes::default(),
@@ -315,7 +315,7 @@ fn initialization_identity_changes_with_the_declared_trust_snapshot() {
         module: isoplane_sandbox::wasm_sandbox::ModuleInput::new(&wasm),
     };
     let old = request.identity().expect("initial identity");
-    request.engine.platform_files = isoplane_sandbox::wasm_sandbox::GuestFileSystem::new(vec![
+    request.engine.platform_files = isoplane_sandbox::wasm_sandbox::GuestFiles::new(vec![
         isoplane_sandbox::wasm_sandbox::GuestFile {
             path: "/etc/ssl/certs/ca-certificates.crt".into(),
             bytes: std::sync::Arc::from(&b"new roots"[..]),
@@ -340,7 +340,7 @@ fn initialization_identity_binds_application_content_independently_of_the_runtim
     let mut request = isoplane_harness::preparation::FixturePlan {
         guest_memory_bytes: None,
         validation_limits: Default::default(),
-        application_files: isoplane_sandbox::wasm_sandbox::GuestFileSystem::default(),
+        application_files: isoplane_sandbox::wasm_sandbox::GuestFiles::default(),
         engine: engine_config(),
         runtime: isoplane_contracts::identity::RuntimeVersion::RawWasm,
         memory_limit: isoplane_contracts::config::GuestMemoryBytes::default(),
@@ -348,7 +348,7 @@ fn initialization_identity_binds_application_content_independently_of_the_runtim
         module: isoplane_sandbox::wasm_sandbox::ModuleInput::new(&wasm),
     };
     let before = request.identity().expect("original identity");
-    request.application_files = isoplane_sandbox::wasm_sandbox::GuestFileSystem::new(vec![
+    request.application_files = isoplane_sandbox::wasm_sandbox::GuestFiles::new(vec![
         isoplane_sandbox::wasm_sandbox::GuestFile {
             path: "/config.json".into(),
             bytes: b"content".as_slice().into(),

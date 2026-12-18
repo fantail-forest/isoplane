@@ -332,7 +332,7 @@ fn result_layout(operation: Operation) -> ResultLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wasm_sandbox::filesystem::GuestFile;
+    use crate::wasm_sandbox::filesystem::{GuestFile, GuestFiles};
     use std::sync::Arc;
 
     fn call(
@@ -427,12 +427,14 @@ mod tests {
     const RET: u32 = 0x200;
 
     fn files() -> GuestFileSystem {
-        GuestFileSystem::new(vec![GuestFile {
-            path: "/etc/ssl/certs/ca-certificates.crt".into(),
-            bytes: Arc::from(&b"-----BEGIN CERTIFICATE-----"[..]),
-            modified_ns: MODIFIED_NS,
-        }])
-        .expect("one declared file")
+        GuestFileSystem::platform(
+            &GuestFiles::new(vec![GuestFile {
+                path: "/etc/ssl/certs/ca-certificates.crt".into(),
+                bytes: Arc::from(&b"-----BEGIN CERTIFICATE-----"[..]),
+                modified_ns: MODIFIED_NS,
+            }])
+            .expect("one declared file"),
+        )
     }
 
     fn definition(operation: Operation) -> &'static Definition {

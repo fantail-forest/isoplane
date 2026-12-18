@@ -31,7 +31,7 @@ impl DeploymentInstallation {
 pub struct AdmittedPackage {
     pub module: isoplane_sandbox::wasm_sandbox::ModuleInput,
     pub runtime: isoplane_contracts::identity::RuntimeVersion,
-    pub files: isoplane_sandbox::wasm_sandbox::GuestFileSystem,
+    pub files: isoplane_sandbox::wasm_sandbox::GuestFiles,
 }
 
 #[cfg(unix)]

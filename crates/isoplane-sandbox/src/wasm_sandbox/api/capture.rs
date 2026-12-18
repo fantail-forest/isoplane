@@ -1,6 +1,6 @@
 //! Only the application entrypoint can supply settings, application
 //! files or a scoped native-operation table.
-use crate::wasm_sandbox::{image::format::PreparedIdentity, GuestFileSystem, TemplateImage};
+use crate::wasm_sandbox::{image::format::PreparedIdentity, GuestFiles, TemplateImage};
 use isoplane_contracts::{guest::result::ResultRecord, identity::InstanceId};
 use isoplane_providers::application_secret_source::GuestSettings;
 use std::sync::Arc;
@@ -119,7 +119,7 @@ pub enum ApplicationSource {
 
 pub struct ApplicationInitialization {
     pub source: ApplicationSource,
-    pub files: GuestFileSystem,
+    pub files: GuestFiles,
     pub settings: GuestSettings,
     pub io: Option<Arc<super::PreparationOperations>>,
     pub identity: PreparedIdentity,

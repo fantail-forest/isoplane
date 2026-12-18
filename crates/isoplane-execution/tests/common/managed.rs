@@ -1,5 +1,5 @@
-pub fn files(name: &str) -> isoplane_sandbox::wasm_sandbox::GuestFileSystem {
-    isoplane_sandbox::wasm_sandbox::GuestFileSystem::new(
+pub fn files(name: &str) -> isoplane_sandbox::wasm_sandbox::GuestFiles {
+    isoplane_sandbox::wasm_sandbox::GuestFiles::new(
         isoplane_fixtures::managed_probe(name)
             .into_iter()
             .map(|file| isoplane_sandbox::wasm_sandbox::GuestFile {

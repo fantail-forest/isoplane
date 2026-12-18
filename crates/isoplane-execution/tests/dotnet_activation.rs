@@ -6,7 +6,7 @@ use isoplane_contracts::identity::Revision;
 use isoplane_execution::execution_engine::{testing::RequestRoute, ExecutionEngine};
 use isoplane_providers::application_secret_source::GuestSettings;
 use isoplane_sandbox::wasm_sandbox::ActivationImage;
-use isoplane_sandbox::wasm_sandbox::{GuestFile, GuestFileSystem, WasmSandbox};
+use isoplane_sandbox::wasm_sandbox::{GuestFile, GuestFiles, WasmSandbox};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -25,9 +25,7 @@ fn activation_cell(settings: &[u8]) -> (Arc<ExecutionEngine>, Revision) {
         })
         .collect();
     let template = isoplane_fixtures::load_compiled_runtime(&engine)
-        .with_application_files(
-            GuestFileSystem::new(files).expect("valid activation package files"),
-        )
+        .with_application_files(GuestFiles::new(files).expect("valid activation package files"))
         .expect("bind the managed activation probe");
     let activator = ActivationImage::new(engine, template, module.clone());
     let cell = common::rig_resolving(

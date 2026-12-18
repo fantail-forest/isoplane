@@ -6,12 +6,11 @@ use isoplane_contracts::guest::filesystem::Operation;
 use isoplane_sandbox::wasm_sandbox::PreparedIdentity;
 use isoplane_sandbox::wasm_sandbox::{
     testing::{MappedState, StoreBackend},
-    Completion, GuestFile, GuestFileSystem, RemainingBudget, SandboxProfile, TemplateImage,
-    WasmSandbox,
+    Completion, GuestFile, GuestFiles, RemainingBudget, SandboxProfile, TemplateImage, WasmSandbox,
 };
 
-fn files(entries: &[(&str, &[u8])]) -> GuestFileSystem {
-    GuestFileSystem::new(
+fn files(entries: &[(&str, &[u8])]) -> GuestFiles {
+    GuestFiles::new(
         entries
             .iter()
             .map(|(path, bytes)| GuestFile {

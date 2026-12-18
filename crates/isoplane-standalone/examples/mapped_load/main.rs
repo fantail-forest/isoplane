@@ -40,7 +40,7 @@ fn main() -> anyhow::Result<()> {
     let product = compiler.prepare_template_with_files(
         &wasm,
         identity,
-        isoplane_sandbox::wasm_sandbox::GuestFileSystem::default(),
+        isoplane_sandbox::wasm_sandbox::GuestFiles::default(),
     )?;
     drop(compiler);
     let engine = isoplane_sandbox::wasm_sandbox::WasmSandbox::new(input.engine)?;

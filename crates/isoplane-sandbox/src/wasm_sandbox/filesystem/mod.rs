@@ -4,8 +4,9 @@ mod packet;
 mod tree;
 
 pub(super) use packet::FileRequest;
+pub(super) use tree::GuestFileSystem;
 use tree::{Child, LookupError, Node, NodeKind};
-pub use tree::{FileSystemError, GuestFile, GuestFileSystem};
+pub use tree::{FileSystemError, GuestFile, GuestFiles};
 
 use crate::wasm_sandbox::abi::Memory;
 use isoplane_contracts::guest::{filesystem::Operation, imports::MAX_OUT_BUFFER_BYTES};

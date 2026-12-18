@@ -201,7 +201,7 @@ pub(crate) fn developer_cache(
 
 pub(crate) fn profile(
     manifest: &isoplane_contracts::config::AppManifest,
-    platform_files: isoplane_sandbox::wasm_sandbox::GuestFileSystem,
+    platform_files: isoplane_sandbox::wasm_sandbox::GuestFiles,
 ) -> isoplane_sandbox::wasm_sandbox::SandboxProfile {
     isoplane_sandbox::wasm_sandbox::SandboxProfile {
         // A development session needs no precommitted server pool on Windows.

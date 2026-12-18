@@ -271,8 +271,9 @@ impl WasmSandbox {
                 #[cfg(target_os = "linux")]
                 initialization_layer: None,
                 activation_prefetch: None,
-                application_files: crate::wasm_sandbox::GuestFileSystem::default(),
-                filesystem_files: self.inner.cfg.platform_files.clone(),
+                filesystem: crate::wasm_sandbox::filesystem::GuestFileSystem::platform(
+                    &self.inner.cfg.platform_files,
+                ),
                 native: Arc::new(crate::wasm_sandbox::image::format::native::SharedNative {
                     module,
                 }),

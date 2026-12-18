@@ -6,7 +6,7 @@ use crate::wasm_sandbox::{
         ApplicationInitialization, ApplicationSource, CaptureError, PreparationId,
         PreparationOperations,
     },
-    GuestFileSystem,
+    GuestFiles,
 };
 use isoplane_providers::application_secret_source::GuestSettings;
 use parking_lot::Mutex;
@@ -141,7 +141,7 @@ impl InitializationPlatform {
     pub(in crate::wasm_sandbox) fn application(
         owner: PreparationId,
         input: ApplicationInitialization,
-    ) -> Result<(Self, ApplicationSource, GuestFileSystem), CaptureError> {
+    ) -> Result<(Self, ApplicationSource, GuestFiles), CaptureError> {
         if input.io.as_ref().is_some_and(|io| io.owner() != owner) {
             return Err(CaptureError::InvalidRequest(
                 "operation scope does not belong to this attempt",

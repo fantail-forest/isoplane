@@ -12,8 +12,8 @@ use isoplane_execution::execution_engine::DebugRegistration;
 use isoplane_providers::application_secret_source::SettingsSnapshot;
 use isoplane_sandbox::wasm_sandbox::{Completion, SandboxProfile, WasmSandbox};
 use isoplane_sandbox::wasm_sandbox::{
-    DebugCapability, DebugFault, DebugModule, GuestFile, GuestFileSystem, ModuleInput,
-    ModuleProfile, ModulePurpose, DEBUG_BUDGET_MS,
+    DebugCapability, DebugFault, DebugModule, GuestFile, GuestFiles, ModuleInput, ModuleProfile,
+    ModulePurpose, DEBUG_BUDGET_MS,
 };
 use std::sync::Arc;
 use std::time::Duration;
@@ -69,7 +69,7 @@ fn sandbox(pooling: bool) -> Arc<WasmSandbox> {
             ),
             guard_size_bytes: 65536,
             pooling,
-            platform_files: GuestFileSystem::new(vec![GuestFile {
+            platform_files: GuestFiles::new(vec![GuestFile {
                 path: DEBUG_AGENT_PATH.into(),
                 bytes: ENDPOINT.as_bytes().into(),
                 modified_ns: 0,

@@ -81,8 +81,7 @@ struct ImageBacking {
     #[cfg(target_os = "linux")]
     initialization_layer: Option<wasmtime::CowMemoryImage>,
     activation_prefetch: Option<Arc<crate::wasm_sandbox::image::format::prefetch::Payloads>>,
-    application_files: crate::wasm_sandbox::GuestFileSystem,
-    filesystem_files: crate::wasm_sandbox::GuestFileSystem,
+    filesystem: crate::wasm_sandbox::filesystem::GuestFileSystem,
     /// The compiled module. Prepared templates with the same native payload
     /// share one, and holding it keeps its engine's index entry alive.
     native: Arc<crate::wasm_sandbox::image::format::native::SharedNative>,
@@ -129,8 +128,7 @@ impl ImageBacking {
             #[cfg(target_os = "linux")]
             initialization_layer: self.initialization_layer.clone(),
             activation_prefetch: self.activation_prefetch.clone(),
-            application_files: self.application_files.clone(),
-            filesystem_files: self.filesystem_files.clone(),
+            filesystem: self.filesystem.clone(),
             native: Arc::clone(&self.native),
             image: Arc::clone(&self.image),
             memory_pages: self.memory_pages,
@@ -163,7 +161,7 @@ impl TemplateImage {
         engine: &crate::wasm_sandbox::WasmSandbox,
     ) -> bool {
         self.inner.manifest.is_none()
-            && self.inner.application_files.files().is_empty()
+            && !self.inner.filesystem.has_application()
             && wasmtime::Engine::same(&engine.inner.wasmtime, self.inner.module().engine())
     }
 
@@ -190,11 +188,19 @@ impl TemplateImage {
     /// A template that is already shared, such as a runtime baseline, is left
     /// unchanged: the result is a new template sharing its code and memory.
     /// Fails on host-path collisions or if the template already has application files.
-    pub fn with_application_files(
-        mut self,
-        files: crate::wasm_sandbox::GuestFileSystem,
-    ) -> Result<Self> {
+    pub fn with_application_files(self, files: crate::wasm_sandbox::GuestFiles) -> Result<Self> {
         if files.files().is_empty() {
+            return Ok(self);
+        }
+        let filesystem = self.inner.filesystem.with_application(&files)?;
+        self.bind_filesystem(filesystem)
+    }
+
+    fn bind_filesystem(
+        mut self,
+        filesystem: crate::wasm_sandbox::filesystem::GuestFileSystem,
+    ) -> Result<Self> {
+        if !filesystem.has_application() {
             return Ok(self);
         }
         if Arc::get_mut(&mut self.inner).is_none() {
@@ -202,18 +208,12 @@ impl TemplateImage {
         }
         let inner = Arc::get_mut(&mut self.inner)
             .ok_or_else(|| anyhow::anyhow!("a new template is already shared"))?;
-        anyhow::ensure!(
-            inner.application_files.files().is_empty(),
-            "template application files are already bound"
-        );
-        let combined = inner.filesystem_files.merge(&files)?;
         let mut hash = blake3::Hasher::new();
         hash.update(b"isoplane.application-template.v1\0");
         hash.update(&self.hash.0);
-        hash.update(&postcard::to_allocvec(&files)?);
+        hash.update(&postcard::to_allocvec(filesystem.application())?);
         self.hash = ModuleHash(*hash.finalize().as_bytes());
-        inner.application_files = files;
-        inner.filesystem_files = combined;
+        inner.filesystem = filesystem;
         Ok(self)
     }
 

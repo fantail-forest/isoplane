@@ -450,7 +450,7 @@ mod tests {
             .prepare_template_with_files(
                 &wasm,
                 identity,
-                crate::wasm_sandbox::GuestFileSystem::default(),
+                crate::wasm_sandbox::GuestFiles::default(),
             )
             .expect("prepare")
             .publish(&directory.path().join("version"))

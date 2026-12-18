@@ -7,7 +7,7 @@ use isoplane_contracts::guest::filesystem::APPLICATION_PACKAGE_ROOT;
 use isoplane_harness::preparation::shared_runtime::{self, Application};
 use isoplane_harness::{engine_configuration, ReturnedGuest};
 use isoplane_local::catalog::archive::ArchiveLimits;
-use isoplane_sandbox::wasm_sandbox::{Completion, GuestFile, GuestFileSystem, WasmSandbox};
+use isoplane_sandbox::wasm_sandbox::{Completion, GuestFile, GuestFiles, WasmSandbox};
 use isoplane_test_support::hex_bytes as hex;
 use {
     isoplane_contracts::identity::RuntimeVersion,
@@ -99,8 +99,8 @@ fn network() -> PreparationNetwork {
 /// initialization may reach public destinations.
 fn request(files: Vec<GuestFile>) -> FixturePlan {
     let mut request = shared_runtime::request(
-        GuestFileSystem::new(files).expect("package paths are valid application files"),
-        GuestFileSystem::default(),
+        GuestFiles::new(files).expect("package paths are valid application files"),
+        GuestFiles::default(),
     );
     request.initialization.network = Some(network());
     request
@@ -972,7 +972,7 @@ fn prepared_cell(
 ) -> Arc<isoplane_execution::execution_engine::ExecutionEngine> {
     isoplane_harness::logging::LogCapture::global();
     let engine = Arc::new(
-        WasmSandbox::new(engine_configuration(GuestFileSystem::default()))
+        WasmSandbox::new(engine_configuration(GuestFiles::default()))
             .expect("the serving engine must initialize"),
     );
     let template = application.load(&engine);
@@ -1430,7 +1430,7 @@ fn debug_boot(agent: Option<&str>) -> isoplane_sandbox::wasm_sandbox::SliceRepor
         isoplane_harness::Reactor::new(isoplane_contracts::identity::InstanceId::issue().unwrap());
     reactor.context.begin_slice(1, 1);
     let mut guest = ReturnedGuest::new(&isoplane_fixtures::mono_debug_runtime(), &reactor);
-    guest.serve_platform_files(GuestFileSystem::new(files).expect("valid debug session files"));
+    guest.serve_platform_files(GuestFiles::new(files).expect("valid debug session files"));
     guest.start("/greeting")
 }
 

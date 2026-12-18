@@ -45,10 +45,7 @@ impl TemplateImage {
         let data = match access {
             MapAccess::Reserved(limit) => StoreState::unbound(&engine.cfg, limit.get()),
             MapAccess::Initialization(bindings) => StoreState::with_platform(
-                PlatformAbstractionLayer::initializing(
-                    bindings,
-                    self.inner.filesystem_files.clone(),
-                ),
+                PlatformAbstractionLayer::initializing(bindings, self.inner.filesystem.clone()),
                 &engine.cfg,
             ),
             MapAccess::Serving(bindings) => {
@@ -72,7 +69,7 @@ impl TemplateImage {
         bindings: Box<dyn PlatformServices>,
     ) -> Result<PlatformAbstractionLayer> {
         let mut platform =
-            PlatformAbstractionLayer::runtime(bindings, self.inner.filesystem_files.clone());
+            PlatformAbstractionLayer::runtime(bindings, self.inner.filesystem.clone());
         platform.restore_prepared_resources(&self.inner.prepared_resources)?;
         Ok(platform)
     }

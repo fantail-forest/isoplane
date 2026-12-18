@@ -6,7 +6,7 @@ use isoplane_fixtures::GuestRuntime;
 use isoplane_harness::preparation::shared_runtime::Application;
 use isoplane_harness::{Reactor, ReturnedGuest};
 use isoplane_sandbox::wasm_sandbox::DnsError;
-use isoplane_sandbox::wasm_sandbox::{GuestFile, GuestFileSystem};
+use isoplane_sandbox::wasm_sandbox::{GuestFile, GuestFiles};
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::CertificateDer;
 use {isoplane_contracts::identity::InstanceId, isoplane_sandbox::wasm_sandbox::Resolver};
@@ -61,12 +61,12 @@ fn self_signed_root(dir: &Path, name: &str) -> Root {
 
 /// The bundle a node serves, with a content-derived timestamp as the daemon
 /// gives it, so a rotation is a change the guest's store provider sees.
-fn bundle(roots: &[&Root]) -> GuestFileSystem {
+fn bundle(roots: &[&Root]) -> GuestFiles {
     let pem: String = roots.iter().map(|root| root.pem.as_str()).collect();
     let digest = <sha1::Sha1 as sha1::Digest>::digest(pem.as_bytes());
     let modified_ns =
         u64::from_le_bytes(digest[..8].try_into().expect("eight bytes")) % 1_000_000_000_000;
-    GuestFileSystem::new(vec![GuestFile {
+    GuestFiles::new(vec![GuestFile {
         path: BUNDLE_PATH.into(),
         bytes: pem.into_bytes().into(),
         modified_ns,
@@ -114,7 +114,7 @@ impl Resolver for NoDns {
 /// A node serving `files`, with the template activated on it and the guest
 /// clock at `clock_ms` for the first dispatch.
 fn node_serving(
-    files: GuestFileSystem,
+    files: GuestFiles,
     template: &Application,
     clock_ms: u64,
 ) -> (Reactor, ReturnedGuest) {

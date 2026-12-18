@@ -64,7 +64,7 @@ fn prepared_state_matches_portable_state_and_survives_source_removal() {
         .prepare_template_with_files(
             &wasm,
             identity(&wasm),
-            isoplane_sandbox::wasm_sandbox::GuestFileSystem::default(),
+            isoplane_sandbox::wasm_sandbox::GuestFiles::default(),
         )
         .expect("prepare");
     let directory = published_files::tempdir().expect("directory");
@@ -104,7 +104,7 @@ fn changed_payloads_are_rejected_when_the_manifest_is_unchanged() {
         .prepare_template_with_files(
             &wasm,
             identity(&wasm),
-            isoplane_sandbox::wasm_sandbox::GuestFileSystem::default(),
+            isoplane_sandbox::wasm_sandbox::GuestFiles::default(),
         )
         .expect("prepare");
     for (index, name) in ["template.cwasm", "baseline.bin", "state.bin"]
@@ -134,7 +134,7 @@ fn an_unexpected_runtime_profile_is_rejected() {
         .prepare_template_with_files(
             &wasm,
             identity(&wasm),
-            isoplane_sandbox::wasm_sandbox::GuestFileSystem::default(),
+            isoplane_sandbox::wasm_sandbox::GuestFiles::default(),
         )
         .expect("prepare")
         .publish(&path)
@@ -160,7 +160,7 @@ fn another_initialization_context_cannot_substitute_a_prepared_template() {
         .prepare_template_with_files(
             &wasm,
             identity(&wasm),
-            isoplane_sandbox::wasm_sandbox::GuestFileSystem::default(),
+            isoplane_sandbox::wasm_sandbox::GuestFiles::default(),
         )
         .expect("prepare")
         .publish(&path)
@@ -187,7 +187,7 @@ fn prepared_portable_input_cannot_rerun_a_start_function_on_activation() {
             engine.prepare_template_with_files(
                 &wasm,
                 identity(&wasm),
-                isoplane_sandbox::wasm_sandbox::GuestFileSystem::default()
+                isoplane_sandbox::wasm_sandbox::GuestFiles::default()
             ),
             Err(PreparedError::Invalid(_))
         ),
@@ -208,7 +208,7 @@ fn compiled_artifact() -> (
         .prepare_template_with_files(
             &wasm,
             expected,
-            isoplane_sandbox::wasm_sandbox::GuestFileSystem::default(),
+            isoplane_sandbox::wasm_sandbox::GuestFiles::default(),
         )
         .expect("prepare")
         .publish(&directory.path().join("version"))
@@ -296,7 +296,7 @@ fn a_receipt_digest_refuses_a_substituted_manifest() {
         .prepare_template_with_files(
             &guest(5, "", "", DONE, DONE),
             expected,
-            isoplane_sandbox::wasm_sandbox::GuestFileSystem::default(),
+            isoplane_sandbox::wasm_sandbox::GuestFiles::default(),
         )
         .expect("prepare")
         .publish(&other)
@@ -335,7 +335,7 @@ fn a_receipt_digest_refuses_an_artifact_for_another_identity() {
 fn builder_output_cannot_replace_host_platform_files() {
     let producer = test_engine();
     let wasm = guest(4, "", "", DONE, DONE);
-    let declared = isoplane_sandbox::wasm_sandbox::GuestFileSystem::new(vec![
+    let declared = isoplane_sandbox::wasm_sandbox::GuestFiles::new(vec![
         isoplane_sandbox::wasm_sandbox::GuestFile {
             path: "/etc/ssl/certs/ca-certificates.crt".into(),
             bytes: b"roots".as_slice().into(),
@@ -372,7 +372,7 @@ fn receipt_restoration_refuses_a_publication_missing_its_payloads() {
         .prepare_template_with_files(
             &wasm,
             identity,
-            isoplane_sandbox::wasm_sandbox::GuestFileSystem::default(),
+            isoplane_sandbox::wasm_sandbox::GuestFiles::default(),
         )
         .expect("prepare")
         .publish(&path)
@@ -417,7 +417,7 @@ fn profiling_an_existing_template_emits_native_symbols_without_rebuilding_it() {
         .prepare_template_with_files(
             &wasm,
             expected,
-            isoplane_sandbox::wasm_sandbox::GuestFileSystem::default(),
+            isoplane_sandbox::wasm_sandbox::GuestFiles::default(),
         )
         .expect("prepare without profiling")
         .publish(&path)
@@ -479,7 +479,7 @@ fn publish_mapped(
         .prepare_template_with_files(
             wasm,
             identity,
-            isoplane_sandbox::wasm_sandbox::GuestFileSystem::default(),
+            isoplane_sandbox::wasm_sandbox::GuestFiles::default(),
         )
         .expect("prepare")
         .publish(path)

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use isoplane_contracts::guest::filesystem::{Operation, IMPORTS};
 use isoplane_harness::preparation;
-use isoplane_sandbox::wasm_sandbox::{GuestFile, GuestFileSystem};
+use isoplane_sandbox::wasm_sandbox::{GuestFile, GuestFiles};
 
 mod common;
 #[path = "common/packets.rs"]
@@ -18,8 +18,8 @@ const OPEN_AT: usize = 1200;
 const READ_AT: usize = 1300;
 const COPY_AT: usize = 4096;
 
-fn declared() -> GuestFileSystem {
-    GuestFileSystem::new(vec![GuestFile {
+fn declared() -> GuestFiles {
+    GuestFiles::new(vec![GuestFile {
         path: format!("/{PATH}"),
         bytes: Arc::from(BUNDLE),
         modified_ns: 7,
@@ -87,7 +87,7 @@ fn guest() -> Vec<u8> {
 }
 
 /// The memory of the template `guest` prepares to on a node that declares `files`.
-fn template_memory(files: GuestFileSystem) -> Vec<u8> {
+fn template_memory(files: GuestFiles) -> Vec<u8> {
     let wasm = guest();
     let mut engine = common::engine_config();
     engine.platform_files = files;
@@ -118,7 +118,7 @@ fn a_declared_file_read_during_initialization_is_captured_in_the_template() {
 
 #[test]
 fn without_a_declared_set_the_same_path_is_no_entry_during_initialization() {
-    let memory = template_memory(GuestFileSystem::default());
+    let memory = template_memory(GuestFiles::default());
     assert_eq!(
         (memory[OPEN_AT], memory[OPEN_AT + 4]),
         (1, 20),

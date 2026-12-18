@@ -15,8 +15,8 @@ use isoplane_runtime_build::{
     runtime_validation::BuildProfile,
 };
 use isoplane_sandbox::wasm_sandbox::{
-    DebugCapability, DebugFault, DebugModule, GuestFile, GuestFileSystem, ModuleInput,
-    ModuleProfile, ModulePurpose, WasmSandbox,
+    DebugCapability, DebugFault, DebugModule, GuestFile, GuestFiles, ModuleInput, ModuleProfile,
+    ModulePurpose, WasmSandbox,
 };
 use parking_lot::Mutex;
 use std::{
@@ -46,8 +46,8 @@ pub(crate) struct DebugRequest {
     pub(crate) policy: AppManifest,
     pub(crate) settings: SettingsSnapshot,
     pub(crate) runtime: RuntimeVersion,
-    pub(crate) platform: GuestFileSystem,
-    pub(crate) files: GuestFileSystem,
+    pub(crate) platform: GuestFiles,
+    pub(crate) files: GuestFiles,
     pub(crate) module: ModuleInput,
     pub(crate) compiler: ProjectCompiler,
     pub(crate) stop: CancellationToken,
@@ -104,7 +104,7 @@ impl DebugSession {
             bytes: endpoint.to_string().into_bytes().into(),
             modified_ns: 0,
         };
-        let platform = GuestFileSystem::new(vec![address])
+        let platform = GuestFiles::new(vec![address])
             .and_then(|agent| platform.merge(&agent))
             .and_then(|platform| platform.merge(&files))
             .map_err(|error| DebugError::Preparation(error.into()))?;

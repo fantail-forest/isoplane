@@ -10,7 +10,7 @@ use super::{
 use crate::wasm_sandbox::{
     api::PreparationNetwork,
     api::{ApplicationSource, CaptureError, ModuleInput, ModuleProfile, ModulePurpose},
-    GuestFileSystem, SandboxProfile, WasmSandbox,
+    GuestFiles, SandboxProfile, WasmSandbox,
 };
 use isoplane_contracts::{
     capacity::InitializationLimits, config::AppManifest, identity::RuntimeVersion,
@@ -24,7 +24,7 @@ use std::{path::PathBuf, sync::Arc};
 #[derive(Clone)]
 pub struct ApplicationBundle {
     pub runtime: RuntimeSource,
-    pub files: GuestFileSystem,
+    pub files: GuestFiles,
     pub network: Option<PreparationNetwork>,
     pub limits: InitializationLimits,
 }
@@ -35,7 +35,7 @@ impl ApplicationBundle {
         engine: SandboxProfile,
         runtime: RuntimeVersion,
         policy: &AppManifest,
-        files: GuestFileSystem,
+        files: GuestFiles,
         network: Option<PreparationNetwork>,
         limits: InitializationLimits,
     ) -> Self {
@@ -248,7 +248,7 @@ impl ApplicationCapture {
     }
 }
 
-fn bundle_digest(identity: &PreparedIdentity, files: &GuestFileSystem) -> [u8; 32] {
+fn bundle_digest(identity: &PreparedIdentity, files: &GuestFiles) -> [u8; 32] {
     let mut hash = blake3::Hasher::new();
     hash.update(&identity.input_hash);
     hash.update(&files.content_digest());
@@ -276,7 +276,7 @@ impl TemplateImage {
             && base.map(|image| image.hash.0) == condition.baseline
             && condition.runtime.digest().ok() == Some(identity.runtime_profile)
             && condition.initialization == identity.initialization_hash
-            && condition.bundle == bundle_digest(&identity, &self.inner.application_files)
+            && condition.bundle == bundle_digest(&identity, self.inner.filesystem.application())
     }
 }
 

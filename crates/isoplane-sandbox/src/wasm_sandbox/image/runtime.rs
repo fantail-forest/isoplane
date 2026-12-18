@@ -134,7 +134,7 @@ impl RuntimeImage {
         let identity = request.source.identity().map_err(CaptureError::Encoding)?;
         if template.prepared_identity() != Some(identity)
             || !template.has_initialize()
-            || !template.inner.application_files.files().is_empty()
+            || template.inner.filesystem.has_application()
             || !wasmtime::Engine::same(template.inner.module().engine(), &engine.inner.wasmtime)
         {
             return Err(CaptureError::InvalidRequest(

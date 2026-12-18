@@ -1,9 +1,9 @@
 use isoplane_harness::preparation::shared_runtime::{self, Application};
 use isoplane_harness::preparation::CaptureError;
-use isoplane_sandbox::wasm_sandbox::{GuestFile, GuestFileSystem};
+use isoplane_sandbox::wasm_sandbox::{GuestFile, GuestFiles};
 
-pub fn files(name: &str) -> GuestFileSystem {
-    GuestFileSystem::new(
+pub fn files(name: &str) -> GuestFiles {
+    GuestFiles::new(
         isoplane_fixtures::managed_probe(name)
             .into_iter()
             .map(|file| GuestFile {
@@ -16,7 +16,7 @@ pub fn files(name: &str) -> GuestFileSystem {
     .expect("valid managed application files")
 }
 
-pub fn prepare(name: &str, platform_files: GuestFileSystem) -> Result<Application, CaptureError> {
+pub fn prepare(name: &str, platform_files: GuestFiles) -> Result<Application, CaptureError> {
     prepare_configured(name, platform_files, b"{}", None)
 }
 
@@ -24,7 +24,7 @@ pub fn prepare(name: &str, platform_files: GuestFileSystem) -> Result<Applicatio
 /// initialization reads, and `network` as what that initialization may reach.
 pub fn prepare_configured(
     name: &str,
-    platform_files: GuestFileSystem,
+    platform_files: GuestFiles,
     runtime_config: &[u8],
     network: Option<isoplane_harness::preparation::PreparationNetwork>,
 ) -> Result<Application, CaptureError> {

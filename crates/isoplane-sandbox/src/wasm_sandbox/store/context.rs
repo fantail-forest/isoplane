@@ -167,7 +167,10 @@ pub(crate) struct StoreState {
 impl StoreState {
     pub(crate) fn new(bindings: Box<dyn PlatformServices>, cfg: &SandboxProfile) -> Self {
         Self::with_platform(
-            PlatformAbstractionLayer::runtime(bindings, cfg.platform_files.clone()),
+            PlatformAbstractionLayer::runtime(
+                bindings,
+                crate::wasm_sandbox::filesystem::GuestFileSystem::platform(&cfg.platform_files),
+            ),
             cfg,
         )
     }

@@ -36,7 +36,7 @@ pub use api::{
 #[cfg(feature = "local-debug")]
 pub use api::{DebugCapability, DebugFault, DebugModule, DebugStop, DEBUG_BUDGET_MS};
 pub use entry::clock::try_occupancy_nanos;
-pub use filesystem::{FileSystemError, GuestFile, GuestFileSystem};
+pub use filesystem::{FileSystemError, GuestFile, GuestFiles};
 pub use store::{Initializing, InstanceStore, PopulationSnapshot, StorePopulation};
 
 // Immutable inputs, captured output and storage contracts.
@@ -123,7 +123,7 @@ pub struct SandboxProfile {
     pub guard_size_bytes: u64,
     /// Read-only files the PAL filesystem serves to every guest, at
     /// pre-initialisation and at dispatch alike. Empty by default.
-    pub platform_files: GuestFileSystem,
+    pub platform_files: GuestFiles,
 }
 
 impl Default for SandboxProfile {
@@ -143,7 +143,7 @@ impl Default for SandboxProfile {
             max_wasm_stack_bytes: isoplane_contracts::config::DEFAULT_WASM_STACK_BYTES,
             pooling: true,
             guard_size_bytes: isoplane_contracts::config::DEFAULT_MEMORY_GUARD_BYTES,
-            platform_files: GuestFileSystem::default(),
+            platform_files: GuestFiles::default(),
         }
     }
 }

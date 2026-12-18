@@ -11,7 +11,7 @@ use {
 };
 use {
     isoplane_runtime_build::compilation_cache::Compiler,
-    isoplane_sandbox::wasm_sandbox::{GuestFileSystem, TemplateImage, WasmSandbox},
+    isoplane_sandbox::wasm_sandbox::{GuestFiles, TemplateImage, WasmSandbox},
 };
 
 /// An application prepared as a layer over the shared runtime's baseline,
@@ -126,7 +126,7 @@ fn runtime() -> &'static ModuleInput {
 /// runtime Task built, for a node serving `platform_files` on the engine
 /// [`crate::engine_configuration`] describes: the default limits and
 /// initialization budgets, no settings and no network.
-pub fn request(application_files: GuestFileSystem, platform_files: GuestFileSystem) -> FixturePlan {
+pub fn request(application_files: GuestFiles, platform_files: GuestFiles) -> FixturePlan {
     FixturePlan {
         engine: crate::engine_configuration(platform_files),
         application_files,

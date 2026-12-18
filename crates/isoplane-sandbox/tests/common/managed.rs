@@ -1,7 +1,7 @@
 use super::Recorder;
-use isoplane_sandbox::wasm_sandbox::{GuestFile, GuestFileSystem};
+use isoplane_sandbox::wasm_sandbox::{GuestFile, GuestFiles};
 
-pub fn probe_files(name: &str) -> GuestFileSystem {
+pub fn probe_files(name: &str) -> GuestFiles {
     let files = isoplane_fixtures::managed_probe(name)
         .into_iter()
         .map(|file| GuestFile {
@@ -10,7 +10,7 @@ pub fn probe_files(name: &str) -> GuestFileSystem {
             modified_ns: 0,
         })
         .collect();
-    GuestFileSystem::new(files).expect("valid managed probe files")
+    GuestFiles::new(files).expect("valid managed probe files")
 }
 
 impl Recorder {

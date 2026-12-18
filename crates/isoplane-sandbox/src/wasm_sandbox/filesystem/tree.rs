@@ -114,25 +114,25 @@ struct Tree {
     root_modified_ns: Option<u64>,
 }
 
-/// The declared set, cheap to clone and share across every store of an
-/// engine.
+/// A portable, immutable declaration of paths and file contents. The
+/// index is shared by every mount and rebuilt on deserialization.
 #[derive(Debug, Clone, Default)]
-pub struct GuestFileSystem(Arc<Tree>);
+pub struct GuestFiles(Arc<Tree>);
 
-impl serde::Serialize for GuestFileSystem {
+impl serde::Serialize for GuestFiles {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         self.files().serialize(serializer)
     }
 }
 
-impl<'de> serde::Deserialize<'de> for GuestFileSystem {
+impl<'de> serde::Deserialize<'de> for GuestFiles {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let files = Vec::<GuestFile>::deserialize(deserializer)?;
         Self::new(files).map_err(serde::de::Error::custom)
     }
 }
 
-impl GuestFileSystem {
+impl GuestFiles {
     /// Combine disjoint read-only namespaces, refusing duplicate paths and directory conflicts.
     pub fn merge(&self, other: &Self) -> Result<Self, FileSystemError> {
         if other.files().is_empty() {
@@ -256,45 +256,96 @@ impl GuestFileSystem {
         }
         *hash.finalize().as_bytes()
     }
+}
+
+/// The namespace selected for a store. The host's contribution is visible
+/// to lookups but is never part of a captured application.
+#[derive(Debug, Clone)]
+pub(in crate::wasm_sandbox) struct GuestFileSystem {
+    tree: Arc<Tree>,
+    application: GuestFiles,
+}
+
+impl GuestFileSystem {
+    pub(in crate::wasm_sandbox) fn platform(platform: &GuestFiles) -> Self {
+        Self {
+            tree: platform.0.clone(),
+            application: GuestFiles::default(),
+        }
+    }
+
+    pub(in crate::wasm_sandbox) fn mount(
+        platform: &GuestFiles,
+        application: &GuestFiles,
+    ) -> Result<Self, FileSystemError> {
+        let tree = platform.merge(application)?.0;
+        Ok(Self {
+            tree,
+            application: application.clone(),
+        })
+    }
+
+    pub(in crate::wasm_sandbox) fn with_application(
+        &self,
+        files: &GuestFiles,
+    ) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            !self.has_application(),
+            "template application files are already bound"
+        );
+        Ok(Self::mount(&GuestFiles(self.tree.clone()), files)?)
+    }
+
+    pub(in crate::wasm_sandbox) fn application(&self) -> &GuestFiles {
+        &self.application
+    }
+
+    pub(in crate::wasm_sandbox) fn has_application(&self) -> bool {
+        !self.application.files().is_empty()
+    }
 
     /// The node a record word names, or `None` for a word outside this set.
-    pub(in crate::wasm_sandbox) fn decode(&self, word: u32) -> Option<Node> {
+    pub(super) fn decode(&self, word: u32) -> Option<Node> {
         let node = Node(word);
         let count = match node.kind() {
             NodeKind::Root => return Some(node),
-            NodeKind::Directory => self.0.directories.len(),
-            NodeKind::File => self.0.files.len(),
+            NodeKind::Directory => self.tree.directories.len(),
+            NodeKind::File => self.tree.files.len(),
         };
         (node.index() < count).then_some(node)
     }
 
-    pub(in crate::wasm_sandbox) fn file(&self, node: Node) -> Option<&GuestFile> {
+    pub(super) fn file(&self, node: Node) -> Option<&GuestFile> {
         match node.kind() {
-            NodeKind::File => self.0.files.get(node.index()),
+            NodeKind::File => self.tree.files.get(node.index()),
             NodeKind::Root | NodeKind::Directory => None,
         }
     }
 
     /// A file's declared modification time; for a directory, the latest of
     /// the files beneath it; `None` only for the root of the empty set.
-    pub(in crate::wasm_sandbox) fn modified_ns(&self, node: Node) -> Option<u64> {
+    pub(super) fn modified_ns(&self, node: Node) -> Option<u64> {
         match node.kind() {
-            NodeKind::Root => self.0.root_modified_ns,
+            NodeKind::Root => self.tree.root_modified_ns,
             NodeKind::Directory => self
-                .0
+                .tree
                 .directories
                 .get(node.index())
                 .map(|directory| directory.modified_ns),
-            NodeKind::File => self.0.files.get(node.index()).map(|file| file.modified_ns),
+            NodeKind::File => self
+                .tree
+                .files
+                .get(node.index())
+                .map(|file| file.modified_ns),
         }
     }
 
     /// A directory's children in name order; `None` for a file.
-    pub(in crate::wasm_sandbox) fn children(&self, node: Node) -> Option<&[Child]> {
+    pub(super) fn children(&self, node: Node) -> Option<&[Child]> {
         match node.kind() {
-            NodeKind::Root => Some(&self.0.root),
+            NodeKind::Root => Some(&self.tree.root),
             NodeKind::Directory => self
-                .0
+                .tree
                 .directories
                 .get(node.index())
                 .map(|directory| directory.children.as_slice()),
@@ -303,16 +354,16 @@ impl GuestFileSystem {
     }
 
     /// The absolute path of a node; the root is `/`.
-    pub(in crate::wasm_sandbox) fn path(&self, node: Node) -> &str {
+    pub(super) fn path(&self, node: Node) -> &str {
         match node.kind() {
             NodeKind::Root => "/",
             NodeKind::Directory => self
-                .0
+                .tree
                 .directories
                 .get(node.index())
                 .map_or("/", |directory| directory.path.as_str()),
             NodeKind::File => self
-                .0
+                .tree
                 .files
                 .get(node.index())
                 .map_or("/", |file| file.path.as_str()),
@@ -323,11 +374,11 @@ impl GuestFileSystem {
         match node.kind() {
             NodeKind::Root => None,
             NodeKind::Directory => self
-                .0
+                .tree
                 .directories
                 .get(node.index())
                 .map(|directory| directory.parent),
-            NodeKind::File => self.0.file_parents.get(node.index()).copied(),
+            NodeKind::File => self.tree.file_parents.get(node.index()).copied(),
         }
     }
 
@@ -335,11 +386,7 @@ impl GuestFileSystem {
     /// `.` and empty components stay put; `..` climbs, and at the root it
     /// stays there only when the whole path is made of such components
     /// (libc's synthetic parent entry), otherwise it is an escape.
-    pub(in crate::wasm_sandbox) fn lookup(
-        &self,
-        from: Node,
-        path: &str,
-    ) -> Result<Node, LookupError> {
+    pub(super) fn lookup(&self, from: Node, path: &str) -> Result<Node, LookupError> {
         let named = path.split('/').any(|part| !is_synthetic(part));
         let mut current = from;
         for part in path.split('/') {
@@ -423,18 +470,20 @@ mod tests {
     }
 
     fn bundle() -> GuestFileSystem {
-        GuestFileSystem::new(vec![
-            modified("/etc/ssl/certs/ca-certificates.crt", 500),
-            modified("/etc/hostname", 700),
-            modified("/usr/share/zoneinfo/UTC", 300),
-        ])
-        .expect("a well-formed set")
+        GuestFileSystem::platform(
+            &GuestFiles::new(vec![
+                modified("/etc/ssl/certs/ca-certificates.crt", 500),
+                modified("/etc/hostname", 700),
+                modified("/usr/share/zoneinfo/UTC", 300),
+            ])
+            .expect("a well-formed set"),
+        )
     }
 
     #[test]
     fn a_set_is_identified_by_its_paths_and_bytes_and_not_by_its_times() {
         let set = |files: &[(&str, &[u8], u64)]| {
-            GuestFileSystem::new(
+            GuestFiles::new(
                 files
                     .iter()
                     .map(|&(path, bytes, modified_ns)| GuestFile {
@@ -495,7 +544,7 @@ mod tests {
             "the root reports the newest file anywhere"
         );
         assert_eq!(
-            GuestFileSystem::default().modified_ns(Node::ROOT),
+            GuestFileSystem::platform(&GuestFiles::default()).modified_ns(Node::ROOT),
             None,
             "the root of the empty set has no file to take a time from"
         );
@@ -504,7 +553,7 @@ mod tests {
     #[test]
     fn a_relative_path_is_refused() {
         assert_eq!(
-            GuestFileSystem::new(vec![file("etc/hostname")]).err(),
+            GuestFiles::new(vec![file("etc/hostname")]).err(),
             Some(FileSystemError::RelativePath {
                 path: "etc/hostname".into()
             }),
@@ -516,7 +565,7 @@ mod tests {
     fn an_empty_component_is_refused() {
         for path in ["/etc//hostname", "/etc/hostname/"] {
             assert_eq!(
-                GuestFileSystem::new(vec![file(path)]).err(),
+                GuestFiles::new(vec![file(path)]).err(),
                 Some(FileSystemError::EmptyComponent { path: path.into() }),
                 "an unnormalised path would never match a guest lookup"
             );
@@ -527,7 +576,7 @@ mod tests {
     fn a_dot_component_is_refused() {
         for path in ["/etc/./hostname", "/etc/../hostname"] {
             assert_eq!(
-                GuestFileSystem::new(vec![file(path)]).err(),
+                GuestFiles::new(vec![file(path)]).err(),
                 Some(FileSystemError::DotComponent { path: path.into() }),
                 "a declared path must be normalised so the tree has one name per node"
             );
@@ -537,7 +586,7 @@ mod tests {
     #[test]
     fn a_duplicate_path_is_refused() {
         assert_eq!(
-            GuestFileSystem::new(vec![file("/etc/hostname"), file("/etc/hostname")]).err(),
+            GuestFiles::new(vec![file("/etc/hostname"), file("/etc/hostname")]).err(),
             Some(FileSystemError::DuplicatePath {
                 path: "/etc/hostname".into()
             }),
@@ -548,7 +597,7 @@ mod tests {
     #[test]
     fn a_file_on_the_way_to_another_file_is_refused() {
         assert_eq!(
-            GuestFileSystem::new(vec![
+            GuestFiles::new(vec![
                 file("/etc"),
                 file("/etc-x"),
                 file("/etc/ssl/certs/ca-certificates.crt")
@@ -564,8 +613,9 @@ mod tests {
 
     #[test]
     fn the_empty_set_has_only_the_root() {
-        let files = GuestFileSystem::default();
-        assert!(files.files().is_empty(), "the default set declares nothing");
+        let empty = GuestFiles::default();
+        assert!(empty.files().is_empty(), "the default set declares nothing");
+        let files = GuestFileSystem::platform(&empty);
         assert_eq!(
             files.children(Node::ROOT).map(<[Child]>::len),
             Some(0),
@@ -710,7 +760,7 @@ mod tests {
             "a file index outside the set is not a node"
         );
         assert_eq!(
-            GuestFileSystem::default().decode(Node::file(0).word()),
+            GuestFileSystem::platform(&GuestFiles::default()).decode(Node::file(0).word()),
             None,
             "the empty set has no file nodes"
         );

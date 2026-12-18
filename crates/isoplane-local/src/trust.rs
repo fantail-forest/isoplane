@@ -7,7 +7,7 @@ pub use errors::*;
 #[cfg(test)]
 mod tests;
 
-use isoplane_sandbox::wasm_sandbox::{GuestFile, GuestFileSystem};
+use isoplane_sandbox::wasm_sandbox::{GuestFile, GuestFiles};
 use rustls_pki_types::{pem::PemObject, CertificateDer};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -73,8 +73,8 @@ impl GuestTrust {
 
     /// Clones share verified bytes. Neither host supplies the path or
     /// reconstructs a timestamp independently.
-    pub fn files(&self) -> GuestFileSystem {
-        GuestFileSystem::new(vec![self.file.clone()]).expect("one canonical certificate path")
+    pub fn files(&self) -> GuestFiles {
+        GuestFiles::new(vec![self.file.clone()]).expect("one canonical certificate path")
     }
 }
 

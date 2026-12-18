@@ -9,7 +9,7 @@ use filesystem::{call, dispatch, RET, ROOT};
 use isoplane_contracts::guest::filesystem::Operation;
 use isoplane_contracts::guest::imports::MAX_OUT_BUFFER_BYTES;
 use isoplane_sandbox::wasm_sandbox::{
-    testing::StoreBackend, Completion, GuestFile, GuestFileSystem, RemainingBudget, SandboxProfile,
+    testing::StoreBackend, Completion, GuestFile, GuestFiles, RemainingBudget, SandboxProfile,
     WasmSandbox,
 };
 
@@ -70,10 +70,10 @@ fn path(text: &str) -> String {
     format!("(i32.const {offset}) (i32.const {})", text.len())
 }
 
-fn declared() -> GuestFileSystem {
+fn declared() -> GuestFiles {
     let mut big = vec![0xAB; MAX_OUT_BUFFER_BYTES + BIG_TAIL];
     big[MAX_OUT_BUFFER_BYTES..].fill(0xCD);
-    GuestFileSystem::new(vec![
+    GuestFiles::new(vec![
         GuestFile {
             path: format!("/{BUNDLE_PATH}"),
             bytes: Arc::from(BUNDLE),
@@ -93,7 +93,7 @@ fn declared() -> GuestFileSystem {
     .expect("the fixture set is well formed")
 }
 
-fn engine_with(files: GuestFileSystem) -> WasmSandbox {
+fn engine_with(files: GuestFiles) -> WasmSandbox {
     WasmSandbox::new(SandboxProfile {
         platform_files: files,
         ..small_engine_config()
@@ -872,7 +872,7 @@ fn file_descriptors_and_directory_cursors_survive_capture_in_guest_memory_alone(
 
 #[test]
 fn an_empty_declared_set_is_the_empty_root() {
-    let engine = engine_with(GuestFileSystem::new(vec![]).expect("an empty set is valid"));
+    let engine = engine_with(GuestFiles::new(vec![]).expect("an empty set is valid"));
     let body = format!(
         "{} {} {} {} {}",
         call(Operation::Stat, &[ROOT, RET]),

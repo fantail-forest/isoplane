@@ -26,7 +26,7 @@ use fixed_dns::FixedDns;
 use isoplane_contracts::identity::InstanceId;
 use isoplane_harness::{Reactor, ReturnedGuest, WAKE_DEADLINE};
 use isoplane_sandbox::wasm_sandbox::Completion;
-use isoplane_sandbox::wasm_sandbox::GuestFileSystem;
+use isoplane_sandbox::wasm_sandbox::GuestFiles;
 use material_peer::{Crl, Issuers, MaterialPeer, Ocsp, RetrievalLeaf, Sentinel};
 use no_dns::NoDns;
 use tls_chains::parse_chain;
@@ -124,8 +124,8 @@ async fn each_instance_starts_its_own_tls_session_cache() {
             .collect();
         let host = isoplane_execution::execution_engine::ExecutionConfig::default();
         let mut request = shared_runtime::request(
-            GuestFileSystem::new(files).expect("valid application files"),
-            GuestFileSystem::default(),
+            GuestFiles::new(files).expect("valid application files"),
+            GuestFiles::default(),
         );
         request.initialization.network = Some(PreparationNetwork {
             tenant: "tls-session-test".into(),
@@ -1399,7 +1399,7 @@ in_mono_runtime! {
 /// Past the store provider's five-second recheck interval.
 const RECHECK_MS: u64 = 6_000;
 
-fn reactor_serving(peers: Vec<std::net::SocketAddr>, files: GuestFileSystem) -> Reactor {
+fn reactor_serving(peers: Vec<std::net::SocketAddr>, files: GuestFiles) -> Reactor {
     let reactor = Reactor::with_platform_files(
         InstanceId::issue().unwrap(),
         admitting(peers, Box::new(NoDns)),

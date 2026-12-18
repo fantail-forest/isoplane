@@ -172,13 +172,13 @@ impl WasmSandbox {
         &self,
         template_wasm: &[u8],
         identity: PreparedIdentity,
-        application_files: crate::wasm_sandbox::GuestFileSystem,
+        application_files: crate::wasm_sandbox::GuestFiles,
     ) -> Result<PreparedTemplate> {
-        self.inner
-            .cfg
-            .platform_files
-            .merge(&application_files)
-            .map_err(|error| PreparedError::Engine(error.into()))?;
+        let filesystem = crate::wasm_sandbox::filesystem::GuestFileSystem::mount(
+            &self.inner.cfg.platform_files,
+            &application_files,
+        )
+        .map_err(|error| PreparedError::Engine(error.into()))?;
         for payload in wasmparser::Parser::new(0).parse_all(template_wasm) {
             if matches!(
                 payload.map_err(|error| PreparedError::Engine(error.into()))?,
@@ -191,7 +191,7 @@ impl WasmSandbox {
         }
         let template = self
             .load_template(template_wasm)
-            .and_then(|template| template.with_application_files(application_files))
+            .and_then(|template| template.bind_filesystem(filesystem))
             .map_err(PreparedError::Engine)?;
         self.prepare_unchanged(&template, identity)
     }
@@ -726,7 +726,7 @@ mod tests {
             .prepare_template_with_files(
                 &wasm,
                 identity,
-                crate::wasm_sandbox::GuestFileSystem::default(),
+                crate::wasm_sandbox::GuestFiles::default(),
             )
             .expect("prepare");
         (engine, prepared, identity)

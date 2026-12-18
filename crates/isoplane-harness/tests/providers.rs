@@ -60,7 +60,7 @@ async fn preserves_application_state(provider: &FixtureCompiler) {
     let request = FixturePlan {
         guest_memory_bytes: None,
         validation_limits: Default::default(),
-        application_files: isoplane_sandbox::wasm_sandbox::GuestFileSystem::new(vec![
+        application_files: isoplane_sandbox::wasm_sandbox::GuestFiles::new(vec![
             isoplane_sandbox::wasm_sandbox::GuestFile {
                 path: "/config.json".into(),
                 bytes: b"application asset".as_slice().into(),
@@ -116,7 +116,7 @@ async fn layered_preparation_accepts_a_guest_without_an_initializer() {
     )
     .expect("guest without initializer");
     let engine = common::engine();
-    let files = isoplane_sandbox::wasm_sandbox::GuestFileSystem::new(vec![
+    let files = isoplane_sandbox::wasm_sandbox::GuestFiles::new(vec![
         isoplane_sandbox::wasm_sandbox::GuestFile {
             path: "/config.json".into(),
             bytes: b"asset".as_slice().into(),

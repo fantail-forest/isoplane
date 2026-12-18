@@ -1,6 +1,6 @@
 use isoplane_contracts::guest::filesystem::{APPLICATION_PACKAGE_ROOT, HOST_ROOT};
 use isoplane_runtime_build::runtime_validation::{SdkError, SdkRuntime};
-use isoplane_sandbox::wasm_sandbox::{FileSystemError, GuestFile, GuestFileSystem};
+use isoplane_sandbox::wasm_sandbox::{FileSystemError, GuestFile, GuestFiles};
 
 const MANIFEST: &str = "application.json";
 const ASSEMBLIES: &str = "assemblies/";
@@ -62,7 +62,7 @@ pub enum ArchiveError {
 #[derive(Debug)]
 pub struct ApplicationArchive {
     /// The files the host serves while preparing and running it.
-    pub files: GuestFileSystem,
+    pub files: GuestFiles,
     /// The runtime it was built against.
     pub runtime: SdkRuntime,
 }
@@ -195,7 +195,7 @@ impl ArchiveReader {
             return Err(ArchiveError::NoManifest);
         }
         Ok(ApplicationArchive {
-            files: GuestFileSystem::new(self.files)?,
+            files: GuestFiles::new(self.files)?,
             runtime: self.runtime.ok_or(ArchiveError::NoRuntime)?,
         })
     }
@@ -282,11 +282,11 @@ mod tests {
         bytes
     }
 
-    fn application_files(archive: &[u8]) -> Result<GuestFileSystem, ArchiveError> {
+    fn application_files(archive: &[u8]) -> Result<GuestFiles, ArchiveError> {
         decode(archive, UNBOUNDED).map(|package| package.files)
     }
 
-    fn paths(files: &GuestFileSystem) -> Vec<&str> {
+    fn paths(files: &GuestFiles) -> Vec<&str> {
         files
             .files()
             .iter()

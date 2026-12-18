@@ -13,7 +13,7 @@ pub struct Deployed {
 #[derive(Clone)]
 pub struct Guest {
     pub wasm: Vec<u8>,
-    pub files: isoplane_sandbox::wasm_sandbox::GuestFileSystem,
+    pub files: isoplane_sandbox::wasm_sandbox::GuestFiles,
     pub runtime: isoplane_contracts::identity::RuntimeVersion,
 }
 
@@ -42,7 +42,7 @@ impl From<&str> for Guest {
             runtime: isoplane_contracts::identity::RuntimeVersion::SharedRuntime {
                 sdk_version: isoplane_fixtures::release_version(),
             },
-            files: isoplane_sandbox::wasm_sandbox::GuestFileSystem::new(files)
+            files: isoplane_sandbox::wasm_sandbox::GuestFiles::new(files)
                 .expect("valid managed fixture files"),
         }
     }

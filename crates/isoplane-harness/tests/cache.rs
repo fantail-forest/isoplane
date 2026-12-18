@@ -37,7 +37,7 @@ fn request(wasm: &[u8]) -> FixturePlan {
     FixturePlan {
         guest_memory_bytes: None,
         validation_limits: Default::default(),
-        application_files: isoplane_sandbox::wasm_sandbox::GuestFileSystem::default(),
+        application_files: isoplane_sandbox::wasm_sandbox::GuestFiles::default(),
         engine: common::engine_config(),
         runtime: RuntimeVersion::RawWasm,
         memory_limit: isoplane_contracts::config::GuestMemoryBytes::default(),

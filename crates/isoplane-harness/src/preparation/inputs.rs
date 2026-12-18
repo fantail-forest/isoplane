@@ -8,7 +8,7 @@ use isoplane_contracts::{
 use isoplane_providers::application_secret_source::GuestSettings;
 use isoplane_sandbox::wasm_sandbox::{
     ApplicationBase, ApplicationBundle, ApplicationCapture, ApplicationPlan, BaselineRequest,
-    CaptureError, GuestFileSystem, ModuleInput, ModuleProfile, ModulePurpose, PreparationNetwork,
+    CaptureError, GuestFiles, ModuleInput, ModuleProfile, ModulePurpose, PreparationNetwork,
     PreparedIdentity, RuntimeImage, RuntimeSource, SandboxProfile,
 };
 use std::path::Path;
@@ -46,7 +46,7 @@ impl FixtureSettings {
 #[derive(Clone)]
 pub struct FixturePlan {
     pub engine: SandboxProfile,
-    pub application_files: GuestFileSystem,
+    pub application_files: GuestFiles,
     pub runtime: RuntimeVersion,
     pub memory_limit: GuestMemoryBytes,
     pub guest_memory_bytes: Option<GuestMemoryBytes>,

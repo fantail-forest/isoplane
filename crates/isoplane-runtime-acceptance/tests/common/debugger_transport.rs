@@ -11,7 +11,7 @@ use isoplane_harness::{Network, Reactor};
 use isoplane_sandbox::wasm_sandbox::testing::DebugProgram;
 use isoplane_sandbox::wasm_sandbox::{
     testing::{GuestImport, PlatformServices},
-    GuestFile, GuestFileSystem, RemainingBudget,
+    GuestFile, GuestFiles, RemainingBudget,
 };
 use isoplane_sandbox::wasm_sandbox::{AdditionalDestinations, PublicDestinations};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -171,7 +171,7 @@ pub(super) fn debug_activator(package: &str, endpoint: SocketAddr) -> Arc<DebugP
     });
     let engine = Arc::new(
         isoplane_sandbox::wasm_sandbox::WasmSandbox::new(isoplane_harness::engine_configuration(
-            GuestFileSystem::new(files).unwrap(),
+            GuestFiles::new(files).unwrap(),
         ))
         .unwrap(),
     );

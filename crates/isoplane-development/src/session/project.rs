@@ -16,8 +16,8 @@ use isoplane_local::{
 use isoplane_providers::application_secret_source::{GuestSettings, SettingsSnapshot};
 use isoplane_runtime_build::{baseline::RuntimeBaselines, compilation_cache::ProjectCompiler};
 use isoplane_sandbox::wasm_sandbox::{
-    ApplicationBase, ApplicationBundle, ApplicationPlan, GuestFileSystem, ModuleInput,
-    NetworkAuthority, PreparationNetwork,
+    ApplicationBase, ApplicationBundle, ApplicationPlan, GuestFiles, ModuleInput, NetworkAuthority,
+    PreparationNetwork,
 };
 use std::{path::PathBuf, sync::Arc};
 use tokio_util::sync::CancellationToken;
@@ -42,8 +42,8 @@ struct Package {
     settings: SettingsSnapshot,
     runtime: RuntimeVersion,
     module: ModuleInput,
-    platform: GuestFileSystem,
-    files: GuestFileSystem,
+    platform: GuestFiles,
+    files: GuestFiles,
     compiler: ProjectCompiler,
     storage: PathBuf,
 }

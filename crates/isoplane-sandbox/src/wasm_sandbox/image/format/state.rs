@@ -10,7 +10,7 @@ use crate::wasm_sandbox::{MemoryLayer, ModuleHash, TemplateImage, WasmSandbox};
 #[derive(Serialize, Deserialize)]
 pub(super) struct State {
     pub(super) prefetch: Vec<super::ReadAhead>,
-    pub(super) application_files: crate::wasm_sandbox::GuestFileSystem,
+    pub(super) application_files: crate::wasm_sandbox::GuestFiles,
     pub(super) memory_pages: u32,
     pub(super) prepared_resources: isoplane_contracts::guest::native_io::PreparedResources,
     pub(super) mut_globals: Vec<TemplateGlobal>,
@@ -24,7 +24,7 @@ impl State {
         let inner = &template.inner;
         Self {
             prefetch: Vec::new(),
-            application_files: inner.application_files.clone(),
+            application_files: inner.filesystem.application().clone(),
             memory_pages: inner.memory_pages,
             prepared_resources: inner.prepared_resources.clone(),
             mut_globals: inner.mut_globals.clone(),
@@ -36,10 +36,9 @@ impl State {
 
     pub(super) fn filesystem(
         &self,
-        platform: &crate::wasm_sandbox::GuestFileSystem,
-    ) -> Result<crate::wasm_sandbox::GuestFileSystem> {
-        platform
-            .merge(&self.application_files)
+        platform: &crate::wasm_sandbox::GuestFiles,
+    ) -> Result<crate::wasm_sandbox::filesystem::GuestFileSystem> {
+        crate::wasm_sandbox::filesystem::GuestFileSystem::mount(platform, &self.application_files)
             .map_err(|error| PreparedError::Engine(error.into()))
     }
 
@@ -84,7 +83,7 @@ impl WasmSandbox {
         state: State,
         image: MemoryLayer,
     ) -> Result<TemplateImage> {
-        let filesystem_files = state.filesystem(&self.inner.cfg.platform_files)?;
+        let filesystem = state.filesystem(&self.inner.cfg.platform_files)?;
         Ok(TemplateImage {
             hash: ModuleHash(manifest.module_hash),
             abi_rev: manifest.abi_rev,
@@ -98,8 +97,7 @@ impl WasmSandbox {
                 #[cfg(target_os = "linux")]
                 initialization_layer: None,
                 activation_prefetch: None,
-                application_files: state.application_files,
-                filesystem_files,
+                filesystem,
                 native,
                 image: Arc::new(image),
                 memory_pages: state.memory_pages,
