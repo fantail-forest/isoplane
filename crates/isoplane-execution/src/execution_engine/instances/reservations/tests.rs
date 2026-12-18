@@ -5,7 +5,7 @@ use crate::{
     execution_engine::{
         admission::request::RequestRoute,
         completion::InvocationOwner,
-        instances::{idle::Allocation, resident::LifecycleTier},
+        instances::resident::LifecycleTier,
         scheduling::{
             workers::worker_tests::{app, http, services},
             Visit,
@@ -215,7 +215,7 @@ fn a_failed_acquisition_gets_one_final_join_unless_the_attempt_ended() {
             _ => {
                 let lease = attempt.expect("the existing store remains eligible");
                 assert_eq!(lease.slot.id(), slot.id());
-                assert_eq!(lease.phase.allocation, Allocation::Joined);
+                assert!(lease.joined());
                 engine.instances.release_reservation(slot.id());
             }
         }

@@ -1,5 +1,7 @@
 //! Placement, grace holds and exclusive reservations on live instances.
 mod activation;
+mod starts;
+pub(super) use starts::{Reservation, ReservedStart};
 pub(super) mod idle;
 mod idle_deadline;
 pub(super) use idle_deadline::IdleDeadline;
@@ -87,7 +89,7 @@ pub(super) struct InstanceManager {
     source: EngineSource,
     residents: Arc<Residents>,
     active: ShardedMap<InstanceId, Occupants>,
-    starts: ShardedMap<InstanceId, state::StartBatch>,
+    starts: ShardedMap<InstanceId, starts::StartQueue>,
     requests_per_instance: std::num::NonZeroU16,
     instances_per_application: u32,
     max_idle: usize,

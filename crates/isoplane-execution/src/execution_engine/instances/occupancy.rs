@@ -1,6 +1,6 @@
 //! Only the instance owner can change occupancy or move a waiting start.
 //! No caller retains a guard on either map across guest entry.
-use std::{collections::VecDeque, sync::Arc, time::Instant};
+use std::sync::Arc;
 
 use super::resident::ResidentInstance;
 use crate::execution_engine::admission::request::Responder;
@@ -8,11 +8,9 @@ use isoplane_contracts::{capacity::CapacityLease, identity::InstanceId};
 #[cfg(any(test, feature = "test-util"))]
 use std::sync::atomic::Ordering;
 
-use super::{idle::Allocation, InstanceManager};
+use super::InstanceManager;
 use crate::execution_engine::{
-    completion::InvocationOwner,
-    lifecycle::Registration,
-    state::{self, UnstartedInvocation},
+    completion::InvocationOwner, lifecycle::Registration, state::UnstartedInvocation,
 };
 
 /// The request charge stays attached while the guest is parked, including
@@ -185,8 +183,12 @@ impl InstanceManager {
         });
     }
 
+    pub(super) fn reserve_wait(&self, instance: InstanceId) {
+        self.active.upsert(instance, |active| active.joining += 1);
+    }
+
     /// Releases a joined dispatch's reserved place without it having begun.
-    pub(in crate::execution_engine) fn release_reservation(&self, instance: InstanceId) -> usize {
+    pub(super) fn release_reservation(&self, instance: InstanceId) -> usize {
         self.active
             .with_mut_or_remove(
                 &instance,
@@ -346,52 +348,6 @@ impl InstanceManager {
             .unwrap_or_default()
     }
 
-    /// When an idle store was removed from the pool, it has no shared
-    /// reservation yet. Preserve the original allocation across the wait.
-    pub(in crate::execution_engine) fn queue_start(
-        &self,
-        instance: InstanceId,
-        source: Allocation,
-        queued: Instant,
-        job: UnstartedInvocation,
-    ) {
-        if source != Allocation::Joined {
-            self.active.upsert(instance, |active| active.joining += 1);
-        }
-        self.starts.upsert(instance, |starts| {
-            starts.push_back(state::WaitingStart {
-                queued,
-                source,
-                job,
-            })
-        });
-    }
-
-    pub(in crate::execution_engine) fn next_start(
-        &self,
-        instance: InstanceId,
-    ) -> Option<state::WaitingStart> {
-        let waiting = self
-            .starts
-            .with_mut_or_remove(&instance, VecDeque::pop_front, VecDeque::is_empty)
-            .flatten()?;
-        if waiting.source != Allocation::Joined {
-            self.release_reservation(instance);
-        }
-        Some(waiting)
-    }
-
-    pub(in crate::execution_engine) fn has_starts(&self, instance: InstanceId) -> bool {
-        self.starts.contains_key(&instance)
-    }
-
-    pub(in crate::execution_engine) fn withdraw_starts(
-        &self,
-        instance: InstanceId,
-    ) -> state::StartBatch {
-        self.starts.remove(&instance).unwrap_or_default()
-    }
-
     /// Workers have joined. Transfer each pending start and each occupied
     /// request to its finalizer exactly once.
     pub(in crate::execution_engine) fn close_requests(
@@ -401,20 +357,12 @@ impl InstanceManager {
     ) {
         for (_, starts) in self.starts.drain() {
             for waiting in starts {
-                unstarted(waiting.job);
+                unstarted(waiting.release());
             }
         }
         for (id, group) in self.active.drain() {
             running(id, group.dispatches);
         }
-    }
-
-    #[cfg(test)]
-    pub(in crate::execution_engine) fn waiting_starts(
-        &self,
-        instance: InstanceId,
-    ) -> Option<usize> {
-        self.starts.with(&instance, VecDeque::len)
     }
 }
 

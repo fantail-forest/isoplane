@@ -8,11 +8,10 @@ use crate::execution_engine::{
     admission::request::{answer, InvocationReply},
     instances::{
         self,
-        idle::Allocation,
         resident::{ResidentInstance, TransitionError},
     },
     lifecycle::Registration,
-    state::{self, PlacementError, UnstartedCause, UnstartedInvocation},
+    state::{PlacementError, UnstartedCause, UnstartedInvocation},
 };
 
 impl InvocationCompletion {
@@ -119,23 +118,16 @@ impl InvocationCompletion {
     }
 
     fn end_queued_starts(&self, instance: InstanceId, reason: TerminalReason, status: u16) {
-        for state::WaitingStart {
-            queued,
-            job,
-            source,
-        } in self.instances.withdraw_starts(instance)
-        {
+        self.instances.withdraw_starts(instance, |job, joined| {
             let owner = job.completion.clone();
-            owner.add_thread_wait(queued.elapsed());
             owner.in_scope(|| {
-                self.instances.release_reservation(instance);
-                if reason == TerminalReason::EntryRefused && source == Allocation::Joined {
+                if reason == TerminalReason::EntryRefused && joined {
                     Self::refuse_joined_start(job);
                 } else {
                     Self::finish_before_entry(job, reason, status);
                 }
             });
-        }
+        });
     }
 
     /// Answers a dispatch that reserved a place on an instance which ended

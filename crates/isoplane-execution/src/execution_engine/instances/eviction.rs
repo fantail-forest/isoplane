@@ -69,7 +69,7 @@ impl ReleaseResident for InstanceManager {
             version = %module.version, instance = id.0, previous = "parked", current = "discarded", cause);
         drop(execution);
         if let Some((places, jobs)) = returning {
-            places.publish(jobs);
+            places.publish(jobs.into_iter().map(|waiting| waiting.release()).collect());
         }
         Some(bytes)
     }
@@ -79,10 +79,7 @@ impl InstanceManager {
     fn waiting_batch(&self, id: InstanceId) -> Option<(usize, u64)> {
         self.starts
             .with(&id, |starts| {
-                let first = starts
-                    .iter()
-                    .map(|waiting| waiting.job.completion.arrival_order())
-                    .min()?;
+                let first = starts.iter().map(|waiting| waiting.arrival()).min()?;
                 Some((starts.len(), first))
             })
             .flatten()

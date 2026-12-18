@@ -7,10 +7,7 @@ use crate::execution_engine::{
 };
 
 #[cfg(test)]
-use std::{
-    sync::atomic::Ordering,
-    time::{Duration, Instant},
-};
+use std::{sync::atomic::Ordering, time::Duration};
 
 #[cfg(test)]
 use isoplane_contracts::{
@@ -734,9 +731,10 @@ pub(in crate::execution_engine) mod worker_tests {
 
     #[test]
     fn a_dispatch_joins_only_an_instance_with_nothing_waiting_for_its_thread() {
+        use tokio::time::Instant;
         let events = Events::new("join-rule");
         let executor = executor(ExecutionConfig {
-            requests_per_instance: std::num::NonZeroU16::new(2).unwrap(),
+            requests_per_instance: std::num::NonZeroU16::new(3).unwrap(),
             ..crate::fakes::execution_config("join-rule")
         });
         let module = app(
@@ -785,13 +783,22 @@ pub(in crate::execution_engine) mod worker_tests {
             };
             (job, answer)
         };
-        let (waiting_start, _) = job(2);
-        executor.instances.queue_start(
-            slot.id(),
-            Allocation::Joined,
-            Instant::now(),
-            waiting_start,
-        );
+        let reserve = |id| {
+            let (job, answer) = job(id);
+            let lease = executor
+                .instances
+                .acquire(&job.completion.placement().unwrap())
+                .unwrap();
+            assert!(lease.joined());
+            assert_eq!(
+                lease.slot.id(),
+                slot.id(),
+                "the parked instance takes the dispatch"
+            );
+            (lease.bind(job), answer)
+        };
+        let (waiting, _) = reserve(2);
+        executor.instances.queue_start(waiting, Instant::now());
         assert!(
             matches!(
                 executor.instances.join_shared(&entry, false),
@@ -799,36 +806,24 @@ pub(in crate::execution_engine) mod worker_tests {
             ),
             "a dispatch waiting to start means the instance is behind"
         );
-        let waiting_start = executor
-            .instances
-            .next_start(slot.id())
-            .expect("the queued start");
-        InvocationCompletion::stop_unstarted(waiting_start.job);
+        executor.instances.withdraw_starts(slot.id(), |job, _| {
+            InvocationCompletion::stop_unstarted(job)
+        });
 
-        let instances::Join::Joined(joined) = executor.instances.join_shared(&entry, false) else {
-            panic!("an instance with nothing waiting for its thread must take a dispatch")
-        };
-        assert_eq!(
-            joined.id(),
-            slot.id(),
-            "the parked instance takes the dispatch"
-        );
+        let (start, answer) = reserve(3);
+        let (last, _) = reserve(4);
         assert!(
             matches!(
                 executor.instances.join_shared(&entry, true),
                 instances::Join::Unavailable { held: false }
             ),
-            "one parked request and one reservation fill the configured two slots"
+            "one parked request and two reservations fill the configured three slots"
         );
         // As a dispatch that joined while a slice ran: it starts from the wake.
-        let (start, answer) = job(3);
-        executor.instances.queue_start(
-            slot.id(),
-            Allocation::Joined,
-            Instant::now() - Duration::from_millis(5),
-            start,
-        );
-        executor.scheduler.queue_wake(joined);
+        executor
+            .instances
+            .queue_start(start, Instant::now() - Duration::from_millis(5));
+        executor.scheduler.queue_wake(slot.clone());
         let joined = answer
             .recv_timeout(Duration::from_secs(10))
             .expect("the joined dispatch must be answered");
@@ -844,6 +839,7 @@ pub(in crate::execution_engine) mod worker_tests {
             "the joined dispatch's wait for the thread must be measured: {joined:?}"
         );
 
+        executor.instances.queue_start(last, Instant::now());
         executor.shutdown_blocking();
     }
 }

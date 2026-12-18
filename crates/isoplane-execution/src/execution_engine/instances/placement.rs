@@ -174,11 +174,11 @@ impl InstanceManager {
     /// refusal must relinquish the store before returning it to the pool.
     pub(in crate::execution_engine) fn start<'s>(
         self: &Arc<Self>,
-        slot: &Arc<ResidentInstance>,
-        source: Allocation,
-        job: UnstartedInvocation,
+        start: super::ReservedStart,
         permit: SlicePermit<'s>,
     ) -> StartDecision<'s> {
+        let (resident, source, job) = start.into_parts();
+        let slot = &resident;
         let plan = job
             .completion
             .placement()

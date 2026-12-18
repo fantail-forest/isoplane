@@ -328,8 +328,8 @@ fn joins_queued_behind_the_last_slice_of_a_discarded_instance_are_all_refused() 
     );
 }
 
-#[test]
-fn pressure_returns_unstarted_joins_in_order_only_when_the_queue_can_hold_them() {
+#[tokio::test(start_paused = true)]
+async fn pressure_returns_unstarted_joins_in_order_only_when_the_queue_can_hold_them() {
     let executor = executor(ExecutionConfig {
         exec_threads: 0,
         instances_per_application: 1,
@@ -345,6 +345,8 @@ fn pressure_returns_unstarted_joins_in_order_only_when_the_queue_can_hold_them()
         answer
     });
     assert!(executor.reclamation_candidates().is_empty());
+    let waited = Duration::from_millis(120);
+    tokio::time::advance(waited).await;
     drop(release);
     running.join().expect("the first request finishes");
     assert_eq!(first.try_recv().unwrap().status, 200);
@@ -385,6 +387,11 @@ fn pressure_returns_unstarted_joins_in_order_only_when_the_queue_can_hold_them()
             }
         };
         assert_eq!(queued.rec.dispatch_id, id);
+        assert_eq!(
+            queued.completion.usage().thread_wait_ns,
+            waited.as_nanos() as u64,
+            "returning a reserved start must preserve the time spent waiting on the instance"
+        );
         executor.scheduler.run_dispatch(*queued);
         assert_eq!(answer.try_recv().unwrap().status, 200);
     }
@@ -399,19 +406,18 @@ fn starts_queued_after_their_instance_ended_are_all_refused_by_its_next_wake() {
     });
     let (step, entered, release) = hold();
     let module = app(&executor, "late-joins", FakeBehaviour::program([step]));
-    let entry = executor.lifecycle.current(&module).unwrap();
-
     let (running, slot, last) = hold_the_last_slice(&executor, &module, 1, &entered);
     let late = [2, 3].map(|did| {
+        let (job, response, owner) = job(&executor, &module, did, None);
+        let lease = executor
+            .instances
+            .acquire(&owner.placement().unwrap())
+            .unwrap();
         assert!(
-            matches!(
-                executor.instances.join_shared(&entry, true),
-                instances::Join::Joined(joined) if joined.id() == slot.id()
-            ),
+            lease.joined() && lease.slot.id() == slot.id(),
             "dispatch {did} reserves a place on the running instance"
         );
-        let (job, response, _) = job(&executor, &module, did, None);
-        (did, job, response)
+        (did, lease.bind(job), response)
     });
     slot.discard();
     drop(release);
@@ -431,7 +437,7 @@ fn starts_queued_after_their_instance_ended_are_all_refused_by_its_next_wake() {
     let answers = {
         let _execution = slot.lock_execution();
         late.map(|(did, job, response)| {
-            executor.scheduler.start_shared(&slot, job);
+            executor.scheduler.begin_dispatch(job);
             (did, response)
         })
     };
@@ -1426,12 +1432,7 @@ fn a_late_worker_refusal_cannot_discard_an_instance_reserved_for_a_new_start() {
         "the new reservation owns disposal"
     );
     assert!(engine.slot(slot.id()).is_some());
-    {
-        let execution = slot.lock_execution();
-        engine
-            .scheduler
-            .begin_dispatch(&execution, start, lease.phase.allocation);
-    }
+    engine.scheduler.begin_dispatch(lease.bind(start));
     assert_eq!(response.try_recv().unwrap().status, 200);
     assert_eq!(owner.usage().slices, 1);
     assert_eq!(engine.idle_instances(&module), Some(1));

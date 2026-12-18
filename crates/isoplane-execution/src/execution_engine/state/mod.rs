@@ -2,7 +2,7 @@
 pub(super) mod index;
 pub(super) mod scope;
 
-use std::{collections::VecDeque, sync::Arc, time::Instant};
+use std::sync::Arc;
 
 use isoplane_contracts::{
     guest::invocation::DispatchRecord,
@@ -11,7 +11,7 @@ use isoplane_contracts::{
 
 use super::{
     completion::InvocationOwner,
-    instances::{idle::Allocation, resident::ResidentInstance},
+    instances::{resident::ResidentInstance, Reservation},
     lifecycle::Registration,
 };
 
@@ -54,27 +54,6 @@ pub enum ScheduleResult {
 pub(super) struct InstanceLease<Phase = Reservation> {
     pub(super) slot: Arc<ResidentInstance>,
     pub(super) phase: Phase,
-}
-
-pub(super) struct Reservation {
-    pub(super) activated_for_hold: bool,
-    pub(super) allocation: Allocation,
-}
-
-impl InstanceLease {
-    pub(super) fn reserved(
-        slot: Arc<ResidentInstance>,
-        allocation: Allocation,
-        activated_for_hold: bool,
-    ) -> Self {
-        Self {
-            slot,
-            phase: Reservation {
-                allocation,
-                activated_for_hold,
-            },
-        }
-    }
 }
 
 pub(super) enum UnstartedCause {
@@ -149,22 +128,16 @@ impl PlacementRequest {
 
 /// A pressure victim can ask for a whole batch of places. Publishing or
 /// dropping the returned right resolves that reservation exactly once.
-pub(super) type StartBatch = VecDeque<WaitingStart>;
-pub(super) struct WaitingStart {
-    pub(super) queued: Instant,
-    pub(super) source: Allocation,
-    pub(super) job: UnstartedInvocation,
-}
 pub(super) enum ReturnError {
     Full,
     Closed,
 }
-pub(super) struct ReturnReservation(Box<dyn FnOnce(StartBatch) + Send>);
+pub(super) struct ReturnReservation(Box<dyn FnOnce(Vec<UnstartedInvocation>) + Send>);
 impl ReturnReservation {
-    pub(super) fn new(publish: impl FnOnce(StartBatch) + Send + 'static) -> Self {
+    pub(super) fn new(publish: impl FnOnce(Vec<UnstartedInvocation>) + Send + 'static) -> Self {
         Self(Box::new(publish))
     }
-    pub(super) fn publish(self, jobs: StartBatch) {
+    pub(super) fn publish(self, jobs: Vec<UnstartedInvocation>) {
         (self.0)(jobs)
     }
 }

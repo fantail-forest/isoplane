@@ -317,10 +317,10 @@ struct QueuePlaces {
 }
 
 impl QueuePlaces {
-    pub(super) fn publish(mut self, jobs: super::state::StartBatch) {
+    pub(super) fn publish(mut self, jobs: Vec<UnstartedInvocation>) {
         let scheduled = jobs
             .into_iter()
-            .map(|start| ScheduledInvocation::waiting(Box::new(start.job)))
+            .map(|job| ScheduledInvocation::waiting(Box::new(job)))
             .collect::<Vec<_>>();
         let mut state = self.queue.state.lock();
         if state.closed {

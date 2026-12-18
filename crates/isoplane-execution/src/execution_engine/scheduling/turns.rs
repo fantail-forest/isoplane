@@ -1,7 +1,5 @@
-use std::{
-    sync::{atomic::Ordering, Arc},
-    time::Instant,
-};
+use std::sync::{atomic::Ordering, Arc};
+use tokio::time::Instant;
 
 #[cfg(test)]
 use isoplane_contracts::guest::invocation::DispatchKind;
@@ -14,11 +12,11 @@ use crate::execution_engine::{
     first_activation,
     instances::{
         self,
-        idle::Allocation,
         resident::{ExecutionGuard, ResidentInstance},
+        ReservedStart,
     },
     operations,
-    state::{self, InstanceLease, UnstartedCause, UnstartedInvocation},
+    state::{InstanceLease, UnstartedCause, UnstartedInvocation},
 };
 
 #[cfg(test)]
@@ -79,53 +77,30 @@ impl SliceScheduler {
                 }
             },
         };
-        let InstanceLease {
-            slot,
-            phase:
-                state::Reservation {
-                    allocation,
-                    activated_for_hold,
-                },
-        } = lease;
-        if activated_for_hold {
-            job.completion.activated_for_hold();
-        }
-        if allocation == Allocation::Joined {
-            self.start_shared(&slot, job);
-        } else {
-            self.begin_dispatch(&slot.lock_execution(), job, allocation);
-        }
+        self.begin_dispatch(lease.bind(job));
     }
 
-    fn start_shared(self: &Arc<Self>, slot: &Arc<ResidentInstance>, job: UnstartedInvocation) {
-        match slot.try_lock_execution() {
-            Some(execution) => self.begin_dispatch(&execution, job, Allocation::Joined),
-            None => {
-                self.instances
-                    .queue_start(slot.id(), Allocation::Joined, Instant::now(), job);
+    fn begin_dispatch(self: &Arc<Self>, start: ReservedStart) {
+        let slot = start.resident().clone();
+        let execution = if start.joined() {
+            let Some(execution) = slot.try_lock_execution() else {
+                self.instances.queue_start(start, Instant::now());
                 self.queue_wake(slot.clone());
-            }
-        }
-    }
-
-    /// A join retains its reserved place until the claimed store accepts it.
-    fn begin_dispatch(
-        self: &Arc<Self>,
-        execution: &ExecutionGuard<'_>,
-        job: UnstartedInvocation,
-        src: Allocation,
-    ) {
-        let slot = execution.resident();
+                return;
+            };
+            execution
+        } else {
+            slot.lock_execution()
+        };
         match WasmSandbox::claim(execution.store()) {
-            Ok(permit) => self.enter_start(slot, job, src, permit),
+            Ok(permit) => self.enter_start(&slot, start, permit),
             Err(error) => {
-                // Preserve the same reservation on the same instance.
-                // Completion either drains it or leaves it there for retry.
-                self.instances
-                    .queue_start(slot.id(), src, Instant::now(), job);
-                self.refused_claim(slot, error);
+                // Completion either drains this exact reservation or leaves
+                // it with the instance until a later wake can claim the store.
+                self.instances.queue_start(start, Instant::now());
+                self.refused_claim(&slot, error);
             }
-        }
+        };
     }
 
     fn refused_claim(&self, slot: &Arc<ResidentInstance>, error: EntryError) {
@@ -167,11 +142,10 @@ impl SliceScheduler {
     fn enter_start(
         self: &Arc<Self>,
         slot: &Arc<ResidentInstance>,
-        job: UnstartedInvocation,
-        src: Allocation,
+        start: ReservedStart,
         guard: SlicePermit<'_>,
     ) {
-        let (permit, record, owner) = match self.instances.start(slot, src, job, guard) {
+        let (permit, record, owner) = match self.instances.start(start, guard) {
             instances::StartDecision::Enter {
                 permit,
                 record,
@@ -272,18 +246,12 @@ impl SliceScheduler {
         let Some(permit) = self.claim_pending(execution) else {
             return true;
         };
-        let Some(state::WaitingStart {
-            queued,
-            source,
-            job,
-        }) = self.instances.next_start(slot.id())
-        else {
+        let Some(start) = self.instances.next_start(slot.id()) else {
             return false;
         };
-        let owner = job.completion.clone();
-        owner.add_thread_wait(queued.elapsed());
+        let owner = start.owner().clone();
         IN_FLIGHT.replace(Some(Arc::downgrade(&owner)));
-        owner.in_scope(|| self.enter_start(slot, job, source, permit));
+        owner.in_scope(|| self.enter_start(slot, start, permit));
         true
     }
 
