@@ -65,7 +65,7 @@ impl RuntimeRelease {
         Ok((authority, source))
     }
 
-    pub(crate) fn approve(
+    pub(super) fn approve(
         &self,
         inventory: &RuntimeInventory,
         app: &AppManifest,

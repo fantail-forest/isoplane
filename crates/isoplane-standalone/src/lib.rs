@@ -36,4 +36,4 @@ pub mod testing {
 }
 
 #[cfg(feature = "offline-publication")]
-pub mod offline;
+pub use configuration::offline::ApprovedRelease;

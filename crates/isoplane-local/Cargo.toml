@@ -8,7 +8,9 @@ license.workspace = true
 description = "Application catalog, immutable deployments, artifact storage, settings and trust on a local host"
 
 [features]
-offline-publication = ["isoplane-runtime-build/offline-publication"]
+# The installer accepts a signed baseline. Only the offline command
+# and its integration tests need the runtime publisher.
+offline-publication = []
 development = []
 rust-guests = [
     "isoplane-runtime-build/rust-guests",
@@ -48,7 +50,7 @@ libc.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]
-isoplane-runtime-build = { workspace = true, features = ["test-util"] }
+isoplane-runtime-build = { workspace = true, features = ["test-util", "offline-publication"] }
 isoplane-sandbox = { workspace = true, features = ["test-util"] }
 isoplane-test-support.workspace = true
 

@@ -6,6 +6,8 @@ mod inventory;
 pub(crate) use inventory::{InstalledRuntime, RuntimeInventory, RuntimeRead};
 #[cfg(test)]
 pub(crate) use inventory::{IDENTITY, INVENTORY};
+#[cfg(feature = "offline-publication")]
+pub(crate) mod offline;
 mod releases;
 pub use releases::RuntimeRelease;
 mod profile;
