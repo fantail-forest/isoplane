@@ -10,13 +10,9 @@ use super::{SliceScheduler, WakeReservation};
 use crate::execution_engine::{
     completion::{BoundaryAction, InvocationCompletion, InvocationOwner, TurnRecovery},
     first_activation,
-    instances::{
-        self,
-        resident::{Exclusive, ResidentInstance},
-        InstanceLease,
-    },
+    instances::{self, resident::ResidentInstance},
     operations,
-    state::{UnstartedCause, UnstartedInvocation},
+    state::{ExecutionLease, InstanceLease, UnstartedCause, UnstartedInvocation},
 };
 
 #[cfg(test)]
@@ -82,8 +78,12 @@ impl SliceScheduler {
         };
     }
 
-    fn refused_claim(&self, execution: &InstanceLease<Exclusive<'_>>, error: EntryError) {
-        if self.completion.settle(execution, Err(error)) == BoundaryAction::Retry {
+    fn refused_claim(&self, execution: &ExecutionLease<'_>, error: EntryError) {
+        if self
+            .completion
+            .settle(&self.instances.settlement(execution), Err(error))
+            == BoundaryAction::Retry
+        {
             self.wait_for_store(execution.resident());
         }
     }
@@ -92,7 +92,7 @@ impl SliceScheduler {
     /// a permit carrying both the backend and its accounting clock.
     pub(super) fn claim_pending<'s>(
         &self,
-        execution: &'s InstanceLease<Exclusive<'_>>,
+        execution: &'s ExecutionLease<'_>,
     ) -> Option<SlicePermit<'s>> {
         match WasmSandbox::claim(execution.store()) {
             Ok(guard) => Some(guard),
@@ -120,11 +120,12 @@ impl SliceScheduler {
 
     fn enter_start(
         self: &Arc<Self>,
-        execution: &InstanceLease<Exclusive<'_>>,
+        execution: &ExecutionLease<'_>,
         start: InstanceLease,
         guard: SlicePermit<'_>,
     ) {
         let slot = execution.resident();
+        let lease = self.instances.settlement(execution);
         let (permit, record, owner) = match self.instances.start(start, guard) {
             instances::StartDecision::Enter {
                 permit,
@@ -137,7 +138,7 @@ impl SliceScheduler {
                 reason,
             } => {
                 if matches!(release, instances::Release::Evict) {
-                    self.completion.evict_instance(slot);
+                    self.completion.evict_instance(&lease);
                 }
                 match reason {
                     instances::Withdrawal::Retry => self.return_unstarted(job),
@@ -150,7 +151,7 @@ impl SliceScheduler {
             }
         };
         self.ready.note_dispatch();
-        if self.completion.before_start(slot, &owner).is_some() {
+        if self.completion.before_start(&lease, &owner).is_some() {
             return;
         }
         let budget = owner.next_budget();
@@ -160,7 +161,7 @@ impl SliceScheduler {
 
         // A completion that landed while the dispatch was Hot waited on the
         // reentrancy rule; hand the instance to the wake lane for it.
-        if self.completion.settle(execution, Ok((&owner, outcome))) != BoundaryAction::Discard {
+        if self.completion.settle(&lease, Ok((&owner, outcome))) != BoundaryAction::Discard {
             self.schedule_remaining(slot);
         }
     }
@@ -196,14 +197,14 @@ impl SliceScheduler {
 
     fn visit_wake(
         self: &Arc<Self>,
-        execution: &InstanceLease<Exclusive<'_>>,
+        execution: &ExecutionLease<'_>,
         recovery: &mut Option<TurnRecovery>,
     ) {
         let slot = execution.resident();
-        if self
-            .instances
-            .active_registration(slot.id())
-            .is_some_and(|entry| self.completion.kill_after_grace(slot, &entry))
+        let lease = self.instances.settlement(execution);
+        if lease
+            .active_registration()
+            .is_some_and(|entry| self.completion.kill_after_grace(&lease, &entry))
         {
             return;
         }
@@ -221,7 +222,7 @@ impl SliceScheduler {
     /// Begins one dispatch that joined while another slice held the instance.
     fn begin_joined(
         self: &Arc<Self>,
-        execution: &InstanceLease<Exclusive<'_>>,
+        execution: &ExecutionLease<'_>,
         recovery: &mut Option<TurnRecovery>,
     ) -> bool {
         let slot = execution.resident();
@@ -247,11 +248,14 @@ impl SliceScheduler {
     /// Skip stale deliveries but run at most one guest slice per wake.
     fn run_woken(
         self: &Arc<Self>,
-        execution: &InstanceLease<Exclusive<'_>>,
+        execution: &ExecutionLease<'_>,
         recovery: &mut Option<TurnRecovery>,
     ) {
         let slot = execution.resident();
-        if !self.completion.check_parked(slot) {
+        if !self
+            .completion
+            .check_parked(&self.instances.settlement(execution))
+        {
             return;
         }
 
@@ -286,7 +290,7 @@ impl SliceScheduler {
     /// Resume the same dispatch on its remaining budget.
     fn run_woken_slice(
         self: &Arc<Self>,
-        execution: &InstanceLease<Exclusive<'_>>,
+        execution: &ExecutionLease<'_>,
         guard: SlicePermit<'_>,
         ready: crate::execution_engine::operations::Ready,
         owner: &Arc<InvocationOwner>,
@@ -311,7 +315,8 @@ impl SliceScheduler {
                 budget,
             )
         });
-        self.completion.settle(execution, Ok((owner, outcome)));
+        self.completion
+            .settle(&self.instances.settlement(execution), Ok((owner, outcome)));
     }
 
     /// Whether a request has a result it can run now.

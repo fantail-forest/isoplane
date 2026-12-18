@@ -4,9 +4,10 @@ use isoplane_sandbox::wasm_sandbox::Completion;
 
 use super::{BoundaryAction, InvocationCompletion, TerminalReason};
 use crate::execution_engine::{
-    instances::{self, resident::ResidentInstance, InFlight, Removal, Reuse},
+    instances::{self, InFlight, Removal, Reuse},
     lifecycle::Registration,
     operations,
+    state::SettlementLease,
 };
 
 /// Dispatch teardown returns these obligations to the caller. Declaration
@@ -20,16 +21,17 @@ struct EndedDispatch {
 
 impl InvocationCompletion {
     /// The scheduler decides whether a parked instance needs another visit.
-    pub(in crate::execution_engine) fn park_after_slice(
-        self: &Arc<Self>,
-        slot: &Arc<ResidentInstance>,
-        entry: &Arc<Registration>,
-    ) -> BoundaryAction {
-        if let Err(refused) = slot.park() {
-            self.end_unparkable_instance(slot, entry, refused);
-            return BoundaryAction::Discard;
+    pub(super) fn park_after_slice(self: &Arc<Self>, slot: &SettlementLease<'_>) -> BoundaryAction {
+        if slot.park() {
+            return BoundaryAction::Park;
         }
-        BoundaryAction::Park
+        self.end_instance(
+            slot,
+            TerminalReason::InstanceDiscarded,
+            503,
+            "instance_discarded",
+        );
+        BoundaryAction::Discard
     }
 
     /// Ends an instance the executor holds outside its pool, once: its dispatches
@@ -39,12 +41,12 @@ impl InvocationCompletion {
     /// dispatch finds the instance gone and gives the place up.
     pub(in crate::execution_engine) fn end_instance(
         self: &Arc<Self>,
-        slot: &Arc<ResidentInstance>,
+        slot: &SettlementLease<'_>,
         reason: TerminalReason,
         status: u16,
         code: &'static str,
     ) {
-        for dispatch in self.instances.active_dispatch_ids(slot.id()) {
+        for dispatch in slot.active_dispatch_ids() {
             self.fail_dispatch(slot, dispatch, reason, status, code);
             self.detach(slot, dispatch);
         }
@@ -53,20 +55,21 @@ impl InvocationCompletion {
 
     /// Takes an instance with no dispatch left in progress out of the executor
     /// and its pool, refusing the starts still queued for it.
-    pub(in crate::execution_engine) fn evict_instance(&self, slot: &Arc<ResidentInstance>) {
-        self.refuse_queued_starts(slot.id());
-        self.instances.discard(slot);
+    pub(in crate::execution_engine) fn evict_instance(&self, slot: &SettlementLease<'_>) {
+        slot.evict(|job, joined| {
+            Self::end_queued_start(job, joined, TerminalReason::EntryRefused, 503)
+        });
     }
 
-    pub(in crate::execution_engine) fn fail_dispatch(
+    pub(super) fn fail_dispatch(
         &self,
-        slot: &Arc<ResidentInstance>,
+        slot: &SettlementLease<'_>,
         dispatch: u64,
         reason: TerminalReason,
         status: u16,
         code: &'static str,
     ) {
-        let Some(owner) = self.instances.owner(slot.id(), dispatch) else {
+        let Some(owner) = slot.owner(dispatch) else {
             return;
         };
         owner.select(reason, status);
@@ -82,17 +85,14 @@ impl InvocationCompletion {
 
     /// Teardown of an instance already chosen for disposal needs no
     /// coordination with the warm pool.
-    pub(super) fn detach(&self, slot: &Arc<ResidentInstance>, did: u64) {
-        let removal = self.instances.remove_active(slot.id(), did);
-        if removal.last_request {
-            self.instances.last_request_ended(slot);
-        }
+    pub(super) fn detach(&self, slot: &SettlementLease<'_>, did: u64) {
+        let removal = slot.detach(did);
         drop(self.close_scope(slot, did, removal, None));
     }
 
     fn close_scope(
         &self,
-        slot: &Arc<ResidentInstance>,
+        slot: &SettlementLease<'_>,
         did: u64,
         removal: Removal,
         keep: Option<operations::RetainedOperations>,
@@ -127,7 +127,7 @@ impl InvocationCompletion {
     /// before releasing the terminal, stream and capacity guards.
     pub(in crate::execution_engine) fn finish_and_release(
         self: &Arc<Self>,
-        slot: &Arc<ResidentInstance>,
+        slot: &SettlementLease<'_>,
         entry: &Arc<Registration>,
         did: u64,
         reuse: Reuse,
@@ -137,29 +137,27 @@ impl InvocationCompletion {
 
     pub(super) fn release(
         self: &Arc<Self>,
-        slot: &Arc<ResidentInstance>,
+        slot: &SettlementLease<'_>,
         entry: &Arc<Registration>,
         did: u64,
         reuse: Reuse,
         keep: Option<operations::RetainedOperations>,
     ) -> BoundaryAction {
-        let (_ended, release) = self
-            .instances
-            .release_dispatch(entry, slot, did, |removal| {
-                let settlement = self.close_scope(slot, did, removal, keep);
-                instances::Closed {
-                    reuse: if settlement.abandoned {
-                        Reuse::Retire
-                    } else {
-                        reuse
-                    },
-                    settlement,
-                }
-            });
+        let (_ended, release) = slot.release(entry, did, |removal| {
+            let settlement = self.close_scope(slot, did, removal, keep);
+            instances::Closed {
+                reuse: if settlement.abandoned {
+                    Reuse::Retire
+                } else {
+                    reuse
+                },
+                settlement,
+            }
+        });
         match release {
             instances::Release::Discarded => BoundaryAction::Discard,
             instances::Release::Pooled => BoundaryAction::Finish,
-            instances::Release::Shared => match self.park_after_slice(slot, entry) {
+            instances::Release::Shared => match self.park_after_slice(slot) {
                 BoundaryAction::Discard => BoundaryAction::Discard,
                 _ => BoundaryAction::Finish,
             },

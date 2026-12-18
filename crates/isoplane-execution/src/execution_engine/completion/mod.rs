@@ -24,7 +24,6 @@ use parking_lot::{Mutex, RwLock};
 
 use super::{
     accounting::statistics::ExecutionMetrics,
-    instances::InstanceManager,
     lifecycle::Registration,
     operations::PendingOperations,
     route_breaker::{RouteOutcome, RouteTicket},
@@ -45,7 +44,6 @@ pub(super) enum BoundaryAction {
 /// Decides terminal outcomes for accepted work. It cannot enqueue starts,
 /// select CPU turns or enter a guest.
 pub(super) struct InvocationCompletion {
-    instances: Arc<InstanceManager>,
     operations: Arc<PendingOperations>,
     wake: Arc<dyn ReadySignal>,
     tasks: state::tasks::TaskScope,
@@ -56,7 +54,6 @@ pub(super) struct InvocationCompletion {
 
 impl InvocationCompletion {
     pub(super) fn new(
-        instances: Arc<InstanceManager>,
         operations: Arc<PendingOperations>,
         wake: Arc<dyn ReadySignal>,
         tasks: state::tasks::TaskScope,
@@ -65,7 +62,6 @@ impl InvocationCompletion {
         clock: Arc<RwLock<CompletionClock>>,
     ) -> Arc<Self> {
         Arc::new(Self {
-            instances,
             operations,
             wake,
             tasks,

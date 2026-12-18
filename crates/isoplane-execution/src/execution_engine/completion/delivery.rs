@@ -5,11 +5,7 @@ use isoplane_sandbox::wasm_sandbox::Completion;
 use super::{
     BoundaryAction, InvocationCompletion, InvocationOwner, InvocationReply, TerminalReason,
 };
-use crate::execution_engine::{
-    instances::{self, resident::ResidentInstance, Reuse},
-    lifecycle::Registration,
-    state::ReadyWork,
-};
+use crate::execution_engine::{instances::Reuse, lifecycle::Registration, state::SettlementLease};
 
 impl InvocationCompletion {
     /// Subscribe after the dispatch becomes visible. The callback can fire
@@ -17,33 +13,29 @@ impl InvocationCompletion {
     /// request slot or scheduler reference.
     pub(in crate::execution_engine) fn before_start(
         self: &Arc<Self>,
-        slot: &Arc<ResidentInstance>,
-        owner: &InvocationOwner,
+        slot: &SettlementLease<'_>,
+        owner: &Arc<InvocationOwner>,
     ) -> Option<BoundaryAction> {
         let did = owner.dispatch_id();
         let dispatch = slot.scopes().dispatch(did)?;
         let stream = dispatch.scope.reply_for(owner.accounting.invocation()?)?;
         let completion = Arc::downgrade(self);
-        let instance = Arc::downgrade(slot);
+        let target = slot.grace_target(owner);
         let response = Arc::downgrade(&stream);
         let active = Arc::downgrade(&dispatch);
         stream.on_end_requested(Box::new(move || {
-            let (Some(completion), Some(slot), Some(stream), Some(dispatch)) = (
-                completion.upgrade(),
-                instance.upgrade(),
-                response.upgrade(),
-                active.upgrade(),
-            ) else {
+            let (Some(completion), Some(stream), Some(dispatch)) =
+                (completion.upgrade(), response.upgrade(), active.upgrade())
+            else {
                 return;
             };
             if stream.is_cancelled() || stream.failure().is_some() {
                 dispatch.request_cancellation();
-                completion.arm_grace(&slot, did);
+                completion.arm_grace(&target);
             }
-            completion.wake.wake(ReadyWork::Dispatch {
-                instance: slot.id(),
-                dispatch: did,
-            });
+            if let Some(work) = target.ready() {
+                completion.wake.wake(work);
+            }
         }));
         drop(dispatch);
         self.end_stream_at_boundary(slot, owner.registration(), did, None)
@@ -53,19 +45,19 @@ impl InvocationCompletion {
     /// instance can lose its last owner while those events are handled.
     pub(in crate::execution_engine) fn check_parked(
         self: &Arc<Self>,
-        slot: &Arc<ResidentInstance>,
+        slot: &SettlementLease<'_>,
     ) -> bool {
-        let Some(entry) = self.instances.active_registration(slot.id()) else {
+        let Some(entry) = slot.active_registration() else {
             return false;
         };
         if self.kill_after_grace(slot, &entry) {
             return false;
         }
-        for dispatch in self.instances.active_dispatch_ids(slot.id()) {
+        for dispatch in slot.active_dispatch_ids() {
             if self
                 .end_stream_at_boundary(slot, &entry, dispatch, None)
                 .is_some()
-                && !self.instances.occupied(slot.id())
+                && !slot.occupied()
             {
                 return false;
             }
@@ -77,7 +69,7 @@ impl InvocationCompletion {
     /// futures to the separately budgeted instance work.
     pub(super) fn finish_request(
         self: &Arc<Self>,
-        slot: &Arc<ResidentInstance>,
+        slot: &SettlementLease<'_>,
         entry: &Arc<Registration>,
         did: u64,
     ) -> BoundaryAction {
@@ -96,13 +88,8 @@ impl InvocationCompletion {
         }
     }
 
-    pub(in crate::execution_engine) fn respond(
-        &self,
-        slot: &Arc<ResidentInstance>,
-        did: u64,
-        result: InvocationReply,
-    ) {
-        let Some(owner) = self.instances.owner(slot.id(), did) else {
+    pub(super) fn respond(&self, slot: &SettlementLease<'_>, did: u64, result: InvocationReply) {
+        let Some(owner) = slot.owner(did) else {
             return;
         };
         owner.select_result(&result);
@@ -119,9 +106,7 @@ impl InvocationCompletion {
                 }
             }
         }
-        if let instances::ResponseClaim::Open(sender) =
-            self.instances.claim_response(slot.id(), &owner)
-        {
+        if let Some(sender) = slot.claim_response(&owner) {
             owner.answer(&sender, result);
         }
     }
@@ -133,12 +118,12 @@ impl InvocationCompletion {
     /// Return the action only if the stream settled the dispatch.
     pub(super) fn end_stream_at_boundary(
         self: &Arc<Self>,
-        slot: &Arc<ResidentInstance>,
+        slot: &SettlementLease<'_>,
         entry: &Arc<Registration>,
         did: u64,
         completion: Option<Completion>,
     ) -> Option<BoundaryAction> {
-        let owner = self.instances.owner(slot.id(), did)?;
+        let owner = slot.owner(did)?;
         let dispatch = slot.scopes().dispatch(did)?;
         let stream = dispatch.scope.reply_for(owner.accounting.invocation()?)?;
         let failure = stream.failure();
@@ -155,7 +140,7 @@ impl InvocationCompletion {
             }
             Some(head)
         };
-        if self.instances.has_responder(slot.id(), did) {
+        if slot.has_responder(did) {
             let result = match head {
                 Some(isoplane_contracts::streams::ReplyHead { status, headers }) => {
                     owner.result(status, headers, vec![], Completion::Done, None)
@@ -191,7 +176,7 @@ impl InvocationCompletion {
                 Some(self.finish_request(slot, entry, did))
             }
             Some(Completion::Parked) | None => {
-                self.arm_grace(slot, did);
+                self.arm_grace(&slot.grace_target(&owner));
                 None
             }
             Some(Completion::Trapped | Completion::BudgetKill | Completion::BudgetExit) => None,

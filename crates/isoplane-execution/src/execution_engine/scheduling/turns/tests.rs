@@ -757,9 +757,12 @@ fn a_queued_join_rechecks_memory_before_starting() {
         0,
         "a rerouted reservation is not served"
     );
-    executor
-        .completion
-        .finish_and_release(&slot, &entry, 1, Reuse::Eligible);
+    executor.completion.finish_and_release(
+        &executor.instances.settlement(&slot.lock_execution()),
+        &entry,
+        1,
+        Reuse::Eligible,
+    );
     assert!(
         !executor.instances.occupied(slot.id()),
         "the reservation is released when the join returns to scheduling"
@@ -1038,10 +1041,10 @@ fn a_grace_kill_opens_only_the_responsible_routes_breaker() {
         .expect("second request");
     assert!(wait_for(|| slot.parks() == 2, Duration::from_secs(10)));
     {
-        let _execution = slot.lock_execution();
-        assert!(executor
-            .instances
-            .start_grace(slot.id(), 2, tokio::time::Instant::now()));
+        let execution = slot.lock_execution();
+        let lease = executor.instances.settlement(&execution);
+        let target = lease.grace_target(&lease.owner(2).expect("second request"));
+        assert!(target.hold(tokio::time::Instant::now()));
         slot.background().request();
     }
     executor.scheduler.queue_wake(slot.clone());
@@ -1145,14 +1148,14 @@ fn a_grace_hold_started_after_reservation_returns_the_unentered_join() {
     let slot = engine.slot(active.instance().unwrap()).unwrap();
     let (second, waiting, next) = job(&engine, &module, 2, None);
     {
-        let _exclusive = slot.lock_execution();
+        let exclusive = slot.lock_execution();
         engine.scheduler.run_dispatch(second);
         assert!(engine.scheduler.has_starts(slot.id()));
-        assert!(engine.instances.start_grace(
-            slot.id(),
-            1,
-            tokio::time::Instant::now() + Duration::from_secs(3600)
-        ));
+        let target = engine
+            .instances
+            .settlement(&exclusive)
+            .grace_target(&active);
+        assert!(target.hold(tokio::time::Instant::now() + Duration::from_secs(3600)));
     }
     engine.scheduler.run_queued_wake(&slot);
     assert_eq!(

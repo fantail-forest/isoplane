@@ -7,10 +7,7 @@ use isoplane_contracts::guest::status::PollStatus;
 use isoplane_sandbox::wasm_sandbox::{Completion, EntryError, ExecutionControl, SliceReport};
 
 use super::{BoundaryAction, InvocationCompletion, InvocationOwner, TerminalReason};
-use crate::execution_engine::instances::{
-    resident::{Exclusive, LifecycleTier, ResidentInstance},
-    InstanceLease, Reuse,
-};
+use crate::execution_engine::{instances::Reuse, state::SettlementLease};
 
 /// At an empty stack a dispatch either keeps its rights or returns them.
 /// A live stream and a pending poll have different wake sources.
@@ -35,10 +32,9 @@ impl InvocationCompletion {
     /// claim leaves its payload with the queue or operation directory.
     pub(in crate::execution_engine) fn settle(
         self: &Arc<Self>,
-        lease: &InstanceLease<Exclusive<'_>>,
-        result: Result<(&InvocationOwner, SliceReport), EntryError>,
+        slot: &SettlementLease<'_>,
+        result: Result<(&Arc<InvocationOwner>, SliceReport), EntryError>,
     ) -> BoundaryAction {
-        let slot = lease.resident();
         let (owner, report) = match result {
             Err(error) => return self.end_refused_turn(slot, error),
             Ok(slice) => slice,
@@ -52,22 +48,25 @@ impl InvocationCompletion {
                 .charge(Duration::from_nanos(report.occupancy_ns));
             return self.settle_background(owner, slot, report);
         }
-        if slot.state() != LifecycleTier::Discarded {
-            self.instances
-                .observe_memory(slot, &owner.entry, report.memory_high_water_bytes);
-        }
+        slot.observe_memory(report.memory_high_water_bytes);
         self.settle_request(owner, slot, report)
     }
 
     fn settle_request(
         self: &Arc<Self>,
-        owner: &InvocationOwner,
-        slot: &Arc<ResidentInstance>,
+        owner: &Arc<InvocationOwner>,
+        slot: &SettlementLease<'_>,
         out: SliceReport,
     ) -> BoundaryAction {
         let entry = &owner.entry;
         let did = owner.dispatch_id();
-        self.arm_grace(slot, did);
+        if slot
+            .scopes()
+            .dispatch(did)
+            .is_some_and(|dispatch| dispatch.cancellation_requested())
+        {
+            self.arm_grace(&slot.grace_target(owner));
+        }
         // A latched trap becomes a trap here, before the guest proceeds as
         // though the import had succeeded. An exit is left alone: its
         // latched code is almost always a poisoned import the guest ignored
@@ -140,7 +139,7 @@ impl InvocationCompletion {
                 .dispatch(did)
                 .is_some_and(|dispatch| dispatch.cancellation_requested())
         {
-            return self.park_after_slice(slot, entry);
+            return self.park_after_slice(slot);
         }
 
         let streaming = match completion {
@@ -224,7 +223,7 @@ impl InvocationCompletion {
                 }
                 // Refuses entry from here; `finish_and_release` settles the
                 // pool's books.
-                slot.discard();
+                slot.discard_store();
                 let msg = out
                     .trap
                     .as_ref()
@@ -251,9 +250,7 @@ impl InvocationCompletion {
             }
         };
         match decide(completion, streaming) {
-            DispatchEnd::Parked | DispatchEnd::RetainedForStreaming => {
-                self.park_after_slice(slot, entry)
-            }
+            DispatchEnd::Parked | DispatchEnd::RetainedForStreaming => self.park_after_slice(slot),
             DispatchEnd::Release(Reuse::Eligible) => {
                 if completion == Completion::Done {
                     owner.disposed();
@@ -273,7 +270,7 @@ impl InvocationCompletion {
     fn settle_background(
         self: &Arc<Self>,
         owner: &InvocationOwner,
-        slot: &Arc<ResidentInstance>,
+        slot: &SettlementLease<'_>,
         report: SliceReport,
     ) -> BoundaryAction {
         let latched = slot.scopes().take_trap();
@@ -303,11 +300,10 @@ impl InvocationCompletion {
         };
         owner.select(reason, status);
         let reuse = if completion.instance_survives() {
-            self.instances
-                .observe_memory(slot, &owner.entry, report.memory_high_water_bytes);
+            slot.observe_memory(report.memory_high_water_bytes);
             Reuse::Eligible
         } else {
-            slot.discard();
+            slot.discard_store();
             Reuse::Retire
         };
         self.finish_and_release(slot, &owner.entry, owner.dispatch_id(), reuse)

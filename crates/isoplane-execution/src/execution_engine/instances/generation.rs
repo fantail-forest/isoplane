@@ -23,7 +23,7 @@ use crate::execution_engine::{
     completion::InvocationOwner,
     lifecycle::Registration,
     reclamation,
-    state::{artifacts::ServingImage, PlacementError},
+    state::{artifacts::ServingImage, PlacementError, SettlementLease},
 };
 
 #[cfg(feature = "local-debug")]
@@ -230,11 +230,7 @@ impl InstanceManager {
     }
 
     /// Counts and reports a lifecycle transition a slot refused.
-    pub(in crate::execution_engine) fn note_refused_transition(
-        &self,
-        tenant: &str,
-        refused: TransitionError,
-    ) {
+    pub(super) fn note_refused_transition(&self, tenant: &str, refused: TransitionError) {
         self.metrics
             .refused_transitions
             .fetch_add(1, Ordering::Relaxed);
@@ -440,23 +436,20 @@ pub(in crate::execution_engine) enum Release {
     Evict,
 }
 
-impl InstanceManager {
+impl SettlementLease<'_> {
     /// Serialize departure with placement. The caller closes its operation
     /// scope in this interval, then receives the settlement guard back after
     /// the shared list is unlocked. No observer runs under the placement lock.
-    pub(in crate::execution_engine) fn release_dispatch<T>(
-        self: &Arc<Self>,
+    pub(in crate::execution_engine) fn release<T>(
+        &self,
         entry: &Arc<Registration>,
-        slot: &Arc<ResidentInstance>,
         dispatch: u64,
         close: impl FnOnce(Removal) -> Closed<T>,
     ) -> (T, Release) {
-        let shared = self.placement(entry);
-        let removal = self.remove_active(slot.id(), dispatch);
+        let slot = self.0.slot;
+        let shared = self.0.manager.placement(entry);
+        let removal = self.detach(dispatch);
         let occupied = removal.remaining != 0;
-        if removal.last_request {
-            self.last_request_ended(slot);
-        }
         let Closed { settlement, reuse } = close(removal);
         let release = if reuse == Reuse::Retire || (!occupied && slot.is_retiring()) {
             // Close admission while still holding placement. Teardown
@@ -466,11 +459,13 @@ impl InstanceManager {
         } else if occupied {
             Release::Shared
         } else {
-            self.return_idle(shared, slot)
+            self.0.manager.return_idle(shared, slot)
         };
         (settlement, release)
     }
+}
 
+impl InstanceManager {
     /// Relinquish a provisional start without acquiring another grant or
     /// losing a join that arrived before the reservation was cancelled.
     pub(super) fn cancel_start(

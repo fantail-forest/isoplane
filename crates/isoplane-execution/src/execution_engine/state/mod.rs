@@ -16,6 +16,13 @@ use super::{
     lifecycle::Registration,
 };
 
+/// The scheduler owns a reservation before entry and an exclusive turn
+/// through guest return. Completion can only borrow the settlement phase
+/// of that turn. Only the instance manager constructs these leases.
+pub(super) use super::instances::InstanceLease;
+pub(super) type ExecutionLease<'a> = InstanceLease<super::instances::resident::Exclusive<'a>>;
+pub(super) type SettlementLease<'a> = InstanceLease<super::instances::Settling<'a>>;
+
 /// A registration check cannot publish a revision or retire a generation.
 /// A missing right is distinct from an ownership mismatch so admission
 /// can apply the caller's cancellation and deadline in the correct order.

@@ -83,7 +83,7 @@ impl IdleDeadline {
 }
 
 impl InstanceManager {
-    pub(in crate::execution_engine) fn last_request_ended(&self, slot: &ResidentInstance) {
+    pub(super) fn last_request_ended(&self, slot: &ResidentInstance) {
         slot.idle.begin(slot.background().now() + self.idle_limit);
     }
 

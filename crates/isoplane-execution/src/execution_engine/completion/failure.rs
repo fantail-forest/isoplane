@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use isoplane_contracts::identity::InstanceId;
 use isoplane_sandbox::wasm_sandbox::EntryError;
 
 use super::{
@@ -8,12 +7,8 @@ use super::{
     TerminalReason,
 };
 use crate::execution_engine::{
-    instances::{
-        self,
-        resident::{ResidentInstance, TransitionError},
-    },
-    lifecycle::Registration,
-    state::{PlacementError, UnstartedCause, UnstartedInvocation},
+    instances,
+    state::{PlacementError, SettlementLease, UnstartedCause, UnstartedInvocation},
 };
 
 /// Retained outside the unwind boundary of one worker turn. Before entry
@@ -47,30 +42,11 @@ impl TurnRecovery {
 }
 
 impl InvocationCompletion {
-    /// Ends an instance that refused to park after a slice: the dispatches
-    /// still on it and the starts queued for it fail, and it leaves the executor
-    /// and its pool.
-    pub(in crate::execution_engine) fn end_unparkable_instance(
-        self: &Arc<Self>,
-        slot: &Arc<ResidentInstance>,
-        entry: &Arc<Registration>,
-        refused: TransitionError,
-    ) {
-        self.instances
-            .note_refused_transition(entry.tenant(), refused);
-        self.end_instance(
-            slot,
-            TerminalReason::InstanceDiscarded,
-            503,
-            "instance_discarded",
-        );
-    }
-
     /// A failed claim is terminal for every owner tied to this store.
     /// No slice ran, so there is no new usage or budget donation.
     pub(super) fn end_refused_turn(
         &self,
-        slot: &Arc<ResidentInstance>,
+        slot: &SettlementLease<'_>,
         error: EntryError,
     ) -> BoundaryAction {
         let (reason, status, code) = match error {
@@ -89,7 +65,7 @@ impl InvocationCompletion {
     /// wake had no match deadline and cannot expire an accepted request.
     pub(in crate::execution_engine) fn refuse_wake(
         &self,
-        slot: &Arc<ResidentInstance>,
+        slot: &SettlementLease<'_>,
         cause: PlacementError,
     ) {
         let (reason, status) = match cause {
@@ -108,29 +84,19 @@ impl InvocationCompletion {
     /// placement or reclamation claim owns a withdrawn idle store.
     fn withdraw_turn(
         &self,
-        slot: &Arc<ResidentInstance>,
+        slot: &SettlementLease<'_>,
         reason: TerminalReason,
         status: u16,
         code: &'static str,
     ) -> BoundaryAction {
-        self.instances.withdraw_refused(
-            slot,
+        slot.withdraw_refused(
             |work| self.end_stopped(work, reason, status, code),
             |job, joined| Self::end_queued_start(job, joined, reason, status),
         );
         BoundaryAction::Discard
     }
 
-    /// Refuses every start queued for an instance that has ended, each
-    /// giving up the place it held there. A queued start is otherwise begun
-    /// by a wake, and an ended instance is not woken again.
-    pub(in crate::execution_engine) fn refuse_queued_starts(&self, instance: InstanceId) {
-        self.instances.withdraw_starts(instance, |job, joined| {
-            Self::end_queued_start(job, joined, TerminalReason::EntryRefused, 503);
-        });
-    }
-
-    fn end_queued_start(
+    pub(super) fn end_queued_start(
         job: UnstartedInvocation,
         joined: bool,
         reason: TerminalReason,

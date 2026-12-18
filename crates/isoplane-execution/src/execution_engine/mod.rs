@@ -411,7 +411,6 @@ impl ExecutionEngine {
         let completion_clock: Arc<RwLock<accounting::CompletionClock>> =
             Arc::new(RwLock::new(Arc::new(mono_ns)));
         let completion = InvocationCompletion::new(
-            instances.clone(),
             futures.clone(),
             wake,
             tasks.clone(),

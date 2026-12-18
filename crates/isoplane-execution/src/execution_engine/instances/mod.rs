@@ -1,6 +1,8 @@
 //! Placement, grace holds and exclusive reservations on live instances.
 mod activation;
+mod settlement;
 mod starts;
+pub(super) use settlement::Settling;
 /// Only the instance manager can issue a lease. A reservation owns
 /// the accepted job while it waits. An exclusive lease spans a claim,
 /// guest entry and settlement before releasing any deferred wake.
@@ -16,8 +18,6 @@ pub(super) mod resident;
 #[cfg(any(test, feature = "test-util"))]
 pub(super) mod test_capacity;
 
-#[cfg(any(test, feature = "test-util"))]
-use std::sync::atomic::Ordering;
 use std::{
     collections::HashMap,
     sync::{atomic::AtomicU64, Arc, Weak},
@@ -141,7 +141,7 @@ impl InstanceManager {
     }
 }
 
-pub(super) use occupancy::{InFlight, InterruptedTurn, Removal, ResponseClaim, StoppedWork};
+pub(super) use occupancy::{GraceTarget, InFlight, InterruptedTurn, Removal, StoppedWork};
 use occupancy::{JoinDecision, Occupants};
 
 /// Whether a dispatch found an instance already running others to join.
@@ -237,7 +237,7 @@ impl InstanceManager {
         }
     }
 
-    pub(super) fn discard(&self, slot: &Arc<ResidentInstance>) {
+    fn discard(&self, slot: &Arc<ResidentInstance>) {
         self.forget(slot);
         slot.discard();
     }
@@ -357,28 +357,6 @@ impl InstanceManager {
 }
 
 impl InstanceManager {
-    /// Recheck the sandbox's last empty-stack measurement on every return.
-    /// Memory cannot shrink. An instance at its ceiling may finish admitted
-    /// requests but cannot be reused or take any pending joins.
-    pub(super) fn observe_memory(
-        &self,
-        slot: &ResidentInstance,
-        entry: &Registration,
-        high_water: u64,
-    ) {
-        let bytes = high_water.max(slot.memory_bytes());
-        if bytes < slot.memory_limit() || !slot.retire() {
-            return;
-        }
-        #[cfg(any(test, feature = "test-util"))]
-        self.metrics
-            .memory_limit_retirements
-            .fetch_add(1, Ordering::Relaxed);
-        tracing::info!(tenant=%entry.tenant(),instance=%slot.id(),
-            memory_mib=bytes>>20,limit_mib=slot.memory_limit()>>20,
-            "instance reached its memory limit and will retire after active requests");
-    }
-
     /// Reservations can outlive the turn that made them eligible. A new
     /// template at its memory limit is permitted exactly one initial start.
     pub(super) fn admit_start(&self, slot: &ResidentInstance, source: Allocation) -> bool {

@@ -1,5 +1,7 @@
 //! Only the instance owner can change occupancy or move a waiting start.
 //! No caller retains a guard on either map across guest entry.
+mod grace;
+pub(in crate::execution_engine) use grace::GraceTarget;
 use std::sync::Arc;
 
 use super::{
@@ -7,8 +9,6 @@ use super::{
     InstanceLease,
 };
 use isoplane_contracts::{capacity::CapacityLease, identity::InstanceId};
-#[cfg(any(test, feature = "test-util"))]
-use std::sync::atomic::Ordering;
 
 use super::InstanceManager;
 use crate::execution_engine::{
@@ -16,7 +16,7 @@ use crate::execution_engine::{
     lifecycle::Registration,
     state::{
         scope::{InstanceExecution, ParkedScope},
-        DispatchAddress, UnstartedInvocation,
+        DispatchAddress, SettlementLease, UnstartedInvocation,
     },
 };
 
@@ -167,10 +167,10 @@ impl InterruptedTurn<'_> {
     }
 }
 
-/// What [`InstanceManager::remove_active`] removed.
+/// One settled dispatch and the ownership that remains on the instance.
 pub(in crate::execution_engine) struct Removal {
     /// Pending joins do not count as started requests.
-    pub(in crate::execution_engine) last_request: bool,
+    last_request: bool,
     /// The dispatch, when it was still active.
     pub(in crate::execution_engine) dispatch: Option<InFlight>,
     /// How many dispatches remain on the instance.
@@ -211,37 +211,8 @@ impl InstanceManager {
             .unwrap_or(false)
     }
 
-    /// Starts a dispatch's grace, once, holding its instance from new
-    /// dispatches. Returns whether this call started it.
-    pub(in crate::execution_engine) fn start_grace(
-        &self,
-        instance: InstanceId,
-        dispatch: u64,
-        deadline: tokio::time::Instant,
-    ) -> bool {
-        self.active
-            .with_mut(&instance, |active| {
-                let started = active
-                    .get_mut(dispatch)
-                    .is_some_and(|dispatch| dispatch.owner.arm_grace(deadline));
-                if !started {
-                    return false;
-                }
-                #[cfg(any(test, feature = "test-util"))]
-                if !active.held {
-                    self.metrics.instance_holds.fetch_add(1, Ordering::Relaxed);
-                    if let Some(started) = active.get_mut(dispatch) {
-                        started.owner.registration().usage().record_instance_hold();
-                    }
-                }
-                active.held = true;
-                true
-            })
-            .unwrap_or(false)
-    }
-
-    /// Starts tracking a dispatch on its instance; `joined` releases the place
-    /// [`InstanceManager::join_shared`] reserved for it.
+    /// Convert a reserved place into an active owner without releasing
+    /// capacity for an intervening join.
     pub(super) fn insert_active(&self, instance: InstanceId, dispatch: InFlight, joined: bool) {
         self.active.upsert(instance, |active| {
             active.dispatches.push(dispatch);
@@ -283,60 +254,10 @@ impl InstanceManager {
 
     /// A control signal can only address a live owner. Never run
     /// accounting or delivery code while the directory is locked.
-    pub(in crate::execution_engine) fn owner(
-        &self,
-        instance: InstanceId,
-        dispatch: u64,
-    ) -> Option<Arc<InvocationOwner>> {
+    fn owner(&self, instance: InstanceId, dispatch: u64) -> Option<Arc<InvocationOwner>> {
         self.active
             .with(&instance, |active| {
                 active.get(dispatch).map(|v| v.owner.clone())
-            })
-            .flatten()
-    }
-
-    pub(in crate::execution_engine) fn has_responder(
-        &self,
-        instance: InstanceId,
-        dispatch: u64,
-    ) -> bool {
-        self.active
-            .with(&instance, |active| {
-                active.get(dispatch).is_some_and(|v| v.responder.is_some())
-            })
-            .unwrap_or(false)
-    }
-
-    pub(in crate::execution_engine) fn claim_response(
-        &self,
-        instance: InstanceId,
-        expected: &Arc<InvocationOwner>,
-    ) -> ResponseClaim {
-        self.active
-            .with_mut(&instance, |active| {
-                let Some(req) = active
-                    .get_mut(expected.dispatch_id())
-                    .filter(|v| Arc::ptr_eq(&v.owner, expected))
-                else {
-                    return ResponseClaim::Stale;
-                };
-                req.responder
-                    .take()
-                    .map_or(ResponseClaim::Answered, ResponseClaim::Open)
-            })
-            .unwrap_or(ResponseClaim::Stale)
-    }
-
-    pub(in crate::execution_engine) fn active_registration(
-        &self,
-        id: InstanceId,
-    ) -> Option<Arc<Registration>> {
-        self.active
-            .with(&id, |active| {
-                active
-                    .iter()
-                    .next()
-                    .map(|req| req.owner.registration().clone())
             })
             .flatten()
     }
@@ -369,63 +290,8 @@ impl InstanceManager {
             .unwrap_or_default()
     }
 
-    /// Removes a dispatch from its instance.
-    pub(in crate::execution_engine) fn remove_active(
-        &self,
-        instance: InstanceId,
-        dispatch: u64,
-    ) -> Removal {
-        self.active
-            .with_mut_or_remove(
-                &instance,
-                |active| {
-                    let removed = active
-                        .dispatches
-                        .iter()
-                        .position(|candidate| candidate.owner.dispatch_id() == dispatch)
-                        .map(|index| active.dispatches.remove(index));
-                    if removed.is_some() && active.iter().all(|other| other.owner.grace().is_none())
-                    {
-                        active.held = false;
-                    }
-                    Removal {
-                        last_request: removed.as_ref().is_some_and(|r| r.owner.is_request())
-                            && !active.iter().any(|r| r.owner.is_request()),
-                        dispatch: removed,
-                        remaining: active.count(),
-                    }
-                },
-                |active| active.count() == 0,
-            )
-            .unwrap_or(Removal {
-                last_request: false,
-                dispatch: None,
-                remaining: 0,
-            })
-    }
-
     pub(in crate::execution_engine) fn occupied(&self, instance: InstanceId) -> bool {
         self.active.contains_key(&instance)
-    }
-
-    pub(in crate::execution_engine) fn grace_status(
-        &self,
-        instance: InstanceId,
-        now: tokio::time::Instant,
-    ) -> Vec<(u64, bool)> {
-        self.active
-            .with(&instance, |active| {
-                active
-                    .iter()
-                    .map(|dispatch| {
-                        (
-                            dispatch.owner.dispatch_id(),
-                            dispatch.owner.grace().is_some_and(|at| at <= now),
-                        )
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
     }
 
     /// The worker guards have unwound. Reacquire the turn before checking
@@ -463,17 +329,6 @@ impl InstanceManager {
             })
         });
         finish(turn);
-    }
-
-    pub(in crate::execution_engine) fn withdraw_refused(
-        &self,
-        slot: &Arc<ResidentInstance>,
-        settle: impl FnOnce(StoppedWork<'_>),
-        refuse: impl FnMut(UnstartedInvocation, bool),
-    ) {
-        if self.retire_refused(slot) {
-            self.withdraw_stopped(slot, settle, refuse);
-        }
     }
 
     fn withdraw_stopped(
@@ -535,8 +390,101 @@ impl InstanceManager {
     }
 }
 
-pub(in crate::execution_engine) enum ResponseClaim {
-    Open(Responder),
-    Answered,
-    Stale,
+impl SettlementLease<'_> {
+    pub(in crate::execution_engine) fn owner(&self, dispatch: u64) -> Option<Arc<InvocationOwner>> {
+        self.0.manager.owner(self.id(), dispatch)
+    }
+
+    pub(in crate::execution_engine) fn has_responder(&self, dispatch: u64) -> bool {
+        self.0
+            .manager
+            .active
+            .with(&self.id(), |active| {
+                active.get(dispatch).is_some_and(|v| v.responder.is_some())
+            })
+            .unwrap_or(false)
+    }
+
+    pub(in crate::execution_engine) fn claim_response(
+        &self,
+        expected: &Arc<InvocationOwner>,
+    ) -> Option<Responder> {
+        self.0
+            .manager
+            .active
+            .with_mut(&self.id(), |active| {
+                active
+                    .get_mut(expected.dispatch_id())
+                    .filter(|flight| Arc::ptr_eq(&flight.owner, expected))?
+                    .responder
+                    .take()
+            })
+            .flatten()
+    }
+
+    pub(in crate::execution_engine) fn active_registration(&self) -> Option<Arc<Registration>> {
+        self.0
+            .manager
+            .active
+            .with(&self.id(), |active| {
+                active
+                    .iter()
+                    .next()
+                    .map(|req| req.owner.registration().clone())
+            })
+            .flatten()
+    }
+
+    pub(in crate::execution_engine) fn active_dispatch_ids(&self) -> Vec<u64> {
+        self.0.manager.active_dispatch_ids(self.id())
+    }
+
+    /// Preserve pending reservations. Only the last started request starts
+    /// the idle clock, even when other work remains.
+    pub(in crate::execution_engine) fn detach(&self, dispatch: u64) -> Removal {
+        let removal = self
+            .0
+            .manager
+            .active
+            .with_mut_or_remove(
+                &self.id(),
+                |active| {
+                    let removed = active
+                        .dispatches
+                        .iter()
+                        .position(|candidate| candidate.owner.dispatch_id() == dispatch)
+                        .map(|index| active.dispatches.remove(index));
+                    if removed.is_some() && active.iter().all(|other| other.owner.grace().is_none())
+                    {
+                        active.held = false;
+                    }
+                    Removal {
+                        last_request: removed.as_ref().is_some_and(|r| r.owner.is_request())
+                            && !active.iter().any(|r| r.owner.is_request()),
+                        dispatch: removed,
+                        remaining: active.count(),
+                    }
+                },
+                |active| active.count() == 0,
+            )
+            .unwrap_or(Removal {
+                last_request: false,
+                dispatch: None,
+                remaining: 0,
+            });
+        if removal.last_request {
+            self.0.manager.last_request_ended(self.0.slot);
+        }
+        removal
+    }
+
+    pub(in crate::execution_engine) fn withdraw_refused(
+        &self,
+        settle: impl FnOnce(StoppedWork<'_>),
+        refuse: impl FnMut(UnstartedInvocation, bool),
+    ) {
+        if self.0.manager.retire_refused(self.0.slot) {
+            self.0.manager.withdraw_stopped(self.0.slot, settle, refuse);
+        }
+    }
 }

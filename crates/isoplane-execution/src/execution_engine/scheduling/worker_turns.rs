@@ -174,8 +174,10 @@ impl Visit {
                 // interrupted several owners. No guest is responsible.
                 let slot = wake.slot.clone();
                 let queue = scheduler.ready.clone();
-                if let Some(_guard) = slot.claim_wake(move || queue.push_reserved(wake)) {
-                    scheduler.completion.refuse_wake(&slot, cause);
+                if let Some(guard) = slot.claim_wake(move || queue.push_reserved(wake)) {
+                    scheduler
+                        .completion
+                        .refuse_wake(&scheduler.instances.settlement(&guard), cause);
                 };
             }
         }
