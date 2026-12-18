@@ -17,8 +17,6 @@ use isoplane_contracts::{
     guest::invocation::{DispatchKind, DispatchRecord},
     identity::Revision,
 };
-#[cfg(test)]
-use isoplane_sandbox::wasm_sandbox::WasmSandbox;
 
 #[cfg(test)]
 use crate::execution_engine::{
@@ -353,7 +351,7 @@ pub(in crate::execution_engine) mod worker_tests {
         };
         let first = run(1, None).try_recv().expect("first request");
         let slot = executor.slot(first.instance).expect("reusable resident");
-        let reserve = || WasmSandbox::claim(&slot.store).expect("hold the reusable slot busy");
+        let reserve = || slot.hold_store();
         let drive = || {
             assert!(wait_for(
                 || executor.scheduler.ready().depth() == 1,

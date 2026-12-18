@@ -718,7 +718,7 @@ fn a_queued_join_rechecks_memory_before_starting() {
         "join waits for the running slice"
     );
     {
-        let guard = WasmSandbox::claim(&slot.store).expect("memory growth slice");
+        let guard = WasmSandbox::claim(execution.store()).expect("memory growth slice");
         let result = WasmSandbox::run(
             guard,
             SliceEntry::Resume {
@@ -1108,8 +1108,8 @@ fn a_fatal_background_turn_discards_a_parked_request_without_charging_it_for_the
     let slot = engine.slot(owner.instance().unwrap()).unwrap();
     slot.ctx.background.request();
     {
-        let _execution = slot.lock_execution();
-        assert!(engine.scheduler.run_background(&slot));
+        let execution = slot.lock_execution();
+        assert!(engine.scheduler.run_background(&execution));
     }
     assert_eq!(response.try_recv().unwrap().status, 503);
     assert_eq!(owner.outcome(), Some(("instance_discarded", 503)));
@@ -1303,10 +1303,10 @@ fn a_background_clock_refusal_withdraws_an_idle_store_without_inventing_a_turn()
     assert_eq!(engine.idle_instances(&module), Some(1));
     slot.ctx.background.request();
     {
-        let _execution = slot.lock_execution();
+        let execution = slot.lock_execution();
         assert!(isoplane_sandbox::wasm_sandbox::testing::with_clock_failure(
             0,
-            || engine.scheduler.run_background(&slot)
+            || engine.scheduler.run_background(&execution)
         ));
     }
     assert_instance_fully_released(&engine, &module, &slot);
@@ -1424,10 +1424,10 @@ fn a_late_worker_refusal_cannot_discard_an_instance_reserved_for_a_new_start() {
     );
     assert!(engine.slot(slot.id).is_some());
     {
-        let _execution = slot.lock_execution();
+        let execution = slot.lock_execution();
         engine
             .scheduler
-            .begin_dispatch(&lease.slot, start, lease.phase.allocation);
+            .begin_dispatch(&execution, start, lease.phase.allocation);
     }
     assert_eq!(response.try_recv().unwrap().status, 200);
     assert_eq!(owner.usage().slices, 1);

@@ -399,7 +399,7 @@ impl InstanceManager {
         if !permit.permits(slot.id) || (idle && !shared.take_idle(slot.id, &permit)) {
             return None;
         }
-        if slot.idle.expired(slot.ctx.background.now()) {
+        if slot.idle_expired() {
             drop(permit);
             drop(shared);
             if idle {

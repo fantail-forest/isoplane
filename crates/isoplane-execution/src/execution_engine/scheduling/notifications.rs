@@ -62,7 +62,7 @@ impl ScheduleNotification {
                 ticket,
             } => self.operations.deliverable(instance, id, ticket),
             state::ReadyWork::Dispatch { dispatch, .. } => slot.ctx.dispatch(dispatch).is_some(),
-            state::ReadyWork::Background(_) => !slot.idle.expired(slot.ctx.background.now()),
+            state::ReadyWork::Background(_) => !slot.idle_expired(),
         };
         if current {
             queue.push_wake(WakeItem { slot })

@@ -185,7 +185,6 @@ mod tests {
     use super::*;
     use crate::execution_engine::instances::idle::FixturePool;
     use crate::fakes::{FakeActivator, FakeBehaviour};
-    use isoplane_sandbox::wasm_sandbox::WasmSandbox;
 
     #[test]
     fn only_a_matching_live_permit_can_consume_the_selected_result() {
@@ -201,8 +200,8 @@ mod tests {
             dispatch: 1,
             source: None,
         };
-        let permit = WasmSandbox::claim(&first.store).unwrap();
-        let other = WasmSandbox::claim(&peer.store).unwrap();
+        let permit = first.hold_store();
+        let other = peer.hold_store();
         assert!(matches!(
             table.take(&permit, &pending),
             OperationRead::Pending

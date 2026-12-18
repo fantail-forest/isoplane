@@ -12,7 +12,11 @@ use super::{workers::IN_FLIGHT, SliceScheduler, WakeItem};
 use crate::execution_engine::{
     completion::{BoundaryAction, InvocationCompletion, InvocationOwner},
     first_activation,
-    instances::{self, idle::Allocation, resident::ResidentInstance},
+    instances::{
+        self,
+        idle::Allocation,
+        resident::{ExecutionGuard, ResidentInstance},
+    },
     operations,
     state::{self, InstanceLease, UnstartedCause, UnstartedInvocation},
 };
@@ -87,14 +91,13 @@ impl SliceScheduler {
         if allocation == Allocation::Joined {
             self.start_shared(&slot, job);
         } else {
-            let _execution = slot.lock_execution();
-            self.begin_dispatch(&slot, job, allocation);
+            self.begin_dispatch(&slot.lock_execution(), job, allocation);
         }
     }
 
     fn start_shared(self: &Arc<Self>, slot: &Arc<ResidentInstance>, job: UnstartedInvocation) {
         match slot.try_lock_execution() {
-            Some(_execution) => self.begin_dispatch(slot, job, Allocation::Joined),
+            Some(execution) => self.begin_dispatch(&execution, job, Allocation::Joined),
             None => {
                 self.instances
                     .queue_start(slot.id, Allocation::Joined, Instant::now(), job);
@@ -103,17 +106,15 @@ impl SliceScheduler {
         }
     }
 
-    /// Begins a dispatch on `slot` and runs its first slice; the caller holds
-    /// the instance's execution lock. A dispatch that joined an instance
-    /// already running others ([`Allocation::Joined`]) holds a reserved
-    /// place there until now.
+    /// A join retains its reserved place until the claimed store accepts it.
     fn begin_dispatch(
         self: &Arc<Self>,
-        slot: &Arc<ResidentInstance>,
+        execution: &ExecutionGuard<'_>,
         job: UnstartedInvocation,
         src: Allocation,
     ) {
-        match WasmSandbox::claim(&slot.store) {
+        let slot = execution.resident();
+        match WasmSandbox::claim(execution.store()) {
             Ok(permit) => self.enter_start(slot, job, src, permit),
             Err(error) => {
                 // Preserve the same reservation on the same instance.
@@ -135,12 +136,12 @@ impl SliceScheduler {
     /// a permit carrying both the backend and its accounting clock.
     pub(super) fn claim_pending<'s>(
         &self,
-        slot: &'s Arc<ResidentInstance>,
+        execution: &'s ExecutionGuard<'_>,
     ) -> Option<SlicePermit<'s>> {
-        match WasmSandbox::claim(&slot.store) {
+        match WasmSandbox::claim(execution.store()) {
             Ok(guard) => Some(guard),
             Err(error) => {
-                self.refused_claim(slot, error);
+                self.refused_claim(execution.resident(), error);
                 None
             }
         }
@@ -154,7 +155,7 @@ impl SliceScheduler {
         };
         let ready = Arc::downgrade(&self.ready);
         self.tasks.spawn(async move {
-            WasmSandbox::available(&wake.slot.store).await;
+            wake.available().await;
             if let Some(queue) = ready.upgrade() {
                 queue.push_reserved(wake);
             }
@@ -226,10 +227,10 @@ impl SliceScheduler {
     ) {
         let slot = wake.slot.clone();
         let queue = self.ready.clone();
-        let Some(_execution) = slot.claim_wake(move || queue.push_reserved(wake)) else {
+        let Some(execution) = slot.claim_wake(move || queue.push_reserved(wake)) else {
             return;
         };
-        self.visit_wake(&slot);
+        self.visit_wake(&execution);
     }
 
     #[cfg(test)]
@@ -243,7 +244,8 @@ impl SliceScheduler {
         self.ready.job_done(0);
     }
 
-    fn visit_wake(self: &Arc<Self>, slot: &Arc<ResidentInstance>) {
+    fn visit_wake(self: &Arc<Self>, execution: &ExecutionGuard<'_>) {
+        let slot = execution.resident();
         if self
             .instances
             .active_registration(slot.id)
@@ -253,21 +255,22 @@ impl SliceScheduler {
         }
         let request_ready = self.has_starts(slot.id) || self.has_runnable(slot);
         let background_first = !request_ready || !slot.ctx.background.last_was_background();
-        if !(background_first && self.run_background(slot)) {
+        if !(background_first && self.run_background(execution)) {
             slot.ctx.background.ran_background(false);
-            if !self.begin_joined(slot) {
-                self.run_woken(slot);
+            if !self.begin_joined(execution) {
+                self.run_woken(execution);
             }
         }
         self.schedule_remaining(slot);
     }
 
     /// Begins one dispatch that joined while another slice held the instance.
-    fn begin_joined(self: &Arc<Self>, slot: &Arc<ResidentInstance>) -> bool {
+    fn begin_joined(self: &Arc<Self>, execution: &ExecutionGuard<'_>) -> bool {
+        let slot = execution.resident();
         if !self.instances.has_starts(slot.id) {
             return false;
         }
-        let Some(permit) = self.claim_pending(slot) else {
+        let Some(permit) = self.claim_pending(execution) else {
             return true;
         };
         let Some(state::WaitingStart {
@@ -289,25 +292,25 @@ impl SliceScheduler {
         self.instances.has_starts(instance)
     }
 
-    /// Runs the instance's ready slices; true when none remain.
-    fn run_woken(self: &Arc<Self>, slot: &Arc<ResidentInstance>) -> bool {
-        let slot = slot.clone();
-        if !self.completion.check_parked(&slot) {
-            return true;
+    /// Skip stale deliveries but run at most one guest slice per wake.
+    fn run_woken(self: &Arc<Self>, execution: &ExecutionGuard<'_>) {
+        let slot = execution.resident();
+        if !self.completion.check_parked(slot) {
+            return;
         }
 
         loop {
             // The instance is entered before the result is taken out, so a
             // result is never pulled with nowhere to deliver it. A busy
             // instance drains the result itself when its call returns.
-            let Some(guard) = self.claim_pending(&slot) else {
-                return true;
+            let Some(guard) = self.claim_pending(execution) else {
+                return;
             };
             let Some(ticket) = self
                 .operations
                 .next(slot.id, operations::Selection::Foreground)
             else {
-                return true;
+                return;
             };
             let Some(owner) = self.instances.owner(slot.id, ticket.dispatch()) else {
                 self.operations.abandon(ticket);
@@ -315,23 +318,22 @@ impl SliceScheduler {
             };
             let ready = match self.operations.take(&guard, &ticket) {
                 operations::OperationRead::Ready(ready) => ready,
-                operations::OperationRead::Pending => return true,
+                operations::OperationRead::Pending => return,
                 operations::OperationRead::Stale => continue,
             };
             IN_FLIGHT.replace(Some(Arc::downgrade(&owner)));
-            return owner.in_scope(|| self.run_woken_slice(&slot, guard, ready, &owner));
+            return owner.in_scope(|| self.run_woken_slice(slot, guard, ready, &owner));
         }
     }
 
-    /// Delivers one ready result in a slice of its dispatch. Returns true when
-    /// the instance takes no more wakes in this loop.
+    /// Resume the same dispatch on its remaining budget.
     fn run_woken_slice(
         self: &Arc<Self>,
         slot: &Arc<ResidentInstance>,
         guard: SlicePermit<'_>,
         ready: crate::execution_engine::operations::Ready,
         owner: &Arc<InvocationOwner>,
-    ) -> bool {
+    ) {
         // The budget binds the dispatch, so a wake resumes with what earlier
         // slices burned; otherwise a guest could park and wake indefinitely on
         // a fresh budget each time.
@@ -355,9 +357,7 @@ impl SliceScheduler {
             )
         });
         self.completion
-            .settle(InstanceLease::returned(slot, owner, outcome))
-            == BoundaryAction::Discard
-            || !self.has_runnable(slot)
+            .settle(InstanceLease::returned(slot, owner, outcome));
     }
 
     /// Records how long a slice of `owner` waited for its instance's thread

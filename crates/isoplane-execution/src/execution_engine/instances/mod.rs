@@ -1,7 +1,7 @@
 //! Placement, grace holds and exclusive reservations on live instances.
 mod activation;
 pub(super) mod idle;
-pub(super) mod idle_deadline;
+mod idle_deadline;
 mod placement;
 pub(super) use placement::{StartDecision, Withdrawal};
 pub(super) mod reservations;
@@ -336,7 +336,7 @@ impl InstanceManager {
     fn track(&self, entry: &Arc<Registration>, slot: &Arc<ResidentInstance>) {
         let mut residents = self.residents.entries.lock();
         residents.entry(slot.id).or_insert_with(|| {
-            self.metrics.observe_residence(&slot.store);
+            slot.observe(&self.metrics);
             Resident {
                 slot: slot.clone(),
                 module: entry.revision().clone(),
@@ -425,7 +425,7 @@ impl InstanceManager {
         entry: &Registration,
         high_water: u64,
     ) {
-        let bytes = high_water.max(slot.store.memory_len() as u64);
+        let bytes = high_water.max(slot.memory_bytes());
         if bytes < slot.ctx.platform.limits().instance_memory_max || !slot.retire() {
             return;
         }

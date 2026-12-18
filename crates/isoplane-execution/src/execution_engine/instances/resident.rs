@@ -23,7 +23,25 @@ struct Execution {
     deferred_wake: Option<DeferredWake>,
 }
 
-pub(crate) struct ExecutionGuard<'a>(&'a ResidentInstance);
+/// Exclusive turn ownership extends through settlement. A sandbox permit
+/// borrows this guard, so it must be released before the next turn can run.
+pub(in crate::execution_engine) struct ExecutionGuard<'a>(&'a Arc<ResidentInstance>);
+
+impl ExecutionGuard<'_> {
+    pub(in crate::execution_engine) fn resident(&self) -> &Arc<ResidentInstance> {
+        self.0
+    }
+
+    pub(in crate::execution_engine) fn store(&self) -> &InstanceStore {
+        &self.0.store
+    }
+}
+
+impl WakeReservation {
+    pub(in crate::execution_engine) async fn available(&self) {
+        isoplane_sandbox::wasm_sandbox::WasmSandbox::available(&self.slot.store).await
+    }
+}
 
 impl Drop for ExecutionGuard<'_> {
     fn drop(&mut self) {
@@ -49,8 +67,8 @@ impl Drop for WakeReservation {
 pub struct ResidentInstance {
     pub id: InstanceId,
     pub ctx: Arc<InstanceExecution>,
-    pub(crate) store: InstanceStore,
-    pub(in crate::execution_engine) idle: super::idle_deadline::IdleDeadline,
+    store: InstanceStore,
+    pub(super) idle: super::idle_deadline::IdleDeadline,
     execution: Mutex<Execution>,
     execution_available: parking_lot::Condvar,
     wake_queued: std::sync::atomic::AtomicBool,
@@ -87,7 +105,7 @@ impl ResidentInstance {
 
     /// Serializes a dispatch slice with its settlement and pool release, so
     /// a queued wake cannot enter between a guest return and its release.
-    pub(crate) fn lock_execution(&self) -> ExecutionGuard<'_> {
+    pub(in crate::execution_engine) fn lock_execution(self: &Arc<Self>) -> ExecutionGuard<'_> {
         let mut state = self.execution.lock();
         self.execution_available
             .wait_while(&mut state, |state| state.owned);
@@ -96,7 +114,9 @@ impl ResidentInstance {
     }
 
     /// Acquires idle lifecycle ownership without waiting for a running dispatch.
-    pub(crate) fn try_lock_execution(&self) -> Option<ExecutionGuard<'_>> {
+    pub(in crate::execution_engine) fn try_lock_execution(
+        self: &Arc<Self>,
+    ) -> Option<ExecutionGuard<'_>> {
         let mut state = self.execution.lock();
         if state.owned {
             return None;
@@ -117,8 +137,8 @@ impl ResidentInstance {
     }
 
     /// Couples a failed acquisition to the owner's unlock so neither can miss the handoff.
-    pub(crate) fn claim_wake(
-        &self,
+    pub(in crate::execution_engine) fn claim_wake(
+        self: &Arc<Self>,
         enqueue: impl FnOnce() + Send + 'static,
     ) -> Option<ExecutionGuard<'_>> {
         let mut state = self.execution.lock();
@@ -128,6 +148,34 @@ impl ResidentInstance {
         }
         state.owned = true;
         Some(ExecutionGuard(self))
+    }
+
+    pub(in crate::execution_engine) fn idle_expired(&self) -> bool {
+        self.idle.expired(self.ctx.background.now())
+    }
+
+    #[cfg(test)]
+    pub(in crate::execution_engine) fn idle_stop_at(&self) -> Option<tokio::time::Instant> {
+        self.idle.stop_at()
+    }
+
+    #[cfg(test)]
+    pub(in crate::execution_engine) fn hold_store(
+        &self,
+    ) -> isoplane_sandbox::wasm_sandbox::SlicePermit<'_> {
+        isoplane_sandbox::wasm_sandbox::WasmSandbox::claim(&self.store)
+            .expect("the test must be able to hold the resident store busy")
+    }
+
+    pub(super) fn memory_bytes(&self) -> u64 {
+        self.store.memory_len() as u64
+    }
+
+    pub(super) fn observe(
+        &self,
+        metrics: &crate::execution_engine::accounting::statistics::ExecutionMetrics,
+    ) {
+        metrics.observe_residence(&self.store);
     }
 
     /// Last store transition, for the instance manager.
@@ -142,7 +190,7 @@ impl ResidentInstance {
 
     /// Uses the last empty-stack reading; admitted work may still grow memory.
     pub(crate) fn below_memory_limit(&self) -> bool {
-        (self.store.memory_len() as u64) < self.ctx.platform.limits().instance_memory_max
+        self.memory_bytes() < self.ctx.platform.limits().instance_memory_max
     }
 
     /// Retires the instance; true if it was not already retiring.

@@ -432,7 +432,7 @@ mod tests {
         let slot = executor
             .slot(executor.resident_ids()[0])
             .expect("parked instance");
-        assert_eq!(slot.idle.stop_at(), None);
+        assert_eq!(slot.idle_stop_at(), None);
         tokio::time::advance(Duration::from_secs(600)).await;
         assert!(request.as_mut().poll(&mut context).is_pending());
         let future = executor
@@ -456,7 +456,7 @@ mod tests {
             panic!("completed request must answer");
         };
         assert_eq!(result.expect("response").status, 200);
-        assert!(slot.idle.stop_at().is_some());
+        assert!(slot.idle_stop_at().is_some());
         executor.shutdown_blocking();
     }
 }

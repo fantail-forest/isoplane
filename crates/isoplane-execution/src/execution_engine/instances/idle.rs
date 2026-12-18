@@ -153,7 +153,7 @@ impl IdleInstances {
             if slot.state() == isoplane_contracts::config::LifecycleTier::Discarded
                 || slot.is_retiring()
                 || !slot.below_memory_limit()
-                || slot.idle.expired(slot.ctx.background.now())
+                || slot.idle_expired()
             {
                 slot.discard();
                 discard(&slot);

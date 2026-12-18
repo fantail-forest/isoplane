@@ -233,12 +233,12 @@ fn a_delayed_timer_installation_cannot_arm_an_occupied_instance() {
         FakeBehaviour::program([Step::Park { imports: vec![] }]),
     );
     let slot = engine.slot(owner.instance().unwrap()).unwrap();
-    assert!(slot.idle.stop_at().is_none());
+    assert!(slot.idle_stop_at().is_none());
     engine
         .instances
         .watch_idle_timers(&slot, owner.registration());
     assert!(
-        slot.idle.stop_at().is_none(),
+        slot.idle_stop_at().is_none(),
         "a delayed callback must not create a deadline"
     );
     engine.shutdown_blocking();
@@ -249,7 +249,7 @@ fn discard_while_borrowed_keeps_the_residency_charge_until_backend_release() {
     let ledger = Arc::new(Recorder::default());
     let (engine, owner) = exercise(ledger.clone(), FakeBehaviour::done());
     let slot = engine.slot(owner.instance().unwrap()).unwrap();
-    let permit = isoplane_sandbox::wasm_sandbox::WasmSandbox::claim(&slot.store).unwrap();
+    let permit = slot.hold_store();
     slot.discard();
     assert_eq!(slot.state(), LifecycleTier::Discarded);
     assert_eq!(

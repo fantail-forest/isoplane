@@ -58,7 +58,7 @@ impl ReleaseResident for InstanceManager {
                 Some((places, jobs))
             }
         };
-        let bytes = slot.store.memory_len() as u64;
+        let bytes = slot.memory_bytes();
         slot.retire();
         drop(shared);
         slot.discard();

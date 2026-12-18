@@ -936,14 +936,14 @@ async fn cancelling_during_slot_reservation_cannot_renew_an_idle_window() {
     let warm = dispatch(Cancellation::new()).await.unwrap();
     run();
     let slot = engine.slot(warm.finish().await.instance.unwrap()).unwrap();
-    let before = slot.idle.stop_at().unwrap();
+    let before = slot.idle_stop_at().unwrap();
     *provider.0.lock() = Some(cancel.clone());
     let accepted = dispatch(cancel).await.unwrap();
     run();
     let refused = accepted.finish().await;
     assert_eq!(refused.reason, TerminalReason::RequestCancelled);
     assert_eq!(refused.slices, 0);
-    assert_eq!(slot.idle.stop_at(), Some(before));
+    assert_eq!(slot.idle_stop_at(), Some(before));
     assert_eq!(engine.idle_instances(&revision), Some(1));
     assert_eq!(engine.shutdown().await, ShutdownStatus::Stopped);
 }

@@ -5,7 +5,7 @@ use isoplane_sandbox::wasm_sandbox::{RemainingBudget, SliceEntry, WasmSandbox};
 
 use super::{workers::IN_FLIGHT, SliceScheduler};
 use crate::execution_engine::{
-    instances::resident::{LifecycleTier, ResidentInstance},
+    instances::resident::{ExecutionGuard, LifecycleTier, ResidentInstance},
     operations::{self, INSTANCE_WORK},
     state::InstanceLease,
 };
@@ -32,11 +32,11 @@ impl SliceScheduler {
         slot.ctx.background.schedule(&self.tasks);
     }
 
-    /// The caller owns the execution lock, including pool acquisition and release.
     pub(in crate::execution_engine) fn run_background(
         self: &Arc<Self>,
-        slot: &Arc<ResidentInstance>,
+        execution: &ExecutionGuard<'_>,
     ) -> bool {
+        let slot = execution.resident();
         if !slot.ctx.background.ready() || !slot.state().is_resident() {
             return false;
         }
@@ -61,7 +61,7 @@ impl SliceScheduler {
             pending_futures_limit: slot.ctx.pending_futures_limit(INSTANCE_WORK),
             now_ms: crate::execution_engine::now_ms(),
         };
-        let Some(permit) = self.claim_pending(slot) else {
+        let Some(permit) = self.claim_pending(execution) else {
             return true;
         };
         let Some((guard, owner)) = self.instances.begin_background(slot, &entry, permit, || {
@@ -199,8 +199,8 @@ mod tests {
                 .slot(response.recv().expect("response").instance)
                 .expect("warm instance");
             slot.ctx.background.request();
-            let _execution = slot.lock_execution();
-            assert!(executor.scheduler.run_background(&slot));
+            let execution = slot.lock_execution();
+            assert!(executor.scheduler.run_background(&execution));
             assert_eq!(
                 *executor.metrics_raw().dispatch_outcomes.lock(),
                 std::collections::BTreeMap::from([(("success", 200), 1), ((reason, status), 1)]),
@@ -211,7 +211,7 @@ mod tests {
                 assert!(slot.ctx.background.consumed_ns() > 123);
             }
             assert_eq!(slot.state(), LifecycleTier::Parked);
-            drop(_execution);
+            drop(execution);
             executor.shutdown_blocking();
         }
     }

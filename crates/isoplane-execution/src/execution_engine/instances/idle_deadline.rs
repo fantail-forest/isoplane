@@ -32,7 +32,7 @@ impl IdleStep {
 /// Only requests renew an idle window. A watcher can be superseded by
 /// a background turn without moving the absolute stop time.
 #[derive(Default)]
-pub(in crate::execution_engine) struct IdleDeadline(Mutex<Option<Window>>);
+pub(super) struct IdleDeadline(Mutex<Option<Window>>);
 
 struct Window {
     stop_at: tokio::time::Instant,
@@ -51,7 +51,7 @@ impl Drop for Watch {
 }
 
 impl IdleDeadline {
-    pub(in crate::execution_engine) fn begin(&self, stop_at: tokio::time::Instant) {
+    pub(super) fn begin(&self, stop_at: tokio::time::Instant) {
         *self.0.lock() = Some(Window {
             stop_at,
             watch: None,
@@ -67,16 +67,16 @@ impl IdleDeadline {
         });
     }
 
-    pub(in crate::execution_engine) fn cancel(&self) {
+    pub(super) fn cancel(&self) {
         self.0.lock().take();
     }
 
     #[cfg(test)]
-    pub(in crate::execution_engine) fn stop_at(&self) -> Option<tokio::time::Instant> {
+    pub(super) fn stop_at(&self) -> Option<tokio::time::Instant> {
         self.0.lock().as_ref().map(|window| window.stop_at)
     }
 
-    pub(in crate::execution_engine) fn expired(&self, now: tokio::time::Instant) -> bool {
+    pub(super) fn expired(&self, now: tokio::time::Instant) -> bool {
         self.0
             .lock()
             .as_ref()
@@ -85,7 +85,7 @@ impl IdleDeadline {
 
     /// Called under the same guard as the new request. A waiting callback
     /// must lose its authority before the guest becomes active.
-    pub(in crate::execution_engine) fn admit(&self, now: tokio::time::Instant) -> bool {
+    pub(super) fn admit(&self, now: tokio::time::Instant) -> bool {
         let mut current = self.0.lock();
         if current.as_ref().is_some_and(|window| now >= window.stop_at) {
             return false;
@@ -182,7 +182,7 @@ impl InstanceManager {
         generation: &Arc<()>,
     ) {
         let _execution = slot.lock_execution();
-        if !slot.idle.current(generation) || !slot.idle.expired(slot.ctx.background.now()) {
+        if !slot.idle.current(generation) || !slot.idle_expired() {
             return;
         }
         let shared = entry.generation().shared.lock();

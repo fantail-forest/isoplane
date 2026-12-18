@@ -243,9 +243,9 @@ fn background_work_remains_chargeable_to_the_original_registration() {
     assert!(executor.reclaim_candidate(candidate(&executor, new.instance)));
     assert_eq!(slot.state(), LifecycleTier::Parked);
     {
-        let _execution = slot.lock_execution();
+        let execution = slot.lock_execution();
         slot.ctx.background.request();
-        assert!(executor.scheduler.run_background(&slot));
+        assert!(executor.scheduler.run_background(&execution));
         assert!(matches!(response.try_recv(), Err(TryRecvError::Empty)));
         executor.completion.end_instance(
             &slot,
