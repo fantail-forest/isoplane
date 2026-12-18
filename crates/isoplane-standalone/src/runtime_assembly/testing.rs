@@ -131,12 +131,14 @@ impl StandaloneFixture {
 
     async fn install(&self, installed: DeploymentPin) -> anyhow::Result<RevisionRegistration> {
         let source = installed.source();
-        let image = self.runtime.images.load(installed).await?;
+        let offered = self.runtime.images.offer(installed)?;
+        let reference = offered.receipt().template()?;
         let registration = self
             .engine()
-            .register(&image.reference.revision, image.reference.clone(), source)
+            .register(&reference.revision, reference.clone(), source)
             .await?;
-        tracing::info!(revision=%image.reference.revision,"prepared deployment registered");
+        drop(offered);
+        tracing::info!(revision=%reference.revision,"prepared deployment registered");
         Ok(registration)
     }
 

@@ -25,6 +25,8 @@ pub use collection::CollectionReport;
 
 mod loader;
 mod store;
+#[cfg(unix)]
+pub use pins::RegistrationPin;
 pub use store::LocalArtifactStore;
 
 mod baseline;

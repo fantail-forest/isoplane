@@ -264,7 +264,8 @@ fn replacement_retains_only_the_selected_and_live_backing_artifacts() {
         third_path.is_dir(),
         "selection survives without a running daemon"
     );
-    let (_, execution) = running.into_iter().next().unwrap().into_parts();
+    let execution = running.into_iter().next().unwrap().registration();
+    execution.retain_for_execution();
     drop(execution);
     assert!(!old_path.exists(), "retirement follows the last live owner");
     assert_eq!(
@@ -529,11 +530,12 @@ fn retirement_checks_all_selections_and_defers_until_the_next_clean_pass() {
     let (old, producer, old_path) = publication(&store, "one", "first");
     store.select_receipt("owner", &old).unwrap();
     drop(producer);
-    let (_, reader) = store
+    let reader = store
         .load("owner", &["one"])
         .unwrap()
         .remove(0)
-        .into_parts();
+        .registration();
+    reader.retain_for_execution();
     let (new, _producer, _) = publication(&store, "one", "next");
     store.select_receipt("owner", &new).unwrap();
     let unrelated = store.path("two");

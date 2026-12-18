@@ -168,8 +168,8 @@ impl ProjectPreparation {
         if &lease.reference != expected || expected.scope != TemplateScope::Session {
             return Err(ArtifactError::Conflict);
         }
-        let reader = Arc::new(LocalArtifactStore::session());
-        let lease = reader.bind_session(lease.clone())?;
+        let reader = Arc::new(LocalArtifactStore::session(lease)?);
+        let lease = lease.clone();
         *state = State::Released;
         Ok(ProjectPublication { reader, lease })
     }
@@ -290,7 +290,8 @@ impl BoundInputs {
                 })
                 .await
                 .map_err(|_| ArtifactError::Unavailable)??;
-                let lease = LocalArtifactStore::readback(loader, pin.readback()).await?;
+                let lease =
+                    LocalArtifactStore::readback(loader, pin.readback().registration()).await?;
                 if lease.reference.manifest_sha256 != digest
                     || pin.receipt().condition() != expected
                 {

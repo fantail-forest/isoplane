@@ -2,9 +2,10 @@
 //! restart and a retry after a storage fault use the same decoder.
 use crate::artifacts::{
     baseline::read_error, receipt::StoredBase, store::ImageLease, DeploymentReceipt,
+    RegistrationPin,
 };
 use crate::{
-    catalog::{DeploymentPin, LocalApplicationCatalog, RevisionMetadata},
+    catalog::{LocalApplicationCatalog, RevisionMetadata},
     protected,
     settings::LocalSecretStore,
 };
@@ -71,7 +72,7 @@ impl ExecutableLoader {
 
     pub(in crate::artifacts) fn metadata(
         &self,
-        pin: &DeploymentPin,
+        pin: &RegistrationPin,
     ) -> Result<LocalApplicationCatalog<RevisionMetadata>, ArtifactError> {
         pin.verify(&self.registry).map_err(private)?;
         let receipt = pin.receipt();
@@ -92,7 +93,7 @@ impl ExecutableLoader {
         self: &Arc<Self>,
         descriptor: Descriptor,
         grant: HostGrant,
-        pin: DeploymentPin,
+        pin: Arc<RegistrationPin>,
     ) -> Result<ImageLease, ArtifactError> {
         let reference = descriptor.template.ok_or(ArtifactError::Missing)?;
         if descriptor.owner != self.owner
@@ -110,23 +111,23 @@ impl ExecutableLoader {
         let loader = self.clone();
         let image = tokio::task::spawn_blocking(move || {
             pin.verify(&loader.registry).map_err(private)?;
-            let (receipt, backing) = pin.into_parts();
-            let template = loader.restore(&receipt)?;
-            backing.verify().map_err(private)?;
+            let template = loader.restore(pin.receipt())?;
+            pin.verify(&loader.registry).map_err(private)?;
             let image = ActivationImage::reloading(
                 loader.engine.clone(),
                 template,
-                receipt.revision(),
+                pin.receipt().revision(),
                 Box::new(move || {
-                    backing.verify().map_err(private)?;
+                    pin.verify(&loader.registry).map_err(private)?;
+                    let receipt = pin.receipt();
                     LocalSecretStore::verify_restoration(
                         &loader.owner,
                         loader.registry.path(),
-                        &receipt,
+                        receipt,
                     )
                     .map_err(ArtifactError::from)?;
-                    let restored = loader.restore(&receipt)?;
-                    backing.verify().map_err(private)?;
+                    let restored = loader.restore(receipt)?;
+                    pin.verify(&loader.registry).map_err(private)?;
                     Ok(restored)
                 }),
             );

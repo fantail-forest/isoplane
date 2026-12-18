@@ -194,7 +194,11 @@ async fn private_staging_does_not_compile_and_an_offline_receipt_loads_after_res
         reader.executable(&revision, &runtime).await,
         Ok(Executable::Unprepared)
     ));
-    let image = reader.load(pin).await.unwrap();
+    let offered = reader.offer(pin).unwrap();
+    let Executable::Ready(image) = reader.executable(&revision, &runtime).await.unwrap() else {
+        panic!("the selected release must load");
+    };
+    drop(offered);
     assert_eq!(image.reference, report.template);
     assert_eq!(image.image.revision(), &revision);
     assert!(matches!(
@@ -264,10 +268,17 @@ async fn a_delayed_live_handoff_can_pin_the_receipt_and_cannot_fall_back_to_offl
         1,
         "an unanswered exchange still needs its receipt"
     );
-    let pin = isoplane_local::catalog::LocalApplicationCatalog::candidates(&records)
+    let candidates = LocalApplicationCatalog::candidates(&records);
+    // SAFETY: the installation and compiler belong to this site.
+    let reader = unsafe {
+        LocalArtifactStore::installed(&records, "owner", engine(), Default::default()).unwrap()
+    };
+    let first = candidates.candidate((*receipt).clone()).await.unwrap();
+    drop(reader.offer(first).unwrap());
+    let pin = candidates
         .candidate(*receipt)
         .await
-        .unwrap();
+        .expect("a retry after cancellation before registration must still find the receipt");
     assert_eq!(pin.receipt().template().unwrap(), report.template);
     assert!(matches!(
         LocalApplicationCatalog::startup(&records, "owner", &["example"])
@@ -411,10 +422,14 @@ async fn a_malformed_baseline_reference_is_refused_before_serving() {
     let reader =
         unsafe { LocalArtifactStore::installed(&records, "owner", engine(), Default::default()) }
             .unwrap();
+    let offered = reader.offer(pin).unwrap();
     assert!(matches!(
-        reader.load(pin).await,
+        reader
+            .executable(&report.template.revision, &report.template.runtime)
+            .await,
         Err(ArtifactError::Corrupt)
     ));
+    drop(offered);
     assert!(matches!(
         reader
             .executable(&report.template.revision, &report.template.runtime)

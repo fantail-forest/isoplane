@@ -74,14 +74,20 @@ impl StartupReconciliation {
                 receipt: receipt.clone(),
             };
             let source = selection.backing.source();
-            let image = self.installed.images.load(selection.backing).await?;
-            if image.reference != selection.template {
+            let offered = self.installed.images.offer(selection.backing)?;
+            if offered
+                .receipt()
+                .template()
+                .map_err(|_| Rejection::Receipt)?
+                != selection.template
+            {
                 return Err(Rejection::Receipt);
             }
             let registration = self
                 .lifecycle
                 .register(&selection.revision, selection.template, source)
                 .await?;
+            drop(offered);
             restored.0.push_back((intent, registration));
         }
         while let Some((intent, registration)) = restored.0.pop_front() {

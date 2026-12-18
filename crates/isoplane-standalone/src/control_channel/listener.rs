@@ -104,17 +104,17 @@ impl CommandListener {
             .await
             .map_err(Rejection::Candidate)?;
         let source = pin.source();
-        let image = self
-            .installed
-            .images
-            .load(pin)
-            .await
-            .map_err(Rejection::from)?;
+        let offered = self.installed.images.offer(pin).map_err(Rejection::from)?;
+        let template = offered
+            .receipt()
+            .template()
+            .map_err(|_| Rejection::Receipt)?;
         let registration = self
             .lifecycle
-            .register(&image.reference.revision, image.reference.clone(), source)
+            .register(&template.revision, template.clone(), source)
             .await
             .map_err(Rejection::from)?;
+        drop(offered);
         let status = self
             .routes
             .stage(intent, registration)

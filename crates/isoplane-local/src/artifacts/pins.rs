@@ -1,11 +1,13 @@
 //! Each pin carries a specific receipt and its file lease. Only readers
 //! can trigger collection, and only on release of their final backing.
+use super::store::ImageLease;
 use super::{ArtifactLease, ArtifactLocator, DeploymentReceipt, LocalArtifactStore, PendingClaim};
 use crate::{
     catalog::{DeploymentLock, DeploymentRecords, RecordError},
     protected::{Directory, PrivateFileError},
 };
 use isoplane_contracts::lifecycle::RegistrationSource;
+use isoplane_providers::artifact_manager::ArtifactError;
 use std::sync::{Arc, Weak};
 /// The selected artifact and the lease keeping its recovery pathname available.
 pub struct DeploymentPin {
@@ -41,7 +43,7 @@ impl DeploymentPin {
         Some(producer)
     }
 
-    pub(super) fn verify(&self, registry: &Directory) -> Result<(), PrivateFileError> {
+    fn verify(&self, registry: &Directory) -> Result<(), PrivateFileError> {
         self.lease.verify()?;
         registry.verify()?;
         if self.lease.directory() != registry.path().join(self.receipt.artifact_key.as_str()) {
@@ -87,34 +89,65 @@ impl DeploymentPin {
         }
     }
 
-    pub(crate) fn into_parts(self) -> (DeploymentReceipt, ArtifactBacking) {
-        let id = self.lease.id();
-        let lease = ArtifactBacking {
-            owner: self.lease,
-            _cleanup: match self.authority {
-                PinAuthority::Reader(store) => Some(RetiredArtifact {
-                    id,
-                    key: self.receipt.artifact_key.clone(),
-                    store,
-                }),
-                PinAuthority::Publisher { .. } | PinAuthority::Readback => None,
-            },
-        };
-        (self.receipt, lease)
+    /// Move this read into the serving registry. A pending read owns only
+    /// the file lease. Collection starts on final release of a verified image.
+    pub(crate) fn registration(self) -> Arc<RegistrationPin> {
+        Arc::new(RegistrationPin {
+            pin: self,
+            retired: Default::default(),
+            loaded: Default::default(),
+        })
     }
 }
 
-/// The activator keeps the recovery directory pinned through the last execution,
-/// including terminal cleanup that outlives its HTTP transport.
-pub(crate) struct ArtifactBacking {
-    // Fields drop in order: the collector may claim this artifact only after the owner releases it.
-    owner: Arc<ArtifactLease>,
-    _cleanup: Option<RetiredArtifact>,
+/// One pinned receipt, shared by registration and the recovery reader.
+pub struct RegistrationPin {
+    // Release the file lease before the collector tries to reclaim it.
+    pin: DeploymentPin,
+    retired: std::sync::OnceLock<RetiredArtifact>,
+    loaded: tokio::sync::Mutex<Weak<ImageLease>>,
 }
 
-impl ArtifactBacking {
-    pub(super) fn verify(&self) -> Result<(), PrivateFileError> {
-        self.owner.verify()
+impl RegistrationPin {
+    pub fn receipt(&self) -> &DeploymentReceipt {
+        self.pin.receipt()
+    }
+
+    pub(super) fn matches(&self, pin: &DeploymentPin) -> bool {
+        self.receipt() == pin.receipt()
+            && self.pin.lease.id() == pin.lease.id()
+            && self.pin.lease.directory() == pin.lease.directory()
+    }
+
+    pub(super) fn verify(&self, registry: &Directory) -> Result<(), PrivateFileError> {
+        self.pin.verify(registry)
+    }
+
+    pub(crate) fn retain_for_execution(&self) {
+        if let PinAuthority::Reader(store) = &self.pin.authority {
+            self.retired.get_or_init(|| RetiredArtifact {
+                id: self.pin.lease.id(),
+                key: self.receipt().artifact_key.clone(),
+                store: store.clone(),
+            });
+        }
+    }
+
+    /// Only requests for this pinned input wait on one another. The lease
+    /// holds the pin through its recovery closure, so the reverse link is weak.
+    pub(super) async fn acquire(
+        &self,
+        read: impl std::future::Future<Output = Result<ImageLease, ArtifactError>>,
+    ) -> Result<Arc<ImageLease>, ArtifactError> {
+        let mut loaded = self.loaded.lock().await;
+        if let Some(lease) = loaded.upgrade() {
+            return Ok(lease);
+        }
+        let lease = Arc::new(read.await?);
+        lease.verify(&self.receipt().revision(), &self.receipt().runtime_profile)?;
+        self.retain_for_execution();
+        *loaded = Arc::downgrade(&lease);
+        Ok(lease)
     }
 }
 
