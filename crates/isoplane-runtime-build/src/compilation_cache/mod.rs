@@ -3,7 +3,7 @@
 //! Retention manages independent leases on sets of compiled artifacts.
 use anyhow::{bail, Context, Result};
 use isoplane_sandbox::wasm_sandbox::{
-    ModuleHash, ModulePurpose, RuntimeCode, TemplateImage, WasmSandbox,
+    CompiledModule, ModuleHash, ModulePurpose, RuntimeCode, WasmSandbox,
 };
 
 pub mod retention;
@@ -14,7 +14,7 @@ pub use storage::ArtifactPaths;
 #[cfg(not(feature = "test-util"))]
 pub(crate) use storage::ArtifactPaths;
 
-/// How a compilation cache supplied a template.
+/// How the compiler obtained the native module.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Compilation {
     /// The cache held no artifact for the module, so one was compiled.
@@ -30,11 +30,10 @@ impl Compilation {
     }
 }
 
-/// A template loaded through a compilation cache.
+/// A checked native module and the cost of obtaining it.
 #[derive(Clone)]
-pub struct CompiledImage {
-    /// The loaded template.
-    pub template: TemplateImage,
+pub struct CompilationOutput {
+    pub code: CompiledModule,
     /// Whether loading it compiled the module or mapped an earlier compilation.
     pub compilation: Compilation,
 }
@@ -231,7 +230,7 @@ impl ProjectCompiler {
     pub(crate) fn compiled_debug(
         &self,
         runtime: &crate::runtime_validation::ValidatedRuntime,
-    ) -> Result<CompiledImage, CacheError> {
+    ) -> Result<CompilationOutput, CacheError> {
         if runtime.profile().module.purpose != ModulePurpose::Debug {
             return Err(CacheError::Incompatible);
         }
@@ -352,7 +351,7 @@ impl Compiler {
         &self,
         engine: &WasmSandbox,
         admitted: &isoplane_sandbox::wasm_sandbox::AdmittedModule,
-    ) -> Result<CompiledImage, CacheError> {
+    ) -> Result<CompilationOutput, CacheError> {
         self.cache.lookup(engine, admitted.compiler_input())
     }
 
@@ -362,7 +361,7 @@ impl Compiler {
 
     /// Raw portable inputs are confined to the host's fixture builders.
     #[cfg(any(test, feature = "test-util"))]
-    pub fn load(&self, engine: &WasmSandbox, wasm: &[u8]) -> Result<CompiledImage> {
+    pub fn load(&self, engine: &WasmSandbox, wasm: &[u8]) -> Result<CompilationOutput> {
         Ok(self.cache.lookup(engine, wasm)?)
     }
 }
@@ -378,7 +377,7 @@ impl CompilationCache<NativeStorage> {
         let engine = &runtime.profile().engine;
         let image = self.lookup(engine, runtime.admitted().compiler_input())?;
         let code = engine
-            .runtime_code(runtime.admitted(), image.template)
+            .runtime_code(runtime.admitted(), image.code)
             .ok_or(CacheError::Incompatible)?;
         Ok(CodeLease {
             code,
@@ -386,7 +385,7 @@ impl CompilationCache<NativeStorage> {
         })
     }
 
-    fn lookup(&self, engine: &WasmSandbox, wasm: &[u8]) -> Result<CompiledImage, CacheError> {
+    fn lookup(&self, engine: &WasmSandbox, wasm: &[u8]) -> Result<CompilationOutput, CacheError> {
         use isoplane_sandbox::wasm_sandbox::NativeInputError;
         check_cache_path(&self.directory, true).map_err(CacheError::Io)?;
         let paths = ArtifactPaths::new(&self.directory, &Self::key(engine, wasm));
@@ -439,21 +438,17 @@ impl CompilationCache<NativeStorage> {
         // SAFETY: construction established the provenance of the directory.
         // Only the trusted compiler publishes files there, atomically and
         // without replacing inodes retained by active mappings.
-        let mut template =
-            unsafe { engine.deserialize_file(&meta, &paths.cwasm) }.map_err(|e| {
-                if e.is::<std::io::Error>() {
-                    CacheError::Io(e)
-                } else {
-                    CacheError::Corrupt(e)
-                }
-            })?;
+        let mut code = unsafe { engine.deserialize_file(&meta, &paths.cwasm) }.map_err(|e| {
+            if e.is::<std::io::Error>() {
+                CacheError::Io(e)
+            } else {
+                CacheError::Corrupt(e)
+            }
+        })?;
         if let Some(lease) = &self.scope.backing {
-            template.retain_storage(lease.clone());
+            code.retain_storage(lease.clone());
         }
-        Ok(CompiledImage {
-            template,
-            compilation,
-        })
+        Ok(CompilationOutput { code, compilation })
     }
 }
 

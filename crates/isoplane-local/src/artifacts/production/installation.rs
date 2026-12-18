@@ -136,7 +136,7 @@ impl InstallationInput {
                 })?;
                 Ok(ApplicationBase::Whole {
                     sandbox: engine,
-                    code: image.template,
+                    code: image.code,
                     compiled: image.compilation.compiled(),
                 })
             })

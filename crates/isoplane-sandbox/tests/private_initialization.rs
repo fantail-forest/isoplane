@@ -26,7 +26,7 @@ fn private(engine: &WasmSandbox, body: &str) -> (PreparationId, InstanceStore<In
     let store = engine
         .begin_initialization(
             ApplicationInitialization {
-                source: ApplicationSource::Whole(code),
+                source: ApplicationSource::fixture(code),
                 files: Default::default(),
                 settings: Default::default(),
                 io: None,

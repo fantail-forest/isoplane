@@ -121,7 +121,7 @@ fn program(park: bool) -> DebugModule {
         .admit_module(ModuleInput::new(&wasm), &profile())
         .expect("validate debug guest");
     engine
-        .debug_module(&admitted, engine.load_template(&wasm).unwrap())
+        .debug_module(&admitted, engine.compile_fixture(&wasm).unwrap())
         .unwrap()
 }
 
@@ -307,15 +307,15 @@ fn debug_registration_binds_to_one_admitted_source_and_unpooled_sandbox() {
         .admit_module(ModuleInput::new(&wasm1), &profile())
         .unwrap();
     assert!(matches!(
-        second.debug_module(&admission, second.load_template(&wasm1).unwrap()),
+        second.debug_module(&admission, second.compile_fixture(&wasm1).unwrap()),
         Err(DebugFault::Incompatible)
     ));
     assert!(matches!(
-        first.debug_module(&admission, second.load_template(&wasm1).unwrap()),
+        first.debug_module(&admission, second.compile_fixture(&wasm1).unwrap()),
         Err(DebugFault::Incompatible)
     ));
     assert!(matches!(
-        first.debug_module(&admission, first.load_template(&wasm(true)).unwrap()),
+        first.debug_module(&admission, first.compile_fixture(&wasm(true)).unwrap()),
         Err(DebugFault::Incompatible)
     ));
     let pooled = sandbox(true);
@@ -323,7 +323,7 @@ fn debug_registration_binds_to_one_admitted_source_and_unpooled_sandbox() {
         .admit_module(ModuleInput::new(&wasm1), &profile())
         .unwrap();
     assert!(matches!(
-        pooled.debug_module(&admission, pooled.load_template(&wasm1).unwrap()),
+        pooled.debug_module(&admission, pooled.compile_fixture(&wasm1).unwrap()),
         Err(DebugFault::Incompatible)
     ));
 }

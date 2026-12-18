@@ -216,7 +216,7 @@ impl Fixture {
         let admitted = sandbox
             .admit_module(module, &bundle.runtime.policy)
             .unwrap();
-        let code = sandbox.load_template(admitted.compiler_input()).unwrap();
+        let code = sandbox.compile_fixture(admitted.compiler_input()).unwrap();
         let directory = tempfile::tempdir().unwrap();
         let plan = ApplicationPlan {
             bundle,

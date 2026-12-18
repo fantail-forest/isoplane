@@ -87,10 +87,10 @@ impl WasmSandbox {
     pub fn debug_module(
         self: &Arc<Self>,
         admission: &AdmittedModule,
-        code: TemplateImage,
+        module: crate::wasm_sandbox::CompiledModule,
     ) -> Result<DebugModule, DebugFault> {
-        let profile = admission
-            .authorizes(self, &code, ModulePurpose::Debug)
+        let (code, profile) = module
+            .bind(self, admission, ModulePurpose::Debug)
             .ok_or(DebugFault::Incompatible)?;
         if self.inner.cfg.pooling {
             return Err(DebugFault::Incompatible);
@@ -101,7 +101,7 @@ impl WasmSandbox {
         Ok(DebugModule {
             engine: self.clone(),
             code,
-            profile: profile.clone(),
+            profile,
         })
     }
 }

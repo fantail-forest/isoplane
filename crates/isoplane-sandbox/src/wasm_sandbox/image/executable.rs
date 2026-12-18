@@ -20,10 +20,47 @@ pub struct PrecompiledTemplate {
     pub cwasm: Vec<u8>,
 }
 
+/// Compiler output is bound to its native engine and has no application
+/// state. Mapping it for preparation or debugging requires the matching
+/// admission from that engine.
+#[derive(Clone)]
+pub struct CompiledModule(TemplateImage);
+
+impl CompiledModule {
+    pub fn retain_storage(&mut self, owner: Arc<dyn Send + Sync>) {
+        self.0.retain_storage(owner);
+    }
+
+    pub(in crate::wasm_sandbox) fn bind(
+        self,
+        engine: &WasmSandbox,
+        admission: &crate::wasm_sandbox::AdmittedModule,
+        purpose: crate::wasm_sandbox::ModulePurpose,
+    ) -> Option<(TemplateImage, crate::wasm_sandbox::ModuleProfile)> {
+        let profile = admission.authorizes(engine, &self.0, purpose)?;
+        Some((self.0, profile.clone()))
+    }
+
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn into_fixture(self) -> TemplateImage {
+        self.0
+    }
+}
+
 impl WasmSandbox {
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn compile_fixture(&self, wasm: &[u8]) -> Result<CompiledModule> {
+        self.compile_native(wasm).map(CompiledModule)
+    }
+
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn load_template(&self, wasm: &[u8]) -> Result<TemplateImage> {
+        self.compile_native(wasm)
+    }
+
     /// Compiles portable WASM locally after checking its structural declarations.
     /// Compilation runs in the host process; this does not provide process isolation.
-    pub fn load_template(&self, template_wasm: &[u8]) -> Result<TemplateImage> {
+    pub(super) fn compile_native(&self, template_wasm: &[u8]) -> Result<TemplateImage> {
         crate::wasm_sandbox::image::structural_check(template_wasm)?;
         let module = crate::wasm_sandbox::admission::compiler::compile(
             &self.inner.wasmtime,
@@ -48,7 +85,7 @@ impl WasmSandbox {
     /// load path refuses. Two files because `Module::deserialize_file` maps a
     /// path and needs the `.cwasm` to start at byte 0.
     pub fn precompile(&self, template_wasm: &[u8]) -> Result<PrecompiledTemplate> {
-        let t = self.load_template(template_wasm)?;
+        let t = self.compile_native(template_wasm)?;
         let cwasm = t
             .inner
             .module()
@@ -97,7 +134,7 @@ impl WasmSandbox {
         &self,
         meta: &[u8],
         cwasm_path: &std::path::Path,
-    ) -> Result<TemplateImage> {
+    ) -> Result<CompiledModule> {
         let meta: crate::wasm_sandbox::image::ArtifactMeta =
             postcard::from_bytes(meta).context("decoding artifact metadata")?;
         self.check_artifact_meta(&meta)?;
@@ -125,6 +162,7 @@ impl WasmSandbox {
             meta.mut_global_names,
             meta.table_names,
         )
+        .map(CompiledModule)
     }
 
     fn check_artifact_meta(&self, meta: &crate::wasm_sandbox::image::ArtifactMeta) -> Result<()> {

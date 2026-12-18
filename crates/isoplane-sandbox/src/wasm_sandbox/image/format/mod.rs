@@ -190,7 +190,7 @@ impl WasmSandbox {
             }
         }
         let template = self
-            .load_template(template_wasm)
+            .compile_native(template_wasm)
             .and_then(|template| template.bind_filesystem(filesystem))
             .map_err(PreparedError::Engine)?;
         self.prepare_unchanged(&template, identity)

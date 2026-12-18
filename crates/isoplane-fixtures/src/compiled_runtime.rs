@@ -121,5 +121,5 @@ pub fn load_compiled_runtime(engine: &WasmSandbox) -> TemplateImage {
         isoplane_runtime_build::compilation_cache::Compilation::Reused,
         "the shared runtime compiled at test time; rerun task fixtures:compiled-runtime"
     );
-    loaded.template
+    loaded.code.into_fixture()
 }

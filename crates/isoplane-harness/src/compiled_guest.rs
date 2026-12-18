@@ -8,7 +8,7 @@ use isoplane_runtime_build::compilation_cache::retention::{
     Retention, StorageKey, PROJECT_CACHE_BYTES,
 };
 use {
-    isoplane_runtime_build::compilation_cache::{CompiledImage, Compiler},
+    isoplane_runtime_build::compilation_cache::{CompilationOutput, Compiler},
     isoplane_sandbox::wasm_sandbox::{
         GuestFiles, ModuleHash, SandboxProfile, TemplateImage, WasmSandbox,
     },
@@ -38,7 +38,7 @@ impl CompiledGuests {
         )
     }
 
-    fn load(&self, engine: &WasmSandbox, module: &[u8]) -> CompiledImage {
+    fn load(&self, engine: &WasmSandbox, module: &[u8]) -> CompilationOutput {
         let lease = Arc::new(
             self.0
                 .lease(StorageKey(ModuleHash::of(module).0))
@@ -62,7 +62,7 @@ impl CompiledGuests {
         let mut loaded = cache
             .load(engine, module)
             .expect("compile the guest fixture");
-        loaded.template.retain_storage(lease);
+        loaded.code.retain_storage(lease);
         loaded
     }
 }
@@ -92,7 +92,7 @@ pub(super) fn engine_serving(module: &[u8], files: GuestFiles) -> (WasmSandbox, 
     let cache = COMPILED.get_or_init(|| {
         CompiledGuests::new(isoplane_fixtures::cache_directory().join("compiled-tests"))
     });
-    let template = cache.load(&engine, module).template;
+    let template = cache.load(&engine, module).code.into_fixture();
     (engine, template)
 }
 

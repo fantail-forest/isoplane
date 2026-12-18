@@ -95,14 +95,14 @@ impl WasmSandbox {
     pub fn runtime_code(
         self: &Arc<Self>,
         admission: &AdmittedModule,
-        template: TemplateImage,
+        code: crate::wasm_sandbox::CompiledModule,
     ) -> Option<RuntimeCode> {
-        let profile = admission.authorizes(self, &template, ModulePurpose::Baseline)?;
+        let (template, profile) = code.bind(self, admission, ModulePurpose::Baseline)?;
         Some(RuntimeCode {
             engine: self.clone(),
             template,
             input: admission.source().digest(),
-            profile: profile.clone(),
+            profile,
         })
     }
 

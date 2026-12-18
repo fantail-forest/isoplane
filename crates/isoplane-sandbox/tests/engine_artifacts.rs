@@ -25,7 +25,8 @@ fn active_instances_keep_their_compilation_storage_leased() {
     let template = compilation
         .load(&engine, &echo_guest())
         .expect("compile")
-        .template;
+        .code
+        .into_fixture();
     drop(compilation);
     let instance = activate(&engine, &template);
     drop(template);
@@ -140,7 +141,7 @@ fn a_mapped_artifact_is_equivalent_to_the_compiled_template() {
         isoplane_runtime_build::compilation_cache::Compilation::Reused,
         "the second load must map the artifact the first wrote"
     );
-    let (a, b) = (first.template, second.template);
+    let (a, b) = (first.code.into_fixture(), second.code.into_fixture());
 
     for m in [&a, &b] {
         assert_eq!(

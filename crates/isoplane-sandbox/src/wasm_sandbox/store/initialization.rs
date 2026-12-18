@@ -3,8 +3,8 @@
 use super::{InstanceStore, MappedState};
 use crate::wasm_sandbox::{
     api::{
-        ApplicationInitialization, ApplicationSource, CaptureError, InitializationStep,
-        InitializationTurn, PreparationId,
+        ApplicationInitialization, CaptureError, InitializationStep, InitializationTurn,
+        PreparationId,
     },
     image::{
         capture::{CaptureBasis, CaptureState},
@@ -64,11 +64,7 @@ impl InstanceStore<Initializing> {
     ) -> Result<Self, CaptureError> {
         let identity = input.identity;
         let (bindings, source, files) = InitializationPlatform::application(owner, input)?;
-        let (code, basis) = match source {
-            ApplicationSource::Baseline(base) => (base.clone(), CaptureBasis::Over(base)),
-            #[cfg(feature = "rust-guests")]
-            ApplicationSource::Whole(code) => (code, CaptureBasis::Whole),
-        };
+        let (code, basis) = source.into_parts();
         let template = code
             .with_application_files(files)
             .map_err(CaptureError::State)?;

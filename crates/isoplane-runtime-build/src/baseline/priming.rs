@@ -73,7 +73,7 @@ impl BaselinePreparation<ProjectCompiler> {
         let lease = self.compiler.compiled_debug(&validated)?;
         let module = profile
             .engine
-            .debug_module(validated.admitted(), lease.template)
+            .debug_module(validated.admitted(), lease.code)
             .map_err(|_| ValidationError::UnauthorizedProfile)?;
         Ok(DebugCompilation {
             module,

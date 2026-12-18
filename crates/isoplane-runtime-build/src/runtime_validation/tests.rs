@@ -201,10 +201,7 @@ fn native_code_requires_the_exact_issuing_sandbox_and_admitted_role() {
     let admit = |input: RuntimeInput| engine.admit_module(input.0, &profile.module).unwrap();
     let first = admit(portable(""));
     let other = admit(portable("i32.const 17 drop"));
-    let code = compiler
-        .load(engine, first.compiler_input())
-        .unwrap()
-        .template;
+    let code = compiler.load(engine, first.compiler_input()).unwrap().code;
     let sibling = baseline().engine;
     let identical = sibling
         .admit_module(first.source().clone(), &profile.module)

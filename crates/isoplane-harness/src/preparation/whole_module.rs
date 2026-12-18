@@ -85,14 +85,14 @@ impl FixtureCompiler {
                 }
                 error => CaptureError::Input(error.into()),
             })?;
-        let code = self
+        let compiled = self
             .0
             .load(&engine, admitted.compiler_input())
             .map_err(CaptureError::State)?;
         let base = ApplicationBase::Whole {
             sandbox: engine,
-            code: code.template,
-            compiled: code.compilation.compiled(),
+            code: compiled.code,
+            compiled: compiled.compilation.compiled(),
         };
         Ok(request
             .capture(base, self.0.directory(), cancel.clone())

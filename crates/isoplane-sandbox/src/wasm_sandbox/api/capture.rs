@@ -1,6 +1,9 @@
 //! Only the application entrypoint can supply settings, application
 //! files or a scoped native-operation table.
-use crate::wasm_sandbox::{image::format::PreparedIdentity, GuestFiles, TemplateImage};
+use crate::wasm_sandbox::{
+    image::{application::ApplicationSource, format::PreparedIdentity},
+    GuestFiles,
+};
 use isoplane_contracts::{guest::result::ResultRecord, identity::InstanceId};
 use isoplane_providers::application_secret_source::GuestSettings;
 use std::sync::Arc;
@@ -109,12 +112,6 @@ impl PreparationId {
 /// delivered. Rearmable conditions can survive in a portable capture.
 pub trait PreparationCompletion: super::OperationCompletion {
     fn can_capture(&self, owner: PreparationId) -> bool;
-}
-
-pub enum ApplicationSource {
-    Baseline(TemplateImage),
-    #[cfg(feature = "rust-guests")]
-    Whole(TemplateImage),
 }
 
 pub struct ApplicationInitialization {

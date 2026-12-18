@@ -9,7 +9,7 @@ use super::{
 };
 use crate::wasm_sandbox::{
     api::PreparationNetwork,
-    api::{ApplicationSource, CaptureError, ModuleInput, ModuleProfile, ModulePurpose},
+    api::{CaptureError, ModuleInput, ModuleProfile, ModulePurpose},
     GuestFiles, SandboxProfile, WasmSandbox,
 };
 use isoplane_contracts::{
@@ -101,7 +101,7 @@ pub enum ApplicationBase {
     #[cfg(feature = "rust-guests")]
     Whole {
         sandbox: Arc<WasmSandbox>,
-        code: TemplateImage,
+        code: super::executable::CompiledModule,
         compiled: bool,
     },
 }
@@ -124,6 +124,29 @@ impl ApplicationBase {
             Self::Shared(_) => false,
             #[cfg(feature = "rust-guests")]
             Self::Whole { compiled, .. } => *compiled,
+        }
+    }
+}
+
+/// Only a successfully bound plan can provide a source. The basis stays
+/// with this code across every resume and determines the capture format.
+pub struct ApplicationSource {
+    code: TemplateImage,
+    basis: super::capture::CaptureBasis,
+}
+
+impl ApplicationSource {
+    pub(in crate::wasm_sandbox) fn into_parts(
+        self,
+    ) -> (TemplateImage, super::capture::CaptureBasis) {
+        (self.code, self.basis)
+    }
+
+    #[cfg(all(feature = "rust-guests", any(test, feature = "test-util")))]
+    pub fn fixture(code: TemplateImage) -> Self {
+        Self {
+            code,
+            basis: super::capture::CaptureBasis::Whole,
         }
     }
 }
@@ -155,7 +178,7 @@ impl ApplicationPlan {
         module: &crate::wasm_sandbox::api::AdmittedModule,
     ) -> Result<ApplicationSource, CaptureError> {
         let source = &self.bundle.runtime;
-        if module.source().digest() != source.module.digest()
+        if !module.matches(self.base.sandbox(), &source.module, &source.policy)
             || source.policy.purpose != ModulePurpose::Application
         {
             return Err(CaptureError::InvalidRequest(
@@ -178,7 +201,11 @@ impl ApplicationPlan {
                         "the runtime baseline was prepared for a different runtime, engine or limits"
                     )));
                 }
-                Ok(ApplicationSource::Baseline(image.template().clone()))
+                let code = image.template().clone();
+                Ok(ApplicationSource {
+                    basis: super::capture::CaptureBasis::Over(code.clone()),
+                    code,
+                })
             }
             #[cfg(feature = "rust-guests")]
             ApplicationBase::Whole { sandbox, code, .. } => {
@@ -191,18 +218,21 @@ impl ApplicationPlan {
                 // instruction to compare both capture layouts.
                 if backing.identity().map_err(CaptureError::Encoding)?
                     != source.identity().map_err(CaptureError::Encoding)?
-                    || code.hash != super::ModuleHash::of(module.compiler_input())
-                    || code.inner.manifest.is_some()
-                    || !wasmtime::Engine::same(
-                        code.inner.module().engine(),
-                        &sandbox.inner.wasmtime,
-                    )
                 {
                     return Err(CaptureError::InvalidRequest(
                         "the whole image does not match the admitted code",
                     ));
                 }
-                Ok(ApplicationSource::Whole(code.clone()))
+                let (code, _) = code
+                    .clone()
+                    .bind(sandbox, module, ModulePurpose::Application)
+                    .ok_or(CaptureError::InvalidRequest(
+                        "the whole image does not match the admitted code",
+                    ))?;
+                Ok(ApplicationSource {
+                    code,
+                    basis: super::capture::CaptureBasis::Whole,
+                })
             }
         }
     }

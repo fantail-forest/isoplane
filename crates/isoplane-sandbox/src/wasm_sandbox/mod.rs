@@ -45,7 +45,7 @@ pub use image::{
     application::{ApplicationBase, ApplicationBundle, ApplicationCapture, ApplicationPlan},
     capture::{CaptureOutput, PreparationStatistics, VerifiedCapture},
     checkpoint,
-    executable::{NativeInputError, PrecompiledTemplate},
+    executable::{CompiledModule, NativeInputError, PrecompiledTemplate},
     format::{
         ImageMismatch, NativeLoad, PreparedError, PreparedIdentity, PreparedPayload,
         PreparedTemplate, ReadAhead,
