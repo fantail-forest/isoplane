@@ -6,7 +6,7 @@ use isoplane_contracts::{
     guest::{invocation::INSTANCE_WORK, result::FutureError},
     identity::InstanceId,
 };
-use isoplane_sandbox::wasm_sandbox::{OperationId, OperationOwner};
+use isoplane_sandbox::wasm_sandbox::{OperationId, OperationKind, OperationOwner};
 
 use super::{callback, payload::Payload, OperationAccount, PendingOperations, Progress};
 
@@ -138,7 +138,14 @@ impl PendingOperations {
                 end.transferred += 1;
             }
             let pending = entry.pending();
-            if entry.import == "req_body_read" || (entry.import == "resp_write" && pending) {
+            // A queued upload still owns a reversible stream read.
+            // A completed write carries only its acknowledgement.
+            let cancel = match entry.kind() {
+                Some(OperationKind::UploadRead) => true,
+                Some(OperationKind::ResponseWrite) => pending,
+                _ => false,
+            };
+            if cancel {
                 let cancelled = Payload::error(&account.budget, FutureError::Cancelled);
                 let mut prior = std::mem::replace(&mut entry.progress, Progress::Ready(cancelled));
                 prior.end_wait("cancelled");

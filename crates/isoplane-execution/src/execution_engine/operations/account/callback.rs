@@ -15,8 +15,8 @@ use isoplane_sandbox::wasm_sandbox::{
 };
 
 use super::{
-    account::OwnerGeneration, OperationAccount, OperationKey, OperationSet, Origin,
-    PendingOperations, ReadSpace, WakeTarget,
+    OperationAccount, OperationKey, OperationSet, Origin, OwnerGeneration, PendingOperations,
+    ReadSpace, WakeTarget,
 };
 use crate::execution_engine::state::scope::ReadySignal;
 
@@ -36,7 +36,6 @@ pub(super) fn destination(owner: OperationOwner) -> u64 {
 /// Only the execution owner can mint a scope. A callback can release or
 /// settle its own transferred ticket after handoff, but cannot launch new work.
 pub(in crate::execution_engine) struct OperationAuthority {
-    table: Arc<PendingOperations>,
     account: Arc<OperationAccount>,
     owner: OperationOwner,
     generation: OperationGeneration,
@@ -66,14 +65,13 @@ pub(super) fn generation(
 
 impl PendingOperations {
     pub(in crate::execution_engine) fn authorize(
-        self: &Arc<Self>,
+        &self,
         owner: OperationOwner,
         limit: u32,
     ) -> Option<OperationAuthority> {
         let account = self.account(owner.instance());
         let generation = generation(&mut account.inner.lock(), owner)?;
         Some(OperationAuthority {
-            table: self.clone(),
             account,
             owner,
             generation,
@@ -125,8 +123,8 @@ impl OperationAuthority {
         if !self.live(&state) {
             return None;
         }
-        self.table
-            .alloc_control(&self.account, &mut state, dispatch, signal, self.generation)
+        self.account
+            .alloc_control(&mut state, dispatch, signal, self.generation)
     }
 
     pub(in crate::execution_engine) fn signal(
@@ -286,9 +284,8 @@ impl OperationAuthority {
             kind,
         };
         let id = self
-            .table
+            .account
             .register(
-                &self.account,
                 &mut state,
                 destination(self.owner),
                 self.limit,
@@ -363,7 +360,7 @@ impl OperationAuthority {
     }
     #[cfg(feature = "rust-guests")]
     pub(in crate::execution_engine) fn pending_for_import(&self, import: &'static str) -> usize {
-        self.table.pending_for_import(self.owner.instance(), import)
+        self.account.pending_for_import(import)
     }
 }
 

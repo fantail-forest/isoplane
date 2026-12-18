@@ -58,7 +58,11 @@ impl OperationSet {
 }
 
 impl PendingOperations {
-    pub(super) fn has_result(&self, instance: InstanceId, selection: Selection) -> bool {
+    pub(in crate::execution_engine::operations) fn has_result(
+        &self,
+        instance: InstanceId,
+        selection: Selection,
+    ) -> bool {
         self.existing(instance)
             .is_some_and(|account| account.inner.lock().selected(selection).is_some())
     }
@@ -129,7 +133,10 @@ impl PendingOperations {
 
     /// A private initializer has its own table, receiver and disposal
     /// scope. It never consumes from a serving queue or asks for a live permit.
-    pub(super) fn take_initialization(&self, instance: InstanceId) -> Option<Ready> {
+    pub(in crate::execution_engine::operations) fn take_initialization(
+        &self,
+        instance: InstanceId,
+    ) -> Option<Ready> {
         let ticket = self.next(instance, Selection::Foreground)?;
         if ticket
             .key

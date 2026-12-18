@@ -53,7 +53,21 @@ impl OperationOwner {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OperationKind {
     Task,
+    UploadRead,
+    ResponseWrite,
     RearmablePoll,
+}
+
+impl OperationKind {
+    /// Resolve the stream lifetime at the ABI boundary. A handover can
+    /// preserve a producer but cannot move its original request streams.
+    pub fn for_import(import: &str) -> Self {
+        match import {
+            "req_body_read" => Self::UploadRead,
+            "resp_write" => Self::ResponseWrite,
+            _ => Self::Task,
+        }
+    }
 }
 
 /// Snapshot the original owner. Handing work to the instance changes delivery
@@ -223,7 +237,9 @@ impl Operation {
         context: super::OperationContext,
         import: &'static str,
     ) -> Result<Self, OperationError> {
-        let ticket = context.operations.register(OperationKind::Task, import)?;
+        let ticket = context
+            .operations
+            .register(OperationKind::for_import(import), import)?;
         Ok(Self { context, ticket })
     }
     pub fn id(&self) -> u64 {

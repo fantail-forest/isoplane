@@ -13,12 +13,55 @@ use isoplane_sandbox::wasm_sandbox::{
 };
 use parking_lot::Mutex;
 
-use super::{
-    payload::{ByteBudget, ByteCharge, Payload},
-    OperationKey, WakeTarget, INSTANCE_WORK,
-};
+mod callback;
+mod delivery;
+#[cfg(any(test, feature = "test-util"))]
+mod fixtures;
+mod payload;
+mod registration;
+mod retention;
+#[cfg(test)]
+mod tests;
 
-pub(super) struct AttachedTask(pub(super) tokio::task::AbortHandle);
+pub(in crate::execution_engine) use callback::{OperationAuthority, OperationReadiness};
+pub(in crate::execution_engine) use delivery::{OperationRead, Selection};
+pub(in crate::execution_engine) use retention::{RetainedOperations, RetainedWork};
+
+#[cfg(any(test, feature = "test-util"))]
+use super::INVALID_FUTURE;
+use super::{
+    OperationIds, OperationLimit, PendingCapScope, PendingOperations, WakeTarget, INSTANCE_WORK,
+};
+use payload::{ByteBudget, ByteCharge, Payload, ReadSpace};
+
+/// The address that issued an operation stays fixed through handover.
+/// A control notification has no guest-issued ticket.
+#[derive(Clone, Copy)]
+struct OperationKey {
+    id: OperationId,
+    ticket: Option<OperationTicket>,
+}
+
+impl From<OperationTicket> for OperationKey {
+    fn from(ticket: OperationTicket) -> Self {
+        Self {
+            id: ticket.id,
+            ticket: Some(ticket),
+        }
+    }
+}
+
+/// A delivery keeps its byte charge through the consuming slice.
+#[derive(Debug)]
+pub struct Ready {
+    _charge: ByteCharge,
+    pub future: u64,
+    pub dispatch: u64,
+    pub result: ResultRecord,
+    pub waited: Option<std::time::Duration>,
+}
+
+struct AttachedTask(tokio::task::AbortHandle);
 
 impl Drop for AttachedTask {
     fn drop(&mut self) {
@@ -26,9 +69,9 @@ impl Drop for AttachedTask {
     }
 }
 
-pub(super) struct PendingWait {
-    pub(super) span: tracing::Span,
-    pub(super) outcome: &'static str,
+struct PendingWait {
+    span: tracing::Span,
+    outcome: &'static str,
 }
 
 impl Drop for PendingWait {
@@ -37,13 +80,13 @@ impl Drop for PendingWait {
     }
 }
 
-pub(super) enum Progress {
+enum Progress {
     Pending(Option<PendingWait>),
     Ready(Payload),
 }
 
 impl Progress {
-    pub(super) fn end_wait(&mut self, reason: &'static str) {
+    fn end_wait(&mut self, reason: &'static str) {
         if let Self::Pending(Some(trace)) = self {
             trace.outcome = reason;
         }
@@ -51,7 +94,7 @@ impl Progress {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Origin {
+enum Origin {
     Guest(OperationTicket),
     Control {
         signal: ControlSignal,
@@ -61,40 +104,46 @@ pub(super) enum Origin {
     Fixture(OperationKind),
 }
 
-pub(super) struct Operation {
-    pub(super) origin: Origin,
-    pub(super) dispatch: u64,
-    pub(super) import: &'static str,
-    pub(super) progress: Progress,
-    pub(super) task: Option<AttachedTask>,
+struct Operation {
+    origin: Origin,
+    dispatch: u64,
+    #[cfg(any(test, feature = "test-util", feature = "rust-guests"))]
+    import: &'static str,
+    progress: Progress,
+    task: Option<AttachedTask>,
 }
 
 impl Operation {
-    pub(super) fn ticket(&self) -> Option<OperationTicket> {
+    fn ticket(&self) -> Option<OperationTicket> {
         match self.origin {
             Origin::Guest(ticket) => Some(ticket),
             _ => None,
         }
     }
 
-    pub(super) fn is_control(&self) -> bool {
+    fn is_control(&self) -> bool {
         matches!(self.origin, Origin::Control { .. })
     }
 
-    pub(super) fn is_guest_work(&self) -> bool {
+    fn kind(&self) -> Option<OperationKind> {
         match self.origin {
-            Origin::Guest(ticket) => ticket.kind == OperationKind::Task,
-            Origin::Control { .. } => false,
+            Origin::Guest(ticket) => Some(ticket.kind),
+            Origin::Control { .. } => None,
             #[cfg(any(test, feature = "test-util"))]
-            Origin::Fixture(kind) => kind == OperationKind::Task,
+            Origin::Fixture(kind) => Some(kind),
         }
     }
 
-    pub(super) fn pending(&self) -> bool {
+    fn is_guest_work(&self) -> bool {
+        self.kind()
+            .is_some_and(|kind| kind != OperationKind::RearmablePoll)
+    }
+
+    fn pending(&self) -> bool {
         matches!(self.progress, Progress::Pending(_))
     }
 
-    pub(super) fn cancel(mut self) {
+    fn cancel(mut self) {
         self.progress.end_wait("cancelled");
         // Dropping the attachment and any uncommitted delivery can call
         // back into the account. Call only after detaching the record.
@@ -103,20 +152,20 @@ impl Operation {
 
 /// The cancellation ID is stable for the dispatch lifetime. A continuation
 /// can rearm after delivery. Neither slot counts against guest limits.
-pub(super) struct OwnerGeneration {
-    pub(super) id: OperationGeneration,
-    pub(super) continuation: Option<OperationId>,
-    pub(super) cancellation: Option<OperationId>,
+struct OwnerGeneration {
+    id: OperationGeneration,
+    continuation: Option<OperationId>,
+    cancellation: Option<OperationId>,
 }
 
-pub(super) struct OperationSet {
-    pub(super) closed: bool,
-    pub(super) generations: HashMap<OperationOwner, OwnerGeneration>,
-    pub(super) entry_limit: u32,
-    pub(super) retained: u32,
-    pub(super) entries: BTreeMap<OperationId, Operation>,
-    pub(super) ready: VecDeque<OperationId>,
-    pub(super) per_dispatch: HashMap<u64, u32>,
+struct OperationSet {
+    closed: bool,
+    generations: HashMap<OperationOwner, OwnerGeneration>,
+    entry_limit: u32,
+    retained: u32,
+    entries: BTreeMap<OperationId, Operation>,
+    ready: VecDeque<OperationId>,
+    per_dispatch: HashMap<u64, u32>,
 }
 
 impl OperationSet {
@@ -136,23 +185,23 @@ impl OperationSet {
         }
     }
 
-    pub(super) fn find(&self, key: OperationKey) -> Option<&Operation> {
+    fn find(&self, key: OperationKey) -> Option<&Operation> {
         self.entries
             .get(&key.id)
             .filter(|entry| entry.ticket() == key.ticket)
     }
 
-    pub(super) fn pending(&self, key: OperationKey) -> bool {
+    fn pending(&self, key: OperationKey) -> bool {
         self.find(key).is_some_and(Operation::pending)
     }
 
-    pub(super) fn has_undelivered(&self) -> bool {
+    fn has_undelivered(&self) -> bool {
         self.entries
             .values()
             .any(|entry| entry.dispatch != INSTANCE_WORK && entry.is_guest_work())
     }
 
-    pub(super) fn finished_waiting(&mut self, dispatch: u64) {
+    fn finished_waiting(&mut self, dispatch: u64) {
         if let Some(count) = self.per_dispatch.get_mut(&dispatch) {
             *count -= 1;
         }
@@ -160,7 +209,7 @@ impl OperationSet {
 
     /// Remove the complete record. The caller owns disposal or transfer
     /// of the returned value after unlocking the instance.
-    pub(super) fn remove(&mut self, instance: InstanceId, id: OperationId) -> Option<Operation> {
+    fn remove(&mut self, instance: InstanceId, id: OperationId) -> Option<Operation> {
         let entry = self.entries.remove(&id)?;
         if !entry.pending() {
             if let Some(offset) = self.ready.iter().position(|next| *next == id) {
@@ -195,28 +244,45 @@ impl OperationSet {
 
 pub(super) struct OperationAccount {
     instance: InstanceId,
-    pub(super) inner: Mutex<OperationSet>,
-    pub(super) budget: Arc<ByteBudget>,
+    ids: Arc<OperationIds>,
+    inner: Mutex<OperationSet>,
+    budget: Arc<ByteBudget>,
 }
 
 impl OperationAccount {
-    pub(super) fn new(instance: InstanceId, limit: usize) -> Arc<Self> {
+    pub(super) fn new(instance: InstanceId, ids: Arc<OperationIds>, limit: usize) -> Arc<Self> {
         Arc::new(Self {
             instance,
+            ids,
             inner: Mutex::new(OperationSet::new()),
             budget: ByteBudget::new(limit),
         })
     }
 
-    pub(super) fn instance(&self) -> InstanceId {
+    fn instance(&self) -> InstanceId {
         self.instance
     }
 
-    pub(super) fn attach(
-        &self,
-        key: OperationKey,
-        task: tokio::task::AbortHandle,
-    ) -> CompletionStatus {
+    pub(super) fn set_entry_limit(&self, limit: u32) {
+        self.inner.lock().entry_limit = limit;
+    }
+
+    pub(super) fn pending_total(&self) -> usize {
+        let state = self.inner.lock();
+        state.entries.len() - state.ready.len()
+    }
+
+    #[cfg(feature = "rust-guests")]
+    pub(super) fn pending_for_import(&self, import: &str) -> usize {
+        self.inner
+            .lock()
+            .entries
+            .values()
+            .filter(|entry| entry.pending() && entry.import == import)
+            .count()
+    }
+
+    fn attach(&self, key: OperationKey, task: tokio::task::AbortHandle) -> CompletionStatus {
         // A late attachment is always aborted outside the lock.
         let task = AttachedTask(task);
         let mut state = self.inner.lock();
@@ -233,7 +299,7 @@ impl OperationAccount {
         }
     }
 
-    pub(super) fn complete(
+    fn complete(
         &self,
         key: OperationKey,
         result: ResultRecord,
@@ -267,7 +333,7 @@ impl OperationAccount {
         WakeTarget::Instance(self.instance)
     }
 
-    pub(super) fn discard(&self, key: OperationKey) -> bool {
+    fn discard(&self, key: OperationKey) -> bool {
         let mut state = self.inner.lock();
         if state.find(key).is_none() {
             return false;
@@ -277,7 +343,7 @@ impl OperationAccount {
         self.cancel(removed)
     }
 
-    pub(super) fn cancel(&self, removed: Option<Operation>) -> bool {
+    fn cancel(&self, removed: Option<Operation>) -> bool {
         let Some(entry) = removed else {
             return false;
         };

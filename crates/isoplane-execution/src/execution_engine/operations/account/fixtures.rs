@@ -15,7 +15,13 @@ impl PendingOperations {
         import: &'static str,
         limit: u32,
     ) -> Result<u64, OperationLimit> {
-        self.allocate(instance, dispatch, import, limit, OperationKind::Task)
+        self.allocate(
+            instance,
+            dispatch,
+            import,
+            limit,
+            OperationKind::for_import(import),
+        )
     }
 
     pub fn alloc_rearmable(
@@ -44,10 +50,11 @@ impl PendingOperations {
     ) -> Result<u64, OperationLimit> {
         let account = self.account(instance);
         let mut state = account.inner.lock();
-        self.register(&account, &mut state, dispatch, limit, import, |_| {
-            Origin::Fixture(kind)
-        })
-        .map(|id| id.0)
+        account
+            .register(&mut state, dispatch, limit, import, |_| {
+                Origin::Fixture(kind)
+            })
+            .map(|id| id.0)
     }
 
     pub fn alloc_cancellation(&self, instance: InstanceId, dispatch: u64) -> u64 {
@@ -65,7 +72,8 @@ impl PendingOperations {
         let Some(generation) = callback::generation(&mut state, target) else {
             return INVALID_FUTURE;
         };
-        self.alloc_control(&account, &mut state, dispatch, signal, generation)
+        account
+            .alloc_control(&mut state, dispatch, signal, generation)
             .map_or(INVALID_FUTURE, |id| id.0)
     }
 
