@@ -1,12 +1,18 @@
 //! One call with a frozen clock and the budget supplied by the scheduler.
 pub(crate) mod clock;
+#[cfg(feature = "local-debug")]
+mod debug;
 pub(crate) mod watchdog;
+#[cfg(feature = "local-debug")]
+pub(super) use debug::DebugDispatch;
 
 use crate::wasm_sandbox::api::{
     BudgetEnd, CaptureError, Completion, EntryError, ExecutionLimit, GuestFailure, GuestTrap,
     InitializationStep, Metering, RemainingBudget, SliceEntry, SliceReport,
 };
-use crate::wasm_sandbox::store::{context::Meter, InstanceStore, MappedState, StoreGuard};
+use crate::wasm_sandbox::store::{
+    context::Meter, InstanceStore, MappedState, ResidentGuest, StoreGuard,
+};
 use clock::interval_occupancy_ns;
 use isoplane_contracts::guest::invocation::DispatchRecord;
 use isoplane_contracts::guest::result::ResultRecord;
@@ -104,7 +110,14 @@ impl SliceExecutor {
                 "store revoked before guest entry".into(),
             );
         }
-        let report = permit.guard.execute(call, budget);
+        let (resident, started_ns) = permit.guard.resident();
+        let report = match resident {
+            ResidentGuest::Prepared(state) => Self::execute(state, call.into(), budget, started_ns),
+            #[cfg(feature = "local-debug")]
+            ResidentGuest::Debug(debug) => debug.enter(call, budget, started_ns),
+            #[cfg(any(test, feature = "test-util"))]
+            ResidentGuest::Fixture(guest) => guest.enter(call, budget, started_ns),
+        };
         if !report.completion.instance_survives() || permit.guard.has_trap() {
             permit.guard.poison();
         }
@@ -155,8 +168,8 @@ impl SliceExecutor {
         })
     }
 
-    /// Initialization owns a private store. It needs no serving loan,
-    /// but must obtain its clock before beginning a platform slice.
+    /// A call without a separate claim (initialization or a debugger
+    /// handler following initialization) needs its own clock reading.
     pub(super) fn private(
         store: &mut MappedState,
         entry: Entry<'_>,

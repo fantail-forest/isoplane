@@ -1,5 +1,11 @@
 //! Store-local authority for every guest import, including direct WASI calls.
 mod canonical;
+#[cfg(feature = "local-debug")]
+mod debug;
+#[cfg(feature = "local-debug")]
+pub use debug::DebugStop;
+#[cfg(feature = "local-debug")]
+pub(super) use debug::DebugWait;
 mod initialization;
 mod preparation;
 pub(super) use initialization::InitializationPlatform;
@@ -17,6 +23,8 @@ use std::collections::BTreeMap;
 /// Dropping this object leaves no capabilities on a retained mapping.
 pub(super) struct PlatformAbstractionLayer {
     services: Services,
+    #[cfg(feature = "local-debug")]
+    debug_wait: Option<DebugWait>,
     files: GuestFileSystem,
     scratch: Vec<u8>,
     counts: BTreeMap<&'static str, u32>,
@@ -33,6 +41,17 @@ impl PlatformAbstractionLayer {
         Self::new(Services::Runtime(services), files)
     }
 
+    #[cfg(feature = "local-debug")]
+    pub fn debugging(
+        services: Box<dyn PlatformServices>,
+        files: GuestFileSystem,
+        wait: DebugWait,
+    ) -> Self {
+        let mut platform = Self::runtime(services, files);
+        platform.debug_wait = Some(wait);
+        platform
+    }
+
     pub fn initializing(services: Box<dyn InitializationBindings>, files: GuestFileSystem) -> Self {
         Self::new(Services::Initialization(services), files)
     }
@@ -40,6 +59,8 @@ impl PlatformAbstractionLayer {
     fn new(services: Services, files: GuestFileSystem) -> Self {
         Self {
             services,
+            #[cfg(feature = "local-debug")]
+            debug_wait: None,
             files,
             scratch: Vec::new(),
             counts: BTreeMap::new(),
@@ -142,7 +163,15 @@ impl PlatformAbstractionLayer {
         isoplane_contracts::guest::native_io::Error,
     > {
         match &mut self.services {
-            Services::Runtime(bindings) => bindings.native_io(request),
+            Services::Runtime(bindings) => {
+                #[cfg(feature = "local-debug")]
+                if let (Some(wait), isoplane_contracts::guest::native_io::Request::Poll(handles)) =
+                    (&self.debug_wait, &request)
+                {
+                    return wait.poll(bindings.as_mut(), handles);
+                }
+                bindings.native_io(request)
+            }
             Services::Initialization(bindings) => bindings.native_io(request),
         }
     }

@@ -158,3 +158,22 @@ impl StoreBackend for MappedState {
         live.mutable.restore(&mut live.store, live.memory, img)
     }
 }
+
+#[cfg(test)]
+use crate::wasm_sandbox::{GuestImport, PlatformServices};
+#[cfg(test)]
+pub(super) struct Quiet;
+#[cfg(test)]
+impl PlatformServices for Quiet {
+    fn begin_slice(&mut self) {}
+    fn end_slice(&mut self) {}
+    fn call_future(&mut self, _: GuestImport<'_>) -> u64 {
+        panic!("unexpected host call")
+    }
+    fn call_sync(&mut self, _: GuestImport<'_>) -> i64 {
+        panic!("unexpected host call")
+    }
+    fn slice_clock_ms(&self) -> u64 {
+        0
+    }
+}

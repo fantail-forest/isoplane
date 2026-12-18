@@ -5,7 +5,6 @@ use super::super::{
     image::{Prefetched, ServingTemplate},
     WasmSandbox,
 };
-use super::super::{RemainingBudget, SliceEntry, SliceReport};
 use super::{InstanceStore, MappedState};
 use std::sync::Arc;
 
@@ -95,7 +94,7 @@ impl<E: super::super::api::ExecutionControl> StoreResources for E {
 pub(in crate::wasm_sandbox) enum ResidentGuest {
     Prepared(Box<MappedState>),
     #[cfg(feature = "local-debug")]
-    Debug(Box<super::debug::DebugStore>),
+    Debug(Box<super::super::entry::DebugDispatch>),
     #[cfg(any(test, feature = "test-util"))]
     Fixture(Box<dyn super::StoreBackend + Send>),
 }
@@ -108,23 +107,6 @@ impl ResidentGuest {
             Self::Debug(debug) => debug.memory_len(),
             #[cfg(any(test, feature = "test-util"))]
             Self::Fixture(guest) => guest.memory_len(),
-        }
-    }
-
-    pub(super) fn enter(
-        &mut self,
-        call: SliceEntry<'_>,
-        budget: RemainingBudget,
-        started_ns: u64,
-    ) -> SliceReport {
-        match self {
-            Self::Prepared(state) => {
-                super::super::entry::SliceExecutor::execute(state, call.into(), budget, started_ns)
-            }
-            #[cfg(feature = "local-debug")]
-            Self::Debug(debug) => debug.enter(call, budget, started_ns),
-            #[cfg(any(test, feature = "test-util"))]
-            Self::Fixture(guest) => guest.enter(call, budget, started_ns),
         }
     }
 }

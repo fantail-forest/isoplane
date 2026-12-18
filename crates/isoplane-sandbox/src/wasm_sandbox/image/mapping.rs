@@ -20,6 +20,11 @@ pub(in crate::wasm_sandbox) enum MapAccess {
     Reserved(GuestMemoryBytes),
     Initialization(Box<dyn InitializationBindings>),
     Serving(Box<dyn PlatformServices>),
+    #[cfg(feature = "local-debug")]
+    Debug(
+        Box<dyn PlatformServices>,
+        crate::wasm_sandbox::platform::DebugWait,
+    ),
 }
 
 impl TemplateImage {
@@ -50,6 +55,18 @@ impl TemplateImage {
                 PlatformAbstractionLayer::initializing(bindings, self.inner.filesystem.clone()),
             ),
             MapAccess::Serving(bindings) => runtime.bind(self.bind_platform(bindings)?),
+            #[cfg(feature = "local-debug")]
+            MapAccess::Debug(bindings, wait) => {
+                // Debug state always starts from a raw module.
+                if self.inner.prepared_resources != Default::default() {
+                    return Err(ActivationError::Incompatible.into());
+                }
+                runtime.bind(PlatformAbstractionLayer::debugging(
+                    bindings,
+                    self.inner.filesystem.clone(),
+                    wait,
+                ))
+            }
         };
         if self.inner.image.len() > data.limits.memory_limit_bytes {
             return Err(ActivationError::MemoryLimit.into());

@@ -1,7 +1,7 @@
 //! Debug authority is local, single-use and independent of the normal
 //! publication path. Only explicitly admitted, uninstrumented code can bind.
 use super::{AdmittedModule, ModuleProfile, ModulePurpose};
-pub use crate::wasm_sandbox::store::debug::DebugStop;
+pub use crate::wasm_sandbox::platform::DebugStop;
 use crate::wasm_sandbox::{
     image::ServingTemplate, store::debug::DebugProgram, TemplateImage, WasmSandbox,
 };

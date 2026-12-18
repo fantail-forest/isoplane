@@ -2,7 +2,7 @@ use super::*;
 use crate::wasm_sandbox::{
     image::format::{PreparedIdentity, PreparedTemplate},
     platform::InstancePlatform,
-    Completion, GuestImport, PlatformServices, RemainingBudget, RestoredImage, SandboxProfile,
+    Completion, PlatformServices, RemainingBudget, RestoredImage, SandboxProfile,
 };
 use isoplane_contracts::{
     identity::{CodeTier, InstanceId, Revision, RuntimeVersion},
@@ -14,20 +14,7 @@ use isoplane_providers::{
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-struct Quiet;
-impl PlatformServices for Quiet {
-    fn begin_slice(&mut self) {}
-    fn end_slice(&mut self) {}
-    fn call_future(&mut self, _: GuestImport<'_>) -> u64 {
-        panic!("unexpected host call")
-    }
-    fn call_sync(&mut self, _: GuestImport<'_>) -> i64 {
-        panic!("unexpected host call")
-    }
-    fn slice_clock_ms(&self) -> u64 {
-        0
-    }
-}
+use crate::wasm_sandbox::store::inspection::Quiet;
 
 struct Resources {
     platform: InstancePlatform,

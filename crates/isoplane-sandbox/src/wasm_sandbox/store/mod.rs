@@ -15,7 +15,7 @@ pub use inspection::StoreBackend;
 pub use population::{PopulationSnapshot, StorePopulation};
 pub(crate) mod reservation;
 
-use super::api::{EntryError, RemainingBudget, SliceEntry, SliceReport};
+use super::api::EntryError;
 use isoplane_contracts::config::LifecycleTier;
 use isoplane_contracts::identity::InstanceId;
 use parking_lot::Mutex;
@@ -186,12 +186,13 @@ impl StoreGuard<'_> {
         self.store.state() == LifecycleTier::Discarded
     }
 
-    pub(super) fn execute(&mut self, call: SliceEntry<'_>, budget: RemainingBudget) -> SliceReport {
+    /// Keep the clock reading taken at claim attached to the loan.
+    pub(super) fn resident(&mut self) -> (&mut ResidentGuest, u64) {
         let backend = self
             .guest
             .as_mut()
             .expect("only guard drop returns the backend");
-        backend.guest.enter(call, budget, self.started_ns)
+        (&mut backend.guest, self.started_ns)
     }
 
     pub(super) fn has_trap(&self) -> bool {
