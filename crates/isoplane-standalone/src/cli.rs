@@ -91,7 +91,7 @@ async fn command() -> anyhow::Result<()> {
             let cfg = ServerConfiguration::load(&args.config)?;
             let cancellation = tokio_util::sync::CancellationToken::new();
             let deployed = DeploymentProducer::deploy(DeployRequest {
-                configuration: &cfg,
+                configuration: cfg,
                 application: &args.app,
                 bundle: &args.bundle,
                 stop: &cancellation,
@@ -109,7 +109,10 @@ async fn command() -> anyhow::Result<()> {
                     deployed.await
                 }
                 result=&mut deployed=>result,
-            }?;
+            }
+            // The operator diagnostic already includes the failing phase and
+            // its cause. Rendering the source chain would repeat that cause.
+            .map_err(|error| anyhow::Error::msg(error.to_string()))?;
             println!("{}", serde_json::to_string(&result)?);
             Ok(())
         }

@@ -201,7 +201,7 @@ async fn a_live_replacement_survives_restart_and_failed_preparation_preserves_li
     for (app, package) in [("quotes", "alpha"), ("ledger", "beta")] {
         let result = isoplane_standalone::testing::DeploymentProducer::deploy(
             isoplane_standalone::testing::DeployRequest {
-                configuration: &config,
+                configuration: config.clone(),
                 application: app,
                 bundle: &isoplane_fixtures::mono_package(package),
                 stop: &cancellation,
@@ -257,7 +257,7 @@ async fn a_live_replacement_survives_restart_and_failed_preparation_preserves_li
     std::fs::write(&invalid, b"invalid bundle").unwrap();
     assert!(isoplane_standalone::testing::DeploymentProducer::deploy(
         isoplane_standalone::testing::DeployRequest {
-            configuration: &config,
+            configuration: config.clone(),
             application: "quotes",
             bundle: &invalid,
             stop: &cancellation
@@ -276,7 +276,7 @@ async fn a_live_replacement_survives_restart_and_failed_preparation_preserves_li
     assert!(
         isoplane_standalone::testing::DeploymentProducer::deploy(
             isoplane_standalone::testing::DeployRequest {
-                configuration: &config,
+                configuration: config.clone(),
                 application: "quotes",
                 bundle: &isoplane_fixtures::mono_package("beta"),
                 stop: &cancellation
@@ -299,7 +299,7 @@ async fn a_live_replacement_survives_restart_and_failed_preparation_preserves_li
         Some(vec!["large.example:443".into(); 64 * 1024]);
     let error = isoplane_standalone::testing::DeploymentProducer::deploy(
         isoplane_standalone::testing::DeployRequest {
-            configuration: &oversized,
+            configuration: oversized,
             application: "quotes",
             bundle: &isoplane_fixtures::mono_package("beta"),
             stop: &cancellation,
@@ -325,7 +325,7 @@ async fn a_live_replacement_survives_restart_and_failed_preparation_preserves_li
     assert!(
         isoplane_standalone::testing::DeploymentProducer::deploy(
             isoplane_standalone::testing::DeployRequest {
-                configuration: &conflicting,
+                configuration: conflicting,
                 application: "quotes",
                 bundle: &isoplane_fixtures::mono_package("beta"),
                 stop: &cancellation
@@ -345,7 +345,7 @@ async fn a_live_replacement_survives_restart_and_failed_preparation_preserves_li
 
     let result = isoplane_standalone::testing::DeploymentProducer::deploy(
         isoplane_standalone::testing::DeployRequest {
-            configuration: &config,
+            configuration: config.clone(),
             application: "quotes",
             bundle: &isoplane_fixtures::mono_package("beta"),
             stop: &cancellation,

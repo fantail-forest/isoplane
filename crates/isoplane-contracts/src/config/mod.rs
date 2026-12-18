@@ -2,7 +2,6 @@ mod lifecycle;
 mod limits;
 mod manifest;
 mod memory;
-mod node;
 
 pub use lifecycle::LifecycleTier;
 #[cfg(feature = "rust-guests")]
@@ -12,7 +11,6 @@ pub use manifest::{AppManifest, Bindings};
 pub use memory::{
     memory_ceiling_bytes, GuestMemoryBytes, InvalidGuestMemory, WASM32_MEMORY_MAX_BYTES,
 };
-pub use node::{DEFAULT_ADMIN_PORT, DEFAULT_PROXY_PORT};
 
 mod validation;
 pub use validation::{
@@ -20,3 +18,8 @@ pub use validation::{
     DEFAULT_MAX_INSTANCES, DEFAULT_MEMORY_GUARD_BYTES, DEFAULT_MEMORY_LIMIT_BYTES,
     DEFAULT_TABLES_PER_MODULE, DEFAULT_TABLE_ELEMENTS, DEFAULT_WASM_STACK_BYTES,
 };
+
+/// Default public listener port shared by the standalone and development hosts.
+pub const DEFAULT_PROXY_PORT: u16 = 8787;
+/// Default port for standalone operator diagnostics.
+pub const DEFAULT_ADMIN_PORT: u16 = 8788;

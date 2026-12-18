@@ -21,9 +21,10 @@ pub use report::{DeployError, DeployReport, InitializationFailure};
 #[cfg(any(test, feature = "test-util"))]
 mod testing;
 
-/// All inputs are borrowed until the selected handoff finishes.
+/// Validation takes ownership of the command's configuration snapshot.
+/// The caller retains the bundle path and cancellation source through handoff.
 pub struct DeployRequest<'a> {
-    pub configuration: &'a CommandInputs,
+    pub configuration: CommandInputs,
     pub application: &'a str,
     pub bundle: &'a Path,
     pub stop: &'a CancellationToken,
@@ -79,7 +80,7 @@ impl DeploymentProducer {
             bundle,
             stop,
         } = request;
-        let verified = ServerConfiguration::validate(cfg.clone())
+        let verified = ServerConfiguration::validate(cfg)
             .map_err(|error| DeployError::Configuration(error.into()))?;
         let cfg = verified.inputs();
         let app = cfg
@@ -88,7 +89,7 @@ impl DeploymentProducer {
             .find(|item| item.manifest.name == application)
             .ok_or_else(|| {
                 DeployError::Configuration(anyhow::anyhow!(
-                    "application {application} is not configured"
+                    "application `{application}` is not configured"
                 ))
             })?;
         let policy = cfg.preparation.as_ref().ok_or_else(|| {
