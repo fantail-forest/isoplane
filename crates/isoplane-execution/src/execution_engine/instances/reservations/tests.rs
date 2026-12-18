@@ -4,12 +4,13 @@ use parking_lot::Mutex;
 use crate::{
     execution_engine::{
         admission::request::RequestRoute,
-        completion::InvocationOwner,
+        completion::{InvocationCompletion, InvocationOwner},
         instances::resident::LifecycleTier,
         scheduling::{
             workers::worker_tests::{app, http, services},
             Visit,
         },
+        state::UnstartedCause,
         EngineSource, ExecutionConfig, ExecutionEngine,
     },
     fakes::{execution_config, FakeBehaviour, Step},
@@ -188,41 +189,45 @@ fn a_failed_acquisition_gets_one_final_join_unless_the_attempt_ended() {
     engine.scheduler.run_dispatch(*job);
     engine.scheduler.ready().job_done(0);
     assert!(engine.instances.has_starts(slot.id()));
-    let target = engine
-        .local_target(revision, isoplane_contracts::identity::CodeTier::Fast)
-        .unwrap();
-    let request = PlacementRequest {
-        entry: owner.registration().clone(),
-        target: Arc::new(target.pin(Arc::new(())).unwrap().into_local()),
-        invocation: isoplane_contracts::identity::InvocationId::issue().unwrap(),
-        cancel: isoplane_contracts::dispatch::Cancellation::default(),
-        deadline: isoplane_contracts::dispatch::MatchDeadline::None,
-    };
-    for error in [
-        CapacityError::Stopped,
-        CapacityError::Expired,
-        CapacityError::Unavailable,
+    for (id, error) in [
+        (3, CapacityError::Stopped),
+        (4, CapacityError::Expired),
+        (5, CapacityError::Unavailable),
     ] {
+        let _answer = engine
+            .submit(
+                revision,
+                RequestRoute::Handler { route: "/".into() },
+                http(id),
+            )
+            .unwrap();
+        let Visit::Dispatch(job) = engine.scheduler.ready().pop(0).unwrap() else {
+            panic!("missing dispatch {id}")
+        };
         *ledger.fresh.lock() = Some(error);
-        let attempt = engine.instances.acquire(&request);
+        let attempt = engine.instances.acquire(*job);
+        engine.scheduler.ready().job_done(0);
         assert!(
             ledger.fresh.lock().is_none(),
             "ordinary placement skips the queue"
         );
-        match error {
-            CapacityError::Stopped => assert!(matches!(attempt, Err(PlacementError::Stopped))),
-            CapacityError::Expired => assert!(matches!(attempt, Err(PlacementError::Expired))),
-            _ => {
-                let lease = attempt.expect("the existing store remains eligible");
-                assert_eq!(lease.slot.id(), slot.id());
+        match (error, attempt) {
+            (CapacityError::Unavailable, Ok(lease)) => {
+                assert_eq!(lease.resident().id(), slot.id());
                 assert!(lease.joined());
-                engine.instances.release_reservation(slot.id());
+                engine
+                    .instances
+                    .queue_start(lease, tokio::time::Instant::now());
             }
+            (CapacityError::Stopped, Err((job, cause @ PlacementError::Stopped)))
+            | (CapacityError::Expired, Err((job, cause @ PlacementError::Expired))) => {
+                InvocationCompletion::finish_unstarted(*job, UnstartedCause::Placement(cause));
+            }
+            _ => panic!("unexpected placement after {error:?}"),
         }
     }
     assert_eq!(*ledger.events.lock(), ["+instance", "+memory", "+request"]);
     drop(execution);
-    drop(request);
     engine.shutdown_blocking();
 }
 

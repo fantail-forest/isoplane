@@ -787,15 +787,15 @@ pub(in crate::execution_engine) mod worker_tests {
             let (job, answer) = job(id);
             let lease = executor
                 .instances
-                .acquire(&job.completion.placement().unwrap())
-                .unwrap();
+                .acquire(job)
+                .unwrap_or_else(|(_, cause)| panic!("{cause}"));
             assert!(lease.joined());
             assert_eq!(
-                lease.slot.id(),
+                lease.resident().id(),
                 slot.id(),
                 "the parked instance takes the dispatch"
             );
-            (lease.bind(job), answer)
+            (lease, answer)
         };
         let (waiting, _) = reserve(2);
         executor.instances.queue_start(waiting, Instant::now());

@@ -408,16 +408,16 @@ fn starts_queued_after_their_instance_ended_are_all_refused_by_its_next_wake() {
     let module = app(&executor, "late-joins", FakeBehaviour::program([step]));
     let (running, slot, last) = hold_the_last_slice(&executor, &module, 1, &entered);
     let late = [2, 3].map(|did| {
-        let (job, response, owner) = job(&executor, &module, did, None);
+        let (job, response, _) = job(&executor, &module, did, None);
         let lease = executor
             .instances
-            .acquire(&owner.placement().unwrap())
-            .unwrap();
+            .acquire(job)
+            .unwrap_or_else(|(_, cause)| panic!("{cause}"));
         assert!(
-            lease.joined() && lease.slot.id() == slot.id(),
+            lease.joined() && lease.resident().id() == slot.id(),
             "dispatch {did} reserves a place on the running instance"
         );
-        (did, lease.bind(job), response)
+        (did, lease, response)
     });
     slot.discard();
     drop(release);
@@ -1421,9 +1421,9 @@ fn a_late_worker_refusal_cannot_discard_an_instance_reserved_for_a_new_start() {
     let (start, response, owner) = job(&engine, &module, 2, None);
     let lease = engine
         .instances
-        .acquire(&owner.placement().unwrap())
-        .unwrap();
-    assert_eq!(lease.slot.id(), slot.id());
+        .acquire(start)
+        .unwrap_or_else(|(_, cause)| panic!("{cause}"));
+    assert_eq!(lease.resident().id(), slot.id());
     assert_eq!(engine.idle_instances(&module), Some(0));
     provider.drive(&engine, slot.id());
     assert_eq!(
@@ -1432,7 +1432,7 @@ fn a_late_worker_refusal_cannot_discard_an_instance_reserved_for_a_new_start() {
         "the new reservation owns disposal"
     );
     assert!(engine.slot(slot.id()).is_some());
-    engine.scheduler.begin_dispatch(lease.bind(start));
+    engine.scheduler.begin_dispatch(lease);
     assert_eq!(response.try_recv().unwrap().status, 200);
     assert_eq!(owner.usage().slices, 1);
     assert_eq!(engine.idle_instances(&module), Some(1));

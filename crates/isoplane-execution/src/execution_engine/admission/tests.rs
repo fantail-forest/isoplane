@@ -590,6 +590,35 @@ mod activation {
     const LIMIT: Duration = Duration::from_secs(5);
 
     fn candidate() -> (Arc<ExecutionEngine>, RevisionRegistration) {
+        candidate_with(None)
+    }
+
+    fn candidate_with(
+        cancel: Option<Cancellation>,
+    ) -> (Arc<ExecutionEngine>, RevisionRegistration) {
+        use isoplane_sandbox::wasm_sandbox::testing::{
+            InstanceSource, PlatformServices, StoreBackend,
+        };
+        struct Restoring {
+            source: FakeActivator,
+            cancel: Option<Cancellation>,
+        }
+        impl InstanceSource for Restoring {
+            fn module(&self) -> &Revision {
+                self.source.module()
+            }
+            fn activate(
+                &self,
+                bindings: Box<dyn PlatformServices>,
+            ) -> anyhow::Result<Box<dyn StoreBackend + Send>> {
+                let store = self.source.activate(bindings)?;
+                if let Some(client) = &self.cancel {
+                    client.cancel();
+                }
+                Ok(store)
+            }
+        }
+
         let engine = ExecutionEngine::new(
             ExecutionConfig {
                 exec_threads: 1,
@@ -606,7 +635,10 @@ mod activation {
         let registration = engine
             .register_generation(
                 "acme",
-                Arc::new(FakeActivator::named(revision, FakeBehaviour::done())),
+                Arc::new(Restoring {
+                    source: FakeActivator::named(revision, FakeBehaviour::done()),
+                    cancel,
+                }),
                 manifest("candidate"),
                 grant,
                 true,
@@ -685,27 +717,31 @@ mod activation {
 
     #[tokio::test]
     async fn a_cancelled_first_client_does_not_decide_the_rollout() {
-        let (engine, mut registration) = candidate();
-        let cancel = Cancellation::new();
-        let accepted = invoke(&engine, "candidate", cancel.clone()).await;
-        timeout(LIMIT, registration.first_use())
+        for during_restore in [true, false] {
+            let cancel = Cancellation::new();
+            let (engine, mut registration) = candidate_with(during_restore.then(|| cancel.clone()));
+            let accepted = invoke(&engine, "candidate", cancel.clone()).await;
+            timeout(LIMIT, registration.first_use())
+                .await
+                .unwrap()
+                .unwrap();
+            if !during_restore {
+                cancel.cancel();
+            }
+            let outcome = timeout(LIMIT, accepted.finish()).await.unwrap();
+            assert_eq!(
+                (outcome.reason, outcome.slices),
+                (TerminalReason::RequestCancelled, 0)
+            );
+            registration.confirm(Decision::Selected).unwrap();
+            timeout(
+                LIMIT,
+                serving(invoke(&engine, "candidate", Cancellation::new()).await),
+            )
             .await
-            .unwrap()
             .unwrap();
-        cancel.cancel();
-        let outcome = timeout(LIMIT, accepted.finish()).await.unwrap();
-        assert_eq!(
-            (outcome.reason, outcome.slices),
-            (TerminalReason::RequestCancelled, 0)
-        );
-        registration.confirm(Decision::Selected).unwrap();
-        timeout(
-            LIMIT,
-            serving(invoke(&engine, "candidate", Cancellation::new()).await),
-        )
-        .await
-        .unwrap();
-        assert_eq!(engine.shutdown().await, ShutdownStatus::Stopped);
+            assert_eq!(engine.shutdown().await, ShutdownStatus::Stopped);
+        }
     }
 
     #[tokio::test]

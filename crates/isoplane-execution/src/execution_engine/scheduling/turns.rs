@@ -13,7 +13,6 @@ use crate::execution_engine::{
     instances::{
         self,
         resident::{ExecutionGuard, ResidentInstance},
-        ReservedStart,
     },
     operations,
     state::{InstanceLease, UnstartedCause, UnstartedInvocation},
@@ -38,49 +37,29 @@ impl SliceScheduler {
         permit: first_activation::RestorePermit,
     ) {
         let owner = job.completion.clone();
-        let restored = owner.in_scope(|| {
-            tracing::info_span!("acquire", placement = "first_restore").in_scope(|| {
-                self.instances
-                    .restore_candidate(&owner.placement()?, permit)
-            })
+        let result = owner.in_scope(|| {
+            tracing::info_span!("acquire", placement = "first_restore")
+                .in_scope(|| self.instances.restore_candidate(&mut job, permit))
         });
-        let restored = match restored {
-            Ok(store) => store,
-            Err(error) => {
-                return InvocationCompletion::finish_unstarted(
-                    job,
-                    UnstartedCause::Placement(error),
-                )
+        match result {
+            Ok(()) => self.return_unstarted(Box::new(job)),
+            Err(cause) => {
+                InvocationCompletion::finish_unstarted(job, UnstartedCause::Placement(cause))
             }
-        };
-        job.provisional = Some(restored);
-        self.return_unstarted(Box::new(job));
+        }
     }
 
-    fn run_owned_dispatch(self: &Arc<Self>, mut job: UnstartedInvocation) {
+    fn run_owned_dispatch(self: &Arc<Self>, job: UnstartedInvocation) {
         IN_FLIGHT.replace(Some(Arc::downgrade(&job.completion)));
-        let lease = match job.provisional.take() {
-            Some(restored) => self
-                .instances
-                .publish(job.completion.registration(), restored),
-            None => match job
-                .completion
-                .placement()
-                .and_then(|request| self.instances.acquire(&request))
-            {
-                Ok(lease) => lease,
-                Err(cause) => {
-                    return InvocationCompletion::finish_unstarted(
-                        job,
-                        UnstartedCause::Placement(cause),
-                    )
-                }
-            },
-        };
-        self.begin_dispatch(lease.bind(job));
+        match self.instances.acquire(job) {
+            Ok(lease) => self.begin_dispatch(lease),
+            Err((job, cause)) => {
+                InvocationCompletion::finish_unstarted(*job, UnstartedCause::Placement(cause))
+            }
+        }
     }
 
-    fn begin_dispatch(self: &Arc<Self>, start: ReservedStart) {
+    fn begin_dispatch(self: &Arc<Self>, start: InstanceLease) {
         let slot = start.resident().clone();
         let execution = if start.joined() {
             let Some(execution) = slot.try_lock_execution() else {
@@ -142,7 +121,7 @@ impl SliceScheduler {
     fn enter_start(
         self: &Arc<Self>,
         slot: &Arc<ResidentInstance>,
-        start: ReservedStart,
+        start: InstanceLease,
         guard: SlicePermit<'_>,
     ) {
         let (permit, record, owner) = match self.instances.start(start, guard) {

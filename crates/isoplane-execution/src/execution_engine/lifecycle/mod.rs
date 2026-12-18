@@ -114,8 +114,8 @@ impl Registration {
     pub(super) fn retain_work(&self) -> tokio::sync::watch::Receiver<()> {
         self.work.subscribe()
     }
-    pub(super) fn first_activation(&self) -> Arc<first_activation::FirstActivation> {
-        self.first.clone()
+    pub(super) fn first_activation(&self) -> &Arc<first_activation::FirstActivation> {
+        &self.first
     }
 
     #[cfg(test)]

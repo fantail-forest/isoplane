@@ -10,59 +10,39 @@ use crate::execution_engine::{
     state::{InstanceLease, UnstartedInvocation},
 };
 
+/// A reservation binds exactly one accepted start to the selected store.
+/// The scheduler can wait with it, but only placement can take it apart.
 pub(in crate::execution_engine) struct Reservation {
     allocation: Allocation,
-    activated_for_hold: bool,
+    job: UnstartedInvocation,
 }
 
 impl InstanceLease {
     pub(super) fn reserved(
         slot: Arc<ResidentInstance>,
         allocation: Allocation,
-        activated_for_hold: bool,
+        job: UnstartedInvocation,
     ) -> Self {
         Self {
             slot,
-            phase: Reservation {
-                allocation,
-                activated_for_hold,
-            },
+            phase: Reservation { allocation, job },
         }
     }
 
-    pub(in crate::execution_engine) fn bind(self, job: UnstartedInvocation) -> ReservedStart {
-        if self.phase.activated_for_hold {
-            job.completion.activated_for_hold();
-        }
-        ReservedStart { lease: self, job }
+    pub(in crate::execution_engine) fn resident(&self) -> &Arc<ResidentInstance> {
+        &self.slot
     }
 
     pub(in crate::execution_engine) fn joined(&self) -> bool {
         self.phase.allocation == Allocation::Joined
     }
-}
-
-#[must_use]
-pub(in crate::execution_engine) struct ReservedStart {
-    lease: InstanceLease,
-    job: UnstartedInvocation,
-}
-
-impl ReservedStart {
-    pub(in crate::execution_engine) fn resident(&self) -> &Arc<ResidentInstance> {
-        &self.lease.slot
-    }
-
-    pub(in crate::execution_engine) fn joined(&self) -> bool {
-        self.lease.joined()
-    }
 
     pub(in crate::execution_engine) fn owner(&self) -> &Arc<InvocationOwner> {
-        &self.job.completion
+        &self.phase.job.completion
     }
 
     pub(super) fn into_parts(self) -> (Arc<ResidentInstance>, Allocation, UnstartedInvocation) {
-        (self.lease.slot, self.lease.phase.allocation, self.job)
+        (self.slot, self.phase.allocation, self.phase.job)
     }
 }
 
@@ -70,17 +50,17 @@ pub(super) type StartQueue = VecDeque<WaitingStart>;
 
 pub(super) struct WaitingStart {
     queued: Instant,
-    start: ReservedStart,
+    start: InstanceLease,
 }
 
 impl WaitingStart {
-    fn resume(self) -> ReservedStart {
+    fn resume(self) -> InstanceLease {
         self.start.owner().add_thread_wait(self.queued.elapsed());
         self.start
     }
 
     pub(super) fn release(self) -> UnstartedInvocation {
-        self.resume().job
+        self.resume().phase.job
     }
 
     pub(super) fn arrival(&self) -> u64 {
@@ -91,7 +71,7 @@ impl WaitingStart {
 impl InstanceManager {
     /// A join already counts towards occupancy. A private or idle start
     /// first needs to account for its place when it enters this queue.
-    pub(in crate::execution_engine) fn queue_start(&self, start: ReservedStart, queued: Instant) {
+    pub(in crate::execution_engine) fn queue_start(&self, start: InstanceLease, queued: Instant) {
         let instance = start.resident().id();
         if !start.joined() {
             self.reserve_wait(instance);
@@ -104,7 +84,7 @@ impl InstanceManager {
     pub(in crate::execution_engine) fn next_start(
         &self,
         instance: InstanceId,
-    ) -> Option<ReservedStart> {
+    ) -> Option<InstanceLease> {
         let waiting = self
             .starts
             .with_mut_or_remove(&instance, VecDeque::pop_front, VecDeque::is_empty)

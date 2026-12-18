@@ -1,7 +1,7 @@
 //! Placement, grace holds and exclusive reservations on live instances.
 mod activation;
 mod starts;
-pub(super) use starts::{Reservation, ReservedStart};
+pub(super) use starts::Reservation;
 pub(super) mod idle;
 mod idle_deadline;
 pub(super) use idle_deadline::IdleDeadline;
@@ -31,7 +31,7 @@ use super::{
     accounting::statistics::ExecutionMetrics,
     lifecycle::Registration,
     reclamation,
-    state::{self, index::ShardedMap, scope::OperationRuntime, InstanceLease, PlacementError},
+    state::{self, index::ShardedMap, scope::OperationRuntime, PlacementError},
     EngineSource, ExecutionConfig,
 };
 
@@ -399,37 +399,18 @@ impl InstanceManager {
     }
 }
 
-/// A functioning store, still private until selection. Dropping a probe,
-/// cancelled start, or superseded generation releases all residency leases.
-pub(super) struct ProvisionalStore(Option<Arc<ResidentInstance>>);
-
-impl Drop for ProvisionalStore {
-    fn drop(&mut self) {
-        if let Some(slot) = self.0.take() {
-            slot.discard();
-        }
-    }
-}
+/// The only reference to an unpublished store. Dropping it releases
+/// residency through InstanceStore, including for an abandoned probe.
+pub(super) struct ProvisionalStore(Arc<ResidentInstance>);
 
 impl InstanceManager {
-    pub(super) fn restore_private(
+    fn restore_private(
         &self,
         entry: &Arc<Registration>,
         expires: Option<tokio::time::Instant>,
     ) -> Result<ProvisionalStore, PlacementError> {
-        let slot = self
-            .activate(entry, expires, false)
-            .map_err(PlacementError::from_acquisition)?;
-        Ok(ProvisionalStore(Some(slot)))
-    }
-
-    pub(super) fn publish(
-        &self,
-        entry: &Arc<Registration>,
-        mut restored: ProvisionalStore,
-    ) -> InstanceLease {
-        let slot = restored.0.take().expect("one private activation");
-        self.track(entry, &slot);
-        InstanceLease::reserved(slot, Allocation::Restored, false)
+        self.activate(entry, expires, false)
+            .map(ProvisionalStore)
+            .map_err(PlacementError::from_acquisition)
     }
 }

@@ -25,6 +25,11 @@ pub(super) struct FirstActivation {
 /// turn or pre-entry cancellation gives the permit back to the next start.
 pub(super) struct RestorePermit(Arc<FirstActivation>);
 
+pub(super) enum RestoreResult {
+    Restored,
+    Failed,
+}
+
 impl FirstActivation {
     pub(super) fn open(candidate: bool) -> Arc<Self> {
         let initial = if candidate {
@@ -137,19 +142,22 @@ impl FirstActivation {
             }
         }
     }
-}
 
-impl RestorePermit {
-    /// Publish the restore result before the host can begin selection. The
-    /// restored store stays private while another worker serves other work.
-    pub(super) fn complete(self, restored: bool) -> Result<(), PlacementError> {
-        let to = if restored {
-            Phase::AwaitingDecision
-        } else {
-            Phase::Rejected(LifecycleError::Verification)
+    /// A completed restore belongs to this generation, independently of
+    /// the client that caused it. The worker never waits for selection.
+    pub(super) fn complete(
+        self: &Arc<Self>,
+        permit: RestorePermit,
+        result: RestoreResult,
+    ) -> Result<(), PlacementError> {
+        if !Arc::ptr_eq(self, &permit.0) {
+            return Err(PlacementError::Stale);
+        }
+        let next = match result {
+            RestoreResult::Restored => Phase::AwaitingDecision,
+            RestoreResult::Failed => Phase::Rejected(LifecycleError::Verification),
         };
-        self.0
-            .replace(Phase::Restoring, to)
+        self.replace(Phase::Restoring, next)
             .then_some(())
             .ok_or(PlacementError::Selection(LifecycleError::Stale))
     }
