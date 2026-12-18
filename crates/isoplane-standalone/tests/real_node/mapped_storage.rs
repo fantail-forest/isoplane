@@ -121,6 +121,11 @@ async fn an_application_serves_again_once_its_failed_storage_reads_back() {
         "a reload must verify the pinned settings envelope again"
     );
     assert!(refused.body.is_empty());
+    assert_eq!(
+        refused.headers[hyper::header::RETRY_AFTER],
+        "1",
+        "a failed acquisition must preserve the host retry hint even on a 500"
+    );
     std::fs::write(&envelope, settings).unwrap();
     assert_eq!(
         get(rig.proxy, "quotes.isoplane.dev", "/").await.body,

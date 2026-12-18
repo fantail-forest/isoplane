@@ -262,7 +262,10 @@ impl InvocationCompletion {
         owner.finish();
         let reply = match reason {
             TerminalReason::Shed => InvocationReply::shed(owner.dispatch_id()),
-            TerminalReason::InstanceCapacityUnavailable
+            // A failed acquisition preserves the host retry hint even
+            // when an unexpected failure gives it a different status.
+            TerminalReason::AcquisitionFailed
+            | TerminalReason::InstanceCapacityUnavailable
             | TerminalReason::MemoryCapacityUnavailable => {
                 let mut reply = owner.failure_result(status, reason.label());
                 reply.headers = InvocationReply::retry_headers();
