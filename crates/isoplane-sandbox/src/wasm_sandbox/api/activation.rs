@@ -1,49 +1,11 @@
 //! Admission of one live store. A capacity refusal preserves the original
 //! reservation for the instance manager's single bounded retry.
-use super::super::{image::ServingTemplate, store::StoreResources};
-use isoplane_contracts::identity::InstanceId;
+use super::super::image::ServingTemplate;
+pub use super::super::store::StoreRequest;
 use isoplane_providers::artifact_manager::TemplateLease;
 use std::sync::Arc;
 
 pub type ExecutableLease = TemplateLease<Arc<ServingTemplate>>;
-
-/// The instance manager owns placement. Only successful activation moves
-/// the physical reservation into the returned store.
-pub struct StoreRequest {
-    pub(in crate::wasm_sandbox) instance: InstanceId,
-    pub(in crate::wasm_sandbox) resources: Arc<dyn StoreResources>,
-    pub(in crate::wasm_sandbox) backing: Option<Box<dyn Send>>,
-}
-
-impl StoreRequest {
-    pub fn new<E: super::ExecutionControl>(
-        instance: InstanceId,
-        resources: Arc<E>,
-        backing: impl Send + 'static,
-    ) -> Self {
-        Self::reserve(instance, resources, backing)
-    }
-
-    pub(in crate::wasm_sandbox) fn reserve(
-        instance: InstanceId,
-        resources: Arc<dyn StoreResources>,
-        backing: impl Send + 'static,
-    ) -> Self {
-        Self {
-            instance,
-            resources,
-            backing: Some(Box::new(backing)),
-        }
-    }
-}
-
-impl Drop for StoreRequest {
-    fn drop(&mut self) {
-        if self.backing.is_some() {
-            self.resources.release();
-        }
-    }
-}
 
 /// Safe classifications. Underlying faults stay on the host.
 #[derive(Debug, thiserror::Error)]

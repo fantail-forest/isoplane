@@ -29,10 +29,10 @@ pub use filesystem::{FileSystemError, GuestFile, GuestFileSystem};
 pub use image::executable::{NativeInputError, PrecompiledTemplate};
 pub use image::state::CapturedState;
 pub use image::{BackingFault, MemoryLayer, ModuleHash, TemplateImage, IMAGE_PAGE_BYTES};
+#[cfg(not(any(test, feature = "test-util")))]
+use store::{reservation::ReservedMapping, MappedState};
 #[cfg(any(test, feature = "test-util"))]
 pub use store::{reservation::ReservedMapping, MappedState, StoreBackend};
-#[cfg(not(any(test, feature = "test-util")))]
-use store::{reservation::ReservedMapping, MappedState, StoreBackend};
 pub use store::{Initializing, InstanceStore};
 pub use wasmtime::PoolConcurrencyLimitError;
 

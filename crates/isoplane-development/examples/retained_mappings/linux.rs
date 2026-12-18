@@ -65,7 +65,7 @@ fn memory() -> Result<serde_json::Value> {
 struct Guest {
     id: usize,
     template: TemplateImage,
-    mapped: Option<Box<dyn ReservedMapping>>,
+    mapped: Option<Box<ReservedMapping>>,
 }
 
 fn templates(engine: &WasmSandbox, count: usize, storage: &Path) -> Result<Vec<Guest>> {

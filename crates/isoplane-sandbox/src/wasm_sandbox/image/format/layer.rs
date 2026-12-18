@@ -4,7 +4,7 @@ use super::{
     files, state::State, Manifest, PreparedError, PreparedIdentity, PreparedPayload,
     PreparedTemplate, PreparedTemplateData, ReadAhead, Result, FORMAT, MAGIC,
 };
-use crate::wasm_sandbox::{MappedState, StoreBackend, TemplateImage, WasmSandbox};
+use crate::wasm_sandbox::{MappedState, TemplateImage, WasmSandbox};
 
 impl WasmSandbox {
     /// Compile once, then map the unchanged code before observing initialization's working set.

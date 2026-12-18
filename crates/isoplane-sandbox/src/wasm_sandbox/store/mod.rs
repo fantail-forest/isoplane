@@ -1,10 +1,15 @@
 //! Store exclusivity. No scheduler operation can borrow the guest's memory.
 mod activation;
+pub use activation::StoreRequest;
 pub(crate) mod context;
 mod initialization;
 pub use initialization::Initializing;
+#[cfg(any(test, feature = "test-util"))]
+mod inspection;
 mod population;
 mod private;
+#[cfg(any(test, feature = "test-util"))]
+pub use inspection::StoreBackend;
 pub use population::{PopulationSnapshot, StorePopulation};
 pub(crate) mod reservation;
 
@@ -17,9 +22,9 @@ use std::sync::Arc;
 
 pub(crate) use private::LiveState;
 #[cfg(any(test, feature = "test-util"))]
-pub use private::{MappedState, StoreBackend};
+pub use private::MappedState;
 #[cfg(not(any(test, feature = "test-util")))]
-pub(in crate::wasm_sandbox) use private::{MappedState, StoreBackend};
+pub(in crate::wasm_sandbox) use private::MappedState;
 
 /// The byte encoding for `state_hint`; private so the order never becomes
 /// contract surface.
@@ -39,13 +44,13 @@ fn tier_from_u8(v: u8) -> LifecycleTier {
     }
 }
 
-pub(in crate::wasm_sandbox) use activation::StoreResources;
+pub(in crate::wasm_sandbox) use activation::{ResidentGuest, StoreResources};
 
 /// Borrow the backing together with the guest. Revocation can precede
 /// the return of an outstanding permit, but cannot return memory or its
 /// capacity while that permit can still hold a mapping.
 struct Backend {
-    guest: Box<dyn StoreBackend + Send>,
+    guest: ResidentGuest,
     // Field order destroys the guest first.
     _backing: Box<dyn Send>,
 }
@@ -80,7 +85,7 @@ impl InstanceStore {
     /// Consume a restored guest and bind its revocation scope once.
     fn bind(
         instance: InstanceId,
-        guest: Box<dyn StoreBackend + Send>,
+        guest: ResidentGuest,
         resources: Arc<dyn StoreResources>,
         backing: impl Send + 'static,
     ) -> Self {

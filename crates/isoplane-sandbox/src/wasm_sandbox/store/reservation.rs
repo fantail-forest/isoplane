@@ -5,22 +5,11 @@ use anyhow::Context;
 use crate::wasm_sandbox::image::MapAccess;
 use crate::wasm_sandbox::platform::PlatformAbstractionLayer;
 use crate::wasm_sandbox::store::context::StoreState;
-use crate::wasm_sandbox::{
-    MappedState, PlatformServices, Result, StoreBackend, TemplateImage, WasmSandbox,
-};
+use crate::wasm_sandbox::{MappedState, PlatformServices, Result, TemplateImage, WasmSandbox};
 
-/// A retained address space. Activation restores bindings; a hibernated instance
-/// also requires its saved delta before guest entry.
-pub trait ReservedMapping: Send {
-    fn memory_len(&self) -> usize;
-    /// Rebind this address space without reinstantiating or replacing its mappings.
-    fn activate(
-        self: Box<Self>,
-        bindings: Box<dyn PlatformServices>,
-    ) -> Result<Box<dyn StoreBackend + Send>>;
-}
-
-struct Mapped(MappedState);
+/// An unbound address space. Only a fresh platform can rebind it.
+/// A checkpoint restore additionally reapplies the saved page delta.
+pub struct ReservedMapping(MappedState);
 
 impl WasmSandbox {
     /// Map a captured application before dispatch admission, without host resources.
@@ -30,7 +19,7 @@ impl WasmSandbox {
         &self,
         template: &TemplateImage,
         memory_limit_bytes: isoplane_contracts::config::GuestMemoryBytes,
-    ) -> Result<Option<Box<dyn ReservedMapping>>> {
+    ) -> Result<Option<Box<ReservedMapping>>> {
         if !self.inner.cfg.pooling || !supported(template) {
             return Ok(None);
         }
@@ -45,7 +34,7 @@ impl WasmSandbox {
                 .context("preparing guest memory growth before admission")?;
         }
         discard_pages(&mut instance)?;
-        Ok(Some(Box::new(Mapped(instance))))
+        Ok(Some(Box::new(ReservedMapping(instance))))
     }
 }
 
@@ -62,7 +51,7 @@ fn supported(template: &TemplateImage) -> bool {
 }
 
 #[cfg(any(test, feature = "test-util"))]
-pub(crate) fn evict(instance: MappedState) -> Option<Box<dyn ReservedMapping>> {
+pub(crate) fn evict(instance: MappedState) -> Option<Box<ReservedMapping>> {
     #[cfg(target_os = "linux")]
     let mut instance = instance;
     #[cfg(target_os = "linux")]
@@ -71,7 +60,7 @@ pub(crate) fn evict(instance: MappedState) -> Option<Box<dyn ReservedMapping>> {
         && instance.is_capture_eligible()
     {
         match discard_pages(&mut instance) {
-            Ok(()) => return Some(Box::new(Mapped(instance))),
+            Ok(()) => return Some(Box::new(ReservedMapping(instance))),
             Err(error) => {
                 tracing::warn!(%error, "page eviction failed; releasing saved instance mappings")
             }
@@ -116,14 +105,14 @@ fn discard_linear_pages(live: &mut crate::wasm_sandbox::store::LiveState) -> Res
     Ok(())
 }
 
-impl ReservedMapping for Mapped {
-    fn memory_len(&self) -> usize {
+impl ReservedMapping {
+    pub fn memory_len(&self) -> usize {
         self.0.memory_len()
     }
-    fn activate(
+    pub fn activate(
         mut self: Box<Self>,
         bindings: Box<dyn PlatformServices>,
-    ) -> Result<Box<dyn StoreBackend + Send>> {
+    ) -> Result<Box<MappedState>> {
         let instance = &mut self.0;
         if instance.backing_failed() {
             return Err(crate::wasm_sandbox::BackingFault.into());
@@ -162,7 +151,7 @@ impl WasmSandbox {
         &self,
         template: &TemplateImage,
         limit: isoplane_contracts::config::GuestMemoryBytes,
-    ) -> Result<Option<Box<dyn ReservedMapping>>> {
+    ) -> Result<Option<Box<ReservedMapping>>> {
         self.reserve_mapping(template, limit)
     }
 }

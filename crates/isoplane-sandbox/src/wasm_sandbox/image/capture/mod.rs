@@ -5,8 +5,7 @@ pub use baseline::{RuntimeCode, RuntimeInitialization};
 pub(crate) mod mutable;
 use super::format::{PreparedIdentity, PreparedTemplate};
 use crate::wasm_sandbox::{
-    api::CaptureError, platform::InitializationPlatform, MappedState, StoreBackend, TemplateImage,
-    WasmSandbox,
+    api::CaptureError, platform::InitializationPlatform, MappedState, TemplateImage, WasmSandbox,
 };
 use std::path::Path;
 

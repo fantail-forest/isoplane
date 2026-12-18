@@ -1,15 +1,15 @@
 //! A raw store belongs to exactly one debug dispatch. Neither its
 //! initialization nor its suspended debugger state can be snapshotted.
-use super::InstanceStore;
 use crate::wasm_sandbox::{
-    api::DebugFault, image::InstanceSource, CapturedState, Completion, GuestImport, MappedState,
-    Metering, PlatformServices, RemainingBudget, SliceReport, StoreBackend, TemplateImage,
-    WasmSandbox,
+    api::DebugFault, Completion, GuestImport, MappedState, Metering, PlatformServices,
+    RemainingBudget, SliceReport, TemplateImage, WasmSandbox,
 };
 use crate::wasm_sandbox::{
     api::SliceEntry,
     entry::{Entry, SliceExecutor},
 };
+#[cfg(any(test, feature = "test-util"))]
+use crate::wasm_sandbox::{image::InstanceSource, CapturedState, StoreBackend};
 use isoplane_contracts::{
     guest::{
         invocation::DispatchRecord,
@@ -81,6 +81,7 @@ impl DebugProgram {
     }
 }
 
+#[cfg(any(test, feature = "test-util"))]
 impl InstanceSource for DebugProgram {
     fn requires_debug_session(&self) -> bool {
         true
@@ -92,22 +93,26 @@ impl InstanceSource for DebugProgram {
         &self,
         bindings: Box<dyn PlatformServices>,
     ) -> anyhow::Result<Box<dyn StoreBackend + Send>> {
-        InstanceStore::open_debug(self, bindings)
+        Ok(self.open(bindings)?)
     }
 }
 
-impl InstanceStore {
-    fn open_debug(
-        module: &DebugProgram,
+impl DebugProgram {
+    pub(in crate::wasm_sandbox) fn revision(&self) -> &Revision {
+        &self.revision
+    }
+
+    pub(in crate::wasm_sandbox) fn open(
+        &self,
         bindings: Box<dyn PlatformServices>,
-    ) -> anyhow::Result<Box<dyn StoreBackend + Send>> {
+    ) -> anyhow::Result<Box<DebugStore>> {
         anyhow::ensure!(
-            !module.stopped.load(Ordering::Acquire),
+            !self.stopped.load(Ordering::Acquire),
             "debug session closed"
         );
-        let bindings = DebugBindings(bindings, module.stopped.clone());
-        let instance = module.code.map(
-            &module.engine,
+        let bindings = DebugBindings(bindings, self.stopped.clone());
+        let instance = self.code.map(
+            &self.engine,
             crate::wasm_sandbox::image::MapAccess::Serving(Box::new(bindings)),
         )?;
         Ok(Box::new(DebugStore {
@@ -204,7 +209,7 @@ impl PlatformServices for DebugBindings {
     }
 }
 
-struct DebugStore {
+pub(in crate::wasm_sandbox) struct DebugStore {
     instance: MappedState,
     dispatch: DebugDispatch,
 }
@@ -307,8 +312,12 @@ impl DebugStore {
     }
 }
 
-impl StoreBackend for DebugStore {
-    fn enter(
+impl DebugStore {
+    pub(super) fn memory_len(&self) -> usize {
+        self.instance.memory_len()
+    }
+
+    pub(super) fn enter(
         &mut self,
         call: SliceEntry<'_>,
         budget: RemainingBudget,
@@ -326,12 +335,21 @@ impl StoreBackend for DebugStore {
             }
         }
     }
+}
 
-    #[cfg(any(test, feature = "test-util"))]
+#[cfg(any(test, feature = "test-util"))]
+impl StoreBackend for DebugStore {
+    fn enter(
+        &mut self,
+        call: SliceEntry<'_>,
+        budget: RemainingBudget,
+        started_ns: u64,
+    ) -> SliceReport {
+        self.enter(call, budget, started_ns)
+    }
     fn gc_hint(&mut self, _: u8) -> SliceReport {
         unsupported("local debugger maintenance execution is unsupported")
     }
-    #[cfg(any(test, feature = "test-util"))]
     fn is_parked(&self) -> bool {
         self.instance.is_parked()
     }
@@ -344,14 +362,12 @@ impl StoreBackend for DebugStore {
     fn memory_len(&self) -> usize {
         self.instance.memory_len()
     }
-    #[cfg(any(test, feature = "test-util"))]
     fn storage_failed(&self) -> bool {
         self.instance.storage_failed()
     }
     fn capture_mutable_state(&mut self) -> anyhow::Result<CapturedState> {
         anyhow::bail!("local debugger instances cannot be captured")
     }
-    #[cfg(any(test, feature = "test-util"))]
     fn restore_mutable_state(&mut self, _: &CapturedState) -> anyhow::Result<()> {
         anyhow::bail!("local debugger instances cannot be restored")
     }

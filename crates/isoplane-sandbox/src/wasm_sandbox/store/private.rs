@@ -3,19 +3,16 @@ use std::sync::Arc;
 
 use wasmtime::{Global, Memory, Store, Table};
 
-use crate::wasm_sandbox::api::{Completion, SliceEntry};
-#[cfg(any(test, feature = "test-util"))]
-use isoplane_contracts::guest::invocation::DispatchRecord;
-#[cfg(any(test, feature = "test-util"))]
-use isoplane_contracts::guest::result::ResultRecord;
+use crate::wasm_sandbox::api::Completion;
 
 #[cfg(any(test, feature = "test-util"))]
-use crate::wasm_sandbox::entry::Entry;
-use crate::wasm_sandbox::entry::SliceExecutor;
+use crate::wasm_sandbox::entry::{Entry, SliceExecutor};
 use crate::wasm_sandbox::guest::GuestInterface;
 use crate::wasm_sandbox::image::ImageBacking;
 use crate::wasm_sandbox::store::context::StoreState;
-use crate::wasm_sandbox::{CapturedState, RemainingBudget, Result, SandboxRuntime, SliceReport};
+use crate::wasm_sandbox::{CapturedState, Result, SandboxRuntime};
+#[cfg(any(test, feature = "test-util"))]
+use crate::wasm_sandbox::{RemainingBudget, SliceReport};
 
 /// The wasmtime side of an activation.
 pub(crate) struct LiveState {
@@ -106,171 +103,23 @@ impl MappedState {
     }
 }
 
-/// Low-level storage operations for a private store, including initialization
-/// and image capture. Serving workers never borrow a backend directly.
-pub trait StoreBackend {
-    /// Discard resident linear-memory pages after a checkpoint has been saved.
-    /// Returns retained mappings when supported, otherwise releases the instance.
-    #[cfg(any(test, feature = "test-util"))]
-    fn evict(self: Box<Self>) -> Option<Box<dyn crate::wasm_sandbox::ReservedMapping>> {
-        None
-    }
-    /// One synchronous call on the loan from InstanceStore. The backend
-    /// must preserve the start reading obtained before accepting a payload.
-    fn enter(
-        &mut self,
-        entry: SliceEntry<'_>,
-        budget: RemainingBudget,
-        started_ns: u64,
-    ) -> SliceReport;
-
-    #[cfg(any(test, feature = "test-util"))]
-    fn dispatch(&mut self, record: &DispatchRecord, budget: RemainingBudget) -> SliceReport {
-        self.exercise(SliceEntry::Start(record), budget)
-    }
-
-    #[cfg(any(test, feature = "test-util"))]
-    fn wake(
-        &mut self,
-        dispatch: u64,
-        operation: u64,
-        result: &ResultRecord,
-        budget: RemainingBudget,
-    ) -> SliceReport {
-        self.exercise(
-            SliceEntry::Resume {
-                dispatch,
-                operation,
-                result,
-            },
-            budget,
-        )
-    }
-
-    #[cfg(any(test, feature = "test-util"))]
-    fn exercise(&mut self, entry: SliceEntry<'_>, budget: RemainingBudget) -> SliceReport {
-        match crate::wasm_sandbox::entry::clock::occupancy_nanos() {
-            Ok(started_ns) => self.enter(entry, budget, started_ns),
-            Err(error) => SliceExecutor::refuse(
-                crate::wasm_sandbox::GuestTrap::ClockFailure,
-                error.to_string(),
-            ),
-        }
-    }
-
-    /// Called before hibernation capture so the guest GC can compact and zero
-    /// the freed tail; zeroed pages compress out of the delta.
-    #[cfg(any(test, feature = "test-util"))]
-    fn gc_hint(&mut self, pressure: u8) -> SliceReport;
-    /// True only when the last slice returned `pending` and wasmtime reports
-    /// no wasm frame on the native stack.
-    #[cfg(any(test, feature = "test-util"))]
-    fn is_parked(&self) -> bool;
-    /// True when the instance may be captured: the stack is empty, the last
-    /// slice ended in a state the instance survives, and it is not discarded.
-    /// This includes idle stores whose last call returned successfully.
-    fn is_capture_eligible(&self) -> bool;
-    /// Linear memory.
-    fn memory(&mut self) -> &mut [u8];
-    /// Whether host code read storage beneath this instance after it failed,
-    /// so its memory, or a comparison against its template, is no longer what
-    /// execution produced. Hibernation asks after reading memory.
-    #[cfg(any(test, feature = "test-util"))]
-    fn storage_failed(&self) -> bool;
-    fn memory_len(&self) -> usize;
-    /// Byte ranges of linear memory that may differ from the template, in
-    /// ascending order, or `None` when the instance cannot tell and every page
-    /// has to be compared with the template.
-    #[cfg(any(test, feature = "test-util"))]
-    fn changed_ranges(&mut self) -> Option<Vec<std::ops::Range<u64>>> {
-        None
-    }
-    /// Globals and tables. Linear memory is diffed by the checkpoint codec.
-    fn capture_mutable_state(&mut self) -> Result<CapturedState>;
-    #[cfg(any(test, feature = "test-util"))]
-    fn restore_mutable_state(&mut self, img: &CapturedState) -> Result<()>;
-}
-
-impl StoreBackend for MappedState {
-    #[cfg(any(test, feature = "test-util"))]
-    fn evict(self: Box<Self>) -> Option<Box<dyn crate::wasm_sandbox::ReservedMapping>> {
-        crate::wasm_sandbox::store::reservation::evict(*self)
-    }
-    fn enter(
-        &mut self,
-        entry: SliceEntry<'_>,
-        budget: RemainingBudget,
-        started_ns: u64,
-    ) -> SliceReport {
-        SliceExecutor::execute(self, entry.into(), budget, started_ns)
-    }
-
-    #[cfg(any(test, feature = "test-util"))]
-    fn gc_hint(&mut self, pressure: u8) -> SliceReport {
-        // The hint runs on the hibernation path with no dispatch budget of its
-        // own; the HTTP budget stops a guest turning it into free compute.
-        self.run_gc_hint(pressure, RemainingBudget::default())
-    }
-
-    /// A guest that busy-waits never returns, so its frame never leaves the
-    /// stack and it is never a capture candidate; it dies at its occupancy budget.
-    #[cfg(any(test, feature = "test-util"))]
-    fn is_parked(&self) -> bool {
-        self.discarded.is_none()
-            && self.live.store.data().wasm_depth == 0
-            && self.last == Some(Completion::Parked)
-    }
-
-    fn is_capture_eligible(&self) -> bool {
+impl MappedState {
+    pub(in crate::wasm_sandbox) fn is_capture_eligible(&self) -> bool {
         self.discarded.is_none()
             && self.live.store.data().wasm_depth == 0
             && self.last.is_some_and(|c| c.instance_survives())
     }
 
-    #[cfg(any(test, feature = "test-util"))]
-    fn storage_failed(&self) -> bool {
-        self.backing_failed()
-    }
-
-    fn memory(&mut self) -> &mut [u8] {
+    pub(in crate::wasm_sandbox) fn memory(&mut self) -> &mut [u8] {
         let live = &mut self.live;
         live.memory.data_mut(&mut live.store)
     }
 
-    fn memory_len(&self) -> usize {
+    pub(in crate::wasm_sandbox) fn memory_len(&self) -> usize {
         self.live.memory.data_size(&self.live.store)
     }
 
-    #[cfg(any(test, feature = "test-util"))]
-    fn changed_ranges(&mut self) -> Option<Vec<std::ops::Range<u64>>> {
-        // A layered template maps its memory privately from the layer file, so
-        // a page the guest never wrote still reads the template.
-        #[cfg(target_os = "linux")]
-        if self.template.initialization_layer.is_some() {
-            let live = &self.live;
-            let address = live.memory.data_ptr(&live.store) as usize;
-            let length_bytes = live.memory.data_size(&live.store);
-            match crate::wasm_sandbox::image::pages::ranges(
-                address,
-                length_bytes,
-                crate::wasm_sandbox::image::pages::private_copy,
-            ) {
-                Ok(ranges) => return Some(ranges),
-                Err(error) => tracing::warn!(
-                    %error,
-                    "reading guest page-table state failed; comparing every page with the template"
-                ),
-            }
-        }
-        None
-    }
-
-    fn capture_mutable_state(&mut self) -> Result<CapturedState> {
+    pub(in crate::wasm_sandbox) fn capture_mutable_state(&mut self) -> Result<CapturedState> {
         crate::wasm_sandbox::image::capture::mutable::capture_mutable_state(self)
-    }
-
-    #[cfg(any(test, feature = "test-util"))]
-    fn restore_mutable_state(&mut self, img: &CapturedState) -> Result<()> {
-        crate::wasm_sandbox::image::capture::mutable::restore_mutable_state(self, img)
     }
 }

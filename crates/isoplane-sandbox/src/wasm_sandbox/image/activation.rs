@@ -1,12 +1,12 @@
 use std::sync::Arc;
 
-use crate::wasm_sandbox::{
-    MappedState, PlatformServices, StoreBackend, TemplateImage, WasmSandbox,
-};
+use crate::wasm_sandbox::{MappedState, PlatformServices, TemplateImage, WasmSandbox};
 
-/// What the executor needs from a compiled, pre-initialized module. A produced
-/// instance is `Send` because a parked instance is woken onto whichever pool
-/// thread takes the wake.
+#[cfg(any(test, feature = "test-util"))]
+use crate::wasm_sandbox::StoreBackend;
+
+/// A harness may supply its own store in place of a published image.
+#[cfg(any(test, feature = "test-util"))]
 pub trait InstanceSource: Send + Sync + 'static {
     fn check_compatibility(
         &self,
@@ -25,7 +25,7 @@ pub trait InstanceSource: Send + Sync + 'static {
     fn map_activation(
         &self,
         _memory_limit_bytes: isoplane_contracts::config::GuestMemoryBytes,
-    ) -> anyhow::Result<Option<Box<dyn crate::wasm_sandbox::ReservedMapping>>> {
+    ) -> anyhow::Result<Option<Box<crate::wasm_sandbox::ReservedMapping>>> {
         Ok(None)
     }
     fn module(&self) -> &Revision;
@@ -90,7 +90,7 @@ impl ActivationImage {
 
     /// Restore with the supplied platform. Debug startup wraps the uninitialized
     /// store before submitting the first accounted invocation.
-    fn activate_raw(&self, bindings: Box<dyn PlatformServices>) -> anyhow::Result<MappedState> {
+    pub(super) fn map(&self, bindings: Box<dyn PlatformServices>) -> anyhow::Result<MappedState> {
         self.current()?
             .map(&self.engine, super::MapAccess::Serving(bindings))
     }
@@ -126,8 +126,8 @@ impl ActivationImage {
     }
 }
 
-impl InstanceSource for ActivationImage {
-    fn check_compatibility(
+impl ActivationImage {
+    pub(super) fn check_compatibility(
         &self,
         memory_limit: u64,
     ) -> Result<(), super::super::api::ActivationError> {
@@ -140,24 +140,46 @@ impl InstanceSource for ActivationImage {
         Ok(())
     }
 
-    fn map_activation(
+    pub(super) fn map_activation(
         &self,
         memory_limit_bytes: isoplane_contracts::config::GuestMemoryBytes,
-    ) -> anyhow::Result<Option<Box<dyn crate::wasm_sandbox::ReservedMapping>>> {
+    ) -> anyhow::Result<Option<Box<crate::wasm_sandbox::ReservedMapping>>> {
         self.engine
             .reserve_mapping(&*self.current()?, memory_limit_bytes)
     }
-    fn module(&self) -> &Revision {
+    pub(super) fn module(&self) -> &Revision {
         &self.module
     }
-    fn warm_page_cache(&self) -> anyhow::Result<()> {
+    pub(super) fn warm_page_cache(&self) -> anyhow::Result<()> {
         self.template.read().warm_page_cache()
+    }
+}
+
+#[cfg(any(test, feature = "test-util"))]
+impl InstanceSource for ActivationImage {
+    fn check_compatibility(
+        &self,
+        memory_limit: u64,
+    ) -> Result<(), super::super::api::ActivationError> {
+        self.check_compatibility(memory_limit)
+    }
+    fn map_activation(
+        &self,
+        memory: isoplane_contracts::config::GuestMemoryBytes,
+    ) -> anyhow::Result<Option<Box<crate::wasm_sandbox::ReservedMapping>>> {
+        self.map_activation(memory)
+    }
+    fn module(&self) -> &Revision {
+        self.module()
+    }
+    fn warm_page_cache(&self) -> anyhow::Result<()> {
+        self.warm_page_cache()
     }
     fn activate(
         &self,
         bindings: Box<dyn PlatformServices>,
     ) -> anyhow::Result<Box<dyn StoreBackend + Send>> {
-        Ok(Box::new(self.activate_raw(bindings)?))
+        Ok(Box::new(self.map(bindings)?))
     }
 }
 

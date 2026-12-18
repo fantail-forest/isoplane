@@ -89,7 +89,7 @@ pub(crate) fn occupancy_nanos() -> Result<u64, OccupancyClockUnavailable> {
 mod tests {
     use super::*;
     use crate::wasm_sandbox::{
-        GuestImport, PlatformServices, RemainingBudget, SandboxProfile, StoreBackend, WasmSandbox,
+        GuestImport, PlatformServices, RemainingBudget, SandboxProfile, WasmSandbox,
     };
     use std::sync::atomic::{AtomicU64, Ordering};
 

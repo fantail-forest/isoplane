@@ -377,8 +377,6 @@ pub const ARTIFACT_FORMAT: u32 = 7;
 mod activation;
 #[cfg(any(test, feature = "test-util"))]
 pub use activation::InstanceSource;
-#[cfg(not(any(test, feature = "test-util")))]
-pub(in crate::wasm_sandbox) use activation::InstanceSource;
 pub use activation::{ActivationImage, ImageReload, ReloadedTemplateDiffers};
 
 pub mod application;
