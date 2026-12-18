@@ -16,7 +16,7 @@ impl SliceScheduler {
             .interrupt(&owner, |turn| self.completion.recover(interrupted, turn));
     }
 
-    pub(in crate::execution_engine) fn start_workers(self: &Arc<Self>) -> anyhow::Result<()> {
+    pub(in crate::execution_engine) fn start_workers(self: &Arc<Self>) -> std::io::Result<()> {
         let mut handles = self.workers.lock();
         for i in 0..self.worker_count {
             let me = Arc::downgrade(self);

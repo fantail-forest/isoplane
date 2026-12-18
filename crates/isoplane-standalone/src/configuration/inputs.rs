@@ -47,9 +47,13 @@ impl From<HostOverrides> for ExecutionPolicy {
 }
 
 impl ExecutionPolicy {
-    pub(super) fn validate(&self) -> anyhow::Result<()> {
-        self.reclamation.validate()?;
-        self.execution.validate()
+    pub(super) fn validate(&self) -> Result<(), FieldViolation> {
+        self.reclamation
+            .validate()
+            .map_err(FieldViolation::Pressure)?;
+        self.execution
+            .validate()
+            .map_err(FieldViolation::InvalidHost)
     }
 }
 

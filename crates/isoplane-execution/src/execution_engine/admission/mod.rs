@@ -73,21 +73,13 @@ impl InvocationAdmission {
         &self.breaker
     }
 
+    /// The receipt already pins an executable verified for this owner
+    /// and revision. Only a new correlation token is needed at admission.
     pub(super) fn completion_for(
         &self,
         record: &DispatchRecord,
         receipt: Receipt,
-    ) -> anyhow::Result<Arc<InvocationOwner>> {
-        let entry = receipt.registration();
-        let module = entry.revision();
-        anyhow::ensure!(
-            !entry.tenant().trim().is_empty(),
-            "module `{module}` has no tenant identity"
-        );
-        anyhow::ensure!(
-            !module.app.trim().is_empty() && !module.version.as_str().trim().is_empty(),
-            "module `{module}` has incomplete app/version identity"
-        );
+    ) -> Result<Arc<InvocationOwner>, accounting::CorrelationExhausted> {
         InvocationOwner::request(
             record,
             RemainingBudget {

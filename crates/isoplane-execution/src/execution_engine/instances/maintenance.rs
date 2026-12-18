@@ -19,7 +19,7 @@ impl InstanceManager {
     pub(in crate::execution_engine) fn start_maintenance(
         self: &Arc<Self>,
         interval: Duration,
-    ) -> anyhow::Result<()> {
+    ) -> std::io::Result<()> {
         let instances = Arc::downgrade(self);
         let tasks = self.tasks.clone();
         let name = format!("{}-idle", self.name);

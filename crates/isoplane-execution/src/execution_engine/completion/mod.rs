@@ -88,14 +88,14 @@ impl InvocationCompletion {
         entry: Arc<Registration>,
         record: &DispatchRecord,
         budget: RemainingBudget,
-    ) -> anyhow::Result<Arc<InvocationOwner>> {
+    ) -> Result<Arc<InvocationOwner>, CorrelationExhausted> {
         InvocationOwner::new(entry, record, budget, None)
     }
 }
 
 #[cfg(test)]
 use super::accounting::Usage;
-use super::accounting::{ExecutionAccounting, ExecutionRecord};
+use super::accounting::{CorrelationExhausted, ExecutionAccounting, ExecutionRecord};
 
 pub(super) use isoplane_contracts::outcome::TerminalReason;
 
@@ -177,7 +177,7 @@ impl InvocationOwner {
         record: &DispatchRecord,
         budget: RemainingBudget,
         receipt: Receipt,
-    ) -> anyhow::Result<Arc<Self>> {
+    ) -> Result<Arc<Self>, CorrelationExhausted> {
         Self::new(
             receipt.registration().clone(),
             record,
@@ -191,7 +191,7 @@ impl InvocationOwner {
         record: &DispatchRecord,
         budget: RemainingBudget,
         receipt: Option<Receipt>,
-    ) -> anyhow::Result<Arc<Self>> {
+    ) -> Result<Arc<Self>, CorrelationExhausted> {
         let invocation = receipt
             .as_ref()
             .map(|receipt| receipt.placement.invocation());

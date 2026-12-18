@@ -159,8 +159,43 @@ impl Default for ExecutionConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum InvalidExecutionConfig {
+    #[error("exec_threads must be positive")]
+    Workers,
+    #[error("reactor_threads must be positive")]
+    Reactor,
+    #[error("queue_depth_per_worker must be positive")]
+    QueueDepth,
+    #[error("queue_depth_per_worker times exec_threads exceeds the scheduler capacity")]
+    QueueCapacity,
+    #[error("sweep_interval_ms must be positive")]
+    Maintenance,
+    #[error("background_idle_limit_ms must be positive")]
+    BackgroundIdle,
+    #[error("cancellation_grace_ms must be positive")]
+    Grace,
+    #[error("response_queue_bytes must be positive")]
+    ResponseQueue,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum EngineStartError {
+    #[error(transparent)]
+    Configuration(#[from] InvalidExecutionConfig),
+    #[error("starting execution reactor: {0}")]
+    Reactor(#[source] std::io::Error),
+    #[error("starting guest workers: {0}")]
+    Workers(#[source] std::io::Error),
+    #[error("starting instance maintenance: {0}")]
+    Maintenance(#[source] std::io::Error),
+}
+
 impl ExecutionConfig {
-    fn scheduling(&self) -> anyhow::Result<scheduling::SchedulerPlan<'_>> {
+    fn scheduling(&self) -> Result<scheduling::SchedulerPlan<'_>, InvalidExecutionConfig> {
+        if self.response_queue_bytes == 0 {
+            return Err(InvalidExecutionConfig::ResponseQueue);
+        }
         scheduling::SchedulerPlan::new(
             &self.name,
             self.exec_threads,
@@ -170,22 +205,23 @@ impl ExecutionConfig {
     }
 
     /// Validates settings for an executor driven by its own execution workers.
-    pub fn validate(&self) -> anyhow::Result<()> {
-        anyhow::ensure!(self.exec_threads > 0, "exec_threads must be positive");
-        anyhow::ensure!(self.reactor_threads > 0, "reactor_threads must be positive");
+    pub fn validate(&self) -> Result<(), InvalidExecutionConfig> {
+        if self.exec_threads == 0 {
+            return Err(InvalidExecutionConfig::Workers);
+        }
+        if self.reactor_threads == 0 {
+            return Err(InvalidExecutionConfig::Reactor);
+        }
         self.scheduling()?;
-        anyhow::ensure!(
-            self.sweep_interval_ms > 0,
-            "sweep_interval_ms must be positive"
-        );
-        anyhow::ensure!(
-            self.background_idle_limit_ms > 0,
-            "background_idle_limit_ms must be positive"
-        );
-        anyhow::ensure!(
-            self.cancellation_grace_ms > 0,
-            "cancellation_grace_ms must be positive"
-        );
+        if self.sweep_interval_ms == 0 {
+            return Err(InvalidExecutionConfig::Maintenance);
+        }
+        if self.background_idle_limit_ms == 0 {
+            return Err(InvalidExecutionConfig::BackgroundIdle);
+        }
+        if self.cancellation_grace_ms == 0 {
+            return Err(InvalidExecutionConfig::Grace);
+        }
         Ok(())
     }
 }
@@ -220,7 +256,7 @@ impl ExecutionEngine {
         capacity: Arc<dyn isoplane_contracts::capacity::ExecutionCapacity>,
         observer: Arc<dyn isoplane_contracts::observation::ExecutionObserver>,
         images: Arc<ServingArtifacts>,
-    ) -> anyhow::Result<Arc<Self>> {
+    ) -> Result<Arc<Self>, EngineStartError> {
         cfg.validate()?;
         Self::launch(
             cfg,
@@ -239,7 +275,7 @@ impl ExecutionEngine {
         services: Arc<OperationServices>,
         capacity: Arc<dyn isoplane_contracts::capacity::ExecutionCapacity>,
         observer: Arc<dyn isoplane_contracts::observation::ExecutionObserver>,
-    ) -> anyhow::Result<Arc<Self>> {
+    ) -> Result<Arc<Self>, EngineStartError> {
         cfg.slice_wall_ms_cap = DEBUG_BUDGET_MS;
         cfg.validate()?;
         Self::launch(cfg, services, capacity, observer, EngineSource::Debug)
@@ -260,7 +296,7 @@ impl ExecutionEngine {
         capacity: Arc<dyn isoplane_contracts::capacity::ExecutionCapacity>,
         observer: Arc<dyn isoplane_contracts::observation::ExecutionObserver>,
         source: EngineSource,
-    ) -> anyhow::Result<Arc<Self>> {
+    ) -> Result<Arc<Self>, EngineStartError> {
         let sweep =
             (!source.debug_only()).then(|| Duration::from_millis(cfg.sweep_interval_ms.max(1)));
         let executor = Self::assemble(
@@ -270,9 +306,15 @@ impl ExecutionEngine {
             accounting::ExecutionReports(observer),
             source,
         )?;
-        executor.scheduler.start_workers()?;
+        executor
+            .scheduler
+            .start_workers()
+            .map_err(EngineStartError::Workers)?;
         if let Some(interval) = sweep {
-            executor.instances.start_maintenance(interval)?;
+            executor
+                .instances
+                .start_maintenance(interval)
+                .map_err(EngineStartError::Maintenance)?;
         }
         Ok(executor)
     }
@@ -281,7 +323,7 @@ impl ExecutionEngine {
     pub fn new(
         cfg: ExecutionConfig,
         services: Arc<OperationServices>,
-    ) -> anyhow::Result<Arc<Self>> {
+    ) -> Result<Arc<Self>, EngineStartError> {
         let capacity = instances::test_capacity::TestCapacity::for_host(&cfg);
         Self::launch(
             cfg,
@@ -293,7 +335,10 @@ impl ExecutionEngine {
     }
 
     #[cfg(test)]
-    fn build(cfg: ExecutionConfig, services: Arc<OperationServices>) -> anyhow::Result<Arc<Self>> {
+    fn build(
+        cfg: ExecutionConfig,
+        services: Arc<OperationServices>,
+    ) -> Result<Arc<Self>, EngineStartError> {
         let capacity = instances::test_capacity::TestCapacity::for_host(&cfg);
         Self::assemble(
             cfg,
@@ -310,15 +355,12 @@ impl ExecutionEngine {
         capacity: Arc<dyn isoplane_contracts::capacity::ExecutionCapacity>,
         reports: accounting::ExecutionReports,
         source: EngineSource,
-    ) -> anyhow::Result<Arc<Self>> {
+    ) -> Result<Arc<Self>, EngineStartError> {
         #[cfg(test)]
         crate::test_events::install();
-        anyhow::ensure!(
-            cfg.response_queue_bytes > 0,
-            "response_queue_bytes must be positive"
-        );
         let plan = cfg.scheduling()?;
-        let reactor = state::tasks::Reactor::start(cfg.reactor_threads, &cfg.name)?;
+        let reactor = state::tasks::Reactor::start(cfg.reactor_threads, &cfg.name)
+            .map_err(EngineStartError::Reactor)?;
 
         let metrics = Arc::new(ExecutionMetrics::new());
         let shutdown = Arc::new(AtomicBool::new(false));

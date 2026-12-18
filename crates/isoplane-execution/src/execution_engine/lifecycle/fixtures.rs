@@ -199,6 +199,6 @@ impl ExecutionEngine {
             .pin(Arc::new(()))
             .ok_or_else(|| anyhow::anyhow!("the registered test deployment closed"))?;
         let receipt = completion::Receipt::fixture(entry, pin)?;
-        self.admission.completion_for(record, receipt)
+        Ok(self.admission.completion_for(record, receipt)?)
     }
 }

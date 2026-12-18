@@ -33,6 +33,7 @@ use super::{
         scope::ReadySignal, tasks::TaskScope, InvalidStart, ReserveReturns, UnstartedCause,
         UnstartedInvocation,
     },
+    InvalidExecutionConfig,
 };
 
 enum Visit<Start = Box<UnstartedInvocation>> {
@@ -74,19 +75,14 @@ impl<'a> SchedulerPlan<'a> {
         workers: usize,
         depth_per_worker: usize,
         wall_cap: u32,
-    ) -> anyhow::Result<Self> {
-        anyhow::ensure!(
-            depth_per_worker > 0,
-            "queue_depth_per_worker must be positive"
-        );
+    ) -> Result<Self, InvalidExecutionConfig> {
+        if depth_per_worker == 0 {
+            return Err(InvalidExecutionConfig::QueueDepth);
+        }
         let dispatch_places = depth_per_worker
             .checked_mul(Self::lanes(workers))
             .filter(|&places| places <= tokio::sync::Semaphore::MAX_PERMITS)
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "queue_depth_per_worker times exec_threads exceeds the scheduler capacity"
-                )
-            })?;
+            .ok_or(InvalidExecutionConfig::QueueCapacity)?;
         Ok(Self {
             name,
             workers,

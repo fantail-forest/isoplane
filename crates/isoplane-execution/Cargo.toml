@@ -10,7 +10,7 @@ description = "Invocation admission, placement, scheduling, completion and deplo
 [features]
 local-debug = ["isoplane-sandbox/local-debug"]
 # Entry points and observations the test suites drive the engine through. No shipped build enables it.
-test-util = ["isoplane-sandbox/test-util"]
+test-util = ["dep:anyhow", "isoplane-sandbox/test-util"]
 # Experimental: Rust guests are not a supported guest language yet.
 rust-guests = [
     "isoplane-contracts/rust-guests",
@@ -22,7 +22,7 @@ isoplane-contracts = { workspace = true, features = ["host"] }
 isoplane-providers.workspace = true
 isoplane-sandbox.workspace = true
 
-anyhow.workspace = true
+anyhow = { workspace = true, optional = true }
 async-trait.workspace = true
 bytes.workspace = true
 futures.workspace = true

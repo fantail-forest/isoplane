@@ -51,7 +51,9 @@ pub enum FieldViolation {
     #[error("response_queue_bytes must be positive")]
     ZeroResponseQueue,
     #[error("invalid host settings: {0}")]
-    InvalidHost(String),
+    InvalidHost(isoplane_execution::execution_engine::InvalidExecutionConfig),
+    #[error("invalid host settings: {0}")]
+    Pressure(crate::memory_pressure::InvalidThresholds),
     #[error("invalid [network] connection limits: {0}")]
     InvalidNetwork(isoplane_sandbox::wasm_sandbox::ConnectionLimitsError),
     #[error("diagnostic connection limit exceeds semaphore capacity")]
@@ -208,10 +210,7 @@ impl ServerConfiguration {
                     )));
                 }
             }
-            config
-                .host
-                .validate()
-                .map_err(|e| FieldViolation::InvalidHost(e.to_string()))?;
+            config.host.validate()?;
             config.connection_limits()?;
             if let Some(preparation) = &config.preparation {
                 preparation

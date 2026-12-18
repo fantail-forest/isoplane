@@ -1,6 +1,6 @@
 //! Per-generation placement and reuse. Withdrawing a publication closes
 //! issuance. Accepted pins still own the image and can finish their work.
-use crate::execution_engine::accounting::statistics::Count;
+use crate::execution_engine::accounting::{statistics::Count, CorrelationExhausted};
 use std::{
     sync::{Arc, Weak},
     time::Instant,
@@ -414,7 +414,7 @@ impl BackgroundPlan<'_> {
             Arc<Registration>,
             &DispatchRecord,
             RemainingBudget,
-        ) -> anyhow::Result<Arc<InvocationOwner>>,
+        ) -> Result<Arc<InvocationOwner>, CorrelationExhausted>,
     ) -> Option<(SlicePermit<'store>, Arc<InvocationOwner>)> {
         let Self {
             manager,

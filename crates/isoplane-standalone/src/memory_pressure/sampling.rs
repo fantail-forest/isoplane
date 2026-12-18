@@ -84,14 +84,18 @@ impl Default for ReclamationConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("memory reclamation requires reclaim_below_percent < recover_above_percent <= 100")]
+pub struct InvalidThresholds;
+
 impl ReclamationConfig {
     /// Rejects invalid hysteresis thresholds before an executor begins serving.
-    pub fn validate(&self) -> anyhow::Result<()> {
-        anyhow::ensure!(
-            self.reclaim_below_percent < self.recover_above_percent
-                && self.recover_above_percent <= 100,
-            "memory reclamation requires reclaim_below_percent < recover_above_percent <= 100"
-        );
+    pub fn validate(&self) -> Result<(), InvalidThresholds> {
+        if self.reclaim_below_percent >= self.recover_above_percent
+            || self.recover_above_percent > 100
+        {
+            return Err(InvalidThresholds);
+        }
         Ok(())
     }
 

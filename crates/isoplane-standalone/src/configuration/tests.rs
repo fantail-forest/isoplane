@@ -105,8 +105,11 @@ fn static_validation_checks_overflow_before_loading_trust_files() {
     config.host.execution.queue_depth_per_worker = tokio::sync::Semaphore::MAX_PERMITS / 2 + 1;
     assert!(matches!(
         ServerConfiguration::validate(config.clone()),
-        Err(ConfigurationError::InvalidField(FieldViolation::InvalidHost(message)))
-            if message.contains("queue_depth_per_worker")
+        Err(ConfigurationError::InvalidField(
+            FieldViolation::InvalidHost(
+                isoplane_execution::execution_engine::InvalidExecutionConfig::QueueCapacity
+            )
+        ))
     ));
     config.host.execution.queue_depth_per_worker = 64;
     config.admin.limits.max_connections =

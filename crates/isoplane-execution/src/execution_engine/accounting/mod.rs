@@ -48,14 +48,18 @@ static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
 
 struct DispatchToken(u64);
 
+#[derive(Debug, thiserror::Error)]
+#[error("dispatch correlation identifiers exhausted")]
+pub(super) struct CorrelationExhausted;
+
 impl DispatchToken {
-    fn next(counter: &AtomicU64) -> anyhow::Result<Self> {
+    fn next(counter: &AtomicU64) -> Result<Self, CorrelationExhausted> {
         counter
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
                 value.checked_add(1)
             })
             .map(Self)
-            .map_err(|_| anyhow::anyhow!("dispatch correlation identifiers exhausted"))
+            .map_err(|_| CorrelationExhausted)
     }
 }
 
@@ -234,7 +238,7 @@ impl ExecutionAccounting {
         record: &DispatchRecord,
         invocation: Option<InvocationId>,
         budget: RemainingBudget,
-    ) -> anyhow::Result<Self> {
+    ) -> Result<Self, CorrelationExhausted> {
         let token = DispatchToken::next(&NEXT_TOKEN)?;
         let work = invocation.map_or(
             ExecutionWork::Background(token.0),
