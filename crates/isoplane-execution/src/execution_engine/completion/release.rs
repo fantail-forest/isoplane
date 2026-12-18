@@ -4,11 +4,7 @@ use isoplane_sandbox::wasm_sandbox::Completion;
 
 use super::{BoundaryAction, InvocationCompletion, TerminalReason};
 use crate::execution_engine::{
-    instances::{
-        self,
-        resident::{LifecycleTier, ResidentInstance},
-        InFlight, Removal,
-    },
+    instances::{self, resident::ResidentInstance, InFlight, Removal, Reuse},
     lifecycle::Registration,
     operations,
 };
@@ -19,6 +15,7 @@ struct EndedDispatch {
     _terminal: Option<super::Settlement>,
     _stream: Option<isoplane_sandbox::wasm_sandbox::ReplySettlement>,
     _dispatch: Option<InFlight>,
+    abandoned: bool,
 }
 
 impl InvocationCompletion {
@@ -58,8 +55,7 @@ impl InvocationCompletion {
     /// and its pool, refusing the starts still queued for it.
     pub(in crate::execution_engine) fn evict_instance(&self, slot: &Arc<ResidentInstance>) {
         self.refuse_queued_starts(slot.id());
-        self.instances.forget(slot);
-        slot.discard();
+        self.instances.discard(slot);
     }
 
     pub(in crate::execution_engine) fn fail_dispatch(
@@ -100,7 +96,7 @@ impl InvocationCompletion {
         did: u64,
         removal: Removal,
         keep: Option<operations::RetainedOperations>,
-    ) -> (EndedDispatch, bool) {
+    ) -> EndedDispatch {
         let _settlement = slot
             .scopes()
             .dispatch(did)
@@ -119,27 +115,24 @@ impl InvocationCompletion {
         if removal.remaining == 0 {
             self.operations.release_idle(slot.id());
         }
-        (
-            EndedDispatch {
-                _terminal: _completion,
-                _stream: _settlement,
-                _dispatch: req,
-            },
-            abandoned_guest_work,
-        )
+        EndedDispatch {
+            _terminal: _completion,
+            _stream: _settlement,
+            _dispatch: req,
+            abandoned: abandoned_guest_work,
+        }
     }
 
-    /// Ends a dispatch and, once none remain on the instance, releases the
-    /// instance with disposition `d`. A disposition that loses the instance
-    /// fails the dispatches still in progress on it.
+    /// Close one dispatch. If its store is lost, settle the other owners
+    /// before releasing the terminal, stream and capacity guards.
     pub(in crate::execution_engine) fn finish_and_release(
         self: &Arc<Self>,
         slot: &Arc<ResidentInstance>,
         entry: &Arc<Registration>,
         did: u64,
-        d: crate::execution_engine::completion::disposition::Disposition,
+        reuse: Reuse,
     ) -> BoundaryAction {
-        self.release(slot, entry, did, d, None)
+        self.release(slot, entry, did, reuse, None)
     }
 
     pub(super) fn release(
@@ -147,18 +140,24 @@ impl InvocationCompletion {
         slot: &Arc<ResidentInstance>,
         entry: &Arc<Registration>,
         did: u64,
-        d: super::disposition::Disposition,
+        reuse: Reuse,
         keep: Option<operations::RetainedOperations>,
     ) -> BoundaryAction {
-        let (_ended, release) =
-            self.instances
-                .release_dispatch(entry, slot, did, d.is_warm(), |removal| {
-                    self.close_scope(slot, did, removal, keep)
-                });
+        let (_ended, release) = self
+            .instances
+            .release_dispatch(entry, slot, did, |removal| {
+                let settlement = self.close_scope(slot, did, removal, keep);
+                instances::Closed {
+                    reuse: if settlement.abandoned {
+                        Reuse::Retire
+                    } else {
+                        reuse
+                    },
+                    settlement,
+                }
+            });
         match release {
-            instances::Release::Pooled if slot.state() == LifecycleTier::Discarded => {
-                BoundaryAction::Discard
-            }
+            instances::Release::Discarded => BoundaryAction::Discard,
             instances::Release::Pooled => BoundaryAction::Finish,
             instances::Release::Shared => match self.park_after_slice(slot, entry) {
                 BoundaryAction::Discard => BoundaryAction::Discard,

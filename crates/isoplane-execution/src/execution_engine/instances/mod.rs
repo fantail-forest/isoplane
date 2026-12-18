@@ -43,7 +43,7 @@ mod eviction;
 use isoplane_sandbox::wasm_sandbox::Prefetched;
 mod generation;
 mod maintenance;
-pub(super) use generation::{GenerationPool, Release};
+pub(super) use generation::{Closed, GenerationPool, Release, Reuse};
 mod occupancy;
 
 const ACTIVE_SHARDS: usize = 256;
@@ -237,7 +237,12 @@ impl InstanceManager {
         }
     }
 
-    pub(super) fn forget(&self, slot: &Arc<ResidentInstance>) {
+    pub(super) fn discard(&self, slot: &Arc<ResidentInstance>) {
+        self.forget(slot);
+        slot.discard();
+    }
+
+    fn forget(&self, slot: &Arc<ResidentInstance>) {
         self.residents.entries.lock().remove(&slot.id());
     }
 

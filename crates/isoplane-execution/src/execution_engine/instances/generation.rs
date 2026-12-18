@@ -14,13 +14,13 @@ use isoplane_sandbox::wasm_sandbox::{Prefetched, ServingTemplate, SlicePermit};
 use parking_lot::Mutex;
 
 use super::{
-    idle::{Allocation, IdleInstances},
+    idle::{Allocation, IdleInstances, IdleReturn},
     occupancy::{InFlight, Removal},
     resident::{LifecycleTier, ResidentInstance, TransitionError},
     InstanceManager,
 };
 use crate::execution_engine::{
-    completion::{disposition::warm, InvocationOwner},
+    completion::InvocationOwner,
     lifecycle::Registration,
     reclamation,
     state::{artifacts::ServingImage, PlacementError},
@@ -28,9 +28,6 @@ use crate::execution_engine::{
 
 #[cfg(feature = "local-debug")]
 use isoplane_sandbox::wasm_sandbox::{DebugCapability, DebugModule};
-
-#[cfg(test)]
-use crate::execution_engine::completion;
 
 pub(in crate::execution_engine) struct GenerationPool {
     // This pin and its grant never leave the instance manager.
@@ -92,15 +89,6 @@ impl GenerationPool {
             image,
             reclamation::MappingSlot::isolated(),
         )
-    }
-
-    #[cfg(test)]
-    pub(in crate::execution_engine) fn release(
-        &self,
-        slot: Arc<ResidentInstance>,
-        disposition: completion::disposition::Disposition,
-    ) -> Result<(), TransitionError> {
-        self.pool.release(slot, disposition)
     }
 
     #[cfg(any(test, feature = "test-util"))]
@@ -257,16 +245,31 @@ impl InstanceManager {
         );
     }
 
-    /// Returns an instance to its pool warm. An instance the pool could not
-    /// park was discarded there, so the executor lets go of it as well.
-    fn release_to_pool(&self, entry: &Registration, slot: &Arc<ResidentInstance>) {
+    #[cfg(test)]
+    pub(in crate::execution_engine) fn return_fixture(
+        &self,
+        entry: &Arc<Registration>,
+        slot: &Arc<ResidentInstance>,
+    ) -> Release {
+        self.release_to_pool(self.placement(entry), slot)
+    }
+
+    /// Placement stays locked through the handoff to the idle list.
+    /// Only an accepted offer keeps a resident entry.
+    fn release_to_pool(
+        &self,
+        placement: PlacementGuard<'_>,
+        slot: &Arc<ResidentInstance>,
+    ) -> Release {
+        let entry = placement.entry;
         slot.idle.ensure(slot.background().now() + self.idle_limit);
-        if let Err(refused) = entry.generation().pool.release(slot.clone(), warm()) {
-            self.note_refused_transition(entry.tenant(), refused);
+        match entry.generation().pool.offer(slot.clone()) {
+            Ok(IdleReturn::Kept) => return Release::Pooled,
+            Ok(IdleReturn::Discarded) => {}
+            Err(refused) => self.note_refused_transition(entry.tenant(), refused),
         }
-        if slot.state() == LifecycleTier::Discarded {
-            self.forget(slot);
-        }
+        self.forget(slot);
+        Release::Discarded
     }
 
     /// Check one private restore. The result is never used for a request or
@@ -323,7 +326,7 @@ impl InstanceManager {
 /// Serializes the last active request leaving with a new start finding
 /// shared or idle state. Callers cannot edit either collection.
 struct PlacementGuard<'a> {
-    entry: &'a Registration,
+    entry: &'a Arc<Registration>,
     shared: parking_lot::MutexGuard<'a, Vec<Weak<ResidentInstance>>>,
 }
 
@@ -341,7 +344,7 @@ impl PlacementGuard<'_> {
 }
 
 impl InstanceManager {
-    fn placement<'a>(&self, entry: &'a Registration) -> PlacementGuard<'a> {
+    fn placement<'a>(&self, entry: &'a Arc<Registration>) -> PlacementGuard<'a> {
         PlacementGuard {
             entry,
             shared: entry.generation().shared.lock(),
@@ -403,7 +406,7 @@ impl InstanceManager {
                 tracing::error!(instance=%slot.id(),%error,"background accounting refused a turn");
                 drop(permit);
                 if idle {
-                    self.release_to_pool(entry, slot);
+                    self.release_to_pool(shared, slot);
                 }
                 return None;
             }
@@ -414,13 +417,28 @@ impl InstanceManager {
     }
 }
 
-/// Ownership after the last request or an unused start reservation
-/// leaves the store. Only the manager can return an instance to the pool.
+/// Completion can rule out reuse when the guest cannot continue or an
+/// operation failed to transfer. Only placement can authorize reuse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::execution_engine) enum Reuse {
+    Eligible,
+    Retire,
+}
+
+/// Keep the caller's settlement guard alive across the placement decision.
+pub(in crate::execution_engine) struct Closed<T> {
+    pub(in crate::execution_engine) reuse: Reuse,
+    pub(in crate::execution_engine) settlement: T,
+}
+
+/// Ownership when a request or a provisional reservation leaves.
 pub(in crate::execution_engine) enum Release {
     /// Other calls or reserved starts still own the store.
     Shared,
-    /// No owner remains. The pool either kept or discarded the store.
+    /// The generation accepted the idle store.
     Pooled,
+    /// The idle list declined the store. Its resident entry is gone.
+    Discarded,
     /// The store is no longer reusable. Completion must settle any other owners.
     Evict,
 }
@@ -434,8 +452,7 @@ impl InstanceManager {
         entry: &Arc<Registration>,
         slot: &Arc<ResidentInstance>,
         dispatch: u64,
-        warm: bool,
-        close: impl FnOnce(Removal) -> (T, bool),
+        close: impl FnOnce(Removal) -> Closed<T>,
     ) -> (T, Release) {
         let shared = self.placement(entry);
         let removal = self.remove_active(slot.id(), dispatch);
@@ -443,8 +460,8 @@ impl InstanceManager {
         if removal.last_request {
             self.last_request_ended(slot);
         }
-        let (settlement, abandoned) = close(removal);
-        let release = if !warm || abandoned || (!occupied && slot.is_retiring()) {
+        let Closed { settlement, reuse } = close(removal);
+        let release = if reuse == Reuse::Retire || (!occupied && slot.is_retiring()) {
             // Close admission while still holding placement. Teardown
             // settles collateral owners after the guard is released.
             slot.retire();
@@ -452,13 +469,8 @@ impl InstanceManager {
         } else if occupied {
             Release::Shared
         } else {
-            self.release_to_pool(entry, slot);
-            Release::Pooled
+            self.return_idle(shared, slot)
         };
-        drop(shared);
-        if matches!(release, Release::Pooled) && slot.state() != LifecycleTier::Discarded {
-            self.watch_idle_timers(slot, entry);
-        }
         (settlement, release)
     }
 
@@ -477,11 +489,21 @@ impl InstanceManager {
         if slot.is_retiring() {
             return Release::Evict;
         }
-        self.release_to_pool(entry, slot);
-        drop(shared);
-        if slot.state() != LifecycleTier::Discarded {
+        self.return_idle(shared, slot)
+    }
+
+    /// Finish placement before starting timers. An already discarded
+    /// instance has no idle window left to watch.
+    fn return_idle(
+        self: &Arc<Self>,
+        shared: PlacementGuard<'_>,
+        slot: &Arc<ResidentInstance>,
+    ) -> Release {
+        let entry = shared.entry;
+        let release = self.release_to_pool(shared, slot);
+        if matches!(release, Release::Pooled) && slot.state() != LifecycleTier::Discarded {
             self.watch_idle_timers(slot, entry);
         }
-        Release::Pooled
+        release
     }
 }

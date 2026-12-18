@@ -3,7 +3,6 @@ use std::sync::Arc;
 
 use parking_lot::Mutex;
 
-use crate::execution_engine::completion::disposition::{Disposition, DispositionKind};
 use crate::execution_engine::instances::resident::{ResidentInstance, TransitionError};
 use isoplane_contracts::identity::InstanceId;
 
@@ -26,6 +25,12 @@ impl Allocation {
             Allocation::Joined => "shared",
         }
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum IdleReturn {
+    Kept,
+    Discarded,
 }
 
 /// Only unoccupied stores can be returned to this generation.
@@ -89,7 +94,7 @@ impl IdleInstances {
     /// Returns how many idle instances were discarded.
     pub fn retire(&self) -> usize {
         // Set before draining takes each list lock, and read under that lock by
-        // `release`, so an instance released concurrently is drained or refused.
+        // `offer`, so an instance released concurrently is drained or refused.
         self.retired.store(true, Ordering::Release);
         self.drain_idle()
     }
@@ -124,7 +129,7 @@ impl IdleInstances {
     }
 
     /// Takes this warm instance for a dispatch, if it is still idle and
-    /// `eligible`; [`IdleInstances::release`] returns it.
+    /// `eligible`; [`IdleInstances::offer`] returns it.
     pub(crate) fn take_idle(
         &self,
         id: InstanceId,
@@ -165,33 +170,22 @@ impl IdleInstances {
         None
     }
 
-    /// The only way back into the pool. An instance that cannot park is
-    /// discarded, and the refusal is returned so its owner can drop what it
-    /// still holds for it.
-    pub fn release(
-        &self,
-        slot: Arc<ResidentInstance>,
-        d: Disposition,
-    ) -> Result<(), TransitionError> {
-        match d.kind() {
-            DispositionKind::Warm => {
-                if let Err(refused) = slot.park() {
-                    slot.discard();
-                    return Err(refused);
-                }
-                let mut w = self.warm.lock();
-                if !self.retired.load(Ordering::Acquire)
-                    && w.slots.len() + w.claimed < self.max_idle
-                {
-                    w.slots.push(slot);
-                } else {
-                    drop(w);
-                    slot.discard();
-                }
-            }
-            DispositionKind::Discard => slot.discard(),
+    /// Accept an unoccupied store. A reclamation claim still owns its
+    /// place in the list. A refused transition also consumes the offer.
+    pub(super) fn offer(&self, slot: Arc<ResidentInstance>) -> Result<IdleReturn, TransitionError> {
+        if let Err(refused) = slot.park() {
+            slot.discard();
+            return Err(refused);
         }
-        Ok(())
+        let mut list = self.warm.lock();
+        if self.retired.load(Ordering::Acquire) || list.slots.len() + list.claimed >= self.max_idle
+        {
+            drop(list);
+            slot.discard();
+            return Ok(IdleReturn::Discarded);
+        }
+        list.slots.push(slot);
+        Ok(IdleReturn::Kept)
     }
 
     /// Discards available idle entries and invalidates outstanding idle claims.
@@ -220,7 +214,6 @@ mod claim_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::execution_engine::completion::disposition::{decide, DispatchEnd};
     use crate::execution_engine::state::scope::InstanceExecution;
     use crate::fakes::{FakeActivator, FakeBehaviour};
 
@@ -242,10 +235,7 @@ mod tests {
         let p = pool();
         let (slot, _) = p.acquire(ctx_for).expect("acquire");
         p.retire();
-        let DispatchEnd::Disposed(disposition) = decide(Completion::Done, false) else {
-            panic!("a completed dispatch must dispose of its instance");
-        };
-        p.release(slot.clone(), disposition).expect("release");
+        assert_eq!(p.offer(slot.clone()), Ok(IdleReturn::Discarded));
         assert_eq!(
             p.idle(),
             0,
@@ -263,11 +253,8 @@ mod tests {
         let p = pool();
         let (slot, _) = p.acquire(ctx_for).expect("acquire");
         slot.discard();
-        let DispatchEnd::Disposed(warm) = decide(Completion::Done, false) else {
-            panic!("a completed dispatch stays warm");
-        };
         assert_eq!(
-            p.release(slot.clone(), warm),
+            p.offer(slot.clone()),
             Err(
                 crate::execution_engine::instances::resident::TransitionError {
                     instance: slot.id(),
@@ -286,10 +273,7 @@ mod tests {
         let (a, src) = p.acquire(ctx_for).expect("acquire");
         assert_eq!(src, Allocation::Restored, "an empty pool activates");
         let warm_id = a.id();
-        let DispatchEnd::Disposed(warm) = decide(Completion::Done, false) else {
-            panic!("a completed dispatch stays warm");
-        };
-        p.release(a, warm).expect("release");
+        assert_eq!(p.offer(a), Ok(IdleReturn::Kept));
 
         let (got, src) = p.acquire(ctx_for).expect("acquire");
         assert_eq!(src, Allocation::Reused, "warm first");
@@ -301,12 +285,40 @@ mod tests {
 
     #[test]
     fn a_killed_instance_leaves_the_pool_entirely() {
-        let p = pool();
-        let (a, _) = p.acquire(ctx_for).expect("acquire");
-        let DispatchEnd::Disposed(d) = decide(Completion::BudgetKill, false) else {
-            panic!("a kill is terminal")
+        use crate::execution_engine::{
+            admission::fixtures::RequestRoute,
+            scheduling::{
+                workers::worker_tests::{app, executor, http},
+                Visit,
+            },
+            ExecutionConfig,
         };
-        p.release(a, d).expect("release");
-        assert_eq!(p.idle(), 0, "a killed instance is not pooled");
+
+        let engine = executor(ExecutionConfig {
+            exec_threads: 0,
+            ..crate::fakes::execution_config("killed-store")
+        });
+        let module = app(
+            &engine,
+            "killed-store",
+            FakeBehaviour::program([crate::fakes::Step::HardKill]),
+        );
+        let response = engine
+            .submit(
+                &module,
+                RequestRoute::Handler { route: "/".into() },
+                http(1),
+            )
+            .expect("admission");
+        let Visit::Dispatch(job) = engine.scheduler.ready().pop(0).expect("first slice") else {
+            panic!("expected a dispatch");
+        };
+        engine.scheduler.run_dispatch(*job);
+        engine.scheduler.ready().job_done(0);
+        let reply = response.try_recv().expect("terminal result");
+        assert_eq!(reply.completion, Completion::BudgetKill);
+        assert_eq!(engine.idle_instances(&module), Some(0));
+        assert!(engine.slot(reply.instance).is_none());
+        engine.shutdown_blocking();
     }
 }

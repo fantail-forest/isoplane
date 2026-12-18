@@ -425,13 +425,10 @@ pub(in crate::execution_engine) mod worker_tests {
             .instances
             .reuse_or_restore(&entry, None)
             .expect("initial activation");
-        entry
-            .generation()
-            .release(
-                candidate.clone(),
-                crate::execution_engine::completion::disposition::warm(),
-            )
-            .expect("release");
+        assert!(matches!(
+            executor.instances.return_fixture(&entry, &candidate),
+            crate::execution_engine::instances::Release::Pooled
+        ));
         candidate.discard();
         let (replacement, source) = executor
             .instances

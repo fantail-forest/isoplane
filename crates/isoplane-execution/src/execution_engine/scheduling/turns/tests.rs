@@ -9,8 +9,8 @@ use parking_lot::Mutex;
 use crate::{
     execution_engine::{
         admission::fixtures::RequestRoute,
-        completion::{disposition::warm, InvocationReply},
-        instances::resident::LifecycleTier,
+        completion::InvocationReply,
+        instances::{resident::LifecycleTier, Reuse},
         route_breaker::{RouteBreakerConfig, RouteKeyId},
         scheduling::workers::worker_tests::{app, executor, http},
         state::HttpExchange,
@@ -759,7 +759,7 @@ fn a_queued_join_rechecks_memory_before_starting() {
     );
     executor
         .completion
-        .finish_and_release(&slot, &entry, 1, warm());
+        .finish_and_release(&slot, &entry, 1, Reuse::Eligible);
     assert!(
         !executor.instances.occupied(slot.id()),
         "the reservation is released when the join returns to scheduling"

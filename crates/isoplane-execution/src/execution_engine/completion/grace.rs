@@ -2,9 +2,11 @@
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use super::{disposition::evict, InvocationCompletion, TerminalReason};
+use super::{InvocationCompletion, TerminalReason};
 use crate::execution_engine::{
-    instances::resident::ResidentInstance, lifecycle::Registration, state,
+    instances::{resident::ResidentInstance, Reuse},
+    lifecycle::Registration,
+    state,
 };
 
 impl InvocationCompletion {
@@ -82,7 +84,7 @@ impl InvocationCompletion {
         }
         self.fail_grace_expired(slot, *last);
         slot.discard();
-        self.finish_and_release(slot, entry, *last, evict());
+        self.finish_and_release(slot, entry, *last, Reuse::Retire);
         true
     }
 

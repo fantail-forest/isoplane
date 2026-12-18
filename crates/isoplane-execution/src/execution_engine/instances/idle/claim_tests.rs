@@ -1,9 +1,7 @@
 use super::*;
-use crate::execution_engine::completion::disposition::{decide, DispatchEnd, Disposition};
 use crate::fakes::{FakeActivator, FakeBehaviour};
 use isoplane_contracts::config::LifecycleTier;
 
-use isoplane_sandbox::wasm_sandbox::Completion;
 use std::time::Duration;
 
 fn pool() -> FixturePool {
@@ -21,24 +19,15 @@ fn acquire(pool: &FixturePool) -> Arc<ResidentInstance> {
     .0
 }
 
-/// The way back to the idle list: a completed dispatch stays warm.
-fn warm() -> Disposition {
-    let DispatchEnd::Disposed(warm) = decide(Completion::Done, false) else {
-        panic!("a completed dispatch must have a pool disposition")
-    };
-    warm
-}
-
 fn release(pool: &FixturePool, slot: Arc<ResidentInstance>) {
-    pool.release(slot, warm()).expect("release");
+    pool.offer(slot).expect("release");
 }
 
 #[test]
 fn an_idle_claim_prevents_acquisition_without_holding_the_pool_lock() {
-    let disposition = warm();
     let pool = pool();
     let slot = acquire(&pool);
-    pool.release(slot.clone(), disposition).expect("release");
+    pool.offer(slot.clone()).expect("release");
     std::thread::scope(|scope| {
         let claim = pool
             .claim_idle(slot.id())
@@ -49,7 +38,7 @@ fn an_idle_claim_prevents_acquisition_without_holding_the_pool_lock() {
             let other = acquire(pool_ref);
             send.send(other.id())
                 .expect("acquisition observer must remain connected");
-            pool_ref.release(other, disposition).expect("release");
+            pool_ref.offer(other).expect("release");
         });
         let other = receive
             .recv_timeout(Duration::from_secs(10))
@@ -69,13 +58,12 @@ fn an_idle_claim_prevents_acquisition_without_holding_the_pool_lock() {
 
 #[test]
 fn claims_reserve_idle_capacity_until_they_are_returned() {
-    let disposition = warm();
     let pool = pool();
     let first = acquire(&pool);
     let second = acquire(&pool);
-    pool.release(first.clone(), disposition).expect("release");
+    pool.offer(first.clone()).expect("release");
     let claim = pool.claim_idle(first.id()).expect("first idle slot");
-    pool.release(second.clone(), disposition).expect("release");
+    pool.offer(second.clone()).expect("release");
     assert_eq!(
         second.state(),
         LifecycleTier::Discarded,

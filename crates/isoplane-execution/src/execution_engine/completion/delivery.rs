@@ -3,11 +3,10 @@ use std::sync::Arc;
 use isoplane_sandbox::wasm_sandbox::Completion;
 
 use super::{
-    disposition::{evict, warm},
     BoundaryAction, InvocationCompletion, InvocationOwner, InvocationReply, TerminalReason,
 };
 use crate::execution_engine::{
-    instances::{self, resident::ResidentInstance},
+    instances::{self, resident::ResidentInstance, Reuse},
     lifecycle::Registration,
     state::ReadyWork,
 };
@@ -76,16 +75,12 @@ impl InvocationCompletion {
 
     /// Ends the dispatch and, when retaining its instance, hands remaining
     /// futures to the separately budgeted instance work.
-    pub(in crate::execution_engine) fn finish_request(
+    pub(super) fn finish_request(
         self: &Arc<Self>,
         slot: &Arc<ResidentInstance>,
         entry: &Arc<Registration>,
         did: u64,
-        d: crate::execution_engine::completion::disposition::Disposition,
     ) -> BoundaryAction {
-        if !d.is_warm() {
-            return self.finish_and_release(slot, entry, did, d);
-        }
         if let Some(request) = slot.scopes().dispatch(did) {
             request.scope.close_upload();
         }
@@ -93,11 +88,11 @@ impl InvocationCompletion {
         // With no work to transfer, the instance still goes through
         // ordinary release, including any refused transition.
         if work.is_empty() {
-            return self.finish_and_release(slot, entry, did, d);
+            return self.finish_and_release(slot, entry, did, Reuse::Eligible);
         }
         match slot.background().retain(work) {
-            Ok(keep) => self.release(slot, entry, did, d, Some(keep)),
-            Err(_) => self.finish_and_release(slot, entry, did, evict()),
+            Ok(keep) => self.release(slot, entry, did, Reuse::Eligible, Some(keep)),
+            Err(_) => self.finish_and_release(slot, entry, did, Reuse::Retire),
         }
     }
 
@@ -193,7 +188,7 @@ impl InvocationCompletion {
         drop(dispatch);
         match completion {
             Some(Completion::Done | Completion::Cancelled | Completion::Failed) => {
-                Some(self.finish_request(slot, entry, did, warm()))
+                Some(self.finish_request(slot, entry, did))
             }
             Some(Completion::Parked) | None => {
                 self.arm_grace(slot, did);

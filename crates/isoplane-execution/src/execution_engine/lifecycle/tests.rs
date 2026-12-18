@@ -4,7 +4,6 @@ use std::time::Duration;
 use crate::{
     execution_engine::{
         admission::fixtures::RequestRoute,
-        completion::disposition::{evict, warm},
         instances::{idle::Allocation, resident::LifecycleTier},
         scheduling::{
             workers::worker_tests::{executor, http, manifest},
@@ -166,8 +165,8 @@ fn application_admission_counts_versions_and_releases_discarded_instances() {
         .reuse_or_restore(&independent, None)
         .is_ok());
     let retained_context = first.test_context().clone();
-    executor.instances.forget(&first);
-    old.generation().release(first, evict()).expect("evict");
+    executor.instances.discard(&first);
+    drop(first);
     let (replacement, _) = executor
         .instances
         .reuse_or_restore(&new, None)
@@ -176,9 +175,10 @@ fn application_admission_counts_versions_and_releases_discarded_instances() {
         replacement.id(),
         retained_context.test_platform().instance()
     );
-    new.generation()
-        .release(replacement.clone(), warm())
-        .expect("release warm");
+    assert!(matches!(
+        executor.instances.return_fixture(&new, &replacement),
+        crate::execution_engine::instances::Release::Pooled
+    ));
     let (reused, source) = executor
         .instances
         .reuse_or_restore(&new, None)
@@ -186,8 +186,8 @@ fn application_admission_counts_versions_and_releases_discarded_instances() {
     assert_eq!(source, Allocation::Reused);
     assert_eq!(reused.id(), replacement.id());
     assert!(executor.instances.reuse_or_restore(&new, None).is_err());
-    executor.instances.forget(&second);
-    old.generation().release(second, evict()).expect("evict");
+    executor.instances.discard(&second);
+    drop(second);
     assert!(executor.instances.reuse_or_restore(&new, None).is_ok());
     executor.shutdown_blocking();
 }
@@ -220,9 +220,10 @@ fn a_live_version_can_replace_an_idle_sibling_at_the_application_cap() {
         executor.instances.reuse_or_restore(&new, None).is_err(),
         "an acquired slot is not idle"
     );
-    old.generation()
-        .release(first.clone(), warm())
-        .expect("release warm");
+    assert!(matches!(
+        executor.instances.return_fixture(&old, &first),
+        crate::execution_engine::instances::Release::Pooled
+    ));
     let (second, _) = executor
         .instances
         .reuse_or_restore(&new, None)
@@ -294,10 +295,7 @@ fn only_the_current_reuse_hold_can_resume_the_predecessor() {
     let entry = engine.lifecycle.current(&revision).unwrap();
     let release = || {
         let (slot, _) = engine.instances.reuse_or_restore(&entry, None).unwrap();
-        entry.generation().release(slot.clone(), warm()).unwrap();
-        if slot.state() == LifecycleTier::Discarded {
-            engine.instances.forget(&slot);
-        }
+        engine.instances.return_fixture(&entry, &slot);
         entry.generation().idle()
     };
     let successor = || RegistrationAuthority::issue().unwrap().id();

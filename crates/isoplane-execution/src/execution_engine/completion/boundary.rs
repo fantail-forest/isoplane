@@ -6,14 +6,29 @@ use std::{
 use isoplane_contracts::guest::status::PollStatus;
 use isoplane_sandbox::wasm_sandbox::{Completion, EntryError, ExecutionControl, SliceReport};
 
-use super::{
-    disposition::{decide, evict, warm, DispatchEnd},
-    BoundaryAction, InvocationCompletion, InvocationOwner, TerminalReason,
-};
+use super::{BoundaryAction, InvocationCompletion, InvocationOwner, TerminalReason};
 use crate::execution_engine::instances::{
     resident::{Exclusive, LifecycleTier, ResidentInstance},
-    InstanceLease,
+    InstanceLease, Reuse,
 };
+
+/// At an empty stack a dispatch either keeps its rights or returns them.
+/// A live stream and a pending poll have different wake sources.
+#[derive(Debug, PartialEq, Eq)]
+enum DispatchEnd {
+    Parked,
+    RetainedForStreaming,
+    Release(Reuse),
+}
+
+fn decide(completion: Completion, streaming_open: bool) -> DispatchEnd {
+    match completion {
+        Completion::Parked => DispatchEnd::Parked,
+        Completion::Done if streaming_open => DispatchEnd::RetainedForStreaming,
+        result if result.instance_survives() => DispatchEnd::Release(Reuse::Eligible),
+        _ => DispatchEnd::Release(Reuse::Retire),
+    }
+}
 
 impl InvocationCompletion {
     /// Settle under the same exclusive lease that granted entry. A failed
@@ -128,8 +143,8 @@ impl InvocationCompletion {
             return self.park_after_slice(slot, entry);
         }
 
-        match completion {
-            Completion::Parked => self.park_after_slice(slot, entry),
+        let streaming = match completion {
+            Completion::Parked => false,
             Completion::Cancelled | Completion::Failed => {
                 let (status, reason) = if completion == Completion::Cancelled {
                     (499, "request_cancelled")
@@ -138,7 +153,7 @@ impl InvocationCompletion {
                 };
                 let result = owner.result(status, vec![], vec![], completion, Some(reason.into()));
                 self.respond(slot, did, result);
-                self.finish_request(slot, entry, did, warm())
+                false
             }
             Completion::Done => {
                 // Open response handles retain the active dispatch. A streaming
@@ -179,14 +194,7 @@ impl InvocationCompletion {
                     );
                 }
 
-                match decide(completion, streaming_open) {
-                    DispatchEnd::RetainedForStreaming => self.park_after_slice(slot, entry),
-                    DispatchEnd::Disposed(d) => {
-                        owner.disposed();
-                        self.finish_request(slot, entry, did, d)
-                    }
-                    DispatchEnd::Parked => self.park_after_slice(slot, entry),
-                }
+                streaming_open
             }
             // The dispatch still fails with `budget_exceeded`, but nothing was
             // killed: the instance stays warm, and the breaker records neither
@@ -207,12 +215,7 @@ impl InvocationCompletion {
                 let result =
                     owner.result(503, vec![], msg.clone().into_bytes(), completion, Some(msg));
                 self.respond(slot, did, result);
-                match decide(completion, false) {
-                    DispatchEnd::Disposed(d) => self.finish_request(slot, entry, did, d),
-                    DispatchEnd::Parked | DispatchEnd::RetainedForStreaming => {
-                        self.park_after_slice(slot, entry)
-                    }
-                }
+                false
             }
             Completion::Trapped | Completion::BudgetKill => {
                 let killed = completion == Completion::BudgetKill;
@@ -244,7 +247,21 @@ impl InvocationCompletion {
                     Some(msg),
                 );
                 self.respond(slot, did, result);
-                self.finish_and_release(slot, entry, did, evict())
+                false
+            }
+        };
+        match decide(completion, streaming) {
+            DispatchEnd::Parked | DispatchEnd::RetainedForStreaming => {
+                self.park_after_slice(slot, entry)
+            }
+            DispatchEnd::Release(Reuse::Eligible) => {
+                if completion == Completion::Done {
+                    owner.disposed();
+                }
+                self.finish_request(slot, entry, did)
+            }
+            DispatchEnd::Release(Reuse::Retire) => {
+                self.finish_and_release(slot, entry, did, Reuse::Retire)
             }
         }
     }
@@ -285,15 +302,15 @@ impl InvocationCompletion {
             Completion::BudgetKill => (InvocationOwner::limit_reason(report.execution_limit), 503),
         };
         owner.select(reason, status);
-        let disposition = if completion.instance_survives() {
+        let reuse = if completion.instance_survives() {
             self.instances
                 .observe_memory(slot, &owner.entry, report.memory_high_water_bytes);
-            warm()
+            Reuse::Eligible
         } else {
             slot.discard();
-            evict()
+            Reuse::Retire
         };
-        self.finish_and_release(slot, &owner.entry, owner.dispatch_id(), disposition)
+        self.finish_and_release(slot, &owner.entry, owner.dispatch_id(), reuse)
     }
 }
 
@@ -306,5 +323,45 @@ impl InvocationOwner {
             Some(ExecutionLimit::Wall) => TerminalReason::WallLimit,
             Some(ExecutionLimit::Occupancy) | None => TerminalReason::OccupancyLimit,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_completion_has_its_disposition() {
+        use Completion::*;
+        assert_eq!(
+            decide(Done, false),
+            DispatchEnd::Release(Reuse::Eligible),
+            "a completed dispatch stays warm"
+        );
+        assert_eq!(
+            decide(Done, true),
+            DispatchEnd::RetainedForStreaming,
+            "an unfinished streaming response retains its dispatch"
+        );
+        assert_eq!(
+            decide(BudgetExit, false),
+            DispatchEnd::Release(Reuse::Eligible),
+            "an instance whose dispatch exited after cancellation stays warm"
+        );
+        assert_eq!(
+            decide(BudgetKill, false),
+            DispatchEnd::Release(Reuse::Retire),
+            "a killed instance is never reused"
+        );
+        assert_eq!(
+            decide(Trapped, false),
+            DispatchEnd::Release(Reuse::Retire),
+            "a trapped instance is never reused"
+        );
+        assert_eq!(
+            decide(Parked, false),
+            DispatchEnd::Parked,
+            "a parked dispatch is still in flight"
+        );
     }
 }

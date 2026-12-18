@@ -134,8 +134,7 @@ impl InvocationCompletion {
             self.end_on_stopped_instance(slot, dispatch, reason, status, code);
         }
         self.end_queued_starts(slot.id(), reason, status);
-        self.instances.forget(slot);
-        slot.discard();
+        self.instances.discard(slot);
         BoundaryAction::Discard
     }
 
@@ -225,8 +224,7 @@ impl InvocationCompletion {
                 );
             }
             self.refuse_queued_starts(id);
-            slot.discard();
-            self.instances.forget(&slot);
+            self.instances.discard(&slot);
         } else {
             self.operations.release_instance(id);
         }
@@ -359,8 +357,7 @@ impl InvocationCompletion {
                     }
                 }
                 if let Some(slot) = slot {
-                    slot.discard();
-                    self.instances.forget(&slot);
+                    self.instances.discard(&slot);
                 } else {
                     self.operations.release_instance(id);
                 }
