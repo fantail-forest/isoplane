@@ -77,6 +77,13 @@ impl OperationAuthority {
                 .is_some_and(|generation| generation.id == self.generation)
     }
 
+    pub(in crate::execution_engine) fn can_capture(&self, instance: InstanceId) -> bool {
+        let account = self.account.inner.lock();
+        self.owner == OperationOwner::Initialization(instance)
+            && self.live(&account)
+            && !self.table.has_undelivered(&account)
+    }
+
     pub(in crate::execution_engine) fn allows_background(&self) -> bool {
         matches!(self.owner, OperationOwner::Retained(_)) && self.live(&self.account.inner.lock())
     }

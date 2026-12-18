@@ -8,10 +8,8 @@ use super::{
     TemplateImage,
 };
 use crate::wasm_sandbox::{
+    api::PreparationNetwork,
     api::{ApplicationSource, CaptureError, ModuleInput, ModuleProfile, ModulePurpose},
-    network::{
-        AdditionalDestinations, DestinationPolicy, LocalDevelopmentDestinations, PublicDestinations,
-    },
     GuestFileSystem, SandboxProfile, WasmSandbox,
 };
 use isoplane_contracts::{
@@ -19,58 +17,7 @@ use isoplane_contracts::{
     lifecycle::PublicationCondition,
 };
 use isoplane_providers::application_secret_source::{GuestSettings, SettingsSnapshot};
-use serde::{Deserialize, Serialize};
-use std::{net::SocketAddr, path::PathBuf, sync::Arc};
-
-/// Application outbound policy copied from its execution configuration.
-#[derive(Clone, Serialize, Deserialize)]
-pub struct PreparationNetwork {
-    /// Established tenant identity for egress attribution.
-    pub tenant: String,
-    /// Application restrictions intersected with platform destination policy.
-    pub allowlist: Option<Vec<String>>,
-    /// The destinations initialization may reach, as execution will.
-    pub destinations: NetworkAuthority,
-    /// Connection and byte limits shared with application execution.
-    pub limits: crate::wasm_sandbox::network::NetworkLimits,
-    /// Maximum retained native handles.
-    pub native_handles: usize,
-    /// Maximum pending native futures.
-    pub pending_futures: u32,
-    /// Application connection cap, also enforced during initialization.
-    pub open_connections: u64,
-    /// Maximum buffered future-result bytes.
-    pub buffered_bytes: usize,
-}
-
-/// The destination policy initialization shares with the application's execution.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum NetworkAuthority {
-    /// The node's public egress, with exact operator-approved exceptions.
-    Public {
-        /// Node-wide rules applied outside the approved endpoints.
-        baseline: PublicDestinations,
-        /// Exact operator-approved endpoints for this application.
-        exceptions: Vec<SocketAddr>,
-    },
-    /// A local development session, which restricts no destination.
-    LocalDevelopment,
-}
-
-impl NetworkAuthority {
-    pub fn policy(&self) -> Arc<dyn DestinationPolicy> {
-        match self {
-            Self::Public {
-                baseline,
-                exceptions,
-            } => Arc::new(AdditionalDestinations {
-                endpoints: exceptions.clone(),
-                baseline: Arc::new(baseline.clone()),
-            }),
-            Self::LocalDevelopment => Arc::new(LocalDevelopmentDestinations),
-        }
-    }
-}
+use std::{path::PathBuf, sync::Arc};
 
 /// The portable input, excluding settings. The provider holds the settings
 /// snapshot separately until it authorizes a particular revision.

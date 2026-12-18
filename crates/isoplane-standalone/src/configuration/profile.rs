@@ -25,15 +25,14 @@ pub(crate) fn initialization_network(
     cfg: &crate::configuration::CommandInputs,
     manifest: &isoplane_contracts::config::AppManifest,
     allowed_destinations: Vec<std::net::SocketAddr>,
-) -> isoplane_sandbox::wasm_sandbox::image::application::PreparationNetwork {
-    isoplane_sandbox::wasm_sandbox::image::application::PreparationNetwork {
+) -> isoplane_sandbox::wasm_sandbox::api::PreparationNetwork {
+    isoplane_sandbox::wasm_sandbox::api::PreparationNetwork {
         tenant: cfg.owner.clone(),
         allowlist: manifest.bindings.fetch_allowlist.clone(),
-        destinations:
-            isoplane_sandbox::wasm_sandbox::image::application::NetworkAuthority::Public {
-                baseline: cfg.egress.clone(),
-                exceptions: allowed_destinations,
-            },
+        destinations: isoplane_sandbox::wasm_sandbox::api::NetworkAuthority::Public {
+            baseline: cfg.egress.clone(),
+            exceptions: allowed_destinations,
+        },
         limits: cfg.network,
         native_handles: cfg.host.execution.guest_resources.native_handles,
         open_connections: manifest.effective_limits().instance_open_connections,

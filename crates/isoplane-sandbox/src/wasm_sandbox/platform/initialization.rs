@@ -45,7 +45,7 @@ struct Transcript {
 
 #[derive(Clone)]
 pub(in crate::wasm_sandbox) struct InitializationPlatform {
-    io: Option<Arc<dyn PreparationOperations>>,
+    io: Option<Arc<PreparationOperations>>,
     state: Arc<Mutex<Transcript>>,
     memory_limit_bytes: u64,
     permits_entropy: bool,
@@ -142,11 +142,7 @@ impl InitializationPlatform {
         owner: PreparationId,
         input: ApplicationInitialization,
     ) -> Result<(Self, ApplicationSource, GuestFileSystem), CaptureError> {
-        if input
-            .io
-            .as_ref()
-            .is_some_and(|io| io.owner() != owner.instance())
-        {
+        if input.io.as_ref().is_some_and(|io| io.owner() != owner) {
             return Err(CaptureError::InvalidRequest(
                 "operation scope does not belong to this attempt",
             ));

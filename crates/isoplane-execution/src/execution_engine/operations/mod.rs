@@ -757,11 +757,16 @@ impl PendingOperations {
 
     /// Whether the owner has a pending or undelivered future the guest is
     /// waiting on, other than the instance's work, which no dispatch waits for.
-    pub fn holds_guest_work(&self, owner: InstanceId) -> bool {
+    #[cfg(test)]
+    fn holds_guest_work(&self, owner: InstanceId) -> bool {
         let Some(arc) = self.existing(owner) else {
             return false;
         };
-        let o = arc.inner.lock();
+        let account = arc.inner.lock();
+        self.has_undelivered(&account)
+    }
+
+    fn has_undelivered(&self, o: &Owned) -> bool {
         o.pending.iter().chain(o.ready.iter()).any(|id| {
             self.entries
                 .read_sync(id, |_, entry| {

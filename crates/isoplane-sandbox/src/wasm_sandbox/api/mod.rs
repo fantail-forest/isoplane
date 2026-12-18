@@ -164,10 +164,14 @@ pub use execution::{ExecutionControl, InvocationControl};
 mod module;
 pub use module::{AdmissionFault, AdmittedModule, ModuleInput, ModuleProfile, ModulePurpose};
 
+mod network;
+pub use super::platform::PreparationOperations;
+pub use network::{NetworkAuthority, PreparationNetwork};
+
 mod capture;
 pub use capture::{
     ApplicationInitialization, ApplicationSource, CaptureError, InitializationStep,
-    InitializationTurn, PreparationId, PreparationOperations,
+    InitializationTurn, PreparationCompletion, PreparationId,
 };
 
 pub use super::image::capture::{RuntimeCode, RuntimeInitialization};

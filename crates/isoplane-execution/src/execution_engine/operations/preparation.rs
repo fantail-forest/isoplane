@@ -1,40 +1,18 @@
-use crate::execution_engine::accounting::reactor::{Attribution, Observer};
-use isoplane_sandbox::wasm_sandbox::{
-    api::{CaptureError, PreparationId, PreparationOperations},
-    image::application::PreparationNetwork,
-    network::{ConnectionCeilings, ConnectionLimits},
+//! Private completion delivery for one initialization attempt. Serving
+//! scheduling, guest handles and network operations never enter this table.
+use super::PendingOperations;
+use crate::execution_engine::{
+    accounting::reactor::{Attribution, Observer, TaskUsage},
+    callbacks::CompletionPort,
+    ReadySignal,
 };
-use std::sync::Arc;
-use tokio::time::Instant;
-
-use isoplane_contracts::guest::native_io::{Error, PreparedResources, Request, Response};
+use isoplane_sandbox::wasm_sandbox::{
+    api::{CaptureError, OperationOwner, PreparationId, PreparationNetwork, PreparationOperations},
+    network::NetworkLifetime,
+};
 use parking_lot::Mutex;
-use tokio::sync::Notify;
-
-use crate::execution_engine::operations::PendingOperations;
-use crate::execution_engine::ReadySignal;
-use isoplane_contracts::identity::InstanceId;
-use isoplane_sandbox::wasm_sandbox::api::{OperationContext, OperationOwner, ResourceOwner};
-use isoplane_sandbox::wasm_sandbox::network::{ConnectionOwner, OutboundConnections};
-use isoplane_sandbox::wasm_sandbox::{
-    platform::NativeResources,
-    resources::{ResourceCount, ResourceLimits},
-};
-
-/// Caller-established authority and budgets for one initialization run.
-struct PreparationIoConfig {
-    lifetime: isoplane_sandbox::wasm_sandbox::network::NetworkLifetime,
-    /// Tenant and instance attributed to all outbound connections.
-    owner: ConnectionOwner,
-    /// Host policy shared with normal application execution.
-    egress: Arc<OutboundConnections>,
-    /// Application destination restrictions, intersected with host policy.
-    allowlist: Option<Vec<String>>,
-    /// Maximum outstanding native operations.
-    pending_futures: u32,
-    /// Maximum retained native handles and resolved addresses.
-    native_handles: usize,
-}
+use std::sync::Arc;
+use tokio::{sync::Notify, time::Instant};
 
 struct PreparationWake(Notify);
 
@@ -48,69 +26,64 @@ impl ReadySignal for PreparationWake {
     }
 }
 
-/// Owns preparation's reactor work until disposal or successful capture.
-struct PreparationIo {
-    config: PreparationIoConfig,
-    resources: NativeResources,
+/// The attempt owns one callback generation. Only the waiter can
+/// unblock its reactor tasks or retire their operation table.
+struct PreparationReceiver {
+    id: PreparationId,
+    platform: Arc<PreparationOperations>,
     operations: Arc<PendingOperations>,
-    usage: crate::execution_engine::accounting::reactor::TaskUsage,
-    reactor: tokio::runtime::Handle,
+    usage: TaskUsage,
     wake: Arc<PreparationWake>,
     polls: Arc<PreparationPolls>,
 }
 
-impl PreparationIo {
+impl PreparationReceiver {
     fn attach(
-        config: PreparationIoConfig,
-        reactor: tokio::runtime::Handle,
+        id: PreparationId,
+        policy: &PreparationNetwork,
+        lifetime: NetworkLifetime,
         operations: Arc<PendingOperations>,
-    ) -> Self {
+    ) -> Result<Self, CaptureError> {
         let wake = Arc::new(PreparationWake(Notify::new()));
         let polls = Arc::new(PreparationPolls::default());
         let observer: Arc<dyn Observer> = polls.clone();
         let attribution = Attribution::default();
         attribution.set(&observer);
-        let usage = crate::execution_engine::accounting::reactor::TaskUsage::new(
+        let usage = TaskUsage::new(
             Arc::new(crate::execution_engine::accounting::ApplicationUsage::new()),
             attribution,
         );
+        let instance = id.instance();
         operations.set_entry_limit(
-            config.owner.instance(),
-            crate::execution_engine::operations::retained_entry_limit(
-                config.native_handles,
-                config.pending_futures,
+            instance,
+            super::retained_entry_limit(
+                policy.native_handles,
+                policy.pending_futures,
                 crate::execution_engine::DEFAULT_REQUESTS_PER_INSTANCE,
             ),
         );
-        Self {
-            resources: NativeResources::new(
-                config.owner.instance(),
-                ResourceLimits {
-                    handles: ResourceCount(config.native_handles),
-                },
-            ),
-            config,
+        let platform = CompletionPort::new(
+            &operations,
+            OperationOwner::Initialization(instance),
+            policy.pending_futures,
+            wake.clone(),
+            None,
+        )
+        .ok_or(CaptureError::InvalidRequest(
+            "preparation completion scope unavailable",
+        ))
+        .and_then(|completion| {
+            PreparationOperations::open(id, policy, lifetime, completion, Arc::new(usage.clone()))
+        })
+        .inspect_err(|_| operations.release_instance(instance))?;
+        Ok(Self {
+            id,
+            platform,
             operations,
             usage,
-            reactor,
             wake,
             polls,
-        }
-    }
-
-    /// Fixes what the guest observes of timers for the slice it is entering.
-    fn begin_slice(&self) {
-        self.resources
-            .begin_slice(isoplane_sandbox::wasm_sandbox::resources::reactor_now_on(
-                &self.reactor,
-            ));
-    }
-
-    fn call(&self, request: Request) -> Result<Response, Error> {
-        if self.polls.state.lock().closed {
-            return Err(Error::InvalidState("preparation closed"));
-        }
-        self.resources.apply(request, self)
+        })
     }
 
     /// Wait for the next completion, or return None when no work remains.
@@ -118,12 +91,12 @@ impl PreparationIo {
         let _parked = self.polls.park();
         loop {
             let notified = self.wake.0.notified();
-            if let Some(ready) = self.operations.take_initialization(self.instance()) {
+            if let Some(ready) = self.operations.take_initialization(self.id.instance()) {
                 return Some(ready);
             }
             if self.pending_count() == 0 {
                 // A completion may arrive between the first ready check and the pending check.
-                return self.operations.take_initialization(self.instance());
+                return self.operations.take_initialization(self.id.instance());
             }
             notified.await;
         }
@@ -136,91 +109,21 @@ impl PreparationIo {
 
     /// Count operations whose reactor work has not completed.
     fn pending_count(&self) -> usize {
-        self.operations.pending_total(self.instance())
+        self.operations.pending_total(self.id.instance())
     }
 
-    /// Capture handle identity after all live I/O resources have been disposed.
-    fn finish(&self) -> Result<PreparedResources, Error> {
-        let prepared =
-            self.resources
-                .prepared(isoplane_sandbox::wasm_sandbox::resources::reactor_now_on(
-                    &self.reactor,
-                ))?;
-        if self.operations.holds_guest_work(self.instance()) {
-            return Err(Error::InvalidState(
-                "initialization has undelivered native completions",
-            ));
-        }
-        Ok(prepared)
-    }
-}
-
-impl isoplane_sandbox::wasm_sandbox::api::PreparationOperations for PreparationIo {
-    fn owner(&self) -> InstanceId {
-        self.instance()
-    }
-    fn begin_slice(&self) {
-        Self::begin_slice(self);
-    }
-    fn call(&self, request: Request) -> Result<Response, Error> {
-        Self::call(self, request)
-    }
-    fn finish(&self) -> Result<PreparedResources, Error> {
-        Self::finish(self)
-    }
-}
-
-impl ResourceOwner for PreparationIo {
-    fn runtime(&self) -> Option<OperationContext> {
-        Some(
-            OperationContext::new(
-                self.config.egress.clone(),
-                crate::execution_engine::callbacks::CompletionPort::new(
-                    &self.operations,
-                    OperationOwner::Initialization(self.instance()),
-                    self.config.pending_futures,
-                    self.wake.clone(),
-                    None,
-                )?,
-                self.reactor.clone(),
-                Arc::new(self.usage.clone()),
-            )
-            .with_network_lifetime(self.config.lifetime.clone()),
-        )
-    }
-    fn tenant(&self) -> &str {
-        self.config.owner.tenant()
-    }
-    fn instance(&self) -> InstanceId {
-        self.config.owner.instance()
-    }
-    fn reach(&self) -> isoplane_sandbox::wasm_sandbox::network::Reach<'_> {
-        isoplane_sandbox::wasm_sandbox::network::Reach {
-            allowlist: self.config.allowlist.as_deref(),
-            exceptions: self.config.owner.exceptions(),
-        }
-    }
-    fn connection_owner(
-        &self,
-    ) -> std::io::Result<isoplane_sandbox::wasm_sandbox::network::ConnectionOwner> {
-        Ok(self.config.owner.clone())
-    }
-}
-
-impl PreparationIo {
     fn revoke(&self) {
         if std::mem::replace(&mut self.polls.state.lock().closed, true) {
             return;
         }
         self.polls.runnable.notify_waiters();
-        self.resources.revoke();
-        self.operations
-            .release_instance(self.config.owner.instance());
+        self.platform.revoke();
+        self.operations.release_instance(self.id.instance());
         self.wake.0.notify_one();
     }
 }
 
-impl Drop for PreparationIo {
+impl Drop for PreparationReceiver {
     fn drop(&mut self) {
         self.revoke();
     }
@@ -316,7 +219,7 @@ impl PreparationPolls {
 
 /// Only the attempt's own waiter can move a result into its initializer.
 pub(in crate::execution_engine) struct PreparationWaiter {
-    io: Option<Arc<PreparationIo>>,
+    receiver: Option<Arc<PreparationReceiver>>,
     reported: u64,
 }
 
@@ -336,51 +239,29 @@ impl PendingOperations {
     pub(in crate::execution_engine) fn open_preparation(
         self: &Arc<Self>,
         network: Option<&PreparationNetwork>,
-        lifetime: isoplane_sandbox::wasm_sandbox::network::NetworkLifetime,
+        lifetime: NetworkLifetime,
     ) -> Result<(PreparationId, PreparationWaiter), CaptureError> {
-        let attempt = PreparationId::issue()?;
-        let io = network
+        let id = PreparationId::issue()?;
+        let receiver = network
             .map(|policy| {
-                let owner = ConnectionOwner::new(policy.tenant.clone(), attempt.instance())
-                    .map_err(|error| CaptureError::State(error.into()))?;
-                let limits = ConnectionLimits::new(ConnectionCeilings {
-                    in_progress: policy
-                        .limits
-                        .instance_pending_connections
-                        .min(policy.open_connections),
-                    open: policy
-                        .limits
-                        .instance_open_connections
-                        .min(policy.open_connections),
-                })
-                .map_err(|error| CaptureError::State(error.into()))?;
-                let egress = OutboundConnections::system(limits)
-                    .map_err(|error| CaptureError::State(error.into()))?
-                    .with_destinations(policy.destinations.policy());
-                let config = PreparationIoConfig {
-                    lifetime,
-                    owner,
-                    egress: Arc::new(egress),
-                    allowlist: policy.allowlist.clone(),
-                    pending_futures: policy.pending_futures,
-                    native_handles: policy.native_handles,
-                };
-                Ok::<_, CaptureError>(Arc::new(PreparationIo::attach(
-                    config,
-                    tokio::runtime::Handle::current(),
-                    self.clone(),
-                )))
+                PreparationReceiver::attach(id, policy, lifetime, self.clone()).map(Arc::new)
             })
             .transpose()?;
-        Ok((attempt, PreparationWaiter { io, reported: 0 }))
+        Ok((
+            id,
+            PreparationWaiter {
+                receiver,
+                reported: 0,
+            },
+        ))
     }
 }
 
 impl PreparationWaiter {
-    pub(in crate::execution_engine) fn operations(&self) -> Option<Arc<dyn PreparationOperations>> {
-        self.io
-            .clone()
-            .map(|io| io as Arc<dyn PreparationOperations>)
+    pub(in crate::execution_engine) fn operations(&self) -> Option<Arc<PreparationOperations>> {
+        self.receiver
+            .as_ref()
+            .map(|receiver| receiver.platform.clone())
     }
 
     /// A ready callback may wake the waiter before its poll returns. Settle
@@ -390,9 +271,9 @@ impl PreparationWaiter {
         deadline: Instant,
     ) -> PreparationEvent {
         let ready = tokio::time::timeout_at(deadline, async {
-            let io = self.io.as_ref()?;
-            let ready = io.next_completion().await;
-            io.polls.settle().await;
+            let receiver = self.receiver.as_ref()?;
+            let ready = receiver.next_completion().await;
+            receiver.polls.settle().await;
             ready
         })
         .await;
@@ -407,21 +288,21 @@ impl PreparationWaiter {
     }
 
     pub(in crate::execution_engine) fn take_usage(&mut self) -> ReactorUsage {
-        let Some(io) = &self.io else {
+        let Some(receiver) = &self.receiver else {
             return ReactorUsage::default();
         };
-        let total = io.reactor_occupancy_ns();
+        let total = receiver.reactor_occupancy_ns();
         let occupied_ns = total.saturating_sub(std::mem::replace(&mut self.reported, total));
         ReactorUsage {
             occupied_ns,
-            incomplete: io.polls.state.lock().missing,
+            incomplete: receiver.polls.state.lock().missing,
         }
     }
 
     pub(in crate::execution_engine) async fn close(mut self) -> ReactorUsage {
-        if let Some(io) = &self.io {
-            io.revoke();
-            io.polls.settle().await;
+        if let Some(receiver) = &self.receiver {
+            receiver.revoke();
+            receiver.polls.settle().await;
         }
         self.take_usage()
     }
@@ -429,8 +310,8 @@ impl PreparationWaiter {
 
 impl Drop for PreparationWaiter {
     fn drop(&mut self) {
-        if let Some(io) = &self.io {
-            io.revoke();
+        if let Some(receiver) = &self.receiver {
+            receiver.revoke();
         }
     }
 }
@@ -447,35 +328,45 @@ mod tests {
 
     use crate::execution_engine::state::scope::LivePlatform;
 
-    fn preparation(policy: OutboundConnections) -> PreparationIo {
-        PreparationIo::attach(
-            PreparationIoConfig {
-                lifetime: Default::default(),
-                owner: ConnectionOwner::new("preparation-test".into(), InstanceId(1)).unwrap(),
-                egress: Arc::new(policy),
-                allowlist: None,
-                pending_futures: 4,
-                native_handles: 16,
-            },
-            tokio::runtime::Handle::current(),
-            Arc::new(PendingOperations::new(1024)),
-        )
-    }
+    use isoplane_contracts::{
+        guest::native_io::{Error, PreparedResources, Request, Response},
+        identity::InstanceId,
+    };
+    use isoplane_sandbox::wasm_sandbox::{
+        api::{NetworkAuthority, ResourceOwner},
+        network::OutboundConnections,
+    };
 
-    #[tokio::test(start_paused = true)]
-    async fn each_waiter_gets_its_own_result_and_only_unreported_polls() {
-        use isoplane_sandbox::wasm_sandbox::image::application::NetworkAuthority;
-        use std::{future::Future, time::Duration};
-        let network = PreparationNetwork {
-            tenant: "preparation".into(),
+    fn network_policy() -> PreparationNetwork {
+        PreparationNetwork {
+            tenant: "preparation-test".into(),
             allowlist: None,
-            destinations: NetworkAuthority::LocalDevelopment,
+            destinations: NetworkAuthority::Public {
+                baseline: Default::default(),
+                exceptions: vec![],
+            },
             limits: Default::default(),
             native_handles: 16,
             pending_futures: 4,
             open_connections: 4,
             buffered_bytes: 1024,
-        };
+        }
+    }
+
+    fn preparation(policy: PreparationNetwork) -> PreparationReceiver {
+        PreparationReceiver::attach(
+            PreparationId::issue().unwrap(),
+            &policy,
+            NetworkLifetime::default(),
+            Arc::new(PendingOperations::new(policy.buffered_bytes)),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn each_waiter_gets_its_own_result_and_only_unreported_polls() {
+        use std::{future::Future, time::Duration};
+        let network = network_policy();
         let table = Arc::new(PendingOperations::new(1024));
         let (a, mut first) = table
             .open_preparation(Some(&network), Default::default())
@@ -484,7 +375,7 @@ mod tests {
             .open_preparation(Some(&network), Default::default())
             .unwrap();
         assert_ne!(a, b);
-        let ops = first.io.clone().unwrap();
+        let ops = first.receiver.clone().unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
         handle(&ops, Request::Timer(DurationNanos(1_000_000)));
         assert!(matches!(
@@ -519,7 +410,7 @@ mod tests {
         measure();
         assert_eq!(first.close().await.occupied_ns, 40);
         assert!(
-            ops.call(Request::Network).is_err(),
+            ops.platform.native_io(Request::Network).is_err(),
             "revoked IO reopened its owner"
         );
         assert_eq!(other.close().await.occupied_ns, 0);
@@ -527,15 +418,17 @@ mod tests {
         assert_eq!(table.live_futures(), 0);
     }
 
-    fn handle(io: &PreparationIo, request: Request) -> ResourceHandle {
-        match io.call(request).unwrap() {
+    fn handle(io: &PreparationReceiver, request: Request) -> ResourceHandle {
+        match io.platform.native_io(request).unwrap() {
             Response::Handle(handle) => handle,
             other => panic!("native resource allocation returned {other:?}"),
         }
     }
 
-    fn dispose(io: &PreparationIo, handle: ResourceHandle, kind: ResourceKind) {
-        io.call(Request::Drop { handle, kind }).unwrap();
+    fn dispose(io: &PreparationReceiver, handle: ResourceHandle, kind: ResourceKind) {
+        io.platform
+            .native_io(Request::Drop { handle, kind })
+            .unwrap();
     }
 
     fn system_policy() -> OutboundConnections {
@@ -602,11 +495,12 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_pending_initialization_timer_is_captured_and_counts_from_activation() {
-        let io = preparation(system_policy());
+        let io = preparation(network_policy());
         let timer = handle(&io, Request::Timer(DurationNanos(1_000_000_000)));
         tokio::time::advance(std::time::Duration::from_millis(400)).await;
         let prepared = io
-            .finish()
+            .platform
+            .prepared()
             .expect("step 1: capture must accept a pending timer");
         assert_eq!(
             prepared.pending_timers,
@@ -640,10 +534,11 @@ mod tests {
 
     #[tokio::test]
     async fn immediately_ready_pollables_survive_capture_without_creating_host_work() {
-        let io = preparation(system_policy());
+        let io = preparation(network_policy());
         let sentinel = handle(&io, Request::Timer(DurationNanos(0)));
         let prepared = io
-            .finish()
+            .platform
+            .prepared()
             .expect("an inert ready sentinel must be representable");
         assert_eq!(
             prepared.ready_pollables,
@@ -727,11 +622,11 @@ mod tests {
 
     #[tokio::test]
     async fn prepared_network_identity_and_retired_handles_survive_restoration() {
-        let io = preparation(system_policy());
+        let io = preparation(network_policy());
         let retired = handle(&io, Request::Timer(DurationNanos(0)));
         dispose(&io, retired, ResourceKind::Pollable);
         let network = handle(&io, Request::Network);
-        let prepared = io.finish().unwrap();
+        let prepared = io.platform.prepared().unwrap();
         let (mut restored, _) = activated(16);
         restored.restore_prepared_resources(&prepared).unwrap();
         assert_eq!(
@@ -755,8 +650,8 @@ mod tests {
 
     #[tokio::test]
     async fn preparation_refuses_capture_with_an_undelivered_completion() {
-        let io = preparation(system_policy());
-        let completion = io.runtime().unwrap().callbacks();
+        let io = preparation(network_policy());
+        let completion = io.platform.runtime().unwrap().callbacks();
         let ticket = completion
             .register(
                 isoplane_sandbox::wasm_sandbox::api::OperationKind::Task,
@@ -770,7 +665,7 @@ mod tests {
             )),
         );
         assert!(
-            io.finish().is_err(),
+            io.platform.prepared().is_err(),
             "capture must not abandon a completion the guest has not consumed"
         );
         assert!(
@@ -778,26 +673,29 @@ mod tests {
             "the retained completion must remain deliverable"
         );
         assert!(
-            io.finish().is_ok(),
+            io.platform.prepared().is_ok(),
             "draining the completion must permit capture"
         );
     }
 
     #[tokio::test]
     async fn preparation_enforces_the_supplied_pending_future_budget() {
-        let mut io = preparation(system_policy());
-        io.config.pending_futures = 1;
+        let io = preparation(PreparationNetwork {
+            pending_futures: 1,
+            ..network_policy()
+        });
         for _ in 0..2 {
             assert!(
                 matches!(
-                    io.call(Request::Timer(DurationNanos(1_000_000))),
+                    io.platform
+                        .native_io(Request::Timer(DurationNanos(1_000_000))),
                     Ok(Response::Handle(_))
                 ),
                 "preparation accepts the timer and defers its wake past the budget"
             );
         }
         assert_eq!(
-            io.operations.pending_total(io.instance()),
+            io.operations.pending_total(io.id.instance()),
             1,
             "the budget bounds the futures preparation holds for the guest"
         );
@@ -901,21 +799,13 @@ mod tests {
         );
     }
 
-    struct Endpoint(std::net::SocketAddr);
-    impl isoplane_sandbox::wasm_sandbox::network::DestinationPolicy for Endpoint {
-        fn authorize(
-            &self,
-            address: std::net::SocketAddr,
-        ) -> Result<(), isoplane_sandbox::wasm_sandbox::network::DenyReason> {
-            if address == self.0 {
-                Ok(())
-            } else {
-                Err(
-                    isoplane_sandbox::wasm_sandbox::network::DenyReason::NotAllowlisted(
-                        address.to_string(),
-                    ),
-                )
-            }
+    fn with_endpoint(address: std::net::SocketAddr) -> PreparationNetwork {
+        PreparationNetwork {
+            destinations: NetworkAuthority::Public {
+                baseline: Default::default(),
+                exceptions: vec![address],
+            },
+            ..network_policy()
         }
     }
 
@@ -925,41 +815,38 @@ mod tests {
             .await
             .unwrap();
         let destination = listener.local_addr().unwrap();
-        let io = preparation(
-            OutboundConnections::system(
-                isoplane_sandbox::wasm_sandbox::network::ConnectionLimits::uniform(4)
-                    .expect("connection limits"),
-            )
-            .unwrap()
-            .with_destinations(Arc::new(Endpoint(destination))),
-        );
+        let io = preparation(with_endpoint(destination));
         let network = handle(&io, Request::Network);
         let socket = handle(&io, Request::CreateTcp(AddressFamily::V4));
-        io.call(Request::Connect {
-            socket,
-            network,
-            destination,
-        })
-        .unwrap();
+        io.platform
+            .native_io(Request::Connect {
+                socket,
+                network,
+                destination,
+            })
+            .unwrap();
         let (peer, ready) = tokio::join!(listener.accept(), io.next_completion());
         let (mut peer, _) = peer.unwrap();
         assert!(
             ready.is_some(),
             "the real connection must complete through preparation's reactor"
         );
-        let Response::Streams { input, output } = io.call(Request::FinishConnect(socket)).unwrap()
+        let Response::Streams { input, output } = io
+            .platform
+            .native_io(Request::FinishConnect(socket))
+            .unwrap()
         else {
             panic!("a connected socket must expose streams")
         };
         assert!(
-            io.finish().is_err(),
+            io.platform.prepared().is_err(),
             "capture must reject a retained connection"
         );
         dispose(&io, input, ResourceKind::Input);
         dispose(&io, output, ResourceKind::Output);
         dispose(&io, socket, ResourceKind::Tcp);
         assert!(
-            io.finish().is_ok(),
+            io.platform.prepared().is_ok(),
             "closing all connection resources must permit capture"
         );
         let bytes = tokio::time::timeout(std::time::Duration::from_secs(5), peer.read(&mut [0; 1]))
@@ -975,20 +862,15 @@ mod tests {
     #[tokio::test]
     async fn preparation_obeys_application_allowlists_even_for_host_admitted_endpoints() {
         let destination = "127.0.0.1:4321".parse().unwrap();
-        let mut io = preparation(
-            OutboundConnections::system(
-                isoplane_sandbox::wasm_sandbox::network::ConnectionLimits::uniform(4)
-                    .expect("connection limits"),
-            )
-            .unwrap()
-            .with_destinations(Arc::new(Endpoint(destination))),
-        );
-        io.config.allowlist = Some(vec!["example.com".into()]);
+        let io = preparation(PreparationNetwork {
+            allowlist: Some(vec!["example.com".into()]),
+            ..with_endpoint(destination)
+        });
         let network = handle(&io, Request::Network);
         let socket = handle(&io, Request::CreateTcp(AddressFamily::V4));
         assert!(
             matches!(
-                io.call(Request::Connect {
+                io.platform.native_io(Request::Connect {
                     socket,
                     network,
                     destination
@@ -1006,7 +888,7 @@ mod tests {
 
     #[tokio::test]
     async fn dropping_preparation_cancels_its_pending_reactor_work() {
-        let io = preparation(system_policy());
+        let io = preparation(network_policy());
         handle(&io, Request::Timer(DurationNanos(u64::MAX)));
         let futures = io.operations.clone();
         drop(io);

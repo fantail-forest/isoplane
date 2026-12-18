@@ -8,7 +8,8 @@ use super::{
 };
 use isoplane_sandbox::wasm_sandbox::api::{
     CompletionStatus, ControlSignal, OperationCompletion, OperationError, OperationId,
-    OperationKind, OperationOwner, OperationResult, OperationTicket, ReadReservation, SignalResult,
+    OperationKind, OperationOwner, OperationResult, OperationTicket, PreparationCompletion,
+    PreparationId, ReadReservation, SignalResult,
 };
 use std::sync::{Arc, Weak};
 
@@ -96,5 +97,11 @@ impl OperationCompletion for CompletionPort {
     #[cfg(feature = "rust-guests")]
     fn pending_for_import(&self, import: &'static str) -> usize {
         self.authority.pending_for_import(import)
+    }
+}
+
+impl PreparationCompletion for CompletionPort {
+    fn can_capture(&self, owner: PreparationId) -> bool {
+        self.authority.can_capture(owner.instance())
     }
 }

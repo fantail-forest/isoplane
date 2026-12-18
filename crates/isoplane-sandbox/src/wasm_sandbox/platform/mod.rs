@@ -1,7 +1,9 @@
 //! Store-local authority for every guest import, including direct WASI calls.
 mod canonical;
 mod initialization;
+mod preparation;
 pub(super) use initialization::InitializationPlatform;
+pub use preparation::PreparationOperations;
 mod invoke;
 pub(super) use invoke::{HostCall, HostResult};
 

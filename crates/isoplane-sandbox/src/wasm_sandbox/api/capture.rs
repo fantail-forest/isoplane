@@ -1,10 +1,7 @@
 //! Only the application entrypoint can supply settings, application
 //! files or a scoped native-operation table.
 use crate::wasm_sandbox::{image::format::PreparedIdentity, GuestFileSystem, TemplateImage};
-use isoplane_contracts::{
-    guest::{native_io, result::ResultRecord},
-    identity::InstanceId,
-};
+use isoplane_contracts::{guest::result::ResultRecord, identity::InstanceId};
 use isoplane_providers::application_secret_source::GuestSettings;
 use std::sync::Arc;
 
@@ -108,13 +105,10 @@ impl PreparationId {
     }
 }
 
-/// The restricted native operations available to initialization, plus a
-/// final portability check. This sends no request to the serving scheduler.
-pub trait PreparationOperations: Send + Sync {
-    fn owner(&self) -> InstanceId;
-    fn begin_slice(&self);
-    fn call(&self, request: native_io::Request) -> Result<native_io::Response, native_io::Error>;
-    fn finish(&self) -> Result<native_io::PreparedResources, native_io::Error>;
+/// The preparation waiter decides when every guest completion has been
+/// delivered. Rearmable conditions can survive in a portable capture.
+pub trait PreparationCompletion: super::OperationCompletion {
+    fn can_capture(&self, owner: PreparationId) -> bool;
 }
 
 pub enum ApplicationSource {
@@ -127,7 +121,7 @@ pub struct ApplicationInitialization {
     pub source: ApplicationSource,
     pub files: GuestFileSystem,
     pub settings: GuestSettings,
-    pub io: Option<Arc<dyn PreparationOperations>>,
+    pub io: Option<Arc<super::PreparationOperations>>,
     pub identity: PreparedIdentity,
     pub memory_limit: u64,
     pub log_bytes: usize,

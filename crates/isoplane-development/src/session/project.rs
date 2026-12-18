@@ -18,15 +18,17 @@ use isoplane_runtime_build::{
     baseline::RuntimeBaselines,
     compilation_cache::{CompilationCache, ProjectCompiler},
 };
-use isoplane_sandbox::wasm_sandbox::{
-    api::ModuleInput,
-    image::application::{
-        ApplicationBase, ApplicationBundle, ApplicationPlan, NetworkAuthority, PreparationNetwork,
-    },
-    GuestFileSystem,
-};
 use std::{path::PathBuf, sync::Arc};
 use tokio_util::sync::CancellationToken;
+use {
+    isoplane_sandbox::wasm_sandbox::api::ModuleInput,
+    isoplane_sandbox::wasm_sandbox::api::NetworkAuthority,
+    isoplane_sandbox::wasm_sandbox::api::PreparationNetwork,
+    isoplane_sandbox::wasm_sandbox::image::application::ApplicationBase,
+    isoplane_sandbox::wasm_sandbox::image::application::ApplicationBundle,
+    isoplane_sandbox::wasm_sandbox::image::application::ApplicationPlan,
+    isoplane_sandbox::wasm_sandbox::GuestFileSystem,
+};
 
 pub(super) struct Project {
     state: PathBuf,
