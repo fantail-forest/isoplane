@@ -325,11 +325,11 @@ mod tests {
     #[test]
     fn clearing_reports_the_bytes_it_removed_and_leaves_the_cache_empty() {
         let root = tempfile::tempdir().expect("directory");
-        use isoplane_runtime_build::administration::retention::{Retention, RUNTIME_CACHE_BYTES};
+        use isoplane_runtime_build::testing::{Retention, RUNTIME_CACHE_BYTES};
         let storage =
             Retention::new(root.path().join("runtimes"), RUNTIME_CACHE_BYTES).expect("cache");
         let lease = storage
-            .lease(isoplane_runtime_build::administration::retention::StorageKey([7; 32]))
+            .lease(isoplane_runtime_build::testing::StorageKey([7; 32]))
             .expect("lease");
         std::fs::write(lease.directory().join("runtime.cwasm"), [0; 4096]).expect("artifact");
         drop(lease);

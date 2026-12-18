@@ -63,6 +63,7 @@ win32job.workspace = true
 windows-sys.workspace = true
 
 [dev-dependencies]
+isoplane-runtime-build = { workspace = true, features = ["test-util"] }
 isoplane-development = { path = ".", features = ["rust-guests"] }
 isoplane-execution = { workspace = true, features = ["test-util"] }
 isoplane-fixtures.workspace = true

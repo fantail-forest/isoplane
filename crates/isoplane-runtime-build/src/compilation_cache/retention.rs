@@ -166,6 +166,20 @@ impl Retention {
 }
 
 impl StorageLease {
+    /// Pin the development project's application layers as a group.
+    /// The provider manages the images inside. It cannot select another
+    /// cache key, change the storage budget or evict individual entries.
+    pub fn project_layers(root: &Path) -> Result<Self, Error> {
+        if !root.is_absolute() || root.parent().is_none() {
+            return Err(Error::Unowned(root.to_owned()));
+        }
+        let key = StorageKey(blake3::derive_key(
+            "isoplane local application layers v1",
+            &[],
+        ));
+        Retention::new(root.to_owned(), PROJECT_CACHE_BYTES)?.lease(key)
+    }
+
     /// Directory protected from eviction for this lease's lifetime.
     pub fn directory(&self) -> &Path {
         &self.directory

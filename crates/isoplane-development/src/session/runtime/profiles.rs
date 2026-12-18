@@ -32,9 +32,9 @@ fn an_active_rebuild_does_not_pin_previous_compilation_entries() {
     let current = runtime_cache("1.1.0");
     std::fs::write(current.directory().join("artifact"), b"compiled").unwrap();
     drop(previous);
-    isoplane_runtime_build::administration::retention::Retention::new(
+    isoplane_runtime_build::testing::Retention::new(
         root,
-        isoplane_runtime_build::administration::retention::CacheBytes(0),
+        isoplane_runtime_build::testing::CacheBytes(0),
     )
     .unwrap()
     .prune()

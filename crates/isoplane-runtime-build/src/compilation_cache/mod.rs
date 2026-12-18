@@ -10,7 +10,7 @@ use isoplane_sandbox::wasm_sandbox::{
 #[cfg(any(test, feature = "test-util", feature = "rust-guests"))]
 use isoplane_sandbox::wasm_sandbox::WasmSandbox;
 
-pub mod retention;
+pub(crate) mod retention;
 mod storage;
 use storage::write_atomic;
 #[cfg(feature = "test-util")]

@@ -4,9 +4,7 @@ use std::sync::{Arc, OnceLock, Weak};
 
 use parking_lot::Mutex;
 
-use isoplane_runtime_build::administration::retention::{
-    Retention, StorageKey, PROJECT_CACHE_BYTES,
-};
+use isoplane_runtime_build::testing::{Retention, StorageKey, PROJECT_CACHE_BYTES};
 use {
     isoplane_runtime_build::baseline::{CompilationOutput, NativeStorage},
     isoplane_sandbox::wasm_sandbox::{

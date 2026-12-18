@@ -12,7 +12,7 @@ fn echo_guest() -> Vec<u8> {
 
 #[test]
 fn active_instances_keep_their_compilation_storage_leased() {
-    use isoplane_runtime_build::administration::retention::{CacheBytes, Retention, StorageKey};
+    use isoplane_runtime_build::testing::{CacheBytes, Retention, StorageKey};
     let root = tempfile::tempdir().expect("isolated cache");
     let cache = Retention::new(root.path().into(), CacheBytes(0)).expect("cache");
     let lease = std::sync::Arc::new(cache.lease(StorageKey([1; 32])).expect("lease"));

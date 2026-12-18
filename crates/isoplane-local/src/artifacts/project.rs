@@ -2,9 +2,7 @@
 //! under exclusive ownership and never supplies an installation receipt.
 use super::baseline::{read_error, storage};
 use isoplane_providers::artifact_manager::ArtifactError;
-use isoplane_runtime_build::administration::retention::{
-    Retention, StorageKey, StorageLease, PROJECT_CACHE_BYTES,
-};
+use isoplane_runtime_build::administration::{StorageError, StorageLease};
 use isoplane_sandbox::wasm_sandbox::{
     ApplicationPlan, ImageSelection, PreparedError, PreparedIdentity, PreparedTemplate,
     RestoredImage,
@@ -43,21 +41,11 @@ pub(super) struct ProjectLayers {
 }
 
 impl ProjectLayers {
-    pub(super) fn reserve(root: &std::path::Path) -> Result<Arc<ProjectStorage>, ArtifactError> {
-        if !root.is_absolute() || root.parent().is_none() {
-            return Err(ArtifactError::Denied);
-        }
-        use isoplane_runtime_build::administration::retention::Error;
-        let key = StorageKey(blake3::derive_key(
-            "isoplane local application layers v1",
-            &[],
-        ));
-        let lease =
-            Retention::new(root.to_owned(), PROJECT_CACHE_BYTES).and_then(|cache| cache.lease(key));
-        match lease {
+    pub(super) fn reserve(root: &Path) -> Result<Arc<ProjectStorage>, ArtifactError> {
+        match StorageLease::project_layers(root) {
             Ok(lease) => Ok(Arc::new(ProjectStorage::Cached(lease))),
-            Err(Error::Unowned(_)) => Err(ArtifactError::Denied),
-            Err(Error::Io { source, .. }) => {
+            Err(StorageError::Unowned(_)) => Err(ArtifactError::Denied),
+            Err(StorageError::Io { source, .. }) => {
                 tracing::warn!(%source,"development layer will not be reused");
                 let mut builder = tempfile::Builder::new();
                 builder.prefix("isoplane-project-");

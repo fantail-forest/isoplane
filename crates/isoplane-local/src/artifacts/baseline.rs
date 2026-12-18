@@ -2,7 +2,7 @@
 //! A project cache can be discarded only while no reader holds its entry.
 use isoplane_providers::artifact_manager::ArtifactError;
 use isoplane_runtime_build::{
-    administration::retention::StorageLease,
+    administration::StorageLease,
     baseline::{BaselineBuildError, BaselinePreparation, NativeStorage},
 };
 use isoplane_sandbox::wasm_sandbox::{

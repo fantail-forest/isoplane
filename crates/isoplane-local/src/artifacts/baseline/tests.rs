@@ -117,9 +117,7 @@ async fn a_remaining_application_reference_blocks_rebuilding_a_lost_baseline() {
 
 #[tokio::test]
 async fn private_project_cache_can_recover_without_replacing_a_live_mapping() {
-    use isoplane_runtime_build::administration::retention::{
-        Retention, StorageKey, RUNTIME_CACHE_BYTES,
-    };
+    use isoplane_runtime_build::testing::{Retention, StorageKey, RUNTIME_CACHE_BYTES};
     let root = tempfile::tempdir().unwrap();
     let request = request();
     let retention = Retention::new(root.path().join("private"), RUNTIME_CACHE_BYTES).unwrap();

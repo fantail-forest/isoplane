@@ -1,6 +1,9 @@
 //! Local cache commands, separate from credentials for a deployment or
 //! for loading a native artifact.
-pub use crate::compilation_cache::{retention, CacheInventory, ClearReport, HostLibrary};
+pub use crate::compilation_cache::{
+    retention::{CacheBytes, Entry, Error as StorageError, RemovalFailure, StorageLease},
+    CacheInventory, ClearReport, HostLibrary,
+};
 use crate::{
     baseline::{BaselineBuildError, BaselineEntry, BaselinePreparation},
     compilation_cache::{CacheError, CompilationCache},
