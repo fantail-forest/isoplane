@@ -240,7 +240,7 @@ impl CompilationCache<HostLibrary> {
         let lease = self.lease(&runtime.admitted().source().digest().0)?;
         // SAFETY: the authorization for this compiler covers all entries
         // under its root. The code lease retains the verified entry.
-        let compiler = unsafe { NativeStorage::from_lease(lease) }.map_err(CacheError::Io)?;
+        let compiler = unsafe { NativeStorage::from_lease(lease) }?;
         let input = runtime
             .profile()
             .engine
@@ -304,13 +304,16 @@ impl NativeStorage {
     /// must retain that rule, keep the resolved directory path under trusted ownership,
     /// and replace files atomically; replacing bytes in place
     /// while an entry is mapped can cause process faults or native-code substitution.
-    pub unsafe fn from_trusted_directory(directory: std::path::PathBuf) -> Result<Self> {
-        Self::create_directory(&directory)?;
-        check_cache_path(&directory, true)?;
+    pub unsafe fn from_trusted_directory(
+        directory: std::path::PathBuf,
+    ) -> Result<Self, CacheError> {
+        Self::create_directory(&directory).map_err(CacheError::Io)?;
+        check_cache_path(&directory, true).map_err(CacheError::Io)?;
         Ok(Self {
             directory: directory
                 .canonicalize()
-                .context("resolving compiler-owned cache")?,
+                .context("resolving compiler-owned cache")
+                .map_err(CacheError::Io)?,
             backing: None,
             initialization: InitializationSlot::default(),
         })
@@ -323,7 +326,9 @@ impl NativeStorage {
     /// # Safety
     /// All writers must obey the trusted directory contract of
     /// [NativeStorage::from_trusted_directory].
-    pub unsafe fn from_lease(lease: std::sync::Arc<retention::StorageLease>) -> Result<Self> {
+    pub unsafe fn from_lease(
+        lease: std::sync::Arc<retention::StorageLease>,
+    ) -> Result<Self, CacheError> {
         // SAFETY: the caller established provenance for this lease.
         let mut compiler = unsafe { Self::from_trusted_directory(lease.directory().into()) }?;
         compiler.backing = Some(lease);

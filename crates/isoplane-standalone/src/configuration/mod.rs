@@ -34,6 +34,8 @@ pub enum ConfigurationError {
     Conflict(String),
     #[error("invalid runtime inventory: {0}")]
     InvalidInventory(String),
+    #[error(transparent)]
+    Sandbox(#[from] isoplane_sandbox::wasm_sandbox::SandboxStartError),
 }
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum FieldViolation {

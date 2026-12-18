@@ -35,8 +35,10 @@ pub struct AdmittedPackage {
 }
 
 #[cfg(unix)]
+mod failure;
+#[cfg(unix)]
+pub use failure::{InputError, InstallationError, InstallationStorage, UnconfirmedWrite};
+#[cfg(unix)]
 mod selection;
 #[cfg(unix)]
-pub use selection::{
-    InputError, InstallationError, InstallationLease, OfflineSelection, StagedRevision,
-};
+pub use selection::{InstallationLease, OfflineSelection, StagedRevision};

@@ -16,8 +16,8 @@ use crate::{
 };
 
 mod report;
-use report::DeployReport;
 pub use report::{DeployError, InitializationFailure};
+use report::{DeployReport, SetupError};
 
 #[cfg(any(test, feature = "test-util"))]
 mod testing;
@@ -41,7 +41,7 @@ impl DeploymentProducer {
     async fn acquire(cfg: &CommandInputs) -> Result<Self, DeployError> {
         let installation =
             DeploymentInstallation::configured(&cfg.owner, cfg.application_settings.clone())
-                .map_err(|error| DeployError::Configuration(error.into()))?;
+                .map_err(SetupError::from)?;
         // SAFETY: the private installation is controlled by this operator.
         // Only this installation's compiler and publisher can supply native images.
         let lease =
@@ -84,23 +84,15 @@ impl DeploymentProducer {
         } = request;
         let verified = tokio::task::spawn_blocking(move || ServerConfiguration::validate(cfg))
             .await
-            .map_err(|_| DeployError::Unavailable)?
-            .map_err(|error| DeployError::Configuration(error.into()))?;
+            .map_err(|_| SetupError::Worker)?
+            .map_err(SetupError::from)?;
         let cfg = verified.shared_inputs();
         let app = cfg
             .apps
             .iter()
             .find(|item| item.manifest.name == application)
-            .ok_or_else(|| {
-                DeployError::Configuration(anyhow::anyhow!(
-                    "application `{application}` is not configured"
-                ))
-            })?;
-        let policy = cfg.preparation.as_ref().ok_or_else(|| {
-            DeployError::Configuration(anyhow::anyhow!(
-                "local deployment requires [preparation] runtime and initialization settings"
-            ))
-        })?;
+            .ok_or_else(|| SetupError::Application(application.to_owned()))?;
+        let policy = cfg.preparation.as_ref().ok_or(SetupError::Preparation)?;
         if stop.is_cancelled() {
             return Err(DeployError::Cancelled);
         }
@@ -117,12 +109,8 @@ impl DeploymentProducer {
                 return Err(DeployError::Cancelled);
             }
             let inventory = ServerConfiguration::inventory(&verified)
-                .map_err(|error| DeployError::Configuration(error.into()))?
-                .ok_or_else(|| {
-                    DeployError::Configuration(anyhow::anyhow!(
-                        "preparation.runtimes must name the installed SDK runtime directory"
-                    ))
-                })?;
+                .map_err(SetupError::from)?
+                .ok_or(SetupError::Inventory)?;
             let reader = ApplicationPackageReader::new(
                 inventory.restrict(selected.runtime_release.as_ref()),
             );
@@ -134,11 +122,11 @@ impl DeploymentProducer {
                 return Err(DeployError::Cancelled);
             }
             let runtime = runtime_assembly::deployment(&verified, &selected, &policy, &package)
-                .map_err(DeployError::Configuration)?;
+                .map_err(SetupError::from)?;
             Ok((producer, package, runtime))
         })
         .await
-        .map_err(|_| DeployError::Unavailable)??;
+        .map_err(|_| SetupError::Worker)??;
 
         let result = async {
             if stop.is_cancelled() {

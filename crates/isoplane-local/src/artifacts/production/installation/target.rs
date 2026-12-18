@@ -51,7 +51,7 @@ impl InstallationRequest {
                 // SAFETY: the directory belongs to the installation verified
                 // by begin. Only its local compiler can populate the cache.
                 let compiler = unsafe { NativeStorage::from_trusted_directory(directory) }
-                    .map_err(InstallationError::RuntimeCache)?;
+                    .map_err(crate::catalog::InstallationStorage::RuntimeCache)?;
                 RuntimeProvision::Local(compiler)
             }
         };

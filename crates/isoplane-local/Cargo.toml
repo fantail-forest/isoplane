@@ -25,7 +25,6 @@ isoplane-providers.workspace = true
 isoplane-runtime-build.workspace = true
 isoplane-sandbox.workspace = true
 
-anyhow.workspace = true
 async-trait.workspace = true
 blake3.workspace = true
 fs4.workspace = true

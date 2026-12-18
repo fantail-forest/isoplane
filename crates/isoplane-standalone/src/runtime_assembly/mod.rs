@@ -63,10 +63,13 @@ pub(crate) fn deployment(
     app: &ApplicationPolicy,
     policy: &PreparationPolicy,
     package: &AdmittedPackage,
-) -> anyhow::Result<(
-    InstallationRequest,
-    impl FnOnce(&StagedRevision) -> PreparationAccess,
-)> {
+) -> Result<
+    (
+        InstallationRequest,
+        impl FnOnce(&StagedRevision) -> PreparationAccess,
+    ),
+    crate::configuration::ConfigurationError,
+> {
     let engine = Arc::new(WasmSandbox::new(verified.profile())?);
     let release = app
         .runtime_release

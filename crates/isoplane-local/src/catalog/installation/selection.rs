@@ -1,100 +1,26 @@
 //! Deployment-only authority. The lock spans package staging, publication
 //! readback and either selection or the complete live exchange.
-use super::{AdmittedPackage, DeploymentInstallation};
+use super::{
+    AdmittedPackage, DeploymentInstallation, InstallationError, InstallationStorage,
+    UnconfirmedWrite,
+};
 use crate::{
     artifacts::{
-        BundleError, BundleStaging, DeploymentReceipt, InstallationRequest, InstallationTarget,
+        BundleStaging, DeploymentReceipt, InstallationRequest, InstallationTarget,
         LocalArtifactStore, PreparationArtifacts, Production,
     },
     catalog::{DeploymentPin, DeploymentRecords, RecordError},
-    settings::SourceError,
 };
 use isoplane_contracts::{
     identity::{Revision, RuntimeVersion},
     lifecycle::{TemplateReference, TemplateScope},
 };
 use isoplane_providers::{
-    application_metadata_source::{Descriptor, RecordError as MetadataError},
+    application_metadata_source::Descriptor,
     application_secret_source::{ApplicationSecretSource, SettingsSnapshot},
     artifact_manager::ArtifactError,
 };
 use std::{path::Path, sync::Arc};
-
-#[derive(Debug, thiserror::Error)]
-pub enum InstallationError {
-    #[error("deployment outside the installation authority")]
-    Denied,
-    #[error("another process owns the deployment lock")]
-    Busy,
-    #[error("opening the local runtime cache: {0}")]
-    RuntimeCache(#[source] anyhow::Error),
-    #[error("invalid deployment inputs: {0}")]
-    Inputs(#[source] InputError),
-    #[error("the staged revision no longer matches its verified publication")]
-    Stale,
-    #[error("deployment record: {0}")]
-    Record(#[source] RecordError),
-    #[error("offline selection visible with unconfirmed durability: {0}")]
-    Unconfirmed(#[source] RecordError),
-    #[error("offline selection worker stopped without a result")]
-    SelectionUnknown,
-    #[error("deployment artifact: {0}")]
-    Artifact(#[from] ArtifactError),
-    #[error("deployment cancelled before selection")]
-    Cancelled,
-    #[error("deployment storage unavailable")]
-    Unavailable,
-}
-
-/// The producer can report an invalid input without printing the package,
-/// the private settings or the selection itself.
-#[derive(Debug, thiserror::Error)]
-pub enum InputError {
-    #[error("staging the application package: {0}")]
-    Package(#[source] BundleError),
-    #[error("freezing application settings: {0}")]
-    Settings(#[source] SourceError),
-    #[error("installed application record exceeds one MiB")]
-    SelectionSize,
-}
-
-impl From<SourceError> for InstallationError {
-    fn from(error: SourceError) -> Self {
-        Self::Inputs(InputError::Settings(error))
-    }
-}
-
-impl From<BundleError> for InstallationError {
-    fn from(error: BundleError) -> Self {
-        match error {
-            BundleError::Denied => Self::Denied,
-            BundleError::Conflict => Self::Stale,
-            other => Self::Inputs(InputError::Package(other)),
-        }
-    }
-}
-
-impl From<MetadataError> for InstallationError {
-    fn from(error: MetadataError) -> Self {
-        match error {
-            MetadataError::Denied => Self::Denied,
-            MetadataError::Stale => Self::Stale,
-            other => Self::Artifact(other.into()),
-        }
-    }
-}
-
-impl From<RecordError> for InstallationError {
-    fn from(error: RecordError) -> Self {
-        match error {
-            RecordError::Busy(_) => Self::Busy,
-            RecordError::Identity(_) => Self::Stale,
-            RecordError::TooLarge(_) => Self::Inputs(InputError::SelectionSize),
-            RecordError::Durability { .. } => Self::Unconfirmed(error),
-            error => Self::Record(error),
-        }
-    }
-}
 
 /// The command keeps this lease through its last handoff attempt.
 pub struct InstallationLease {
@@ -158,16 +84,10 @@ impl StagedRevision {
         {
             return Err(InstallationError::Stale);
         }
-        let pin = self
-            .provider
+        self.provider
             .take_publication(reference)
             .await
-            .map_err(|error| match error {
-                ArtifactError::Denied => InstallationError::Denied,
-                ArtifactError::Conflict | ArtifactError::Missing => InstallationError::Stale,
-                error => InstallationError::Artifact(error),
-            })?;
-        Ok(pin)
+            .map_err(Into::into)
     }
 
     /// A fixture may install the verified pin into a running test host.
@@ -207,7 +127,7 @@ impl DeploymentInstallation {
             })
         })
         .await
-        .map_err(|_| InstallationError::Unavailable)??;
+        .map_err(|_| InstallationStorage::Worker)??;
         Ok(InstallationLease {
             authority: self.authority.clone(),
             active: Arc::new(active),
@@ -318,7 +238,7 @@ impl DeploymentInstallation {
         // durable selection may already be visible.
         tokio::task::spawn_blocking(move || active.select(&owner, pin, &reference, &cancel))
             .await
-            .map_err(|_| InstallationError::SelectionUnknown)?
+            .map_err(|_| UnconfirmedWrite::Interrupted)?
     }
 }
 
@@ -360,7 +280,7 @@ impl InstallationLease {
         let active = self.active.clone();
         tokio::task::spawn_blocking(move || run(&active))
             .await
-            .map_err(|_| InstallationError::Unavailable)?
+            .map_err(|_| InstallationStorage::Worker)?
     }
 
     /// Finish normal cleanup off the command task. A cancelled caller

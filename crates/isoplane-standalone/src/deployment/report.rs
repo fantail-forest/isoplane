@@ -6,13 +6,13 @@ use isoplane_contracts::{
     identity::DeploymentId,
     lifecycle::{CapabilityCount, PreparationFailure, PreparationReport, PreparationWarning},
 };
-use isoplane_local::catalog::InstallationError;
+use isoplane_local::catalog::{InstallationError, InstallationStorage};
 use isoplane_sandbox::wasm_sandbox::{CaptureError, Completion};
 
 #[derive(Debug, thiserror::Error)]
 pub enum DeployError {
     #[error("deployment configuration: {0}")]
-    Configuration(#[source] anyhow::Error),
+    Configuration(#[from] SetupError),
     #[error("acquiring deployment lock: {0}")]
     Lock(#[source] InstallationError),
     #[error("application package: {0}")]
@@ -25,20 +25,49 @@ pub enum DeployError {
         failure: Box<PreparationFailure>,
         initialization: InitializationFailure,
     },
-    #[error("deployment input worker unavailable")]
-    Unavailable,
     #[error("deployment cancelled before handoff")]
     Cancelled,
     #[error("selecting deployment: {0}")]
-    Selection(#[source] anyhow::Error),
+    Selection(#[source] SelectionFailure),
     #[error("could not confirm activation: {0}")]
-    Unconfirmed(#[source] anyhow::Error),
+    Unconfirmed(#[source] SelectionFailure),
+}
+
+/// Failure before the deployment command could stage the configured application.
+#[derive(Debug, thiserror::Error)]
+pub enum SetupError {
+    #[error(transparent)]
+    Invalid(#[from] crate::configuration::ConfigurationError),
+    #[error(transparent)]
+    Settings(#[from] isoplane_local::settings::SourceError),
+    #[error("application `{0}` is not configured")]
+    Application(String),
+    #[error("local deployment requires [preparation] runtime and initialization settings")]
+    Preparation,
+    #[error("preparation.runtimes must name the installed SDK runtime directory")]
+    Inventory,
+    #[error(transparent)]
+    Cache(InstallationStorage),
+    #[error("deployment input worker unavailable")]
+    Worker,
+}
+
+/// Preserve the authority that made or attempted the selection.
+#[derive(Debug, thiserror::Error)]
+pub enum SelectionFailure {
+    #[error(transparent)]
+    Offline(#[from] InstallationError),
+    #[error(transparent)]
+    Live(#[from] ControlError),
 }
 
 impl DeployError {
     pub(super) fn stage(error: InstallationError) -> Self {
         match error {
-            InstallationError::RuntimeCache(cause) => Self::Configuration(cause),
+            InstallationError::Unavailable(cause @ InstallationStorage::RuntimeCache(_)) => {
+                Self::Configuration(SetupError::Cache(cause))
+            }
+            InstallationError::Unconfirmed(_) => Self::Unconfirmed(error.into()),
             other => Self::Stage(other),
         }
     }
@@ -46,9 +75,7 @@ impl DeployError {
     pub(super) fn selection(error: InstallationError) -> Self {
         match error {
             InstallationError::Cancelled => Self::Cancelled,
-            InstallationError::Unconfirmed(_) | InstallationError::SelectionUnknown => {
-                Self::Unconfirmed(error.into())
-            }
+            InstallationError::Unconfirmed(_) => Self::Unconfirmed(error.into()),
             _ => Self::Selection(error.into()),
         }
     }
