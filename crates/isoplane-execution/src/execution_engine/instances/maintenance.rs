@@ -6,7 +6,10 @@ use std::{
 };
 
 use super::InstanceManager;
-use crate::execution_engine::{now_ms, shutdown::ShutdownStatus, TEMPLATE_WARM_INTERVAL_MS};
+use crate::execution_engine::{now_ms, shutdown::ShutdownStatus};
+
+// Re-warm live templates before a later activation needs to fault them in.
+const TEMPLATE_WARM_INTERVAL_MS: u64 = 10_000;
 
 #[cfg(any(test, feature = "test-util"))]
 use isoplane_contracts::identity::InstanceId;

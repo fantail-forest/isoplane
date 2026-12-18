@@ -27,6 +27,7 @@ use isoplane_contracts::{
 };
 use statistics::ExecutionMetrics;
 mod finalization;
+pub(super) use finalization::AllowanceDonation;
 
 static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
 

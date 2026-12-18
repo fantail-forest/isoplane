@@ -98,9 +98,7 @@ impl InstanceManager {
                 if slot.state() != LifecycleTier::Parked {
                     return None;
                 }
-                let (kind, waiting) = match self
-                    .active
-                    .with(&slot.id(), |book| book.iter().next().is_none())
+                let (kind, waiting) = match self.active.with(&slot.id(), |book| !book.has_started())
                 {
                     None => (ReclaimKind::Idle, 0),
                     Some(true) => {

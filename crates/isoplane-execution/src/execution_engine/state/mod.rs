@@ -2,11 +2,7 @@
 pub(super) mod index;
 pub(super) mod scope;
 
-use std::{
-    collections::VecDeque,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{collections::VecDeque, sync::Arc, time::Instant};
 
 use isoplane_contracts::{
     guest::invocation::DispatchRecord,
@@ -18,21 +14,6 @@ use super::{
     instances::{idle::Allocation, resident::ResidentInstance},
     lifecycle::Registration,
 };
-
-/// The executor's bookkeeping for one resident instance.
-pub(super) struct Resident {
-    pub(super) slot: Arc<ResidentInstance>,
-    pub(super) module: Revision,
-    pub(super) registration: Arc<Registration>,
-}
-
-pub(super) struct InFlight {
-    /// A request slot stays charged across parks. Instance work owns no slot.
-    pub(super) _request: Option<isoplane_contracts::capacity::CapacityLease>,
-    pub(super) dispatch_id: u64,
-    pub(super) responder: Option<crate::execution_engine::admission::request::Responder>,
-    pub(super) completion: Arc<InvocationOwner>,
-}
 
 pub(crate) struct HttpExchange {
     pub(crate) response: Arc<isoplane_sandbox::wasm_sandbox::ReplyStream>,
@@ -221,19 +202,3 @@ impl ReadyWork {
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
 pub(super) struct AcquisitionOperation(pub(super) &'static str);
-
-/// A credit cannot be duplicated or redeemed at another instance.
-pub(super) struct AllowanceDonation {
-    instance: InstanceId,
-    unused: Duration,
-}
-
-impl AllowanceDonation {
-    pub(super) fn measured(instance: InstanceId, unused: Duration) -> Self {
-        Self { instance, unused }
-    }
-
-    pub(super) fn redeem(self, instance: InstanceId) -> Option<Duration> {
-        (self.instance == instance).then_some(self.unused)
-    }
-}

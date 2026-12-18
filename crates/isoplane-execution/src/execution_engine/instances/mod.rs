@@ -29,10 +29,8 @@ use super::{
     accounting::statistics::ExecutionMetrics,
     lifecycle::Registration,
     reclamation,
-    state::{
-        self, index::ShardedMap, scope::OperationRuntime, InstanceLease, PlacementError, Resident,
-    },
-    EngineSource, ExecutionConfig, ACTIVE_SHARDS,
+    state::{self, index::ShardedMap, scope::OperationRuntime, InstanceLease, PlacementError},
+    EngineSource, ExecutionConfig,
 };
 
 mod eviction;
@@ -41,6 +39,13 @@ mod generation;
 mod maintenance;
 pub(super) use generation::{GenerationPool, Release};
 mod occupancy;
+
+const ACTIVE_SHARDS: usize = 256;
+
+struct Resident {
+    slot: Arc<ResidentInstance>,
+    registration: Arc<Registration>,
+}
 
 /// One directory owns all live residents. A notification carries only
 /// the right to look up its exact instance and never keeps one alive.
@@ -56,14 +61,10 @@ impl Residents {
         registration: Arc<Registration>,
     ) -> Arc<Self> {
         let directory = Arc::new(Self::default());
-        directory.entries.lock().insert(
-            slot.id(),
-            Resident {
-                slot,
-                module: registration.revision().clone(),
-                registration,
-            },
-        );
+        directory
+            .entries
+            .lock()
+            .insert(slot.id(), Resident { slot, registration });
         directory
     }
 
@@ -134,8 +135,8 @@ impl InstanceManager {
     }
 }
 
-use occupancy::Occupants;
-pub(super) use occupancy::{Removal, ResponseClaim};
+pub(super) use occupancy::{InFlight, Removal, ResponseClaim};
+use occupancy::{JoinDecision, Occupants};
 
 /// Whether a dispatch found an instance already running others to join.
 pub(super) enum Join {
@@ -197,74 +198,23 @@ impl InstanceManager {
             if slot.state() == LifecycleTier::Discarded || slot.is_retiring() {
                 return false;
             }
-            // A slice may be running; one already waiting for the thread means
-            // the instance is behind, and a new dispatch would wait too.
-            let behind =
-                slot.scopes().has_runnable_operation() || self.starts.contains_key(&slot.id());
-            let reserved = self.active.with_mut(&slot.id(), |active| {
-                let room = active
-                    .dispatches
-                    .iter()
-                    .filter(|dispatch| {
-                        dispatch.dispatch_id != crate::execution_engine::operations::INSTANCE_WORK
-                    })
-                    .count()
-                    + active.joining
-                    < usize::from(self.requests_per_instance.get());
-                held |= room && active.held;
-                let join =
-                    room && !active.held && (!behind || allow_queued) && slot.below_memory_limit();
-                if join {
-                    active.joining += 1;
-                }
-                join
-            });
-            match reserved {
+            match self.reserve_join(&slot, allow_queued) {
                 None => false,
-                Some(true) => {
+                Some(JoinDecision::Reserved) => {
                     joined = Some(slot);
                     true
                 }
-                Some(false) => true,
+                Some(JoinDecision::Held) => {
+                    held = true;
+                    true
+                }
+                Some(JoinDecision::Unavailable) => true,
             }
         });
         match joined {
             Some(slot) => Join::Joined(slot),
             None => Join::Unavailable { held },
         }
-    }
-
-    /// Starts a dispatch's grace, once, holding its instance from new
-    /// dispatches. Returns whether this call started it.
-    pub(super) fn start_grace(
-        &self,
-        instance: InstanceId,
-        dispatch: u64,
-        deadline: tokio::time::Instant,
-    ) -> bool {
-        self.active
-            .with_mut(&instance, |active| {
-                let started = active
-                    .get_mut(dispatch)
-                    .is_some_and(|dispatch| dispatch.completion.arm_grace(deadline));
-                if !started {
-                    return false;
-                }
-                #[cfg(any(test, feature = "test-util"))]
-                if !active.held {
-                    self.metrics.instance_holds.fetch_add(1, Ordering::Relaxed);
-                    if let Some(started) = active.get_mut(dispatch) {
-                        started
-                            .completion
-                            .registration()
-                            .usage()
-                            .record_instance_hold();
-                    }
-                }
-                active.held = true;
-                true
-            })
-            .unwrap_or(false)
     }
 
     /// Offers an instance that has begun a dispatch to later dispatches.
@@ -320,7 +270,6 @@ impl InstanceManager {
             slot.observe(&self.metrics);
             Resident {
                 slot: slot.clone(),
-                module: entry.revision().clone(),
                 registration: entry.clone(),
             }
         });
@@ -337,7 +286,7 @@ impl InstanceManager {
             .values()
             .filter(|resident| {
                 !Arc::ptr_eq(&resident.registration, entry)
-                    && resident.module.app == entry.revision().app
+                    && resident.registration.revision().app == entry.revision().app
             })
             .map(|resident| (resident.registration.clone(), resident.slot.clone()))
             .collect();
@@ -426,12 +375,7 @@ impl InstanceManager {
             slot.retire();
             return false;
         }
-        if source == Allocation::Joined
-            && self
-                .active
-                .with(&slot.id(), |active| active.held)
-                .unwrap_or(true)
-        {
+        if source == Allocation::Joined && !self.can_start_join(slot.id()) {
             return false;
         }
         if !slot.idle.admit(slot.background().now()) {

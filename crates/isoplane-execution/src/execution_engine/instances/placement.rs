@@ -16,13 +16,13 @@ use super::{
     idle::Allocation,
     reservations,
     resident::{LifecycleTier, ResidentInstance},
-    InstanceManager, Join, Placement, ProvisionalStore, Release,
+    InFlight, InstanceManager, Join, Placement, ProvisionalStore, Release,
 };
 use crate::execution_engine::{
     completion::InvocationOwner,
     first_activation::RestorePermit,
     lifecycle::Registration,
-    state::{self, InFlight, InstanceLease, PlacementError, PlacementRequest, UnstartedInvocation},
+    state::{self, InstanceLease, PlacementError, PlacementRequest, UnstartedInvocation},
 };
 
 impl PlacementError {
@@ -221,12 +221,7 @@ impl InstanceManager {
         rec.cancel_future = slot.scopes().start_request(scope, owner.clone());
         self.insert_active(
             slot.id(),
-            InFlight {
-                _request: Some(request),
-                dispatch_id: rec.dispatch_id,
-                responder: Some(responder),
-                completion: owner.clone(),
-            },
+            InFlight::request(owner.clone(), request, responder),
             joined,
         );
 

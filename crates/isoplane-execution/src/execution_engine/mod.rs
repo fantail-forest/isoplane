@@ -196,14 +196,6 @@ impl ExecutionConfig {
     }
 }
 
-/// Shards for the active instance table.
-const ACTIVE_SHARDS: usize = 256;
-
-/// How often the sweeper re-warms the page cache of templates in use. Warming
-/// a resident 76 MB template file took about 55 us, against 5.5 ms to read it,
-/// so this costs next to nothing, and catches an eviction within the interval.
-const TEMPLATE_WARM_INTERVAL_MS: u64 = 10_000;
-
 /// Only the dedicated debugger constructor can select raw activation.
 /// Backstops and worker counts configure execution, never authority.
 enum EngineSource {

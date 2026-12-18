@@ -1070,9 +1070,7 @@ fn a_discarded_wake_ends_its_owned_dispatch() {
         .expect("parked slot");
     let measured_occupancy_ns = executor
         .instances
-        .first_active(slot.id(), |dispatch| {
-            dispatch.completion.usage().occupancy_ns
-        })
+        .first_active(slot.id(), |dispatch| dispatch.usage().occupancy_ns)
         .expect("active owner usage");
     slot.discard();
     executor.scheduler.queue_wake(slot.clone());

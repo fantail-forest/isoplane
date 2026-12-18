@@ -2,46 +2,98 @@
 //! No caller retains a guard on either map across guest entry.
 use std::{collections::VecDeque, sync::Arc, time::Instant};
 
-use isoplane_contracts::identity::InstanceId;
+use super::resident::ResidentInstance;
+use crate::execution_engine::admission::request::Responder;
+use isoplane_contracts::{capacity::CapacityLease, identity::InstanceId};
+#[cfg(any(test, feature = "test-util"))]
+use std::sync::atomic::Ordering;
 
 use super::{idle::Allocation, InstanceManager};
 use crate::execution_engine::{
     completion::InvocationOwner,
     lifecycle::Registration,
-    state::{self, InFlight, UnstartedInvocation},
+    state::{self, UnstartedInvocation},
 };
+
+/// The request charge stays attached while the guest is parked, including
+/// after the responder has sent the head. Background work never takes one.
+pub(in crate::execution_engine) struct InFlight {
+    request: Option<CapacityLease>,
+    responder: Option<Responder>,
+    owner: Arc<InvocationOwner>,
+}
+
+impl InFlight {
+    pub(super) fn request(
+        owner: Arc<InvocationOwner>,
+        charge: CapacityLease,
+        responder: Responder,
+    ) -> Self {
+        Self {
+            request: Some(charge),
+            responder: Some(responder),
+            owner,
+        }
+    }
+
+    pub(super) fn background(owner: Arc<InvocationOwner>) -> Self {
+        Self {
+            request: None,
+            responder: None,
+            owner,
+        }
+    }
+
+    pub(in crate::execution_engine) fn owner(&self) -> &Arc<InvocationOwner> {
+        &self.owner
+    }
+
+    pub(in crate::execution_engine) fn responder(&self) -> Option<&Responder> {
+        self.responder.as_ref()
+    }
+}
+
+pub(super) enum JoinDecision {
+    Reserved,
+    Held,
+    Unavailable,
+}
 
 /// The dispatches in progress on one instance, and the ones that have joined
 /// it and wait for their first slice.
 #[derive(Default)]
 pub(super) struct Occupants {
-    pub(super) dispatches: Vec<InFlight>,
-    pub(super) joining: usize,
+    dispatches: Vec<InFlight>,
+    joining: usize,
     /// Whether one of the dispatches is in the grace after its cancellation.
     /// The instance takes no new dispatches meanwhile, since a kill at the
     /// end of the grace would fail them too.
-    pub(super) held: bool,
+    held: bool,
 }
 
 impl Occupants {
-    pub(super) fn get(&self, dispatch: u64) -> Option<&InFlight> {
+    fn get(&self, dispatch: u64) -> Option<&InFlight> {
         self.dispatches
             .iter()
-            .find(|active| active.dispatch_id == dispatch)
+            .find(|active| active.owner.dispatch_id() == dispatch)
     }
 
-    pub(super) fn get_mut(&mut self, dispatch: u64) -> Option<&mut InFlight> {
+    fn get_mut(&mut self, dispatch: u64) -> Option<&mut InFlight> {
         self.dispatches
             .iter_mut()
-            .find(|active| active.dispatch_id == dispatch)
+            .find(|active| active.owner.dispatch_id() == dispatch)
     }
 
-    pub(super) fn iter(&self) -> impl Iterator<Item = &InFlight> {
+    fn iter(&self) -> impl Iterator<Item = &InFlight> {
         self.dispatches.iter()
     }
 
+    pub(super) fn has_started(&self) -> bool {
+        !self.dispatches.is_empty()
+    }
+
     pub(super) fn only_waiting(&self, count: usize) -> bool {
-        self.dispatches.is_empty() && self.joining == count
+        !self.has_started() && self.joining == count
     }
 
     pub(super) fn count(&self) -> usize {
@@ -60,6 +112,68 @@ pub(in crate::execution_engine) struct Removal {
 }
 
 impl InstanceManager {
+    /// Reserve before leaving the directory lock. A busy store with
+    /// pending work is considered only by the final bounded join.
+    pub(super) fn reserve_join(
+        &self,
+        slot: &ResidentInstance,
+        allow_queued: bool,
+    ) -> Option<JoinDecision> {
+        let behind = slot.scopes().has_runnable_operation() || self.starts.contains_key(&slot.id());
+        self.active.with_mut(&slot.id(), |active| {
+            let requests = active
+                .iter()
+                .filter(|occupied| occupied.request.is_some())
+                .count();
+            if requests + active.joining >= usize::from(self.requests_per_instance.get()) {
+                return JoinDecision::Unavailable;
+            }
+            if active.held {
+                return JoinDecision::Held;
+            }
+            if (behind && !allow_queued) || !slot.below_memory_limit() {
+                return JoinDecision::Unavailable;
+            }
+            active.joining += 1;
+            JoinDecision::Reserved
+        })
+    }
+
+    pub(super) fn can_start_join(&self, instance: InstanceId) -> bool {
+        self.active
+            .with(&instance, |active| !active.held)
+            .unwrap_or(false)
+    }
+
+    /// Starts a dispatch's grace, once, holding its instance from new
+    /// dispatches. Returns whether this call started it.
+    pub(in crate::execution_engine) fn start_grace(
+        &self,
+        instance: InstanceId,
+        dispatch: u64,
+        deadline: tokio::time::Instant,
+    ) -> bool {
+        self.active
+            .with_mut(&instance, |active| {
+                let started = active
+                    .get_mut(dispatch)
+                    .is_some_and(|dispatch| dispatch.owner.arm_grace(deadline));
+                if !started {
+                    return false;
+                }
+                #[cfg(any(test, feature = "test-util"))]
+                if !active.held {
+                    self.metrics.instance_holds.fetch_add(1, Ordering::Relaxed);
+                    if let Some(started) = active.get_mut(dispatch) {
+                        started.owner.registration().usage().record_instance_hold();
+                    }
+                }
+                active.held = true;
+                true
+            })
+            .unwrap_or(false)
+    }
+
     /// Starts tracking a dispatch on its instance; `joined` releases the place
     /// [`InstanceManager::join_shared`] reserved for it.
     pub(super) fn insert_active(&self, instance: InstanceId, dispatch: InFlight, joined: bool) {
@@ -94,7 +208,7 @@ impl InstanceManager {
     ) -> Option<Arc<InvocationOwner>> {
         self.active
             .with(&instance, |active| {
-                active.get(dispatch).map(|v| v.completion.clone())
+                active.get(dispatch).map(|v| v.owner.clone())
             })
             .flatten()
     }
@@ -120,7 +234,7 @@ impl InstanceManager {
             .with_mut(&instance, |active| {
                 let Some(req) = active
                     .get_mut(expected.dispatch_id())
-                    .filter(|v| Arc::ptr_eq(&v.completion, expected))
+                    .filter(|v| Arc::ptr_eq(&v.owner, expected))
                 else {
                     return ResponseClaim::Stale;
                 };
@@ -140,7 +254,7 @@ impl InstanceManager {
                 active
                     .iter()
                     .next()
-                    .map(|req| req.completion.registration().clone())
+                    .map(|req| req.owner.registration().clone())
             })
             .flatten()
     }
@@ -150,10 +264,12 @@ impl InstanceManager {
     pub(in crate::execution_engine) fn first_active<R>(
         &self,
         instance: InstanceId,
-        f: impl FnOnce(&InFlight) -> R,
+        f: impl FnOnce(&Arc<InvocationOwner>) -> R,
     ) -> Option<R> {
         self.active
-            .with(&instance, |active| active.iter().next().map(f))
+            .with(&instance, |active| {
+                active.iter().next().map(|a| f(&a.owner))
+            })
             .flatten()
     }
 
@@ -163,7 +279,10 @@ impl InstanceManager {
     ) -> Vec<u64> {
         self.active
             .with(&instance, |active| {
-                active.iter().map(|dispatch| dispatch.dispatch_id).collect()
+                active
+                    .iter()
+                    .map(|dispatch| dispatch.owner.dispatch_id())
+                    .collect()
             })
             .unwrap_or_default()
     }
@@ -181,18 +300,15 @@ impl InstanceManager {
                     let removed = active
                         .dispatches
                         .iter()
-                        .position(|candidate| candidate.dispatch_id == dispatch)
+                        .position(|candidate| candidate.owner.dispatch_id() == dispatch)
                         .map(|index| active.dispatches.remove(index));
-                    if removed.is_some()
-                        && active
-                            .iter()
-                            .all(|other| other.completion.grace().is_none())
+                    if removed.is_some() && active.iter().all(|other| other.owner.grace().is_none())
                     {
                         active.held = false;
                     }
                     Removal {
-                        last_request: removed.as_ref().is_some_and(|r| r.completion.is_request())
-                            && !active.iter().any(|r| r.completion.is_request()),
+                        last_request: removed.as_ref().is_some_and(|r| r.owner.is_request())
+                            && !active.iter().any(|r| r.owner.is_request()),
                         dispatch: removed,
                         remaining: active.count(),
                     }
@@ -221,8 +337,8 @@ impl InstanceManager {
                     .iter()
                     .map(|dispatch| {
                         (
-                            dispatch.dispatch_id,
-                            dispatch.completion.grace().is_some_and(|at| at <= now),
+                            dispatch.owner.dispatch_id(),
+                            dispatch.owner.grace().is_some_and(|at| at <= now),
                         )
                     })
                     .collect()

@@ -358,7 +358,7 @@ impl BackgroundWork {
         self.changed.notify_waiters();
     }
 
-    pub(in crate::execution_engine) fn donate(&self, credit: super::state::AllowanceDonation) {
+    pub(in crate::execution_engine) fn donate(&self, credit: super::accounting::AllowanceDonation) {
         if let Some(unused) = credit.redeem(self.instance) {
             self.credit_unused(unused);
         }

@@ -15,15 +15,15 @@ use parking_lot::Mutex;
 
 use super::{
     idle::{Allocation, IdleInstances},
-    occupancy::Removal,
+    occupancy::{InFlight, Removal},
     resident::{LifecycleTier, ResidentInstance, TransitionError},
     InstanceManager,
 };
 use crate::execution_engine::{
     completion::{disposition::warm, InvocationOwner},
     lifecycle::Registration,
-    operations, reclamation,
-    state::{artifacts::ServingImage, InFlight, PlacementError},
+    reclamation,
+    state::{artifacts::ServingImage, PlacementError},
 };
 
 #[cfg(feature = "local-debug")]
@@ -417,16 +417,7 @@ impl InstanceManager {
                 return None;
             }
         };
-        self.insert_active(
-            slot.id(),
-            InFlight {
-                _request: None,
-                dispatch_id: operations::INSTANCE_WORK,
-                responder: None,
-                completion: owner.clone(),
-            },
-            false,
-        );
+        self.insert_active(slot.id(), InFlight::background(owner.clone()), false);
         shared.offer(slot);
         Some((permit, owner))
     }

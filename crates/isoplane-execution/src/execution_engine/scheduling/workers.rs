@@ -500,7 +500,7 @@ pub(in crate::execution_engine) mod worker_tests {
         let id = *executor.resident_ids().first().expect("resident");
         assert!(
             wait_for(
-                || executor.instances.first_active(id, |a| a.dispatch_id) == Some(LIVE),
+                || executor.instances.first_active(id, |a| a.dispatch_id()) == Some(LIVE),
                 Duration::from_secs(10)
             ),
             "dispatch {LIVE} never reached `active`"
@@ -516,14 +516,14 @@ pub(in crate::execution_engine) mod worker_tests {
             "a handler holding a stale dispatch id answered the live dispatch's caller"
         );
         assert_eq!(
-            executor.instances.first_active(id, |a| a.dispatch_id),
+            executor.instances.first_active(id, |a| a.dispatch_id()),
             Some(LIVE),
             "and it deleted the live dispatch's entry on the way past"
         );
 
         let current = executor
             .instances
-            .first_active(id, |dispatch| dispatch.completion.clone())
+            .first_active(id, Arc::clone)
             .expect("live owner");
         current.select(TerminalReason::HostPanic, 500);
         executor.completion.answer_after_panic(Some(current));

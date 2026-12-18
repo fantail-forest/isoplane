@@ -7,11 +7,10 @@ use crate::execution_engine::{
     instances::{
         self,
         resident::{LifecycleTier, ResidentInstance},
-        Removal,
+        InFlight, Removal,
     },
     lifecycle::Registration,
     operations,
-    state::InFlight,
 };
 
 /// Dispatch teardown returns these obligations to the caller. Declaration
@@ -108,12 +107,12 @@ impl InvocationCompletion {
             .and_then(|dispatch| dispatch.scope.take_reply())
             .map(|stream| stream.settlement());
         let req = removal.dispatch;
-        let _completion = req.as_ref().map(|owner| owner.completion.settlement());
+        let _completion = req.as_ref().map(|owner| owner.owner().settlement());
         slot.scopes().end_dispatch(did);
         let mut abandoned_guest_work = false;
         if let Some(r) = &req {
             if did != crate::execution_engine::operations::INSTANCE_WORK {
-                r.completion.donate_to(slot.background());
+                r.owner().donate_to(slot.background());
                 abandoned_guest_work = self.operations.finish(slot.id(), did, keep).abandoned;
             }
         }

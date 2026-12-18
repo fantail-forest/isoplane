@@ -116,7 +116,7 @@ impl InstanceManager {
             .entries
             .lock()
             .values()
-            .filter(|resident| resident.module.app == *app)
+            .filter(|resident| resident.registration.revision().app == *app)
             .count();
         count < limit as usize && self.reclaim_idle_engine_slot()
     }

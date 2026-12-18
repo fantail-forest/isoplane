@@ -9,10 +9,23 @@ use isoplane_contracts::{
 use isoplane_sandbox::wasm_sandbox::RemainingBudget;
 
 use super::{ExecutionAccounting, FinalRecord, Usage};
-use crate::execution_engine::state::AllowanceDonation;
-
-#[cfg(test)]
 use isoplane_contracts::identity::InstanceId;
+
+/// A credit cannot be duplicated or redeemed at another instance.
+pub(in crate::execution_engine) struct AllowanceDonation {
+    instance: InstanceId,
+    unused: Duration,
+}
+
+impl AllowanceDonation {
+    fn measured(instance: InstanceId, unused: Duration) -> Self {
+        Self { instance, unused }
+    }
+
+    pub(in crate::execution_engine) fn redeem(self, instance: InstanceId) -> Option<Duration> {
+        (self.instance == instance).then_some(self.unused)
+    }
+}
 
 pub(in crate::execution_engine) struct Accounted {
     outcome: Option<Outcome>,

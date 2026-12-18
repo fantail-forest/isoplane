@@ -227,7 +227,7 @@ impl InvocationCompletion {
         let Some(active) = self.instances.remove_active(slot.id(), dispatch).dispatch else {
             return;
         };
-        let owner = active.completion;
+        let owner = active.owner();
         owner.select(reason, status);
         let stream = slot
             .scopes()
@@ -243,8 +243,8 @@ impl InvocationCompletion {
         }
         slot.scopes().end_dispatch(dispatch);
         self.operations.finish(slot.id(), dispatch, None);
-        if let Some(sender) = active.responder {
-            owner.answer(&sender, owner.failure_result(status, code));
+        if let Some(sender) = active.responder() {
+            owner.answer(sender, owner.failure_result(status, code));
         }
     }
 }
@@ -315,11 +315,11 @@ impl InvocationCompletion {
             .close_requests(Self::stop_unstarted, |id, dispatches| {
                 let slot = self.instances.resident(id);
                 for dispatch in dispatches {
-                    let owner = dispatch.completion;
+                    let owner = dispatch.owner();
                     owner.select(TerminalReason::Stopped, 503);
                     let state = slot
                         .as_ref()
-                        .and_then(|slot| slot.scopes().dispatch(dispatch.dispatch_id));
+                        .and_then(|slot| slot.scopes().dispatch(owner.dispatch_id()));
                     let stream = state.as_ref().and_then(|state| state.scope.take_reply());
                     let _response = stream.as_ref().map(|stream| stream.clone().settlement());
                     let _completion = owner.settlement();
@@ -330,11 +330,11 @@ impl InvocationCompletion {
                         state.request_cancellation();
                     }
                     if let Some(slot) = &slot {
-                        slot.scopes().end_dispatch(dispatch.dispatch_id);
+                        slot.scopes().end_dispatch(owner.dispatch_id());
                     }
-                    self.operations.finish(id, dispatch.dispatch_id, None);
-                    if let Some(sender) = dispatch.responder {
-                        owner.answer(&sender, owner.failure_result(503, "cell_stopped"));
+                    self.operations.finish(id, owner.dispatch_id(), None);
+                    if let Some(sender) = dispatch.responder() {
+                        owner.answer(sender, owner.failure_result(503, "cell_stopped"));
                     }
                 }
                 if let Some(slot) = slot {
