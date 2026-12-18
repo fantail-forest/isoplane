@@ -11,7 +11,9 @@ use crate::{
         ApplicationPolicy, CommandInputs, PreparationPolicy, ServerConfiguration,
         ValidatedConfiguration,
     },
-    control_channel::{ControlChannel, OperatorBinding, OperatorSocket, Server, StartupReport},
+    control_channel::{
+        ControlChannel, OperatorBinding, OperatorSocket, Restoring, Server, StartupReport,
+    },
     ingress_capacity::{IngressCapacityPolicy, ListenerSettings},
     observation::{LocalExecutionObserver, TelemetryError},
 };
@@ -158,7 +160,6 @@ struct RuntimeAssembly {
     engine: Arc<ExecutionEngine>,
     routes: Arc<RoutePublication>,
     http: HTTPServer,
-    commands: Arc<ControlChannel<Server>>,
     stop: CancellationToken,
     accepting: TaskTracker,
     completed: OnceCell<Result<(), ShutdownFailure>>,
@@ -176,18 +177,30 @@ struct Bound {
 }
 
 struct Startup {
-    control: Option<std::os::unix::net::UnixListener>,
+    opening: Option<PendingControl>,
     _binding: OperatorBinding,
     exclusion: Option<StartupGuard>,
 }
 
+struct PendingControl {
+    socket: std::os::unix::net::UnixListener,
+    commands: ControlChannel<Restoring>,
+}
+
+/// This value is moved into the operator acceptor. Assembly keeps the
+/// socket binding and daemon lease until all owners have stopped.
+struct LiveControl {
+    socket: OperatorSocket,
+    channel: ControlChannel<Server>,
+}
+
 impl Startup {
-    fn control(&mut self) -> anyhow::Result<OperatorSocket> {
-        let socket = self
-            .control
+    fn attach(&mut self) -> anyhow::Result<(OperatorSocket, ControlChannel<Restoring>)> {
+        let opening = self
+            .opening
             .take()
             .context("operator listener already started")?;
-        Ok(OperatorSocket::attach(socket)?)
+        Ok((OperatorSocket::attach(opening.socket)?, opening.commands))
     }
 }
 
@@ -240,8 +253,7 @@ impl RuntimeAssembly {
         };
         let result = async {
             let runtime = &bound.runtime;
-            let operator = bound.startup.control()?;
-            let report = runtime.reconcile(&mut bound.startup).await?;
+            let (report, operator) = Self::reconcile(&mut bound.startup).await?;
             let listeners = runtime.listen(public, diagnostics, operator, &mut bound.startup);
             tracing::info!(
                 node = %runtime.settings.node, proxy = %runtime.settings.proxy.listen,
@@ -317,7 +329,7 @@ impl RuntimeAssembly {
             selected: providers.startup,
             candidates: candidates.clone(),
         };
-        let commands = Arc::new(ControlChannel::server(inputs, lifecycle, routes.clone()));
+        let commands = ControlChannel::server(inputs, lifecycle, routes.clone());
         let catalog: Arc<dyn ApplicationMetadataSource> = routes.catalog();
         let dispatch: Arc<dyn InvocationDispatcher> = engine.clone();
         let ingress = Arc::new(IngressMetrics::new());
@@ -338,7 +350,6 @@ impl RuntimeAssembly {
                 engine,
                 routes,
                 http,
-                commands,
                 stop: CancellationToken::new(),
                 accepting: TaskTracker::new(),
                 completed: OnceCell::new(),
@@ -348,22 +359,27 @@ impl RuntimeAssembly {
                 candidates,
             },
             startup: Startup {
-                control: Some(control),
+                opening: Some(PendingControl {
+                    socket: control,
+                    commands,
+                }),
                 _binding: binding,
                 exclusion: Some(exclusion),
             },
         })
     }
 
-    async fn reconcile(&self, startup: &mut Startup) -> anyhow::Result<StartupReport> {
+    async fn reconcile(startup: &mut Startup) -> anyhow::Result<(StartupReport, LiveControl)> {
+        let (socket, commands) = startup.attach()?;
         let guard = startup
             .exclusion
             .as_mut()
             .context("missing installation startup guard")?;
-        self.commands.reconcile(guard).await.map_err(|error| {
-            guard.rollback();
-            error.into()
-        })
+        let (report, channel) = commands
+            .reconcile(guard)
+            .await
+            .inspect_err(|_| guard.rollback())?;
+        Ok((report, LiveControl { socket, channel }))
     }
 
     fn request_stop(&self) {

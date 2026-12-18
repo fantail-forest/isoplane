@@ -7,7 +7,12 @@ use isoplane_local::catalog::DeploymentPin;
 /// Keeps test-only installation and engine inspection out of the supervisor.
 pub struct StandaloneFixture {
     runtime: RuntimeAssembly,
-    startup: tokio::sync::Mutex<Startup>,
+    startup: tokio::sync::Mutex<FixtureStartup>,
+}
+
+struct FixtureStartup {
+    ready: Option<LiveControl>,
+    startup: Startup,
 }
 
 impl StandaloneFixture {
@@ -34,18 +39,23 @@ impl StandaloneFixture {
         )?;
         Ok(Arc::new(Self {
             runtime,
-            startup: tokio::sync::Mutex::new(startup),
+            startup: tokio::sync::Mutex::new(FixtureStartup {
+                ready: None,
+                startup,
+            }),
         }))
     }
 
     /// Reconcile the production selection records before accepting connections.
     pub async fn restore_installed(&self) -> anyhow::Result<()> {
-        let mut startup = self.startup.lock().await;
-        self.runtime.reconcile(&mut startup).await.map(drop)
+        let mut fixture = self.startup.lock().await;
+        let (_, operator) = RuntimeAssembly::reconcile(&mut fixture.startup).await?;
+        fixture.ready = Some(operator);
+        Ok(())
     }
 
     pub(crate) async fn release_startup_for_fixture(&self) {
-        drop(self.startup.lock().await.exclusion.take());
+        drop(self.startup.lock().await.startup.exclusion.take());
     }
 
     /// Run all three listeners on the normal supervisor.
@@ -54,11 +64,21 @@ impl StandaloneFixture {
         public: TcpListener,
         diagnostics: TcpListener,
     ) -> anyhow::Result<tokio::task::JoinHandle<anyhow::Result<()>>> {
-        let mut startup = self.startup.lock().await;
-        let operator = startup.control()?;
+        let mut fixture = self.startup.lock().await;
+        let operator = match fixture.ready.take() {
+            Some(ready) => ready,
+            None if fixture.startup.exclusion.is_none() => {
+                let (socket, channel) = fixture.startup.attach()?;
+                LiveControl {
+                    socket,
+                    channel: channel.fixture(),
+                }
+            }
+            None => RuntimeAssembly::reconcile(&mut fixture.startup).await?.1,
+        };
         let listeners = self
             .runtime
-            .listen(public, diagnostics, operator, &mut startup);
+            .listen(public, diagnostics, operator, &mut fixture.startup);
         let fixture = self.clone();
         Ok(tokio::spawn(async move {
             let result = fixture

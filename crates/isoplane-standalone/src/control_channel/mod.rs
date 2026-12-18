@@ -126,11 +126,16 @@ pub struct StartupReport {
     pub restored: usize,
 }
 
-/// Components receive a bound set of reads and explicit lifecycle and
-/// publication handles. Neither can create new deployment inputs.
-pub struct Server {
+/// Reconciliation is the only way to obtain a live server for an
+/// installation. The startup inventory is released at that handoff.
+pub(crate) struct Restoring {
     commands: CommandListener,
     startup: StartupReconciliation,
+}
+
+/// The live listener holds no access to the startup inventory.
+pub struct Server {
+    commands: CommandListener,
 }
 
 struct Installation {
@@ -171,7 +176,7 @@ pub(crate) struct OperatorInputs {
     pub(crate) candidates: Arc<CandidateInventory>,
 }
 
-impl ControlChannel<Server> {
+impl ControlChannel<Restoring> {
     pub(crate) fn server(
         inputs: OperatorInputs,
         lifecycle: Arc<dyn ApplicationLifecycle>,
@@ -181,7 +186,7 @@ impl ControlChannel<Server> {
             owner: inputs.owner,
             inventory: inputs.inventory,
         });
-        Self(Server {
+        Self(Restoring {
             commands: CommandListener::new(
                 installed.clone(),
                 inputs.memory_ceiling,
@@ -199,10 +204,29 @@ impl ControlChannel<Server> {
         })
     }
 
-    pub async fn reconcile(&self, guard: &mut StartupGuard) -> Result<StartupReport, ControlError> {
-        Ok(self.0.startup.reconcile(guard).await?)
+    pub(crate) async fn reconcile(
+        self,
+        guard: &mut StartupGuard,
+    ) -> Result<(StartupReport, ControlChannel<Server>), ControlError> {
+        let report = self.0.startup.reconcile(guard).await?;
+        Ok((
+            report,
+            ControlChannel(Server {
+                commands: self.0.commands,
+            }),
+        ))
     }
 
+    /// Ephemeral fixtures have already published their own selections.
+    #[cfg(any(test, feature = "test-util"))]
+    pub(crate) fn fixture(self) -> ControlChannel<Server> {
+        ControlChannel(Server {
+            commands: self.0.commands,
+        })
+    }
+}
+
+impl ControlChannel<Server> {
     pub async fn listen(
         &self,
         socket: OperatorSocket,

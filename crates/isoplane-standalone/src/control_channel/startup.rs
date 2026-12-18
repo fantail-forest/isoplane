@@ -42,7 +42,7 @@ impl StartupReconciliation {
         }
     }
     pub(super) async fn reconcile(
-        &self,
+        self,
         guard: &mut StartupGuard,
     ) -> Result<super::StartupReport, Rejection> {
         let names: Vec<_> = self

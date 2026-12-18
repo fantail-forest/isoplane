@@ -1,6 +1,5 @@
-use super::{RuntimeAssembly, Startup};
+use super::{LiveControl, RuntimeAssembly, Startup};
 use crate::{
-    control_channel::OperatorSocket,
     diagnostics::DiagnosticsServer,
     memory_pressure::{MemoryPressureMonitor, SamplingStatus},
 };
@@ -71,7 +70,7 @@ impl RuntimeAssembly {
         &self,
         public: TcpListener,
         diagnostic: TcpListener,
-        operator: OperatorSocket,
+        operator: LiveControl,
         startup: &mut Startup,
     ) -> Listeners {
         let ready = CancellationToken::new();
@@ -112,10 +111,10 @@ impl RuntimeAssembly {
             "diagnostic",
             diagnostics.run(self.stop.child_token()),
         );
-        let control = self.commands.clone();
+        let LiveControl { socket, channel } = operator;
         let stop = self.stop.child_token();
         listeners.spawn(ready.clone(), "operator", async move {
-            control.listen(operator, &stop).await
+            channel.listen(socket, &stop).await
         });
 
         tracing::info!(capacity=%self.limits,"public HTTP admission");
