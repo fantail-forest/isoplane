@@ -24,7 +24,7 @@ enum Scope {
 
 /// Optional project turn, kept until both execution and the transport
 /// have released their exact target. Only a debugger needs exclusion.
-type Acquire = dyn Fn() -> Result<Arc<dyn Send + Sync>, LookupError> + Send + Sync;
+type Acquire = dyn Fn() -> Option<Arc<dyn Send + Sync>> + Send + Sync;
 struct ProjectRoute {
     target: Arc<RegistrationTarget>,
     generation: u64,
@@ -34,7 +34,7 @@ struct ProjectRoute {
 impl ProjectRoute {
     fn resolve(&self) -> Result<InvocationTarget, LookupError> {
         let backing: Arc<dyn Send + Sync> = match &self.acquire {
-            Some(acquire) => acquire()?,
+            Some(acquire) => acquire().ok_or(LookupError::Unavailable)?,
             None => self.target.clone(),
         };
         self.target.pin(backing).ok_or(LookupError::Unavailable)

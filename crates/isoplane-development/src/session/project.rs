@@ -8,7 +8,7 @@ use super::{
 use anyhow::{ensure, Context};
 use isoplane_contracts::{
     config::AppManifest,
-    identity::{Revision, RuntimeVersion},
+    identity::{GuestSettings, Revision, RuntimeVersion, SettingsSnapshot},
     lifecycle::ApplicationLifecycle,
 };
 use isoplane_execution::execution_engine::{ExecutionConfig, ExecutionEngine};
@@ -16,7 +16,6 @@ use isoplane_local::{
     artifacts::{self, ProjectBaselines, ProjectPublication},
     catalog::archive::ArchiveLimits,
 };
-use isoplane_providers::application_secret_source::{GuestSettings, SettingsSnapshot};
 use isoplane_runtime_build::{
     administration::{CacheAdministration, HostLibrary},
     baseline::RuntimeBaselines,

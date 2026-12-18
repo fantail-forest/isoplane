@@ -31,7 +31,6 @@ isoplane-contracts = { workspace = true, features = ["host"] }
 isoplane-execution.workspace = true
 isoplane-ingress.workspace = true
 isoplane-local = { workspace = true, features = ["development"] }
-isoplane-providers.workspace = true
 isoplane-runtime-build.workspace = true
 isoplane-sandbox.workspace = true
 

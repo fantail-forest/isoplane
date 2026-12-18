@@ -2,12 +2,12 @@
 //! No local session can issue a durable selection or switch a server route.
 use super::project::{PreparedRevision, RevisionSource};
 use isoplane_contracts::{
+    identity::RegistrationTarget,
     lifecycle::{ApplicationLifecycle, RegistrationSource, SelectionDecision},
     observation::ExecutionObserver,
 };
 use isoplane_ingress::http_server::RoutePublisher;
 use isoplane_local::catalog;
-use isoplane_providers::application_metadata_source::ApplicationMetadataSource;
 use isoplane_sandbox::wasm_sandbox::{
     ConnectionCeilings, ConnectionLimits, ConnectionSettings, LocalDevelopmentDestinations,
     NetworkLimits,
@@ -64,7 +64,8 @@ impl EntryPolicy {
 
 pub(super) struct ActiveRevision {
     engine: Arc<ExecutionEngine>,
-    lookup: Arc<dyn ApplicationMetadataSource>,
+    target: RegistrationTarget,
+    generation: u64,
     entry: EntryPolicy,
     first_use: Option<JoinHandle<()>>,
 }
@@ -115,7 +116,7 @@ impl ActiveRevision {
                         return Err(error.into());
                     }
                 };
-                let lookup = catalog::project(registration.target().clone(), generation, None);
+                let target = registration.target().clone();
                 let first_use = tokio::spawn(async move {
                     if registration.first_use().await.is_ok() {
                         if let Err(error) = registration.confirm(SelectionDecision::Selected) {
@@ -125,14 +126,14 @@ impl ActiveRevision {
                 });
                 Ok(Self {
                     engine,
-                    lookup: Arc::new(lookup),
+                    target,
+                    generation,
                     entry: EntryPolicy::Ordinary,
                     first_use: Some(first_use),
                 })
             }
             #[cfg(feature = "local-debug")]
             RevisionSource::Debug(session) => {
-                use isoplane_providers::application_metadata_source::LookupError;
                 let engine = ExecutionEngine::start_debug(config, services()?, capacity, reports)?;
                 let debug = match session.register(&engine, _changed) {
                     Ok(debug) => debug,
@@ -141,18 +142,11 @@ impl ActiveRevision {
                         return Err(error.into());
                     }
                 };
-                let entry = EntryPolicy::Debug(debug.clone());
-                let lookup = catalog::project(
-                    debug.target(),
-                    generation,
-                    Some(Box::new(move || {
-                        debug.lease().map_err(|_| LookupError::Unavailable)
-                    })),
-                );
                 Ok(Self {
                     engine,
-                    lookup: Arc::new(lookup),
-                    entry,
+                    target: debug.target(),
+                    generation,
+                    entry: EntryPolicy::Debug(debug),
                     first_use: None,
                 })
             }
@@ -164,7 +158,16 @@ impl ActiveRevision {
     }
 
     pub(super) fn publish(&self, routes: &mut RoutePublisher) {
-        routes.publish(self.lookup.clone(), self.engine.clone());
+        let route = catalog::project(
+            self.target.clone(),
+            self.generation,
+            match self.entry.clone() {
+                EntryPolicy::Ordinary => None,
+                #[cfg(feature = "local-debug")]
+                EntryPolicy::Debug(debug) => Some(Box::new(move || debug.lease())),
+            },
+        );
+        routes.publish(Arc::new(route), self.engine.clone());
     }
 
     pub(super) async fn shutdown(self) -> anyhow::Result<()> {

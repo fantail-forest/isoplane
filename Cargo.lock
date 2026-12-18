@@ -1499,7 +1499,6 @@ dependencies = [
  "isoplane-fixtures",
  "isoplane-ingress",
  "isoplane-local",
- "isoplane-providers",
  "isoplane-runtime-build",
  "isoplane-sandbox",
  "isoplane-test-support",

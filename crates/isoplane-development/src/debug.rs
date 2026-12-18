@@ -3,11 +3,10 @@
 use isoplane_contracts::{
     config::AppManifest,
     guest::filesystem::DEBUG_AGENT_PATH,
-    identity::{RegistrationTarget, RuntimeVersion},
+    identity::{RegistrationTarget, RuntimeVersion, SettingsSnapshot},
     lifecycle::LifecycleError,
 };
 use isoplane_execution::execution_engine::{DebugRegistration, ExecutionEngine};
-use isoplane_providers::application_secret_source::SettingsSnapshot;
 use isoplane_sandbox::wasm_sandbox::{
     DebugCapability, DebugFault, DebugModule, GuestFile, GuestFiles, ModuleProfile, ModulePurpose,
     SandboxProfile, WasmSandbox,
@@ -26,8 +25,6 @@ pub(crate) enum DebugError {
     InvalidEndpoint,
     #[error("the project cannot run under this debugger")]
     Unsupported,
-    #[error("a debug request or replacement is already active")]
-    Busy,
     #[error("debug preparation failed: {0:#}")]
     Preparation(#[source] anyhow::Error),
     #[error("the debug session stopped")]
@@ -167,8 +164,8 @@ impl ActiveDebug {
         self.pause();
         self.registration.stop();
     }
-    pub(crate) fn lease(&self) -> Result<Arc<dyn Send + Sync>, DebugError> {
-        self.gate.enter()
+    pub(crate) fn lease(&self) -> Option<Arc<dyn Send + Sync>> {
+        self.gate.try_enter()
     }
 }
 
@@ -211,13 +208,13 @@ impl DebugGate {
     fn active(&self) -> bool {
         matches!(*self.state.lock(), Turns::Serving | Turns::Draining)
     }
-    fn enter(self: &Arc<Self>) -> Result<Arc<dyn Send + Sync>, DebugError> {
+    fn try_enter(self: &Arc<Self>) -> Option<Arc<dyn Send + Sync>> {
         let mut state = self.state.lock();
         if !matches!(*state, Turns::Ready) {
-            return Err(DebugError::Busy);
+            return None;
         }
         *state = Turns::Serving;
-        Ok(Arc::new(DebugTurn(self.clone())))
+        Some(Arc::new(DebugTurn(self.clone())))
     }
 }
 
@@ -257,9 +254,9 @@ mod tests {
     async fn replacement_excludes_new_entries_and_waits_for_work_and_delivery() {
         let changed = Arc::new(Notify::new());
         let gate = DebugGate::new(changed.clone());
-        let work = gate.enter().unwrap();
+        let work = gate.try_enter().unwrap();
         let delivery = work.clone();
-        assert!(matches!(gate.enter(), Err(DebugError::Busy)));
+        assert!(gate.try_enter().is_none());
         gate.pause();
         drop(work);
         assert!(gate.active());
@@ -268,13 +265,13 @@ mod tests {
             .await
             .unwrap();
         assert!(!gate.active());
-        assert!(matches!(gate.enter(), Err(DebugError::Busy)));
+        assert!(gate.try_enter().is_none());
         gate.resume();
-        let request = gate.enter().unwrap();
+        let request = gate.try_enter().unwrap();
         gate.pause();
         gate.resume();
-        assert!(matches!(gate.enter(), Err(DebugError::Busy)));
+        assert!(gate.try_enter().is_none());
         drop(request);
-        assert!(gate.enter().is_ok());
+        assert!(gate.try_enter().is_some());
     }
 }

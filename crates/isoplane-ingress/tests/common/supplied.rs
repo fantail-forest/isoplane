@@ -215,7 +215,7 @@ async fn a_queued_request_keeps_its_dispatcher_while_a_project_reloads() {
         1,
         Some(Box::new(move || {
             looked.try_send(()).unwrap();
-            Ok(Arc::new(()))
+            Some(Arc::new(()))
         })),
     );
     let (attempted, mut attempts) = mpsc::channel(2);
