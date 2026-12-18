@@ -31,7 +31,8 @@ fn finalization_counts_overlapping_polls_once_and_never_reopens() {
 #[test]
 fn missing_or_overflowing_intervals_cannot_donate_or_certify_usage() {
     let budget = RemainingBudget::default();
-    for last in [None, Some(u64::MAX)] {
+    let regressed = clock::with_readings([100, 99], || OccupancyInterval::start().try_elapsed_ns());
+    for (last, known_ns) in [(regressed, 11), (Some(u64::MAX), u64::MAX)] {
         let mut record = ExecutionRecord::default();
         record.charge_poll(Some(11));
         record.charge_poll(last);
@@ -44,10 +45,7 @@ fn missing_or_overflowing_intervals_cannot_donate_or_certify_usage() {
         let donation = usage.unused(budget);
         assert_eq!(usage.occupied_ns(), None);
         assert_eq!(donation, None);
-        assert_eq!(
-            usage.occupancy_ns,
-            if last.is_some() { u64::MAX } else { 11 }
-        );
+        assert_eq!(usage.occupancy_ns, known_ns);
     }
     let app = ApplicationUsage::new();
     app.record_interval(Some(u64::MAX - 10));

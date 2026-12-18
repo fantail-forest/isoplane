@@ -145,9 +145,10 @@ impl OccupancyInterval {
             start: try_read_occupancy_ns(),
         }
     }
-    /// `None` if either end could not be read.
+    /// A missing or regressing endpoint invalidates the measurement.
+    /// Only equal readings can certify a zero-cost interval.
     pub fn try_elapsed_ns(&self) -> Option<u64> {
-        Some(try_read_occupancy_ns()?.saturating_sub(self.start?))
+        try_read_occupancy_ns()?.checked_sub(self.start?)
     }
 }
 
