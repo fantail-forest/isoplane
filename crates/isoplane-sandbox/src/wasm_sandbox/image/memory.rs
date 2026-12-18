@@ -14,33 +14,22 @@ const OVERLAY_MAGIC: &[u8; 8] = b"ISOPOVL1";
 
 pub(crate) enum ImageStorage {
     Owned(Vec<u8>),
-    /// A mapped baseline file. Its watch outlives the mapping, so a range is
-    /// never watched after it is unmapped.
-    #[cfg(not(windows))]
+    /// Only Linux supports watched backing. Unregister the watch before
+    /// releasing its address range.
+    #[cfg(target_os = "linux")]
     Mapped {
-        #[cfg(target_os = "linux")]
-        watch: crate::wasm_sandbox::image::fault::Watch,
+        watch: super::fault::Watch,
         bytes: memmap2::Mmap,
     },
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 impl ImageStorage {
-    /// Maps a baseline whose failed page-ins read as zeros and mark it failed.
     pub(crate) fn mapped(bytes: memmap2::Mmap) -> std::io::Result<Self> {
-        #[cfg(target_os = "linux")]
-        let watch = {
-            let start = bytes.as_ptr() as usize;
-            crate::wasm_sandbox::image::fault::Watch::new(
-                start..start + bytes.len(),
-                crate::wasm_sandbox::image::fault::Access::Read,
-            )?
-        };
-        Ok(Self::Mapped {
-            #[cfg(target_os = "linux")]
-            watch,
-            bytes,
-        })
+        let start = bytes.as_ptr() as usize;
+        let watch =
+            super::fault::Watch::new(start..start + bytes.len(), super::fault::Access::Read)?;
+        Ok(Self::Mapped { watch, bytes })
     }
 }
 
@@ -48,7 +37,7 @@ impl AsRef<[u8]> for ImageStorage {
     fn as_ref(&self) -> &[u8] {
         match self {
             Self::Owned(bytes) => bytes,
-            #[cfg(not(windows))]
+            #[cfg(target_os = "linux")]
             Self::Mapped { bytes, .. } => bytes,
         }
     }
@@ -535,8 +524,6 @@ impl MemoryLayer {
             ImageStorage::Owned(_) => false,
             #[cfg(target_os = "linux")]
             ImageStorage::Mapped { watch, .. } => watch.faulted(),
-            #[cfg(not(any(target_os = "linux", windows)))]
-            ImageStorage::Mapped { .. } => false,
         }
     }
 

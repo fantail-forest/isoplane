@@ -124,7 +124,7 @@ struct ImageBacking {
     origin: Option<VerifiedOrigin>,
     #[cfg(target_os = "linux")]
     initialization_layer: Option<wasmtime::CowMemoryImage>,
-    activation_prefetch: Option<Arc<crate::wasm_sandbox::image::format::prefetch::Payloads>>,
+    activation_prefetch: Option<Arc<format::prefetch::WorkingSet>>,
     filesystem: crate::wasm_sandbox::filesystem::GuestFileSystem,
     /// The compiled module. Prepared templates with the same native payload
     /// share one, and holding it keeps its engine's index entry alive.
@@ -266,8 +266,8 @@ impl TemplateImage {
     /// already resident; call it off the dispatch path, at load and while the
     /// template is in use, since memory pressure can evict it.
     pub fn warm_page_cache(&self) -> Result<()> {
-        if let Some(payloads) = &self.inner.activation_prefetch {
-            payloads.warm()?;
+        if let Some(working_set) = &self.inner.activation_prefetch {
+            working_set.warm()?;
         }
         Ok(())
     }

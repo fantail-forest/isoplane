@@ -4,6 +4,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(target_os = "linux")]
 use super::super::memory::ImageStorage;
 use super::native::NativeCopy;
 use super::{Manifest, PreparedError, PreparedTemplate, Result, MANIFEST, PAYLOAD_NAMES};
@@ -223,69 +224,75 @@ fn read_manifest_bytes(directory: &Path) -> Result<Vec<u8>> {
 pub(super) struct Verified {
     pub(super) native: Option<NativeCopy>,
     pub(super) baseline: Baseline,
-    pub(super) state: File,
+    pub(super) state: Snapshot,
 }
 
 impl Verified {
-    /// The payload files still read from storage, in `PAYLOAD_NAMES` order.
+    /// Sources for checking and applying read-ahead hints, in manifest order.
     pub(super) fn each(&self) -> [Option<&File>; 3] {
-        [None, Some(&self.baseline.source), Some(&self.state)]
+        [None, Some(&self.baseline.source), Some(&self.state.source)]
     }
 }
 
-/// Unix can keep a mapping across removal of the publication. Windows
-/// instead retains the sparse bytes as the verifier hashes them. In both
-/// cases a restore uses exactly the data that passed verification.
+/// The verifier streams the same bytes to the hasher and to the decoder's
+/// snapshot. The file is only needed to process read-ahead hints.
+pub(super) struct Snapshot {
+    source: File,
+    bytes: Vec<u8>,
+}
+
+impl Snapshot {
+    fn verify(directory: &Path, manifest: &Manifest, payload: PreparedPayload) -> Result<Self> {
+        let mut bytes = Vec::new();
+        let source = open_verified_payload(directory, manifest, payload.index(), &mut bytes)?;
+        Ok(Self { source, bytes })
+    }
+
+    pub(super) fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub(super) fn into_bytes(self) -> Vec<u8> {
+        self.bytes
+    }
+}
+
+/// Linux restores directly from watched pages. Other platforms populate
+/// each private memory from a shared copy of the verified sparse layer.
+#[cfg(target_os = "linux")]
 pub(super) struct Baseline {
     source: File,
-    #[cfg(windows)]
-    resident: Vec<u8>,
 }
 
+#[cfg(target_os = "linux")]
 impl Baseline {
-    #[cfg(target_os = "linux")]
-    pub(super) fn layer_file(&self) -> Result<File> {
-        self.source
-            .try_clone()
-            .map_err(|error| PreparedError::Engine(error.into()))
-    }
-
-    /// # Safety
-    /// A file backing the returned storage must stay immutable.
-    #[cfg(windows)]
-    pub(super) unsafe fn into_storage(self, _directory: &Path) -> Result<ImageStorage> {
-        Ok(ImageStorage::Owned(self.resident))
-    }
-
-    /// # Safety
-    /// The verified file must stay unchanged for the life of the image.
-    #[cfg(not(windows))]
-    pub(super) unsafe fn into_storage(self, directory: &Path) -> Result<ImageStorage> {
-        let path = directory.join(super::BASELINE);
-        // SAFETY: the provider retains the immutable file's backing.
-        let bytes = unsafe { memmap2::Mmap::map(&self.source) }
-            .map_err(|source| io("map baseline", &path, source))?;
-        ImageStorage::mapped(bytes).map_err(|source| io("watch baseline", &path, source))
-    }
-
     fn verify(directory: &Path, manifest: &Manifest) -> Result<Self> {
-        #[cfg(windows)]
-        let mut copy = Vec::new();
-        #[cfg(not(windows))]
-        let mut copy = std::io::sink();
         let source = open_verified_payload(
             directory,
             manifest,
             PreparedPayload::Baseline.index(),
-            &mut copy,
+            &mut std::io::sink(),
         )?;
-        Ok(Self {
-            source,
-            #[cfg(windows)]
-            resident: copy,
-        })
+        Ok(Self { source })
+    }
+
+    /// # Safety
+    /// The provider retains the immutable file for the lifetime of both
+    /// the watched mapping and the instance layers created from it.
+    pub(super) unsafe fn into_layer(self, directory: &Path) -> Result<(ImageStorage, File)> {
+        let path = directory.join(super::BASELINE);
+        // SAFETY: the provider retains the immutable file's backing.
+        let bytes = unsafe { memmap2::Mmap::map(&self.source) }
+            .map_err(|source| io("map baseline", &path, source))?;
+        let storage =
+            ImageStorage::mapped(bytes).map_err(|source| io("watch baseline", &path, source))?;
+        Ok((storage, self.source))
     }
 }
+
+#[cfg(not(target_os = "linux"))]
+type Baseline = Snapshot;
 
 /// Opens and verifies the payloads, copying the native one only when `native`.
 pub(super) fn open_verified(
@@ -307,14 +314,14 @@ pub(super) fn open_verified(
                 Ok(copy)
             })
         });
-        let baseline = spawn_under(scope, &parent, || Baseline::verify(directory, manifest));
+        let baseline = spawn_under(scope, &parent, || {
+            #[cfg(target_os = "linux")]
+            return Baseline::verify(directory, manifest);
+            #[cfg(not(target_os = "linux"))]
+            Snapshot::verify(directory, manifest, PreparedPayload::Baseline)
+        });
         let state = spawn_under(scope, &parent, || {
-            open_verified_payload(
-                directory,
-                manifest,
-                PreparedPayload::State.index(),
-                &mut std::io::sink(),
-            )
+            Snapshot::verify(directory, manifest, PreparedPayload::State)
         });
         Ok(Verified {
             native: native.map(join).transpose()?,

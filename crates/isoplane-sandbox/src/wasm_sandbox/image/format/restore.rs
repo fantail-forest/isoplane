@@ -6,7 +6,7 @@ use super::layer;
 use super::{
     files, matching_base, native, prefetch, state, ImageMismatch, ImageTarget, Manifest,
     NativeLoad, PreparedError, PreparedIdentity, PreparedTemplate, PreparedTemplateData, ReadAhead,
-    Result, STATE,
+    Result,
 };
 use crate::wasm_sandbox::{GuestFiles, RestoredImage, TemplateImage, WasmSandbox};
 use std::path::Path;
@@ -112,8 +112,10 @@ impl WasmSandbox {
     /// Load native code from a private verified copy. When sharing is
     /// allowed the same engine can reuse a module with the recorded digest.
     ///
-    /// On Linux a watched fault from a lost baseline page prevents further
-    /// activation until the provider reloads the template.
+    /// Decode state from the bytes collected during verification. Linux
+    /// watches the mapped baseline and stops activating a failed template
+    /// until its provider reloads it. Other platforms share verified sparse
+    /// bytes across instances of the same template.
     ///
     /// # Safety
     /// Native bytes must originate from the controlled local compiler and remain in trusted
@@ -170,17 +172,16 @@ impl ImageTarget<'_> {
         self,
         baseline: ImageStorage,
         base: Option<&TemplateImage>,
-        encoded: &[u8],
-    ) -> Result<(MemoryLayer, state::State)> {
+        state: &state::State,
+    ) -> Result<MemoryLayer> {
         let image = MemoryLayer::from_storage_over(
             baseline,
             base.map(|base| base.inner.image.clone()),
             self.memory_limit as usize,
         )
         .map_err(PreparedError::Invalid)?;
-        let state: state::State = postcard::from_bytes(encoded)?;
         state.validate(&image, self.memory_limit)?;
-        Ok((image, state))
+        Ok(image)
     }
 }
 
@@ -201,10 +202,11 @@ impl ImageReader<'_> {
         prepared.manifest.check(self.target, expected)?;
         let base = matching_base(&prepared.manifest, base)?;
         prepared.verify_payloads()?;
-        let (_, state) = self.target.contents(
+        let state = postcard::from_bytes(&prepared.payloads[2])?;
+        self.target.contents(
             ImageStorage::Owned(prepared.payloads[1].clone()),
             base,
-            &prepared.payloads[2],
+            &state,
         )?;
         state.filesystem(self.platform)?;
         Ok(PreparedTemplate { data: prepared })
@@ -247,9 +249,10 @@ impl ImageReader<'_> {
         let base = matching_base(manifest, base)?;
         product.data.verify_payloads()?;
         let [native, baseline, state] = &product.data.payloads;
-        let (image, state) =
-            self.target
-                .contents(ImageStorage::Owned(baseline.clone()), base, state)?;
+        let state = postcard::from_bytes(state)?;
+        let image = self
+            .target
+            .contents(ImageStorage::Owned(baseline.clone()), base, &state)?;
         let native_hash = manifest.files[0].hash;
         let held = match base {
             Some(base) => Some(base.inner.native.clone()),
@@ -294,24 +297,22 @@ impl ImageReader<'_> {
         };
         let files = files::open_verified(directory, &manifest, held.is_none())?;
         files::advise(&files, &manifest, prefetch)?;
-        let activation_prefetch = prefetch::Payloads::new(files.each(), directory)?;
+        let state: state::State = postcard::from_bytes(files.state.bytes())?;
+        let activation_prefetch =
+            prefetch::WorkingSet::select(files.each(), directory, &state.prefetch)?;
         let files::Verified {
             native,
             baseline,
-            state,
+            state: encoded,
         } = files;
+        drop(encoded);
         #[cfg(target_os = "linux")]
-        let layer_file = baseline.layer_file()?;
-        // SAFETY: the provider keeps verified backing immutable. The caller
-        // contains faults during use of the mapping.
-        let baseline = unsafe { baseline.into_storage(directory)? };
-        // SAFETY: this is the verified held inode; the caller guarantees unchanged contents and contains I/O faults.
-        let state = unsafe { memmap2::Mmap::map(&state) }.map_err(|source| PreparedError::Io {
-            operation: "map state",
-            path: directory.join(STATE),
-            source,
-        })?;
-        let (image, state) = self.target.contents(baseline, base, &state)?;
+        // SAFETY: the provider keeps the backing immutable. The image
+        // watches it for the lifetime of the mapping.
+        let (baseline, layer_file) = unsafe { baseline.into_layer(directory)? };
+        #[cfg(not(target_os = "linux"))]
+        let baseline = ImageStorage::Owned(baseline.into_bytes());
+        let image = self.target.contents(baseline, base, &state)?;
         let native = match (held, native) {
             (Some(held), _) => held,
             (None, Some(native)) => {
@@ -338,7 +339,6 @@ impl ImageReader<'_> {
         } else {
             None
         };
-        let activation_prefetch = activation_prefetch.select(&state.prefetch)?;
         activation_prefetch.warm()?;
         let mut restored = TemplateImage::restore(self.platform, native, &manifest, state, image)?;
         #[cfg(target_os = "linux")]

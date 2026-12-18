@@ -4,92 +4,79 @@ use std::path::{Path, PathBuf};
 
 use super::{PreparedError, Result, PAYLOAD_NAMES};
 
-/// Retained payload files for page-cache warming. A payload is absent when
-/// the engine holds it in memory, as it does native code.
-pub(crate) struct Payloads(Vec<Option<Payload>>);
+/// Only selected ranges and their backing files follow a template into
+/// activation. The verifier can release the remaining files immediately.
+pub(in crate::wasm_sandbox::image) struct WorkingSet(Vec<Pages>);
 
-struct Payload {
+struct Pages {
     ranges: Vec<std::ops::Range<u64>>,
     file: File,
     path: PathBuf,
-    length_bytes: u64,
 }
 
-impl Payloads {
-    pub(super) fn new(files: [Option<&File>; 3], directory: &Path) -> Result<Self> {
-        let payloads = files
-            .into_iter()
-            .zip(PAYLOAD_NAMES)
-            .map(|(file, name)| {
-                let Some(file) = file else {
-                    return Ok(None);
-                };
-                let path = directory.join(name);
-                let file = file.try_clone().map_err(|source| PreparedError::Io {
-                    operation: "retain prefetch file",
+impl WorkingSet {
+    pub(super) fn select(
+        sources: [Option<&File>; 3],
+        directory: &Path,
+        hints: &[super::ReadAhead],
+    ) -> Result<Self> {
+        let mut pages = Vec::new();
+        for (index, source) in sources.into_iter().enumerate() {
+            let Some(source) = source else { continue };
+            let mut ranges = hints
+                .iter()
+                .filter(|hint| hint.payload.index() == index)
+                .map(|hint| {
+                    let end = hint
+                        .offset_bytes
+                        .checked_add(hint.length_bytes)
+                        .ok_or(PreparedError::Invalid("learned prefetch overflow"))?;
+                    Ok(hint.offset_bytes..end)
+                })
+                .collect::<Result<Vec<_>>>()?;
+            if ranges.is_empty() {
+                continue;
+            }
+            let path = directory.join(PAYLOAD_NAMES[index]);
+            let length = source
+                .metadata()
+                .map_err(|source| PreparedError::Io {
+                    operation: "size prefetch file",
                     path: path.clone(),
                     source,
-                })?;
-                let length_bytes = file
-                    .metadata()
-                    .map_err(|source| PreparedError::Io {
-                        operation: "size prefetch file",
-                        path: path.clone(),
-                        source,
-                    })?
-                    .len();
-                Ok(Some(Payload {
-                    ranges: Vec::new(),
-                    file,
-                    path,
-                    length_bytes,
-                }))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        Ok(Self(payloads))
-    }
-
-    /// Keeps the learned `ranges`, dropping those in a payload already held.
-    pub(super) fn select(mut self, ranges: &[super::ReadAhead]) -> Result<Self> {
-        for payload in self.0.iter_mut().flatten() {
-            payload.ranges.clear();
-        }
-        for range in ranges {
-            let Some(payload) = &mut self.0[range.payload.index()] else {
-                continue;
-            };
-            let end = range
-                .offset_bytes
-                .checked_add(range.length_bytes)
-                .ok_or(PreparedError::Invalid("learned prefetch overflow"))?;
-            if range.length_bytes == 0 || end > payload.length_bytes {
+                })?
+                .len();
+            ranges.sort_unstable_by_key(|range| range.start);
+            if ranges
+                .iter()
+                .any(|range| range.is_empty() || range.end > length)
+            {
                 return Err(PreparedError::Invalid("learned prefetch exceeds payload"));
             }
-            payload.ranges.push(range.offset_bytes..end);
-        }
-        for payload in self.0.iter_mut().flatten() {
-            payload.ranges.sort_by_key(|range| range.start);
-            if payload
-                .ranges
-                .windows(2)
-                .any(|pair| pair[0].end > pair[1].start)
-            {
+            if ranges.windows(2).any(|pair| pair[0].end > pair[1].start) {
                 return Err(PreparedError::Invalid("overlapping learned prefetch"));
             }
+            // Check every range even when subsequent activations read
+            // their sparse baseline directly from the verified bytes.
+            #[cfg(not(target_os = "linux"))]
+            if index == super::PreparedPayload::Baseline.index() {
+                continue;
+            }
+            let file = source.try_clone().map_err(|source| PreparedError::Io {
+                operation: "retain prefetch file",
+                path: path.clone(),
+                source,
+            })?;
+            pages.push(Pages { ranges, file, path });
         }
-        // Keep checking the learned ranges against the verified file even
-        // when this host keeps the image in memory. Only file-backed data
-        // benefits from warming the source on later activations.
-        #[cfg(windows)]
-        self.0[super::PreparedPayload::Baseline.index()].take();
-        Ok(self)
+        Ok(Self(pages))
     }
 
     /// Asks the kernel to bring the learned ranges into the page cache. It
     /// reads ahead asynchronously and skips pages already resident, so warming
     /// a resident template costs microseconds and copies nothing.
     #[cfg(target_os = "linux")]
-    pub(crate) fn warm(&self) -> Result<()> {
+    pub(in crate::wasm_sandbox::image) fn warm(&self) -> Result<()> {
         use std::os::fd::AsRawFd;
         let _span = tracing::info_span!(
             "template_warm",
@@ -97,7 +84,7 @@ impl Payloads {
             mode = "fadvise_willneed"
         )
         .entered();
-        for payload in self.0.iter().flatten() {
+        for payload in &self.0 {
             for range in &payload.ranges {
                 let (Ok(offset), Ok(length)) = (
                     libc::off_t::try_from(range.start),
@@ -132,15 +119,18 @@ impl Payloads {
     /// Reads the learned ranges through a bounded scratch buffer, which warms
     /// the file cache on a platform with no read-ahead advice.
     #[cfg(not(target_os = "linux"))]
-    pub(crate) fn warm(&self) -> Result<()> {
+    pub(in crate::wasm_sandbox::image) fn warm(&self) -> Result<()> {
         let _span = tracing::info_span!(
             "template_warm",
             total_bytes = self.total_bytes(),
             mode = "file_range_read"
         )
         .entered();
+        if self.0.is_empty() {
+            return Ok(());
+        }
         let mut scratch = vec![0; 64 * 1024];
-        for payload in self.0.iter().flatten() {
+        for payload in &self.0 {
             for range in &payload.ranges {
                 read_range(&payload.file, range.clone(), &mut scratch).map_err(|source| {
                     PreparedError::Io {
@@ -157,7 +147,6 @@ impl Payloads {
     fn total_bytes(&self) -> u64 {
         self.0
             .iter()
-            .flatten()
             .flat_map(|p| &p.ranges)
             .map(|r| r.end - r.start)
             .sum()
@@ -276,18 +265,23 @@ mod tests {
         Ok(())
     }
 
-    fn payloads() -> ([tempfile::NamedTempFile; 3], Payloads) {
-        let files = std::array::from_fn(|_| {
+    fn payloads() -> [tempfile::NamedTempFile; 3] {
+        std::array::from_fn(|_| {
             let mut file = tempfile::NamedTempFile::new().expect("payload");
             file.write_all(b"abcdefghijklmnopq").expect("payload bytes");
             file
-        });
-        let payloads = Payloads::new(
+        })
+    }
+
+    fn select(
+        files: &[tempfile::NamedTempFile; 3],
+        hints: &[super::super::ReadAhead],
+    ) -> Result<WorkingSet> {
+        WorkingSet::select(
             files.each_ref().map(|file| Some(file.as_file())),
             Path::new("test-payloads"),
+            hints,
         )
-        .expect("retained payloads");
-        (files, payloads)
     }
 
     fn native_range(offset_bytes: u64, length_bytes: u64) -> super::super::ReadAhead {
@@ -300,10 +294,10 @@ mod tests {
 
     #[test]
     fn selection_refuses_empty_ranges() {
-        let (_files, payloads) = payloads();
+        let files = payloads();
         assert!(
             matches!(
-                payloads.select(&[native_range(0, 0)]),
+                select(&files, &[native_range(0, 0)]),
                 Err(PreparedError::Invalid(_))
             ),
             "an empty learned range must be refused"
@@ -312,10 +306,10 @@ mod tests {
 
     #[test]
     fn selection_refuses_overflowing_ranges() {
-        let (_files, payloads) = payloads();
+        let files = payloads();
         assert!(
             matches!(
-                payloads.select(&[native_range(u64::MAX, 1)]),
+                select(&files, &[native_range(u64::MAX, 1)]),
                 Err(PreparedError::Invalid(_))
             ),
             "a learned range end must not overflow"
@@ -324,10 +318,10 @@ mod tests {
 
     #[test]
     fn selection_refuses_ranges_beyond_the_payload() {
-        let (_files, payloads) = payloads();
+        let files = payloads();
         assert!(
             matches!(
-                payloads.select(&[native_range(16, 2)]),
+                select(&files, &[native_range(16, 2)]),
                 Err(PreparedError::Invalid(_))
             ),
             "a learned range must fit the verified file"
@@ -336,10 +330,10 @@ mod tests {
 
     #[test]
     fn selection_refuses_overlaps_even_when_input_is_unordered() {
-        let (_files, payloads) = payloads();
+        let files = payloads();
         assert!(
             matches!(
-                payloads.select(&[native_range(5, 4), native_range(3, 4)]),
+                select(&files, &[native_range(5, 4), native_range(3, 4)]),
                 Err(PreparedError::Invalid(_))
             ),
             "overlapping learned ranges must be refused regardless of input order"
@@ -348,23 +342,22 @@ mod tests {
 
     #[test]
     fn selection_accepts_adjacent_ranges_and_omits_unselected_bytes() {
-        let (_files, payloads) = payloads();
-        let selected = payloads
-            .select(&[native_range(3, 1), native_range(1, 2)])
-            .expect("adjacent ranges");
+        let files = payloads();
+        let selected =
+            select(&files, &[native_range(3, 1), native_range(1, 2)]).expect("adjacent ranges");
         assert_eq!(
-            selected.0[0].as_ref().expect("native payload").ranges,
-            vec![1..3, 3..4],
-            "selected ranges must be ordered"
+            selected.total_bytes(),
+            3,
+            "warming must cover only the selected bytes"
         );
-        selected.0[0]
-            .as_ref()
-            .expect("native payload")
-            .file
+        files[0]
+            .as_file()
             .set_len(4)
             .expect("remove unselected suffix");
-        for payload in selected.0[1..].iter().flatten() {
-            payload.file.set_len(0).expect("remove unselected payload");
+        for file in &files[1..] {
+            file.as_file()
+                .set_len(0)
+                .expect("remove unselected payload");
         }
         selected
             .warm()
