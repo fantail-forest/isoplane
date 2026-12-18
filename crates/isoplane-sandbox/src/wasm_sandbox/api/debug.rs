@@ -92,7 +92,7 @@ impl WasmSandbox {
         let (code, profile) = module
             .bind(self, admission, ModulePurpose::Debug)
             .ok_or(DebugFault::Incompatible)?;
-        if self.inner.cfg.pooling {
+        if self.stores().pooled() {
             return Err(DebugFault::Incompatible);
         }
         if !code.has_initialize() {
@@ -125,9 +125,7 @@ impl DebugModule {
         let address = endpoint.to_string();
         if !self
             .engine
-            .inner
-            .cfg
-            .platform_files
+            .platform_files()
             .files()
             .iter()
             .any(|file| file.path == DEBUG_AGENT_PATH && file.bytes.as_ref() == address.as_bytes())

@@ -78,7 +78,7 @@ impl MappedState {
     }
 
     pub(in crate::wasm_sandbox) fn watchdog(&self) -> Arc<Shared> {
-        self.engine.watchdog.shared().clone()
+        self.runtime.watchdog()
     }
 
     pub(in crate::wasm_sandbox) fn arm_call(
@@ -144,7 +144,7 @@ impl MappedState {
 
     #[cfg(test)]
     pub(in crate::wasm_sandbox) fn epoch_driver(&self) -> wasmtime::Engine {
-        self.engine.wasmtime.clone()
+        self.live.store.engine().clone()
     }
 
     #[cfg(test)]

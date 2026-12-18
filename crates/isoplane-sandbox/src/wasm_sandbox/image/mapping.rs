@@ -5,11 +5,10 @@ use crate::wasm_sandbox::{
     api::{ActivationError, InitializationBindings, PlatformServices},
     platform::PlatformAbstractionLayer,
     store::{context::StoreState, MappedState},
-    BackingFault, Result, SandboxRuntime, WasmSandbox,
+    BackingFault, Result, WasmSandbox,
 };
 use anyhow::Context;
 use isoplane_contracts::config::GuestMemoryBytes;
-use std::sync::Arc;
 use wasmtime::Store;
 
 /// A reservation has no platform access until a serving scope binds it.
@@ -25,7 +24,7 @@ impl TemplateImage {
         sandbox: &WasmSandbox,
     ) -> std::result::Result<(), ActivationError> {
         if self.abi_revision() != isoplane_contracts::guest::ABI_REV
-            || !wasmtime::Engine::same(&sandbox.inner.wasmtime, self.inner.module().engine())
+            || !sandbox.owns_module(self.inner.module())
         {
             return Err(ActivationError::Incompatible);
         }
@@ -41,21 +40,18 @@ impl TemplateImage {
         if self.storage_failed() {
             return Err(BackingFault.into());
         }
-        let engine = &sandbox.inner;
+        let runtime = sandbox.stores();
         let data = match access {
-            MapAccess::Reserved(limit) => StoreState::unbound(&engine.cfg, limit.get()),
-            MapAccess::Initialization(bindings) => StoreState::with_platform(
+            MapAccess::Reserved(limit) => runtime.reserved(limit.get()),
+            MapAccess::Initialization(bindings) => runtime.bind(
                 PlatformAbstractionLayer::initializing(bindings, self.inner.filesystem.clone()),
-                &engine.cfg,
             ),
-            MapAccess::Serving(bindings) => {
-                StoreState::with_platform(self.bind_platform(bindings)?, &engine.cfg)
-            }
+            MapAccess::Serving(bindings) => runtime.bind(self.bind_platform(bindings)?),
         };
         if self.inner.image.len() > data.limits.memory_limit_bytes {
             return Err(ActivationError::MemoryLimit.into());
         }
-        let store = instantiate(engine, self, data)?;
+        let store = instantiate(sandbox, self, data)?;
         if store.backing_failed() {
             return Err(BackingFault.into());
         }
@@ -78,7 +74,7 @@ impl TemplateImage {
 /// The shared activation path: a `Store`, the hooks, an instantiation, and
 /// the export resolution the hot path needs.
 fn instantiate(
-    engine: &Arc<SandboxRuntime>,
+    sandbox: &WasmSandbox,
     template: &TemplateImage,
     data: StoreState,
 ) -> Result<MappedState> {
@@ -93,16 +89,9 @@ fn instantiate(
         tables = t.tables.len(),
     );
     let _activation = activation.enter();
-    let mut store =
-        tracing::info_span!("activation_store").in_scope(|| data.attach(&engine.wasmtime));
-
-    let inst = tracing::info_span!("activation_instantiate").in_scope(|| {
-        engine
-            .linker
-            .instantiate(&mut store, t.module())
-            .map_err(anyhow::Error::from)
-            .context("activating template")
-    })?;
+    let (mut store, inst) = sandbox
+        .instantiate(t.module(), data)
+        .context("activating template")?;
 
     let exports_stage = tracing::info_span!("activation_exports").entered();
     let (memory, exports) =
@@ -162,7 +151,7 @@ fn instantiate(
     activation.record("linear_memory_bytes", memory.data_size(&store));
 
     Ok(MappedState::from_mapping(
-        engine.clone(),
+        sandbox.stores().clone(),
         template.clone(),
         store,
         memory,

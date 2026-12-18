@@ -209,7 +209,7 @@ impl InstanceStore<Initializing> {
 
 impl Initializing {
     fn verify_engine(&self, sandbox: &WasmSandbox) -> Result<(), CaptureError> {
-        if !Arc::ptr_eq(&self.guest.engine, &sandbox.inner) {
+        if !Arc::ptr_eq(&self.guest.runtime, sandbox.stores()) {
             return Err(CaptureError::InvalidRequest(
                 "initialization belongs to a different sandbox",
             ));

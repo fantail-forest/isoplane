@@ -10,7 +10,7 @@ use crate::wasm_sandbox::entry::{Entry, SliceExecutor};
 use crate::wasm_sandbox::guest::GuestInterface;
 use crate::wasm_sandbox::image::{MutableExports, TemplateImage};
 use crate::wasm_sandbox::store::context::StoreState;
-use crate::wasm_sandbox::{CapturedState, Result, SandboxRuntime};
+use crate::wasm_sandbox::{runtime::StoreRuntime, CapturedState, Result};
 #[cfg(any(test, feature = "test-util"))]
 use crate::wasm_sandbox::{RemainingBudget, SliceReport};
 
@@ -32,7 +32,7 @@ pub struct MappedState {
     pub(super) live: LiveState,
     // Unmap the live store before the template releases its storage leases.
     pub(super) template: TemplateImage,
-    pub(super) engine: Arc<SandboxRuntime>,
+    pub(super) runtime: Arc<StoreRuntime>,
     /// Set when a call ended in a way [`Completion::instance_survives`] says leaves
     /// the instance inconsistent. wasmtime does not poison a store after a
     /// trap, so every entry point checks this and refuses.
@@ -45,7 +45,7 @@ use isoplane_contracts::lifecycle::CapabilityCount;
 
 impl MappedState {
     pub(in crate::wasm_sandbox) fn from_mapping(
-        engine: Arc<SandboxRuntime>,
+        runtime: Arc<StoreRuntime>,
         template: TemplateImage,
         store: Store<StoreState>,
         memory: Memory,
@@ -63,7 +63,7 @@ impl MappedState {
                 mutable,
             },
             template,
-            engine,
+            runtime,
             discarded: None,
             last: None,
             last_violation: None,

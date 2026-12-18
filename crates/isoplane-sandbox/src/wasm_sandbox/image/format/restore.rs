@@ -89,7 +89,6 @@ impl<'a> ImageSelection<'a> {
 pub(in crate::wasm_sandbox::image) struct ImageReader<'a> {
     target: ImageTarget<'a>,
     platform: &'a GuestFiles,
-    engine: &'a wasmtime::Engine,
     natives: &'a native::NativeIndex,
 }
 
@@ -97,9 +96,8 @@ impl WasmSandbox {
     pub(in crate::wasm_sandbox::image) fn image_reader(&self) -> ImageReader<'_> {
         ImageReader {
             target: self.image_target(),
-            platform: &self.inner.cfg.platform_files,
-            engine: &self.inner.wasmtime,
-            natives: &self.inner.natives,
+            platform: self.platform_files(),
+            natives: self.native_images(),
         }
     }
 
@@ -262,7 +260,7 @@ impl ImageReader<'_> {
                     .map_err(|error| PreparedError::Engine(error.into()))?;
                 // SAFETY: the bytes hash to what the product's manifest records, and a
                 // product comes only from this engine's own capture or its trusted builder.
-                let module = unsafe { copy.deserialize(self.engine) }
+                let module = unsafe { copy.deserialize(self.natives) }
                     .map_err(|error| PreparedError::Engine(error.into()))?;
                 self.natives.insert(native_hash, module)
             }
@@ -328,7 +326,7 @@ impl ImageReader<'_> {
                     .in_scope(|| {
                         // SAFETY: the caller guarantees controlled local compiler origin; the verified
                         // private copy holds exactly the payload recorded in the manifest.
-                        unsafe { native.deserialize(self.engine) }
+                        unsafe { native.deserialize(self.natives) }
                     })
                     .map_err(|e| PreparedError::Engine(e.into()))?;
                 self.natives.insert(native_hash, module)

@@ -1,6 +1,4 @@
 //! Wasm isolation for application execution and preparation.
-use std::sync::Arc;
-use wasmtime::Linker;
 
 mod abi;
 mod admission;
@@ -14,6 +12,8 @@ mod network;
 mod outbound_http;
 mod platform;
 mod resources;
+mod runtime;
+pub use runtime::WasmSandbox;
 mod store;
 mod streams;
 
@@ -146,23 +146,6 @@ impl Default for SandboxProfile {
     }
 }
 
-/// A configured wasmtime engine plus its epoch watchdog.
-pub struct WasmSandbox {
-    inner: Arc<SandboxRuntime>,
-}
-
-pub(crate) struct SandboxRuntime {
-    pub(crate) wasmtime: wasmtime::Engine,
-    pub(crate) cfg: SandboxProfile,
-    /// Built once; a `Linker<T>` is reusable across every store of the same
-    /// `T`, and the per-instance context lives in the store data.
-    pub(crate) linker: Linker<StoreState>,
-    pub(crate) watchdog: entry::watchdog::Watchdog,
-    pub(crate) fingerprint: String,
-    /// Native code shared by templates whose manifests record the same payload.
-    pub(crate) natives: image::format::native::NativeIndex,
-}
-
 impl WasmSandbox {
     /// Check package inputs before spending time on a build or installation.
     /// This returns a report only. It cannot authorize compilation or reuse.
@@ -182,34 +165,6 @@ impl WasmSandbox {
         profile: &api::ModuleProfile,
     ) -> std::result::Result<api::AdmittedModule, api::AdmissionFault> {
         admission::ModuleAdmission::for_sandbox(self).admit_module(input, profile)
-    }
-
-    /// Settings used by this engine, for compatible external preparation.
-    pub fn configuration(&self) -> SandboxProfile {
-        self.inner.cfg.clone()
-    }
-
-    /// Fails on a configuration wasmtime rejects and on an engine that turns
-    /// out to accept threads or shared memory.
-    pub fn new(cfg: SandboxProfile) -> Result<Self> {
-        // Before wasmtime installs its own handler, so wasmtime passes on the faults it does not claim.
-        #[cfg(target_os = "linux")]
-        image::fault::install()?;
-        let wasmtime = admission::profile::build_engine(&cfg)?;
-        admission::profile::assert_feature_set(&wasmtime)?;
-        let linker = guest::GuestInterface::link(&wasmtime).map_err(anyhow::Error::from)?;
-        let watchdog = entry::watchdog::Watchdog::start(wasmtime.clone())?;
-        let fingerprint = admission::profile::engine_fingerprint(&wasmtime, &cfg);
-        Ok(Self {
-            inner: Arc::new(SandboxRuntime {
-                wasmtime,
-                cfg,
-                linker,
-                watchdog,
-                fingerprint,
-                natives: Default::default(),
-            }),
-        })
     }
 }
 

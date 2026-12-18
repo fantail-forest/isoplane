@@ -10,13 +10,22 @@ pub(crate) struct SharedNative {
 
 /// Native modules this engine has deserialized, by the BLAKE3 digest of the
 /// payload bytes they were verified and deserialized from.
-#[derive(Default)]
-pub(crate) struct NativeIndex(parking_lot::Mutex<HashMap<[u8; 32], Weak<SharedNative>>>);
+pub(in crate::wasm_sandbox) struct NativeIndex {
+    engine: wasmtime::Engine,
+    modules: parking_lot::Mutex<HashMap<[u8; 32], Weak<SharedNative>>>,
+}
 
 impl NativeIndex {
+    pub(in crate::wasm_sandbox) fn new(engine: wasmtime::Engine) -> Self {
+        Self {
+            engine,
+            modules: Default::default(),
+        }
+    }
+
     /// The module a live template already holds for `hash`.
-    pub(crate) fn get(&self, hash: &[u8; 32]) -> Option<Arc<SharedNative>> {
-        let mut modules = self.0.lock();
+    pub(super) fn get(&self, hash: &[u8; 32]) -> Option<Arc<SharedNative>> {
+        let mut modules = self.modules.lock();
         let native = modules.get(hash).and_then(Weak::upgrade);
         if native.is_none() {
             modules.remove(hash);
@@ -27,8 +36,8 @@ impl NativeIndex {
     /// Indexes a module deserialized from verified bytes that hashed to
     /// `hash`. When a concurrent load indexed the same payload first, returns
     /// that module and drops this one.
-    pub(crate) fn insert(&self, hash: [u8; 32], module: wasmtime::Module) -> Arc<SharedNative> {
-        let mut modules = self.0.lock();
+    pub(super) fn insert(&self, hash: [u8; 32], module: wasmtime::Module) -> Arc<SharedNative> {
+        let mut modules = self.modules.lock();
         if let Some(native) = modules.get(&hash).and_then(Weak::upgrade) {
             return native;
         }
@@ -71,13 +80,13 @@ impl NativeCopy {
     /// # Safety
     /// The copied bytes must be a module serialized for this engine by a
     /// trusted producer.
-    pub(crate) unsafe fn deserialize(
+    pub(super) unsafe fn deserialize(
         self,
-        engine: &wasmtime::Engine,
+        index: &NativeIndex,
     ) -> wasmtime::Result<wasmtime::Module> {
         self.seal()?;
         // SAFETY: the caller vouches for the bytes, and the seals keep them unchanged for the mapping.
-        unsafe { wasmtime::Module::deserialize_open_file(engine, self.0) }
+        unsafe { wasmtime::Module::deserialize_open_file(&index.engine, self.0) }
     }
 
     fn seal(&self) -> std::io::Result<()> {
@@ -108,12 +117,12 @@ impl NativeCopy {
     /// # Safety
     /// The copied bytes must be a module serialized for this engine by a
     /// trusted producer.
-    pub(crate) unsafe fn deserialize(
+    pub(super) unsafe fn deserialize(
         self,
-        engine: &wasmtime::Engine,
+        index: &NativeIndex,
     ) -> wasmtime::Result<wasmtime::Module> {
         // SAFETY: the caller vouches for the bytes.
-        unsafe { wasmtime::Module::deserialize(engine, &self.0) }
+        unsafe { wasmtime::Module::deserialize(&index.engine, &self.0) }
     }
 }
 

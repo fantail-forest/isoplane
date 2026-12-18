@@ -206,7 +206,7 @@ impl TemplateImage {
     ) -> bool {
         self.inner.origin.is_none()
             && !self.inner.filesystem.has_application()
-            && wasmtime::Engine::same(&engine.inner.wasmtime, self.inner.module().engine())
+            && engine.owns_module(self.inner.module())
     }
 
     /// Immutable content identity, including any private application layer.

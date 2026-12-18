@@ -3,7 +3,6 @@ use anyhow::ensure;
 use anyhow::Context;
 
 use crate::wasm_sandbox::image::MapAccess;
-use crate::wasm_sandbox::store::context::StoreState;
 use crate::wasm_sandbox::{MappedState, PlatformServices, Result, TemplateImage, WasmSandbox};
 
 /// An unbound address space. Only a fresh platform can rebind it.
@@ -19,7 +18,7 @@ impl WasmSandbox {
         template: &TemplateImage,
         memory_limit_bytes: isoplane_contracts::config::GuestMemoryBytes,
     ) -> Result<Option<Box<ReservedMapping>>> {
-        if !self.inner.cfg.pooling || !template.supports_reservation() {
+        if !self.stores().pooled() || !template.supports_reservation() {
             return Ok(None);
         }
         let mut instance = template.map(self, MapAccess::Reserved(memory_limit_bytes))?;
@@ -42,7 +41,7 @@ pub(crate) fn evict(instance: MappedState) -> Option<Box<ReservedMapping>> {
     #[cfg(target_os = "linux")]
     let mut instance = instance;
     #[cfg(target_os = "linux")]
-    if instance.engine.cfg.pooling
+    if instance.runtime.pooled()
         && instance.template.supports_reservation()
         && instance.is_capture_eligible()
     {
@@ -106,7 +105,7 @@ impl ReservedMapping {
         }
         let bindings = instance.template.bind_platform(bindings)?;
         let live = &mut instance.live;
-        let mut data = StoreState::with_platform(bindings, &instance.engine.cfg);
+        let mut data = instance.runtime.bind(bindings);
         let retained = &live.store.data().limits;
         data.limits.ceiling_bytes = data.limits.ceiling_bytes.min(retained.ceiling_bytes);
         data.limits.memory_limit_bytes = data

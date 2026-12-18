@@ -474,7 +474,7 @@ mod tests {
         let native = files.native.expect("the native payload was requested");
         // SAFETY: the fixture locally compiled these bytes, and verification checked the private copy.
         let module =
-            unsafe { native.deserialize(&engine.inner.wasmtime) }.expect("load the verified copy");
+            unsafe { native.deserialize(engine.native_images()) }.expect("load the verified copy");
         assert!(
             module.get_export("memory").is_some(),
             "the verified native code must survive path replacement"

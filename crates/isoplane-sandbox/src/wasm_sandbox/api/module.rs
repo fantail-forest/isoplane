@@ -1,7 +1,8 @@
 //! Owned portable input and the policy the sandbox applies before entry.
 use crate::wasm_sandbox::{
     admission::{AdmissionError, ValidationReport},
-    ModuleHash, SandboxRuntime, TemplateImage, WasmSandbox,
+    runtime::StoreRuntime,
+    ModuleHash, TemplateImage, WasmSandbox,
 };
 use isoplane_contracts::{
     config::{GuestMemoryBytes, ValidationLimits},
@@ -97,7 +98,7 @@ pub struct AdmittedModule {
     source: ModuleInput,
     report: ValidationReport,
     instrumented: Option<Vec<u8>>,
-    issuer: Weak<SandboxRuntime>,
+    issuer: Weak<StoreRuntime>,
     policy: ModuleProfile,
 }
 
@@ -113,7 +114,7 @@ impl AdmittedModule {
             source,
             report,
             instrumented,
-            issuer: Arc::downgrade(&engine.inner),
+            issuer: Arc::downgrade(engine.stores()),
             policy: policy.clone(),
         }
     }
@@ -124,7 +125,7 @@ impl AdmittedModule {
         input: &ModuleInput,
         policy: &ModuleProfile,
     ) -> bool {
-        self.issuer.ptr_eq(&Arc::downgrade(&engine.inner))
+        self.issuer.ptr_eq(&Arc::downgrade(engine.stores()))
             && self.source.digest() == input.digest()
             && &self.policy == policy
     }
@@ -138,7 +139,7 @@ impl AdmittedModule {
         purpose: ModulePurpose,
     ) -> Option<&ModuleProfile> {
         (self.policy.purpose == purpose
-            && self.issuer.ptr_eq(&Arc::downgrade(&engine.inner))
+            && self.issuer.ptr_eq(&Arc::downgrade(engine.stores()))
             && code.is_raw_for(engine)
             && code.identity() == ModuleHash::of(self.compiler_input()))
         .then_some(&self.policy)

@@ -15,8 +15,9 @@ impl WasmSandbox {
         let mut copy = super::native::NativeCopy::new()?;
         copy.write_all(&source.inner.module().serialize()?)?;
         // SAFETY: this engine compiled these bytes.
-        let module = unsafe { copy.deserialize(&self.inner.wasmtime) }?;
-        self.finish_template(
+        let module = unsafe { copy.deserialize(self.native_images()) }?;
+        TemplateImage::inspect(
+            self,
             module,
             source.hash,
             source

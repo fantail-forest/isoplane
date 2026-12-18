@@ -351,7 +351,7 @@ impl ModuleAdmission<'_> {
         let mut report = inspect(&input, profile, phase).map_err(Refusal::classify)?;
         if profile.guest_memory_bytes.is_some_and(|limit| {
             isoplane_contracts::config::memory_ceiling_bytes(limit.get())
-                > self.sandbox.inner.cfg.max_memory_bytes
+                > self.sandbox.memory_ceiling()
         }) {
             return Err(AdmissionFault::Capacity);
         }

@@ -178,7 +178,7 @@ impl WasmSandbox {
     pub(super) fn image_target(&self) -> ImageTarget<'_> {
         ImageTarget {
             compiler: self.compiler_fingerprint(),
-            memory_limit: self.inner.cfg.max_memory_bytes,
+            memory_limit: self.memory_ceiling(),
         }
     }
 
@@ -192,7 +192,7 @@ impl WasmSandbox {
         application_files: crate::wasm_sandbox::GuestFiles,
     ) -> Result<PreparedTemplate> {
         let filesystem = crate::wasm_sandbox::filesystem::GuestFileSystem::mount(
-            &self.inner.cfg.platform_files,
+            self.platform_files(),
             &application_files,
         )
         .map_err(|error| PreparedError::Engine(error.into()))?;
