@@ -49,15 +49,15 @@ impl TemplateImage {
     }
 
     pub(in crate::wasm_sandbox) fn inspect(
-        sandbox: &WasmSandbox,
-        module: wasmtime::Module,
+        runtime: &crate::wasm_sandbox::runtime::StoreRuntime,
+        native: Arc<super::format::native::LinkedModule>,
         hash: ModuleHash,
         exports: &crate::wasm_sandbox::admission::CaptureExports,
     ) -> Result<TemplateImage> {
         // Instantiate once to read back the pre-initialised image: the
         // baseline the page diff runs against. Activation maps wasmtime's own
         // CoW image and never copies from this.
-        let (mut store, inst) = sandbox.probe(&module)?;
+        let (mut store, inst) = runtime.probe(&native)?;
         let memory = inst
             .get_memory(&mut store, guest_exports::MEMORY)
             .with_context(|| format!("template does not export `{}`", guest_exports::MEMORY))?;
@@ -116,11 +116,9 @@ impl TemplateImage {
                 initialization_layer: None,
                 activation_prefetch: None,
                 filesystem: crate::wasm_sandbox::filesystem::GuestFileSystem::platform(
-                    sandbox.platform_files(),
+                    runtime.platform_files(),
                 ),
-                native: Arc::new(crate::wasm_sandbox::image::format::native::SharedNative {
-                    module,
-                }),
+                native,
                 image,
                 memory_pages,
                 prepared_resources: Default::default(),

@@ -1,14 +1,18 @@
 //! Resolve a verified image into one private Wasmtime store. Activation,
 //! preparation and speculative mapping use the same backing and limits.
 use super::{ImageBacking, MutableExports, TemplateGlobal, TemplateImage, TemplateTable};
+#[cfg(any(test, feature = "test-util"))]
+use crate::wasm_sandbox::WasmSandbox;
 use crate::wasm_sandbox::{
     api::{ActivationError, InitializationBindings, PlatformServices},
     platform::PlatformAbstractionLayer,
+    runtime::StoreRuntime,
     store::{context::StoreState, MappedState},
-    BackingFault, Result, WasmSandbox,
+    BackingFault, Result,
 };
 use anyhow::Context;
 use isoplane_contracts::config::GuestMemoryBytes;
+use std::sync::Arc;
 use wasmtime::Store;
 
 /// A reservation has no platform access until a serving scope binds it.
@@ -21,10 +25,10 @@ pub(in crate::wasm_sandbox) enum MapAccess {
 impl TemplateImage {
     pub(super) fn check_engine(
         &self,
-        sandbox: &WasmSandbox,
+        runtime: &StoreRuntime,
     ) -> std::result::Result<(), ActivationError> {
         if self.abi_revision() != isoplane_contracts::guest::ABI_REV
-            || !sandbox.owns_module(self.inner.module())
+            || !runtime.owns_module(self.inner.module())
         {
             return Err(ActivationError::Incompatible);
         }
@@ -33,14 +37,13 @@ impl TemplateImage {
 
     pub(in crate::wasm_sandbox) fn map(
         &self,
-        sandbox: &WasmSandbox,
+        runtime: &Arc<StoreRuntime>,
         access: MapAccess,
     ) -> Result<MappedState> {
-        self.check_engine(sandbox)?;
+        self.check_engine(runtime)?;
         if self.storage_failed() {
             return Err(BackingFault.into());
         }
-        let runtime = sandbox.stores();
         let data = match access {
             MapAccess::Reserved(limit) => runtime.reserved(limit.get()),
             MapAccess::Initialization(bindings) => runtime.bind(
@@ -51,7 +54,7 @@ impl TemplateImage {
         if self.inner.image.len() > data.limits.memory_limit_bytes {
             return Err(ActivationError::MemoryLimit.into());
         }
-        let store = instantiate(sandbox, self, data)?;
+        let store = instantiate(runtime, self, data)?;
         if store.backing_failed() {
             return Err(BackingFault.into());
         }
@@ -74,7 +77,7 @@ impl TemplateImage {
 /// The shared activation path: a `Store`, the hooks, an instantiation, and
 /// the export resolution the hot path needs.
 fn instantiate(
-    sandbox: &WasmSandbox,
+    runtime: &Arc<StoreRuntime>,
     template: &TemplateImage,
     data: StoreState,
 ) -> Result<MappedState> {
@@ -89,8 +92,11 @@ fn instantiate(
         tables = t.tables.len(),
     );
     let _activation = activation.enter();
-    let (mut store, inst) = sandbox
-        .instantiate(t.module(), data)
+    let mut store =
+        tracing::info_span!("activation_store").in_scope(|| data.attach(t.module().engine()));
+    let inst = tracing::info_span!("activation_instantiate")
+        .in_scope(|| t.native.instantiate(&mut store))
+        .map_err(anyhow::Error::from)
         .context("activating template")?;
 
     let exports_stage = tracing::info_span!("activation_exports").entered();
@@ -151,7 +157,7 @@ fn instantiate(
     activation.record("linear_memory_bytes", memory.data_size(&store));
 
     Ok(MappedState::from_mapping(
-        sandbox.stores().clone(),
+        runtime.clone(),
         template.clone(),
         store,
         memory,
@@ -190,13 +196,13 @@ impl WasmSandbox {
         template: &TemplateImage,
         bindings: Box<dyn PlatformServices>,
     ) -> Result<MappedState> {
-        template.map(self, MapAccess::Serving(bindings))
+        template.map(self.stores(), MapAccess::Serving(bindings))
     }
     pub fn activate_initialization(
         &self,
         template: &TemplateImage,
         bindings: Box<dyn InitializationBindings>,
     ) -> Result<MappedState> {
-        template.map(self, MapAccess::Initialization(bindings))
+        template.map(self.stores(), MapAccess::Initialization(bindings))
     }
 }

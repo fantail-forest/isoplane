@@ -9,7 +9,7 @@ use super::{
     GuestFiles, Result, SandboxProfile, StoreState,
 };
 use std::sync::Arc;
-use wasmtime::{Instance, Linker, Module, Store};
+use wasmtime::{Engine, Module};
 
 mod compilation;
 pub use compilation::{CompilerInput, NativeInputError, PrecompiledTemplate, ARTIFACT_FORMAT};
@@ -17,7 +17,6 @@ mod probe;
 
 /// One configured Wasmtime engine, its guest interface and its image cache.
 pub struct WasmSandbox {
-    linker: Linker<StoreState>,
     stores: Arc<StoreRuntime>,
     fingerprint: String,
     natives: NativeIndex,
@@ -26,11 +25,20 @@ pub struct WasmSandbox {
 /// Stores can bind fresh platform state and enter the watchdog. They never
 /// need the linker, compiler or the directory of other native images.
 pub(super) struct StoreRuntime {
+    engine: Engine,
     profile: SandboxProfile,
     watchdog: Watchdog,
 }
 
 impl StoreRuntime {
+    pub(super) fn owns_module(&self, module: &Module) -> bool {
+        Engine::same(&self.engine, module.engine())
+    }
+
+    pub(super) fn platform_files(&self) -> &GuestFiles {
+        &self.profile.platform_files
+    }
+
     pub(super) fn pooled(&self) -> bool {
         self.profile.pooling
     }
@@ -62,12 +70,12 @@ impl WasmSandbox {
         let fingerprint = admission::profile::engine_fingerprint(&wasmtime, &cfg);
         Ok(Self {
             stores: Arc::new(StoreRuntime {
+                engine: wasmtime,
                 profile: cfg,
                 watchdog,
             }),
-            linker,
             fingerprint,
-            natives: NativeIndex::new(wasmtime),
+            natives: NativeIndex::new(linker),
         })
     }
 
@@ -86,7 +94,7 @@ impl WasmSandbox {
     }
 
     pub(super) fn platform_files(&self) -> &GuestFiles {
-        &self.stores.profile.platform_files
+        self.stores.platform_files()
     }
 
     pub(super) fn memory_ceiling(&self) -> u64 {
@@ -95,22 +103,5 @@ impl WasmSandbox {
 
     pub(super) fn native_images(&self) -> &NativeIndex {
         &self.natives
-    }
-
-    pub(super) fn owns_module(&self, module: &Module) -> bool {
-        wasmtime::Engine::same(self.linker.engine(), module.engine())
-    }
-
-    pub(super) fn instantiate(
-        &self,
-        module: &Module,
-        state: StoreState,
-    ) -> Result<(Store<StoreState>, Instance)> {
-        let mut store =
-            tracing::info_span!("activation_store").in_scope(|| state.attach(self.linker.engine()));
-        let instance = tracing::info_span!("activation_instantiate")
-            .in_scope(|| self.linker.instantiate(&mut store, module))
-            .map_err(anyhow::Error::from)?;
-        Ok((store, instance))
     }
 }

@@ -99,7 +99,7 @@ impl CompilerInput<'_> {
 
     fn compile_native(&self) -> Result<TemplateImage> {
         let module = compiler::compile(
-            self.sandbox.linker.engine(),
+            &self.sandbox.stores.engine,
             self.wasm,
             self.sandbox.stores.profile.compiler_stack_bytes,
         )
@@ -112,7 +112,8 @@ impl CompilerInput<'_> {
         &self,
         module: wasmtime::Module,
     ) -> Result<TemplateImage> {
-        TemplateImage::inspect(self.sandbox, module, self.digest, &self.exports)
+        let native = self.sandbox.native_images().link(&module)?;
+        TemplateImage::inspect(self.sandbox.stores(), native, self.digest, &self.exports)
     }
 
     /// Keep metadata separate so the native module starts at file offset zero.
@@ -168,7 +169,7 @@ impl CompilerInput<'_> {
         // SAFETY: the file's contents were hashed against the metadata just
         // above, and the caller vouches for the metadata (see the doc comment).
         let module =
-            unsafe { wasmtime::Module::deserialize_file(self.sandbox.linker.engine(), cwasm_path) }
+            unsafe { wasmtime::Module::deserialize_file(&self.sandbox.stores.engine, cwasm_path) }
                 .map_err(anyhow::Error::from)
                 .with_context(|| {
                     format!("mapping precompiled template {}", cwasm_path.display())

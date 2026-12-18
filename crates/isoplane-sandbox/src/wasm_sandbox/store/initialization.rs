@@ -96,7 +96,7 @@ impl InstanceStore<Initializing> {
     ) -> Result<Self, CaptureError> {
         let guest = template
             .map(
-                sandbox,
+                sandbox.stores(),
                 crate::wasm_sandbox::image::MapAccess::Initialization(Box::new(bindings.clone())),
             )
             .map_err(CaptureError::mapping)?;

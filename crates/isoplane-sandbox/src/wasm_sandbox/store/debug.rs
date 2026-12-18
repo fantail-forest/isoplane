@@ -1,15 +1,15 @@
 //! A raw store belongs to exactly one debug dispatch. Neither its
 //! initialization nor its suspended debugger state can be snapshotted.
 use crate::wasm_sandbox::{
-    api::DebugFault, Completion, GuestImport, MappedState, Metering, PlatformServices,
-    RemainingBudget, SliceReport, TemplateImage, WasmSandbox,
+    api::DebugFault, runtime::StoreRuntime, Completion, GuestImport, MappedState, Metering,
+    PlatformServices, RemainingBudget, SliceReport, TemplateImage,
 };
 use crate::wasm_sandbox::{
     api::SliceEntry,
     entry::{Entry, SliceExecutor},
 };
 #[cfg(any(test, feature = "test-util"))]
-use crate::wasm_sandbox::{image::InstanceSource, CapturedState, StoreBackend};
+use crate::wasm_sandbox::{image::InstanceSource, CapturedState, StoreBackend, WasmSandbox};
 use isoplane_contracts::{
     guest::{
         invocation::DispatchRecord,
@@ -39,7 +39,7 @@ impl DebugStop {
 }
 
 pub struct DebugProgram {
-    engine: Arc<WasmSandbox>,
+    runtime: Arc<StoreRuntime>,
     revision: Revision,
     code: TemplateImage,
     stopped: Arc<AtomicBool>,
@@ -47,7 +47,7 @@ pub struct DebugProgram {
 
 impl DebugProgram {
     pub(in crate::wasm_sandbox) fn raw(
-        engine: Arc<WasmSandbox>,
+        runtime: Arc<StoreRuntime>,
         revision: Revision,
         code: TemplateImage,
     ) -> Result<Self, DebugFault> {
@@ -55,7 +55,7 @@ impl DebugProgram {
             return Err(DebugFault::MissingInitialize);
         }
         Ok(Self {
-            engine,
+            runtime,
             revision,
             code,
             stopped: Arc::new(AtomicBool::new(false)),
@@ -72,7 +72,7 @@ impl DebugProgram {
         revision: Revision,
         code: TemplateImage,
     ) -> Result<Self, DebugFault> {
-        Self::raw(engine, revision, code)
+        Self::raw(engine.stores().clone(), revision, code)
     }
 
     #[cfg(any(test, feature = "test-util"))]
@@ -112,7 +112,7 @@ impl DebugProgram {
         );
         let bindings = DebugBindings(bindings, self.stopped.clone());
         let instance = self.code.map(
-            &self.engine,
+            &self.runtime,
             crate::wasm_sandbox::image::MapAccess::Serving(Box::new(bindings)),
         )?;
         Ok(Box::new(DebugStore {

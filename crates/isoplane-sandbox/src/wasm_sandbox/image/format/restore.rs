@@ -262,7 +262,7 @@ impl ImageReader<'_> {
                 // product comes only from this engine's own capture or its trusted builder.
                 let module = unsafe { copy.deserialize(self.natives) }
                     .map_err(|error| PreparedError::Engine(error.into()))?;
-                self.natives.insert(native_hash, module)
+                self.natives.insert(native_hash, module)?
             }
         };
         TemplateImage::restore(self.platform, native, manifest, state, image)
@@ -329,7 +329,7 @@ impl ImageReader<'_> {
                         unsafe { native.deserialize(self.natives) }
                     })
                     .map_err(|e| PreparedError::Engine(e.into()))?;
-                self.natives.insert(native_hash, module)
+                self.natives.insert(native_hash, module)?
             }
             (None, None) => return Err(PreparedError::Invalid("native payload was not verified")),
         };

@@ -128,7 +128,7 @@ struct ImageBacking {
     filesystem: crate::wasm_sandbox::filesystem::GuestFileSystem,
     /// The compiled module. Prepared templates with the same native payload
     /// share one, and holding it keeps its engine's index entry alive.
-    native: Arc<crate::wasm_sandbox::image::format::native::SharedNative>,
+    native: Arc<crate::wasm_sandbox::image::format::native::LinkedModule>,
     /// Restored stores share this post-initialization memory image.
     image: Arc<crate::wasm_sandbox::image::MemoryLayer>,
     memory_pages: u32,
@@ -155,7 +155,7 @@ struct ImageBacking {
 
 impl ImageBacking {
     fn module(&self) -> &Module {
-        &self.native.module
+        self.native.module()
     }
 
     fn storage_failed(&self) -> bool {
@@ -206,7 +206,7 @@ impl TemplateImage {
     ) -> bool {
         self.inner.origin.is_none()
             && !self.inner.filesystem.has_application()
-            && engine.owns_module(self.inner.module())
+            && engine.stores().owns_module(self.inner.module())
     }
 
     /// Immutable content identity, including any private application layer.

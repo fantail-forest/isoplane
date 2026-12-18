@@ -141,7 +141,7 @@ impl RuntimeImage {
         if restored.prepared_identity() != identity
             || !restored.has_initialize()
             || restored.template.inner.filesystem.has_application()
-            || restored.template.check_engine(&engine).is_err()
+            || restored.template.check_engine(engine.stores()).is_err()
         {
             return Err(CaptureError::InvalidRequest(
                 "a runtime baseline must match its engine, source and application initializer",

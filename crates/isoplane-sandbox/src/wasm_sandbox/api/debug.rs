@@ -78,14 +78,14 @@ impl DebugCapability {
 /// Immutable compiler output sealed against the sandbox that validated
 /// the raw debug module. No restore, checkpoint or normal template API.
 pub struct DebugModule {
-    engine: Arc<WasmSandbox>,
+    runtime: Arc<crate::wasm_sandbox::runtime::StoreRuntime>,
     code: TemplateImage,
     profile: ModuleProfile,
 }
 
 impl WasmSandbox {
     pub fn debug_module(
-        self: &Arc<Self>,
+        &self,
         admission: &AdmittedModule,
         module: crate::wasm_sandbox::CompiledModule,
     ) -> Result<DebugModule, DebugFault> {
@@ -99,7 +99,7 @@ impl WasmSandbox {
             return Err(DebugFault::MissingInitialize);
         }
         Ok(DebugModule {
-            engine: self.clone(),
+            runtime: self.stores().clone(),
             code,
             profile,
         })
@@ -124,7 +124,7 @@ impl DebugModule {
         } = capability;
         let address = endpoint.to_string();
         if !self
-            .engine
+            .runtime
             .platform_files()
             .files()
             .iter()
@@ -152,7 +152,7 @@ impl DebugModule {
             manifest_sha256: sha2::Sha256::digest(binding).into(),
             settings: grant.epoch().session_digest(),
         };
-        let program = DebugProgram::raw(self.engine, revision, self.code)?;
+        let program = DebugProgram::raw(self.runtime, revision, self.code)?;
         let interrupt = program.interrupt();
         let image = ServingTemplate::debug(TemplateLease {
             reference,

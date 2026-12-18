@@ -3,25 +3,30 @@ use anyhow::ensure;
 use anyhow::Context;
 
 use crate::wasm_sandbox::image::MapAccess;
-use crate::wasm_sandbox::{MappedState, PlatformServices, Result, TemplateImage, WasmSandbox};
+#[cfg(any(test, feature = "test-util"))]
+use crate::wasm_sandbox::WasmSandbox;
+use crate::wasm_sandbox::{
+    runtime::StoreRuntime, MappedState, PlatformServices, Result, TemplateImage,
+};
+use std::sync::Arc;
 
 /// An unbound address space. Only a fresh platform can rebind it.
 /// A checkpoint restore additionally reapplies the saved page delta.
 pub struct ReservedMapping(MappedState);
 
-impl WasmSandbox {
+impl ReservedMapping {
     /// Map a captured application before dispatch admission, without host resources.
     /// Returns `None` without Linux pooling or a captured template image.
     /// The retained activation consumes one slot from the engine's capacity.
-    pub(in crate::wasm_sandbox) fn reserve_mapping(
-        &self,
+    pub(in crate::wasm_sandbox) fn reserve(
+        runtime: &Arc<StoreRuntime>,
         template: &TemplateImage,
         memory_limit_bytes: isoplane_contracts::config::GuestMemoryBytes,
     ) -> Result<Option<Box<ReservedMapping>>> {
-        if !self.stores().pooled() || !template.supports_reservation() {
+        if !runtime.pooled() || !template.supports_reservation() {
             return Ok(None);
         }
-        let mut instance = template.map(self, MapAccess::Reserved(memory_limit_bytes))?;
+        let mut instance = template.map(runtime, MapAccess::Reserved(memory_limit_bytes))?;
         #[cfg(target_os = "linux")]
         {
             let live = &mut instance.live;
@@ -133,6 +138,6 @@ impl WasmSandbox {
         template: &TemplateImage,
         limit: isoplane_contracts::config::GuestMemoryBytes,
     ) -> Result<Option<Box<ReservedMapping>>> {
-        self.reserve_mapping(template, limit)
+        ReservedMapping::reserve(self.stores(), template, limit)
     }
 }

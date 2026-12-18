@@ -1,3 +1,4 @@
+use crate::wasm_sandbox::{runtime::StoreRuntime, ReservedMapping};
 use std::sync::Arc;
 
 use crate::wasm_sandbox::{MappedState, PlatformServices, TemplateImage, WasmSandbox};
@@ -59,7 +60,7 @@ type Reload = Box<dyn Fn() -> anyhow::Result<TemplateImage> + Send + Sync>;
 /// The immutable execution backing for one revision. Activation does no
 /// selection, configuration lookup or route publication.
 pub struct ActivationImage {
-    engine: Arc<WasmSandbox>,
+    runtime: Arc<StoreRuntime>,
     template: parking_lot::RwLock<Arc<TemplateImage>>,
     module: Revision,
     reload: Option<Reload>,
@@ -68,7 +69,7 @@ pub struct ActivationImage {
 impl ActivationImage {
     pub fn new(engine: Arc<WasmSandbox>, template: TemplateImage, module: Revision) -> Self {
         Self {
-            engine,
+            runtime: engine.stores().clone(),
             template: parking_lot::RwLock::new(Arc::new(template)),
             module,
             reload: None,
@@ -94,7 +95,7 @@ impl ActivationImage {
     /// store before submitting the first accounted invocation.
     pub(super) fn map(&self, bindings: Box<dyn PlatformServices>) -> anyhow::Result<MappedState> {
         self.current()?
-            .map(&self.engine, super::MapAccess::Serving(bindings))
+            .map(&self.runtime, super::MapAccess::Serving(bindings))
     }
 
     pub fn template(&self) -> Arc<TemplateImage> {
@@ -118,7 +119,7 @@ impl ActivationImage {
             }
             .into());
         }
-        reloaded.check_engine(&self.engine)?;
+        reloaded.check_engine(&self.runtime)?;
         if reloaded.storage_failed() {
             return Err(crate::wasm_sandbox::BackingFault.into());
         }
@@ -135,7 +136,7 @@ impl ActivationImage {
     ) -> Result<(), super::super::api::ActivationError> {
         use super::super::api::ActivationError;
         let template = self.template();
-        template.check_engine(&self.engine)?;
+        template.check_engine(&self.runtime)?;
         if template.inner.image.len() as u64 > memory_limit {
             return Err(ActivationError::MemoryLimit);
         }
@@ -146,8 +147,8 @@ impl ActivationImage {
         &self,
         memory_limit_bytes: isoplane_contracts::config::GuestMemoryBytes,
     ) -> anyhow::Result<Option<Box<crate::wasm_sandbox::ReservedMapping>>> {
-        self.engine
-            .reserve_mapping(&*self.current()?, memory_limit_bytes)
+        let template = self.current()?;
+        ReservedMapping::reserve(&self.runtime, &template, memory_limit_bytes)
     }
     pub(super) fn module(&self) -> &Revision {
         &self.module

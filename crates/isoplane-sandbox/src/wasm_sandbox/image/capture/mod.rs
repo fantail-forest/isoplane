@@ -105,7 +105,7 @@ impl TemplateImage {
         let mut probe = restored
             .template
             .map(
-                sandbox,
+                sandbox.stores(),
                 super::MapAccess::Initialization(Box::new(state.bindings.probe())),
             )
             .map_err(CaptureError::mapping)?;

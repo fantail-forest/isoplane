@@ -78,7 +78,7 @@ impl State {
 impl TemplateImage {
     pub(super) fn restore(
         platform: &GuestFiles,
-        native: Arc<super::native::SharedNative>,
+        native: Arc<super::native::LinkedModule>,
         manifest: &Manifest,
         state: State,
         image: MemoryLayer,

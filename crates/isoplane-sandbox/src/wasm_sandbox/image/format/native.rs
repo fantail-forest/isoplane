@@ -2,29 +2,46 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::sync::{Arc, Weak};
 
-/// One deserialized native module. Templates hold it strongly and the
-/// engine's index weakly, so it lives exactly as long as a template uses it.
-pub(crate) struct SharedNative {
-    pub(crate) module: wasmtime::Module,
-}
+use crate::wasm_sandbox::StoreState;
+
+/// Imports are functions defined for every store. Link once per verified
+/// module. Every activation supplies fresh store data and guest memory.
+pub(in crate::wasm_sandbox) type LinkedModule = wasmtime::InstancePre<StoreState>;
 
 /// Native modules this engine has deserialized, by the BLAKE3 digest of the
 /// payload bytes they were verified and deserialized from.
 pub(in crate::wasm_sandbox) struct NativeIndex {
-    engine: wasmtime::Engine,
-    modules: parking_lot::Mutex<HashMap<[u8; 32], Weak<SharedNative>>>,
+    linker: wasmtime::Linker<StoreState>,
+    modules: parking_lot::Mutex<HashMap<[u8; 32], Weak<LinkedModule>>>,
 }
 
 impl NativeIndex {
-    pub(in crate::wasm_sandbox) fn new(engine: wasmtime::Engine) -> Self {
+    pub(in crate::wasm_sandbox) fn new(linker: wasmtime::Linker<StoreState>) -> Self {
         Self {
-            engine,
+            linker,
             modules: Default::default(),
         }
     }
 
+    /// Resolve the guest interface without instantiating a guest or
+    /// occupying an instance slot. No caller can add per-store imports.
+    pub(in crate::wasm_sandbox) fn link(
+        &self,
+        module: &wasmtime::Module,
+    ) -> anyhow::Result<Arc<LinkedModule>> {
+        anyhow::ensure!(
+            wasmtime::Engine::same(self.linker.engine(), module.engine()),
+            "module belongs to another sandbox"
+        );
+        Ok(Arc::new(
+            self.linker
+                .instantiate_pre(module)
+                .map_err(anyhow::Error::from)?,
+        ))
+    }
+
     /// The module a live template already holds for `hash`.
-    pub(super) fn get(&self, hash: &[u8; 32]) -> Option<Arc<SharedNative>> {
+    pub(super) fn get(&self, hash: &[u8; 32]) -> Option<Arc<LinkedModule>> {
         let mut modules = self.modules.lock();
         let native = modules.get(hash).and_then(Weak::upgrade);
         if native.is_none() {
@@ -36,15 +53,19 @@ impl NativeIndex {
     /// Indexes a module deserialized from verified bytes that hashed to
     /// `hash`. When a concurrent load indexed the same payload first, returns
     /// that module and drops this one.
-    pub(super) fn insert(&self, hash: [u8; 32], module: wasmtime::Module) -> Arc<SharedNative> {
+    pub(super) fn insert(
+        &self,
+        hash: [u8; 32],
+        module: wasmtime::Module,
+    ) -> super::Result<Arc<LinkedModule>> {
+        let native = self.link(&module).map_err(super::PreparedError::Engine)?;
         let mut modules = self.modules.lock();
         if let Some(native) = modules.get(&hash).and_then(Weak::upgrade) {
-            return native;
+            return Ok(native);
         }
         modules.retain(|_, native| native.strong_count() > 0);
-        let native = Arc::new(SharedNative { module });
         modules.insert(hash, Arc::downgrade(&native));
-        native
+        Ok(native)
     }
 }
 
@@ -86,7 +107,7 @@ impl NativeCopy {
     ) -> wasmtime::Result<wasmtime::Module> {
         self.seal()?;
         // SAFETY: the caller vouches for the bytes, and the seals keep them unchanged for the mapping.
-        unsafe { wasmtime::Module::deserialize_open_file(&index.engine, self.0) }
+        unsafe { wasmtime::Module::deserialize_open_file(index.linker.engine(), self.0) }
     }
 
     fn seal(&self) -> std::io::Result<()> {
@@ -122,7 +143,7 @@ impl NativeCopy {
         index: &NativeIndex,
     ) -> wasmtime::Result<wasmtime::Module> {
         // SAFETY: the caller vouches for the bytes.
-        unsafe { wasmtime::Module::deserialize(&index.engine, &self.0) }
+        unsafe { wasmtime::Module::deserialize(index.linker.engine(), &self.0) }
     }
 }
 
