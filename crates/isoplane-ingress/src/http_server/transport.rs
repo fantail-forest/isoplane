@@ -15,7 +15,8 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
+use tokio::time::{sleep_until, Instant};
 use tokio_io_timeout::TimeoutWriter;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -88,6 +89,7 @@ impl Drop for Delivery {
 // Hyper takes ownership of the transport on upgrade.
 struct Admitted<S> {
     stream: S,
+    accepted: Instant,
     keep_alive: bool,
     _slot: OwnedSemaphorePermit,
     pending: PendingFlush,
@@ -177,6 +179,7 @@ impl Connection {
         let reader = peer::Reader::new(read);
         let transport = Admitted {
             stream: tokio::io::join(reader.clone(), write),
+            accepted: admitted.accepted,
             keep_alive: admitted.keep_alive,
             _slot: admitted._slot,
             pending: admitted.pending,
@@ -222,6 +225,7 @@ impl IncomingConnections {
         Connection {
             admitted: Admitted {
                 stream,
+                accepted: Instant::now(),
                 keep_alive: true,
                 _slot: slot,
                 pending: PendingFlush::default(),
@@ -322,6 +326,10 @@ where
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     E: Into<Box<dyn std::error::Error + Send + Sync>> + 'static,
 {
+    let header_interval = Duration::from_secs(limits.timeouts.header_timeout_secs.get().into());
+    let first_deadline = stream.accepted + header_interval;
+    let received = Notify::new();
+    let first_head = &received;
     let keep_alive = stream.keep_alive;
     let pending = stream.pending.clone();
     let mut writer = TimeoutWriter::new(stream);
@@ -331,21 +339,23 @@ where
     let expired = CancellationToken::new();
     let close = expired.clone();
     let service = hyper::service::service_fn(move |mut request: Request<Incoming>| {
+        first_head.notify_one();
         request.extensions_mut().insert(pending.clone());
         handle(request, close.clone())
     });
     let connection = http1::Builder::new()
         .timer(TokioTimer::new())
         .keep_alive(keep_alive)
-        .header_read_timeout(Duration::from_secs(
-            limits.timeouts.header_timeout_secs.get().into(),
-        ))
+        .header_read_timeout(header_interval)
         .serve_connection(TokioIo::new(Box::pin(writer)), service)
         .with_upgrades();
     tokio::select! {
         biased;
         () = shutdown.cancelled() => Err(HttpError::Shutdown),
         () = expired.cancelled() => Err(HttpError::UploadTimeout),
+        () = first_header_timeout(first_deadline, &received) => {
+            Err(HttpError::Io(io::Error::new(io::ErrorKind::TimedOut, "HTTP request head timed out")))
+        }
         result = connection => {
             // A service can signal timeout or stop and complete on the same poll.
             if shutdown.is_cancelled() {
@@ -357,6 +367,18 @@ where
             }
         }
     }
+}
+
+/// Hyper starts its per-head clock when polled. Include time spent in the
+/// host's hands for the first head only. Disarm on entry to the service so
+/// this deadline never covers an upload, response or keep-alive interval.
+async fn first_header_timeout(deadline: Instant, received: &Notify) {
+    tokio::select! {
+        biased;
+        () = received.notified() => {}
+        () = sleep_until(deadline) => return,
+    }
+    std::future::pending().await
 }
 
 fn classify(error: hyper::Error) -> HttpError {

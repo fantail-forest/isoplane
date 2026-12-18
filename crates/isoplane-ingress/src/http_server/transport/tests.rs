@@ -10,6 +10,7 @@ use super::*;
 fn admitted<S>(stream: S) -> Admitted<S> {
     Admitted {
         stream,
+        accepted: Instant::now(),
         keep_alive: true,
         _slot: Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap(),
         pending: PendingFlush::default(),
@@ -36,15 +37,18 @@ async fn an_accept_failure_backs_off_then_admits_the_next_connection() {
 async fn a_partial_header_expires_even_when_the_peer_makes_progress() {
     let (mut peer, stream) = duplex(1024);
     let limits = ListenerLimits::default();
-    let serving = serve_connection(admitted(stream), limits, CancellationToken::new(), reply);
+    let connection = admitted(stream);
+    let deadline = Duration::from_secs(limits.timeouts.header_timeout_secs.get().into());
+    // The host owns the accepted socket briefly before it supplies it to HTTP.
+    tokio::time::advance(deadline / 3).await;
+    let serving = serve_connection(connection, limits, CancellationToken::new(), reply);
     tokio::pin!(serving);
     peer.write_all(b"GET /").await.unwrap();
     assert!(futures::poll!(&mut serving).is_pending());
-    let deadline = Duration::from_secs(limits.timeouts.header_timeout_secs.get().into());
-    tokio::time::advance(deadline / 2).await;
+    tokio::time::advance(deadline / 3).await;
     peer.write_all(b" HTTP/1.1\r\n").await.unwrap();
     assert!(futures::poll!(&mut serving).is_pending());
-    tokio::time::advance(deadline / 2 + Duration::from_millis(1)).await;
+    tokio::time::advance(deadline / 3 + Duration::from_millis(1)).await;
     assert!(futures::poll!(&mut serving).is_ready());
 }
 
