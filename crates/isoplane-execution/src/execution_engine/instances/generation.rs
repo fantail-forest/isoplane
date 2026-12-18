@@ -261,7 +261,7 @@ impl InstanceManager {
             Ok(IdleReturn::Discarded) => {}
             Err(refused) => self.note_refused_transition(entry.tenant(), refused),
         }
-        self.forget(slot);
+        self.residents.forget(slot);
         Release::Discarded
     }
 
@@ -350,7 +350,7 @@ impl InstanceManager {
     /// placement for a store that was idle when the wake was queued.
     /// Never detach it from a worker that has already removed it.
     pub(super) fn retire_refused(&self, slot: &Arc<ResidentInstance>) -> bool {
-        let Some(entry) = self.registration(slot.id()) else {
+        let Some(entry) = self.residents.registration(slot.id()) else {
             // A late join can still have a reservation after revocation.
             return self.occupied(slot.id());
         };
@@ -383,7 +383,7 @@ impl InstanceManager {
             .scopes()
             .pending_futures_limit(crate::execution_engine::operations::INSTANCE_WORK);
         let (record, budget) = slot.background().plan(wall_cap, limit)?;
-        let entry = self.registration(slot.id())?;
+        let entry = self.residents.registration(slot.id())?;
         Some(BackgroundPlan {
             manager: self,
             slot,

@@ -64,13 +64,11 @@ impl InstanceManager {
         request: &PlacementRequest,
     ) -> Result<Option<RestorePermit>, PlacementError> {
         self.check(request)?;
-        if let Some(id) = request.instance() {
-            if self
-                .registration(id)
-                .is_none_or(|entry| !Arc::ptr_eq(&entry, request.entry()))
-            {
-                return Err(PlacementError::Stale);
-            }
+        if request
+            .instance()
+            .is_some_and(|id| !self.residents.belongs_to(id, request.entry()))
+        {
+            return Err(PlacementError::Stale);
         }
         request.entry().first_activation().begin().await
     }
@@ -113,9 +111,7 @@ impl InstanceManager {
     ) -> Result<CapacityLease, Withdrawal> {
         self.check(request)?;
         if request.instance().is_some_and(|id| id != slot.id())
-            || self
-                .registration(slot.id())
-                .is_none_or(|entry| !Arc::ptr_eq(&entry, request.entry()))
+            || !self.residents.belongs_to(slot.id(), request.entry())
         {
             return Err(PlacementError::Stale.into());
         }
@@ -197,10 +193,7 @@ impl InstanceManager {
         entry: &Arc<Registration>,
         id: InstanceId,
     ) -> Result<InstanceLease, PlacementError> {
-        if self
-            .registration(id)
-            .is_none_or(|current| !Arc::ptr_eq(entry, &current))
-        {
+        if !self.residents.belongs_to(id, entry) {
             return Err(PlacementError::Stale);
         }
         let mut shared = entry.generation().shared.lock();
@@ -230,7 +223,7 @@ impl InstanceManager {
         // The publication fence has completed off-worker. Only this start
         // can publish the store it restored on its previous turn.
         if let Some(store) = restored {
-            self.track(entry, &store.0);
+            self.residents.track(entry, &store.0, &self.metrics);
             return Ok(InstanceLease::reserved(store.0, Allocation::Restored));
         }
         let _acquisition = tracing::info_span!("acquire").entered();

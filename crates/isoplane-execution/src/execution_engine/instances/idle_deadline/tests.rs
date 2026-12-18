@@ -154,8 +154,7 @@ fn expiry_while_reserved_prevents_entry_and_cannot_claim_a_reused_instance() {
             "expiry is rechecked after acquisition"
         );
         assert!(held.is_retiring());
-        executor.instances.forget(&held);
-        held.discard();
+        executor.instances.discard(&held);
     }
     assert_ne!(request(3).instance, first.instance);
     executor.shutdown_blocking();

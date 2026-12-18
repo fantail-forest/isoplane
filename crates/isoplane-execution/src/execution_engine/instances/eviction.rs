@@ -20,11 +20,10 @@ impl ReleaseResident for InstanceManager {
         cause: &'static str,
     ) -> Option<u64> {
         let id = sample.instance;
-        let (slot, entry) = {
-            let residents = self.residents.entries.lock();
-            let resident = residents.get(&id)?;
-            (resident.slot.clone(), resident.registration.clone())
-        };
+        let super::Resident {
+            slot,
+            registration: entry,
+        } = self.residents.pin(id)?;
         let execution = slot.try_lock_execution()?;
         let shared = entry.generation().shared.lock();
         if sample.generation != entry.id()
@@ -52,7 +51,7 @@ impl ReleaseResident for InstanceManager {
         slot.retire();
         drop(shared);
         slot.discard();
-        self.forget(&slot);
+        self.residents.forget(&slot);
         let module = entry.revision();
         tracing::info!(target: isoplane_contracts::observation::TRANSITION_TARGET,
             event = "instance_transition", tenant = %entry.tenant(), app = %module.app,
@@ -68,21 +67,15 @@ impl ReleaseResident for InstanceManager {
 impl InstanceManager {
     fn candidates(&self) -> Vec<ReclaimCandidate<'_>> {
         self.residents
-            .entries
-            .lock()
-            .values()
-            .filter_map(|resident| {
-                let slot = &resident.slot;
-                if slot.state() != LifecycleTier::Parked {
-                    return None;
-                }
-                let kind = self.reclaim_kind(slot.id())?;
+            .parked()
+            .into_iter()
+            .filter_map(|observed| {
                 let sample = ReclaimSample {
-                    instance: slot.id(),
-                    generation: resident.registration.id(),
-                    kind,
-                    last_used_ms: slot.last_used_ms(),
-                    parks: slot.parks(),
+                    instance: observed.instance,
+                    generation: observed.generation,
+                    kind: self.reclaim_kind(observed.instance)?,
+                    last_used_ms: observed.last_used_ms,
+                    parks: observed.parks,
                 };
                 Some(self.pressure.candidate(sample, self))
             })

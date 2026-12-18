@@ -91,14 +91,7 @@ impl InstanceManager {
         if self.discard_idle_sibling(entry) {
             return true;
         }
-        let app = &entry.revision().app;
-        let count = self
-            .residents
-            .entries
-            .lock()
-            .values()
-            .filter(|resident| resident.registration.revision().app == *app)
-            .count();
+        let count = self.residents.count_application(entry);
         count < limit as usize && self.reclaim_idle_engine_slot()
     }
 

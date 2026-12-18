@@ -1,5 +1,8 @@
 //! Placement, grace holds and exclusive reservations on live instances.
 mod activation;
+mod directory;
+pub(super) use directory::ResidentLookup;
+use directory::{Resident, Residents};
 mod settlement;
 mod starts;
 pub(super) use settlement::Settling;
@@ -49,7 +52,6 @@ pub(super) type ExecutionLease<'a> = InstanceLease<resident::Exclusive<'a>>;
 pub(super) mod test_capacity;
 
 use std::{
-    collections::HashMap,
     sync::{atomic::AtomicU64, Arc, Weak},
     time::Duration,
 };
@@ -77,63 +79,6 @@ pub(super) use generation::{Closed, GenerationPool, Release, Reuse};
 mod occupancy;
 
 const ACTIVE_SHARDS: usize = 256;
-
-struct Resident {
-    slot: Arc<ResidentInstance>,
-    registration: Arc<Registration>,
-}
-
-/// One directory owns all live residents. A notification carries only
-/// the right to look up its exact instance and never keeps one alive.
-#[derive(Default)]
-struct Residents {
-    entries: Mutex<HashMap<InstanceId, Resident>>,
-}
-
-impl Residents {
-    fn locate(&self, id: InstanceId) -> Option<Arc<ResidentInstance>> {
-        self.entries
-            .lock()
-            .get(&id)
-            .map(|resident| resident.slot.clone())
-    }
-}
-
-/// A late wake cannot keep a live store in the resident set, or
-/// reintroduce one after removal. Only placement owns the strong index.
-pub(super) struct ResidentLookup(Weak<Residents>);
-
-impl ResidentLookup {
-    /// A stopped resident, finished dispatch or expired idle period cannot
-    /// receive a visit. The operation account checks its own ticket separately.
-    pub(super) fn locate(&self, work: &state::ReadyWork) -> Option<WakeHandle> {
-        let slot = self.0.upgrade()?.locate(work.instance())?;
-        if !slot.state().is_resident() {
-            return None;
-        }
-        match work {
-            state::ReadyWork::Dispatch { dispatch, .. } => {
-                slot.scopes().dispatch(*dispatch)?;
-            }
-            state::ReadyWork::Background(_) if slot.idle_expired() => return None,
-            _ => {}
-        }
-        Some(slot.wake_handle())
-    }
-
-    #[cfg(test)]
-    pub(super) fn containing(
-        slot: Arc<ResidentInstance>,
-        registration: Arc<Registration>,
-    ) -> (Self, impl Send) {
-        let directory = Arc::new(Residents::default());
-        directory
-            .entries
-            .lock()
-            .insert(slot.id(), Resident { slot, registration });
-        (Self(Arc::downgrade(&directory)), directory)
-    }
-}
 
 /// Issue the read-only lookup before binding a runtime that can send wakes.
 pub(super) struct PlacementSetup<'a> {
@@ -178,7 +123,7 @@ impl InstanceManager {
 
 impl PlacementSetup<'_> {
     pub(super) fn lookup(&self) -> ResidentLookup {
-        ResidentLookup(Arc::downgrade(&self.residents))
+        self.residents.lookup()
     }
 
     pub(super) fn bind(
@@ -312,12 +257,8 @@ impl InstanceManager {
     }
 
     fn discard(&self, slot: &Arc<ResidentInstance>) {
-        self.forget(slot);
+        self.residents.forget(slot);
         slot.discard();
-    }
-
-    fn forget(&self, slot: &Arc<ResidentInstance>) {
-        self.residents.entries.lock().remove(&slot.id());
     }
 
     #[cfg(test)]
@@ -340,43 +281,23 @@ impl InstanceManager {
         let (slot, src) = match entry
             .generation()
             .pool
-            .reusable(idle, |slot| self.forget(slot))
+            .reusable(idle, |slot| self.residents.forget(slot))
         {
             Some(slot) => (slot, Allocation::Reused),
             None => (self.activate(entry, expires, true)?, Allocation::Restored),
         };
-        self.track(entry, &slot);
+        self.residents.track(entry, &slot, &self.metrics);
         Ok((slot, src))
     }
 
-    fn track(&self, entry: &Arc<Registration>, slot: &Arc<ResidentInstance>) {
-        let mut residents = self.residents.entries.lock();
-        residents.entry(slot.id()).or_insert_with(|| {
-            slot.observe(&self.metrics);
-            Resident {
-                slot: slot.clone(),
-                registration: entry.clone(),
-            }
-        });
-    }
-
     fn discard_idle_sibling(&self, entry: &Arc<Registration>) -> bool {
-        // Choose across all resident versions of this application, including
-        // a generation no longer in the publication index. Never choose
-        // another application's instance to satisfy this per-app limit.
-        let mut siblings: Vec<_> = self
-            .residents
-            .entries
-            .lock()
-            .values()
-            .filter(|resident| {
-                !Arc::ptr_eq(&resident.registration, entry)
-                    && resident.registration.revision().app == entry.revision().app
-            })
-            .map(|resident| (resident.registration.clone(), resident.slot.clone()))
-            .collect();
-        siblings.sort_by_key(|(_, slot)| (slot.last_used_ms(), slot.id()));
-        for (sibling, slot) in siblings {
+        let mut siblings = self.residents.siblings(entry);
+        siblings.sort_by_key(|r| (r.slot.last_used_ms(), r.slot.id()));
+        for Resident {
+            registration: sibling,
+            slot,
+        } in siblings
+        {
             let Some(_execution) = slot.try_lock_execution() else {
                 continue;
             };
@@ -386,8 +307,7 @@ impl InstanceManager {
             if let Some(idle) = sibling.generation().pool.take_idle(slot.id(), |slot| {
                 matches!(slot.state(), LifecycleTier::Parked)
             }) {
-                self.forget(&slot);
-                idle.discard();
+                self.discard(&idle);
                 return true;
             }
         }
@@ -401,31 +321,16 @@ impl InstanceManager {
         self.residents.locate(id)
     }
 
-    fn registration(&self, id: InstanceId) -> Option<Arc<Registration>> {
-        self.residents
-            .entries
-            .lock()
-            .get(&id)
-            .map(|r| r.registration.clone())
-    }
     /// Withdraw this generation from placement. Active work keeps its
     /// reservations and drains. A subsequent registration of the same
     /// revision has a different idle set and cannot inherit its work.
     pub(super) fn retire(&self, entry: &Arc<Registration>) {
         drop(entry.generation().mapping.take());
         entry.generation().pool.retire();
-        let residents: Vec<_> = self
-            .residents
-            .entries
-            .lock()
-            .values()
-            .filter(|r| Arc::ptr_eq(&r.registration, entry))
-            .map(|r| r.slot.clone())
-            .collect();
-        for slot in residents {
+        for slot in self.residents.in_generation(entry) {
             slot.retire();
             if slot.state() == LifecycleTier::Discarded {
-                self.forget(&slot);
+                self.residents.forget(&slot);
             }
         }
     }
@@ -454,10 +359,7 @@ impl InstanceManager {
     /// Workers have joined. Discard idle, claimed and privately restored
     /// stores too, even if diagnostics or an operation retains a reference.
     pub(super) fn stop(&self) {
-        let residents = std::mem::take(&mut *self.residents.entries.lock());
-        for resident in residents.into_values() {
-            resident.slot.discard();
-        }
+        self.residents.discard_all();
     }
 }
 

@@ -1,6 +1,5 @@
 //! Maintenance is deliberately independent of the host pressure loop.
 use std::{
-    collections::HashMap,
     sync::{atomic::Ordering, Arc},
     time::Duration,
 };
@@ -64,20 +63,12 @@ impl InstanceManager {
         if now.saturating_sub(last) < TEMPLATE_WARM_INTERVAL_MS {
             return;
         }
-        let mut entries = HashMap::new();
-        for resident in self.residents.entries.lock().values() {
-            let registration = &resident.registration;
-            if !registration.is_closed() {
-                entries
-                    .entry(registration.id())
-                    .or_insert_with(|| registration.generation().executable.clone());
-            }
-        }
+        let entries = self.residents.active_images();
         if entries.is_empty() {
             return;
         }
         self.templates_warmed_ms.store(now, Ordering::Relaxed);
-        for entry in entries.into_values() {
+        for entry in entries {
             if let Err(error) = entry.image.warm_page_cache() {
                 tracing::warn!(module = %entry.image.revision(), %error,
                     "could not warm the template's page cache");
@@ -87,6 +78,6 @@ impl InstanceManager {
 
     #[cfg(any(test, feature = "test-util"))]
     pub(in crate::execution_engine) fn ids(&self) -> Vec<InstanceId> {
-        self.residents.entries.lock().keys().copied().collect()
+        self.residents.ids()
     }
 }
