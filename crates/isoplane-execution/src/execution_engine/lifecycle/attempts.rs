@@ -13,16 +13,16 @@ use isoplane_contracts::{
     },
 };
 use parking_lot::Mutex;
-use std::time::Instant;
 use std::{
     collections::HashMap,
     sync::{atomic::Ordering, Arc},
+    time::Instant,
 };
 use tokio::sync::watch;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
-#[derive(Default)]
-pub(super) struct Preparations {
+struct Preparations {
+    templates: TemplatePreparation,
     active: Mutex<HashMap<PublicationCondition, Arc<Attempt>>>,
     tasks: TaskTracker,
 }
@@ -86,15 +86,27 @@ impl Waiter {
 /// Dropping the elected task, even on unwind, releases its key and wakes
 /// waiters. A cancelled initializer cannot race another copy during cleanup.
 struct Election {
-    owner: Arc<Preparations>,
+    owner: Arc<DeploymentLifecycle<Preparations>>,
     key: PublicationCondition,
     attempt: Arc<Attempt>,
     result: Option<PreparationResult>,
 }
 
+impl Election {
+    async fn run(mut self) {
+        let preparation = &self.owner.scope.templates;
+        let attempt = &self.attempt;
+        self.result = Some(
+            preparation
+                .prepare(&self.key, attempt.cancel.clone(), || attempt.commit())
+                .await,
+        );
+    }
+}
+
 impl Drop for Election {
     fn drop(&mut self) {
-        let mut active = self.owner.active.lock();
+        let mut active = self.owner.scope.active.lock();
         active.remove(&self.key);
         self.attempt.outcome.send_replace(Some(
             self.result
@@ -104,24 +116,20 @@ impl Drop for Election {
     }
 }
 
-impl<S> DeploymentLifecycle<S> {
-    pub(in crate::execution_engine) async fn prepare(
-        &self,
+impl DeploymentLifecycle<Preparations> {
+    async fn prepare(
+        self: &Arc<Self>,
         revision: &Revision,
         runtime: &RuntimeVersion,
     ) -> PreparationResult {
-        if self.shutdown.load(Ordering::Acquire) {
-            return Err(LifecycleError::Stopped.into());
-        }
-        let candidate = self.templates.lookup(revision, runtime).await?;
+        self.ensure_running()?;
+        let candidate = self.scope.templates.lookup(revision, runtime).await?;
         let (waiter, leader) = {
-            let mut active = self.attempts.active.lock();
-            if self.shutdown.load(Ordering::Acquire) {
-                return Err(LifecycleError::Stopped.into());
-            }
+            let mut active = self.scope.active.lock();
+            self.ensure_running()?;
             let key = match candidate {
                 Lookup::Ready(report) => return Ok(*report),
-                Lookup::Inputs(inputs) => inputs.condition,
+                Lookup::Required(condition) => *condition,
             };
             if let Some(attempt) = active.get(&key) {
                 let mut state = attempt.interest.lock();
@@ -141,29 +149,17 @@ impl<S> DeploymentLifecycle<S> {
                 });
                 active.insert(key.clone(), attempt.clone());
                 let election = Election {
-                    owner: self.attempts.clone(),
+                    owner: self.clone(),
                     key,
                     attempt: attempt.clone(),
                     result: None,
                 };
-                (
-                    Waiter(attempt),
-                    Some((election, self.attempts.tasks.token())),
-                )
+                let task = self.scope.tasks.track_future(election.run());
+                (Waiter(attempt), Some(task))
             }
         };
-        if let Some((mut election, token)) = leader {
-            let templates = self.templates.clone();
-            tokio::spawn(async move {
-                let _cleanup = token;
-                let shared = &election.attempt;
-                election.result = Some(
-                    templates
-                        .prepare(&election.key, shared.cancel.clone(), || shared.commit())
-                        .await,
-                );
-                drop(election);
-            });
+        if let Some(task) = leader {
+            tokio::spawn(task);
         }
         waiter.wait().await
     }
@@ -172,7 +168,7 @@ impl<S> DeploymentLifecycle<S> {
 /// The producer's lifecycle capability cannot acquire an execution target.
 /// Its private diagnostic can be shown to the operator who supplied the input.
 pub struct PreparationAccess {
-    lifecycle: DeploymentLifecycle<()>,
+    lifecycle: Arc<DeploymentLifecycle<Preparations>>,
 }
 
 impl PreparationAccess {
@@ -181,28 +177,30 @@ impl PreparationAccess {
         images: Arc<PreparationArtifacts>,
     ) -> Self {
         Self {
-            lifecycle: DeploymentLifecycle {
-                templates: Arc::new(TemplatePreparation::producer(images, capacity)),
-                attempts: Default::default(),
+            lifecycle: Arc::new(DeploymentLifecycle {
                 shutdown: Default::default(),
-                serving: (),
-            },
+                scope: Preparations {
+                    templates: TemplatePreparation::new(images, capacity),
+                    active: Default::default(),
+                    tasks: TaskTracker::new(),
+                },
+            }),
         }
     }
 
     fn stop(&self) {
         self.lifecycle.shutdown.store(true, Ordering::Release);
-        let active = self.lifecycle.attempts.active.lock();
+        let active = self.lifecycle.scope.active.lock();
         for attempt in active.values() {
             attempt.stop();
         }
-        self.lifecycle.attempts.tasks.close();
+        self.lifecycle.scope.tasks.close();
     }
 
     /// Wait through publication even after the caller stops waiting for a result.
     pub async fn close(&self) {
         self.stop();
-        self.lifecycle.attempts.tasks.wait().await;
+        self.lifecycle.scope.tasks.wait().await;
     }
 }
 

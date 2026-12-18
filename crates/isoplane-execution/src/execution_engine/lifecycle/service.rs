@@ -6,14 +6,15 @@ use std::{
 };
 
 use isoplane_contracts::{
-    identity::{RegistrationId, Revision},
+    identity::{RegistrationId, Revision, RuntimeVersion},
     lifecycle::{
-        DrainReport, LifecycleError, RegistrationRole, RegistrationSource, RevisionRegistration,
-        TemplateReference,
+        DrainReport, LifecycleError, PreparationFailure, PreparationReport, RegistrationRole,
+        RegistrationSource, RevisionRegistration, TemplateReference,
     },
 };
 
 use super::{DeploymentLifecycle, RegistrationMode};
+use crate::execution_engine::preparation::TemplatePreparation;
 use isoplane_providers::artifact_manager::ExecutableRead;
 
 #[cfg(test)]
@@ -29,12 +30,26 @@ use crate::execution_engine::{
     instances, state::artifacts::ServingImage, EngineSource, ExecutionEngine,
 };
 impl DeploymentLifecycle {
+    /// A serving engine verifies the installed image. Only the producer
+    /// lifecycle can perform an initialization on a miss.
+    pub(in crate::execution_engine) async fn prepare(
+        &self,
+        revision: &Revision,
+        runtime: &RuntimeVersion,
+    ) -> Result<PreparationReport, PreparationFailure> {
+        let images = self.scope.source.reader().ok_or(LifecycleError::Denied)?;
+        self.ensure_running()?;
+        let report = TemplatePreparation::read_ready(images.as_ref(), revision, runtime).await?;
+        self.ensure_running()?;
+        Ok(report)
+    }
+
     fn existing(
         self: &Arc<Self>,
         reference: &TemplateReference,
         mode: RegistrationMode,
     ) -> Result<Option<RevisionRegistration>, LifecycleError> {
-        let modules = self.serving.current.read();
+        let modules = self.scope.current.read();
         let Some(current) = modules.get(&reference.revision) else {
             return Ok(None);
         };
@@ -63,10 +78,11 @@ impl DeploymentLifecycle {
         template: TemplateReference,
         source: RegistrationSource,
     ) -> Result<RevisionRegistration, LifecycleError> {
+        let images = self.scope.source.reader().ok_or(LifecycleError::Denied)?;
         let mode = match source {
             RegistrationSource::Candidate => RegistrationMode::Candidate,
             RegistrationSource::Selected(proof) => {
-                self.serving
+                self.scope
                     .selection
                     .as_ref()
                     .ok_or(LifecycleError::Denied)?
@@ -74,24 +90,19 @@ impl DeploymentLifecycle {
                 RegistrationMode::Selected
             }
         };
-        if self.shutdown.load(Ordering::Acquire) {
-            return Err(LifecycleError::Stopped);
-        }
+        self.ensure_running()?;
         if revision != &template.revision {
             return Err(LifecycleError::Stale);
         }
         if let Some(pin) = self.existing(&template, mode)? {
             return Ok(pin);
         }
-        let images = self.serving.source.reader().ok_or(LifecycleError::Denied)?;
         let read = ExecutableRead::bind(images.as_ref(), &template);
-        let generation = self.serving.instances.executable(read).await?;
+        let generation = self.scope.instances.executable(read).await?;
         // A concurrent lookup may have completed during verification. Only
         // one publisher can allocate an id or prefetch a private mapping.
-        let _exclusive = self.serving.register.lock();
-        if self.shutdown.load(Ordering::Acquire) {
-            return Err(LifecycleError::Stopped);
-        }
+        let _exclusive = self.scope.register.lock();
+        self.ensure_running()?;
         if let Some(pin) = self.existing(&template, mode)? {
             return Ok(pin);
         }
@@ -104,7 +115,7 @@ impl DeploymentLifecycle {
         deadline: Instant,
     ) -> Result<(), LifecycleError> {
         let entry = self.generation(generation).ok_or(LifecycleError::Stale)?;
-        self.serving.instances.check_ready(&entry, deadline).await
+        self.scope.instances.check_ready(&entry, deadline).await
     }
 
     pub(in crate::execution_engine) async fn drain(
@@ -116,7 +127,7 @@ impl DeploymentLifecycle {
             return Ok(DrainReport::default());
         };
         self.retire_generation(&entry);
-        self.serving.instances.drain(&entry, deadline).await
+        self.scope.instances.drain(&entry, deadline).await
     }
 }
 
@@ -125,7 +136,6 @@ mod tests {
     use super::*;
     use crate::execution_engine::fixtures::{manifest, services};
     use crate::fakes::{execution_config, FakeActivator, FakeBehaviour};
-    use isoplane_contracts::identity::RuntimeVersion;
     use isoplane_contracts::lifecycle::ApplicationLifecycle;
     use isoplane_contracts::lifecycle::{SelectionAuthority, SelectionVerifier, TemplateScope};
     use isoplane_providers::application_secret_source::SettingsSnapshot;

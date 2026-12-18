@@ -1,6 +1,6 @@
 //! Local debugger registration has no durable selection or first-use vote.
 //! The guard owns both the route and the right to interrupt host waits.
-use std::sync::{atomic::Ordering, Arc};
+use std::sync::Arc;
 
 use isoplane_contracts::{
     identity::RegistrationTarget,
@@ -38,14 +38,15 @@ impl DeploymentLifecycle {
         capability: DebugCapability,
         module: DebugModule,
     ) -> Result<DebugRegistration, LifecycleError> {
-        let _exclusive = self.serving.register.lock();
-        if self.shutdown.load(Ordering::Acquire) {
-            return Err(LifecycleError::Stopped);
-        }
-        if !self.serving.source.debug_only() || !self.serving.current.read().is_empty() {
+        if !self.scope.source.debug_only() {
             return Err(LifecycleError::Denied);
         }
-        let (generation, interrupt) = self.serving.instances.stage_debug(capability, module)?;
+        let _exclusive = self.scope.register.lock();
+        self.ensure_running()?;
+        if !self.scope.current.read().is_empty() {
+            return Err(LifecycleError::Denied);
+        }
+        let (generation, interrupt) = self.scope.instances.stage_debug(capability, module)?;
         let registration = self.publish_generation(generation, RegistrationMode::Debug)?;
         Ok(DebugRegistration {
             registration,

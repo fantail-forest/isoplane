@@ -88,7 +88,7 @@ impl RegistrationEndpoint for Endpoint {
         let lifecycle = self.lifecycle.upgrade().ok_or(LifecycleError::Stopped)?;
         let retire = self.lifecycle.clone();
         lifecycle
-            .serving
+            .scope
             .instances
             .hold_reuse(self.entry.clone(), successor, move |entry| {
                 if let Some(lifecycle) = retire.upgrade() {
@@ -100,7 +100,7 @@ impl RegistrationEndpoint for Endpoint {
 
 impl DeploymentLifecycle {
     pub(super) fn generation(&self, generation: &RegistrationId) -> Option<Arc<Registration>> {
-        self.serving
+        self.scope
             .issued
             .read()
             .get(generation)
@@ -108,7 +108,7 @@ impl DeploymentLifecycle {
     }
 
     pub(super) fn retire_generation(&self, entry: &Arc<Registration>) {
-        let mut modules = self.serving.current.write();
+        let mut modules = self.scope.current.write();
         let revision = entry.revision();
         if modules
             .get(revision)
@@ -117,7 +117,7 @@ impl DeploymentLifecycle {
             modules.remove(revision);
             entry.close();
             drop(modules);
-            self.serving.instances.retire(entry);
+            self.scope.instances.retire(entry);
         }
     }
 }

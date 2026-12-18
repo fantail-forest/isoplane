@@ -40,7 +40,6 @@ use super::{
     accounting::{self, statistics::ExecutionMetrics, ApplicationUsage},
     first_activation,
     instances::{self, InstanceManager},
-    preparation,
     state::{artifacts::ServingArtifacts, RegistrationMode},
 };
 
@@ -123,11 +122,21 @@ impl Registration {
     }
 }
 
-pub(super) struct DeploymentLifecycle<S = Registrations> {
+/// The host chooses the role at construction. Only a producer can elect
+/// initializers. Only a serving lifecycle can issue registration pins.
+pub(super) struct DeploymentLifecycle<Scope = Registrations> {
     shutdown: Arc<AtomicBool>,
-    templates: Arc<preparation::TemplatePreparation>,
-    attempts: Arc<attempts::Preparations>,
-    serving: S,
+    scope: Scope,
+}
+
+impl<S> DeploymentLifecycle<S> {
+    fn ensure_running(&self) -> Result<(), LifecycleError> {
+        if self.shutdown.load(Ordering::Acquire) {
+            Err(LifecycleError::Stopped)
+        } else {
+            Ok(())
+        }
+    }
 }
 
 /// Only the dedicated debugger constructor can select raw activation.
@@ -184,13 +193,10 @@ impl DeploymentLifecycle {
         shutdown: Arc<AtomicBool>,
         source: EngineSource,
     ) -> Arc<Self> {
-        let images = source.reader().cloned();
-        let selection = images.as_ref().and_then(|provider| provider.verifier());
+        let selection = source.reader().and_then(|provider| provider.verifier());
         Arc::new(Self {
             shutdown,
-            templates: Arc::new(preparation::TemplatePreparation::Reader(images)),
-            attempts: Default::default(),
-            serving: Registrations {
+            scope: Registrations {
                 instances,
                 reports,
                 metrics,
@@ -205,15 +211,15 @@ impl DeploymentLifecycle {
 
     #[cfg(any(test, feature = "test-util"))]
     pub(super) fn current(&self, revision: &Revision) -> Option<Arc<Registration>> {
-        self.serving.current.read().get(revision).cloned()
+        self.scope.current.read().get(revision).cloned()
     }
 
     /// Call only after workers stop. Retire each generation's pool without
     /// invalidating the completion fences for work still being accounted.
     pub(super) fn release_mappings(&self) {
-        let published = std::mem::take(&mut *self.serving.current.write());
+        let published = std::mem::take(&mut *self.scope.current.write());
         for entry in published.into_values() {
-            self.serving.instances.retire(&entry);
+            self.scope.instances.retire(&entry);
         }
     }
 
@@ -222,9 +228,7 @@ impl DeploymentLifecycle {
         generation: instances::GenerationPool,
         mode: RegistrationMode,
     ) -> Result<RevisionRegistration, LifecycleError> {
-        if self.shutdown.load(Ordering::Acquire) {
-            return Err(LifecycleError::Stopped);
-        }
+        self.ensure_running()?;
         let tenant = generation.tenant();
         let module = generation.template().revision.clone();
         let authority = isoplane_contracts::identity::RegistrationAuthority::issue(
@@ -239,8 +243,8 @@ impl DeploymentLifecycle {
             work: tokio::sync::watch::Sender::new(()),
             accounting: accounting::GenerationAccounting::new(
                 &authority,
-                self.serving.reports.clone(),
-                self.serving.metrics.clone(),
+                self.scope.reports.clone(),
+                self.scope.metrics.clone(),
             ),
             closed: std::sync::atomic::AtomicBool::new(false),
             pins: tokio::sync::watch::Sender::new(()),
@@ -248,12 +252,12 @@ impl DeploymentLifecycle {
             generation,
         };
         if mode == RegistrationMode::Selected {
-            self.serving.instances.prefetch(&entry)?;
+            self.scope.instances.prefetch(&entry)?;
         }
         let entry = Arc::new(entry);
         let handle = entry.handle(self, role);
         if let Some(previous) = self.install(module, entry)? {
-            self.serving.instances.retire(&previous);
+            self.scope.instances.retire(&previous);
         }
         Ok(handle)
     }
@@ -263,11 +267,9 @@ impl DeploymentLifecycle {
         revision: Revision,
         entry: Arc<Registration>,
     ) -> Result<Option<Arc<Registration>>, LifecycleError> {
-        let mut modules = self.serving.current.write();
-        if self.shutdown.load(Ordering::Acquire) {
-            return Err(LifecycleError::Stopped);
-        }
-        let mut generations = self.serving.issued.write();
+        let mut modules = self.scope.current.write();
+        self.ensure_running()?;
+        let mut generations = self.scope.issued.write();
         if generations.len() == generations.capacity() {
             generations.retain(|_, entry| entry.strong_count() != 0);
         }
@@ -281,7 +283,7 @@ impl DeploymentLifecycle {
 
     #[cfg(test)]
     fn withdraw(&self, revision: &Revision) -> Option<Arc<Registration>> {
-        let mut modules = self.serving.current.write();
+        let mut modules = self.scope.current.write();
         let removed = modules.remove(revision)?;
         removed.close();
         Some(removed)
@@ -289,7 +291,7 @@ impl DeploymentLifecycle {
 
     pub(super) async fn settled(&self) {
         let live: Vec<_> = self
-            .serving
+            .scope
             .issued
             .read()
             .values()
@@ -301,7 +303,7 @@ impl DeploymentLifecycle {
     }
 
     pub(super) fn stop_issuance(&self) {
-        for entry in self.serving.current.read().values() {
+        for entry in self.scope.current.read().values() {
             entry.close();
         }
     }
@@ -316,7 +318,7 @@ impl super::state::RegisteredTargets for DeploymentLifecycle {
     ) -> super::state::TargetMatch {
         use super::state::TargetMatch;
         let generation = self
-            .serving
+            .scope
             .issued
             .read()
             .get(&target.registration())
@@ -326,7 +328,7 @@ impl super::state::RegisteredTargets for DeploymentLifecycle {
             Some(entry) if entry.tenant() != target.tenant() => TargetMatch::WrongOwner,
             Some(entry) if entry.owns(target) => TargetMatch::Pinned(entry),
             _ if self
-                .serving
+                .scope
                 .current
                 .read()
                 .get(revision)

@@ -38,17 +38,16 @@ pub(super) type CaptureDiagnostic = Option<Arc<CaptureError>>;
 pub(super) type PreparationResult =
     Result<PreparationReport, PreparationFailure<CaptureDiagnostic>>;
 
-pub(super) enum Lookup {
+// The lifecycle can coordinate work by immutable condition. Only the
+// elected preparation needs the bundle, settings and baseline.
+pub(super) enum Lookup<Missing = PublicationCondition> {
     Ready(Box<PreparationReport>),
-    Inputs(Box<Inputs>),
+    Required(Box<Missing>),
 }
 
-pub(super) enum TemplatePreparation {
-    Reader(Option<Arc<ServingArtifacts>>),
-    Producer {
-        images: Arc<PreparationArtifacts>,
-        capacity: Arc<dyn ExecutionCapacity>,
-    },
+pub(super) struct TemplatePreparation {
+    images: Arc<PreparationArtifacts>,
+    capacity: Arc<dyn ExecutionCapacity>,
 }
 
 // Keep the diagnostic on the elected attempt. Only the lifecycle classification
@@ -138,11 +137,23 @@ fn validate(
 }
 
 impl TemplatePreparation {
-    pub(super) fn producer(
+    pub(super) fn new(
         images: Arc<PreparationArtifacts>,
         capacity: Arc<dyn ExecutionCapacity>,
     ) -> Self {
-        Self::Producer { images, capacity }
+        Self { images, capacity }
+    }
+
+    /// Serving can check an existing publication but has no write capability,
+    /// initialization capacity or private input type.
+    pub(super) async fn read_ready(
+        images: &ServingArtifacts,
+        revision: &Revision,
+        runtime: &RuntimeVersion,
+    ) -> Result<PreparationReport, LifecycleError> {
+        let start = Instant::now();
+        let image = read_executable(|| images.executable(revision, runtime)).await?;
+        verify(require_ready(image)?, revision, runtime, start)
     }
 
     pub(super) async fn lookup(
@@ -150,27 +161,37 @@ impl TemplatePreparation {
         revision: &Revision,
         runtime: &RuntimeVersion,
     ) -> Result<Lookup, LifecycleError> {
+        match self.read(revision, runtime, None).await? {
+            Lookup::Ready(report) => Ok(Lookup::Ready(report)),
+            Lookup::Required(inputs) => Ok(Lookup::Required(Box::new(inputs.condition))),
+        }
+    }
+
+    async fn read(
+        &self,
+        revision: &Revision,
+        runtime: &RuntimeVersion,
+        expected: Option<&PublicationCondition>,
+    ) -> Result<Lookup<Inputs>, LifecycleError> {
         let start = Instant::now();
-        let image = match self {
-            Self::Reader(reader) => {
-                let images = reader.as_deref().ok_or(LifecycleError::Denied)?;
-                let image = read_executable(|| images.executable(revision, runtime)).await?;
-                require_ready(image)?
-            }
-            Self::Producer { images, .. } => {
-                match read_executable(|| images.executable(revision, runtime)).await? {
-                    Executable::Ready(lease) => lease,
-                    Executable::Unprepared => return Err(LifecycleError::Verification),
-                    Executable::Inputs(inputs) => {
-                        validate(&inputs, revision, runtime)?;
-                        return Ok(Lookup::Inputs(inputs));
-                    }
+        match read_executable(|| self.images.executable(revision, runtime)).await? {
+            Executable::Ready(lease) => {
+                let epoch = lease.grant.epoch();
+                let report = verify(lease, revision, runtime, start)?;
+                if expected.is_some_and(|key| key.settings != epoch) {
+                    return Err(LifecycleError::Stale);
                 }
+                Ok(Lookup::Ready(Box::new(report)))
             }
-        };
-        verify(image, revision, runtime, start)
-            .map(Box::new)
-            .map(Lookup::Ready)
+            Executable::Unprepared => Err(LifecycleError::Verification),
+            Executable::Inputs(inputs) => {
+                validate(&inputs, revision, runtime)?;
+                if expected.is_some_and(|key| key != &inputs.condition) {
+                    return Err(LifecycleError::Stale);
+                }
+                Ok(Lookup::Required(inputs))
+            }
+        }
     }
 
     /// The lifecycle owns election and publication cancellation. Only the
@@ -181,27 +202,23 @@ impl TemplatePreparation {
         cancellation: CancellationToken,
         begin_publication: impl FnOnce() -> bool,
     ) -> PreparationResult {
-        let Self::Producer { images, capacity } = self else {
-            return Err(LifecycleError::Denied.into());
-        };
         let start = Instant::now();
+        let revision = &expected.revision;
+        let runtime = &expected.runtime;
         // Another attempt can commit between the initiating read and election.
         let current = tokio::select! {
             biased;
             () = cancellation.cancelled() => return Err(LifecycleError::Stopped.into()),
-            result = self.lookup(&expected.revision, &expected.runtime) => result?,
+            result = self.read(revision, runtime, Some(expected)) => result?,
         };
         let inputs = match current {
             Lookup::Ready(winner) => return Ok(*winner),
-            Lookup::Inputs(inputs) if &inputs.condition == expected => inputs,
-            Lookup::Inputs(_) => return Err(LifecycleError::Stale.into()),
+            Lookup::Required(inputs) => inputs,
         };
-        let revision = &expected.revision;
-        let runtime = &expected.runtime;
         let mut stages = PreparationStages::default();
         let preinit = Instant::now();
         let initialized = Self::initialize(
-            capacity.clone(),
+            self.capacity.clone(),
             revision.clone(),
             inputs.bundle,
             inputs.settings.configuration().clone(),
@@ -235,6 +252,7 @@ impl TemplatePreparation {
         let occupied = Some(Duration::from_nanos(
             payload.output().initialized.preparation_occupancy_ns,
         ));
+        let manifest = payload.output().manifest_sha256();
         let capture = Capture {
             revision: revision.clone(),
             runtime: runtime.clone(),
@@ -251,8 +269,12 @@ impl TemplatePreparation {
         }
         let started = Instant::now();
         let mut reused = false;
-        let template = match images.publish(capture, expected.clone()).await {
-            Ok(template) if &template.revision == revision && &template.runtime == runtime => {
+        let template = match self.images.publish(capture, expected.clone()).await {
+            Ok(template)
+                if &template.revision == revision
+                    && &template.runtime == runtime
+                    && template.manifest_sha256 == manifest =>
+            {
                 template
             }
             Ok(_) => return Err(failed(LifecycleError::Verification)),
@@ -262,12 +284,18 @@ impl TemplatePreparation {
                 )))
             }
             Err(ArtifactError::Conflict) => {
-                match self.lookup(revision, runtime).await.map_err(failed)? {
+                // A competing initializer can produce different bytes for the
+                // same inputs. Reuse its verified image without replaying work.
+                match self
+                    .read(revision, runtime, Some(expected))
+                    .await
+                    .map_err(failed)?
+                {
                     Lookup::Ready(winner) => {
                         reused = true;
                         winner.template
                     }
-                    Lookup::Inputs(_) => return Err(failed(LifecycleError::Stale)),
+                    Lookup::Required(_) => return Err(failed(LifecycleError::Stale)),
                 }
             }
             Err(error) => return Err(failed(read_error(error))),

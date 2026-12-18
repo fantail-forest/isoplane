@@ -319,7 +319,7 @@ async fn abandoning_the_last_waiter_aborts_before_guest_entry() {
     let mut outcome = f
         .access
         .lifecycle
-        .attempts
+        .scope
         .active
         .lock()
         .values()
