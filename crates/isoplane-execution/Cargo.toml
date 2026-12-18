@@ -24,7 +24,6 @@ futures = { workspace = true }
 libc = { workspace = true }
 bytes.workspace = true
 rand = { workspace = true }
-scc = { workspace = true }
 serde_json = { workspace = true }
 
 [features]

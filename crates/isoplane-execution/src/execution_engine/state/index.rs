@@ -55,6 +55,28 @@ impl<K: ShardKey + Hash + Eq, V> ShardedMap<K, V> {
         self.shard(&k).lock().insert(k, v)
     }
 
+    pub(crate) fn get_or_insert_with(&self, key: K, init: impl FnOnce() -> V) -> V
+    where
+        V: Clone,
+    {
+        self.shard(&key)
+            .lock()
+            .entry(key)
+            .or_insert_with(init)
+            .clone()
+    }
+
+    #[cfg(any(test, feature = "test-util"))]
+    pub(crate) fn values(&self) -> Vec<V>
+    where
+        V: Clone,
+    {
+        self.shards
+            .iter()
+            .flat_map(|shard| shard.map.lock().values().cloned().collect::<Vec<_>>())
+            .collect()
+    }
+
     pub(crate) fn remove(&self, k: &K) -> Option<V> {
         self.shard(k).lock().remove(k)
     }

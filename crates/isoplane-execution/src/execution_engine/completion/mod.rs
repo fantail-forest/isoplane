@@ -88,8 +88,7 @@ impl InvocationCompletion {
         id: u64,
         result: isoplane_contracts::guest::result::ResultRecord,
     ) {
-        self.operations
-            .publish(&*self.wake, id, self.operations.complete(id, result));
+        self.operations.settle_fixture(&*self.wake, id, result);
     }
 
     pub(super) fn background_owner(

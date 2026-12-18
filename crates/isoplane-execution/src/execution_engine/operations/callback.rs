@@ -15,8 +15,8 @@ use isoplane_sandbox::wasm_sandbox::{
 };
 
 use super::{
-    Launch, Owned, OwnedOperations, OwnerGeneration, PendingOperations, ReadSpace, State,
-    WakeTarget,
+    account::OwnerGeneration, OperationAccount, OperationKey, OperationSet, Origin,
+    PendingOperations, ReadSpace, WakeTarget,
 };
 use crate::execution_engine::state::scope::ReadySignal;
 
@@ -37,13 +37,16 @@ pub(super) fn destination(owner: OperationOwner) -> u64 {
 /// settle its own transferred ticket after handoff, but cannot launch new work.
 pub(in crate::execution_engine) struct OperationAuthority {
     table: Arc<PendingOperations>,
-    account: Arc<OwnedOperations>,
+    account: Arc<OperationAccount>,
     owner: OperationOwner,
     generation: OperationGeneration,
     limit: u32,
 }
 
-pub(super) fn generation(state: &mut Owned, owner: OperationOwner) -> Option<OperationGeneration> {
+pub(super) fn generation(
+    state: &mut OperationSet,
+    owner: OperationOwner,
+) -> Option<OperationGeneration> {
     if state.closed {
         return None;
     }
@@ -67,7 +70,7 @@ impl PendingOperations {
         owner: OperationOwner,
         limit: u32,
     ) -> Option<OperationAuthority> {
-        let account = self.owned_of(owner.instance());
+        let account = self.account(owner.instance());
         let generation = generation(&mut account.inner.lock(), owner)?;
         Some(OperationAuthority {
             table: self.clone(),
@@ -92,7 +95,7 @@ impl PendingOperations {
 }
 
 impl OperationAuthority {
-    fn live(&self, state: &Owned) -> bool {
+    fn live(&self, state: &OperationSet) -> bool {
         !state.closed
             && state
                 .generations
@@ -104,7 +107,7 @@ impl OperationAuthority {
         let account = self.account.inner.lock();
         self.owner == OperationOwner::Initialization(instance)
             && self.live(&account)
-            && !self.table.has_undelivered(&account)
+            && !account.has_undelivered()
     }
 
     pub(in crate::execution_engine) fn allows_background(&self) -> bool {
@@ -124,7 +127,6 @@ impl OperationAuthority {
         }
         self.table
             .alloc_control(&self.account, &mut state, dispatch, signal, self.generation)
-            .map(OperationId)
     }
 
     pub(in crate::execution_engine) fn signal(
@@ -138,8 +140,9 @@ impl OperationAuthority {
             ControlSignal::Background => return None,
         };
         let id = self.arm(signal)?;
-        let target = self.table.complete(id.0, value);
-        match self.table.publish(receiver, id.0, target) {
+        let key = OperationKey { id, ticket: None };
+        let target = self.account.complete(key, value, None, None);
+        match self.account.publish(receiver, key, target) {
             CompletionStatus::Stale => None,
             CompletionStatus::Accepted | CompletionStatus::Duplicate => Some(id),
         }
@@ -153,24 +156,19 @@ impl OperationAuthority {
         if !self.live(&state) {
             return CompletionStatus::Stale;
         }
-        let Some(mut removed) = self.table.remove_owned(&self.account, &mut state, id) else {
-            return CompletionStatus::Stale;
-        };
+        let removed = state.remove(self.account.instance(), id);
         drop(state);
-        removed.cancel_task();
-        CompletionStatus::Accepted
+        if self.account.cancel(removed) {
+            CompletionStatus::Accepted
+        } else {
+            CompletionStatus::Stale
+        }
     }
 
-    // A number is never reused within a table. Removing a record concurrently
-    // with this check can only turn an operation into a stale one.
+    // The issuing scope can still finish a transferred operation. Each
+    // mutation checks the complete ticket under the account lock.
     fn accepts(&self, ticket: OperationTicket) -> bool {
-        ticket.owner == self.owner
-            && ticket.generation == self.generation
-            && self
-                .table
-                .entries
-                .read_sync(&ticket.id.0, |_, entry| entry.ticket == Some(ticket))
-                .unwrap_or(false)
+        ticket.owner == self.owner && ticket.generation == self.generation
     }
 }
 
@@ -186,9 +184,11 @@ impl OperationReadiness {
         id: OperationId,
         ticket: Option<OperationTicket>,
     ) -> bool {
-        self.0
-            .upgrade()
-            .is_some_and(|table| table.deliverable(instance, id, ticket))
+        self.0.upgrade().is_some_and(|table| {
+            table
+                .existing(instance)
+                .is_some_and(|account| account.deliverable(OperationKey { id, ticket }))
+        })
     }
 
     pub(in crate::execution_engine) fn background(&self, instance: InstanceId) -> bool {
@@ -202,13 +202,19 @@ impl PendingOperations {
     pub(in crate::execution_engine) fn readiness(self: &Arc<Self>) -> OperationReadiness {
         OperationReadiness(Arc::downgrade(self))
     }
+}
+
+impl OperationAccount {
+    fn deliverable(&self, key: OperationKey) -> bool {
+        self.inner.lock().find(key).is_some_and(|op| !op.pending())
+    }
 
     /// Only the first producer signals. A refused wake gives the payload
     /// and its rollback guard back immediately, even on a late completion.
-    pub(in crate::execution_engine) fn publish(
+    pub(super) fn publish(
         &self,
         receiver: &dyn ReadySignal,
-        id: u64,
+        key: OperationKey,
         target: WakeTarget,
     ) -> CompletionStatus {
         use crate::execution_engine::state::{ReadyWork, ScheduleResult};
@@ -217,37 +223,21 @@ impl PendingOperations {
             WakeTarget::Duplicate => return CompletionStatus::Duplicate,
             WakeTarget::Instance(instance) => instance,
         };
-        let Some(ticket) = self.entries.read_sync(&id, |_, entry| entry.ticket) else {
-            // A concurrent visit may already have consumed the work.
+        // A concurrent visit may already have consumed the work.
+        if !self.deliverable(key) {
             return CompletionStatus::Accepted;
-        };
-        let id = OperationId(id);
+        }
         match receiver.wake(ReadyWork::Operation {
             instance,
-            id,
-            ticket,
+            id: key.id,
+            ticket: key.ticket,
         }) {
             ScheduleResult::Queued | ScheduleResult::Coalesced => CompletionStatus::Accepted,
             ScheduleResult::Stopped | ScheduleResult::Stale => {
-                self.cancel_owned(instance, id);
+                self.discard(key);
                 CompletionStatus::Stale
             }
         }
-    }
-
-    fn deliverable(
-        &self,
-        instance: InstanceId,
-        id: OperationId,
-        ticket: Option<OperationTicket>,
-    ) -> bool {
-        self.entries
-            .read_sync(&id.0, |_, entry| {
-                entry.owner.instance() == instance
-                    && entry.ticket == ticket
-                    && entry.state == State::Ready
-            })
-            .unwrap_or(false)
     }
 }
 
@@ -261,7 +251,6 @@ fn unpack(value: OperationResult) -> (ResultRecord, Option<Box<dyn ResultDeliver
 struct Grant {
     space: ReadSpace,
     receiver: Arc<dyn ReadySignal>,
-    table: Arc<PendingOperations>,
 }
 
 impl ReadReservation for Grant {
@@ -270,9 +259,13 @@ impl ReadReservation for Grant {
     }
     fn complete(self: Box<Self>, value: OperationResult) -> CompletionStatus {
         let (result, delivery) = unpack(value);
-        let id = self.space.future.0;
-        let target = self.table.complete_read(result, self.space, delivery);
-        self.table.publish(&*self.receiver, id, target)
+        let ReadSpace {
+            account,
+            key,
+            charge,
+        } = self.space;
+        let target = account.complete(key, result, Some(charge), delivery);
+        account.publish(&*self.receiver, key, target)
     }
 }
 
@@ -286,26 +279,27 @@ impl OperationAuthority {
         if !self.live(&state) {
             return Err(OperationError::Cancelled);
         }
-        let launch = Launch {
-            dispatch: destination(self.owner),
-            import,
-            limit: self.limit,
-            rearmable: kind == OperationKind::RearmablePoll,
-            scope: Some((self.owner, self.generation)),
+        let ticket = |id| OperationTicket {
+            id,
+            owner: self.owner,
+            generation: self.generation,
+            kind,
         };
         let id = self
             .table
-            .register(&self.account, &mut state, launch)
+            .register(
+                &self.account,
+                &mut state,
+                destination(self.owner),
+                self.limit,
+                import,
+                |id| Origin::Guest(ticket(id)),
+            )
             .map_err(|error| {
                 tracing::debug!(?error,owner=?self.owner,import,"operation reservation refused");
                 OperationError::Quota
             })?;
-        Ok(OperationTicket {
-            id: OperationId(id),
-            owner: self.owner,
-            generation: self.generation,
-            kind,
-        })
+        Ok(ticket(id))
     }
     pub(in crate::execution_engine) fn attach(
         &self,
@@ -316,7 +310,7 @@ impl OperationAuthority {
             task.abort();
             return CompletionStatus::Stale;
         }
-        self.table.attach_task(ticket.id.0, task)
+        self.account.attach(ticket.into(), task)
     }
     pub(in crate::execution_engine) fn complete(
         &self,
@@ -328,10 +322,9 @@ impl OperationAuthority {
             return CompletionStatus::Stale;
         }
         let (result, delivery) = unpack(value);
-        let target = self
-            .table
-            .complete_with_delivery(ticket.id.0, result, delivery);
-        self.table.publish(receiver, ticket.id.0, target)
+        let key = ticket.into();
+        let target = self.account.complete(key, result, None, delivery);
+        self.account.publish(receiver, key, target)
     }
     pub(in crate::execution_engine) async fn reserve_read(
         &self,
@@ -339,12 +332,12 @@ impl OperationAuthority {
         ticket: OperationTicket,
         max_bytes: usize,
     ) -> Result<Box<dyn ReadReservation>, OperationError> {
-        if !self.pending(ticket) {
+        if !self.accepts(ticket) {
             return Err(OperationError::Cancelled);
         }
         let space = self
-            .table
-            .reserve_read(ticket.id, max_bytes)
+            .account
+            .reserve_read(ticket.into(), max_bytes)
             .await
             .map_err(|error| match error {
                 FutureError::BufferLimit => OperationError::BufferLimit,
@@ -355,22 +348,18 @@ impl OperationAuthority {
                     OperationError::Cancelled
                 }
             })?;
-        Ok(Box::new(Grant {
-            space,
-            receiver,
-            table: self.table.clone(),
-        }))
+        Ok(Box::new(Grant { space, receiver }))
     }
 
     pub(in crate::execution_engine) fn discard(&self, ticket: OperationTicket) -> CompletionStatus {
-        if self.accepts(ticket) && self.table.cancel_owned(self.owner.instance(), ticket.id) {
+        if self.accepts(ticket) && self.account.discard(ticket.into()) {
             CompletionStatus::Accepted
         } else {
             CompletionStatus::Stale
         }
     }
     pub(in crate::execution_engine) fn pending(&self, ticket: OperationTicket) -> bool {
-        self.accepts(ticket) && self.table.is_pending(self.owner.instance(), ticket.id)
+        self.accepts(ticket) && self.account.inner.lock().pending(ticket.into())
     }
     #[cfg(feature = "rust-guests")]
     pub(in crate::execution_engine) fn pending_for_import(&self, import: &'static str) -> usize {
@@ -758,15 +747,7 @@ mod tests {
             let kept = table.take_ready(instance).unwrap();
             assert_eq!(kept.future, first.id.0);
             assert_eq!(kept.result, result());
-            assert_eq!(
-                table
-                    .existing(instance)
-                    .unwrap()
-                    .inner
-                    .lock()
-                    .buffered_bytes,
-                1
-            );
+            assert_eq!(table.existing(instance).unwrap().budget.used(), 1);
             assert!(!table.has_ready(instance));
         }
     }

@@ -3,15 +3,12 @@
 use std::{collections::BTreeSet, sync::Arc};
 
 use isoplane_contracts::{
-    guest::{
-        invocation::INSTANCE_WORK,
-        result::{FutureError, ResultRecord},
-    },
+    guest::{invocation::INSTANCE_WORK, result::FutureError},
     identity::InstanceId,
 };
-use isoplane_sandbox::wasm_sandbox::OperationOwner;
+use isoplane_sandbox::wasm_sandbox::{OperationId, OperationOwner};
 
-use super::{callback, OwnedOperations, PendingOperations, State};
+use super::{callback, payload::Payload, OperationAccount, PendingOperations, Progress};
 
 #[cfg(test)]
 use super::WakeTarget;
@@ -19,8 +16,8 @@ use super::WakeTarget;
 pub(in crate::execution_engine) struct RetainedWork {
     instance: InstanceId,
     dispatch: u64,
-    account: Option<Arc<OwnedOperations>>,
-    ids: BTreeSet<u64>,
+    account: Option<Arc<OperationAccount>>,
+    ids: BTreeSet<OperationId>,
 }
 
 /// A batch the live instance accepted. Dropping it does not transfer any
@@ -72,16 +69,14 @@ impl PendingOperations {
                 .generations
                 .get(&OperationOwner::Dispatch { instance, dispatch })
                 .map(|generation| &generation.id);
-            for &id in state.pending.iter().chain(state.ready.iter()) {
-                let eligible = self.entries.read_sync(&id, |_, entry| {
-                    entry.dispatch == dispatch
-                        && !entry.is_control()
-                        && entry.ticket.is_none_or(|ticket| {
-                            ticket.owner == (OperationOwner::Dispatch { instance, dispatch })
-                                && Some(&ticket.generation) == generation
-                        })
-                });
-                if eligible == Some(true) {
+            for (&id, entry) in &state.entries {
+                if entry.dispatch == dispatch
+                    && !entry.is_control()
+                    && entry.ticket().is_none_or(|ticket| {
+                        ticket.owner == (OperationOwner::Dispatch { instance, dispatch })
+                            && Some(&ticket.generation) == generation
+                    })
+                {
                     ids.insert(id);
                 }
             }
@@ -119,77 +114,82 @@ impl PendingOperations {
         state
             .generations
             .retain(|owner, _| callback::destination(*owner) != dispatch);
-        state.per_dispatch.remove(&dispatch);
         let ids: Vec<_> = state
-            .pending
+            .entries
             .iter()
-            .chain(state.ready.iter())
-            .copied()
+            .filter_map(|(&id, entry)| (entry.dispatch == dispatch).then_some(id))
             .collect();
         let mut discarded = Vec::new();
         let mut rollback = Vec::new();
-        let mut cancelled = Vec::new();
         for id in ids {
-            if !self
-                .entries
-                .read_sync(&id, |_, entry| entry.dispatch == dispatch)
-                .unwrap_or(false)
+            if !keep.as_ref().is_some_and(|set| set.ids.contains(&id)) {
+                if let Some(op) = state.remove(instance, id) {
+                    end.abandoned |= op.is_guest_work();
+                    discarded.push(op);
+                }
+                continue;
+            }
+            let Some(entry) = state.entries.get_mut(&id) else {
+                continue;
+            };
+            entry.dispatch = INSTANCE_WORK;
+            #[cfg(any(test, feature = "test-util"))]
             {
-                continue;
+                end.transferred += 1;
             }
-            if keep.as_ref().is_some_and(|set| set.ids.contains(&id)) {
-                self.entries.update_sync(&id, |_, entry| {
-                    entry.dispatch = INSTANCE_WORK;
-                    #[cfg(any(test, feature = "test-util"))]
-                    {
-                        end.transferred += 1;
-                    }
-                    let pending = state.pending.contains(&id);
-                    if entry.import == "req_body_read" || (entry.import == "resp_write" && pending)
-                    {
-                        if let Some(task) = entry.task.take() {
-                            cancelled.push(task);
-                        }
-                        if let Some(delivery) = entry.delivery.take() {
-                            rollback.push(delivery);
-                        }
-                        if let Some(result) = entry.result.take() {
-                            state.buffered_bytes -= result.heap_bytes();
-                        }
-                        if pending {
-                            state.pending.remove(&id);
-                            state.ready.push_back(id);
-                        }
-                        entry.state = State::Ready;
-                        entry.result = Some(ResultRecord::Err(FutureError::Cancelled));
-                        entry.ready_at = Some(std::time::Instant::now());
-                        entry.finish_wait("cancelled");
-                    } else if pending {
-                        *state.per_dispatch.entry(INSTANCE_WORK).or_insert(0) += 1;
-                    }
-                });
-                continue;
-            }
-            if let Some((_, entry)) = self.entries.remove_sync(&id) {
-                end.abandoned |= entry.is_guest_work();
-                state.removed(&entry);
-                discarded.push(entry);
-            }
-            if !state.pending.remove(&id) {
-                state.ready.retain(|ready| *ready != id);
+            let pending = entry.pending();
+            if entry.import == "req_body_read" || (entry.import == "resp_write" && pending) {
+                let cancelled = Payload::error(&account.budget, FutureError::Cancelled);
+                let mut prior = std::mem::replace(&mut entry.progress, Progress::Ready(cancelled));
+                prior.end_wait("cancelled");
+                rollback.push((entry.task.take(), prior));
+                if pending {
+                    state.ready.push_back(id);
+                }
+            } else if pending {
+                *state.per_dispatch.entry(INSTANCE_WORK).or_default() += 1;
             }
         }
-        // Mark records stale before any abort may re-enter a completion callback.
+        state.per_dispatch.remove(&dispatch);
+        // Aborts and read rollback may reenter a completion callback.
         drop(state);
-        account.space_available.notify_waiters();
-        for task in cancelled {
-            task.abort();
-        }
-        for mut entry in discarded {
-            entry.cancel_task();
+        account.budget.changed.notify_waiters();
+        for entry in discarded {
+            entry.cancel();
         }
         drop(rollback);
         end
+    }
+
+    /// The last request has left. Preserve only instance work and its
+    /// budget, including any charges already held by a running slice.
+    pub(in crate::execution_engine) fn release_idle(&self, instance: InstanceId) {
+        let Some(account) = self.existing(instance) else {
+            return;
+        };
+        let mut state = account.inner.lock();
+        state
+            .generations
+            .retain(|owner, _| matches!(owner, OperationOwner::Retained(_)));
+        let ids: Vec<_> = state
+            .entries
+            .iter()
+            .filter_map(|(&id, entry)| (entry.dispatch != INSTANCE_WORK).then_some(id))
+            .collect();
+        let discarded: Vec<_> = ids
+            .into_iter()
+            .filter_map(|id| state.remove(instance, id))
+            .collect();
+        state
+            .per_dispatch
+            .retain(|dispatch, _| *dispatch == INSTANCE_WORK);
+        drop(state);
+        if !discarded.is_empty() {
+            account.budget.changed.notify_waiters();
+            for entry in discarded {
+                entry.cancel();
+            }
+        }
     }
 
     #[cfg(any(test, feature = "test-util"))]
@@ -208,6 +208,7 @@ impl PendingOperations {
 mod tests {
     use super::*;
     use crate::execution_engine::background::BackgroundWork;
+    use isoplane_contracts::guest::result::ResultRecord;
 
     #[test]
     fn only_named_work_survives_and_the_upload_leaves_no_payload() {
@@ -224,15 +225,7 @@ mod tests {
         let outcome = table.finish(instance, 3, keep);
         assert!(outcome.abandoned);
         assert_eq!(outcome.transferred, 2);
-        assert_eq!(
-            table
-                .existing(instance)
-                .unwrap()
-                .inner
-                .lock()
-                .buffered_bytes,
-            0
-        );
+        assert_eq!(table.existing(instance).unwrap().budget.used(), 0);
         let delivery = table.take_background_ready(instance).unwrap();
         assert_eq!(delivery.future, read);
         assert_eq!(delivery.result, ResultRecord::Err(FutureError::Cancelled));

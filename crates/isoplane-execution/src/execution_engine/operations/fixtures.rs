@@ -1,0 +1,207 @@
+//! Scripted guests have no serving scope. Resolve their engine-wide
+//! numeric handles only in tests. Production producers hold the account
+//! and ticket they received before launching work.
+use super::*;
+use crate::execution_engine::state::scope::ReadySignal;
+#[cfg(test)]
+use isoplane_contracts::guest::result::FutureError;
+use isoplane_sandbox::wasm_sandbox::{CompletionStatus, OperationKind};
+
+impl PendingOperations {
+    pub fn alloc(
+        &self,
+        instance: InstanceId,
+        dispatch: u64,
+        import: &'static str,
+        limit: u32,
+    ) -> Result<u64, OperationLimit> {
+        self.allocate(instance, dispatch, import, limit, OperationKind::Task)
+    }
+
+    pub fn alloc_rearmable(
+        &self,
+        instance: InstanceId,
+        dispatch: u64,
+        import: &'static str,
+        limit: u32,
+    ) -> Result<u64, OperationLimit> {
+        self.allocate(
+            instance,
+            dispatch,
+            import,
+            limit,
+            OperationKind::RearmablePoll,
+        )
+    }
+
+    fn allocate(
+        &self,
+        instance: InstanceId,
+        dispatch: u64,
+        import: &'static str,
+        limit: u32,
+        kind: OperationKind,
+    ) -> Result<u64, OperationLimit> {
+        let account = self.account(instance);
+        let mut state = account.inner.lock();
+        self.register(&account, &mut state, dispatch, limit, import, |_| {
+            Origin::Fixture(kind)
+        })
+        .map(|id| id.0)
+    }
+
+    pub fn alloc_cancellation(&self, instance: InstanceId, dispatch: u64) -> u64 {
+        self.test_control(instance, dispatch, ControlSignal::Cancellation)
+    }
+    #[cfg(test)]
+    pub(super) fn alloc_slice_request(&self, instance: InstanceId, dispatch: u64) -> u64 {
+        self.test_control(instance, dispatch, ControlSignal::Continuation)
+    }
+
+    fn test_control(&self, instance: InstanceId, dispatch: u64, signal: ControlSignal) -> u64 {
+        let account = self.account(instance);
+        let mut state = account.inner.lock();
+        let target = OperationOwner::Dispatch { instance, dispatch };
+        let Some(generation) = callback::generation(&mut state, target) else {
+            return INVALID_FUTURE;
+        };
+        self.alloc_control(&account, &mut state, dispatch, signal, generation)
+            .map_or(INVALID_FUTURE, |id| id.0)
+    }
+
+    fn locate(&self, id: OperationId) -> Option<(Arc<OperationAccount>, OperationKey)> {
+        self.accounts.values().into_iter().find_map(|account| {
+            let ticket = account.inner.lock().entries.get(&id)?.ticket();
+            Some((account, OperationKey { id, ticket }))
+        })
+    }
+
+    pub fn complete(&self, id: u64, result: ResultRecord) -> WakeTarget {
+        self.complete_with_delivery(id, result, None)
+    }
+
+    pub(crate) fn complete_with_delivery(
+        &self,
+        id: u64,
+        result: ResultRecord,
+        delivery: Option<Box<dyn ResultDelivery>>,
+    ) -> WakeTarget {
+        let Some((account, key)) = self.locate(OperationId(id)) else {
+            return WakeTarget::Orphan;
+        };
+        account.complete(key, result, None, delivery)
+    }
+
+    pub(in crate::execution_engine) fn settle_fixture(
+        &self,
+        receiver: &dyn ReadySignal,
+        id: u64,
+        result: ResultRecord,
+    ) {
+        if let Some((account, key)) = self.locate(OperationId(id)) {
+            let target = account.complete(key, result, None, None);
+            account.publish(receiver, key, target);
+        }
+    }
+
+    pub fn attach_task(&self, id: u64, task: tokio::task::AbortHandle) -> CompletionStatus {
+        if let Some((account, key)) = self.locate(OperationId(id)) {
+            account.attach(key, task)
+        } else {
+            task.abort();
+            CompletionStatus::Stale
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) async fn reserve_read(
+        &self,
+        id: OperationId,
+        available: usize,
+    ) -> Result<ReadSpace, FutureError> {
+        let (account, key) = self.locate(id).ok_or(FutureError::Cancelled)?;
+        account.reserve_read(key, available).await
+    }
+
+    #[cfg(test)]
+    pub(super) fn complete_read(
+        &self,
+        result: ResultRecord,
+        space: ReadSpace,
+        delivery: Option<Box<dyn ResultDelivery>>,
+    ) -> WakeTarget {
+        space
+            .account
+            .complete(space.key, result, Some(space.charge), delivery)
+    }
+
+    pub fn cancel_owned(&self, instance: InstanceId, id: OperationId) -> bool {
+        let Some(account) = self.existing(instance) else {
+            return false;
+        };
+        let removed = account.inner.lock().remove(instance, id);
+        account.cancel(removed)
+    }
+
+    pub fn has_ready(&self, instance: InstanceId) -> bool {
+        self.existing(instance)
+            .is_some_and(|account| !account.inner.lock().ready.is_empty())
+    }
+
+    #[cfg(test)]
+    pub(super) fn holds_guest_work(&self, instance: InstanceId) -> bool {
+        self.existing(instance)
+            .is_some_and(|account| account.inner.lock().has_undelivered())
+    }
+
+    pub fn pending_of_dispatch(
+        &self,
+        instance: InstanceId,
+        dispatch: u64,
+        import: &str,
+    ) -> Vec<u64> {
+        let Some(account) = self.existing(instance) else {
+            return Vec::new();
+        };
+        let state = account.inner.lock();
+        state
+            .entries
+            .iter()
+            .filter_map(|(id, op)| {
+                (op.pending() && op.dispatch == dispatch && op.import == import).then_some(id.0)
+            })
+            .collect()
+    }
+
+    fn ids(&self, include_control: bool) -> Vec<u64> {
+        let mut ids = Vec::new();
+        for account in self.accounts.values() {
+            ids.extend(
+                account
+                    .inner
+                    .lock()
+                    .entries
+                    .iter()
+                    .filter_map(|(id, op)| (include_control || !op.is_control()).then_some(id.0)),
+            );
+        }
+        ids.sort_unstable();
+        ids
+    }
+
+    pub fn live_future_ids(&self) -> Vec<u64> {
+        self.ids(true)
+    }
+
+    pub fn live_guest_future_ids(&self) -> Vec<u64> {
+        self.ids(false)
+    }
+
+    pub fn live_futures(&self) -> usize {
+        self.accounts
+            .values()
+            .iter()
+            .map(|account| account.inner.lock().entries.len())
+            .sum()
+    }
+}

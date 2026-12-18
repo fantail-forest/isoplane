@@ -3,12 +3,9 @@
 use std::sync::Arc;
 
 use isoplane_contracts::{guest::invocation::INSTANCE_WORK, identity::InstanceId};
-use isoplane_sandbox::wasm_sandbox::{OperationId, OperationOwner, OperationTicket, SlicePermit};
+use isoplane_sandbox::wasm_sandbox::{OperationOwner, SlicePermit};
 
-use super::{Entry, OwnedOperations, PendingOperations, ReadSpace, Ready, State};
-
-#[cfg(test)]
-use isoplane_contracts::guest::result::ResultRecord;
+use super::{OperationAccount, OperationKey, OperationSet, PendingOperations, Progress, Ready};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::execution_engine) enum Selection {
@@ -16,18 +13,23 @@ pub(in crate::execution_engine) enum Selection {
     Background,
 }
 
-/// Control operations have an issued id but no guest ticket. A transferred
-/// result keeps the producer's original generation and a new destination.
+/// A transfer can change the delivery destination between selection
+/// and the start of a slice. It never changes the producer key.
 pub(in crate::execution_engine) struct DeliveryTicket {
-    account: Arc<OwnedOperations>,
+    account: Arc<OperationAccount>,
     dispatch: u64,
-    id: OperationId,
-    source: Option<OperationTicket>,
+    key: OperationKey,
 }
 
 impl DeliveryTicket {
     pub(in crate::execution_engine) fn dispatch(&self) -> u64 {
         self.dispatch
+    }
+
+    fn matches(&self, state: &OperationSet) -> bool {
+        state
+            .find(self.key)
+            .is_some_and(|op| op.dispatch == self.dispatch)
     }
 }
 
@@ -37,26 +39,41 @@ pub(in crate::execution_engine) enum OperationRead {
     Ready(Ready),
 }
 
+impl OperationSet {
+    fn selected(&self, selection: Selection) -> Option<(OperationKey, u64)> {
+        self.ready.iter().find_map(|&id| {
+            let op = self.entries.get(&id)?;
+            let background = op.dispatch == INSTANCE_WORK;
+            (background == (selection == Selection::Background)).then(|| {
+                (
+                    OperationKey {
+                        id,
+                        ticket: op.ticket(),
+                    },
+                    op.dispatch,
+                )
+            })
+        })
+    }
+}
+
 impl PendingOperations {
+    pub(super) fn has_result(&self, instance: InstanceId, selection: Selection) -> bool {
+        self.existing(instance)
+            .is_some_and(|account| account.inner.lock().selected(selection).is_some())
+    }
+
     pub(in crate::execution_engine) fn next(
         &self,
         instance: InstanceId,
         selection: Selection,
     ) -> Option<DeliveryTicket> {
         let account = self.existing(instance)?;
-        let state = account.inner.lock();
-        state.ready.iter().find_map(|id| {
-            self.entries
-                .read_sync(id, |_, entry| {
-                    let background = entry.dispatch == INSTANCE_WORK;
-                    (background == (selection == Selection::Background)).then(|| DeliveryTicket {
-                        account: account.clone(),
-                        dispatch: entry.dispatch,
-                        id: OperationId(*id),
-                        source: entry.ticket,
-                    })
-                })
-                .flatten()
+        let (key, dispatch) = account.inner.lock().selected(selection)?;
+        Some(DeliveryTicket {
+            account,
+            dispatch,
+            key,
         })
     }
 
@@ -72,68 +89,41 @@ impl PendingOperations {
     }
 
     pub(in crate::execution_engine) fn abandon(&self, ticket: DeliveryTicket) {
-        let mut state = ticket.account.inner.lock();
-        if let Some((_, entry)) = self.entries.remove_if_sync(&ticket.id.0, |entry| {
-            ticket.matches(entry) && entry.state == State::Ready
-        }) {
-            state.ready.retain(|id| *id != ticket.id.0);
-            state.removed(&entry);
-            drop(state);
-            ticket.account.space_available.notify_waiters();
-            drop(entry);
+        let account = &ticket.account;
+        let mut state = account.inner.lock();
+        if !ticket.matches(&state) || state.pending(ticket.key) {
+            return;
         }
+        let removed = state.remove(account.instance(), ticket.key.id);
+        drop(state);
+        account.cancel(removed);
     }
 
     fn consume(&self, ticket: &DeliveryTicket) -> OperationRead {
         let account = &ticket.account;
         let mut state = account.inner.lock();
-        let id = ticket.id.0;
-        if state.closed {
+        if !ticket.matches(&state) {
             return OperationRead::Stale;
         }
-        if state.pending.contains(&id) {
-            return if self
-                .entries
-                .read_sync(&id, |_, entry| ticket.matches(entry))
-                .unwrap_or(false)
-            {
-                OperationRead::Pending
-            } else {
-                OperationRead::Stale
-            };
+        if state.pending(ticket.key) {
+            return OperationRead::Pending;
         }
-        let Some((_, mut entry)) = self.entries.remove_if_sync(&id, |entry| {
-            ticket.matches(entry) && entry.state == State::Ready
-        }) else {
+        let Some(entry) = state.remove(account.instance(), ticket.key.id) else {
             return OperationRead::Stale;
         };
-        state.ready.retain(|ready| *ready != id);
-        let result = entry
-            .result
-            .take()
-            .expect("a published result always has a payload");
-        // Take before removal. The retained byte charge moves into the
-        // returned result and lasts through guest entry.
-        state.removed(&entry);
         drop(state);
-        let charge = ReadSpace {
-            future: ticket.id,
-            owner: account.clone(),
-            bytes: result.heap_bytes(),
+        let Progress::Ready(mut payload) = entry.progress else {
+            return OperationRead::Stale;
         };
-        if let Some(delivery) = &mut entry.delivery {
-            delivery.get_mut().delivered();
+        if let Some(delivery) = &mut payload.delivery {
+            delivery.delivered();
         }
         OperationRead::Ready(Ready {
-            _charge: charge,
-            future: id,
+            _charge: payload.charge,
+            future: ticket.key.id.0,
             dispatch: ticket.dispatch,
-            result,
-            waited: if ticket.dispatch == INSTANCE_WORK {
-                None
-            } else {
-                entry.ready_at.map(|at| at.elapsed())
-            },
+            result: payload.record,
+            waited: (ticket.dispatch != INSTANCE_WORK).then(|| payload.since.elapsed()),
         })
     }
 
@@ -142,7 +132,8 @@ impl PendingOperations {
     pub(super) fn take_initialization(&self, instance: InstanceId) -> Option<Ready> {
         let ticket = self.next(instance, Selection::Foreground)?;
         if ticket
-            .source
+            .key
+            .ticket
             .is_some_and(|source| source.owner != OperationOwner::Initialization(instance))
         {
             return None;
@@ -172,19 +163,13 @@ impl PendingOperations {
     }
 }
 
-impl DeliveryTicket {
-    fn matches(&self, entry: &Entry) -> bool {
-        Arc::ptr_eq(&entry.owner, &self.account)
-            && self.source == entry.ticket
-            && self.dispatch == entry.dispatch
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::execution_engine::instances::idle::FixturePool;
     use crate::fakes::{FakeActivator, FakeBehaviour};
+    use isoplane_contracts::guest::result::ResultRecord;
+    use isoplane_sandbox::wasm_sandbox::OperationId;
 
     #[test]
     fn only_a_matching_live_permit_can_consume_the_selected_result() {
@@ -196,9 +181,11 @@ mod tests {
         let id = table.alloc(first.id(), 1, "test", 4).unwrap();
         let pending = DeliveryTicket {
             account: table.existing(first.id()).unwrap(),
-            id: OperationId(id),
+            key: OperationKey {
+                id: OperationId(id),
+                ticket: None,
+            },
             dispatch: 1,
-            source: None,
         };
         let permit = first.hold_store();
         let other = peer.hold_store();
@@ -217,13 +204,13 @@ mod tests {
             panic!("retained delivery")
         };
         assert_eq!(ready.result, ResultRecord::Ok(vec![1, 2, 3, 4]));
-        assert_eq!(ticket.account.inner.lock().buffered_bytes, 4);
+        assert_eq!(ticket.account.budget.used(), 4);
         assert!(matches!(
             table.take(&permit, &retained),
             OperationRead::Stale
         ));
         drop(ready);
-        assert_eq!(ticket.account.inner.lock().buffered_bytes, 0);
+        assert_eq!(ticket.account.budget.used(), 0);
         let next = table.alloc(first.id(), 2, "test", 4).unwrap();
         table.complete(next, ResultRecord::Ok(vec![]));
         let last = table.next(first.id(), Selection::Foreground).unwrap();
