@@ -22,22 +22,6 @@ pub(super) struct Residency {
     _instance: CapacityLease,
 }
 
-#[derive(Debug, thiserror::Error)]
-#[error("instance capacity exhausted")]
-pub(crate) struct InstanceLimitReached;
-
-#[derive(Debug, thiserror::Error)]
-#[error("memory capacity unavailable")]
-pub(crate) struct MemoryCapacityUnavailable;
-
-pub(crate) fn instance_capacity_exhausted(error: &anyhow::Error) -> bool {
-    error.is::<InstanceLimitReached>()
-        || matches!(
-            error.downcast_ref::<isoplane_sandbox::wasm_sandbox::ActivationError>(),
-            Some(isoplane_sandbox::wasm_sandbox::ActivationError::Capacity)
-        )
-}
-
 fn reserve_now(
     provider: &dyn ExecutionCapacity,
     request: CapacityRequest,
@@ -55,9 +39,9 @@ impl InstanceManager {
         entry: &Arc<Registration>,
         instance: InstanceId,
         expires: Option<tokio::time::Instant>,
-    ) -> anyhow::Result<Residency> {
+    ) -> Result<Residency, PlacementError> {
         if self.capacity.starts_paused() {
-            return Err(MemoryCapacityUnavailable.into());
+            return Err(PlacementError::Pressure);
         }
         let revision = entry.revision();
         let reserve = || {
@@ -72,15 +56,12 @@ impl InstanceManager {
         };
         let grant = match reserve() {
             Err(CapacityError::Exhausted) if self.capacity.starts_paused() => {
-                return Err(MemoryCapacityUnavailable.into())
+                return Err(PlacementError::Pressure)
             }
             Err(CapacityError::Exhausted) if self.recover_room(entry) => reserve(),
             first => first,
         };
-        let resident = match grant {
-            Err(CapacityError::Exhausted) => return Err(InstanceLimitReached.into()),
-            grant => grant?,
-        };
+        let resident = grant?;
         let bytes = isoplane_contracts::config::memory_ceiling_bytes(
             entry.generation().executable.policy.memory_max_bytes(),
         );
@@ -93,7 +74,7 @@ impl InstanceManager {
             },
             expires,
         ) {
-            Err(CapacityError::Exhausted) => return Err(MemoryCapacityUnavailable.into()),
+            Err(CapacityError::Exhausted) => return Err(PlacementError::Pressure),
             grant => grant?,
         };
         Ok(Residency {
@@ -142,7 +123,7 @@ impl From<CapacityError> for PlacementError {
             CapacityError::Stopped => Self::Stopped,
             CapacityError::Expired => Self::Expired,
             CapacityError::Exhausted => Self::Busy,
-            CapacityError::Unavailable => Self::Acquisition(error.into()),
+            CapacityError::Unavailable => Self::CapacityUnavailable,
         }
     }
 }

@@ -193,7 +193,7 @@ mod activation;
 pub use super::abi::{GuestFailure, GuestTrap};
 mod slice;
 pub use super::entry::SlicePermit;
-pub use activation::{ActivationError, ExecutableLease, StoreRequest};
+pub use activation::{ActivationDiagnostic, ActivationError, ExecutableLease, StoreRequest};
 pub use slice::{
     BudgetEnd, Completion, EntryError, ExecutionLimit, Metering, RemainingBudget, SliceEntry,
     SliceReport,

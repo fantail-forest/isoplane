@@ -22,7 +22,38 @@ pub enum ActivationError {
     Capacity,
 }
 
+/// Optional host diagnostics for activation accounting. Keep the original
+/// cause and image representation inside the sandbox.
+#[derive(Clone, Copy, Debug)]
+pub enum ActivationDiagnostic {
+    ImageChanged,
+    Io {
+        kind: std::io::ErrorKind,
+        os_error: Option<i32>,
+    },
+}
+
 impl ActivationError {
+    pub fn diagnostic(&self) -> Option<ActivationDiagnostic> {
+        let cause = match self {
+            Self::StorageFault(cause) | Self::Corrupt(cause) => cause,
+            Self::Capacity | Self::MemoryLimit | Self::Incompatible => return None,
+        };
+        let mut diagnostic = None;
+        for source in cause.chain() {
+            if let Some(io) = source.downcast_ref::<std::io::Error>() {
+                return Some(ActivationDiagnostic::Io {
+                    kind: io.kind(),
+                    os_error: io.raw_os_error(),
+                });
+            }
+            if source.is::<super::super::image::ReloadedTemplateDiffers>() {
+                diagnostic = Some(ActivationDiagnostic::ImageChanged);
+            }
+        }
+        diagnostic
+    }
+
     pub(in crate::wasm_sandbox) fn classify(error: anyhow::Error) -> Self {
         use isoplane_providers::artifact_manager::ArtifactError;
         let error = match error.downcast::<Self>() {

@@ -6,7 +6,7 @@ use isoplane_contracts::{
     observation::{ExecutionMeasurement, ExecutionPhase},
     outcome::{Outcome, TerminalReason},
 };
-use isoplane_sandbox::wasm_sandbox::RemainingBudget;
+use isoplane_sandbox::wasm_sandbox::{ActivationDiagnostic, RemainingBudget};
 
 use super::{ExecutionAccounting, FinalRecord, Usage};
 use isoplane_contracts::identity::InstanceId;
@@ -110,8 +110,12 @@ impl ExecutionAccounting {
         let acquired = state.acquired;
         let activated_for_hold = state.activated_for_hold;
         let acquisition_operation = state.acquisition_operation;
-        let io_kind = state.io_kind.map(|kind| format!("{kind:?}"));
-        let os_error = state.os_error;
+        let (io_kind, os_error) = match state.activation {
+            Some(ActivationDiagnostic::Io { kind, os_error }) => {
+                (Some(format!("{kind:?}")), os_error)
+            }
+            _ => (None, None),
+        };
         let guest_trap_code = state.guest_trap_code.map(|code| format!("{code:?}"));
         let classify_trap = || match usage.trap_kind {
             Some(kind) => (
@@ -124,15 +128,13 @@ impl ExecutionAccounting {
         let (error_kind, error_classification_complete) = match reason {
             TerminalReason::Success => (None, true),
             TerminalReason::GuestTrap => classify_trap(),
-            TerminalReason::AcquisitionFailed => {
-                if state.io_kind.is_some() {
-                    (Some("host_io"), true)
-                } else if let Some(kind) = state.acquisition_error_kind {
-                    (Some(kind), true)
-                } else {
-                    (Some("unclassified_host_error"), false)
+            TerminalReason::AcquisitionFailed => match state.activation {
+                Some(ActivationDiagnostic::Io { .. }) => (Some("host_io"), true),
+                Some(ActivationDiagnostic::ImageChanged) => {
+                    (Some("reloaded_template_differs"), true)
                 }
-            }
+                None => (Some("unclassified_host_error"), false),
+            },
             TerminalReason::OccupancyLimit
             | TerminalReason::Expired
             | TerminalReason::Indeterminate

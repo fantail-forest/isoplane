@@ -156,7 +156,10 @@ fn application_admission_counts_versions_and_releases_discarded_instances() {
         .reuse_or_restore(&new, None)
         .err()
         .expect("another version's instances count");
-    assert!(failure.is::<crate::execution_engine::instances::reservations::InstanceLimitReached>());
+    assert!(matches!(
+        failure,
+        crate::execution_engine::state::PlacementError::Busy
+    ));
     let independent = register("other-tenant", "other-app", "v1");
     assert!(executor
         .instances

@@ -7,7 +7,7 @@ mod idle_deadline;
 pub(super) use idle_deadline::IdleDeadline;
 mod placement;
 pub(super) use placement::{StartDecision, Withdrawal};
-pub(super) mod reservations;
+mod reservations;
 pub(super) mod resident;
 #[cfg(any(test, feature = "test-util"))]
 pub(super) mod test_capacity;
@@ -242,7 +242,7 @@ impl InstanceManager {
         &self,
         entry: &Arc<Registration>,
         idle: Option<Arc<ResidentInstance>>,
-    ) -> anyhow::Result<(Arc<ResidentInstance>, Allocation)> {
+    ) -> Result<(Arc<ResidentInstance>, Allocation), PlacementError> {
         self.acquire_resident(entry, idle, None)
     }
 
@@ -253,7 +253,7 @@ impl InstanceManager {
         entry: &Arc<Registration>,
         idle: Option<Arc<ResidentInstance>>,
         expires: Option<tokio::time::Instant>,
-    ) -> anyhow::Result<(Arc<ResidentInstance>, Allocation)> {
+    ) -> Result<(Arc<ResidentInstance>, Allocation), PlacementError> {
         let (slot, src) = match entry
             .generation()
             .pool
@@ -409,8 +409,6 @@ impl InstanceManager {
         entry: &Arc<Registration>,
         expires: Option<tokio::time::Instant>,
     ) -> Result<ProvisionalStore, PlacementError> {
-        self.activate(entry, expires, false)
-            .map(ProvisionalStore)
-            .map_err(PlacementError::from_acquisition)
+        self.activate(entry, expires, false).map(ProvisionalStore)
     }
 }

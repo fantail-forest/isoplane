@@ -419,8 +419,8 @@ impl InvocationOwner {
         self.state.lock().record.host_trap(code);
     }
 
-    fn record_acquisition_error(&self, error: &anyhow::Error) {
-        self.state.lock().record.acquisition_error(error);
+    fn record_activation_error(&self, error: &isoplane_sandbox::wasm_sandbox::ActivationError) {
+        self.state.lock().record.activation_error(error);
     }
 
     pub(super) fn failure_result(&self, status: u16, code: &'static str) -> InvocationReply {

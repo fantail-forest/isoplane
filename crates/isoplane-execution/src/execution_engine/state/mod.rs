@@ -149,9 +149,13 @@ pub(super) enum PlacementError {
     #[error("residency denied by memory pressure")]
     Pressure,
     #[error("failed to activate the application")]
-    Activation(#[source] anyhow::Error),
-    #[error("instance acquisition failed")]
-    Acquisition(#[source] anyhow::Error),
+    Activation(#[source] isoplane_sandbox::wasm_sandbox::ActivationError),
+    #[error("instance identifiers exhausted")]
+    IdentifiersExhausted,
+    #[error("capacity provider unavailable")]
+    CapacityUnavailable,
+    #[error("instance settings unavailable")]
+    Settings(#[from] isoplane_contracts::identity::SettingsError),
 }
 
 pub(super) mod artifacts;
@@ -232,8 +236,3 @@ impl ReadyWork {
         }
     }
 }
-
-/// Host operation that failed while acquiring an instance, safe to record in telemetry.
-#[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-pub(super) struct AcquisitionOperation(pub(super) &'static str);

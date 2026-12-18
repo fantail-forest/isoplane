@@ -14,7 +14,6 @@ use isoplane_sandbox::wasm_sandbox::{DispatchScope, SlicePermit, UploadReader};
 
 use super::{
     idle::Allocation,
-    reservations,
     resident::{LifecycleTier, ResidentInstance},
     InFlight, InstanceManager, Join, Placement, Release,
 };
@@ -22,24 +21,8 @@ use crate::execution_engine::{
     completion::InvocationOwner,
     first_activation::{RestorePermit, RestoreResult},
     lifecycle::Registration,
-    state::{self, InstanceLease, PlacementError, PlacementRequest, UnstartedInvocation},
+    state::{InstanceLease, PlacementError, PlacementRequest, UnstartedInvocation},
 };
-
-impl PlacementError {
-    pub(in crate::execution_engine) fn from_acquisition(error: anyhow::Error) -> Self {
-        if let Some(error) = error.downcast_ref::<isoplane_contracts::capacity::CapacityError>() {
-            (*error).into()
-        } else if error.is::<reservations::MemoryCapacityUnavailable>() {
-            Self::Pressure
-        } else if reservations::instance_capacity_exhausted(&error) {
-            Self::Busy
-        } else if error.is::<state::AcquisitionOperation>() {
-            Self::Activation(error)
-        } else {
-            Self::Acquisition(error)
-        }
-    }
-}
 
 struct StartPermit {
     request: CapacityLease,
@@ -308,9 +291,8 @@ impl InstanceManager {
         let acquired = self.acquire_resident(entry, idle, request.expires());
         let (slot, allocation) = match acquired {
             Ok(v) => v,
-            Err(error) => {
+            Err(cause) => {
                 self.check(&request)?;
-                let cause = PlacementError::from_acquisition(error);
                 if matches!(
                     cause,
                     PlacementError::Stopped | PlacementError::Expired | PlacementError::Cancelled

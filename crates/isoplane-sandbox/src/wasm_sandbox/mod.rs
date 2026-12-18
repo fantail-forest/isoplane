@@ -23,7 +23,7 @@ pub mod testing;
 // Shared inputs and results. Callers use the sandbox facade directly.
 pub use admission::{AdmissionError, ValidationReport, Violation, ViolationCode};
 pub use api::{
-    remaining_budget, task, ActivationError, AdmissionFault, AdmittedModule,
+    remaining_budget, task, ActivationDiagnostic, ActivationError, AdmissionFault, AdmittedModule,
     ApplicationInitialization, BudgetEnd, CaptureError, Completion, CompletionStatus,
     ControlSignal, EntryError, ExecutableLease, ExecutionControl, ExecutionLimit, GuestFailure,
     GuestTrap, InitializationStep, InitializationTurn, InvocationControl, Metering, ModuleInput,
@@ -52,8 +52,8 @@ pub use image::{
     },
     runtime::{BaselineImage, BaselineRequest, RuntimeImage, RuntimeSource},
     state::{CapturedState, GlobalValue, SnapshotError},
-    BackingFault, ImageReload, MemoryLayer, ModuleHash, Prefetched, ReloadedTemplateDiffers,
-    RestoredImage, ServingTemplate, ARTIFACT_FORMAT, IMAGE_PAGE_BYTES,
+    BackingFault, ImageReload, MemoryLayer, ModuleHash, Prefetched, RestoredImage, ServingTemplate,
+    ARTIFACT_FORMAT, IMAGE_PAGE_BYTES,
 };
 
 // Host policies and opaque handles for engine callbacks.

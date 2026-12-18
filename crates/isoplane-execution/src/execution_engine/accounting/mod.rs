@@ -13,7 +13,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use isoplane_sandbox::wasm_sandbox::{
-    BudgetEnd, ExecutionLimit, GuestTrap, Metering, RemainingBudget, SliceReport,
+    ActivationDiagnostic, ActivationError, BudgetEnd, ExecutionLimit, GuestTrap, Metering,
+    RemainingBudget, SliceReport,
 };
 
 pub use aggregate::ApplicationUsage;
@@ -294,9 +295,7 @@ struct Evidence {
     acquired: Option<&'static str>,
     activated_for_hold: bool,
     acquisition_operation: Option<&'static str>,
-    acquisition_error_kind: Option<&'static str>,
-    io_kind: Option<std::io::ErrorKind>,
-    os_error: Option<i32>,
+    activation: Option<ActivationDiagnostic>,
     guest_trap_code: Option<TrapCode>,
 }
 
@@ -330,22 +329,12 @@ impl ExecutionRecord {
         self.evidence.guest_trap_code = Some(code);
     }
 
-    pub(super) fn acquisition_error(&mut self, error: &anyhow::Error) {
-        let state = &mut self.evidence;
-        state.acquisition_operation = error
-            .downcast_ref::<crate::execution_engine::state::AcquisitionOperation>()
-            .map(|operation| operation.0);
-        state.acquisition_error_kind = error
-            .chain()
-            .any(|source| source.is::<isoplane_sandbox::wasm_sandbox::ReloadedTemplateDiffers>())
-            .then_some("reloaded_template_differs");
-        if let Some(error) = error
-            .chain()
-            .find_map(|cause| cause.downcast_ref::<std::io::Error>())
-        {
-            state.io_kind = Some(error.kind());
-            state.os_error = error.raw_os_error();
-        }
+    pub(super) fn activation_error(&mut self, error: &ActivationError) {
+        self.evidence.acquisition_operation = Some(match error {
+            ActivationError::MemoryLimit => "verify_instance",
+            _ => "activate_instance",
+        });
+        self.evidence.activation = error.diagnostic();
     }
 
     /// The first observed cancellation fixes this deadline across every

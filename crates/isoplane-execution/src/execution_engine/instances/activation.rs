@@ -10,7 +10,7 @@ use isoplane_sandbox::wasm_sandbox::{
 use super::{resident::ResidentInstance, IdleDeadline, InstanceManager};
 use crate::execution_engine::{
     lifecycle::Registration,
-    state::{scope::InstanceExecution, AcquisitionOperation},
+    state::{scope::InstanceExecution, PlacementError},
 };
 
 impl InstanceManager {
@@ -41,9 +41,8 @@ impl InstanceManager {
         entry: &Arc<Registration>,
         expires: Option<tokio::time::Instant>,
         consume_prefetch: bool,
-    ) -> anyhow::Result<Arc<ResidentInstance>> {
-        let id =
-            InstanceId::issue().ok_or_else(|| anyhow::anyhow!("instance identifiers exhausted"))?;
+    ) -> Result<Arc<ResidentInstance>, PlacementError> {
+        let id = InstanceId::issue().ok_or(PlacementError::IdentifiersExhausted)?;
         let backing = self.reserve_residency(entry, id, expires)?;
         let platform =
             InstancePlatform::for_lease(id, self.guest_resources, &entry.generation().executable)?;
@@ -73,12 +72,9 @@ impl InstanceManager {
             Err(ActivationError::Capacity) if self.reclaim_pool_slot() => attempt(None),
             other => other,
         };
-        let store = result.map_err(|error| {
-            let operation = match error {
-                ActivationError::MemoryLimit => "verify_instance",
-                _ => "activate_instance",
-            };
-            anyhow::Error::new(error).context(AcquisitionOperation(operation))
+        let store = result.map_err(|error| match error {
+            ActivationError::Capacity => PlacementError::Busy,
+            definitive => PlacementError::Activation(definitive),
         })?;
         Ok(Arc::new(ResidentInstance::new(ctx, store, idle)))
     }

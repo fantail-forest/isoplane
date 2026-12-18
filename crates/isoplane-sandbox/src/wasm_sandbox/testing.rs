@@ -12,7 +12,7 @@ pub use super::{
     admission::{ModuleAdmission, ENGINE_FEATURES},
     api::{BindingError, GuestImport, InitializationBindings, PlatformServices, ResourceOwner},
     entry::clock::with_clock_failure,
-    image::{ActivationImage, InstanceSource, TemplateImage},
+    image::{ActivationImage, InstanceSource, ReloadedTemplateDiffers, TemplateImage},
     network::{ConnectAttempt, LocalConnections},
     platform::{ApplicationPolicy, NativeResources, ServingPlatform},
     resources::{ResourceCount, ResourceLimits},

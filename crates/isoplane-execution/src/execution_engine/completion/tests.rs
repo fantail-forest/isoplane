@@ -163,10 +163,12 @@ impl InstanceSource for PanicActivator {
             }
             FaultPoint::EndClock => Some(FakeActivator::new(FakeBehaviour::done()).activate(_b)?),
             FaultPoint::AcquireError => {
-                return Err(isoplane_sandbox::wasm_sandbox::ReloadedTemplateDiffers {
-                    module: self.module.clone(),
-                }
-                .into())
+                return Err(
+                    isoplane_sandbox::wasm_sandbox::testing::ReloadedTemplateDiffers {
+                        module: self.module.clone(),
+                    }
+                    .into(),
+                )
             }
             FaultPoint::AcquirePanic => panic!("controlled activation panic"),
             FaultPoint::Dispatch => None,

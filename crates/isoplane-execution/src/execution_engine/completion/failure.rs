@@ -299,8 +299,11 @@ impl InvocationCompletion {
                 PlacementError::Stopped => (TerminalReason::Stopped, 503),
                 PlacementError::Pressure => (TerminalReason::MemoryCapacityUnavailable, 503),
                 PlacementError::Busy => (TerminalReason::InstanceCapacityUnavailable, 503),
-                PlacementError::Activation(error) | PlacementError::Acquisition(error) => {
-                    job.owner().record_acquisition_error(&error);
+                PlacementError::IdentifiersExhausted
+                | PlacementError::CapacityUnavailable
+                | PlacementError::Settings(_) => (TerminalReason::AcquisitionFailed, 500),
+                PlacementError::Activation(error) => {
+                    job.owner().record_activation_error(&error);
                     (TerminalReason::AcquisitionFailed, 500)
                 }
             },
