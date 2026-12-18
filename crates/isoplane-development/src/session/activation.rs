@@ -7,7 +7,8 @@ use isoplane_contracts::{
 };
 use isoplane_execution::execution_engine::{ExecutionEngine, ExecutionServices, ShutdownStatus};
 use isoplane_ingress::http_server::RoutePublisher;
-use isoplane_local::catalog::LocalApplicationCatalog;
+use isoplane_local::catalog;
+use isoplane_providers::application_metadata_source::ApplicationMetadataSource;
 use isoplane_sandbox::wasm_sandbox::{
     ConnectionCeilings, ConnectionLimits, LocalDevelopmentDestinations, NetworkLimits,
     OutboundConnections,
@@ -60,7 +61,7 @@ impl EntryPolicy {
 
 pub(super) struct ActiveRevision {
     engine: Arc<ExecutionEngine>,
-    lookup: Arc<LocalApplicationCatalog>,
+    lookup: Arc<dyn ApplicationMetadataSource>,
     entry: EntryPolicy,
     first_use: Option<JoinHandle<()>>,
 }
@@ -89,13 +90,18 @@ impl ActiveRevision {
             source,
         } = prepared;
         match source {
-            RevisionSource::Application { reader, lease } => {
-                let engine =
-                    ExecutionEngine::start(config, services()?, capacity, reports, reader)?;
+            RevisionSource::Application(published) => {
+                let engine = ExecutionEngine::start(
+                    config,
+                    services()?,
+                    capacity,
+                    reports,
+                    published.artifacts(),
+                )?;
                 let result = engine
                     .register(
-                        &lease.reference.revision,
-                        lease.reference.clone(),
+                        &published.template().revision,
+                        published.template().clone(),
                         RegistrationSource::Candidate,
                     )
                     .await;
@@ -106,11 +112,7 @@ impl ActiveRevision {
                         return Err(error.into());
                     }
                 };
-                let lookup = LocalApplicationCatalog::project_generation(
-                    registration.target().clone(),
-                    generation,
-                    None,
-                );
+                let lookup = catalog::project(registration.target().clone(), generation, None);
                 let first_use = tokio::spawn(async move {
                     if registration.first_use().await.is_ok() {
                         if let Err(error) = registration.confirm(SelectionDecision::Selected) {
@@ -137,7 +139,7 @@ impl ActiveRevision {
                     }
                 };
                 let entry = EntryPolicy::Debug(debug.clone());
-                let lookup = LocalApplicationCatalog::project_generation(
+                let lookup = catalog::project(
                     debug.target(),
                     generation,
                     Some(Box::new(move || {

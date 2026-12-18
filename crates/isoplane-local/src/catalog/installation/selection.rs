@@ -5,7 +5,7 @@ use crate::artifacts::RuntimeProvision;
 use crate::{
     artifacts::{
         BundleError, BundleStaging, DeploymentReceipt, InstallationInput, LocalArtifactStore,
-        Production,
+        PreparationArtifacts, Production,
     },
     catalog::{DeploymentPin, DeploymentRecords, RecordError},
     settings::SourceError,
@@ -134,7 +134,7 @@ impl StagedRevision {
     pub fn runtime(&self) -> &RuntimeVersion {
         &self.runtime
     }
-    pub fn artifacts(&self) -> Arc<LocalArtifactStore<Production>> {
+    pub fn artifacts(&self) -> Arc<PreparationArtifacts> {
         self.provider.clone()
     }
 

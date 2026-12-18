@@ -76,7 +76,7 @@ impl ExecutableLoader {
         pin.verify(&self.registry).map_err(private)?;
         let receipt = pin.receipt();
         let reference = receipt.template().map_err(|_| ArtifactError::Corrupt)?;
-        let reader = LocalSecretStore::installed(&self.owner, self.registry.path(), receipt)?;
+        let reader = crate::settings::installed(&self.owner, self.registry.path(), receipt)?;
         Ok(LocalApplicationCatalog::readback(
             Descriptor {
                 owner: self.owner.clone(),

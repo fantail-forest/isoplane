@@ -5,6 +5,8 @@ pub(crate) use receipt::StoredInputs;
 pub use receipt::{ArtifactLocator, DeploymentReceipt, ReceiptError};
 #[cfg(unix)]
 mod writer;
+#[cfg(all(unix, feature = "offline-publication"))]
+pub use writer::offline;
 
 #[cfg(unix)]
 mod lease;
@@ -19,18 +21,22 @@ pub(crate) use writer::new_publication;
 #[cfg(unix)]
 mod collection;
 #[cfg(unix)]
-pub use collection::{ArtifactCollection, CollectionReport};
+pub use collection::CollectionReport;
 
 mod loader;
 mod store;
 pub use store::LocalArtifactStore;
 
 mod baseline;
-pub use baseline::{BaselineLease, LocalBaselineCache, ProjectBaselines};
+#[cfg(unix)]
+use baseline::LocalBaselineCache;
+pub use baseline::{BaselineLease, ProjectBaselines};
 
 mod production;
 mod project;
-pub use production::Production;
+#[cfg(unix)]
+pub(crate) use production::Production;
+pub use production::{project, PreparationArtifacts, ProjectPreparation, ProjectPublication};
 
 #[cfg(unix)]
 pub(crate) use production::InstallationInput;

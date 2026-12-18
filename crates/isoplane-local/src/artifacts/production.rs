@@ -64,7 +64,7 @@ impl State {
 
 /// The producer owns inputs and its exclusive lock only until handoff.
 /// Keeping an exhausted capability cannot pin the next installation.
-pub struct Production {
+pub(crate) struct Production {
     state: Mutex<State>,
 }
 
@@ -82,44 +82,100 @@ pub(crate) use installation::InstallationInput;
 
 type Product = Executable<Image, ApplicationPlan>;
 
-impl LocalArtifactStore<Production> {
-    /// # Safety
-    /// The user-private project layer cache must be populated only by the
-    /// controlled local producer, never by files from an application.
-    pub unsafe fn project(
-        owner: String,
-        policy: AppManifest,
-        settings: SettingsSnapshot,
-        mut plan: ApplicationPlan,
-    ) -> Result<Self, ArtifactError> {
-        settings.authorize(&owner, settings.revision())?;
-        if plan.base.baseline().is_none() {
-            return Err(ArtifactError::Incompatible);
-        }
-        let storage = ProjectLayers::reserve(&plan.storage)?;
-        plan.storage = storage.directory().to_owned();
-        let identity = plan
-            .bundle
-            .identity(settings.configuration())
-            .map_err(|_| ArtifactError::Corrupt)?;
-        // SAFETY: the caller established this private cache's native provenance.
-        let target = Target::Project(Arc::new(unsafe { ProjectLayers::new(storage, identity) }));
-        let condition = plan
-            .condition(&settings, 1)
-            .map_err(|_| ArtifactError::Corrupt)?;
-        let catalog =
-            LocalApplicationCatalog::session_revision(owner, policy, condition, settings)?;
-        let inputs = BoundInputs {
-            catalog,
-            plan,
-            target,
-            publication: None,
-        };
-        Ok(Self(Production {
-            state: Mutex::new(State::Open(Box::new(inputs))),
-        }))
+/// Only the preparation lifecycle can use the bound plan and accept a capture.
+pub type PreparationArtifacts = dyn ArtifactManager<Image, ApplicationPlan, ApplicationCapture>;
+
+/// Retain the handoff right while the engine prepares one project revision.
+pub struct ProjectPreparation {
+    provider: Arc<LocalArtifactStore<Production>>,
+}
+
+/// Keep the verified backing live through registration. The serving engine
+/// has no access to project inputs or the right to publish a second capture.
+pub struct ProjectPublication {
+    reader: Arc<dyn ArtifactManager<Image>>,
+    lease: Arc<ImageLease>,
+}
+
+impl ProjectPublication {
+    pub fn artifacts(&self) -> Arc<dyn ArtifactManager<Image>> {
+        self.reader.clone()
     }
 
+    pub fn template(&self) -> &TemplateReference {
+        &self.lease.reference
+    }
+}
+
+/// Open one revision for local preparation with no installation authority.
+///
+/// # Safety
+/// The user-private project layer cache must be populated only by the
+/// controlled local producer, never by files from an application.
+pub unsafe fn project(
+    owner: String,
+    policy: AppManifest,
+    settings: SettingsSnapshot,
+    mut plan: ApplicationPlan,
+) -> Result<ProjectPreparation, ArtifactError> {
+    settings.authorize(&owner, settings.revision())?;
+    if plan.base.baseline().is_none() {
+        return Err(ArtifactError::Incompatible);
+    }
+    let storage = ProjectLayers::reserve(&plan.storage)?;
+    plan.storage = storage.directory().to_owned();
+    let identity = plan
+        .bundle
+        .identity(settings.configuration())
+        .map_err(|_| ArtifactError::Corrupt)?;
+    // SAFETY: the caller established this private cache's native provenance.
+    let target = Target::Project(Arc::new(unsafe { ProjectLayers::new(storage, identity) }));
+    let condition = plan
+        .condition(&settings, 1)
+        .map_err(|_| ArtifactError::Corrupt)?;
+    let catalog = LocalApplicationCatalog::session_revision(owner, policy, condition, settings)?;
+    let inputs = BoundInputs {
+        catalog,
+        plan,
+        target,
+        publication: None,
+    };
+    Ok(ProjectPreparation {
+        provider: Arc::new(LocalArtifactStore(Production {
+            state: Mutex::new(State::Open(Box::new(inputs))),
+        })),
+    })
+}
+
+impl ProjectPreparation {
+    pub fn artifacts(&self) -> Arc<PreparationArtifacts> {
+        self.provider.clone()
+    }
+
+    /// Bind a session-only lease into the serving reader. That reader
+    /// never gains permission to read inputs or call publish.
+    pub async fn handoff(
+        self,
+        expected: &TemplateReference,
+    ) -> Result<ProjectPublication, ArtifactError> {
+        let mut state = self.provider.0.state.lock().await;
+        let access = state.open()?;
+        if !matches!(access.target, Target::Project(_)) {
+            return Err(ArtifactError::Denied);
+        }
+        let publication = access.publication.as_ref().ok_or(ArtifactError::Missing)?;
+        let lease = &publication.lease;
+        if &lease.reference != expected || expected.scope != TemplateScope::Session {
+            return Err(ArtifactError::Conflict);
+        }
+        let reader = Arc::new(LocalArtifactStore::session());
+        let lease = reader.bind_session(lease.clone())?;
+        *state = State::Released;
+        Ok(ProjectPublication { reader, lease })
+    }
+}
+
+impl LocalArtifactStore<Production> {
     #[cfg(unix)]
     pub(crate) fn producer(installation: InstallationInput) -> Self {
         Self(Production {
@@ -147,28 +203,6 @@ impl LocalArtifactStore<Production> {
         let pin = publication.pin.take().ok_or(ArtifactError::Missing)?;
         *state = State::Released;
         Ok(pin)
-    }
-
-    /// Bind a session-only lease into the serving reader. That reader
-    /// never gains permission to read inputs or call publish.
-    pub async fn handoff(
-        &self,
-        reader: &LocalArtifactStore,
-        expected: &TemplateReference,
-    ) -> Result<Arc<ImageLease>, ArtifactError> {
-        let mut state = self.0.state.lock().await;
-        let access = state.open()?;
-        if !matches!(access.target, Target::Project(_)) {
-            return Err(ArtifactError::Denied);
-        }
-        let publication = access.publication.as_ref().ok_or(ArtifactError::Missing)?;
-        let lease = &publication.lease;
-        if &lease.reference != expected || expected.scope != TemplateScope::Session {
-            return Err(ArtifactError::Conflict);
-        }
-        let bound = reader.bind_session(lease.clone())?;
-        *state = State::Released;
-        Ok(bound)
     }
 }
 

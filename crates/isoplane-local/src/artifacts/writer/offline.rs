@@ -18,26 +18,24 @@ use std::{path::Path, sync::Arc};
 
 type Offline = Arc<ArtifactWriter<ReleaseAuthority>>;
 
-impl LocalArtifactStore {
-    /// Issue an offline publication capability for one specific name,
-    /// signer, source and target. It cannot install an application.
-    ///
-    /// # Safety
-    /// The registry is a private operator installation with immutable
-    /// releases. The public key is pinned by the operator and authorizes
-    /// the native-code producer independently of the submitted image.
-    pub unsafe fn offline(
-        root: &Path,
-        authority: ReleaseAuthority,
-    ) -> Result<impl BaselinePublisher<RuntimeImage, CaptureOutput>, ArtifactError> {
-        let registry = protected::Directory::create(root)
-            .and_then(|dir| dir.child("registry", true))
-            .map_err(|_| ArtifactError::Denied)?;
-        Ok(LocalArtifactStore(Arc::new(ArtifactWriter {
-            registry,
-            authority,
-        })))
-    }
+/// Issue an offline publication capability for one specific name,
+/// signer, source and target. It cannot install an application.
+///
+/// # Safety
+/// The registry is a private operator installation with immutable
+/// releases. The public key is pinned by the operator and authorizes
+/// the native-code producer independently of the submitted image.
+pub unsafe fn offline(
+    root: &Path,
+    authority: ReleaseAuthority,
+) -> Result<impl BaselinePublisher<RuntimeImage, CaptureOutput>, ArtifactError> {
+    let registry = protected::Directory::create(root)
+        .and_then(|dir| dir.child("registry", true))
+        .map_err(|_| ArtifactError::Denied)?;
+    Ok(LocalArtifactStore(Arc::new(ArtifactWriter {
+        registry,
+        authority,
+    })))
 }
 
 #[async_trait::async_trait]

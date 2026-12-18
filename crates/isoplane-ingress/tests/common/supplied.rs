@@ -198,7 +198,7 @@ async fn losing_a_queued_connection_releases_the_wait_and_cancels_no_other_work(
 async fn a_queued_request_keeps_its_dispatcher_while_a_project_reloads() {
     use crate::common::quotes_target;
     use isoplane_contracts::identity::CodeTier;
-    use isoplane_local::catalog::LocalApplicationCatalog;
+    use isoplane_local::catalog;
 
     let (reports, _events) = mpsc::channel(64);
     let (server, mut routes) = HTTPServer::reloadable(
@@ -210,7 +210,7 @@ async fn a_queued_request_keeps_its_dispatcher_while_a_project_reloads() {
         Arc::new(reports),
     );
     let (looked, mut lookups) = mpsc::channel(2);
-    let original = LocalApplicationCatalog::project_generation(
+    let original = catalog::project(
         quotes_target("v1", CodeTier::Fast),
         1,
         Some(Box::new(move || {
@@ -244,7 +244,7 @@ async fn a_queued_request_keeps_its_dispatcher_while_a_project_reloads() {
     assert!(attempts.try_recv().is_err());
     let new = Arc::new(FakeDispatcher::new());
     routes.publish(
-        Arc::new(LocalApplicationCatalog::project_generation(
+        Arc::new(catalog::project(
             quotes_target("v2", CodeTier::Fast),
             2,
             None,

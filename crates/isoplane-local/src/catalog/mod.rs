@@ -51,25 +51,22 @@ impl LocalApplicationCatalog {
             binding: Scope::Installed(routes),
         })
     }
+}
 
-    /// Bind a development listener to the current project revision.
-    pub fn project(target: RegistrationTarget) -> Self {
-        Self::project_generation(target, 1, None)
-    }
-
-    pub fn project_generation(
-        target: RegistrationTarget,
-        generation: u64,
-        acquire: Option<Box<Acquire>>,
-    ) -> Self {
-        Self(PublishedRoutes {
-            binding: Scope::Project(ProjectRoute {
-                target: Arc::new(target),
-                generation,
-                acquire,
-            }),
-        })
-    }
+/// Bind one loopback listener to this generation. The optional turn
+/// protects a debugger until both delivery and execution finish.
+pub fn project(
+    target: RegistrationTarget,
+    generation: u64,
+    acquire: Option<Box<Acquire>>,
+) -> impl ApplicationMetadataSource {
+    LocalApplicationCatalog(PublishedRoutes {
+        binding: Scope::Project(ProjectRoute {
+            target: Arc::new(target),
+            generation,
+            acquire,
+        }),
+    })
 }
 
 #[async_trait::async_trait]

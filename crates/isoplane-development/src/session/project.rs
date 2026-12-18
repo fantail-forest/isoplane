@@ -8,9 +8,9 @@ use isoplane_contracts::{
     identity::{Revision, RuntimeVersion},
     lifecycle::ApplicationLifecycle,
 };
-use isoplane_execution::execution_engine::{ExecutionConfig, ExecutionEngine, ServingImage};
+use isoplane_execution::execution_engine::{ExecutionConfig, ExecutionEngine};
 use isoplane_local::{
-    artifacts::{LocalArtifactStore, ProjectBaselines},
+    artifacts::{self, ProjectBaselines, ProjectPublication},
     catalog::archive::ArchiveLimits,
 };
 use isoplane_providers::application_secret_source::{GuestSettings, SettingsSnapshot};
@@ -56,10 +56,7 @@ pub(super) struct PreparedRevision {
 }
 
 pub(super) enum RevisionSource {
-    Application {
-        reader: Arc<LocalArtifactStore>,
-        lease: Arc<ServingImage>,
-    },
+    Application(ProjectPublication),
     #[cfg(feature = "local-debug")]
     Debug(Box<crate::debug::DebugSession>),
 }
@@ -271,11 +268,10 @@ impl Package {
         // content. Only the local producer populates this cache. The reader
         // receives the verified publication and no directory authority.
         let images = tokio::task::spawn_blocking(move || unsafe {
-            LocalArtifactStore::project(self.owner, self.policy, self.settings, plan)
+            artifacts::project(self.owner, self.policy, self.settings, plan)
         })
         .await??;
-        let images = Arc::new(images);
-        let producer = ExecutionEngine::producer(capacity, images.clone());
+        let producer = ExecutionEngine::producer(capacity, images.artifacts());
         let result = tokio::select! {
             biased;
             ()=stop.cancelled()=>None,
@@ -292,13 +288,12 @@ impl Package {
             }
         };
         ensure!(!stop.is_cancelled(), "local session has stopped");
-        let reader = Arc::new(LocalArtifactStore::session());
-        let lease = images.handoff(&reader, &prepared.template).await?;
+        let published = images.handoff(&prepared.template).await?;
         tracing::info!(
             compiled = baseline.compiled,
             reused = prepared.reused,
             "local preparation over the runtime baseline ready"
         );
-        Ok(RevisionSource::Application { reader, lease })
+        Ok(RevisionSource::Application(published))
     }
 }

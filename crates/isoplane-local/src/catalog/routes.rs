@@ -6,7 +6,9 @@ use isoplane_contracts::identity::RegistrationTarget;
 use parking_lot::RwLock;
 
 use isoplane_contracts::identity::{InvocationTarget, RegistrationId};
-use isoplane_providers::application_metadata_source::{LookupError, RouteKey};
+use isoplane_providers::application_metadata_source::{
+    ApplicationMetadataSource, LookupError, RouteKey,
+};
 
 /// Invalid or ambiguous operator routing configuration.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -391,7 +393,7 @@ impl RoutePublication {
             }),
         }
     }
-    pub fn catalog(&self) -> Arc<super::LocalApplicationCatalog> {
+    pub fn catalog(&self) -> Arc<dyn ApplicationMetadataSource> {
         Arc::new(super::LocalApplicationCatalog::installed(
             self.routes.clone(),
         ))
@@ -613,7 +615,6 @@ mod tests {
 
     #[tokio::test]
     async fn an_existing_route_without_a_registration_pin_is_unavailable() {
-        use isoplane_providers::application_metadata_source::ApplicationMetadataSource;
         let publication = RoutePublication::new();
         let unavailable = isoplane_contracts::identity::RegistrationAuthority::issue()
             .unwrap()
@@ -640,7 +641,6 @@ mod tests {
     #[tokio::test]
     async fn replacement_allows_dispatched_work_and_delivery_to_release_the_old_selection_independently(
     ) {
-        use isoplane_providers::application_metadata_source::ApplicationMetadataSource;
         let routes = RoutePublication::new();
         let catalog = routes.catalog();
         let key = RouteKey::authority("a.test");

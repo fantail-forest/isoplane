@@ -97,7 +97,7 @@ async fn restored_artifacts_keep_their_private_settings_until_a_new_preparation_
         bytes(frozen.snapshot(&revision).await.unwrap().configuration()),
         br#"{"key":"private-first"}"#
     );
-    let serving = LocalSecretStore::installed("owner", &registry, &receipt).unwrap();
+    let serving = crate::settings::installed("owner", &registry, &receipt).unwrap();
     assert!(matches!(
         serving.snapshot(&revision).await,
         Err(SettingsError::Denied)
@@ -106,12 +106,12 @@ async fn restored_artifacts_keep_their_private_settings_until_a_new_preparation_
     assert_eq!(guest_bytes(&restored), br#"{"key":"private-first"}"#);
     assert_eq!(restored.destinations().as_ref(), initial.destinations());
     std::fs::remove_file(source_path).unwrap();
-    let restarted = LocalSecretStore::installed("owner", &registry, &receipt).unwrap();
+    let restarted = crate::settings::installed("owner", &registry, &receipt).unwrap();
     let restored = restarted.host_grant(&revision, &reference).await.unwrap();
     assert_eq!(guest_bytes(&restored), br#"{"key":"private-first"}"#);
     assert_eq!(restored.epoch(), initial.epoch());
     assert!(matches!(
-        LocalSecretStore::installed("another-owner", &registry, &receipt)
+        crate::settings::installed("another-owner", &registry, &receipt)
             .unwrap()
             .host_grant(&revision, &reference)
             .await,
@@ -128,7 +128,7 @@ async fn restored_artifacts_keep_their_private_settings_until_a_new_preparation_
             _ => other.manifest.bindings.fetch_allowlist = Some(vec!["other".into()]),
         }
         let wrong = other.template().unwrap();
-        assert!(LocalSecretStore::installed("owner", &registry, &other)
+        assert!(crate::settings::installed("owner", &registry, &other)
             .unwrap()
             .host_grant(&wrong.revision, &wrong)
             .await

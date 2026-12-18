@@ -35,7 +35,7 @@ pub struct Serving {
 }
 
 impl LocalArtifactStore {
-    pub fn session() -> Self {
+    pub(super) fn session() -> Self {
         Self(Serving {
             scope: TemplateScope::Session,
             verifier: None,

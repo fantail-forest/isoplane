@@ -1,8 +1,9 @@
 use super::*;
 use crate::{
     artifacts::{
+        offline,
         release::{InstalledRelease, SIGNED_BINDING},
-        LocalArtifactStore, RuntimeProvision,
+        RuntimeProvision,
     },
     catalog::DeploymentRecords,
 };
@@ -60,10 +61,7 @@ impl Installation {
         policy: &ReleaseAuthority,
     ) -> impl BaselinePublisher<RuntimeImage, isoplane_sandbox::wasm_sandbox::CaptureOutput> {
         // SAFETY: these private test installations have independent signers.
-        unsafe {
-            LocalArtifactStore::offline(&self.directory.path().join("node"), policy.clone())
-                .unwrap()
-        }
+        unsafe { offline(&self.directory.path().join("node"), policy.clone()).unwrap() }
     }
 
     fn source(&self) -> LocalBaselineCache {

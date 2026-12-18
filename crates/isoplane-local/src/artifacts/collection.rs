@@ -8,7 +8,7 @@ use crate::{
 };
 use std::collections::HashSet;
 
-pub struct ArtifactCollection;
+struct ArtifactCollection;
 
 #[derive(Debug, Default)]
 pub struct CollectionReport {

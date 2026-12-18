@@ -3,7 +3,7 @@
 use crate::configuration::ServerConfiguration;
 use anyhow::Context;
 use isoplane_contracts::identity::BaselineId;
-use isoplane_local::{artifacts::LocalArtifactStore, protected};
+use isoplane_local::{artifacts, protected};
 use isoplane_runtime_build::{
     compilation_cache::Compiler, runtime_publication::RuntimePublication,
     runtime_validation::BuildProfile,
@@ -50,7 +50,7 @@ pub async fn publish_runtime(
     // SAFETY: the operator selects this private installation and its signing
     // pin independently of any package. Only the offline writer can
     // install immutable releases. Its code cache receives compiler output.
-    let destination = unsafe { LocalArtifactStore::offline(&settings.data_dir, authority)? };
+    let destination = unsafe { artifacts::offline(&settings.data_dir, authority)? };
     let cache =
         unsafe { Compiler::from_trusted_directory(settings.data_dir.join("runtime-compiler"))? };
     Ok(producer

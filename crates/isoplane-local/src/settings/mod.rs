@@ -62,7 +62,7 @@ enum Binding {
 }
 
 /// No serving binding can read a source file or issue a preparation snapshot.
-pub struct LocalSecretStore(Binding);
+pub(crate) struct LocalSecretStore(Binding);
 
 impl LocalSecretStore {
     pub(crate) fn frozen(owner: &str, settings: SettingsSnapshot, scope: TemplateScope) -> Self {
@@ -99,15 +99,17 @@ impl LocalSecretStore {
             envelope::Installed::bind(owner, registry, receipt)?,
         )))
     }
+}
 
-    /// Bind one read-only grant source to the exact installed receipt.
-    pub fn installed(
-        owner: &str,
-        registry: &Path,
-        receipt: &DeploymentReceipt,
-    ) -> Result<impl ApplicationSecretSource, SettingsError> {
-        Ok(Self(Self::sealed(owner, registry, receipt)?))
-    }
+/// Bind one read-only grant source to the exact installed receipt.
+pub fn installed(
+    owner: &str,
+    registry: &Path,
+    receipt: &DeploymentReceipt,
+) -> Result<impl ApplicationSecretSource, SettingsError> {
+    Ok(LocalSecretStore(LocalSecretStore::sealed(
+        owner, registry, receipt,
+    )?))
 }
 
 #[async_trait::async_trait]
