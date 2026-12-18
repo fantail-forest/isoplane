@@ -11,12 +11,12 @@ pub(super) use reply::Responder;
 use std::{sync::Arc, time::Duration};
 
 use isoplane_contracts::{
-    dispatch::{Cancellation, MatchDeadline, Refusal},
+    dispatch::WorkPermit,
     guest::{
         invocation::{DispatchKind, DispatchRecord},
         status::TrapCode,
     },
-    identity::{InstanceId, InvocationId},
+    identity::InstanceId,
     outcome::Outcome,
 };
 use isoplane_sandbox::wasm_sandbox::{Completion, RemainingBudget, SliceReport};
@@ -27,7 +27,7 @@ use super::{
     lifecycle::Registration,
     operations::PendingOperations,
     route_breaker::{RouteOutcome, RouteTicket},
-    state::{self, scope::ReadySignal, AdmissionRejection, PlacementError, PlacementRequest},
+    state::{self, scope::ReadySignal, AdmissionRejection, InvalidStart, PlacementRequest},
 };
 
 /// Ownership at an empty guest stack. A parked invocation keeps all its
@@ -96,48 +96,52 @@ use super::accounting::{ExecutionAccounting, ExecutionRecord, Usage};
 
 pub(super) use isoplane_contracts::outcome::TerminalReason;
 
-/// Construct the admission rights together. An HTTP owner never exists
-/// without its original charge, target and terminal destination.
+/// Only the terminal owner can release work capacity or send the outcome.
+/// Placement shares the pin but never receives either right.
 pub(super) struct Receipt {
-    invocation: InvocationId,
-    permit: isoplane_contracts::dispatch::WorkPermit,
-    target: Arc<isoplane_contracts::identity::LocalTarget>,
-    cancel: Cancellation,
-    deadline: MatchDeadline,
+    placement: Arc<PlacementRequest>,
+    permit: WorkPermit,
     terminal: tokio::sync::oneshot::Sender<Outcome>,
 }
 
 impl Receipt {
     pub(super) fn new(
-        invocation: InvocationId,
-        target: isoplane_contracts::identity::LocalTarget,
-        permit: isoplane_contracts::dispatch::WorkPermit,
-        deadline: MatchDeadline,
-        cancel: Cancellation,
+        placement: PlacementRequest,
+        permit: WorkPermit,
         terminal: tokio::sync::oneshot::Sender<Outcome>,
     ) -> Self {
         Self {
-            invocation,
-            target: Arc::new(target),
+            placement: Arc::new(placement),
             permit,
-            deadline,
-            cancel,
             terminal,
         }
     }
 
+    pub(super) fn registration(&self) -> &Arc<Registration> {
+        self.placement.entry()
+    }
+
     #[cfg(any(test, feature = "test-util"))]
     pub(super) fn fixture(
+        entry: Arc<Registration>,
         target: isoplane_contracts::identity::InvocationTarget,
     ) -> anyhow::Result<Self> {
-        let permit = isoplane_contracts::dispatch::WorkPermit::hold(&target, Box::new(()));
+        use isoplane_contracts::{
+            dispatch::{Cancellation, MatchDeadline},
+            identity::InvocationId,
+        };
+        let permit = WorkPermit::hold(&target, Box::new(()));
+        let id = InvocationId::issue()
+            .ok_or_else(|| anyhow::anyhow!("test invocation identifiers exhausted"))?;
         Ok(Self::new(
-            InvocationId::issue()
-                .ok_or_else(|| anyhow::anyhow!("test invocation identifiers exhausted"))?,
-            target.into_local(),
+            PlacementRequest::new(
+                entry,
+                target.into_local(),
+                id,
+                MatchDeadline::None,
+                Cancellation::new(),
+            ),
             permit,
-            MatchDeadline::None,
-            Cancellation::new(),
             tokio::sync::oneshot::channel().0,
         ))
     }
@@ -178,13 +182,29 @@ pub(super) struct InvocationOwner {
 }
 
 impl InvocationOwner {
-    pub(super) fn new(
+    /// Bind the terminal record and the placement to the same registration.
+    pub(super) fn request(
+        record: &DispatchRecord,
+        budget: RemainingBudget,
+        receipt: Receipt,
+    ) -> anyhow::Result<Arc<Self>> {
+        Self::new(
+            receipt.registration().clone(),
+            record,
+            budget,
+            Some(receipt),
+        )
+    }
+
+    fn new(
         entry: Arc<Registration>,
         record: &DispatchRecord,
         budget: RemainingBudget,
         receipt: Option<Receipt>,
     ) -> anyhow::Result<Arc<Self>> {
-        let invocation = receipt.as_ref().map(|receipt| receipt.invocation);
+        let invocation = receipt
+            .as_ref()
+            .map(|receipt| receipt.placement.invocation());
         let accounting =
             ExecutionAccounting::start(entry.accounting(), record, invocation, budget)?;
         let ownership = entry.retain_work();
@@ -222,38 +242,21 @@ impl InvocationOwner {
         self.accounting.arrival()
     }
 
-    pub(super) fn placement(&self) -> Result<PlacementRequest, PlacementError> {
-        let state = self.state.lock();
-        let receipt = state.receipt.as_ref().ok_or(PlacementError::Stale)?;
-        Ok(PlacementRequest {
-            entry: self.entry.clone(),
-            target: receipt.target.clone(),
-            invocation: receipt.invocation,
-            deadline: receipt.deadline,
-            cancel: receipt.cancel.clone(),
-        })
+    pub(super) fn placement(&self) -> Result<Arc<PlacementRequest>, InvalidStart> {
+        self.state
+            .lock()
+            .receipt
+            .as_ref()
+            .map(|receipt| receipt.placement.clone())
+            .ok_or(InvalidStart::Stale)
     }
 
-    /// Recheck the exact local right under the submission lock. A drain
-    /// closes issuance, but cannot withdraw an already issued pin.
-    pub(super) fn pre_entry_refusal(&self) -> Option<Refusal> {
-        let state = self.state.lock();
-        let Some(receipt) = state.receipt.as_ref() else {
-            return Some(Refusal::Capacity);
-        };
-        if self.entry.tenant() != receipt.target.tenant() {
-            Some(Refusal::Forbidden)
-        } else if receipt.cancel.is_cancelled() {
-            Some(Refusal::Cancelled)
-        } else if receipt.deadline.expired() {
-            Some(Refusal::Expired)
-        } else if self.entry.id() != receipt.target.registration() {
-            Some(Refusal::StaleTarget)
-        } else if !receipt.permit.covers(&receipt.target) {
-            Some(Refusal::Capacity)
-        } else {
-            None
-        }
+    pub(super) fn has_work_permit(&self) -> bool {
+        self.state
+            .lock()
+            .receipt
+            .as_ref()
+            .is_some_and(|receipt| receipt.placement.covered_by(&receipt.permit))
     }
 
     /// Only an invocation refused before commit reaches this path.

@@ -63,12 +63,11 @@ fn job_on(
         .target(isoplane_contracts::identity::CodeTier::Fast)
         .pin(Arc::new(()))
         .unwrap();
-    let receipt = crate::execution_engine::completion::Receipt::fixture(target).unwrap();
-    let completion = crate::execution_engine::completion::InvocationOwner::new(
-        entry,
+    let receipt = crate::execution_engine::completion::Receipt::fixture(entry, target).unwrap();
+    let completion = crate::execution_engine::completion::InvocationOwner::request(
         &rec,
         isoplane_sandbox::wasm_sandbox::RemainingBudget::default(),
-        Some(receipt),
+        receipt,
     )
     .expect("queue fixture correlation token");
     Box::new(UnstartedInvocation::fixture(

@@ -6,9 +6,9 @@ use isoplane_sandbox::wasm_sandbox::DispatchScope;
 use std::sync::Arc;
 
 use isoplane_contracts::{
-    dispatch::Refusal,
+    dispatch::{Cancellation, MatchDeadline, Refusal, WorkPermit},
     guest::invocation::DispatchRecord,
-    identity::{InstanceId, LocalTarget, Revision},
+    identity::{InstanceId, InvocationId, LocalTarget, Revision},
 };
 
 use super::{
@@ -165,21 +165,7 @@ pub enum ScheduleResult {
 pub(super) enum UnstartedCause {
     Placement(PlacementError),
     Shed,
-    Cancelled,
-    Expired,
     HostStop,
-}
-
-impl From<isoplane_contracts::dispatch::Refusal> for UnstartedCause {
-    fn from(refusal: isoplane_contracts::dispatch::Refusal) -> Self {
-        use isoplane_contracts::dispatch::Refusal;
-        match refusal {
-            Refusal::Cancelled => Self::Cancelled,
-            Refusal::Expired => Self::Expired,
-            Refusal::Overloaded => Self::Shed,
-            _ => Self::HostStop,
-        }
-    }
 }
 
 /// The failed acquisition, retained across the final bounded join attempt.
@@ -226,19 +212,89 @@ pub(super) enum RegistrationMode {
     Debug,
 }
 
-/// Immutable information for one accepted placement. The consumed local
-/// right is retained through settlement. Clones confer no dispatch authority.
+/// The checks that can fail both at queue commitment and at placement.
+/// A pin remains valid across drain, independent of the current route.
+#[derive(Debug)]
+pub(super) enum InvalidStart {
+    Cancelled,
+    Expired,
+    Stale,
+}
+
+impl From<InvalidStart> for PlacementError {
+    fn from(error: InvalidStart) -> Self {
+        match error {
+            InvalidStart::Cancelled => Self::Cancelled,
+            InvalidStart::Expired => Self::Expired,
+            InvalidStart::Stale => Self::Stale,
+        }
+    }
+}
+
+/// A single pinned lookup follows the request through all of its waits.
+/// Readers can check the pin but cannot transfer or spend the work permit.
 pub(super) struct PlacementRequest {
-    pub(super) entry: Arc<Registration>,
-    pub(super) target: Arc<isoplane_contracts::identity::LocalTarget>,
-    pub(super) invocation: isoplane_contracts::identity::InvocationId,
-    pub(super) deadline: isoplane_contracts::dispatch::MatchDeadline,
-    pub(super) cancel: isoplane_contracts::dispatch::Cancellation,
+    entry: Arc<Registration>,
+    target: LocalTarget,
+    invocation: InvocationId,
+    deadline: MatchDeadline,
+    cancel: Cancellation,
 }
 
 impl PlacementRequest {
+    pub(super) fn new(
+        entry: Arc<Registration>,
+        target: LocalTarget,
+        invocation: InvocationId,
+        deadline: MatchDeadline,
+        cancel: Cancellation,
+    ) -> Self {
+        Self {
+            entry,
+            target,
+            invocation,
+            deadline,
+            cancel,
+        }
+    }
+
+    pub(super) fn check(&self) -> Result<(), InvalidStart> {
+        if self.cancel.is_cancelled() {
+            return Err(InvalidStart::Cancelled);
+        }
+        if self.deadline.expired() {
+            return Err(InvalidStart::Expired);
+        }
+        if self.entry.id() != self.target.registration()
+            || self.entry.tenant() != self.target.tenant()
+            || self.entry.revision() != self.target.revision()
+        {
+            return Err(InvalidStart::Stale);
+        }
+        Ok(())
+    }
+
+    pub(super) fn covered_by(&self, permit: &WorkPermit) -> bool {
+        permit.covers(&self.target)
+    }
+
+    pub(super) fn entry(&self) -> &Arc<Registration> {
+        &self.entry
+    }
+
+    pub(super) fn instance(&self) -> Option<InstanceId> {
+        self.target.instance()
+    }
+
+    pub(super) fn invocation(&self) -> InvocationId {
+        self.invocation
+    }
+
+    pub(super) async fn cancelled(&self) {
+        self.cancel.cancelled().await
+    }
+
     pub(super) fn expires(&self) -> Option<tokio::time::Instant> {
-        use isoplane_contracts::dispatch::MatchDeadline;
         match self.deadline {
             MatchDeadline::None => None,
             MatchDeadline::At(at) => Some(at.into()),

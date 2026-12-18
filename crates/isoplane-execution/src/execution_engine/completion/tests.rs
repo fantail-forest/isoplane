@@ -3,7 +3,7 @@ use crate::execution_engine::fixtures::{app, executor, http, manifest};
 use crate::fakes::*;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use isoplane_contracts::{guest::status::PollStatus, identity::Revision};
+use isoplane_contracts::{dispatch::Refusal, guest::status::PollStatus, identity::Revision};
 use isoplane_sandbox::wasm_sandbox::{testing::InstanceSource, SliceEntry};
 use isoplane_test_support::{wait_for, WAT_DISPATCH_ID};
 

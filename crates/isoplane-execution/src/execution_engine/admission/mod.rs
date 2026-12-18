@@ -22,7 +22,10 @@ use super::{
     lifecycle::Registration,
     route_breaker::{RouteBreaker, RouteKeyId},
     scheduling::{InvocationQueue, ScheduledInvocation},
-    state::{self, AdmissionRejection, RegisteredTargets, TargetMatch, UnstartedInvocation},
+    state::{
+        self, AdmissionRejection, PlacementRequest, RegisteredTargets, TargetMatch,
+        UnstartedInvocation,
+    },
     ExecutionConfig,
 };
 
@@ -75,10 +78,10 @@ impl InvocationAdmission {
 
     pub(super) fn completion_for(
         &self,
-        entry: Arc<Registration>,
         record: &DispatchRecord,
         receipt: Receipt,
     ) -> anyhow::Result<Arc<InvocationOwner>> {
+        let entry = receipt.registration();
         let module = entry.revision();
         anyhow::ensure!(
             !entry.tenant().trim().is_empty(),
@@ -88,15 +91,14 @@ impl InvocationAdmission {
             !module.app.trim().is_empty() && !module.version.as_str().trim().is_empty(),
             "module `{module}` has incomplete app/version identity"
         );
-        InvocationOwner::new(
-            entry,
+        InvocationOwner::request(
             record,
             RemainingBudget {
                 occupancy_ms: record.occupancy_budget_ms,
                 slice_wall_ms_cap: self.wall_cap,
                 spent_ns: 0,
             },
-            Some(receipt),
+            receipt,
         )
     }
 
@@ -154,9 +156,10 @@ impl InvocationAdmission {
             .ok_or(Refusal::Unavailable)?;
         let (terminal, result) = oneshot::channel();
         let id = work.id;
-        let receipt = Receipt::new(id, target, work.permit, deadline, cancel.clone(), terminal);
+        let placement = PlacementRequest::new(entry, target, id, deadline, cancel.clone());
+        let receipt = Receipt::new(placement, work.permit, terminal);
         let completion = self
-            .completion_for(entry, &record, receipt)
+            .completion_for(&record, receipt)
             .map_err(|_| Refusal::Unavailable)?;
         let dispatch_id = record.dispatch_id;
         let transport = ReplyStream::new(self.response_bytes);
@@ -201,11 +204,11 @@ impl InvocationAdmission {
                 return Err(reason);
             }
         }
-        // Validate the granted permit after the route check. The queue
-        // rechecks the right and cancellation at its commit point.
-        if let Some(reason) = job.owner().pre_entry_refusal() {
-            job.reject(AdmissionRejection::Queue(reason));
-            return Err(reason);
+        // This binding is immutable. Only a new submission spends a work
+        // permit. Later queue visits recheck the pin and waiting conditions.
+        if !job.owner().has_work_permit() {
+            job.reject(AdmissionRejection::Queue(Refusal::Capacity));
+            return Err(Refusal::Capacity);
         }
         self.queue.enqueue(ScheduledInvocation::waiting(job))
     }

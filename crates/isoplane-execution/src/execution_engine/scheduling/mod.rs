@@ -14,7 +14,7 @@ mod workers;
 pub(crate) use handoff::handoff_requested;
 #[cfg(feature = "test-util")]
 pub use handoff::with_requested_handoff;
-use queue::ReadyQueue;
+use queue::{QueueError, ReadyQueue};
 
 use isoplane_contracts::{
     capacity::ExecutionCapacity,
@@ -31,8 +31,8 @@ use super::{
     instances::{InstanceManager, ResidentLookup},
     operations::PendingOperations,
     state::{
-        scope::ReadySignal, tasks::TaskScope, AdmissionRejection, ReserveReturns, UnstartedCause,
-        UnstartedInvocation,
+        scope::ReadySignal, tasks::TaskScope, AdmissionRejection, InvalidStart, ReserveReturns,
+        UnstartedCause, UnstartedInvocation,
     },
 };
 
@@ -210,11 +210,18 @@ impl InvocationQueue for SliceScheduler {
                 }
                 Ok(())
             }
-            Err((reason, job)) => {
-                #[cfg(any(test, feature = "test-util"))]
-                if reason == Refusal::Overloaded {
-                    self.ready.note_shed();
-                }
+            Err((error, job)) => {
+                let reason = match error {
+                    QueueError::Invalid(InvalidStart::Cancelled) => Refusal::Cancelled,
+                    QueueError::Invalid(InvalidStart::Expired) => Refusal::Expired,
+                    QueueError::Invalid(InvalidStart::Stale) => Refusal::StaleTarget,
+                    QueueError::Closed => Refusal::Unavailable,
+                    QueueError::Full => {
+                        #[cfg(any(test, feature = "test-util"))]
+                        self.ready.note_shed();
+                        Refusal::Overloaded
+                    }
+                };
                 job.reject(AdmissionRejection::Queue(reason));
                 Err(reason)
             }
@@ -228,8 +235,12 @@ impl SliceScheduler {
     fn return_unstarted(&self, job: Box<UnstartedInvocation>) {
         match self.ready.push_dispatch(ScheduledInvocation::waiting(job)) {
             Ok(None) => (),
-            Ok(Some(job)) | Err((Refusal::Overloaded, job)) => self.shed(*job),
-            Err((cause, job)) => InvocationCompletion::finish_unstarted(*job, cause.into()),
+            Ok(Some(job)) | Err((QueueError::Full, job)) => self.shed(*job),
+            Err((QueueError::Closed, job)) => InvocationCompletion::stop_unstarted(*job),
+            Err((QueueError::Invalid(cause), job)) => InvocationCompletion::finish_unstarted(
+                *job,
+                UnstartedCause::Placement(cause.into()),
+            ),
         }
     }
 

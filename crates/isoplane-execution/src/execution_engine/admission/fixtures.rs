@@ -28,7 +28,7 @@ impl UnstartedInvocation {
         let invocation = owner
             .placement()
             .expect("scripted invocation has a receipt")
-            .invocation;
+            .invocation();
         let upload = match &record.kind {
             super::DispatchKind::Http(_) => Some(
                 exchange

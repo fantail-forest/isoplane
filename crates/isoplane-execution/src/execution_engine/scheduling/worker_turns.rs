@@ -101,7 +101,7 @@ impl Waiting {
 /// Only the placement pin or wake identity crosses to the reactor.
 /// The queue keeps ownership of the complete visit until the reply.
 enum TurnRequest {
-    Start(PlacementRequest),
+    Start(Arc<PlacementRequest>),
     Wake(InstanceId, Revision),
 }
 
@@ -134,8 +134,8 @@ impl TurnRequest {
                     let worker = capacity
                         .reserve(
                             CapacityRequest::WorkerTurn {
-                                revision: start.entry.revision().clone(),
-                                work: WorkClass::Start(start.invocation),
+                                revision: start.entry().revision().clone(),
+                                work: WorkClass::Start(start.invocation()),
                             },
                             ReservationPolicy::Wait(expires),
                         )
@@ -155,7 +155,7 @@ impl TurnRequest {
                 };
                 tokio::select! {
                     biased;
-                    () = start.cancel.cancelled() => Err(PlacementError::Cancelled),
+                    () = start.cancelled() => Err(PlacementError::Cancelled),
                     result = bounded => result,
                 }
             }

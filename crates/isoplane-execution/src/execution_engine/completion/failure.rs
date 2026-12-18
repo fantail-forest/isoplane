@@ -231,8 +231,6 @@ impl InvocationCompletion {
     ) {
         let (reason, status) = match cause {
             UnstartedCause::HostStop => (TerminalReason::Stopped, 503),
-            UnstartedCause::Cancelled => (TerminalReason::RequestCancelled, 499),
-            UnstartedCause::Expired => (TerminalReason::Expired, 503),
             UnstartedCause::Shed => (TerminalReason::Shed, 503),
             UnstartedCause::Placement(failure) => match failure {
                 PlacementError::Cancelled => (TerminalReason::RequestCancelled, 499),

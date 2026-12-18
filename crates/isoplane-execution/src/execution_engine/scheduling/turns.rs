@@ -58,6 +58,7 @@ impl SliceScheduler {
         let lease = job
             .owner()
             .placement()
+            .map_err(PlacementError::from)
             .and_then(|request| self.instances.acquire(&request, job.take_restored()));
         match lease {
             Ok(lease) => Ok(lease.bind(job)),

@@ -51,25 +51,10 @@ pub(in crate::execution_engine) enum StartDecision<'s> {
 
 impl InstanceManager {
     fn check(&self, request: &PlacementRequest) -> Result<(), PlacementError> {
-        let entry = &request.entry;
-        let revision = entry.revision();
-        let target = &request.target;
         if self.tasks.stopped() {
             return Err(PlacementError::Stopped);
         }
-        if request.cancel.is_cancelled() {
-            return Err(PlacementError::Cancelled);
-        }
-        if request.deadline.expired() {
-            return Err(PlacementError::Expired);
-        }
-        if entry.id() != target.registration()
-            || entry.tenant() != target.tenant()
-            || revision != target.revision()
-        {
-            return Err(PlacementError::Stale);
-        }
-        Ok(())
+        request.check().map_err(PlacementError::from)
     }
 
     /// A first-use permit is obtained before asking for a worker. The
@@ -79,15 +64,15 @@ impl InstanceManager {
         request: &PlacementRequest,
     ) -> Result<Option<RestorePermit>, PlacementError> {
         self.check(request)?;
-        if let Some(id) = request.target.instance() {
+        if let Some(id) = request.instance() {
             if self
                 .registration(id)
-                .is_none_or(|entry| !Arc::ptr_eq(&entry, &request.entry))
+                .is_none_or(|entry| !Arc::ptr_eq(&entry, request.entry()))
             {
                 return Err(PlacementError::Stale);
             }
         }
-        request.entry.first_activation().begin().await
+        request.entry().first_activation().begin().await
     }
 
     pub(in crate::execution_engine) fn restore_candidate(
@@ -97,8 +82,8 @@ impl InstanceManager {
     ) -> Result<ProvisionalStore, PlacementError> {
         self.check(request)?;
         let started = Instant::now();
-        let gate = request.entry.first_activation();
-        let restore = self.restore_private(&request.entry, request.expires());
+        let gate = request.entry().first_activation();
+        let restore = self.restore_private(request.entry(), request.expires());
         match restore {
             Ok(store) => {
                 gate.complete(permit, RestoreResult::Restored)?;
@@ -127,17 +112,17 @@ impl InstanceManager {
         request: &PlacementRequest,
     ) -> Result<CapacityLease, Withdrawal> {
         self.check(request)?;
-        if request.target.instance().is_some_and(|id| id != slot.id())
+        if request.instance().is_some_and(|id| id != slot.id())
             || self
                 .registration(slot.id())
-                .is_none_or(|entry| !Arc::ptr_eq(&entry, &request.entry))
+                .is_none_or(|entry| !Arc::ptr_eq(&entry, request.entry()))
         {
             return Err(PlacementError::Stale.into());
         }
         let lease = self.reserve_request(slot, request)?;
         self.check(request)?;
         if !self.admit_start(slot, source) {
-            return if request.target.instance().is_some() {
+            return if request.instance().is_some() {
                 Err(PlacementError::Stale.into())
             } else {
                 Err(Withdrawal::Retry)
@@ -158,7 +143,7 @@ impl InstanceManager {
         let plan = job
             .owner()
             .placement()
-            .map_err(Withdrawal::Failed)
+            .map_err(|error| Withdrawal::Failed(error.into()))
             .and_then(|request| self.authorize_start(slot, source, &request));
         let request = match plan {
             Ok(plan) => plan,
@@ -241,7 +226,7 @@ impl InstanceManager {
         restored: Option<ProvisionalStore>,
     ) -> Result<InstanceLease, PlacementError> {
         self.check(request)?;
-        let entry = &request.entry;
+        let entry = request.entry();
         // The publication fence has completed off-worker. Only this start
         // can publish the store it restored on its previous turn.
         if let Some(store) = restored {
@@ -250,7 +235,7 @@ impl InstanceManager {
         }
         let _acquisition = tracing::info_span!("acquire").entered();
         let started = Instant::now();
-        if let Some(id) = request.target.instance() {
+        if let Some(id) = request.instance() {
             return self.acquire_exact(entry, id);
         }
         let (idle, held) = match self.place(entry) {

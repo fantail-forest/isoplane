@@ -195,7 +195,7 @@ impl ExecutionEngine {
             .target(entry.generation.tier())
             .pin(Arc::new(()))
             .ok_or_else(|| anyhow::anyhow!("the registered test deployment closed"))?;
-        let receipt = completion::Receipt::fixture(pin)?;
-        self.admission.completion_for(entry, record, receipt)
+        let receipt = completion::Receipt::fixture(entry, pin)?;
+        self.admission.completion_for(record, receipt)
     }
 }

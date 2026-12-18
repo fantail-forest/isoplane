@@ -11,10 +11,13 @@ use super::{
 use crate::execution_engine::{
     completion::InvocationCompletion,
     instances::resident::ResidentInstance,
-    state::{ReserveReturns, ReturnError, ReturnReservation, ScheduleResult, UnstartedInvocation},
+    state::{
+        InvalidStart, ReserveReturns, ReturnError, ReturnReservation, ScheduleResult,
+        UnstartedInvocation,
+    },
     ExecutionMetrics,
 };
-use isoplane_contracts::dispatch::{Cancellation, Refusal};
+use isoplane_contracts::dispatch::Cancellation;
 use lanes::ApplicationTurns;
 use parking_lot::{Condvar, Mutex};
 use std::{
@@ -23,7 +26,14 @@ use std::{
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-type Submission = Result<Option<Box<UnstartedInvocation>>, (Refusal, Box<UnstartedInvocation>)>;
+/// The queue decides only whether a start can wait. The scheduler
+/// distinguishes first admission from the return of an accepted owner.
+pub(super) enum QueueError {
+    Invalid(InvalidStart),
+    Closed,
+    Full,
+}
+type Submission = Result<Option<Box<UnstartedInvocation>>, (QueueError, Box<UnstartedInvocation>)>;
 
 /// Runnable applications share a bounded dispatch backlog. Wake reservations
 /// remain coalesced per instance and never consume dispatch capacity.
@@ -212,16 +222,21 @@ impl ReadyQueue {
     /// displace a different owner for settlement outside the lock.
     pub(super) fn push_dispatch(&self, scheduled: ScheduledInvocation) -> Submission {
         let mut state = self.state.lock();
-        if let Some(cause) = scheduled.job.owner().pre_entry_refusal() {
-            return Err((cause, scheduled.job));
+        if let Err(error) = scheduled
+            .job
+            .owner()
+            .placement()
+            .and_then(|request| request.check())
+        {
+            return Err((QueueError::Invalid(error), scheduled.job));
         }
         if state.closed {
-            return Err((Refusal::Unavailable, scheduled.job));
+            return Err((QueueError::Closed, scheduled.job));
         }
         let displaced = state
             .lanes
             .admit(scheduled, &self.places)
-            .map_err(|refused| (Refusal::Overloaded, refused.job))?;
+            .map_err(|refused| (QueueError::Full, refused.job))?;
         self.update_handoff(&mut state);
         drop(state);
         self.available.notify_one();
