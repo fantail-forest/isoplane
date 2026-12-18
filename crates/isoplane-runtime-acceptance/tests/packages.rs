@@ -1475,8 +1475,8 @@ async fn a_debug_runtime_without_a_debug_session_is_refused() {
     );
 }
 
-#[test]
-fn a_runtime_that_runs_out_of_memory_in_start_up_reports_its_own_diagnosis() {
+#[tokio::test]
+async fn a_runtime_that_runs_out_of_memory_in_start_up_reports_its_own_diagnosis() {
     let mut request = request(Vec::new());
     // The runtime's declared initial memory fits; its start-up does not.
     request.runtime = RuntimeVersion::SharedRuntime {
@@ -1487,7 +1487,8 @@ fn a_runtime_that_runs_out_of_memory_in_start_up_reports_its_own_diagnosis() {
     let failure = isoplane_runtime_build::baseline::BaselinePreparation::new(
         &isoplane_fixtures::compiled_runtime_cache(),
     )
-    .build_blocking(request.baseline())
+    .build(request.baseline())
+    .await
     .err()
     .expect("the runtime's start-up must not fit in 64 MiB");
     let detail = format!("{failure:?}");

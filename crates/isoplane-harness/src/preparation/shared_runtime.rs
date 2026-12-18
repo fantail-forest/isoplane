@@ -61,8 +61,14 @@ impl Baseline {
     /// through `cache`. Panics if the runtime does not prepare.
     pub fn prepare(request: &BaselineRequest, cache: &NativeStorage) -> Self {
         on_its_own_thread(|| {
-            let prepared = isoplane_runtime_build::baseline::BaselinePreparation::new(cache)
-                .build_blocking(request.clone())
+            // Independent baselines share the compiled runtime's one initialization
+            // slot. Wait for it outside the caller's possibly paused test runtime.
+            let builder = isoplane_runtime_build::baseline::BaselinePreparation::new(cache);
+            let prepared = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("baseline preparation runtime")
+                .block_on(builder.build(request.clone()))
                 .unwrap_or_else(|error| {
                     panic!("the shared runtime must prepare as a baseline: {error:?}")
                 });
