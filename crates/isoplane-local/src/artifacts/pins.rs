@@ -52,6 +52,10 @@ impl DeploymentPin {
         Ok(())
     }
 
+    pub(crate) fn pending(&self) -> PendingClaim {
+        self.lease.pending()
+    }
+
     pub fn source(&self) -> RegistrationSource {
         self.source.clone()
     }
@@ -109,6 +113,23 @@ pub struct RegistrationPin {
 }
 
 impl RegistrationPin {
+    /// Transfer only the right to verify the live claim. Reopening the
+    /// artifact later cannot authorize a decision for this registration.
+    pub(crate) fn selection(
+        &self,
+        records: &DeploymentRecords,
+        receipt: &DeploymentReceipt,
+    ) -> Result<PendingClaim, RecordError> {
+        if self.receipt() != receipt
+            || !matches!(self.pin.source, RegistrationSource::Candidate)
+            || !matches!(&self.pin.authority, PinAuthority::Reader(issuer) if issuer.same_installation(records))
+        {
+            return Err(RecordError::Identity(receipt.manifest.name.clone()));
+        }
+        self.verify(records.artifacts())?;
+        Ok(self.pin.pending())
+    }
+
     pub fn receipt(&self) -> &DeploymentReceipt {
         self.pin.receipt()
     }
@@ -180,12 +201,5 @@ impl LocalArtifactStore {
             lease: Arc::new(lease),
             authority: PinAuthority::Reader(records.clone()),
         })
-    }
-
-    pub(crate) fn pending(
-        records: &DeploymentRecords,
-        key: &ArtifactLocator,
-    ) -> Result<PendingClaim, RecordError> {
-        Ok(ArtifactLease::pending(records.artifacts(), key)?)
     }
 }

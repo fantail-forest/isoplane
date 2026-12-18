@@ -1,7 +1,7 @@
 //! Live publication keeps the confirmed predecessor and the decision task
 //! alive independently of the command socket and the triggering HTTP client.
 use super::*;
-use crate::artifacts::DeploymentReceipt;
+use crate::artifacts::{DeploymentReceipt, RegistrationPin};
 use crate::catalog::{DeploymentRecords, RecordError};
 use isoplane_contracts::lifecycle::LifecycleError;
 use tokio_util::task::TaskTracker;
@@ -110,8 +110,9 @@ impl RoutePublication {
         &self,
         intent: PublicationIntent,
         registration: RevisionRegistration,
+        pin: &RegistrationPin,
     ) -> Result<RouteStatus, PublicationError> {
-        self.routes.stage(intent, registration)
+        self.routes.stage(intent, registration, pin)
     }
 
     pub fn restore(
@@ -273,6 +274,7 @@ impl RouteTable {
         self: &Arc<Self>,
         intent: PublicationIntent,
         mut registration: RevisionRegistration,
+        pin: &RegistrationPin,
     ) -> Result<RouteStatus, PublicationError> {
         let (installation, hosts) = self.validate(&intent)?;
         RoutePublication::check(&intent, &registration)?;
@@ -282,7 +284,7 @@ impl RouteTable {
         let runtime =
             tokio::runtime::Handle::try_current().map_err(|_| PublicationError::Unavailable)?;
         let assignment = self.assign(registration.target(), hosts)?;
-        let select = installation.records.prepare_selection(&intent)?;
+        let select = installation.records.prepare_selection(&intent, pin)?;
         let app = intent.receipt.manifest.name.clone();
         let version = intent.receipt.version.clone();
         let token = installation.decisions.token();

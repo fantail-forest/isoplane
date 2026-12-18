@@ -114,10 +114,9 @@ impl CommandListener {
             )
             .await
             .map_err(Rejection::from)?;
-        drop(pin);
         let status = self
             .routes
-            .stage(intent, registration)
+            .stage(intent, registration, &pin)
             .map_err(Rejection::from)?;
         Ok(status.into())
     }

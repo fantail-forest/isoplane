@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::artifacts::{DeploymentPin, LocalArtifactStore, PendingClaim};
+use crate::artifacts::{DeploymentPin, LocalArtifactStore, PendingClaim, RegistrationPin};
 use crate::protected::{Directory, Lock, LockMode};
 mod authority;
 pub(crate) use authority::Transaction;
@@ -283,7 +283,7 @@ impl DeploymentRecords {
         LocalArtifactStore::pin(self, receipt, RegistrationSource::Candidate)
     }
 
-    pub(in crate::catalog) fn same_installation(&self, records: &Self) -> bool {
+    pub(crate) fn same_installation(&self, records: &Self) -> bool {
         Arc::ptr_eq(&self.0.authority, &records.0.authority)
     }
 
@@ -368,29 +368,37 @@ impl DeploymentRecords {
             return Err(RecordError::Identity(reference.revision.app.clone()));
         }
         let _producer = self.verified(owner, pin, reference)?;
-        self.encode(owner, pin.receipt())?.commit()
+        self.encode(owner, pin.receipt(), pin.pending())?.commit()
     }
 
     #[cfg(test)]
-    fn select_receipt(&self, owner: &str, receipt: &DeploymentReceipt) -> Result<(), RecordError> {
-        self.encode(owner, receipt)?.commit()
+    fn select_receipt(
+        &self,
+        owner: &str,
+        receipt: &DeploymentReceipt,
+        lease: &crate::artifacts::ArtifactLease,
+    ) -> Result<(), RecordError> {
+        self.encode(owner, receipt, lease.pending())?.commit()
     }
 
     pub(in crate::catalog) fn prepare_selection(
         &self,
         intent: &PublicationIntent,
+        pin: &RegistrationPin,
     ) -> Result<PendingSelection, RecordError> {
-        self.encode(&intent.owner, &intent.receipt)
+        let claim = pin.selection(self, &intent.receipt)?;
+        self.encode(&intent.owner, &intent.receipt, claim)
     }
 
     fn encode(
         &self,
         owner: &str,
         receipt: &DeploymentReceipt,
+        claim: PendingClaim,
     ) -> Result<PendingSelection, RecordError> {
         Ok(PendingSelection {
             bytes: self.selection_bytes(owner, receipt)?,
-            claim: LocalArtifactStore::pending(self, &receipt.artifact_key)?,
+            claim,
             owner: owner.to_owned(),
             app: receipt.manifest.name.clone(),
             store: self.clone(),

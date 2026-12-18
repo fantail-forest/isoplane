@@ -1,18 +1,17 @@
 //! Writer, reader and collector share the same exclusion protocol. The
 //! process table also covers filesystems where exclusive locks are reentrant
-//! for the same process. A selection can observe an existing claim, never
-//! acquire a new one or keep the reader alive.
-use super::ArtifactLocator;
+//! for the same process. Only the lease itself can issue a pending
+//! claim. Selection cannot acquire a new lease or keep a reader alive.
 use crate::protected::{Directory, FileId, Lock, LockMode, PrivateFileError as Error};
 use parking_lot::Mutex;
 use std::{
-    collections::HashMap,
+    collections::HashSet,
     path::Path,
     sync::{Arc, OnceLock, Weak},
 };
 
-fn claims() -> &'static Mutex<HashMap<FileId, Weak<Claim>>> {
-    static TABLE: OnceLock<Mutex<HashMap<FileId, Weak<Claim>>>> = OnceLock::new();
+fn claims() -> &'static Mutex<HashSet<FileId>> {
+    static TABLE: OnceLock<Mutex<HashSet<FileId>>> = OnceLock::new();
     TABLE.get_or_init(Mutex::default)
 }
 
@@ -65,21 +64,11 @@ impl ArtifactLease {
         self.directory.flush()
     }
 
-    pub(crate) fn pending(
-        registry: &Directory,
-        key: &ArtifactLocator,
-    ) -> Result<PendingClaim, Error> {
-        let directory = registry.child(key.as_str(), false)?;
-        let lock = claims()
-            .lock()
-            .get(&directory.id())
-            .cloned()
-            .ok_or_else(|| Error::Changed(directory.path().into()))?;
-        let claim = PendingClaim { lock };
-        if !claim.verify() {
-            return Err(Error::Changed(directory.path().into()));
+    /// Bound to this claim even if the same directory is acquired again.
+    pub(crate) fn pending(&self) -> PendingClaim {
+        PendingClaim {
+            lock: Arc::downgrade(&self.lock),
         }
-        Ok(claim)
     }
 
     pub(super) fn reserve(directory: Directory) -> Result<Self, Error> {
@@ -94,7 +83,7 @@ impl ArtifactLease {
     fn claim(directory: Directory, mode: LockMode) -> Result<Option<Self>, Error> {
         let mut active = claims().lock();
         let id = directory.id();
-        if active.contains_key(&id) {
+        if active.contains(&id) {
             return Ok(None);
         }
         let Some(guard) = Lock::acquire(&directory, "owner.lock", mode)? else {
@@ -104,7 +93,7 @@ impl ArtifactLease {
             file: guard,
             _slot: Slot(id),
         });
-        active.insert(id, Arc::downgrade(&lock));
+        active.insert(id);
         Ok(Some(Self { lock, directory }))
     }
 

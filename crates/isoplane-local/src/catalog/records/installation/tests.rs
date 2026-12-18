@@ -82,7 +82,7 @@ async fn the_complete_inventory_is_pinned_in_configuration_order_or_nothing_is_h
     use isoplane_providers::application_metadata_source::{ApplicationMetadataSource, LookupError};
     let (_root, records) = store();
     let (alpha, pin, path) = publication(&records, "alpha", "first");
-    records.select_receipt("owner", &alpha).unwrap();
+    records.select_receipt("owner", &alpha, &pin).unwrap();
     drop(pin);
 
     let startup = |names: &[&str]| LocalApplicationCatalog::startup(&records, "owner", names);
@@ -99,7 +99,7 @@ async fn the_complete_inventory_is_pinned_in_configuration_order_or_nothing_is_h
     beta.runtime_profile = isoplane_contracts::identity::RuntimeVersion::SharedRuntime {
         sdk_version: "2.0.1".into(),
     };
-    records.select_receipt("owner", &beta).unwrap();
+    records.select_receipt("owner", &beta, &pin).unwrap();
     drop(pin);
     let complete = startup(&["beta", "alpha"]).selected().await.unwrap();
     assert_eq!(complete.len(), 2);
@@ -239,16 +239,22 @@ fn offline_selection_requires_both_owners_and_the_exact_publication() {
 #[test]
 fn pending_selection_owns_the_checked_bytes_until_a_single_commit() {
     let (_root, records) = store();
-    let (one, _pin, _) = publication(&records, "app", "one");
+    let (one, lease, _) = publication(&records, "app", "one");
+    drop(lease);
+    let pin = records.candidate(one.clone()).unwrap().registration();
     let mut intent = PublicationIntent {
         owner: "owner".into(),
         hosts: vec!["app.local".into()],
         receipt: one.clone(),
     };
-    let pending = records.prepare_selection(&intent).unwrap();
-    drop(records.prepare_selection(&intent).unwrap());
+    let pending = records.prepare_selection(&intent, &pin).unwrap();
+    drop(records.prepare_selection(&intent, &pin).unwrap());
     assert!(!records.path("app").exists());
     intent.receipt.version = format!("{}x", intent.receipt.version).into();
+    assert!(matches!(
+        records.prepare_selection(&intent, &pin),
+        Err(RecordError::Identity(_))
+    ));
     pending.commit().unwrap();
     records.confirm_receipt("owner", &one).unwrap();
     assert!(records.confirm_selection(&intent).is_err());
@@ -258,14 +264,14 @@ fn pending_selection_owns_the_checked_bytes_until_a_single_commit() {
 fn replacement_retains_only_the_selected_and_live_backing_artifacts() {
     let (_root, store) = store();
     let (old, producer, old_path) = publication(&store, "one", "first");
-    store.select_receipt("owner", &old).unwrap();
+    store.select_receipt("owner", &old, &producer).unwrap();
     drop(producer);
     let running = store.load("owner", &["one"]).unwrap();
     let (second, producer, second_path) = publication(&store, "one", "second");
-    store.select_receipt("owner", &second).unwrap();
+    store.select_receipt("owner", &second, &producer).unwrap();
     drop(producer);
     let (third, producer, third_path) = publication(&store, "one", "third");
-    store.select_receipt("owner", &third).unwrap();
+    store.select_receipt("owner", &third, &producer).unwrap();
     drop(producer);
     store.collect().unwrap();
     assert!(
@@ -297,7 +303,7 @@ fn replacement_retains_only_the_selected_and_live_backing_artifacts() {
 fn abandoned_preparation_cannot_replace_or_reclaim_another_apps_selection() {
     let (_root, store) = store();
     let (first, owner, first_path) = publication(&store, "one", "first");
-    store.select_receipt("owner", &first).unwrap();
+    store.select_receipt("owner", &first, &owner).unwrap();
     drop(owner);
     let before = std::fs::read(store.path("one")).unwrap();
     let (_failed, producer, failed_path) = publication(&store, "two", "failed");
@@ -321,12 +327,12 @@ fn abandoned_preparation_cannot_replace_or_reclaim_another_apps_selection() {
 fn corrupt_selection_refuses_both_replacement_and_garbage_collection() {
     let (_root, store) = store();
     let (first, producer, first_path) = publication(&store, "one", "first");
-    store.select_receipt("owner", &first).unwrap();
+    store.select_receipt("owner", &first, &producer).unwrap();
     drop(producer);
     std::fs::write(store.path("one"), b"broken record").unwrap();
     let (next, producer, next_path) = publication(&store, "one", "next");
     assert!(matches!(
-        store.select_receipt("owner", &next),
+        store.select_receipt("owner", &next, &producer),
         Err(RecordError::Record { .. })
     ));
     drop(producer);
@@ -338,11 +344,13 @@ fn corrupt_selection_refuses_both_replacement_and_garbage_collection() {
 #[test]
 fn oversized_records_and_owner_changes_are_refused_without_replacement() {
     let (_root, store) = store();
-    let (receipt, _producer, _path) = publication(&store, "one", "first");
-    store.select_receipt("owner", &receipt).unwrap();
+    let (receipt, held_producer, _path) = publication(&store, "one", "first");
+    store
+        .select_receipt("owner", &receipt, &held_producer)
+        .unwrap();
     let before = std::fs::read(store.path("one")).unwrap();
     assert!(matches!(
-        store.select_receipt("other", &receipt),
+        store.select_receipt("other", &receipt, &held_producer),
         Err(RecordError::Identity(_))
     ));
     assert_eq!(std::fs::read(store.path("one")).unwrap(), before);
@@ -370,7 +378,7 @@ fn oversized_replacements_preserve_readable_selections_and_collection() {
     let (_root, store) = store();
     let (first, producer, first_path) = publication(&store, "one", "first");
     let first = sized(first, 1024 * 1024);
-    store.select_receipt("owner", &first).unwrap();
+    store.select_receipt("owner", &first, &producer).unwrap();
     drop(producer);
     let before = std::fs::read(store.path("one")).unwrap();
     assert_eq!(before.len(), 1024 * 1024);
@@ -383,13 +391,13 @@ fn oversized_replacements_preserve_readable_selections_and_collection() {
     );
 
     let (sibling, producer, sibling_path) = publication(&store, "two", "sibling");
-    store.select_receipt("owner", &sibling).unwrap();
+    store.select_receipt("owner", &sibling, &producer).unwrap();
     drop(producer);
     let sibling_before = std::fs::read(store.path("two")).unwrap();
     let (next, producer, next_path) = publication(&store, "one", "next");
     let next = sized(next, 1024 * 1024 + 1);
     assert!(matches!(
-        store.select_receipt("owner", &next),
+        store.select_receipt("owner", &next, &producer),
         Err(RecordError::TooLarge(_))
     ));
     assert_eq!(std::fs::read(store.path("one")).unwrap(), before);
@@ -411,7 +419,7 @@ fn oversized_replacements_preserve_readable_selections_and_collection() {
 fn configured_app_retirement_preserves_current_apps_and_live_old_files() {
     let (_root, store) = store();
     let (first, producer, path) = publication(&store, "one", "first");
-    store.select_receipt("owner", &first).unwrap();
+    store.select_receipt("owner", &first, &producer).unwrap();
     drop(producer);
     let running = store.load("owner", &["one"]).unwrap();
     let routes = crate::catalog::RoutePublication::installed(store.clone(), "owner", 2);
@@ -450,7 +458,9 @@ fn durable_selection_is_bound_to_the_full_receipt_and_issuing_installation() {
     use isoplane_contracts::lifecycle::LifecycleError;
     let (root, records) = store();
     let (receipt, producer, _) = publication(&records, "app", "v1");
-    records.select_receipt("owner", &receipt).unwrap();
+    records
+        .select_receipt("owner", &receipt, &producer)
+        .unwrap();
     drop(producer);
     let candidate = records.candidate(receipt.clone()).unwrap();
     assert!(matches!(candidate.source(), RegistrationSource::Candidate));
@@ -491,7 +501,7 @@ fn startup_excludes_producers_until_readiness_even_for_an_empty_inventory() {
     use crate::catalog::{PublicationError, RoutePublication};
     let (_root, records) = store();
     let (receipt, pin, _) = publication(&records, "old", "v1");
-    records.select_receipt("owner", &receipt).unwrap();
+    records.select_receipt("owner", &receipt, &pin).unwrap();
     drop(pin);
     let routes = RoutePublication::installed(records.clone(), "owner", 5);
     let peer = RoutePublication::installed(records.clone(), "owner", 5);
@@ -553,7 +563,7 @@ fn a_guard_is_bound_to_the_routes_that_acquired_it() {
 fn retirement_checks_all_selections_and_defers_until_the_next_clean_pass() {
     let (_root, store) = store();
     let (old, producer, old_path) = publication(&store, "one", "first");
-    store.select_receipt("owner", &old).unwrap();
+    store.select_receipt("owner", &old, &producer).unwrap();
     drop(producer);
     let reader = store
         .load("owner", &["one"])
@@ -561,8 +571,8 @@ fn retirement_checks_all_selections_and_defers_until_the_next_clean_pass() {
         .remove(0)
         .registration();
     reader.retain_for_execution();
-    let (new, _producer, _) = publication(&store, "one", "next");
-    store.select_receipt("owner", &new).unwrap();
+    let (new, held_producer, _) = publication(&store, "one", "next");
+    store.select_receipt("owner", &new, &held_producer).unwrap();
     let unrelated = store.path("two");
     protected::write_new(&unrelated, b"{").unwrap();
     drop(reader);
@@ -612,7 +622,9 @@ fn lock_markers_must_be_single_link_private_regular_files() {
 fn pinning_cannot_follow_a_substituted_application_directory() {
     let (root, records) = store();
     let (receipt, producer, path) = publication(&records, "one", "first");
-    records.select_receipt("owner", &receipt).unwrap();
+    records
+        .select_receipt("owner", &receipt, &producer)
+        .unwrap();
     drop(producer);
     let foreign = root.path().join("outside");
     std::fs::rename(&path, &foreign).unwrap();
@@ -625,8 +637,10 @@ fn pinning_cannot_follow_a_substituted_application_directory() {
 #[test]
 fn a_valid_json_record_with_a_broken_digest_blocks_reclamation() {
     let (_root, records) = store();
-    let (selected, _owner, _) = publication(&records, "one", "first");
-    records.select_receipt("owner", &selected).unwrap();
+    let (selected, held_owner, _) = publication(&records, "one", "first");
+    records
+        .select_receipt("owner", &selected, &held_owner)
+        .unwrap();
     let mut modified = selected;
     modified.manifest_sha256 = "x".into();
     std::fs::write(
@@ -647,13 +661,15 @@ fn a_valid_json_record_with_a_broken_digest_blocks_reclamation() {
 #[test]
 fn a_changed_lease_blocks_a_pending_commit() {
     let (root, records) = store();
-    let (receipt, _owner, path) = publication(&records, "app", "first");
+    let (receipt, producer, path) = publication(&records, "app", "first");
+    drop(producer);
+    let pin = records.candidate(receipt.clone()).unwrap().registration();
     let intent = PublicationIntent {
         owner: "owner".into(),
         hosts: vec!["app.local".into()],
         receipt,
     };
-    let pending = records.prepare_selection(&intent).unwrap();
+    let pending = records.prepare_selection(&intent, &pin).unwrap();
     std::fs::rename(path.join("owner.lock"), root.path().join("moved")).unwrap();
     protected::write_new(&path.join("owner.lock"), b"").unwrap();
     assert!(pending.commit().is_err());
@@ -683,19 +699,24 @@ fn cleanup_distinguishes_a_reader_a_broken_marker_and_a_removable_orphan() {
 #[test]
 fn a_later_claim_of_the_same_artifact_does_not_revive_an_abandoned_decision() {
     let (_root, records) = store();
-    let (receipt, initial, path) = publication(&records, "app", "first");
+    let (receipt, producer, _) = publication(&records, "app", "first");
+    drop(producer);
+    let initial = records.candidate(receipt.clone()).unwrap().registration();
     let intent = PublicationIntent {
         owner: "owner".into(),
         hosts: vec!["app.local".into()],
         receipt,
     };
-    let abandoned = records.prepare_selection(&intent).unwrap();
+    let abandoned = records.prepare_selection(&intent, &initial).unwrap();
     drop(initial);
-    let _later = ArtifactLease::try_acquire(&path).unwrap().unwrap();
+    let later = records
+        .candidate(intent.receipt.clone())
+        .unwrap()
+        .registration();
     assert!(abandoned.commit().is_err());
     assert!(!records.path("app").exists());
     records
-        .prepare_selection(&intent)
+        .prepare_selection(&intent, &later)
         .unwrap()
         .commit()
         .unwrap();
