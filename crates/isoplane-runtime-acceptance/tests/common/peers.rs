@@ -7,7 +7,7 @@ use isoplane_harness::Reactor;
 use isoplane_sandbox::wasm_sandbox::{ConnectionFactory, ConnectionOwner};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
-use tokio::sync::{mpsc, oneshot, Notify};
+use tokio::sync::{oneshot, Notify};
 
 use crate::admitted::admitting;
 use crate::no_dns::NoDns;
@@ -234,53 +234,45 @@ pub struct Drained {
     pub digest: u64,
 }
 
-/// Starts a peer that reads its first connection only as the test permits:
-/// one read of `chunk_bytes` per unit sent on the returned channel, and the
-/// rest of the stream once the channel closes. Its kernel receive buffer is
-/// capped at `receive_buffer_bytes`. What it read arrives on the returned
-/// receiver once the sender closes.
-pub async fn slow_drain_peer(
+/// Hold the peer until the writer parks. Once released, read one chunk
+/// per turn. The kernel can require several reads to make a socket writable.
+pub fn slow_drain_peer(
     receive_buffer_bytes: u32,
     chunk_bytes: usize,
-) -> (SocketAddr, mpsc::Sender<()>, oneshot::Receiver<Drained>) {
+) -> (
+    SocketAddr,
+    oneshot::Sender<()>,
+    tokio::task::JoinHandle<Drained>,
+) {
     let listener = listener(Some(receive_buffer_bytes));
     let address = listener.local_addr().expect("the test peer has an address");
-    let (permits, mut drains) = mpsc::channel(64);
-    let (report, drained) = oneshot::channel();
-    tokio::spawn(async move {
-        let Ok((mut stream, _)) = listener.accept().await else {
-            return;
-        };
+    let (release, gate) = oneshot::channel();
+    let drained = tokio::spawn(async move {
+        let (mut stream, _) = listener
+            .accept()
+            .await
+            .expect("accept the guest connection");
+        gate.await
+            .expect("release the peer after the first write parks");
         let mut received = Vec::new();
         let mut buffer = vec![0u8; chunk_bytes];
-        let mut open = true;
-        while open {
-            let limit = match drains.recv().await {
-                Some(()) => chunk_bytes,
-                None => usize::MAX,
-            };
-            let mut drained = 0;
-            while drained < limit {
-                let count = match stream
-                    .read(&mut buffer[..(limit - drained).min(chunk_bytes)])
-                    .await
-                {
-                    Ok(0) | Err(_) => {
-                        open = false;
-                        break;
-                    }
-                    Ok(count) => count,
-                };
-                received.extend_from_slice(&buffer[..count]);
-                drained += count;
+        loop {
+            let count = stream
+                .read(&mut buffer)
+                .await
+                .expect("drain the guest stream");
+            if count == 0 {
+                break;
             }
+            received.extend_from_slice(&buffer[..count]);
+            tokio::task::yield_now().await;
         }
-        let _reported = report.send(Drained {
+        Drained {
             bytes: received.len(),
             digest: fnv1a(&received),
-        });
+        }
     });
-    (address, permits, drained)
+    (address, release, drained)
 }
 
 async fn serve(peer: Peer, mut stream: TcpStream) {

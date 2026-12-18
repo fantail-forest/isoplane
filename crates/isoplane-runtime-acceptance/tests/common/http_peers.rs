@@ -553,7 +553,16 @@ async fn route(request: Request<Incoming>) -> Result<Response<PeerBody>, std::co
         "/world" => text(StatusCode::OK, "world"),
         "/redirect" => redirect(StatusCode::FOUND, "http://elsewhere.test/moved"),
         "/relative" => redirect(StatusCode::FOUND, "/hello"),
-        "/replay" => redirect(StatusCode::TEMPORARY_REDIRECT, "/echo"),
+        "/replay" => {
+            // Closing a connection with unread POST data can reset it
+            // before the client sees the redirect.
+            request
+                .into_body()
+                .collect()
+                .await
+                .expect("receive the original POST");
+            redirect(StatusCode::TEMPORARY_REDIRECT, "/echo")
+        }
         "/accept-encoding" => text(StatusCode::OK, &header(&request, "accept-encoding")),
         "/headers" => {
             let ping = header(&request, "x-isoplane");

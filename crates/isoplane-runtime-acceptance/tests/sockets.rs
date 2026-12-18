@@ -729,8 +729,7 @@ const DRAIN_CHUNK_BYTES: usize = 32 * 1024;
 /// Windows can accept one oversized send despite SO_SNDBUF, so bounded writes
 /// fill the buffers before the peer starts draining.
 async fn a_large_send_under_backpressure(runtime: GuestRuntime, owner: u64, wake: WakePath) {
-    let (sink, drain, drained) =
-        slow_drain_peer(SMALL_SOCKET_BUFFER_BYTES, DRAIN_CHUNK_BYTES).await;
+    let (sink, drain, drained) = slow_drain_peer(SMALL_SOCKET_BUFFER_BYTES, DRAIN_CHUNK_BYTES);
     let reactor = reactor_for_peers_with_send_buffer(owner, vec![sink], SMALL_SOCKET_BUFFER_BYTES);
     reactor.context.begin_slice(1, 1);
     let mut guest = guest(&reactor, runtime);
@@ -756,12 +755,11 @@ async fn a_large_send_under_backpressure(runtime: GuestRuntime, owner: u64, wake
         2,
         "the parked write holds the socket's two readiness wakes: output to resume the write, and input because the engine polls both directions"
     );
+    drain
+        .send(())
+        .expect("the slow peer must be waiting for the parked write");
     tokio::time::timeout(isoplane_harness::WAKE_DEADLINE, async {
         while outcome.completion == Completion::Parked {
-            drain
-                .send(())
-                .await
-                .expect("the slow peer must take a drain permit");
             outcome = wake_as(&mut guest, &reactor, wake).await;
         }
     })
@@ -783,7 +781,6 @@ async fn a_large_send_under_backpressure(runtime: GuestRuntime, owner: u64, wake
         0,
         "the finished write and its disposed socket must leave no registration"
     );
-    drop(drain);
     let report = tokio::time::timeout(isoplane_harness::WAKE_DEADLINE, drained)
         .await
         .expect("the peer must drain the rest of the stream before the test deadline")
