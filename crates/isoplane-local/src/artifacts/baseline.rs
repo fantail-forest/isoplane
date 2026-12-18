@@ -74,8 +74,13 @@ pub(super) fn storage(_: io::Error) -> ArtifactError {
 
 fn build_error(error: BaselineBuildError) -> ArtifactError {
     use isoplane_runtime_build::baseline::CacheError;
+    use isoplane_sandbox::wasm_sandbox::{CaptureError, SandboxStartError};
     match error {
-        BaselineBuildError::Cancelled | BaselineBuildError::Capacity => ArtifactError::Unavailable,
+        BaselineBuildError::Cancelled
+        | BaselineBuildError::Capacity
+        | BaselineBuildError::Initialization(CaptureError::Engine(SandboxStartError::Platform {
+            ..
+        })) => ArtifactError::Unavailable,
         BaselineBuildError::Compile(CacheError::Io(_)) => ArtifactError::Storage,
         BaselineBuildError::Compile(CacheError::Corrupt(_))
         | BaselineBuildError::Verification(_) => ArtifactError::Corrupt,

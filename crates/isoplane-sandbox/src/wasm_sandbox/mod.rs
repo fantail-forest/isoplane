@@ -14,7 +14,8 @@ mod platform;
 mod resources;
 mod runtime;
 pub use runtime::{
-    CompilerInput, NativeInputError, PrecompiledTemplate, WasmSandbox, ARTIFACT_FORMAT,
+    CompilerInput, NativeInputError, PrecompiledTemplate, SandboxStartError, WasmSandbox,
+    ARTIFACT_FORMAT,
 };
 mod store;
 mod streams;
@@ -86,7 +87,7 @@ use store::StoreBackend;
 
 use store::context::StoreState;
 
-pub type Result<T> = anyhow::Result<T>;
+use anyhow::Result;
 
 /// Engine-wide configuration.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

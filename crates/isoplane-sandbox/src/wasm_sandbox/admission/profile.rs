@@ -102,6 +102,7 @@ pub(crate) fn build_engine(cfg: &SandboxProfile) -> Result<Engine> {
                 cfg.guard_size_bytes >> 20,
             )
         })?;
+    assert_feature_set(&engine)?;
     Ok(engine)
 }
 
@@ -137,7 +138,7 @@ const ATOMICS_PROBE: &[u8] = &[
 ];
 
 /// Rejects engines that validate the shared-memory or atomic-operation probes.
-pub(crate) fn assert_feature_set(engine: &Engine) -> Result<()> {
+fn assert_feature_set(engine: &Engine) -> Result<()> {
     for (what, wasm) in [
         ("shared memory", SHARED_MEMORY_PROBE),
         ("atomics", ATOMICS_PROBE),

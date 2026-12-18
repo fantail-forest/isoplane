@@ -207,7 +207,7 @@ async fn an_application_is_refused_over_a_baseline_prepared_for_other_limits() {
 #[cfg(target_os = "linux")]
 mod published {
     use isoplane_harness::preparation::load_in;
-    use isoplane_sandbox::wasm_sandbox::WasmSandbox;
+    use isoplane_sandbox::wasm_sandbox::{SandboxStartError, WasmSandbox};
     use tokio_util::sync::CancellationToken;
     use {
         isoplane_harness::preparation::FixtureCompiler,
@@ -351,7 +351,7 @@ mod published {
             panic!("an application must not prepare under an engine that cannot be constructed")
         };
         assert!(
-            matches!(over, CaptureError::Engine(_)),
+            matches!(over, CaptureError::Engine(SandboxStartError::Profile(_))),
             "over a valid published baseline, an engine that cannot be constructed must not be reported as a bad baseline: {over:?}"
         );
         let Err(baseline) = preparation
@@ -361,7 +361,10 @@ mod published {
             panic!("a baseline must not prepare under an engine that cannot be constructed")
         };
         assert!(
-            matches!(baseline, CaptureError::Engine(_)),
+            matches!(
+                baseline,
+                CaptureError::Engine(SandboxStartError::Profile(_))
+            ),
             "preparing the baseline must report the same cause: {baseline:?}"
         );
     }

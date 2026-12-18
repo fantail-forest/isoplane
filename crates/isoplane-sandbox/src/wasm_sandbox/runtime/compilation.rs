@@ -3,7 +3,8 @@
 use super::WasmSandbox;
 use crate::wasm_sandbox::{
     admission::{compiler, CaptureExports},
-    AdmittedModule, CompiledModule, ModuleHash, ModulePurpose, Result, TemplateImage,
+    AdmittedModule, CompiledModule, ModuleHash, ModulePurpose, PreparedError, Result,
+    TemplateImage,
 };
 use anyhow::{bail, Context};
 use serde::{Deserialize, Serialize};
@@ -85,7 +86,7 @@ impl WasmSandbox {
     }
 
     pub fn precompile(&self, wasm: &[u8]) -> Result<PrecompiledTemplate> {
-        self.fixture_compilation(wasm)?.precompile()
+        Ok(self.fixture_compilation(wasm)?.precompile()?)
     }
 }
 
@@ -120,9 +121,9 @@ impl CompilerInput<'_> {
     }
 
     /// Keep metadata separate so the native module starts at file offset zero.
-    pub fn precompile(&self) -> Result<PrecompiledTemplate> {
-        let template = self.compile_native()?;
-        let cwasm = template.serialize_module()?;
+    pub fn precompile(&self) -> Result<PrecompiledTemplate, PreparedError> {
+        let template = self.compile_native().map_err(PreparedError::Engine)?;
+        let cwasm = template.serialize_module().map_err(PreparedError::Engine)?;
         let meta = ArtifactMeta {
             magic: ARTIFACT_MAGIC,
             format: ARTIFACT_FORMAT,
@@ -133,7 +134,7 @@ impl CompilerInput<'_> {
             mut_global_names: self.exports.globals.clone(),
             table_names: self.exports.tables.clone(),
         };
-        let meta = postcard::to_allocvec(&meta).context("encoding artifact metadata")?;
+        let meta = postcard::to_allocvec(&meta)?;
         Ok(PrecompiledTemplate { meta, cwasm })
     }
 
@@ -151,7 +152,7 @@ impl CompilerInput<'_> {
         &self,
         meta: &[u8],
         cwasm_path: &std::path::Path,
-    ) -> std::result::Result<CompiledModule, NativeInputError> {
+    ) -> Result<CompiledModule, NativeInputError> {
         let meta = self.metadata(meta)?;
         let file = native_file(cwasm_path)
             .with_context(|| format!("opening {}", cwasm_path.display()))
@@ -181,11 +182,11 @@ impl CompilerInput<'_> {
     }
 
     /// Validate a sidecar left by a partial publication before compiling the missing code.
-    pub fn check_native_input(&self, bytes: &[u8]) -> std::result::Result<(), NativeInputError> {
+    pub fn check_native_input(&self, bytes: &[u8]) -> Result<(), NativeInputError> {
         self.metadata(bytes).map(drop)
     }
 
-    fn metadata(&self, bytes: &[u8]) -> std::result::Result<ArtifactMeta, NativeInputError> {
+    fn metadata(&self, bytes: &[u8]) -> Result<ArtifactMeta, NativeInputError> {
         let meta: ArtifactMeta = postcard::from_bytes(bytes)
             .context("decoding artifact metadata")
             .map_err(NativeInputError::Corrupt)?;

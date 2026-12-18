@@ -427,7 +427,9 @@ impl CompilationCache<NativeStorage> {
                     &std::fs::read(&paths.meta).map_err(|e| CacheError::Io(e.into()))?,
                 )?;
             }
-            let artifact = input.precompile().map_err(CacheError::Compile)?;
+            let artifact = input
+                .precompile()
+                .map_err(|error| CacheError::Compile(error.into()))?;
             for (path, bytes) in [
                 (&paths.meta, &artifact.meta),
                 (&paths.cwasm, &artifact.cwasm),

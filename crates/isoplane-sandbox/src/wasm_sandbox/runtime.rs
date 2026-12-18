@@ -6,7 +6,7 @@ use super::{
     guest,
     image::format::native::NativeIndex,
     platform::PlatformAbstractionLayer,
-    GuestFiles, Result, SandboxProfile, StoreState,
+    GuestFiles, SandboxProfile, StoreState,
 };
 use std::sync::Arc;
 use wasmtime::{Engine, Module};
@@ -16,6 +16,25 @@ pub use baseline::{RuntimeCode, RuntimeInitialization};
 mod compilation;
 pub use compilation::{CompilerInput, NativeInputError, PrecompiledTemplate, ARTIFACT_FORMAT};
 mod probe;
+
+/// Sandbox construction stops at the first failed phase, before admitting work.
+#[derive(Debug, thiserror::Error)]
+pub enum SandboxStartError {
+    /// Wasmtime or the host rejected this combination of engine and policy.
+    #[error(transparent)]
+    Profile(anyhow::Error),
+    /// The host could not register the guest imports with this engine.
+    #[error("linking the guest interface: {0:#}")]
+    Interface(anyhow::Error),
+    /// An operating system service required by the runtime could not start.
+    #[error("{operation}: {source}")]
+    Platform {
+        /// Which service the host was starting.
+        operation: &'static str,
+        /// Original operating system failure.
+        source: std::io::Error,
+    },
+}
 
 /// One configured Wasmtime engine, its guest interface and its image cache.
 pub struct WasmSandbox {
@@ -60,16 +79,24 @@ impl StoreRuntime {
 }
 
 impl WasmSandbox {
-    /// Fails on a configuration wasmtime rejects and on an engine that turns
-    /// out to accept threads or shared memory.
-    pub fn new(cfg: SandboxProfile) -> Result<Self> {
-        // Before wasmtime installs its own handler, so wasmtime passes on the faults it does not claim.
+    /// Bind the checked engine profile, guest imports and watchdog together.
+    /// No store can outlive the service that enforces its deadlines.
+    pub fn new(cfg: SandboxProfile) -> Result<Self, SandboxStartError> {
+        // Wasmtime chains to the pre-existing handler for faults it does not claim.
         #[cfg(target_os = "linux")]
-        super::image::fault::install()?;
-        let wasmtime = admission::profile::build_engine(&cfg)?;
-        admission::profile::assert_feature_set(&wasmtime)?;
-        let linker = guest::GuestInterface::link(&wasmtime).map_err(anyhow::Error::from)?;
-        let watchdog = Watchdog::start(wasmtime.clone())?;
+        super::image::fault::install().map_err(|source| SandboxStartError::Platform {
+            operation: "installing the image fault handler",
+            source,
+        })?;
+        let wasmtime =
+            admission::profile::build_engine(&cfg).map_err(SandboxStartError::Profile)?;
+        let linker = guest::GuestInterface::link(&wasmtime)
+            .map_err(|error| SandboxStartError::Interface(error.into()))?;
+        let watchdog =
+            Watchdog::start(wasmtime.clone()).map_err(|source| SandboxStartError::Platform {
+                operation: "spawning the epoch watchdog thread",
+                source,
+            })?;
         let fingerprint = admission::profile::engine_fingerprint(&wasmtime, &cfg);
         Ok(Self {
             admission: admission::ModuleAdmission::new(cfg.max_memory_bytes),

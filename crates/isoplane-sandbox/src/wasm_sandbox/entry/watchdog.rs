@@ -2,7 +2,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::Context;
 use parking_lot::{Condvar, Mutex};
 
 /// Period of the epoch tick while a dispatch is hot.
@@ -56,7 +55,7 @@ impl Shared {
 }
 
 impl Watchdog {
-    pub(crate) fn start(engine: wasmtime::Engine) -> crate::wasm_sandbox::Result<Self> {
+    pub(crate) fn start(engine: wasmtime::Engine) -> std::io::Result<Self> {
         let shared = Arc::new(Shared {
             hot: Mutex::new(0),
             wake: Condvar::new(),
@@ -66,8 +65,7 @@ impl Watchdog {
         let s = shared.clone();
         let join = std::thread::Builder::new()
             .name("isoplane-epoch".into())
-            .spawn(move || run(engine, s))
-            .context("spawning the epoch watchdog thread")?;
+            .spawn(move || run(engine, s))?;
 
         Ok(Self {
             shared,

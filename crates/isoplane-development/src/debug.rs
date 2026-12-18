@@ -102,7 +102,8 @@ impl DebugSession {
             .and_then(|agent| profile.platform_files.merge(&agent))
             .and_then(|platform| platform.merge(&files))
             .map_err(|error| DebugError::Preparation(error.into()))?;
-        let sandbox = WasmSandbox::new(profile).map_err(DebugError::Preparation)?;
+        let sandbox =
+            WasmSandbox::new(profile).map_err(|error| DebugError::Preparation(error.into()))?;
         let module = ModuleProfile::for_application(runtime, &policy, ModulePurpose::Debug);
         if stop.is_cancelled() {
             return Err(DebugError::Stopped);

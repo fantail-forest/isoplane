@@ -18,7 +18,7 @@ use isoplane_providers::artifact_manager::{
 };
 use isoplane_sandbox::wasm_sandbox::{
     ApplicationCapture, ApplicationPlan, CaptureError, ModuleProfile, ModulePurpose,
-    NetworkAuthority, ServingTemplate,
+    NetworkAuthority, SandboxStartError, ServingTemplate,
 };
 use std::{
     sync::Arc,
@@ -26,6 +26,8 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
+/// Preparation can read authorized application inputs and publish a matching
+/// verified capture. Serving needs only the read side of this contract.
 pub type PreparationArtifacts =
     dyn ArtifactManager<Arc<ServingTemplate>, ApplicationPlan, ApplicationCapture>;
 type Inputs = PreparationInputs<ApplicationPlan>;
@@ -47,6 +49,34 @@ pub(super) enum TemplatePreparation {
         images: Arc<PreparationArtifacts>,
         capacity: Arc<dyn ExecutionCapacity>,
     },
+}
+
+// Keep the diagnostic on the elected attempt. Only the lifecycle classification
+// crosses the ordinary control plane, including on a shared attempt.
+fn preinit_failure(cause: &CaptureError) -> LifecycleError {
+    match cause {
+        CaptureError::Cancelled => LifecycleError::Stopped,
+        CaptureError::Capacity(_)
+        | CaptureError::Resolver(_)
+        | CaptureError::Engine(SandboxStartError::Platform { .. }) => LifecycleError::Unavailable,
+        CaptureError::Engine(SandboxStartError::Profile(_) | SandboxStartError::Interface(_))
+        | CaptureError::Input(_) => LifecycleError::Incompatible,
+        CaptureError::Verification(_)
+        | CaptureError::RestoreMismatch(_)
+        | CaptureError::Artifact(_)
+        | CaptureError::Encoding(_)
+        | CaptureError::StorageFault => LifecycleError::Verification,
+        CaptureError::Deadline
+        | CaptureError::Budget { .. }
+        | CaptureError::NoWake
+        | CaptureError::UnsupportedResource(_)
+        | CaptureError::Initialization { .. }
+        | CaptureError::InvalidRequest(_)
+        | CaptureError::State(_)
+        | CaptureError::Io(_)
+        | CaptureError::ForbiddenCapability { .. }
+        | CaptureError::Baseline(_) => LifecycleError::Initialization,
+    }
 }
 
 fn verify(
@@ -178,24 +208,11 @@ impl TemplatePreparation {
             cancellation,
         )
         .await
-        .map_err(|cause| {
-            let error = match cause {
-                CaptureError::Cancelled => LifecycleError::Stopped,
-                CaptureError::Capacity(_) | CaptureError::Resolver(_) => {
-                    LifecycleError::Unavailable
-                }
-                CaptureError::Engine(_) | CaptureError::Input(_) => LifecycleError::Incompatible,
-                CaptureError::RestoreMismatch(_) | CaptureError::StorageFault => {
-                    LifecycleError::Verification
-                }
-                _ => LifecycleError::Initialization,
-            };
-            PreparationFailure {
-                phase: PreparationPhase::Preinit,
-                stages,
-                cause: error,
-                diagnostic: Some(Arc::new(cause)),
-            }
+        .map_err(|diagnostic| PreparationFailure {
+            phase: PreparationPhase::Preinit,
+            stages,
+            cause: preinit_failure(&diagnostic),
+            diagnostic: Some(Arc::new(diagnostic)),
         })?;
         stages.preinit_ms = Some(preinit.elapsed().as_secs_f64() * 1000.);
         let mut payload = initialized

@@ -38,7 +38,7 @@ pub enum CaptureError {
     Input(anyhow::Error),
     /// The engine the request describes could not be constructed.
     #[error("constructing the engine failed: {0:#}")]
-    Engine(anyhow::Error),
+    Engine(crate::wasm_sandbox::SandboxStartError),
     /// The prepared artifact could not be encoded.
     #[error("encoding the prepared artifact failed: {0:#}")]
     Artifact(anyhow::Error),
