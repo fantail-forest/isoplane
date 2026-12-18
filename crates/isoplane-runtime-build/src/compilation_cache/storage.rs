@@ -1,13 +1,17 @@
-use anyhow::{bail, Context, Result};
+use super::CacheError;
+use anyhow::Context;
 
 /// Where one template's two artifact files live.
 #[derive(Debug, Clone)]
 pub struct ArtifactPaths {
+    /// Encoded compiler inputs and the digest of the native module.
     pub meta: std::path::PathBuf,
+    /// Native module mapped by the sandbox loader.
     pub cwasm: std::path::PathBuf,
 }
 
 impl ArtifactPaths {
+    /// Both files use the same content and engine key.
     pub fn new(dir: &std::path::Path, key: &str) -> Self {
         ArtifactPaths {
             meta: dir.join(format!("{key}.meta")),
@@ -19,36 +23,37 @@ impl ArtifactPaths {
 /// Write to a temporary name and rename, so a reader that maps the file sees
 /// the whole file or no file. A half-written `.cwasm` faults inside guest code
 /// rather than failing to load.
-pub(super) fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
+pub(super) fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> Result<(), CacheError> {
     use std::io::Write;
     if matches_existing_artifact(path, bytes)? {
         return Ok(());
     }
     let parent = path
         .parent()
-        .context("compiled artifact has no parent directory")?;
+        .context("compiled artifact has no parent directory")
+        .map_err(CacheError::Io)?;
     let mut temporary = tempfile::NamedTempFile::new_in(parent)
-        .with_context(|| format!("creating private artifact file in {}", parent.display()))?;
+        .with_context(|| format!("creating private artifact file in {}", parent.display()))
+        .map_err(CacheError::Io)?;
     temporary
         .write_all(bytes)
-        .with_context(|| format!("writing artifact {}", path.display()))?;
+        .with_context(|| format!("writing artifact {}", path.display()))
+        .map_err(CacheError::Io)?;
     match publish_staged_artifact(temporary.into_temp_path(), path) {
         Ok(()) => {}
-        Err(error)
+        Err(error) => {
+            // Windows can also report access denied when another writer's
+            // winner has already been mapped by a reader.
             if matches!(
                 error.kind(),
                 std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::PermissionDenied
-            ) =>
-        {
-            // Windows also reports access denied when another writer publishes
-            // an artifact that a reader maps before this rename.
-            if !matches_existing_artifact(path, bytes)? {
-                return Err(error)
-                    .with_context(|| format!("publishing artifact {}", path.display()));
+            ) && matches_existing_artifact(path, bytes)?
+            {
+                return Ok(());
             }
-        }
-        Err(error) => {
-            return Err(error).with_context(|| format!("publishing artifact {}", path.display()));
+            return Err(error)
+                .with_context(|| format!("publishing artifact {}", path.display()))
+                .map_err(CacheError::Io);
         }
     }
     Ok(())
@@ -105,24 +110,26 @@ fn exclusive_rename_unsupported(error: &std::io::Error) -> bool {
     error.kind() == std::io::ErrorKind::Unsupported
 }
 
-#[derive(Debug, thiserror::Error)]
-#[error("existing compiled artifact {} has different contents", .0.display())]
-pub(super) struct ConflictingArtifact(std::path::PathBuf);
-
-fn matches_existing_artifact(path: &std::path::Path, bytes: &[u8]) -> Result<bool> {
+fn matches_existing_artifact(path: &std::path::Path, bytes: &[u8]) -> Result<bool, CacheError> {
     let file = match std::fs::File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(error) => {
-            return Err(error).with_context(|| format!("opening artifact {}", path.display()))
+            return Err(error)
+                .with_context(|| format!("opening artifact {}", path.display()))
+                .map_err(CacheError::Io)
         }
     };
     let digest = blake3::Hasher::new()
         .update_reader(file)
-        .with_context(|| format!("reading existing artifact {}", path.display()))?
+        .with_context(|| format!("reading existing artifact {}", path.display()))
+        .map_err(CacheError::Io)?
         .finalize();
     if digest != blake3::hash(bytes) {
-        bail!(ConflictingArtifact(path.to_path_buf()));
+        return Err(CacheError::Corrupt(anyhow::anyhow!(
+            "existing compiled artifact {} has different contents",
+            path.display()
+        )));
     }
     Ok(true)
 }

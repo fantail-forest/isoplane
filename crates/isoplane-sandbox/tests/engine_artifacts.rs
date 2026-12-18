@@ -3,7 +3,8 @@ mod common;
 
 use common::*;
 use isoplane_sandbox::wasm_sandbox::{
-    testing::StoreBackend, Completion, RemainingBudget, SandboxProfile, WasmSandbox,
+    testing::StoreBackend, Completion, NativeInputError, RemainingBudget, SandboxProfile,
+    WasmSandbox,
 };
 
 fn echo_guest() -> Vec<u8> {
@@ -186,8 +187,8 @@ fn a_mapped_artifact_is_equivalent_to_the_compiled_template() {
         .err()
         .expect("a differently configured engine must refuse the artifact");
     assert!(
-        format!("{err:#}").contains("engine"),
-        "the refusal must say the engine does not match: {err:#}"
+        matches!(err, NativeInputError::Incompatible(_)),
+        "a new engine profile must be reported as incompatible: {err:#}"
     );
 }
 

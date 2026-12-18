@@ -25,6 +25,7 @@ struct ArtifactMeta {
 }
 
 const ARTIFACT_MAGIC: [u8; 8] = *b"ISOPTMPL";
+/// Version of the sidecar encoding included in each compilation cache key.
 pub const ARTIFACT_FORMAT: u32 = 7;
 
 /// A template's compiled artifact, as [`CompilerInput::precompile`] produces it.
@@ -89,10 +90,12 @@ impl WasmSandbox {
 }
 
 impl CompilerInput<'_> {
+    /// Identity of the exact portable bytes the compiler will consume.
     pub fn digest(&self) -> ModuleHash {
         self.digest
     }
 
+    /// Engine compatibility key for the native representation.
     pub fn fingerprint(&self) -> &str {
         self.sandbox.compiler_fingerprint()
     }
@@ -137,50 +140,66 @@ impl CompilerInput<'_> {
     /// Load a template by mapping its compiled artifact, so the code and the
     /// memory image are page cache rather than a private copy per process.
     ///
-    /// The `.cwasm` is checked against the hash in `meta` before anything is
-    /// mapped, so a tampered or truncated file is refused with an error. What
-    /// the check cannot cover is `meta` itself, hence the unsafety.
+    /// Stream the digest check and map the same open file without retaining
+    /// a second copy of the module in memory.
     ///
     /// # Safety
-    /// `meta` must come from a source the caller trusts to have been written
-    /// by [`CompilerInput::precompile`]: a crafted metadata plus a matching
-    /// `.cwasm` bypasses wasm validation and runs as native code. The file is
-    /// mapped, not read, so nothing may rewrite it while the template is
-    /// alive; a truncation under the mapping is a fault inside guest code, not
-    /// an error return.
+    /// The caller must establish that `meta` came from a trusted run of
+    /// [`CompilerInput::precompile`]. The file must remain immutable for the
+    /// entire lifetime of the module and its instances.
     pub unsafe fn deserialize_file(
         &self,
         meta: &[u8],
         cwasm_path: &std::path::Path,
-    ) -> Result<CompiledModule> {
-        let meta: ArtifactMeta =
-            postcard::from_bytes(meta).context("decoding artifact metadata")?;
-        self.check_artifact_meta(&meta)?;
-        let cwasm = std::fs::read(cwasm_path)
-            .with_context(|| format!("reading {}", cwasm_path.display()))?;
-        if *blake3::hash(&cwasm).as_bytes() != meta.cwasm_hash {
-            bail!(
+    ) -> std::result::Result<CompiledModule, NativeInputError> {
+        let meta = self.metadata(meta)?;
+        let file = native_file(cwasm_path)
+            .with_context(|| format!("opening {}", cwasm_path.display()))
+            .map_err(NativeInputError::Io)?;
+        let hash = blake3::Hasher::new()
+            .update_reader(&file)
+            .with_context(|| format!("reading {}", cwasm_path.display()))
+            .map_err(NativeInputError::Io)?
+            .finalize();
+        if *hash.as_bytes() != meta.cwasm_hash {
+            return Err(NativeInputError::Corrupt(anyhow::anyhow!(
                 "{} does not match the hash in its metadata; the artifact was tampered with or \
                  truncated and will not be mapped",
                 cwasm_path.display()
-            );
+            )));
         }
-        drop(cwasm);
-        // SAFETY: the file's contents were hashed against the metadata just
-        // above, and the caller vouches for the metadata (see the doc comment).
+        // SAFETY: the caller vouches for the metadata and immutability.
+        // Map the very file we checked, using the full file from offset zero.
         let module =
-            unsafe { wasmtime::Module::deserialize_file(&self.sandbox.stores.engine, cwasm_path) }
+            unsafe { wasmtime::Module::deserialize_open_file(&self.sandbox.stores.engine, file) }
                 .map_err(anyhow::Error::from)
-                .with_context(|| {
-                    format!("mapping precompiled template {}", cwasm_path.display())
-                })?;
-        self.inspect(module).map(CompiledModule::new)
+                .with_context(|| format!("mapping precompiled template {}", cwasm_path.display()))
+                .map_err(NativeInputError::engine)?;
+        self.inspect(module)
+            .map(CompiledModule::new)
+            .map_err(NativeInputError::engine)
     }
 
-    fn check_artifact_meta(&self, meta: &ArtifactMeta) -> Result<()> {
+    /// Validate a sidecar left by a partial publication before compiling the missing code.
+    pub fn check_native_input(&self, bytes: &[u8]) -> std::result::Result<(), NativeInputError> {
+        self.metadata(bytes).map(drop)
+    }
+
+    fn metadata(&self, bytes: &[u8]) -> std::result::Result<ArtifactMeta, NativeInputError> {
+        let meta: ArtifactMeta = postcard::from_bytes(bytes)
+            .context("decoding artifact metadata")
+            .map_err(NativeInputError::Corrupt)?;
         if meta.magic != ARTIFACT_MAGIC {
-            bail!("not an Isoplane template artifact");
+            return Err(NativeInputError::Corrupt(anyhow::anyhow!(
+                "not an Isoplane template artifact"
+            )));
         }
+        self.require_compatible(&meta)
+            .map_err(NativeInputError::Incompatible)?;
+        Ok(meta)
+    }
+
+    fn require_compatible(&self, meta: &ArtifactMeta) -> Result<()> {
         if meta.format != ARTIFACT_FORMAT {
             bail!(
                 "template artifact format {} is not {}",
@@ -211,28 +230,50 @@ impl CompilerInput<'_> {
         }
         Ok(())
     }
-
-    /// Inspect compiler metadata without loading any native code. A corrupt
-    /// entry must never be treated as a cache miss.
-    pub fn check_native_input(&self, bytes: &[u8]) -> std::result::Result<(), NativeInputError> {
-        let meta: ArtifactMeta =
-            postcard::from_bytes(bytes).map_err(|_| NativeInputError::Corrupt)?;
-        if meta.magic != ARTIFACT_MAGIC {
-            return Err(NativeInputError::Corrupt);
-        }
-        if self.check_artifact_meta(&meta).is_err() {
-            return Err(NativeInputError::Incompatible);
-        }
-        Ok(())
-    }
 }
-/// Metadata checks run before native deserialization.
-#[derive(Debug, thiserror::Error, Clone, Copy, PartialEq, Eq)]
+
+// Wasmtime maps the whole file and retains it for the lifetime of the module.
+// On Windows the file needs the same access and sharing as the engine's path loader.
+fn native_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::File::options();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_SHARE_READ,
+        };
+        options
+            .access_mode(FILE_GENERIC_READ | FILE_GENERIC_EXECUTE)
+            .share_mode(FILE_SHARE_READ);
+    }
+    options.open(path)
+}
+
+/// A failed lookup never supplies code to the caller. Only a storage
+/// failure can be retried without correcting the entry or the request.
+#[derive(Debug, thiserror::Error)]
 pub enum NativeInputError {
-    #[error("invalid native artifact metadata")]
-    Corrupt,
-    #[error("compiled cache entry does not match the requested portable input or engine profile")]
-    Incompatible,
+    /// The sidecar or its associated native code could not be verified.
+    #[error(transparent)]
+    Corrupt(anyhow::Error),
+    /// The artifact belongs to another input, profile, format or guest ABI.
+    #[error(transparent)]
+    Incompatible(anyhow::Error),
+    /// The file could not be opened, read or mapped due to a storage error.
+    #[error(transparent)]
+    Io(anyhow::Error),
+}
+
+impl NativeInputError {
+    // Wasmtime reports both I/O and invalid module data through its own error chain.
+    fn engine(error: anyhow::Error) -> Self {
+        if error.chain().any(|cause| cause.is::<std::io::Error>()) {
+            Self::Io(error)
+        } else {
+            Self::Corrupt(error)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -253,9 +294,9 @@ mod tests {
         let mut metadata: ArtifactMeta = postcard::from_bytes(&compiled.meta).unwrap();
         metadata.abi_rev = isoplane_contracts::guest::ABI_REV - 1;
         let previous = postcard::to_allocvec(&metadata).unwrap();
-        assert_eq!(
+        assert!(matches!(
             input.check_native_input(&previous),
-            Err(NativeInputError::Incompatible)
-        );
+            Err(NativeInputError::Incompatible(_))
+        ));
     }
 }

@@ -4,7 +4,7 @@
 use anyhow::{bail, Context, Result};
 use isoplane_contracts::capacity::InitializationSlot;
 use isoplane_sandbox::wasm_sandbox::{
-    CompiledModule, CompilerInput, ModuleHash, ModulePurpose, RuntimeCode,
+    CompiledModule, CompilerInput, ModuleHash, ModulePurpose, NativeInputError, RuntimeCode,
 };
 
 #[cfg(any(test, feature = "test-util", feature = "rust-guests"))]
@@ -37,6 +37,7 @@ impl Compilation {
 /// A checked native module and the cost of obtaining it.
 #[derive(Clone)]
 pub struct CompilationOutput {
+    /// Bound to this compiler and the backing files held by its storage lease.
     pub code: CompiledModule,
     /// Whether loading it compiled the module or mapped an earlier compilation.
     pub compilation: Compilation,
@@ -46,14 +47,28 @@ pub struct CompilationOutput {
 /// silently rebuilt. The administrator can evict an unusable entry.
 #[derive(Debug, thiserror::Error)]
 pub enum CacheError {
+    /// A present entry failed verification or conflicts with another writer.
     #[error("corrupt compiled artifact: {0:#}")]
     Corrupt(#[source] anyhow::Error),
+    /// The requested input or engine profile differs from the compiled entry.
     #[error("compiled cache entry does not match the requested portable input or engine profile")]
     Incompatible,
+    /// A miss could not be compiled into a usable native artifact.
     #[error("compiling a runtime: {0:#}")]
     Compile(#[source] anyhow::Error),
+    /// A storage operation failed. The same key can be retried.
     #[error("compiler storage: {0:#}")]
     Io(#[source] anyhow::Error),
+}
+
+impl From<NativeInputError> for CacheError {
+    fn from(error: NativeInputError) -> Self {
+        match error {
+            NativeInputError::Corrupt(cause) => Self::Corrupt(cause),
+            NativeInputError::Incompatible(_) => Self::Incompatible,
+            NativeInputError::Io(cause) => Self::Io(cause),
+        }
+    }
 }
 
 /// Pins a verified native mapping and its exact admitted identity until
@@ -385,7 +400,6 @@ impl CompilationCache<NativeStorage> {
     }
 
     fn lookup(&self, input: CompilerInput<'_>) -> Result<CompilationOutput, CacheError> {
-        use isoplane_sandbox::wasm_sandbox::NativeInputError;
         check_cache_path(&self.scope.directory, true).map_err(CacheError::Io)?;
         let paths = ArtifactPaths::new(
             &self.scope.directory,
@@ -399,14 +413,6 @@ impl CompilationCache<NativeStorage> {
                 Err(error) => return Err(CacheError::Io(error.into())),
             }
         }
-        let verify = |bytes: &[u8]| {
-            input
-                .check_native_input(bytes)
-                .map_err(|cause| match cause {
-                    NativeInputError::Corrupt => CacheError::Corrupt(cause.into()),
-                    NativeInputError::Incompatible => CacheError::Incompatible,
-                })
-        };
         let compilation = if present {
             Compilation::Reused
         } else {
@@ -417,35 +423,24 @@ impl CompilationCache<NativeStorage> {
                 .try_exists()
                 .map_err(|e| CacheError::Io(e.into()))?
             {
-                verify(&std::fs::read(&paths.meta).map_err(|e| CacheError::Io(e.into()))?)?;
+                input.check_native_input(
+                    &std::fs::read(&paths.meta).map_err(|e| CacheError::Io(e.into()))?,
+                )?;
             }
             let artifact = input.precompile().map_err(CacheError::Compile)?;
             for (path, bytes) in [
                 (&paths.meta, &artifact.meta),
                 (&paths.cwasm, &artifact.cwasm),
             ] {
-                write_atomic(path, bytes).map_err(|error| {
-                    if error.is::<storage::ConflictingArtifact>() {
-                        CacheError::Corrupt(error)
-                    } else {
-                        CacheError::Io(error)
-                    }
-                })?;
+                write_atomic(path, bytes)?;
             }
             Compilation::Compiled
         };
         let meta = std::fs::read(&paths.meta).map_err(|e| CacheError::Io(e.into()))?;
-        verify(&meta)?;
         // SAFETY: construction established the provenance of the directory.
         // Only the trusted compiler publishes files there, atomically and
         // without replacing inodes retained by active mappings.
-        let mut code = unsafe { input.deserialize_file(&meta, &paths.cwasm) }.map_err(|e| {
-            if e.is::<std::io::Error>() {
-                CacheError::Io(e)
-            } else {
-                CacheError::Corrupt(e)
-            }
-        })?;
+        let mut code = unsafe { input.deserialize_file(&meta, &paths.cwasm) }?;
         if let Some(lease) = &self.scope.backing {
             code.retain_storage(lease.clone());
         }
