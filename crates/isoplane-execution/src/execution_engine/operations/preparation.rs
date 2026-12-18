@@ -67,7 +67,7 @@ impl PreparationReceiver {
                 OperationOwner::Initialization(instance),
                 policy.pending_futures,
             )
-            .map(|authority| CompletionPort::new(authority, wake.clone(), None))
+            .map(|authority| CompletionPort::new(authority, wake.clone()))
             .ok_or(CaptureError::InvalidRequest(
                 "preparation completion scope unavailable",
             ))

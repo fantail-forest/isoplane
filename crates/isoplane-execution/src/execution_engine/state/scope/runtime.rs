@@ -1,10 +1,10 @@
 use crate::execution_engine::{
-    background::{BackgroundSignals, BackgroundWork},
+    background::BackgroundSignals,
     callbacks::{CompletionPort, InstanceCallbacks},
 };
 use isoplane_contracts::identity::InstanceId;
 use isoplane_sandbox::wasm_sandbox::{InstancePlatform, OperationContext};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 #[cfg(any(test, feature = "test-util"))]
 use crate::execution_engine::accounting::statistics::{Count, ExecutionMetrics};
@@ -18,6 +18,14 @@ pub trait ReadySignal: Send + Sync + 'static {
     fn schedule_background(&self, turn: BackgroundTurn) -> ScheduleResult {
         self.wake(ReadyWork::Background(turn))
     }
+}
+
+/// Bound to one instance. A retained callback can request a turn but
+/// cannot consume the allowance or choose when the turn runs.
+pub(in crate::execution_engine) trait RequestBackgroundTurn:
+    Send + Sync + 'static
+{
+    fn request_turn(&self) -> bool;
 }
 
 /// The host lends the sandbox an operation context for just one generation.
@@ -81,7 +89,7 @@ impl OperationRuntime {
         &self,
         platform: &InstancePlatform,
         requests: std::num::NonZeroU16,
-        background: &Arc<BackgroundWork>,
+        background: Weak<dyn RequestBackgroundTurn>,
     ) -> InstanceCallbacks {
         let account = self.futures.open_instance(
             platform.instance(),
@@ -89,7 +97,7 @@ impl OperationRuntime {
             platform.limits().pending_futures_per_dispatch,
             requests,
         );
-        InstanceCallbacks::new(account, self.wake.clone(), Arc::downgrade(background))
+        InstanceCallbacks::new(account, self.wake.clone(), background)
     }
 
     pub(super) fn context(

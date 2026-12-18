@@ -264,7 +264,8 @@ impl InstanceExecution {
         dispatches
             .callbacks
             .get_or_insert_with(|| {
-                runtime.bind(&self.platform, self.requests_per_instance, &self.background)
+                let retained = Arc::downgrade(&self.background);
+                runtime.bind(&self.platform, self.requests_per_instance, retained)
             })
             .for_dispatch(dispatch)
     }

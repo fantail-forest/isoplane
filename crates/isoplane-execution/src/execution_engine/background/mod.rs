@@ -7,7 +7,7 @@ use tokio::time::Instant;
 
 use crate::execution_engine::instances::{IdleDeadline, IdleWindow};
 use crate::execution_engine::operations::{RetainedOperations, RetainedWork};
-use crate::execution_engine::state::scope::ReadySignal;
+use crate::execution_engine::state::scope::{ReadySignal, RequestBackgroundTurn};
 use crate::execution_engine::state::tasks::TaskScope;
 use isoplane_contracts::{
     guest::invocation::{DispatchKind, DispatchRecord, INSTANCE_WORK},
@@ -94,7 +94,7 @@ impl BackgroundSignals {
     }
 }
 
-pub(crate) struct BackgroundWork {
+pub(in crate::execution_engine) struct BackgroundWork {
     credit: Mutex<Credit>,
     instance: InstanceId,
     signals: Option<BackgroundSignals>,
@@ -132,12 +132,12 @@ impl BackgroundWork {
         self.idle.clone()
     }
 
-    pub(crate) fn now(&self) -> Instant {
+    pub(in crate::execution_engine) fn now(&self) -> Instant {
         let _clock = self.signals.as_ref().map(|host| host.reactor.enter());
         Instant::now()
     }
 
-    pub(crate) fn has_work(&self) -> bool {
+    pub(in crate::execution_engine) fn has_work(&self) -> bool {
         self.requested.load(Ordering::Acquire) || self.active_polls.load(Ordering::Acquire) > 0
     }
 
@@ -245,26 +245,6 @@ impl BackgroundWork {
         true
     }
 
-    /// A guest can request a turn while the instance is hot. Wake
-    /// coalescing keeps the callback out of the current slice.
-    pub(in crate::execution_engine) fn request_turn(&self) -> bool {
-        // Coalesced and throttled requests can return without a callback.
-        // Check the manager's original deadline before accepting either.
-        if self.idle.expired(self.now()) {
-            return false;
-        }
-        {
-            let credit = self.credit.lock();
-            if credit.retired {
-                return false;
-            }
-            if self.requested.swap(true, Ordering::AcqRel) {
-                return true;
-            }
-        }
-        self.allowance().is_err() || self.notify()
-    }
-
     /// Refill waits live with the allowance. One observer per instance can
     /// arm a timer, and a donation wakes it without waiting for the timer.
     pub(in crate::execution_engine) fn schedule(self: &Arc<Self>, tasks: &TaskScope) {
@@ -343,7 +323,7 @@ impl BackgroundWork {
             })
     }
 
-    pub(crate) fn charge(&self, occupied: Duration) {
+    pub(in crate::execution_engine) fn charge(&self, occupied: Duration) {
         let mut credit = self.credit.lock();
         credit.refill(self.now());
         let ns = occupied.as_nanos().min(i64::MAX as u128) as i64;
@@ -365,7 +345,7 @@ impl BackgroundWork {
         work.accept(self.instance)
     }
 
-    pub(crate) fn retire(&self) {
+    pub(in crate::execution_engine) fn retire(&self) {
         self.credit.lock().retired = true;
         self.requested.store(false, Ordering::Release);
         self.changed.notify_waiters();
@@ -396,11 +376,11 @@ impl BackgroundWork {
     }
 
     #[cfg(test)]
-    pub(crate) fn consumed_ns(&self) -> u64 {
+    pub(in crate::execution_engine) fn consumed_ns(&self) -> u64 {
         self.credit.lock().consumed_ns
     }
 
-    pub(crate) fn report(
+    pub(in crate::execution_engine) fn report(
         &self,
         tenant: &str,
         module: &isoplane_contracts::identity::Revision,
@@ -416,6 +396,28 @@ impl BackgroundWork {
             refill_interval_ns = 1_000_000_000 * REFILL_DIVISOR,
             throttled_ns = credit.throttled.as_nanos() as u64,
             "instance background allowance");
+    }
+}
+
+impl RequestBackgroundTurn for BackgroundWork {
+    /// A guest can request a turn while the instance is hot. Wake
+    /// coalescing keeps the callback out of the current slice.
+    fn request_turn(&self) -> bool {
+        // Coalesced and throttled requests can return without a callback.
+        // Check the manager's original deadline before accepting either.
+        if self.idle.expired(self.now()) {
+            return false;
+        }
+        {
+            let credit = self.credit.lock();
+            if credit.retired {
+                return false;
+            }
+            if self.requested.swap(true, Ordering::AcqRel) {
+                return true;
+            }
+        }
+        self.allowance().is_err() || self.notify()
     }
 }
 

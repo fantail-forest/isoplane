@@ -2,9 +2,8 @@
 //! Only the wake destination and the optional background recipient are held
 //! here. Request bookkeeping and task disposition belong to PendingOperations.
 use super::{
-    background::BackgroundWork,
     operations::{InstanceOperations, OperationAuthority, INSTANCE_WORK},
-    state::scope::ReadySignal,
+    state::scope::{ReadySignal, RequestBackgroundTurn},
 };
 use isoplane_sandbox::wasm_sandbox::{
     CompletionStatus, ControlSignal, OperationCompletion, OperationError, OperationId,
@@ -18,7 +17,7 @@ use std::sync::{Arc, Weak};
 pub(super) struct InstanceCallbacks {
     operations: InstanceOperations,
     destination: Arc<dyn ReadySignal>,
-    background: Weak<BackgroundWork>,
+    background: Weak<dyn RequestBackgroundTurn>,
     retained: Option<Arc<CompletionPort>>,
 }
 
@@ -26,7 +25,7 @@ impl InstanceCallbacks {
     pub(super) fn new(
         operations: InstanceOperations,
         destination: Arc<dyn ReadySignal>,
-        background: Weak<BackgroundWork>,
+        background: Weak<dyn RequestBackgroundTurn>,
     ) -> Self {
         Self {
             operations,
@@ -39,18 +38,14 @@ impl InstanceCallbacks {
     pub(super) fn for_dispatch(&mut self, dispatch: u64) -> Option<Arc<CompletionPort>> {
         if dispatch != INSTANCE_WORK {
             let authority = self.operations.request(dispatch)?;
-            return Some(CompletionPort::new(
-                authority,
-                self.destination.clone(),
-                None,
-            ));
+            return Some(CompletionPort::new(authority, self.destination.clone()));
         }
         if self.retained.is_none() {
-            self.retained = Some(CompletionPort::new(
-                self.operations.retained()?,
-                self.destination.clone(),
-                Some(self.background.clone()),
-            ));
+            self.retained = Some(Arc::new(CompletionPort {
+                authority: self.operations.retained()?,
+                destination: self.destination.clone(),
+                background: Some(self.background.clone()),
+            }));
         }
         self.retained.clone()
     }
@@ -59,19 +54,18 @@ impl InstanceCallbacks {
 pub(super) struct CompletionPort {
     authority: OperationAuthority,
     destination: Arc<dyn ReadySignal>,
-    background: Option<Weak<BackgroundWork>>,
+    background: Option<Weak<dyn RequestBackgroundTurn>>,
 }
 
 impl CompletionPort {
     pub(super) fn new(
         authority: OperationAuthority,
         destination: Arc<dyn ReadySignal>,
-        background: Option<Weak<BackgroundWork>>,
     ) -> Arc<Self> {
         Arc::new(Self {
             authority,
             destination,
-            background,
+            background: None,
         })
     }
 

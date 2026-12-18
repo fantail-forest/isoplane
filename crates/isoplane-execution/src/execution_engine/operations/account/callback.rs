@@ -357,7 +357,7 @@ mod tests {
             receiver: Arc<dyn ReadySignal>,
         ) -> Option<Arc<CompletionPort>> {
             let authority = self.account(owner.instance()).authorize(owner, limit)?;
-            Some(CompletionPort::new(authority, receiver, None))
+            Some(CompletionPort::new(authority, receiver))
         }
     }
 

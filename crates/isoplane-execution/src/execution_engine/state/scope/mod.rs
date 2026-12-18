@@ -13,6 +13,7 @@ mod trace_spans;
 
 pub use instance::InstanceExecution;
 pub(in crate::execution_engine) use instance::ParkedScope;
+pub(in crate::execution_engine) use runtime::RequestBackgroundTurn;
 pub use runtime::{OperationRuntime, ReadySignal};
 
 /// Serving import adapter specialized for execution's invocation scopes.
