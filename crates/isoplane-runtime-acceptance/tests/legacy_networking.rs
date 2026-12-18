@@ -21,10 +21,10 @@ use std::sync::Arc;
 
 use common::{guest, GuestRuntime};
 use isoplane_harness::Reactor;
-use isoplane_sandbox::wasm_sandbox::network::DnsError;
 use isoplane_sandbox::wasm_sandbox::Completion;
+use isoplane_sandbox::wasm_sandbox::DnsError;
 use tokio::sync::Notify;
-use {isoplane_contracts::identity::InstanceId, isoplane_sandbox::wasm_sandbox::network::Resolver};
+use {isoplane_contracts::identity::InstanceId, isoplane_sandbox::wasm_sandbox::Resolver};
 
 async fn request(runtime: GuestRuntime, reactor: &Reactor, path: &str) -> String {
     reactor.context.begin_slice(1_893_456_000_000, 1);

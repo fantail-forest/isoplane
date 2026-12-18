@@ -4,9 +4,7 @@ use super::{ApplicationPolicy, ConfigurationError, FieldViolation, RuntimeInvent
 use isoplane_contracts::{config::AppManifest, identity::RuntimeVersion};
 use isoplane_providers::artifact_manager::ReleaseAuthority;
 use isoplane_sandbox::wasm_sandbox::{
-    api::{ModuleInput, ModuleProfile, ModulePurpose},
-    image::runtime::RuntimeSource,
-    WasmSandbox,
+    ModuleInput, ModuleProfile, ModulePurpose, RuntimeSource, WasmSandbox,
 };
 use std::collections::HashMap;
 

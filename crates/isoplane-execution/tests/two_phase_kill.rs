@@ -11,10 +11,10 @@ use isoplane_execution::execution_engine::{
     ExecutionEngine, ExecutionServices,
 };
 use isoplane_harness::fakes::*;
-use isoplane_sandbox::wasm_sandbox::image::ActivationImage;
-use isoplane_sandbox::wasm_sandbox::network::OutboundConnections;
+use isoplane_sandbox::wasm_sandbox::ActivationImage;
+use isoplane_sandbox::wasm_sandbox::OutboundConnections;
 use isoplane_test_support::wait_for;
-use {isoplane_contracts::identity::Revision, isoplane_sandbox::wasm_sandbox::network::Resolver};
+use {isoplane_contracts::identity::Revision, isoplane_sandbox::wasm_sandbox::Resolver};
 
 /// Large enough that the grace window takes its 10% branch rather than the
 /// floor: B = 40 ms, G = 4 ms.
@@ -27,7 +27,7 @@ impl Resolver for NoDns {
         &self,
         _h: &str,
         _p: u16,
-    ) -> Result<Vec<std::net::SocketAddr>, isoplane_sandbox::wasm_sandbox::network::DnsError> {
+    ) -> Result<Vec<std::net::SocketAddr>, isoplane_sandbox::wasm_sandbox::DnsError> {
         Ok(vec![])
     }
 }
@@ -75,7 +75,7 @@ fn rig() -> (Arc<ExecutionEngine>, Revision) {
 }
 
 fn cell_with(
-    act: Arc<dyn isoplane_sandbox::wasm_sandbox::image::InstanceSource>,
+    act: Arc<dyn isoplane_sandbox::wasm_sandbox::testing::InstanceSource>,
 ) -> (Arc<ExecutionEngine>, Revision) {
     isoplane_harness::logging::LogCapture::global();
     let module = act.module().clone();

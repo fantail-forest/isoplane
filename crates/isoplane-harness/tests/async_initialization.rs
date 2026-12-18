@@ -131,7 +131,7 @@ async fn layered_preparation_captures_the_completed_async_initializer() {
         runtime: isoplane_contracts::identity::RuntimeVersion::RawWasm,
         memory_limit: isoplane_contracts::config::GuestMemoryBytes::default(),
         initialization: request(),
-        module: isoplane_sandbox::wasm_sandbox::api::ModuleInput::new(&wasm),
+        module: isoplane_sandbox::wasm_sandbox::ModuleInput::new(&wasm),
     };
     let product = isoplane_harness::preparation::local_preparation()
         .prepare(&build, &tokio_util::sync::CancellationToken::new()).await.expect(
@@ -318,18 +318,24 @@ struct RestoredResources(
     >,
 );
 
-impl isoplane_sandbox::wasm_sandbox::api::PlatformServices for RestoredResources {
+impl isoplane_sandbox::wasm_sandbox::testing::PlatformServices for RestoredResources {
     fn restore_prepared_resources(
         &mut self,
         resources: &isoplane_contracts::guest::native_io::PreparedResources,
-    ) -> Result<(), isoplane_sandbox::wasm_sandbox::api::BindingError> {
+    ) -> Result<(), isoplane_sandbox::wasm_sandbox::testing::BindingError> {
         *self.0.lock() = Some(resources.clone());
         Ok(())
     }
-    fn call_future(&mut self, _call: isoplane_sandbox::wasm_sandbox::GuestImport<'_>) -> u64 {
+    fn call_future(
+        &mut self,
+        _call: isoplane_sandbox::wasm_sandbox::testing::GuestImport<'_>,
+    ) -> u64 {
         0
     }
-    fn call_sync(&mut self, _call: isoplane_sandbox::wasm_sandbox::GuestImport<'_>) -> i64 {
+    fn call_sync(
+        &mut self,
+        _call: isoplane_sandbox::wasm_sandbox::testing::GuestImport<'_>,
+    ) -> i64 {
         0
     }
     fn slice_clock_ms(&self) -> u64 {

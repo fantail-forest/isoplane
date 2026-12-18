@@ -12,7 +12,7 @@ pub use isoplane_contracts::guest::invocation::INSTANCE_WORK;
 #[cfg(any(test, feature = "test-util"))]
 pub use isoplane_contracts::guest::invocation::INVALID_FUTURE;
 
-use isoplane_sandbox::wasm_sandbox::api::{
+use isoplane_sandbox::wasm_sandbox::{
     CompletionStatus, ControlSignal, OperationError, OperationGeneration, OperationId,
     OperationKind, OperationOwner, OperationResult, OperationTicket,
 };
@@ -59,8 +59,8 @@ enum State {
 }
 
 #[cfg(test)]
-use isoplane_sandbox::wasm_sandbox::api::OperationValue;
-use isoplane_sandbox::wasm_sandbox::api::{ReadReservation, ResultDelivery};
+use isoplane_sandbox::wasm_sandbox::OperationValue;
+use isoplane_sandbox::wasm_sandbox::{ReadReservation, ResultDelivery};
 
 struct Launch {
     dispatch: u64,
@@ -175,8 +175,7 @@ impl Default for Owned {
             closed: false,
             generations: HashMap::new(),
             entry_limit: retained_entry_limit(
-                isoplane_sandbox::wasm_sandbox::resources::GuestResourceLimits::default()
-                    .native_handles,
+                isoplane_sandbox::wasm_sandbox::GuestResourceLimits::default().native_handles,
                 isoplane_contracts::config::Limits::default().pending_futures_per_dispatch,
                 crate::execution_engine::DEFAULT_REQUESTS_PER_INSTANCE,
             ),

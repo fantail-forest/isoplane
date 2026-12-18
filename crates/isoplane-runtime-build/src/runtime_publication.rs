@@ -7,10 +7,7 @@ use crate::{
 };
 use isoplane_contracts::identity::BaselineId;
 use isoplane_providers::artifact_manager::{ArtifactError, BaselinePublisher, ReleaseAuthority};
-use isoplane_sandbox::wasm_sandbox::image::{
-    capture::CaptureOutput,
-    runtime::{BaselineRequest, RuntimeImage},
-};
+use isoplane_sandbox::wasm_sandbox::{BaselineRequest, CaptureOutput, RuntimeImage};
 use ring::signature::{Ed25519KeyPair, KeyPair};
 
 /// First failing phase of an offline release. An unverifiable

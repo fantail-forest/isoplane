@@ -8,17 +8,17 @@ use isoplane_contracts::guest::result::{FetchResponse, FutureError, ResultRecord
 use isoplane_contracts::identity::{InstanceId, Revision};
 use isoplane_execution::execution_engine::testing::ApplicationUsage;
 use isoplane_execution::execution_engine::testing::PendingOperations;
-use isoplane_sandbox::wasm_sandbox::network::{
+use isoplane_sandbox::wasm_sandbox::testing::{GuestImport, PlatformServices};
+use isoplane_sandbox::wasm_sandbox::{
     DenyReason, DestinationPolicy, DnsError, OutboundConnections, Resolver,
 };
-use isoplane_sandbox::wasm_sandbox::{GuestImport, PlatformServices};
 use tokio::sync::{mpsc, oneshot, Notify};
 use {
     isoplane_execution::execution_engine::{
         testing::{InstanceExecution, LivePlatform, OperationRuntime, ReadySignal},
         ExecutionServices,
     },
-    isoplane_sandbox::wasm_sandbox::platform::ApplicationPolicy,
+    isoplane_sandbox::wasm_sandbox::testing::ApplicationPolicy,
 };
 
 pub async fn deadline<T>(future: impl std::future::Future<Output = T>) -> T {
@@ -237,7 +237,7 @@ impl Rig {
 /// registration, which discards the idle instances of the one it replaces.
 pub fn register(
     cell: &Arc<isoplane_execution::execution_engine::ExecutionEngine>,
-    activator: Arc<dyn isoplane_sandbox::wasm_sandbox::image::InstanceSource>,
+    activator: Arc<dyn isoplane_sandbox::wasm_sandbox::testing::InstanceSource>,
 ) {
     let app = activator.module().app.clone();
     cell.register_module(
@@ -256,7 +256,7 @@ pub fn register(
 
 pub fn cell(
     services: Arc<ExecutionServices>,
-    activator: Arc<dyn isoplane_sandbox::wasm_sandbox::image::InstanceSource>,
+    activator: Arc<dyn isoplane_sandbox::wasm_sandbox::testing::InstanceSource>,
 ) -> (
     Arc<isoplane_execution::execution_engine::ExecutionEngine>,
     std::sync::mpsc::Receiver<isoplane_execution::execution_engine::testing::InvocationReply>,

@@ -2,10 +2,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use {
-    isoplane_runtime_build::compilation_cache::ArtifactPaths,
-    isoplane_runtime_build::compilation_cache::CompilationCache,
-    isoplane_sandbox::wasm_sandbox::SandboxProfile, isoplane_sandbox::wasm_sandbox::TemplateImage,
-    isoplane_sandbox::wasm_sandbox::WasmSandbox,
+    isoplane_runtime_build::compilation_cache::{ArtifactPaths, CompilationCache},
+    isoplane_sandbox::wasm_sandbox::{SandboxProfile, TemplateImage, WasmSandbox},
 };
 
 /// Pool tables for every test engine. Fixing them lets each test choose its

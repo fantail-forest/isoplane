@@ -222,12 +222,11 @@ impl SliceScheduler {
             job.completion.clone();
         dispatch.reactor_attribution.set(&observer);
         if let isoplane_contracts::guest::invocation::DispatchKind::Http(_) = &job.rec.kind {
-            dispatch
-                .scope
-                .streams
-                .attach_upload(job.upload.clone().unwrap_or_else(|| {
-                    isoplane_sandbox::wasm_sandbox::streams::UploadReader::new(None, false)
-                }));
+            dispatch.scope.streams.attach_upload(
+                job.upload.clone().unwrap_or_else(|| {
+                    isoplane_sandbox::wasm_sandbox::UploadReader::new(None, false)
+                }),
+            );
         }
 
         if let Some(stream) = &job.stream {

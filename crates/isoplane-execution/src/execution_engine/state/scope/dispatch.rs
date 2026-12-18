@@ -1,12 +1,12 @@
 use crate::execution_engine::callbacks::CompletionPort;
-use isoplane_sandbox::wasm_sandbox::api::{ControlSignal, OperationCompletion};
+use isoplane_sandbox::wasm_sandbox::{ControlSignal, OperationCompletion};
 use std::sync::Arc;
 
 use super::cancellation::Cancellation;
 
 pub struct InvocationState {
     id: u64,
-    pub(crate) scope: isoplane_sandbox::wasm_sandbox::platform::DispatchScope,
+    pub(crate) scope: isoplane_sandbox::wasm_sandbox::DispatchScope,
     cancellation: Cancellation,
     /// The dispatch's implicit cancellation future; the host cancels by
     /// completing it, never by entering the instance.
@@ -18,7 +18,7 @@ impl InvocationState {
     pub(super) fn new(id: u64, operations: Option<Arc<CompletionPort>>) -> Arc<Self> {
         Arc::new(Self {
             id,
-            scope: isoplane_sandbox::wasm_sandbox::platform::DispatchScope::new(id),
+            scope: isoplane_sandbox::wasm_sandbox::DispatchScope::new(id),
             cancellation: Cancellation::default(),
             operations,
             reactor_attribution: crate::execution_engine::accounting::reactor::Attribution::default(

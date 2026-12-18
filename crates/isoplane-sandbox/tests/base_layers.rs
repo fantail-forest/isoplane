@@ -5,10 +5,10 @@ mod dispatch;
 use std::path::Path;
 
 use common::*;
-use isoplane_sandbox::wasm_sandbox::image::format::{PreparedError, PreparedIdentity};
 use isoplane_sandbox::wasm_sandbox::{
-    Completion, RemainingBudget, StoreBackend, TemplateImage, WasmSandbox,
+    testing::StoreBackend, Completion, RemainingBudget, TemplateImage, WasmSandbox,
 };
+use isoplane_sandbox::wasm_sandbox::{PreparedError, PreparedIdentity};
 
 fn identity(seed: u8) -> PreparedIdentity {
     PreparedIdentity {
@@ -227,7 +227,7 @@ fn initialize_layer(
     engine: &WasmSandbox,
     base: &TemplateImage,
     marker: u8,
-) -> isoplane_sandbox::wasm_sandbox::MappedState {
+) -> isoplane_sandbox::wasm_sandbox::testing::MappedState {
     let mut instance = activate(engine, base);
     assert_eq!(
         instance

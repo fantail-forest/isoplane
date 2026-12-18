@@ -11,23 +11,24 @@ use std::time::Duration;
 
 use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord, HttpRequest};
 use isoplane_contracts::guest::result::ResultRecord;
-use isoplane_sandbox::wasm_sandbox::image::format::PreparedTemplate;
+use isoplane_sandbox::wasm_sandbox::PreparedTemplate;
 use isoplane_sandbox::wasm_sandbox::{
-    CapturedState, Completion, GuestFileSystem, MappedState, RemainingBudget, SliceReport,
-    StoreBackend, TemplateImage, WasmSandbox,
+    testing::{MappedState, StoreBackend},
+    CapturedState, Completion, GuestFileSystem, RemainingBudget, SliceReport, TemplateImage,
+    WasmSandbox,
 };
 
 use isoplane_contracts::identity::{InstanceId, Revision};
 use isoplane_execution::execution_engine::testing::ApplicationUsage;
 use isoplane_execution::execution_engine::testing::{PendingOperations, Ready};
-use isoplane_sandbox::wasm_sandbox::network::OutboundConnections;
-use isoplane_sandbox::wasm_sandbox::streams::handles::Response;
+use isoplane_sandbox::wasm_sandbox::testing::Response;
+use isoplane_sandbox::wasm_sandbox::OutboundConnections;
 use {
     isoplane_execution::execution_engine::{
         testing::{InstanceExecution, LivePlatform, OperationRuntime, ReadySignal},
         ExecutionServices,
     },
-    isoplane_sandbox::wasm_sandbox::platform::ApplicationPolicy,
+    isoplane_sandbox::wasm_sandbox::testing::ApplicationPolicy,
 };
 
 /// How long a test waits on the reactor, a peer or a resolver before it is a hung test.
@@ -37,16 +38,16 @@ pub const WAKE_DEADLINE: Duration = Duration::from_secs(60);
 ///
 /// ```compile_fail
 /// let limits = isoplane_harness::production_connection_limits();
-/// let policy = isoplane_sandbox::wasm_sandbox::network::OutboundConnections::system(limits).unwrap();
+/// let policy = isoplane_sandbox::wasm_sandbox::OutboundConnections::system(limits).unwrap();
 /// let network = isoplane_harness::Network(policy);
 /// ```
 pub struct Network(OutboundConnections);
 
 /// The node's default outbound connection limits, which [`Network`] enforces.
-pub fn production_connection_limits() -> isoplane_sandbox::wasm_sandbox::network::ConnectionLimits {
-    let limits = isoplane_sandbox::wasm_sandbox::network::NetworkLimits::default();
-    isoplane_sandbox::wasm_sandbox::network::ConnectionLimits::new(
-        isoplane_sandbox::wasm_sandbox::network::ConnectionCeilings {
+pub fn production_connection_limits() -> isoplane_sandbox::wasm_sandbox::ConnectionLimits {
+    let limits = isoplane_sandbox::wasm_sandbox::NetworkLimits::default();
+    isoplane_sandbox::wasm_sandbox::ConnectionLimits::new(
+        isoplane_sandbox::wasm_sandbox::ConnectionCeilings {
             in_progress: limits.instance_pending_connections,
             open: limits.instance_open_connections,
         },
@@ -58,9 +59,9 @@ pub fn production_connection_limits() -> isoplane_sandbox::wasm_sandbox::network
 /// before the open limit refuses them.
 pub fn uniform_connection_limits(
     connections: u64,
-) -> isoplane_sandbox::wasm_sandbox::network::ConnectionLimits {
-    isoplane_sandbox::wasm_sandbox::network::ConnectionLimits::new(
-        isoplane_sandbox::wasm_sandbox::network::ConnectionCeilings {
+) -> isoplane_sandbox::wasm_sandbox::ConnectionLimits {
+    isoplane_sandbox::wasm_sandbox::ConnectionLimits::new(
+        isoplane_sandbox::wasm_sandbox::ConnectionCeilings {
             in_progress: connections,
             open: connections,
         },
@@ -79,9 +80,7 @@ impl Default for Network {
 
 impl Network {
     /// Uses a controlled resolver while retaining the production network budgets.
-    pub fn with_resolver(
-        resolver: Box<dyn isoplane_sandbox::wasm_sandbox::network::Resolver>,
-    ) -> Self {
+    pub fn with_resolver(resolver: Box<dyn isoplane_sandbox::wasm_sandbox::Resolver>) -> Self {
         Self(OutboundConnections::new(
             resolver,
             production_connection_limits(),
@@ -91,7 +90,7 @@ impl Network {
     /// Restricts destinations to test peers or exercises a destination-policy refusal.
     pub fn with_destinations(
         mut self,
-        destinations: Arc<dyn isoplane_sandbox::wasm_sandbox::network::DestinationPolicy>,
+        destinations: Arc<dyn isoplane_sandbox::wasm_sandbox::DestinationPolicy>,
     ) -> Self {
         self.0 = self.0.with_destinations(destinations);
         self
@@ -100,7 +99,7 @@ impl Network {
     /// Controls connection completion or transport buffering for networking tests.
     pub fn with_connections(
         mut self,
-        connections: Arc<dyn isoplane_sandbox::wasm_sandbox::network::ConnectionFactory>,
+        connections: Arc<dyn isoplane_sandbox::wasm_sandbox::ConnectionFactory>,
     ) -> Self {
         self.0 = self.0.with_connections(connections);
         self
@@ -477,29 +476,27 @@ impl ReturnedGuest {
             .snapshot
             .take()
             .expect("a wake must follow an empty-stack park");
-        use isoplane_sandbox::wasm_sandbox::image::checkpoint::backing::SnapshotStorage;
+        use isoplane_sandbox::wasm_sandbox::checkpoint::backing::SnapshotStorage;
         let storage =
-            isoplane_sandbox::wasm_sandbox::image::checkpoint::backing::LocalSnapshotStorage::new(
+            isoplane_sandbox::wasm_sandbox::checkpoint::backing::LocalSnapshotStorage::new(
                 std::env::temp_dir(),
             )
             .expect("local snapshot storage");
-        let bytes = isoplane_sandbox::wasm_sandbox::image::checkpoint::codec::size_bound(
-            isoplane_sandbox::wasm_sandbox::image::checkpoint::codec::SnapshotShape {
+        let bytes = isoplane_sandbox::wasm_sandbox::checkpoint::codec::size_bound(
+            isoplane_sandbox::wasm_sandbox::checkpoint::codec::SnapshotShape {
                 max_memory_bytes: memory.len() as u64,
                 mutable_globals: image.globals.len(),
             },
         )
         .expect("bound the parked guest snapshot");
         let mut reservation = storage
-            .reserve(
-                isoplane_sandbox::wasm_sandbox::image::checkpoint::backing::SnapshotBytes(bytes),
-            )
+            .reserve(isoplane_sandbox::wasm_sandbox::checkpoint::backing::SnapshotBytes(bytes))
             .expect("reserve backing for the parked guest");
-        let binding = isoplane_sandbox::wasm_sandbox::image::checkpoint::Binding::new(
+        let binding = isoplane_sandbox::wasm_sandbox::checkpoint::Binding::new(
             self.template.identity(),
             isoplane_contracts::guest::ABI_REV,
         );
-        isoplane_sandbox::wasm_sandbox::image::checkpoint::codec::save(
+        isoplane_sandbox::wasm_sandbox::checkpoint::codec::save(
             reservation.as_mut(),
             binding,
             image,
@@ -508,7 +505,7 @@ impl ReturnedGuest {
             None,
         )
         .expect("capture the parked guest into its local reservation");
-        let saved = isoplane_sandbox::wasm_sandbox::image::checkpoint::codec::Snapshot::open(
+        let saved = isoplane_sandbox::wasm_sandbox::checkpoint::codec::Snapshot::open(
             reservation.as_mut(),
             binding,
         )

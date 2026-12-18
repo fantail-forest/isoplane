@@ -6,11 +6,7 @@ use isoplane_runtime_build::compilation_cache::retention::{
     Retention, StorageKey, StorageLease, PROJECT_CACHE_BYTES,
 };
 use isoplane_sandbox::wasm_sandbox::{
-    image::{
-        application::ApplicationPlan,
-        format::{PreparedError, PreparedIdentity, PreparedTemplate},
-    },
-    TemplateImage,
+    ApplicationPlan, PreparedError, PreparedIdentity, PreparedTemplate, TemplateImage,
 };
 use std::{
     fs::File,

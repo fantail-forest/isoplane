@@ -3,9 +3,7 @@ use isoplane_contracts::{
     config::{AppManifest, GuestMemoryBytes},
     identity::RuntimeVersion,
 };
-use isoplane_sandbox::wasm_sandbox::{
-    api::ModuleInput, image::application::ApplicationBundle, SandboxProfile,
-};
+use isoplane_sandbox::wasm_sandbox::{ApplicationBundle, ModuleInput, SandboxProfile};
 
 fn request() -> BaselineRequest {
     let bytes = wat::parse_str(r#"(module

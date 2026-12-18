@@ -1,5 +1,5 @@
 use crate::execution_engine::*;
-use isoplane_sandbox::wasm_sandbox::resources::IdleTimers;
+use isoplane_sandbox::wasm_sandbox::IdleTimers;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum IdleStep {

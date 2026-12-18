@@ -3,10 +3,11 @@ use super::{common, filesystem, published_files};
 use common::{activate, small_engine_config};
 use filesystem::{call, dispatch, ROOT};
 use isoplane_contracts::guest::filesystem::Operation;
-use isoplane_sandbox::wasm_sandbox::image::format::PreparedIdentity;
+use isoplane_sandbox::wasm_sandbox::PreparedIdentity;
 use isoplane_sandbox::wasm_sandbox::{
-    Completion, GuestFile, GuestFileSystem, MappedState, RemainingBudget, SandboxProfile,
-    StoreBackend, TemplateImage, WasmSandbox,
+    testing::{MappedState, StoreBackend},
+    Completion, GuestFile, GuestFileSystem, RemainingBudget, SandboxProfile, TemplateImage,
+    WasmSandbox,
 };
 
 fn files(entries: &[(&str, &[u8])]) -> GuestFileSystem {

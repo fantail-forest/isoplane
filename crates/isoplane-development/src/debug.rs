@@ -15,8 +15,8 @@ use isoplane_runtime_build::{
     runtime_validation::BuildProfile,
 };
 use isoplane_sandbox::wasm_sandbox::{
-    api::{DebugCapability, DebugFault, DebugModule, ModuleInput, ModuleProfile, ModulePurpose},
-    GuestFile, GuestFileSystem, WasmSandbox,
+    DebugCapability, DebugFault, DebugModule, GuestFile, GuestFileSystem, ModuleInput,
+    ModuleProfile, ModulePurpose, WasmSandbox,
 };
 use parking_lot::Mutex;
 use std::{

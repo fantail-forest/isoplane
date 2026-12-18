@@ -1,29 +1,23 @@
 use std::sync::Arc;
 
-use isoplane_sandbox::wasm_sandbox::image::format::PreparedIdentity;
-use isoplane_sandbox::wasm_sandbox::image::state::GlobalValue;
+use isoplane_sandbox::wasm_sandbox::GlobalValue;
+use isoplane_sandbox::wasm_sandbox::PreparedIdentity;
 use {
     isoplane_contracts::identity::RuntimeVersion,
-    isoplane_sandbox::wasm_sandbox::image::{
-        capture::{CaptureOutput, PreparationStatistics},
-        runtime::RuntimeImage,
-    },
+    isoplane_sandbox::wasm_sandbox::{CaptureOutput, PreparationStatistics, RuntimeImage},
 };
 use {
     isoplane_runtime_build::compilation_cache::CompilationCache,
     isoplane_sandbox::wasm_sandbox::{
-        Completion, MappedState, RemainingBudget, SandboxProfile, StoreBackend, TemplateImage,
-        WasmSandbox,
+        testing::{MappedState, StoreBackend},
+        Completion, RemainingBudget, SandboxProfile, TemplateImage, WasmSandbox,
     },
 };
 
 mod inputs;
 pub use inputs::{FixturePlan, FixtureSettings};
-pub use {
-    isoplane_sandbox::wasm_sandbox::api::CaptureError,
-    isoplane_sandbox::wasm_sandbox::api::NetworkAuthority,
-    isoplane_sandbox::wasm_sandbox::api::PreparationNetwork,
-    isoplane_sandbox::wasm_sandbox::image::application::ApplicationCapture,
+pub use isoplane_sandbox::wasm_sandbox::{
+    ApplicationCapture, CaptureError, NetworkAuthority, PreparationNetwork,
 };
 pub mod shared_runtime;
 #[cfg(target_os = "linux")]
@@ -96,20 +90,20 @@ pub fn dispatch(instance: &mut MappedState) -> Completion {
 
 struct NoImports;
 
-impl isoplane_sandbox::wasm_sandbox::api::InitializationBindings for NoImports {
+impl isoplane_sandbox::wasm_sandbox::testing::InitializationBindings for NoImports {
     fn begin_slice(&mut self) {}
     fn call_sync(
         &mut self,
-        call: isoplane_sandbox::wasm_sandbox::GuestImport<'_>,
-    ) -> Result<i64, isoplane_sandbox::wasm_sandbox::api::BindingError> {
-        Err(isoplane_sandbox::wasm_sandbox::api::BindingError::Unsupported(call.import))
+        call: isoplane_sandbox::wasm_sandbox::testing::GuestImport<'_>,
+    ) -> Result<i64, isoplane_sandbox::wasm_sandbox::testing::BindingError> {
+        Err(isoplane_sandbox::wasm_sandbox::testing::BindingError::Unsupported(call.import))
     }
     fn call_fill(
         &mut self,
-        call: isoplane_sandbox::wasm_sandbox::GuestImport<'_>,
+        call: isoplane_sandbox::wasm_sandbox::testing::GuestImport<'_>,
         _output: &mut [u8],
-    ) -> Result<i64, isoplane_sandbox::wasm_sandbox::api::BindingError> {
-        Err(isoplane_sandbox::wasm_sandbox::api::BindingError::Unsupported(call.import))
+    ) -> Result<i64, isoplane_sandbox::wasm_sandbox::testing::BindingError> {
+        Err(isoplane_sandbox::wasm_sandbox::testing::BindingError::Unsupported(call.import))
     }
 }
 
@@ -130,7 +124,7 @@ pub fn request(
         guest_memory_bytes: None,
         validation_limits: Default::default(),
         initialization,
-        module: isoplane_sandbox::wasm_sandbox::api::ModuleInput::new(wasm),
+        module: isoplane_sandbox::wasm_sandbox::ModuleInput::new(wasm),
     }
 }
 

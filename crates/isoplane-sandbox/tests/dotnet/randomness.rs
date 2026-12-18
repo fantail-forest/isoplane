@@ -1,6 +1,6 @@
 use crate::bindings::Recorder;
 use crate::dotnet::{budget, fixture, Fixture, GuestRuntime, Request};
-use isoplane_sandbox::wasm_sandbox::{Completion, MappedState, SliceReport};
+use isoplane_sandbox::wasm_sandbox::{testing::MappedState, Completion, SliceReport};
 
 fn randomness(runtime: GuestRuntime) -> &'static Fixture {
     fixture("isoplane_guest_dotnet_bcl", runtime)

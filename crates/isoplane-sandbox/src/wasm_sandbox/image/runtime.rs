@@ -75,14 +75,14 @@ impl RuntimeSource {
 
 /// A runtime baseline published in a directory, identified by the manifest
 /// digest recorded by local selection.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", any(test, feature = "test-util")))]
 #[derive(Clone)]
 pub struct PublishedBaseline {
     directory: std::path::PathBuf,
     manifest_sha256: [u8; 32],
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", any(test, feature = "test-util")))]
 impl PublishedBaseline {
     /// # Safety
     /// The directory must contain output from the controlled local compiler.

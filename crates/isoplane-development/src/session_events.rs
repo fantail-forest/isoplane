@@ -171,7 +171,7 @@ impl Events {
 }
 
 fn application_log(metadata: &Metadata<'_>) -> bool {
-    metadata.target() == isoplane_sandbox::wasm_sandbox::platform::GUEST_LOG_TARGET
+    metadata.target() == isoplane_sandbox::wasm_sandbox::GUEST_LOG_TARGET
 }
 
 pub(crate) struct EventLifetime {
@@ -291,7 +291,7 @@ mod tests {
         let _lifetime = events.lifetime();
         let subscriber = events.subscriber("info").expect("a filter");
         tracing::dispatcher::with_default(&subscriber, || {
-            tracing::info!(target: isoplane_sandbox::wasm_sandbox::platform::GUEST_LOG_TARGET, level = 3u8, fields = %"{\"message\":\"hi\"}", "guest log");
+            tracing::info!(target: isoplane_sandbox::wasm_sandbox::GUEST_LOG_TARGET, level = 3u8, fields = %"{\"message\":\"hi\"}", "guest log");
             tracing::info!(target: "isoplane_execution::execution_engine", instance = 7, "activated");
         });
         assert_eq!(

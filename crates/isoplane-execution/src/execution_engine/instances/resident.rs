@@ -217,7 +217,7 @@ mod tests {
     use super::*;
     use crate::execution_engine::instances::idle::FixturePool;
     use crate::fakes::{FakeActivator, FakeBehaviour};
-    use {isoplane_sandbox::wasm_sandbox::EntryError, isoplane_sandbox::wasm_sandbox::WasmSandbox};
+    use isoplane_sandbox::wasm_sandbox::{EntryError, WasmSandbox};
 
     fn ctx_for(id: InstanceId) -> Arc<InstanceExecution> {
         Arc::new(crate::fakes::instance_ctx(
@@ -231,7 +231,7 @@ mod tests {
     }
 
     fn pollable(slot: &ResidentInstance) -> isoplane_contracts::guest::native_io::ResourceHandle {
-        use isoplane_sandbox::wasm_sandbox::PlatformServices;
+        use isoplane_sandbox::wasm_sandbox::testing::PlatformServices;
         let mut bindings =
             crate::execution_engine::state::scope::LivePlatform::new(slot.ctx.clone());
         match bindings
@@ -249,7 +249,7 @@ mod tests {
         slot: &ResidentInstance,
         handle: isoplane_contracts::guest::native_io::ResourceHandle,
     ) {
-        use isoplane_sandbox::wasm_sandbox::PlatformServices;
+        use isoplane_sandbox::wasm_sandbox::testing::PlatformServices;
         let mut bindings =
             crate::execution_engine::state::scope::LivePlatform::new(slot.ctx.clone());
         assert!(
@@ -390,11 +390,8 @@ mod tests {
 
     #[test]
     fn revocation_after_reservation_prevents_entry() {
-        use {
-            isoplane_sandbox::wasm_sandbox::GuestTrap, isoplane_sandbox::wasm_sandbox::Metering,
-            isoplane_sandbox::wasm_sandbox::RemainingBudget,
-            isoplane_sandbox::wasm_sandbox::SliceEntry,
-            isoplane_sandbox::wasm_sandbox::WasmSandbox,
+        use isoplane_sandbox::wasm_sandbox::{
+            GuestTrap, Metering, RemainingBudget, SliceEntry, WasmSandbox,
         };
         let guest = Arc::new(FakeActivator::new(FakeBehaviour::done()));
         let pool = FixturePool::new(guest.clone(), 1);
@@ -420,11 +417,7 @@ mod tests {
 
     #[test]
     fn a_latched_import_trap_revokes_a_successful_return_before_reentry() {
-        use {
-            isoplane_sandbox::wasm_sandbox::RemainingBudget,
-            isoplane_sandbox::wasm_sandbox::SliceEntry,
-            isoplane_sandbox::wasm_sandbox::WasmSandbox,
-        };
+        use isoplane_sandbox::wasm_sandbox::{RemainingBudget, SliceEntry, WasmSandbox};
         let pool = FixturePool::new(Arc::new(FakeActivator::new(FakeBehaviour::done())), 1);
         let (resident, _) = pool.acquire(ctx_for).unwrap();
         let permit = WasmSandbox::claim(&resident.store).unwrap();
@@ -452,8 +445,7 @@ mod tests {
 
     #[test]
     fn resident_gauges_follow_exclusive_entry_and_irrevocable_discard() {
-        let population =
-            Arc::new(isoplane_sandbox::wasm_sandbox::store::StorePopulation::default());
+        let population = Arc::new(isoplane_sandbox::wasm_sandbox::StorePopulation::default());
         let counts = || {
             let view = population.snapshot();
             (view.hot, view.parked)

@@ -2,8 +2,7 @@
 //! policy. A caller cannot substitute either the input or the target after
 //! validation.
 use isoplane_sandbox::wasm_sandbox::{
-    api::{AdmissionFault, AdmittedModule, ModuleInput, ModuleProfile, ModulePurpose},
-    WasmSandbox,
+    AdmissionFault, AdmittedModule, ModuleInput, ModuleProfile, ModulePurpose, WasmSandbox,
 };
 use std::sync::Arc;
 

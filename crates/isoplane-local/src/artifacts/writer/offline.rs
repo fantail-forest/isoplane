@@ -13,10 +13,7 @@ use isoplane_contracts::identity::BaselineId;
 use isoplane_providers::artifact_manager::{
     ArtifactError, BaselinePublisher, Manifest, ReleaseAuthority,
 };
-use isoplane_sandbox::wasm_sandbox::image::{
-    capture::CaptureOutput,
-    runtime::{BaselineImage, RuntimeImage},
-};
+use isoplane_sandbox::wasm_sandbox::{BaselineImage, CaptureOutput, RuntimeImage};
 use std::{path::Path, sync::Arc};
 
 type Offline = Arc<ArtifactWriter<ReleaseAuthority>>;

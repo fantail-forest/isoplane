@@ -193,7 +193,7 @@ impl PreparationAccess {
     pub fn diagnostic(
         &self,
         revision: &Revision,
-    ) -> Option<Arc<isoplane_sandbox::wasm_sandbox::api::CaptureError>> {
+    ) -> Option<Arc<isoplane_sandbox::wasm_sandbox::CaptureError>> {
         self.lifecycle.templates.diagnostic(revision)
     }
 

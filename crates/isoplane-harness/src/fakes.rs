@@ -10,16 +10,16 @@ use isoplane_contracts::guest::invocation::DispatchRecord;
 use isoplane_contracts::guest::result::*;
 use isoplane_contracts::guest::status::{PollStatus, TrapCode};
 use isoplane_contracts::guest::PAGE_SIZE;
-use isoplane_sandbox::wasm_sandbox::network::PinnedConnection;
+use isoplane_sandbox::wasm_sandbox::PinnedConnection;
 use isoplane_sandbox::wasm_sandbox::{
-    CapturedState, Completion, GuestImport, PlatformServices, RemainingBudget, SliceReport,
-    StoreBackend,
+    testing::{GuestImport, PlatformServices, StoreBackend},
+    CapturedState, Completion, RemainingBudget, SliceReport,
 };
-use {isoplane_sandbox::wasm_sandbox::GuestFailure, isoplane_sandbox::wasm_sandbox::GuestTrap};
+use isoplane_sandbox::wasm_sandbox::{GuestFailure, GuestTrap};
 
 use isoplane_contracts::identity::Revision;
 use isoplane_execution::execution_engine::testing::OccupancyInterval;
-use isoplane_sandbox::wasm_sandbox::image::InstanceSource;
+use isoplane_sandbox::wasm_sandbox::testing::InstanceSource;
 
 /// A small cell configuration for tests: few threads and a short sweep.
 pub fn execution_config(name: &str) -> isoplane_execution::execution_engine::ExecutionConfig {
@@ -48,7 +48,7 @@ pub fn instance_on(
 ) -> isoplane_execution::execution_engine::testing::InstanceExecution {
     isoplane_execution::execution_engine::testing::InstanceExecution::new(
         instance,
-        isoplane_sandbox::wasm_sandbox::platform::ApplicationPolicy {
+        isoplane_sandbox::wasm_sandbox::testing::ApplicationPolicy {
             module: Revision::new("test", "v1"),
             tenant: "t".into(),
             limits,
@@ -660,17 +660,17 @@ pub struct FakeFetcher {
 }
 
 #[async_trait]
-impl isoplane_sandbox::wasm_sandbox::api::HttpTransport for FakeFetcher {
+impl isoplane_sandbox::wasm_sandbox::HttpTransport for FakeFetcher {
     async fn send(
         &self,
         connection: PinnedConnection,
-        _req: isoplane_sandbox::wasm_sandbox::api::OutboundRequest,
-    ) -> Result<isoplane_sandbox::wasm_sandbox::api::OutboundResponse, FutureError> {
+        _req: isoplane_sandbox::wasm_sandbox::OutboundRequest,
+    ) -> Result<isoplane_sandbox::wasm_sandbox::OutboundResponse, FutureError> {
         self.connected_to.lock().push(connection.address());
-        Ok(isoplane_sandbox::wasm_sandbox::api::OutboundResponse {
+        Ok(isoplane_sandbox::wasm_sandbox::OutboundResponse {
             status: 200,
             headers: vec![],
-            body: isoplane_sandbox::wasm_sandbox::api::OutboundBody::Inline(b"ok".to_vec()),
+            body: isoplane_sandbox::wasm_sandbox::OutboundBody::Inline(b"ok".to_vec()),
         })
     }
 }

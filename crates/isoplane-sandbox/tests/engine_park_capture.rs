@@ -6,7 +6,8 @@ use common::*;
 use isoplane_contracts::guest::result::ResultRecord;
 use isoplane_contracts::guest::status::PollStatus;
 use isoplane_sandbox::wasm_sandbox::{
-    Completion, MappedState, RemainingBudget, SliceReport, StoreBackend,
+    testing::{MappedState, StoreBackend},
+    Completion, RemainingBudget, SliceReport,
 };
 
 fn read_u32(m: &[u8], off: usize) -> u32 {

@@ -1,6 +1,6 @@
 use isoplane_contracts::config::GuestMemoryBytes;
-use isoplane_sandbox::wasm_sandbox::admission::{
-    ModuleAdmission, ValidationReport, Violation, ViolationCode as V,
+use isoplane_sandbox::wasm_sandbox::{
+    testing::ModuleAdmission, ValidationReport, Violation, ViolationCode as V,
 };
 
 /// The four exports every deployable module must have, with the

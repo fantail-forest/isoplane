@@ -164,7 +164,7 @@ impl ExecutionEngine {
         target: RequestRoute,
         rec: DispatchRecord,
         timeout: Duration,
-        stream: Option<Arc<isoplane_sandbox::wasm_sandbox::streams::ReplyStream>>,
+        stream: Option<Arc<isoplane_sandbox::wasm_sandbox::ReplyStream>>,
     ) -> anyhow::Result<InvocationReply> {
         self.dispatch_with_http(
             module,

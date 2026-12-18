@@ -188,7 +188,7 @@ mod tests {
             .expect("assemble the returned-stack continuation fixture");
         let package = isoplane_local::catalog::AdmittedPackage {
             runtime: isoplane_contracts::identity::RuntimeVersion::RawWasm,
-            module: isoplane_sandbox::wasm_sandbox::api::ModuleInput::new(&wasm),
+            module: isoplane_sandbox::wasm_sandbox::ModuleInput::new(&wasm),
             files: Default::default(),
         };
         let settings = isoplane_providers::application_secret_source::SettingsSnapshot::freeze(

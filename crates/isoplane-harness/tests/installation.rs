@@ -22,14 +22,11 @@ use isoplane_local::{
 use isoplane_providers::application_metadata_source::{ApplicationMetadataSource, LookupError};
 use isoplane_providers::artifact_manager::{ArtifactError, ArtifactManager, Executable};
 use isoplane_runtime_build::compilation_cache::CompilationCache;
+use isoplane_sandbox::wasm_sandbox::{
+    ModuleInput, NetworkAuthority, PreparationNetwork, SandboxProfile, WasmSandbox,
+};
 use std::{path::Path, sync::Arc};
 use tokio_util::sync::CancellationToken;
-use {
-    isoplane_sandbox::wasm_sandbox::api::ModuleInput,
-    isoplane_sandbox::wasm_sandbox::api::NetworkAuthority,
-    isoplane_sandbox::wasm_sandbox::api::PreparationNetwork,
-    isoplane_sandbox::wasm_sandbox::SandboxProfile, isoplane_sandbox::wasm_sandbox::WasmSandbox,
-};
 
 struct Capacity;
 #[async_trait::async_trait]

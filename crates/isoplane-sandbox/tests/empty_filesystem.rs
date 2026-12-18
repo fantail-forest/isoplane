@@ -6,7 +6,7 @@ use common::{activate, guest, test_engine, DONE};
 use filesystem::{call, dispatch, RET, ROOT};
 use isoplane_contracts::guest::filesystem::{Operation, IMPORTS};
 use isoplane_contracts::guest::imports::Ty;
-use isoplane_sandbox::wasm_sandbox::{Completion, RemainingBudget, StoreBackend};
+use isoplane_sandbox::wasm_sandbox::{testing::StoreBackend, Completion, RemainingBudget};
 
 /// The paths the tests below name, at the addresses they use.
 const STRINGS: &[(u32, &str)] = &[

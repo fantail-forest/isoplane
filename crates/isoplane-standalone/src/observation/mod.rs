@@ -244,7 +244,7 @@ mod tests {
     use super::build;
     use isoplane_execution::execution_engine::testing::LivePlatform;
     use isoplane_harness::logging::LogCapture;
-    use isoplane_sandbox::wasm_sandbox::{GuestImport, PlatformServices};
+    use isoplane_sandbox::wasm_sandbox::testing::{GuestImport, PlatformServices};
     use std::sync::Arc;
 
     #[test]

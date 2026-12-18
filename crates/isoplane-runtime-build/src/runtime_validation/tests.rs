@@ -86,9 +86,7 @@ fn partial_native_entries_complete_only_for_identical_content() {
 #[tokio::test]
 async fn a_leased_runtime_cannot_be_substituted_or_relabelled_for_publication() {
     use crate::baseline::{BaselineBuildError, BaselinePreparation};
-    use isoplane_sandbox::wasm_sandbox::image::runtime::{
-        BaselineRequest, RuntimeImage, RuntimeSource,
-    };
+    use isoplane_sandbox::wasm_sandbox::{BaselineRequest, RuntimeImage, RuntimeSource};
     let directory = tempfile::tempdir().unwrap();
     // SAFETY: only this test's compiler writes to the private directory.
     let cache =
@@ -145,7 +143,7 @@ async fn a_leased_runtime_cannot_be_substituted_or_relabelled_for_publication() 
 #[tokio::test]
 async fn overlapping_offline_builds_share_the_compiler_reservation() {
     use crate::baseline::{BaselineBuildError, BaselinePreparation};
-    use isoplane_sandbox::wasm_sandbox::image::runtime::{BaselineRequest, RuntimeSource};
+    use isoplane_sandbox::wasm_sandbox::{BaselineRequest, RuntimeSource};
     let directory = tempfile::tempdir().unwrap();
     // SAFETY: only this test's compiler writes to the private directory.
     let cache =
@@ -233,10 +231,7 @@ fn native_code_requires_the_exact_issuing_sandbox_and_admitted_role() {
 
 #[tokio::test]
 async fn runtime_entry_consumes_a_nonempty_reservation_on_the_issuing_sandbox() {
-    use isoplane_sandbox::wasm_sandbox::{
-        api::CaptureError,
-        image::runtime::{BaselineRequest, RuntimeSource},
-    };
+    use isoplane_sandbox::wasm_sandbox::{BaselineRequest, CaptureError, RuntimeSource};
     let directory = tempfile::tempdir().unwrap();
     // SAFETY: the compiler alone writes to this fresh directory.
     let cache = unsafe { CompilationCache::from_trusted_directory(directory.path().join("cache")) }

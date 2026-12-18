@@ -3,17 +3,17 @@ use anyhow::{ensure, Context, Result};
 
 use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord, HttpRequest};
 use isoplane_contracts::identity::{InstanceId, Revision};
-use isoplane_sandbox::wasm_sandbox::image::format::PreparedIdentity;
+use isoplane_sandbox::wasm_sandbox::PreparedIdentity;
 use isoplane_sandbox::wasm_sandbox::{
-    Completion, PlatformServices, RemainingBudget, ReservedMapping, SandboxProfile, StoreBackend,
-    TemplateImage, WasmSandbox,
+    testing::{PlatformServices, ReservedMapping, StoreBackend},
+    Completion, RemainingBudget, SandboxProfile, TemplateImage, WasmSandbox,
 };
 use std::path::Path;
 use std::sync::{Arc, Barrier};
 use std::time::Instant;
 use {
     isoplane_execution::execution_engine::testing::{InstanceExecution, LivePlatform},
-    isoplane_sandbox::wasm_sandbox::platform::ApplicationPolicy,
+    isoplane_sandbox::wasm_sandbox::testing::ApplicationPolicy,
 };
 
 fn initialization_budget() -> RemainingBudget {

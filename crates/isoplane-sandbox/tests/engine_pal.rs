@@ -1,7 +1,7 @@
 mod common;
 
 use common::*;
-use isoplane_sandbox::wasm_sandbox::{Completion, RemainingBudget, StoreBackend};
+use isoplane_sandbox::wasm_sandbox::{testing::StoreBackend, Completion, RemainingBudget};
 
 /// A `DispatchRecord` with nothing interesting in it.
 fn http_dispatch(id: u64) -> isoplane_contracts::guest::invocation::DispatchRecord {
@@ -54,7 +54,8 @@ mod native_readiness {
     use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord, HttpRequest};
     use isoplane_contracts::guest::native_io::{Request, ResourceHandle, Response};
     use isoplane_sandbox::wasm_sandbox::{
-        Completion, GuestImport, PlatformServices, RemainingBudget, StoreBackend,
+        testing::{GuestImport, PlatformServices, StoreBackend},
+        Completion, RemainingBudget,
     };
 
     #[derive(Default)]

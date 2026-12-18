@@ -6,7 +6,7 @@ use super::{
     operations::{OperationAuthority, PendingOperations},
     state::scope::ReadySignal,
 };
-use isoplane_sandbox::wasm_sandbox::api::{
+use isoplane_sandbox::wasm_sandbox::{
     CompletionStatus, ControlSignal, OperationCompletion, OperationError, OperationId,
     OperationKind, OperationOwner, OperationResult, OperationTicket, PreparationCompletion,
     PreparationId, ReadReservation, SignalResult,

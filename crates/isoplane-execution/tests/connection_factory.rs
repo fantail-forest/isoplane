@@ -2,21 +2,16 @@
 mod connection_factory;
 
 use connection_factory::RecordingConnections;
-use isoplane_sandbox::wasm_sandbox::network::{
-    ConnectAttempt, ConnectionOwner, DenyReason, DestinationPolicy, DnsError, OutboundConnections,
-    Resolver,
+use isoplane_sandbox::wasm_sandbox::{
+    testing::ConnectAttempt, ConnectionOwner, DenyReason, DestinationPolicy, DnsError,
+    OutboundConnections, Resolver,
 };
 use std::net::SocketAddr;
 use std::sync::Arc;
-use {
-    isoplane_contracts::identity::InstanceId,
-    isoplane_sandbox::wasm_sandbox::outbound_http::PlainHttp,
-};
+use {isoplane_contracts::identity::InstanceId, isoplane_sandbox::wasm_sandbox::PlainHttp};
 use {
     isoplane_execution::execution_engine::ExecutionServices,
-    isoplane_sandbox::wasm_sandbox::api::HttpTransport,
-    isoplane_sandbox::wasm_sandbox::api::OutboundBody,
-    isoplane_sandbox::wasm_sandbox::api::ResponseBody,
+    isoplane_sandbox::wasm_sandbox::{HttpTransport, OutboundBody, ResponseBody},
 };
 
 struct NoDns;
@@ -36,8 +31,8 @@ impl DestinationPolicy for ExactPeer {
         }
     }
 }
-fn request() -> isoplane_sandbox::wasm_sandbox::api::OutboundRequest {
-    isoplane_sandbox::wasm_sandbox::api::OutboundRequest {
+fn request() -> isoplane_sandbox::wasm_sandbox::OutboundRequest {
+    isoplane_sandbox::wasm_sandbox::OutboundRequest {
         method: "GET".into(),
         url: "http://owned.test/".into(),
         headers: vec![],

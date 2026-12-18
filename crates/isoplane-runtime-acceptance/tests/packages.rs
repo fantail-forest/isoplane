@@ -948,12 +948,10 @@ fn serving_cell(
 ) -> Arc<isoplane_execution::execution_engine::ExecutionEngine> {
     let services = Arc::new(isoplane_execution::execution_engine::ExecutionServices {
         http: Arc::new(isoplane_harness::fakes::FakeFetcher::default()),
-        egress: Arc::new(
-            isoplane_sandbox::wasm_sandbox::network::OutboundConnections::new(
-                Box::new(fixed_dns::FixedDns(vec![])),
-                isoplane_harness::uniform_connection_limits(8),
-            ),
-        ),
+        egress: Arc::new(isoplane_sandbox::wasm_sandbox::OutboundConnections::new(
+            Box::new(fixed_dns::FixedDns(vec![])),
+            isoplane_harness::uniform_connection_limits(8),
+        )),
     });
     prepared_cell(
         application,
@@ -982,7 +980,7 @@ fn prepared_cell(
         .expect("the cell must start");
     cell.register_module(
         "tenant",
-        Arc::new(isoplane_sandbox::wasm_sandbox::image::ActivationImage::new(
+        Arc::new(isoplane_sandbox::wasm_sandbox::ActivationImage::new(
             engine,
             template,
             module.clone(),

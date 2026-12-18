@@ -11,12 +11,10 @@ use isoplane_execution::execution_engine::{
     testing::{InvocationReply, RequestRoute},
     ExecutionConfig, ExecutionEngine,
 };
-use isoplane_sandbox::wasm_sandbox::resources::GuestResourceLimits;
+use isoplane_sandbox::wasm_sandbox::GuestResourceLimits;
 use isoplane_sandbox::wasm_sandbox::{Completion, SandboxProfile, WasmSandbox};
 use isoplane_test_support::wait_for;
-use {
-    isoplane_contracts::identity::Revision, isoplane_sandbox::wasm_sandbox::image::ActivationImage,
-};
+use {isoplane_contracts::identity::Revision, isoplane_sandbox::wasm_sandbox::ActivationImage};
 
 fn rig(
     memory_pages: u64,
@@ -185,8 +183,7 @@ fn repeating_a_small_response_write_cannot_exceed_the_effective_application_buff
         "a buffered write refusal does not trap the instance"
     );
     let accepted_bytes =
-        ((65536 - size_of::<isoplane_sandbox::wasm_sandbox::streams::handles::Response>()) / 4096)
-            * 4096;
+        ((65536 - size_of::<isoplane_sandbox::wasm_sandbox::testing::Response>()) / 4096) * 4096;
     assert_eq!(result.body.len(), accepted_bytes, "the same 4KiB guest buffer cannot create 96KiB of retained host body under a 64KiB allowance");
     let slot = cell.slot(result.instance).expect("the producing instance");
     let mut responses = slot.ctx.platform.responses.lock();
@@ -198,7 +195,7 @@ fn repeating_a_small_response_write_cannot_exceed_the_effective_application_buff
     };
     assert_eq!(
         responses.create(2, next_response()),
-        Err(isoplane_sandbox::wasm_sandbox::streams::handles::ResponseError::BufferLimit),
+        Err(isoplane_sandbox::wasm_sandbox::testing::ResponseError::BufferLimit),
         "the requester still holds the first body"
     );
     drop(result);

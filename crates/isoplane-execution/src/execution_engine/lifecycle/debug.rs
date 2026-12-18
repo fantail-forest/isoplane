@@ -2,7 +2,7 @@
 //! The guard owns both the route and the right to interrupt host waits.
 use super::*;
 use isoplane_contracts::identity::RegistrationTarget;
-use isoplane_sandbox::wasm_sandbox::api::DebugStop;
+use isoplane_sandbox::wasm_sandbox::DebugStop;
 
 #[must_use = "dropping the registration closes the debug session"]
 pub struct DebugRegistration {

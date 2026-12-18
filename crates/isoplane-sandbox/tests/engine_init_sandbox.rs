@@ -4,7 +4,9 @@ mod initialization_bindings;
 
 use common::*;
 use initialization_bindings::InitializationTestBindings;
-use isoplane_sandbox::wasm_sandbox::{Completion, GuestTrap, RemainingBudget, StoreBackend};
+use isoplane_sandbox::wasm_sandbox::{
+    testing::StoreBackend, Completion, GuestTrap, RemainingBudget,
+};
 
 fn read_u32(m: &[u8], off: usize) -> u32 {
     u32::from_le_bytes(m[off..off + 4].try_into().expect("4 bytes"))
@@ -157,7 +159,7 @@ struct NativeInitialization {
     calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
-impl isoplane_sandbox::wasm_sandbox::api::InitializationBindings for NativeInitialization {
+impl isoplane_sandbox::wasm_sandbox::testing::InitializationBindings for NativeInitialization {
     fn begin_slice(&mut self) {}
     fn permits_io(&self) -> bool {
         self.permits_io
@@ -179,16 +181,16 @@ impl isoplane_sandbox::wasm_sandbox::api::InitializationBindings for NativeIniti
     }
     fn call_sync(
         &mut self,
-        call: isoplane_sandbox::wasm_sandbox::GuestImport<'_>,
-    ) -> Result<i64, isoplane_sandbox::wasm_sandbox::api::BindingError> {
-        Err(isoplane_sandbox::wasm_sandbox::api::BindingError::Unsupported(call.import))
+        call: isoplane_sandbox::wasm_sandbox::testing::GuestImport<'_>,
+    ) -> Result<i64, isoplane_sandbox::wasm_sandbox::testing::BindingError> {
+        Err(isoplane_sandbox::wasm_sandbox::testing::BindingError::Unsupported(call.import))
     }
     fn call_fill(
         &mut self,
-        call: isoplane_sandbox::wasm_sandbox::GuestImport<'_>,
+        call: isoplane_sandbox::wasm_sandbox::testing::GuestImport<'_>,
         _out: &mut [u8],
-    ) -> Result<i64, isoplane_sandbox::wasm_sandbox::api::BindingError> {
-        Err(isoplane_sandbox::wasm_sandbox::api::BindingError::Unsupported(call.import))
+    ) -> Result<i64, isoplane_sandbox::wasm_sandbox::testing::BindingError> {
+        Err(isoplane_sandbox::wasm_sandbox::testing::BindingError::Unsupported(call.import))
     }
 }
 

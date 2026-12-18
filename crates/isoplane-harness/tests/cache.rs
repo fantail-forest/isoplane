@@ -42,7 +42,7 @@ fn request(wasm: &[u8]) -> FixturePlan {
         runtime: RuntimeVersion::RawWasm,
         memory_limit: isoplane_contracts::config::GuestMemoryBytes::default(),
         initialization: common::request(),
-        module: isoplane_sandbox::wasm_sandbox::api::ModuleInput::new(wasm),
+        module: isoplane_sandbox::wasm_sandbox::ModuleInput::new(wasm),
     }
 }
 fn files(directory: &Path) -> Vec<PathBuf> {

@@ -137,13 +137,10 @@ impl InvocationAdmission {
             .completion_for(entry, &record, receipt)
             .map_err(|_| Refusal::Unavailable)?;
         let dispatch_id = record.dispatch_id;
-        let transport =
-            isoplane_sandbox::wasm_sandbox::streams::ReplyStream::new(self.response_bytes);
+        let transport = isoplane_sandbox::wasm_sandbox::ReplyStream::new(self.response_bytes);
         let possible = upload.possible;
-        let upload = isoplane_sandbox::wasm_sandbox::streams::UploadReader::new(
-            upload.into_reader(),
-            possible,
-        );
+        let upload =
+            isoplane_sandbox::wasm_sandbox::UploadReader::new(upload.into_reader(), possible);
         let (answer, receiver) = oneshot::channel();
         let job = dispatch_job(
             record,

@@ -1,8 +1,8 @@
 use super::{dispatch::InvocationState, InstanceExecution};
 use crate::execution_engine::{callbacks::CompletionPort, operations::INSTANCE_WORK};
 use isoplane_sandbox::wasm_sandbox::{
-    api::{ExecutionControl, InvocationControl, OperationContext, OperationOwner},
-    platform::{DispatchScope, InstancePlatform},
+    DispatchScope, ExecutionControl, InstancePlatform, InvocationControl, OperationContext,
+    OperationOwner,
 };
 use std::sync::Arc;
 

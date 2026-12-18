@@ -1,5 +1,5 @@
 use isoplane_contracts::config::ValidationLimits;
-use isoplane_sandbox::wasm_sandbox::admission::{ModuleAdmission, ViolationCode};
+use isoplane_sandbox::wasm_sandbox::{testing::ModuleAdmission, ViolationCode};
 
 fn resource_refused(wat: &str, limits: &ValidationLimits) -> bool {
     let wasm = wat::parse_str(wat).expect("the structural fixture must assemble");

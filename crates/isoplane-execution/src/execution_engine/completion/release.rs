@@ -4,7 +4,7 @@ use crate::execution_engine::*;
 /// order puts final accounting before transport release and request capacity.
 struct EndedDispatch {
     _terminal: Option<super::Settlement>,
-    _stream: Option<isoplane_sandbox::wasm_sandbox::streams::ReplySettlement>,
+    _stream: Option<isoplane_sandbox::wasm_sandbox::ReplySettlement>,
     _dispatch: Option<InFlight>,
 }
 

@@ -11,10 +11,10 @@ use crate::execution_engine::accounting::ApplicationUsage;
 use isoplane_contracts::identity::InstanceId;
 
 #[cfg(feature = "test-util")]
-use isoplane_sandbox::wasm_sandbox::platform::ApplicationPolicy;
+use isoplane_sandbox::wasm_sandbox::testing::ApplicationPolicy;
 #[cfg(test)]
-use isoplane_sandbox::wasm_sandbox::resources::GuestResourceLimits;
-use isoplane_sandbox::wasm_sandbox::{platform::InstancePlatform, resources::IdleTimers};
+use isoplane_sandbox::wasm_sandbox::GuestResourceLimits;
+use isoplane_sandbox::wasm_sandbox::{IdleTimers, InstancePlatform};
 
 #[derive(Default)]
 struct Dispatches {
@@ -211,7 +211,7 @@ impl InstanceExecution {
     pub fn begin_bodyless_http_slice(&self, now_ms: u64, dispatch: u64) {
         self.begin_slice(now_ms, dispatch);
         self.current().scope.streams.attach_upload(
-            isoplane_sandbox::wasm_sandbox::streams::UploadReader::new(None, false),
+            isoplane_sandbox::wasm_sandbox::UploadReader::new(None, false),
         );
     }
 

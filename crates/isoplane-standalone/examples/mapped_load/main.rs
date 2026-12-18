@@ -3,7 +3,7 @@
 
 mod linux;
 
-use isoplane_sandbox::wasm_sandbox::image::format::{PreparedIdentity, PreparedPayload, ReadAhead};
+use isoplane_sandbox::wasm_sandbox::{PreparedIdentity, PreparedPayload, ReadAhead};
 use serde::Deserialize;
 use std::io::Read;
 use std::time::Instant;

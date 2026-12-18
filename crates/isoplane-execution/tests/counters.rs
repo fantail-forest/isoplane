@@ -11,10 +11,10 @@ use isoplane_execution::execution_engine::{
     testing::RequestRoute, ExecutionConfig, ExecutionEngine, ExecutionServices,
 };
 use isoplane_harness::fakes::*;
-use isoplane_sandbox::wasm_sandbox::network::OutboundConnections;
+use isoplane_sandbox::wasm_sandbox::OutboundConnections;
 use {
     isoplane_contracts::identity::Revision,
-    isoplane_sandbox::wasm_sandbox::{image::InstanceSource, network::Resolver},
+    isoplane_sandbox::wasm_sandbox::{testing::InstanceSource, Resolver},
 };
 
 const T: Duration = Duration::from_secs(10);
@@ -28,7 +28,7 @@ impl Resolver for Fixed {
         &self,
         _h: &str,
         _p: u16,
-    ) -> Result<Vec<std::net::SocketAddr>, isoplane_sandbox::wasm_sandbox::network::DnsError> {
+    ) -> Result<Vec<std::net::SocketAddr>, isoplane_sandbox::wasm_sandbox::DnsError> {
         Ok(self.0.clone())
     }
 }

@@ -5,11 +5,7 @@ use crate::protected;
 use isoplane_providers::artifact_manager::{ArtifactError, Manifest, ReleaseAuthority};
 use isoplane_runtime_build::compilation_cache::CompilationCache;
 use isoplane_sandbox::wasm_sandbox::{
-    image::{
-        format::PreparedIdentity,
-        runtime::{BaselineRequest, RuntimeImage},
-    },
-    TemplateImage, WasmSandbox,
+    BaselineRequest, PreparedIdentity, RuntimeImage, TemplateImage, WasmSandbox,
 };
 use std::{
     path::{Path, PathBuf},

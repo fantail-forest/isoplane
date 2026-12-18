@@ -9,7 +9,7 @@ mod connection_factory;
 mod harness;
 use harness::{GuestRuntime, Reactor, ReturnedGuest, WAKE_DEADLINE};
 use isoplane_execution::execution_engine::testing::LivePlatform;
-use {isoplane_contracts::identity::InstanceId, isoplane_sandbox::wasm_sandbox::network::Resolver};
+use {isoplane_contracts::identity::InstanceId, isoplane_sandbox::wasm_sandbox::Resolver};
 
 struct NoDns;
 #[async_trait::async_trait]
@@ -18,7 +18,7 @@ impl Resolver for NoDns {
         &self,
         _: &str,
         _: u16,
-    ) -> Result<Vec<std::net::SocketAddr>, isoplane_sandbox::wasm_sandbox::network::DnsError> {
+    ) -> Result<Vec<std::net::SocketAddr>, isoplane_sandbox::wasm_sandbox::DnsError> {
         panic!("a managed timer must not request DNS")
     }
 }
@@ -130,19 +130,17 @@ in_mono_runtime! {
 }
 
 struct ExactPeer(std::net::SocketAddr);
-impl isoplane_sandbox::wasm_sandbox::network::DestinationPolicy for ExactPeer {
+impl isoplane_sandbox::wasm_sandbox::DestinationPolicy for ExactPeer {
     fn authorize(
         &self,
         peer: std::net::SocketAddr,
-    ) -> Result<(), isoplane_sandbox::wasm_sandbox::network::DenyReason> {
+    ) -> Result<(), isoplane_sandbox::wasm_sandbox::DenyReason> {
         if peer == self.0 {
             Ok(())
         } else {
-            Err(
-                isoplane_sandbox::wasm_sandbox::network::DenyReason::NotAllowlisted(
-                    peer.to_string(),
-                ),
-            )
+            Err(isoplane_sandbox::wasm_sandbox::DenyReason::NotAllowlisted(
+                peer.to_string(),
+            ))
         }
     }
 }
@@ -294,7 +292,7 @@ async fn socket_transfer(
             );
         }
     }
-    assert_eq!(*connections.calls.lock(), vec![(isoplane_sandbox::wasm_sandbox::network::ConnectionOwner::new(context.platform.tenant.clone(), owner).expect("the dispatch establishes the connection owner").with_application_limits(&context.platform.limits), peer)],
+    assert_eq!(*connections.calls.lock(), vec![(isoplane_sandbox::wasm_sandbox::ConnectionOwner::new(context.platform.tenant.clone(), owner).expect("the dispatch establishes the connection owner").with_application_limits(&context.platform.limits), peer)],
         "managed TCP must open exactly one connection through the injected provider with its tenant and instance");
     let mut byte = [0];
     let read = tokio::time::timeout(WAKE_DEADLINE, server.read(&mut byte))
@@ -310,7 +308,7 @@ async fn socket_transfer(
 #[tokio::test(start_paused = true)]
 async fn dropping_a_native_timer_removes_its_host_work_without_entering_managed_code() {
     use isoplane_contracts::guest::native_io::{DurationNanos, Request, Response};
-    use isoplane_sandbox::wasm_sandbox::PlatformServices;
+    use isoplane_sandbox::wasm_sandbox::testing::PlatformServices;
     let owner = InstanceId::issue().unwrap();
     let reactor = Reactor::with_network(
         owner,
@@ -357,7 +355,7 @@ impl Resolver for PublicDns {
         &self,
         host: &str,
         port: u16,
-    ) -> Result<Vec<std::net::SocketAddr>, isoplane_sandbox::wasm_sandbox::network::DnsError> {
+    ) -> Result<Vec<std::net::SocketAddr>, isoplane_sandbox::wasm_sandbox::DnsError> {
         assert_eq!(
             host, "owned.test",
             "the managed DNS name must reach the host unchanged"
@@ -428,7 +426,7 @@ impl Resolver for PendingDns {
         &self,
         _: &str,
         _: u16,
-    ) -> Result<Vec<std::net::SocketAddr>, isoplane_sandbox::wasm_sandbox::network::DnsError> {
+    ) -> Result<Vec<std::net::SocketAddr>, isoplane_sandbox::wasm_sandbox::DnsError> {
         let _stopped = LookupStopped(self.stopped.clone());
         self.entered.notify_one();
         std::future::pending().await
@@ -775,8 +773,8 @@ impl Resolver for FailingDns {
         &self,
         host: &str,
         _: u16,
-    ) -> Result<Vec<std::net::SocketAddr>, isoplane_sandbox::wasm_sandbox::network::DnsError> {
-        Err(isoplane_sandbox::wasm_sandbox::network::DnsError::Lookup {
+    ) -> Result<Vec<std::net::SocketAddr>, isoplane_sandbox::wasm_sandbox::DnsError> {
+        Err(isoplane_sandbox::wasm_sandbox::DnsError::Lookup {
             host: host.to_owned(),
             kind: self.0,
             message: "controlled resolver failure".into(),
@@ -903,7 +901,7 @@ impl Resolver for MixedDns {
         &self,
         _: &str,
         port: u16,
-    ) -> Result<Vec<std::net::SocketAddr>, isoplane_sandbox::wasm_sandbox::network::DnsError> {
+    ) -> Result<Vec<std::net::SocketAddr>, isoplane_sandbox::wasm_sandbox::DnsError> {
         Ok(vec![
             std::net::SocketAddr::from(([93, 184, 216, 34], port)),
             std::net::SocketAddr::from(([127, 0, 0, 1], port)),
@@ -914,7 +912,7 @@ impl Resolver for MixedDns {
 #[tokio::test]
 async fn a_native_tcp_policy_refusal_counts_once_without_starting_owned_work() {
     use isoplane_contracts::guest::native_io::{AddressFamily, Error, Request, Response};
-    use isoplane_sandbox::wasm_sandbox::PlatformServices;
+    use isoplane_sandbox::wasm_sandbox::testing::PlatformServices;
     let owner = InstanceId::issue().unwrap();
     let reactor = Reactor::with_network(
         owner,
@@ -977,10 +975,10 @@ impl Drop for PendingConnectionAttempt {
 }
 
 #[async_trait::async_trait]
-impl isoplane_sandbox::wasm_sandbox::network::ConnectionFactory for PendingConnections {
+impl isoplane_sandbox::wasm_sandbox::ConnectionFactory for PendingConnections {
     async fn connect(
         &self,
-        _: &isoplane_sandbox::wasm_sandbox::network::ConnectionOwner,
+        _: &isoplane_sandbox::wasm_sandbox::ConnectionOwner,
         _: std::net::SocketAddr,
     ) -> std::io::Result<tokio::net::TcpStream> {
         let _attempt = PendingConnectionAttempt(self.cancelled.clone());
@@ -992,7 +990,7 @@ impl isoplane_sandbox::wasm_sandbox::network::ConnectionFactory for PendingConne
 #[tokio::test]
 async fn dropping_a_socket_cancels_its_pending_connection_provider_and_releases_quota() {
     use isoplane_contracts::guest::native_io::{AddressFamily, Request, ResourceKind, Response};
-    use isoplane_sandbox::wasm_sandbox::PlatformServices;
+    use isoplane_sandbox::wasm_sandbox::testing::PlatformServices;
     let started = Arc::new(tokio::sync::Notify::new());
     let cancelled = Arc::new(tokio::sync::Notify::new());
     let policy = isoplane_harness::Network::with_resolver(Box::new(NoDns)).with_connections(
@@ -1061,10 +1059,10 @@ async fn dropping_a_socket_cancels_its_pending_connection_provider_and_releases_
 struct HeldConnections(tokio::sync::mpsc::UnboundedSender<()>);
 
 #[async_trait::async_trait]
-impl isoplane_sandbox::wasm_sandbox::network::ConnectionFactory for HeldConnections {
+impl isoplane_sandbox::wasm_sandbox::ConnectionFactory for HeldConnections {
     async fn connect(
         &self,
-        _: &isoplane_sandbox::wasm_sandbox::network::ConnectionOwner,
+        _: &isoplane_sandbox::wasm_sandbox::ConnectionOwner,
         _: std::net::SocketAddr,
     ) -> std::io::Result<tokio::net::TcpStream> {
         self.0.send(()).map_err(std::io::Error::other)?;
@@ -1075,7 +1073,7 @@ impl isoplane_sandbox::wasm_sandbox::network::ConnectionFactory for HeldConnecti
 #[tokio::test]
 async fn connects_beyond_the_instances_pending_limit_wait_instead_of_failing() {
     use isoplane_contracts::guest::native_io::{AddressFamily, Request, ResourceKind, Response};
-    use isoplane_sandbox::wasm_sandbox::PlatformServices;
+    use isoplane_sandbox::wasm_sandbox::testing::PlatformServices;
     let pending_limit = isoplane_harness::production_connection_limits()
         .ceilings()
         .in_progress;
@@ -1171,7 +1169,7 @@ struct NativeSockets {
 impl NativeSockets {
     fn new(reactor: &Reactor) -> Self {
         use isoplane_contracts::guest::native_io::{Request, Response};
-        use isoplane_sandbox::wasm_sandbox::PlatformServices;
+        use isoplane_sandbox::wasm_sandbox::testing::PlatformServices;
         reactor.context.begin_slice(1, 1);
         let mut bindings = LivePlatform::new(reactor.context.clone());
         let Ok(Response::Handle(network)) = bindings.native_io(Request::Network) else {
@@ -1192,7 +1190,7 @@ impl NativeSockets {
         >,
     ) {
         use isoplane_contracts::guest::native_io::{AddressFamily, Error, Request, Response};
-        use isoplane_sandbox::wasm_sandbox::PlatformServices;
+        use isoplane_sandbox::wasm_sandbox::testing::PlatformServices;
         let Ok(Response::Handle(socket)) = self
             .bindings
             .native_io(Request::CreateTcp(AddressFamily::V4))
@@ -1224,7 +1222,7 @@ impl NativeSockets {
         handle: isoplane_contracts::guest::native_io::ResourceHandle,
         kind: isoplane_contracts::guest::native_io::ResourceKind,
     ) {
-        use isoplane_sandbox::wasm_sandbox::PlatformServices;
+        use isoplane_sandbox::wasm_sandbox::testing::PlatformServices;
         self.bindings
             .native_io(isoplane_contracts::guest::native_io::Request::Drop { handle, kind })
             .expect("an owned handle must be disposable");
@@ -1329,10 +1327,10 @@ async fn an_instance_at_its_open_connection_limit_is_refused_and_another_instanc
 struct RefusedConnections;
 
 #[async_trait::async_trait]
-impl isoplane_sandbox::wasm_sandbox::network::ConnectionFactory for RefusedConnections {
+impl isoplane_sandbox::wasm_sandbox::ConnectionFactory for RefusedConnections {
     async fn connect(
         &self,
-        _: &isoplane_sandbox::wasm_sandbox::network::ConnectionOwner,
+        _: &isoplane_sandbox::wasm_sandbox::ConnectionOwner,
         _: std::net::SocketAddr,
     ) -> std::io::Result<tokio::net::TcpStream> {
         Err(std::io::ErrorKind::ConnectionRefused.into())
@@ -1344,7 +1342,7 @@ async fn a_failed_connection_retains_readable_and_configurable_socket_options() 
     use isoplane_contracts::guest::native_io::{
         AddressFamily, Error, Request, ResourceKind, Response,
     };
-    use isoplane_sandbox::wasm_sandbox::PlatformServices;
+    use isoplane_sandbox::wasm_sandbox::testing::PlatformServices;
     let owner = InstanceId::issue().unwrap();
     let reactor = Reactor::with_network(
         owner,

@@ -149,7 +149,7 @@ fn prepare_runtime(
 ) -> anyhow::Result<crate::cache_report::RuntimePreparation> {
     use isoplane_contracts::identity::RuntimeVersion;
     use isoplane_runtime_build::{baseline::RuntimePair, runtime_validation::SdkRuntime};
-    use isoplane_sandbox::wasm_sandbox::{api::ModuleInput, image::application::ApplicationBundle};
+    use isoplane_sandbox::wasm_sandbox::{ApplicationBundle, ModuleInput};
 
     let admin = developer_cache(&options.runtime_cache_directory, &options.runtime_library)?;
     let identity = SdkRuntime::from_json(options.runtime_identity.as_bytes())?;

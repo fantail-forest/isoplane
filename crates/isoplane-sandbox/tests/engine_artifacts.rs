@@ -3,7 +3,7 @@ mod common;
 
 use common::*;
 use isoplane_sandbox::wasm_sandbox::{
-    Completion, RemainingBudget, SandboxProfile, StoreBackend, WasmSandbox,
+    testing::StoreBackend, Completion, RemainingBudget, SandboxProfile, WasmSandbox,
 };
 
 fn echo_guest() -> Vec<u8> {
@@ -12,11 +12,7 @@ fn echo_guest() -> Vec<u8> {
 
 #[test]
 fn active_instances_keep_their_compilation_storage_leased() {
-    use {
-        isoplane_runtime_build::compilation_cache::retention::CacheBytes,
-        isoplane_runtime_build::compilation_cache::retention::Retention,
-        isoplane_runtime_build::compilation_cache::retention::StorageKey,
-    };
+    use isoplane_runtime_build::compilation_cache::retention::{CacheBytes, Retention, StorageKey};
     let root = tempfile::tempdir().expect("isolated cache");
     let cache = Retention::new(root.path().into(), CacheBytes(0)).expect("cache");
     let lease = std::sync::Arc::new(cache.lease(StorageKey([1; 32])).expect("lease"));
@@ -89,8 +85,8 @@ fn activation_seals_globals_and_tables_from_the_template() {
         .globals
         .iter()
         .map(|g| match g {
-            isoplane_sandbox::wasm_sandbox::image::state::GlobalValue::I64(x) => {
-                isoplane_sandbox::wasm_sandbox::image::state::GlobalValue::I64(x + 1000)
+            isoplane_sandbox::wasm_sandbox::GlobalValue::I64(x) => {
+                isoplane_sandbox::wasm_sandbox::GlobalValue::I64(x + 1000)
             }
             other => *other,
         })
@@ -255,12 +251,9 @@ fn replacing_a_non_null_function_refuses_a_lossy_checkpoint() {
         .expect_err("a changed function cannot be silently omitted");
     assert!(
         matches!(
-            error.downcast_ref::<isoplane_sandbox::wasm_sandbox::image::state::SnapshotError>(),
+            error.downcast_ref::<isoplane_sandbox::wasm_sandbox::SnapshotError>(),
             Some(
-                isoplane_sandbox::wasm_sandbox::image::state::SnapshotError::TableMutation {
-                    slot: Some(0),
-                    ..
-                }
+                isoplane_sandbox::wasm_sandbox::SnapshotError::TableMutation { slot: Some(0), .. }
             )
         ),
         "the capture refusal must identify the changed table slot through a typed error"
@@ -312,13 +305,8 @@ fn growing_a_table_refuses_an_unrepresentable_checkpoint() {
         .expect_err("table growth cannot be silently omitted");
     assert!(
         matches!(
-            error.downcast_ref::<isoplane_sandbox::wasm_sandbox::image::state::SnapshotError>(),
-            Some(
-                isoplane_sandbox::wasm_sandbox::image::state::SnapshotError::TableMutation {
-                    slot: None,
-                    ..
-                }
-            )
+            error.downcast_ref::<isoplane_sandbox::wasm_sandbox::SnapshotError>(),
+            Some(isoplane_sandbox::wasm_sandbox::SnapshotError::TableMutation { slot: None, .. })
         ),
         "the capture refusal must identify changed table dimensions"
     );
@@ -346,7 +334,7 @@ fn changing_a_slots_nullness_refuses_a_lossy_checkpoint() {
             .capture_mutable_state()
             .expect_err("changed nullness must not be omitted");
         assert!(
-            matches!(error.downcast_ref::<isoplane_sandbox::wasm_sandbox::image::state::SnapshotError>(), Some(isoplane_sandbox::wasm_sandbox::image::state::SnapshotError::TableMutation { slot: Some(changed), .. }) if *changed == slot),
+            matches!(error.downcast_ref::<isoplane_sandbox::wasm_sandbox::SnapshotError>(), Some(isoplane_sandbox::wasm_sandbox::SnapshotError::TableMutation { slot: Some(changed), .. }) if *changed == slot),
             "the typed refusal must identify the slot whose nullness changed"
         );
     }

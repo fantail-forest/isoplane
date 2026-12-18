@@ -10,8 +10,7 @@ use crate::{
 use isoplane_contracts::identity::{Revision, RuntimeVersion};
 use isoplane_providers::application_secret_source::SettingsSnapshot;
 use isoplane_sandbox::wasm_sandbox::{
-    image::application::{ApplicationBase, ApplicationBundle, ApplicationPlan},
-    WasmSandbox,
+    ApplicationBase, ApplicationBundle, ApplicationPlan, WasmSandbox,
 };
 use std::sync::Arc;
 
@@ -87,7 +86,7 @@ impl InstallationInput {
                 directory,
                 &descriptor.owner,
                 self.engine.clone(),
-                isoplane_sandbox::wasm_sandbox::image::format::NativeLoad::VerifyPublication,
+                isoplane_sandbox::wasm_sandbox::NativeLoad::VerifyPublication,
                 release
                     .clone()
                     .map(|policy| (descriptor.policy.name.clone(), policy))

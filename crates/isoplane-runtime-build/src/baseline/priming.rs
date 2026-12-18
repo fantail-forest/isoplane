@@ -1,10 +1,10 @@
 //! SDK cache priming can produce no application layer or release.
 use super::*;
 use crate::runtime_validation::SdkRuntime;
-use isoplane_sandbox::wasm_sandbox::api::ModuleInput;
+use isoplane_sandbox::wasm_sandbox::ModuleInput;
 
 pub struct DebugCompilation {
-    pub module: isoplane_sandbox::wasm_sandbox::api::DebugModule,
+    pub module: isoplane_sandbox::wasm_sandbox::DebugModule,
     pub compilation: crate::compilation_cache::Compilation,
 }
 

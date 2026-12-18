@@ -1,16 +1,12 @@
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
-use isoplane_sandbox::wasm_sandbox::image::format::PreparedTemplate;
+use isoplane_sandbox::wasm_sandbox::PreparedTemplate;
 use {
     super::{CaptureError, FixturePlan, FixtureSettings},
     isoplane_contracts::identity::RuntimeVersion,
     isoplane_sandbox::wasm_sandbox::{
-        api::ModuleInput,
-        image::{
-            capture::PreparationStatistics,
-            runtime::{BaselineRequest, RuntimeImage},
-        },
+        BaselineRequest, ModuleInput, PreparationStatistics, RuntimeImage,
     },
 };
 use {

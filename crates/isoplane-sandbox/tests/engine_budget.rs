@@ -6,7 +6,7 @@ use common::*;
 use dispatch::http_dispatch;
 use isoplane_contracts::guest::result::ResultRecord;
 use isoplane_sandbox::wasm_sandbox::{
-    BudgetEnd, Completion, GuestTrap, RemainingBudget, StoreBackend,
+    testing::StoreBackend, BudgetEnd, Completion, GuestTrap, RemainingBudget,
 };
 
 fn read_u64(m: &[u8], off: usize) -> u64 {

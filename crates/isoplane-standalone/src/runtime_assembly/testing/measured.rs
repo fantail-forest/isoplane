@@ -3,7 +3,7 @@ use isoplane_harness::fakes::{FakeActivator, FakeBehaviour};
 use std::sync::Arc;
 use std::time::Duration;
 use {
-    isoplane_contracts::identity::Revision, isoplane_sandbox::wasm_sandbox::image::InstanceSource,
+    isoplane_contracts::identity::Revision, isoplane_sandbox::wasm_sandbox::testing::InstanceSource,
 };
 
 pub(crate) fn server() -> (tempfile::TempDir, Arc<StandaloneFixture>) {

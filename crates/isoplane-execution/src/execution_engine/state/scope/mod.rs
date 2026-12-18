@@ -17,13 +17,12 @@ pub use runtime::{ExecutionServices, OperationRuntime, ReadySignal};
 
 /// Serving import adapter specialized for execution's invocation scopes.
 #[cfg(any(test, feature = "test-util"))]
-pub type LivePlatform =
-    isoplane_sandbox::wasm_sandbox::platform::ServingPlatform<InstanceExecution>;
+pub type LivePlatform = isoplane_sandbox::wasm_sandbox::testing::ServingPlatform<InstanceExecution>;
 
 #[cfg(test)]
 use isoplane_contracts::guest::{imports, status::TrapCode};
 #[cfg(test)]
-use isoplane_sandbox::wasm_sandbox::{GuestImport, PlatformServices};
+use isoplane_sandbox::wasm_sandbox::testing::{GuestImport, PlatformServices};
 #[cfg(test)]
 use std::sync::Arc;
 
@@ -54,8 +53,8 @@ mod tests {
         Arc<Woken>,
     ) {
         let egress = Arc::new(
-            isoplane_sandbox::wasm_sandbox::network::OutboundConnections::system(
-                isoplane_sandbox::wasm_sandbox::network::ConnectionLimits::uniform(1)
+            isoplane_sandbox::wasm_sandbox::OutboundConnections::system(
+                isoplane_sandbox::wasm_sandbox::ConnectionLimits::uniform(1)
                     .expect("connection limits"),
             )
             .expect("egress policy"),
@@ -66,7 +65,7 @@ mod tests {
     /// A reactor-backed context in dispatch 1, under `limits` and reaching
     /// what `egress` allows.
     pub(super) fn reactor_bindings_with(
-        egress: Arc<isoplane_sandbox::wasm_sandbox::network::OutboundConnections>,
+        egress: Arc<isoplane_sandbox::wasm_sandbox::OutboundConnections>,
         limits: isoplane_contracts::config::Limits,
     ) -> (
         Arc<crate::execution_engine::state::scope::InstanceExecution>,
@@ -90,7 +89,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_retired_dispatch_cannot_rebind_to_a_replacement_with_the_same_number() {
-        use isoplane_sandbox::wasm_sandbox::api::ExecutionControl;
+        use isoplane_sandbox::wasm_sandbox::ExecutionControl;
         let (owner, woken) = reactor_bindings();
         let first = owner.current();
         let id = first.id();
@@ -147,7 +146,7 @@ mod tests {
 
     #[tokio::test]
     async fn revocation_cannot_reopen_background_work_or_the_disposed_operation_account() {
-        use isoplane_sandbox::wasm_sandbox::api::{
+        use isoplane_sandbox::wasm_sandbox::{
             ControlSignal, ExecutionControl, OperationError, OperationKind, SignalResult,
         };
         let (execution, _) = reactor_bindings();

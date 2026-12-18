@@ -9,7 +9,7 @@ use filesystem::{call, dispatch, RET, ROOT};
 use isoplane_contracts::guest::filesystem::Operation;
 use isoplane_contracts::guest::imports::MAX_OUT_BUFFER_BYTES;
 use isoplane_sandbox::wasm_sandbox::{
-    Completion, GuestFile, GuestFileSystem, RemainingBudget, SandboxProfile, StoreBackend,
+    testing::StoreBackend, Completion, GuestFile, GuestFileSystem, RemainingBudget, SandboxProfile,
     WasmSandbox,
 };
 

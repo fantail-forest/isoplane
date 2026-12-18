@@ -1,5 +1,5 @@
 use isoplane_contracts::config::GuestMemoryBytes;
-use isoplane_sandbox::wasm_sandbox::admission::ModuleAdmission;
+use isoplane_sandbox::wasm_sandbox::testing::ModuleAdmission;
 #[path = "common/managed.rs"]
 mod managed;
 

@@ -7,9 +7,10 @@ use std::path::Path;
 
 use common::*;
 use dispatch::http_dispatch;
-use isoplane_sandbox::wasm_sandbox::image::format::PreparedIdentity;
+use isoplane_sandbox::wasm_sandbox::PreparedIdentity;
 use isoplane_sandbox::wasm_sandbox::{
-    BackingFault, Completion, GuestTrap, RemainingBudget, StoreBackend, TemplateImage, WasmSandbox,
+    testing::StoreBackend, BackingFault, Completion, GuestTrap, RemainingBudget, TemplateImage,
+    WasmSandbox,
 };
 use isoplane_test_support::mapped_backing::truncate;
 use isoplane_test_support::ChildTest;
@@ -65,7 +66,10 @@ fn publish_layer(engine: &WasmSandbox, path: &Path) {
 fn failed_layer(
     engine: &WasmSandbox,
     directory: &Path,
-) -> (TemplateImage, isoplane_sandbox::wasm_sandbox::MappedState) {
+) -> (
+    TemplateImage,
+    isoplane_sandbox::wasm_sandbox::testing::MappedState,
+) {
     let path = directory.join("layer");
     publish_layer(engine, &path);
     let template = load(engine, &path);
@@ -139,10 +143,9 @@ fn comparing_a_page_with_a_failed_baseline_marks_its_template_failed() {
     let engine = test_engine();
     let directory = tempfile::tempdir().expect("directory");
     let (template, _instance) = failed_layer(&engine, directory.path());
-    template.memory_image_arc().page_eq(
-        0,
-        &[0; isoplane_sandbox::wasm_sandbox::image::IMAGE_PAGE_BYTES],
-    );
+    template
+        .memory_image_arc()
+        .page_eq(0, &[0; isoplane_sandbox::wasm_sandbox::IMAGE_PAGE_BYTES]);
     assert!(
         template.storage_failed(),
         "hibernation must be able to tell its comparison read failed storage"

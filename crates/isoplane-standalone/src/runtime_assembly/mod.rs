@@ -23,10 +23,7 @@ use isoplane_local::{
     catalog::{DeploymentRecords, RoutePublication, StartupGuard},
 };
 use isoplane_providers::application_metadata_source::ApplicationMetadataSource;
-use isoplane_sandbox::wasm_sandbox::{
-    network::{DestinationPolicy, OutboundConnections},
-    WasmSandbox,
-};
+use isoplane_sandbox::wasm_sandbox::{DestinationPolicy, OutboundConnections, WasmSandbox};
 use rustix::process::{getrlimit, setrlimit, Resource, Rlimit};
 use std::{
     future::Future,

@@ -16,9 +16,7 @@ use crate::{
 use isoplane_providers::{
     application_metadata_source::Descriptor, artifact_manager::ArtifactError,
 };
-use isoplane_sandbox::wasm_sandbox::image::{
-    application::ApplicationPlan, format::PreparedTemplate,
-};
+use isoplane_sandbox::wasm_sandbox::{ApplicationPlan, PreparedTemplate};
 use std::os::unix::fs::PermissionsExt;
 
 #[cfg(feature = "offline-publication")]

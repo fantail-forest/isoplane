@@ -6,24 +6,12 @@ use isoplane_contracts::{
     identity::RuntimeVersion,
 };
 use isoplane_providers::application_secret_source::GuestSettings;
-use std::path::Path;
-use {
-    isoplane_sandbox::wasm_sandbox::api::CaptureError,
-    isoplane_sandbox::wasm_sandbox::api::ModuleInput,
-    isoplane_sandbox::wasm_sandbox::api::ModuleProfile,
-    isoplane_sandbox::wasm_sandbox::api::ModulePurpose,
-    isoplane_sandbox::wasm_sandbox::api::PreparationNetwork,
-    isoplane_sandbox::wasm_sandbox::image::application::ApplicationBase,
-    isoplane_sandbox::wasm_sandbox::image::application::ApplicationBundle,
-    isoplane_sandbox::wasm_sandbox::image::application::ApplicationCapture,
-    isoplane_sandbox::wasm_sandbox::image::application::ApplicationPlan,
-    isoplane_sandbox::wasm_sandbox::image::format::PreparedIdentity,
-    isoplane_sandbox::wasm_sandbox::image::runtime::BaselineRequest,
-    isoplane_sandbox::wasm_sandbox::image::runtime::RuntimeImage,
-    isoplane_sandbox::wasm_sandbox::image::runtime::RuntimeSource,
-    isoplane_sandbox::wasm_sandbox::GuestFileSystem,
-    isoplane_sandbox::wasm_sandbox::SandboxProfile,
+use isoplane_sandbox::wasm_sandbox::{
+    ApplicationBase, ApplicationBundle, ApplicationCapture, ApplicationPlan, BaselineRequest,
+    CaptureError, GuestFileSystem, ModuleInput, ModuleProfile, ModulePurpose, PreparationNetwork,
+    PreparedIdentity, RuntimeImage, RuntimeSource, SandboxProfile,
 };
+use std::path::Path;
 
 #[derive(Clone)]
 pub struct FixtureSettings {

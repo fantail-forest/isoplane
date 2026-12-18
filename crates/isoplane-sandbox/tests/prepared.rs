@@ -2,8 +2,8 @@ mod common;
 use isoplane_test_support::published_files;
 
 use common::*;
-use isoplane_sandbox::wasm_sandbox::image::format::{PreparedError, PreparedIdentity};
-use isoplane_sandbox::wasm_sandbox::StoreBackend;
+use isoplane_sandbox::wasm_sandbox::testing::StoreBackend;
+use isoplane_sandbox::wasm_sandbox::{PreparedError, PreparedIdentity};
 
 /// Maps a template published at `path`.
 fn load(
@@ -30,7 +30,7 @@ fn restore(
             manifest_sha256,
             runtime_profile,
             &[],
-            isoplane_sandbox::wasm_sandbox::image::format::NativeLoad::ShareVerified,
+            isoplane_sandbox::wasm_sandbox::NativeLoad::ShareVerified,
         )
     }
 }
@@ -561,7 +561,7 @@ fn a_native_payload_is_verified_again_once_no_template_holds_it() {
 
 #[test]
 fn publication_readback_must_verify_its_native_copy_even_while_the_source_is_held() {
-    use isoplane_sandbox::wasm_sandbox::image::format::NativeLoad;
+    use isoplane_sandbox::wasm_sandbox::NativeLoad;
     let engine = test_engine();
     let directory = published_files::tempdir().unwrap();
     let (_, [(first, first_identity), (second, second_identity)]) =

@@ -115,26 +115,23 @@ pub(in crate::execution_engine) mod worker_tests {
 
     struct NoResolver;
     #[async_trait::async_trait]
-    impl isoplane_sandbox::wasm_sandbox::network::Resolver for NoResolver {
+    impl isoplane_sandbox::wasm_sandbox::Resolver for NoResolver {
         async fn resolve(
             &self,
             _h: &str,
             _p: u16,
-        ) -> Result<Vec<std::net::SocketAddr>, isoplane_sandbox::wasm_sandbox::network::DnsError>
-        {
+        ) -> Result<Vec<std::net::SocketAddr>, isoplane_sandbox::wasm_sandbox::DnsError> {
             Ok(vec![])
         }
     }
 
     pub(in crate::execution_engine) fn services() -> Arc<ExecutionServices> {
         Arc::new(ExecutionServices {
-            egress: Arc::new(
-                isoplane_sandbox::wasm_sandbox::network::OutboundConnections::new(
-                    Box::new(NoResolver),
-                    isoplane_sandbox::wasm_sandbox::network::ConnectionLimits::uniform(64)
-                        .expect("connection limits"),
-                ),
-            ),
+            egress: Arc::new(isoplane_sandbox::wasm_sandbox::OutboundConnections::new(
+                Box::new(NoResolver),
+                isoplane_sandbox::wasm_sandbox::ConnectionLimits::uniform(64)
+                    .expect("connection limits"),
+            )),
             http: Arc::new(FakeFetcher::default()),
         })
     }
@@ -296,7 +293,7 @@ pub(in crate::execution_engine) mod worker_tests {
 
     #[test]
     fn a_refused_slot_entry_closes_its_attached_upload_scope() {
-        use isoplane_sandbox::wasm_sandbox::streams::UploadReader;
+        use isoplane_sandbox::wasm_sandbox::UploadReader;
         let events = Events::new("busy-upload");
         let executor = executor(ExecutionConfig {
             exec_threads: 0,
@@ -535,7 +532,7 @@ pub(in crate::execution_engine) mod worker_tests {
         behaviour.slice_occupancy = Some(Duration::from_nanos(11));
         behaviour.response_streaming = true;
         let module = app(&executor, events.app(), behaviour);
-        let stream = isoplane_sandbox::wasm_sandbox::streams::ReplyStream::new(1);
+        let stream = isoplane_sandbox::wasm_sandbox::ReplyStream::new(1);
         let dispatch = {
             let executor = executor.clone();
             let module = module.clone();
@@ -659,7 +656,7 @@ pub(in crate::execution_engine) mod worker_tests {
             )
             .expect("admit the waiting dispatch");
         let instance = parked_after(1).await;
-        let stream = isoplane_sandbox::wasm_sandbox::streams::ReplyStream::new(1);
+        let stream = isoplane_sandbox::wasm_sandbox::ReplyStream::new(1);
         let gone = {
             let executor = executor.clone();
             let module = module.clone();

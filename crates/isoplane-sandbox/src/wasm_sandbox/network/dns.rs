@@ -10,41 +10,7 @@ use hickory_resolver::Hosts;
 use parking_lot::Mutex;
 use tokio::task::JoinSet;
 
-/// DNS configuration or lookup failure.
-#[derive(Debug, thiserror::Error)]
-pub enum DnsError {
-    /// The resolver returned no addresses for the name.
-    #[error("host resolved to no addresses")]
-    NoAddress,
-    /// The node's resolver settings cannot be loaded.
-    #[error("cannot initialize system DNS: {0}")]
-    Configuration(String),
-    /// The node's hosts records cannot be loaded.
-    #[error("cannot load system hosts: {0}")]
-    Hosts(#[source] std::io::Error),
-    /// The configured DNS service could not resolve a name.
-    #[error("DNS lookup for {host} failed ({kind:?}): {message}")]
-    Lookup {
-        /// Name requested by the caller.
-        host: String,
-        /// Portable classification supplied by the resolver implementation.
-        kind: isoplane_contracts::guest::native_io::DnsFailure,
-        /// Backend diagnostic retained without exposing its implementation through the resolver trait.
-        message: String,
-    },
-}
-
-impl DnsError {
-    /// Resolver failure classification, independent of destination policy and DNS backend.
-    pub fn kind(&self) -> isoplane_contracts::guest::native_io::DnsFailure {
-        use isoplane_contracts::guest::native_io::DnsFailure;
-        match self {
-            Self::NoAddress => DnsFailure::NotFound,
-            Self::Configuration(_) | Self::Hosts(_) => DnsFailure::Permanent,
-            Self::Lookup { kind, .. } => *kind,
-        }
-    }
-}
+use super::{DnsError, Resolver};
 
 fn classify(
     error: &hickory_resolver::net::NetError,
@@ -64,13 +30,6 @@ fn classify(
         // Other dependency errors represent malformed or unsupported resolver operations.
         _ => DnsFailure::Permanent,
     }
-}
-
-/// Resolves names without an operating-system blocking resolver call.
-#[async_trait::async_trait]
-pub trait Resolver: Send + Sync + 'static {
-    /// Resolve a name; dropping this future cancels all work owned by its lookup.
-    async fn resolve(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>, DnsError>;
 }
 
 /// Startup-loaded system DNS settings, search domains, and hosts records.

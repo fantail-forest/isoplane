@@ -8,16 +8,17 @@ use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord, HttpRe
 use isoplane_contracts::guest::native_io::{ByteCount, Error, Request, Response};
 use isoplane_execution::execution_engine::testing::LivePlatform;
 use isoplane_harness::{Network, Reactor};
-use isoplane_sandbox::wasm_sandbox::network::{AdditionalDestinations, PublicDestinations};
-use isoplane_sandbox::wasm_sandbox::store::DebugProgram;
+use isoplane_sandbox::wasm_sandbox::testing::DebugProgram;
 use isoplane_sandbox::wasm_sandbox::{
-    GuestFile, GuestFileSystem, GuestImport, PlatformServices, RemainingBudget,
+    testing::{GuestImport, PlatformServices},
+    GuestFile, GuestFileSystem, RemainingBudget,
 };
+use isoplane_sandbox::wasm_sandbox::{AdditionalDestinations, PublicDestinations};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use {
     isoplane_contracts::identity::{InstanceId, Revision},
-    isoplane_sandbox::wasm_sandbox::image::InstanceSource,
+    isoplane_sandbox::wasm_sandbox::testing::InstanceSource,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -73,7 +74,7 @@ impl PlatformServices for FragmentedReads {
         &mut self,
         call: GuestImport<'_>,
         output: &mut [u8],
-    ) -> Result<i64, isoplane_sandbox::wasm_sandbox::api::BindingError> {
+    ) -> Result<i64, isoplane_sandbox::wasm_sandbox::testing::BindingError> {
         self.inner.call_fill(call, output)
     }
 

@@ -2,7 +2,7 @@ use std::sync::atomic::Ordering;
 
 use crate::dotnet::{budget, fixture, Fixture, GuestRuntime, Request};
 use isoplane_contracts::guest::result::ResultRecord;
-use isoplane_sandbox::wasm_sandbox::{Completion, StoreBackend};
+use isoplane_sandbox::wasm_sandbox::{testing::StoreBackend, Completion};
 
 fn streaming(runtime: GuestRuntime) -> &'static Fixture {
     fixture("isoplane_guest_dotnet_bcl", runtime)

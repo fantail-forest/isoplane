@@ -54,7 +54,7 @@ fn terminal_dispatches_release_the_breaker_probe_before_their_last_reference() {
 
 /// Stands in for a host assertion firing during a slice.
 struct PanicsOnDispatch {
-    first: Option<Box<dyn isoplane_sandbox::wasm_sandbox::StoreBackend + Send>>,
+    first: Option<Box<dyn isoplane_sandbox::wasm_sandbox::testing::StoreBackend + Send>>,
     end_clock_unavailable: bool,
 }
 
@@ -68,7 +68,7 @@ enum FaultPoint {
     AcquirePanic,
 }
 
-impl isoplane_sandbox::wasm_sandbox::StoreBackend for PanicsOnDispatch {
+impl isoplane_sandbox::wasm_sandbox::testing::StoreBackend for PanicsOnDispatch {
     fn enter(
         &mut self,
         entry: SliceEntry<'_>,
@@ -135,8 +135,8 @@ impl InstanceSource for PanicActivator {
     }
     fn activate(
         &self,
-        _b: Box<dyn isoplane_sandbox::wasm_sandbox::PlatformServices>,
-    ) -> anyhow::Result<Box<dyn isoplane_sandbox::wasm_sandbox::StoreBackend + Send>> {
+        _b: Box<dyn isoplane_sandbox::wasm_sandbox::testing::PlatformServices>,
+    ) -> anyhow::Result<Box<dyn isoplane_sandbox::wasm_sandbox::testing::StoreBackend + Send>> {
         let first = match self.fault {
             FaultPoint::AcquireIo => {
                 return Err(std::io::Error::new(
@@ -147,12 +147,10 @@ impl InstanceSource for PanicActivator {
             }
             FaultPoint::EndClock => Some(FakeActivator::new(FakeBehaviour::done()).activate(_b)?),
             FaultPoint::AcquireError => {
-                return Err(
-                    isoplane_sandbox::wasm_sandbox::image::ReloadedTemplateDiffers {
-                        module: self.module.clone(),
-                    }
-                    .into(),
-                )
+                return Err(isoplane_sandbox::wasm_sandbox::ReloadedTemplateDiffers {
+                    module: self.module.clone(),
+                }
+                .into())
             }
             FaultPoint::AcquirePanic => panic!("controlled activation panic"),
             FaultPoint::Dispatch => None,
@@ -566,7 +564,7 @@ fn real_completion_cell(
         engine
             .load_template(&wasm)
             .map(|template| {
-                isoplane_sandbox::wasm_sandbox::image::ActivationImage::new(
+                isoplane_sandbox::wasm_sandbox::ActivationImage::new(
                     engine,
                     template,
                     module.clone(),
@@ -731,7 +729,7 @@ async fn ended_real_guest_response(transport_failure: bool) {
     let events = Events::new("real-response");
     let (executor, module) =
         real_completion_cell(&events, wasm, ExecutionConfig::default().slice_wall_ms_cap);
-    let stream = isoplane_sandbox::wasm_sandbox::streams::ReplyStream::new(1);
+    let stream = isoplane_sandbox::wasm_sandbox::ReplyStream::new(1);
     let task = {
         let executor = executor.clone();
         let module = module.clone();
@@ -1125,7 +1123,9 @@ fn a_clock_entry_refusal_reports_no_guest_execution() {
         panic!("no dispatch");
     };
     let owner = start.completion.clone();
-    isoplane_sandbox::wasm_sandbox::with_clock_failure(0, || engine.scheduler.run_dispatch(*start));
+    isoplane_sandbox::wasm_sandbox::testing::with_clock_failure(0, || {
+        engine.scheduler.run_dispatch(*start)
+    });
     let result = response.try_recv().expect("clock refusal");
     assert_eq!(result.status, 500);
     assert_eq!(
@@ -1188,9 +1188,9 @@ fn completion_waits_for_the_active_poll_but_not_transferred_operations_or_childr
     let background: Arc<dyn crate::execution_engine::accounting::reactor::Observer> = pool.clone();
     let mut child = None;
     let mut future = Box::pin(task.measure(async {
-        child = Some(Box::pin(
-            isoplane_sandbox::wasm_sandbox::api::task::inherit(std::future::pending()),
-        ));
+        child = Some(Box::pin(isoplane_sandbox::wasm_sandbox::task::inherit(
+            std::future::pending(),
+        )));
         attribution.set(&background);
         owner.select(TerminalReason::Success, 200);
         owner.finish();

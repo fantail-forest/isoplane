@@ -10,7 +10,7 @@ use hyper_util::rt::TokioIo;
 use isoplane_contracts::guest::calls::FetchRequest;
 use isoplane_contracts::guest::invocation::ResponseHead;
 use isoplane_contracts::guest::result::ResultRecord;
-use isoplane_sandbox::wasm_sandbox::network::DestinationPolicy;
+use isoplane_sandbox::wasm_sandbox::DestinationPolicy;
 
 use super::{common, config, get, manifest, serve, Rig, StandaloneFixture};
 

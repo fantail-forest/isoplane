@@ -4,7 +4,7 @@ use isoplane_harness::preparation::CaptureError;
 use isoplane_harness::preparation::{
     self, activate, dispatch, staged_guest, staged_guest_with_handle, Prepared,
 };
-use isoplane_sandbox::wasm_sandbox::{Completion, StoreBackend};
+use isoplane_sandbox::wasm_sandbox::{testing::StoreBackend, Completion};
 
 fn request(wasm: &[u8]) -> isoplane_harness::preparation::FixturePlan {
     preparation::request(wasm, common::engine_config(), common::request())

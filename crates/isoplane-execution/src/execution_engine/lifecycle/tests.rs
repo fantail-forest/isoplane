@@ -5,7 +5,7 @@ use crate::fakes::{FakeActivator, FakeBehaviour};
 #[test]
 fn an_instance_keeps_its_versions_settings_after_retirement() {
     use isoplane_providers::application_secret_source::GuestSettings;
-    use isoplane_sandbox::wasm_sandbox::{GuestImport, PlatformServices};
+    use isoplane_sandbox::wasm_sandbox::testing::{GuestImport, PlatformServices};
     let executor = executor(crate::fakes::execution_config("settings"));
     let activate = |version: &str, settings: &[u8]| {
         let module = Revision::new("app", version);

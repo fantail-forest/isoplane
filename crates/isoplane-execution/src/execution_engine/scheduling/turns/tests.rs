@@ -10,7 +10,7 @@ fn job(
     executor: &Arc<ExecutionEngine>,
     module: &Revision,
     did: u64,
-    stream: Option<Arc<isoplane_sandbox::wasm_sandbox::streams::ReplyStream>>,
+    stream: Option<Arc<isoplane_sandbox::wasm_sandbox::ReplyStream>>,
 ) -> (UnstartedInvocation, Answer, Arc<InvocationOwner>) {
     let rec = http(did);
     let owner = executor.completion_owner(module, &rec).expect("owner");
@@ -33,7 +33,7 @@ fn wake_after_the_requester_leaves(
     module: &Revision,
 ) -> (Arc<ResidentInstance>, Answer) {
     use futures::FutureExt;
-    let stream = isoplane_sandbox::wasm_sandbox::streams::ReplyStream::new(1);
+    let stream = isoplane_sandbox::wasm_sandbox::ReplyStream::new(1);
     let (job, response, owner) = job(executor, module, 1, Some(stream.clone()));
     executor.scheduler.run_dispatch(job);
     let slot = executor
@@ -665,7 +665,7 @@ fn a_queued_join_rechecks_memory_before_starting() {
                 engine
                     .load_template(&wasm)
                     .map(|template| {
-                        isoplane_sandbox::wasm_sandbox::image::ActivationImage::new(
+                        isoplane_sandbox::wasm_sandbox::ActivationImage::new(
                             engine,
                             template,
                             module.clone(),
@@ -1200,7 +1200,7 @@ fn a_host_panic_settles_a_waiting_join_without_another_turn() {
 
 #[test]
 fn clock_loss_with_a_ready_operation_ends_every_affected_owner_once() {
-    use isoplane_sandbox::wasm_sandbox::with_clock_failure;
+    use isoplane_sandbox::wasm_sandbox::testing::with_clock_failure;
     for joins in [0, 2] {
         let events = crate::test_events::Events::new("clock-loss");
         let engine = executor(ExecutionConfig {
@@ -1290,7 +1290,7 @@ fn a_background_clock_refusal_withdraws_an_idle_store_without_inventing_a_turn()
     slot.ctx.background.request();
     {
         let _execution = slot.lock_execution();
-        assert!(isoplane_sandbox::wasm_sandbox::with_clock_failure(
+        assert!(isoplane_sandbox::wasm_sandbox::testing::with_clock_failure(
             0,
             || engine.scheduler.run_background(&slot)
         ));

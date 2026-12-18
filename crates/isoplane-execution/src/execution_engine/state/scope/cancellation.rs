@@ -17,10 +17,8 @@ pub(crate) struct Cancellation {
 }
 
 impl Cancellation {
-    pub(super) fn network_lifetime(
-        &self,
-    ) -> isoplane_sandbox::wasm_sandbox::network::NetworkLifetime {
-        isoplane_sandbox::wasm_sandbox::network::NetworkLifetime::dispatch(self.network.clone())
+    pub(super) fn network_lifetime(&self) -> isoplane_sandbox::wasm_sandbox::NetworkLifetime {
+        isoplane_sandbox::wasm_sandbox::NetworkLifetime::dispatch(self.network.clone())
     }
 
     /// Returns false if cancellation was already requested.

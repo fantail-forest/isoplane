@@ -2,7 +2,9 @@ use crate::common::{activate, guest, DONE};
 use isoplane_contracts::guest::filesystem::{Operation, IMPORTS};
 use isoplane_contracts::guest::imports::Ty;
 use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord, HttpRequest};
-use isoplane_sandbox::wasm_sandbox::{Completion, RemainingBudget, StoreBackend, WasmSandbox};
+use isoplane_sandbox::wasm_sandbox::{
+    testing::StoreBackend, Completion, RemainingBudget, WasmSandbox,
+};
 
 /// The preopened root descriptor, stored by the module prologue.
 pub const ROOT: &str = "(i32.load (i32.const 1010))";

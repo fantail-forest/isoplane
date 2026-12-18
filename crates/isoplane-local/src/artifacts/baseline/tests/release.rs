@@ -11,7 +11,7 @@ use isoplane_runtime_build::{
     runtime_publication::{PublicationError, RuntimePublication},
     runtime_validation::BuildProfile,
 };
-use isoplane_sandbox::wasm_sandbox::image::runtime::BaselineImage;
+use isoplane_sandbox::wasm_sandbox::BaselineImage;
 use ring::signature::{Ed25519KeyPair, KeyPair};
 
 struct Installation {
@@ -59,10 +59,7 @@ impl Installation {
     fn publisher(
         &self,
         policy: &ReleaseAuthority,
-    ) -> impl BaselinePublisher<
-        RuntimeImage,
-        isoplane_sandbox::wasm_sandbox::image::capture::CaptureOutput,
-    > {
+    ) -> impl BaselinePublisher<RuntimeImage, isoplane_sandbox::wasm_sandbox::CaptureOutput> {
         // SAFETY: these private test installations have independent signers.
         unsafe {
             LocalArtifactStore::offline(&self.directory.path().join("node"), policy.clone())

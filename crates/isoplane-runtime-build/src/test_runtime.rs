@@ -1,10 +1,7 @@
 use crate::runtime_validation::{BuildProfile, RuntimeInput};
 use isoplane_contracts::{config::GuestMemoryBytes, identity::RuntimeVersion};
 use isoplane_sandbox::wasm_sandbox::SandboxProfile;
-use isoplane_sandbox::wasm_sandbox::{
-    api::{ModuleInput, ModuleProfile, ModulePurpose},
-    WasmSandbox,
-};
+use isoplane_sandbox::wasm_sandbox::{ModuleInput, ModuleProfile, ModulePurpose, WasmSandbox};
 use std::sync::Arc;
 
 pub(crate) fn baseline() -> BuildProfile {

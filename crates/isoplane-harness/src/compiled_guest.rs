@@ -4,17 +4,14 @@ use std::sync::{Arc, OnceLock, Weak};
 
 use parking_lot::Mutex;
 
-use {
-    isoplane_runtime_build::compilation_cache::retention::Retention,
-    isoplane_runtime_build::compilation_cache::retention::StorageKey,
-    isoplane_runtime_build::compilation_cache::retention::PROJECT_CACHE_BYTES,
+use isoplane_runtime_build::compilation_cache::retention::{
+    Retention, StorageKey, PROJECT_CACHE_BYTES,
 };
 use {
-    isoplane_runtime_build::compilation_cache::CompilationCache,
-    isoplane_runtime_build::compilation_cache::CompiledImage,
-    isoplane_sandbox::wasm_sandbox::GuestFileSystem, isoplane_sandbox::wasm_sandbox::ModuleHash,
-    isoplane_sandbox::wasm_sandbox::SandboxProfile, isoplane_sandbox::wasm_sandbox::TemplateImage,
-    isoplane_sandbox::wasm_sandbox::WasmSandbox,
+    isoplane_runtime_build::compilation_cache::{CompilationCache, CompiledImage},
+    isoplane_sandbox::wasm_sandbox::{
+        GuestFileSystem, ModuleHash, SandboxProfile, TemplateImage, WasmSandbox,
+    },
 };
 
 struct CompiledGuests(Retention);
@@ -118,7 +115,7 @@ mod tests {
     }
 
     use super::*;
-    use isoplane_sandbox::wasm_sandbox::{GuestImport, PlatformServices, StoreBackend};
+    use isoplane_sandbox::wasm_sandbox::testing::{GuestImport, PlatformServices, StoreBackend};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]

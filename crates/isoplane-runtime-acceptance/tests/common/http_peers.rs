@@ -15,7 +15,7 @@ use isoplane_harness::Reactor;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsAcceptor;
-use {isoplane_contracts::identity::InstanceId, isoplane_sandbox::wasm_sandbox::network::Resolver};
+use {isoplane_contracts::identity::InstanceId, isoplane_sandbox::wasm_sandbox::Resolver};
 
 use crate::admitted::admitting;
 pub use crate::tls_chains::Certificate;

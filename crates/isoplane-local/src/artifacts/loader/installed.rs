@@ -14,8 +14,7 @@ use isoplane_providers::{
     artifact_manager::{ArtifactError, TemplateLease},
 };
 use isoplane_sandbox::wasm_sandbox::{
-    image::{format::NativeLoad, ActivationImage, ServingTemplate},
-    TemplateImage, WasmSandbox,
+    ActivationImage, NativeLoad, ServingTemplate, TemplateImage, WasmSandbox,
 };
 use parking_lot::Mutex;
 use std::{

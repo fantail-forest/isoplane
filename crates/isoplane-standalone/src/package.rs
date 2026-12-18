@@ -101,7 +101,7 @@ impl ApplicationPackageReader {
         let runtime = self.select(&archive.runtime)?;
         let module = Self::module(runtime)?;
         Ok(AdmittedPackage {
-            module: isoplane_sandbox::wasm_sandbox::api::ModuleInput::new(&module),
+            module: isoplane_sandbox::wasm_sandbox::ModuleInput::new(&module),
             runtime: isoplane_contracts::identity::RuntimeVersion::SharedRuntime {
                 sdk_version: runtime.sdk().to_owned(),
             },

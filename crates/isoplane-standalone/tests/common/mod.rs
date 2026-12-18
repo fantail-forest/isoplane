@@ -9,7 +9,7 @@ use http_body_util::{BodyExt, Full};
 use hyper::{Request, StatusCode};
 use hyper_util::rt::TokioIo;
 use isoplane_contracts::config::AppManifest;
-use isoplane_sandbox::wasm_sandbox::network::DestinationPolicy;
+use isoplane_sandbox::wasm_sandbox::DestinationPolicy;
 use isoplane_standalone::configuration::{ApplicationPolicy, CommandInputs};
 use isoplane_standalone::testing::StandaloneFixture;
 use tokio::net::TcpStream;

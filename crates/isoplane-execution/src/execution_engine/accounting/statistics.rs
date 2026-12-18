@@ -123,7 +123,7 @@ pub struct ExecutionMetrics {
     /// defect.
     pub refused_transitions: AtomicU64,
 
-    population: Arc<isoplane_sandbox::wasm_sandbox::store::StorePopulation>,
+    population: Arc<isoplane_sandbox::wasm_sandbox::StorePopulation>,
 
     pub activation_us: Histogram,
 

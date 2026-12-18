@@ -1,5 +1,5 @@
 use isoplane_contracts::config::ValidationLimits;
-use isoplane_sandbox::wasm_sandbox::admission::{ModuleAdmission, ViolationCode as V};
+use isoplane_sandbox::wasm_sandbox::{testing::ModuleAdmission, ViolationCode as V};
 
 #[path = "common/validate.rs"]
 mod validate;
@@ -470,7 +470,7 @@ fn malformed_binary_is_rejected_as_malformed() {
 
 #[test]
 fn engine_profile_has_the_dangerous_proposals_off() {
-    let f = isoplane_sandbox::wasm_sandbox::admission::ENGINE_FEATURES;
+    let f = isoplane_sandbox::wasm_sandbox::testing::ENGINE_FEATURES;
     assert!(
         !f.threads(),
         "threads on would give the guest a counting thread"

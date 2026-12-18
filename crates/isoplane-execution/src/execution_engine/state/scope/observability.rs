@@ -1,15 +1,15 @@
 use super::LivePlatform;
-use isoplane_sandbox::wasm_sandbox::platform::GUEST_LOG_TARGET;
+use isoplane_sandbox::wasm_sandbox::GUEST_LOG_TARGET;
 #[cfg(test)]
 mod tests {
     use super::super::tests::call;
     use super::*;
     use crate::test_events::Events;
-    use isoplane_sandbox::wasm_sandbox::PlatformServices;
+    use isoplane_sandbox::wasm_sandbox::testing::PlatformServices;
     use std::sync::Arc;
     use {
         crate::execution_engine::state::scope::InstanceExecution,
-        isoplane_sandbox::wasm_sandbox::platform::ApplicationPolicy,
+        isoplane_sandbox::wasm_sandbox::testing::ApplicationPolicy,
     };
 
     fn ctx(events: &Events) -> Arc<InstanceExecution> {
@@ -41,12 +41,10 @@ mod tests {
         let mut context = ctx(&events);
         Arc::get_mut(&mut context)
             .expect("new context has no other owner")
-            .configure_resources(
-                isoplane_sandbox::wasm_sandbox::resources::GuestResourceLimits {
-                    log_bytes_per_dispatch: u32::MAX,
-                    ..Default::default()
-                },
-            );
+            .configure_resources(isoplane_sandbox::wasm_sandbox::GuestResourceLimits {
+                log_bytes_per_dispatch: u32::MAX,
+                ..Default::default()
+            });
         context.current().scope.set_log_usage(u32::MAX - 1);
         let mut bindings = LivePlatform::new(context.clone());
         bindings.call_sync(call("log_emit", b"a", [2, 0, 0]));
@@ -65,12 +63,10 @@ mod tests {
             let mut context = ctx(&events);
             Arc::get_mut(&mut context)
                 .expect("new context has no other owner")
-                .configure_resources(
-                    isoplane_sandbox::wasm_sandbox::resources::GuestResourceLimits {
-                        log_bytes_per_dispatch: bytes,
-                        ..Default::default()
-                    },
-                );
+                .configure_resources(isoplane_sandbox::wasm_sandbox::GuestResourceLimits {
+                    log_bytes_per_dispatch: bytes,
+                    ..Default::default()
+                });
             context.begin_dispatch(1, 1);
             let mut bindings = LivePlatform::new(context.clone());
             bindings.call_sync(call("log_emit", b"abc", [2, 0, 0]));

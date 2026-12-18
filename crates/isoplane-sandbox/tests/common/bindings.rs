@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
-use isoplane_sandbox::wasm_sandbox::{GuestImport, PlatformServices};
+use isoplane_sandbox::wasm_sandbox::testing::{GuestImport, PlatformServices};
 
 /// Records what the guest asked for, and hands back a coarse clock that
 /// advances on every read, so a frozen-clock test is testing the engine's
@@ -132,13 +132,13 @@ impl PlatformServices for TestBindings {
         &mut self,
         call: GuestImport<'_>,
         out: &mut [u8],
-    ) -> Result<i64, isoplane_sandbox::wasm_sandbox::api::BindingError> {
+    ) -> Result<i64, isoplane_sandbox::wasm_sandbox::testing::BindingError> {
         self.note(&call);
         if !self.allow_fill
             || (call.import == "entropy_fill" && self.rec.deny_entropy.load(Ordering::Relaxed))
         {
             return Err(
-                isoplane_sandbox::wasm_sandbox::api::BindingError::Unsupported(call.import),
+                isoplane_sandbox::wasm_sandbox::testing::BindingError::Unsupported(call.import),
             );
         }
         if call.import == "runtime_config_get" {

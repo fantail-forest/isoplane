@@ -6,7 +6,7 @@ mod tests {
     #[tokio::test]
     async fn abandoned_reads_preserve_the_source_and_undelivered_bytes() {
         use crate::execution_engine::operations::PendingOperations;
-        use isoplane_sandbox::wasm_sandbox::streams::UploadReader;
+        use isoplane_sandbox::wasm_sandbox::UploadReader;
         use std::collections::VecDeque;
         struct Chunks(VecDeque<Vec<u8>>);
         #[async_trait::async_trait]
@@ -46,21 +46,19 @@ mod tests {
     use super::super::tests::{call, ctx};
     use super::*;
     use isoplane_contracts::guest::invocation::ResponseHead;
-    use isoplane_sandbox::wasm_sandbox::PlatformServices;
+    use isoplane_sandbox::wasm_sandbox::testing::PlatformServices;
 
     #[test]
     fn a_response_budget_refusal_cannot_publish_streaming_headers() {
         let mut context = ctx();
         Arc::get_mut(&mut context)
             .expect("new context")
-            .configure_resources(
-                isoplane_sandbox::wasm_sandbox::resources::GuestResourceLimits {
-                    response_handles: 0,
-                    ..Default::default()
-                },
-            );
+            .configure_resources(isoplane_sandbox::wasm_sandbox::GuestResourceLimits {
+                response_handles: 0,
+                ..Default::default()
+            });
         context.begin_dispatch(1, 1);
-        let transport = isoplane_sandbox::wasm_sandbox::streams::ReplyStream::new(1024);
+        let transport = isoplane_sandbox::wasm_sandbox::ReplyStream::new(1024);
         context
             .current()
             .scope
@@ -96,7 +94,7 @@ mod tests {
         use futures::FutureExt;
         let context = ctx();
         context.begin_dispatch(1, 1);
-        let transport = isoplane_sandbox::wasm_sandbox::streams::ReplyStream::new(1024);
+        let transport = isoplane_sandbox::wasm_sandbox::ReplyStream::new(1024);
         context
             .current()
             .scope
@@ -143,7 +141,7 @@ mod tests {
     fn a_second_streaming_response_for_one_dispatch_is_a_protocol_trap() {
         let context = ctx();
         context.begin_dispatch(1, 1);
-        let transport = isoplane_sandbox::wasm_sandbox::streams::ReplyStream::new(1024);
+        let transport = isoplane_sandbox::wasm_sandbox::ReplyStream::new(1024);
         context
             .current()
             .scope
@@ -174,16 +172,22 @@ mod tests {
         let (context, _) = super::super::tests::reactor_bindings();
         let first = context.start_dispatch(1, 101);
         let second = context.start_dispatch(2, 202);
-        let first_stream = isoplane_sandbox::wasm_sandbox::streams::ReplyStream::new(1024);
-        let second_stream = isoplane_sandbox::wasm_sandbox::streams::ReplyStream::new(1024);
+        let first_stream = isoplane_sandbox::wasm_sandbox::ReplyStream::new(1024);
+        let second_stream = isoplane_sandbox::wasm_sandbox::ReplyStream::new(1024);
         first.scope.streams.attach_reply(first_stream.clone());
         second.scope.streams.attach_reply(second_stream.clone());
-        first.scope.streams.attach_upload(
-            isoplane_sandbox::wasm_sandbox::streams::UploadReader::new(None, true),
-        );
-        second.scope.streams.attach_upload(
-            isoplane_sandbox::wasm_sandbox::streams::UploadReader::new(None, false),
-        );
+        first
+            .scope
+            .streams
+            .attach_upload(isoplane_sandbox::wasm_sandbox::UploadReader::new(
+                None, true,
+            ));
+        second
+            .scope
+            .streams
+            .attach_upload(isoplane_sandbox::wasm_sandbox::UploadReader::new(
+                None, false,
+            ));
         let mut bindings = LivePlatform::new(context.clone());
         let head = postcard::to_allocvec(&ResponseHead {
             status: 200,
@@ -237,7 +241,7 @@ mod tests {
         for (owner, bytes) in [(11, b"first".as_slice()), (22, b"second".as_slice())] {
             let dispatch = context.start_dispatch(0, owner);
             dispatch.scope.streams.attach_upload(
-                isoplane_sandbox::wasm_sandbox::streams::UploadReader::new(
+                isoplane_sandbox::wasm_sandbox::UploadReader::new(
                     Some(Box::new(Upload(Some(bytes.to_vec())))),
                     true,
                 ),

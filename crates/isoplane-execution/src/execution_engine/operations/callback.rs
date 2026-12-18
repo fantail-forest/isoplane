@@ -61,7 +61,7 @@ impl PendingOperations {
         owner: OperationOwner,
         limit: u32,
         receiver: Arc<dyn ReadySignal>,
-    ) -> Option<Arc<dyn isoplane_sandbox::wasm_sandbox::api::OperationCompletion>> {
+    ) -> Option<Arc<dyn isoplane_sandbox::wasm_sandbox::OperationCompletion>> {
         Some(crate::execution_engine::callbacks::CompletionPort::new(
             self, owner, limit, receiver, None,
         )?)
@@ -378,7 +378,7 @@ mod tests {
 
     #[test]
     fn a_discarded_cancellation_cannot_be_reissued_under_a_new_guest_number() {
-        use isoplane_sandbox::wasm_sandbox::api::{
+        use isoplane_sandbox::wasm_sandbox::{
             ControlSignal::Cancellation, OperationCompletion, SignalResult,
         };
         let instance = InstanceId::issue().unwrap();
@@ -405,7 +405,7 @@ mod tests {
     #[test]
     fn control_wakes_are_scoped_coalesced_and_independent_of_guest_capacity() {
         use crate::execution_engine::callbacks::CompletionPort;
-        use isoplane_sandbox::wasm_sandbox::api::{
+        use isoplane_sandbox::wasm_sandbox::{
             ControlSignal::*, OperationCompletion, SignalResult::*,
         };
         let table = Arc::new(PendingOperations::new(0));

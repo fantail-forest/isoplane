@@ -20,8 +20,8 @@ pub(super) struct InFlight {
 }
 
 pub(crate) struct HttpExchange {
-    pub(crate) response: Arc<isoplane_sandbox::wasm_sandbox::streams::ReplyStream>,
-    pub(crate) upload: Option<Arc<isoplane_sandbox::wasm_sandbox::streams::UploadReader>>,
+    pub(crate) response: Arc<isoplane_sandbox::wasm_sandbox::ReplyStream>,
+    pub(crate) upload: Option<Arc<isoplane_sandbox::wasm_sandbox::UploadReader>>,
 }
 
 /// The single owner of an accepted request that has never entered guest
@@ -31,8 +31,8 @@ pub(super) struct UnstartedInvocation {
     pub(super) provisional: Option<super::instances::ProvisionalStore>,
     pub(super) rec: DispatchRecord,
     pub(super) responder: super::admission::request::Responder,
-    pub(super) stream: Option<Arc<isoplane_sandbox::wasm_sandbox::streams::ReplyStream>>,
-    pub(super) upload: Option<Arc<isoplane_sandbox::wasm_sandbox::streams::UploadReader>>,
+    pub(super) stream: Option<Arc<isoplane_sandbox::wasm_sandbox::ReplyStream>>,
+    pub(super) upload: Option<Arc<isoplane_sandbox::wasm_sandbox::UploadReader>>,
     pub(super) completion: Arc<InvocationOwner>,
 }
 
@@ -180,8 +180,8 @@ pub(super) type ReserveReturns =
 pub enum ReadyWork {
     Operation {
         instance: InstanceId,
-        id: isoplane_sandbox::wasm_sandbox::api::OperationId,
-        ticket: Option<isoplane_sandbox::wasm_sandbox::api::OperationTicket>,
+        id: isoplane_sandbox::wasm_sandbox::OperationId,
+        ticket: Option<isoplane_sandbox::wasm_sandbox::OperationTicket>,
     },
     Grace {
         instance: InstanceId,

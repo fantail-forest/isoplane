@@ -5,7 +5,7 @@ use isoplane_contracts::guest::invocation::HttpRequest;
 use isoplane_contracts::identity::Revision;
 use isoplane_execution::execution_engine::{testing::RequestRoute, ExecutionEngine};
 use isoplane_providers::application_secret_source::GuestSettings;
-use isoplane_sandbox::wasm_sandbox::image::ActivationImage;
+use isoplane_sandbox::wasm_sandbox::ActivationImage;
 use isoplane_sandbox::wasm_sandbox::{GuestFile, GuestFileSystem, WasmSandbox};
 use std::sync::Arc;
 use std::time::Duration;

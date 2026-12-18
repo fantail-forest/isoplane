@@ -1,7 +1,7 @@
 use std::net::SocketAddr;
 
-use isoplane_sandbox::wasm_sandbox::network::DnsError;
-use isoplane_sandbox::wasm_sandbox::network::Resolver;
+use isoplane_sandbox::wasm_sandbox::DnsError;
+use isoplane_sandbox::wasm_sandbox::Resolver;
 
 /// A resolver answering every name with the same addresses.
 pub struct FixedDns(pub Vec<std::net::IpAddr>);

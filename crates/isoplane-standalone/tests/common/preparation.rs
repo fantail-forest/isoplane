@@ -97,7 +97,7 @@ impl Guest {
     pub fn package(self) -> isoplane_local::catalog::AdmittedPackage {
         isoplane_local::catalog::AdmittedPackage {
             runtime: self.runtime,
-            module: isoplane_sandbox::wasm_sandbox::api::ModuleInput::new(&self.wasm),
+            module: isoplane_sandbox::wasm_sandbox::ModuleInput::new(&self.wasm),
             files: self.files,
         }
     }

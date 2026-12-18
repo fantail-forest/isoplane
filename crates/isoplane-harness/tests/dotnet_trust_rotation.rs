@@ -5,11 +5,11 @@ use std::process::Command;
 use isoplane_fixtures::GuestRuntime;
 use isoplane_harness::preparation::shared_runtime::Application;
 use isoplane_harness::{Reactor, ReturnedGuest};
-use isoplane_sandbox::wasm_sandbox::network::DnsError;
+use isoplane_sandbox::wasm_sandbox::DnsError;
 use isoplane_sandbox::wasm_sandbox::{GuestFile, GuestFileSystem};
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::CertificateDer;
-use {isoplane_contracts::identity::InstanceId, isoplane_sandbox::wasm_sandbox::network::Resolver};
+use {isoplane_contracts::identity::InstanceId, isoplane_sandbox::wasm_sandbox::Resolver};
 
 #[path = "common/managed.rs"]
 mod managed;

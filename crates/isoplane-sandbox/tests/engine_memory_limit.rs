@@ -9,7 +9,7 @@ use bindings::{Recorder, TestBindings};
 use initialization_bindings::InitializationTestBindings;
 use isoplane_contracts::guest::WASM_PAGE_SIZE;
 use isoplane_sandbox::wasm_sandbox::{
-    Completion, RemainingBudget, SandboxProfile, StoreBackend, WasmSandbox,
+    testing::StoreBackend, Completion, RemainingBudget, SandboxProfile, WasmSandbox,
 };
 
 fn observed_limit(
@@ -135,7 +135,7 @@ fn an_application_initialized_to_its_limit_grows_to_its_ceiling_once_it_serves_d
         .prepare_initialized_template(
             &source,
             &mut initializing,
-            isoplane_sandbox::wasm_sandbox::image::format::PreparedIdentity {
+            isoplane_sandbox::wasm_sandbox::PreparedIdentity {
                 input_hash: [1; 32],
                 runtime_profile: [2; 32],
                 initialization_hash: [3; 32],

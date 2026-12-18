@@ -1,4 +1,4 @@
-use isoplane_sandbox::wasm_sandbox::admission::ViolationCode as V;
+use isoplane_sandbox::wasm_sandbox::ViolationCode as V;
 
 #[path = "common/validate.rs"]
 mod validate;

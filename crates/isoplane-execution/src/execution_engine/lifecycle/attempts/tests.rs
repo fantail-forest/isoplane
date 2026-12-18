@@ -15,12 +15,8 @@ use isoplane_providers::{
     },
 };
 use isoplane_sandbox::wasm_sandbox::{
-    api::{CaptureError, ModuleInput},
-    image::{
-        application::{ApplicationBase, ApplicationBundle, ApplicationCapture, ApplicationPlan},
-        ActivationImage, ServingTemplate,
-    },
-    SandboxProfile, WasmSandbox,
+    ActivationImage, ApplicationBase, ApplicationBundle, ApplicationCapture, ApplicationPlan,
+    CaptureError, ModuleInput, SandboxProfile, ServingTemplate, WasmSandbox,
 };
 use std::{
     sync::atomic::{AtomicBool, AtomicUsize},

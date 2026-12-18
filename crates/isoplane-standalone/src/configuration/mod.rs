@@ -53,7 +53,7 @@ pub enum FieldViolation {
     #[error("invalid host settings: {0}")]
     InvalidHost(String),
     #[error("invalid [network] connection limits: {0}")]
-    InvalidNetwork(isoplane_sandbox::wasm_sandbox::network::ConnectionLimitsError),
+    InvalidNetwork(isoplane_sandbox::wasm_sandbox::ConnectionLimitsError),
     #[error("diagnostic connection limit exceeds semaphore capacity")]
     Diagnostics,
     #[error("invalid OTLP {0} endpoint. Supply an HTTP(S) endpoint without credentials, a query or a fragment")]

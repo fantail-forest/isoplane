@@ -2,10 +2,7 @@
 //! mapping is speculative and cannot stand in for the serving lease.
 use super::*;
 use crate::execution_engine::state::AcquisitionOperation;
-use isoplane_sandbox::wasm_sandbox::{
-    api::{ActivationError, StoreRequest},
-    WasmSandbox,
-};
+use isoplane_sandbox::wasm_sandbox::{ActivationError, StoreRequest, WasmSandbox};
 
 impl InstanceManager {
     pub(in crate::execution_engine) fn prefetch(

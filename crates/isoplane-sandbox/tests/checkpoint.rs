@@ -4,17 +4,17 @@ use std::path::Path;
 
 use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord};
 use isoplane_contracts::guest::result::ResultRecord;
-use isoplane_sandbox::wasm_sandbox::image::checkpoint::backing::{
+use isoplane_sandbox::wasm_sandbox::checkpoint::backing::{
     LocalSnapshotStorage, SnapshotBytes, SnapshotStorage,
 };
-use isoplane_sandbox::wasm_sandbox::image::checkpoint::codec::{
+use isoplane_sandbox::wasm_sandbox::checkpoint::codec::{
     save, size_bound, Snapshot, SnapshotShape,
 };
-use isoplane_sandbox::wasm_sandbox::image::checkpoint::Binding;
-use isoplane_sandbox::wasm_sandbox::image::format::PreparedIdentity;
+use isoplane_sandbox::wasm_sandbox::checkpoint::Binding;
+use isoplane_sandbox::wasm_sandbox::PreparedIdentity;
 use isoplane_sandbox::wasm_sandbox::{
-    Completion, GuestImport, PlatformServices, RemainingBudget, SandboxProfile, StoreBackend,
-    TemplateImage, WasmSandbox,
+    testing::{GuestImport, PlatformServices, StoreBackend},
+    Completion, RemainingBudget, SandboxProfile, TemplateImage, WasmSandbox,
 };
 
 struct NoImports;

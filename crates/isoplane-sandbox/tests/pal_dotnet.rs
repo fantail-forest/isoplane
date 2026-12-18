@@ -1,6 +1,6 @@
 use isoplane_contracts::config::GuestMemoryBytes;
-use isoplane_sandbox::wasm_sandbox::admission::{ModuleAdmission, ViolationCode};
 use isoplane_sandbox::wasm_sandbox::WasmSandbox;
+use isoplane_sandbox::wasm_sandbox::{testing::ModuleAdmission, ViolationCode};
 
 fn engine() -> WasmSandbox {
     WasmSandbox::new(isoplane_fixtures::engine_config(2)).expect("the test engine must start")

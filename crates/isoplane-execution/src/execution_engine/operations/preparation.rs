@@ -7,8 +7,8 @@ use crate::execution_engine::{
     ReadySignal,
 };
 use isoplane_sandbox::wasm_sandbox::{
-    api::{CaptureError, OperationOwner, PreparationId, PreparationNetwork, PreparationOperations},
-    network::NetworkLifetime,
+    CaptureError, NetworkLifetime, OperationOwner, PreparationId, PreparationNetwork,
+    PreparationOperations,
 };
 use parking_lot::Mutex;
 use std::sync::Arc;
@@ -323,7 +323,7 @@ mod tests {
         AddressFamily, DurationNanos, ResourceHandle, ResourceKind,
     };
     use isoplane_contracts::guest::result::ResultRecord;
-    use isoplane_sandbox::wasm_sandbox::PlatformServices;
+    use isoplane_sandbox::wasm_sandbox::testing::PlatformServices;
     use tokio::io::AsyncReadExt;
 
     use crate::execution_engine::state::scope::LivePlatform;
@@ -333,8 +333,7 @@ mod tests {
         identity::InstanceId,
     };
     use isoplane_sandbox::wasm_sandbox::{
-        api::{NetworkAuthority, ResourceOwner},
-        network::OutboundConnections,
+        testing::ResourceOwner, NetworkAuthority, OutboundConnections,
     };
 
     fn network_policy() -> PreparationNetwork {
@@ -433,7 +432,7 @@ mod tests {
 
     fn system_policy() -> OutboundConnections {
         OutboundConnections::system(
-            isoplane_sandbox::wasm_sandbox::network::ConnectionLimits::uniform(4)
+            isoplane_sandbox::wasm_sandbox::ConnectionLimits::uniform(4)
                 .expect("connection limits"),
         )
         .unwrap()
@@ -456,12 +455,10 @@ mod tests {
             isoplane_contracts::config::Limits::default(),
             Some(runtime),
         );
-        context.configure_resources(
-            isoplane_sandbox::wasm_sandbox::resources::GuestResourceLimits {
-                native_handles,
-                ..Default::default()
-            },
-        );
+        context.configure_resources(isoplane_sandbox::wasm_sandbox::GuestResourceLimits {
+            native_handles,
+            ..Default::default()
+        });
         context.begin_dispatch(0, 1);
         (LivePlatform::new(Arc::new(context)), futures)
     }
@@ -654,13 +651,13 @@ mod tests {
         let completion = io.platform.runtime().unwrap().callbacks();
         let ticket = completion
             .register(
-                isoplane_sandbox::wasm_sandbox::api::OperationKind::Task,
+                isoplane_sandbox::wasm_sandbox::OperationKind::Task,
                 isoplane_contracts::guest::native_io::canonical::POLL_IMPORT,
             )
             .unwrap();
         completion.ready(
             ticket,
-            isoplane_sandbox::wasm_sandbox::api::OperationValue::from_record(ResultRecord::Ok(
+            isoplane_sandbox::wasm_sandbox::OperationValue::from_record(ResultRecord::Ok(
                 Vec::new(),
             )),
         );

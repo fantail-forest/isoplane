@@ -1,7 +1,7 @@
 use isoplane_contracts::config::AppManifest;
 use isoplane_contracts::identity::RuntimeVersion;
-use isoplane_sandbox::wasm_sandbox::admission::AdmissionError;
-use isoplane_sandbox::wasm_sandbox::{admission::ValidationReport, api::ModuleInput, WasmSandbox};
+use isoplane_sandbox::wasm_sandbox::AdmissionError;
+use isoplane_sandbox::wasm_sandbox::{ModuleInput, ValidationReport, WasmSandbox};
 
 fn self_contained(app: &AppManifest, wasm: &[u8]) -> Result<ValidationReport, AdmissionError> {
     WasmSandbox::check_application(&ModuleInput::new(wasm), &RuntimeVersion::RawWasm, app)
@@ -57,7 +57,7 @@ fn an_undeclared_import_is_rejected_by_both_admission_paths() {
         shared_runtime(&manifest, &wasm),
     ] {
         assert!(matches!(result, Err(AdmissionError::Rejected(violations))
-            if violations.iter().any(|v| v.code == isoplane_sandbox::wasm_sandbox::admission::ViolationCode::V1UndeclaredImport)));
+            if violations.iter().any(|v| v.code == isoplane_sandbox::wasm_sandbox::ViolationCode::V1UndeclaredImport)));
     }
 }
 
@@ -81,8 +81,7 @@ fn the_compressed_module_budget_accepts_the_exact_boundary() {
     let size = zstd::encode_all(wasm.as_slice(), 19).unwrap().len() as u64;
     let mut app = manifest("bounded");
     use isoplane_sandbox::wasm_sandbox::{
-        api::{AdmissionFault, ModuleProfile, ModulePurpose},
-        SandboxProfile,
+        AdmissionFault, ModuleProfile, ModulePurpose, SandboxProfile,
     };
     let sandbox = WasmSandbox::new(SandboxProfile {
         pooling: false,
@@ -120,7 +119,7 @@ fn shared_runtime_admission_allows_wasm32_memory_without_charging_its_size_to_th
     assert!(shared_runtime(&app, &wasm).is_ok());
     assert!(
         matches!(self_contained(&app, &wasm), Err(AdmissionError::Rejected(violations))
-        if violations.iter().any(|v| v.code == isoplane_sandbox::wasm_sandbox::admission::ViolationCode::V3MemoryShape))
+        if violations.iter().any(|v| v.code == isoplane_sandbox::wasm_sandbox::ViolationCode::V3MemoryShape))
     );
     app.validation_limits.max_functions = 1;
     assert!(matches!(

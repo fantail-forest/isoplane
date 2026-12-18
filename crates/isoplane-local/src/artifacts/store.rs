@@ -18,7 +18,7 @@ use std::{
 use super::loader::ExecutableLoader;
 #[cfg(unix)]
 use crate::catalog::{DeploymentPin, DeploymentRecords};
-use isoplane_sandbox::wasm_sandbox::image::ServingTemplate;
+use isoplane_sandbox::wasm_sandbox::ServingTemplate;
 
 pub(super) type Image = Arc<ServingTemplate>;
 pub(super) type ImageLease = TemplateLease<Image>;
@@ -61,7 +61,7 @@ impl LocalArtifactStore {
                 records.artifacts(),
                 owner,
                 engine,
-                isoplane_sandbox::wasm_sandbox::image::format::NativeLoad::ShareVerified,
+                isoplane_sandbox::wasm_sandbox::NativeLoad::ShareVerified,
                 policies
                     .into_iter()
                     .map(|(app, policy)| {

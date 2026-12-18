@@ -3,8 +3,7 @@
 //! Retention manages independent leases on sets of compiled artifacts.
 use anyhow::{bail, Context, Result};
 use isoplane_sandbox::wasm_sandbox::{
-    api::{ModulePurpose, RuntimeCode},
-    ModuleHash, TemplateImage, WasmSandbox,
+    ModuleHash, ModulePurpose, RuntimeCode, TemplateImage, WasmSandbox,
 };
 
 pub mod retention;
@@ -245,7 +244,7 @@ impl CompilationCache {
             ModuleHash::of(template_wasm).hex(),
             engine.compiler_fingerprint(),
             isoplane_contracts::guest::ABI_REV,
-            isoplane_sandbox::wasm_sandbox::image::ARTIFACT_FORMAT
+            isoplane_sandbox::wasm_sandbox::ARTIFACT_FORMAT
         )
     }
 

@@ -23,8 +23,8 @@ pub(crate) struct MemoryCapacityUnavailable;
 pub(crate) fn instance_capacity_exhausted(error: &anyhow::Error) -> bool {
     error.is::<InstanceLimitReached>()
         || matches!(
-            error.downcast_ref::<isoplane_sandbox::wasm_sandbox::api::ActivationError>(),
-            Some(isoplane_sandbox::wasm_sandbox::api::ActivationError::Capacity)
+            error.downcast_ref::<isoplane_sandbox::wasm_sandbox::ActivationError>(),
+            Some(isoplane_sandbox::wasm_sandbox::ActivationError::Capacity)
         )
 }
 

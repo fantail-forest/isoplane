@@ -17,10 +17,7 @@ use isoplane_contracts::guest::status::{PollStatus, TrapCode};
 use isoplane_sandbox::wasm_sandbox::{Completion, RemainingBudget, SliceReport};
 
 use isoplane_sandbox::wasm_sandbox::WasmSandbox;
-use {
-    isoplane_sandbox::wasm_sandbox::EntryError, isoplane_sandbox::wasm_sandbox::SliceEntry,
-    isoplane_sandbox::wasm_sandbox::SlicePermit,
-};
+use isoplane_sandbox::wasm_sandbox::{EntryError, SliceEntry, SlicePermit};
 
 pub use accounting::statistics::{ExecutionCounters, ExecutionSnapshot};
 use accounting::{statistics::ExecutionMetrics, ApplicationUsage};
@@ -28,8 +25,8 @@ use completion::disposition::{decide, evict, warm, DispatchEnd};
 use instances::idle::{Allocation, IdleInstances};
 use instances::resident::{LifecycleTier, ResidentInstance, TransitionError};
 #[cfg(any(test, feature = "test-util"))]
-use isoplane_sandbox::wasm_sandbox::image::InstanceSource;
-use isoplane_sandbox::wasm_sandbox::image::ServingTemplate;
+use isoplane_sandbox::wasm_sandbox::testing::InstanceSource;
+use isoplane_sandbox::wasm_sandbox::ServingTemplate;
 use operations::PendingOperations;
 pub use route_breaker::RouteBreakerConfig;
 use route_breaker::{RouteBreaker, RouteKeyId};
@@ -57,7 +54,7 @@ pub use shutdown::ShutdownStatus;
 mod state;
 
 #[cfg(feature = "local-debug")]
-use isoplane_sandbox::wasm_sandbox::api::{DebugCapability, DebugModule, DEBUG_BUDGET_MS};
+use isoplane_sandbox::wasm_sandbox::{DebugCapability, DebugModule, DEBUG_BUDGET_MS};
 #[cfg(feature = "local-debug")]
 pub use lifecycle::DebugRegistration;
 pub use reclamation::ReclaimProgress;
@@ -92,12 +89,12 @@ pub mod testing {
     /// Exercise the actual initializer and its reactor in isolation. Tests
     /// can vary the policy independently of the deployment manifest.
     pub async fn capture(
-        plan: isoplane_sandbox::wasm_sandbox::image::application::ApplicationPlan,
+        plan: isoplane_sandbox::wasm_sandbox::ApplicationPlan,
         settings: isoplane_providers::application_secret_source::GuestSettings,
         cancel: tokio_util::sync::CancellationToken,
     ) -> Result<
-        isoplane_sandbox::wasm_sandbox::image::application::ApplicationCapture,
-        isoplane_sandbox::wasm_sandbox::api::CaptureError,
+        isoplane_sandbox::wasm_sandbox::ApplicationCapture,
+        isoplane_sandbox::wasm_sandbox::CaptureError,
     > {
         let authority = super::instances::test_capacity::TestCapacity::for_host(
             &super::ExecutionConfig::default(),
@@ -159,7 +156,7 @@ pub struct ExecutionConfig {
     /// evicting its instance and failing every dispatch on it.
     pub cancellation_grace_ms: u64,
     /// Host resources retained on behalf of each guest instance.
-    pub guest_resources: isoplane_sandbox::wasm_sandbox::resources::GuestResourceLimits,
+    pub guest_resources: isoplane_sandbox::wasm_sandbox::GuestResourceLimits,
     pub breaker: RouteBreakerConfig,
     pub sweep_interval_ms: u64,
     /// Stop a resident this long after the final active request finishes,

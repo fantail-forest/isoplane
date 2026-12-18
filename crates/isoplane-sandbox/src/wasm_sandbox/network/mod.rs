@@ -1,15 +1,11 @@
-mod additional_destinations;
 mod attempts;
 mod connection;
 mod dns;
-mod public_destinations;
 mod quota;
-pub use additional_destinations::AdditionalDestinations;
-pub use connection::{ConnectionFactory, ConnectionOwner, LocalConnections};
+pub use connection::LocalConnections;
 mod error;
-pub use dns::{DnsError, Resolver, SystemResolver};
+pub use dns::SystemResolver;
 pub use error::NetworkError;
-pub use public_destinations::PublicDestinations;
 pub use quota::{
     ConnectionCeilings, ConnectionLimit, ConnectionLimitProblem, ConnectionLimits,
     ConnectionLimitsError,
@@ -42,90 +38,9 @@ impl PinnedConnection {
     }
 }
 
-/// What one application may reach through the node's egress policy.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Reach<'a> {
-    /// Hosts the application restricts itself to; `None` leaves the node's policy to decide.
-    pub allowlist: Option<&'a [String]>,
-    /// Exact peers an operator lets this application reach where the node's policy refuses.
-    pub exceptions: &'a [SocketAddr],
-}
-
-/// Authorizes concrete peers after name resolution and before any application data.
-pub trait DestinationPolicy: Send + Sync + 'static {
-    /// Refuse addresses outside the node's supported outbound capability.
-    fn authorize(&self, address: SocketAddr) -> Result<(), DenyReason>;
-
-    /// Authorize a DNS answer before the guest chooses a destination port.
-    fn authorize_resolution(&self, address: IpAddr) -> Result<(), DenyReason> {
-        self.authorize(SocketAddr::new(address, 0))
-    }
-}
-
-/// A local development session's policy: every destination, because the
-/// machine and its network are the developer's own. The node never selects it.
-pub struct LocalDevelopmentDestinations;
-
-impl DestinationPolicy for LocalDevelopmentDestinations {
-    fn authorize(&self, _address: SocketAddr) -> Result<(), DenyReason> {
-        Ok(())
-    }
-
-    fn authorize_resolution(&self, _address: IpAddr) -> Result<(), DenyReason> {
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DenyReason {
-    /// HTTP fetch accepts only HTTP and HTTPS URLs.
-    #[cfg(feature = "rust-guests")]
-    Scheme(String),
-    /// The fetch URL does not parse, or carries credentials.
-    #[cfg(feature = "rust-guests")]
-    Malformed(String),
-    /// The destination policy refused this address for the requested operation.
-    AddressDeniedByPolicy(IpAddr),
-    /// An allowlist is configured and this host is not on it.
-    NotAllowlisted(String),
-    /// The instance already holds its limit of open connections.
-    OpenConnectionLimit {
-        /// Tenant of the refused instance.
-        tenant: String,
-        /// Instance that attempted the refused connection.
-        instance: isoplane_contracts::identity::InstanceId,
-        /// The instance's open connection limit.
-        limit: u64,
-    },
-}
-
-impl std::error::Error for DenyReason {}
-
-impl std::fmt::Display for DenyReason {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            #[cfg(feature = "rust-guests")]
-            DenyReason::Scheme(s) => write!(f, "scheme `{s}` is not http(s)"),
-            #[cfg(feature = "rust-guests")]
-            DenyReason::Malformed(s) => write!(f, "malformed url: {s}"),
-            DenyReason::AddressDeniedByPolicy(ip) => {
-                write!(f, "target {ip} is denied by the node egress policy")
-            }
-            DenyReason::NotAllowlisted(h) => {
-                write!(f, "host `{h}` is not on the app's fetch allowlist")
-            }
-            DenyReason::OpenConnectionLimit {
-                tenant,
-                instance,
-                limit,
-            } => write!(
-                f,
-                "instance {instance} of tenant `{tenant}` already holds its limit of {limit} \
-                 open outbound connections and was refused another"
-            ),
-        }
-    }
-}
+pub(super) use super::api::{
+    ConnectionFactory, ConnectionOwner, DenyReason, DestinationPolicy, DnsError, Reach, Resolver,
+};
 
 pub struct OutboundConnections {
     connections_factory: Arc<dyn ConnectionFactory>,
@@ -812,8 +727,9 @@ mod tests {
     }
 }
 
-mod limits;
-pub use limits::NetworkLimits;
+#[cfg(test)]
+use super::api::LocalDevelopmentDestinations;
+use super::api::PublicDestinations;
 
 mod buffer_sizes;
 mod keep_alive;

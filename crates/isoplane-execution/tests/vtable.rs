@@ -5,23 +5,23 @@ use std::time::Duration;
 use isoplane_contracts::guest::calls::FetchRequest;
 
 use isoplane_contracts::guest::result::{FetchResponse, FutureError, ResultRecord};
-use isoplane_sandbox::wasm_sandbox::{GuestImport, PlatformServices};
+use isoplane_sandbox::wasm_sandbox::testing::{GuestImport, PlatformServices};
 
 use isoplane_execution::execution_engine::testing::ApplicationUsage;
 use isoplane_execution::execution_engine::testing::{PendingOperations, INVALID_FUTURE};
 use isoplane_harness::fakes::*;
 use isoplane_harness::logging::GuestLogs;
-use isoplane_sandbox::wasm_sandbox::network::OutboundConnections;
+use isoplane_sandbox::wasm_sandbox::OutboundConnections;
 use {
     isoplane_contracts::identity::{InstanceId, Revision},
-    isoplane_sandbox::wasm_sandbox::network::Resolver,
+    isoplane_sandbox::wasm_sandbox::Resolver,
 };
 use {
     isoplane_execution::execution_engine::{
         testing::{InstanceExecution, LivePlatform, OperationRuntime},
         ExecutionServices,
     },
-    isoplane_sandbox::wasm_sandbox::platform::ApplicationPolicy,
+    isoplane_sandbox::wasm_sandbox::testing::ApplicationPolicy,
 };
 
 struct Fixed(Vec<SocketAddr>);
@@ -31,7 +31,7 @@ impl Resolver for Fixed {
         &self,
         _h: &str,
         _p: u16,
-    ) -> Result<Vec<SocketAddr>, isoplane_sandbox::wasm_sandbox::network::DnsError> {
+    ) -> Result<Vec<SocketAddr>, isoplane_sandbox::wasm_sandbox::DnsError> {
         Ok(self.0.clone())
     }
 }
@@ -289,8 +289,8 @@ impl Resolver for FailedDns {
         &self,
         _: &str,
         _: u16,
-    ) -> Result<Vec<SocketAddr>, isoplane_sandbox::wasm_sandbox::network::DnsError> {
-        Err(isoplane_sandbox::wasm_sandbox::network::DnsError::NoAddress)
+    ) -> Result<Vec<SocketAddr>, isoplane_sandbox::wasm_sandbox::DnsError> {
+        Err(isoplane_sandbox::wasm_sandbox::DnsError::NoAddress)
     }
 }
 

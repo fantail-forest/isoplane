@@ -4,11 +4,9 @@ use isoplane_contracts::guest::native_io::{
     ResourceKind, Response, SocketBuffer,
 };
 #[cfg(feature = "rust-guests")]
-use isoplane_sandbox::wasm_sandbox::resources::DEADLINE_IMPORT;
-use isoplane_sandbox::wasm_sandbox::{
-    network::fixture::{ConnectedPeer, Output},
-    platform::NativeResources,
-    resources::{ResourceCount, ResourceLimits},
+use isoplane_sandbox::wasm_sandbox::testing::DEADLINE_IMPORT;
+use isoplane_sandbox::wasm_sandbox::testing::{
+    ConnectedPeer, NativeResources, Output, ResourceCount, ResourceLimits,
 };
 use std::sync::Arc;
 use tokio::net::TcpStream;
@@ -26,12 +24,10 @@ mod tests {
             let mut context = super::super::tests::ctx();
             Arc::get_mut(&mut context)
                 .expect("new context has no other owner")
-                .configure_resources(
-                    isoplane_sandbox::wasm_sandbox::resources::GuestResourceLimits {
-                        native_handles: limit,
-                        ..Default::default()
-                    },
-                );
+                .configure_resources(isoplane_sandbox::wasm_sandbox::GuestResourceLimits {
+                    native_handles: limit,
+                    ..Default::default()
+                });
             let bindings = LivePlatform::new(context.clone());
             let resources = context.platform.native_resources();
             for _ in 0..limit {
@@ -76,19 +72,17 @@ mod tests {
 
     pub(super) struct EndpointPeer(pub(super) std::net::SocketAddr);
 
-    impl isoplane_sandbox::wasm_sandbox::network::DestinationPolicy for EndpointPeer {
+    impl isoplane_sandbox::wasm_sandbox::DestinationPolicy for EndpointPeer {
         fn authorize(
             &self,
             address: std::net::SocketAddr,
-        ) -> Result<(), isoplane_sandbox::wasm_sandbox::network::DenyReason> {
+        ) -> Result<(), isoplane_sandbox::wasm_sandbox::DenyReason> {
             if address == self.0 {
                 Ok(())
             } else {
-                Err(
-                    isoplane_sandbox::wasm_sandbox::network::DenyReason::NotAllowlisted(
-                        address.to_string(),
-                    ),
-                )
+                Err(isoplane_sandbox::wasm_sandbox::DenyReason::NotAllowlisted(
+                    address.to_string(),
+                ))
             }
         }
     }
@@ -111,8 +105,8 @@ mod tests {
             .unwrap();
         let remote = listener.local_addr().unwrap();
         let policy = Arc::new(
-            isoplane_sandbox::wasm_sandbox::network::OutboundConnections::system(
-                isoplane_sandbox::wasm_sandbox::network::ConnectionLimits::uniform(1)
+            isoplane_sandbox::wasm_sandbox::OutboundConnections::system(
+                isoplane_sandbox::wasm_sandbox::ConnectionLimits::uniform(1)
                     .expect("connection limits"),
             )
             .unwrap()
@@ -120,7 +114,7 @@ mod tests {
         );
         let attempt = policy
             .begin_connect(
-                isoplane_sandbox::wasm_sandbox::network::ConnectionOwner::new(
+                isoplane_sandbox::wasm_sandbox::ConnectionOwner::new(
                     "tenant".into(),
                     InstanceId(1),
                 )
@@ -688,8 +682,8 @@ mod timer_tests {
     async fn timers_past_the_dispatch_cap_arm_their_wakes_as_earlier_ones_complete() {
         let (context, woken) = reactor_bindings_with(
             Arc::new(
-                isoplane_sandbox::wasm_sandbox::network::OutboundConnections::system(
-                    isoplane_sandbox::wasm_sandbox::network::ConnectionLimits::uniform(1)
+                isoplane_sandbox::wasm_sandbox::OutboundConnections::system(
+                    isoplane_sandbox::wasm_sandbox::ConnectionLimits::uniform(1)
                         .expect("connection limits"),
                 )
                 .expect("egress policy"),
@@ -767,8 +761,8 @@ mod timer_tests {
             .expect("a loopback listener");
         let remote = listener.local_addr().expect("the listener's address");
         let egress = Arc::new(
-            isoplane_sandbox::wasm_sandbox::network::OutboundConnections::system(
-                isoplane_sandbox::wasm_sandbox::network::ConnectionLimits::uniform(1)
+            isoplane_sandbox::wasm_sandbox::OutboundConnections::system(
+                isoplane_sandbox::wasm_sandbox::ConnectionLimits::uniform(1)
                     .expect("connection limits"),
             )
             .expect("egress policy")
@@ -1005,7 +999,7 @@ mod timer_tests {
     #[tokio::test(start_paused = true)]
     async fn native_wakes_follow_the_execution_context_installed_within_a_slice() {
         use super::super::tests::call;
-        use isoplane_sandbox::wasm_sandbox::PlatformServices;
+        use isoplane_sandbox::wasm_sandbox::testing::PlatformServices;
         let (context, _) = reactor_bindings();
         context.begin_dispatch(1, 2);
         let mut bindings = LivePlatform::new(context.clone());
@@ -1053,7 +1047,7 @@ mod timer_tests {
 
     #[test]
     fn cancellation_refuses_new_deadlines_but_allows_polling_and_disposal() {
-        use isoplane_sandbox::wasm_sandbox::PlatformServices;
+        use isoplane_sandbox::wasm_sandbox::testing::PlatformServices;
         let context = super::super::tests::ctx();
         let mut bindings = LivePlatform::new(context.clone());
         context.start_dispatch(0, 2);
@@ -1177,7 +1171,7 @@ mod timer_tests {
     #[cfg(feature = "rust-guests")]
     #[tokio::test(start_paused = true)]
     async fn native_timers_and_deadline_futures_share_one_limit() {
-        use isoplane_sandbox::wasm_sandbox::{GuestImport, PlatformServices};
+        use isoplane_sandbox::wasm_sandbox::testing::{GuestImport, PlatformServices};
 
         let (context, _woken) = reactor_bindings();
         let futures = context.test_runtime().futures().clone();
@@ -1221,9 +1215,7 @@ mod readiness {
     use super::*;
     use crate::execution_engine::state::scope::{ExecutionServices, OperationRuntime, ReadySignal};
     use crate::fakes::FakeFetcher;
-    use isoplane_sandbox::wasm_sandbox::network::{
-        DestinationPolicy, OutboundConnections, Resolver,
-    };
+    use isoplane_sandbox::wasm_sandbox::{DestinationPolicy, OutboundConnections, Resolver};
     use parking_lot::Mutex;
 
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1235,8 +1227,7 @@ mod readiness {
             &self,
             _: &str,
             _: u16,
-        ) -> Result<Vec<std::net::SocketAddr>, isoplane_sandbox::wasm_sandbox::network::DnsError>
-        {
+        ) -> Result<Vec<std::net::SocketAddr>, isoplane_sandbox::wasm_sandbox::DnsError> {
             panic!("a numeric stream test must not resolve a name")
         }
     }
@@ -1246,15 +1237,13 @@ mod readiness {
         fn authorize(
             &self,
             address: std::net::SocketAddr,
-        ) -> Result<(), isoplane_sandbox::wasm_sandbox::network::DenyReason> {
+        ) -> Result<(), isoplane_sandbox::wasm_sandbox::DenyReason> {
             if address == self.0 {
                 Ok(())
             } else {
-                Err(
-                    isoplane_sandbox::wasm_sandbox::network::DenyReason::NotAllowlisted(
-                        address.to_string(),
-                    ),
-                )
+                Err(isoplane_sandbox::wasm_sandbox::DenyReason::NotAllowlisted(
+                    address.to_string(),
+                ))
             }
         }
     }
@@ -1291,7 +1280,7 @@ mod readiness {
         let policy = Arc::new(
             OutboundConnections::new(
                 Box::new(NoDns),
-                isoplane_sandbox::wasm_sandbox::network::ConnectionLimits::uniform(1)
+                isoplane_sandbox::wasm_sandbox::ConnectionLimits::uniform(1)
                     .expect("connection limits"),
             )
             .with_destinations(Arc::new(OwnedPeer(address))),
@@ -1300,7 +1289,7 @@ mod readiness {
         // attempt only supplies the permit.
         let permit = policy
             .begin_connect(
-                isoplane_sandbox::wasm_sandbox::network::ConnectionOwner::new(
+                isoplane_sandbox::wasm_sandbox::ConnectionOwner::new(
                     "tenant".into(),
                     InstanceId(83),
                 )
@@ -1653,8 +1642,8 @@ mod readiness {
     async fn host_cleanup_closes_the_socket_and_returns_its_permit(
         cleanup: impl FnOnce(&crate::execution_engine::instances::resident::ResidentInstance),
     ) {
-        use isoplane_sandbox::wasm_sandbox::image::InstanceSource;
-        use isoplane_sandbox::wasm_sandbox::PlatformServices;
+        use isoplane_sandbox::wasm_sandbox::testing::InstanceSource;
+        use isoplane_sandbox::wasm_sandbox::testing::PlatformServices;
         let (state, mut peer, mut bindings, _) = connected().await;
         let input = state
             .install_input(bindings.execution().platform.native_resources())
@@ -1912,7 +1901,7 @@ async fn next_address_preserves_an_answer_when_its_provenance_charge_is_refused(
 
 #[tokio::test(start_paused = true)]
 async fn a_cancelled_dispatch_stops_its_own_lookup_before_instance_teardown() {
-    use isoplane_sandbox::wasm_sandbox::network::{
+    use isoplane_sandbox::wasm_sandbox::{
         ConnectionLimits, DnsError, OutboundConnections, Resolver,
     };
     use std::net::SocketAddr;

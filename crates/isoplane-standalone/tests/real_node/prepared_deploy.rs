@@ -185,9 +185,7 @@ async fn source_admission_rejects_invalid_input_before_calling_preparation() {
         matches!(
             failure,
             DeployError::Stage(InstallationError::Inputs(InputError::Package(
-                BundleError::Admission(
-                    isoplane_sandbox::wasm_sandbox::admission::AdmissionError::Rejected(_)
-                )
+                BundleError::Admission(isoplane_sandbox::wasm_sandbox::AdmissionError::Rejected(_))
             )))
         ),
         "source rejection must happen before the provider can refuse preparation: {failure}"

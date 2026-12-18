@@ -9,7 +9,7 @@ use isoplane_execution::execution_engine::{
     testing::RequestRoute, ExecutionConfig, ExecutionEngine,
 };
 use isoplane_fixtures::GuestRuntime;
-use isoplane_sandbox::wasm_sandbox::image::ActivationImage;
+use isoplane_sandbox::wasm_sandbox::ActivationImage;
 use isoplane_sandbox::wasm_sandbox::WasmSandbox;
 use std::sync::Arc;
 use std::time::Duration;
@@ -65,7 +65,7 @@ fn cleanup_cell_with(
     let cell = if operation == "/timer" {
         common::rig_resolving(config, "93.184.216.34:80").0
     } else {
-        let egress = isoplane_sandbox::wasm_sandbox::network::OutboundConnections::new(
+        let egress = isoplane_sandbox::wasm_sandbox::OutboundConnections::new(
             Box::new(PendingResolver(work.clone())),
             isoplane_harness::uniform_connection_limits(32),
         )
@@ -218,12 +218,12 @@ impl PendingWork {
 
 struct PendingResolver(Arc<PendingWork>);
 #[async_trait::async_trait]
-impl isoplane_sandbox::wasm_sandbox::network::Resolver for PendingResolver {
+impl isoplane_sandbox::wasm_sandbox::Resolver for PendingResolver {
     async fn resolve(
         &self,
         name: &str,
         port: u16,
-    ) -> Result<Vec<std::net::SocketAddr>, isoplane_sandbox::wasm_sandbox::network::DnsError> {
+    ) -> Result<Vec<std::net::SocketAddr>, isoplane_sandbox::wasm_sandbox::DnsError> {
         match name {
             "pending.test" => self.0.wait().await,
             "barrier.test" => self.0.started.notified().await,
@@ -239,10 +239,10 @@ impl isoplane_sandbox::wasm_sandbox::network::Resolver for PendingResolver {
 
 struct PendingConnection(Arc<PendingWork>);
 #[async_trait::async_trait]
-impl isoplane_sandbox::wasm_sandbox::network::ConnectionFactory for PendingConnection {
+impl isoplane_sandbox::wasm_sandbox::ConnectionFactory for PendingConnection {
     async fn connect(
         &self,
-        _owner: &isoplane_sandbox::wasm_sandbox::network::ConnectionOwner,
+        _owner: &isoplane_sandbox::wasm_sandbox::ConnectionOwner,
         destination: std::net::SocketAddr,
     ) -> std::io::Result<tokio::net::TcpStream> {
         assert_eq!(

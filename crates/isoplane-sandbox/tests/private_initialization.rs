@@ -2,17 +2,10 @@
 mod common;
 use common::{guest, test_engine, DONE};
 use isoplane_contracts::guest::result::ResultRecord;
-use {
-    isoplane_sandbox::wasm_sandbox::api::ApplicationInitialization,
-    isoplane_sandbox::wasm_sandbox::api::ApplicationSource,
-    isoplane_sandbox::wasm_sandbox::api::CaptureError,
-    isoplane_sandbox::wasm_sandbox::api::InitializationStep,
-    isoplane_sandbox::wasm_sandbox::api::InitializationTurn,
-    isoplane_sandbox::wasm_sandbox::api::PreparationId,
-    isoplane_sandbox::wasm_sandbox::image::format::PreparedIdentity,
-    isoplane_sandbox::wasm_sandbox::Completion, isoplane_sandbox::wasm_sandbox::Initializing,
-    isoplane_sandbox::wasm_sandbox::InstanceStore, isoplane_sandbox::wasm_sandbox::RemainingBudget,
-    isoplane_sandbox::wasm_sandbox::WasmSandbox,
+use isoplane_sandbox::wasm_sandbox::{
+    ApplicationInitialization, ApplicationSource, CaptureError, Completion, InitializationStep,
+    InitializationTurn, Initializing, InstanceStore, PreparationId, PreparedIdentity,
+    RemainingBudget, WasmSandbox,
 };
 
 fn private(engine: &WasmSandbox, body: &str) -> (PreparationId, InstanceStore<Initializing>) {
@@ -119,7 +112,7 @@ fn exhausted_budgets_are_checked_before_guest_entry_in_wall_then_occupancy_order
 
 #[test]
 fn an_initialized_state_can_be_restored_more_than_once_without_sharing_mutations() {
-    use isoplane_sandbox::wasm_sandbox::StoreBackend;
+    use isoplane_sandbox::wasm_sandbox::testing::StoreBackend;
     let engine = test_engine();
     let (_, mut store) = private(&engine, "i32.const 32 i32.const 7 i32.store8 i64.const 0");
     for step in [InitializationStep::Application, InitializationStep::Collect] {

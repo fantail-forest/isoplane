@@ -13,19 +13,16 @@ use isoplane_contracts::{
 use isoplane_providers::artifact_manager::{
     ArtifactError, ArtifactManager, Capture, Executable, PreparationInputs,
 };
+use isoplane_sandbox::wasm_sandbox::{
+    ApplicationCapture, ApplicationPlan, CaptureError, ModuleProfile, ModulePurpose,
+    NetworkAuthority, ServingTemplate,
+};
 use parking_lot::Mutex;
 use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
 use tokio_util::sync::CancellationToken;
-use {
-    isoplane_sandbox::wasm_sandbox::api::CaptureError,
-    isoplane_sandbox::wasm_sandbox::api::{ModuleProfile, ModulePurpose, NetworkAuthority},
-    isoplane_sandbox::wasm_sandbox::image::application::ApplicationCapture,
-    isoplane_sandbox::wasm_sandbox::image::application::ApplicationPlan,
-    isoplane_sandbox::wasm_sandbox::image::ServingTemplate,
-};
 
 pub type PreparationArtifacts =
     dyn ArtifactManager<Arc<ServingTemplate>, ApplicationPlan, ApplicationCapture>;

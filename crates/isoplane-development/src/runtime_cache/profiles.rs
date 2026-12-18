@@ -1,6 +1,6 @@
 use super::*;
 use isoplane_contracts::identity::{Revision, RuntimeVersion};
-use isoplane_sandbox::wasm_sandbox::api::{ModuleInput, ModuleProfile, ModulePurpose};
+use isoplane_sandbox::wasm_sandbox::{ModuleInput, ModuleProfile, ModulePurpose};
 use std::sync::Arc;
 
 #[test]
@@ -36,10 +36,12 @@ fn an_active_rebuild_does_not_pin_previous_compilation_entries() {
 
 #[test]
 fn shared_runtime_growth_obeys_local_application_limits_above_the_default() {
-    use isoplane_sandbox::wasm_sandbox::{Completion, RemainingBudget, StoreBackend, WasmSandbox};
+    use isoplane_sandbox::wasm_sandbox::{
+        testing::StoreBackend, Completion, RemainingBudget, WasmSandbox,
+    };
     use {
         isoplane_execution::execution_engine::testing::{InstanceExecution, LivePlatform},
-        isoplane_sandbox::wasm_sandbox::platform::ApplicationPolicy,
+        isoplane_sandbox::wasm_sandbox::testing::ApplicationPolicy,
     };
 
     for manifest in [

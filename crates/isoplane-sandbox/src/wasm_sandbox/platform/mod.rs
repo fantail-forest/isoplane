@@ -170,7 +170,9 @@ impl PlatformAbstractionLayer {
 pub mod entropy;
 
 mod state;
-pub use state::{ApplicationPolicy, DispatchScope, InstancePlatform};
+#[cfg(any(test, feature = "test-util"))]
+pub use state::ApplicationPolicy;
+pub use state::{DispatchScope, InstancePlatform};
 #[cfg(feature = "rust-guests")]
 mod traces;
 

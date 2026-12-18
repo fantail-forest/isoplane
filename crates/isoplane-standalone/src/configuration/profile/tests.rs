@@ -26,7 +26,7 @@ nat64_prefix = "64:ff9b::/96""#,
     );
     assert_eq!(
         policy.destinations,
-        isoplane_sandbox::wasm_sandbox::api::NetworkAuthority::Public {
+        isoplane_sandbox::wasm_sandbox::NetworkAuthority::Public {
             baseline: config.egress.clone(),
             exceptions: vec![endpoint]
         },

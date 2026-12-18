@@ -16,7 +16,7 @@ async fn an_unread_response_holds_its_connection_permit_until_eof() {
         let mut rig = Rig::new(svc.clone(), "tenant", InstanceId(1));
         // One GET (method and URL) fits, two exceed this instance's allowance.
         *rig.ctx.platform.responses.lock() =
-            isoplane_sandbox::wasm_sandbox::streams::handles::ReplyHandles::new(4, 32);
+            isoplane_sandbox::wasm_sandbox::testing::ReplyHandles::new(4, 32);
         let fetch = rig.fetch();
         let exchange = server
             .requests
@@ -266,7 +266,7 @@ async fn completing_a_cell_dispatch_preserves_its_body_until_instance_discard() 
             "the guest must complete after receiving headers"
         );
         assert_eq!(svc.egress.instance_connections(result.instance), 1);
-        let module = isoplane_sandbox::wasm_sandbox::image::InstanceSource::module(&*activator).clone();
+        let module = isoplane_sandbox::wasm_sandbox::testing::InstanceSource::module(&*activator).clone();
         while cell.idle_instances(&module) != Some(1) {
             tokio::task::yield_now().await;
         }

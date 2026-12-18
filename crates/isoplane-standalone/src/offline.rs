@@ -8,7 +8,7 @@ use isoplane_runtime_build::{
     compilation_cache::CompilationCache, runtime_publication::RuntimePublication,
     runtime_validation::BuildProfile,
 };
-use isoplane_sandbox::wasm_sandbox::{image::runtime::BaselineRequest, WasmSandbox};
+use isoplane_sandbox::wasm_sandbox::{BaselineRequest, WasmSandbox};
 use std::{path::Path, sync::Arc};
 use zeroize::Zeroizing;
 

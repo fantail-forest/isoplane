@@ -4,8 +4,8 @@ use isoplane_contracts::config::{AppManifest, Bindings};
 
 use isoplane_execution::execution_engine::{ExecutionConfig, ExecutionEngine, ExecutionServices};
 use isoplane_harness::fakes::FakeFetcher;
-use isoplane_sandbox::wasm_sandbox::network::OutboundConnections;
-use isoplane_sandbox::wasm_sandbox::network::Resolver;
+use isoplane_sandbox::wasm_sandbox::OutboundConnections;
+use isoplane_sandbox::wasm_sandbox::Resolver;
 
 pub struct Fixed(pub Vec<std::net::SocketAddr>);
 #[async_trait::async_trait]
@@ -14,7 +14,7 @@ impl Resolver for Fixed {
         &self,
         _h: &str,
         _p: u16,
-    ) -> Result<Vec<std::net::SocketAddr>, isoplane_sandbox::wasm_sandbox::network::DnsError> {
+    ) -> Result<Vec<std::net::SocketAddr>, isoplane_sandbox::wasm_sandbox::DnsError> {
         Ok(self.0.clone())
     }
 }

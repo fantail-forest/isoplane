@@ -51,10 +51,10 @@ pub struct CommandInputs {
     pub host: ExecutionPolicy,
     /// Node-wide public destination policy for initialization and execution.
     #[serde(default)]
-    pub egress: isoplane_sandbox::wasm_sandbox::network::PublicDestinations,
+    pub egress: isoplane_sandbox::wasm_sandbox::PublicDestinations,
     /// Per-instance outbound connection limits and response byte budgets.
     #[serde(default)]
-    pub network: isoplane_sandbox::wasm_sandbox::network::NetworkLimits,
+    pub network: isoplane_sandbox::wasm_sandbox::NetworkLimits,
 
     /// High-water mark for an invocation's queued HTTP response bytes.
     #[serde(default = "default_response_queue_bytes")]
@@ -283,9 +283,9 @@ impl CommandInputs {
     /// Validated outbound connection budgets.
     pub fn connection_limits(
         &self,
-    ) -> Result<isoplane_sandbox::wasm_sandbox::network::ConnectionLimits, FieldViolation> {
-        isoplane_sandbox::wasm_sandbox::network::ConnectionLimits::new(
-            isoplane_sandbox::wasm_sandbox::network::ConnectionCeilings {
+    ) -> Result<isoplane_sandbox::wasm_sandbox::ConnectionLimits, FieldViolation> {
+        isoplane_sandbox::wasm_sandbox::ConnectionLimits::new(
+            isoplane_sandbox::wasm_sandbox::ConnectionCeilings {
                 in_progress: self.network.instance_pending_connections,
                 open: self.network.instance_open_connections,
             },

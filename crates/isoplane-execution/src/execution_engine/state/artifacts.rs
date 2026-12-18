@@ -4,7 +4,7 @@ use isoplane_contracts::lifecycle::LifecycleError;
 use isoplane_providers::artifact_manager::{ArtifactError, ArtifactManager};
 
 /// Verified executable backing, authorization and immutable policy.
-pub type ServingImage = isoplane_sandbox::wasm_sandbox::api::ExecutableLease;
+pub type ServingImage = isoplane_sandbox::wasm_sandbox::ExecutableLease;
 /// A read-only provider cannot supply private inputs or accept captures.
 pub type ServingArtifacts = dyn ArtifactManager<Arc<ServingTemplate>>;
 

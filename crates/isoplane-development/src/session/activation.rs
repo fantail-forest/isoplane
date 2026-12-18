@@ -8,7 +8,7 @@ use isoplane_contracts::{
 use isoplane_execution::execution_engine::{ExecutionEngine, ExecutionServices, ShutdownStatus};
 use isoplane_ingress::http_server::RoutePublisher;
 use isoplane_local::catalog::LocalApplicationCatalog;
-use isoplane_sandbox::wasm_sandbox::network::{
+use isoplane_sandbox::wasm_sandbox::{
     ConnectionCeilings, ConnectionLimits, LocalDevelopmentDestinations, NetworkLimits,
     OutboundConnections,
 };

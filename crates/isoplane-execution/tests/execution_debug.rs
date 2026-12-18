@@ -10,14 +10,11 @@ use isoplane_contracts::{
 };
 use isoplane_execution::execution_engine::DebugRegistration;
 use isoplane_providers::application_secret_source::SettingsSnapshot;
-use isoplane_sandbox::wasm_sandbox::{
-    api::{
-        DebugCapability, DebugFault, DebugModule, ModuleInput, ModuleProfile, ModulePurpose,
-        DEBUG_BUDGET_MS,
-    },
-    GuestFile, GuestFileSystem,
-};
 use isoplane_sandbox::wasm_sandbox::{Completion, SandboxProfile, WasmSandbox};
+use isoplane_sandbox::wasm_sandbox::{
+    DebugCapability, DebugFault, DebugModule, GuestFile, GuestFileSystem, ModuleInput,
+    ModuleProfile, ModulePurpose, DEBUG_BUDGET_MS,
+};
 use std::sync::Arc;
 use std::time::Duration;
 use {

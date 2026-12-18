@@ -50,7 +50,7 @@ impl LogCapture {
             .filter_map(|(sequence, line)| {
                 let event: serde_json::Value =
                     serde_json::from_str(line).expect("tracing JSON event");
-                if event["target"] != isoplane_sandbox::wasm_sandbox::platform::GUEST_LOG_TARGET
+                if event["target"] != isoplane_sandbox::wasm_sandbox::GUEST_LOG_TARGET
                     || event["fields"]["message"] != "guest log"
                 {
                     return None;
@@ -74,8 +74,7 @@ impl LogCapture {
                     .with_ansi(false)
                     .with_writer(capture.clone())
                     .with_filter(tracing_subscriber::filter::filter_fn(|metadata| {
-                        metadata.target()
-                            == isoplane_sandbox::wasm_sandbox::platform::GUEST_LOG_TARGET
+                        metadata.target() == isoplane_sandbox::wasm_sandbox::GUEST_LOG_TARGET
                     })),
             );
             tracing::subscriber::set_global_default(subscriber)

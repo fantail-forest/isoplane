@@ -49,7 +49,7 @@ impl Attribution {
     }
 }
 
-use isoplane_sandbox::wasm_sandbox::api::task::{scoped, OperationScope, ReactorTask};
+use isoplane_sandbox::wasm_sandbox::task::{scoped, OperationScope, ReactorTask};
 
 impl OperationScope for TaskUsage {
     fn measured(&self, task: ReactorTask) -> ReactorTask {
@@ -134,7 +134,7 @@ impl Drop for PollUsage<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use isoplane_sandbox::wasm_sandbox::api::task::inherit;
+    use isoplane_sandbox::wasm_sandbox::task::inherit;
     use std::task::{Context, Poll, Waker};
 
     #[derive(Default)]

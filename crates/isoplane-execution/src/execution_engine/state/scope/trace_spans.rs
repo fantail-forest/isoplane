@@ -3,7 +3,7 @@ use super::LivePlatform;
 mod tests {
     use super::super::tests::{call, ctx};
     use super::*;
-    use isoplane_sandbox::wasm_sandbox::PlatformServices;
+    use isoplane_sandbox::wasm_sandbox::testing::PlatformServices;
     use std::sync::Arc;
 
     #[test]
@@ -39,13 +39,11 @@ mod tests {
         let mut context = ctx();
         Arc::get_mut(&mut context)
             .expect("new context")
-            .configure_resources(
-                isoplane_sandbox::wasm_sandbox::resources::GuestResourceLimits {
-                    trace_spans: 1,
-                    trace_name_bytes: 4,
-                    ..Default::default()
-                },
-            );
+            .configure_resources(isoplane_sandbox::wasm_sandbox::GuestResourceLimits {
+                trace_spans: 1,
+                trace_name_bytes: 4,
+                ..Default::default()
+            });
         let mut bindings = LivePlatform::new(context.clone());
         for dispatch in 1..=8 {
             context.begin_dispatch(dispatch, dispatch);

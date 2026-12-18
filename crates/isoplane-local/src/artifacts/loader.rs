@@ -4,7 +4,7 @@ use isoplane_providers::{
     application_metadata_source::{Descriptor, PreparationRecord},
     artifact_manager::{ArtifactError, PreparationInputs},
 };
-use isoplane_sandbox::wasm_sandbox::image::application::ApplicationPlan;
+use isoplane_sandbox::wasm_sandbox::ApplicationPlan;
 
 #[cfg(unix)]
 mod installed;

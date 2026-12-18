@@ -70,8 +70,8 @@ impl FixtureCompiler {
         &self,
         request: &FixturePlan,
         cancel: &tokio_util::sync::CancellationToken,
-    ) -> Result<isoplane_sandbox::wasm_sandbox::image::capture::CaptureOutput, CaptureError> {
-        use isoplane_sandbox::wasm_sandbox::image::application::ApplicationBase;
+    ) -> Result<isoplane_sandbox::wasm_sandbox::CaptureOutput, CaptureError> {
+        use isoplane_sandbox::wasm_sandbox::ApplicationBase;
         if cancel.is_cancelled() {
             return Err(CaptureError::Cancelled);
         }
@@ -80,7 +80,7 @@ impl FixtureCompiler {
         let admitted = engine
             .admit_module(request.module.clone(), &request.bundle().runtime.policy)
             .map_err(|error| match error {
-                isoplane_sandbox::wasm_sandbox::api::AdmissionFault::State(error) => {
+                isoplane_sandbox::wasm_sandbox::AdmissionFault::State(error) => {
                     CaptureError::State(error)
                 }
                 error => CaptureError::Input(error.into()),
@@ -103,9 +103,9 @@ impl FixtureCompiler {
 
     pub async fn prepare_runtime_baseline(
         &self,
-        request: &isoplane_sandbox::wasm_sandbox::image::runtime::BaselineRequest,
+        request: &isoplane_sandbox::wasm_sandbox::BaselineRequest,
         cancel: &tokio_util::sync::CancellationToken,
-    ) -> Result<isoplane_sandbox::wasm_sandbox::image::capture::CaptureOutput, CaptureError> {
+    ) -> Result<isoplane_sandbox::wasm_sandbox::CaptureOutput, CaptureError> {
         let builder = isoplane_runtime_build::baseline::BaselinePreparation::new(&self.0);
         tokio::select! {
             biased;
@@ -116,11 +116,11 @@ impl FixtureCompiler {
 
     pub async fn prepare_over(
         &self,
-        base: &isoplane_sandbox::wasm_sandbox::image::runtime::PublishedBaseline,
+        base: &isoplane_sandbox::wasm_sandbox::testing::PublishedBaseline,
         request: &FixturePlan,
         cancel: &tokio_util::sync::CancellationToken,
-    ) -> Result<isoplane_sandbox::wasm_sandbox::image::capture::CaptureOutput, CaptureError> {
-        use isoplane_sandbox::wasm_sandbox::image::application::ApplicationBase;
+    ) -> Result<isoplane_sandbox::wasm_sandbox::CaptureOutput, CaptureError> {
+        use isoplane_sandbox::wasm_sandbox::ApplicationBase;
         let base = ApplicationBase::Shared(base.load(&request.baseline())?);
         Ok(request
             .capture(base, self.0.directory(), cancel.clone())

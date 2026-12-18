@@ -166,7 +166,12 @@ pub use module::{AdmissionFault, AdmittedModule, ModuleInput, ModuleProfile, Mod
 
 mod network;
 pub use super::platform::PreparationOperations;
-pub use network::{NetworkAuthority, PreparationNetwork};
+pub use network::{
+    AdditionalDestinations, DenyReason, DestinationPolicy, LocalDevelopmentDestinations,
+    NetworkAuthority, NetworkLimits, PreparationNetwork, PublicDestinations, Reach,
+};
+mod connector;
+pub use connector::{ConnectionFactory, ConnectionOwner, DnsError, Resolver};
 
 mod capture;
 pub use capture::{

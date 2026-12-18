@@ -21,13 +21,10 @@ use isoplane_providers::{
     application_secret_source::{ApplicationSecretSource, SettingsSnapshot},
     artifact_manager::ArtifactError,
 };
-use std::{path::Path, sync::Arc};
-use {
-    isoplane_sandbox::wasm_sandbox::api::NetworkAuthority,
-    isoplane_sandbox::wasm_sandbox::api::PreparationNetwork,
-    isoplane_sandbox::wasm_sandbox::image::application::ApplicationBundle,
-    isoplane_sandbox::wasm_sandbox::WasmSandbox,
+use isoplane_sandbox::wasm_sandbox::{
+    ApplicationBundle, NetworkAuthority, PreparationNetwork, WasmSandbox,
 };
+use std::{path::Path, sync::Arc};
 
 #[derive(Debug, thiserror::Error)]
 pub enum InstallationError {

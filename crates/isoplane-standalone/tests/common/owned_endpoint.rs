@@ -1,8 +1,5 @@
+use isoplane_sandbox::wasm_sandbox::{DenyReason, DestinationPolicy};
 use std::net::SocketAddr;
-use {
-    isoplane_sandbox::wasm_sandbox::network::DenyReason,
-    isoplane_sandbox::wasm_sandbox::network::DestinationPolicy,
-};
 
 pub struct OwnedEndpoint(pub SocketAddr);
 impl DestinationPolicy for OwnedEndpoint {

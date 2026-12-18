@@ -25,11 +25,7 @@ use isoplane_providers::{
     },
 };
 use isoplane_sandbox::wasm_sandbox::{
-    image::{
-        application::{ApplicationCapture, ApplicationPlan},
-        format::PreparedTemplate,
-        ActivationImage, ServingTemplate,
-    },
+    ActivationImage, ApplicationCapture, ApplicationPlan, PreparedTemplate, ServingTemplate,
     TemplateImage,
 };
 use std::sync::Arc;

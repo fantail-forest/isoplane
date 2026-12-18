@@ -4,10 +4,11 @@ mod common;
 mod dispatch;
 
 use common::*;
-use isoplane_sandbox::wasm_sandbox::image::format::{PreparedIdentity, PreparedTemplate};
 use isoplane_sandbox::wasm_sandbox::{
-    Completion, MappedState, RemainingBudget, StoreBackend, TemplateImage, WasmSandbox,
+    testing::{MappedState, StoreBackend},
+    Completion, RemainingBudget, TemplateImage, WasmSandbox,
 };
+use isoplane_sandbox::wasm_sandbox::{PreparedIdentity, PreparedTemplate};
 
 fn identity() -> PreparedIdentity {
     PreparedIdentity {

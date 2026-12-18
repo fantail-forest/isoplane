@@ -12,7 +12,7 @@ pub(super) mod test_capacity;
 use super::*;
 
 mod eviction;
-use isoplane_sandbox::wasm_sandbox::image::Prefetched;
+use isoplane_sandbox::wasm_sandbox::Prefetched;
 mod generation;
 mod maintenance;
 pub(super) use generation::{GenerationPool, Release};
@@ -67,7 +67,7 @@ pub(super) struct InstanceManager {
     instances_per_application: u32,
     max_idle: usize,
     name: String,
-    guest_resources: isoplane_sandbox::wasm_sandbox::resources::GuestResourceLimits,
+    guest_resources: isoplane_sandbox::wasm_sandbox::GuestResourceLimits,
     runtime: Arc<OperationRuntime>,
     capacity: Arc<dyn isoplane_contracts::capacity::ExecutionCapacity>,
     tasks: state::tasks::TaskScope,
@@ -265,7 +265,7 @@ impl InstanceManager {
         entry: &Arc<Registration>,
         id: InstanceId,
     ) -> anyhow::Result<Arc<InstanceExecution>> {
-        let platform = isoplane_sandbox::wasm_sandbox::platform::InstancePlatform::for_lease(
+        let platform = isoplane_sandbox::wasm_sandbox::InstancePlatform::for_lease(
             id,
             self.guest_resources,
             &entry.generation().executable,

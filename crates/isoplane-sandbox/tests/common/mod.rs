@@ -1,4 +1,6 @@
-use isoplane_sandbox::wasm_sandbox::{MappedState, SandboxProfile, TemplateImage, WasmSandbox};
+use isoplane_sandbox::wasm_sandbox::{
+    testing::MappedState, SandboxProfile, TemplateImage, WasmSandbox,
+};
 
 mod bindings;
 pub use bindings::{Recorder, TestBindings};

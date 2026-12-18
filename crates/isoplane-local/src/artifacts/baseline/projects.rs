@@ -5,11 +5,7 @@ use isoplane_runtime_build::{
     baseline::{BaselineBuildError, RuntimeBaselines},
     compilation_cache::{CompilationCache, ProjectCompiler},
 };
-use isoplane_sandbox::wasm_sandbox::{
-    api::CaptureError,
-    image::runtime::{BaselineRequest, RuntimeImage},
-    WasmSandbox,
-};
+use isoplane_sandbox::wasm_sandbox::{BaselineRequest, CaptureError, RuntimeImage, WasmSandbox};
 use std::{path::PathBuf, sync::Arc};
 
 struct Held {

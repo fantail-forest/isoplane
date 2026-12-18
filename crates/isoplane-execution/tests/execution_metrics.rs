@@ -10,7 +10,7 @@ use isoplane_execution::execution_engine::{
 };
 use isoplane_harness::fakes::*;
 use {
-    isoplane_contracts::identity::Revision, isoplane_sandbox::wasm_sandbox::image::InstanceSource,
+    isoplane_contracts::identity::Revision, isoplane_sandbox::wasm_sandbox::testing::InstanceSource,
 };
 
 mod common;

@@ -33,7 +33,7 @@ fn request(wasm: &[u8]) -> FixturePlan {
         guest_memory_bytes: None,
         validation_limits: Default::default(),
         initialization: common::request(),
-        module: isoplane_sandbox::wasm_sandbox::api::ModuleInput::new(wasm),
+        module: isoplane_sandbox::wasm_sandbox::ModuleInput::new(wasm),
     }
 }
 
@@ -212,7 +212,7 @@ mod published {
     use tokio_util::sync::CancellationToken;
     use {
         isoplane_harness::preparation::FixtureCompiler,
-        isoplane_sandbox::wasm_sandbox::image::runtime::PublishedBaseline,
+        isoplane_sandbox::wasm_sandbox::testing::PublishedBaseline,
     };
 
     use super::*;

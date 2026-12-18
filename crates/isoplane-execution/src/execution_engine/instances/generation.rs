@@ -116,14 +116,8 @@ impl InstanceManager {
         &self,
         capability: DebugCapability,
         module: DebugModule,
-    ) -> Result<
-        (
-            GenerationPool,
-            isoplane_sandbox::wasm_sandbox::api::DebugStop,
-        ),
-        LifecycleError,
-    > {
-        use isoplane_sandbox::wasm_sandbox::api::DebugFault;
+    ) -> Result<(GenerationPool, isoplane_sandbox::wasm_sandbox::DebugStop), LifecycleError> {
+        use isoplane_sandbox::wasm_sandbox::DebugFault;
         if !self.source.debug_only() {
             return Err(LifecycleError::Denied);
         }

@@ -1,4 +1,4 @@
-use isoplane_sandbox::wasm_sandbox::admission::{ModuleAdmission, ViolationCode as V};
+use isoplane_sandbox::wasm_sandbox::{testing::ModuleAdmission, ViolationCode as V};
 
 /// The verdict admission under the default limits must reach for each module in
 /// the build script's manifest, as `(code, subject)` pairs; empty means the
@@ -89,7 +89,7 @@ fn render(v: &[String]) -> String {
 #[cfg(target_os = "linux")]
 mod prepared {
     use isoplane_harness::preparation;
-    use isoplane_sandbox::wasm_sandbox::admission::ModuleAdmission;
+    use isoplane_sandbox::wasm_sandbox::testing::ModuleAdmission;
 
     /// Prepares `wasm`, built with the Rust SDK, the way a node prepares a
     /// module that carries its whole application, under the default limits.

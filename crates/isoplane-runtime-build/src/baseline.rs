@@ -4,11 +4,9 @@ use crate::{
     compilation_cache::{CacheError, CodeLease, CompilationCache, Compiler, ProjectCompiler},
     runtime_validation::{BuildProfile, RuntimeInput, RuntimeValidation, ValidationError},
 };
-pub use isoplane_sandbox::wasm_sandbox::image::runtime::BaselineImage;
+pub use isoplane_sandbox::wasm_sandbox::BaselineImage;
 use isoplane_sandbox::wasm_sandbox::{
-    api::{CaptureError, ModulePurpose, RuntimeInitialization},
-    image::runtime::{BaselineRequest, RuntimeImage},
-    WasmSandbox,
+    BaselineRequest, CaptureError, ModulePurpose, RuntimeImage, RuntimeInitialization, WasmSandbox,
 };
 use std::{sync::Arc, time::Instant};
 use tokio::sync::OwnedSemaphorePermit;
@@ -170,7 +168,7 @@ impl BaselineBuildError {
 
 impl From<BaselineBuildError> for CaptureError {
     fn from(error: BaselineBuildError) -> Self {
-        use isoplane_sandbox::wasm_sandbox::api::AdmissionFault;
+        use isoplane_sandbox::wasm_sandbox::AdmissionFault;
         match error {
             BaselineBuildError::Initialization(error) | BaselineBuildError::Verification(error) => {
                 error

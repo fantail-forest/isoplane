@@ -336,9 +336,7 @@ impl ExecutionRecord {
             .map(|operation| operation.0);
         state.acquisition_error_kind = error
             .chain()
-            .any(|source| {
-                source.is::<isoplane_sandbox::wasm_sandbox::image::ReloadedTemplateDiffers>()
-            })
+            .any(|source| source.is::<isoplane_sandbox::wasm_sandbox::ReloadedTemplateDiffers>())
             .then_some("reloaded_template_differs");
         if let Some(error) = error
             .chain()

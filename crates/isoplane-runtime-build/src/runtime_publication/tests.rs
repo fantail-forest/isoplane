@@ -1,10 +1,7 @@
 use super::*;
 use crate::test_runtime::{baseline, portable};
 use isoplane_providers::artifact_manager::Manifest;
-use isoplane_sandbox::wasm_sandbox::{
-    api::ModuleInput,
-    image::runtime::{BaselineImage, RuntimeSource},
-};
+use isoplane_sandbox::wasm_sandbox::{BaselineImage, ModuleInput, RuntimeSource};
 use parking_lot::Mutex;
 
 fn request(profile: &BuildProfile, code: &str) -> BaselineRequest {

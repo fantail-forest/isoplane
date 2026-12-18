@@ -6,7 +6,7 @@ use isoplane_contracts::{
     lifecycle::{CapabilityCount, PreparationFailure, PreparationReport, PreparationWarning},
 };
 use isoplane_local::catalog::InstallationError;
-use isoplane_sandbox::wasm_sandbox::{api::CaptureError, Completion};
+use isoplane_sandbox::wasm_sandbox::{CaptureError, Completion};
 
 #[derive(Debug, thiserror::Error)]
 pub enum DeployError {

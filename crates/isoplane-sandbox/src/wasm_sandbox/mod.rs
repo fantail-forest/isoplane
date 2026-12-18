@@ -3,38 +3,82 @@ use std::sync::Arc;
 use wasmtime::Linker;
 
 mod abi;
-pub mod admission;
-pub mod api;
-pub mod entry;
+mod admission;
+mod api;
+mod entry;
 mod filesystem;
 mod guest;
-pub mod image;
-pub mod network;
+mod image;
+mod network;
 #[cfg(feature = "rust-guests")]
-pub mod outbound_http;
-pub mod platform;
-pub mod resources;
-pub mod store;
-pub mod streams;
+mod outbound_http;
+mod platform;
+mod resources;
+mod store;
+mod streams;
 
+#[cfg(any(test, feature = "test-util"))]
+pub mod testing;
+
+// Shared inputs and results. Callers use the sandbox facade directly.
+pub use admission::{AdmissionError, ValidationReport, Violation, ViolationCode};
 pub use api::{
-    BudgetEnd, Completion, EntryError, ExecutionLimit, GuestFailure, GuestTrap, Metering,
-    RemainingBudget, SliceEntry, SlicePermit, SliceReport,
+    remaining_budget, task, ActivationError, AdmissionFault, AdmittedModule,
+    ApplicationInitialization, ApplicationSource, BudgetEnd, CaptureError, Completion,
+    CompletionStatus, ControlSignal, EntryError, ExecutableLease, ExecutionControl, ExecutionLimit,
+    GuestFailure, GuestTrap, InitializationStep, InitializationTurn, InvocationControl, Metering,
+    ModuleInput, ModuleProfile, ModulePurpose, OperationCompletion, OperationContext,
+    OperationError, OperationGeneration, OperationId, OperationKind, OperationOwner,
+    OperationResult, OperationTicket, OperationValue, PreparationCompletion, PreparationId,
+    PreparationOperations, ReadReservation, RemainingBudget, ResultDelivery, RuntimeCode,
+    RuntimeInitialization, SignalResult, SliceEntry, SlicePermit, SliceReport, StoreRequest,
 };
-pub use api::{GuestImport, PlatformServices};
+#[cfg(feature = "local-debug")]
+pub use api::{DebugCapability, DebugFault, DebugModule, DebugStop, DEBUG_BUDGET_MS};
 pub use entry::clock::try_occupancy_nanos;
-#[cfg(any(test, feature = "test-util"))]
-pub use entry::clock::with_clock_failure;
 pub use filesystem::{FileSystemError, GuestFile, GuestFileSystem};
-pub use image::executable::{NativeInputError, PrecompiledTemplate};
-pub use image::state::CapturedState;
-pub use image::{BackingFault, MemoryLayer, ModuleHash, TemplateImage, IMAGE_PAGE_BYTES};
-#[cfg(not(any(test, feature = "test-util")))]
-use store::{reservation::ReservedMapping, MappedState};
+pub use store::{Initializing, InstanceStore, PopulationSnapshot, StorePopulation};
+
+// Immutable inputs, captured output and storage contracts.
+pub use image::{
+    application::{ApplicationBase, ApplicationBundle, ApplicationCapture, ApplicationPlan},
+    capture::{CaptureOutput, PreparationStatistics, VerifiedCapture},
+    checkpoint,
+    executable::{NativeInputError, PrecompiledTemplate},
+    format::{
+        ImageMismatch, NativeLoad, PreparedError, PreparedIdentity, PreparedPayload,
+        PreparedTemplate, ReadAhead,
+    },
+    runtime::{BaselineImage, BaselineRequest, RuntimeImage, RuntimeSource},
+    state::{CapturedState, GlobalValue, SnapshotError},
+    ActivationImage, BackingFault, ImageReload, MemoryLayer, ModuleHash, Prefetched,
+    ReloadedTemplateDiffers, ServingTemplate, TemplateImage, ARTIFACT_FORMAT, IMAGE_PAGE_BYTES,
+};
+
+// Host policies and opaque handles for engine callbacks.
+pub use api::{
+    AdditionalDestinations, ConnectionFactory, ConnectionOwner, DenyReason, DestinationPolicy,
+    DnsError, LocalDevelopmentDestinations, NetworkAuthority, NetworkLimits, PreparationNetwork,
+    PublicDestinations, Resolver,
+};
+#[cfg(feature = "rust-guests")]
+pub use api::{HttpTransport, OutboundBody, OutboundRequest, OutboundResponse, ResponseBody};
+#[cfg(feature = "rust-guests")]
+pub use network::PinnedConnection;
+pub use network::{
+    ConnectionCeilings, ConnectionLimit, ConnectionLimitProblem, ConnectionLimits,
+    ConnectionLimitsError, NetworkError, NetworkLifetime, OutboundConnections,
+};
+#[cfg(feature = "rust-guests")]
+pub use outbound_http::PlainHttp;
+pub use platform::{DispatchScope, InstancePlatform, GUEST_LOG_TARGET};
+pub use resources::{reactor_now_on, GuestResourceLimits, IdleTimers};
+pub use streams::{ReplySettlement, ReplyStream, UploadReader};
+
+use api::{GuestImport, PlatformServices};
 #[cfg(any(test, feature = "test-util"))]
-pub use store::{reservation::ReservedMapping, MappedState, StoreBackend};
-pub use store::{Initializing, InstanceStore};
-pub use wasmtime::PoolConcurrencyLimitError;
+use store::StoreBackend;
+use store::{reservation::ReservedMapping, MappedState};
 
 use store::context::StoreState;
 

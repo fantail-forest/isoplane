@@ -1,6 +1,9 @@
 use crate::bindings::Recorder;
 use crate::dotnet::{budget, fixture, Fixture, GuestRuntime, Request};
-use isoplane_sandbox::wasm_sandbox::{Completion, MappedState, StoreBackend};
+use isoplane_sandbox::wasm_sandbox::{
+    testing::{MappedState, StoreBackend},
+    Completion,
+};
 
 fn activation(runtime: GuestRuntime) -> &'static Fixture {
     fixture("isoplane_guest_dotnet_activation", runtime)

@@ -4,13 +4,10 @@ use std::time::Duration;
 
 use isoplane_contracts::identity::InstanceId;
 use isoplane_harness::Reactor;
+use isoplane_sandbox::wasm_sandbox::{ConnectionFactory, ConnectionOwner};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::sync::{mpsc, oneshot, Notify};
-use {
-    isoplane_sandbox::wasm_sandbox::network::ConnectionFactory,
-    isoplane_sandbox::wasm_sandbox::network::ConnectionOwner,
-};
 
 use crate::admitted::admitting;
 use crate::no_dns::NoDns;

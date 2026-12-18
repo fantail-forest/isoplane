@@ -7,9 +7,7 @@ use isoplane_runtime_build::{
     compilation_cache::ProjectCompiler,
     runtime_validation::{SdkRuntime, RUNTIME_MODULE},
 };
-use isoplane_sandbox::wasm_sandbox::{
-    api::ModuleInput, image::application::ApplicationBundle, SandboxProfile,
-};
+use isoplane_sandbox::wasm_sandbox::{ApplicationBundle, ModuleInput, SandboxProfile};
 use sha2::Digest;
 
 fn module(marker: &str, runtime: &str) -> Vec<u8> {

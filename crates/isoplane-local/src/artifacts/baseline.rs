@@ -6,11 +6,8 @@ use isoplane_runtime_build::{
     compilation_cache::{retention::StorageLease, CompilationCache},
 };
 use isoplane_sandbox::wasm_sandbox::{
-    image::{
-        format::{ImageMismatch, PreparedError, PreparedIdentity},
-        runtime::{BaselineRequest, RuntimeImage},
-    },
-    TemplateImage, WasmSandbox,
+    BaselineRequest, ImageMismatch, PreparedError, PreparedIdentity, RuntimeImage, TemplateImage,
+    WasmSandbox,
 };
 use std::{fs::File, io, path::PathBuf, sync::Arc};
 

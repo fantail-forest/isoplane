@@ -5,7 +5,7 @@ use isoplane_contracts::{
     config::AppManifest,
     identity::{Revision, RuntimeVersion},
 };
-use isoplane_sandbox::wasm_sandbox::{admission::AdmissionError, WasmSandbox};
+use isoplane_sandbox::wasm_sandbox::{AdmissionError, WasmSandbox};
 use parking_lot::Mutex;
 
 #[derive(Debug, thiserror::Error)]

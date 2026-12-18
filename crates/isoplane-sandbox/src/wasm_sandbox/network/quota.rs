@@ -155,7 +155,7 @@ impl OpenConnections {
         let mut instances = self.instances.lock();
         let open = instances.get(&owner.instance()).copied().unwrap_or(0);
         let limit = owner
-            .open_limit
+            .open_limit()
             .map_or(self.limit, |limit| limit.min(self.limit));
         if open >= limit {
             return Err(DenyReason::OpenConnectionLimit {

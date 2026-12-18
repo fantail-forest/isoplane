@@ -5,10 +5,7 @@
 
 use isoplane_contracts::identity::RuntimeVersion;
 use isoplane_runtime_build::{compilation_cache::CompilationCache, runtime_validation::SdkRuntime};
-use isoplane_sandbox::wasm_sandbox::{
-    api::{ModuleInput, ModuleProfile, ModulePurpose},
-    WasmSandbox,
-};
+use isoplane_sandbox::wasm_sandbox::{ModuleInput, ModuleProfile, ModulePurpose, WasmSandbox};
 
 fn main() -> anyhow::Result<()> {
     let [runtime, directory] = std::env::args_os()

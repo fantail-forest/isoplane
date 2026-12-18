@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 
 use common::*;
 use dispatch::http_dispatch;
-use isoplane_sandbox::wasm_sandbox::{Completion, RemainingBudget, StoreBackend};
+use isoplane_sandbox::wasm_sandbox::{testing::StoreBackend, Completion, RemainingBudget};
 
 fn read_u64(m: &[u8], off: usize) -> u64 {
     u64::from_le_bytes(m[off..off + 8].try_into().expect("8 bytes"))

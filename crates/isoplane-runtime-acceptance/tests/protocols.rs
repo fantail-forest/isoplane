@@ -20,12 +20,11 @@ use protocol_peers::{connect_proxy, protocol_peer, ProtocolPeer};
 
 async fn exchange(runtime: GuestRuntime, mode: &str) -> (String, ProtocolPeer) {
     let peer = protocol_peer(mode == "ws-secure").await;
-    let resolver: Box<dyn isoplane_sandbox::wasm_sandbox::network::Resolver> =
-        if mode == "ws-secure" {
-            Box::new(fixed_dns::FixedDns(vec![peer.address.ip()]))
-        } else {
-            Box::new(no_dns::NoDns)
-        };
+    let resolver: Box<dyn isoplane_sandbox::wasm_sandbox::Resolver> = if mode == "ws-secure" {
+        Box::new(fixed_dns::FixedDns(vec![peer.address.ip()]))
+    } else {
+        Box::new(no_dns::NoDns)
+    };
     let reactor = Reactor::with_network(
         InstanceId::issue().unwrap(),
         admitted::admitting(vec![peer.address], resolver),
