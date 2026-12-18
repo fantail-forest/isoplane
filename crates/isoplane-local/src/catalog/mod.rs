@@ -108,9 +108,9 @@ pub use records::installation::{
 };
 
 #[cfg(unix)]
-pub use routes::publication::{
-    PublicationError, PublicationIntent, PublicationLimit, RouteStatus, StartupGuard,
-};
+pub use routes::publication::{PublicationError, PublicationIntent, PublicationLimit, RouteStatus};
+#[cfg(unix)]
+pub use routes::StartupGuard;
 
 mod metadata;
 pub(crate) use metadata::RevisionMetadata;

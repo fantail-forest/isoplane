@@ -1,5 +1,8 @@
-use super::*;
-
+use super::super::publication::{PublicationError, VerifiedChange};
+use super::{PublishedRoute, RouteTable, Selections};
+use crate::catalog::{DeploymentRecords, RecordError};
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
 /// An uncommitted set is unreachable by request lookup. Dropping it
 /// retires every selected registration acquired during this attempt.
 pub struct StartupGuard {
@@ -41,6 +44,12 @@ impl RestoredSet<'_> {
 }
 
 impl StartupGuard {
+    /// Reclaim backing only after selection has completed and the writer
+    /// has been released. Collection is best effort under startup exclusion.
+    pub(in crate::catalog::routes) fn collect(&self) {
+        crate::artifacts::LocalArtifactStore::collect(&self.exclusion);
+    }
+
     /// Daemon ownership follows startup exclusion. It can outlive the
     /// startup guard, which is released at readiness.
     pub fn daemon(&self) -> Result<crate::catalog::DaemonLease, RecordError> {
@@ -67,40 +76,59 @@ impl StartupGuard {
     }
 }
 
+/// A borrow of this table's unpublished startup set. It cannot survive
+/// the guard or be used to change the active selection.
+pub(in crate::catalog::routes) struct Restoring<'a>(&'a mut Selections);
+
 impl RouteTable {
-    fn check_startup<'a>(
+    pub(in crate::catalog::routes) fn begin_startup(
+        self: &Arc<Self>,
+    ) -> Result<StartupGuard, PublicationError> {
+        let mut writer = self.writer.lock();
+        if writer.closed || writer.starting || self.generation() != 0 {
+            return Err(PublicationError::Unavailable);
+        }
+        let exclusion = self.installation()?.records.deployment()?;
+        writer.starting = true;
+        Ok(StartupGuard {
+            table: self.clone(),
+            provisional: Some(Selections::default()),
+            exclusion,
+        })
+    }
+
+    pub(in crate::catalog::routes) fn restoring<'a>(
         self: &Arc<Self>,
         guard: &'a mut StartupGuard,
-    ) -> Result<&'a mut Selections, PublicationError> {
+    ) -> Result<Restoring<'a>, PublicationError> {
         if !Arc::ptr_eq(self, &guard.table) {
             return Err(PublicationError::Denied);
         }
-        guard.provisional.as_mut().ok_or(PublicationError::Stale)
+        guard
+            .provisional
+            .as_mut()
+            .map(Restoring)
+            .ok_or(PublicationError::Stale)
     }
 
-    pub(super) fn restore(
-        self: &Arc<Self>,
-        guard: &mut StartupGuard,
-        intent: PublicationIntent,
-        registration: RevisionRegistration,
+    pub(in crate::catalog::routes) fn restore(
+        &self,
+        Restoring(table): Restoring<'_>,
+        change: VerifiedChange,
     ) -> Result<(), PublicationError> {
-        let checked = self.check_startup(guard).and_then(|table| {
-            let (_, hosts) = self.validate(&intent)?;
-            RoutePublication::check(&intent, &registration)?;
-            let app = &intent.receipt.manifest.name;
-            if !registration.selected() || table.current(app).is_some() {
-                return Err(PublicationError::Stale);
-            }
-            table.check(&hosts, app, self.max_applications)?;
-            Ok((table, hosts))
-        });
-        let (table, hosts) = match checked {
-            Ok(entry) => entry,
-            Err(error) => {
-                registration.retire();
-                return Err(error);
-            }
-        };
+        let VerifiedChange {
+            intent,
+            hosts,
+            registration,
+        } = change;
+        let app = &intent.receipt.manifest.name;
+        if table.current(app).is_some() {
+            registration.retire();
+            return Err(PublicationError::Stale);
+        }
+        table
+            .check(&hosts, app, self.max_applications)
+            .inspect_err(|_| registration.retire())?;
         let route = Arc::new(PublishedRoute::bound(registration, intent.receipt));
         for host in hosts {
             table.hosts.insert(host, route.clone());
@@ -109,7 +137,7 @@ impl RouteTable {
         Ok(())
     }
 
-    pub(super) fn finish_startup(
+    pub(in crate::catalog::routes) fn finish_startup(
         self: &Arc<Self>,
         guard: &mut StartupGuard,
         configured: &[&str],
@@ -118,7 +146,7 @@ impl RouteTable {
         if writer.closed || !writer.starting {
             return Err(PublicationError::Unavailable);
         }
-        let table = self.check_startup(guard)?;
+        let Restoring(table) = self.restoring(guard)?;
         let names: std::collections::HashSet<_> = configured.iter().copied().collect();
         if names.len() != configured.len()
             || table.applications != names.len()
@@ -126,38 +154,12 @@ impl RouteTable {
         {
             return Err(PublicationError::Stale);
         }
-        let installation = self.installation.as_ref().ok_or(PublicationError::Denied)?;
+        let installation = self.installation()?;
         let restored = RestoredSet { guard, names };
         installation.records.retain_configured(restored)?;
         *self.table.write() = guard.provisional.take().ok_or(PublicationError::Stale)?;
         self.generation.fetch_add(1, Ordering::Release);
         writer.starting = false;
-        drop(writer);
-        crate::artifacts::LocalArtifactStore::collect(&guard.exclusion);
         Ok(())
-    }
-}
-
-impl RoutePublication {
-    /// Exclude deployments before taking daemon ownership. The guard
-    /// owns provisional registrations and the installation lock through
-    /// listener readiness, even after the table has been committed.
-    pub fn begin_startup(&self) -> Result<StartupGuard, PublicationError> {
-        let mut writer = self.routes.writer.lock();
-        if writer.closed || writer.starting || self.routes.generation() != 0 {
-            return Err(PublicationError::Unavailable);
-        }
-        let installation = self
-            .routes
-            .installation
-            .as_ref()
-            .ok_or(PublicationError::Denied)?;
-        let exclusion = installation.records.deployment()?;
-        writer.starting = true;
-        Ok(StartupGuard {
-            table: self.routes.clone(),
-            provisional: Some(Selections::default()),
-            exclusion,
-        })
     }
 }

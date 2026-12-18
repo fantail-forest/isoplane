@@ -439,7 +439,7 @@ impl DeploymentRecords {
     /// Retires applications removed from a successfully restored host configuration.
     pub(in crate::catalog) fn retain_configured(
         &self,
-        restored: crate::catalog::routes::publication::RestoredSet<'_>,
+        restored: crate::catalog::routes::RestoredSet<'_>,
     ) -> Result<(), RecordError> {
         let owner = restored.owner(self)?;
         let _transaction = self.transaction()?;
