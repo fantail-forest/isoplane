@@ -40,7 +40,7 @@ impl MemoryPressureMonitor {
             starts,
             pressure: Arc::new(SystemMemoryPressure),
             policy: policy.reclamation,
-            interval: Duration::from_millis(policy.execution.sweep_interval_ms),
+            interval: Duration::from_millis(policy.sweep_interval_ms),
             reclaiming: Default::default(),
         })
     }

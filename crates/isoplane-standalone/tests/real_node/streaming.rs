@@ -34,7 +34,7 @@ async fn start_with_config(
         |cfg| {
             configure(cfg);
             cfg.engine.max_instances = 2;
-            cfg.host.execution.requests_per_instance = std::num::NonZeroU16::MIN;
+            cfg.host.requests_per_instance = std::num::NonZeroU16::MIN;
             cfg.response_queue_bytes = 1;
         },
     )

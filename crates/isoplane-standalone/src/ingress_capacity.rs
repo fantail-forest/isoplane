@@ -85,7 +85,7 @@ impl IngressCapacityPolicy {
             return Err(CapacityDerivationError::InvalidShare);
         }
         let guest_slots = u64::from(inputs.engine.max_instances)
-            * u64::from(inputs.host.execution.requests_per_instance.get());
+            * u64::from(inputs.host.requests_per_instance.get());
         let reserved = inputs.admin.limits.max_connections.get();
         let available =
             u128::from(descriptors.unwrap_or(u64::MAX)).saturating_sub(reserved as u128);

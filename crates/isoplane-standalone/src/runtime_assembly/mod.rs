@@ -43,7 +43,7 @@ use {
 
 fn local_capacity(verified: &ValidatedConfiguration) -> Arc<LocalExecutionCapacity> {
     let inputs = verified.inputs();
-    let execution = &inputs.host.execution;
+    let execution = &inputs.host;
     Arc::new(LocalExecutionCapacity::new(CapacityLimits {
         instances: inputs.engine.max_instances,
         instances_per_application: execution.instances_per_application,
@@ -323,7 +323,7 @@ impl RuntimeAssembly {
         let engine = ExecutionEngine::start(
             ExecutionConfig {
                 response_queue_bytes: settings.response_queue_bytes,
-                ..settings.host.execution.clone()
+                ..settings.host.limits()
             },
             Arc::new(services),
             capacity.clone(),

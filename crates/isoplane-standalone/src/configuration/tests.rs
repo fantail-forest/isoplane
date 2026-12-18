@@ -62,14 +62,17 @@ recover_above_percent=17
     )
     .unwrap();
     config.network.instance_open_connections = 9;
-    config.host.execution.buffered_future_bytes = 23;
+    config.host.buffered_future_bytes = 23;
     let restored = CommandInputs::from_toml(&toml::to_string(&config).unwrap()).unwrap();
-    assert_eq!(restored.host.execution.queue_depth_per_worker, 3);
+    assert_eq!(restored.host.queue_depth_per_worker, 3);
     assert_eq!(restored.network.instance_open_connections, 9);
-    assert_eq!(restored.host.execution.buffered_future_bytes, 23);
+    assert_eq!(restored.host.buffered_future_bytes, 23);
     assert_eq!(restored.host.reclamation.reclaim_below_percent, 8);
     assert_eq!(restored.host.reclamation.recover_above_percent, 17);
-    assert!(CommandInputs::from_toml("owner='a'\n[host]\nmisspelled=4").is_err());
+    assert!(matches!(
+        CommandInputs::from_toml("owner='a'\n[host]\nmisspelled=4"),
+        Err(ConfigurationError::Parse { line: 3 })
+    ));
 }
 
 #[test]
@@ -101,8 +104,8 @@ fn static_validation_checks_overflow_before_loading_trust_files() {
         ))
     ));
     config.engine.guard_mib = 32;
-    config.host.execution.exec_threads = 2;
-    config.host.execution.queue_depth_per_worker = tokio::sync::Semaphore::MAX_PERMITS / 2 + 1;
+    config.host.exec_threads = 2;
+    config.host.queue_depth_per_worker = tokio::sync::Semaphore::MAX_PERMITS / 2 + 1;
     assert!(matches!(
         ServerConfiguration::validate(config.clone()),
         Err(ConfigurationError::InvalidField(
@@ -111,7 +114,7 @@ fn static_validation_checks_overflow_before_loading_trust_files() {
             )
         ))
     ));
-    config.host.execution.queue_depth_per_worker = 64;
+    config.host.queue_depth_per_worker = 64;
     config.admin.limits.max_connections =
         std::num::NonZeroUsize::new(tokio::sync::Semaphore::MAX_PERMITS + 1).unwrap();
     assert!(matches!(

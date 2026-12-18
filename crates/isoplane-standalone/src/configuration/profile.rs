@@ -34,10 +34,10 @@ pub(crate) fn initialization_network(
             exceptions: allowed_destinations,
         },
         limits: cfg.network,
-        native_handles: cfg.host.execution.guest_resources.native_handles,
+        native_handles: cfg.host.guest_resources.native_handles,
         open_connections: manifest.effective_limits().instance_open_connections,
         pending_futures: manifest.effective_limits().pending_futures_per_dispatch,
-        buffered_bytes: cfg.host.execution.buffered_future_bytes,
+        buffered_bytes: cfg.host.buffered_future_bytes,
     }
 }
 

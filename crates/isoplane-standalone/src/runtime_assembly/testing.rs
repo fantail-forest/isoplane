@@ -4,6 +4,13 @@ use isoplane_contracts::identity::{CodeTier, Revision};
 use isoplane_contracts::lifecycle::RevisionRegistration;
 use isoplane_local::catalog::DeploymentPin;
 
+#[cfg(test)]
+pub(super) fn test_workers(host: &mut crate::configuration::ExecutionPolicy) {
+    host.exec_threads = 4;
+    host.reactor_threads = 2;
+    host.sweep_interval_ms = 25;
+}
+
 /// Keeps test-only installation and engine inspection out of the supervisor.
 pub struct StandaloneFixture {
     runtime: RuntimeAssembly,

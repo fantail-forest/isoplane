@@ -1,5 +1,7 @@
 //! Static validation takes a command snapshot, with no installation
 //! writes, runtime inventory reads or listener effects.
+mod host;
+pub use host::ExecutionPolicy;
 mod inputs;
 pub use inputs::*;
 mod inventory;

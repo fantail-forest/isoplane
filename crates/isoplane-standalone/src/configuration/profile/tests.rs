@@ -9,8 +9,8 @@ nat64_prefix = "64:ff9b::/96""#,
     .expect("operator egress configuration");
     config.network.instance_pending_connections = 1;
     config.network.instance_open_connections = 2;
-    config.host.execution.guest_resources.native_handles = 7;
-    config.host.execution.buffered_future_bytes = 4096;
+    config.host.guest_resources.native_handles = 7;
+    config.host.buffered_future_bytes = 4096;
     let manifest: isoplane_contracts::config::AppManifest = toml::from_str(
             "name='app'\n[bindings]\nfetch_allowlist=['db.example:5432']\n[resource_limits]\npending_futures_per_dispatch=2",
         ).expect("application policy");

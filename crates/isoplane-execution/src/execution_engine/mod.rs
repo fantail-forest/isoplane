@@ -96,12 +96,11 @@ pub mod testing {
     pub use super::state::scope::{InstanceExecution, LivePlatform, OperationRuntime, ReadySignal};
     pub use super::state::{BackgroundTurn, ReadyWork, ScheduleResult};
 }
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-#[serde(default, deny_unknown_fields)]
+
+#[derive(Debug, Clone)]
 /// Per-host limits, scheduling policy and operating budgets.
 pub struct ExecutionConfig {
     /// Label used in worker names and diagnostic events.
-    #[serde(skip)]
     pub name: String,
     /// Maximum live instances for each application across its versions.
     pub instances_per_application: u32,
@@ -114,7 +113,6 @@ pub struct ExecutionConfig {
     /// Queued dispatch capacity contributed by each execution thread to the shared backlog.
     pub queue_depth_per_worker: usize,
     /// Largest warm pool retained for each registered generation.
-    #[serde(rename = "max_idle_per_module")]
     pub max_idle_per_generation: usize,
     /// Per-instance byte cap for undelivered future payloads and read reservations.
     /// Reads wait for capacity; zero refuses nonempty results. Transport buffers
@@ -122,7 +120,6 @@ pub struct ExecutionConfig {
     pub buffered_future_bytes: usize,
     /// High-water mark for queued HTTP response bytes; writes wait for readers.
     /// This does not limit the total size of a response.
-    #[serde(skip)]
     pub response_queue_bytes: usize,
     /// Elapsed-time backstop for one slice, independent of occupancy.
     pub slice_wall_ms_cap: u32,

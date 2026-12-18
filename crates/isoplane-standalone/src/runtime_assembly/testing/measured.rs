@@ -18,8 +18,8 @@ pub(crate) fn server() -> (tempfile::TempDir, Arc<StandaloneFixture>) {
     ))
     .expect("small test engine");
     config.data_dir = directory.path().to_owned();
-    config.host.execution = isoplane_harness::fakes::execution_config("metrics");
-    config.host.execution.breaker.kill_threshold = 1;
+    crate::runtime_assembly::testing::test_workers(&mut config.host);
+    config.host.breaker.kill_threshold = 1;
     let fixture = StandaloneFixture::build(config).expect("measured test server");
     (directory, fixture)
 }

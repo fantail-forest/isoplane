@@ -20,7 +20,7 @@ fn installation() -> (tempfile::TempDir, DeploymentRecords) {
 fn open(root: &tempfile::TempDir) -> anyhow::Result<Bound> {
     let mut config = CommandInputs::from_toml(include_str!("../../../tests/fixtures/node.toml"))?;
     config.data_dir = root.path().to_owned();
-    config.host.execution = isoplane_harness::fakes::execution_config("supervised");
+    crate::runtime_assembly::testing::test_workers(&mut config.host);
     let destinations = Arc::new(config.egress.clone());
     let verified = ServerConfiguration::validate(config)?;
     let limits = IngressCapacityPolicy::derive(&verified, None)?;
