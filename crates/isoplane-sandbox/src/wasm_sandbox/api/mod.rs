@@ -179,7 +179,7 @@ pub use capture::{
 };
 
 pub use super::image::application::ApplicationInitialization;
-pub use super::image::capture::{RuntimeCode, RuntimeInitialization};
+pub use super::runtime::{RuntimeCode, RuntimeInitialization};
 
 mod budget;
 pub use budget::remaining_budget;

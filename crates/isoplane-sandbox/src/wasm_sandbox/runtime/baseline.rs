@@ -6,7 +6,7 @@ use crate::wasm_sandbox::{
         remaining_budget, AdmittedModule, CaptureError, InitializationStep, InitializationTurn,
         ModuleProfile, ModulePurpose,
     },
-    image::runtime::{BaselineImage, BaselineRequest, RuntimeImage},
+    image::runtime::{BaselineImage, BaselineRequest},
     ModuleHash, TemplateImage, WasmSandbox,
 };
 use isoplane_contracts::capacity::InitializationReservation;
@@ -70,18 +70,6 @@ impl RuntimeInitialization {
     pub fn sandbox(&self) -> &Arc<WasmSandbox> {
         &self.code.engine
     }
-
-    fn verify(
-        &self,
-        store: InstanceStore<Initializing>,
-        spent: u64,
-    ) -> Result<BaselineImage, CaptureError> {
-        let engine = self.sandbox();
-        let verified = engine.capture(store, &self.directory)?;
-        let (product, template) = verified.encode(self.started, spent, self.compiled)?;
-        let baseline = RuntimeImage::loaded(engine.clone(), template, &self.request)?;
-        Ok(BaselineImage { baseline, product })
-    }
 }
 
 impl WasmSandbox {
@@ -136,9 +124,37 @@ impl WasmSandbox {
         if cancel.is_cancelled() {
             return Err(CaptureError::Cancelled);
         }
-        let source = &input.request.source;
+        let (store, spent_ns) =
+            self.initialize_baseline(input.code.template, &input.request, cancel)?;
+        let result = self
+            .capture(store, &input.directory)
+            .and_then(|verified| {
+                verified.baseline(
+                    self,
+                    &input.request,
+                    input.started,
+                    spent_ns,
+                    input.compiled,
+                )
+            })
+            .map_err(|error| CaptureError::Verification(Box::new(error)))?;
+        if cancel.is_cancelled() {
+            return Err(CaptureError::Cancelled);
+        }
+        Ok(result)
+    }
+
+    /// A baseline has no operation receiver. The runtime and collection
+    /// turns draw on the same allowance, including the final return check.
+    fn initialize_baseline(
+        &self,
+        template: TemplateImage,
+        request: &BaselineRequest,
+        cancel: &CancellationToken,
+    ) -> Result<(InstanceStore<Initializing>, u64), CaptureError> {
+        let source = &request.source;
         let identity = source.identity().map_err(CaptureError::Encoding)?;
-        let limits = &input.request.limits;
+        let limits = &request.limits;
         remaining_budget(limits, 0, Duration::ZERO)?;
         let memory_limit = source
             .policy
@@ -148,21 +164,21 @@ impl WasmSandbox {
         let begin = Instant::now();
         let mut store = InstanceStore::begin_runtime(
             self.stores(),
-            input.code.template.clone(),
+            template,
             identity,
             memory_limit,
             limits.log_bytes,
         )?;
-        let mut spent = 0u64;
+        let mut spent_ns = 0u64;
         loop {
             if cancel.is_cancelled() {
                 return Err(CaptureError::Cancelled);
             }
-            let budget = remaining_budget(limits, spent, begin.elapsed())?;
+            let budget = remaining_budget(limits, spent_ns, begin.elapsed())?;
             let step = match store.turn()? {
                 InitializationTurn::Runtime => InitializationStep::Runtime,
                 InitializationTurn::Collect => InitializationStep::Collect,
-                InitializationTurn::Complete => break,
+                InitializationTurn::Complete => return Ok((store, spent_ns)),
                 InitializationTurn::Resume => return Err(CaptureError::NoWake),
                 InitializationTurn::Application => {
                     return Err(CaptureError::InvalidRequest(
@@ -171,14 +187,7 @@ impl WasmSandbox {
                 }
             };
             let report = self.initialize(&mut store, step, budget)?;
-            spent = spent.saturating_add(report.occupancy_ns);
+            spent_ns = spent_ns.saturating_add(report.occupancy_ns);
         }
-        let result = input
-            .verify(store, spent)
-            .map_err(|error| CaptureError::Verification(Box::new(error)))?;
-        if cancel.is_cancelled() {
-            return Err(CaptureError::Cancelled);
-        }
-        Ok(result)
     }
 }

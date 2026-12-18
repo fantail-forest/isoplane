@@ -11,6 +11,8 @@ use super::{
 use std::sync::Arc;
 use wasmtime::{Engine, Module};
 
+mod baseline;
+pub use baseline::{RuntimeCode, RuntimeInitialization};
 mod compilation;
 pub use compilation::{CompilerInput, NativeInputError, PrecompiledTemplate, ARTIFACT_FORMAT};
 mod probe;

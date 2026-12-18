@@ -179,3 +179,20 @@ impl WasmSandbox {
         }
     }
 }
+
+impl super::capture::VerifiedCapture {
+    /// Bind the encoded result to the checked runtime identity. The live
+    /// initialization store has already been consumed by the sandbox.
+    pub(in crate::wasm_sandbox) fn baseline(
+        self,
+        engine: &Arc<WasmSandbox>,
+        request: &BaselineRequest,
+        started: std::time::Instant,
+        spent_ns: u64,
+        compiled: bool,
+    ) -> Result<BaselineImage, CaptureError> {
+        let (product, template) = self.encode(started, spent_ns, compiled)?;
+        let baseline = RuntimeImage::loaded(engine.clone(), template, request)?;
+        Ok(BaselineImage { baseline, product })
+    }
+}
