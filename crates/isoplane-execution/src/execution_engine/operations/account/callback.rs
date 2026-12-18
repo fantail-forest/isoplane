@@ -63,32 +63,19 @@ pub(super) fn generation(
     })
 }
 
-impl PendingOperations {
-    pub(in crate::execution_engine) fn authorize(
-        &self,
+impl OperationAccount {
+    pub(in crate::execution_engine::operations) fn authorize(
+        self: &Arc<Self>,
         owner: OperationOwner,
         limit: u32,
     ) -> Option<OperationAuthority> {
-        let account = self.account(owner.instance());
-        let generation = generation(&mut account.inner.lock(), owner)?;
+        let generation = generation(&mut self.inner.lock(), owner)?;
         Some(OperationAuthority {
-            account,
+            account: self.clone(),
             owner,
             generation,
             limit,
         })
-    }
-
-    #[cfg(test)]
-    fn bind(
-        self: &Arc<Self>,
-        owner: OperationOwner,
-        limit: u32,
-        receiver: Arc<dyn ReadySignal>,
-    ) -> Option<Arc<dyn isoplane_sandbox::wasm_sandbox::OperationCompletion>> {
-        Some(crate::execution_engine::callbacks::CompletionPort::new(
-            self, owner, limit, receiver, None,
-        )?)
     }
 }
 
@@ -359,6 +346,21 @@ impl OperationAuthority {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::execution_engine::callbacks::CompletionPort;
+    use isoplane_sandbox::wasm_sandbox::OperationCompletion;
+
+    impl PendingOperations {
+        fn bind(
+            &self,
+            owner: OperationOwner,
+            limit: u32,
+            receiver: Arc<dyn ReadySignal>,
+        ) -> Option<Arc<CompletionPort>> {
+            let authority = self.account(owner.instance()).authorize(owner, limit)?;
+            Some(CompletionPort::new(authority, receiver, None))
+        }
+    }
+
     use CompletionStatus::{Accepted, Duplicate, Stale};
     use OperationKind::{RearmablePoll, Task};
 
@@ -379,23 +381,20 @@ mod tests {
 
     #[test]
     fn a_discarded_cancellation_cannot_be_reissued_under_a_new_guest_number() {
-        use isoplane_sandbox::wasm_sandbox::{
-            ControlSignal::Cancellation, OperationCompletion, SignalResult,
-        };
+        use isoplane_sandbox::wasm_sandbox::{ControlSignal::Cancellation, SignalResult};
         let instance = InstanceId::issue().unwrap();
         let table = Arc::new(PendingOperations::new(16));
         let signals = Arc::new(Receiver::default());
-        let port = crate::execution_engine::callbacks::CompletionPort::new(
-            &table,
-            OperationOwner::Dispatch {
-                instance,
-                dispatch: 1,
-            },
-            1,
-            signals.clone(),
-            None,
-        )
-        .unwrap();
+        let port = table
+            .bind(
+                OperationOwner::Dispatch {
+                    instance,
+                    dispatch: 1,
+                },
+                1,
+                signals.clone(),
+            )
+            .unwrap();
         let implicit = port.cancellation_id().unwrap();
         assert_eq!(port.discard_id(implicit), Accepted);
         assert_eq!(port.signal(Cancellation), SignalResult::Inactive);
@@ -405,10 +404,7 @@ mod tests {
 
     #[test]
     fn control_wakes_are_scoped_coalesced_and_independent_of_guest_capacity() {
-        use crate::execution_engine::callbacks::CompletionPort;
-        use isoplane_sandbox::wasm_sandbox::{
-            ControlSignal::*, OperationCompletion, SignalResult::*,
-        };
+        use isoplane_sandbox::wasm_sandbox::{ControlSignal::*, SignalResult::*};
         let table = Arc::new(PendingOperations::new(0));
         let instance = InstanceId::issue().unwrap();
         let signals = Arc::new(Receiver::default());
@@ -416,8 +412,7 @@ mod tests {
             instance,
             dispatch: 3,
         };
-        let make =
-            |authority| CompletionPort::new(&table, authority, 0, signals.clone(), None).unwrap();
+        let make = |authority| table.bind(authority, 0, signals.clone()).unwrap();
         let port = make(owner);
         let cancel = port.cancellation_id().unwrap();
         assert_eq!(port.register(Task, "blocked"), Err(OperationError::Quota));

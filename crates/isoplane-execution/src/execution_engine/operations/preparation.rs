@@ -54,7 +54,7 @@ impl PreparationReceiver {
             attribution,
         );
         let instance = id.instance();
-        operations.set_entry_limit(
+        let account = operations.open(
             instance,
             super::retained_entry_limit(
                 policy.native_handles,
@@ -62,20 +62,25 @@ impl PreparationReceiver {
                 crate::execution_engine::DEFAULT_REQUESTS_PER_INSTANCE,
             ),
         );
-        let platform = CompletionPort::new(
-            &operations,
-            OperationOwner::Initialization(instance),
-            policy.pending_futures,
-            wake.clone(),
-            None,
-        )
-        .ok_or(CaptureError::InvalidRequest(
-            "preparation completion scope unavailable",
-        ))
-        .and_then(|completion| {
-            PreparationOperations::open(id, policy, lifetime, completion, Arc::new(usage.clone()))
-        })
-        .inspect_err(|_| operations.release_instance(instance))?;
+        let platform = account
+            .authorize(
+                OperationOwner::Initialization(instance),
+                policy.pending_futures,
+            )
+            .map(|authority| CompletionPort::new(authority, wake.clone(), None))
+            .ok_or(CaptureError::InvalidRequest(
+                "preparation completion scope unavailable",
+            ))
+            .and_then(|completion| {
+                PreparationOperations::open(
+                    id,
+                    policy,
+                    lifetime,
+                    completion,
+                    Arc::new(usage.clone()),
+                )
+            })
+            .inspect_err(|_| operations.release_instance(instance))?;
         Ok(Self {
             id,
             platform,

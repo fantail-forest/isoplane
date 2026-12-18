@@ -1,9 +1,9 @@
 use crate::execution_engine::{
     background::{BackgroundSignals, BackgroundWork},
-    callbacks::CompletionPort,
+    callbacks::{CompletionPort, InstanceCallbacks},
 };
 use isoplane_contracts::identity::InstanceId;
-use isoplane_sandbox::wasm_sandbox::{OperationContext, OperationOwner};
+use isoplane_sandbox::wasm_sandbox::{InstancePlatform, OperationContext};
 use std::sync::Arc;
 
 #[cfg(any(test, feature = "test-util"))]
@@ -77,16 +77,19 @@ impl OperationRuntime {
         isoplane_sandbox::wasm_sandbox::reactor_now_on(&self.reactor)
     }
 
-    pub(super) fn issue(
+    pub(super) fn bind(
         &self,
-        owner: OperationOwner,
-        limit: u32,
-        retained_limit: u32,
-        background: Option<std::sync::Weak<BackgroundWork>>,
-    ) -> Option<Arc<CompletionPort>> {
-        self.futures
-            .set_entry_limit(owner.instance(), retained_limit);
-        CompletionPort::new(&self.futures, owner, limit, self.wake.clone(), background)
+        platform: &InstancePlatform,
+        requests: std::num::NonZeroU16,
+        background: &Arc<BackgroundWork>,
+    ) -> InstanceCallbacks {
+        let account = self.futures.open_instance(
+            platform.instance(),
+            platform.resource_limits().native_handles,
+            platform.limits().pending_futures_per_dispatch,
+            requests,
+        );
+        InstanceCallbacks::new(account, self.wake.clone(), Arc::downgrade(background))
     }
 
     pub(super) fn context(

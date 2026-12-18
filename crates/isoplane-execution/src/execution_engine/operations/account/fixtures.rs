@@ -8,6 +8,16 @@ use isoplane_contracts::guest::result::FutureError;
 use isoplane_sandbox::wasm_sandbox::{CompletionStatus, OperationKind};
 
 impl PendingOperations {
+    /// Guests driven directly by a fixture have no residency policy.
+    pub(super) fn account(&self, instance: InstanceId) -> Arc<OperationAccount> {
+        let entries = super::super::retained_entry_limit(
+            isoplane_sandbox::wasm_sandbox::GuestResourceLimits::default().native_handles,
+            isoplane_contracts::config::Limits::default().pending_futures_per_dispatch,
+            crate::execution_engine::DEFAULT_REQUESTS_PER_INSTANCE,
+        );
+        self.open(instance, entries)
+    }
+
     pub fn alloc(
         &self,
         instance: InstanceId,

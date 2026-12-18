@@ -506,7 +506,7 @@ fn an_idle_instance_keeps_only_its_own_work() {
 fn retained_results_and_handover_share_one_instance_limit() {
     let t = PendingOperations::new(8);
     let i = InstanceId(1);
-    t.set_entry_limit(i, 2);
+    t.open(i, 2);
     let small = t.alloc(i, 1, "clock_deadline_in", 64).expect("alloc");
     let big = t.alloc(i, 1, "clock_deadline_in", 64).expect("alloc");
     t.complete(small, ResultRecord::Ok(vec![0u8; 4]));

@@ -181,7 +181,6 @@ struct OwnerGeneration {
 struct OperationSet {
     closed: bool,
     generations: HashMap<OperationOwner, OwnerGeneration>,
-    entry_limit: u32,
     retained: u32,
     entries: BTreeMap<OperationId, Operation>,
     ready: VecDeque<OperationId>,
@@ -193,11 +192,6 @@ impl OperationSet {
         Self {
             closed: false,
             generations: HashMap::new(),
-            entry_limit: super::retained_entry_limit(
-                isoplane_sandbox::wasm_sandbox::GuestResourceLimits::default().native_handles,
-                isoplane_contracts::config::Limits::default().pending_futures_per_dispatch,
-                crate::execution_engine::DEFAULT_REQUESTS_PER_INSTANCE,
-            ),
             retained: 0,
             entries: BTreeMap::new(),
             ready: VecDeque::new(),
@@ -266,24 +260,27 @@ pub(super) struct OperationAccount {
     ids: Arc<OperationIds>,
     inner: Mutex<OperationSet>,
     budget: Arc<ByteBudget>,
+    entry_limit: u32,
 }
 
 impl OperationAccount {
-    pub(super) fn new(instance: InstanceId, ids: Arc<OperationIds>, limit: usize) -> Arc<Self> {
+    pub(super) fn new(
+        instance: InstanceId,
+        ids: Arc<OperationIds>,
+        limit: usize,
+        entry_limit: u32,
+    ) -> Arc<Self> {
         Arc::new(Self {
             instance,
             ids,
             inner: Mutex::new(OperationSet::new()),
             budget: ByteBudget::new(limit),
+            entry_limit,
         })
     }
 
-    fn instance(&self) -> InstanceId {
+    pub(super) fn instance(&self) -> InstanceId {
         self.instance
-    }
-
-    pub(super) fn set_entry_limit(&self, limit: u32) {
-        self.inner.lock().entry_limit = limit;
     }
 
     pub(super) fn pending_total(&self) -> usize {

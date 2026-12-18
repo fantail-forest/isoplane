@@ -7,6 +7,7 @@ use parking_lot::Mutex;
 use super::dispatch::InvocationState;
 use super::OperationRuntime;
 use crate::execution_engine::accounting::ApplicationUsage;
+use crate::execution_engine::callbacks::{CompletionPort, InstanceCallbacks};
 use isoplane_contracts::identity::InstanceId;
 use isoplane_sandbox::wasm_sandbox::DispatchScope;
 
@@ -20,13 +21,16 @@ use isoplane_sandbox::wasm_sandbox::{IdleTimers, InstancePlatform};
 struct Dispatches {
     active: HashMap<u64, Arc<InvocationState>>,
     closed: bool,
+    /// The first live dispatch or native operation opens this binding.
+    /// Failed activations leave no entry in the operation directory.
+    callbacks: Option<InstanceCallbacks>,
 }
 
 /// Execution's active scopes and accounting for one physical instance.
 pub struct InstanceExecution {
     pub(super) background: Arc<crate::execution_engine::background::BackgroundWork>,
     pub(super) platform: InstancePlatform,
-    pub(super) requests_per_instance: std::num::NonZeroU16,
+    requests_per_instance: std::num::NonZeroU16,
     meters: Arc<ApplicationUsage>,
     /// `None` in tests that exercise the slot machinery without an executor.
     pub(super) rt: Option<Arc<OperationRuntime>>,
@@ -208,23 +212,38 @@ impl InstanceExecution {
         if let Some(state) = dispatches.active.get(&dispatch) {
             return state.clone();
         }
-        let state = InvocationState::new(scope(), self.open_callbacks(dispatch));
+        let port = self.open_callbacks(&mut dispatches, dispatch);
+        let state = InvocationState::new(scope(), port);
         dispatches.active.insert(dispatch, state.clone());
         state
     }
 
+    fn open_callbacks(
+        &self,
+        dispatches: &mut Dispatches,
+        dispatch: u64,
+    ) -> Option<Arc<CompletionPort>> {
+        let runtime = self.rt.as_ref()?;
+        dispatches
+            .callbacks
+            .get_or_insert_with(|| {
+                runtime.bind(&self.platform, self.requests_per_instance, &self.background)
+            })
+            .for_dispatch(dispatch)
+    }
+
     /// Look up the exact live dispatch. Dispatch numbers can recur, and a
     /// retained callback must never grant launch rights after retirement.
-    pub(super) fn callbacks_for(
-        &self,
-        owner: &InvocationState,
-    ) -> Option<Arc<crate::execution_engine::callbacks::CompletionPort>> {
-        let dispatches = self.dispatches.lock();
+    pub(super) fn callbacks_for(&self, owner: &InvocationState) -> Option<Arc<CompletionPort>> {
+        let mut dispatches = self.dispatches.lock();
         if dispatches.closed {
             return None;
         }
         if std::ptr::eq(owner, &*self.background_io) {
-            return self.open_callbacks(crate::execution_engine::operations::INSTANCE_WORK);
+            return self.open_callbacks(
+                &mut dispatches,
+                crate::execution_engine::operations::INSTANCE_WORK,
+            );
         }
         let live = dispatches.active.get(&owner.id())?;
         if !std::ptr::eq(owner, &**live) {

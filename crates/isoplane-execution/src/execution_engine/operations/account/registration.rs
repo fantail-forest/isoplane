@@ -18,10 +18,10 @@ impl OperationAccount {
     ) -> Result<T, OperationLimit> {
         let instance_limit = OperationLimit {
             scope: PendingCapScope::Instance,
-            limit: state.entry_limit,
+            limit: self.entry_limit,
             outstanding: state.retained,
         };
-        if state.closed || state.retained >= state.entry_limit {
+        if state.closed || state.retained >= self.entry_limit {
             return Err(instance_limit);
         }
         let outstanding = state.per_dispatch.get(&dispatch).copied().unwrap_or(0);

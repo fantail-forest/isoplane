@@ -3,15 +3,58 @@
 //! here. Request bookkeeping and task disposition belong to PendingOperations.
 use super::{
     background::BackgroundWork,
-    operations::{OperationAuthority, PendingOperations},
+    operations::{InstanceOperations, OperationAuthority, INSTANCE_WORK},
     state::scope::ReadySignal,
 };
 use isoplane_sandbox::wasm_sandbox::{
     CompletionStatus, ControlSignal, OperationCompletion, OperationError, OperationId,
-    OperationKind, OperationOwner, OperationResult, OperationTicket, PreparationCompletion,
-    PreparationId, ReadReservation, SignalResult,
+    OperationKind, OperationResult, OperationTicket, PreparationCompletion, PreparationId,
+    ReadReservation, SignalResult,
 };
 use std::sync::{Arc, Weak};
+
+/// One wake destination per resident. Requests get distinct ports while
+/// instance work keeps its generation and allowance across idle periods.
+pub(super) struct InstanceCallbacks {
+    operations: InstanceOperations,
+    destination: Arc<dyn ReadySignal>,
+    background: Weak<BackgroundWork>,
+    retained: Option<Arc<CompletionPort>>,
+}
+
+impl InstanceCallbacks {
+    pub(super) fn new(
+        operations: InstanceOperations,
+        destination: Arc<dyn ReadySignal>,
+        background: Weak<BackgroundWork>,
+    ) -> Self {
+        Self {
+            operations,
+            destination,
+            background,
+            retained: None,
+        }
+    }
+
+    pub(super) fn for_dispatch(&mut self, dispatch: u64) -> Option<Arc<CompletionPort>> {
+        if dispatch != INSTANCE_WORK {
+            let authority = self.operations.request(dispatch)?;
+            return Some(CompletionPort::new(
+                authority,
+                self.destination.clone(),
+                None,
+            ));
+        }
+        if self.retained.is_none() {
+            self.retained = Some(CompletionPort::new(
+                self.operations.retained()?,
+                self.destination.clone(),
+                Some(self.background.clone()),
+            ));
+        }
+        self.retained.clone()
+    }
+}
 
 pub(super) struct CompletionPort {
     authority: OperationAuthority,
@@ -21,17 +64,15 @@ pub(super) struct CompletionPort {
 
 impl CompletionPort {
     pub(super) fn new(
-        table: &Arc<PendingOperations>,
-        owner: OperationOwner,
-        limit: u32,
+        authority: OperationAuthority,
         destination: Arc<dyn ReadySignal>,
         background: Option<Weak<BackgroundWork>>,
-    ) -> Option<Arc<Self>> {
-        Some(Arc::new(Self {
-            authority: table.authorize(owner, limit)?,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            authority,
             destination,
             background,
-        }))
+        })
     }
 
     /// Only the engine can arm the implicit future before first entry.

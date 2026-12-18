@@ -7,7 +7,7 @@ use std::sync::{
 };
 
 use isoplane_contracts::identity::InstanceId;
-use isoplane_sandbox::wasm_sandbox::OperationId;
+use isoplane_sandbox::wasm_sandbox::{OperationId, OperationOwner};
 
 use super::state::index::ShardedMap;
 
@@ -54,7 +54,7 @@ pub enum WakeTarget {
     Duplicate,
 }
 
-pub(crate) fn retained_entry_limit(
+fn retained_entry_limit(
     native_handles: usize,
     pending_per_request: u32,
     requests: std::num::NonZeroU16,
@@ -93,18 +93,36 @@ impl PendingOperations {
         }
     }
 
-    fn account(&self, instance: InstanceId) -> Arc<OperationAccount> {
+    /// Bind the allocation ceiling when the first scope on a resident
+    /// opens. A join or a background turn cannot change existing grants.
+    pub(super) fn open_instance(
+        &self,
+        instance: InstanceId,
+        native_handles: usize,
+        pending_per_request: u32,
+        requests: std::num::NonZeroU16,
+    ) -> InstanceOperations {
+        let entries = retained_entry_limit(native_handles, pending_per_request, requests);
+        InstanceOperations {
+            account: self.open(instance, entries),
+            request_limit: pending_per_request,
+            retained_limit: native_handles.min(u32::MAX as usize) as u32,
+        }
+    }
+
+    fn open(&self, instance: InstanceId, entries: u32) -> Arc<OperationAccount> {
         self.accounts.get_or_insert_with(instance, || {
-            OperationAccount::new(instance, self.ids.clone(), self.buffered_budget_bytes)
+            OperationAccount::new(
+                instance,
+                self.ids.clone(),
+                self.buffered_budget_bytes,
+                entries,
+            )
         })
     }
 
     fn existing(&self, instance: InstanceId) -> Option<Arc<OperationAccount>> {
         self.accounts.with(&instance, Arc::clone)
-    }
-
-    pub(crate) fn set_entry_limit(&self, instance: InstanceId, limit: u32) {
-        self.account(instance).set_entry_limit(limit);
     }
 
     pub fn has_runnable(&self, instance: InstanceId) -> bool {
@@ -132,5 +150,30 @@ impl PendingOperations {
         if let Some(account) = self.accounts.remove(&instance) {
             account.close();
         }
+    }
+}
+
+/// Launch authority is scoped to one resident account. A closed account
+/// stays closed even if a caller holds this handle past retirement.
+pub(super) struct InstanceOperations {
+    account: Arc<OperationAccount>,
+    request_limit: u32,
+    retained_limit: u32,
+}
+
+impl InstanceOperations {
+    pub(super) fn request(&self, dispatch: u64) -> Option<OperationAuthority> {
+        let instance = self.account.instance();
+        self.account.authorize(
+            OperationOwner::Dispatch { instance, dispatch },
+            self.request_limit,
+        )
+    }
+
+    pub(super) fn retained(&self) -> Option<OperationAuthority> {
+        self.account.authorize(
+            OperationOwner::Retained(self.account.instance()),
+            self.retained_limit,
+        )
     }
 }

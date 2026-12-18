@@ -2,11 +2,9 @@ use std::sync::Arc;
 
 use isoplane_sandbox::wasm_sandbox::{
     DispatchScope, ExecutionControl, InstancePlatform, InvocationControl, OperationContext,
-    OperationOwner,
 };
 
 use super::{dispatch::InvocationState, InstanceExecution};
-use crate::execution_engine::{callbacks::CompletionPort, operations::INSTANCE_WORK};
 
 impl InvocationControl for InvocationState {
     fn id(&self) -> u64 {
@@ -83,27 +81,5 @@ impl ExecutionControl for InstanceExecution {
             self.reactor_usage_for(owner),
             owner.cancellation().network_lifetime(),
         ))
-    }
-}
-
-impl InstanceExecution {
-    pub(super) fn open_callbacks(&self, dispatch: u64) -> Option<Arc<CompletionPort>> {
-        let runtime = self.rt.as_ref()?;
-        let instance = self.platform.instance();
-        let operation_owner = if dispatch == INSTANCE_WORK {
-            OperationOwner::Retained(instance)
-        } else {
-            OperationOwner::Dispatch { instance, dispatch }
-        };
-        runtime.issue(
-            operation_owner,
-            self.pending_futures_limit(dispatch),
-            crate::execution_engine::operations::retained_entry_limit(
-                self.platform.resource_limits().native_handles,
-                self.platform.limits().pending_futures_per_dispatch,
-                self.requests_per_instance,
-            ),
-            (dispatch == INSTANCE_WORK).then(|| Arc::downgrade(&self.background)),
-        )
     }
 }
