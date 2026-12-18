@@ -12,14 +12,13 @@ use tokio::sync::OwnedSemaphorePermit;
 use super::{SliceScheduler, Visit, WakeReservation};
 use crate::execution_engine::{
     completion::{InvocationCompletion, TurnRecovery},
-    first_activation::RestorePermit,
-    instances::InstanceManager,
+    instances::{InstanceManager, PlacementTurn},
     state::{PlacementError, PlacementRequest, UnstartedCause, UnstartedInvocation},
 };
 
 pub(super) struct TurnGrant {
     _worker: CapacityLease,
-    restore: Option<RestorePermit>,
+    placement: Option<PlacementTurn>,
 }
 
 pub(super) type Grant = Result<TurnGrant, PlacementError>;
@@ -126,13 +125,13 @@ impl TurnRequest {
                     .await?;
                 Ok(TurnGrant {
                     _worker: worker,
-                    restore: None,
+                    placement: None,
                 })
             }
             Self::Start(start) => {
                 let expires = start.expires();
                 let acquire = async {
-                    let restore = instances.begin(&start).await?;
+                    let placement = instances.begin(&start).await?;
                     let worker = capacity
                         .reserve(
                             CapacityRequest::WorkerTurn {
@@ -144,7 +143,7 @@ impl TurnRequest {
                         .await?;
                     Ok(TurnGrant {
                         _worker: worker,
-                        restore,
+                        placement: Some(placement),
                     })
                 };
                 let bounded = async {
@@ -202,16 +201,14 @@ impl SliceScheduler {
             },
         };
         let visit = work.release();
-        let TurnGrant { _worker, restore } = match grant {
+        let TurnGrant { _worker, placement } = match grant {
             Ok(grant) => grant,
             Err(error) => return visit.refuse(self, error),
         };
-        match visit {
-            Visit::Dispatch(job) => match restore {
-                Some(permit) => self.restore_candidate(*job, permit),
-                None => self.run_dispatch(*job),
-            },
-            Visit::Wake(wake) => self.run_reserved_wake(wake, recovery),
+        match (visit, placement) {
+            (Visit::Dispatch(job), Some(turn)) => self.run_start(job, turn),
+            (Visit::Wake(wake), None) => self.run_reserved_wake(wake, recovery),
+            (unmatched, _) => unmatched.refuse(self, PlacementError::Stale),
         }
     }
 

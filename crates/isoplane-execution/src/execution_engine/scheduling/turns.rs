@@ -9,8 +9,7 @@ use isoplane_sandbox::wasm_sandbox::{EntryError, SliceEntry, SlicePermit, WasmSa
 use super::{SliceScheduler, WakeReservation};
 use crate::execution_engine::{
     completion::{BoundaryAction, InvocationCompletion, InvocationOwner, TurnRecovery},
-    first_activation,
-    instances::{self, WakeHandle},
+    instances::{self, Acquisition, PlacementTurn, WakeHandle},
     operations,
     state::{ExecutionLease, PlacementError, StartLease, UnstartedCause, UnstartedInvocation},
 };
@@ -21,58 +20,32 @@ use super::Visit;
 use std::time::Duration;
 
 impl SliceScheduler {
-    pub(super) fn run_dispatch(self: &Arc<Self>, job: UnstartedInvocation) {
-        let owner = job.owner().clone();
-        owner.in_scope(|| self.run_owned_dispatch(job));
-    }
-
-    /// Consume a worker turn only for the restore. Permission to enter
-    /// the restored store is sought on a fresh turn after selection.
-    pub(super) fn restore_candidate(
+    /// Keep the original owner until the manager returns an instance lease.
+    /// A selection wait goes back through the same bounded queue as any
+    /// other accepted start, without keeping this worker.
+    pub(super) fn run_start(
         self: &Arc<Self>,
-        mut job: UnstartedInvocation,
-        permit: first_activation::RestorePermit,
+        mut job: Box<UnstartedInvocation>,
+        turn: PlacementTurn,
     ) {
         let owner = job.owner().clone();
-        let result = owner.in_scope(|| {
-            let request = owner.placement()?;
-            tracing::info_span!("acquire", placement = "first_restore")
-                .in_scope(|| self.instances.restore_candidate(&request, permit))
-        });
-        match result {
-            Ok(store) => {
-                job.hold_restored(store);
-                self.return_unstarted(Box::new(job));
-            }
+        owner.in_scope(|| match self.place(&mut job, turn) {
+            Ok(Acquisition::Reserved(lease)) => self.begin_dispatch(lease.bind(*job)),
+            Ok(Acquisition::AwaitSelection) => self.return_unstarted(job),
             Err(cause) => {
-                InvocationCompletion::finish_unstarted(job, UnstartedCause::Placement(cause))
-            }
-        }
-    }
-
-    /// Failed placement never takes the accepted owner away from this turn.
-    pub(super) fn reserve_start(
-        &self,
-        mut job: UnstartedInvocation,
-    ) -> Result<StartLease, (Box<UnstartedInvocation>, PlacementError)> {
-        let lease = job
-            .owner()
-            .placement()
-            .map_err(PlacementError::from)
-            .and_then(|request| self.instances.acquire(&request, job.take_restored()));
-        match lease {
-            Ok(lease) => Ok(lease.bind(job)),
-            Err(error) => Err((Box::new(job), error)),
-        }
-    }
-
-    fn run_owned_dispatch(self: &Arc<Self>, job: UnstartedInvocation) {
-        match self.reserve_start(job) {
-            Ok(lease) => self.begin_dispatch(lease),
-            Err((job, cause)) => {
                 InvocationCompletion::finish_unstarted(*job, UnstartedCause::Placement(cause))
             }
-        }
+        });
+    }
+
+    pub(super) fn place(
+        &self,
+        job: &mut UnstartedInvocation,
+        turn: PlacementTurn,
+    ) -> Result<Acquisition, PlacementError> {
+        let request = job.owner().placement()?;
+        self.instances
+            .acquire(&request, turn, job.pending_placement())
     }
 
     fn begin_dispatch(self: &Arc<Self>, start: StartLease) {

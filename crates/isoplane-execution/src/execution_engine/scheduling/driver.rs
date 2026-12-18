@@ -3,13 +3,47 @@
 
 use super::{queue::RunningTurn, SliceScheduler, Visit};
 use crate::execution_engine::{
-    completion::InvocationOwner,
-    instances::fixtures::ResidentInstance,
-    state::{PlacementError, StartLease, UnstartedInvocation},
+    completion::{InvocationCompletion, InvocationOwner},
+    instances::{fixtures::ResidentInstance, Acquisition, PlacementTurn},
+    state::{PlacementError, StartLease, UnstartedCause, UnstartedInvocation},
 };
 use std::sync::{Arc, Weak};
 
 impl SliceScheduler {
+    /// Synchronous drivers have no workers. They still go through the same
+    /// placement gate and reservation as the asynchronous scheduler.
+    fn immediate_turn(&self, job: &UnstartedInvocation) -> Result<PlacementTurn, PlacementError> {
+        use futures::FutureExt;
+        let request = job.owner().placement()?;
+        self.instances
+            .begin(&request)
+            .now_or_never()
+            .expect("fixture has no pending selection")
+    }
+
+    pub(super) fn run_dispatch(self: &Arc<Self>, job: UnstartedInvocation) {
+        match self.immediate_turn(&job) {
+            Ok(turn) => self.run_start(Box::new(job), turn),
+            Err(cause) => {
+                InvocationCompletion::finish_unstarted(job, UnstartedCause::Placement(cause))
+            }
+        }
+    }
+
+    pub(super) fn reserve_start(
+        &self,
+        mut job: UnstartedInvocation,
+    ) -> Result<StartLease, (Box<UnstartedInvocation>, PlacementError)> {
+        match self
+            .immediate_turn(&job)
+            .and_then(|turn| self.place(&mut job, turn))
+        {
+            Ok(Acquisition::Reserved(lease)) => Ok(lease.bind(job)),
+            Ok(Acquisition::AwaitSelection) => panic!("fixture expected a selected generation"),
+            Err(error) => Err((Box::new(job), error)),
+        }
+    }
+
     pub(in crate::execution_engine) fn queued_count(&self) -> usize {
         self.ready.depth()
     }

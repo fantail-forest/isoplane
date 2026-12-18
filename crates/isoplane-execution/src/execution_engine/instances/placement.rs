@@ -7,7 +7,9 @@ use std::{
 };
 
 use isoplane_contracts::{
-    capacity::CapacityLease, guest::invocation::DispatchRecord, identity::InstanceId,
+    capacity::CapacityLease,
+    guest::invocation::DispatchRecord,
+    identity::{InstanceId, InvocationId},
 };
 use isoplane_sandbox::wasm_sandbox::SlicePermit;
 
@@ -22,6 +24,25 @@ use crate::execution_engine::{
     lifecycle::Registration,
     state::{PlacementError, PlacementRequest, StartLease, StartedInvocation, UnstartedInvocation},
 };
+
+/// The scheduler carries this grant through the wait for a worker. Only
+/// placement knows whether the grant authorizes a first restore.
+pub(in crate::execution_engine) struct PlacementTurn {
+    invocation: InvocationId,
+    restore: Option<RestorePermit>,
+}
+
+/// Travels with the unstarted owner while selection is pending. Withdrawal
+/// drops this state, including any unpublished instance and its charges.
+#[derive(Default)]
+pub(in crate::execution_engine) struct PendingPlacement {
+    restored: Option<ProvisionalStore>,
+}
+
+pub(in crate::execution_engine) enum Acquisition {
+    Reserved(InstanceLease),
+    AwaitSelection,
+}
 
 pub(in crate::execution_engine) enum Withdrawal {
     Retry,
@@ -62,7 +83,7 @@ impl InstanceManager {
     pub(in crate::execution_engine) async fn begin(
         &self,
         request: &PlacementRequest,
-    ) -> Result<Option<RestorePermit>, PlacementError> {
+    ) -> Result<PlacementTurn, PlacementError> {
         self.check(request)?;
         if request
             .instance()
@@ -70,15 +91,17 @@ impl InstanceManager {
         {
             return Err(PlacementError::Stale);
         }
-        request.entry().first_activation().begin().await
+        Ok(PlacementTurn {
+            invocation: request.invocation(),
+            restore: request.entry().first_activation().begin().await?,
+        })
     }
 
-    pub(in crate::execution_engine) fn restore_candidate(
+    fn restore_candidate(
         &self,
         request: &PlacementRequest,
         permit: RestorePermit,
     ) -> Result<ProvisionalStore, PlacementError> {
-        self.check(request)?;
         let started = Instant::now();
         let gate = request.entry().first_activation();
         let restore = self.restore_private(request.entry(), request.expires());
@@ -216,9 +239,28 @@ impl InstanceManager {
     pub(in crate::execution_engine) fn acquire(
         &self,
         request: &PlacementRequest,
+        turn: PlacementTurn,
+        pending: &mut PendingPlacement,
+    ) -> Result<Acquisition, PlacementError> {
+        self.check(request)?;
+        if request.invocation() != turn.invocation {
+            return Err(PlacementError::Stale);
+        }
+        if let Some(permit) = turn.restore {
+            let store = tracing::info_span!("acquire", placement = "first_restore")
+                .in_scope(|| self.restore_candidate(request, permit))?;
+            pending.restored = Some(store);
+            return Ok(Acquisition::AwaitSelection);
+        }
+        self.reserve_instance(request, pending.restored.take())
+            .map(Acquisition::Reserved)
+    }
+
+    fn reserve_instance(
+        &self,
+        request: &PlacementRequest,
         restored: Option<ProvisionalStore>,
     ) -> Result<InstanceLease, PlacementError> {
-        self.check(request)?;
         let entry = request.entry();
         // The publication fence has completed off-worker. Only this start
         // can publish the store it restored on its previous turn.

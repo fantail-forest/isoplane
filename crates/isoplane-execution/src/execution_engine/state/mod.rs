@@ -13,7 +13,7 @@ use isoplane_contracts::{
 
 use super::{
     completion::{InvocationOwner, Responder, TurnRecovery},
-    instances::ProvisionalStore,
+    instances::PendingPlacement,
     lifecycle::Registration,
 };
 
@@ -63,7 +63,7 @@ pub(super) struct UnstartedInvocation {
     owner: Arc<InvocationOwner>,
     responder: Responder,
     scope: DispatchScope,
-    restored: Option<ProvisionalStore>,
+    pending: PendingPlacement,
 }
 
 impl UnstartedInvocation {
@@ -78,7 +78,7 @@ impl UnstartedInvocation {
             owner,
             responder,
             scope,
-            restored: None,
+            pending: PendingPlacement::default(),
         }
     }
 
@@ -94,12 +94,8 @@ impl UnstartedInvocation {
         TurnRecovery::start(self.owner.clone(), self.responder.clone())
     }
 
-    pub(super) fn hold_restored(&mut self, store: ProvisionalStore) {
-        self.restored = Some(store);
-    }
-
-    pub(super) fn take_restored(&mut self) -> Option<ProvisionalStore> {
-        self.restored.take()
+    pub(super) fn pending_placement(&mut self) -> &mut PendingPlacement {
+        &mut self.pending
     }
 
     pub(super) fn enter(
@@ -125,7 +121,7 @@ impl UnstartedInvocation {
     }
 
     pub(super) fn withdraw(self) -> (Arc<InvocationOwner>, Responder) {
-        drop(self.restored);
+        drop(self.pending);
         self.scope.close_upload();
         drop(self.scope);
         (self.owner, self.responder)

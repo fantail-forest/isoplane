@@ -17,7 +17,9 @@ mod idle;
 mod idle_deadline;
 pub(super) use idle_deadline::{IdleDeadline, IdleWindow};
 mod placement;
-pub(super) use placement::{StartDecision, Withdrawal};
+pub(super) use placement::{
+    Acquisition, PendingPlacement, PlacementTurn, StartDecision, Withdrawal,
+};
 mod reservations;
 mod resident;
 #[cfg(any(test, feature = "test-util"))]
@@ -361,7 +363,7 @@ impl InstanceManager {
 
 /// The only reference to an unpublished store. Dropping it releases
 /// residency through InstanceStore, including for an abandoned probe.
-pub(super) struct ProvisionalStore(Arc<ResidentInstance>);
+struct ProvisionalStore(Arc<ResidentInstance>);
 
 impl InstanceManager {
     fn restore_private(
