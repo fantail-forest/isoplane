@@ -34,6 +34,13 @@ pub enum DeployError {
 }
 
 impl DeployError {
+    pub(super) fn stage(error: InstallationError) -> Self {
+        match error {
+            InstallationError::RuntimeCache(cause) => Self::Configuration(cause),
+            other => Self::Stage(other),
+        }
+    }
+
     pub(super) fn selection(error: InstallationError) -> Self {
         match error {
             InstallationError::Cancelled => Self::Cancelled,

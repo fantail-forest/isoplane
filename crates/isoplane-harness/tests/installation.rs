@@ -17,7 +17,6 @@ use isoplane_local::catalog::{
 };
 use isoplane_providers::application_metadata_source::LookupError;
 use isoplane_providers::artifact_manager::{ArtifactError, Executable};
-use isoplane_runtime_build::compilation_cache::Compiler;
 use isoplane_sandbox::wasm_sandbox::{
     ModuleInput, NetworkAuthority, PreparationNetwork, SandboxProfile, WasmSandbox,
 };
@@ -84,10 +83,6 @@ impl Site {
             module: ModuleInput::new(&wasm),
             files: Default::default(),
         };
-        // SAFETY: the cache is private to this site. Only the runtime
-        // builder can create entries there.
-        let compiler =
-            unsafe { Compiler::from_trusted_directory(self.root().join("artifacts")).unwrap() };
         let request = InstallationRequest {
             network: PreparationNetwork {
                 tenant: "owner".into(),
@@ -102,7 +97,7 @@ impl Site {
                 open_connections: 4,
                 buffered_bytes: 1024,
             },
-            provision: isoplane_local::artifacts::RuntimeProvision::Local(compiler),
+            release: None,
             policy,
             limits: Default::default(),
             engine: engine(),

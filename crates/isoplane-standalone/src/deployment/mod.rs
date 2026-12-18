@@ -10,7 +10,6 @@ use isoplane_local::catalog::{
     DeploymentInstallation, InstallationLease, InstallationRequest, OfflineSelection,
     StagedRevision,
 };
-use isoplane_runtime_build::compilation_cache::Compiler;
 use isoplane_sandbox::wasm_sandbox::WasmSandbox;
 use std::{path::Path, sync::Arc};
 use tokio_util::sync::CancellationToken;
@@ -66,25 +65,14 @@ impl DeploymentProducer {
         engine: Arc<WasmSandbox>,
         limits: InitializationLimits,
         release: Option<isoplane_providers::artifact_manager::ReleaseAuthority>,
-    ) -> anyhow::Result<InstallationRequest> {
-        use isoplane_local::artifacts::RuntimeProvision;
-        let provision = match release {
-            Some(policy) => RuntimeProvision::Released(Arc::new(policy)),
-            None => {
-                // SAFETY: this protected cache receives only the local
-                // compiler's atomic output, never package-supplied code.
-                RuntimeProvision::Local(unsafe {
-                    Compiler::from_trusted_directory(cfg.data_dir.join("artifacts"))?
-                })
-            }
-        };
-        Ok(InstallationRequest {
+    ) -> InstallationRequest {
+        InstallationRequest {
             network: crate::configuration::initialization_network(cfg, policy, Vec::new()),
             policy: policy.clone(),
             engine,
-            provision,
+            release,
             limits,
-        })
+        }
     }
 
     async fn prepare(
@@ -165,14 +153,20 @@ impl DeploymentProducer {
                         .map(|(authority, _)| authority)
                 })
                 .transpose()?;
-            Self::request(cfg, &app.manifest, engine, policy.limits(), pin)
+            Ok::<_, anyhow::Error>(Self::request(
+                cfg,
+                &app.manifest,
+                engine,
+                policy.limits(),
+                pin,
+            ))
         })()
         .map_err(DeployError::Configuration)?;
         let stage = producer
             .installation
             .stage(&producer.lease, package, inputs)
             .await
-            .map_err(DeployError::Stage)?;
+            .map_err(DeployError::stage)?;
         let report = producer.prepare(&stage, stop).await?;
         let selection = producer
             .installation

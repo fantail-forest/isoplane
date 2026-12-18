@@ -55,6 +55,12 @@ impl DeploymentLock {
     pub(crate) fn registry(&self) -> &Directory {
         self.records.artifacts()
     }
+
+    /// The compiler cache is local to the installation that owns this lock.
+    pub(in crate::catalog) fn compiler_directory(&self) -> Result<PathBuf, RecordError> {
+        let installation = self.verify()?;
+        Ok(installation.0.root.path().join("artifacts"))
+    }
 }
 
 fn own(directory: &Directory, name: &str, mode: LockMode) -> Result<Lock, RecordError> {

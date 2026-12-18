@@ -19,7 +19,7 @@ use isoplane_contracts::{
 use isoplane_providers::{
     application_metadata_source::Descriptor,
     application_secret_source::{ApplicationSecretSource, SettingsSnapshot},
-    artifact_manager::ArtifactError,
+    artifact_manager::{ArtifactError, ReleaseAuthority},
 };
 use isoplane_sandbox::wasm_sandbox::{
     ApplicationBundle, NetworkAuthority, PreparationNetwork, WasmSandbox,
@@ -32,6 +32,8 @@ pub enum InstallationError {
     Denied,
     #[error("another process owns the deployment lock")]
     Busy,
+    #[error("opening the local runtime cache: {0}")]
+    RuntimeCache(#[source] anyhow::Error),
     #[error("invalid deployment inputs: {0}")]
     Inputs(#[source] InputError),
     #[error("the staged revision no longer matches its verified publication")]
@@ -111,10 +113,12 @@ impl Drop for InstallationLease {
     }
 }
 
+/// Operator policy for one admitted package. The caller supplies no path
+/// or compiler. A pinned release excludes access to local compilation.
 pub struct InstallationRequest {
     pub policy: AppManifest,
     pub engine: Arc<WasmSandbox>,
-    pub provision: RuntimeProvision,
+    pub release: Option<ReleaseAuthority>,
     pub network: PreparationNetwork,
     pub limits: InitializationLimits,
 }
@@ -213,13 +217,15 @@ impl DeploymentInstallation {
         request: InstallationRequest,
     ) -> Result<StagedRevision, InstallationError> {
         self.check(lease)?;
+        let provision = lease.provision(&request)?;
         let revision = lease.records.reserve(&request.policy.name)?;
         let settings = self
             .freeze(&revision)?
             .snapshot(&revision)
             .await
             .map_err(ArtifactError::from)?;
-        self.stage_bound(lease, package, request, settings).await
+        self.stage_bound(lease, package, request, provision, settings)
+            .await
     }
 
     /// Tests control the version and configuration bytes. All admission,
@@ -233,7 +239,9 @@ impl DeploymentInstallation {
         settings: SettingsSnapshot,
     ) -> Result<StagedRevision, InstallationError> {
         self.check(lease)?;
-        self.stage_bound(lease, package, request, settings).await
+        let provision = lease.provision(&request)?;
+        self.stage_bound(lease, package, request, provision, settings)
+            .await
     }
 
     async fn stage_bound(
@@ -241,6 +249,7 @@ impl DeploymentInstallation {
         lease: &InstallationLease,
         package: AdmittedPackage,
         mut request: InstallationRequest,
+        provision: RuntimeProvision,
         settings: SettingsSnapshot,
     ) -> Result<StagedRevision, InstallationError> {
         let revision = settings.revision().clone();
@@ -299,7 +308,7 @@ impl DeploymentInstallation {
                 settings,
                 bundle,
                 request.engine,
-                request.provision,
+                provision,
             ))
         })
         .await
@@ -350,6 +359,25 @@ impl DeploymentInstallation {
 }
 
 impl InstallationLease {
+    /// Choose the runtime before allocating a revision or freezing settings.
+    /// A released runtime must also work with local compilation disabled.
+    fn provision(
+        &self,
+        request: &InstallationRequest,
+    ) -> Result<RuntimeProvision, InstallationError> {
+        if let Some(release) = &request.release {
+            return Ok(RuntimeProvision::Released(Arc::new(release.clone())));
+        }
+        let directory = self.producer.compiler_directory()?;
+        // SAFETY: begin established operator ownership of this installation.
+        // Only the local compiler populates its private code cache.
+        let compiler = unsafe {
+            isoplane_runtime_build::compilation_cache::Compiler::from_trusted_directory(directory)
+        }
+        .map_err(InstallationError::RuntimeCache)?;
+        Ok(RuntimeProvision::Local(compiler))
+    }
+
     pub fn operator(&self) -> crate::catalog::OperatorDirectory<'_> {
         self.producer.operator()
     }

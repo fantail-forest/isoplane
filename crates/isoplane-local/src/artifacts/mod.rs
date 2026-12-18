@@ -57,4 +57,4 @@ pub(crate) use bundles::BundleStaging;
 #[cfg(unix)]
 mod release;
 #[cfg(unix)]
-pub use release::RuntimeProvision;
+pub(crate) use release::RuntimeProvision;

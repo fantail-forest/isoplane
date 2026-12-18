@@ -12,9 +12,9 @@ use std::{
     sync::Arc,
 };
 
-/// Mutually exclusive authority supplied by the deployment command.
+/// Installation policy chooses one source of native code for the whole attempt.
 #[derive(Clone)]
-pub enum RuntimeProvision {
+pub(crate) enum RuntimeProvision {
     /// Permit local compilation from the verified SDK.
     Local(Compiler),
     /// Only an already authenticated release may satisfy this request.

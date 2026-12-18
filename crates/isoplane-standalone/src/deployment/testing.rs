@@ -27,13 +27,12 @@ impl crate::testing::StandaloneFixture {
                 .map(|config| config.limits())
                 .unwrap_or_default(),
             None,
-        )
-        .map_err(DeployError::Configuration)?;
+        );
         let staged = producer
             .installation
             .stage_frozen(&producer.lease, package, request, settings)
             .await
-            .map_err(DeployError::Stage)?;
+            .map_err(DeployError::stage)?;
         let report = producer.prepare(&staged, &CancellationToken::new()).await?;
         let pin = staged
             .into_pin(&producer.lease, &report.template)
