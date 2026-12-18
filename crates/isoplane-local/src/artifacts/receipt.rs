@@ -1,10 +1,9 @@
-use isoplane_contracts::config::AppManifest;
-use isoplane_contracts::identity::Revision;
-use isoplane_contracts::lifecycle::{SettingsDigest, TemplateReference, TemplateScope};
 #[cfg(unix)]
+use isoplane_contracts::lifecycle::PublicationCondition;
 use isoplane_contracts::{
-    identity::{DeploymentId, SettingsEpoch},
-    lifecycle::PublicationCondition,
+    config::AppManifest,
+    identity::{DeploymentId, Revision, SettingsEpoch},
+    lifecycle::{SettingsDigest, TemplateReference, TemplateScope},
 };
 
 /// An opaque directory name beneath this node's prepared-artifact registry.
