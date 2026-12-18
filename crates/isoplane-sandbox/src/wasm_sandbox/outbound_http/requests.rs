@@ -124,7 +124,7 @@ impl<'a> OutboundHttp<'a> {
                 Self::request(&completion, owner, allowlist.as_deref(), pending, claim).await;
             if let Err(FetchError::Denied(reason)) = &response {
                 tracing::warn!(%reason, "egress denied");
-                completion.context.record_denial();
+                completion.connections().record_denial();
             }
             completion.settle(
                 response
@@ -144,8 +144,8 @@ impl<'a> OutboundHttp<'a> {
         claim: BodyClaim,
     ) -> Result<Delivery<FetchResponse>, FetchError> {
         let PendingFetch { request, metadata } = pending;
-        let context = &operation.context;
-        let transport = context.http().ok_or(FetchError::Cancelled)?;
+        let context = operation.connections();
+        let transport = operation.http().ok_or(FetchError::Cancelled)?;
         let parsed = super::destination::parse_url(&request.url)
             .map_err(|reason| FetchError::InvalidRequest(reason.to_string()))?;
         if parsed.scheme() != "http" {
@@ -221,7 +221,7 @@ impl<'a> OutboundHttp<'a> {
         max: usize,
     ) -> Result<(Box<dyn ReadReservation>, Delivery<BodyChunk>), FetchError> {
         // A quiet peer must not monopolize the instance's result budget.
-        let lifetime = operation.context.lifetime();
+        let lifetime = operation.connections().lifetime();
         let available = lifetime.guard(body.available()).await??;
         let wanted = if max == 0 {
             available

@@ -35,7 +35,7 @@ impl Direction {
             .runtime()
             .ok_or(Error::Unsupported("stream operation without reactor"))?;
         let span = tracing::info_span!("native_readiness", tenant=%owner.tenant(), instance=%owner.instance());
-        let lifetime = runtime.lifetime().clone();
+        let lifetime = runtime.connections().lifetime().clone();
         self.wake = ReactorWork::launch(
             &runtime,
             OperationKind::RearmablePoll,

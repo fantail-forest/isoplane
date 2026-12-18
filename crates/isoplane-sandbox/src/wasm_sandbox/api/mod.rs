@@ -156,7 +156,7 @@ pub use operation::{
 mod context;
 pub use context::{OperationContext, OperationServices, ResourceOwner};
 
-pub(super) use operation::Operation;
+pub(super) use context::{Operation, ReactorWork};
 pub use operation::{OperationValue, ReadReservation, ResultDelivery};
 
 mod execution;
@@ -224,6 +224,3 @@ pub trait ResponseBody: Send + 'static {
 mod http;
 #[cfg(feature = "rust-guests")]
 pub use http::{HttpTransport, OutboundBody, OutboundRequest, OutboundResponse};
-
-mod registration;
-pub(super) use registration::ReactorWork;

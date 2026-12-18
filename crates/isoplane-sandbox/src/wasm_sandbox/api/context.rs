@@ -6,6 +6,9 @@ use crate::wasm_sandbox::network::{
 use isoplane_contracts::identity::InstanceId;
 use std::sync::Arc;
 
+mod registration;
+pub(in crate::wasm_sandbox) use registration::{Operation, ReactorWork};
+
 /// A serving host binds its network once. All dispatches on that host
 /// share connection accounting. Each receives its own completion sink and
 /// reactor attribution through [OperationServices::dispatch].
@@ -80,13 +83,34 @@ impl OperationServices {
 /// Nonblocking host work stays on the reactor, with execution's attribution.
 #[derive(Clone)]
 pub struct OperationContext {
-    lifetime: NetworkLifetime,
-    egress: Arc<OutboundConnections>,
-    pub(super) operations: Arc<dyn OperationCompletion>,
-    reactor: tokio::runtime::Handle,
-    usage: Arc<dyn OperationScope>,
+    operations: Arc<dyn OperationCompletion>,
+    executor: OperationExecutor,
+    connections: ConnectionContext,
     #[cfg(feature = "rust-guests")]
     http: Option<Arc<dyn super::HttpTransport>>,
+}
+
+#[derive(Clone)]
+struct OperationExecutor {
+    reactor: tokio::runtime::Handle,
+    usage: Arc<dyn OperationScope>,
+}
+
+impl OperationExecutor {
+    fn spawn(
+        &self,
+        work: impl std::future::Future<Output = ()> + Send + 'static,
+    ) -> tokio::task::JoinHandle<()> {
+        self.reactor.spawn(self.usage.measured(Box::pin(work)))
+    }
+}
+
+/// A network wait retains its original lifetime and connection policy.
+/// It has no way to register work, signal execution or spend another ticket.
+#[derive(Clone)]
+pub(in crate::wasm_sandbox) struct ConnectionContext {
+    lifetime: NetworkLifetime,
+    egress: Arc<OutboundConnections>,
     #[cfg(any(test, feature = "test-util", feature = "rust-guests"))]
     on_denial: Option<Arc<dyn Fn() + Send + Sync>>,
 }
@@ -118,15 +142,16 @@ impl OperationContext {
         #[cfg(feature = "rust-guests")] http: Option<Arc<dyn super::HttpTransport>>,
     ) -> Self {
         Self {
-            lifetime,
-            egress,
             operations,
-            reactor,
-            usage,
+            executor: OperationExecutor { reactor, usage },
+            connections: ConnectionContext {
+                egress,
+                lifetime,
+                #[cfg(any(test, feature = "test-util", feature = "rust-guests"))]
+                on_denial: None,
+            },
             #[cfg(feature = "rust-guests")]
             http,
-            #[cfg(any(test, feature = "test-util", feature = "rust-guests"))]
-            on_denial: None,
         }
     }
 
@@ -145,7 +170,7 @@ impl OperationContext {
     }
 
     pub(in crate::wasm_sandbox) fn reactor_now(&self) -> tokio::time::Instant {
-        crate::wasm_sandbox::resources::reactor_now_on(&self.reactor)
+        crate::wasm_sandbox::resources::reactor_now_on(&self.executor.reactor)
     }
 
     #[cfg(feature = "rust-guests")]
@@ -153,22 +178,13 @@ impl OperationContext {
         self.operations.pending_for_import(import)
     }
 
-    pub(in crate::wasm_sandbox) fn network(&self) -> &Arc<OutboundConnections> {
-        &self.egress
-    }
-
-    pub(in crate::wasm_sandbox) fn lifetime(&self) -> &NetworkLifetime {
-        &self.lifetime
-    }
-
-    #[cfg(feature = "rust-guests")]
-    pub(in crate::wasm_sandbox) fn http(&self) -> Option<&dyn super::HttpTransport> {
-        self.http.as_deref()
+    pub(in crate::wasm_sandbox) fn connections(&self) -> &ConnectionContext {
+        &self.connections
     }
 
     #[cfg(feature = "test-util")]
     pub fn with_denial_observer(mut self, count: Arc<dyn Fn() + Send + Sync>) -> Self {
-        self.on_denial = Some(count);
+        self.connections.on_denial = Some(count);
         self
     }
 
@@ -181,7 +197,17 @@ impl OperationContext {
         &self,
         work: impl std::future::Future<Output = ()> + Send + 'static,
     ) -> tokio::task::JoinHandle<()> {
-        self.reactor.spawn(self.usage.measured(Box::pin(work)))
+        self.executor.spawn(work)
+    }
+}
+
+impl ConnectionContext {
+    pub(in crate::wasm_sandbox) fn network(&self) -> &Arc<OutboundConnections> {
+        &self.egress
+    }
+
+    pub(in crate::wasm_sandbox) fn lifetime(&self) -> &NetworkLifetime {
+        &self.lifetime
     }
 
     #[cfg(any(test, feature = "test-util", feature = "rust-guests"))]

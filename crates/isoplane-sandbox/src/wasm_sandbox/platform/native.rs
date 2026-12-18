@@ -222,7 +222,7 @@ fn report_failure(error: &Error) {
 fn count_denial(bindings: &dyn ResourceOwner, error: &Error) {
     if matches!(error, Error::Denied(_)) {
         if let Some(runtime) = bindings.runtime() {
-            runtime.record_denial();
+            runtime.connections().record_denial();
         }
     }
 }

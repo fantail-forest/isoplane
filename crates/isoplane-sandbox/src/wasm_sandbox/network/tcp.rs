@@ -150,6 +150,7 @@ impl TcpSocket {
             .ok_or(Error::Unsupported("outbound connect without reactor"))?;
         let reach = bindings.reach();
         runtime
+            .connections()
             .network()
             .check_socket(
                 destination,
@@ -267,21 +268,21 @@ impl Readiness for TcpSocket {
         let runtime = bindings
             .runtime()
             .ok_or(Error::Unsupported("outbound connect without reactor"))?;
-        let policy = runtime.network().clone();
-        let lifetime = runtime.lifetime().clone();
+        let context = runtime.connections().clone();
         let endpoint = self.endpoint.clone();
-        #[cfg(any(test, feature = "test-util"))]
-        let counts = runtime.clone();
         let registration = ReactorWork::launch(
             &runtime,
             OperationKind::Task,
             isoplane_contracts::guest::native_io::canonical::SOCKET_IMPORT,
             async move {
-                let opened = policy.open_tcp(&lifetime, owner, destination).await;
+                let opened = context
+                    .network()
+                    .open_tcp(context.lifetime(), owner, destination)
+                    .await;
                 if let Err(error) = &opened {
                     #[cfg(any(test, feature = "test-util"))]
                     if matches!(error, Error::Denied(_)) {
-                        counts.record_denial();
+                        context.record_denial();
                     }
                     tracing::warn!(%destination,%error,"outbound TCP connect failed");
                 }

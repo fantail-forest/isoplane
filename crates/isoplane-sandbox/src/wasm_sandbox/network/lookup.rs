@@ -77,7 +77,7 @@ impl Readiness for Lookup {
         let instance = owner.instance();
         let name = self.name.clone();
         let maximum = self.maximum;
-        let context = runtime.clone();
+        let context = runtime.connections().clone();
         self.registration = ReactorWork::launch(
             &runtime,
             OperationKind::Task,
