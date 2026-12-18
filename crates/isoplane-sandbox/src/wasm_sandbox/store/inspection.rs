@@ -127,7 +127,7 @@ impl StoreBackend for MappedState {
         // A layered template maps its memory privately from the layer file, so
         // a page the guest never wrote still reads the template.
         #[cfg(target_os = "linux")]
-        if self.template.initialization_layer.is_some() {
+        if self.template.supports_reservation() {
             let live = &self.live;
             let address = live.memory.data_ptr(&live.store) as usize;
             let length_bytes = live.memory.data_size(&live.store);
@@ -151,6 +151,10 @@ impl StoreBackend for MappedState {
     }
 
     fn restore_mutable_state(&mut self, img: &CapturedState) -> Result<()> {
-        crate::wasm_sandbox::image::capture::mutable::restore_mutable_state(self, img)
+        if self.discarded.is_some() {
+            anyhow::bail!("refusing to restore into a discarded instance");
+        }
+        let live = &mut self.live;
+        live.mutable.restore(&mut live.store, live.memory, img)
     }
 }

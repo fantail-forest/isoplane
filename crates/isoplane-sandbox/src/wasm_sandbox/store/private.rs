@@ -1,14 +1,14 @@
 //! Private memory and mappings used for initialization, capture and guest entry.
 use std::sync::Arc;
 
-use wasmtime::{Global, Memory, Store, Table};
+use wasmtime::{Memory, Store};
 
 use crate::wasm_sandbox::api::Completion;
 
 #[cfg(any(test, feature = "test-util"))]
 use crate::wasm_sandbox::entry::{Entry, SliceExecutor};
 use crate::wasm_sandbox::guest::GuestInterface;
-use crate::wasm_sandbox::image::ImageBacking;
+use crate::wasm_sandbox::image::{MutableExports, TemplateImage};
 use crate::wasm_sandbox::store::context::StoreState;
 use crate::wasm_sandbox::{CapturedState, Result, SandboxRuntime};
 #[cfg(any(test, feature = "test-util"))]
@@ -23,9 +23,7 @@ pub(crate) struct LiveState {
     pub(crate) store: Store<StoreState>,
     pub(crate) memory: Memory,
     pub(crate) exports: GuestInterface,
-    pub(crate) globals: Vec<Global>,
-    pub(crate) tables: Vec<Table>,
-    pub(crate) table_baseline: crate::wasm_sandbox::image::capture::mutable::TableBaseline,
+    pub(super) mutable: MutableExports,
 }
 
 /// A freshly restored store. Preparation can inspect and seal it. Once bound
@@ -33,7 +31,7 @@ pub(crate) struct LiveState {
 pub struct MappedState {
     pub(crate) live: LiveState,
     // Unmap the live store before the template releases its storage leases.
-    pub(crate) template: Arc<ImageBacking>,
+    pub(super) template: TemplateImage,
     pub(crate) engine: Arc<SandboxRuntime>,
     /// Set when a call ended in a way [`Completion::instance_survives`] says leaves
     /// the instance inconsistent. wasmtime does not poison a store after a
@@ -46,6 +44,42 @@ pub struct MappedState {
 use isoplane_contracts::lifecycle::CapabilityCount;
 
 impl MappedState {
+    pub(in crate::wasm_sandbox) fn from_mapping(
+        engine: Arc<SandboxRuntime>,
+        template: TemplateImage,
+        store: Store<StoreState>,
+        memory: Memory,
+        exports: GuestInterface,
+        mutable: MutableExports,
+        #[cfg(target_os = "linux")] storage: Option<crate::wasm_sandbox::image::fault::Watch>,
+    ) -> Self {
+        Self {
+            live: LiveState {
+                #[cfg(target_os = "linux")]
+                storage,
+                store,
+                memory,
+                exports,
+                mutable,
+            },
+            template,
+            engine,
+            discarded: None,
+            last: None,
+            last_violation: None,
+        }
+    }
+
+    pub(in crate::wasm_sandbox) fn report_storage_failure(&self) {
+        self.template.report_storage_failure();
+    }
+
+    pub(in crate::wasm_sandbox) fn completed_for(&self, template: &TemplateImage) -> bool {
+        self.is_capture_eligible()
+            && self.last == Some(Completion::Done)
+            && self.template.same_backing(template)
+    }
+
     /// Reading a mapped page can also fail during capture and verification,
     /// when there is no active guest call to classify the failure.
     pub(in crate::wasm_sandbox) fn backing_failed(&self) -> bool {
@@ -56,7 +90,7 @@ impl MappedState {
             .as_ref()
             .is_some_and(crate::wasm_sandbox::image::fault::Watch::faulted)
         {
-            self.template.fail_storage();
+            self.report_storage_failure();
         }
         self.template.storage_failed()
     }
@@ -120,6 +154,11 @@ impl MappedState {
     }
 
     pub(in crate::wasm_sandbox) fn capture_mutable_state(&mut self) -> Result<CapturedState> {
-        crate::wasm_sandbox::image::capture::mutable::capture_mutable_state(self)
+        if let Some(why) = self.discarded {
+            anyhow::bail!("refusing to capture a discarded instance ({why}); its memory is a state no execution produced");
+        }
+        let live = &mut self.live;
+        live.mutable
+            .capture(&mut live.store, live.memory, &self.template)
     }
 }

@@ -2,7 +2,7 @@
 //! encoded image in a fresh mapping before handing it to a provider.
 mod baseline;
 pub use baseline::{RuntimeCode, RuntimeInitialization};
-pub(crate) mod mutable;
+pub(super) mod mutable;
 use super::format::{PreparedIdentity, PreparedTemplate};
 use crate::wasm_sandbox::{
     api::CaptureError, platform::InitializationPlatform, MappedState, TemplateImage, WasmSandbox,

@@ -95,10 +95,7 @@ impl WasmSandbox {
         resources: isoplane_contracts::guest::native_io::PreparedResources,
         capture: Capture,
     ) -> Result<PreparedTemplate> {
-        if !Arc::ptr_eq(&template.inner, &instance.template)
-            || !instance.is_capture_eligible()
-            || instance.last != Some(crate::wasm_sandbox::Completion::Done)
-        {
+        if !instance.completed_for(template) {
             return Err(PreparedError::Invalid(
                 "layer requires its own successfully completed initializer",
             ));

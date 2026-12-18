@@ -239,13 +239,6 @@ impl SliceExecutor {
         drop(hot);
 
         let (status, trap) = returned.classify(live);
-        if trap
-            .as_ref()
-            .is_some_and(|trap| trap.kind == GuestTrap::StorageFault)
-        {
-            store.template.fail_storage();
-        }
-
         let violation = live
             .store
             .data()
@@ -310,7 +303,7 @@ impl SliceExecutor {
             });
         }
 
-        SliceReport {
+        let report = SliceReport {
             status,
             completion,
             occupancy_ns,
@@ -328,6 +321,14 @@ impl SliceExecutor {
             trap,
             grace_end,
             overage_ns,
+        };
+        if report
+            .trap
+            .as_ref()
+            .is_some_and(|trap| trap.kind == GuestTrap::StorageFault)
+        {
+            store.report_storage_failure();
         }
+        report
     }
 }

@@ -3,7 +3,6 @@ use anyhow::ensure;
 use anyhow::Context;
 
 use crate::wasm_sandbox::image::MapAccess;
-use crate::wasm_sandbox::platform::PlatformAbstractionLayer;
 use crate::wasm_sandbox::store::context::StoreState;
 use crate::wasm_sandbox::{MappedState, PlatformServices, Result, TemplateImage, WasmSandbox};
 
@@ -20,7 +19,7 @@ impl WasmSandbox {
         template: &TemplateImage,
         memory_limit_bytes: isoplane_contracts::config::GuestMemoryBytes,
     ) -> Result<Option<Box<ReservedMapping>>> {
-        if !self.inner.cfg.pooling || !supported(template) {
+        if !self.inner.cfg.pooling || !template.supports_reservation() {
             return Ok(None);
         }
         let mut instance = template.map(self, MapAccess::Reserved(memory_limit_bytes))?;
@@ -38,25 +37,13 @@ impl WasmSandbox {
     }
 }
 
-fn supported(template: &TemplateImage) -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        template.inner.initialization_layer.is_some()
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = template;
-        false
-    }
-}
-
 #[cfg(any(test, feature = "test-util"))]
 pub(crate) fn evict(instance: MappedState) -> Option<Box<ReservedMapping>> {
     #[cfg(target_os = "linux")]
     let mut instance = instance;
     #[cfg(target_os = "linux")]
     if instance.engine.cfg.pooling
-        && instance.template.initialization_layer.is_some()
+        && instance.template.supports_reservation()
         && instance.is_capture_eligible()
     {
         match discard_pages(&mut instance) {
@@ -117,9 +104,7 @@ impl ReservedMapping {
         if instance.backing_failed() {
             return Err(crate::wasm_sandbox::BackingFault.into());
         }
-        let mut bindings =
-            PlatformAbstractionLayer::runtime(bindings, instance.template.filesystem_files.clone());
-        bindings.restore_prepared_resources(&instance.template.prepared_resources)?;
+        let bindings = instance.template.bind_platform(bindings)?;
         let live = &mut instance.live;
         let mut data = StoreState::with_platform(bindings, &instance.engine.cfg);
         let retained = &live.store.data().limits;
@@ -134,11 +119,8 @@ impl ReservedMapping {
         );
         data.memory = Some(live.memory);
         *live.store.data_mut() = data;
-        crate::wasm_sandbox::image::restore_globals(
-            &mut live.store,
-            &live.globals,
-            &instance.template,
-        )?;
+        live.mutable
+            .reset_globals(&mut live.store, &instance.template)?;
         instance.last = None;
         instance.last_violation = None;
         Ok(Box::new(self.0))

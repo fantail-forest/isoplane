@@ -6,7 +6,8 @@ pub(crate) mod executable;
 pub(crate) mod fault;
 pub mod format;
 mod mapping;
-pub(super) use mapping::{restore_globals, MapAccess};
+pub(super) use capture::mutable::MutableExports;
+pub(super) use mapping::MapAccess;
 mod memory;
 #[cfg(target_os = "linux")]
 pub(crate) mod pages;
@@ -57,11 +58,11 @@ impl ModuleHash {
 /// share one compiled module and memory image.
 #[derive(Clone)]
 pub struct TemplateImage {
-    pub(in crate::wasm_sandbox) hash: ModuleHash,
+    hash: ModuleHash,
     /// A hibernation delta is valid only against its own module hash and ABI
     /// rev.
-    pub(in crate::wasm_sandbox) abi_rev: u32,
-    pub(crate) inner: Arc<ImageBacking>,
+    abi_rev: u32,
+    inner: Arc<ImageBacking>,
 }
 
 /// Evidence established together when the format reader has verified
@@ -74,47 +75,47 @@ struct VerifiedManifest {
     sha256: [u8; 32],
 }
 
-pub(crate) struct ImageBacking {
+struct ImageBacking {
     /// Issued only when a prepared manifest has actually been verified.
     manifest: Option<VerifiedManifest>,
     #[cfg(target_os = "linux")]
-    pub initialization_layer: Option<wasmtime::CowMemoryImage>,
-    pub activation_prefetch: Option<Arc<crate::wasm_sandbox::image::format::prefetch::Payloads>>,
-    pub application_files: crate::wasm_sandbox::GuestFileSystem,
-    pub filesystem_files: crate::wasm_sandbox::GuestFileSystem,
+    initialization_layer: Option<wasmtime::CowMemoryImage>,
+    activation_prefetch: Option<Arc<crate::wasm_sandbox::image::format::prefetch::Payloads>>,
+    application_files: crate::wasm_sandbox::GuestFileSystem,
+    filesystem_files: crate::wasm_sandbox::GuestFileSystem,
     /// The compiled module. Prepared templates with the same native payload
     /// share one, and holding it keeps its engine's index entry alive.
-    pub native: Arc<crate::wasm_sandbox::image::format::native::SharedNative>,
+    native: Arc<crate::wasm_sandbox::image::format::native::SharedNative>,
     /// Restored stores share this post-initialization memory image.
-    pub image: Arc<crate::wasm_sandbox::image::MemoryLayer>,
-    pub memory_pages: u32,
-    pub prepared_resources: isoplane_contracts::guest::native_io::PreparedResources,
+    image: Arc<crate::wasm_sandbox::image::MemoryLayer>,
+    memory_pages: u32,
+    prepared_resources: isoplane_contracts::guest::native_io::PreparedResources,
     /// Exported mutable globals in module index order, with their template
     /// values, so capture and restore agree on an ordering without names in
     /// the delta.
-    pub mut_globals: Vec<TemplateGlobal>,
+    mut_globals: Vec<TemplateGlobal>,
     /// Exported tables, in export order, with their instantiated sizes.
-    pub tables: Vec<TemplateTable>,
+    tables: Vec<TemplateTable>,
     /// Per exported table, whether each slot held a non-null reference, so
     /// capture can detect a table mutation.
-    pub table_nullness: Vec<Vec<bool>>,
-    pub has_initialize: bool,
+    table_nullness: Vec<Vec<bool>>,
+    has_initialize: bool,
     /// Set when an instance's call read this template's mapped storage after it failed.
-    pub failed_storage: std::sync::atomic::AtomicBool,
+    failed_storage: std::sync::atomic::AtomicBool,
     /// The mapped baseline file a layer over this template maps its
     /// unchanged pages from.
     #[cfg(target_os = "linux")]
-    pub layer_source: Option<wasmtime::CowMemorySource>,
+    layer_source: Option<wasmtime::CowMemorySource>,
     // Release storage leases after the mappings that depend on them.
-    pub retained_storage: Vec<Arc<dyn Send + Sync>>,
+    retained_storage: Vec<Arc<dyn Send + Sync>>,
 }
 
 impl ImageBacking {
-    pub(crate) fn module(&self) -> &Module {
+    fn module(&self) -> &Module {
         &self.native.module
     }
 
-    pub(crate) fn storage_failed(&self) -> bool {
+    fn storage_failed(&self) -> bool {
         self.failed_storage
             .load(std::sync::atomic::Ordering::Acquire)
             || self.image.storage_failed()
@@ -144,7 +145,7 @@ impl ImageBacking {
         }
     }
 
-    pub(crate) fn fail_storage(&self) {
+    fn fail_storage(&self) {
         self.failed_storage
             .store(true, std::sync::atomic::Ordering::Release);
     }
@@ -231,6 +232,25 @@ impl TemplateImage {
     /// activation, and a hibernation delta compared against it is wrong.
     pub fn storage_failed(&self) -> bool {
         self.inner.storage_failed()
+    }
+
+    pub(super) fn report_storage_failure(&self) {
+        self.inner.fail_storage();
+    }
+
+    pub(super) fn same_backing(&self, other: &TemplateImage) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
+    pub(super) fn supports_reservation(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.inner.initialization_layer.is_some()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
     }
 
     /// The pre-initialised linear memory, shared rather than copied.

@@ -1,69 +1,91 @@
+//! Bind globals and tables to one live mapping. Only the image codec
+//! interprets their order, values and identities during capture or restore.
+use super::super::{state::GlobalValue, TemplateImage};
+use crate::wasm_sandbox::{store::context::StoreState, CapturedState, Result};
 use anyhow::{bail, Context};
-use wasmtime::{Ref, Store, Table};
+use wasmtime::{Global, Memory, Ref, Store, Table};
 
-use crate::wasm_sandbox::image::state::GlobalValue;
-use crate::wasm_sandbox::store::MappedState;
-use crate::wasm_sandbox::{CapturedState, Result};
-
-pub(crate) fn capture_mutable_state(inst: &mut MappedState) -> Result<CapturedState> {
-    if let Some(why) = inst.discarded {
-        bail!(
-            "refusing to capture a discarded instance ({why}); its memory is a state no \
-             execution produced"
-        );
-    }
-    let template = inst.template.clone();
-    let live = &mut inst.live;
-
-    let mut globals = Vec::with_capacity(live.globals.len());
-    for g in &live.globals {
-        let v = g.get(&mut live.store);
-        globals.push(GlobalValue::of(v, &live.store)?);
-    }
-
-    live.table_baseline
-        .verify(&mut live.store, &live.tables, &template)?;
-
-    Ok(CapturedState {
-        globals,
-        memory_pages: live.memory.size(&live.store) as u32,
-    })
+pub(in crate::wasm_sandbox) struct MutableExports {
+    globals: Vec<Global>,
+    tables: Vec<Table>,
+    baseline: TableBaseline,
 }
 
-#[cfg(any(test, feature = "test-util"))]
-pub(crate) fn restore_mutable_state(inst: &mut MappedState, img: &CapturedState) -> Result<()> {
-    if inst.discarded.is_some() {
-        bail!("refusing to restore into a discarded instance");
-    }
-    let live = &mut inst.live;
-
-    // Grow first, so the delta pages the checkpoint codec writes through
-    // `memory()` have somewhere to land.
-    let cur = live.memory.size(&live.store) as u32;
-    if img.memory_pages > cur {
-        live.memory
-            .grow(&mut live.store, (img.memory_pages - cur) as u64)
-            .map_err(anyhow::Error::from)
-            .context("growing linear memory to the captured size")?;
+impl MutableExports {
+    pub(in crate::wasm_sandbox::image) fn bind(
+        store: &mut Store<StoreState>,
+        globals: Vec<Global>,
+        tables: Vec<Table>,
+    ) -> Result<Self> {
+        let baseline = TableBaseline::capture(store, &tables)?;
+        Ok(Self {
+            globals,
+            tables,
+            baseline,
+        })
     }
 
-    if img.globals.len() != live.globals.len() {
-        bail!(
-            "delta carries {} globals but this template has {}; a delta is only valid \
+    pub(in crate::wasm_sandbox) fn reset_globals(
+        &self,
+        store: &mut Store<StoreState>,
+        template: &TemplateImage,
+    ) -> Result<()> {
+        super::super::mapping::restore_globals(store, &self.globals, &template.inner)
+    }
+
+    pub(in crate::wasm_sandbox) fn capture(
+        &self,
+        store: &mut Store<StoreState>,
+        memory: Memory,
+        template: &TemplateImage,
+    ) -> Result<CapturedState> {
+        let mut globals = Vec::with_capacity(self.globals.len());
+        for global in &self.globals {
+            let value = global.get(&mut *store);
+            globals.push(GlobalValue::of(value, &*store)?);
+        }
+        self.baseline.verify(store, &self.tables, &template.inner)?;
+        Ok(CapturedState {
+            globals,
+            memory_pages: memory.size(&*store) as u32,
+        })
+    }
+
+    #[cfg(any(test, feature = "test-util"))]
+    pub(in crate::wasm_sandbox) fn restore(
+        &self,
+        store: &mut Store<StoreState>,
+        memory: Memory,
+        img: &CapturedState,
+    ) -> Result<()> {
+        // Grow first, so the delta pages the checkpoint codec writes through
+        // `memory()` have somewhere to land.
+        let cur = memory.size(&*store) as u32;
+        if img.memory_pages > cur {
+            memory
+                .grow(&mut *store, (img.memory_pages - cur) as u64)
+                .map_err(anyhow::Error::from)
+                .context("growing linear memory to the captured size")?;
+        }
+
+        if img.globals.len() != self.globals.len() {
+            bail!(
+                "delta carries {} globals but this template has {}; a delta is only valid \
              against its own module hash and ABI rev",
-            img.globals.len(),
-            live.globals.len()
-        );
+                img.globals.len(),
+                self.globals.len()
+            );
+        }
+        for (g, v) in self.globals.iter().zip(&img.globals) {
+            g.set(&mut *store, wasmtime::Val::from(*v))
+                .map_err(anyhow::Error::from)
+                .context("restoring a mutable global")?;
+        }
+        Ok(())
     }
-    for (g, v) in live.globals.iter().zip(&img.globals) {
-        g.set(&mut live.store, wasmtime::Val::from(*v))
-            .map_err(anyhow::Error::from)
-            .context("restoring a mutable global")?;
-    }
-    Ok(())
 }
 
-// These identities are compared only inside the LiveState store that owns them; they are
+// These identities are compared only inside the store that owns them; they are
 // never serialized, dereferenced, or reused by another activation.
 #[derive(PartialEq, Eq)]
 struct FunctionIdentity(std::num::NonZeroUsize);
@@ -74,13 +96,10 @@ enum TableEntry {
     Function(FunctionIdentity),
 }
 
-pub(crate) struct TableBaseline(Vec<Vec<TableEntry>>);
+struct TableBaseline(Vec<Vec<TableEntry>>);
 
 impl TableBaseline {
-    pub(crate) fn capture(
-        store: &mut Store<crate::wasm_sandbox::store::context::StoreState>,
-        tables: &[Table],
-    ) -> Result<Self> {
+    fn capture(store: &mut Store<StoreState>, tables: &[Table]) -> Result<Self> {
         let mut baseline = Vec::with_capacity(tables.len());
         for table in tables {
             let mut entries = Vec::with_capacity(table.size(&*store) as usize);
@@ -92,9 +111,9 @@ impl TableBaseline {
         Ok(Self(baseline))
     }
 
-    pub(crate) fn verify(
+    fn verify(
         &self,
-        store: &mut Store<crate::wasm_sandbox::store::context::StoreState>,
+        store: &mut Store<StoreState>,
         tables: &[Table],
         template: &crate::wasm_sandbox::image::ImageBacking,
     ) -> Result<()> {
@@ -130,11 +149,7 @@ impl TableBaseline {
     }
 }
 
-fn table_entry(
-    store: &mut Store<crate::wasm_sandbox::store::context::StoreState>,
-    table: &Table,
-    index: u64,
-) -> Result<TableEntry> {
+fn table_entry(store: &mut Store<StoreState>, table: &Table, index: u64) -> Result<TableEntry> {
     match table
         .get(&mut *store, index)
         .context("live table slot disappeared")?

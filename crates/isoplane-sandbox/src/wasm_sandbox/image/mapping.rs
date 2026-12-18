@@ -1,10 +1,10 @@
 //! Resolve a verified image into one private Wasmtime store. Activation,
 //! preparation and speculative mapping use the same backing and limits.
-use super::{ImageBacking, TemplateGlobal, TemplateImage, TemplateTable};
+use super::{ImageBacking, MutableExports, TemplateGlobal, TemplateImage, TemplateTable};
 use crate::wasm_sandbox::{
     api::{ActivationError, InitializationBindings, PlatformServices},
     platform::PlatformAbstractionLayer,
-    store::{context::StoreState, LiveState, MappedState},
+    store::{context::StoreState, MappedState},
     BackingFault, Result, SandboxRuntime, WasmSandbox,
 };
 use anyhow::Context;
@@ -52,30 +52,29 @@ impl TemplateImage {
                 &engine.cfg,
             ),
             MapAccess::Serving(bindings) => {
-                let mut platform = PlatformAbstractionLayer::runtime(
-                    bindings,
-                    self.inner.filesystem_files.clone(),
-                );
-                platform.restore_prepared_resources(&self.inner.prepared_resources)?;
-                StoreState::with_platform(platform, &engine.cfg)
+                StoreState::with_platform(self.bind_platform(bindings)?, &engine.cfg)
             }
         };
         if self.inner.image.len() > data.limits.memory_limit_bytes {
             return Err(ActivationError::MemoryLimit.into());
         }
-        let live = instantiate(engine, &self.inner, data)?;
-        let store = MappedState {
-            engine: engine.clone(),
-            template: self.inner.clone(),
-            live,
-            discarded: None,
-            last: None,
-            last_violation: None,
-        };
+        let store = instantiate(engine, self, data)?;
         if store.backing_failed() {
             return Err(BackingFault.into());
         }
         Ok(store)
+    }
+
+    /// A reservation and a direct mapping must receive the identical file
+    /// namespace and prepared native handles before serving their first call.
+    pub(in crate::wasm_sandbox) fn bind_platform(
+        &self,
+        bindings: Box<dyn PlatformServices>,
+    ) -> Result<PlatformAbstractionLayer> {
+        let mut platform =
+            PlatformAbstractionLayer::runtime(bindings, self.inner.filesystem_files.clone());
+        platform.restore_prepared_resources(&self.inner.prepared_resources)?;
+        Ok(platform)
     }
 }
 
@@ -83,9 +82,10 @@ impl TemplateImage {
 /// the export resolution the hot path needs.
 fn instantiate(
     engine: &Arc<SandboxRuntime>,
-    t: &Arc<ImageBacking>,
+    template: &TemplateImage,
     data: StoreState,
-) -> Result<LiveState> {
+) -> Result<MappedState> {
+    let t = &template.inner;
     if t.storage_failed() {
         return Err(crate::wasm_sandbox::BackingFault.into());
     }
@@ -159,22 +159,21 @@ fn instantiate(
     }
     within_memory_limit(memory.data_size(&store) as u64, &store)?;
     drop(exports_stage);
-    let table_baseline = tracing::info_span!("activation_table_baseline").in_scope(|| {
-        crate::wasm_sandbox::image::capture::mutable::TableBaseline::capture(&mut store, &tables)
-    })?;
+    let mutable = tracing::info_span!("activation_table_baseline")
+        .in_scope(|| MutableExports::bind(&mut store, globals, tables))?;
     store.data_mut().memory = Some(memory);
     activation.record("linear_memory_bytes", memory.data_size(&store));
 
-    Ok(LiveState {
-        #[cfg(target_os = "linux")]
-        storage,
+    Ok(MappedState::from_mapping(
+        engine.clone(),
+        template.clone(),
         store,
         memory,
         exports,
-        globals,
-        tables,
-        table_baseline,
-    })
+        mutable,
+        #[cfg(target_os = "linux")]
+        storage,
+    ))
 }
 
 /// Refuses a template whose memory is already larger than the instance's
@@ -187,7 +186,7 @@ fn within_memory_limit(bytes: u64, store: &Store<StoreState>) -> Result<()> {
     Ok(())
 }
 
-pub(in crate::wasm_sandbox) fn restore_globals(
+pub(super) fn restore_globals(
     store: &mut Store<StoreState>,
     globals: &[wasmtime::Global],
     template: &ImageBacking,
