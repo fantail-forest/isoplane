@@ -1,24 +1,18 @@
 //! Coordinates one offline selection or live handoff. There is no
 //! listener, serving registry or execution pool in the deploy command.
-use isoplane_contracts::{
-    capacity::{ExecutionCapacity, InitializationLimits},
-    config::AppManifest,
-    lifecycle::{ApplicationLifecycle, PreparationReport},
-};
-use isoplane_execution::execution_engine::ExecutionEngine;
+use isoplane_contracts::lifecycle::{ApplicationLifecycle, PreparationReport};
+use isoplane_execution::execution_engine::PreparationAccess;
 use isoplane_local::catalog::{
-    DeploymentInstallation, InstallationLease, InstallationRequest, OfflineSelection,
-    StagedRevision,
+    DeploymentInstallation, InstallationLease, OfflineSelection, StagedRevision,
 };
-use isoplane_sandbox::wasm_sandbox::WasmSandbox;
-use std::{path::Path, sync::Arc};
+use std::path::Path;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    capacity::{CapacityLimits, LocalExecutionCapacity},
     configuration::{CommandInputs, ServerConfiguration},
     control_channel::{Activation, ControlChannel, ControlError},
-    package::PackageInput,
+    package::{ApplicationPackageReader, PackageInput},
+    runtime_assembly,
 };
 
 mod report;
@@ -35,17 +29,14 @@ pub struct DeployRequest<'a> {
     pub stop: &'a CancellationToken,
 }
 
+/// One producer owns the installation until the final offline or live decision.
 pub struct DeploymentProducer {
     installation: DeploymentInstallation,
     lease: InstallationLease,
-    capacity: Arc<dyn ExecutionCapacity>,
 }
 
 impl DeploymentProducer {
-    fn acquire(
-        cfg: &CommandInputs,
-        capacity: Arc<dyn ExecutionCapacity>,
-    ) -> Result<Self, DeployError> {
+    fn acquire(cfg: &CommandInputs) -> Result<Self, DeployError> {
         let installation =
             DeploymentInstallation::configured(&cfg.owner, cfg.application_settings.clone())
                 .map_err(|error| DeployError::Configuration(error.into()))?;
@@ -55,32 +46,14 @@ impl DeploymentProducer {
         Ok(Self {
             installation,
             lease,
-            capacity,
         })
     }
 
-    fn request(
-        cfg: &CommandInputs,
-        policy: &AppManifest,
-        engine: Arc<WasmSandbox>,
-        limits: InitializationLimits,
-        release: Option<isoplane_providers::artifact_manager::ReleaseAuthority>,
-    ) -> InstallationRequest {
-        InstallationRequest {
-            network: crate::configuration::initialization_network(cfg, policy, Vec::new()),
-            policy: policy.clone(),
-            engine,
-            release,
-            limits,
-        }
-    }
-
     async fn prepare(
-        &self,
+        lifecycle: PreparationAccess,
         stage: &StagedRevision,
         stop: &CancellationToken,
     ) -> Result<PreparationReport, DeployError> {
-        let lifecycle = ExecutionEngine::producer(self.capacity.clone(), stage.artifacts());
         let result = tokio::select! {
             biased;
             () = stop.cancelled() => Err(DeployError::Cancelled),
@@ -97,6 +70,8 @@ impl DeploymentProducer {
         result
     }
 
+    /// Validate and stage one package. A verified preparation is required
+    /// before selection and only daemon contention permits a live handoff.
     pub async fn deploy(request: DeployRequest<'_>) -> Result<DeployReport, DeployError> {
         let DeployRequest {
             configuration: cfg,
@@ -124,8 +99,7 @@ impl DeploymentProducer {
         if stop.is_cancelled() {
             return Err(DeployError::Cancelled);
         }
-        let capacity = Arc::new(LocalExecutionCapacity::new(CapacityLimits::server(cfg)));
-        let producer = Self::acquire(cfg, capacity)?;
+        let producer = Self::acquire(cfg)?;
         let inventory = ServerConfiguration::inventory(&verified)
             .map_err(|error| DeployError::Configuration(error.into()))?
             .ok_or_else(|| {
@@ -133,9 +107,8 @@ impl DeploymentProducer {
                     "preparation.runtimes must name the installed SDK runtime directory"
                 ))
             })?;
-        let reader = crate::package::ApplicationPackageReader::new(
-            inventory.restrict(app.runtime_release.as_ref()),
-        );
+        let reader =
+            ApplicationPackageReader::new(inventory.restrict(app.runtime_release.as_ref()));
         let package = reader.read(PackageInput {
             path: bundle,
             policy: &app.manifest,
@@ -143,45 +116,43 @@ impl DeploymentProducer {
         if stop.is_cancelled() {
             return Err(DeployError::Cancelled);
         }
-        let inputs = (|| {
-            let engine = Arc::new(WasmSandbox::new(verified.profile())?);
-            let pin = app
-                .runtime_release
-                .as_ref()
-                .map(|pin| {
-                    pin.authority(&app.manifest, &engine, package.module.clone())
-                        .map(|(authority, _)| authority)
-                })
-                .transpose()?;
-            Ok::<_, anyhow::Error>(Self::request(
-                cfg,
-                &app.manifest,
-                engine,
-                policy.limits(),
-                pin,
-            ))
-        })()
-        .map_err(DeployError::Configuration)?;
+        let (inputs, lifecycle) = runtime_assembly::deployment(&verified, app, policy, &package)
+            .map_err(DeployError::Configuration)?;
         let stage = producer
             .installation
             .stage(&producer.lease, package, inputs)
             .await
             .map_err(DeployError::stage)?;
-        let report = producer.prepare(&stage, stop).await?;
-        let selection = producer
+        let report = Self::prepare(lifecycle(&stage), &stage, stop).await?;
+        producer
+            .select(stage, report, &cfg.owner, &app.hosts, stop)
+            .await
+    }
+
+    /// Consume this command's selection right. An ambiguous exchange leaves
+    /// the candidate intact for reconciliation by the installation owner.
+    async fn select(
+        self,
+        stage: StagedRevision,
+        report: PreparationReport,
+        owner: &str,
+        hosts: &[String],
+        stop: &CancellationToken,
+    ) -> Result<DeployReport, DeployError> {
+        let selection = self
             .installation
-            .select_offline(&producer.lease, stage, &report.template, stop)
+            .select_offline(&self.lease, stage, &report.template, stop)
             .await
             .map_err(DeployError::selection)?;
         let live = match selection {
             OfflineSelection::Committed => None,
             OfflineSelection::LiveOwner(receipt) => {
-                let command = Activation::new(&cfg.owner, &app.hosts, *receipt);
-                let result = ControlChannel::client(producer.lease.operator())
+                let command = Activation::new(owner, hosts, *receipt);
+                let result = ControlChannel::client(self.lease.operator())
                     .activate(command, stop)
                     .await;
                 if !matches!(result, Err(ControlError::Unconfirmed(_))) {
-                    producer.lease.confirmed_handoff();
+                    self.lease.confirmed_handoff();
                 }
                 Some(result.map_err(DeployError::control)?)
             }

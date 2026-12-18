@@ -1,7 +1,10 @@
 //! Only tests can supply a preselected revision and guest module.
 use super::*;
-use isoplane_local::catalog::{AdmittedPackage, DeploymentPin};
+use isoplane_contracts::{capacity::ExecutionCapacity, config::AppManifest};
+use isoplane_execution::execution_engine::ExecutionEngine;
+use isoplane_local::catalog::{AdmittedPackage, DeploymentPin, InstallationRequest};
 use isoplane_providers::application_secret_source::SettingsSnapshot;
+use std::sync::Arc;
 
 impl crate::testing::StandaloneFixture {
     pub async fn prepare_fixture(
@@ -13,27 +16,34 @@ impl crate::testing::StandaloneFixture {
     ) -> Result<(DeploymentPin, PreparationReport), DeployError> {
         // Fixtures create their own routes. They never reconcile on restart.
         self.release_startup_for_fixture().await;
-        let producer = DeploymentProducer::acquire(
-            self.settings(),
-            capacity.unwrap_or_else(|| self.capacity()),
-        )?;
-        let request = DeploymentProducer::request(
-            self.settings(),
-            manifest,
-            self.sandbox(),
-            self.settings()
+        let producer = DeploymentProducer::acquire(self.settings())?;
+        let request = InstallationRequest {
+            network: crate::configuration::initialization_network(
+                self.settings(),
+                manifest,
+                Vec::new(),
+            ),
+            policy: manifest.clone(),
+            engine: self.sandbox(),
+            limits: self
+                .settings()
                 .preparation
                 .as_ref()
                 .map(|config| config.limits())
                 .unwrap_or_default(),
-            None,
-        );
+            release: None,
+        };
         let staged = producer
             .installation
             .stage_frozen(&producer.lease, package, request, settings)
             .await
             .map_err(DeployError::stage)?;
-        let report = producer.prepare(&staged, &CancellationToken::new()).await?;
+        let lifecycle = ExecutionEngine::producer(
+            capacity.unwrap_or_else(|| self.capacity()),
+            staged.artifacts(),
+        );
+        let report =
+            DeploymentProducer::prepare(lifecycle, &staged, &CancellationToken::new()).await?;
         let pin = staged
             .into_pin(&producer.lease, &report.template)
             .await

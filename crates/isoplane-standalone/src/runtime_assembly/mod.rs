@@ -7,7 +7,10 @@ pub mod testing;
 use crate::{
     capacity::{CapacityLimits, LocalExecutionCapacity},
     cli::ServeArgs,
-    configuration::{CommandInputs, ServerConfiguration, ValidatedConfiguration},
+    configuration::{
+        ApplicationPolicy, CommandInputs, PreparationPolicy, ServerConfiguration,
+        ValidatedConfiguration,
+    },
     control_channel::{ControlChannel, OperatorBinding, OperatorSocket, Server, StartupReport},
     ingress_capacity::{IngressCapacityPolicy, ListenerSettings},
     observation::{LocalExecutionObserver, TelemetryError},
@@ -15,7 +18,9 @@ use crate::{
 use anyhow::Context;
 use isoplane_contracts::{dispatch::InvocationDispatcher, lifecycle::ApplicationLifecycle};
 use isoplane_ingress::{HTTPServer, IngressMetrics};
-use isoplane_local::catalog::{self, RoutePublication, StartupGuard};
+use isoplane_local::catalog::{
+    self, AdmittedPackage, InstallationRequest, RoutePublication, StagedRevision, StartupGuard,
+};
 use isoplane_providers::application_metadata_source::ApplicationMetadataSource;
 use isoplane_sandbox::wasm_sandbox::{ConnectionSettings, DestinationPolicy, WasmSandbox};
 use rustix::process::{getrlimit, setrlimit, Resource, Rlimit};
@@ -28,9 +33,55 @@ use std::{
 use tokio::{net::TcpListener, sync::OnceCell};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use {
-    isoplane_execution::execution_engine::{ExecutionConfig, ExecutionEngine, ShutdownStatus},
+    isoplane_execution::execution_engine::{
+        ExecutionConfig, ExecutionEngine, PreparationAccess, ShutdownStatus,
+    },
     isoplane_sandbox::wasm_sandbox::OperationServices,
 };
+
+fn local_capacity(settings: &CommandInputs) -> Arc<LocalExecutionCapacity> {
+    Arc::new(LocalExecutionCapacity::new(CapacityLimits::server(
+        settings,
+    )))
+}
+
+/// Assemble just the resources required for an installation. Use the same
+/// sandbox and capacity policy as serving, without starting listeners, a
+/// scheduler or a serving registry. Only a staged provider can be bound.
+pub(crate) fn deployment(
+    verified: &ValidatedConfiguration,
+    app: &ApplicationPolicy,
+    policy: &PreparationPolicy,
+    package: &AdmittedPackage,
+) -> anyhow::Result<(
+    InstallationRequest,
+    impl FnOnce(&StagedRevision) -> PreparationAccess,
+)> {
+    let engine = Arc::new(WasmSandbox::new(verified.profile())?);
+    let release = app
+        .runtime_release
+        .as_ref()
+        .map(|pin| {
+            pin.authority(&app.manifest, &engine, package.module.clone())
+                .map(|(authority, _)| authority)
+        })
+        .transpose()?;
+    let request = InstallationRequest {
+        network: crate::configuration::initialization_network(
+            verified.inputs(),
+            &app.manifest,
+            Vec::new(),
+        ),
+        policy: app.manifest.clone(),
+        limits: policy.limits(),
+        engine,
+        release,
+    };
+    let capacity = local_capacity(verified.inputs());
+    Ok((request, move |stage: &StagedRevision| {
+        ExecutionEngine::producer(capacity, stage.artifacts())
+    }))
+}
 
 /// Execute a foreground serve command, including its static validation modes.
 pub(crate) async fn serve(
@@ -245,9 +296,7 @@ impl RuntimeAssembly {
                 .artifacts
                 .reader(&exclusion, sandbox.clone(), pins)
         }?;
-        let capacity = Arc::new(LocalExecutionCapacity::new(CapacityLimits::server(
-            &settings,
-        )));
+        let capacity = local_capacity(&settings);
         let engine = ExecutionEngine::start(
             ExecutionConfig {
                 response_queue_bytes: settings.response_queue_bytes,
