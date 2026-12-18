@@ -84,7 +84,7 @@ impl RouteTable {
     ) -> Result<Option<RouteStatus>, PublicationError> {
         let installation = self.installation()?;
         let writer = self.writer.lock();
-        if writer.closed || writer.starting {
+        if !writer.can_assign() {
             return Err(PublicationError::Unavailable);
         }
         let table = self.table.read();

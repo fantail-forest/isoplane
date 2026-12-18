@@ -98,6 +98,14 @@ async fn the_guest_chosen_status_code_reaches_the_client() {
     rig.shutdown().await;
 }
 
+fn metric_value(text: &str, name: &str) -> Option<f64> {
+    text.lines()
+        .filter(|l| !l.starts_with('#'))
+        .find(|l| l.starts_with(name))
+        .and_then(|l| l.rsplit(' ').next())
+        .and_then(|v| v.parse().ok())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_real_node_reports_dispatch_measurements() {
     let rig = start(head(200, "ok")).await;
@@ -113,25 +121,18 @@ async fn a_real_node_reports_dispatch_measurements() {
 
     let text = get(rig.admin, "localhost", "/metrics").await.body;
 
-    let metric = |name: &str| -> Option<f64> {
-        text.lines()
-            .filter(|l| !l.starts_with('#'))
-            .find(|l| l.starts_with(name))
-            .and_then(|l| l.rsplit(' ').next())
-            .and_then(|v| v.parse().ok())
-    };
     assert_eq!(
-        metric("isoplane_proxy_requests_total"),
+        metric_value(&text, "isoplane_proxy_requests_total"),
         Some(20.0),
         "the proxy counted the requests"
     );
     assert_eq!(
-        metric("isoplane_cell_dispatches_total"),
+        metric_value(&text, "isoplane_cell_dispatches_total"),
         Some(20.0),
         "the executor counted the same 20 dispatches the proxy did"
     );
     assert!(
-        metric("isoplane_occupancy_ms_total").unwrap() > 0.0,
+        metric_value(&text, "isoplane_occupancy_ms_total").unwrap() > 0.0,
         "twenty dispatches of real guest code consumed some occupied time: {text}"
     );
     assert!(!text.contains("NaN"), "nothing renders as NaN");

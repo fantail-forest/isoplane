@@ -148,10 +148,23 @@ pub(in crate::catalog) struct RouteTable {
     installation: Option<Installation>,
 }
 
-#[derive(Default)]
-struct Writer {
-    starting: bool,
-    closed: bool,
+/// Only the writer controls startup and closure. An empty successful
+/// restoration has the same diagnostic generation as a fresh table.
+#[derive(Default, PartialEq, Eq)]
+enum Writer {
+    #[default]
+    Fresh,
+    #[cfg(unix)]
+    Restoring,
+    Live,
+    #[cfg(unix)]
+    Closed,
+}
+
+impl Writer {
+    fn can_assign(&self) -> bool {
+        matches!(self, Self::Fresh | Self::Live)
+    }
 }
 
 impl RouteTable {
@@ -185,7 +198,7 @@ impl RouteTable {
             return Err(RouteError::Identity);
         }
         let writer = self.writer.lock();
-        if writer.closed || writer.starting {
+        if !writer.can_assign() {
             return Err(RouteError::Closed);
         }
         self.table
@@ -193,7 +206,7 @@ impl RouteTable {
             .check(&hosts, &target.revision().app, self.max_applications)?;
         Ok(Assignment {
             routes: self,
-            _writer: writer,
+            writer,
             generation: target.id(),
             hosts,
         })
@@ -246,7 +259,7 @@ impl RouteTable {
     ) -> Option<SelectionDecision> {
         let writer = self.writer.lock();
         let table = self.table.read();
-        if writer.closed
+        if *writer != Writer::Live
             || !table.previous.contains_key(app)
             || !table
                 .current(app)
@@ -284,7 +297,7 @@ impl RouteTable {
     #[cfg(unix)]
     fn close(&self) {
         let mut writer = self.writer.lock();
-        writer.closed = true;
+        *writer = Writer::Closed;
         let previous = std::mem::take(&mut *self.table.write());
         self.generation.fetch_add(1, Ordering::Release);
         drop(writer);
@@ -301,13 +314,16 @@ impl RouteTable {
 
 struct Assignment<'a> {
     routes: &'a RouteTable,
-    _writer: parking_lot::MutexGuard<'a, Writer>,
+    writer: parking_lot::MutexGuard<'a, Writer>,
     generation: RegistrationId,
     hosts: Vec<String>,
 }
 
 impl Assignment<'_> {
-    fn install(self, mut candidate: PublishedRoute) -> Result<Option<DeploymentId>, RouteError> {
+    fn install(
+        mut self,
+        mut candidate: PublishedRoute,
+    ) -> Result<Option<DeploymentId>, RouteError> {
         if candidate.target().id() != self.generation {
             return Err(RouteError::Stale);
         }
@@ -350,6 +366,7 @@ impl Assignment<'_> {
         if is_new {
             table.applications += 1;
         }
+        *self.writer = Writer::Live;
         self.routes.generation.fetch_add(1, Ordering::Release);
         drop(table);
         // Only an unconfirmed candidate can be superseded here. The

@@ -6,6 +6,7 @@ use std::sync::Arc;
 struct Serving {
     node: Arc<StandaloneFixture>,
     address: SocketAddr,
+    admin: SocketAddr,
     task: tokio::task::JoinHandle<anyhow::Result<()>>,
 }
 
@@ -21,10 +22,12 @@ impl Serving {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let diagnostics = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let admin = diagnostics.local_addr().unwrap();
         let task = node.start(listener, diagnostics).await.unwrap();
         Self {
             node,
             address,
+            admin,
             task,
         }
     }
@@ -357,6 +360,12 @@ async fn a_live_replacement_survives_restart_and_failed_preparation_preserves_li
     assert_eq!(selection_bytes(&config, "ledger"), ledger);
     let live = common::get(running.address, "quotes.isoplane.dev", "/live").await;
     assert_eq!(live.status, 200);
+    let metrics = common::get(running.admin, "localhost", "/metrics").await;
+    assert_eq!(
+        super::metric_value(&metrics.body, "isoplane_proxy_route_generation"),
+        Some(3.0),
+        "two restored applications and one live replacement advance the generation"
+    );
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&live.body).unwrap()["Path"],
         "/live"

@@ -1,5 +1,5 @@
 use super::super::publication::{PublicationError, VerifiedChange};
-use super::{PublishedRoute, RouteTable, Selections};
+use super::{PublishedRoute, RouteTable, Selections, Writer};
 use crate::catalog::{DeploymentRecords, RecordError};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -68,7 +68,12 @@ impl StartupGuard {
     /// through worker cleanup and removal of the owned control socket.
     pub fn rollback(&mut self) {
         if let Some(provisional) = self.provisional.take() {
-            self.table.writer.lock().starting = false;
+            {
+                let mut writer = self.table.writer.lock();
+                if *writer == Writer::Restoring {
+                    *writer = Writer::Fresh;
+                }
+            }
             for route in provisional.hosts.values() {
                 route.retire()
             }
@@ -85,11 +90,11 @@ impl RouteTable {
         self: &Arc<Self>,
     ) -> Result<StartupGuard, PublicationError> {
         let mut writer = self.writer.lock();
-        if writer.closed || writer.starting || self.generation() != 0 {
+        if *writer != Writer::Fresh {
             return Err(PublicationError::Unavailable);
         }
         let exclusion = self.installation()?.records.deployment()?;
-        writer.starting = true;
+        *writer = Writer::Restoring;
         Ok(StartupGuard {
             table: self.clone(),
             provisional: Some(Selections::default()),
@@ -143,7 +148,7 @@ impl RouteTable {
         configured: &[&str],
     ) -> Result<(), PublicationError> {
         let mut writer = self.writer.lock();
-        if writer.closed || !writer.starting {
+        if *writer != Writer::Restoring {
             return Err(PublicationError::Unavailable);
         }
         let Restoring(table) = self.restoring(guard)?;
@@ -154,12 +159,15 @@ impl RouteTable {
         {
             return Err(PublicationError::Stale);
         }
+        // Keep the operator's per-application generation even though all
+        // restored routes become visible in one transaction.
+        let generation = table.applications as u64;
         let installation = self.installation()?;
         let restored = RestoredSet { guard, names };
         installation.records.retain_configured(restored)?;
         *self.table.write() = guard.provisional.take().ok_or(PublicationError::Stale)?;
-        self.generation.fetch_add(1, Ordering::Release);
-        writer.starting = false;
+        self.generation.store(generation, Ordering::Release);
+        *writer = Writer::Live;
         Ok(())
     }
 }
