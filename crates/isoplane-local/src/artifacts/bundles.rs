@@ -5,7 +5,7 @@ use isoplane_contracts::{
     config::AppManifest,
     identity::{Revision, RuntimeVersion},
 };
-use isoplane_sandbox::wasm_sandbox::admission::{AdmissionError, ModuleAdmission};
+use isoplane_sandbox::wasm_sandbox::{admission::AdmissionError, WasmSandbox};
 use parking_lot::Mutex;
 
 #[derive(Debug, thiserror::Error)]
@@ -66,21 +66,18 @@ impl BundleStaging {
         {
             return Err(BundleError::Conflict);
         }
-        let wasm = package.module.wasm();
-        if package.runtime.shared_runtime_sdk_version().is_some() {
-            let report = ModuleAdmission::shared_runtime(manifest, wasm)?;
-            if !report.has_initialize()
+        let shared = package.runtime.shared_runtime_sdk_version().is_some();
+        if !shared && !cfg!(feature = "rust-guests") {
+            return Err(BundleError::Denied);
+        }
+        let report = WasmSandbox::check_application(&package.module, &package.runtime, manifest)?;
+        if shared
+            && (!report.has_initialize()
                 || !report
                     .optional_exports
-                    .contains(&isoplane_contracts::guest::imports::exports::INITIALIZE_RUNTIME)
-            {
-                return Err(BundleError::Invalid);
-            }
-        } else {
-            #[cfg(feature = "rust-guests")]
-            ModuleAdmission::self_contained(manifest, wasm)?;
-            #[cfg(not(feature = "rust-guests"))]
-            return Err(BundleError::Denied);
+                    .contains(&isoplane_contracts::guest::imports::exports::INITIALIZE_RUNTIME))
+        {
+            return Err(BundleError::Invalid);
         }
         let mut staged = self.0.lock();
         if staged.as_ref().is_some_and(|previous| previous != &binding) {

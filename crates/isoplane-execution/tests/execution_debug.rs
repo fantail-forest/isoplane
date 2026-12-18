@@ -108,15 +108,13 @@ fn wasm(park: bool) -> Vec<u8> {
 
 fn profile() -> ModuleProfile {
     let manifest = manifest();
-    ModuleProfile {
-        purpose: ModulePurpose::Debug,
-        runtime: RuntimeVersion::SharedRuntime {
+    ModuleProfile::for_application(
+        RuntimeVersion::SharedRuntime {
             sdk_version: "1.0.0".into(),
         },
-        memory_limit: manifest.memory_limit(),
-        guest_memory_bytes: manifest.guest_memory_bytes,
-        limits: manifest.validation_limits,
-    }
+        &manifest,
+        ModulePurpose::Debug,
+    )
 }
 
 fn program(park: bool) -> DebugModule {

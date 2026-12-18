@@ -15,6 +15,8 @@ use std::sync::{Arc, Weak};
 pub struct ModuleInput {
     wasm: Arc<[u8]>,
     digest: ModuleHash,
+    #[cfg(feature = "rust-guests")]
+    compressed: Arc<std::sync::OnceLock<u64>>,
 }
 
 impl ModuleInput {
@@ -22,10 +24,23 @@ impl ModuleInput {
         Self {
             wasm: wasm.into(),
             digest: ModuleHash::of(wasm),
+            #[cfg(feature = "rust-guests")]
+            compressed: Arc::default(),
         }
     }
     pub fn wasm(&self) -> &[u8] {
         &self.wasm
+    }
+    /// Only the measurement belongs to the immutable bytes. Every
+    /// admission compares it with that deployment's own ceiling.
+    #[cfg(feature = "rust-guests")]
+    pub(in crate::wasm_sandbox) fn compressed_size(&self) -> Result<u64, std::io::Error> {
+        if let Some(size) = self.compressed.get() {
+            return Ok(*size);
+        }
+        let size = zstd::encode_all(self.wasm(), 19)?.len() as u64;
+        let _ = self.compressed.set(size);
+        Ok(size)
     }
     pub fn digest(&self) -> ModuleHash {
         self.digest
@@ -50,6 +65,9 @@ pub struct ModuleProfile {
     pub memory_limit: GuestMemoryBytes,
     pub guest_memory_bytes: Option<GuestMemoryBytes>,
     pub limits: ValidationLimits,
+    /// Operator override for a self-contained application. Shared code
+    /// and package files have separate admission budgets.
+    pub module_bytes_compressed: Option<u64>,
 }
 
 impl ModuleProfile {
@@ -66,6 +84,10 @@ impl ModuleProfile {
             memory_limit: policy.memory_limit(),
             guest_memory_bytes: policy.guest_memory_bytes,
             limits: policy.validation_limits,
+            #[cfg(feature = "rust-guests")]
+            module_bytes_compressed: policy.resource_limits.module_bytes_compressed,
+            #[cfg(not(feature = "rust-guests"))]
+            module_bytes_compressed: None,
         }
     }
 }
@@ -142,6 +164,8 @@ pub enum AdmissionFault {
     Capacity,
     #[error("the installed runtime requires both runtime and application initialization exports")]
     MissingStage,
+    #[error("compressed module size rejected: {0}")]
+    Size(#[source] AdmissionError),
     #[error("unsupported snapshot state: {0:#}")]
     State(#[source] anyhow::Error),
 }

@@ -4,6 +4,8 @@ use isoplane_contracts::guest::imports;
 pub enum ViolationCode {
     /// The artifact belongs to a different local-debug execution mode.
     LocalDebugArtifact,
+    /// The initializer cannot yield a reproducible template.
+    NonReplayable,
     /// **V1** — component types fail to match the declared world, or any
     /// import lies outside the world's allowlist.
     V1UndeclaredImport,
@@ -71,5 +73,69 @@ impl ValidationReport {
     pub fn has_initialize(&self) -> bool {
         self.optional_exports
             .contains(&imports::exports::INITIALIZE)
+    }
+}
+
+/// Keep the primary refusal deterministic even if structural scanning
+/// discovers many later errors before the bytecode validator runs.
+#[derive(PartialOrd, Ord, PartialEq, Eq, Copy, Clone)]
+enum Priority {
+    Mode,
+    Feature,
+    Shape,
+    Interface,
+    Structure,
+    MemoryLimit,
+}
+
+#[derive(Default)]
+pub(super) struct Diagnostics(Vec<(Priority, Violation)>);
+
+impl Diagnostics {
+    const MAX_ISSUES: usize = 32;
+    const MAX_FIELD_BYTES: usize = 1024;
+
+    pub(super) fn push(&mut self, violation: Violation) {
+        use ViolationCode::*;
+        let priority = match violation.code {
+            LocalDebugArtifact => Priority::Mode,
+            NonReplayable | V2ForbiddenFeature => Priority::Feature,
+            V3MemoryShape => Priority::Shape,
+            V1UndeclaredImport | V1SignatureMismatch | V1MissingExport => Priority::Interface,
+            V4ResourceBomb => Priority::Structure,
+        };
+        self.record(priority, violation);
+    }
+
+    pub(super) fn memory_limit(&mut self, violation: Violation) {
+        self.record(Priority::MemoryLimit, violation);
+    }
+
+    fn record(&mut self, priority: Priority, mut violation: Violation) {
+        let index = self.0.partition_point(|(rank, _)| *rank <= priority);
+        if index >= Self::MAX_ISSUES {
+            return;
+        }
+        if self.0.len() == Self::MAX_ISSUES {
+            self.0.pop();
+        }
+        fn bound(field: &mut String) {
+            if field.len() > Diagnostics::MAX_FIELD_BYTES {
+                let mut end = Diagnostics::MAX_FIELD_BYTES;
+                while !field.is_char_boundary(end) {
+                    end -= 1;
+                }
+                *field = field[..end].to_owned();
+            }
+        }
+        bound(&mut violation.detail);
+        if let Some(subject) = &mut violation.subject {
+            bound(subject);
+        }
+        self.0.insert(index, (priority, violation));
+    }
+
+    pub(super) fn into_violations(self) -> Vec<Violation> {
+        self.0.into_iter().map(|(_, issue)| issue).collect()
     }
 }

@@ -112,13 +112,7 @@ impl DebugSession {
             WasmSandbox::new(profile(&policy, platform)).map_err(DebugError::Preparation)?;
         let build = BuildProfile {
             engine: Arc::new(engine),
-            module: ModuleProfile {
-                purpose: ModulePurpose::Debug,
-                runtime,
-                memory_limit: policy.memory_limit(),
-                guest_memory_bytes: policy.guest_memory_bytes,
-                limits: policy.validation_limits,
-            },
+            module: ModuleProfile::for_application(runtime, &policy, ModulePurpose::Debug),
         };
         if stop.is_cancelled() {
             return Err(DebugError::Stopped);

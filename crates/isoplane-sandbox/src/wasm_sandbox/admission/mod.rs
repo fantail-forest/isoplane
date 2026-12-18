@@ -2,7 +2,12 @@
 pub(crate) mod compiler;
 mod instrumentation;
 pub(crate) mod profile;
+use super::{
+    api::{AdmissionFault, AdmittedModule, ModuleInput, ModuleProfile, ModulePurpose},
+    WasmSandbox,
+};
 use isoplane_contracts::config::{AppManifest, GuestMemoryBytes};
+use isoplane_contracts::identity::RuntimeVersion;
 mod checks;
 mod report;
 mod scan;
@@ -92,20 +97,21 @@ pub enum AdmissionError {
 }
 
 /// One policy for offline compilation, installation and local sessions.
-pub struct ModuleAdmission;
+pub struct ModuleAdmission<'host> {
+    sandbox: &'host WasmSandbox,
+}
 
-impl ModuleAdmission {
-    /// Validates with operator-selected structural limits, a fallback memory
-    /// allowance and an optional explicit declaration ceiling. Reports every
-    /// violation, not the first: a tenant learns everything wrong with an
-    /// artifact in one round trip.
+#[cfg(any(test, feature = "test-util"))]
+impl ModuleAdmission<'_> {
+    /// Inspect an executable module with the production structural rules.
     pub fn portable(
         wasm: &[u8],
         memory_limit: isoplane_contracts::config::GuestMemoryBytes,
         memory: Option<isoplane_contracts::config::GuestMemoryBytes>,
         limits: &isoplane_contracts::config::ValidationLimits,
     ) -> std::result::Result<ValidationReport, Vec<Violation>> {
-        validate_for_execution(wasm, memory_limit, memory, false, limits)
+        validate_portable(wasm, memory_limit, memory, Phase::Executable, limits)
+            .map_err(|failure| failure.violations)
     }
 
     /// Validates a local debugger artifact with operator-selected limits.
@@ -116,63 +122,18 @@ impl ModuleAdmission {
         memory: Option<isoplane_contracts::config::GuestMemoryBytes>,
         limits: &isoplane_contracts::config::ValidationLimits,
     ) -> std::result::Result<ValidationReport, Vec<Violation>> {
-        validate_for_execution(wasm, memory_limit, memory, true, limits)
-    }
-
-    /// Validate a module that carries its whole application and enforce its
-    /// compressed-size budget before preparation.
-    #[cfg(feature = "rust-guests")]
-    pub fn self_contained(
-        manifest: &AppManifest,
-        wasm: &[u8],
-    ) -> Result<ValidationReport, AdmissionError> {
-        let report = Self::portable(
-            wasm,
-            manifest.memory_limit(),
-            manifest.guest_memory_bytes,
-            &manifest.validation_limits,
-        )
-        .map_err(AdmissionError::Rejected)?;
-        let compressed = zstd::encode_all(wasm, 19).map_err(AdmissionError::Compress)?;
-        let size = compressed.len() as u64;
-        let limit = manifest.effective_limits().module_bytes_compressed;
-        if size > limit {
-            return Err(AdmissionError::TooLarge { size, limit });
-        }
-        Ok(report)
-    }
-
-    /// Validate the host-selected shared runtime with the application's structural limits.
-    /// Its declared memory may span wasm32; execution enforces each application's memory
-    /// budget. The application package has its own size check, excluding this shared code.
-    pub fn shared_runtime(
-        manifest: &AppManifest,
-        wasm: &[u8],
-    ) -> Result<ValidationReport, AdmissionError> {
-        Self::portable(
-            wasm,
-            manifest.memory_limit(),
-            Some(GuestMemoryBytes::WASM32_MAX),
-            &manifest.validation_limits,
-        )
-        .map_err(AdmissionError::Rejected)
-    }
-
-    /// Expose the portable mutable state that a captured store must restore.
-    pub fn expose_state(wasm: &[u8]) -> anyhow::Result<Vec<u8>> {
-        instrumentation::instrument(wasm)
+        validate_portable(wasm, memory_limit, memory, Phase::Debug, limits)
+            .map_err(|failure| failure.violations)
     }
 }
 
-fn validate_for_execution(
-    wasm: &[u8],
-    memory_limit: isoplane_contracts::config::GuestMemoryBytes,
-    memory: Option<isoplane_contracts::config::GuestMemoryBytes>,
-    local_debug: bool,
-    limits: &isoplane_contracts::config::ValidationLimits,
-) -> std::result::Result<ValidationReport, Vec<Violation>> {
-    validate_portable(wasm, memory_limit, memory, local_debug, limits)
-        .map_err(|failure| failure.violations)
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    /// The compiler can make private state visible for capture.
+    Source,
+    /// The final code must already expose every mutable global.
+    Executable,
+    Debug,
 }
 
 struct Refusal {
@@ -184,11 +145,11 @@ fn validate_portable(
     wasm: &[u8],
     memory_limit: GuestMemoryBytes,
     memory: Option<GuestMemoryBytes>,
-    local_debug: bool,
+    phase: Phase,
     limits: &isoplane_contracts::config::ValidationLimits,
 ) -> std::result::Result<ValidationReport, Refusal> {
     let mut invalid = false;
-    let mut v = Vec::new();
+    let mut v = report::Diagnostics::default();
     let mut report = ValidationReport::default();
 
     // The header says component or module, and the rejection can say which.
@@ -205,7 +166,7 @@ fn validate_portable(
 
     match scan(wasm) {
         Ok(scan) => {
-            if scan.local_debug != local_debug {
+            if scan.local_debug != (phase == Phase::Debug) {
                 v.push(Violation::about(ViolationCode::LocalDebugArtifact,
                     isoplane_contracts::guest::LOCAL_DEBUG_SECTION,
                     if scan.local_debug {
@@ -217,7 +178,24 @@ fn validate_portable(
 
             check_imports(&scan, &mut v, limits);
             check_exports(&scan, &mut report, &mut v, limits);
-            check_globals(&scan, &mut v);
+            if scan.automatic_start {
+                v.push(Violation::new(ViolationCode::NonReplayable,
+                    "preparation requires an explicit isoplane_initialize export, not a start section"));
+            }
+            if phase != Phase::Executable
+                && scan
+                    .exports
+                    .iter()
+                    .any(|e| instrumentation::reserved(e.name))
+            {
+                v.push(Violation::new(
+                    ViolationCode::NonReplayable,
+                    "module collides with reserved preparation exports",
+                ));
+            }
+            if phase != Phase::Source || !report.has_initialize() {
+                check_globals(&scan, &mut v);
+            }
             check_memory(
                 &scan,
                 memory.map_or(
@@ -256,12 +234,13 @@ fn validate_portable(
         v.push(Violation::new(ViolationCode::V2ForbiddenFeature, detail));
     }
 
-    if v.is_empty() {
+    let violations = v.into_violations();
+    if violations.is_empty() {
         Ok(report)
     } else {
         Err(Refusal {
             malformed: invalid,
-            violations: v,
+            violations,
         })
     }
 }
@@ -272,61 +251,107 @@ fn is_component(wasm: &[u8]) -> bool {
     wasm.len() >= 8 && wasm[0..4] == [0x00, 0x61, 0x73, 0x6d] && wasm[6..8] == [0x01, 0x00]
 }
 
-use super::api::{AdmissionFault, AdmittedModule, ModuleInput, ModuleProfile, ModulePurpose};
-
 impl Refusal {
     fn classify(self) -> AdmissionFault {
         use ViolationCode::*;
-        let has = |test: fn(ViolationCode) -> bool| self.violations.iter().any(|v| test(v.code));
-        let classify = if self.malformed {
-            AdmissionFault::InvalidModule
-        } else if has(|code| code == LocalDebugArtifact) {
-            return AdmissionFault::Denied;
-        } else if has(|code| {
-            matches!(
-                code,
-                V1UndeclaredImport | V1MissingExport | V1SignatureMismatch
-            )
-        }) {
-            AdmissionFault::Signature
-        } else if has(|code| code == V4ResourceBomb) {
-            AdmissionFault::Structure
-        } else if has(|code| code == V2ForbiddenFeature) {
-            AdmissionFault::Feature
-        } else {
-            AdmissionFault::Memory
+        let classify = match self.violations.first().map(|issue| issue.code) {
+            Some(LocalDebugArtifact) => return AdmissionFault::Denied,
+            _ if self.malformed => AdmissionFault::InvalidModule,
+            Some(NonReplayable) => {
+                return AdmissionFault::State(AdmissionError::Rejected(self.violations).into())
+            }
+            Some(V2ForbiddenFeature) => AdmissionFault::Feature,
+            Some(V3MemoryShape) => AdmissionFault::Memory,
+            Some(V1UndeclaredImport | V1MissingExport | V1SignatureMismatch) => {
+                AdmissionFault::Signature
+            }
+            Some(V4ResourceBomb) => AdmissionFault::Structure,
+            None => AdmissionFault::InvalidModule,
         };
         classify(AdmissionError::Rejected(self.violations))
     }
 }
 
-impl super::WasmSandbox {
-    /// Reject a mismatched mode or budget before compiling any native code.
-    /// Each deployment admits the original module under its own limits even
-    /// when the compiler will reuse an already verified artifact.
-    pub fn admit_module(
+/// Both early package screening and native admission measure the same input.
+/// Only native admission can issue evidence for a particular engine.
+fn inspect(
+    input: &ModuleInput,
+    profile: &ModuleProfile,
+    phase: Phase,
+) -> Result<ValidationReport, Refusal> {
+    validate_portable(
+        input.wasm(),
+        profile.memory_limit,
+        profile
+            .runtime
+            .declared_memory_ceiling(profile.guest_memory_bytes),
+        phase,
+        &profile.limits,
+    )
+}
+
+fn size_budget(input: &ModuleInput, profile: &ModuleProfile) -> Result<(), AdmissionError> {
+    if profile.runtime.shared_runtime_sdk_version().is_some() {
+        return Ok(());
+    }
+    #[cfg(feature = "rust-guests")]
+    {
+        let limit = profile.module_bytes_compressed.unwrap_or_else(|| {
+            isoplane_contracts::config::Limits::default().module_bytes_compressed
+        });
+        let size = input.compressed_size().map_err(AdmissionError::Compress)?;
+        if size > limit {
+            return Err(AdmissionError::TooLarge { size, limit });
+        }
+        Ok(())
+    }
+    #[cfg(not(feature = "rust-guests"))]
+    {
+        let _ = input;
+        Err(AdmissionError::Rejected(vec![Violation::new(
+            ViolationCode::V2ForbiddenFeature,
+            "self-contained applications are disabled",
+        )]))
+    }
+}
+
+impl ModuleAdmission<'_> {
+    pub(super) fn for_sandbox(sandbox: &WasmSandbox) -> ModuleAdmission<'_> {
+        ModuleAdmission { sandbox }
+    }
+
+    pub(super) fn screen(
+        input: &ModuleInput,
+        runtime: &RuntimeVersion,
+        manifest: &AppManifest,
+    ) -> Result<ValidationReport, AdmissionError> {
+        let profile =
+            ModuleProfile::for_application(runtime.clone(), manifest, ModulePurpose::Application);
+        let report = inspect(input, &profile, Phase::Source)
+            .map_err(|failure| AdmissionError::Rejected(failure.violations))?;
+        size_budget(input, &profile)?;
+        Ok(report)
+    }
+
+    pub(super) fn admit_module(
         &self,
         input: ModuleInput,
         profile: &ModuleProfile,
     ) -> Result<AdmittedModule, AdmissionFault> {
-        let debug = match profile.purpose {
+        let phase = match profile.purpose {
             #[cfg(feature = "local-debug")]
-            ModulePurpose::Debug => true,
-            ModulePurpose::Baseline | ModulePurpose::Application => false,
+            ModulePurpose::Debug => Phase::Debug,
+            ModulePurpose::Baseline | ModulePurpose::Application => Phase::Source,
         };
-        let report = validate_portable(
-            input.wasm(),
-            profile.memory_limit,
-            profile
-                .runtime
-                .declared_memory_ceiling(profile.guest_memory_bytes),
-            debug,
-            &profile.limits,
-        )
-        .map_err(Refusal::classify)?;
+        if profile.runtime.shared_runtime_sdk_version().is_none()
+            && (!cfg!(feature = "rust-guests") || profile.purpose != ModulePurpose::Application)
+        {
+            return Err(AdmissionFault::Denied);
+        }
+        let mut report = inspect(&input, profile, phase).map_err(Refusal::classify)?;
         if profile.guest_memory_bytes.is_some_and(|limit| {
             isoplane_contracts::config::memory_ceiling_bytes(limit.get())
-                > self.inner.cfg.max_memory_bytes
+                > self.sandbox.inner.cfg.max_memory_bytes
         }) {
             return Err(AdmissionFault::Capacity);
         }
@@ -338,13 +363,25 @@ impl super::WasmSandbox {
         {
             return Err(AdmissionFault::MissingStage);
         }
-        let instrumented = if !debug && report.has_initialize() {
-            Some(ModuleAdmission::expose_state(input.wasm()).map_err(AdmissionFault::State)?)
+        size_budget(&input, profile).map_err(AdmissionFault::Size)?;
+        let instrumented = if phase == Phase::Source && report.has_initialize() {
+            let code = instrumentation::instrument(input.wasm()).map_err(AdmissionFault::State)?;
+            report = validate_portable(
+                &code,
+                profile.memory_limit,
+                profile
+                    .runtime
+                    .declared_memory_ceiling(profile.guest_memory_bytes),
+                Phase::Executable,
+                &profile.limits,
+            )
+            .map_err(Refusal::classify)?;
+            Some(code)
         } else {
             None
         };
         Ok(AdmittedModule::issue(
-            self,
+            self.sandbox,
             profile,
             input,
             report,

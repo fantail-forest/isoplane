@@ -75,13 +75,7 @@ fn shared_runtime_growth_obeys_local_application_limits_above_the_default() {
         let validate = |runtime| {
             engine.admit_module(
                 ModuleInput::new(&wasm),
-                &ModuleProfile {
-                    runtime,
-                    purpose: ModulePurpose::Application,
-                    memory_limit: policy.memory_limit(),
-                    guest_memory_bytes: policy.guest_memory_bytes,
-                    limits: policy.validation_limits,
-                },
+                &ModuleProfile::for_application(runtime, &policy, ModulePurpose::Application),
             )
         };
         validate(RuntimeVersion::SharedRuntime {

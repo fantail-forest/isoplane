@@ -4,12 +4,12 @@ use isoplane_contracts::guest::pal::{self, PalDef};
 use isoplane_contracts::{config::ValidationLimits, guest::imports};
 use wasmparser::{Export, ExternalKind, Import, TypeRef};
 
-use super::report::{ValidationReport, Violation, ViolationCode};
+use super::report::{Diagnostics, ValidationReport, Violation, ViolationCode};
 use super::scan::{
     func_type_index, kind_label, kind_matches, render_sig, render_want, sig_matches, Scan,
 };
 
-pub(super) fn check_imports(s: &Scan<'_>, v: &mut Vec<Violation>, policy: &ValidationLimits) {
+pub(super) fn check_imports(s: &Scan<'_>, v: &mut Diagnostics, policy: &ValidationLimits) {
     if s.nested {
         v.push(Violation::new(
             ViolationCode::V1UndeclaredImport,
@@ -110,7 +110,7 @@ pub(super) fn check_imports(s: &Scan<'_>, v: &mut Vec<Violation>, policy: &Valid
 
 /// An adapter entry runs a body against its declared type, so its signature
 /// is checked.
-fn check_pal_import(p: &'static PalDef, ty: &TypeRef, s: &Scan<'_>, v: &mut Vec<Violation>) {
+fn check_pal_import(p: &'static PalDef, ty: &TypeRef, s: &Scan<'_>, v: &mut Diagnostics) {
     let Some(idx) = func_type_index(ty) else {
         v.push(Violation::about(
             ViolationCode::V1SignatureMismatch,
@@ -153,7 +153,7 @@ fn check_pal_import(p: &'static PalDef, ty: &TypeRef, s: &Scan<'_>, v: &mut Vec<
 pub(super) fn check_exports(
     s: &Scan<'_>,
     report: &mut ValidationReport,
-    v: &mut Vec<Violation>,
+    v: &mut Diagnostics,
     policy: &ValidationLimits,
 ) {
     for name in imports::exports::REQUIRED
@@ -232,7 +232,7 @@ pub(super) fn check_exports(
 /// The host captures globals only through exports, both into a template after
 /// initialization and from a hibernating instance, so an unexported mutable
 /// global would lose its value in either while the memory beside it kept its own.
-pub(super) fn check_globals(s: &Scan<'_>, v: &mut Vec<Violation>) {
+pub(super) fn check_globals(s: &Scan<'_>, v: &mut Diagnostics) {
     let exported: BTreeSet<u32> = s
         .exports
         .iter()
@@ -263,7 +263,7 @@ pub(super) fn check_memory(
     s: &Scan<'_>,
     ceiling_bytes: u64,
     require_maximum: bool,
-    v: &mut Vec<Violation>,
+    v: &mut Diagnostics,
 ) {
     let ceiling_pages = ceiling_bytes / isoplane_contracts::guest::WASM_PAGE_SIZE as u64;
     let pages_per_mib = (1 << 20) / isoplane_contracts::guest::WASM_PAGE_SIZE as u64;
@@ -299,7 +299,7 @@ pub(super) fn check_memory(
                 ViolationCode::V3MemoryShape,
                 "an explicit guest memory budget requires a declared WebAssembly memory maximum",
             )),
-            Some(max_pages) if max_pages > ceiling_pages => v.push(Violation::new(
+            Some(max_pages) if max_pages > ceiling_pages => v.memory_limit(Violation::new(
                 ViolationCode::V3MemoryShape,
                 format!(
                     "declared memory maximum {} pages ({} MiB) exceeds the configured \
@@ -313,7 +313,7 @@ pub(super) fn check_memory(
             _ => {}
         }
         if m.initial > ceiling_pages {
-            v.push(Violation::new(
+            v.memory_limit(Violation::new(
                 ViolationCode::V3MemoryShape,
                 format!(
                     "declared memory minimum {} pages exceeds the configured ceiling of {} \
@@ -325,7 +325,7 @@ pub(super) fn check_memory(
     }
 }
 
-pub(super) fn check_bombs(s: &Scan<'_>, v: &mut Vec<Violation>, policy: &ValidationLimits) {
+pub(super) fn check_bombs(s: &Scan<'_>, v: &mut Diagnostics, policy: &ValidationLimits) {
     let function_count = s.imported_funcs.saturating_add(s.defined_funcs);
 
     let mut bomb = |cond: bool, detail: String| {

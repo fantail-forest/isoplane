@@ -447,6 +447,7 @@ tasks:
     deps: [':initialize']
     sources:
       - '{{.MODULES}}/Isoplane.MonoRuntime.wasm'
+      - '{{.MODULES}}/runtime.json'
       - '{{.ROOT_DIR}}/crates/{isoplane-contracts,isoplane-sandbox,isoplane-runtime-build,isoplane-fixtures}/src/**/*'
       - '{{.ROOT_DIR}}/crates/isoplane-runtime-build/examples/precompile_test_runtime.rs'
       - '{{.ROOT_DIR}}/Cargo.lock'

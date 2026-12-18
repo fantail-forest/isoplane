@@ -1,6 +1,21 @@
 use isoplane_contracts::config::AppManifest;
+use isoplane_contracts::identity::RuntimeVersion;
 use isoplane_sandbox::wasm_sandbox::admission::AdmissionError;
-use isoplane_sandbox::wasm_sandbox::admission::ModuleAdmission;
+use isoplane_sandbox::wasm_sandbox::{admission::ValidationReport, api::ModuleInput, WasmSandbox};
+
+fn self_contained(app: &AppManifest, wasm: &[u8]) -> Result<ValidationReport, AdmissionError> {
+    WasmSandbox::check_application(&ModuleInput::new(wasm), &RuntimeVersion::RawWasm, app)
+}
+
+fn shared_runtime(app: &AppManifest, wasm: &[u8]) -> Result<ValidationReport, AdmissionError> {
+    WasmSandbox::check_application(
+        &ModuleInput::new(wasm),
+        &RuntimeVersion::SharedRuntime {
+            sdk_version: "1.0.0".into(),
+        },
+        app,
+    )
+}
 
 fn app_wat() -> &'static str {
     r#"(module
@@ -25,7 +40,7 @@ fn manifest(name: &str) -> AppManifest {
 #[test]
 fn admission_records_the_initialization_entry() {
     let wasm = wat::parse_str(app_wat()).unwrap();
-    let report = ModuleAdmission::self_contained(&manifest("shop"), &wasm).unwrap();
+    let report = self_contained(&manifest("shop"), &wasm).unwrap();
     assert!(report.has_initialize());
 }
 
@@ -38,8 +53,8 @@ fn an_undeclared_import_is_rejected_by_both_admission_paths() {
     .unwrap();
     let manifest = manifest("rejected");
     for result in [
-        ModuleAdmission::self_contained(&manifest, &wasm),
-        ModuleAdmission::shared_runtime(&manifest, &wasm),
+        self_contained(&manifest, &wasm),
+        shared_runtime(&manifest, &wasm),
     ] {
         assert!(matches!(result, Err(AdmissionError::Rejected(violations))
             if violations.iter().any(|v| v.code == isoplane_sandbox::wasm_sandbox::admission::ViolationCode::V1UndeclaredImport)));
@@ -56,7 +71,7 @@ fn a_module_without_an_initializer_is_admitted_without_inventing_one() {
       (func (export "isoplane_wake") (param i64 i32 i32) (result i64) i64.const 1))"#,
     )
     .unwrap();
-    let report = ModuleAdmission::self_contained(&manifest("tiny"), &wasm).unwrap();
+    let report = self_contained(&manifest("tiny"), &wasm).unwrap();
     assert!(!report.has_initialize());
 }
 
@@ -65,13 +80,36 @@ fn the_compressed_module_budget_accepts_the_exact_boundary() {
     let wasm = wat::parse_str(app_wat()).unwrap();
     let size = zstd::encode_all(wasm.as_slice(), 19).unwrap().len() as u64;
     let mut app = manifest("bounded");
+    use isoplane_sandbox::wasm_sandbox::{
+        api::{AdmissionFault, ModuleProfile, ModulePurpose},
+        SandboxProfile,
+    };
+    let sandbox = WasmSandbox::new(SandboxProfile {
+        pooling: false,
+        ..Default::default()
+    })
+    .unwrap();
+    let input = ModuleInput::new(&wasm);
+    let admit = |app: &AppManifest| {
+        sandbox.admit_module(
+            input.clone(),
+            &ModuleProfile::for_application(
+                RuntimeVersion::RawWasm,
+                app,
+                ModulePurpose::Application,
+            ),
+        )
+    };
+    app.resource_limits.module_bytes_compressed = Some(size);
+    assert!(admit(&app).is_ok());
+
+    // A second deployment may impose a tighter budget on the same module.
     app.resource_limits.module_bytes_compressed = Some(size - 1);
     assert!(
-        matches!(ModuleAdmission::self_contained(&app, &wasm), Err(AdmissionError::TooLarge { size: actual, limit })
-        if actual == size && limit == size - 1)
+        matches!(admit(&app),Err(AdmissionFault::Size(AdmissionError::TooLarge{size:actual,limit}))
+        if actual == size && limit == size - 1),
+        "the second admission must reapply the size budget"
     );
-    app.resource_limits.module_bytes_compressed = Some(size);
-    assert!(ModuleAdmission::self_contained(&app, &wasm).is_ok());
 }
 
 #[test]
@@ -79,14 +117,14 @@ fn shared_runtime_admission_allows_wasm32_memory_without_charging_its_size_to_th
     let wasm = wat::parse_str(app_wat().replace("256 2048", "256 65536")).unwrap();
     let mut app = manifest("shared");
     app.resource_limits.module_bytes_compressed = Some(1);
-    assert!(ModuleAdmission::shared_runtime(&app, &wasm).is_ok());
+    assert!(shared_runtime(&app, &wasm).is_ok());
     assert!(
-        matches!(ModuleAdmission::self_contained(&app, &wasm), Err(AdmissionError::Rejected(violations))
+        matches!(self_contained(&app, &wasm), Err(AdmissionError::Rejected(violations))
         if violations.iter().any(|v| v.code == isoplane_sandbox::wasm_sandbox::admission::ViolationCode::V3MemoryShape))
     );
     app.validation_limits.max_functions = 1;
     assert!(matches!(
-        ModuleAdmission::shared_runtime(&app, &wasm),
+        shared_runtime(&app, &wasm),
         Err(AdmissionError::Rejected(_))
     ));
 }

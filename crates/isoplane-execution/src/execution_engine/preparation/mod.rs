@@ -21,7 +21,7 @@ use std::{
 use tokio_util::sync::CancellationToken;
 use {
     isoplane_sandbox::wasm_sandbox::api::CaptureError,
-    isoplane_sandbox::wasm_sandbox::api::NetworkAuthority,
+    isoplane_sandbox::wasm_sandbox::api::{ModuleProfile, ModulePurpose, NetworkAuthority},
     isoplane_sandbox::wasm_sandbox::image::application::ApplicationCapture,
     isoplane_sandbox::wasm_sandbox::image::application::ApplicationPlan,
     isoplane_sandbox::wasm_sandbox::image::ServingTemplate,
@@ -77,11 +77,9 @@ fn validate(
     let policy = &inputs.policy;
     let profile = &plan.bundle.runtime.policy;
     if policy.name != revision.app
-        || &profile.runtime != runtime
+        || profile
+            != &ModuleProfile::for_application(runtime.clone(), policy, ModulePurpose::Application)
         || plan.base.baseline_hash().is_some() != runtime.shared_runtime_sdk_version().is_some()
-        || policy.memory_limit() != profile.memory_limit
-        || policy.guest_memory_bytes != profile.guest_memory_bytes
-        || policy.validation_limits != profile.limits
     {
         return Err(LifecycleError::Incompatible);
     }

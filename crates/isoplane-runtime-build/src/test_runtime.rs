@@ -17,6 +17,7 @@ pub(crate) fn baseline() -> BuildProfile {
     BuildProfile {
         engine: Arc::new(engine),
         module: ModuleProfile {
+            module_bytes_compressed: None,
             runtime: RuntimeVersion::SharedRuntime {
                 sdk_version: "1.0.0".into(),
             },

@@ -41,6 +41,7 @@ pub(super) struct Scan<'a> {
     pub(super) data_segments: u32,
     pub(super) nested: bool,
     pub(super) local_debug: bool,
+    pub(super) automatic_start: bool,
 }
 
 pub(super) fn scan(wasm: &[u8]) -> anyhow::Result<Scan<'_>> {
@@ -103,6 +104,7 @@ pub(super) fn scan(wasm: &[u8]) -> anyhow::Result<Scan<'_>> {
                     s.table_elements += u128::from(t.ty.maximum.unwrap_or(t.ty.initial));
                 }
             }
+            Payload::StartSection { .. } => s.automatic_start = true,
             Payload::ExportSection(r) => {
                 for e in r {
                     let e = e?;

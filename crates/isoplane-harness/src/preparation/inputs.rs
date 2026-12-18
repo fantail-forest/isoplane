@@ -74,6 +74,7 @@ impl FixturePlan {
                 module: self.module.clone(),
                 engine: self.engine.clone(),
                 policy: ModuleProfile {
+                    module_bytes_compressed: None,
                     purpose: ModulePurpose::Application,
                     runtime: self.runtime.clone(),
                     memory_limit: self.memory_limit,

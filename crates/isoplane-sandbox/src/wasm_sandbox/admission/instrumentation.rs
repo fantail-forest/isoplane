@@ -5,15 +5,13 @@ use wasmparser::{ExternalKind, Parser, Payload, ValType};
 const GLOBAL_PREFIX: &str = "isoplane.prepare.global.";
 const TABLE_PREFIX: &str = "isoplane.prepare.table.";
 
-/// `wasm` itself when it has no initializer; otherwise `wasm` with every
-/// mutable global and table exported. Fails if the module has a start
-/// function, or state an initializer could change that a template cannot
-/// carry: a mutable global that is not numeric, an imported global, table or
-/// memory, or code that writes a table or drops a segment.
-pub(crate) fn instrument(wasm: &[u8]) -> anyhow::Result<Vec<u8>> {
-    if !has_initializer(wasm)? {
-        return Ok(wasm.to_vec());
-    }
+pub(super) fn reserved(name: &str) -> bool {
+    name.starts_with(GLOBAL_PREFIX) || name.starts_with(TABLE_PREFIX)
+}
+
+/// Expose every mutable global and table in a checked initializer. Reject
+/// state a template cannot carry before offering the module to a compiler.
+pub(super) fn instrument(wasm: &[u8]) -> anyhow::Result<Vec<u8>> {
     let mut globals = Vec::new();
     let mut tables = 0;
     for payload in Parser::new(0).parse_all(wasm) {
@@ -71,8 +69,7 @@ pub(crate) fn instrument(wasm: &[u8]) -> anyhow::Result<Vec<u8>> {
             for export in reader {
                 let export = export?;
                 ensure!(
-                    !export.name.starts_with(GLOBAL_PREFIX)
-                        && !export.name.starts_with(TABLE_PREFIX),
+                    !reserved(export.name),
                     "module collides with reserved preparation exports"
                 );
                 exports.export(export.name, export_kind(export.kind)?, export.index);
@@ -92,26 +89,6 @@ pub(crate) fn instrument(wasm: &[u8]) -> anyhow::Result<Vec<u8>> {
         }
     }
     Ok(output.finish())
-}
-
-fn has_initializer(wasm: &[u8]) -> anyhow::Result<bool> {
-    let mut found = false;
-    for payload in Parser::new(0).parse_all(wasm) {
-        match payload? {
-            Payload::ExportSection(reader) => {
-                for export in reader {
-                    let export = export?;
-                    found |= export.name == isoplane_contracts::guest::imports::exports::INITIALIZE
-                        && export.kind == ExternalKind::Func;
-                }
-            }
-            Payload::StartSection { .. } => bail!(
-                "preparation requires an explicit isoplane_initialize export, not a start section"
-            ),
-            _ => {}
-        }
-    }
-    Ok(found)
 }
 
 fn export_kind(kind: ExternalKind) -> anyhow::Result<ExportKind> {

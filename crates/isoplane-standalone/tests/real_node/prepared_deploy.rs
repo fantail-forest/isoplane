@@ -69,7 +69,8 @@ async fn prepared_deployment_serves_initialized_state_without_repeating_initiali
         },
         &format!(
             r#"(import "isoplane" "runtime_config_get" (func $settings (param i32 i32) (result i32)))
-        (global $initializations (export "initializations") (mut i32) (i32.const 0))
+        ;; This counter starts private. Snapshot instrumentation must preserve it.
+        (global $initializations (mut i32) (i32.const 0))
         (func (export "isoplane_initialize") (result i64)
             (global.set $initializations (i32.add (global.get $initializations) (i32.const 1)))
             (if (i32.ne (call $settings (i32.const 8192) (i32.const 1024)) (i32.const {})) (then unreachable))

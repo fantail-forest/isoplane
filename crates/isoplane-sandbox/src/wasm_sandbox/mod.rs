@@ -122,6 +122,26 @@ pub(crate) struct SandboxRuntime {
 }
 
 impl WasmSandbox {
+    /// Check package inputs before spending time on a build or installation.
+    /// This returns a report only. It cannot authorize compilation or reuse.
+    pub fn check_application(
+        input: &api::ModuleInput,
+        runtime: &isoplane_contracts::identity::RuntimeVersion,
+        policy: &isoplane_contracts::config::AppManifest,
+    ) -> std::result::Result<admission::ValidationReport, admission::AdmissionError> {
+        admission::ModuleAdmission::screen(input, runtime, policy)
+    }
+
+    /// Bind the original bytes, any instrumented code and the deployment
+    /// policy to this sandbox before selecting a compiler or cached output.
+    pub fn admit_module(
+        &self,
+        input: api::ModuleInput,
+        profile: &api::ModuleProfile,
+    ) -> std::result::Result<api::AdmittedModule, api::AdmissionFault> {
+        admission::ModuleAdmission::for_sandbox(self).admit_module(input, profile)
+    }
+
     /// Settings used by this engine, for compatible external preparation.
     pub fn configuration(&self) -> SandboxProfile {
         self.inner.cfg.clone()
