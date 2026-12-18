@@ -325,7 +325,7 @@ impl InstanceManager {
 
 /// Serializes the last active request leaving with a new start finding
 /// shared or idle state. Callers cannot edit either collection.
-struct PlacementGuard<'a> {
+pub(super) struct PlacementGuard<'a> {
     entry: &'a Arc<Registration>,
     shared: parking_lot::MutexGuard<'a, Vec<Weak<ResidentInstance>>>,
 }
@@ -344,7 +344,7 @@ impl PlacementGuard<'_> {
 }
 
 impl InstanceManager {
-    fn placement<'a>(&self, entry: &'a Arc<Registration>) -> PlacementGuard<'a> {
+    pub(super) fn placement<'a>(&self, entry: &'a Arc<Registration>) -> PlacementGuard<'a> {
         PlacementGuard {
             entry,
             shared: entry.generation().shared.lock(),
@@ -356,10 +356,7 @@ impl InstanceManager {
     /// Called under the execution guard. A background visit may race
     /// placement for a store that was idle when the wake was queued.
     /// Never detach it from a worker that has already removed it.
-    pub(in crate::execution_engine) fn withdraw_refused(
-        &self,
-        slot: &Arc<ResidentInstance>,
-    ) -> bool {
+    pub(super) fn retire_refused(&self, slot: &Arc<ResidentInstance>) -> bool {
         let Some(entry) = self.registration(slot.id()) else {
             // A late join can still have a reservation after revocation.
             return self.occupied(slot.id());

@@ -131,6 +131,42 @@ pub(in crate::execution_engine) struct StoppedWork<'a> {
     pub(in crate::execution_engine) dispatches: Vec<InFlight>,
 }
 
+/// A worker lost its exclusive turn. Keep the failed request distinct
+/// from the other occupants until their shared store has been discarded.
+pub(in crate::execution_engine) struct InterruptedTurn<'a> {
+    manager: &'a InstanceManager,
+    instance: InstanceId,
+    slot: Option<&'a Arc<ResidentInstance>>,
+    active: InFlight,
+}
+
+impl InterruptedTurn<'_> {
+    pub(in crate::execution_engine) fn instance(&self) -> InstanceId {
+        self.instance
+    }
+
+    pub(in crate::execution_engine) fn scopes(&self) -> Option<&InstanceExecution> {
+        self.slot.map(|slot| slot.scopes())
+    }
+
+    pub(in crate::execution_engine) fn finish(
+        self,
+        settle: impl FnOnce(StoppedWork<'_>),
+        refuse: impl FnMut(UnstartedInvocation, bool),
+    ) -> Option<Responder> {
+        if let Some(slot) = self.slot {
+            self.manager.withdraw_stopped(slot, settle, refuse);
+        } else {
+            settle(StoppedWork {
+                instance: self.instance,
+                scopes: None,
+                dispatches: Vec::new(),
+            });
+        }
+        self.active.responder
+    }
+}
+
 /// What [`InstanceManager::remove_active`] removed.
 pub(in crate::execution_engine) struct Removal {
     /// Pending joins do not count as started requests.
@@ -392,12 +428,68 @@ impl InstanceManager {
             .unwrap_or_default()
     }
 
+    /// The worker guards have unwound. Reacquire the turn before checking
+    /// ownership, since a delayed recovery can race a later wake. A matching
+    /// dispatch number alone is insufficient to retire the instance.
+    pub(in crate::execution_engine) fn interrupt(
+        &self,
+        owner: &Arc<InvocationOwner>,
+        finish: impl FnOnce(Option<InterruptedTurn<'_>>),
+    ) {
+        let instance = owner.instance();
+        let slot = instance.and_then(|id| self.resident(id));
+        let _execution = slot.as_ref().map(|slot| slot.lock_execution());
+        let turn = instance.and_then(|instance| {
+            let _placement = self.placement(owner.registration());
+            let active = self.active.with_mut_or_remove(
+                &instance,
+                |group| {
+                    let index = group
+                        .dispatches
+                        .iter()
+                        .position(|flight| Arc::ptr_eq(&flight.owner, owner))?;
+                    Some(group.dispatches.remove(index))
+                },
+                |group| group.count() == 0,
+            )??;
+            if let Some(slot) = &slot {
+                slot.retire();
+            }
+            Some(InterruptedTurn {
+                manager: self,
+                instance,
+                slot: slot.as_ref(),
+                active,
+            })
+        });
+        finish(turn);
+    }
+
+    pub(in crate::execution_engine) fn withdraw_refused(
+        &self,
+        slot: &Arc<ResidentInstance>,
+        settle: impl FnOnce(StoppedWork<'_>),
+        refuse: impl FnMut(UnstartedInvocation, bool),
+    ) {
+        if self.retire_refused(slot) {
+            self.withdraw_stopped(slot, settle, refuse);
+        }
+    }
+
+    fn withdraw_stopped(
+        &self,
+        slot: &Arc<ResidentInstance>,
+        settle: impl FnOnce(StoppedWork<'_>),
+        refuse: impl FnMut(UnstartedInvocation, bool),
+    ) {
+        settle(self.withdraw_active(slot));
+        self.withdraw_starts(slot.id(), refuse);
+        self.discard(slot);
+    }
+
     /// The instance has been withdrawn from placement. Transfer the active
     /// dispatches together, leaving reservations with their unentered owners.
-    pub(in crate::execution_engine) fn withdraw_active<'a>(
-        &self,
-        slot: &'a ResidentInstance,
-    ) -> StoppedWork<'a> {
+    fn withdraw_active<'a>(&self, slot: &'a ResidentInstance) -> StoppedWork<'a> {
         let instance = slot.id();
         let dispatches = self
             .active

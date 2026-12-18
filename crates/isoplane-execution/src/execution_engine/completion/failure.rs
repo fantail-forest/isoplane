@@ -24,6 +24,10 @@ pub(in crate::execution_engine) struct TurnRecovery {
 }
 
 impl TurnRecovery {
+    pub(in crate::execution_engine) fn owner(&self) -> &Arc<InvocationOwner> {
+        &self.owner
+    }
+
     pub(in crate::execution_engine) fn start(
         owner: Arc<InvocationOwner>,
         responder: Responder,
@@ -109,12 +113,11 @@ impl InvocationCompletion {
         status: u16,
         code: &'static str,
     ) -> BoundaryAction {
-        if !self.instances.withdraw_refused(slot) {
-            return BoundaryAction::Discard;
-        }
-        self.end_stopped(self.instances.withdraw_active(slot), reason, status, code);
-        self.end_queued_starts(slot.id(), reason, status);
-        self.instances.discard(slot);
+        self.instances.withdraw_refused(
+            slot,
+            |work| self.end_stopped(work, reason, status, code),
+            |job, joined| Self::end_queued_start(job, joined, reason, status),
+        );
         BoundaryAction::Discard
     }
 
@@ -122,19 +125,24 @@ impl InvocationCompletion {
     /// giving up the place it held there. A queued start is otherwise begun
     /// by a wake, and an ended instance is not woken again.
     pub(in crate::execution_engine) fn refuse_queued_starts(&self, instance: InstanceId) {
-        self.end_queued_starts(instance, TerminalReason::EntryRefused, 503);
+        self.instances.withdraw_starts(instance, |job, joined| {
+            Self::end_queued_start(job, joined, TerminalReason::EntryRefused, 503);
+        });
     }
 
-    fn end_queued_starts(&self, instance: InstanceId, reason: TerminalReason, status: u16) {
-        self.instances.withdraw_starts(instance, |job, joined| {
-            let owner = job.owner().clone();
-            owner.in_scope(|| {
-                if reason == TerminalReason::EntryRefused && joined {
-                    Self::refuse_joined_start(job);
-                } else {
-                    Self::finish_before_entry(job, reason, status);
-                }
-            });
+    fn end_queued_start(
+        job: UnstartedInvocation,
+        joined: bool,
+        reason: TerminalReason,
+        status: u16,
+    ) {
+        let owner = job.owner().clone();
+        owner.in_scope(|| {
+            if reason == TerminalReason::EntryRefused && joined {
+                Self::refuse_joined_start(job);
+            } else {
+                Self::finish_before_entry(job, reason, status);
+            }
         });
     }
 
@@ -156,58 +164,48 @@ impl InvocationCompletion {
 
     /// The worker and store guards have unwound. Classify the responsible
     /// owner here and give any other occupants their collateral failure.
-    pub(in crate::execution_engine) fn recover(&self, interrupted: TurnRecovery) {
+    pub(in crate::execution_engine) fn recover(
+        &self,
+        interrupted: TurnRecovery,
+        turn: Option<instances::InterruptedTurn<'_>>,
+    ) {
         let TurnRecovery { owner, pending } = interrupted;
         owner.select(TerminalReason::HostPanic, 500);
-        self.end_interrupted(&owner);
-        if let Some(sender) = pending {
-            owner.answer(&sender, owner.failure_result(500, "host_panic"));
-        }
-    }
-
-    /// Match the exact owner even when a caller reused a dispatch ID.
-    fn end_interrupted(&self, owner: &Arc<InvocationOwner>) {
         let _response_settlement;
         let _completion = owner.settlement();
-        let Some(id) = owner.instance() else {
-            return;
-        };
-        let did = owner.dispatch_id();
-        let tx = match self.instances.claim_response(id, owner) {
-            instances::ResponseClaim::Stale => return,
-            instances::ResponseClaim::Answered => None,
-            instances::ResponseClaim::Open(sender) => Some(sender),
-        };
-        _response_settlement = self.instances.resident(id).and_then(|slot| {
-            let stream = slot
-                .scopes()
-                .dispatch(did)
-                .and_then(|dispatch| dispatch.scope.take_reply());
-            slot.scopes().end_dispatch(did);
-            stream.map(|stream| {
-                stream.fail("host_panic".into());
-                stream.settlement()
-            })
-        });
-        self.operations.finish(id, did, None);
-        self.instances.remove_active(id, did);
-        // The panic may have left the instance's host state inconsistent, so
-        // the dispatches still on it fail with it.
-        if let Some(slot) = self.instances.resident(id) {
-            self.end_stopped(
-                self.instances.withdraw_active(&slot),
-                TerminalReason::InstanceDiscarded,
-                503,
-                "instance_discarded",
+        if let Some(turn) = turn {
+            let did = owner.dispatch_id();
+            _response_settlement = turn.scopes().and_then(|scopes| {
+                let stream = scopes
+                    .dispatch(did)
+                    .and_then(|dispatch| dispatch.scope.take_reply());
+                scopes.end_dispatch(did);
+                stream.map(|stream| {
+                    stream.fail("host_panic".into());
+                    stream.settlement()
+                })
+            });
+            self.operations.finish(turn.instance(), did, None);
+            let sender = turn.finish(
+                |work| {
+                    self.end_stopped(
+                        work,
+                        TerminalReason::InstanceDiscarded,
+                        503,
+                        "instance_discarded",
+                    )
+                },
+                |job, joined| {
+                    Self::end_queued_start(job, joined, TerminalReason::EntryRefused, 503)
+                },
             );
-            self.refuse_queued_starts(id);
-            self.instances.discard(&slot);
-        } else {
-            self.operations.release_instance(id);
+            // Answer last, so a caller never sees its instance still resident.
+            if let Some(sender) = sender {
+                owner.answer(&sender, owner.failure_result(500, "host_panic"));
+            }
         }
-        // Answered last, so a caller never sees its instance still resident.
-        if let Some(tx) = tx {
-            owner.answer(&tx, owner.failure_result(500, "host_panic"));
+        if let Some(sender) = pending {
+            owner.answer(&sender, owner.failure_result(500, "host_panic"));
         }
     }
 

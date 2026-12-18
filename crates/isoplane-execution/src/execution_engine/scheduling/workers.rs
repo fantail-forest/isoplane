@@ -1,7 +1,10 @@
 use std::sync::{Arc, Weak};
 
 use super::SliceScheduler;
-use crate::execution_engine::{completion::InvocationCompletion, shutdown::ShutdownStatus};
+use crate::execution_engine::{
+    completion::{InvocationCompletion, TurnRecovery},
+    shutdown::ShutdownStatus,
+};
 
 #[cfg(test)]
 use isoplane_sandbox::wasm_sandbox::OperationServices;
@@ -17,13 +20,18 @@ use isoplane_contracts::{
 #[cfg(test)]
 use crate::execution_engine::{
     admission::fixtures::RequestRoute,
-    completion::TurnRecovery,
     instances::{self, idle::Allocation, resident::LifecycleTier},
     state::{HttpExchange, UnstartedInvocation},
     ExecutionConfig, ExecutionEngine,
 };
 
 impl SliceScheduler {
+    pub(in crate::execution_engine) fn recover(&self, interrupted: TurnRecovery) {
+        let owner = interrupted.owner().clone();
+        self.instances
+            .interrupt(&owner, |turn| self.completion.recover(interrupted, turn));
+    }
+
     pub(in crate::execution_engine) fn start_workers(self: &Arc<Self>) -> anyhow::Result<()> {
         let mut handles = self.workers.lock();
         for i in 0..self.worker_count {
@@ -83,7 +91,7 @@ impl SliceScheduler {
                 if ran.is_err() {
                     scheduler.note_caught_panic("dispatch");
                     if let Some(interrupted) = recovery {
-                        scheduler.completion.recover(interrupted);
+                        scheduler.recover(interrupted);
                     }
                 }
             } else {
@@ -489,7 +497,7 @@ pub(in crate::execution_engine) mod worker_tests {
             .completion_owner(&m, &http(LIVE))
             .expect("same caller ID with distinct ownership");
         stale.acquired(id, "warm_parked");
-        executor.completion.recover(TurnRecovery::active(&stale));
+        executor.scheduler.recover(TurnRecovery::active(&stale));
         assert!(
             matches!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)),
             "a handler holding a stale dispatch id answered the live dispatch's caller"
@@ -504,7 +512,7 @@ pub(in crate::execution_engine) mod worker_tests {
             .instances
             .first_active(id, Arc::clone)
             .expect("live owner");
-        executor.completion.recover(TurnRecovery::active(&current));
+        executor.scheduler.recover(TurnRecovery::active(&current));
         let out = rx
             .recv_timeout(Duration::from_secs(10))
             .expect("the owning handler must answer");

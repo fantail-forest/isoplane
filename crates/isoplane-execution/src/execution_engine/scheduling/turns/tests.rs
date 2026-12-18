@@ -1196,7 +1196,9 @@ fn a_host_panic_settles_a_waiting_join_without_another_turn() {
     let (join, second, waiting) = job(&engine, &revision, 2, None);
     engine.scheduler.run_dispatch(join);
     assert!(engine.instances.has_starts(slot.id()));
-    engine.completion.recover(TurnRecovery::active(&active));
+    // Recovery runs after the worker guards have unwound.
+    drop(execution);
+    engine.scheduler.recover(TurnRecovery::active(&active));
     assert_eq!(first.try_recv().unwrap().status, 500);
     assert_eq!(second.try_recv().unwrap().status, 503);
     assert_eq!(waiting.outcome(), Some(("instance_discarded", 503)));
@@ -1204,7 +1206,6 @@ fn a_host_panic_settles_a_waiting_join_without_another_turn() {
     assert!(!engine.instances.has_starts(slot.id()));
     assert!(!engine.instances.occupied(slot.id()));
     assert!(engine.resident_ids().is_empty());
-    drop(execution);
     engine.shutdown_blocking();
 }
 
