@@ -105,7 +105,11 @@ impl DevelopmentSession {
                 wasm: wasm.to_vec(),
                 options,
             };
-            events.run(&filter, self.serve(project, initial, events))
+            events.run(
+                project.listener_threads(),
+                &filter,
+                self.serve(project, initial, events),
+            )
         };
         let result = run();
         self.stop();

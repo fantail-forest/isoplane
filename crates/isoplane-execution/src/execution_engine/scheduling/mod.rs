@@ -5,7 +5,6 @@ mod notifications;
 use notifications::WakeReservation;
 pub(super) use notifications::WakeState;
 mod handoff;
-pub(super) mod parallelism;
 mod queue;
 mod turns;
 mod worker_turns;

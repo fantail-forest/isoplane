@@ -44,7 +44,37 @@ pub enum CapacityDerivationError {
 
 pub struct IngressCapacityPolicy;
 
+/// The daemon splits its asynchronous budget between the public listener
+/// and guest I/O. A one-CPU host still needs a worker in each pool.
+#[derive(Clone, Copy)]
+pub(crate) struct ProcessWorkers {
+    pub(crate) execution: usize,
+    pub(crate) reactor: usize,
+    pub(crate) listener: usize,
+}
+
 impl IngressCapacityPolicy {
+    fn allocate(cpus: usize) -> ProcessWorkers {
+        let asynchronous = (cpus / 4).max(1);
+        let listener = asynchronous / 2;
+        ProcessWorkers {
+            execution: cpus.saturating_sub(asynchronous).max(1),
+            reactor: asynchronous - listener,
+            listener: listener.max(1),
+        }
+    }
+
+    pub(crate) fn workers() -> ProcessWorkers {
+        // One isoplaned command owns the process. Configuration decoding and
+        // listener startup must use the same CPU count even if affinity changes.
+        static WORKERS: std::sync::LazyLock<ProcessWorkers> = std::sync::LazyLock::new(|| {
+            IngressCapacityPolicy::allocate(
+                std::thread::available_parallelism().map_or(1, usize::from),
+            )
+        });
+        *WORKERS
+    }
+
     pub fn derive(
         config: &ValidatedConfiguration,
         descriptors: Option<u64>,
@@ -87,6 +117,20 @@ impl IngressCapacityPolicy {
 mod tests {
     use super::*;
     use crate::configuration::{CommandInputs, ServerConfiguration};
+
+    #[test]
+    fn production_shares_the_async_allocation_between_both_runtimes() {
+        for (cpus, execution, reactor, listener) in
+            [(1, 1, 1, 1), (8, 6, 1, 1), (12, 9, 2, 1), (16, 12, 2, 2)]
+        {
+            let allocated = IngressCapacityPolicy::allocate(cpus);
+            assert_eq!(
+                (allocated.execution, allocated.reactor, allocated.listener),
+                (execution, reactor, listener),
+                "production allocation for {cpus} CPUs must share the async budget"
+            );
+        }
+    }
 
     #[test]
     fn the_host_and_descriptor_limits_bound_public_admission() {

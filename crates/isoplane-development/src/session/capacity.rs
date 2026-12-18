@@ -8,6 +8,40 @@ use isoplane_execution::execution_engine::ExecutionConfig;
 use std::sync::Arc;
 use tokio::sync::{Semaphore, TryAcquireError};
 
+/// The loopback listener and guest reactor each receive the full I/O
+/// allowance. Keep this split for every replacement in a project session.
+pub(super) struct ProjectWorkers {
+    guest: usize,
+    io: usize,
+}
+
+impl ProjectWorkers {
+    pub(super) fn available() -> Self {
+        Self::allocate(std::thread::available_parallelism().map_or(1, usize::from))
+    }
+
+    fn allocate(cpus: usize) -> Self {
+        let io = (cpus / 4).max(1);
+        Self {
+            guest: cpus.saturating_sub(io).max(1),
+            io,
+        }
+    }
+
+    pub(super) fn listener(&self) -> usize {
+        self.io
+    }
+
+    pub(super) fn execution(&self, name: String) -> ExecutionConfig {
+        ExecutionConfig {
+            name,
+            exec_threads: self.guest,
+            reactor_threads: self.io,
+            ..ExecutionConfig::default()
+        }
+    }
+}
+
 pub(super) struct ProjectCapacity {
     stores: Arc<Semaphore>,
     pages: Arc<Semaphore>,
@@ -76,5 +110,35 @@ impl ExecutionCapacity for ProjectCapacity {
         };
         policy.check(pool.is_closed())?;
         Ok(CapacityLease::hold(permit))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_pools_round_toward_execution_and_keep_each_pool_alive() {
+        for (cpus, execution, asynchronous) in [
+            (1, 1, 1),
+            (2, 1, 1),
+            (3, 2, 1),
+            (4, 3, 1),
+            (7, 6, 1),
+            (8, 6, 2),
+            (16, 12, 4),
+        ] {
+            let workers = ProjectWorkers::allocate(cpus);
+            let engine = workers.execution("project".into());
+            assert_eq!(
+                (
+                    engine.exec_threads,
+                    engine.reactor_threads,
+                    workers.listener()
+                ),
+                (execution, asynchronous, asynchronous),
+                "local allocation for {cpus} CPUs must favor execution and retain both I/O pools"
+            );
+        }
     }
 }

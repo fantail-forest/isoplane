@@ -1,7 +1,10 @@
 //! A locked project has a stable route and a fresh private identity for
 //! every attempted build. Only the baseline and verified layers are reusable.
 use super::runtime::{developer_cache, profile};
-use super::{capacity::ProjectCapacity, Options};
+use super::{
+    capacity::{ProjectCapacity, ProjectWorkers},
+    Options,
+};
 use anyhow::{ensure, Context};
 use isoplane_contracts::{
     config::AppManifest,
@@ -26,6 +29,7 @@ use std::{path::PathBuf, sync::Arc};
 use tokio_util::sync::CancellationToken;
 
 pub(super) struct Project {
+    workers: ProjectWorkers,
     state: PathBuf,
     name: String,
     owner: String,
@@ -78,12 +82,17 @@ impl Project {
         let identity = blake3::hash(options.state_directory.as_os_str().as_encoded_bytes());
         Ok(Self {
             state: options.state_directory.clone(),
+            workers: ProjectWorkers::available(),
             name: options.manifest.name.clone(),
             owner: format!("local:{identity}"),
             incarnation: rand::rngs::OsRng.try_next_u64()?,
             generation: 0,
             baselines: ProjectBaselines::default(),
         })
+    }
+
+    pub(super) fn listener_threads(&self) -> usize {
+        self.workers.listener()
     }
 
     pub(super) fn name(&self) -> &str {
@@ -122,10 +131,7 @@ impl Project {
             &self.name,
             format!("{:016x}-{:016x}", self.incarnation, self.generation),
         );
-        let config = ExecutionConfig {
-            name: self.name.clone(),
-            ..ExecutionConfig::local()
-        };
+        let config = self.workers.execution(self.name.clone());
         let capacity = Arc::new(ProjectCapacity::new(&config));
         let owner = self.owner.clone();
         let read = tokio::task::spawn_blocking(move || Package::read(build, owner, revision));

@@ -2,16 +2,48 @@ use super::FieldViolation;
 use std::net::SocketAddr;
 
 use isoplane_contracts::config::{AppManifest, DEFAULT_ADMIN_PORT, DEFAULT_PROXY_PORT};
+use isoplane_execution::execution_engine::ExecutionConfig;
 use serde::{Deserialize, Serialize};
 
 /// Preserve the operator's flat host keys while keeping operating-system
 /// pressure thresholds outside the portable executor.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(from = "HostOverrides")]
 pub struct ExecutionPolicy {
     #[serde(flatten)]
-    pub execution: isoplane_execution::execution_engine::ExecutionConfig,
+    pub execution: ExecutionConfig,
     pub reclamation: crate::memory_pressure::ReclamationConfig,
+}
+
+// Omission takes the process default. An explicit zero must reach validation.
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct HostOverrides {
+    exec_threads: Option<usize>,
+    reactor_threads: Option<usize>,
+    reclamation: crate::memory_pressure::ReclamationConfig,
+    #[serde(flatten)]
+    execution: ExecutionConfig,
+}
+
+impl Default for ExecutionPolicy {
+    fn default() -> Self {
+        HostOverrides::default().into()
+    }
+}
+
+impl From<HostOverrides> for ExecutionPolicy {
+    fn from(input: HostOverrides) -> Self {
+        let defaults = crate::ingress_capacity::IngressCapacityPolicy::workers();
+        Self {
+            execution: ExecutionConfig {
+                exec_threads: input.exec_threads.unwrap_or(defaults.execution),
+                reactor_threads: input.reactor_threads.unwrap_or(defaults.reactor),
+                ..input.execution
+            },
+            reclamation: input.reclamation,
+        }
+    }
 }
 
 impl ExecutionPolicy {

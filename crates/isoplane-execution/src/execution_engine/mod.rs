@@ -41,7 +41,6 @@ use isoplane_sandbox::wasm_sandbox::{DebugCapability, DebugModule, DEBUG_BUDGET_
 #[cfg(feature = "local-debug")]
 pub use lifecycle::DebugRegistration;
 pub use reclamation::ReclaimProgress;
-pub use scheduling::parallelism::ThreadAllocation;
 
 use completion::InvocationCompletion;
 use instances::InstanceManager;
@@ -139,14 +138,13 @@ pub struct ExecutionConfig {
 
 impl Default for ExecutionConfig {
     fn default() -> Self {
-        let threads =
-            crate::execution_engine::scheduling::parallelism::ThreadAllocation::production();
         Self {
             name: "isoplane".into(),
             instances_per_application: 16,
             requests_per_instance: crate::execution_engine::DEFAULT_REQUESTS_PER_INSTANCE,
-            exec_threads: threads.execution,
-            reactor_threads: threads.reactor,
+            // The host sizes its own listener, reactor and guest pools.
+            exec_threads: 1,
+            reactor_threads: 1,
             queue_depth_per_worker: 64,
             max_idle_per_module: 64,
             buffered_future_bytes: 256 * 1024,
@@ -162,16 +160,6 @@ impl Default for ExecutionConfig {
 }
 
 impl ExecutionConfig {
-    /// Local development and full-host tests use the local CPU allocation.
-    pub fn local() -> Self {
-        let threads = crate::execution_engine::scheduling::parallelism::ThreadAllocation::local();
-        Self {
-            exec_threads: threads.execution,
-            reactor_threads: threads.reactor,
-            ..Self::default()
-        }
-    }
-
     fn scheduling(&self) -> anyhow::Result<scheduling::SchedulerPlan<'_>> {
         scheduling::SchedulerPlan::new(
             &self.name,

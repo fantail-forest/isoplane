@@ -75,7 +75,7 @@ struct DeployArgs {
 /// Run the operator command selected by the isoplaned arguments.
 pub fn run() -> anyhow::Result<()> {
     tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(isoplane_execution::execution_engine::ThreadAllocation::production().outer)
+        .worker_threads(crate::ingress_capacity::IngressCapacityPolicy::workers().listener)
         .enable_all()
         .build()?
         .block_on(command())

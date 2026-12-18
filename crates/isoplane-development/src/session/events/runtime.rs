@@ -9,13 +9,14 @@ thread_local! {
 impl Events {
     pub(crate) fn run<T>(
         &self,
+        listener_threads: usize,
         filter: &str,
         session: impl std::future::Future<Output = anyhow::Result<T>>,
     ) -> anyhow::Result<T> {
         let subscriber = self.subscriber(filter)?;
         let worker_subscriber = subscriber.clone();
         let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(isoplane_execution::execution_engine::ThreadAllocation::local().outer)
+            .worker_threads(listener_threads)
             .on_thread_start(move || {
                 SESSION_SUBSCRIBER.with_borrow_mut(|guard| {
                     *guard = Some(tracing::dispatcher::set_default(&worker_subscriber));
