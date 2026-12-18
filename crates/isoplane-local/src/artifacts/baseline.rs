@@ -345,11 +345,10 @@ impl LocalBaselineCache {
             entry.remember(&digest)?;
             return Ok(false);
         }
-        let mut scratch = None;
-        let compiler = match &self.location {
+        let (compiler, scratch) = match &self.location {
             #[cfg(unix)]
             Location::Installation { provision, .. } => match provision {
-                super::RuntimeProvision::Local(compiler) => compiler.clone(),
+                super::RuntimeProvision::Local(compiler) => (compiler.clone(), None),
                 super::RuntimeProvision::Released(_) => return Err(ArtifactError::Denied.into()),
             },
             Location::Project(lease) => {
@@ -374,8 +373,7 @@ impl LocalBaselineCache {
                     tracing::warn!(%error, "cannot create runtime compilation scratch");
                     ArtifactError::Storage
                 })?;
-                scratch = Some(directory);
-                cache
+                (cache, Some(directory))
             }
         };
         let built = BaselinePreparation::new(&compiler)

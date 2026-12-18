@@ -1,7 +1,8 @@
 use isoplane_contracts::config::AppManifest;
-use isoplane_contracts::identity::{Revision, SettingsIdentity};
-use isoplane_contracts::lifecycle::PublicationCondition;
+use isoplane_contracts::identity::Revision;
 use isoplane_contracts::lifecycle::{SettingsDigest, TemplateReference, TemplateScope};
+#[cfg(unix)]
+use isoplane_contracts::{identity::SettingsIdentity, lifecycle::PublicationCondition};
 
 /// An opaque directory name beneath this node's prepared-artifact registry.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -78,6 +79,7 @@ pub(super) struct StoredBase {
     pub image: [u8; 32],
 }
 
+#[cfg(unix)]
 impl StoredBase {
     pub fn name(&self) -> String {
         let kind = if self.release.is_some() {
@@ -95,6 +97,7 @@ impl std::fmt::Debug for StoredInputs {
     }
 }
 
+#[cfg(unix)]
 impl StoredInputs {
     pub(super) fn bind(
         expected: &PublicationCondition,
@@ -132,6 +135,7 @@ impl StoredInputs {
 }
 
 impl DeploymentReceipt {
+    #[cfg(unix)]
     pub(crate) fn condition(&self) -> PublicationCondition {
         PublicationCondition {
             revision: self.revision(),

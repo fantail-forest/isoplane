@@ -1,6 +1,6 @@
 //! Leased application backing. Only the installation writer can seal settings.
 mod receipt;
-#[cfg(test)]
+#[cfg(all(unix, test))]
 pub(crate) use receipt::StoredInputs;
 pub use receipt::{ArtifactLocator, DeploymentReceipt, ReceiptError};
 #[cfg(unix)]

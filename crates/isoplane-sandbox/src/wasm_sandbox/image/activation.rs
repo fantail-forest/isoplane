@@ -183,15 +183,13 @@ impl InstanceSource for ActivationImage {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use crate::wasm_sandbox::SandboxProfile;
 
-    #[cfg(target_os = "linux")]
     struct Unused;
 
-    #[cfg(target_os = "linux")]
     impl PlatformServices for Unused {
         fn begin_slice(&mut self) {}
         fn end_slice(&mut self) {}
@@ -208,7 +206,6 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "linux")]
     fn guest(marker: i32) -> Vec<u8> {
         wat::parse_str(format!(
             r#"(module
@@ -221,7 +218,6 @@ mod tests {
         .expect("guest must parse")
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_reload_that_yields_a_different_template_is_refused() {
         use crate::wasm_sandbox::image::format::PreparedIdentity;
