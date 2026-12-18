@@ -106,7 +106,7 @@ pub struct CacheInventory {
 pub struct ClearReport {
     pub remaining: CacheInventory,
     pub removed_bytes: u64,
-    pub failures: Vec<retention::Error>,
+    pub failures: Vec<retention::RemovalFailure>,
 }
 
 impl CompilationCache<std::path::PathBuf> {

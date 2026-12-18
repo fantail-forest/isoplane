@@ -1,11 +1,13 @@
 #![forbid(unsafe_code)]
 
 use file_id::FileId;
-use parking_lot::{Mutex, MutexGuard};
+use parking_lot::Mutex;
+mod catalog;
+use catalog::{Catalog, Removal};
 use std::collections::HashMap;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::{Arc, Weak};
 use std::time::SystemTime;
 
 /// Target disk budget; active readers can temporarily prevent eviction.
@@ -49,6 +51,20 @@ pub enum Error {
     Unowned(PathBuf),
 }
 
+/// One unsuccessful removal, distinct from failures opening storage.
+#[derive(Debug, thiserror::Error)]
+pub enum RemovalFailure {
+    /// The entry could not be verified or removed.
+    #[error(transparent)]
+    Storage(#[from] Error),
+    /// The entry still has a local or remote reader.
+    #[error("cache entry is in use: {0}")]
+    Busy(PathBuf),
+    /// A new lease marker appeared after inventory.
+    #[error("cache entry was replaced: {0}")]
+    Replaced(PathBuf),
+}
+
 fn io(path: &Path, source: std::io::Error) -> Error {
     Error::Io {
         path: path.into(),
@@ -69,24 +85,6 @@ type LocalEntries = Mutex<HashMap<FileId, Weak<File>>>;
 /// Where evicted entries wait until all their files can be deleted.
 const EVICTED: &str = ".evicted";
 
-fn local_entries(root: &Path) -> Arc<LocalEntries> {
-    static ROOTS: OnceLock<Mutex<HashMap<PathBuf, Weak<LocalEntries>>>> = OnceLock::new();
-    let mut roots = ROOTS.get_or_init(Mutex::default).lock();
-    roots.retain(|_, entries| entries.strong_count() != 0);
-    if let Some(entries) = roots.get(root).and_then(Weak::upgrade) {
-        return entries;
-    }
-    let entries = Arc::new(Mutex::default());
-    roots.insert(root.into(), Arc::downgrade(&entries));
-    entries
-}
-
-struct Catalog<'a> {
-    // Close the process lock before allowing another local owner to open it.
-    _file: File,
-    entries: MutexGuard<'a, HashMap<FileId, Weak<File>>>,
-}
-
 /// Keeps an entry alive across processes until its last reader releases it.
 pub struct StorageLease {
     file: Option<Arc<File>>,
@@ -99,21 +97,10 @@ impl Retention {
     pub fn new(root: PathBuf, budget: CacheBytes) -> Result<Self, Error> {
         directory(&root)?;
         let root = root.canonicalize().map_err(|error| io(&root, error))?;
-        let entries = local_entries(&root);
+        let entries = catalog::local_entries(&root);
         Ok(Self {
             root,
             budget,
-            entries,
-        })
-    }
-
-    fn catalog(&self) -> Result<Catalog<'_>, Error> {
-        let entries = self.entries.lock();
-        let path = self.root.join(".storage.lock");
-        let file = open_lock(&path)?;
-        fs4::FileExt::lock(&file).map_err(|error| io(&path, error))?;
-        Ok(Catalog {
-            _file: file,
             entries,
         })
     }
@@ -124,216 +111,57 @@ impl Retention {
     }
 
     fn lease_at(&self, key: StorageKey, now: SystemTime) -> Result<StorageLease, Error> {
-        let mut gate = self.catalog()?;
-        let name: String = key.0.iter().map(|byte| format!("{byte:02x}")).collect();
-        let path = self.root.join(name);
-        let marker = path.join(".lease");
-        if path.exists() && !marker.is_file() {
-            return Err(Error::Unowned(path));
-        }
-        directory(&path)?;
-        if marker.is_symlink() {
-            return Err(Error::Unowned(marker));
-        }
-        let identity = match file_id::get_file_id(&marker) {
-            Ok(identity) => Some(identity),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => return Err(io(&marker, error)),
-        };
-        // NFS locks can belong to a process rather than an individual open handle.
-        // Looking up identity through metadata avoids opening and closing a live marker,
-        // which could release those locks. A cleared entry's key can name a new file.
-        let file = match identity
-            .and_then(|identity| gate.entries.get(&identity))
-            .and_then(Weak::upgrade)
-        {
-            Some(file) => file,
-            None => {
-                let file = Arc::new(open_lock(&marker)?);
-                fs4::FileExt::lock_shared(file.as_ref()).map_err(|error| io(&marker, error))?;
-                let identity = file_id::get_file_id(&marker).map_err(|error| io(&marker, error))?;
-                gate.entries.insert(identity, Arc::downgrade(&file));
-                file
-            }
-        };
-        file.set_modified(now).map_err(|error| io(&marker, error))?;
-        drop(gate);
-        let lease = StorageLease {
-            file: Some(file),
-            directory: path,
-            cache: self.clone(),
-        };
+        let lease = Catalog::open(self)?.lease(key, now)?;
         self.prune()?;
         Ok(lease)
     }
 
-    /// Evict least-recently-used inactive entries until the budget is met.
-    /// Active entries may exceed the budget; releasing their leases retries eviction.
-    /// An evicted entry frees its key at once. Files the filesystem cannot
-    /// delete yet are deleted by a later call.
+    /// Prune skips active readers on every platform. Releasing the last
+    /// lease retries the budget, so a busy entry need not stall its callers.
     pub fn prune(&self) -> Result<(), Error> {
-        let mut gate = self.catalog()?;
-        gate.entries.retain(|_, file| file.strong_count() != 0);
-        self.delete_evicted_entries()?;
-        let inventory = self.owned()?;
-        let mut total: u64 = inventory.iter().map(|(_, _, bytes)| bytes).sum();
-        for (_, path, bytes) in inventory {
-            if total <= self.budget.0 {
+        let catalog = Catalog::open(self)?;
+        catalog.delete_evicted_entries()?;
+        let inventory = catalog.candidates()?;
+        let mut total: u128 = inventory.iter().map(|item| u128::from(item.bytes())).sum();
+        for item in inventory {
+            if total <= u128::from(self.budget.0) {
                 break;
             }
-            let marker = path.join(".lease");
-            let identity = file_id::get_file_id(&marker).map_err(|error| io(&marker, error))?;
-            if gate.entries.contains_key(&identity) {
-                continue;
+            match item.remove(Removal::Prune) {
+                Ok(bytes) => total -= u128::from(bytes),
+                Err(RemovalFailure::Busy(_) | RemovalFailure::Replaced(_)) => continue,
+                Err(RemovalFailure::Storage(error)) => return Err(error),
             }
-            let file = open_lock(&marker)?;
-            match fs4::FileExt::try_lock(&file) {
-                Ok(()) => {}
-                Err(fs4::TryLockError::WouldBlock) => continue,
-                Err(fs4::TryLockError::Error(error)) => return Err(io(&marker, error)),
-            }
-            // The catalog excludes new readers while Windows requires closing before deletion.
-            drop(file);
-            self.evict(&path)?;
-            total -= bytes;
         }
         Ok(())
     }
 
     /// The entries this cache owns, least recently used first.
     pub(super) fn entries(&self) -> Result<Vec<Entry>, Error> {
-        let _gate = self.catalog()?;
-        Ok(self
-            .owned()?
-            .into_iter()
-            .map(|(last_used, _, bytes)| Entry { bytes, last_used })
-            .collect())
+        Catalog::open(self)?.entries()
     }
 
-    /// Evicts every entry this cache owns, including one a reader has leased:
-    /// on Unix the reader keeps the files it already mapped, and the next
-    /// reader builds the entry again. Returns the failures of entries that
-    /// could not be evicted, which on Windows is every entry a reader still
-    /// has leased. Directories the cache does not own stay.
+    /// Keep the catalog through the final inventory. Existing Unix mappings
+    /// survive a clear. Windows readers keep their key until their last drop.
     pub(super) fn clear(&self) -> Result<super::ClearReport, Error> {
-        let _gate = self.catalog()?;
+        let catalog = Catalog::open(self)?;
         let mut failures = Vec::new();
         let mut removed_bytes = 0_u64;
-        // No other cache owner can replace an entry while the cross-process
-        // catalog lock is held. Check identities and collect the final
-        // inventory under the same lock as the renames.
-        for (_, path, bytes) in self.owned()? {
-            match self.evict(&path) {
-                Ok(()) => removed_bytes = removed_bytes.saturating_add(bytes),
+        for item in catalog.candidates()? {
+            match item.remove(Removal::Clear) {
+                Ok(bytes) => removed_bytes = removed_bytes.saturating_add(bytes),
                 Err(error) => failures.push(error),
             }
         }
-        self.delete_evicted_entries()?;
-        let entries = self
-            .owned()?
-            .into_iter()
-            .map(|(last_used, _, bytes)| Entry { bytes, last_used })
-            .collect();
+        catalog.delete_evicted_entries()?;
         Ok(super::ClearReport {
             remaining: super::CacheInventory {
                 budget: self.budget,
-                entries,
+                entries: catalog.entries()?,
             },
             removed_bytes,
             failures,
         })
-    }
-
-    /// Each owned entry's last use, path and size, least recently used
-    /// first. The caller holds the catalog.
-    fn owned(&self) -> Result<Vec<(SystemTime, PathBuf, u64)>, Error> {
-        let mut inventory = Vec::new();
-        for entry in fs::read_dir(&self.root).map_err(|error| io(&self.root, error))? {
-            let path = entry.map_err(|error| io(&self.root, error))?.path();
-            // A marker in a customer directory does not make it cache-owned.
-            let Some(key) = path.file_name().and_then(|name| name.to_str()) else {
-                continue;
-            };
-            if key.len() != 64
-                || !key
-                    .bytes()
-                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-            {
-                continue;
-            }
-            let marker = path.join(".lease");
-            if path.is_symlink() || !path.is_dir() || marker.is_symlink() || !marker.is_file() {
-                continue;
-            }
-            let touched = fs::metadata(&marker)
-                .and_then(|metadata| metadata.modified())
-                .map_err(|error| io(&marker, error))?;
-            inventory.push((touched, path.clone(), size(&path)?));
-        }
-        inventory.sort();
-        Ok(inventory)
-    }
-
-    /// Moves an entry out of its key before deleting it. Deleting in place
-    /// could stop after the lease marker was gone, and a directory without its
-    /// marker is refused as unowned by every later lease of that key. NFS
-    /// stops there whenever another process still has a file open, such as a
-    /// child spawned while the entry was leased.
-    fn evict(&self, entry: &Path) -> Result<(), Error> {
-        let evicted = self.root.join(EVICTED);
-        directory(&evicted)?;
-        let mut number = 0_u32;
-        let destination = loop {
-            let candidate = evicted.join(number.to_string());
-            if fs::symlink_metadata(&candidate).is_err() {
-                break candidate;
-            }
-            number += 1;
-        };
-        fs::rename(entry, &destination).map_err(|error| io(entry, error))?;
-        delete_evicted(&destination);
-        Ok(())
-    }
-
-    /// Retries the deletions earlier evictions could not finish.
-    fn delete_evicted_entries(&self) -> Result<(), Error> {
-        let evicted = self.root.join(EVICTED);
-        if evicted.is_symlink() {
-            return Err(Error::Unowned(evicted));
-        }
-        let entries = match fs::read_dir(&evicted) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(io(&evicted, error)),
-        };
-        for entry in entries {
-            let entry = entry.map_err(|error| io(&evicted, error))?;
-            if entry
-                .file_name()
-                .to_str()
-                .is_some_and(|name| name.parse::<u32>().is_ok())
-            {
-                delete_evicted(&entry.path());
-            }
-        }
-        Ok(())
-    }
-}
-
-/// Deletes an evicted entry, leaving what cannot be deleted yet for the next attempt.
-fn delete_evicted(path: &Path) {
-    // macOS keeps a `._name` file beside an entry on filesystems without
-    // extended attributes, and deletes it with the entry.
-    let deleted = match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_dir() => fs::remove_dir_all(path),
-        Ok(_) => fs::remove_file(path),
-        Err(error) => Err(error),
-    };
-    match deleted {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            tracing::warn!(%error, path = %path.display(), "evicted cache entry is not fully deleted yet");
-        }
-        Ok(()) | Err(_) => {}
     }
 }
 
@@ -375,41 +203,6 @@ fn directory(path: &Path) -> Result<(), Error> {
         builder.mode(0o700);
     }
     builder.create(path).map_err(|error| io(path, error))
-}
-
-fn open_lock(path: &Path) -> Result<File, Error> {
-    if path.is_symlink() {
-        return Err(Error::Unowned(path.into()));
-    }
-    OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(path)
-        .map_err(|error| io(path, error))
-}
-
-fn size(path: &Path) -> Result<u64, Error> {
-    match existing_size(path) {
-        Err(Error::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => Ok(0),
-        result => result,
-    }
-}
-
-fn existing_size(path: &Path) -> Result<u64, Error> {
-    let metadata = fs::symlink_metadata(path).map_err(|error| io(path, error))?;
-    if metadata.is_symlink() {
-        return Ok(0);
-    }
-    if !metadata.is_dir() {
-        return Ok(metadata.len());
-    }
-    let mut bytes = 0;
-    for entry in fs::read_dir(path).map_err(|error| io(path, error))? {
-        bytes += size(&entry.map_err(|error| io(path, error))?.path())?;
-    }
-    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -718,7 +511,8 @@ mod tests {
             "clearing must evict an entry no reader has leased"
         );
         if cfg!(windows) {
-            // Windows cannot move a directory while a file in it is open, and a reader's lease is one.
+            // A Windows clear must report a leased entry even on a filesystem
+            // that would allow renaming an open directory.
             assert_eq!(
                 (failures.len(), leased.directory().exists()),
                 (1, true),
