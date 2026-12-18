@@ -6,15 +6,15 @@ pub const RUNTIME_MODULE: &str = "Isoplane.MonoRuntime.wasm";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SdkRuntime {
     /// The SDK release that carries the runtime.
-    pub sdk_version: String,
+    sdk_version: String,
     /// Runtime contract implemented by the module.
-    pub runtime_contract: semver::Version,
+    runtime_contract: semver::Version,
     /// Runtime contract versions the SDK can use.
-    pub requires_runtime: semver::VersionReq,
+    requires_runtime: semver::VersionReq,
     /// Host ABI versions the runtime can use.
-    pub requires_host: semver::VersionReq,
+    requires_host: semver::VersionReq,
     /// SHA-256 of [`RUNTIME_MODULE`].
-    pub module_sha256: [u8; 32],
+    module_sha256: [u8; 32],
 }
 
 /// Why a runtime identity is refused.
@@ -35,6 +35,34 @@ pub enum SdkError {
 const HOST_ABI_VERSION: semver::Version = semver::Version::new(0, 1, 0);
 
 impl SdkRuntime {
+    pub fn sdk_version(&self) -> &str {
+        &self.sdk_version
+    }
+
+    /// The profile of this SDK's own module. Package selection can choose
+    /// a different installed SDK that satisfies the runtime requirement.
+    pub fn profile(&self) -> super::RuntimeVersion {
+        super::RuntimeVersion::SharedRuntime {
+            sdk_version: self.sdk_version.clone(),
+        }
+    }
+
+    pub fn runtime_contract(&self) -> &semver::Version {
+        &self.runtime_contract
+    }
+
+    pub fn requires_runtime(&self) -> &semver::VersionReq {
+        &self.requires_runtime
+    }
+
+    pub fn requires_host(&self) -> &semver::VersionReq {
+        &self.requires_host
+    }
+
+    pub fn module_sha256(&self) -> [u8; 32] {
+        self.module_sha256
+    }
+
     /// Whether this host implements an ABI the shared runtime accepts.
     pub fn supports_host(&self) -> bool {
         self.requires_host.matches(&HOST_ABI_VERSION)

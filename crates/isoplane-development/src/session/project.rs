@@ -190,15 +190,13 @@ impl Package {
         ensure!(
             package.runtime.supports_host(),
             "runtime requires host ABI {}",
-            package.runtime.requires_host
+            package.runtime.requires_host()
         );
         ensure!(
             !package.files.files().is_empty(),
             "the application package is empty"
         );
-        let runtime = RuntimeVersion::SharedRuntime {
-            sdk_version: package.runtime.sdk_version,
-        };
+        let runtime = package.runtime.profile();
         use isoplane_local::trust::{GuestTrustStore, TrustInputs};
         let platform = GuestTrustStore::load(TrustInputs::Development {
             machine_roots: options.machine_roots,

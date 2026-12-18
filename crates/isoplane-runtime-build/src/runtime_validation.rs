@@ -48,6 +48,23 @@ pub enum ValidationError {
 pub(crate) struct RuntimeValidation(BuildProfile);
 
 impl RuntimeValidation {
+    /// Reject a mismatched SDK before opening the ordinary or debug cache.
+    /// Debug bytes have their own admission after the ordinary baseline.
+    #[cfg(feature = "local-debug")]
+    pub(crate) fn check_sdk(
+        identity: &isoplane_contracts::identity::SdkRuntime,
+        source: &isoplane_sandbox::wasm_sandbox::RuntimeSource,
+    ) -> Result<(), ValidationError> {
+        if source.policy.purpose != ModulePurpose::Baseline
+            || source.policy.runtime.shared_runtime_sdk_version() != Some(identity.sdk_version())
+            || !identity.supports_host()
+            || !identity.matches(source.module.wasm())
+        {
+            return Err(ValidationError::UnauthorizedProfile);
+        }
+        Ok(())
+    }
+
     pub(crate) fn for_profile(profile: &BuildProfile) -> Self {
         Self(profile.clone())
     }
@@ -83,6 +100,3 @@ impl RuntimeValidation {
 
 #[cfg(test)]
 mod tests;
-
-mod sdk;
-pub use sdk::{SdkError, SdkRuntime, RUNTIME_MODULE};

@@ -362,6 +362,9 @@ mod tests {
 mod runtime;
 pub use runtime::RuntimeVersion;
 
+mod sdk;
+pub use sdk::{SdkError, SdkRuntime, RUNTIME_MODULE};
+
 /// Identifies immutable private settings, without giving access to their values.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(transparent)]

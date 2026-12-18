@@ -1,5 +1,5 @@
 use isoplane_contracts::guest::filesystem::{APPLICATION_PACKAGE_ROOT, HOST_ROOT};
-use isoplane_runtime_build::runtime_validation::{SdkError, SdkRuntime};
+use isoplane_contracts::identity::{SdkError, SdkRuntime};
 use isoplane_sandbox::wasm_sandbox::{FileSystemError, GuestFile, GuestFiles};
 
 const MANIFEST: &str = "application.json";
@@ -505,8 +505,8 @@ mod tests {
             decode(&archive(&[("application.json", b"{}")]), UNBOUNDED).expect("a package maps");
         assert_eq!(
             (
-                package.runtime.sdk_version.as_str(),
-                package.runtime.module_sha256[..4].to_vec()
+                package.runtime.sdk_version(),
+                package.runtime.module_sha256()[..4].to_vec()
             ),
             ("1.2.3-test", vec![0x00, 0x11, 0x22, 0x33]),
             "the host must run a package on the runtime its runtime.json names"

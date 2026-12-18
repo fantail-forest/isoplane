@@ -21,6 +21,7 @@ required-features = ["offline-publication"]
 # Explicit offline tool only. Packaged serving artifacts omit this feature.
 offline-publication = [
     "isoplane-local/offline-publication",
+    "dep:isoplane-runtime-build",
     "isoplane-runtime-build/offline-publication",
     "dep:zeroize",
 ]
@@ -40,7 +41,7 @@ isoplane-execution.workspace = true
 isoplane-ingress.workspace = true
 isoplane-local.workspace = true
 isoplane-providers.workspace = true
-isoplane-runtime-build.workspace = true
+isoplane-runtime-build = { workspace = true, optional = true }
 isoplane-sandbox.workspace = true
 
 anyhow.workspace = true
@@ -80,6 +81,7 @@ zeroize = { workspace = true, optional = true }
 isoplane-execution = { workspace = true, features = ["test-util"] }
 isoplane-fixtures.workspace = true
 isoplane-harness.workspace = true
+isoplane-runtime-build.workspace = true
 isoplane-sandbox = { workspace = true, features = ["test-util"] }
 isoplane-standalone = { path = ".", features = ["test-util", "rust-guests"] }
 isoplane-test-support.workspace = true

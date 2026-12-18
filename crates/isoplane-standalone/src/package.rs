@@ -1,6 +1,6 @@
 //! Admit a bounded application archive against a verified runtime inventory.
 use crate::configuration::{InstalledRuntime, RuntimeInventory, RuntimeRead};
-use isoplane_runtime_build::runtime_validation::SdkRuntime;
+use isoplane_contracts::identity::SdkRuntime;
 use std::path::Path;
 
 pub struct ApplicationPackageReader {
@@ -102,9 +102,7 @@ impl ApplicationPackageReader {
         let module = Self::module(runtime)?;
         Ok(AdmittedPackage {
             module: isoplane_sandbox::wasm_sandbox::ModuleInput::new(&module),
-            runtime: isoplane_contracts::identity::RuntimeVersion::SharedRuntime {
-                sdk_version: runtime.sdk().to_owned(),
-            },
+            runtime: runtime.profile(),
             files: archive.files,
         })
     }
@@ -117,11 +115,11 @@ impl ApplicationPackageReader {
     fn select(&self, identity: &SdkRuntime) -> Result<&InstalledRuntime, PackageError> {
         self.inventory
             .releases()
-            .filter(|entry| identity.requires_runtime.matches(entry.contract()))
+            .filter(|entry| identity.requires_runtime().matches(entry.contract()))
             .max_by_key(|entry| (entry.contract(), entry.release()))
             .ok_or_else(|| {
                 PackageError::Runtime(RuntimeError::Unsupported {
-                    requested: identity.requires_runtime.to_string(),
+                    requested: identity.requires_runtime().to_string(),
                     supported: self
                         .inventory
                         .releases()
@@ -137,7 +135,7 @@ impl ApplicationPackageReader {
 mod tests {
     use super::*;
     use crate::configuration::{ConfigurationError, IDENTITY, INVENTORY};
-    use isoplane_runtime_build::runtime_validation::RUNTIME_MODULE;
+    use isoplane_contracts::identity::RUNTIME_MODULE;
     use sha2::Digest;
     fn checked(directory: &Path) -> Result<ApplicationPackageReader, ConfigurationError> {
         RuntimeInventory::load(directory).map(ApplicationPackageReader::new)

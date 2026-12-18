@@ -120,14 +120,11 @@ impl CacheAdministration<HostLibrary> {
         &self,
         pair: crate::baseline::RuntimePair<impl crate::baseline::RuntimeBaselines>,
     ) -> Result<crate::baseline::RuntimePreparation, AdminError> {
-        let source = &pair.ordinary.source;
-        if !pair.identity.supports_host()
-            || source.policy.runtime.shared_runtime_sdk_version()
-                != Some(pair.identity.sdk_version.as_str())
-            || !pair.identity.matches(source.module.wasm())
-        {
-            return Err(AdminError::InvalidRuntime);
-        }
+        crate::runtime_validation::RuntimeValidation::check_sdk(
+            &pair.identity,
+            &pair.ordinary.source,
+        )
+        .map_err(|_| AdminError::InvalidRuntime)?;
         BaselinePreparation::for_library(self.cache.clone())
             .prime(pair)
             .await

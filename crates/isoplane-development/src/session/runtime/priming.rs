@@ -1,10 +1,9 @@
 use super::developer_cache;
-use isoplane_contracts::identity::RuntimeVersion;
+use isoplane_contracts::identity::{SdkRuntime, RUNTIME_MODULE};
 use isoplane_local::artifacts::ProjectBaselines;
 use isoplane_runtime_build::{
     administration::{AdminError, CacheAdministration, HostLibrary},
     baseline::{BaselineBuildError, RuntimePair, RuntimePreparation},
-    runtime_validation::{SdkRuntime, RUNTIME_MODULE},
 };
 use isoplane_sandbox::wasm_sandbox::{ApplicationBundle, ModuleInput, SandboxProfile};
 use sha2::Digest;
@@ -22,12 +21,16 @@ fn module(marker: &str, runtime: &str) -> Vec<u8> {
     .unwrap()
 }
 
-fn pair(ordinary: &[u8], debug: &[u8]) -> RuntimePair<ProjectBaselines> {
+fn identity(ordinary: &[u8], sdk: &str, host: &str) -> SdkRuntime {
     let json = serde_json::json!({
-        "runtimeContract":"1.0.0","requiresRuntime":"^1","requiresHost":"^0.1","sdkVersion":"1.0.0",
+        "runtimeContract":"1.0.0","requiresRuntime":"^1","requiresHost":host,"sdkVersion":sdk,
         "modules":{(RUNTIME_MODULE):{"sha256":format!("{:x}",sha2::Sha256::digest(ordinary))}}
     });
-    let identity = SdkRuntime::from_json(&serde_json::to_vec(&json).unwrap()).unwrap();
+    SdkRuntime::from_json(&serde_json::to_vec(&json).unwrap()).unwrap()
+}
+
+fn pair(ordinary: &[u8], debug: &[u8]) -> RuntimePair<ProjectBaselines> {
+    let identity = identity(ordinary, "1.0.0", "^0.1");
     let profile = SandboxProfile {
         pooling: false,
         ..Default::default()
@@ -37,9 +40,7 @@ fn pair(ordinary: &[u8], debug: &[u8]) -> RuntimePair<ProjectBaselines> {
     let ordinary = ApplicationBundle::new(
         ModuleInput::new(ordinary),
         profile,
-        RuntimeVersion::SharedRuntime {
-            sdk_version: identity.sdk_version.clone(),
-        },
+        identity.profile(),
         &manifest,
         Default::default(),
         None,
@@ -106,13 +107,13 @@ async fn module_and_sdk_identity_are_checked_before_acquiring_either_entry() {
         Err(AdminError::InvalidRuntime)
     ));
     let mut mismatch = pair(&wasm, &[]);
-    mismatch.identity.sdk_version = "2.0.0".into();
+    mismatch.identity = identity(&wasm, "2.0.0", "^0.1");
     assert!(matches!(
         cache.prepare_runtime(mismatch).await,
         Err(AdminError::InvalidRuntime)
     ));
     let mut mismatch = pair(&wasm, &[]);
-    mismatch.identity.requires_host = ">=90".parse().unwrap();
+    mismatch.identity = identity(&wasm, "1.0.0", ">=90");
     assert!(matches!(
         cache.prepare_runtime(mismatch).await,
         Err(AdminError::InvalidRuntime)

@@ -3,8 +3,8 @@
 //!
 //! Usage: precompile_test_runtime <Isoplane.MonoRuntime.wasm> <directory>
 
-use isoplane_contracts::identity::RuntimeVersion;
-use isoplane_runtime_build::{baseline::NativeStorage, runtime_validation::SdkRuntime};
+use isoplane_contracts::identity::SdkRuntime;
+use isoplane_runtime_build::baseline::NativeStorage;
 use isoplane_sandbox::wasm_sandbox::{ModuleInput, ModuleProfile, ModulePurpose, WasmSandbox};
 
 fn main() -> anyhow::Result<()> {
@@ -27,9 +27,7 @@ fn main() -> anyhow::Result<()> {
     let admitted = engine.admit_module(
         ModuleInput::new(&wasm),
         &ModuleProfile {
-            runtime: RuntimeVersion::SharedRuntime {
-                sdk_version: sdk.sdk_version,
-            },
+            runtime: sdk.profile(),
             purpose: ModulePurpose::Baseline,
             memory_limit: Default::default(),
             guest_memory_bytes: None,

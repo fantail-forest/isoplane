@@ -1,6 +1,6 @@
 //! Verify every configured SDK before exposing any package choices.
 use super::ConfigurationError;
-use isoplane_runtime_build::runtime_validation::{SdkRuntime, RUNTIME_MODULE};
+use isoplane_contracts::identity::{SdkRuntime, RUNTIME_MODULE};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -61,7 +61,7 @@ impl RuntimeInventory {
             let record = root.join(IDENTITY);
             let identity = SdkRuntime::from_json(&read(&record)?)
                 .map_err(|_| InvalidInventory(format!("{} is refused", record.display())))?;
-            if identity.sdk_version != version {
+            if identity.sdk_version() != version {
                 return Err(InvalidInventory(format!(
                     "{} disagrees with SDK {version}",
                     record.display()
@@ -70,7 +70,7 @@ impl RuntimeInventory {
             if !identity.supports_host() {
                 return Err(InvalidInventory(format!(
                     "installed runtime {version} requires host ABI {}",
-                    identity.requires_host
+                    identity.requires_host()
                 )));
             }
             let runtime = InstalledRuntime {
@@ -111,13 +111,16 @@ impl RuntimeInventory {
 
 impl InstalledRuntime {
     pub(crate) fn sdk(&self) -> &str {
-        &self.identity.sdk_version
+        self.identity.sdk_version()
+    }
+    pub(crate) fn profile(&self) -> isoplane_contracts::identity::RuntimeVersion {
+        self.identity.profile()
     }
     pub(crate) fn release(&self) -> &semver::Version {
         &self.release
     }
     pub(crate) fn contract(&self) -> &semver::Version {
-        &self.identity.runtime_contract
+        self.identity.runtime_contract()
     }
 
     /// Recheck the selected bytes immediately before handing them to the

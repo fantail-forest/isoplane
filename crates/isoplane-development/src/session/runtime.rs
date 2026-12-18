@@ -22,8 +22,8 @@ pub(crate) fn prepare_runtime(
     debug_wasm: &[u8],
     options: Preparation,
 ) -> anyhow::Result<isoplane_runtime_build::baseline::RuntimePreparation> {
-    use isoplane_contracts::identity::RuntimeVersion;
-    use isoplane_runtime_build::{baseline::RuntimePair, runtime_validation::SdkRuntime};
+    use isoplane_contracts::identity::SdkRuntime;
+    use isoplane_runtime_build::baseline::RuntimePair;
     use isoplane_sandbox::wasm_sandbox::{ApplicationBundle, ModuleInput};
 
     let admin = developer_cache(&options.runtime_cache_directory, &options.runtime_library)?;
@@ -36,9 +36,7 @@ pub(crate) fn prepare_runtime(
     let ordinary = ApplicationBundle::new(
         ModuleInput::new(wasm),
         profile(&options.manifest, trust),
-        RuntimeVersion::SharedRuntime {
-            sdk_version: identity.sdk_version.clone(),
-        },
+        identity.profile(),
         &options.manifest,
         Default::default(),
         None,

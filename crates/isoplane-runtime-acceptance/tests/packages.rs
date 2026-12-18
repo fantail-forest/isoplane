@@ -50,7 +50,8 @@ fn package(name: &str) -> Vec<GuestFile> {
     let package = isoplane_local::catalog::archive::decode(&archive, limits())
         .unwrap_or_else(|error| panic!("the {name} package must map to served files: {error}"));
     assert_eq!(
-        package.runtime.module_sha256, *runtime_hash,
+        package.runtime.module_sha256(),
+        *runtime_hash,
         "the {name} fixture must name the source-built runtime under test"
     );
     package.files.files().to_vec()
