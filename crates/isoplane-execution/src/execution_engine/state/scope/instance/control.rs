@@ -1,22 +1,8 @@
 use std::sync::Arc;
 
-use isoplane_sandbox::wasm_sandbox::{
-    DispatchScope, ExecutionControl, InstancePlatform, InvocationControl, OperationContext,
-};
+use isoplane_sandbox::wasm_sandbox::{ExecutionControl, InstancePlatform, OperationContext};
 
-use super::{dispatch::InvocationState, InstanceExecution};
-
-impl InvocationControl for InvocationState {
-    fn id(&self) -> u64 {
-        self.id()
-    }
-    fn scope(&self) -> &DispatchScope {
-        &self.scope
-    }
-    fn cancelled(&self) -> bool {
-        self.cancellation().observed()
-    }
-}
+use super::{InstanceExecution, InvocationState};
 
 impl ExecutionControl for InstanceExecution {
     type Work = InvocationState;
@@ -37,15 +23,16 @@ impl ExecutionControl for InstanceExecution {
     }
     fn launch_refused(&self) {
         #[cfg(any(test, feature = "test-util"))]
-        if let Some(rt) = &self.rt {
-            rt.metrics()
+        if let Some(runtime) = &self.runtime {
+            runtime
+                .metrics()
                 .pending_cap_rejections
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
     }
     fn entering(&self) {
         let now = self
-            .rt
+            .runtime
             .as_ref()
             .map_or_else(tokio::time::Instant::now, |runtime| runtime.now());
         self.begin_guest_slice(now);
@@ -73,13 +60,9 @@ impl ExecutionControl for InstanceExecution {
         }
     }
 
-    fn context_for(&self, owner: &super::dispatch::InvocationState) -> Option<OperationContext> {
-        let runtime = self.rt.as_ref()?;
+    fn context_for(&self, owner: &InvocationState) -> Option<OperationContext> {
+        let runtime = self.runtime.as_ref()?;
         let operations = self.callbacks_for(owner)?;
-        Some(runtime.context(
-            operations,
-            self.reactor_usage_for(owner),
-            owner.cancellation().network_lifetime(),
-        ))
+        Some(owner.context(runtime, operations, &self.meters))
     }
 }

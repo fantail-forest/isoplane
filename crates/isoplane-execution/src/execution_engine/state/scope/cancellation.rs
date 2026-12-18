@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// One dispatch's cancellation. A new dispatch gets a new one, so a request
 /// made for an earlier dispatch on the same instance cannot reach it.
 #[derive(Default)]
-pub(crate) struct Cancellation {
+pub(super) struct Cancellation {
     /// Requested: the dispatch's budget ran out, its client went away, or the
     /// host is ending it.
     requested: AtomicBool,
@@ -22,13 +22,13 @@ impl Cancellation {
     }
 
     /// Returns false if cancellation was already requested.
-    pub(crate) fn request(&self) -> bool {
+    pub(super) fn request(&self) -> bool {
         !self.requested.swap(true, Ordering::AcqRel)
     }
 
     /// Whether cancellation has been requested, for the host. The guest reads
     /// [`Cancellation::observed`] instead.
-    pub(crate) fn is_requested(&self) -> bool {
+    pub(super) fn is_requested(&self) -> bool {
         self.requested.load(Ordering::Acquire)
     }
 
@@ -37,19 +37,19 @@ impl Cancellation {
     ///
     /// SECURITY: a guest that saw cancellation change within a slice could
     /// time its code by polling for it.
-    pub(crate) fn begin_slice(&self) {
+    pub(super) fn begin_slice(&self) {
         self.observed
             .store(self.requested.load(Ordering::Acquire), Ordering::Release);
     }
 
     /// Whether the guest's current slice sees the dispatch as cancelled.
-    pub(crate) fn observed(&self) -> bool {
+    pub(super) fn observed(&self) -> bool {
         self.observed.load(Ordering::Acquire)
     }
 
     /// Called once a slice has ended: true exactly once per requested
     /// cancellation, when its future should be completed.
-    pub(crate) fn take_undelivered(&self) -> bool {
+    pub(super) fn take_undelivered(&self) -> bool {
         if self.requested.load(Ordering::Acquire) && !self.delivered.swap(true, Ordering::AcqRel) {
             self.network.cancel();
             true

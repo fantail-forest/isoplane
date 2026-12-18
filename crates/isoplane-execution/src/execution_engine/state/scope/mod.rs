@@ -5,7 +5,6 @@ mod http;
 mod instance;
 #[cfg(test)]
 mod observability;
-mod operation_context;
 #[cfg(test)]
 mod resource_tests;
 mod runtime;
@@ -13,6 +12,7 @@ mod runtime;
 mod trace_spans;
 
 pub use instance::InstanceExecution;
+pub(in crate::execution_engine) use instance::ParkedScope;
 pub use runtime::{OperationRuntime, ReadySignal};
 
 /// Serving import adapter specialized for execution's invocation scopes.
@@ -96,7 +96,7 @@ mod tests {
         owner
             .test_runtime()
             .futures()
-            .end_dispatch(owner.platform.instance(), id);
+            .end_dispatch(owner.instance(), id);
         let second = owner.start_dispatch(50, id);
         assert!(owner.context_for(&second).is_some());
         assert!(
@@ -110,7 +110,7 @@ mod tests {
     async fn a_full_dispatch_can_yield_to_itself_or_a_live_peer_without_charging_an_operation() {
         let (execution, woken) = reactor_bindings();
         let mut platform = LivePlatform::new(execution.clone());
-        let owner = execution.platform.instance();
+        let owner = execution.instance();
         let table = execution.test_runtime().futures();
         let next = execution.start_dispatch(51, 2);
         let limit = execution.pending_futures_limit(2);
@@ -168,7 +168,7 @@ mod tests {
             "retirement forbids minting a new operation owner"
         );
         assert!(execution.context_for(&execution.current()).is_none());
-        assert!(!execution.background.has_work());
+        assert!(!execution.background().has_work());
     }
 
     pub(super) fn ctx() -> Arc<InstanceExecution> {

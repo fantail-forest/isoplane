@@ -29,7 +29,7 @@ mod tests {
                     ..Default::default()
                 });
             let bindings = LivePlatform::new(context.clone());
-            let resources = context.platform.native_resources();
+            let resources = context.test_platform().native_resources();
             for _ in 0..limit {
                 assert!(
                     resources
@@ -51,7 +51,7 @@ mod tests {
         let bindings = LivePlatform::new(super::super::tests::ctx());
         (
             NativeResources::new(
-                bindings.execution().platform.instance(),
+                bindings.execution().instance(),
                 ResourceLimits {
                     handles: ResourceCount(handles),
                 },
@@ -620,7 +620,7 @@ mod timer_tests {
         let bindings = LivePlatform::new(super::super::tests::ctx());
         (
             NativeResources::new(
-                bindings.execution().platform.instance(),
+                bindings.execution().instance(),
                 ResourceLimits {
                     handles: ResourceCount(handles),
                 },
@@ -691,7 +691,7 @@ mod timer_tests {
         let bindings = LivePlatform::new(context.clone());
         let futures = context.test_runtime().futures().clone();
         let resources = NativeResources::new(
-            bindings.execution().platform.instance(),
+            bindings.execution().instance(),
             ResourceLimits {
                 handles: ResourceCount(4),
             },
@@ -706,7 +706,7 @@ mod timer_tests {
         };
         let timers = [timer(10), timer(20), timer(30)];
         assert_eq!(
-            futures.pending_total(context.platform.instance()),
+            futures.pending_total(context.instance()),
             2,
             "step 1: the third timer is created without a wake while the cap is full"
         );
@@ -715,7 +715,7 @@ mod timer_tests {
             "step 1: no timer is due yet"
         );
         assert_eq!(
-            futures.pending_total(context.platform.instance()),
+            futures.pending_total(context.instance()),
             2,
             "step 1: polling while the cap is full arms nothing more"
         );
@@ -724,7 +724,7 @@ mod timer_tests {
         tokio::task::yield_now().await;
         assert_eq!(
             *woken.0.lock(),
-            vec![context.platform.instance()],
+            vec![context.instance()],
             "step 2: the first timer wakes"
         );
         assert_eq!(
@@ -733,7 +733,7 @@ mod timer_tests {
             "step 2: the first timer is due and the third is armed by the poll"
         );
         assert_eq!(
-            futures.pending_total(context.platform.instance()),
+            futures.pending_total(context.instance()),
             2,
             "step 2: the completed wake's slot went to the third timer"
         );
@@ -746,7 +746,7 @@ mod timer_tests {
             "step 3: every timer is due at its own deadline"
         );
         assert_eq!(
-            futures.pending_total(context.platform.instance()),
+            futures.pending_total(context.instance()),
             0,
             "step 3: nothing is left armed"
         );
@@ -768,7 +768,7 @@ mod timer_tests {
         let bindings = LivePlatform::new(context.clone());
         let futures = context.test_runtime().futures().clone();
         let resources = NativeResources::new(
-            bindings.execution().platform.instance(),
+            bindings.execution().instance(),
             ResourceLimits {
                 handles: ResourceCount(6),
             },
@@ -802,7 +802,7 @@ mod timer_tests {
             "step 1: a connect past the cap is accepted"
         );
         assert_eq!(
-            futures.pending_total(context.platform.instance()),
+            futures.pending_total(context.instance()),
             1,
             "step 1: the connect is deferred rather than given a future"
         );
@@ -822,7 +822,7 @@ mod timer_tests {
             poll(&resources, &[timer, subscription], &bindings).is_empty(),
             "step 1: polling while the cap is full leaves the connect deferred"
         );
-        assert_eq!(futures.pending_total(context.platform.instance()), 1);
+        assert_eq!(futures.pending_total(context.instance()), 1);
 
         tokio::time::advance(std::time::Duration::from_millis(10)).await;
         tokio::task::yield_now().await;
@@ -832,7 +832,7 @@ mod timer_tests {
             "step 2: the timer is due and its freed slot starts the connect"
         );
         assert_eq!(
-            futures.pending_total(context.platform.instance()),
+            futures.pending_total(context.instance()),
             1,
             "step 2: the connect now holds the dispatch's one future"
         );
@@ -872,7 +872,7 @@ mod timer_tests {
         let (context, _woken) = reactor_bindings();
         let bindings = LivePlatform::new(context.clone());
         let resources = NativeResources::new(
-            bindings.execution().platform.instance(),
+            bindings.execution().instance(),
             ResourceLimits {
                 handles: ResourceCount(1),
             },
@@ -901,7 +901,7 @@ mod timer_tests {
         let bindings = LivePlatform::new(context.clone());
         let futures = context.test_runtime().futures().clone();
         let resources = NativeResources::new(
-            bindings.execution().platform.instance(),
+            bindings.execution().instance(),
             ResourceLimits {
                 handles: ResourceCount(2),
             },
@@ -915,7 +915,7 @@ mod timer_tests {
         };
         let (soon, later) = (timer(10), timer(50));
         assert!(
-            !futures.end_dispatch(context.platform.instance(), 1),
+            !futures.end_dispatch(context.instance(), 1),
             "step 1: pending timers must not count as abandoned work"
         );
         assert_eq!(
@@ -945,7 +945,7 @@ mod timer_tests {
         tokio::task::yield_now().await;
         assert_eq!(
             *woken.0.lock(),
-            vec![context.platform.instance()],
+            vec![context.instance()],
             "step 3: the re-armed wake must wake the instance at the deadline"
         );
         assert!(
@@ -962,7 +962,7 @@ mod timer_tests {
         let futures = context.test_runtime().futures().clone();
 
         let resources = NativeResources::new(
-            bindings.execution().platform.instance(),
+            bindings.execution().instance(),
             ResourceLimits {
                 handles: ResourceCount(1),
             },
@@ -973,19 +973,19 @@ mod timer_tests {
             panic!("a 10 ms timer must be created")
         };
         assert!(
-            !futures.end_dispatch(context.platform.instance(), 1) && futures.live_futures() == 1,
+            !futures.end_dispatch(context.instance(), 1) && futures.live_futures() == 1,
             "the timer's wake is not the dispatch's, so it outlives it"
         );
         tokio::time::advance(std::time::Duration::from_millis(20)).await;
         tokio::task::yield_now().await;
-        assert_eq!(*woken.0.lock(), vec![context.platform.instance()]);
+        assert_eq!(*woken.0.lock(), vec![context.instance()]);
         assert!(
-            futures.take_ready(context.platform.instance()).is_none(),
+            futures.take_ready(context.instance()).is_none(),
             "it gives no dispatch a slice of its own"
         );
         assert_eq!(
             futures
-                .take_background_ready(context.platform.instance())
+                .take_background_ready(context.instance())
                 .map(|ready| ready.dispatch),
             Some(crate::execution_engine::operations::INSTANCE_WORK),
             "it retains background execution identity"
@@ -1009,7 +1009,7 @@ mod timer_tests {
         let ready = context
             .test_runtime()
             .futures()
-            .take_ready(context.platform.instance())
+            .take_ready(context.instance())
             .expect("the timer completed");
         assert_eq!(ready.dispatch, 1);
         context.end_dispatch(1);
@@ -1030,7 +1030,7 @@ mod timer_tests {
                 .test_runtime()
                 .futures()
                 .pending_of_dispatch(
-                    context.platform.instance(),
+                    context.instance(),
                     crate::execution_engine::operations::INSTANCE_WORK,
                     isoplane_contracts::guest::native_io::canonical::POLL_IMPORT
                 )
@@ -1186,7 +1186,7 @@ mod timer_tests {
         }
         deadline(&mut bindings);
         assert_eq!(
-            futures.pending_for_import(context.platform.instance(), DEADLINE_IMPORT),
+            futures.pending_for_import(context.instance(), DEADLINE_IMPORT),
             1,
             "a deadline future takes the last timer"
         );
@@ -1199,7 +1199,7 @@ mod timer_tests {
         );
         deadline(&mut bindings);
         assert_eq!(
-            futures.pending_for_import(context.platform.instance(), DEADLINE_IMPORT),
+            futures.pending_for_import(context.instance(), DEADLINE_IMPORT),
             1,
             "a deadline future past the limit is settled as denied"
         );
@@ -1320,7 +1320,7 @@ mod readiness {
     #[tokio::test]
     async fn closing_tcp_revokes_both_streams_and_their_pending_subscriptions() {
         let (connected, mut peer, bindings, _) = connected().await;
-        let owner = bindings.execution().platform.instance();
+        let owner = bindings.execution().instance();
         let resources = NativeResources::new(
             owner,
             ResourceLimits {
@@ -1402,7 +1402,7 @@ mod readiness {
     #[tokio::test]
     async fn a_rejected_poll_must_not_arm_an_earlier_valid_subscription() {
         let (state, _peer, bindings, _) = connected().await;
-        let owner = bindings.execution().platform.instance();
+        let owner = bindings.execution().instance();
         let resources = NativeResources::new(owner, ResourceLimits::default());
         let input = state.install_input(&resources).expect("input");
         let Ok(Response::Handle(subscription)) =
@@ -1427,7 +1427,7 @@ mod readiness {
     async fn polling_an_unreadable_input_arms_the_wake_a_blocked_read_would() {
         let (state, mut peer, bindings, wake) = connected().await;
         let resources = NativeResources::new(
-            bindings.execution().platform.instance(),
+            bindings.execution().instance(),
             ResourceLimits {
                 handles: ResourceCount(4),
             },
@@ -1449,7 +1449,7 @@ mod readiness {
         );
         let runtime = bindings.execution().test_runtime();
         assert_eq!(
-            runtime.futures().pending_total(bindings.execution().platform.instance()),
+            runtime.futures().pending_total(bindings.execution().instance()),
             1,
             "a zero-byte read implemented as a poll must leave the guest one readiness wake to park on"
         );
@@ -1459,7 +1459,7 @@ mod readiness {
                 Err(Error::Unsupported(_))
             ) && runtime
                 .futures()
-                .pending_total(bindings.execution().platform.instance())
+                .pending_total(bindings.execution().instance())
                 == 1,
             "polling again while the wake is armed must not arm a second one"
         );
@@ -1472,7 +1472,7 @@ mod readiness {
         assert!(
             runtime
                 .futures()
-                .take_ready(bindings.execution().platform.instance())
+                .take_ready(bindings.execution().instance())
                 .is_some(),
             "the readable wake must belong to the polling instance"
         );
@@ -1494,7 +1494,7 @@ mod readiness {
         assert_eq!(
             runtime
                 .futures()
-                .pending_total(bindings.execution().platform.instance()),
+                .pending_total(bindings.execution().instance()),
             1,
             "backpressure must retain exactly one output readiness task"
         );
@@ -1516,7 +1516,7 @@ mod readiness {
         assert!(
             runtime
                 .futures()
-                .take_ready(bindings.execution().platform.instance())
+                .take_ready(bindings.execution().instance())
                 .is_some(),
             "the writable wake must belong to the blocked instance"
         );
@@ -1572,14 +1572,14 @@ mod readiness {
             peer.write_all(b"a").await.expect("first peer byte");
             wake.signalled.notified().await;
             let runtime = bindings.execution().test_runtime();
-            assert!(runtime.futures().take_ready(bindings.execution().platform.instance()).is_some(), "the first readiness result must already be deliverable");
+            assert!(runtime.futures().take_ready(bindings.execution().instance()).is_some(), "the first readiness result must already be deliverable");
             assert!(!old.is_finished(), "the explicit wake barrier must keep the settled watcher running");
             assert!(matches!(input.read(ByteCount(1), &bindings), Ok(Response::Bytes(bytes)) if bytes == b"a"), "the first ready read must consume the peer byte");
             assert!(matches!(input.read(ByteCount(1), &bindings), Ok(Response::Bytes(bytes)) if bytes.is_empty()), "the drained stream must wait again");
-            assert_eq!(runtime.futures().pending_total(bindings.execution().platform.instance()), 1, "a drained stream must acquire a new wake even while the delivered watcher is still returning");
+            assert_eq!(runtime.futures().pending_total(bindings.execution().instance()), 1, "a drained stream must acquire a new wake even while the delivered watcher is still returning");
             peer.write_all(b"b").await.expect("second peer byte");
             wake.signalled.notified().await;
-            assert!(runtime.futures().take_ready(bindings.execution().platform.instance()).is_some(), "later input must wake the rearmed stream without a timer or retry");
+            assert!(runtime.futures().take_ready(bindings.execution().instance()).is_some(), "later input must wake the rearmed stream without a timer or retry");
             assert!(matches!(input.read(ByteCount(1), &bindings), Ok(Response::Bytes(bytes)) if bytes == b"b"), "the second wake must expose the second real peer byte");
             release.send(()).expect("release old watcher");
         }).await.expect("the rearm regression must not hang");
@@ -1617,14 +1617,14 @@ mod readiness {
             peer.read_exact(&mut received).await.expect("drain first output");
             wake.signalled.notified().await;
             let runtime = bindings.execution().test_runtime();
-            assert!(runtime.futures().take_ready(bindings.execution().platform.instance()).is_some(), "the first writable result must already be deliverable");
+            assert!(runtime.futures().take_ready(bindings.execution().instance()).is_some(), "the first writable result must already be deliverable");
             assert!(!old.is_finished(), "the explicit wake barrier must keep the settled output watcher running");
             let second_bytes = fill_output(&mut output, &bindings);
-            assert_eq!(runtime.futures().pending_total(bindings.execution().platform.instance()), 1, "new backpressure must acquire a new wake before the delivered output watcher returns");
+            assert_eq!(runtime.futures().pending_total(bindings.execution().instance()), 1, "new backpressure must acquire a new wake before the delivered output watcher returns");
             received.resize(second_bytes, 0);
             peer.read_exact(&mut received).await.expect("drain rearmed output");
             wake.signalled.notified().await;
-            assert!(runtime.futures().take_ready(bindings.execution().platform.instance()).is_some(), "later peer drainage must wake the rearmed sender without a timer or retry");
+            assert!(runtime.futures().take_ready(bindings.execution().instance()).is_some(), "later peer drainage must wake the rearmed sender without a timer or retry");
             release.send(()).expect("release old output watcher");
         }).await.expect("the output rearm regression must not hang");
     }
@@ -1639,7 +1639,7 @@ mod readiness {
         use isoplane_sandbox::wasm_sandbox::testing::PlatformServices;
         let (state, mut peer, mut bindings, _) = connected().await;
         let input = state
-            .install_input(bindings.execution().platform.native_resources())
+            .install_input(bindings.execution().test_platform().native_resources())
             .expect("the pending input must fit the instance's resource budget");
         let result = bindings.native_io(Request::Read {
             stream: input,
@@ -1714,7 +1714,7 @@ mod readiness {
         assert_eq!(
             runtime
                 .futures()
-                .pending_total(bindings.execution().platform.instance()),
+                .pending_total(bindings.execution().instance()),
             1,
             "the pending read must own exactly one wake"
         );
@@ -1725,7 +1725,7 @@ mod readiness {
         assert_eq!(
             runtime
                 .futures()
-                .pending_total(bindings.execution().platform.instance()),
+                .pending_total(bindings.execution().instance()),
             0,
             "dropping input must remove its future before cancellation is processed"
         );
@@ -1743,7 +1743,7 @@ mod readiness {
         assert!(
             runtime
                 .futures()
-                .take_ready(bindings.execution().platform.instance())
+                .take_ready(bindings.execution().instance())
                 .is_none(),
             "late peer data must not recreate a dropped input wake"
         );
@@ -1773,7 +1773,7 @@ mod readiness {
         assert!(
             runtime
                 .futures()
-                .take_ready(bindings.execution().platform.instance())
+                .take_ready(bindings.execution().instance())
                 .is_some(),
             "the reset wake must belong to the waiting instance"
         );
@@ -1804,8 +1804,8 @@ fn colliding_numbers_do_not_authorize_foreign_or_retired_handles() {
         InstanceId(2),
         isoplane_contracts::config::Limits::default(),
     )));
-    let table = NativeResources::new(a.execution().platform.instance(), ResourceLimits::default());
-    let second = NativeResources::new(b.execution().platform.instance(), ResourceLimits::default());
+    let table = NativeResources::new(a.execution().instance(), ResourceLimits::default());
+    let second = NativeResources::new(b.execution().instance(), ResourceLimits::default());
     let make = || Request::Timer(DurationNanos(0));
     let Ok(Response::Handle(id)) = table.apply(make(), &a) else {
         panic!("first allocation")
@@ -1832,7 +1832,7 @@ fn colliding_numbers_do_not_authorize_foreign_or_retired_handles() {
 #[tokio::test]
 async fn next_address_preserves_an_answer_when_its_provenance_charge_is_refused() {
     let (context, _) = super::tests::reactor_bindings();
-    let instance = context.platform.instance();
+    let instance = context.instance();
     let bindings = LivePlatform::new(context.clone());
     let resources = NativeResources::new(
         instance,
@@ -1922,7 +1922,7 @@ async fn a_cancelled_dispatch_stops_its_own_lookup_before_instance_teardown() {
     );
     let (context, _) = super::tests::reactor_bindings_with(service, Default::default());
     let bindings = LivePlatform::new(context.clone());
-    let resources = context.platform.native_resources();
+    let resources = context.test_platform().native_resources();
     let Ok(Response::Handle(network)) = resources.apply(Request::Network, &bindings) else {
         panic!("network capability")
     };
@@ -1956,7 +1956,7 @@ async fn a_cancelled_dispatch_stops_its_own_lookup_before_instance_teardown() {
         context
             .test_runtime()
             .futures()
-            .pending_total(context.platform.instance()),
+            .pending_total(context.instance()),
         0
     );
     let next = context.start_dispatch(1, 2);

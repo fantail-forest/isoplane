@@ -1,29 +1,34 @@
-use crate::execution_engine::callbacks::CompletionPort;
-use isoplane_sandbox::wasm_sandbox::{ControlSignal, OperationCompletion};
+use super::OperationRuntime;
+use crate::execution_engine::{
+    accounting::{
+        reactor::{Attribution, Observer},
+        ApplicationUsage,
+    },
+    callbacks::CompletionPort,
+};
+use isoplane_sandbox::wasm_sandbox::{
+    ControlSignal, DispatchScope, InvocationControl, OperationCompletion, OperationContext,
+};
 use std::sync::Arc;
 
 use super::cancellation::Cancellation;
 
 pub struct InvocationState {
-    pub(crate) scope: isoplane_sandbox::wasm_sandbox::DispatchScope,
+    pub(in crate::execution_engine) scope: DispatchScope,
     cancellation: Cancellation,
     /// The dispatch's implicit cancellation future; the host cancels by
     /// completing it, never by entering the instance.
     operations: Option<Arc<CompletionPort>>,
-    pub(super) reactor_attribution: crate::execution_engine::accounting::reactor::Attribution,
+    reactor_attribution: Attribution,
 }
 
 impl InvocationState {
-    pub(super) fn new(
-        scope: isoplane_sandbox::wasm_sandbox::DispatchScope,
-        operations: Option<Arc<CompletionPort>>,
-    ) -> Arc<Self> {
+    pub(super) fn new(scope: DispatchScope, operations: Option<Arc<CompletionPort>>) -> Arc<Self> {
         Arc::new(Self {
             scope,
             cancellation: Cancellation::default(),
             operations,
-            reactor_attribution: crate::execution_engine::accounting::reactor::Attribution::default(
-            ),
+            reactor_attribution: Attribution::default(),
         })
     }
 
@@ -62,13 +67,42 @@ impl InvocationState {
         }
     }
 
-    pub(super) fn cancellation(&self) -> &Cancellation {
-        &self.cancellation
+    pub(super) fn begin_slice(&self) {
+        self.cancellation.begin_slice();
+    }
+
+    pub(super) fn attribute_to(&self, observer: &Arc<dyn Observer>) {
+        self.reactor_attribution.set(observer);
+    }
+
+    pub(super) fn context(
+        &self,
+        runtime: &OperationRuntime,
+        port: Arc<CompletionPort>,
+        meters: &Arc<ApplicationUsage>,
+    ) -> OperationContext {
+        let usage = crate::execution_engine::accounting::reactor::TaskUsage::new(
+            meters.clone(),
+            self.reactor_attribution.clone(),
+        );
+        runtime.context(port, usage, self.cancellation.network_lifetime())
     }
 
     /// Releases the incoming request body.
     pub(super) fn close(&self) {
         self.scope.close_upload();
+    }
+}
+
+impl InvocationControl for InvocationState {
+    fn id(&self) -> u64 {
+        self.id()
+    }
+    fn scope(&self) -> &DispatchScope {
+        &self.scope
+    }
+    fn cancelled(&self) -> bool {
+        self.cancellation.observed()
     }
 }
 

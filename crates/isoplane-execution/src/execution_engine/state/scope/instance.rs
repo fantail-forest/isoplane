@@ -1,3 +1,5 @@
+mod control;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -8,6 +10,7 @@ use super::dispatch::InvocationState;
 use super::OperationRuntime;
 use crate::execution_engine::accounting::ApplicationUsage;
 use crate::execution_engine::callbacks::{CompletionPort, InstanceCallbacks};
+use crate::execution_engine::state::DispatchAddress;
 use isoplane_contracts::identity::InstanceId;
 use isoplane_sandbox::wasm_sandbox::DispatchScope;
 
@@ -26,14 +29,30 @@ struct Dispatches {
     callbacks: Option<InstanceCallbacks>,
 }
 
+/// A wake can select only a scope that was installed on first entry.
+/// Borrow the instance through the exclusive lease until the result has
+/// been taken. A stale ticket drops this value without switching scopes.
+#[must_use]
+pub(in crate::execution_engine) struct ParkedScope<'a> {
+    instance: &'a InstanceExecution,
+    state: Arc<InvocationState>,
+}
+
+impl ParkedScope<'_> {
+    pub(in crate::execution_engine) fn enter(self) {
+        self.instance
+            .select(crate::execution_engine::now_ms(), self.state);
+    }
+}
+
 /// Execution's active scopes and accounting for one physical instance.
 pub struct InstanceExecution {
-    pub(super) background: Arc<crate::execution_engine::background::BackgroundWork>,
-    pub(super) platform: InstancePlatform,
+    background: Arc<crate::execution_engine::background::BackgroundWork>,
+    platform: InstancePlatform,
     requests_per_instance: std::num::NonZeroU16,
     meters: Arc<ApplicationUsage>,
     /// `None` in tests that exercise the slot machinery without an executor.
-    pub(super) rt: Option<Arc<OperationRuntime>>,
+    runtime: Option<Arc<OperationRuntime>>,
 
     /// The dispatches in progress on this instance.
     dispatches: Mutex<Dispatches>,
@@ -42,7 +61,7 @@ pub struct InstanceExecution {
     /// Current during initialization and between dispatches.
     no_dispatch: Arc<InvocationState>,
     /// Native work retains the instance allowance between scheduled background slices.
-    pub(super) background_io: Arc<InvocationState>,
+    background_io: Arc<InvocationState>,
 }
 
 impl InstanceExecution {
@@ -63,11 +82,11 @@ impl InstanceExecution {
 
     #[cfg(any(test, feature = "test-util"))]
     pub fn test_runtime(&self) -> &Arc<OperationRuntime> {
-        self.rt.as_ref().expect("reactor-backed fixture")
+        self.runtime.as_ref().expect("reactor-backed fixture")
     }
 
     pub(in crate::execution_engine) fn has_runnable_operation(&self) -> bool {
-        self.rt
+        self.runtime
             .as_ref()
             .is_some_and(|host| host.has_runnable(self.platform.instance()))
     }
@@ -79,16 +98,15 @@ impl InstanceExecution {
         }
         self.background.has_work()
             || self
-                .rt
+                .runtime
                 .as_ref()
                 .is_some_and(|host| host.has_retained(self.platform.instance()))
     }
 
     pub(crate) fn report_background(&self) {
-        let connections = self
-            .rt
-            .as_ref()
-            .map_or(0, |rt| rt.instance_connections(self.platform.instance()));
+        let connections = self.runtime.as_ref().map_or(0, |runtime| {
+            runtime.instance_connections(self.platform.instance())
+        });
         self.background.report(
             self.platform.tenant(),
             self.platform.revision(),
@@ -103,9 +121,9 @@ impl InstanceExecution {
 
     /// Uses the slice start for native timer readiness and latches cancellation
     /// before guest entry. Socket and DNS readiness can change asynchronously.
-    pub(crate) fn begin_guest_slice(&self, now: tokio::time::Instant) {
+    fn begin_guest_slice(&self, now: tokio::time::Instant) {
         self.platform.begin_slice(now);
-        self.current().cancellation().begin_slice();
+        self.current().begin_slice();
     }
 
     /// The timers an idle instance is woken for, when its template opted in.
@@ -129,9 +147,9 @@ impl InstanceExecution {
 
     /// Reclaims every host future the instance held, including work it kept
     /// pending while idle.
-    pub(super) fn release_futures(&self) {
-        if let Some(rt) = &self.rt {
-            rt.release_instance(self.platform.instance());
+    fn release_futures(&self) {
+        if let Some(runtime) = &self.runtime {
+            runtime.release_instance(self.platform.instance());
         }
     }
 
@@ -140,14 +158,14 @@ impl InstanceExecution {
         instance: InstanceId,
         tenancy: ApplicationPolicy,
         meters: Arc<ApplicationUsage>,
-        rt: Option<Arc<OperationRuntime>>,
+        runtime: Option<Arc<OperationRuntime>>,
     ) -> Self {
         let platform = InstancePlatform::isolated(instance, tenancy)
             .expect("test fixtures provide a nonempty owner and revision");
-        Self::on_platform(
+        Self::assemble(
             platform,
             meters,
-            rt,
+            runtime,
             crate::execution_engine::DEFAULT_REQUESTS_PER_INSTANCE,
             Default::default(),
         )
@@ -156,7 +174,17 @@ impl InstanceExecution {
     pub(in crate::execution_engine) fn on_platform(
         platform: InstancePlatform,
         meters: Arc<ApplicationUsage>,
-        rt: Option<Arc<OperationRuntime>>,
+        runtime: Arc<OperationRuntime>,
+        requests_per_instance: std::num::NonZeroU16,
+        idle: Arc<crate::execution_engine::instances::IdleDeadline>,
+    ) -> Self {
+        Self::assemble(platform, meters, Some(runtime), requests_per_instance, idle)
+    }
+
+    fn assemble(
+        platform: InstancePlatform,
+        meters: Arc<ApplicationUsage>,
+        runtime: Option<Arc<OperationRuntime>>,
         requests_per_instance: std::num::NonZeroU16,
         idle: Arc<crate::execution_engine::instances::IdleDeadline>,
     ) -> Self {
@@ -164,7 +192,7 @@ impl InstanceExecution {
         let no_dispatch = InvocationState::new(DispatchScope::new(0), None);
         let background = Arc::new(crate::execution_engine::background::BackgroundWork::new(
             instance,
-            rt.as_ref().map(|host| host.background_signals()),
+            runtime.as_ref().map(|host| host.background_signals()),
             idle,
         ));
         let background_io = InvocationState::new(
@@ -173,49 +201,52 @@ impl InstanceExecution {
         );
         let observer: Arc<dyn crate::execution_engine::accounting::reactor::Observer> =
             background.clone();
-        background_io.reactor_attribution.set(&observer);
+        background_io.attribute_to(&observer);
         Self {
             background_io,
             background,
             platform,
             requests_per_instance,
             meters,
-            rt,
+            runtime,
             dispatches: Mutex::default(),
             current: Mutex::new(no_dispatch.clone()),
             no_dispatch,
         }
     }
 
-    /// Freezes the coarse clock for one slice of `dispatch`. A slice of a dispatch the instance has not seen
-    /// begins it, and dispatch 0 is outside any dispatch. Monotonic per
-    /// instance, so a host clock stepping backwards is not visible inside the
-    /// sandbox.
+    /// Scripted guests can select a dispatch without going through placement.
+    #[cfg(any(test, feature = "test-util"))]
     pub fn begin_slice(&self, now_ms: u64, dispatch: u64) {
-        self.platform.advance(now_ms);
-        let state = match dispatch {
-            0 => self.no_dispatch.clone(),
-            _ => self.dispatch_state(dispatch, || DispatchScope::new(dispatch)),
-        };
-        *self.current.lock() = state;
+        if dispatch == 0 {
+            self.select(now_ms, self.no_dispatch.clone());
+        } else if let Some(scope) = self.parked(DispatchAddress {
+            instance: self.instance(),
+            dispatch_id: dispatch,
+        }) {
+            self.select(now_ms, scope.state);
+        } else {
+            self.start_scope(now_ms, DispatchScope::new(dispatch));
+        }
     }
 
-    fn dispatch_state(
+    pub(in crate::execution_engine) fn parked(
         &self,
-        dispatch: u64,
-        scope: impl FnOnce() -> DispatchScope,
-    ) -> Arc<InvocationState> {
-        let mut dispatches = self.dispatches.lock();
-        if dispatches.closed {
-            return self.no_dispatch.clone();
+        target: DispatchAddress,
+    ) -> Option<ParkedScope<'_>> {
+        let dispatches = self.dispatches.lock();
+        if dispatches.closed || self.instance() != target.instance {
+            return None;
         }
-        if let Some(state) = dispatches.active.get(&dispatch) {
-            return state.clone();
-        }
-        let port = self.open_callbacks(&mut dispatches, dispatch);
-        let state = InvocationState::new(scope(), port);
-        dispatches.active.insert(dispatch, state.clone());
-        state
+        Some(ParkedScope {
+            instance: self,
+            state: dispatches.active.get(&target.dispatch_id)?.clone(),
+        })
+    }
+
+    fn select(&self, now_ms: u64, state: Arc<InvocationState>) {
+        self.platform.advance(now_ms);
+        *self.current.lock() = state;
     }
 
     fn open_callbacks(
@@ -223,7 +254,7 @@ impl InstanceExecution {
         dispatches: &mut Dispatches,
         dispatch: u64,
     ) -> Option<Arc<CompletionPort>> {
-        let runtime = self.rt.as_ref()?;
+        let runtime = self.runtime.as_ref()?;
         dispatches
             .callbacks
             .get_or_insert_with(|| {
@@ -234,7 +265,7 @@ impl InstanceExecution {
 
     /// Look up the exact live dispatch. Dispatch numbers can recur, and a
     /// retained callback must never grant launch rights after retirement.
-    pub(super) fn callbacks_for(&self, owner: &InvocationState) -> Option<Arc<CompletionPort>> {
+    fn callbacks_for(&self, owner: &InvocationState) -> Option<Arc<CompletionPort>> {
         let mut dispatches = self.dispatches.lock();
         if dispatches.closed {
             return None;
@@ -271,7 +302,9 @@ impl InstanceExecution {
 
     /// Starts the state for a new dispatch and makes it current. A dispatch
     /// with the same id that is still in progress is ended first.
-    pub(crate) fn start_dispatch(&self, now_ms: u64, dispatch: u64) -> Arc<InvocationState> {
+    #[cfg(any(test, feature = "test-util"))]
+    pub(super) fn start_dispatch(&self, now_ms: u64, dispatch: u64) -> Arc<InvocationState> {
+        self.end_dispatch(dispatch);
         self.start_scope(now_ms, DispatchScope::new(dispatch))
     }
 
@@ -283,26 +316,33 @@ impl InstanceExecution {
         observer: Arc<dyn crate::execution_engine::accounting::reactor::Observer>,
     ) -> u64 {
         let dispatch = self.start_scope(crate::execution_engine::now_ms(), scope);
-        dispatch.reactor_attribution.set(&observer);
+        dispatch.attribute_to(&observer);
         dispatch.arm_cancellation()
     }
 
     pub(in crate::execution_engine) fn start_background(&self) {
-        let dispatch = self.start_dispatch(
+        let dispatch = self.start_scope(
             crate::execution_engine::now_ms(),
-            crate::execution_engine::operations::INSTANCE_WORK,
+            DispatchScope::new(crate::execution_engine::operations::INSTANCE_WORK),
         );
         let observer: Arc<dyn crate::execution_engine::accounting::reactor::Observer> =
             self.background.clone();
-        dispatch.reactor_attribution.set(&observer);
+        dispatch.attribute_to(&observer);
     }
 
     fn start_scope(&self, now_ms: u64, scope: DispatchScope) -> Arc<InvocationState> {
         let dispatch = scope.dispatch();
-        self.end_dispatch(dispatch);
-        self.platform.advance(now_ms);
-        let state = self.dispatch_state(dispatch, || scope);
-        *self.current.lock() = state.clone();
+        let state = {
+            let mut dispatches = self.dispatches.lock();
+            if dispatches.closed {
+                return self.no_dispatch.clone();
+            }
+            let port = self.open_callbacks(&mut dispatches, dispatch);
+            let state = InvocationState::new(scope, port);
+            dispatches.active.insert(dispatch, state.clone());
+            state
+        };
+        self.select(now_ms, state.clone());
         state
     }
 
@@ -312,7 +352,7 @@ impl InstanceExecution {
         if let Some(state) = &ended {
             let background: Arc<dyn crate::execution_engine::accounting::reactor::Observer> =
                 self.background.clone();
-            state.reactor_attribution.set(&background);
+            state.attribute_to(&background);
         }
         self.platform
             .end_dispatch(dispatch, ended.as_ref().map(|state| &state.scope));
@@ -330,16 +370,6 @@ impl InstanceExecution {
     /// The dispatch the current slice runs.
     pub(crate) fn current(&self) -> Arc<InvocationState> {
         self.current.lock().clone()
-    }
-
-    pub(super) fn reactor_usage_for(
-        &self,
-        owner: &InvocationState,
-    ) -> crate::execution_engine::accounting::reactor::TaskUsage {
-        crate::execution_engine::accounting::reactor::TaskUsage::new(
-            self.meters.clone(),
-            owner.reactor_attribution.clone(),
-        )
     }
 
     #[cfg(any(test, feature = "test-util"))]

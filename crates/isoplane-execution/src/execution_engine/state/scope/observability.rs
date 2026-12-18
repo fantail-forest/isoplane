@@ -121,7 +121,13 @@ mod tests {
         let mut bindings = LivePlatform::new(context.clone());
         bindings.call_sync(call(
             "log_emit",
-            &vec![b'x'; context.platform.resource_limits().log_bytes_per_dispatch as usize],
+            &vec![
+                b'x';
+                context
+                    .test_platform()
+                    .resource_limits()
+                    .log_bytes_per_dispatch as usize
+            ],
             [2, 0, 0],
         ));
         bindings.call_sync(call("log_emit", b"one byte over", [2, 0, 0]));

@@ -15,6 +15,14 @@ use super::{
     lifecycle::Registration,
 };
 
+/// A guest dispatch number has meaning only inside its own resident.
+/// The operation ticket separately controls which result can be taken.
+#[derive(Clone, Copy)]
+pub(super) struct DispatchAddress {
+    pub(super) instance: InstanceId,
+    pub(super) dispatch_id: u64,
+}
+
 #[derive(Default)]
 pub(super) struct HttpExchange {
     pub(super) stream: Option<Arc<isoplane_sandbox::wasm_sandbox::ReplyStream>>,

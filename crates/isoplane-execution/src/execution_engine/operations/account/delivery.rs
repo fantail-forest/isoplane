@@ -6,6 +6,7 @@ use isoplane_contracts::{guest::invocation::INSTANCE_WORK, identity::InstanceId}
 use isoplane_sandbox::wasm_sandbox::{OperationOwner, SlicePermit};
 
 use super::{OperationAccount, OperationKey, OperationSet, PendingOperations, Progress, Ready};
+use crate::execution_engine::state::DispatchAddress;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::execution_engine) enum Selection {
@@ -22,8 +23,11 @@ pub(in crate::execution_engine) struct DeliveryTicket {
 }
 
 impl DeliveryTicket {
-    pub(in crate::execution_engine) fn dispatch(&self) -> u64 {
-        self.dispatch
+    pub(in crate::execution_engine) fn destination(&self) -> DispatchAddress {
+        DispatchAddress {
+            instance: self.account.instance(),
+            dispatch_id: self.dispatch,
+        }
     }
 
     fn matches(&self, state: &OperationSet) -> bool {

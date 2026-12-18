@@ -50,7 +50,7 @@ impl InstanceManager {
         let ctx = Arc::new(InstanceExecution::on_platform(
             platform,
             entry.usage(),
-            Some(self.runtime.clone()),
+            self.runtime.clone(),
             self.requests_per_instance,
             idle.clone(),
         ));

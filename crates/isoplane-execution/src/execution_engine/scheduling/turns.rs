@@ -271,7 +271,7 @@ impl SliceScheduler {
             else {
                 return;
             };
-            let Some(owner) = self.instances.owner(slot.id(), ticket.dispatch()) else {
+            let Some(parked) = self.instances.parked(execution, ticket.destination()) else {
                 self.operations.abandon(ticket);
                 continue;
             };
@@ -280,7 +280,8 @@ impl SliceScheduler {
                 operations::OperationRead::Pending => return,
                 operations::OperationRead::Stale => continue,
             };
-            *recovery = Some(TurnRecovery::active(&owner));
+            *recovery = Some(parked.recovery());
+            let owner = parked.enter();
             return owner.in_scope(|| self.run_woken_slice(execution, guard, ready, &owner));
         }
     }
@@ -300,10 +301,6 @@ impl SliceScheduler {
         if let Some(waited) = ready.waited {
             owner.add_thread_wait(waited);
         }
-        execution
-            .resident()
-            .scopes()
-            .begin_slice(crate::execution_engine::now_ms(), ready.dispatch);
 
         owner.begin_slice();
         let outcome = tracing::info_span!("guest_slice").in_scope(|| {

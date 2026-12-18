@@ -2,16 +2,19 @@
 //! No caller retains a guard on either map across guest entry.
 use std::sync::Arc;
 
-use super::resident::ResidentInstance;
+use super::{
+    resident::{Exclusive, ResidentInstance},
+    InstanceLease,
+};
 use isoplane_contracts::{capacity::CapacityLease, identity::InstanceId};
 #[cfg(any(test, feature = "test-util"))]
 use std::sync::atomic::Ordering;
 
 use super::InstanceManager;
 use crate::execution_engine::{
-    completion::{InvocationOwner, Responder},
+    completion::{InvocationOwner, Responder, TurnRecovery},
     lifecycle::Registration,
-    state::UnstartedInvocation,
+    state::{scope::ParkedScope, DispatchAddress, UnstartedInvocation},
 };
 
 /// The request charge stays attached while the guest is parked, including
@@ -49,6 +52,23 @@ impl InFlight {
 
     pub(in crate::execution_engine) fn responder(&self) -> Option<&Responder> {
         self.responder.as_ref()
+    }
+}
+
+/// Both halves were matched under the same exclusive lease.
+pub(in crate::execution_engine) struct ParkedInvocation<'a> {
+    owner: Arc<InvocationOwner>,
+    scope: ParkedScope<'a>,
+}
+
+impl ParkedInvocation<'_> {
+    pub(in crate::execution_engine) fn recovery(&self) -> TurnRecovery {
+        TurnRecovery::active(&self.owner)
+    }
+
+    pub(in crate::execution_engine) fn enter(self) -> Arc<InvocationOwner> {
+        self.scope.enter();
+        self.owner
     }
 }
 
@@ -200,6 +220,18 @@ impl InstanceManager {
                 |active| active.count() == 0,
             )
             .unwrap_or(0)
+    }
+
+    /// Match accounting and guest state before consuming a foreground
+    /// result. The turn excludes dispatch completion until entry or release.
+    pub(in crate::execution_engine) fn parked<'a>(
+        &self,
+        execution: &'a InstanceLease<Exclusive<'_>>,
+        target: DispatchAddress,
+    ) -> Option<ParkedInvocation<'a>> {
+        let scope = execution.resident().scopes().parked(target)?;
+        let owner = self.owner(target.instance, target.dispatch_id)?;
+        Some(ParkedInvocation { owner, scope })
     }
 
     /// A control signal can only address a live owner. Never run

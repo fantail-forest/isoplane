@@ -16,7 +16,7 @@ mod tests {
             0
         );
         let response = context
-            .platform
+            .test_platform()
             .inspect_responses()
             .create(
                 1,
@@ -29,8 +29,12 @@ mod tests {
             )
             .expect("retain response");
         context.release_native_resources();
-        assert_eq!(context.platform.trace_usage(), (0, 0));
-        assert!(context.platform.inspect_responses().get(response).is_none());
+        assert_eq!(context.test_platform().trace_usage(), (0, 0));
+        assert!(context
+            .test_platform()
+            .inspect_responses()
+            .get(response)
+            .is_none());
     }
 
     #[test]
@@ -61,7 +65,7 @@ mod tests {
                 "diagnostic truncation cannot kill the application"
             );
             context.end_dispatch(dispatch);
-            assert_eq!(context.platform.trace_usage(), (0, 0));
+            assert_eq!(context.test_platform().trace_usage(), (0, 0));
         }
     }
 }
