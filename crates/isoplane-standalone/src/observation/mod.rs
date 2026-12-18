@@ -17,11 +17,11 @@ use opentelemetry::trace::TracerProvider as _;
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::prelude::*;
 
-mod complete_traces;
 mod diagnostics;
 mod export;
-pub use complete_traces::TraceLimits;
+mod traces;
 pub use export::OtlpEndpoint;
+pub use traces::TraceLimits;
 
 /// Subscriber, observer or exporter failure.
 #[derive(Debug, thiserror::Error)]

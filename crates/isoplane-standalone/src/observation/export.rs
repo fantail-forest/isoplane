@@ -96,7 +96,7 @@ pub(super) fn trace_provider(
         .with_endpoint(endpoint.0.as_str())
         .build()?;
     opentelemetry_sdk::trace::SpanExporter::set_resource(&mut exporter, &resource);
-    let processor = super::complete_traces::CompleteTraces::new(exporter, limits)?;
+    let processor = super::traces::TraceProcessor::new(exporter, limits)?;
     Ok(opentelemetry_sdk::trace::SdkTracerProvider::builder()
         .with_resource(resource)
         .with_span_processor(processor)
