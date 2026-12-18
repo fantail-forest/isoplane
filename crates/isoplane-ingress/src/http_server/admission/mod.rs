@@ -248,7 +248,9 @@ impl RequestAdmission {
                 };
                 let work = waiter.receive(interest).await?;
                 interest.check(&self.work.stop)?;
-                self.metrics.queued(started.elapsed());
+                if let Some(wait) = Instant::now().checked_duration_since(started) {
+                    self.metrics.queued(wait);
+                }
                 work
             }
         };

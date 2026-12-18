@@ -1,6 +1,6 @@
 use super::*;
 use isoplane_contracts::identity::{
-    InvocationId, RegistrationAuthority, RegistrationIdentity, Revision,
+    DispatchToken, InvocationId, RegistrationAuthority, RegistrationIdentity, Revision,
 };
 use isoplane_contracts::observation::{
     ExecutionMeasurement, ExecutionPhase, ExecutionWork, WorkEvent,
@@ -47,7 +47,11 @@ async fn an_overflow_and_a_closed_offer_count_once_even_if_final_flush_times_out
         sink: Default::default(),
         drained,
     };
-    let event = sample(registered(), ExecutionWork::Background(4), None);
+    let event = sample(
+        registered(),
+        ExecutionWork::Background(DispatchToken::issue().unwrap()),
+        None,
+    );
     observer.try_record(event.clone()).unwrap();
     assert_eq!(
         observer.try_record(event.clone()),
@@ -74,7 +78,11 @@ async fn flush_preserves_incomplete_work_and_deduplicates_within_a_generation() 
     let another = sample(registered(), work, Some(BudgetEnd::Killed));
     observer.try_record(another).unwrap();
     observer
-        .try_record(sample(registration, ExecutionWork::Background(17), None))
+        .try_record(sample(
+            registration,
+            ExecutionWork::Background(DispatchToken::issue().unwrap()),
+            None,
+        ))
         .unwrap();
     for _ in 0..2 {
         observer

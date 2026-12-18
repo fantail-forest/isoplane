@@ -180,7 +180,7 @@ async fn a_stale_backlog_returns_every_reserved_place_and_an_ineligible_one_is_n
                 last_used_ms: 111,
                 parks: 1,
                 kind: ReclaimKind::Queued {
-                    first_request: 1,
+                    first_request: DispatchToken::issue().unwrap(),
                     waiting: std::num::NonZeroUsize::new(2).unwrap(),
                 },
             },

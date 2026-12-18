@@ -1620,7 +1620,6 @@ dependencies = [
  "isoplane-local",
  "isoplane-providers",
  "parking_lot",
- "rand 0.9.5",
  "serde",
  "serde_json",
  "thiserror 2.0.20",

@@ -24,7 +24,9 @@ pub use clock::{wall_millis, OccupancyInterval};
 use isoplane_contracts::{
     dispatch::Refusal,
     guest::{invocation::DispatchRecord, status::TrapCode},
-    identity::{InstanceId, InvocationId, RegistrationAuthority, RegistrationIdentity},
+    identity::{
+        DispatchToken, InstanceId, InvocationId, RegistrationAuthority, RegistrationIdentity,
+    },
     observation::ExecutionWork,
     outcome::TerminalReason,
 };
@@ -45,24 +47,9 @@ pub(super) fn refusal_label(reason: Refusal) -> &'static str {
     }
 }
 
-static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
-
-struct DispatchToken(u64);
-
 #[derive(Debug, thiserror::Error)]
 #[error("dispatch correlation identifiers exhausted")]
 pub(super) struct CorrelationExhausted;
-
-impl DispatchToken {
-    fn next(counter: &AtomicU64) -> Result<Self, CorrelationExhausted> {
-        counter
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
-                value.checked_add(1)
-            })
-            .map(Self)
-            .map_err(|_| CorrelationExhausted)
-    }
-}
 
 fn add_saturating(total: &AtomicU64, increment: u64) {
     let _ = total.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
@@ -242,14 +229,11 @@ impl ExecutionAccounting {
         invocation: Option<InvocationId>,
         budget: RemainingBudget,
     ) -> Result<Self, CorrelationExhausted> {
-        let token = DispatchToken::next(&NEXT_TOKEN)?;
-        let work = invocation.map_or(
-            ExecutionWork::Background(token.0),
-            ExecutionWork::Invocation,
-        );
+        let token = DispatchToken::issue().ok_or(CorrelationExhausted)?;
+        let work = invocation.map_or(ExecutionWork::Background(token), ExecutionWork::Invocation);
         let revision = source.target.revision();
         let span = tracing::info_span!("dispatch",tenant=%source.tenant,app=%revision.app,
-            version=%revision.version,dispatch_id=record.dispatch_id,dispatch_token=token.0,
+            version=%revision.version,dispatch_id=record.dispatch_id,dispatch_token=token.sequence(),
             dispatch_kind=record.kind.label(),instance=tracing::field::Empty);
         Ok(Self {
             started_ns: source.timestamp(),
@@ -275,8 +259,8 @@ impl ExecutionAccounting {
         }
     }
 
-    pub(super) fn arrival(&self) -> u64 {
-        self.token.0
+    pub(super) fn arrival(&self) -> DispatchToken {
+        self.token
     }
 
     pub(super) fn in_scope<T>(&self, f: impl FnOnce() -> T) -> T {
@@ -295,7 +279,7 @@ impl ExecutionAccounting {
                 app = %self.source.target.revision().app,
                 version = %self.source.target.revision().version,
                 dispatch_id = self.dispatch_id,
-                dispatch_token = self.token.0,
+                dispatch_token = self.token.sequence(),
                 reason = refusal_label(reason),
                 "dispatch admission refused"
             )

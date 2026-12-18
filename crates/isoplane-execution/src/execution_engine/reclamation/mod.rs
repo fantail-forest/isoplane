@@ -2,7 +2,7 @@
 //! released. Selection never grants permission to detach an instance.
 mod prefetch;
 use super::state::{tasks::TaskScope, ReserveReturns, ReturnReservation};
-use isoplane_contracts::identity::InstanceId;
+use isoplane_contracts::identity::{DispatchToken, InstanceId};
 use parking_lot::Mutex;
 pub(super) use prefetch::MappingSlot;
 use prefetch::Prefetches;
@@ -12,13 +12,13 @@ use std::sync::Arc;
 mod tests;
 
 /// Priority class of an eligible instance.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReclaimKind {
     /// Completed dispatch with resident memory retained for reuse.
     Idle,
     /// Only unstarted requests hold this instance, newest first.
     Queued {
-        first_request: u64,
+        first_request: DispatchToken,
         waiting: std::num::NonZeroUsize,
     },
 }

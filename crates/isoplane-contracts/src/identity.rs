@@ -25,6 +25,7 @@ pub struct DeploymentId(String);
 impl OpaqueId for DeploymentId {}
 
 impl DeploymentId {
+    /// The unqualified deployment name carried by operator commands and receipts.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -51,11 +52,14 @@ impl From<&str> for DeploymentId {
 /// One immutable deployment of an application, including its captured settings.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Revision {
+    /// Application name within its owner’s namespace.
     pub app: String,
+    /// Identifies the deployed code and settings together.
     pub version: DeploymentId,
 }
 
 impl Revision {
+    /// Combine an application name and deployment ID without issuing a registration.
     pub fn new(app: impl Into<String>, version: impl Into<DeploymentId>) -> Self {
         Self {
             app: app.into(),
@@ -208,14 +212,17 @@ impl fmt::Debug for RegistrationTarget {
 }
 
 impl RegistrationTarget {
+    /// The generation that will issue each successful lookup.
     pub fn id(&self) -> RegistrationId {
         self.address.id
     }
 
+    /// Owner to check before publishing the configured routes.
     pub fn tenant(&self) -> &str {
         &self.address.application.owner
     }
 
+    /// Deployment selected by every pin on this target.
     pub fn revision(&self) -> &Revision {
         &self.address.revision
     }
@@ -295,15 +302,19 @@ impl InvocationTarget {
     pub fn application(&self) -> &ApplicationId {
         &self.local.address.application
     }
+    /// Deployment resolved before the caller waits for admission.
     pub fn revision(&self) -> &Revision {
         self.local.revision()
     }
+    /// Code tier chosen by the publisher for this lookup.
     pub fn tier(&self) -> CodeTier {
         self.local.tier()
     }
+    /// A required resident, when the caller cannot use another instance.
     pub fn instance(&self) -> Option<InstanceId> {
         self.local.instance()
     }
+    /// The generation retained by execution and delivery.
     pub fn registration(&self) -> RegistrationId {
         self.local.registration()
     }
@@ -336,18 +347,23 @@ impl LocalTarget {
         binding.0.ptr_eq(&Arc::downgrade(&self.backing))
     }
 
+    /// The exact deployment to match, even during a rollout.
     pub fn revision(&self) -> &Revision {
         &self.address.revision
     }
+    /// Owner against which the engine checks this submission.
     pub fn tenant(&self) -> &str {
         &self.address.application.owner
     }
+    /// Compilation tier retained from route lookup.
     pub fn tier(&self) -> CodeTier {
         self.tier
     }
+    /// An explicit instance rules out fresh activation on a miss.
     pub fn instance(&self) -> Option<InstanceId> {
         self.instance
     }
+    /// Engine lookup key for the held generation.
     pub fn registration(&self) -> RegistrationId {
         self.address.id
     }
@@ -356,8 +372,46 @@ impl LocalTarget {
 /// Which compiled artifact a version is served from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CodeTier {
+    /// Fast compilation tier used for interactive iteration.
     Fast,
+    /// Optimized tier used for installed deployments.
     Optimized,
+}
+
+/// Local request correlation, issued before routing and independent of
+/// the execution attempt, trace parent and any client-supplied IDs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct RequestId(u128);
+
+impl RequestId {
+    /// HTTP observations can still be correlated if admission is unavailable.
+    pub fn issue() -> Self {
+        Self(rand::random())
+    }
+}
+
+impl fmt::Display for RequestId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:032x}", self.0)
+    }
+}
+
+/// Process-local dispatch order, including background turns without
+/// an invocation ID. It also orders queued starts returned under pressure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DispatchToken(u64);
+
+impl DispatchToken {
+    /// Issue a token at admission. Refuse further work on counter exhaustion.
+    pub fn issue() -> Option<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        issue(&NEXT).map(Self)
+    }
+
+    /// Numeric representation used by dispatch logs and spans.
+    pub fn sequence(self) -> u64 {
+        self.0
+    }
 }
 
 /// A host incarnation and checked attempt sequence. Neither transport
@@ -403,6 +457,7 @@ mod tests {
         let counter = AtomicU64::new(u64::MAX - 1);
         assert_eq!(issue(&counter), Some(u64::MAX - 1));
         assert_eq!(issue(&counter), None);
+        assert_eq!(counter.load(Ordering::Relaxed), u64::MAX);
         assert_eq!(issue(&counter), None);
     }
 }

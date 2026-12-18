@@ -17,7 +17,7 @@ use isoplane_contracts::{
         invocation::{DispatchKind, DispatchRecord},
         status::TrapCode,
     },
-    identity::InstanceId,
+    identity::{DispatchToken, InstanceId},
     outcome::Outcome,
 };
 use isoplane_sandbox::wasm_sandbox::{Completion, RemainingBudget, SliceReport};
@@ -224,7 +224,7 @@ impl InvocationOwner {
         self.is_http
     }
 
-    pub(super) fn arrival_order(&self) -> u64 {
+    pub(super) fn arrival_order(&self) -> DispatchToken {
         self.accounting.arrival()
     }
 

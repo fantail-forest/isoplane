@@ -4,22 +4,14 @@ use std::task::{Context, Poll};
 use bytes::Buf;
 use hyper::body::{Body, Frame, SizeHint};
 use hyper::{Method, Response, StatusCode};
-use isoplane_contracts::identity::{InvocationId, InvocationTarget, RegistrationIdentity};
+use isoplane_contracts::identity::{
+    InvocationId, InvocationTarget, RegistrationIdentity, RequestId,
+};
 use isoplane_contracts::observation::{
     DeliveryOutcome, ExecutionEvent, ExecutionObserver, HttpEvent, HttpPhase,
 };
 use std::sync::Arc;
 use std::time::Instant;
-
-/// Host-generated correlation identity, separate from the trace ID.
-#[derive(Clone, Copy, Debug)]
-struct RequestId(u128);
-
-impl std::fmt::Display for RequestId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{:032x}", self.0)
-    }
-}
 
 /// A server binds one sink to its counters. Only a per-request trace
 /// follows the head into admission and response delivery.
@@ -54,7 +46,7 @@ impl RequestReports {
         method: &Method,
         invocation: Option<InvocationId>,
     ) -> RequestTrace {
-        let id = RequestId(rand::random());
+        let id = RequestId::issue();
         let trace = RequestTrace {
             reports: self.clone(),
             request: id,
@@ -99,12 +91,17 @@ impl RequestTrace {
     }
 
     fn report(&self, phase: HttpPhase) {
+        let observed = Instant::now();
+        let elapsed = observed.checked_duration_since(self.started);
+        if let (HttpPhase::Delivery { .. }, Some(duration)) = (phase, elapsed) {
+            self.reports.metrics.finished(duration);
+        }
         let event = ExecutionEvent::Http(HttpEvent {
-            request: self.request.0,
+            request: self.request,
             invocation: self.invocation,
             target: self.target.clone(),
-            observed: Instant::now(),
-            elapsed_ns: self.started.elapsed().as_nanos().try_into().ok(),
+            observed,
+            elapsed_ns: elapsed.and_then(|duration| duration.as_nanos().try_into().ok()),
             phase,
         });
         // The observer owns drop accounting. A reporter fault, even during
@@ -151,7 +148,6 @@ impl RequestTrace {
     fn finish(&mut self, outcome: DeliveryOutcome) {
         if !self.finished {
             self.finished = true;
-            self.reports.metrics.finished(self.started.elapsed());
             self.report(HttpPhase::Delivery {
                 committed: self.committed,
                 outcome,

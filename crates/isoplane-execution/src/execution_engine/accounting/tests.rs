@@ -54,26 +54,6 @@ fn missing_or_overflowing_intervals_cannot_donate_or_certify_usage() {
 }
 
 #[test]
-fn exhausted_dispatch_tokens_cannot_alias_an_earlier_owner() {
-    let counter = AtomicU64::new(u64::MAX - 1);
-    let last = DispatchToken::next(&counter).expect("last available token");
-    assert_eq!(
-        last.0,
-        u64::MAX - 1,
-        "the final allocatable token must retain its value"
-    );
-    assert!(
-        DispatchToken::next(&counter).is_err(),
-        "token allocation must refuse wrapping into an earlier owner"
-    );
-    assert_eq!(
-        counter.load(Ordering::Relaxed),
-        u64::MAX,
-        "refusal cannot reset the identity sequence"
-    );
-}
-
-#[test]
 fn cancellation_grace_is_not_extended_by_a_second_signal() {
     let mut record = ExecutionRecord::default();
     let now = tokio::time::Instant::now();
