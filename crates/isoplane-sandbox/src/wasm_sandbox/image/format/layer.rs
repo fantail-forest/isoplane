@@ -11,28 +11,13 @@ impl WasmSandbox {
     /// Compile once, then map the unchanged code before observing initialization's working set.
     pub fn load_layer_source(&self, wasm: &[u8]) -> crate::wasm_sandbox::Result<TemplateImage> {
         use std::io::Write as _;
-        let source = self.load_template(wasm)?;
+        let input = self.fixture_compilation(wasm)?;
+        let compiled = input.precompile()?;
         let mut copy = super::native::NativeCopy::new()?;
-        copy.write_all(&source.inner.module().serialize()?)?;
+        copy.write_all(&compiled.cwasm)?;
         // SAFETY: this engine compiled these bytes.
         let module = unsafe { copy.deserialize(self.native_images()) }?;
-        TemplateImage::inspect(
-            self,
-            module,
-            source.hash,
-            source
-                .inner
-                .mut_globals
-                .iter()
-                .map(|global| global.name.clone())
-                .collect(),
-            source
-                .inner
-                .tables
-                .iter()
-                .map(|table| table.name.clone())
-                .collect(),
-        )
+        input.inspect(module)
     }
 
     /// Capture a completed initializer without recompiling its code. Refuses unsupported live state.

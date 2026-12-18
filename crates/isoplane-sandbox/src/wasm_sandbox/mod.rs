@@ -13,7 +13,9 @@ mod outbound_http;
 mod platform;
 mod resources;
 mod runtime;
-pub use runtime::WasmSandbox;
+pub use runtime::{
+    CompilerInput, NativeInputError, PrecompiledTemplate, WasmSandbox, ARTIFACT_FORMAT,
+};
 mod store;
 mod streams;
 
@@ -43,13 +45,13 @@ pub use store::{Initializing, InstanceStore, PopulationSnapshot, StorePopulation
 pub use image::{
     application::{ApplicationBase, ApplicationBundle, ApplicationCapture, ApplicationPlan},
     capture::{CaptureOutput, PreparationStatistics, VerifiedCapture},
-    executable::{CompiledModule, NativeInputError, PrecompiledTemplate},
+    executable::CompiledModule,
     format::{
         ImageMismatch, ImageSelection, NativeLoad, PreparedError, PreparedIdentity,
         PreparedPayload, PreparedTemplate, ReadAhead,
     },
     runtime::{BaselineImage, BaselineRequest, RuntimeImage, RuntimeSource},
-    ImageReload, ModuleHash, Prefetched, RestoredImage, ServingTemplate, ARTIFACT_FORMAT,
+    ImageReload, ModuleHash, Prefetched, RestoredImage, ServingTemplate,
 };
 use image::{state::CapturedState, BackingFault, MemoryLayer, TemplateImage};
 

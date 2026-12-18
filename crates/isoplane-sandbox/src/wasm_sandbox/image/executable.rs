@@ -8,14 +8,6 @@ use crate::wasm_sandbox::image::state;
 use crate::wasm_sandbox::image::{ImageBacking, ModuleHash, TemplateImage};
 use crate::wasm_sandbox::{Result, WasmSandbox};
 
-/// A template's compiled artifact, as [`WasmSandbox::precompile`] produces it.
-pub struct PrecompiledTemplate {
-    /// The encoded metadata sidecar that identifies and vouches for `cwasm`.
-    pub meta: Vec<u8>,
-    /// The serialized native module, bare so that it can be mapped from byte 0.
-    pub cwasm: Vec<u8>,
-}
-
 /// Compiler output is bound to its native engine and has no application
 /// state. Mapping it for preparation or debugging requires the matching
 /// admission from that engine.
@@ -48,46 +40,19 @@ impl CompiledModule {
 }
 
 impl TemplateImage {
-    pub(in crate::wasm_sandbox) fn encode_compiled(
-        &self,
-        fingerprint: &str,
-    ) -> Result<PrecompiledTemplate> {
-        let cwasm = self
-            .inner
+    pub(in crate::wasm_sandbox) fn serialize_module(&self) -> Result<Vec<u8>> {
+        self.inner
             .module()
             .serialize()
             .map_err(anyhow::Error::from)
-            .context("serializing compiled template")?;
-        let meta = crate::wasm_sandbox::image::ArtifactMeta {
-            magic: crate::wasm_sandbox::image::ARTIFACT_MAGIC,
-            format: crate::wasm_sandbox::image::ARTIFACT_FORMAT,
-            abi_rev: self.abi_rev,
-            module_hash: self.hash.0,
-            engine_fingerprint: fingerprint.to_owned(),
-            cwasm_hash: *blake3::hash(&cwasm).as_bytes(),
-            mut_global_names: self
-                .inner
-                .mut_globals
-                .iter()
-                .map(|global| global.name.clone())
-                .collect(),
-            table_names: self
-                .inner
-                .tables
-                .iter()
-                .map(|table| table.name.clone())
-                .collect(),
-        };
-        let meta = postcard::to_allocvec(&meta).context("encoding artifact metadata")?;
-        Ok(PrecompiledTemplate { meta, cwasm })
+            .context("serializing compiled template")
     }
 
     pub(in crate::wasm_sandbox) fn inspect(
         sandbox: &WasmSandbox,
         module: wasmtime::Module,
         hash: ModuleHash,
-        mut_names: Vec<String>,
-        table_names: Vec<String>,
+        exports: &crate::wasm_sandbox::admission::CaptureExports,
     ) -> Result<TemplateImage> {
         // Instantiate once to read back the pre-initialised image: the
         // baseline the page diff runs against. Activation maps wasmtime's own
@@ -101,8 +66,8 @@ impl TemplateImage {
         ));
         let memory_pages = memory.size(&store) as u32;
 
-        let mut mut_globals = Vec::with_capacity(mut_names.len());
-        for name in &mut_names {
+        let mut mut_globals = Vec::with_capacity(exports.globals.len());
+        for name in &exports.globals {
             let g = inst
                 .get_global(&mut store, name)
                 .with_context(|| format!("exported mutable global `{name}` vanished"))?;
@@ -113,9 +78,9 @@ impl TemplateImage {
             });
         }
 
-        let mut tables = Vec::with_capacity(table_names.len());
-        let mut table_nullness = Vec::with_capacity(table_names.len());
-        for name in &table_names {
+        let mut tables = Vec::with_capacity(exports.tables.len());
+        let mut table_nullness = Vec::with_capacity(exports.tables.len());
+        for name in &exports.tables {
             let t = inst
                 .get_table(&mut store, name)
                 .with_context(|| format!("exported table `{name}` vanished"))?;
@@ -168,40 +133,5 @@ impl TemplateImage {
                 layer_source: None,
             }),
         })
-    }
-}
-
-/// Metadata checks run before native deserialization.
-#[derive(Debug, thiserror::Error, Clone, Copy, PartialEq, Eq)]
-pub enum NativeInputError {
-    #[error("invalid native artifact metadata")]
-    Corrupt,
-    #[error("compiled cache entry does not match the requested portable input or engine profile")]
-    Incompatible,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn native_metadata_rejects_an_obsolete_guest_abi() {
-        let engine = WasmSandbox::new(crate::wasm_sandbox::SandboxProfile {
-            pooling: false,
-            ..Default::default()
-        })
-        .unwrap();
-        let wasm = wat::parse_str("(module (memory (export \"memory\") 1))").unwrap();
-        let compiled = engine.precompile(&wasm).unwrap();
-        let hash = ModuleHash::of(&wasm);
-        engine.check_native_input(&compiled.meta, hash).unwrap();
-        let mut metadata: crate::wasm_sandbox::image::ArtifactMeta =
-            postcard::from_bytes(&compiled.meta).unwrap();
-        metadata.abi_rev = isoplane_contracts::guest::ABI_REV - 1;
-        let previous = postcard::to_allocvec(&metadata).unwrap();
-        assert_eq!(
-            engine.check_native_input(&previous, hash),
-            Err(NativeInputError::Incompatible)
-        );
     }
 }

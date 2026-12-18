@@ -30,6 +30,7 @@ thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+isoplane-sandbox = { workspace = true, features = ["test-util"] }
 async-trait.workspace = true
 isoplane-fixtures.workspace = true
 wat.workspace = true
@@ -38,6 +39,6 @@ isoplane-test-support.workspace = true
 [features]
 rust-guests = ["isoplane-sandbox/rust-guests"]
 # Raw portable inputs and precompiled fixture writers. Never enabled for release.
-test-util = []
+test-util = ["isoplane-sandbox/test-util"]
 offline-publication = ["dep:ring"]
 local-debug = ["isoplane-sandbox/local-debug"]

@@ -18,6 +18,14 @@ pub use report::{ValidationReport, Violation, ViolationCode};
 
 use checks::{check_bombs, check_exports, check_globals, check_imports, check_memory};
 use scan::scan;
+pub(super) use scan::CaptureExports;
+
+/// The private export layout is useful only for the exact compiler input.
+/// Package screening returns just the public report.
+pub(super) struct Inspection {
+    pub(super) report: ValidationReport,
+    pub(super) exports: CaptureExports,
+}
 
 /// The WebAssembly proposals the platform speaks, enforced here as V2 and
 /// configured into the engine from this one definition.
@@ -111,6 +119,7 @@ impl ModuleAdmission<'_> {
         limits: &isoplane_contracts::config::ValidationLimits,
     ) -> std::result::Result<ValidationReport, Vec<Violation>> {
         validate_portable(wasm, memory_limit, memory, Phase::Executable, limits)
+            .map(|it| it.report)
             .map_err(|failure| failure.violations)
     }
 
@@ -123,6 +132,7 @@ impl ModuleAdmission<'_> {
         limits: &isoplane_contracts::config::ValidationLimits,
     ) -> std::result::Result<ValidationReport, Vec<Violation>> {
         validate_portable(wasm, memory_limit, memory, Phase::Debug, limits)
+            .map(|it| it.report)
             .map_err(|failure| failure.violations)
     }
 }
@@ -147,10 +157,11 @@ fn validate_portable(
     memory: Option<GuestMemoryBytes>,
     phase: Phase,
     limits: &isoplane_contracts::config::ValidationLimits,
-) -> std::result::Result<ValidationReport, Refusal> {
+) -> std::result::Result<Inspection, Refusal> {
     let mut invalid = false;
     let mut v = report::Diagnostics::default();
     let mut report = ValidationReport::default();
+    let mut exports = CaptureExports::default();
 
     // The header says component or module, and the rejection can say which.
     if is_component(wasm) {
@@ -206,6 +217,9 @@ fn validate_portable(
                 &mut v,
             );
             check_bombs(&scan, &mut v, limits);
+            if v.is_empty() && (phase != Phase::Source || !report.has_initialize()) {
+                exports = scan.capture_exports();
+            }
         }
         Err(e) => {
             v.push(Violation::new(
@@ -236,7 +250,7 @@ fn validate_portable(
 
     let violations = v.into_violations();
     if violations.is_empty() {
-        Ok(report)
+        Ok(Inspection { report, exports })
     } else {
         Err(Refusal {
             malformed: invalid,
@@ -278,7 +292,7 @@ fn inspect(
     input: &ModuleInput,
     profile: &ModuleProfile,
     phase: Phase,
-) -> Result<ValidationReport, Refusal> {
+) -> Result<Inspection, Refusal> {
     validate_portable(
         input.wasm(),
         profile.memory_limit,
@@ -327,10 +341,10 @@ impl ModuleAdmission<'_> {
     ) -> Result<ValidationReport, AdmissionError> {
         let profile =
             ModuleProfile::for_application(runtime.clone(), manifest, ModulePurpose::Application);
-        let report = inspect(input, &profile, Phase::Source)
+        let inspection = inspect(input, &profile, Phase::Source)
             .map_err(|failure| AdmissionError::Rejected(failure.violations))?;
         size_budget(input, &profile)?;
-        Ok(report)
+        Ok(inspection.report)
     }
 
     pub(super) fn admit_module(
@@ -348,7 +362,7 @@ impl ModuleAdmission<'_> {
         {
             return Err(AdmissionFault::Denied);
         }
-        let mut report = inspect(&input, profile, phase).map_err(Refusal::classify)?;
+        let mut inspection = inspect(&input, profile, phase).map_err(Refusal::classify)?;
         if profile.guest_memory_bytes.is_some_and(|limit| {
             isoplane_contracts::config::memory_ceiling_bytes(limit.get())
                 > self.sandbox.memory_ceiling()
@@ -356,17 +370,18 @@ impl ModuleAdmission<'_> {
             return Err(AdmissionFault::Capacity);
         }
         if profile.purpose == ModulePurpose::Baseline
-            && (!report.has_initialize()
-                || !report
+            && (!inspection.report.has_initialize()
+                || !inspection
+                    .report
                     .optional_exports
                     .contains(&isoplane_contracts::guest::imports::exports::INITIALIZE_RUNTIME))
         {
             return Err(AdmissionFault::MissingStage);
         }
         size_budget(&input, profile).map_err(AdmissionFault::Size)?;
-        let instrumented = if phase == Phase::Source && report.has_initialize() {
+        let instrumented = if phase == Phase::Source && inspection.report.has_initialize() {
             let code = instrumentation::instrument(input.wasm()).map_err(AdmissionFault::State)?;
-            report = validate_portable(
+            inspection = validate_portable(
                 &code,
                 profile.memory_limit,
                 profile
@@ -384,7 +399,7 @@ impl ModuleAdmission<'_> {
             self.sandbox,
             profile,
             input,
-            report,
+            inspection,
             instrumented,
         ))
     }

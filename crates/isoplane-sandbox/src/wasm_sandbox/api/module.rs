@@ -1,6 +1,6 @@
 //! Owned portable input and the policy the sandbox applies before entry.
 use crate::wasm_sandbox::{
-    admission::{AdmissionError, ValidationReport},
+    admission::{AdmissionError, CaptureExports, Inspection, ValidationReport},
     runtime::StoreRuntime,
     ModuleHash, TemplateImage, WasmSandbox,
 };
@@ -96,8 +96,8 @@ impl ModuleProfile {
 /// Exact original bytes and the matching, possibly instrumented, code.
 pub struct AdmittedModule {
     source: ModuleInput,
-    report: ValidationReport,
-    instrumented: Option<Vec<u8>>,
+    inspection: Inspection,
+    instrumented: Option<(Vec<u8>, ModuleHash)>,
     issuer: Weak<StoreRuntime>,
     policy: ModuleProfile,
 }
@@ -107,16 +107,28 @@ impl AdmittedModule {
         engine: &WasmSandbox,
         policy: &ModuleProfile,
         source: ModuleInput,
-        report: ValidationReport,
+        inspection: Inspection,
         instrumented: Option<Vec<u8>>,
     ) -> Self {
         Self {
             source,
-            report,
-            instrumented,
+            inspection,
+            instrumented: instrumented.map(|code| {
+                let digest = ModuleHash::of(&code);
+                (code, digest)
+            }),
             issuer: Arc::downgrade(engine.stores()),
             policy: policy.clone(),
         }
+    }
+
+    pub(in crate::wasm_sandbox) fn exports_for(
+        &self,
+        sandbox: &WasmSandbox,
+        purpose: ModulePurpose,
+    ) -> Option<&CaptureExports> {
+        (self.policy.purpose == purpose && self.issuer.ptr_eq(&Arc::downgrade(sandbox.stores())))
+            .then_some(&self.inspection.exports)
     }
 
     pub(in crate::wasm_sandbox) fn matches(
@@ -138,23 +150,27 @@ impl AdmittedModule {
         code: &TemplateImage,
         purpose: ModulePurpose,
     ) -> Option<&ModuleProfile> {
-        (self.policy.purpose == purpose
-            && self.issuer.ptr_eq(&Arc::downgrade(engine.stores()))
-            && code.is_raw_for(engine)
-            && code.identity() == ModuleHash::of(self.compiler_input()))
-        .then_some(&self.policy)
+        self.exports_for(engine, purpose)?;
+        (code.is_raw_for(engine) && code.identity() == self.compiler_code().1)
+            .then_some(&self.policy)
     }
 
     pub fn source(&self) -> &ModuleInput {
         &self.source
     }
     pub fn report(&self) -> &ValidationReport {
-        &self.report
+        &self.inspection.report
     }
+    pub(in crate::wasm_sandbox) fn compiler_code(&self) -> (&[u8], ModuleHash) {
+        match &self.instrumented {
+            Some((bytes, digest)) => (bytes, *digest),
+            None => (self.source.wasm(), self.source.digest()),
+        }
+    }
+
+    #[cfg(any(test, feature = "test-util"))]
     pub fn compiler_input(&self) -> &[u8] {
-        self.instrumented
-            .as_deref()
-            .unwrap_or_else(|| self.source.wasm())
+        self.compiler_code().0
     }
 }
 

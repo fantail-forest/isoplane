@@ -44,6 +44,71 @@ pub(super) struct Scan<'a> {
     pub(super) automatic_start: bool,
 }
 
+/// Capture uses module order for mutable globals, and export order for
+/// tables. Stable sorting preserves aliases of the same global.
+#[derive(Default, Clone)]
+pub(in crate::wasm_sandbox) struct CaptureExports {
+    pub(in crate::wasm_sandbox) globals: Vec<String>,
+    pub(in crate::wasm_sandbox) tables: Vec<String>,
+}
+
+impl Scan<'_> {
+    pub(super) fn capture_exports(&self) -> CaptureExports {
+        let mut globals = Vec::new();
+        let mut tables = Vec::new();
+        for export in &self.exports {
+            match export.kind {
+                ExternalKind::Global
+                    if self.global_mutable.get(export.index as usize) == Some(&true) =>
+                {
+                    globals.push((export.index, export.name))
+                }
+                ExternalKind::Table => tables.push(export.name.to_owned()),
+                _ => {}
+            }
+        }
+        globals.sort_by_key(|&(index, _)| index);
+        CaptureExports {
+            globals: globals
+                .into_iter()
+                .map(|(_, name)| name.to_owned())
+                .collect(),
+            tables,
+        }
+    }
+}
+
+#[cfg(any(test, feature = "test-util"))]
+impl CaptureExports {
+    /// Harness modules may intentionally omit entry points, memory budgets
+    /// or initializer exports. Retain their actual captured state.
+    pub(in crate::wasm_sandbox) fn fixture(wasm: &[u8]) -> anyhow::Result<Self> {
+        let module = scan(wasm)?;
+        for import in &module.imports {
+            anyhow::ensure!(
+                isoplane_contracts::guest::imports::is_declared(import.module, import.name)
+                    || isoplane_contracts::guest::pal::lookup(import.module, import.name).is_some(),
+                "V1: undeclared import {}::{}",
+                import.module,
+                import.name
+            );
+        }
+        for memory in &module.memories {
+            anyhow::ensure!(!memory.shared, "V2: shared memory is not permitted");
+            anyhow::ensure!(
+                !memory.memory64,
+                "V3: 64-bit linear memory is not permitted"
+            );
+        }
+        anyhow::ensure!(
+            module.memories.len() == 1,
+            "V3: exactly one linear memory is required, found {}",
+            module.memories.len()
+        );
+        Ok(module.capture_exports())
+    }
+}
+
 pub(super) fn scan(wasm: &[u8]) -> anyhow::Result<Scan<'_>> {
     let mut s = Scan::default();
     for payload in Parser::new(0).parse_all(wasm) {

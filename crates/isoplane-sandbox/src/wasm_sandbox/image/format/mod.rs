@@ -207,7 +207,7 @@ impl WasmSandbox {
             }
         }
         let template = self
-            .compile_native(template_wasm)
+            .load_template(template_wasm)
             .and_then(|template| template.bind_filesystem(filesystem))
             .map_err(PreparedError::Engine)?;
         template.encode_unchanged(self.image_target(), identity)

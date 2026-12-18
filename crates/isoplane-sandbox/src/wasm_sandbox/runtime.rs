@@ -3,7 +3,7 @@
 use super::{
     admission,
     entry::watchdog::{Shared, Watchdog},
-    guest, image,
+    guest,
     image::format::native::NativeIndex,
     platform::PlatformAbstractionLayer,
     GuestFiles, Result, SandboxProfile, StoreState,
@@ -12,6 +12,7 @@ use std::sync::Arc;
 use wasmtime::{Instance, Linker, Module, Store};
 
 mod compilation;
+pub use compilation::{CompilerInput, NativeInputError, PrecompiledTemplate, ARTIFACT_FORMAT};
 mod probe;
 
 /// One configured Wasmtime engine, its guest interface and its image cache.
@@ -53,7 +54,7 @@ impl WasmSandbox {
     pub fn new(cfg: SandboxProfile) -> Result<Self> {
         // Before wasmtime installs its own handler, so wasmtime passes on the faults it does not claim.
         #[cfg(target_os = "linux")]
-        image::fault::install()?;
+        super::image::fault::install()?;
         let wasmtime = admission::profile::build_engine(&cfg)?;
         admission::profile::assert_feature_set(&wasmtime)?;
         let linker = guest::GuestInterface::link(&wasmtime).map_err(anyhow::Error::from)?;

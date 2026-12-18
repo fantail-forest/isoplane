@@ -181,8 +181,9 @@ fn a_mapped_artifact_is_equivalent_to_the_compiled_template() {
     .expect("engine");
     let paths = Compiler::write(&e, &wasm, &dir.path().join("private")).expect("precompile");
     let meta = std::fs::read(&paths.meta).expect("read meta");
+    let input = other.fixture_compilation(&wasm).expect("compiler input");
     // SAFETY: the metadata was written by `e` just above.
-    let err = unsafe { other.deserialize_file(&meta, &paths.cwasm) }
+    let err = unsafe { input.deserialize_file(&meta, &paths.cwasm) }
         .err()
         .expect("a differently configured engine must refuse the artifact");
     assert!(

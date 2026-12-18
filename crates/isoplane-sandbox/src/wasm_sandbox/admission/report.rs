@@ -135,6 +135,10 @@ impl Diagnostics {
         self.0.insert(index, (priority, violation));
     }
 
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     pub(super) fn into_violations(self) -> Vec<Violation> {
         self.0.into_iter().map(|(_, issue)| issue).collect()
     }

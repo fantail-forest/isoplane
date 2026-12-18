@@ -3,8 +3,11 @@
 //! Retention manages independent leases on sets of compiled artifacts.
 use anyhow::{bail, Context, Result};
 use isoplane_sandbox::wasm_sandbox::{
-    CompiledModule, ModuleHash, ModulePurpose, RuntimeCode, WasmSandbox,
+    CompiledModule, CompilerInput, ModuleHash, ModulePurpose, RuntimeCode,
 };
+
+#[cfg(any(test, feature = "test-util", feature = "rust-guests"))]
+use isoplane_sandbox::wasm_sandbox::WasmSandbox;
 
 pub mod retention;
 mod storage;
@@ -238,21 +241,23 @@ impl ProjectCompiler {
         // SAFETY: the authorization for this compiler covers all entries
         // under its root. The code lease retains the verified entry.
         let compiler = unsafe { Compiler::from_lease(lease) }.map_err(CacheError::Io)?;
-        compiler.cache.lookup(
-            &runtime.profile().engine,
-            runtime.admitted().compiler_input(),
-        )
+        let input = runtime
+            .profile()
+            .engine
+            .compilation(runtime.admitted(), ModulePurpose::Debug)
+            .ok_or(CacheError::Incompatible)?;
+        compiler.cache.lookup(input)
     }
 }
 
 impl CompilationCache<NativeStorage> {
     /// The artifact-cache key, including the module, engine, ABI and storage format.
     /// Computing it does not compile the module.
-    pub fn key(engine: &WasmSandbox, template_wasm: &[u8]) -> String {
+    fn key(module: ModuleHash, fingerprint: &str) -> String {
         format!(
             "{}-{}-abi{}-format{}",
-            ModuleHash::of(template_wasm).hex(),
-            engine.compiler_fingerprint(),
+            module.hex(),
+            fingerprint,
             isoplane_contracts::guest::ABI_REV,
             isoplane_sandbox::wasm_sandbox::ARTIFACT_FORMAT
         )
@@ -262,7 +267,7 @@ impl CompilationCache<NativeStorage> {
 impl Compiler {
     #[cfg(any(test, feature = "test-util"))]
     pub fn key(engine: &WasmSandbox, template_wasm: &[u8]) -> String {
-        CompilationCache::key(engine, template_wasm)
+        CompilationCache::key(ModuleHash::of(template_wasm), engine.compiler_fingerprint())
     }
 
     #[cfg(feature = "test-util")]
@@ -352,7 +357,10 @@ impl Compiler {
         engine: &WasmSandbox,
         admitted: &isoplane_sandbox::wasm_sandbox::AdmittedModule,
     ) -> Result<CompilationOutput, CacheError> {
-        self.cache.lookup(engine, admitted.compiler_input())
+        let input = engine
+            .compilation(admitted, ModulePurpose::Application)
+            .ok_or(CacheError::Incompatible)?;
+        self.cache.lookup(input)
     }
 
     pub(crate) fn cache(&self) -> &CompilationCache<NativeStorage> {
@@ -362,7 +370,7 @@ impl Compiler {
     /// Raw portable inputs are confined to the host's fixture builders.
     #[cfg(any(test, feature = "test-util"))]
     pub fn load(&self, engine: &WasmSandbox, wasm: &[u8]) -> Result<CompilationOutput> {
-        Ok(self.cache.lookup(engine, wasm)?)
+        Ok(self.cache.lookup(engine.fixture_compilation(wasm)?)?)
     }
 }
 
@@ -375,7 +383,10 @@ impl CompilationCache<NativeStorage> {
             return Err(CacheError::Incompatible);
         }
         let engine = &runtime.profile().engine;
-        let image = self.lookup(engine, runtime.admitted().compiler_input())?;
+        let input = engine
+            .compilation(runtime.admitted(), ModulePurpose::Baseline)
+            .ok_or(CacheError::Incompatible)?;
+        let image = self.lookup(input)?;
         let code = engine
             .runtime_code(runtime.admitted(), image.code)
             .ok_or(CacheError::Incompatible)?;
@@ -385,10 +396,13 @@ impl CompilationCache<NativeStorage> {
         })
     }
 
-    fn lookup(&self, engine: &WasmSandbox, wasm: &[u8]) -> Result<CompilationOutput, CacheError> {
+    fn lookup(&self, input: CompilerInput<'_>) -> Result<CompilationOutput, CacheError> {
         use isoplane_sandbox::wasm_sandbox::NativeInputError;
         check_cache_path(&self.directory, true).map_err(CacheError::Io)?;
-        let paths = ArtifactPaths::new(&self.directory, &Self::key(engine, wasm));
+        let paths = ArtifactPaths::new(
+            &self.directory,
+            &Self::key(input.digest(), input.fingerprint()),
+        );
         let mut present = true;
         for path in [&paths.meta, &paths.cwasm] {
             match std::fs::symlink_metadata(path) {
@@ -397,10 +411,9 @@ impl CompilationCache<NativeStorage> {
                 Err(error) => return Err(CacheError::Io(error.into())),
             }
         }
-        let expected = ModuleHash::of(wasm);
         let verify = |bytes: &[u8]| {
-            engine
-                .check_native_input(bytes, expected)
+            input
+                .check_native_input(bytes)
                 .map_err(|cause| match cause {
                     NativeInputError::Corrupt => CacheError::Corrupt(cause.into()),
                     NativeInputError::Incompatible => CacheError::Incompatible,
@@ -418,7 +431,7 @@ impl CompilationCache<NativeStorage> {
             {
                 verify(&std::fs::read(&paths.meta).map_err(|e| CacheError::Io(e.into()))?)?;
             }
-            let artifact = engine.precompile(wasm).map_err(CacheError::Compile)?;
+            let artifact = input.precompile().map_err(CacheError::Compile)?;
             for (path, bytes) in [
                 (&paths.meta, &artifact.meta),
                 (&paths.cwasm, &artifact.cwasm),
@@ -438,7 +451,7 @@ impl CompilationCache<NativeStorage> {
         // SAFETY: construction established the provenance of the directory.
         // Only the trusted compiler publishes files there, atomically and
         // without replacing inodes retained by active mappings.
-        let mut code = unsafe { engine.deserialize_file(&meta, &paths.cwasm) }.map_err(|e| {
+        let mut code = unsafe { input.deserialize_file(&meta, &paths.cwasm) }.map_err(|e| {
             if e.is::<std::io::Error>() {
                 CacheError::Io(e)
             } else {

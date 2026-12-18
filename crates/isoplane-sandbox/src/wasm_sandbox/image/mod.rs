@@ -21,7 +21,7 @@ pub use memory::MemoryLayer;
 pub use memory::IMAGE_PAGE_BYTES;
 use std::sync::Arc;
 
-use anyhow::{bail, Result};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use wasmtime::Module;
 
@@ -318,126 +318,6 @@ impl TemplateImage {
         self.inner.has_initialize
     }
 }
-
-/// Names of exported mutable globals, ordered by module global index. Only
-/// exported globals are reachable through wasmtime's public API, so a mutable
-/// global a guest does not export is invisible to hibernation.
-pub(crate) fn exported_mutable_globals(wasm: &[u8]) -> Result<Vec<String>> {
-    let mut mutability: Vec<bool> = Vec::new();
-    let mut exports: Vec<(String, u32)> = Vec::new();
-
-    for payload in wasmparser::Parser::new(0).parse_all(wasm) {
-        match payload? {
-            wasmparser::Payload::ImportSection(r) => {
-                for imp in r.into_imports() {
-                    if let wasmparser::TypeRef::Global(g) = imp?.ty {
-                        mutability.push(g.mutable);
-                    }
-                }
-            }
-            wasmparser::Payload::GlobalSection(r) => {
-                for g in r {
-                    mutability.push(g?.ty.mutable);
-                }
-            }
-            wasmparser::Payload::ExportSection(r) => {
-                for e in r {
-                    let e = e?;
-                    if e.kind == wasmparser::ExternalKind::Global {
-                        exports.push((e.name.to_string(), e.index));
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
-    exports.retain(|(_, idx)| mutability.get(*idx as usize).copied().unwrap_or(false));
-    exports.sort_by_key(|(_, idx)| *idx);
-    Ok(exports.into_iter().map(|(n, _)| n).collect())
-}
-
-/// Names of exported tables, in export order.
-pub(crate) fn exported_tables(wasm: &[u8]) -> Result<Vec<String>> {
-    let mut out = Vec::new();
-    for payload in wasmparser::Parser::new(0).parse_all(wasm) {
-        if let wasmparser::Payload::ExportSection(r) = payload? {
-            for e in r {
-                let e = e?;
-                if e.kind == wasmparser::ExternalKind::Table {
-                    out.push(e.name.to_string());
-                }
-            }
-        }
-    }
-    Ok(out)
-}
-
-/// The cheap structural checks the validator also makes, repeated here so a
-/// second linear memory or an undeclared import never reaches a slot, and so
-/// the error names the offender rather than wasmtime's "unknown import".
-pub(crate) fn structural_check(wasm: &[u8]) -> Result<()> {
-    let mut memories = 0usize;
-    for payload in wasmparser::Parser::new(0).parse_all(wasm) {
-        match payload? {
-            wasmparser::Payload::MemorySection(r) => {
-                for m in r {
-                    let m = m?;
-                    memories += 1;
-                    if m.shared {
-                        bail!("V2: shared memory is not permitted");
-                    }
-                    if m.memory64 {
-                        bail!("V3: 64-bit linear memory is not permitted");
-                    }
-                }
-            }
-            wasmparser::Payload::ImportSection(r) => {
-                for imp in r.into_imports() {
-                    let imp = imp?;
-                    if let wasmparser::TypeRef::Memory(_) = imp.ty {
-                        memories += 1;
-                    }
-                    let declared =
-                        isoplane_contracts::guest::imports::is_declared(imp.module, imp.name)
-                            || isoplane_contracts::guest::pal::lookup(imp.module, imp.name)
-                                .is_some();
-                    if !declared {
-                        bail!(
-                            "V1: undeclared import `{}::{}`; neither `isoplane:platform` nor the \
-                             WASI PAL whitelist declares it",
-                            imp.module,
-                            imp.name
-                        );
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    if memories != 1 {
-        bail!("V3: exactly one linear memory is required, found {memories}");
-    }
-    Ok(())
-}
-
-/// The executable loader checks this metadata before mapping compiled
-/// code. It also supplies the names needed alongside the `.cwasm` file.
-#[derive(Serialize, Deserialize)]
-pub(crate) struct ArtifactMeta {
-    pub magic: [u8; 8],
-    pub format: u32,
-    pub(in crate::wasm_sandbox) abi_rev: u32,
-    pub module_hash: [u8; 32],
-    pub engine_fingerprint: String,
-    /// blake3 of the `.cwasm`, checked before the file is mapped.
-    pub cwasm_hash: [u8; 32],
-    pub mut_global_names: Vec<String>,
-    pub table_names: Vec<String>,
-}
-
-pub(crate) const ARTIFACT_MAGIC: [u8; 8] = *b"ISOPTMPL";
-pub const ARTIFACT_FORMAT: u32 = 7;
 
 mod activation;
 #[cfg(any(test, feature = "test-util"))]
