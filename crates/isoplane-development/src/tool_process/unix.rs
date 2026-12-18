@@ -1,7 +1,6 @@
 use std::io;
-use std::os::fd::IntoRawFd;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
@@ -11,62 +10,33 @@ use rustix::fd::OwnedFd;
 use rustix::process::{getpgid, pidfd_open, Pid, PidfdFlags};
 
 #[cfg(target_os = "macos")]
-#[path = "process_macos.rs"]
 mod macos;
 
-use crate::process_records::{NativeProcessStarted, Start};
-
-pub(crate) struct OwnedChild {
+pub(crate) struct ProcessTree {
     child: Mutex<Child>,
     pid: libc::pid_t,
     reaped: Mutex<bool>,
     cleanup_grace: Duration,
 }
 
-pub(crate) fn start(settings: Start) -> io::Result<NativeProcessStarted> {
-    let mut child = Command::new(settings.executable)
-        .args(settings.arguments)
-        .current_dir(settings.directory)
-        .env_clear()
-        .envs(settings.environment)
-        .process_group(0)
-        .stdin(Stdio::piped())
-        .stdout(if settings.capture_output {
-            Stdio::piped()
-        } else {
-            Stdio::inherit()
+impl ProcessTree {
+    pub(super) fn spawn(mut command: Command, cleanup_grace: Duration) -> io::Result<Self> {
+        let child = command.process_group(0).spawn()?;
+        let pid = child.id() as libc::pid_t;
+        Ok(Self {
+            child: Mutex::new(child),
+            pid,
+            reaped: Mutex::new(false),
+            cleanup_grace,
         })
-        .stderr(if settings.capture_errors {
-            Stdio::piped()
-        } else {
-            Stdio::inherit()
-        })
-        .spawn()?;
-    let stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| io::Error::other("owned child has no stdin pipe"))?
-        .into_raw_fd();
-    let stdout = child.stdout.take().map(IntoRawFd::into_raw_fd);
-    let stderr = child.stderr.take().map(IntoRawFd::into_raw_fd);
-    let id = child.id();
-    let pid = id as libc::pid_t;
-    let owner = Box::new(OwnedChild {
-        child: Mutex::new(child),
-        pid,
-        reaped: Mutex::new(false),
-        cleanup_grace: Duration::from_millis(settings.cleanup_grace_ms),
-    });
-    Ok(NativeProcessStarted {
-        handle: Box::into_raw(owner).cast(),
-        pid: id,
-        stdin: stdin.into(),
-        stdout: stdout.map_or(-1, Into::into),
-        stderr: stderr.map_or(-1, Into::into),
-    })
+    }
+
+    pub(super) fn leader(&mut self) -> &mut Child {
+        self.child.get_mut()
+    }
 }
 
-impl OwnedChild {
+impl ProcessTree {
     pub fn terminate(&self) -> io::Result<()> {
         let reaped = self.reaped.lock();
         if !*reaped {
@@ -193,7 +163,7 @@ impl OwnedChild {
     }
 }
 
-impl Drop for OwnedChild {
+impl Drop for ProcessTree {
     fn drop(&mut self) {
         if !*self.reaped.get_mut() {
             if let Err(error) = self

@@ -1,7 +1,7 @@
 use std::io;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, IntoRawHandle, OwnedHandle};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
@@ -21,9 +21,7 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::System::IO::{CreateIoCompletionPort, GetQueuedCompletionStatus};
 
-use crate::process_records::{NativeProcessStarted, Start};
-
-pub(crate) struct OwnedChild {
+pub(crate) struct ProcessTree {
     child: Mutex<Child>,
     job: Job,
     port: OwnedHandle,
@@ -100,65 +98,33 @@ fn resume(pid: u32) -> io::Result<()> {
     }
 }
 
-pub(crate) fn start(settings: Start) -> io::Result<NativeProcessStarted> {
-    let (job, port) = create_job()?;
-    let mut child = Command::new(settings.executable)
-        .args(settings.arguments)
-        .current_dir(settings.directory)
-        .env_clear()
-        .envs(settings.environment)
-        .creation_flags(CREATE_SUSPENDED)
-        .stdin(Stdio::piped())
-        .stdout(if settings.capture_output {
-            Stdio::piped()
-        } else {
-            Stdio::inherit()
+impl ProcessTree {
+    pub(super) fn spawn(mut command: Command, cleanup_grace: Duration) -> io::Result<Self> {
+        let (job, port) = create_job()?;
+        let mut child = command.creation_flags(CREATE_SUSPENDED).spawn()?;
+        if let Err(error) = job
+            .assign_process(child.as_raw_handle() as isize)
+            .map_err(io::Error::other)
+            .and_then(|()| resume(child.id()))
+        {
+            child.kill()?;
+            child.wait()?;
+            return Err(error);
+        }
+        Ok(Self {
+            child: Mutex::new(child),
+            job,
+            port,
+            cleanup_grace,
         })
-        .stderr(if settings.capture_errors {
-            Stdio::piped()
-        } else {
-            Stdio::inherit()
-        })
-        .spawn()?;
-    if let Err(error) = job
-        .assign_process(child.as_raw_handle() as isize)
-        .map_err(io::Error::other)
-        .and_then(|()| resume(child.id()))
-    {
-        child.kill()?;
-        child.wait()?;
-        return Err(error);
     }
-    let stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| io::Error::other("owned child has no stdin pipe"))?
-        .into_raw_handle() as isize as i64;
-    let stdout = child
-        .stdout
-        .take()
-        .map(|pipe| pipe.into_raw_handle() as isize as i64);
-    let stderr = child
-        .stderr
-        .take()
-        .map(|pipe| pipe.into_raw_handle() as isize as i64);
-    let pid = child.id();
-    let owner = Box::new(OwnedChild {
-        child: Mutex::new(child),
-        job,
-        port,
-        cleanup_grace: Duration::from_millis(settings.cleanup_grace_ms),
-    });
-    Ok(NativeProcessStarted {
-        handle: Box::into_raw(owner).cast(),
-        pid,
-        stdin,
-        stdout: stdout.unwrap_or(-1),
-        stderr: stderr.unwrap_or(-1),
-    })
+
+    pub(super) fn leader(&mut self) -> &mut Child {
+        self.child.get_mut()
+    }
 }
 
-impl OwnedChild {
+impl ProcessTree {
     pub fn terminate(&self) -> io::Result<()> {
         // SAFETY: the owned job is alive, identifies only this process tree, and can be cancelled concurrently with wait.
         if unsafe { TerminateJobObject(self.job.handle() as HANDLE, 1) } == 0 {
@@ -228,7 +194,7 @@ impl OwnedChild {
     }
 }
 
-impl Drop for OwnedChild {
+impl Drop for ProcessTree {
     fn drop(&mut self) {
         if let Err(error) = self
             .terminate()

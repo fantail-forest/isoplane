@@ -3,16 +3,12 @@ mod cache_report;
 mod debug;
 mod error;
 mod interop;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-mod process;
-#[cfg(windows)]
-#[path = "process_windows.rs"]
-mod process;
 mod process_records;
 mod runtime_cache;
 pub mod session;
 mod session_events;
 mod session_options;
+mod tool_process;
 
 use std::ffi::c_void;
 use std::mem::MaybeUninit;
@@ -233,7 +229,7 @@ pub unsafe extern "C" fn isoplane_process_start(
     boundary(|| {
         // SAFETY: the managed caller pins the settings and the report's storage.
         let (settings, started) = unsafe { (record(settings)?.read()?, output(started)?) };
-        started.write(process::start(settings)?);
+        started.write(settings.start()?.into());
         Ok(())
     })
 }
@@ -253,7 +249,7 @@ pub unsafe extern "C" fn isoplane_process_wait(
         // SAFETY: the managed owner retains the process and the report's storage until this call finishes.
         let (process, exit_code) = unsafe {
             (
-                record(handle.cast::<process::OwnedChild>())?,
+                record(handle.cast::<tool_process::ProcessTree>())?,
                 output(exit_code)?,
             )
         };
@@ -270,7 +266,7 @@ pub unsafe extern "C" fn isoplane_process_wait(
 pub unsafe extern "C" fn isoplane_process_stop(handle: *mut c_void) -> NativeResult {
     boundary(|| {
         // SAFETY: the managed owner retains the process during cancellation.
-        let process = unsafe { record(handle.cast::<process::OwnedChild>())? };
+        let process = unsafe { record(handle.cast::<tool_process::ProcessTree>())? };
         process.terminate()?;
         Ok(())
     })
@@ -283,7 +279,7 @@ pub unsafe extern "C" fn isoplane_process_stop(handle: *mut c_void) -> NativeRes
 #[no_mangle]
 pub unsafe extern "C" fn isoplane_process_free(handle: *mut c_void) {
     // SAFETY: the managed owner joins the waiter before transferring sole ownership.
-    unsafe { drop(Box::from_raw(handle.cast::<process::OwnedChild>())) };
+    unsafe { drop(Box::from_raw(handle.cast::<tool_process::ProcessTree>())) };
 }
 
 /// Reports the compiled runtimes in the per-user runtime cache at the
