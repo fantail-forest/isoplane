@@ -3,7 +3,7 @@ use std::sync::Arc;
 use isoplane_sandbox::wasm_sandbox::{SliceEntry, WasmSandbox};
 
 use super::SliceScheduler;
-use crate::execution_engine::completion::TurnRecovery;
+use crate::execution_engine::completion::{InvocationCompletion, TurnRecovery};
 use crate::execution_engine::{
     instances::resident::{LifecycleTier, ResidentInstance},
     operations::{self, INSTANCE_WORK},
@@ -54,8 +54,7 @@ impl SliceScheduler {
             return true;
         };
         let Some((guard, owner)) = self.instances.begin_background(slot, &entry, permit, || {
-            self.completion
-                .background_owner(entry.clone(), &record, budget)
+            InvocationCompletion::background_owner(entry.clone(), &record, budget)
         }) else {
             return false;
         };

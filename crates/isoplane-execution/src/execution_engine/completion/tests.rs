@@ -214,9 +214,6 @@ fn completion_events_keep_queue_and_park_wall_separate_from_hot_occupancy() {
         .expect("the reactor's one thread is held");
     let now = Arc::new(AtomicU64::new(100));
     let clock = now.clone();
-    executor
-        .completion
-        .use_clock(Arc::new(move || Some(clock.load(Ordering::SeqCst))));
     let mut behaviour = FakeBehaviour::program([
         Step::Park {
             imports: vec![("clock_deadline_in", 600_000)],
@@ -232,6 +229,12 @@ fn completion_events_keep_queue_and_park_wall_separate_from_hot_occupancy() {
     behaviour.slice_occupancy = Some(Duration::from_nanos(11));
     let events = Events::new("completion-clock");
     let module = app(&executor, events.app(), behaviour);
+    executor
+        .lifecycle
+        .current(&module)
+        .unwrap()
+        .accounting()
+        .use_clock(move || Some(clock.load(Ordering::SeqCst)));
     let rx = executor
         .submit(
             &module,
@@ -385,9 +388,14 @@ fn unavailable_admission_clock_is_reported_as_missing_total_wall() {
         exec_threads: 1,
         ..crate::fakes::execution_config("completion-no-clock")
     });
-    executor.completion.use_clock(Arc::new(|| None));
     let events = Events::new("completion-no-clock");
     let module = app(&executor, events.app(), FakeBehaviour::done());
+    executor
+        .lifecycle
+        .current(&module)
+        .unwrap()
+        .accounting()
+        .use_clock(|| None);
     executor
         .dispatch_blocking(
             &module,

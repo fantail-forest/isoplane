@@ -51,7 +51,8 @@ fn add_occupied(total: &AtomicU64, ns: u64) {
     });
 }
 
-pub(super) type CompletionClock = Arc<dyn Fn() -> Option<u64> + Send + Sync>;
+#[cfg(test)]
+type CompletionClock = Box<dyn Fn() -> Option<u64> + Send + Sync>;
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Usage {
@@ -155,6 +156,8 @@ pub(super) struct GenerationAccounting {
     reports: ExecutionReports,
     metrics: Arc<ExecutionMetrics>,
     meters: Arc<ApplicationUsage>,
+    #[cfg(test)]
+    clock: std::sync::OnceLock<CompletionClock>,
 }
 
 impl GenerationAccounting {
@@ -169,12 +172,27 @@ impl GenerationAccounting {
             registration,
             tenant: tenant.to_owned(),
             revision: revision.clone(),
+            #[cfg(test)]
+            clock: std::sync::OnceLock::new(),
             reports,
             meters: Arc::new(ApplicationUsage::for_tenant(
                 metrics.tenant_accounting(tenant),
             )),
             metrics,
         })
+    }
+
+    fn timestamp(&self) -> Option<u64> {
+        #[cfg(test)]
+        if let Some(clock) = self.clock.get() {
+            return clock();
+        }
+        try_read_mono_ns()
+    }
+
+    #[cfg(test)]
+    pub(super) fn use_clock(&self, read: impl Fn() -> Option<u64> + Send + Sync + 'static) {
+        assert!(self.clock.set(Box::new(read)).is_ok());
     }
 
     pub(super) fn meters(&self) -> Arc<ApplicationUsage> {
@@ -194,7 +212,6 @@ pub(super) struct ExecutionAccounting {
     subscriber: tracing::Dispatch,
     budget: RemainingBudget,
     started_ns: Option<u64>,
-    clock: CompletionClock,
 }
 
 impl ExecutionAccounting {
@@ -203,7 +220,6 @@ impl ExecutionAccounting {
         record: &DispatchRecord,
         invocation: Option<InvocationId>,
         budget: RemainingBudget,
-        clock: CompletionClock,
     ) -> anyhow::Result<Self> {
         let token = DispatchToken::next(&NEXT_TOKEN)?;
         let work = invocation.map_or(
@@ -215,6 +231,7 @@ impl ExecutionAccounting {
             version=%revision.version,dispatch_id=record.dispatch_id,dispatch_token=token.0,
             dispatch_kind=record.kind.label(),instance=tracing::field::Empty);
         Ok(Self {
+            started_ns: source.timestamp(),
             source,
             work,
             token,
@@ -223,8 +240,6 @@ impl ExecutionAccounting {
             kind: record.kind.label(),
             subscriber: tracing::dispatcher::get_default(Clone::clone),
             budget,
-            started_ns: clock(),
-            clock,
         })
     }
 
@@ -259,7 +274,7 @@ impl ExecutionAccounting {
 
     fn elapsed_ns(&self) -> Option<u64> {
         self.started_ns
-            .zip((self.clock)())
+            .zip(self.source.timestamp())
             .and_then(|(start, end)| end.checked_sub(start))
     }
 

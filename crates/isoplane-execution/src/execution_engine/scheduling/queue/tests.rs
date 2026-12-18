@@ -69,7 +69,6 @@ fn job_on(
         &rec,
         isoplane_sandbox::wasm_sandbox::RemainingBudget::default(),
         Some(receipt),
-        Arc::new(crate::execution_engine::mono_ns),
     )
     .expect("queue fixture correlation token");
     Box::new(UnstartedInvocation::new(

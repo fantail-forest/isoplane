@@ -12,7 +12,6 @@ use isoplane_contracts::{
     identity::LocalTarget,
 };
 use isoplane_sandbox::wasm_sandbox::RemainingBudget;
-use parking_lot::RwLock;
 use tokio::sync::oneshot;
 use tracing::{instrument::WithSubscriber, Instrument};
 
@@ -43,7 +42,6 @@ pub(super) struct InvocationAdmission {
     metrics: Arc<ExecutionMetrics>,
     reports: accounting::ExecutionReports,
     tasks: state::tasks::TaskScope,
-    clock: Arc<RwLock<accounting::CompletionClock>>,
     wall_cap: u32,
     response_bytes: usize,
     next_dispatch: AtomicU64,
@@ -56,7 +54,6 @@ impl InvocationAdmission {
         queue: Arc<dyn InvocationQueue>,
         metrics: Arc<ExecutionMetrics>,
         tasks: state::tasks::TaskScope,
-        clock: Arc<RwLock<accounting::CompletionClock>>,
         reports: accounting::ExecutionReports,
     ) -> Self {
         Self {
@@ -65,7 +62,6 @@ impl InvocationAdmission {
             metrics,
             reports,
             tasks,
-            clock,
             breaker: RouteBreaker::new(cfg.breaker),
             wall_cap: cfg.slice_wall_ms_cap,
             response_bytes: cfg.response_queue_bytes,
@@ -102,7 +98,6 @@ impl InvocationAdmission {
                 spent_ns: 0,
             },
             Some(receipt),
-            self.clock.read().clone(),
         )
     }
 

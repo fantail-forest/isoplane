@@ -20,7 +20,7 @@ use isoplane_contracts::{
     outcome::Outcome,
 };
 use isoplane_sandbox::wasm_sandbox::{Completion, RemainingBudget, SliceReport};
-use parking_lot::{Mutex, RwLock};
+use parking_lot::Mutex;
 
 use super::{
     accounting::statistics::ExecutionMetrics,
@@ -49,7 +49,6 @@ pub(super) struct InvocationCompletion {
     tasks: state::tasks::TaskScope,
     metrics: Arc<ExecutionMetrics>,
     grace: Duration,
-    clock: Arc<RwLock<CompletionClock>>,
 }
 
 impl InvocationCompletion {
@@ -59,7 +58,6 @@ impl InvocationCompletion {
         tasks: state::tasks::TaskScope,
         metrics: Arc<ExecutionMetrics>,
         grace: Duration,
-        clock: Arc<RwLock<CompletionClock>>,
     ) -> Arc<Self> {
         Arc::new(Self {
             operations,
@@ -67,7 +65,6 @@ impl InvocationCompletion {
             tasks,
             metrics,
             grace,
-            clock,
         })
     }
 
@@ -87,20 +84,15 @@ impl InvocationCompletion {
     }
 
     pub(super) fn background_owner(
-        &self,
         entry: Arc<Registration>,
         record: &DispatchRecord,
         budget: RemainingBudget,
     ) -> anyhow::Result<Arc<InvocationOwner>> {
-        InvocationOwner::new(entry, record, budget, None, self.clock.read().clone())
-    }
-    #[cfg(test)]
-    pub(super) fn use_clock(&self, clock: CompletionClock) {
-        *self.clock.write() = clock;
+        InvocationOwner::new(entry, record, budget, None)
     }
 }
 
-use super::accounting::{CompletionClock, ExecutionAccounting, ExecutionRecord, Usage};
+use super::accounting::{ExecutionAccounting, ExecutionRecord, Usage};
 
 pub(super) use isoplane_contracts::outcome::TerminalReason;
 
@@ -191,11 +183,10 @@ impl InvocationOwner {
         record: &DispatchRecord,
         budget: RemainingBudget,
         receipt: Option<Receipt>,
-        clock: CompletionClock,
     ) -> anyhow::Result<Arc<Self>> {
         let invocation = receipt.as_ref().map(|receipt| receipt.invocation);
         let accounting =
-            ExecutionAccounting::start(entry.accounting(), record, invocation, budget, clock)?;
+            ExecutionAccounting::start(entry.accounting(), record, invocation, budget)?;
         let ownership = entry.retain_work();
         Ok(Arc::new(Self {
             accounting,

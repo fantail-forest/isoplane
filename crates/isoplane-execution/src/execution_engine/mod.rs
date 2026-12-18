@@ -12,7 +12,6 @@ use accounting::statistics::ExecutionMetrics;
 pub use accounting::statistics::{ExecutionCounters, ExecutionSnapshot};
 use isoplane_sandbox::wasm_sandbox::OperationServices;
 use operations::PendingOperations;
-use parking_lot::RwLock;
 pub use route_breaker::RouteBreakerConfig;
 use state::scope::{OperationRuntime, ReadySignal};
 
@@ -408,15 +407,12 @@ impl ExecutionEngine {
             shutdown.clone(),
             images,
         );
-        let completion_clock: Arc<RwLock<accounting::CompletionClock>> =
-            Arc::new(RwLock::new(Arc::new(mono_ns)));
         let completion = InvocationCompletion::new(
             futures.clone(),
             wake,
             tasks.clone(),
             metrics.clone(),
             Duration::from_millis(cfg.cancellation_grace_ms),
-            completion_clock.clone(),
         );
         let scheduler = SliceScheduler::new(
             &cfg,
@@ -433,7 +429,6 @@ impl ExecutionEngine {
             scheduler.clone(),
             metrics.clone(),
             tasks,
-            completion_clock,
             reports,
         );
         let executor = Arc::new_cyclic(|handle| ExecutionEngine {
