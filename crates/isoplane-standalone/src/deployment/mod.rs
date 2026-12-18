@@ -38,13 +38,14 @@ pub struct DeploymentProducer {
 }
 
 impl DeploymentProducer {
-    fn acquire(cfg: &CommandInputs) -> Result<Self, DeployError> {
+    async fn acquire(cfg: &CommandInputs) -> Result<Self, DeployError> {
         let installation =
             DeploymentInstallation::configured(&cfg.owner, cfg.application_settings.clone())
                 .map_err(|error| DeployError::Configuration(error.into()))?;
         // SAFETY: the private installation is controlled by this operator.
         // Only this installation's compiler and publisher can supply native images.
-        let lease = unsafe { installation.begin(&cfg.data_dir) }.map_err(DeployError::Lock)?;
+        let lease =
+            unsafe { installation.begin(&cfg.data_dir).await }.map_err(DeployError::Lock)?;
         Ok(Self {
             installation,
             lease,
@@ -81,9 +82,11 @@ impl DeploymentProducer {
             bundle,
             stop,
         } = request;
-        let verified = ServerConfiguration::validate(cfg)
+        let verified = tokio::task::spawn_blocking(move || ServerConfiguration::validate(cfg))
+            .await
+            .map_err(|_| DeployError::Unavailable)?
             .map_err(|error| DeployError::Configuration(error.into()))?;
-        let cfg = verified.inputs();
+        let cfg = verified.shared_inputs();
         let app = cfg
             .apps
             .iter()
@@ -101,40 +104,66 @@ impl DeploymentProducer {
         if stop.is_cancelled() {
             return Err(DeployError::Cancelled);
         }
-        let producer = Self::acquire(cfg)?;
-        let inventory = ServerConfiguration::inventory(&verified)
-            .map_err(|error| DeployError::Configuration(error.into()))?
-            .ok_or_else(|| {
-                DeployError::Configuration(anyhow::anyhow!(
-                    "preparation.runtimes must name the installed SDK runtime directory"
-                ))
+        let producer = Self::acquire(&cfg).await?;
+        let bundle = bundle.to_owned();
+        let selected = app.clone();
+        let policy = policy.clone();
+        let cancelled = stop.clone();
+        // A large package or a cold runtime must not keep the caller from
+        // observing shutdown. Transfer the producer with this work so the
+        // installation lock covers every read, including on cancellation.
+        let (producer, package, runtime) = tokio::task::spawn_blocking(move || {
+            if cancelled.is_cancelled() {
+                return Err(DeployError::Cancelled);
+            }
+            let inventory = ServerConfiguration::inventory(&verified)
+                .map_err(|error| DeployError::Configuration(error.into()))?
+                .ok_or_else(|| {
+                    DeployError::Configuration(anyhow::anyhow!(
+                        "preparation.runtimes must name the installed SDK runtime directory"
+                    ))
+                })?;
+            let reader = ApplicationPackageReader::new(
+                inventory.restrict(selected.runtime_release.as_ref()),
+            );
+            let package = reader.read(PackageInput {
+                path: &bundle,
+                policy: &selected.manifest,
             })?;
-        let reader =
-            ApplicationPackageReader::new(inventory.restrict(app.runtime_release.as_ref()));
-        let package = reader.read(PackageInput {
-            path: bundle,
-            policy: &app.manifest,
-        })?;
-        if stop.is_cancelled() {
-            return Err(DeployError::Cancelled);
+            if cancelled.is_cancelled() {
+                return Err(DeployError::Cancelled);
+            }
+            let runtime = runtime_assembly::deployment(&verified, &selected, &policy, &package)
+                .map_err(DeployError::Configuration)?;
+            Ok((producer, package, runtime))
+        })
+        .await
+        .map_err(|_| DeployError::Unavailable)??;
+
+        let result = async {
+            if stop.is_cancelled() {
+                return Err(DeployError::Cancelled);
+            }
+            let (inputs, lifecycle) = runtime;
+            let stage = producer
+                .installation
+                .stage(&producer.lease, package, inputs)
+                .await
+                .map_err(DeployError::stage)?;
+            let report = Self::prepare(lifecycle(&stage), &stage, stop).await?;
+            producer
+                .select(stage, report, &cfg.owner, &app.hosts, stop)
+                .await
         }
-        let (inputs, lifecycle) = runtime_assembly::deployment(&verified, app, policy, &package)
-            .map_err(DeployError::Configuration)?;
-        let stage = producer
-            .installation
-            .stage(&producer.lease, package, inputs)
-            .await
-            .map_err(DeployError::stage)?;
-        let report = Self::prepare(lifecycle(&stage), &stage, stop).await?;
-        producer
-            .select(stage, report, &cfg.owner, &app.hosts, stop)
-            .await
+        .await;
+        producer.lease.close().await;
+        result
     }
 
-    /// Consume this command's selection right. An ambiguous exchange leaves
+    /// Consume the prepared revision when selecting it. An ambiguous exchange leaves
     /// the candidate intact for reconciliation by the installation owner.
     async fn select(
-        self,
+        &self,
         stage: StagedRevision,
         report: PreparationReport,
         owner: &str,

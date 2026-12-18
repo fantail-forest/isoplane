@@ -61,10 +61,10 @@ impl Site {
     fn root(&self) -> std::path::PathBuf {
         self.directory.path().join("installation")
     }
-    fn begin(&self) -> Result<InstallationLease, InstallationError> {
+    async fn begin(&self) -> Result<InstallationLease, InstallationError> {
         // SAFETY: the installation is fresh and private. Only production
         // compilation and publication create native bytes under its root.
-        unsafe { self.install.begin(&self.root()) }
+        unsafe { self.install.begin(&self.root()).await }
     }
     fn serving(&self) -> ServingCatalog {
         catalog::serving(&self.root(), "owner", 1, &["example"]).unwrap()
@@ -125,8 +125,8 @@ fn artifacts(root: &Path) -> usize {
 #[tokio::test]
 async fn private_staging_does_not_compile_and_an_offline_receipt_loads_after_restart() {
     let site = Site::new();
-    let lease = site.begin().unwrap();
-    assert!(matches!(site.begin(), Err(InstallationError::Busy)));
+    let lease = site.begin().await.unwrap();
+    assert!(matches!(site.begin().await, Err(InstallationError::Busy)));
     let stage = site.stage(&lease).await;
     let revision = stage.revision().clone();
     let runtime = stage.runtime().clone();
@@ -165,6 +165,7 @@ async fn private_staging_does_not_compile_and_an_offline_receipt_loads_after_res
     drop(lease);
     drop(
         site.begin()
+            .await
             .expect("a released provider must no longer keep the producer lock"),
     );
     drop(provider);
@@ -211,7 +212,7 @@ async fn private_staging_does_not_compile_and_an_offline_receipt_loads_after_res
 async fn wrong_receipts_and_cancelled_handoffs_leave_no_selection() {
     let site = Site::new();
     for cancelled in [false, true] {
-        let lease = site.begin().unwrap();
+        let lease = site.begin().await.unwrap();
         let stage = site.stage(&lease).await;
         let mut receipt = prepare(&stage).await.template;
         let cancel = CancellationToken::new();
@@ -246,7 +247,7 @@ async fn a_delayed_live_handoff_can_pin_the_receipt_and_cannot_fall_back_to_offl
     let _daemon = guard.daemon().unwrap();
     server.routes.finish_startup(&mut guard, &[]).unwrap();
     drop(guard);
-    let lease = site.begin().unwrap();
+    let lease = site.begin().await.unwrap();
     let stage = site.stage(&lease).await;
     let report = prepare(&stage).await;
     let outcome = site
@@ -257,7 +258,7 @@ async fn a_delayed_live_handoff_can_pin_the_receipt_and_cannot_fall_back_to_offl
     let OfflineSelection::LiveOwner(receipt) = outcome else {
         panic!("active daemon")
     };
-    assert!(matches!(site.begin(), Err(InstallationError::Busy)));
+    assert!(matches!(site.begin().await, Err(InstallationError::Busy)));
     drop(lease);
     assert_eq!(
         artifacts(&site.root()),
@@ -282,7 +283,7 @@ async fn a_delayed_live_handoff_can_pin_the_receipt_and_cannot_fall_back_to_offl
 async fn stale_publication_is_refused_and_an_identical_capture_gets_the_same_receipt() {
     use isoplane_providers::artifact_manager::Capture;
     let site = Site::new();
-    let lease = site.begin().unwrap();
+    let lease = site.begin().await.unwrap();
     let stage = site.stage(&lease).await;
     let provider = stage.artifacts();
     let Executable::Inputs(inputs) = provider
@@ -331,7 +332,7 @@ async fn stale_publication_is_refused_and_an_identical_capture_gets_the_same_rec
 #[tokio::test]
 async fn a_corrupt_stored_base_refuses_readback_and_never_binds_the_reference() {
     let site = Site::new();
-    let lease = site.begin().unwrap();
+    let lease = site.begin().await.unwrap();
     let stage = site.stage(&lease).await;
     let provider = stage.artifacts();
     let Executable::Inputs(_) = provider
@@ -381,7 +382,7 @@ async fn a_corrupt_stored_base_refuses_readback_and_never_binds_the_reference() 
 #[tokio::test]
 async fn a_malformed_baseline_reference_is_refused_before_serving() {
     let site = Site::new();
-    let lease = site.begin().unwrap();
+    let lease = site.begin().await.unwrap();
     let stage = site.stage(&lease).await;
     let report = prepare(&stage).await;
     let selected = site

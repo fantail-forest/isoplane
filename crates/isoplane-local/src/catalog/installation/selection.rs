@@ -14,7 +14,7 @@ use isoplane_contracts::{
     lifecycle::{TemplateReference, TemplateScope},
 };
 use isoplane_providers::{
-    application_metadata_source::Descriptor,
+    application_metadata_source::{Descriptor, RecordError as MetadataError},
     application_secret_source::{ApplicationSecretSource, SettingsSnapshot},
     artifact_manager::ArtifactError,
 };
@@ -36,6 +36,8 @@ pub enum InstallationError {
     Record(#[source] RecordError),
     #[error("offline selection visible with unconfirmed durability: {0}")]
     Unconfirmed(#[source] RecordError),
+    #[error("offline selection worker stopped without a result")]
+    SelectionUnknown,
     #[error("deployment artifact: {0}")]
     Artifact(#[from] ArtifactError),
     #[error("deployment cancelled before selection")]
@@ -72,6 +74,16 @@ impl From<BundleError> for InstallationError {
     }
 }
 
+impl From<MetadataError> for InstallationError {
+    fn from(error: MetadataError) -> Self {
+        match error {
+            MetadataError::Denied => Self::Denied,
+            MetadataError::Stale => Self::Stale,
+            other => Self::Artifact(other.into()),
+        }
+    }
+}
+
 impl From<RecordError> for InstallationError {
     fn from(error: RecordError) -> Self {
         match error {
@@ -87,13 +99,19 @@ impl From<RecordError> for InstallationError {
 /// The command keeps this lease through its last handoff attempt.
 pub struct InstallationLease {
     authority: Arc<()>,
+    active: Arc<ActiveInstallation>,
+}
+
+/// The lease cannot be copied by its caller. Filesystem workers keep
+/// exclusion until they return, even when the caller stops awaiting them.
+struct ActiveInstallation {
     records: DeploymentRecords,
     producer: Arc<crate::catalog::DeploymentLock>,
-    packages: Arc<BundleStaging>,
+    packages: BundleStaging,
     live_exchange: std::sync::atomic::AtomicBool,
 }
 
-impl Drop for InstallationLease {
+impl Drop for ActiveInstallation {
     fn drop(&mut self) {
         // A socket reply may be lost before the daemon can pin the
         // publication. Leave ambiguous candidates for recovery.
@@ -131,7 +149,7 @@ impl StagedRevision {
         lease: &InstallationLease,
         reference: &TemplateReference,
     ) -> Result<DeploymentPin, InstallationError> {
-        if !Arc::ptr_eq(&self.producer, &lease.producer) {
+        if !Arc::ptr_eq(&self.producer, &lease.active.producer) {
             return Err(InstallationError::Denied);
         }
         if reference.scope != TemplateScope::Installation
@@ -171,18 +189,28 @@ pub enum OfflineSelection {
 }
 
 impl DeploymentInstallation {
+    /// Obtain exclusion before opening the package or reserving a revision.
+    ///
     /// # Safety
     /// The root is the operator's private installation. Only trusted
     /// Isoplane publishers may populate its native registry and code cache.
-    pub unsafe fn begin(&self, root: &Path) -> Result<InstallationLease, InstallationError> {
-        let records = DeploymentRecords::open(root)?;
-        let producer = Arc::new(records.deployment()?);
+    pub async unsafe fn begin(&self, root: &Path) -> Result<InstallationLease, InstallationError> {
+        let root = root.to_owned();
+        let active = tokio::task::spawn_blocking(move || {
+            let records = DeploymentRecords::open(&root)?;
+            let producer = Arc::new(records.deployment()?);
+            Ok::<_, InstallationError>(ActiveInstallation {
+                records,
+                producer,
+                packages: Default::default(),
+                live_exchange: Default::default(),
+            })
+        })
+        .await
+        .map_err(|_| InstallationError::Unavailable)??;
         Ok(InstallationLease {
             authority: self.authority.clone(),
-            records,
-            producer,
-            packages: Arc::default(),
-            live_exchange: Default::default(),
+            active: Arc::new(active),
         })
     }
 
@@ -201,10 +229,16 @@ impl DeploymentInstallation {
         request: InstallationRequest,
     ) -> Result<StagedRevision, InstallationError> {
         self.check(lease)?;
-        let target = request.open(&lease.producer, package)?;
-        let revision = lease.records.reserve(target.application())?;
-        let settings = self
-            .freeze(&revision)?
+        let capture = self.capture.clone();
+        let (target, revision, source) = lease
+            .stage_work(move |active| {
+                let target = request.open(&active.producer, package)?;
+                let revision = active.records.reserve(target.application())?;
+                let source = capture.freeze(&revision)?;
+                Ok((target, revision, source))
+            })
+            .await?;
+        let settings = source
             .snapshot(&revision)
             .await
             .map_err(ArtifactError::from)?;
@@ -222,7 +256,9 @@ impl DeploymentInstallation {
         settings: SettingsSnapshot,
     ) -> Result<StagedRevision, InstallationError> {
         self.check(lease)?;
-        let target = request.open(&lease.producer, package)?;
+        let target = lease
+            .stage_work(move |active| request.open(&active.producer, package))
+            .await?;
         self.stage_bound(lease, target, settings).await
     }
 
@@ -234,41 +270,31 @@ impl DeploymentInstallation {
     ) -> Result<StagedRevision, InstallationError> {
         let (input, target) = target.authorize(&self.owner, settings)?;
         let revision = target.revision().clone();
-        let staging = lease.packages.clone();
-        let records = lease.records.clone();
-        let producer = lease.producer.clone();
         let owner = self.owner.clone();
         let runtime = input.runtime().clone();
-        let inputs = tokio::task::spawn_blocking(move || {
-            let bundle = staging.stage(target.revision(), input)?;
-            target.bind(bundle, |policy, condition| {
-                let descriptor = Descriptor {
-                    owner,
-                    policy,
-                    condition,
-                    template: None,
-                };
-                records
-                    .create(producer, descriptor)
-                    .map_err(|error| match error {
-                        isoplane_providers::application_metadata_source::RecordError::Denied => {
-                            InstallationError::Denied
-                        }
-                        isoplane_providers::application_metadata_source::RecordError::Stale => {
-                            InstallationError::Stale
-                        }
-                        other => InstallationError::Artifact(other.into()),
-                    })
+        let inputs = lease
+            .stage_work(move |active| {
+                let bundle = active.packages.stage(target.revision(), input)?;
+                target.bind(bundle, |policy, condition| {
+                    let descriptor = Descriptor {
+                        owner,
+                        policy,
+                        condition,
+                        template: None,
+                    };
+                    active
+                        .records
+                        .create(active.producer.clone(), descriptor)
+                        .map_err(InstallationError::from)
+                })
             })
-        })
-        .await
-        .map_err(|_| InstallationError::Unavailable)??;
+            .await?;
         let provider = LocalArtifactStore::producer(inputs);
         Ok(StagedRevision {
             revision,
             runtime,
             provider: Arc::new(provider),
-            producer: lease.producer.clone(),
+            producer: lease.active.producer.clone(),
         })
     }
 
@@ -283,21 +309,39 @@ impl DeploymentInstallation {
     ) -> Result<OfflineSelection, InstallationError> {
         self.check(lease)?;
         let pin = staged.verify(lease, reference).await?;
-        let ownership = lease.records.daemon();
+        let active = lease.active.clone();
+        let owner = self.owner.clone();
+        let reference = reference.clone();
+        let cancel = cancel.clone();
+        // Once selection has started, wait for the actual outcome. Losing
+        // this worker is different from losing a staging worker because a
+        // durable selection may already be visible.
+        tokio::task::spawn_blocking(move || active.select(&owner, pin, &reference, &cancel))
+            .await
+            .map_err(|_| InstallationError::SelectionUnknown)?
+    }
+}
+
+impl ActiveInstallation {
+    fn select(
+        &self,
+        owner: &str,
+        pin: DeploymentPin,
+        reference: &TemplateReference,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<OfflineSelection, InstallationError> {
+        let ownership = self.records.daemon();
         if cancel.is_cancelled() {
             return Err(InstallationError::Cancelled);
         }
         match ownership {
             Ok(exclusive) => {
-                lease
-                    .records
-                    .select(&exclusive, &self.owner, &pin, reference)?;
+                self.records.select(&exclusive, owner, &pin, reference)?;
                 Ok(OfflineSelection::Committed)
             }
             Err(RecordError::Busy(_)) => {
-                let _producer = lease.records.verified(&self.owner, &pin, reference)?;
-                lease
-                    .live_exchange
+                let _producer = self.records.verified(owner, &pin, reference)?;
+                self.live_exchange
                     .store(true, std::sync::atomic::Ordering::Release);
                 let receipt = pin.receipt().clone();
                 drop(pin);
@@ -309,14 +353,37 @@ impl DeploymentInstallation {
 }
 
 impl InstallationLease {
+    async fn stage_work<T: Send + 'static>(
+        &self,
+        run: impl FnOnce(&ActiveInstallation) -> Result<T, InstallationError> + Send + 'static,
+    ) -> Result<T, InstallationError> {
+        let active = self.active.clone();
+        tokio::task::spawn_blocking(move || run(&active))
+            .await
+            .map_err(|_| InstallationError::Unavailable)?
+    }
+
+    /// Finish normal cleanup off the command task. A cancelled caller
+    /// still releases the lease when the last storage operation finishes.
+    pub async fn close(self) {
+        if tokio::task::spawn_blocking(move || drop(self))
+            .await
+            .is_err()
+        {
+            tracing::warn!("deployment cleanup stopped before reporting completion");
+        }
+    }
+
+    /// Borrow the operator endpoint for this installation's live handoff.
     pub fn operator(&self) -> crate::catalog::OperatorDirectory<'_> {
-        self.producer.operator()
+        self.active.producer.operator()
     }
 
     /// A definite control reply means the daemon either pinned the image
     /// or refused it. An unanswered exchange must defer collection.
     pub fn confirmed_handoff(&self) {
-        self.live_exchange
+        self.active
+            .live_exchange
             .store(false, std::sync::atomic::Ordering::Release)
     }
 }

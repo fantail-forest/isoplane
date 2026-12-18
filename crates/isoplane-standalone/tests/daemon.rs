@@ -118,3 +118,88 @@ fn malformed_telemetry_endpoints_never_echo_credentials() {
         }
     }
 }
+
+/// Hold a real configuration read open until the signal has been sent.
+/// The writer cannot open until the command is reading its configuration.
+#[test]
+fn deploy_observes_shutdown_while_reading_configuration() {
+    use isoplane_test_support::{wait_for, ChildGuard};
+    use rustix::{
+        fs::{mkfifoat, openat, Mode, OFlags, CWD},
+        io::Errno,
+        process::{kill_process, Pid, Signal},
+    };
+    use std::{
+        io::{Read, Write},
+        process::{Command, Stdio},
+        time::Duration,
+    };
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("host.toml");
+    mkfifoat(CWD, &path, Mode::RUSR | Mode::WUSR).unwrap();
+    let mut child = ChildGuard::spawn(
+        Command::new(env!("CARGO_BIN_EXE_isoplaned"))
+            .args(["deploy", "--config"])
+            .arg(&path)
+            .args(["--app", "quotes", "--bundle", "unused.tar"])
+            .current_dir(directory.path())
+            .stderr(Stdio::piped()),
+        "deploy during configuration read",
+    )
+    .unwrap();
+
+    let mut input = None;
+    let timeout = Duration::from_secs(15);
+    assert!(
+        wait_for(
+            || {
+                match openat(
+                    CWD,
+                    &path,
+                    OFlags::WRONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                    Mode::empty(),
+                ) {
+                    Err(Errno::NXIO) => false,
+                    result => {
+                        input = Some(std::fs::File::from(result.unwrap()));
+                        true
+                    }
+                }
+            },
+            timeout
+        ),
+        "deploy did not start reading its configuration"
+    );
+    let mut input = input.unwrap();
+    input
+        .write_all(
+            br#"owner = "acme"
+data_dir = "state"
+[preparation]
+runtimes = "unused"
+[[apps]]
+hosts = ["quotes.example"]
+manifest = { name = "quotes" }
+"#,
+        )
+        .unwrap();
+    kill_process(Pid::from_child(&child), Signal::TERM).unwrap();
+    drop(input);
+
+    assert!(
+        wait_for(|| child.try_wait().unwrap().is_some(), timeout),
+        "deploy did not stop"
+    );
+    let status = child.wait().unwrap();
+    let mut diagnostic = String::new();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut diagnostic)
+        .unwrap();
+    assert_eq!(status.code(), Some(1), "{status} {diagnostic}");
+    assert!(diagnostic.contains("deployment cancelled"), "{diagnostic}");
+    assert!(!directory.path().join("state").exists());
+}

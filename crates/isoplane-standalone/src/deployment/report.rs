@@ -25,6 +25,8 @@ pub enum DeployError {
         failure: Box<PreparationFailure>,
         initialization: InitializationFailure,
     },
+    #[error("deployment input worker unavailable")]
+    Unavailable,
     #[error("deployment cancelled before handoff")]
     Cancelled,
     #[error("selecting deployment: {0}")]
@@ -44,7 +46,9 @@ impl DeployError {
     pub(super) fn selection(error: InstallationError) -> Self {
         match error {
             InstallationError::Cancelled => Self::Cancelled,
-            InstallationError::Unconfirmed(_) => Self::Unconfirmed(error.into()),
+            InstallationError::Unconfirmed(_) | InstallationError::SelectionUnknown => {
+                Self::Unconfirmed(error.into())
+            }
             _ => Self::Selection(error.into()),
         }
     }

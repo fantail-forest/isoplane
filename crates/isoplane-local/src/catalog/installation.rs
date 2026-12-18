@@ -4,7 +4,7 @@ use isoplane_providers::application_secret_source::ApplicationSecretSource;
 
 /// The producer freezes only the deployment being installed, before initialization.
 pub struct DeploymentInstallation {
-    capture: SettingsCapture,
+    capture: std::sync::Arc<SettingsCapture>,
     #[cfg(unix)]
     authority: std::sync::Arc<()>,
     #[cfg(unix)]
@@ -17,7 +17,7 @@ impl DeploymentInstallation {
             authority: std::sync::Arc::new(()),
             #[cfg(unix)]
             owner: owner.to_owned(),
-            capture: SettingsCapture::new(owner, entries)?,
+            capture: std::sync::Arc::new(SettingsCapture::new(owner, entries)?),
         })
     }
 

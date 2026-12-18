@@ -88,14 +88,21 @@ async fn command() -> anyhow::Result<()> {
                 .with_writer(std::io::stderr)
                 .try_init()
                 .map_err(|error| anyhow::anyhow!("initialize deployment logging: {error}"))?;
-            let cfg = ServerConfiguration::load(&args.config)?;
             let cancellation = tokio_util::sync::CancellationToken::new();
-            let deployed = DeploymentProducer::deploy(DeployRequest {
-                configuration: cfg,
-                application: &args.app,
-                bundle: &args.bundle,
-                stop: &cancellation,
-            });
+            let deployed = async {
+                let path = args.config;
+                let cfg =
+                    tokio::task::spawn_blocking(move || ServerConfiguration::load(&path)).await??;
+                // Deployment diagnostics already include the phase and cause.
+                DeploymentProducer::deploy(DeployRequest {
+                    configuration: cfg,
+                    application: &args.app,
+                    bundle: &args.bundle,
+                    stop: &cancellation,
+                })
+                .await
+                .map_err(|error| anyhow::Error::msg(error.to_string()))
+            };
             tokio::pin!(deployed);
             let result = tokio::select! {
                 biased;
@@ -109,10 +116,7 @@ async fn command() -> anyhow::Result<()> {
                     deployed.await
                 }
                 result=&mut deployed=>result,
-            }
-            // The operator diagnostic already includes the failing phase and
-            // its cause. Rendering the source chain would repeat that cause.
-            .map_err(|error| anyhow::Error::msg(error.to_string()))?;
+            }?;
             println!("{}", serde_json::to_string(&result)?);
             Ok(())
         }
