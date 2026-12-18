@@ -39,7 +39,7 @@ pub use baseline::{BaselineLease, ProjectBaselines};
 mod production;
 mod project;
 #[cfg(unix)]
-pub(crate) use production::Production;
+pub(crate) use production::InstallationPreparation;
 pub use production::{project, PreparationArtifacts, ProjectPreparation, ProjectPublication};
 
 #[cfg(unix)]

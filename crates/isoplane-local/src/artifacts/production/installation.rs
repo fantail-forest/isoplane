@@ -1,12 +1,19 @@
 //! Only an authorized preparation read can issue a base. This binding
 //! retains the producer lock throughout compilation and durable staging.
-use super::{ArtifactError, ArtifactWriter, BoundInputs, ExecutableLoader, Target};
+use super::{
+    ArtifactError, BoundInputs, Destination, ExecutableLoader, LocalArtifactStore,
+    PreparationArtifacts, Production, Publication, VerifiedOutput,
+};
+use crate::artifacts::{loader::InstalledLoader, writer::ArtifactWriter};
+use crate::catalog::DeploymentPin;
 use crate::{
     artifacts::{release::InstalledRelease, LocalBaselineCache, RuntimeProvision},
     catalog::StagedRecord,
 };
 use isoplane_contracts::identity::{Revision, RuntimeVersion};
+use isoplane_contracts::lifecycle::{TemplateReference, TemplateScope};
 use isoplane_providers::application_secret_source::SettingsSnapshot;
+use isoplane_providers::artifact_manager::PreparationInputs;
 use isoplane_sandbox::wasm_sandbox::{
     ApplicationBase, ApplicationBundle, ApplicationPlan, WasmSandbox,
 };
@@ -25,11 +32,11 @@ pub(crate) struct InstallationInput {
 }
 
 impl InstallationInput {
-    pub(super) async fn bind(
+    async fn bind(
         &self,
         revision: &Revision,
         runtime: &RuntimeVersion,
-    ) -> Result<BoundInputs, ArtifactError> {
+    ) -> Result<Installed, ArtifactError> {
         let descriptor = self.record.descriptor();
         let directory = self.record.registry()?;
         let registry = directory.path();
@@ -86,14 +93,13 @@ impl InstallationInput {
             .map_err(|_| ArtifactError::Corrupt)?;
         let catalog =
             crate::catalog::staged_revision(&self.record, &condition, self.settings.clone())?;
-        Ok(BoundInputs {
-            catalog,
-            inputs: ExecutableLoader::preparation(plan),
-            target: Target::Installation {
-                loader: Arc::new(loader),
-                writer: Arc::new(writer),
+        Ok(Installed {
+            inputs: BoundInputs {
+                catalog,
+                loader: ExecutableLoader::preparation(plan),
             },
-            publication: None,
+            loader: Arc::new(loader),
+            writer: Arc::new(writer),
         })
     }
 
@@ -126,5 +132,108 @@ impl InstallationInput {
             .await
             .map_err(|_| ArtifactError::Unavailable)?
         }
+    }
+}
+
+/// Only the installation holding the original lock can take a durable result.
+pub(crate) struct InstallationPreparation(Arc<LocalArtifactStore<Production<Installation>>>);
+
+impl InstallationPreparation {
+    pub(crate) fn new(staged: InstallationInput) -> Self {
+        Self(LocalArtifactStore::producer(Installation::Staged(
+            Box::new(staged),
+        )))
+    }
+
+    pub(crate) fn artifacts(&self) -> Arc<PreparationArtifacts> {
+        self.0.clone()
+    }
+
+    pub(crate) async fn handoff(
+        self,
+        expected: &TemplateReference,
+    ) -> Result<DeploymentPin, ArtifactError> {
+        Ok(self.0.handoff(expected).await?.proof)
+    }
+}
+
+enum Installation {
+    Staged(Box<InstallationInput>),
+    Bound(Box<Installed>),
+}
+
+struct Installed {
+    inputs: BoundInputs,
+    loader: Arc<InstalledLoader>,
+    writer: Arc<ArtifactWriter>,
+}
+
+impl Installation {
+    fn active(&self) -> Result<&Installed, ArtifactError> {
+        match self {
+            Self::Staged(_) => Err(ArtifactError::Denied),
+            Self::Bound(active) => Ok(active),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl Destination for Installation {
+    type Proof = DeploymentPin;
+    const SCOPE: TemplateScope = TemplateScope::Installation;
+
+    async fn bind(
+        &mut self,
+        revision: &Revision,
+        runtime: &RuntimeVersion,
+    ) -> Result<&BoundInputs, ArtifactError> {
+        if let Self::Staged(staged) = self {
+            // A cancelled or failed read leaves the staged inputs available.
+            let active = staged.bind(revision, runtime).await?;
+            *self = Self::Bound(Box::new(active));
+        }
+        self.bound()
+    }
+
+    fn bound(&self) -> Result<&BoundInputs, ArtifactError> {
+        Ok(&self.active()?.inputs)
+    }
+
+    async fn write(
+        &self,
+        inputs: PreparationInputs<ApplicationPlan>,
+        output: VerifiedOutput,
+    ) -> Result<Publication<DeploymentPin>, ArtifactError> {
+        let active = self.active()?;
+        let writer = active.writer.clone();
+        let VerifiedOutput {
+            descriptor,
+            product,
+            template: _verified,
+            digest,
+        } = output;
+        let expected = descriptor.condition.clone();
+        let pin = tokio::task::spawn_blocking(move || {
+            let mut staged = writer.stage(product, &inputs.bundle, &descriptor)?;
+            let digest =
+                crate::settings::SettingsCapture::seal(&inputs.settings, staged.seal_target())?;
+            writer.finish(staged, digest)
+        })
+        .await
+        .map_err(|_| ArtifactError::Unavailable)??;
+        let lease =
+            LocalArtifactStore::readback(&active.loader, pin.readback().registration()).await?;
+        if lease.reference.manifest_sha256 != digest || pin.receipt().condition() != expected {
+            return Err(ArtifactError::Corrupt);
+        }
+        active
+            .inputs
+            .catalog
+            .commit_template(expected, lease.reference.clone())
+            .await?;
+        Ok(Publication {
+            lease: Arc::new(lease),
+            proof: pin,
+        })
     }
 }

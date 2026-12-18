@@ -1,310 +1,119 @@
-//! A single authorized revision. The catalog owns binding, the writer owns
-//! durability, and only this handle can connect a private capture to both.
-use super::loader::ExecutableLoader;
+//! The provider holds one attempt through verification and publication.
+//! A session may accept a live mapping. An installation must produce the
+//! verified pin from durable readback. The engine sees the same contract.
 use super::{
-    baseline::read_error,
-    project::ProjectLayers,
+    loader::{ExecutableLoader, VerifiedOutput},
     store::{Image, ImageLease},
     LocalArtifactStore,
 };
-#[cfg(unix)]
-use super::{loader::InstalledLoader, writer::ArtifactWriter};
-#[cfg(unix)]
-use crate::catalog::DeploymentPin;
 use isoplane_contracts::{
-    config::AppManifest,
-    identity::{CodeTier, Revision, RuntimeVersion},
+    identity::{Revision, RuntimeVersion},
     lifecycle::{PublicationCondition, TemplateReference, TemplateScope},
 };
 use isoplane_providers::{
     application_metadata_source::{ApplicationMetadataSource, Descriptor},
-    application_secret_source::SettingsSnapshot,
-    artifact_manager::{
-        ArtifactError, ArtifactManager, Capture, Executable, PreparationInputs, TemplateLease,
-    },
+    artifact_manager::{ArtifactError, ArtifactManager, Capture, Executable, PreparationInputs},
 };
-use isoplane_sandbox::wasm_sandbox::{
-    ApplicationCapture, ApplicationPlan, PreparedTemplate, RestoredImage,
-};
+use isoplane_sandbox::wasm_sandbox::{ApplicationCapture, ApplicationPlan};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
-enum Target {
-    Project(Arc<ProjectLayers>),
-    #[cfg(unix)]
-    Installation {
-        loader: Arc<InstalledLoader>,
-        writer: Arc<ArtifactWriter>,
-    },
-}
-
-struct Publication {
-    lease: Arc<ImageLease>,
-    #[cfg(unix)]
-    pin: Option<DeploymentPin>,
-}
-
-enum State {
-    #[cfg(unix)]
-    Staged(Box<InstallationInput>),
-    Open(Box<BoundInputs>),
-    Released,
-}
-
-impl State {
-    fn open(&mut self) -> Result<&mut BoundInputs, ArtifactError> {
-        match self {
-            Self::Open(inputs) => Ok(inputs),
-            _ => Err(ArtifactError::Denied),
-        }
-    }
-}
-
-/// The producer owns inputs and its exclusive lock only until handoff.
-/// Keeping an exhausted capability cannot pin the next installation.
-pub(crate) struct Production {
-    state: Mutex<State>,
-}
-
-struct BoundInputs {
-    catalog: Box<dyn ApplicationMetadataSource>,
-    inputs: ExecutableLoader<ApplicationPlan>,
-    target: Target,
-    publication: Option<Publication>,
-}
-
+mod project;
+pub use project::{project, ProjectPreparation, ProjectPublication};
 #[cfg(unix)]
 mod installation;
 #[cfg(unix)]
-use installation::InstallationInput;
-#[cfg(unix)]
 pub use installation::InstallationRequest;
 #[cfg(unix)]
-pub(crate) use installation::InstallationTarget;
+pub(crate) use installation::{InstallationPreparation, InstallationTarget};
 
 type Product = Executable<Image, ApplicationPlan>;
 
 /// Only the preparation lifecycle can use the bound plan and accept a capture.
 pub type PreparationArtifacts = dyn ArtifactManager<Image, ApplicationPlan, ApplicationCapture>;
 
-/// Retain the handoff right while the engine prepares one project revision.
-pub struct ProjectPreparation {
-    provider: Arc<LocalArtifactStore<Production>>,
+struct BoundInputs {
+    catalog: Box<dyn ApplicationMetadataSource>,
+    loader: ExecutableLoader<ApplicationPlan>,
 }
 
-/// Keep the verified backing live through registration. The serving engine
-/// has no access to project inputs or the right to publish a second capture.
-pub struct ProjectPublication {
-    reader: Arc<dyn ArtifactManager<Image>>,
+struct Publication<P> {
     lease: Arc<ImageLease>,
+    proof: P,
 }
 
-impl ProjectPublication {
-    pub fn artifacts(&self) -> Arc<dyn ArtifactManager<Image>> {
-        self.reader.clone()
+#[async_trait::async_trait]
+trait Destination: Send + Sync {
+    type Proof: Send + Sync;
+    const SCOPE: TemplateScope;
+
+    /// An installation opens its baseline on the first authorized read.
+    /// A publication alone cannot trigger this step.
+    async fn bind(
+        &mut self,
+        _revision: &Revision,
+        _runtime: &RuntimeVersion,
+    ) -> Result<&BoundInputs, ArtifactError> {
+        self.bound()
     }
 
-    pub fn template(&self) -> &TemplateReference {
-        &self.lease.reference
-    }
-}
+    fn bound(&self) -> Result<&BoundInputs, ArtifactError>;
 
-/// Open one revision for local preparation with no installation authority.
-///
-/// # Safety
-/// The user-private project layer cache must be populated only by the
-/// controlled local producer, never by files from an application.
-pub unsafe fn project(
-    owner: String,
-    policy: AppManifest,
-    settings: SettingsSnapshot,
-    mut plan: ApplicationPlan,
-) -> Result<ProjectPreparation, ArtifactError> {
-    settings.authorize(&owner, settings.revision())?;
-    if plan.base.baseline().is_none() {
-        return Err(ArtifactError::Incompatible);
-    }
-    let storage = ProjectLayers::reserve(&plan.storage)?;
-    plan.storage = storage.directory().to_owned();
-    let identity = plan
-        .bundle
-        .identity(settings.configuration())
-        .map_err(|_| ArtifactError::Corrupt)?;
-    // SAFETY: the caller established this private cache's native provenance.
-    let target = Target::Project(Arc::new(unsafe { ProjectLayers::new(storage, identity) }));
-    let condition = plan
-        .condition(&settings, 1)
-        .map_err(|_| ArtifactError::Corrupt)?;
-    let catalog = crate::catalog::session_revision(owner, policy, condition, settings)?;
-    let inputs = BoundInputs {
-        catalog,
-        inputs: ExecutableLoader::preparation(plan),
-        target,
-        publication: None,
-    };
-    Ok(ProjectPreparation {
-        provider: Arc::new(LocalArtifactStore(Production {
-            state: Mutex::new(State::Open(Box::new(inputs))),
-        })),
-    })
-}
-
-impl ProjectPreparation {
-    pub fn artifacts(&self) -> Arc<PreparationArtifacts> {
-        self.provider.clone()
-    }
-
-    /// Bind a session-only lease into the serving reader. That reader
-    /// never gains permission to read inputs or call publish.
-    pub async fn handoff(
-        self,
-        expected: &TemplateReference,
-    ) -> Result<ProjectPublication, ArtifactError> {
-        let mut state = self.provider.0.state.lock().await;
-        let access = state.open()?;
-        if !matches!(access.target, Target::Project(_)) {
-            return Err(ArtifactError::Denied);
-        }
-        let publication = access.publication.as_ref().ok_or(ArtifactError::Missing)?;
-        let lease = &publication.lease;
-        if &lease.reference != expected || expected.scope != TemplateScope::Session {
-            return Err(ArtifactError::Conflict);
-        }
-        let reader = Arc::new(LocalArtifactStore::session(lease)?);
-        let lease = lease.clone();
-        *state = State::Released;
-        Ok(ProjectPublication { reader, lease })
-    }
-}
-
-impl LocalArtifactStore<Production> {
-    #[cfg(unix)]
-    pub(crate) fn producer(installation: InstallationInput) -> Self {
-        Self(Production {
-            state: Mutex::new(State::Staged(Box::new(installation))),
-        })
-    }
-
-    /// Transfer the verified output once. The issuing producer lock must
-    /// still be held. The installed backing then follows its selection pin.
-    #[cfg(unix)]
-    pub(crate) async fn take_publication(
+    async fn cached(
         &self,
-        expected: &TemplateReference,
-    ) -> Result<DeploymentPin, ArtifactError> {
-        let mut state = self.0.state.lock().await;
-        let access = state.open()?;
-        if !matches!(access.target, Target::Installation { .. }) {
-            return Err(ArtifactError::Denied);
-        }
-        let publication = access.publication.as_mut().ok_or(ArtifactError::Missing)?;
-        if &publication.lease.reference != expected || expected.scope != TemplateScope::Installation
-        {
-            return Err(ArtifactError::Conflict);
-        }
-        let pin = publication.pin.take().ok_or(ArtifactError::Missing)?;
-        *state = State::Released;
-        Ok(pin)
-    }
-}
-
-impl BoundInputs {
-    async fn session(
-        &self,
-        layers: &ProjectLayers,
-        descriptor: Descriptor,
-        template: RestoredImage,
-        digest: [u8; 32],
-    ) -> Result<Publication, ArtifactError> {
-        let condition = descriptor.condition;
-        let reference = TemplateReference {
-            revision: condition.revision.clone(),
-            runtime: condition.runtime.clone(),
-            scope: TemplateScope::Session,
-            settings: condition.settings.session_digest(),
-            manifest_sha256: digest,
-        };
-        self.catalog
-            .commit_template(condition, reference.clone())
-            .await?;
-        let grant = self
-            .catalog
-            .host_grant(&reference.revision, &reference)
-            .await?;
-        Ok(Publication {
-            lease: Arc::new(self.inputs.session(
-                layers,
-                TemplateLease {
-                    reference,
-                    owner: descriptor.owner,
-                    policy: descriptor.policy,
-                    grant,
-                    tier: CodeTier::Fast,
-                    image: template,
-                },
-            )?),
-            #[cfg(unix)]
-            pin: None,
-        })
+        _descriptor: Descriptor,
+    ) -> Result<Option<Publication<Self::Proof>>, ArtifactError> {
+        Ok(None)
     }
 
     async fn write(
         &self,
         inputs: PreparationInputs<ApplicationPlan>,
-        product: PreparedTemplate,
-        template: RestoredImage,
-        digest: [u8; 32],
-    ) -> Result<Publication, ArtifactError> {
-        let descriptor = Descriptor {
-            owner: inputs.owner,
-            policy: inputs.policy,
-            condition: inputs.condition,
-            template: None,
-        };
-        match &self.target {
-            Target::Project(layers) => {
-                let writer = layers.clone();
-                tokio::task::spawn_blocking(move || writer.keep(product))
-                    .await
-                    .map_err(|_| ArtifactError::Unavailable)?;
-                self.session(layers, descriptor, template, digest).await
-            }
-            #[cfg(unix)]
-            Target::Installation { writer, loader } => {
-                let writer = writer.clone();
-                let expected = descriptor.condition.clone();
-                let pin = tokio::task::spawn_blocking(move || {
-                    let mut staged = writer.stage(product, &inputs.bundle, &descriptor)?;
-                    let digest = crate::settings::SettingsCapture::seal(
-                        &inputs.settings,
-                        staged.seal_target(),
-                    )?;
-                    writer.finish(staged, digest)
-                })
-                .await
-                .map_err(|_| ArtifactError::Unavailable)??;
-                let lease =
-                    LocalArtifactStore::readback(loader, pin.readback().registration()).await?;
-                if lease.reference.manifest_sha256 != digest
-                    || pin.receipt().condition() != expected
-                {
-                    return Err(ArtifactError::Corrupt);
-                }
-                self.catalog
-                    .commit_template(expected, lease.reference.clone())
-                    .await?;
-                Ok(Publication {
-                    lease: Arc::new(lease),
-                    pin: Some(pin),
-                })
-            }
+        output: VerifiedOutput,
+    ) -> Result<Publication<Self::Proof>, ArtifactError>;
+}
+
+struct Attempt<D: Destination> {
+    destination: D,
+    publication: Option<Publication<D::Proof>>,
+}
+
+struct Production<D: Destination> {
+    state: Mutex<Option<Attempt<D>>>,
+}
+
+impl<D: Destination> LocalArtifactStore<Production<D>> {
+    fn producer(destination: D) -> Arc<Self> {
+        Arc::new(Self(Production {
+            state: Mutex::new(Some(Attempt {
+                destination,
+                publication: None,
+            })),
+        }))
+    }
+
+    /// Transfer the proof once. Even if the engine retains its handle,
+    /// a completed attempt holds neither the inputs nor the producer lock.
+    async fn handoff(
+        &self,
+        expected: &TemplateReference,
+    ) -> Result<Publication<D::Proof>, ArtifactError> {
+        let mut state = self.0.state.lock().await;
+        let attempt = state.as_mut().ok_or(ArtifactError::Denied)?;
+        attempt.destination.bound()?;
+        let publication = attempt.publication.as_ref().ok_or(ArtifactError::Missing)?;
+        if &publication.lease.reference != expected || expected.scope != D::SCOPE {
+            return Err(ArtifactError::Conflict);
         }
+        let publication = attempt.publication.take().ok_or(ArtifactError::Missing)?;
+        *state = None;
+        Ok(publication)
     }
 }
 
 #[async_trait::async_trait]
-impl ArtifactManager<Image, ApplicationPlan, ApplicationCapture>
-    for LocalArtifactStore<Production>
+impl<D: Destination> ArtifactManager<Image, ApplicationPlan, ApplicationCapture>
+    for LocalArtifactStore<Production<D>>
 {
     async fn executable(
         &self,
@@ -312,19 +121,13 @@ impl ArtifactManager<Image, ApplicationPlan, ApplicationCapture>
         runtime: &RuntimeVersion,
     ) -> Result<Product, ArtifactError> {
         let mut state = self.0.state.lock().await;
-        // A failed or cancelled first read leaves the staged inputs available
-        // for another attempt. Successful binding releases the staging record.
-        #[cfg(unix)]
-        if let State::Staged(staged) = &*state {
-            let access = staged.bind(revision, runtime).await?;
-            *state = State::Open(Box::new(access));
-        }
-        let access = state.open()?;
+        let attempt = state.as_mut().ok_or(ArtifactError::Denied)?;
+        let access = attempt.destination.bind(revision, runtime).await?;
         let descriptor = access.catalog.describe(revision).await?;
         if &descriptor.condition.runtime != runtime {
             return Err(ArtifactError::Incompatible);
         }
-        if let Some(publication) = &access.publication {
+        if let Some(publication) = &attempt.publication {
             if descriptor.template.as_ref() != Some(&publication.lease.reference) {
                 return Err(ArtifactError::Corrupt);
             }
@@ -332,22 +135,11 @@ impl ArtifactManager<Image, ApplicationPlan, ApplicationCapture>
             return Ok(Executable::Ready(publication.lease.clone()));
         }
         let record = access.catalog.preparation(revision).await?;
-        let inputs = access.inputs.load(&descriptor, record)?;
-        match &access.target {
-            Target::Project(layers) => {
-                let hit = access
-                    .inputs
-                    .project(layers.clone(), &descriptor.condition)
-                    .await?;
-                if let Some((template, digest)) = hit {
-                    let publication = access.session(layers, descriptor, template, digest).await?;
-                    let lease = publication.lease.clone();
-                    access.publication = Some(publication);
-                    return Ok(Executable::Ready(lease));
-                }
-            }
-            #[cfg(unix)]
-            Target::Installation { .. } => {}
+        let inputs = access.loader.load(&descriptor, record)?;
+        if let Some(publication) = attempt.destination.cached(descriptor).await? {
+            let lease = publication.lease.clone();
+            attempt.publication = Some(publication);
+            return Ok(Executable::Ready(lease));
         }
         Ok(Executable::Inputs(Box::new(inputs)))
     }
@@ -358,16 +150,16 @@ impl ArtifactManager<Image, ApplicationPlan, ApplicationCapture>
         expected: PublicationCondition,
     ) -> Result<TemplateReference, ArtifactError> {
         let mut state = self.0.state.lock().await;
-        let access = state.open()?;
+        let attempt = state.as_mut().ok_or(ArtifactError::Denied)?;
+        let access = attempt.destination.bound()?;
         let descriptor = access.catalog.describe(&capture.revision).await?;
         if expected != descriptor.condition || capture.runtime != expected.runtime {
             return Err(ArtifactError::Conflict);
         }
-        let (product, template) = access.inputs.capture(capture.payload, &expected).await?;
-        let digest = product.manifest_sha256().map_err(read_error)?;
-        if let Some(winner) = &access.publication {
+        let output = access.loader.capture(capture.payload, descriptor).await?;
+        if let Some(winner) = &attempt.publication {
             let reference = &winner.lease.reference;
-            if digest != reference.manifest_sha256 {
+            if output.digest != reference.manifest_sha256 {
                 return Err(ArtifactError::Conflict);
             }
             access
@@ -377,10 +169,10 @@ impl ArtifactManager<Image, ApplicationPlan, ApplicationCapture>
             return Ok(reference.clone());
         }
         let record = access.catalog.preparation(&capture.revision).await?;
-        let inputs = access.inputs.load(&descriptor, record)?;
-        let publication = access.write(inputs, product, template, digest).await?;
+        let inputs = access.loader.load(&output.descriptor, record)?;
+        let publication = attempt.destination.write(inputs, output).await?;
         let reference = publication.lease.reference.clone();
-        access.publication = Some(publication);
+        attempt.publication = Some(publication);
         Ok(reference)
     }
 }

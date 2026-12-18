@@ -19,6 +19,15 @@ pub(super) use installed::private;
 #[cfg(unix)]
 pub(super) type InstalledLoader = ExecutableLoader<installed::Installation>;
 
+/// The descriptor checked for this capture travels with the immutable
+/// product through publication. The writer need not reconstruct it.
+pub(super) struct VerifiedOutput {
+    pub(super) descriptor: Descriptor,
+    pub(super) product: PreparedTemplate,
+    pub(super) template: RestoredImage,
+    pub(super) digest: [u8; 32],
+}
+
 pub(super) struct ExecutableLoader<Source> {
     source: Source,
 }
@@ -79,20 +88,26 @@ impl ExecutableLoader<ApplicationPlan> {
     pub(super) async fn capture(
         &self,
         payload: ApplicationCapture,
-        expected: &PublicationCondition,
-    ) -> Result<(PreparedTemplate, RestoredImage), ArtifactError> {
+        descriptor: Descriptor,
+    ) -> Result<VerifiedOutput, ArtifactError> {
         let (output, template) = payload.into_parts();
-        self.verify(&template, expected)?;
+        self.verify(&template, &descriptor.condition)?;
         let base = self.source.base.clone();
         let identity = template.prepared_identity();
-        let product = tokio::task::spawn_blocking(move || {
-            output
+        tokio::task::spawn_blocking(move || {
+            let product = output
                 .decode(base.sandbox(), identity, base.baseline())
-                .map_err(read_error)
+                .map_err(read_error)?;
+            let digest = product.manifest_sha256().map_err(read_error)?;
+            Ok(VerifiedOutput {
+                descriptor,
+                product,
+                template,
+                digest,
+            })
         })
         .await
-        .map_err(|_| ArtifactError::Unavailable)??;
-        Ok((product, template))
+        .map_err(|_| ArtifactError::Unavailable)?
     }
 
     fn verify(

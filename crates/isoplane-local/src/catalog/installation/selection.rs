@@ -6,8 +6,8 @@ use super::{
 };
 use crate::{
     artifacts::{
-        BundleStaging, DeploymentReceipt, InstallationRequest, InstallationTarget,
-        LocalArtifactStore, PreparationArtifacts, Production,
+        BundleStaging, DeploymentReceipt, InstallationPreparation, InstallationRequest,
+        InstallationTarget, LocalArtifactStore, PreparationArtifacts,
     },
     catalog::{DeploymentPin, DeploymentRecords, RecordError},
 };
@@ -56,7 +56,7 @@ pub struct StagedRevision {
     producer: Arc<crate::catalog::DeploymentLock>,
     revision: Revision,
     runtime: RuntimeVersion,
-    provider: Arc<LocalArtifactStore<Production>>,
+    provider: InstallationPreparation,
 }
 
 impl StagedRevision {
@@ -67,7 +67,7 @@ impl StagedRevision {
         &self.runtime
     }
     pub fn artifacts(&self) -> Arc<PreparationArtifacts> {
-        self.provider.clone()
+        self.provider.artifacts()
     }
 
     async fn verify(
@@ -84,10 +84,7 @@ impl StagedRevision {
         {
             return Err(InstallationError::Stale);
         }
-        self.provider
-            .take_publication(reference)
-            .await
-            .map_err(Into::into)
+        self.provider.handoff(reference).await.map_err(Into::into)
     }
 
     /// A fixture may install the verified pin into a running test host.
@@ -209,11 +206,10 @@ impl DeploymentInstallation {
                 })
             })
             .await?;
-        let provider = LocalArtifactStore::producer(inputs);
         Ok(StagedRevision {
             revision,
             runtime,
-            provider: Arc::new(provider),
+            provider: InstallationPreparation::new(inputs),
             producer: lease.active.producer.clone(),
         })
     }
