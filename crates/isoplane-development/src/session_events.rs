@@ -11,7 +11,7 @@ use tracing_subscriber::prelude::*;
 use crate::interop::NativeText;
 
 /// What a local session tells its managed owner.
-pub(crate) enum SessionEvent {
+pub enum SessionEvent {
     /// The application serves requests at `url`.
     Ready { app: String, url: String },
     /// A reloaded application replaced the one serving at `url`.
@@ -117,29 +117,29 @@ impl SessionEvent {
     }
 }
 
+/// Native callers lend the callback and its context until run returns.
+/// Each native record borrows the owned event for exactly one callback.
+pub(crate) fn native_events(
+    callback: extern "C" fn(*mut c_void, *const NativeEvent),
+    context: *mut c_void,
+) -> impl Fn(SessionEvent) + Send + Sync + 'static {
+    let context = context as usize;
+    move |event| callback(context as *mut c_void, &event.native())
+}
+
+type Sink = Box<dyn Fn(SessionEvent) + Send + Sync>;
+
 #[derive(Clone)]
 pub(crate) struct Events(Arc<RwLock<Option<Sink>>>);
 
-struct Sink {
-    callback: extern "C" fn(*mut c_void, *const NativeEvent),
-    context: usize,
-}
-
 impl Events {
-    pub fn new(
-        callback: extern "C" fn(*mut c_void, *const NativeEvent),
-        context: *mut c_void,
-    ) -> Self {
-        Self(Arc::new(RwLock::new(Some(Sink {
-            callback,
-            context: context as usize,
-        }))))
+    pub fn new(report: impl Fn(SessionEvent) + Send + Sync + 'static) -> Self {
+        Self(Arc::new(RwLock::new(Some(Box::new(report)))))
     }
 
     pub fn emit(&self, event: SessionEvent) {
-        let native = event.native();
-        if let Some(sink) = self.0.read().as_ref() {
-            (sink.callback)(sink.context as *mut c_void, &native);
+        if let Some(report) = self.0.read().as_ref() {
+            report(event);
         }
     }
 
@@ -281,7 +281,10 @@ mod tests {
     }
 
     fn events(log: &Mutex<Vec<String>>) -> Events {
-        Events::new(record, (log as *const Mutex<Vec<String>>).cast_mut().cast())
+        Events::new(native_events(
+            record,
+            (log as *const Mutex<Vec<String>>).cast_mut().cast(),
+        ))
     }
 
     #[test]

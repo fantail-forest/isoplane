@@ -10,7 +10,7 @@ mod process;
 mod process;
 mod process_records;
 mod runtime_cache;
-mod session;
+pub mod session;
 mod session_events;
 mod session_options;
 
@@ -165,7 +165,7 @@ pub unsafe extern "C" fn isoplane_session_run(
             .run(
                 wasm,
                 options,
-                session_events::Events::new(callback, context),
+                session_events::native_events(callback, context),
             )
             .map_err(error::Error::Session)
     })

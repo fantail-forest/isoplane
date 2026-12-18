@@ -4,7 +4,8 @@ mod capacity;
 mod changes;
 mod project;
 
-use crate::session_events::{self, Events, SessionEvent};
+pub use crate::session_events::SessionEvent;
+use crate::session_events::{self, Events};
 use activation::ActiveRevision;
 use changes::{Action, Change, Changes};
 use project::{Build, PreparedRevision, Project};
@@ -25,7 +26,9 @@ use std::{
 use tokio::{net::TcpListener, task::JoinSet};
 
 /// What a local session runs and where it keeps its files.
-pub(crate) struct Options {
+/// The native adapter decodes these inputs once per build, including
+/// its private compilation directories.
+pub struct Options {
     pub(crate) manifest: isoplane_contracts::config::AppManifest,
     pub(crate) state_directory: PathBuf,
     pub(crate) runtime_library: PathBuf,
@@ -41,28 +44,41 @@ pub(crate) struct Options {
     pub(crate) package: PathBuf,
 }
 
+/// One run of a loopback host. Share this handle with the reload and stop
+/// callers while the thread in [Self::run] owns the project and its port.
 #[derive(Default)]
-pub(crate) struct DevelopmentSession {
+pub struct DevelopmentSession {
     changes: Arc<Changes>,
 }
 
 impl DevelopmentSession {
-    pub(crate) fn new() -> Self {
+    /// Create a single-use session without opening a project or a listener.
+    pub fn new() -> Self {
         Self::default()
     }
 
-    pub(crate) fn stop(&self) {
+    /// Request shutdown. The running call joins the workers and event handlers.
+    pub fn stop(&self) {
         self.changes.stop()
     }
 
-    pub(crate) fn reload(&self, wasm: &[u8], options: Options) -> anyhow::Result<()> {
+    /// Offer a build to the running session. Completion is reported as a session event.
+    pub fn reload(&self, wasm: &[u8], options: Options) -> anyhow::Result<()> {
         self.changes.offer(Build {
             wasm: wasm.to_vec(),
             options,
         })
     }
 
-    pub(crate) fn run(&self, wasm: &[u8], options: Options, events: Events) -> anyhow::Result<()> {
+    /// Serve one project until stopped. Call on a thread outside a Tokio
+    /// runtime. Workers may report concurrently. All callbacks have
+    /// returned by the time this method returns.
+    pub fn run(
+        &self,
+        wasm: &[u8],
+        options: Options,
+        report: impl Fn(SessionEvent) + Send + Sync + 'static,
+    ) -> anyhow::Result<()> {
         self.changes.begin()?;
         let run = || {
             if self.changes.cancellation().is_cancelled() {
@@ -79,6 +95,7 @@ impl DevelopmentSession {
                 .context("another local development session owns this application")?;
             // Runtime destruction joins any uninterruptible compiler work.
             // Revoke the callback and join concurrent emitters before unlock.
+            let events = Events::new(report);
             let _callbacks = events.lifetime();
             let filter = options.log_filter.clone();
             let initial = Build {
