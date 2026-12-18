@@ -148,7 +148,6 @@ pub(super) struct InstanceManager {
     source: EngineSource,
     residents: Arc<Residents>,
     active: ShardedMap<InstanceId, Occupants>,
-    starts: ShardedMap<InstanceId, starts::StartQueue>,
     requests_per_instance: std::num::NonZeroU16,
     instances_per_application: u32,
     max_idle: usize,
@@ -202,7 +201,6 @@ impl PlacementSetup<'_> {
         Arc::new(InstanceManager {
             residents,
             active: ShardedMap::new(ACTIVE_SHARDS),
-            starts: ShardedMap::new(ACTIVE_SHARDS),
             requests_per_instance: cfg.requests_per_instance,
             instances_per_application: cfg.instances_per_application,
             max_idle: cfg.max_idle_per_module,

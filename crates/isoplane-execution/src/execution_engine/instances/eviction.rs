@@ -1,6 +1,5 @@
 //! Sample without retaining a resident. A ticket grants one attempt to
 //! revalidate the exact generation and park boundary under the entry guard.
-use isoplane_contracts::identity::InstanceId;
 
 use super::{resident::LifecycleTier, InstanceManager};
 use crate::execution_engine::{
@@ -44,18 +43,9 @@ impl ReleaseResident for InstanceManager {
                 _claim = entry.generation().pool.claim_idle(id)?;
                 None
             }
-            ReclaimKind::Queued { first_request } => {
-                let count = sample.waiting;
-                if count == 0
-                    || !self.active.with(&id, |book| book.only_waiting(count))?
-                    || self.waiting_batch(id)? != (count, first_request.0)
-                {
-                    return None;
-                }
+            kind @ ReclaimKind::Queued { .. } => {
                 let places = places?;
-                let jobs = self.starts.remove(&id)?;
-                self.active.remove(&id);
-                Some((places, jobs))
+                Some((places, self.detach_backlog(id, kind)?))
             }
         };
         let bytes = slot.memory_bytes();
@@ -69,22 +59,13 @@ impl ReleaseResident for InstanceManager {
             version = %module.version, instance = id.0, previous = "parked", current = "discarded", cause);
         drop(execution);
         if let Some((places, jobs)) = returning {
-            places.publish(jobs.into_iter().map(|waiting| waiting.release()).collect());
+            places.publish(jobs.collect());
         }
         Some(bytes)
     }
 }
 
 impl InstanceManager {
-    fn waiting_batch(&self, id: InstanceId) -> Option<(usize, u64)> {
-        self.starts
-            .with(&id, |starts| {
-                let first = starts.iter().map(|waiting| waiting.arrival()).min()?;
-                Some((starts.len(), first))
-            })
-            .flatten()
-    }
-
     fn candidates(&self) -> Vec<ReclaimCandidate<'_>> {
         self.residents
             .entries
@@ -95,25 +76,11 @@ impl InstanceManager {
                 if slot.state() != LifecycleTier::Parked {
                     return None;
                 }
-                let (kind, waiting) = match self.active.with(&slot.id(), |book| !book.has_started())
-                {
-                    None => (ReclaimKind::Idle, 0),
-                    Some(true) => {
-                        let (count, first) = self.waiting_batch(slot.id())?;
-                        (
-                            ReclaimKind::Queued {
-                                first_request: std::cmp::Reverse(first),
-                            },
-                            count,
-                        )
-                    }
-                    Some(false) => return None,
-                };
+                let kind = self.reclaim_kind(slot.id())?;
                 let sample = ReclaimSample {
                     instance: slot.id(),
                     generation: resident.registration.id(),
                     kind,
-                    waiting,
                     last_used_ms: slot.last_used_ms(),
                     parks: slot.parks(),
                 };

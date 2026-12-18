@@ -12,15 +12,14 @@ use std::sync::Arc;
 mod tests;
 
 /// Priority class of an eligible instance.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ReclaimKind {
     /// Completed dispatch with resident memory retained for reuse.
     Idle,
     /// Only unstarted requests hold this instance, newest first.
     Queued {
-        first_request: std::cmp::Reverse<u64>,
+        first_request: u64,
+        waiting: std::num::NonZeroUsize,
     },
 }
 
@@ -28,7 +27,6 @@ pub enum ReclaimKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReclaimSample {
     pub(super) generation: isoplane_contracts::identity::RegistrationId,
-    pub(super) waiting: usize,
     /// Identity within the owning executor.
     pub instance: InstanceId,
     /// Last activity boundary in Unix milliseconds: the candidate's place
@@ -77,7 +75,7 @@ impl ReclaimCandidate<'_> {
     fn try_release(self, cause: &'static str) -> Option<u64> {
         let places = match self.sample.kind {
             ReclaimKind::Idle => None,
-            ReclaimKind::Queued { .. } => Some((self.returns)(self.sample.waiting).ok()?),
+            ReclaimKind::Queued { waiting, .. } => Some((self.returns)(waiting.get()).ok()?),
         };
         self.owner.release(self.sample, places, cause)
     }
@@ -85,7 +83,11 @@ impl ReclaimCandidate<'_> {
     pub(super) fn prioritize(candidates: &mut [Self]) {
         candidates.sort_by_key(|candidate| {
             let sample = candidate.sample();
-            (sample.kind, sample.last_used_ms, sample.instance)
+            let priority = match sample.kind {
+                ReclaimKind::Idle => None,
+                ReclaimKind::Queued { first_request, .. } => Some(std::cmp::Reverse(first_request)),
+            };
+            (priority, sample.last_used_ms, sample.instance)
         });
     }
 }

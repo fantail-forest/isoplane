@@ -133,7 +133,10 @@ impl ReleaseResident for Stale {
         places: Option<ReturnReservation>,
         _: &'static str,
     ) -> Option<u64> {
-        assert_eq!(self.holding.load(Ordering::Acquire), sample.waiting);
+        let ReclaimKind::Queued { waiting, .. } = sample.kind else {
+            panic!("only queued work requires a reservation")
+        };
+        assert_eq!(self.holding.load(Ordering::Acquire), waiting.get());
         assert!(places.is_some());
         self.attempts.fetch_add(1, Ordering::AcqRel);
         None
@@ -168,12 +171,12 @@ async fn a_stale_backlog_returns_every_reserved_place_and_an_ineligible_one_is_n
         vec![pressure.candidate(
             ReclaimSample {
                 generation: RegistrationAuthority::issue().unwrap().id(),
-                waiting: 2,
                 instance: InstanceId::issue().unwrap(),
                 last_used_ms: 111,
                 parks: 1,
                 kind: ReclaimKind::Queued {
-                    first_request: std::cmp::Reverse(1),
+                    first_request: 1,
+                    waiting: std::num::NonZeroUsize::new(2).unwrap(),
                 },
             },
             &owner,

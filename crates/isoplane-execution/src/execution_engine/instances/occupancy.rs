@@ -1,8 +1,10 @@
-//! Only the instance owner can change occupancy or move a waiting start.
-//! No caller retains a guard on either map across guest entry.
+//! A place belongs to a reservation, a queued start or an entered owner.
+//! Transfer it under one lock. Guest entry and settlement never hold the lock.
 mod grace;
+mod waiting;
 pub(in crate::execution_engine) use grace::GraceTarget;
-use std::sync::Arc;
+use std::{collections::VecDeque, sync::Arc};
+use waiting::WaitingStart;
 
 use super::{
     resident::{Exclusive, ResidentInstance},
@@ -86,7 +88,9 @@ pub(super) enum JoinDecision {
 #[derive(Default)]
 pub(super) struct Occupants {
     dispatches: Vec<InFlight>,
-    joining: usize,
+    /// Places held by joined starts in transit to the turn or queue.
+    reserved: usize,
+    waiting: VecDeque<WaitingStart>,
     /// Whether one of the dispatches is in the grace after its cancellation.
     /// The instance takes no new dispatches meanwhile, since a kill at the
     /// end of the grace would fail them too.
@@ -110,16 +114,12 @@ impl Occupants {
         self.dispatches.iter()
     }
 
-    pub(super) fn has_started(&self) -> bool {
-        !self.dispatches.is_empty()
+    fn unstarted(&self) -> usize {
+        self.reserved + self.waiting.len()
     }
 
-    pub(super) fn only_waiting(&self, count: usize) -> bool {
-        !self.has_started() && self.joining == count
-    }
-
-    pub(super) fn count(&self) -> usize {
-        self.dispatches.len() + self.joining
+    fn count(&self) -> usize {
+        self.dispatches.len() + self.unstarted()
     }
 }
 
@@ -185,22 +185,24 @@ impl InstanceManager {
         slot: &ResidentInstance,
         allow_queued: bool,
     ) -> Option<JoinDecision> {
-        let behind = slot.scopes().has_runnable_operation() || self.starts.contains_key(&slot.id());
+        let runnable = slot.scopes().has_runnable_operation();
         self.active.with_mut(&slot.id(), |active| {
             let requests = active
                 .iter()
                 .filter(|occupied| occupied.request.is_some())
                 .count();
-            if requests + active.joining >= usize::from(self.requests_per_instance.get()) {
+            if requests + active.unstarted() >= usize::from(self.requests_per_instance.get()) {
                 return JoinDecision::Unavailable;
             }
             if active.held {
                 return JoinDecision::Held;
             }
-            if (behind && !allow_queued) || !slot.below_memory_limit() {
+            if (!allow_queued && (runnable || !active.waiting.is_empty()))
+                || !slot.below_memory_limit()
+            {
                 return JoinDecision::Unavailable;
             }
-            active.joining += 1;
+            active.reserved += 1;
             JoinDecision::Reserved
         })
     }
@@ -217,13 +219,9 @@ impl InstanceManager {
         self.active.upsert(instance, |active| {
             active.dispatches.push(dispatch);
             if joined {
-                active.joining -= 1;
+                active.reserved -= 1;
             }
         });
-    }
-
-    pub(super) fn reserve_wait(&self, instance: InstanceId) {
-        self.active.upsert(instance, |active| active.joining += 1);
     }
 
     /// Releases a joined dispatch's reserved place without it having begun.
@@ -232,7 +230,7 @@ impl InstanceManager {
             .with_mut_or_remove(
                 &instance,
                 |active| {
-                    active.joining -= 1;
+                    active.reserved -= 1;
                     active.count()
                 },
                 |active| active.count() == 0,
@@ -371,12 +369,13 @@ impl InstanceManager {
         mut unstarted: impl FnMut(UnstartedInvocation),
         mut running: impl FnMut(StoppedWork<'_>),
     ) {
-        for (_, starts) in self.starts.drain() {
-            for waiting in starts {
+        let mut groups = self.active.drain();
+        for (_, group) in &mut groups {
+            for waiting in group.waiting.drain(..) {
                 unstarted(waiting.release());
             }
         }
-        for (id, group) in self.active.drain() {
+        for (id, group) in groups {
             let slot = self.residents.locate(id);
             running(StoppedWork {
                 instance: id,
