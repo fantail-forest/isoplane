@@ -532,7 +532,7 @@ impl ReadyQueue {
         if self.state.lock().closed {
             return ScheduleResult::Stopped;
         }
-        slot.ctx.background.observe_queue();
+        slot.background().observe_queue();
         let Some(reservation) = WakeReservation::reserve(slot) else {
             return ScheduleResult::Coalesced;
         };
@@ -549,14 +549,14 @@ impl ReadyQueue {
         }
         let waiting = tracing::info_span!(
             "wake_queue",
-            tenant = %slot.ctx.platform.tenant(),
-            app = %slot.ctx.platform.revision().app,
-            version = %slot.ctx.platform.revision().version,
-            instance = %slot.id,
-            dispatch_id = slot.ctx.dispatch_id(),
+            tenant = %slot.tenant(),
+            app = %slot.revision().app,
+            version = %slot.revision().version,
+            instance = %slot.id(),
+            dispatch_id = slot.scopes().dispatch_id(),
         );
         state
-            .queue_for(&slot.ctx.platform.revision().app)
+            .queue_for(&slot.revision().app)
             .wakes
             .push_back(QueuedWake {
                 reservation,
@@ -863,9 +863,9 @@ mod queue_tests {
             table.readiness(),
             Arc::new(super::super::ExecutionMetrics::new()),
         );
-        let id = table.alloc(slot.id, 1, "timer", 1).unwrap();
+        let id = table.alloc(slot.id(), 1, "timer", 1).unwrap();
         let ready = || ReadyWork::Operation {
-            instance: slot.id,
+            instance: slot.id(),
             id: id.into(),
             ticket: None,
         };
@@ -877,27 +877,27 @@ mod queue_tests {
         );
         assert_eq!(signal.wake(ready()), ScheduleResult::Queued);
         assert_eq!(signal.wake(ready()), ScheduleResult::Coalesced);
-        assert_eq!(table.take_ready(slot.id).unwrap().future, id);
+        assert_eq!(table.take_ready(slot.id()).unwrap().future, id);
         assert_eq!(signal.wake(ready()), ScheduleResult::Stale);
         assert!(matches!(queue.pop(0), Some(Visit::Wake(_))));
         queue.job_done(0);
         assert_eq!(
-            signal.wake(ReadyWork::Background(BackgroundTurn(slot.id))),
+            signal.wake(ReadyWork::Background(BackgroundTurn(slot.id()))),
             ScheduleResult::Queued
         );
         assert_eq!(
-            signal.wake(ReadyWork::Background(BackgroundTurn(slot.id))),
+            signal.wake(ReadyWork::Background(BackgroundTurn(slot.id()))),
             ScheduleResult::Coalesced
         );
         assert_eq!(queue.depth(), 1);
         drop(index);
         assert_eq!(
-            signal.wake(ReadyWork::Background(BackgroundTurn(slot.id))),
+            signal.wake(ReadyWork::Background(BackgroundTurn(slot.id()))),
             ScheduleResult::Stale
         );
         queue.close();
         assert_eq!(
-            signal.wake(ReadyWork::Background(BackgroundTurn(slot.id))),
+            signal.wake(ReadyWork::Background(BackgroundTurn(slot.id()))),
             ScheduleResult::Stopped
         );
     }

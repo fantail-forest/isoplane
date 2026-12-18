@@ -26,7 +26,7 @@ fn retained_non_timer_work_arms_the_idle_stop() {
     executor
         .futures()
         .alloc(
-            slot.id,
+            slot.id(),
             crate::execution_engine::operations::INSTANCE_WORK,
             "http_fetch",
             8,
@@ -35,9 +35,12 @@ fn retained_non_timer_work_arms_the_idle_stop() {
     {
         use isoplane_sandbox::wasm_sandbox::{ControlSignal, ExecutionControl, SignalResult};
         let _turn = slot.lock_execution();
-        let retained = slot.ctx.context_for(&slot.ctx.retained()).unwrap();
-        slot.ctx.background.charge(Duration::from_secs(30));
-        slot.idle.begin(slot.ctx.background.now());
+        let retained = slot
+            .scopes()
+            .context_for(&slot.scopes().retained())
+            .unwrap();
+        slot.background().charge(Duration::from_secs(30));
+        slot.idle.begin(slot.background().now());
         assert_eq!(
             retained.callbacks().signal(ControlSignal::Background),
             SignalResult::Inactive,
@@ -47,7 +50,7 @@ fn retained_non_timer_work_arms_the_idle_stop() {
     let entry = executor.lifecycle.current(&module).unwrap();
     executor.instances.watch_idle_timers(&slot, &entry);
     assert!(wait_for(
-        || executor.slot(slot.id).is_none(),
+        || executor.slot(slot.id()).is_none(),
         Duration::from_secs(10)
     ));
     assert_eq!(executor.futures().live_futures(), 0);
@@ -142,10 +145,10 @@ fn expiry_while_reserved_prevents_entry_and_cannot_claim_a_reused_instance() {
     executor.instances.expire_idle(&entry, &slot, &old);
     assert_eq!(executor.idle_instances(&module), Some(1));
     let (held, source) = executor.instances.reuse_or_restore(&entry, None).unwrap();
-    assert_eq!(held.id, first.instance);
+    assert_eq!(held.id(), first.instance);
     {
         let _execution = held.lock_execution();
-        held.idle.begin(held.ctx.background.now());
+        held.idle.begin(held.background().now());
         assert!(
             !executor.instances.admit_start(&held, source),
             "expiry is rechecked after acquisition"

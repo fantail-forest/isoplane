@@ -84,7 +84,7 @@ impl IdleDeadline {
 
 impl InstanceManager {
     pub(in crate::execution_engine) fn last_request_ended(&self, slot: &ResidentInstance) {
-        slot.idle.begin(slot.ctx.background.now() + self.idle_limit);
+        slot.idle.begin(slot.background().now() + self.idle_limit);
     }
 
     /// Install exactly one watcher. Its stop is independent of the presence
@@ -94,12 +94,12 @@ impl InstanceManager {
         slot: &Arc<ResidentInstance>,
         entry: &Arc<Registration>,
     ) {
-        let has_host_work = slot.ctx.has_background_work();
-        let timers = slot.ctx.idle_timers();
+        let has_host_work = slot.scopes().has_background_work();
+        let timers = slot.scopes().idle_timers();
         if has_host_work || timers.is_some() {
-            slot.ctx.report_background();
+            slot.scopes().report_background();
         }
-        slot.ctx.background.schedule(&self.tasks);
+        slot.background().schedule(&self.tasks);
         let mut state = slot.idle.0.lock();
         let Some(window) = state.as_mut() else {
             // A new admission or discard already invalidated this window.
@@ -127,10 +127,10 @@ impl InstanceManager {
                     {
                         return;
                     }
-                    slot.ctx.background.timer_due(stop_at)
+                    slot.background().timer_due(stop_at)
                 };
                 if due {
-                    slot.ctx.background.schedule(&manager.tasks);
+                    slot.background().schedule(&manager.tasks);
                 }
             }
             tokio::time::sleep_until(stop_at).await;
@@ -159,7 +159,7 @@ impl InstanceManager {
         let Some(idle) = entry
             .generation()
             .pool
-            .take_idle(slot.id, |slot| slot.state() == LifecycleTier::Parked)
+            .take_idle(slot.id(), |slot| slot.state() == LifecycleTier::Parked)
         else {
             // A pending reservation was removed from the idle list. Its
             // owner must revalidate the deadline at entry.
@@ -177,7 +177,7 @@ impl InstanceManager {
         tracing::info!(target: isoplane_contracts::observation::TRANSITION_TARGET,
             event = "instance_transition", tenant = %entry.tenant(),
             app = %module.app, version = %module.version,
-            instance = slot.id.0, previous = slot.state().as_str(), current = "discarded",
+            instance = slot.id().0, previous = slot.state().as_str(), current = "discarded",
             cause = "no_request_for_background");
         self.forget(&slot);
         slot.discard();

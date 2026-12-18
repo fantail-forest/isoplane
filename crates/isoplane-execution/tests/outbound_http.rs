@@ -15,7 +15,7 @@ async fn an_unread_response_holds_its_connection_permit_until_eof() {
         let svc = services(server.address);
         let mut rig = Rig::new(svc.clone(), "tenant", InstanceId(1));
         // One GET (method and URL) fits, two exceed this instance's allowance.
-        *rig.ctx.platform.inspect_responses() =
+        *rig.ctx.test_platform().inspect_responses() =
             isoplane_sandbox::wasm_sandbox::testing::ReplyHandles::new(4, 32);
         let fetch = rig.fetch();
         let exchange = server
@@ -342,13 +342,10 @@ async fn a_pending_fetch_survives_handover_and_request_state_cleanup() {
         assert_eq!(
             rig.runtime
                 .futures()
-                .finish_retaining(rig.ctx.platform.instance(), 1),
+                .finish_retaining(rig.ctx.instance(), 1),
             1
         );
-        assert!(!rig
-            .runtime
-            .futures()
-            .end_dispatch(rig.ctx.platform.instance(), 1));
+        assert!(!rig.runtime.futures().end_dispatch(rig.ctx.instance(), 1));
         rig.ctx.begin_dispatch(0, 1);
         exchange
             .headers
@@ -358,7 +355,7 @@ async fn a_pending_fetch_survives_handover_and_request_state_cleanup() {
             if let Some(ready) = rig
                 .runtime
                 .futures()
-                .take_background_ready(rig.ctx.platform.instance())
+                .take_background_ready(rig.ctx.instance())
             {
                 break ready;
             }
@@ -388,10 +385,7 @@ async fn a_pending_fetch_survives_handover_and_request_state_cleanup() {
             }
         }
         assert_eq!(received, b"handed over");
-        assert_eq!(
-            svc.egress.instance_connections(rig.ctx.platform.instance()),
-            0
-        );
+        assert_eq!(svc.egress.instance_connections(rig.ctx.instance()), 0);
     })
     .await;
 }
@@ -418,7 +412,7 @@ async fn discarding_undelivered_headers_disposes_the_unreachable_response() {
             0,
             "a discarded header result conveyed no right to the response"
         );
-        assert!(!rig.ctx.platform.has_outbound_http());
+        assert!(!rig.ctx.test_platform().has_outbound_http());
     })
     .await;
 }
@@ -447,7 +441,7 @@ async fn oversized_undelivered_headers_do_not_leave_a_body_or_permit() {
             0,
             "the guest never received a usable handle"
         );
-        assert!(!rig.ctx.platform.has_outbound_http());
+        assert!(!rig.ctx.test_platform().has_outbound_http());
     })
     .await;
 }

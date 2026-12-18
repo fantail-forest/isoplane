@@ -7,7 +7,6 @@ use parking_lot::Mutex;
 use super::dispatch::InvocationState;
 use super::OperationRuntime;
 use crate::execution_engine::accounting::ApplicationUsage;
-#[cfg(feature = "test-util")]
 use isoplane_contracts::identity::InstanceId;
 use isoplane_sandbox::wasm_sandbox::DispatchScope;
 
@@ -25,8 +24,8 @@ struct Dispatches {
 
 /// Execution's active scopes and accounting for one physical instance.
 pub struct InstanceExecution {
-    pub(crate) background: Arc<crate::execution_engine::background::BackgroundWork>,
-    pub platform: InstancePlatform,
+    pub(super) background: Arc<crate::execution_engine::background::BackgroundWork>,
+    pub(super) platform: InstancePlatform,
     pub(super) requests_per_instance: std::num::NonZeroU16,
     meters: Arc<ApplicationUsage>,
     /// `None` in tests that exercise the slot machinery without an executor.
@@ -43,6 +42,21 @@ pub struct InstanceExecution {
 }
 
 impl InstanceExecution {
+    pub fn instance(&self) -> InstanceId {
+        self.platform.instance()
+    }
+
+    pub(in crate::execution_engine) fn background(
+        &self,
+    ) -> &Arc<crate::execution_engine::background::BackgroundWork> {
+        &self.background
+    }
+
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn test_platform(&self) -> &InstancePlatform {
+        &self.platform
+    }
+
     #[cfg(any(test, feature = "test-util"))]
     pub fn test_runtime(&self) -> &Arc<OperationRuntime> {
         self.rt.as_ref().expect("reactor-backed fixture")
@@ -242,11 +256,29 @@ impl InstanceExecution {
         self.start_scope(now_ms, DispatchScope::new(dispatch))
     }
 
-    pub(in crate::execution_engine) fn start_scope(
+    /// Publication and attribution share one dispatch state. Only the
+    /// implicit cancellation id is needed in the guest record.
+    pub(in crate::execution_engine) fn start_request(
         &self,
-        now_ms: u64,
         scope: DispatchScope,
-    ) -> Arc<InvocationState> {
+        observer: Arc<dyn crate::execution_engine::accounting::reactor::Observer>,
+    ) -> u64 {
+        let dispatch = self.start_scope(crate::execution_engine::now_ms(), scope);
+        dispatch.reactor_attribution.set(&observer);
+        dispatch.arm_cancellation()
+    }
+
+    pub(in crate::execution_engine) fn start_background(&self) {
+        let dispatch = self.start_dispatch(
+            crate::execution_engine::now_ms(),
+            crate::execution_engine::operations::INSTANCE_WORK,
+        );
+        let observer: Arc<dyn crate::execution_engine::accounting::reactor::Observer> =
+            self.background.clone();
+        dispatch.reactor_attribution.set(&observer);
+    }
+
+    fn start_scope(&self, now_ms: u64, scope: DispatchScope) -> Arc<InvocationState> {
         let dispatch = scope.dispatch();
         self.end_dispatch(dispatch);
         self.platform.advance(now_ms);

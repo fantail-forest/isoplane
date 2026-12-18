@@ -102,7 +102,7 @@ impl SliceScheduler {
             Some(execution) => self.begin_dispatch(&execution, job, Allocation::Joined),
             None => {
                 self.instances
-                    .queue_start(slot.id, Allocation::Joined, Instant::now(), job);
+                    .queue_start(slot.id(), Allocation::Joined, Instant::now(), job);
                 self.queue_wake(slot.clone());
             }
         }
@@ -122,7 +122,7 @@ impl SliceScheduler {
                 // Preserve the same reservation on the same instance.
                 // Completion either drains it or leaves it there for retry.
                 self.instances
-                    .queue_start(slot.id, src, Instant::now(), job);
+                    .queue_start(slot.id(), src, Instant::now(), job);
                 self.refused_claim(slot, error);
             }
         }
@@ -238,7 +238,7 @@ impl SliceScheduler {
         let Visit::Wake(wake) = self.ready.pop(0).expect("queued notification") else {
             panic!("expected wake");
         };
-        assert_eq!(wake.slot.id, slot.id);
+        assert_eq!(wake.slot.id(), slot.id());
         self.run_reserved_wake(wake);
         self.ready.job_done(0);
     }
@@ -247,12 +247,12 @@ impl SliceScheduler {
         let slot = execution.resident();
         if self
             .instances
-            .active_registration(slot.id)
+            .active_registration(slot.id())
             .is_some_and(|entry| self.completion.kill_after_grace(slot, &entry))
         {
             return;
         }
-        let request_ready = self.has_starts(slot.id) || self.has_runnable(slot);
+        let request_ready = self.has_starts(slot.id()) || self.has_runnable(slot);
         let background_first = slot.wakes().prefer_background(request_ready);
         if !(background_first && self.run_background(execution)) {
             slot.wakes().selected(operations::Selection::Foreground);
@@ -266,7 +266,7 @@ impl SliceScheduler {
     /// Begins one dispatch that joined while another slice held the instance.
     fn begin_joined(self: &Arc<Self>, execution: &ExecutionGuard<'_>) -> bool {
         let slot = execution.resident();
-        if !self.instances.has_starts(slot.id) {
+        if !self.instances.has_starts(slot.id()) {
             return false;
         }
         let Some(permit) = self.claim_pending(execution) else {
@@ -276,7 +276,7 @@ impl SliceScheduler {
             queued,
             source,
             job,
-        }) = self.instances.next_start(slot.id)
+        }) = self.instances.next_start(slot.id())
         else {
             return false;
         };
@@ -307,11 +307,11 @@ impl SliceScheduler {
             };
             let Some(ticket) = self
                 .operations
-                .next(slot.id, operations::Selection::Foreground)
+                .next(slot.id(), operations::Selection::Foreground)
             else {
                 return;
             };
-            let Some(owner) = self.instances.owner(slot.id, ticket.dispatch()) else {
+            let Some(owner) = self.instances.owner(slot.id(), ticket.dispatch()) else {
                 self.operations.abandon(ticket);
                 continue;
             };
@@ -340,7 +340,7 @@ impl SliceScheduler {
         if let Some(waited) = ready.waited {
             owner.add_thread_wait(waited);
         }
-        slot.ctx
+        slot.scopes()
             .begin_slice(crate::execution_engine::now_ms(), ready.dispatch);
 
         owner.begin_slice();
@@ -361,7 +361,7 @@ impl SliceScheduler {
 
     /// Whether a request has a result it can run now.
     pub(in crate::execution_engine) fn has_runnable(&self, slot: &ResidentInstance) -> bool {
-        self.operations.has_runnable(slot.id)
+        self.operations.has_runnable(slot.id())
     }
 }
 

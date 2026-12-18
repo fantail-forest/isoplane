@@ -41,13 +41,13 @@ fn an_idle_claim_prevents_acquisition_without_holding_the_pool_lock() {
     pool.release(slot.clone(), disposition).expect("release");
     std::thread::scope(|scope| {
         let claim = pool
-            .claim_idle(slot.id)
+            .claim_idle(slot.id())
             .expect("idle slot must be claimable");
         let (send, receive) = std::sync::mpsc::channel();
         let pool_ref = &pool;
         scope.spawn(move || {
             let other = acquire(pool_ref);
-            send.send(other.id)
+            send.send(other.id())
                 .expect("acquisition observer must remain connected");
             pool_ref.release(other, disposition).expect("release");
         });
@@ -56,13 +56,13 @@ fn an_idle_claim_prevents_acquisition_without_holding_the_pool_lock() {
             .expect("acquisition must not hang behind an idle reclamation claim");
         assert_ne!(
             other,
-            claim.slot().id,
+            claim.slot().id(),
             "acquisition must not receive the slot currently being reclaimed"
         );
     });
     assert_eq!(
-        acquire(&pool).id,
-        slot.id,
+        acquire(&pool).id(),
+        slot.id(),
         "returning a claim must make its original slot available again"
     );
 }
@@ -74,7 +74,7 @@ fn claims_reserve_idle_capacity_until_they_are_returned() {
     let first = acquire(&pool);
     let second = acquire(&pool);
     pool.release(first.clone(), disposition).expect("release");
-    let claim = pool.claim_idle(first.id).expect("first idle slot");
+    let claim = pool.claim_idle(first.id()).expect("first idle slot");
     pool.release(second.clone(), disposition).expect("release");
     assert_eq!(
         second.state(),
@@ -83,8 +83,8 @@ fn claims_reserve_idle_capacity_until_they_are_returned() {
     );
     drop(claim);
     assert_eq!(
-        acquire(&pool).id,
-        first.id,
+        acquire(&pool).id(),
+        first.id(),
         "the original idle entry must survive capacity contention"
     );
 }
@@ -94,7 +94,7 @@ fn a_discarded_claim_leaves_pool_accounting_once() {
     let pool = pool();
     let slot = acquire(&pool);
     release(&pool, slot.clone());
-    let claim = pool.claim_idle(slot.id).expect("idle slot");
+    let claim = pool.claim_idle(slot.id()).expect("idle slot");
     claim.slot().discard();
     drop(claim);
     assert_eq!(
@@ -103,7 +103,7 @@ fn a_discarded_claim_leaves_pool_accounting_once() {
         "a discarded claim must not return to acquisition"
     );
     assert!(
-        pool.claim_idle(slot.id).is_none(),
+        pool.claim_idle(slot.id()).is_none(),
         "a discarded entry cannot be claimed again"
     );
 }
@@ -113,7 +113,7 @@ fn an_outstanding_claim_cannot_repopulate_a_drained_pool() {
     let pool = pool();
     let slot = acquire(&pool);
     release(&pool, slot.clone());
-    let claim = pool.claim_idle(slot.id).expect("idle slot");
+    let claim = pool.claim_idle(slot.id()).expect("idle slot");
     assert_eq!(
         pool.drain_idle(),
         0,
@@ -137,18 +137,18 @@ fn only_one_reclaimer_can_claim_an_idle_entry() {
     let pool = pool();
     let slot = acquire(&pool);
     assert!(
-        pool.claim_idle(slot.id).is_none(),
+        pool.claim_idle(slot.id()).is_none(),
         "an acquired slot is not available to reclamation"
     );
     release(&pool, slot.clone());
-    let claim = pool.claim_idle(slot.id).expect("idle slot");
+    let claim = pool.claim_idle(slot.id()).expect("idle slot");
     assert!(
-        pool.claim_idle(slot.id).is_none(),
+        pool.claim_idle(slot.id()).is_none(),
         "a claimed entry must be unavailable to another reclaimer"
     );
     drop(claim);
     assert!(
-        pool.claim_idle(slot.id).is_some(),
+        pool.claim_idle(slot.id()).is_some(),
         "returning an undiscarded claim must allow future reclamation"
     );
 }

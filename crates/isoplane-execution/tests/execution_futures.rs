@@ -234,7 +234,7 @@ fn response_completion_hands_work_to_background_without_holding_the_request_open
         .slot(first.instance)
         .expect("the instance remains warm");
     assert_eq!(
-        slot.ctx.logs()[0].dispatch,
+        slot.test_context().logs()[0].dispatch,
         isoplane_execution::execution_engine::testing::INSTANCE_WORK
     );
     assert_eq!(

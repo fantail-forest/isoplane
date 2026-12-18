@@ -206,7 +206,7 @@ fn a_guest_that_awaits_between_chunks_unwinds_on_its_cancellation_and_exits() {
     let finally_ran = cell
         .slot(out.instance)
         .expect("a budget exit keeps its instance")
-        .ctx
+        .test_context()
         .logs()
         .iter()
         .any(|log| log.fields.contains("finally ran"));

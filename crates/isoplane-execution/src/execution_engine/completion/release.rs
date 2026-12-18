@@ -48,7 +48,7 @@ impl InvocationCompletion {
         status: u16,
         code: &'static str,
     ) {
-        for dispatch in self.instances.active_dispatch_ids(slot.id) {
+        for dispatch in self.instances.active_dispatch_ids(slot.id()) {
             self.fail_dispatch(slot, dispatch, reason, status, code);
             self.detach(slot, dispatch);
         }
@@ -58,7 +58,7 @@ impl InvocationCompletion {
     /// Takes an instance with no dispatch left in progress out of the executor
     /// and its pool, refusing the starts still queued for it.
     pub(in crate::execution_engine) fn evict_instance(&self, slot: &Arc<ResidentInstance>) {
-        self.refuse_queued_starts(slot.id);
+        self.refuse_queued_starts(slot.id());
         self.instances.forget(slot);
         slot.discard();
     }
@@ -71,7 +71,7 @@ impl InvocationCompletion {
         status: u16,
         code: &'static str,
     ) {
-        let Some(owner) = self.instances.owner(slot.id, dispatch) else {
+        let Some(owner) = self.instances.owner(slot.id(), dispatch) else {
             return;
         };
         owner.select(reason, status);
@@ -88,7 +88,7 @@ impl InvocationCompletion {
     /// Teardown of an instance already chosen for disposal needs no
     /// coordination with the warm pool.
     pub(super) fn detach(&self, slot: &Arc<ResidentInstance>, did: u64) {
-        let removal = self.instances.remove_active(slot.id, did);
+        let removal = self.instances.remove_active(slot.id(), did);
         if removal.last_request {
             self.instances.last_request_ended(slot);
         }
@@ -103,22 +103,22 @@ impl InvocationCompletion {
         keep: Option<operations::RetainedOperations>,
     ) -> (EndedDispatch, bool) {
         let _settlement = slot
-            .ctx
+            .scopes()
             .dispatch(did)
             .and_then(|dispatch| dispatch.scope.take_reply())
             .map(|stream| stream.settlement());
         let req = removal.dispatch;
         let _completion = req.as_ref().map(|owner| owner.completion.settlement());
-        slot.ctx.end_dispatch(did);
+        slot.scopes().end_dispatch(did);
         let mut abandoned_guest_work = false;
         if let Some(r) = &req {
             if did != crate::execution_engine::operations::INSTANCE_WORK {
-                r.completion.donate_to(&slot.ctx.background);
-                abandoned_guest_work = self.operations.finish(slot.id, did, keep).abandoned;
+                r.completion.donate_to(slot.background());
+                abandoned_guest_work = self.operations.finish(slot.id(), did, keep).abandoned;
             }
         }
         if removal.remaining == 0 {
-            self.operations.release_idle(slot.id);
+            self.operations.release_idle(slot.id());
         }
         (
             EndedDispatch {

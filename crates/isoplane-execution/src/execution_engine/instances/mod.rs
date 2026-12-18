@@ -57,7 +57,7 @@ impl Residents {
     ) -> Arc<Self> {
         let directory = Arc::new(Self::default());
         directory.entries.lock().insert(
-            slot.id,
+            slot.id(),
             Resident {
                 slot,
                 module: registration.revision().clone(),
@@ -191,7 +191,7 @@ impl InstanceManager {
             let Some(slot) = candidate.upgrade() else {
                 return false;
             };
-            if joined.is_some() || exact.is_some_and(|id| id != slot.id) {
+            if joined.is_some() || exact.is_some_and(|id| id != slot.id()) {
                 return true;
             }
             if slot.state() == LifecycleTier::Discarded || slot.is_retiring() {
@@ -199,8 +199,9 @@ impl InstanceManager {
             }
             // A slice may be running; one already waiting for the thread means
             // the instance is behind, and a new dispatch would wait too.
-            let behind = slot.ctx.has_runnable_operation() || self.starts.contains_key(&slot.id);
-            let reserved = self.active.with_mut(&slot.id, |active| {
+            let behind =
+                slot.scopes().has_runnable_operation() || self.starts.contains_key(&slot.id());
+            let reserved = self.active.with_mut(&slot.id(), |active| {
                 let room = active
                     .dispatches
                     .iter()
@@ -281,7 +282,7 @@ impl InstanceManager {
     }
 
     pub(super) fn forget(&self, slot: &Arc<ResidentInstance>) {
-        self.residents.entries.lock().remove(&slot.id);
+        self.residents.entries.lock().remove(&slot.id());
     }
 
     #[cfg(test)]
@@ -315,7 +316,7 @@ impl InstanceManager {
 
     fn track(&self, entry: &Arc<Registration>, slot: &Arc<ResidentInstance>) {
         let mut residents = self.residents.entries.lock();
-        residents.entry(slot.id).or_insert_with(|| {
+        residents.entry(slot.id()).or_insert_with(|| {
             slot.observe(&self.metrics);
             Resident {
                 slot: slot.clone(),
@@ -340,15 +341,15 @@ impl InstanceManager {
             })
             .map(|resident| (resident.registration.clone(), resident.slot.clone()))
             .collect();
-        siblings.sort_by_key(|(_, slot)| (slot.last_used_ms(), slot.id));
+        siblings.sort_by_key(|(_, slot)| (slot.last_used_ms(), slot.id()));
         for (sibling, slot) in siblings {
             let Some(_execution) = slot.try_lock_execution() else {
                 continue;
             };
-            if self.occupied(slot.id) {
+            if self.occupied(slot.id()) {
                 continue;
             }
-            if let Some(idle) = sibling.generation().pool.take_idle(slot.id, |slot| {
+            if let Some(idle) = sibling.generation().pool.take_idle(slot.id(), |slot| {
                 matches!(slot.state(), LifecycleTier::Parked)
             }) {
                 self.forget(&slot);
@@ -406,15 +407,15 @@ impl InstanceManager {
         high_water: u64,
     ) {
         let bytes = high_water.max(slot.memory_bytes());
-        if bytes < slot.ctx.platform.limits().instance_memory_max || !slot.retire() {
+        if bytes < slot.memory_limit() || !slot.retire() {
             return;
         }
         #[cfg(any(test, feature = "test-util"))]
         self.metrics
             .memory_limit_retirements
             .fetch_add(1, Ordering::Relaxed);
-        tracing::info!(tenant=%entry.tenant(),instance=%slot.id,
-            memory_mib=bytes>>20,limit_mib=slot.ctx.platform.limits().instance_memory_max>>20,
+        tracing::info!(tenant=%entry.tenant(),instance=%slot.id(),
+            memory_mib=bytes>>20,limit_mib=slot.memory_limit()>>20,
             "instance reached its memory limit and will retire after active requests");
     }
 
@@ -428,12 +429,12 @@ impl InstanceManager {
         if source == Allocation::Joined
             && self
                 .active
-                .with(&slot.id, |active| active.held)
+                .with(&slot.id(), |active| active.held)
                 .unwrap_or(true)
         {
             return false;
         }
-        if !slot.idle.admit(slot.ctx.background.now()) {
+        if !slot.idle.admit(slot.background().now()) {
             slot.retire();
             return false;
         }

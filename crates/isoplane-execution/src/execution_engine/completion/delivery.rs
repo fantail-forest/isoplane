@@ -23,7 +23,7 @@ impl InvocationCompletion {
         owner: &InvocationOwner,
     ) -> Option<BoundaryAction> {
         let did = owner.dispatch_id();
-        let dispatch = slot.ctx.dispatch(did)?;
+        let dispatch = slot.scopes().dispatch(did)?;
         let stream = dispatch.scope.reply_for(owner.accounting.invocation()?)?;
         let completion = Arc::downgrade(self);
         let instance = Arc::downgrade(slot);
@@ -43,7 +43,7 @@ impl InvocationCompletion {
                 completion.arm_grace(&slot, did);
             }
             completion.wake.wake(ReadyWork::Dispatch {
-                instance: slot.id,
+                instance: slot.id(),
                 dispatch: did,
             });
         }));
@@ -57,17 +57,17 @@ impl InvocationCompletion {
         self: &Arc<Self>,
         slot: &Arc<ResidentInstance>,
     ) -> bool {
-        let Some(entry) = self.instances.active_registration(slot.id) else {
+        let Some(entry) = self.instances.active_registration(slot.id()) else {
             return false;
         };
         if self.kill_after_grace(slot, &entry) {
             return false;
         }
-        for dispatch in self.instances.active_dispatch_ids(slot.id) {
+        for dispatch in self.instances.active_dispatch_ids(slot.id()) {
             if self
                 .end_stream_at_boundary(slot, &entry, dispatch, None)
                 .is_some()
-                && !self.instances.occupied(slot.id)
+                && !self.instances.occupied(slot.id())
             {
                 return false;
             }
@@ -87,16 +87,16 @@ impl InvocationCompletion {
         if !d.is_warm() {
             return self.finish_and_release(slot, entry, did, d);
         }
-        if let Some(request) = slot.ctx.dispatch(did) {
+        if let Some(request) = slot.scopes().dispatch(did) {
             request.scope.close_upload();
         }
-        let work = self.operations.survivors(slot.id, did);
+        let work = self.operations.survivors(slot.id(), did);
         // With no work to transfer, the instance still goes through
         // ordinary release, including any refused transition.
         if work.is_empty() {
             return self.finish_and_release(slot, entry, did, d);
         }
-        match slot.ctx.background.retain(work) {
+        match slot.background().retain(work) {
             Ok(keep) => self.release(slot, entry, did, d, Some(keep)),
             Err(_) => self.finish_and_release(slot, entry, did, evict()),
         }
@@ -108,12 +108,12 @@ impl InvocationCompletion {
         did: u64,
         result: InvocationReply,
     ) {
-        let Some(owner) = self.instances.owner(slot.id, did) else {
+        let Some(owner) = self.instances.owner(slot.id(), did) else {
             return;
         };
         owner.select_result(&result);
         let stream = slot
-            .ctx
+            .scopes()
             .dispatch(did)
             .and_then(|dispatch| dispatch.scope.reply_for(owner.accounting.invocation()?));
         if let Some(stream) = stream {
@@ -126,7 +126,7 @@ impl InvocationCompletion {
             }
         }
         if let instances::ResponseClaim::Open(sender) =
-            self.instances.claim_response(slot.id, &owner)
+            self.instances.claim_response(slot.id(), &owner)
         {
             owner.answer(&sender, result);
         }
@@ -144,8 +144,8 @@ impl InvocationCompletion {
         did: u64,
         completion: Option<Completion>,
     ) -> Option<BoundaryAction> {
-        let owner = self.instances.owner(slot.id, did)?;
-        let dispatch = slot.ctx.dispatch(did)?;
+        let owner = self.instances.owner(slot.id(), did)?;
+        let dispatch = slot.scopes().dispatch(did)?;
         let stream = dispatch.scope.reply_for(owner.accounting.invocation()?)?;
         let failure = stream.failure();
         let ended_by_client = stream.is_cancelled() || failure.is_some();
@@ -161,7 +161,7 @@ impl InvocationCompletion {
             }
             Some(head)
         };
-        if self.instances.has_responder(slot.id, did) {
+        if self.instances.has_responder(slot.id(), did) {
             let result = match head {
                 Some(isoplane_contracts::streams::ReplyHead { status, headers }) => {
                     owner.result(status, headers, vec![], Completion::Done, None)

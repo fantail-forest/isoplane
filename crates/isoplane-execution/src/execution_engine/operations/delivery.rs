@@ -193,9 +193,9 @@ mod tests {
         let (first, _) = pool.acquire(activate).unwrap();
         let (peer, _) = pool.acquire(activate).unwrap();
         let table = PendingOperations::new(8);
-        let id = table.alloc(first.id, 1, "test", 4).unwrap();
+        let id = table.alloc(first.id(), 1, "test", 4).unwrap();
         let pending = DeliveryTicket {
-            account: table.existing(first.id).unwrap(),
+            account: table.existing(first.id()).unwrap(),
             id: OperationId(id),
             dispatch: 1,
             source: None,
@@ -207,12 +207,12 @@ mod tests {
             OperationRead::Pending
         ));
         table.complete(id, ResultRecord::Ok(vec![1, 2, 3, 4]));
-        let ticket = table.next(first.id, Selection::Foreground).unwrap();
+        let ticket = table.next(first.id(), Selection::Foreground).unwrap();
         assert!(matches!(table.take(&other, &ticket), OperationRead::Stale));
-        assert!(table.has_runnable(first.id));
-        assert_eq!(table.finish_retaining(first.id, 1), 1);
+        assert!(table.has_runnable(first.id()));
+        assert_eq!(table.finish_retaining(first.id(), 1), 1);
         assert!(matches!(table.take(&permit, &ticket), OperationRead::Stale));
-        let retained = table.next(first.id, Selection::Background).unwrap();
+        let retained = table.next(first.id(), Selection::Background).unwrap();
         let OperationRead::Ready(ready) = table.take(&permit, &retained) else {
             panic!("retained delivery")
         };
@@ -224,11 +224,11 @@ mod tests {
         ));
         drop(ready);
         assert_eq!(ticket.account.inner.lock().buffered_bytes, 0);
-        let next = table.alloc(first.id, 2, "test", 4).unwrap();
+        let next = table.alloc(first.id(), 2, "test", 4).unwrap();
         table.complete(next, ResultRecord::Ok(vec![]));
-        let last = table.next(first.id, Selection::Foreground).unwrap();
+        let last = table.next(first.id(), Selection::Foreground).unwrap();
         first.discard();
         assert!(matches!(table.take(&permit, &last), OperationRead::Stale));
-        table.release_instance(first.id);
+        table.release_instance(first.id());
     }
 }

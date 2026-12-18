@@ -199,22 +199,14 @@ impl Rig {
     }
 
     pub async fn wait_ready(&self) {
-        while !self
-            .runtime
-            .futures()
-            .has_ready(self.ctx.platform.instance())
-        {
+        while !self.runtime.futures().has_ready(self.ctx.instance()) {
             self.wake.0.notified().await;
         }
     }
 
     pub async fn result<T: serde::de::DeserializeOwned>(&self, id: u64) -> Result<T, FutureError> {
         loop {
-            if let Some(ready) = self
-                .runtime
-                .futures()
-                .take_ready(self.ctx.platform.instance())
-            {
+            if let Some(ready) = self.runtime.futures().take_ready(self.ctx.instance()) {
                 assert_eq!(
                     ready.future, id,
                     "the host must deliver the requested operation's result"

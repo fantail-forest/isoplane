@@ -38,7 +38,7 @@ fn outcome(reactor: &Reactor, guest: &mut ReturnedGuest, scenario: &str, dispatc
     };
     reactor
         .futures
-        .end_dispatch(reactor.context.platform.instance(), dispatch);
+        .end_dispatch(reactor.context.instance(), dispatch);
     answer
 }
 

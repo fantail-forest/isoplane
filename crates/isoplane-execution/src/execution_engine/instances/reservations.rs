@@ -128,7 +128,7 @@ impl InstanceManager {
     ) -> Result<CapacityLease, PlacementError> {
         let request = CapacityRequest::RequestSlot {
             revision: placement.entry.revision().clone(),
-            instance: slot.id,
+            instance: slot.id(),
             invocation: placement.invocation,
         };
         reserve_now(self.capacity.as_ref(), request, placement.expires())

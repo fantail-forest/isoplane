@@ -61,11 +61,9 @@ async fn http_exchange(runtime: GuestRuntime, mode: &str) -> String {
     .await;
     if mode == "request-cancel" {
         let egress = reactor.runtime().connections().clone();
-        let instance = reactor.context.platform.instance();
+        let instance = reactor.context.instance();
         assert!(
-            reactor
-                .futures
-                .end_dispatch(reactor.context.platform.instance(), 1),
+            reactor.futures.end_dispatch(reactor.context.instance(), 1),
             "ending the dispatch must identify the send that upstream GET Abort leaves behind"
         );
         drop(reactor);
@@ -154,7 +152,7 @@ async fn mail_exchange(runtime: GuestRuntime, tls: bool, cancel: bool) {
         );
     }
     admitted::released(&reactor).await;
-    assert_eq!(reactor.futures.pending_total(reactor.context.platform.instance()), 0, "settled SMTP send must dispose its timeout and network futures without request-boundary cleanup");
+    assert_eq!(reactor.futures.pending_total(reactor.context.instance()), 0, "settled SMTP send must dispose its timeout and network futures without request-boundary cleanup");
 }
 
 in_mono_runtime! {

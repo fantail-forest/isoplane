@@ -187,7 +187,7 @@ fn a_failed_acquisition_gets_one_final_join_unless_the_attempt_ended() {
     let execution = slot.lock_execution();
     engine.scheduler.run_dispatch(*job);
     engine.scheduler.ready().job_done(0);
-    assert!(engine.instances.has_starts(slot.id));
+    assert!(engine.instances.has_starts(slot.id()));
     let target = engine
         .local_target(revision, isoplane_contracts::identity::CodeTier::Fast)
         .unwrap();
@@ -214,9 +214,9 @@ fn a_failed_acquisition_gets_one_final_join_unless_the_attempt_ended() {
             CapacityError::Expired => assert!(matches!(attempt, Err(PlacementError::Expired))),
             _ => {
                 let lease = attempt.expect("the existing store remains eligible");
-                assert_eq!(lease.slot.id, slot.id);
+                assert_eq!(lease.slot.id(), slot.id());
                 assert_eq!(lease.phase.allocation, Allocation::Joined);
-                engine.instances.release_reservation(slot.id);
+                engine.instances.release_reservation(slot.id());
             }
         }
     }

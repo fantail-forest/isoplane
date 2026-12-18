@@ -165,7 +165,7 @@ async fn check_work_after_the_response(runtime: GuestRuntime, operation: &str) {
             if let Some(record) = cell
                 .slot(armed.instance)
                 .expect("retained instance")
-                .ctx
+                .test_context()
                 .logs()
                 .into_iter()
                 .find(|record| record.fields.contains("retained-operation-completed"))
@@ -524,9 +524,9 @@ async fn check_guest_timer_after_clock_advances(runtime: GuestRuntime) {
     let slot = cell
         .slot(armed.instance)
         .expect("the reused handler must remain resident");
-    let after_deadline_ms = slot.ctx.slice_clock_ms() + 2 * 24 * 60 * 60 * 1000;
-    slot.ctx
-        .begin_slice(after_deadline_ms, slot.ctx.dispatch_id());
+    let after_deadline_ms = slot.test_context().slice_clock_ms() + 2 * 24 * 60 * 60 * 1000;
+    slot.test_context()
+        .begin_slice(after_deadline_ms, slot.test_context().dispatch_id());
 
     let requester = cell.clone();
     let request_module = module.clone();
@@ -557,8 +557,8 @@ async fn check_guest_timer_after_clock_advances(runtime: GuestRuntime) {
     })
     .await
     .expect("clock advancement must occur after the guest returns to its parked boundary");
-    slot.ctx
-        .begin_slice(after_deadline_ms + 10, slot.ctx.dispatch_id());
+    slot.test_context()
+        .begin_slice(after_deadline_ms + 10, slot.test_context().dispatch_id());
     work.release_clock.notify_one();
     let result = response
         .await
@@ -617,7 +617,7 @@ async fn check_dormant_promise(runtime: GuestRuntime) {
             if let Some(record) = cell
                 .slot(armed.instance)
                 .expect("retained instance")
-                .ctx
+                .test_context()
                 .logs()
                 .into_iter()
                 .find(|record| record.fields.contains("retained-promise-completed"))

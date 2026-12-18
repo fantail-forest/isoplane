@@ -108,7 +108,7 @@ impl IdleInstances {
     pub(crate) fn claim_idle(&self, id: InstanceId) -> Option<IdleClaim<'_>> {
         let list = &self.warm;
         let mut entries = list.lock();
-        let index = entries.slots.iter().position(|slot| slot.id == id)?;
+        let index = entries.slots.iter().position(|slot| slot.id() == id)?;
         let slot = entries.slots.swap_remove(index);
         entries.claimed += 1;
         Some(IdleClaim {
@@ -134,7 +134,7 @@ impl IdleInstances {
         let index = warm
             .slots
             .iter()
-            .position(|slot| slot.id == id && eligible(slot))?;
+            .position(|slot| slot.id() == id && eligible(slot))?;
         Some(warm.slots.swap_remove(index))
     }
 
@@ -270,7 +270,7 @@ mod tests {
             p.release(slot.clone(), warm),
             Err(
                 crate::execution_engine::instances::resident::TransitionError {
-                    instance: slot.id,
+                    instance: slot.id(),
                     from: crate::execution_engine::instances::resident::LifecycleTier::Discarded,
                     to: crate::execution_engine::instances::resident::LifecycleTier::Parked,
                 }
@@ -285,7 +285,7 @@ mod tests {
         let p = pool();
         let (a, src) = p.acquire(ctx_for).expect("acquire");
         assert_eq!(src, Allocation::Restored, "an empty pool activates");
-        let warm_id = a.id;
+        let warm_id = a.id();
         let DispatchEnd::Disposed(warm) = decide(Completion::Done, false) else {
             panic!("a completed dispatch stays warm");
         };
@@ -293,7 +293,7 @@ mod tests {
 
         let (got, src) = p.acquire(ctx_for).expect("acquire");
         assert_eq!(src, Allocation::Reused, "warm first");
-        assert_eq!(got.id, warm_id, "and it is the warm instance");
+        assert_eq!(got.id(), warm_id, "and it is the warm instance");
 
         let (_, src) = p.acquire(ctx_for).expect("acquire");
         assert_eq!(src, Allocation::Restored, "then a cold activation");

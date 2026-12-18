@@ -269,8 +269,7 @@ impl InstanceManager {
     /// Returns an instance to its pool warm. An instance the pool could not
     /// park was discarded there, so the executor lets go of it as well.
     fn release_to_pool(&self, entry: &Registration, slot: &Arc<ResidentInstance>) {
-        slot.idle
-            .ensure(slot.ctx.background.now() + self.idle_limit);
+        slot.idle.ensure(slot.background().now() + self.idle_limit);
         if let Err(refused) = entry.generation().pool.release(slot.clone(), warm()) {
             self.note_refused_transition(entry.tenant(), refused);
         }
@@ -342,7 +341,7 @@ impl PlacementGuard<'_> {
         self.entry
             .generation()
             .pool
-            .take_idle(id, |slot| permit.permits(slot.id))
+            .take_idle(id, |slot| permit.permits(slot.id()))
             .is_some()
     }
     fn offer(&mut self, slot: &Arc<ResidentInstance>) {
@@ -367,16 +366,16 @@ impl InstanceManager {
         &self,
         slot: &Arc<ResidentInstance>,
     ) -> bool {
-        let Some(entry) = self.registration(slot.id) else {
+        let Some(entry) = self.registration(slot.id()) else {
             // A late join can still have a reservation after revocation.
-            return self.occupied(slot.id);
+            return self.occupied(slot.id());
         };
         let _placement = self.placement(&entry);
-        if !self.occupied(slot.id)
+        if !self.occupied(slot.id())
             && entry
                 .generation()
                 .pool
-                .take_idle(slot.id, |_| true)
+                .take_idle(slot.id(), |_| true)
                 .is_none()
         {
             return false;
@@ -395,8 +394,8 @@ impl InstanceManager {
         open: impl FnOnce() -> anyhow::Result<Arc<InvocationOwner>>,
     ) -> Option<(SlicePermit<'store>, Arc<InvocationOwner>)> {
         let mut shared = self.placement(entry);
-        let idle = !self.occupied(slot.id);
-        if !permit.permits(slot.id) || (idle && !shared.take_idle(slot.id, &permit)) {
+        let idle = !self.occupied(slot.id());
+        if !permit.permits(slot.id()) || (idle && !shared.take_idle(slot.id(), &permit)) {
             return None;
         }
         if slot.idle_expired() {
@@ -410,7 +409,7 @@ impl InstanceManager {
         let owner = match open() {
             Ok(owner) => owner,
             Err(error) => {
-                tracing::error!(instance=%slot.id,%error,"background accounting refused a turn");
+                tracing::error!(instance=%slot.id(),%error,"background accounting refused a turn");
                 drop(permit);
                 if idle {
                     self.release_to_pool(entry, slot);
@@ -419,7 +418,7 @@ impl InstanceManager {
             }
         };
         self.insert_active(
-            slot.id,
+            slot.id(),
             InFlight {
                 _request: None,
                 dispatch_id: operations::INSTANCE_WORK,
@@ -457,7 +456,7 @@ impl InstanceManager {
         close: impl FnOnce(Removal) -> (T, bool),
     ) -> (T, Release) {
         let shared = self.placement(entry);
-        let removal = self.remove_active(slot.id, dispatch);
+        let removal = self.remove_active(slot.id(), dispatch);
         let occupied = removal.remaining != 0;
         if removal.last_request {
             self.last_request_ended(slot);
@@ -490,7 +489,7 @@ impl InstanceManager {
         source: Allocation,
     ) -> Release {
         let shared = self.placement(entry);
-        if source == Allocation::Joined && self.release_reservation(slot.id) != 0 {
+        if source == Allocation::Joined && self.release_reservation(slot.id()) != 0 {
             return Release::Shared;
         }
         if slot.is_retiring() {

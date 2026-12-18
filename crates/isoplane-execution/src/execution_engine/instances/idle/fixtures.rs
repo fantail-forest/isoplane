@@ -38,7 +38,7 @@ impl FixturePool {
         let guest = self.source.activate(LivePlatform::boxed(ctx.clone()))?;
         let store = InstanceStore::fixture(ctx.clone(), guest);
         Ok((
-            Arc::new(ResidentInstance::fixture(id, ctx, store)),
+            Arc::new(ResidentInstance::fixture(ctx, store)),
             Allocation::Restored,
         ))
     }

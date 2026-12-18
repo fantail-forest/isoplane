@@ -88,7 +88,7 @@ impl Probe {
             while !self
                 .reactor
                 .futures
-                .has_ready(self.reactor.context.platform.instance())
+                .has_ready(self.reactor.context.instance())
             {
                 tokio::task::yield_now().await;
             }

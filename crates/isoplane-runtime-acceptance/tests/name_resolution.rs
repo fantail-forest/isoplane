@@ -43,7 +43,7 @@ in_mono_runtime! {
             reactor.context.logs()
         );
         assert_eq!(
-            reactor.futures.pending_total(reactor.context.platform.instance()),
+            reactor.futures.pending_total(reactor.context.instance()),
             1,
             "one lookup owns one host wake"
         );
@@ -60,7 +60,7 @@ in_mono_runtime! {
             "every address the host answered must reach the caller in order"
         );
         assert_eq!(
-            reactor.futures.pending_total(reactor.context.platform.instance()),
+            reactor.futures.pending_total(reactor.context.instance()),
             0,
             "a finished lookup must drop its stream and pollable"
         );
@@ -166,7 +166,7 @@ in_mono_runtime! {
                 "a resolver failure is not a policy denial"
             );
             assert_eq!(
-                reactor.futures.pending_total(reactor.context.platform.instance()),
+                reactor.futures.pending_total(reactor.context.instance()),
                 0,
                 "a failed lookup must release its host work"
             );
@@ -220,7 +220,7 @@ in_mono_runtime! {
             .await
             .expect("the lookup must reach the resolver");
         assert_eq!(
-            reactor.futures.pending_total(reactor.context.platform.instance()),
+            reactor.futures.pending_total(reactor.context.instance()),
             2,
             "the lookup and its cancellation timer are both host-owned"
         );
@@ -238,7 +238,7 @@ in_mono_runtime! {
             .await
             .expect("cancellation must drop the in-flight host lookup");
         assert_eq!(
-            reactor.futures.pending_total(reactor.context.platform.instance()),
+            reactor.futures.pending_total(reactor.context.instance()),
             0,
             "cancellation must reclaim the lookup's and the timer's wakes"
         );

@@ -1661,7 +1661,6 @@ mod readiness {
             .activate(LivePlatform::boxed(bindings.execution().clone()))
             .expect("the slot fixture must activate");
         let slot = crate::execution_engine::instances::resident::ResidentInstance::fixture(
-            bindings.execution().platform.instance(),
             bindings.execution().clone(),
             isoplane_sandbox::wasm_sandbox::InstanceStore::fixture(
                 bindings.execution().clone(),
@@ -1670,13 +1669,13 @@ mod readiness {
         );
         let runtime = bindings.execution().test_runtime().clone();
         assert_eq!(
-            runtime.connections().instance_connections(slot.id),
+            runtime.connections().instance_connections(slot.id()),
             1,
             "the connected socket holds its instance's open permit"
         );
         cleanup(&slot);
         assert_eq!(
-            runtime.futures().pending_total(slot.id),
+            runtime.futures().pending_total(slot.id()),
             0,
             "cleanup must remove native wake ownership before the reactor observes cancellation"
         );
@@ -1685,7 +1684,7 @@ mod readiness {
             "cleanup must invalidate every guest reference to the old input"
         );
         tokio::time::timeout(std::time::Duration::from_secs(60), async {
-            while runtime.connections().instance_connections(slot.id) != 0 {
+            while runtime.connections().instance_connections(slot.id()) != 0 {
                 tokio::task::yield_now().await;
             }
             let mut byte = [0];

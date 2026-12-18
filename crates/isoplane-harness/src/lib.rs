@@ -221,7 +221,7 @@ impl Reactor {
     /// The body of the `index`th response the guest created (1-based).
     pub fn response_body(&self, index: u32) -> Vec<u8> {
         self.context
-            .platform
+            .test_platform()
             .inspect_responses()
             .get(index)
             .unwrap_or_else(|| panic!("the guest must have created response {index}"))
@@ -442,8 +442,16 @@ impl ReturnedGuest {
                 dispatch_id,
                 kind: DispatchKind::Http(request),
                 cancel_future: 0,
-                occupancy_budget_ms: self.context.platform.limits().occupancy_ms_per_dispatch,
-                pending_futures_limit: self.context.platform.limits().pending_futures_per_dispatch,
+                occupancy_budget_ms: self
+                    .context
+                    .test_platform()
+                    .limits()
+                    .occupancy_ms_per_dispatch,
+                pending_futures_limit: self
+                    .context
+                    .test_platform()
+                    .limits()
+                    .pending_futures_per_dispatch,
                 now_ms,
             },
             self.dispatch_budget,
@@ -456,11 +464,7 @@ impl ReturnedGuest {
     async fn await_completion(&self, reactor: &Reactor) -> Ready {
         tokio::time::timeout(
             WAKE_DEADLINE,
-            next_completion(
-                &reactor.futures,
-                self.context.platform.instance(),
-                &reactor.wake.0,
-            ),
+            next_completion(&reactor.futures, self.context.instance(), &reactor.wake.0),
         )
         .await
         .unwrap_or_else(|_| {
@@ -667,7 +671,7 @@ impl ReturnedGuest {
             );
         };
         self.context
-            .platform
+            .test_platform()
             .inspect_responses()
             .take(response)
             .unwrap_or_else(|| panic!("{what} must produce a response"))
@@ -753,7 +757,7 @@ fn capture(instance: &mut MappedState, outcome: &SliceReport) -> Option<(Capture
 
 fn budget(context: &InstanceExecution) -> RemainingBudget {
     RemainingBudget {
-        occupancy_ms: context.platform.limits().occupancy_ms_per_dispatch,
+        occupancy_ms: context.test_platform().limits().occupancy_ms_per_dispatch,
         slice_wall_ms_cap: isoplane_execution::execution_engine::ExecutionConfig::default()
             .slice_wall_ms_cap,
         spent_ns: 0,

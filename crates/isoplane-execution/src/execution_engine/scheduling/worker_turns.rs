@@ -51,7 +51,7 @@ impl Visit {
     fn revision(&self) -> &Revision {
         match self {
             Self::Dispatch(job) => job.revision(),
-            Self::Wake(wake) => wake.slot.ctx.platform.revision(),
+            Self::Wake(wake) => wake.slot.revision(),
         }
     }
 
@@ -139,7 +139,7 @@ impl SliceScheduler {
                             Some(request),
                         )
                     }
-                    Visit::Wake(wake) => (WorkClass::Wake(wake.slot.id), None, None, None),
+                    Visit::Wake(wake) => (WorkClass::Wake(wake.slot.id()), None, None, None),
                 };
                 let request = CapacityRequest::WorkerTurn {
                     revision: visit.revision().clone(),

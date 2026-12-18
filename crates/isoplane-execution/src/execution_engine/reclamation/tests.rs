@@ -100,7 +100,7 @@ fn active(
         .resident_ids()
         .into_iter()
         .filter_map(|id| executor.slot(id))
-        .find(|slot| slot.ctx.platform.revision() == &module)
+        .find(|slot| slot.revision() == &module)
         .expect("parked handler resident");
     let mut request = http(2);
     request.now_ms = last_used_ms;
@@ -133,8 +133,8 @@ fn idle_handlers_precede_active_handlers_in_least_recently_used_order() {
     assert_eq!(
         order,
         [
-            (idle_old.id, ReclaimKind::Idle),
-            (idle_new.id, ReclaimKind::Idle),
+            (idle_old.id(), ReclaimKind::Idle),
+            (idle_new.id(), ReclaimKind::Idle),
         ],
         "completed handlers must be reclaimed oldest first before any unfinished dispatch"
     );
@@ -145,7 +145,7 @@ fn idle_handlers_precede_active_handlers_in_least_recently_used_order() {
 fn activity_in_the_millisecond_a_candidate_was_listed_still_invalidates_it() {
     let executor = test_executor();
     let slot = idle(&executor, "same-millisecond", 10);
-    let stale = candidate(&executor, slot.id);
+    let stale = candidate(&executor, slot.id());
     slot.park().expect("park");
     assert!(
         !executor.reclaim_candidate(stale),
@@ -158,7 +158,7 @@ fn activity_in_the_millisecond_a_candidate_was_listed_still_invalidates_it() {
 fn a_candidate_observed_before_recent_activity_cannot_reclaim_the_slot() {
     let executor = test_executor();
     let slot = idle(&executor, "recent", 10);
-    let stale = candidate(&executor, slot.id);
+    let stale = candidate(&executor, slot.id());
     slot.park().expect("park");
     assert!(
         !executor.reclaim_candidate(stale),
@@ -170,7 +170,7 @@ fn a_candidate_observed_before_recent_activity_cannot_reclaim_the_slot() {
         "a stale candidate must leave resident memory available"
     );
     assert!(
-        executor.reclaim_candidate(candidate(&executor, slot.id)),
+        executor.reclaim_candidate(candidate(&executor, slot.id())),
         "the current candidate must still be reclaimable"
     );
 }
@@ -212,7 +212,7 @@ fn periodic_maintenance_cannot_request_pressure_eviction() {
 fn background_boundaries_invalidate_eviction_without_refreshing_request_recency() {
     let executor = test_executor();
     let slot = idle(&executor, "background-recency", 10);
-    let stale = candidate(&executor, slot.id);
+    let stale = candidate(&executor, slot.id());
     let mut timer = http(2);
     timer.kind = DispatchKind::Background;
     timer.now_ms = 105;
@@ -220,8 +220,8 @@ fn background_boundaries_invalidate_eviction_without_refreshing_request_recency(
     slot.park().expect("park");
     assert_eq!(slot.last_used_ms(), 10);
     assert!(!executor.reclaim_candidate(stale));
-    assert_eq!(executor.reclamation_candidates()[0].instance, slot.id);
-    assert!(executor.reclaim_candidate(candidate(&executor, slot.id)));
+    assert_eq!(executor.reclamation_candidates()[0].instance, slot.id());
+    assert!(executor.reclaim_candidate(candidate(&executor, slot.id())));
     executor.shutdown_blocking();
 }
 
@@ -239,12 +239,12 @@ fn background_work_remains_chargeable_to_the_original_registration() {
         .register_module("replacement", replacement, manifest(events.app()))
         .expect("replace the same version");
     let new = completed(&executor, &revision, 2);
-    assert_ne!(new.instance, slot.id);
+    assert_ne!(new.instance, slot.id());
     assert!(executor.reclaim_candidate(candidate(&executor, new.instance)));
     assert_eq!(slot.state(), LifecycleTier::Parked);
     {
         let execution = slot.lock_execution();
-        slot.ctx.background.request();
+        slot.background().request();
         assert!(executor.scheduler.run_background(&execution));
         assert!(matches!(response.try_recv(), Err(TryRecvError::Empty)));
         executor.completion.end_instance(
@@ -273,9 +273,9 @@ fn a_pressure_ticket_is_valid_only_for_the_generation_that_offered_it() {
     let executor = test_executor();
     let slot = idle(&executor, "generation", 8);
     let other = idle(&executor, "another", 9);
-    let valid = candidate(&executor, slot.id);
+    let valid = candidate(&executor, slot.id());
     let wrong = ReclaimSample {
-        generation: candidate(&executor, other.id).generation,
+        generation: candidate(&executor, other.id()).generation,
         ..valid
     };
     assert!(!executor.reclaim_candidate(wrong));

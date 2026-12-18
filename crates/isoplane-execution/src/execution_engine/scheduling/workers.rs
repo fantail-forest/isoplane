@@ -373,12 +373,12 @@ pub(in crate::execution_engine) mod worker_tests {
             0,
             "no worker spins on the held permit"
         );
-        assert!(executor.instances.has_starts(slot.id));
+        assert!(executor.instances.has_starts(slot.id()));
         assert_eq!(executor.futures().live_futures(), 0);
         drop(entered);
         drive();
         let completed = waiting.try_recv().expect("the retained request resumes");
-        assert_eq!((completed.status, completed.instance), (200, slot.id));
+        assert_eq!((completed.status, completed.instance), (200, slot.id()));
         assert_eq!(
             retained.can_have_body(),
             Err(isoplane_contracts::guest::result::FutureError::Cancelled)
@@ -395,7 +395,7 @@ pub(in crate::execution_engine) mod worker_tests {
         slot.discard();
         drive();
         assert_eq!(refused.try_recv().expect("discarded store").status, 503);
-        assert!(executor.slot(slot.id).is_none());
+        assert!(executor.slot(slot.id()).is_none());
         assert!(
             matches!(
                 upload.can_have_body(),
@@ -458,16 +458,16 @@ pub(in crate::execution_engine) mod worker_tests {
             "a discarded idle instance requires activation"
         );
         assert!(
-            executor.instances.resident(candidate.id).is_none(),
+            executor.instances.resident(candidate.id()).is_none(),
             "a discarded idle instance must leave the instance index"
         );
         let residents = executor.instances.ids();
         assert!(
-            !residents.contains(&candidate.id),
+            !residents.contains(&candidate.id()),
             "a discarded idle instance must not retain resident metadata"
         );
         assert!(
-            residents.contains(&replacement.id),
+            residents.contains(&replacement.id()),
             "fallback activation must register its replacement"
         );
         drop(residents);
@@ -605,9 +605,9 @@ pub(in crate::execution_engine) mod worker_tests {
         assert!(
             wait_for(
                 || {
-                    !executor.instances.occupied(slot.id)
-                        && !slot.ctx.background.has_work()
-                        && executor.futures().pending_total(slot.id) == 0
+                    !executor.instances.occupied(slot.id())
+                        && !slot.background().has_work()
+                        && executor.futures().pending_total(slot.id()) == 0
                 },
                 Duration::from_secs(10)
             ),
@@ -619,7 +619,7 @@ pub(in crate::execution_engine) mod worker_tests {
             records[0]["occupancy_ns"]
                 .as_u64()
                 .expect("final occupancy")
-                + slot.ctx.background.consumed_ns(),
+                + slot.background().consumed_ns(),
             "application usage includes request execution and transferred work exactly once"
         );
         assert_eq!(
@@ -786,9 +786,12 @@ pub(in crate::execution_engine) mod worker_tests {
             (job, answer)
         };
         let (waiting_start, _) = job(2);
-        executor
-            .instances
-            .queue_start(slot.id, Allocation::Joined, Instant::now(), waiting_start);
+        executor.instances.queue_start(
+            slot.id(),
+            Allocation::Joined,
+            Instant::now(),
+            waiting_start,
+        );
         assert!(
             matches!(
                 executor.instances.join_shared(&entry, false),
@@ -798,14 +801,18 @@ pub(in crate::execution_engine) mod worker_tests {
         );
         let waiting_start = executor
             .instances
-            .next_start(slot.id)
+            .next_start(slot.id())
             .expect("the queued start");
         InvocationCompletion::stop_unstarted(waiting_start.job);
 
         let instances::Join::Joined(joined) = executor.instances.join_shared(&entry, false) else {
             panic!("an instance with nothing waiting for its thread must take a dispatch")
         };
-        assert_eq!(joined.id, slot.id, "the parked instance takes the dispatch");
+        assert_eq!(
+            joined.id(),
+            slot.id(),
+            "the parked instance takes the dispatch"
+        );
         assert!(
             matches!(
                 executor.instances.join_shared(&entry, true),
@@ -816,7 +823,7 @@ pub(in crate::execution_engine) mod worker_tests {
         // As a dispatch that joined while a slice ran: it starts from the wake.
         let (start, answer) = job(3);
         executor.instances.queue_start(
-            slot.id,
+            slot.id(),
             Allocation::Joined,
             Instant::now() - Duration::from_millis(5),
             start,

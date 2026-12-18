@@ -25,10 +25,10 @@ impl SliceScheduler {
         if slot.state() == LifecycleTier::Discarded {
             return;
         }
-        if self.has_starts(slot.id) || self.has_runnable(slot) {
+        if self.has_starts(slot.id()) || self.has_runnable(slot) {
             self.queue_wake(slot.clone());
         }
-        slot.ctx.background.schedule(&self.tasks);
+        slot.background().schedule(&self.tasks);
     }
 
     pub(in crate::execution_engine) fn run_background(
@@ -39,14 +39,13 @@ impl SliceScheduler {
         if !slot.state().is_resident() {
             return false;
         }
-        let Some((record, budget)) = slot
-            .ctx
-            .background
-            .plan(self.wall_cap, slot.ctx.pending_futures_limit(INSTANCE_WORK))
-        else {
+        let Some((record, budget)) = slot.background().plan(
+            self.wall_cap,
+            slot.scopes().pending_futures_limit(INSTANCE_WORK),
+        ) else {
             return false;
         };
-        let Some(entry) = self.instances.registration(slot.id) else {
+        let Some(entry) = self.instances.registration(slot.id()) else {
             return false;
         };
         let Some(permit) = self.claim_pending(execution) else {
@@ -58,24 +57,19 @@ impl SliceScheduler {
         }) else {
             return false;
         };
-        owner.acquired(slot.id, "background");
-        owner.add_thread_wait(slot.ctx.background.begin_turn());
+        owner.acquired(slot.id(), "background");
+        owner.add_thread_wait(slot.background().begin_turn());
         slot.wakes().selected(operations::Selection::Background);
         self.ready
             .metrics
             .dispatches
             .fetch_add(1, Ordering::Relaxed);
-        let dispatch = slot
-            .ctx
-            .start_dispatch(crate::execution_engine::now_ms(), INSTANCE_WORK);
-        let observer: Arc<dyn crate::execution_engine::accounting::reactor::Observer> =
-            slot.ctx.background.clone();
-        dispatch.reactor_attribution.set(&observer);
+        slot.scopes().start_background();
         IN_FLIGHT.replace(Some(Arc::downgrade(&owner)));
         owner.in_scope(|| {
             let ready = self
                 .operations
-                .next(slot.id, operations::Selection::Background)
+                .next(slot.id(), operations::Selection::Background)
                 .and_then(|ticket| match self.operations.take(&guard, &ticket) {
                     operations::OperationRead::Ready(ready) => Some(ready),
                     operations::OperationRead::Stale | operations::OperationRead::Pending => None,
@@ -95,7 +89,7 @@ impl SliceScheduler {
             );
             self.completion
                 .settle(InstanceLease::returned(slot, &owner, outcome));
-            slot.ctx.report_background();
+            slot.scopes().report_background();
         });
         true
     }
@@ -128,12 +122,12 @@ mod tests {
         for id in 2..=200 {
             assert!(
                 wait_for(
-                    || executor.idle_instances(&module) == Some(1) && !slot.ctx.background.ready(),
+                    || executor.idle_instances(&module) == Some(1) && !slot.background().ready(),
                     Duration::from_secs(10)
                 ),
                 "the instance must be idle before request {id}"
             );
-            slot.ctx.background.request();
+            slot.background().request();
             executor.scheduler.schedule_remaining(&slot);
             let result = request(id);
             assert_eq!(
@@ -186,7 +180,7 @@ mod tests {
             let slot = executor
                 .slot(response.recv().expect("response").instance)
                 .expect("warm instance");
-            slot.ctx.background.request();
+            slot.background().request();
             let execution = slot.lock_execution();
             assert!(executor.scheduler.run_background(&execution));
             assert_eq!(
@@ -196,7 +190,7 @@ mod tests {
             );
             if reason == "budget_exit" {
                 assert_eq!(executor.meters(&module).unwrap().budget_exits(), 1);
-                assert!(slot.ctx.background.consumed_ns() > 123);
+                assert!(slot.background().consumed_ns() > 123);
             }
             assert_eq!(slot.state(), LifecycleTier::Parked);
             drop(execution);

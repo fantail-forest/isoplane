@@ -17,19 +17,19 @@ impl InvocationCompletion {
         did: u64,
     ) {
         if !slot
-            .ctx
+            .scopes()
             .dispatch(did)
             .is_some_and(|dispatch| dispatch.cancellation_requested())
         {
             return;
         }
         let deadline = tokio::time::Instant::now() + self.grace;
-        if !self.instances.start_grace(slot.id, did, deadline) {
+        if !self.instances.start_grace(slot.id(), did, deadline) {
             return;
         }
         let instances = Arc::downgrade(&self.instances);
         let wake = self.wake.clone();
-        let instance = slot.id;
+        let instance = slot.id();
         self.tasks.spawn(async move {
             tokio::time::sleep_until(deadline).await;
             if instances
@@ -54,14 +54,14 @@ impl InvocationCompletion {
         let now = tokio::time::Instant::now();
         let (expired, others): (Vec<_>, Vec<_>) = self
             .instances
-            .grace_status(slot.id, now)
+            .grace_status(slot.id(), now)
             .into_iter()
             .partition(|(_, expired)| *expired);
         let Some(((last, _), expired)) = expired.split_last() else {
             return false;
         };
         tracing::warn!(
-            tenant = %entry.tenant(), instance = %slot.id,
+            tenant = %entry.tenant(), instance = %slot.id(),
             dispatches = ?expired.iter().map(|(id, _)| *id).chain([*last]).collect::<Vec<_>>(),
             grace_ms = self.grace.as_millis() as u64,
             "dispatch still in progress after the grace for its cancellation: killing its instance"

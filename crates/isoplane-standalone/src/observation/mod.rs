@@ -291,13 +291,13 @@ mod tests {
                         &record.module
                     ),
                     (
-                        context.platform.tenant(),
-                        &context.platform.revision().app,
-                        &context.platform.revision().version,
-                        &context.platform.revision().to_string()
+                        context.test_platform().tenant(),
+                        &context.test_platform().revision().app,
+                        &context.test_platform().revision().version,
+                        &context.test_platform().revision().to_string()
                     )
                 );
-                assert_eq!(record.instance, context.platform.instance().to_string());
+                assert_eq!(record.instance, context.instance().to_string());
                 assert_eq!((record.dispatch, record.at_ms, record.level), (42, 400, 3));
                 assert_eq!(record.fields, payload, "guest JSON remains untrusted text");
             } else {
@@ -306,9 +306,9 @@ mod tests {
                     "plain output must preserve guest text: {output}"
                 );
                 assert!(
-                    output.contains(context.platform.tenant())
-                        && output.contains(&context.platform.revision().to_string())
-                        && output.contains(&context.platform.instance().to_string()),
+                    output.contains(context.test_platform().tenant())
+                        && output.contains(&context.test_platform().revision().to_string())
+                        && output.contains(&context.instance().to_string()),
                     "plain output must attribute the real host owner: {output}"
                 );
             }

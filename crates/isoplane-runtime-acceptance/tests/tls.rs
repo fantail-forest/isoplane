@@ -614,7 +614,7 @@ in_mono_runtime! {
         let mut outcome = guest.wake(&reactor).await;
         // The handshake takes a few wakes; the retrieval parks with its timer.
         while outcome.completion == Completion::Parked
-            && reactor.futures.pending_total(reactor.context.platform.instance()) < 2
+            && reactor.futures.pending_total(reactor.context.instance()) < 2
         {
             outcome = guest.wake(&reactor).await;
         }
@@ -1017,7 +1017,7 @@ in_mono_runtime! {
         assert_eq!(
             reactor
                 .runtime().connections()
-                .instance_connections(reactor.context.platform.instance()),
+                .instance_connections(reactor.context.instance()),
             0,
             "a failed handshake releases its connection"
         );
@@ -1184,7 +1184,7 @@ in_mono_runtime! {
         assert_eq!(
             reactor
                 .runtime().connections()
-                .instance_connections(reactor.context.platform.instance()),
+                .instance_connections(reactor.context.instance()),
             0,
             "the refused session releases its connection"
         );
@@ -1278,7 +1278,7 @@ in_mono_runtime! {
         let mut outcome = guest.wake(&reactor).await;
         // The handshake takes a few wakes; the read parks with the timer.
         while outcome.completion == Completion::Parked
-            && reactor.futures.pending_total(reactor.context.platform.instance()) < 2
+            && reactor.futures.pending_total(reactor.context.instance()) < 2
         {
             outcome = guest.wake(&reactor).await;
         }
@@ -1319,7 +1319,7 @@ in_mono_runtime! {
         assert_eq!(
             reactor
                 .runtime().connections()
-                .instance_connections(reactor.context.platform.instance()),
+                .instance_connections(reactor.context.instance()),
             0,
             "the connection is released"
         );

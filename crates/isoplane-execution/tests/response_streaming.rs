@@ -149,7 +149,7 @@ async fn dispatch_admission_follows_guest_completion_with_an_unread_response() {
         let instance = cell.resident_ids()[0];
         let slot = cell.slot(instance).unwrap();
         let timer = loop {
-            let timers = cell.futures().pending_of_dispatch(instance, slot.ctx.dispatch_id(), "clock_deadline_in");
+            let timers = cell.futures().pending_of_dispatch(instance, slot.test_context().dispatch_id(), "clock_deadline_in");
             if let Some(id) = timers.first() { break *id; }
             tokio::task::yield_now().await;
         };
@@ -229,7 +229,7 @@ async fn suppressing_a_response_body_keeps_leftover_work_running() {
         assert_eq!(ids.len(), 1);
         let instance = ids[0];
         let slot = cell.slot(instance).expect("response instance");
-        let dispatch = slot.ctx.dispatch_id();
+        let dispatch = slot.test_context().dispatch_id();
         let timers = cell
             .futures()
             .pending_of_dispatch(instance, dispatch, "clock_deadline_in");

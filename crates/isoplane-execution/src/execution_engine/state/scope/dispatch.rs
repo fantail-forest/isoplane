@@ -10,7 +10,7 @@ pub struct InvocationState {
     /// The dispatch's implicit cancellation future; the host cancels by
     /// completing it, never by entering the instance.
     operations: Option<Arc<CompletionPort>>,
-    pub(crate) reactor_attribution: crate::execution_engine::accounting::reactor::Attribution,
+    pub(super) reactor_attribution: crate::execution_engine::accounting::reactor::Attribution,
 }
 
 impl InvocationState {
@@ -35,7 +35,7 @@ impl InvocationState {
         self.operations.clone()
     }
 
-    pub(crate) fn arm_cancellation(&self) -> u64 {
+    pub(super) fn arm_cancellation(&self) -> u64 {
         self.operations
             .as_ref()
             .and_then(|port| port.cancellation_id())

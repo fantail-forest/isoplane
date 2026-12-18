@@ -49,16 +49,17 @@ fn an_instance_keeps_its_versions_settings_after_retirement() {
     executor.retire_module(&Revision::new("app", "v1"));
     for (slot, expected) in [(old, first.as_slice()), (new, second.as_slice())] {
         let mut actual = [0; 64];
-        let size = crate::execution_engine::state::scope::LivePlatform::new(slot.ctx.clone())
-            .call_fill(
-                GuestImport {
-                    import: "runtime_config_get",
-                    payload: &[],
-                    scalars: [0; 3],
-                },
-                &mut actual,
-            )
-            .unwrap();
+        let size =
+            crate::execution_engine::state::scope::LivePlatform::new(slot.test_context().clone())
+                .call_fill(
+                    GuestImport {
+                        import: "runtime_config_get",
+                        payload: &[],
+                        scalars: [0; 3],
+                    },
+                    &mut actual,
+                )
+                .unwrap();
         assert_eq!(size, expected.len() as i64);
         assert_eq!(&actual[..expected.len()], expected);
     }
@@ -115,7 +116,7 @@ fn replacing_a_registered_module_discards_its_previous_idle_guests() {
         "replacement retires the old pool"
     );
     assert!(
-        executor.slot(slot.id).is_none(),
+        executor.slot(slot.id()).is_none(),
         "a retired generation cannot retain a discarded resident"
     );
     register("second", "second").expect("discarded guests release capacity");
@@ -161,14 +162,17 @@ fn application_admission_counts_versions_and_releases_discarded_instances() {
         .instances
         .reuse_or_restore(&independent, None)
         .is_ok());
-    let retained_context = first.ctx.clone();
+    let retained_context = first.test_context().clone();
     executor.instances.forget(&first);
     old.generation().release(first, evict()).expect("evict");
     let (replacement, _) = executor
         .instances
         .reuse_or_restore(&new, None)
         .expect("discard frees capacity");
-    assert_ne!(replacement.id, retained_context.platform.instance());
+    assert_ne!(
+        replacement.id(),
+        retained_context.test_platform().instance()
+    );
     new.generation()
         .release(replacement.clone(), warm())
         .expect("release warm");
@@ -177,7 +181,7 @@ fn application_admission_counts_versions_and_releases_discarded_instances() {
         .reuse_or_restore(&new, None)
         .expect("warm reuse needs no reservation");
     assert_eq!(source, Allocation::Reused);
-    assert_eq!(reused.id, replacement.id);
+    assert_eq!(reused.id(), replacement.id());
     assert!(executor.instances.reuse_or_restore(&new, None).is_err());
     executor.instances.forget(&second);
     old.generation().release(second, evict()).expect("evict");
@@ -220,7 +224,7 @@ fn a_live_version_can_replace_an_idle_sibling_at_the_application_cap() {
         .instances
         .reuse_or_restore(&new, None)
         .expect("replace idle sibling");
-    assert_ne!(first.id, second.id);
+    assert_ne!(first.id(), second.id());
     assert_eq!(first.state(), LifecycleTier::Discarded);
     assert!(
         executor.instances.reuse_or_restore(&old, None).is_err(),

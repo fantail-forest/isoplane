@@ -4,12 +4,12 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 
 use crate::execution_engine::state::scope::InstanceExecution;
-use isoplane_contracts::identity::InstanceId;
+use isoplane_contracts::identity::{InstanceId, Revision};
 
 /// Lifecycle state shared with the host interface.
 pub use isoplane_contracts::config::LifecycleTier;
 
-use isoplane_sandbox::wasm_sandbox::InstanceStore;
+use isoplane_sandbox::wasm_sandbox::{ExecutionControl, InstanceStore};
 
 type DeferredWake = Box<dyn FnOnce() + Send>;
 
@@ -49,8 +49,7 @@ impl Drop for ExecutionGuard<'_> {
 }
 
 pub struct ResidentInstance {
-    pub id: InstanceId,
-    pub ctx: Arc<InstanceExecution>,
+    scopes: Arc<InstanceExecution>,
     store: InstanceStore,
     pub(super) idle: Arc<super::IdleDeadline>,
     execution: Mutex<Execution>,
@@ -66,23 +65,20 @@ pub struct ResidentInstance {
 impl ResidentInstance {
     #[cfg(test)]
     pub(in crate::execution_engine) fn fixture(
-        id: InstanceId,
-        ctx: Arc<InstanceExecution>,
+        scopes: Arc<InstanceExecution>,
         store: InstanceStore,
     ) -> Self {
-        let idle = ctx.background.test_deadline();
-        Self::new(id, ctx, store, idle)
+        let idle = scopes.background().test_deadline();
+        Self::new(scopes, store, idle)
     }
 
     pub(super) fn new(
-        id: InstanceId,
-        ctx: Arc<InstanceExecution>,
+        scopes: Arc<InstanceExecution>,
         store: InstanceStore,
         idle: Arc<super::IdleDeadline>,
     ) -> Self {
         Self {
-            id,
-            ctx,
+            scopes,
             store,
             idle,
             execution: Mutex::default(),
@@ -92,6 +88,38 @@ impl ResidentInstance {
             last_used_ms: AtomicU64::new(0),
             retiring: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    pub fn id(&self) -> InstanceId {
+        self.scopes.instance()
+    }
+
+    pub(in crate::execution_engine) fn revision(&self) -> &Revision {
+        self.scopes.platform().revision()
+    }
+
+    pub(in crate::execution_engine) fn tenant(&self) -> &str {
+        self.scopes.platform().tenant()
+    }
+
+    pub(super) fn memory_limit(&self) -> u64 {
+        self.scopes.platform().limits().instance_memory_max
+    }
+
+    pub(in crate::execution_engine) fn scopes(&self) -> &InstanceExecution {
+        &self.scopes
+    }
+
+    pub(in crate::execution_engine) fn background(
+        &self,
+    ) -> &Arc<crate::execution_engine::background::BackgroundWork> {
+        self.scopes.background()
+    }
+
+    /// Integration fixtures may retain a context after the resident leaves.
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn test_context(&self) -> &Arc<InstanceExecution> {
+        &self.scopes
     }
 
     pub(in crate::execution_engine) fn wakes(
@@ -152,7 +180,7 @@ impl ResidentInstance {
     }
 
     pub(in crate::execution_engine) fn idle_expired(&self) -> bool {
-        self.idle.expired(self.ctx.background.now())
+        self.idle.expired(self.background().now())
     }
 
     #[cfg(test)]
@@ -191,7 +219,7 @@ impl ResidentInstance {
 
     /// Uses the last empty-stack reading; admitted work may still grow memory.
     pub(crate) fn below_memory_limit(&self) -> bool {
-        self.memory_bytes() < self.ctx.platform.limits().instance_memory_max
+        self.memory_bytes() < self.memory_limit()
     }
 
     /// Retires the instance; true if it was not already retiring.
@@ -221,7 +249,7 @@ impl ResidentInstance {
 
     fn refused(&self, from: LifecycleTier, to: LifecycleTier) -> TransitionError {
         TransitionError {
-            instance: self.id,
+            instance: self.id(),
             from,
             to,
         }
@@ -282,7 +310,7 @@ mod tests {
     fn pollable(slot: &ResidentInstance) -> isoplane_contracts::guest::native_io::ResourceHandle {
         use isoplane_sandbox::wasm_sandbox::testing::PlatformServices;
         let mut bindings =
-            crate::execution_engine::state::scope::LivePlatform::new(slot.ctx.clone());
+            crate::execution_engine::state::scope::LivePlatform::new(slot.test_context().clone());
         match bindings
             .native_io(isoplane_contracts::guest::native_io::Request::Timer(
                 isoplane_contracts::guest::native_io::DurationNanos(0),
@@ -300,7 +328,7 @@ mod tests {
     ) {
         use isoplane_sandbox::wasm_sandbox::testing::PlatformServices;
         let mut bindings =
-            crate::execution_engine::state::scope::LivePlatform::new(slot.ctx.clone());
+            crate::execution_engine::state::scope::LivePlatform::new(slot.test_context().clone());
         assert!(
             matches!(bindings.native_io(isoplane_contracts::guest::native_io::Request::Ready(handle)),
             Err(isoplane_contracts::guest::native_io::Error::InvalidHandle(received)) if received == handle),
@@ -336,7 +364,7 @@ mod tests {
         assert_eq!(
             slot.park(),
             Err(TransitionError {
-                instance: slot.id,
+                instance: slot.id(),
                 from: LifecycleTier::Hot,
                 to: LifecycleTier::Parked,
             }),
@@ -370,7 +398,7 @@ mod tests {
         assert_eq!(
             discarded.park(),
             Err(TransitionError {
-                instance: discarded.id,
+                instance: discarded.id(),
                 from: LifecycleTier::Discarded,
                 to: LifecycleTier::Parked,
             }),
@@ -394,7 +422,7 @@ mod tests {
         slot.discard();
         let refused = |to| {
             Err(TransitionError {
-                instance: slot.id,
+                instance: slot.id(),
                 from: LifecycleTier::Discarded,
                 to,
             })
@@ -471,7 +499,7 @@ mod tests {
         let (resident, _) = pool.acquire(ctx_for).unwrap();
         let permit = WasmSandbox::claim(&resident.store).unwrap();
         resident
-            .ctx
+            .scopes()
             .latch_trap(isoplane_contracts::guest::status::TrapCode::Protocol);
         let report = WasmSandbox::run(
             permit,

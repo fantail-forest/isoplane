@@ -83,7 +83,7 @@ impl InvocationCompletion {
             PlacementError::HostPanic => (TerminalReason::HostPanic, 500),
             PlacementError::Busy => (TerminalReason::InstanceCapacityUnavailable, 503),
             other => {
-                tracing::warn!(instance = %slot.id, error = %other, "worker turn unavailable");
+                tracing::warn!(instance = %slot.id(), error = %other, "worker turn unavailable");
                 (TerminalReason::AcquisitionFailed, 500)
             }
         };
@@ -102,10 +102,10 @@ impl InvocationCompletion {
         if !self.instances.withdraw_refused(slot) {
             return BoundaryAction::Discard;
         }
-        for dispatch in self.instances.active_dispatch_ids(slot.id) {
+        for dispatch in self.instances.active_dispatch_ids(slot.id()) {
             self.end_on_stopped_instance(slot, dispatch, reason, status, code);
         }
-        self.end_queued_starts(slot.id, reason, status);
+        self.end_queued_starts(slot.id(), reason, status);
         self.instances.forget(slot);
         slot.discard();
         BoundaryAction::Discard
@@ -179,10 +179,10 @@ impl InvocationCompletion {
         };
         _response_settlement = self.instances.resident(id).and_then(|slot| {
             let stream = slot
-                .ctx
+                .scopes()
                 .dispatch(did)
                 .and_then(|dispatch| dispatch.scope.take_reply());
-            slot.ctx.end_dispatch(did);
+            slot.scopes().end_dispatch(did);
             stream.map(|stream| {
                 stream.fail("host_panic".into());
                 stream.settlement()
@@ -224,13 +224,13 @@ impl InvocationCompletion {
         status: u16,
         code: &'static str,
     ) {
-        let Some(active) = self.instances.remove_active(slot.id, dispatch).dispatch else {
+        let Some(active) = self.instances.remove_active(slot.id(), dispatch).dispatch else {
             return;
         };
         let owner = active.completion;
         owner.select(reason, status);
         let stream = slot
-            .ctx
+            .scopes()
             .dispatch(dispatch)
             .and_then(|state| state.scope.take_reply());
         let _response = stream.as_ref().map(|stream| stream.clone().settlement());
@@ -238,11 +238,11 @@ impl InvocationCompletion {
         if let Some(stream) = stream {
             stream.fail(code.into());
         }
-        if let Some(state) = slot.ctx.dispatch(dispatch) {
+        if let Some(state) = slot.scopes().dispatch(dispatch) {
             state.request_cancellation();
         }
-        slot.ctx.end_dispatch(dispatch);
-        self.operations.finish(slot.id, dispatch, None);
+        slot.scopes().end_dispatch(dispatch);
+        self.operations.finish(slot.id(), dispatch, None);
         if let Some(sender) = active.responder {
             owner.answer(&sender, owner.failure_result(status, code));
         }
@@ -319,7 +319,7 @@ impl InvocationCompletion {
                     owner.select(TerminalReason::Stopped, 503);
                     let state = slot
                         .as_ref()
-                        .and_then(|slot| slot.ctx.dispatch(dispatch.dispatch_id));
+                        .and_then(|slot| slot.scopes().dispatch(dispatch.dispatch_id));
                     let stream = state.as_ref().and_then(|state| state.scope.take_reply());
                     let _response = stream.as_ref().map(|stream| stream.clone().settlement());
                     let _completion = owner.settlement();
@@ -330,7 +330,7 @@ impl InvocationCompletion {
                         state.request_cancellation();
                     }
                     if let Some(slot) = &slot {
-                        slot.ctx.end_dispatch(dispatch.dispatch_id);
+                        slot.scopes().end_dispatch(dispatch.dispatch_id);
                     }
                     self.operations.finish(id, dispatch.dispatch_id, None);
                     if let Some(sender) = dispatch.responder {

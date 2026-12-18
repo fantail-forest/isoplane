@@ -83,7 +83,8 @@ async fn interpreted_activation_awaits_its_timer_before_dispatch_and_does_not_re
             response.status,
             200,
             "activation must complete successfully: {response:?}; logs: {:?}",
-            cell.slot(response.instance).map(|slot| slot.ctx.logs())
+            cell.slot(response.instance)
+                .map(|slot| slot.test_context().logs())
         );
         assert_eq!(
             response.body.as_ref(),

@@ -437,7 +437,7 @@ mod tests {
         assert!(request.as_mut().poll(&mut context).is_pending());
         let future = executor
             .futures()
-            .pending_of_dispatch(slot.id, 1, "clock_deadline_in")[0];
+            .pending_of_dispatch(slot.id(), 1, "clock_deadline_in")[0];
         executor.complete_future(
             future,
             isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),

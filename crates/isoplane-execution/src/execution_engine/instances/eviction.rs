@@ -100,11 +100,11 @@ impl InstanceManager {
                 }
                 let (kind, waiting) = match self
                     .active
-                    .with(&slot.id, |book| book.iter().next().is_none())
+                    .with(&slot.id(), |book| book.iter().next().is_none())
                 {
                     None => (ReclaimKind::Idle, 0),
                     Some(true) => {
-                        let (count, first) = self.waiting_batch(slot.id)?;
+                        let (count, first) = self.waiting_batch(slot.id())?;
                         (
                             ReclaimKind::Queued {
                                 first_request: std::cmp::Reverse(first),
@@ -115,7 +115,7 @@ impl InstanceManager {
                     Some(false) => return None,
                 };
                 let sample = ReclaimSample {
-                    instance: slot.id,
+                    instance: slot.id(),
                     generation: resident.registration.id(),
                     kind,
                     waiting,

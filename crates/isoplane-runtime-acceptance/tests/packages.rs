@@ -572,7 +572,7 @@ impl SessionVisitor {
             left_work_pending: self
                 .reactor
                 .futures
-                .end_dispatch(self.reactor.context.platform.instance(), self.dispatch),
+                .end_dispatch(self.reactor.context.instance(), self.dispatch),
         }
     }
 
@@ -850,7 +850,7 @@ async fn answer_at(
     };
     reactor
         .futures
-        .end_dispatch(reactor.context.platform.instance(), dispatch);
+        .end_dispatch(reactor.context.instance(), dispatch);
     body
 }
 
@@ -1114,7 +1114,7 @@ async fn a_request_that_unblocks_another_on_its_instance_leaves_it_to_resume_in_
     let resumed_in: Vec<u64> = cell
         .slot(opened.instance)
         .expect("step 4: the instance stays resident")
-        .ctx
+        .test_context()
         .logs()
         .into_iter()
         .filter(|log| log.fields.contains("resumed after the gate opened"))
@@ -1175,7 +1175,7 @@ async fn idle_timers_run_by_default_without_counting_http_requests_and_stop_afte
         "step 1: the idle instance must be woken for its timers without a request",
         || {
             cell.slot(first.instance).is_some_and(|slot| {
-                slot.ctx.logs().iter().any(|log| {
+                slot.test_context().logs().iter().any(|log| {
                     log.fields.contains("heartbeat")
                         && log.dispatch
                             == isoplane_execution::execution_engine::testing::INSTANCE_WORK
@@ -1188,7 +1188,7 @@ async fn idle_timers_run_by_default_without_counting_http_requests_and_stop_afte
         .slot(first.instance)
         .expect("step 2: the woken instance must still be resident");
     assert!(instance
-        .ctx
+        .test_context()
         .logs()
         .iter()
         .any(|log| log.fields.contains("heartbeat")

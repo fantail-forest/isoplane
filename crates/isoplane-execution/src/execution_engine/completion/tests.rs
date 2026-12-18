@@ -352,7 +352,7 @@ fn a_parked_dispatch_completes_once_as_a_guest_trap_only_when_it_trapped() {
             .slot(executor.resident_ids()[0])
             .expect("parked instance");
         if latched {
-            slot.ctx.latch_trap(TrapCode::CapabilityViolation);
+            slot.scopes().latch_trap(TrapCode::CapabilityViolation);
         }
         let future = executor.futures().live_guest_future_ids()[0];
         executor.complete_future(
@@ -1070,7 +1070,9 @@ fn a_discarded_wake_ends_its_owned_dispatch() {
         .expect("parked slot");
     let measured_occupancy_ns = executor
         .instances
-        .first_active(slot.id, |dispatch| dispatch.completion.usage().occupancy_ns)
+        .first_active(slot.id(), |dispatch| {
+            dispatch.completion.usage().occupancy_ns
+        })
         .expect("active owner usage");
     slot.discard();
     executor.scheduler.queue_wake(slot.clone());
@@ -1087,7 +1089,7 @@ fn a_discarded_wake_ends_its_owned_dispatch() {
         "entry refusal preserves usage, including any reactor work completed since parking"
     );
     assert!(
-        !executor.instances.occupied(slot.id),
+        !executor.instances.occupied(slot.id()),
         "terminal refusal must remove its active owner"
     );
     assert_eq!(

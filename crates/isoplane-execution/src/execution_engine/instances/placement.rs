@@ -19,7 +19,6 @@ use super::{
     InstanceManager, Join, Placement, ProvisionalStore, Release,
 };
 use crate::execution_engine::{
-    accounting::reactor::Observer,
     completion::InvocationOwner,
     first_activation::RestorePermit,
     lifecycle::Registration,
@@ -149,9 +148,9 @@ impl InstanceManager {
         request: &PlacementRequest,
     ) -> Result<StartPermit, Withdrawal> {
         self.check(request)?;
-        if request.target.instance().is_some_and(|id| id != slot.id)
+        if request.target.instance().is_some_and(|id| id != slot.id())
             || self
-                .registration(slot.id)
+                .registration(slot.id())
                 .is_none_or(|entry| !Arc::ptr_eq(&entry, &request.entry))
         {
             return Err(PlacementError::Stale.into());
@@ -213,20 +212,15 @@ impl InstanceManager {
         if joined {
             self.note_acquired(source, Duration::ZERO);
         }
-        owner.acquired(slot.id, source.label());
+        owner.acquired(slot.id(), source.label());
         let upload = match &rec.kind {
             DispatchKind::Http(_) => Some(upload.unwrap_or_else(|| UploadReader::new(None, false))),
             DispatchKind::Background => None,
         };
         let scope = DispatchScope::request(rec.dispatch_id, invocation, upload, stream);
-        let dispatch = slot
-            .ctx
-            .start_scope(crate::execution_engine::now_ms(), scope);
-        rec.cancel_future = dispatch.arm_cancellation();
-        let observer: Arc<dyn Observer> = owner.clone();
-        dispatch.reactor_attribution.set(&observer);
+        rec.cancel_future = slot.scopes().start_request(scope, owner.clone());
         self.insert_active(
-            slot.id,
+            slot.id(),
             InFlight {
                 _request: Some(request),
                 dispatch_id: rec.dispatch_id,

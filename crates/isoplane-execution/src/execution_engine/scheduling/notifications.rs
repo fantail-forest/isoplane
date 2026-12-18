@@ -105,7 +105,9 @@ impl ScheduleNotification {
                 id,
                 ticket,
             } => self.operations.deliverable(instance, id, ticket),
-            state::ReadyWork::Dispatch { dispatch, .. } => slot.ctx.dispatch(dispatch).is_some(),
+            state::ReadyWork::Dispatch { dispatch, .. } => {
+                slot.scopes().dispatch(dispatch).is_some()
+            }
             state::ReadyWork::Background(_) => !slot.idle_expired(),
         };
         if current {

@@ -105,7 +105,7 @@ fn a_trap_in_the_slice_that_stops_for_a_departed_requester_discards_the_instance
         "an instance whose slice latched a trap is not kept"
     );
     assert!(
-        executor.slot(slot.id).is_none(),
+        executor.slot(slot.id()).is_none(),
         "the discarded instance leaves the executor"
     );
     assert_eq!(executor.idle_instances(&module), Some(0), "and its pool");
@@ -241,15 +241,15 @@ fn assert_instance_fully_released(
     slot: &Arc<ResidentInstance>,
 ) {
     assert!(
-        !executor.instances.occupied(slot.id),
+        !executor.instances.occupied(slot.id()),
         "no dispatch or reserved place stays on the lost instance"
     );
     assert!(
-        !executor.scheduler.has_starts(slot.id),
+        !executor.scheduler.has_starts(slot.id()),
         "no start stays queued for it"
     );
     assert!(
-        executor.slot(slot.id).is_none(),
+        executor.slot(slot.id()).is_none(),
         "the discarded instance leaves the executor"
     );
     assert_eq!(executor.idle_instances(module), Some(0), "and its pool");
@@ -290,7 +290,7 @@ fn joins_queued_behind_the_last_slice_of_a_discarded_instance_are_all_refused() 
         (did, response)
     });
     assert_eq!(
-        executor.instances.waiting_starts(slot.id),
+        executor.instances.waiting_starts(slot.id()),
         Some(2),
         "both joins wait on the instance for its running slice"
     );
@@ -361,7 +361,7 @@ fn pressure_returns_unstarted_joins_in_order_only_when_the_queue_can_hold_them()
         )
         .is_ok());
     assert!(!executor.reclaim_candidate(candidate));
-    assert_eq!(executor.instances.waiting_starts(slot.id), Some(2));
+    assert_eq!(executor.instances.waiting_starts(slot.id()), Some(2));
     // Hold the queued wake while taking the extra dispatch out of the queue.
     let wake = match executor.scheduler.ready().pop(0) {
         Some(Visit::Wake(wake)) => Some(wake),
@@ -406,7 +406,7 @@ fn starts_queued_after_their_instance_ended_are_all_refused_by_its_next_wake() {
         assert!(
             matches!(
                 executor.instances.join_shared(&entry, true),
-                instances::Join::Joined(joined) if joined.id == slot.id
+                instances::Join::Joined(joined) if joined.id() == slot.id()
             ),
             "dispatch {did} reserves a place on the running instance"
         );
@@ -422,7 +422,7 @@ fn starts_queued_after_their_instance_ended_are_all_refused_by_its_next_wake() {
         "the finished dispatch keeps its answer"
     );
     assert!(
-        executor.slot(slot.id).is_none(),
+        executor.slot(slot.id()).is_none(),
         "the instance does not wait for the places still reserved on it"
     );
 
@@ -488,7 +488,7 @@ fn an_instance_discarded_during_its_last_slice_is_not_pooled() {
         "a discarded instance is not offered to the next dispatch"
     );
     assert!(
-        executor.slot(slot.id).is_none(),
+        executor.slot(slot.id()).is_none(),
         "the discarded instance leaves the executor"
     );
     assert_eq!(executor.futures().live_futures(), 0);
@@ -522,7 +522,7 @@ fn a_refused_park_fails_the_dispatches_still_on_the_instance() {
     let (slot, result) = discard_during_the_last_slice(&executor, &module, 2, &entered, release);
     assert_eq!(
         waiting_owner.instance(),
-        Some(slot.id),
+        Some(slot.id()),
         "both dispatches must share the instance"
     );
 
@@ -541,11 +541,11 @@ fn a_refused_park_fails_the_dispatches_still_on_the_instance() {
         "the refused park is counted once"
     );
     assert!(
-        !executor.instances.occupied(slot.id),
+        !executor.instances.occupied(slot.id()),
         "no dispatch stays on the lost instance"
     );
     assert!(
-        executor.slot(slot.id).is_none(),
+        executor.slot(slot.id()).is_none(),
         "the discarded instance leaves the executor"
     );
     assert_eq!(executor.futures().live_futures(), 0);
@@ -612,7 +612,7 @@ fn queued_instances_are_joined_only_when_activation_cannot_serve() {
             .expect("resident");
         let future = executor
             .futures()
-            .pending_of_dispatch(slot.id, 1, "clock_deadline_in")[0];
+            .pending_of_dispatch(slot.id(), 1, "clock_deadline_in")[0];
         executor.complete_future(
             future,
             isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
@@ -625,9 +625,9 @@ fn queued_instances_are_joined_only_when_activation_cannot_serve() {
                 second_response.try_recv().expect("joined response").status,
                 200
             );
-            assert_eq!(second_owner.instance(), Some(slot.id));
+            assert_eq!(second_owner.instance(), Some(slot.id()));
         } else {
-            assert_ne!(second_owner.instance(), Some(slot.id));
+            assert_ne!(second_owner.instance(), Some(slot.id()));
             assert!(second_response.try_recv().is_err(), "fresh instance parked");
         }
         executor.shutdown_blocking();
@@ -714,7 +714,7 @@ fn a_queued_join_rechecks_memory_before_starting() {
     assert!(slot.below_memory_limit());
     executor.scheduler.run_dispatch(make_job(2));
     assert!(
-        executor.scheduler.has_starts(slot.id),
+        executor.scheduler.has_starts(slot.id()),
         "join waits for the running slice"
     );
     {
@@ -734,7 +734,7 @@ fn a_queued_join_rechecks_memory_before_starting() {
     drop(execution);
     executor.scheduler.run_queued_wake(&slot);
     assert_eq!(
-        executor.instances.active_dispatch_ids(slot.id),
+        executor.instances.active_dispatch_ids(slot.id()),
         vec![1],
         "the join did not start"
     );
@@ -750,7 +750,7 @@ fn a_queued_join_rechecks_memory_before_starting() {
     executor.scheduler.run_dispatch(job);
     assert_ne!(
         owner.instance(),
-        Some(slot.id),
+        Some(slot.id()),
         "another instance handles the request"
     );
     assert_eq!(
@@ -762,7 +762,7 @@ fn a_queued_join_rechecks_memory_before_starting() {
         .completion
         .finish_and_release(&slot, &entry, 1, warm());
     assert!(
-        !executor.instances.occupied(slot.id),
+        !executor.instances.occupied(slot.id()),
         "the reservation is released when the join returns to scheduling"
     );
     assert_eq!(
@@ -815,7 +815,7 @@ fn a_worker_serves_another_request_while_a_reserved_wake_waits_for_its_instance(
         .expect("parked");
     let futures = executor
         .futures()
-        .pending_of_dispatch(slot.id, 1, "clock_deadline_in");
+        .pending_of_dispatch(slot.id(), 1, "clock_deadline_in");
     let [first, second] = futures[..] else {
         panic!("two pending operations expected")
     };
@@ -901,7 +901,7 @@ fn a_wake_visit_runs_one_slice_and_requeues_remaining_completions() {
         .expect("resident");
     let futures = executor
         .futures()
-        .pending_of_dispatch(slot.id, 1, "clock_deadline_in");
+        .pending_of_dispatch(slot.id(), 1, "clock_deadline_in");
     assert_eq!(futures.len(), 2);
     let execution = slot.lock_execution();
     for future in futures {
@@ -988,7 +988,7 @@ fn only_request_dispatches_refresh_instance_demand() {
             Duration::from_secs(10),
         )
         .expect("timer result");
-    assert_eq!(result.instance, slot.id);
+    assert_eq!(result.instance, slot.id());
     assert_eq!(slot.last_used_ms(), 10);
     executor.shutdown_blocking();
 }
@@ -1044,8 +1044,8 @@ fn a_grace_kill_opens_only_the_responsible_routes_breaker() {
         let _execution = slot.lock_execution();
         assert!(executor
             .instances
-            .start_grace(slot.id, 2, tokio::time::Instant::now()));
-        slot.ctx.background.request();
+            .start_grace(slot.id(), 2, tokio::time::Instant::now()));
+        slot.background().request();
     }
     executor.scheduler.queue_wake(slot.clone());
     assert_eq!(
@@ -1106,7 +1106,7 @@ fn a_fatal_background_turn_discards_a_parked_request_without_charging_it_for_the
     let (job, response, owner) = job(&engine, &module, 7, None);
     engine.scheduler.run_dispatch(job);
     let slot = engine.slot(owner.instance().unwrap()).unwrap();
-    slot.ctx.background.request();
+    slot.background().request();
     {
         let execution = slot.lock_execution();
         assert!(engine.scheduler.run_background(&execution));
@@ -1150,9 +1150,9 @@ fn a_grace_hold_started_after_reservation_returns_the_unentered_join() {
     {
         let _exclusive = slot.lock_execution();
         engine.scheduler.run_dispatch(second);
-        assert!(engine.scheduler.has_starts(slot.id));
+        assert!(engine.scheduler.has_starts(slot.id()));
         assert!(engine.instances.start_grace(
-            slot.id,
+            slot.id(),
             1,
             tokio::time::Instant::now() + Duration::from_secs(3600)
         ));
@@ -1176,7 +1176,7 @@ fn a_grace_hold_started_after_reservation_returns_the_unentered_join() {
     assert_eq!(next.usage().slices, 0);
     assert!(waiting.try_recv().is_err());
     engine.scheduler.run_dispatch(*returned);
-    assert_ne!(next.instance().unwrap(), slot.id);
+    assert_ne!(next.instance().unwrap(), slot.id());
     engine.scheduler.ready().job_done(0);
     engine.shutdown_blocking();
 }
@@ -1198,15 +1198,15 @@ fn a_host_panic_settles_a_waiting_join_without_another_turn() {
     let execution = slot.lock_execution();
     let (join, second, waiting) = job(&engine, &revision, 2, None);
     engine.scheduler.run_dispatch(join);
-    assert!(engine.instances.has_starts(slot.id));
+    assert!(engine.instances.has_starts(slot.id()));
     active.select(TerminalReason::HostPanic, 500);
     engine.completion.answer_after_panic(Some(active));
     assert_eq!(first.try_recv().unwrap().status, 500);
     assert_eq!(second.try_recv().unwrap().status, 503);
     assert_eq!(waiting.outcome(), Some(("instance_discarded", 503)));
     assert_eq!(waiting.usage().slices, 0);
-    assert!(!engine.instances.has_starts(slot.id));
-    assert!(!engine.instances.occupied(slot.id));
+    assert!(!engine.instances.has_starts(slot.id()));
+    assert!(!engine.instances.occupied(slot.id()));
     assert!(engine.resident_ids().is_empty());
     drop(execution);
     engine.shutdown_blocking();
@@ -1234,7 +1234,7 @@ fn clock_loss_with_a_ready_operation_ends_every_affected_owner_once() {
         let slot = engine.slot(parked.instance().unwrap()).unwrap();
         let operations = engine
             .futures()
-            .pending_of_dispatch(slot.id, 1, "clock_deadline_in");
+            .pending_of_dispatch(slot.id(), 1, "clock_deadline_in");
         assert_eq!(operations.len(), 1);
         let waiting = {
             let _executing = slot.lock_execution();
@@ -1250,9 +1250,12 @@ fn clock_loss_with_a_ready_operation_ends_every_affected_owner_once() {
                 })
                 .collect::<Vec<_>>()
         };
-        assert!(engine.futures().has_ready(slot.id));
+        assert!(engine.futures().has_ready(slot.id()));
         assert_eq!(
-            engine.instances.waiting_starts(slot.id).unwrap_or_default() as u64,
+            engine
+                .instances
+                .waiting_starts(slot.id())
+                .unwrap_or_default() as u64,
             joins
         );
         with_clock_failure(0, || engine.scheduler.run_queued_wake(&slot));
@@ -1301,7 +1304,7 @@ fn a_background_clock_refusal_withdraws_an_idle_store_without_inventing_a_turn()
     assert_eq!(response.try_recv().unwrap().status, 200);
     let slot = engine.slot(owner.instance().unwrap()).unwrap();
     assert_eq!(engine.idle_instances(&module), Some(1));
-    slot.ctx.background.request();
+    slot.background().request();
     {
         let execution = slot.lock_execution();
         assert!(isoplane_sandbox::wasm_sandbox::testing::with_clock_failure(
@@ -1391,9 +1394,9 @@ fn a_refused_background_turn_withdraws_only_the_idle_owner() {
     assert_eq!(response.try_recv().unwrap().status, 200);
     let slot = engine.slot(owner.instance().unwrap()).unwrap();
     assert_eq!(engine.idle_instances(&module), Some(1));
-    slot.ctx.background.request();
+    slot.background().request();
     engine.scheduler.queue_wake(slot.clone());
-    provider.drive(&engine, slot.id);
+    provider.drive(&engine, slot.id());
     assert_instance_fully_released(&engine, &module, &slot);
     assert_eq!(slot.state(), LifecycleTier::Discarded);
     assert_eq!(owner.usage().slices, 1);
@@ -1414,15 +1417,15 @@ fn a_late_worker_refusal_cannot_discard_an_instance_reserved_for_a_new_start() {
         .instances
         .acquire(&owner.placement().unwrap())
         .unwrap();
-    assert_eq!(lease.slot.id, slot.id);
+    assert_eq!(lease.slot.id(), slot.id());
     assert_eq!(engine.idle_instances(&module), Some(0));
-    provider.drive(&engine, slot.id);
+    provider.drive(&engine, slot.id());
     assert_eq!(
         slot.state(),
         LifecycleTier::Parked,
         "the new reservation owns disposal"
     );
-    assert!(engine.slot(slot.id).is_some());
+    assert!(engine.slot(slot.id()).is_some());
     {
         let execution = slot.lock_execution();
         engine
@@ -1448,13 +1451,13 @@ fn a_refused_resume_cancels_the_parked_operation_without_debiting_a_second_slice
     let slot = engine.slot(owner.instance().unwrap()).unwrap();
     let operations = engine
         .futures()
-        .pending_of_dispatch(slot.id, 1, "clock_deadline_in");
+        .pending_of_dispatch(slot.id(), 1, "clock_deadline_in");
     assert_eq!(operations.len(), 1);
     engine.complete_future(
         operations[0],
         isoplane_contracts::guest::result::ResultRecord::Ok(vec![8]),
     );
-    provider.drive(&engine, slot.id);
+    provider.drive(&engine, slot.id());
     assert_eq!(response.try_recv().unwrap().status, 503);
     assert_eq!(owner.usage().slices, 1);
     assert_instance_fully_released(&engine, &module, &slot);

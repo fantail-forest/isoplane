@@ -4,7 +4,7 @@ use std::{
 };
 
 use isoplane_contracts::guest::status::PollStatus;
-use isoplane_sandbox::wasm_sandbox::{Completion, EntryError, SliceReport};
+use isoplane_sandbox::wasm_sandbox::{Completion, EntryError, ExecutionControl, SliceReport};
 
 use super::{
     disposition::{decide, evict, warm, DispatchEnd},
@@ -62,8 +62,7 @@ impl InvocationCompletion {
         let has_caller = owner.accounting.invocation().is_some();
         owner.add_slice(&report);
         if !has_caller {
-            slot.ctx
-                .background
+            slot.background()
                 .charge(Duration::from_nanos(report.occupancy_ns));
             return self.settle_background(owner, &slot, report);
         }
@@ -87,7 +86,7 @@ impl InvocationCompletion {
         // though the import had succeeded. An exit is left alone: its
         // latched code is almost always a poisoned import the guest ignored
         // on its way out, and its slot is consistent.
-        let latched = slot.ctx.take_trap();
+        let latched = slot.scopes().take_trap();
         let mut latched_msg = None;
         // What the response boundary below is told the slice did. A latched
         // trap has already cost the slice its instance, so a response the
@@ -114,10 +113,10 @@ impl InvocationCompletion {
         let slice_completion = match out.status {
             PollStatus::Done { response }
                 if slice_completion == Completion::Done
-                    && slot.ctx.platform.is_foreign(did, response) =>
+                    && slot.scopes().platform().is_foreign(did, response) =>
             {
                 tracing::warn!(
-                    tenant = %entry.tenant(), instance = %slot.id, dispatch = did, response,
+                    tenant = %entry.tenant(), instance = %slot.id(), dispatch = did, response,
                     "completion named another dispatch's response"
                 );
                 Completion::Failed
@@ -126,13 +125,13 @@ impl InvocationCompletion {
         };
 
         let closed_response = slot
-            .ctx
+            .scopes()
             .dispatch(did)
             .filter(|dispatch| dispatch.scope.has_reply())
-            .and_then(|_| slot.ctx.platform.finished_stream(did));
+            .and_then(|_| slot.scopes().platform().finished_stream(did));
         let completion = if slice_completion == Completion::Cancelled
             && !slot
-                .ctx
+                .scopes()
                 .dispatch(did)
                 .is_some_and(|dispatch| dispatch.cancellation_requested())
         {
@@ -151,7 +150,7 @@ impl InvocationCompletion {
         if out.completion == Completion::Parked
             && !matches!(completion, Completion::Trapped | Completion::BudgetKill)
             && slot
-                .ctx
+                .scopes()
                 .dispatch(did)
                 .is_some_and(|dispatch| dispatch.cancellation_requested())
         {
@@ -179,25 +178,28 @@ impl InvocationCompletion {
                     _ => closed_response,
                 };
                 let streams = slot
-                    .ctx
+                    .scopes()
                     .dispatch(did)
                     .is_some_and(|dispatch| dispatch.scope.has_reply());
                 use isoplane_sandbox::wasm_sandbox::ReplyOutput;
-                let (streaming_open, reply) =
-                    match slot.ctx.platform.collect_reply(response_handle, streams) {
-                        ReplyOutput::Empty => (
-                            false,
-                            Some((
-                                isoplane_contracts::streams::ReplyHead {
-                                    status: 204,
-                                    headers: Vec::new(),
-                                },
-                                bytes::Bytes::new(),
-                            )),
-                        ),
-                        ReplyOutput::Buffered(head, body) => (false, Some((head, body))),
-                        ReplyOutput::Streaming(initial) => (true, initial),
-                    };
+                let (streaming_open, reply) = match slot
+                    .scopes()
+                    .platform()
+                    .collect_reply(response_handle, streams)
+                {
+                    ReplyOutput::Empty => (
+                        false,
+                        Some((
+                            isoplane_contracts::streams::ReplyHead {
+                                status: 204,
+                                headers: Vec::new(),
+                            },
+                            bytes::Bytes::new(),
+                        )),
+                    ),
+                    ReplyOutput::Buffered(head, body) => (false, Some((head, body))),
+                    ReplyOutput::Streaming(initial) => (true, initial),
+                };
                 if let Some((head, body)) = reply {
                     self.respond(
                         slot,
@@ -222,7 +224,7 @@ impl InvocationCompletion {
             Completion::BudgetExit => {
                 let overage = out.overage_ns;
                 tracing::info!(
-                    tenant = %entry.tenant(), instance = %slot.id,
+                    tenant = %entry.tenant(), instance = %slot.id(),
                     overage_us = overage / 1_000,
                     "budget exit: dispatch returned inside its grace window"
                 );
@@ -286,7 +288,7 @@ impl InvocationCompletion {
         slot: &Arc<ResidentInstance>,
         report: SliceReport,
     ) -> BoundaryAction {
-        let latched = slot.ctx.take_trap();
+        let latched = slot.scopes().take_trap();
         let completion = match (report.completion, latched) {
             (Completion::BudgetKill | Completion::BudgetExit, _) | (_, None) => report.completion,
             (_, Some(code)) => {

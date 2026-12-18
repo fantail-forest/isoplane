@@ -19,7 +19,7 @@ in_mono_runtime! {
             reactor.context.logs()
         );
         assert_eq!(
-            reactor.futures.pending_total(reactor.context.platform.instance()),
+            reactor.futures.pending_total(reactor.context.instance()),
             1,
             "one awaited delay must own exactly one host timer"
         );
@@ -38,7 +38,7 @@ in_mono_runtime! {
             "the continuation after the delay must run"
         );
         assert_eq!(
-            reactor.futures.pending_total(reactor.context.platform.instance()),
+            reactor.futures.pending_total(reactor.context.instance()),
             0,
             "a fired timer must leave no host registration behind"
         );
@@ -58,7 +58,7 @@ in_mono_runtime! {
             "three awaited delays must park once: {outcome:?}"
         );
         assert_eq!(
-            reactor.futures.pending_total(reactor.context.platform.instance()),
+            reactor.futures.pending_total(reactor.context.instance()),
             1,
             "the timer queue must hold exactly one host timer, for its earliest deadline"
         );
@@ -66,7 +66,7 @@ in_mono_runtime! {
         let mut wakes = 0;
         while outcome.completion == Completion::Parked {
             assert_eq!(
-                reactor.futures.pending_total(reactor.context.platform.instance()),
+                reactor.futures.pending_total(reactor.context.instance()),
                 1,
                 "a check must re-arm the queue's one timer, never duplicate it across wakes"
             );
@@ -80,7 +80,7 @@ in_mono_runtime! {
         }
         assert_eq!(reactor.response_text(1), "3", "every delay must complete");
         assert_eq!(
-            reactor.futures.pending_total(reactor.context.platform.instance()),
+            reactor.futures.pending_total(reactor.context.instance()),
             0,
             "finished timers must release their registration"
         );
@@ -123,7 +123,7 @@ in_mono_runtime! {
         let mut wakes = 0;
         while outcome.completion == Completion::Parked {
             assert_eq!(
-                reactor.futures.pending_total(reactor.context.platform.instance()),
+                reactor.futures.pending_total(reactor.context.instance()),
                 1,
                 "a sequential await holds exactly the timer it is waiting on"
             );
@@ -154,7 +154,7 @@ in_mono_runtime! {
             "the long delay must park: {outcome:?}"
         );
         assert_eq!(
-            reactor.futures.pending_total(reactor.context.platform.instance()),
+            reactor.futures.pending_total(reactor.context.instance()),
             1,
             "the delay and its cancellation share the timer queue's one host timer"
         );
@@ -173,7 +173,7 @@ in_mono_runtime! {
             "the awaiting code must observe OperationCanceledException"
         );
         assert_eq!(
-            reactor.futures.pending_total(reactor.context.platform.instance()),
+            reactor.futures.pending_total(reactor.context.instance()),
             0,
             "a cancelled delay must release its timer with its registration"
         );
@@ -217,7 +217,7 @@ in_mono_runtime! {
         );
         assert_eq!(reactor.response_text(1), "yielded");
         assert_eq!(
-            reactor.futures.pending_total(reactor.context.platform.instance()),
+            reactor.futures.pending_total(reactor.context.instance()),
             0,
             "a yield must register nothing with the host"
         );
@@ -296,7 +296,7 @@ in_mono_runtime! {
         let mut guest = guest(&reactor, runtime);
         let outcome = guest.start("/loop/abandon");
         assert_eq!(outcome.completion, Completion::Done, "{outcome:?}");
-        assert!(!reactor.futures.end_dispatch(reactor.context.platform.instance(), 1));
+        assert!(!reactor.futures.end_dispatch(reactor.context.instance(), 1));
         tokio::task::yield_now().await;
         tokio::time::advance(std::time::Duration::from_millis(200)).await;
 
@@ -308,7 +308,7 @@ in_mono_runtime! {
             assert_eq!(
                 reactor
                     .futures
-                    .pending_of_dispatch(reactor.context.platform.instance(), dispatch, "poll_call")
+                    .pending_of_dispatch(reactor.context.instance(), dispatch, "poll_call")
                     .len(),
                 1,
                 "each request must have a wake independent of the overdue background timer"
@@ -327,7 +327,7 @@ in_mono_runtime! {
             assert_eq!(reactor.response_text(dispatch as u32), "resumed");
             reactor
                 .futures
-                .end_dispatch(reactor.context.platform.instance(), dispatch);
+                .end_dispatch(reactor.context.instance(), dispatch);
         }
         reactor.context.begin_dispatch(311, 4);
         let outcome = guest.start("/loop/rearm");
@@ -337,7 +337,7 @@ in_mono_runtime! {
             "4:0",
             "requests must not run the retained callback"
         );
-        reactor.futures.end_dispatch(reactor.context.platform.instance(), 4);
+        reactor.futures.end_dispatch(reactor.context.instance(), 4);
 
         tokio::time::advance(std::time::Duration::from_millis(20)).await;
         reactor.context.begin_dispatch(331, INSTANCE_WORK);
@@ -355,7 +355,7 @@ in_mono_runtime! {
             "5:2",
             "handover must preserve both the pending and rearmed callbacks"
         );
-        assert_eq!(reactor.futures.pending_total(reactor.context.platform.instance()), 0);
+        assert_eq!(reactor.futures.pending_total(reactor.context.instance()), 0);
     }
 }
 
@@ -390,7 +390,7 @@ in_mono_runtime! {
             // The delay a refused wait was waiting on ends with its dispatch.
             reactor
                 .futures
-                .end_dispatch(reactor.context.platform.instance(), dispatch);
+                .end_dispatch(reactor.context.instance(), dispatch);
             assert_eq!(
                 reactor.futures.live_futures(),
                 0,
@@ -424,9 +424,7 @@ async fn replacement_timer_resumes(runtime: GuestRuntime, path: &str) {
         "the replacement delay must await a timer: {outcome:?}"
     );
     assert_eq!(
-        reactor
-            .futures
-            .pending_total(reactor.context.platform.instance()),
+        reactor.futures.pending_total(reactor.context.instance()),
         1,
         "cancelling the last timer must not prevent its replacement from arming"
     );
@@ -445,9 +443,7 @@ async fn replacement_timer_resumes(runtime: GuestRuntime, path: &str) {
         "the replacement delay must complete"
     );
     assert_eq!(
-        reactor
-            .futures
-            .pending_total(reactor.context.platform.instance()),
+        reactor.futures.pending_total(reactor.context.instance()),
         0,
         "replacement completion must release the host timer"
     );
@@ -481,7 +477,7 @@ in_mono_runtime! {
             "cancelling the delay must finish without waiting: {outcome:?}"
         );
         assert_eq!(
-            reactor.futures.pending_total(reactor.context.platform.instance()),
+            reactor.futures.pending_total(reactor.context.instance()),
             0,
             "the cancelled delay must leave no timer"
         );
@@ -493,7 +489,7 @@ in_mono_runtime! {
             "the new request must await its timer: {outcome:?}"
         );
         assert_eq!(
-            reactor.futures.pending_total(reactor.context.platform.instance()),
+            reactor.futures.pending_total(reactor.context.instance()),
             1,
             "an elapsed cancelled deadline must not suppress a new timer"
         );
@@ -528,9 +524,7 @@ async fn scheduling_survives_delta(runtime: GuestRuntime, scenario: &str) {
         "the customer scheduling mechanism must run its actual continuation"
     );
     assert_eq!(
-        reactor
-            .futures
-            .pending_total(reactor.context.platform.instance()),
+        reactor.futures.pending_total(reactor.context.instance()),
         0,
         "completed scheduling work must release its host timer"
     );

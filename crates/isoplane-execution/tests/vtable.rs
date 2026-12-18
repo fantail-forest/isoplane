@@ -110,7 +110,7 @@ fn fetch_payload(url: &str) -> Vec<u8> {
 
 async fn settle(v: &Vt, id: u64) -> ResultRecord {
     for _ in 0..500 {
-        if let Some(ready) = v.futures.take_ready(v.ctx.platform.instance()) {
+        if let Some(ready) = v.futures.take_ready(v.ctx.instance()) {
             assert_eq!(
                 ready.future, id,
                 "the ready result is the future being awaited"
@@ -242,7 +242,7 @@ async fn completions_signal_the_wake_router() {
     }
     assert_eq!(
         *v.wake.signalled.lock(),
-        vec![v.ctx.platform.instance()],
+        vec![v.ctx.instance()],
         "the completion signalled the owning instance once"
     );
     assert!(
@@ -320,9 +320,7 @@ async fn an_http_dns_failure_is_io_and_does_not_count_as_a_policy_denial() {
         "a missing DNS name must not inflate destination policy denials"
     );
     assert_eq!(
-        runtime
-            .connections()
-            .instance_connections(v.ctx.platform.instance()),
+        runtime.connections().instance_connections(v.ctx.instance()),
         0,
         "a failed DNS lookup must hold no connection permit"
     );
@@ -357,20 +355,11 @@ async fn cancelling_a_future_through_the_import_cannot_affect_another_instance()
         scalars: [future, 0, 0],
     };
     other.call_sync(cancel());
-    assert_eq!(
-        owner.futures.pending_total(owner.ctx.platform.instance()),
-        1
-    );
+    assert_eq!(owner.futures.pending_total(owner.ctx.instance()), 1);
     owner.bindings.call_sync(cancel());
-    assert_eq!(
-        owner.futures.pending_total(owner.ctx.platform.instance()),
-        0
-    );
+    assert_eq!(owner.futures.pending_total(owner.ctx.instance()), 0);
     owner.bindings.call_sync(cancel());
-    assert_eq!(
-        owner.futures.pending_total(owner.ctx.platform.instance()),
-        0
-    );
+    assert_eq!(owner.futures.pending_total(owner.ctx.instance()), 0);
     assert_eq!(owner.ctx.take_trap(), None);
 }
 
@@ -393,7 +382,7 @@ async fn aggregate_future_pressure_refuses_allocation_without_trapping_other_req
     let mut retained = Vec::new();
     while let Ok(id) = v
         .futures
-        .alloc(v.ctx.platform.instance(), 2, "clock_deadline_in", u32::MAX)
+        .alloc(v.ctx.instance(), 2, "clock_deadline_in", u32::MAX)
     {
         retained.push(id);
     }
@@ -404,13 +393,11 @@ async fn aggregate_future_pressure_refuses_allocation_without_trapping_other_req
         None,
         "shared pressure must not kill the instance"
     );
-    assert!(v
-        .futures
-        .cancel_owned(v.ctx.platform.instance(), retained[0].into()));
+    assert!(v.futures.cancel_owned(v.ctx.instance(), retained[0].into()));
     assert_ne!(
         allocate(&mut v.bindings),
         INVALID_FUTURE,
         "released capacity allows progress"
     );
-    v.futures.release_instance(v.ctx.platform.instance());
+    v.futures.release_instance(v.ctx.instance());
 }

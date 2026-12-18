@@ -80,6 +80,6 @@ impl InstanceManager {
             };
             anyhow::Error::new(error).context(AcquisitionOperation(operation))
         })?;
-        Ok(Arc::new(ResidentInstance::new(id, ctx, store, idle)))
+        Ok(Arc::new(ResidentInstance::new(ctx, store, idle)))
     }
 }
