@@ -38,11 +38,11 @@ impl InstanceLease {
     }
 
     pub(in crate::execution_engine) fn owner(&self) -> &Arc<InvocationOwner> {
-        &self.phase.job.completion
+        self.phase.job.owner()
     }
 
     pub(in crate::execution_engine) fn recovery(&self) -> TurnRecovery {
-        TurnRecovery::start(&self.phase.job)
+        self.phase.job.recovery()
     }
 
     pub(super) fn into_parts(self) -> (Arc<ResidentInstance>, Allocation, UnstartedInvocation) {

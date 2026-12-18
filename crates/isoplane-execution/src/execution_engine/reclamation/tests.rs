@@ -8,7 +8,7 @@ use isoplane_sandbox::wasm_sandbox::testing::InstanceSource;
 
 use crate::{
     execution_engine::{
-        admission::request::InvocationReply,
+        completion::InvocationReply,
         instances::resident::{LifecycleTier, ResidentInstance},
         scheduling::workers::worker_tests::{http, manifest, services},
         state::UnstartedInvocation,
@@ -44,17 +44,15 @@ fn dispatch(
 ) -> Receiver<InvocationReply> {
     let (responder, response) = std::sync::mpsc::sync_channel(1);
     let rec = http(id);
-    executor.scheduler.run_dispatch(UnstartedInvocation {
-        provisional: None,
-        stream: None,
-        upload: None,
-
-        completion: executor
-            .completion_owner(module, &rec)
-            .expect("registered completion owner"),
+    let owner = executor
+        .completion_owner(module, &rec)
+        .expect("registered completion owner");
+    executor.scheduler.run_dispatch(UnstartedInvocation::new(
         rec,
-        responder: responder.into(),
-    });
+        owner,
+        responder.into(),
+        Default::default(),
+    ));
     response
 }
 

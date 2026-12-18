@@ -1,7 +1,7 @@
 use super::*;
 use std::time::Duration;
 
-use crate::execution_engine::{admission::request::RequestRoute, ExecutionConfig};
+use crate::execution_engine::{admission::fixtures::RequestRoute, ExecutionConfig};
 
 #[test]
 fn retained_non_timer_work_arms_the_idle_stop() {

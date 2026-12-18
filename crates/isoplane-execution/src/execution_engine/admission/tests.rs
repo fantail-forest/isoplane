@@ -1,4 +1,5 @@
 use super::*;
+use parking_lot::Mutex;
 use std::{
     sync::Weak,
     time::{Duration, Instant},
@@ -232,7 +233,7 @@ async fn an_old_dispatch_right_cannot_name_a_new_registration_of_the_same_revisi
         let Some(Visit::Dispatch(job)) = engine.scheduler.ready().pop(0) else {
             panic!("expected a dispatch")
         };
-        assert_eq!(job.completion.registration().id(), generation);
+        assert_eq!(job.owner().registration().id(), generation);
         engine.scheduler.run_dispatch(*job);
         engine.scheduler.ready().job_done(0);
         assert_eq!(accepted.reply().await.unwrap().unwrap().head.status, status);

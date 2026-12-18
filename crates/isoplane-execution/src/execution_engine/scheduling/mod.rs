@@ -29,7 +29,7 @@ use super::{
 use isoplane_contracts::identity::Revision;
 
 #[cfg(test)]
-use super::admission::request::InvocationReply;
+use super::completion::InvocationReply;
 
 type Submission = Result<
     Option<Box<UnstartedInvocation>>,
@@ -293,7 +293,7 @@ pub(super) struct ScheduledInvocation {
 impl ScheduledInvocation {
     pub(super) fn waiting(job: Box<UnstartedInvocation>) -> Self {
         let waiting = job
-            .completion
+            .owner()
             .in_scope(|| tracing::info_span!("dispatch_queue"));
         Self {
             job,
@@ -335,10 +335,10 @@ impl QueuePlaces {
         }
         for item in scheduled {
             let dispatches = &mut state.queue_for(&item.job.revision().app).dispatches;
-            let arrival = item.job.completion.arrival_order();
+            let arrival = item.job.owner().arrival_order();
             let index = dispatches
                 .iter()
-                .position(|other| other.scheduled.job.completion.arrival_order() > arrival)
+                .position(|other| other.scheduled.job.owner().arrival_order() > arrival)
                 .unwrap_or(dispatches.len());
             let place = self
                 .places
@@ -480,7 +480,7 @@ impl ReadyQueue {
     /// displace a different owner for settlement outside the lock.
     fn push_dispatch(&self, scheduled: ScheduledInvocation) -> Submission {
         let mut state = self.state.lock();
-        if let Some(cause) = scheduled.job.completion.pre_entry_refusal() {
+        if let Some(cause) = scheduled.job.owner().pre_entry_refusal() {
             return Err((cause, scheduled.job));
         }
         if state.closed {
@@ -710,15 +710,12 @@ mod queue_tests {
             Arc::new(crate::execution_engine::mono_ns),
         )
         .expect("queue fixture correlation token");
-        Box::new(UnstartedInvocation {
-            provisional: None,
-            stream: None,
-            upload: None,
-
+        Box::new(UnstartedInvocation::new(
             rec,
-            responder: responder.into(),
             completion,
-        })
+            responder.into(),
+            Default::default(),
+        ))
     }
 
     /// One slot is enough for any number of wakes; the queue only moves it.
@@ -859,7 +856,7 @@ mod queue_tests {
         let slot = a_slot();
         let index = super::super::instances::Residents::containing(
             slot.clone(),
-            job().completion.registration().clone(),
+            job().owner().registration().clone(),
         );
         use crate::execution_engine::state::{BackgroundTurn, ReadyWork};
         let table = Arc::new(super::super::PendingOperations::new(1));

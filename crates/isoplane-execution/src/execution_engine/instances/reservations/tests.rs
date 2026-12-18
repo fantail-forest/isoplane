@@ -3,7 +3,7 @@ use parking_lot::Mutex;
 
 use crate::{
     execution_engine::{
-        admission::request::RequestRoute,
+        admission::fixtures::RequestRoute,
         completion::{InvocationCompletion, InvocationOwner},
         instances::resident::LifecycleTier,
         scheduling::{
@@ -84,7 +84,7 @@ fn exercise(
     let Visit::Dispatch(job) = engine.scheduler.ready().pop(0).unwrap() else {
         panic!("missing accepted owner")
     };
-    let owner = job.completion.clone();
+    let owner = job.owner().clone();
     engine.scheduler.run_dispatch(*job);
     engine.scheduler.ready().job_done(0);
     (engine, owner)

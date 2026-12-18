@@ -119,7 +119,7 @@ impl InstanceManager {
         job: &mut UnstartedInvocation,
         permit: RestorePermit,
     ) -> Result<(), PlacementError> {
-        let request = job.completion.placement()?;
+        let request = job.owner().placement()?;
         self.check(&request)?;
         let started = Instant::now();
         let gate = request.entry.first_activation();
@@ -131,7 +131,7 @@ impl InstanceManager {
                 // Cancellation after restore began can skip entry, but
                 // cannot undo the deployment's first successful restore.
                 self.check(&request)?;
-                job.provisional = Some(store);
+                job.hold_restored(store);
                 Ok(())
             }
             Err(error) => {
@@ -185,7 +185,7 @@ impl InstanceManager {
         let (resident, source, job) = start.into_parts();
         let slot = &resident;
         let plan = job
-            .completion
+            .owner()
             .placement()
             .map_err(Withdrawal::Failed)
             .and_then(|request| self.authorize_start(slot, source, &request));
@@ -196,7 +196,7 @@ impl InstanceManager {
             Ok(plan) => plan,
             Err(reason) => {
                 drop(permit);
-                let release = self.cancel_start(job.completion.registration(), slot, source);
+                let release = self.cancel_start(job.owner().registration(), slot, source);
                 return StartDecision::Withdraw {
                     job: Box::new(job),
                     release,
@@ -205,24 +205,21 @@ impl InstanceManager {
             }
         };
 
-        let UnstartedInvocation {
-            mut rec,
-            responder,
-            stream,
-            upload,
-            completion: owner,
-            ..
-        } = job;
+        let (mut rec, exchange, owner, responder) = job.enter();
         let joined = source == Allocation::Joined;
         if joined {
             self.note_acquired(source, Duration::ZERO);
         }
         owner.acquired(slot.id(), source.label());
         let upload = match &rec.kind {
-            DispatchKind::Http(_) => Some(upload.unwrap_or_else(|| UploadReader::new(None, false))),
+            DispatchKind::Http(_) => Some(
+                exchange
+                    .upload
+                    .unwrap_or_else(|| UploadReader::new(None, false)),
+            ),
             DispatchKind::Background => None,
         };
-        let scope = DispatchScope::request(rec.dispatch_id, invocation, upload, stream);
+        let scope = DispatchScope::request(rec.dispatch_id, invocation, upload, exchange.stream);
         rec.cancel_future = slot.scopes().start_request(scope, owner.clone());
         self.insert_active(
             slot.id(),
@@ -290,12 +287,12 @@ impl InstanceManager {
         &self,
         job: &mut UnstartedInvocation,
     ) -> Result<(Arc<ResidentInstance>, Allocation), PlacementError> {
-        let request = job.completion.placement()?;
+        let request = job.owner().placement()?;
         self.check(&request)?;
         let entry = &request.entry;
         // The publication fence has completed off-worker. Only this start
         // can publish the store it restored on its previous turn.
-        if let Some(store) = job.provisional.take() {
+        if let Some(store) = job.take_restored() {
             self.track(entry, &store.0);
             return Ok((store.0, Allocation::Restored));
         }
@@ -333,7 +330,7 @@ impl InstanceManager {
         };
         self.note_acquired(allocation, started.elapsed());
         if held && allocation == Allocation::Restored {
-            job.completion.activated_for_hold();
+            job.owner().activated_for_hold();
             #[cfg(any(test, feature = "test-util"))]
             {
                 self.metrics

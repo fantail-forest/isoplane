@@ -12,7 +12,7 @@ use isoplane_test_support::{wait_for, WAT_DISPATCH_ID};
 
 use crate::{
     execution_engine::{
-        admission::request::RequestRoute,
+        admission::fixtures::RequestRoute,
         now_ms,
         route_breaker::{RouteBreakerConfig, RouteKeyId},
         scheduling::{SliceScheduler, Visit},
@@ -1138,7 +1138,7 @@ fn a_clock_entry_refusal_reports_no_guest_execution() {
     let Visit::Dispatch(start) = engine.scheduler.ready().pop(0).expect("start") else {
         panic!("no dispatch");
     };
-    let owner = start.completion.clone();
+    let owner = start.owner().clone();
     isoplane_sandbox::wasm_sandbox::testing::with_clock_failure(0, || {
         engine.scheduler.run_dispatch(*start)
     });

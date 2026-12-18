@@ -1,4 +1,5 @@
-pub(super) mod request;
+#[cfg(any(test, feature = "test-util"))]
+pub(super) mod fixtures;
 
 use std::sync::{
     atomic::{AtomicU64, Ordering},
@@ -7,18 +8,17 @@ use std::sync::{
 
 use isoplane_contracts::{
     dispatch::{Accepted, Cancellation, Invocation, MatchDeadline, Refusal},
-    guest::invocation::DispatchRecord,
+    guest::invocation::{DispatchKind, DispatchRecord},
     identity::{LocalTarget, Revision},
 };
 use isoplane_sandbox::wasm_sandbox::RemainingBudget;
-use parking_lot::{Mutex, RwLock};
+use parking_lot::RwLock;
 use tokio::sync::oneshot;
 use tracing::{instrument::WithSubscriber, Instrument};
 
-use self::request::{dispatch_job, Responder};
 use super::{
     accounting::{self, statistics::ExecutionMetrics},
-    completion::{InvocationCompletion, InvocationOwner, Receipt},
+    completion::{InvocationCompletion, InvocationOwner, Receipt, Responder},
     lifecycle::{DeploymentLifecycle, Registration},
     route_breaker::{RouteBreaker, RouteKeyId},
     scheduling::{self, SliceScheduler},
@@ -160,28 +160,23 @@ impl InvocationAdmission {
         let possible = upload.possible;
         let upload =
             isoplane_sandbox::wasm_sandbox::UploadReader::new(upload.into_reader(), possible);
-        let (answer, receiver) = oneshot::channel();
-        let job = dispatch_job(
+        let (responder, reply) =
+            Responder::for_http(transport.clone(), dispatch_id, cancel.clone());
+        let job = Box::new(UnstartedInvocation::new(
             record,
-            Some(HttpExchange {
-                response: transport.clone(),
-                upload: Some(upload),
-            }),
-            Responder::Async(Arc::new(Mutex::new(Some(answer)))),
             completion,
-        );
+            responder,
+            HttpExchange {
+                stream: Some(transport.clone()),
+                upload: Some(upload),
+            },
+        ));
         self.enqueue(route, job)?;
-        let output = transport.clone();
-        let guard = cancel.clone().drop_guard();
+        let guard = cancel.drop_guard();
         self.tasks.reactor().spawn(
             async move {
                 let _delivery = delivery;
-                let mut receiver = receiver;
-                let response = tokio::select! {
-                    result=&mut receiver=>result,
-                    ()=cancel.cancelled()=>{output.cancel();receiver.await},
-                };
-                crate::execution_engine::completion::reply::deliver(&output, dispatch_id, response);
+                reply.await;
             }
             .instrument(tracing::Span::current())
             .with_current_subscriber(),
@@ -200,7 +195,7 @@ impl InvocationAdmission {
     fn enqueue(&self, raw_path: String, job: Box<UnstartedInvocation>) -> Result<(), Refusal> {
         let key = RouteKeyId::new(job.revision().clone(), raw_path);
         match self.breaker.check(key) {
-            Ok(ticket) => job.completion.protect(ticket),
+            Ok(ticket) => job.owner().protect(ticket),
             Err(reason) => {
                 self.metrics
                     .breaker_rejections
@@ -214,7 +209,7 @@ impl InvocationAdmission {
         }
         // Validate the granted permit after the route check. The queue
         // rechecks the right and cancellation at its commit point.
-        if let Some(reason) = job.completion.pre_entry_refusal() {
+        if let Some(reason) = job.owner().pre_entry_refusal() {
             InvocationCompletion::reject_submission(
                 *job,
                 super::completion::AdmissionRejection::Queue(reason),
@@ -223,6 +218,38 @@ impl InvocationAdmission {
         }
         self.scheduler
             .enqueue(scheduling::ScheduledInvocation::waiting(job))
+    }
+
+    /// Freeze budget and limits from the same generation that issued the pin.
+    fn http_for(
+        &self,
+        entry: &Registration,
+        req: isoplane_contracts::guest::HttpRequest,
+    ) -> Option<DispatchRecord> {
+        self.http_with_limits(entry.limits(), entry.debug_backstop(), req)
+    }
+
+    fn http_with_limits(
+        &self,
+        limits: isoplane_contracts::config::Limits,
+        debug_occupancy_ms: Option<u32>,
+        req: isoplane_contracts::guest::HttpRequest,
+    ) -> Option<DispatchRecord> {
+        // The terminal value is reserved for instance work by the guest ABI.
+        let dispatch_id = self
+            .next_dispatch
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+                value.checked_add(1)
+            })
+            .ok()?;
+        Some(DispatchRecord {
+            dispatch_id,
+            kind: DispatchKind::Http(req),
+            cancel_future: 0,
+            occupancy_budget_ms: debug_occupancy_ms.unwrap_or(limits.occupancy_ms_per_dispatch),
+            pending_futures_limit: limits.pending_futures_per_dispatch,
+            now_ms: crate::execution_engine::now_ms(),
+        })
     }
 }
 

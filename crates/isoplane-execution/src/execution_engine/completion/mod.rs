@@ -5,7 +5,9 @@ mod failure;
 pub(super) use failure::TurnRecovery;
 mod grace;
 mod release;
-pub(super) mod reply;
+mod reply;
+pub use reply::InvocationReply;
+pub(super) use reply::Responder;
 
 use std::{sync::Arc, time::Duration};
 
@@ -23,7 +25,6 @@ use parking_lot::{Mutex, RwLock};
 
 use super::{
     accounting::statistics::ExecutionMetrics,
-    admission::request::{answer, InvocationReply},
     instances::InstanceManager,
     lifecycle::Registration,
     operations::PendingOperations,
@@ -179,7 +180,7 @@ impl Receipt {
 /// A failure to deliver after committing protection does not change the
 /// terminal result. A retry in response to this failure sees the cooldown.
 struct KillReply {
-    sender: super::admission::request::Responder,
+    sender: Responder,
     response: InvocationReply,
 }
 
@@ -387,11 +388,7 @@ impl InvocationOwner {
         }
     }
 
-    pub(super) fn answer(
-        &self,
-        sender: &crate::execution_engine::admission::request::Responder,
-        result: InvocationReply,
-    ) {
+    pub(super) fn answer(&self, sender: &Responder, result: InvocationReply) {
         let mut state = self.state.lock();
         if state.responded {
             return;
@@ -412,7 +409,7 @@ impl InvocationOwner {
             return;
         }
         drop(state);
-        answer(sender, result);
+        sender.send(result);
     }
 
     pub(super) fn disposed(&self) {
@@ -514,7 +511,7 @@ impl InvocationOwner {
             ticket.record(feedback);
         }
         if let Some(reply) = after_kill {
-            answer(&reply.sender, reply.response);
+            reply.sender.send(reply.response);
         }
         let mut measured = self.accounting.finish(record);
         if let (Some(pool), Some(credit)) = (

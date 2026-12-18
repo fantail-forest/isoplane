@@ -87,7 +87,8 @@ pub mod testing {
     pub use super::accounting::{
         statistics::ExecutionMetrics, ApplicationUsage, OccupancyInterval,
     };
-    pub use super::admission::request::{InvocationReply, RequestRoute};
+    pub use super::admission::fixtures::RequestRoute;
+    pub use super::completion::InvocationReply;
     pub use super::operations::{
         PendingOperations, Ready, WakeTarget, INSTANCE_WORK, INVALID_FUTURE,
     };

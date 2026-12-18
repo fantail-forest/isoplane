@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use crate::{
     execution_engine::{
-        admission::request::RequestRoute,
+        admission::fixtures::RequestRoute,
         completion::disposition::{evict, warm},
         instances::{idle::Allocation, resident::LifecycleTier},
         scheduling::{

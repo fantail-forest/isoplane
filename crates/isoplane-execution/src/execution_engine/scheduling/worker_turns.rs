@@ -149,7 +149,7 @@ impl SliceScheduler {
             None => {
                 let (work, expires, cancel, gate) = match &selected.visit {
                     Visit::Dispatch(job) => {
-                        let request = match job.completion.placement() {
+                        let request = match job.owner().placement() {
                             Ok(request) => request,
                             Err(cause) => return selected.visit.refuse(self, cause),
                         };

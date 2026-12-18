@@ -10,31 +10,83 @@ use isoplane_contracts::{
 };
 
 use super::{
-    completion::InvocationOwner,
-    instances::{resident::ResidentInstance, Reservation},
+    completion::{InvocationOwner, Responder, TurnRecovery},
+    instances::{resident::ResidentInstance, ProvisionalStore, Reservation},
     lifecycle::Registration,
 };
 
-pub(crate) struct HttpExchange {
-    pub(crate) response: Arc<isoplane_sandbox::wasm_sandbox::ReplyStream>,
-    pub(crate) upload: Option<Arc<isoplane_sandbox::wasm_sandbox::UploadReader>>,
-}
-
-/// The single owner of an accepted request that has never entered guest
-/// code. Moving it between the bounded queue and a reserved start carries
-/// the same upload, completion, permit and absolute deadline.
-pub(super) struct UnstartedInvocation {
-    pub(super) provisional: Option<super::instances::ProvisionalStore>,
-    pub(super) rec: DispatchRecord,
-    pub(super) responder: super::admission::request::Responder,
+#[derive(Default)]
+pub(super) struct HttpExchange {
     pub(super) stream: Option<Arc<isoplane_sandbox::wasm_sandbox::ReplyStream>>,
     pub(super) upload: Option<Arc<isoplane_sandbox::wasm_sandbox::UploadReader>>,
-    pub(super) completion: Arc<InvocationOwner>,
+}
+
+/// The single owner of a request that has never entered guest code.
+/// Queueing, waiting on first use and reserving a join move this whole
+/// value. Only entry or final withdrawal separates the resources.
+#[must_use]
+pub(super) struct UnstartedInvocation {
+    record: DispatchRecord,
+    owner: Arc<InvocationOwner>,
+    responder: Responder,
+    exchange: HttpExchange,
+    restored: Option<ProvisionalStore>,
 }
 
 impl UnstartedInvocation {
+    pub(super) fn new(
+        record: DispatchRecord,
+        owner: Arc<InvocationOwner>,
+        responder: Responder,
+        exchange: HttpExchange,
+    ) -> Self {
+        Self {
+            record,
+            owner,
+            responder,
+            exchange,
+            restored: None,
+        }
+    }
+
+    pub(super) fn owner(&self) -> &Arc<InvocationOwner> {
+        &self.owner
+    }
+
     pub(super) fn revision(&self) -> &Revision {
-        self.completion.registration().revision()
+        self.owner.registration().revision()
+    }
+
+    pub(super) fn recovery(&self) -> TurnRecovery {
+        TurnRecovery::start(self.owner.clone(), self.responder.clone())
+    }
+
+    pub(super) fn hold_restored(&mut self, store: ProvisionalStore) {
+        self.restored = Some(store);
+    }
+
+    pub(super) fn take_restored(&mut self) -> Option<ProvisionalStore> {
+        self.restored.take()
+    }
+
+    pub(super) fn enter(
+        self,
+    ) -> (
+        DispatchRecord,
+        HttpExchange,
+        Arc<InvocationOwner>,
+        Responder,
+    ) {
+        (self.record, self.exchange, self.owner, self.responder)
+    }
+
+    pub(super) fn withdraw(self) -> (Arc<InvocationOwner>, Responder) {
+        drop(self.restored);
+        if let Some(upload) = self.exchange.upload {
+            upload.close();
+        }
+        drop(self.exchange.stream);
+        (self.owner, self.responder)
     }
 }
 

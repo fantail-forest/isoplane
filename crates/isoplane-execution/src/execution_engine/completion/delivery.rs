@@ -4,10 +4,9 @@ use isoplane_sandbox::wasm_sandbox::Completion;
 
 use super::{
     disposition::{evict, warm},
-    BoundaryAction, InvocationCompletion, InvocationOwner, TerminalReason,
+    BoundaryAction, InvocationCompletion, InvocationOwner, InvocationReply, TerminalReason,
 };
 use crate::execution_engine::{
-    admission::request::InvocationReply,
     instances::{self, resident::ResidentInstance},
     lifecycle::Registration,
     state::ReadyWork,

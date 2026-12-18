@@ -25,7 +25,7 @@ use std::time::Duration;
 
 impl SliceScheduler {
     pub(in crate::execution_engine) fn run_dispatch(self: &Arc<Self>, job: UnstartedInvocation) {
-        let owner = job.completion.clone();
+        let owner = job.owner().clone();
         owner.in_scope(|| self.run_owned_dispatch(job));
     }
 
@@ -36,7 +36,7 @@ impl SliceScheduler {
         mut job: UnstartedInvocation,
         permit: first_activation::RestorePermit,
     ) {
-        let owner = job.completion.clone();
+        let owner = job.owner().clone();
         let result = owner.in_scope(|| {
             tracing::info_span!("acquire", placement = "first_restore")
                 .in_scope(|| self.instances.restore_candidate(&mut job, permit))

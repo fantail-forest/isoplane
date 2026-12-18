@@ -8,11 +8,12 @@ use parking_lot::Mutex;
 
 use crate::{
     execution_engine::{
-        admission::request::{InvocationReply, RequestRoute},
-        completion::disposition::warm,
+        admission::fixtures::RequestRoute,
+        completion::{disposition::warm, InvocationReply},
         instances::resident::LifecycleTier,
         route_breaker::{RouteBreakerConfig, RouteKeyId},
         scheduling::workers::worker_tests::{app, executor, http},
+        state::HttpExchange,
         EngineSource, ExecutionConfig, ExecutionEngine,
     },
     fakes::{FakeBehaviour, Step},
@@ -29,14 +30,15 @@ fn job(
     let rec = http(did);
     let owner = executor.completion_owner(module, &rec).expect("owner");
     let (sender, response) = std::sync::mpsc::sync_channel(1);
-    let job = UnstartedInvocation {
-        provisional: None,
+    let job = UnstartedInvocation::new(
         rec,
-        responder: sender.into(),
-        stream,
-        upload: None,
-        completion: owner.clone(),
-    };
+        owner.clone(),
+        sender.into(),
+        HttpExchange {
+            stream,
+            upload: None,
+        },
+    );
     (job, response, owner)
 }
 
@@ -386,9 +388,9 @@ async fn pressure_returns_unstarted_joins_in_order_only_when_the_queue_can_hold_
                 Visit::Wake(wake) => executor.scheduler.run_reserved_wake(wake, &mut None),
             }
         };
-        assert_eq!(queued.rec.dispatch_id, id);
+        assert_eq!(queued.owner().dispatch_id(), id);
         assert_eq!(
-            queued.completion.usage().thread_wait_ns,
+            queued.owner().usage().thread_wait_ns,
             waited.as_nanos() as u64,
             "returning a reserved start must preserve the time spent waiting on the instance"
         );
@@ -599,14 +601,12 @@ fn queued_instances_are_joined_only_when_activation_cannot_serve() {
             let completion = executor.completion_owner(&module, &rec).expect("owner");
             let (sender, response) = std::sync::mpsc::sync_channel(1);
             (
-                UnstartedInvocation {
-                    provisional: None,
+                UnstartedInvocation::new(
                     rec,
-                    responder: sender.into(),
-                    stream: None,
-                    upload: None,
-                    completion: completion.clone(),
-                },
+                    completion.clone(),
+                    sender.into(),
+                    HttpExchange::default(),
+                ),
                 response,
                 completion,
             )
@@ -702,14 +702,7 @@ fn a_queued_join_rechecks_memory_before_starting() {
             .completion_owner(&module, &rec)
             .expect("completion");
         let (sender, _) = std::sync::mpsc::sync_channel(1);
-        UnstartedInvocation {
-            provisional: None,
-            rec,
-            responder: sender.into(),
-            stream: None,
-            upload: None,
-            completion: owner,
-        }
+        UnstartedInvocation::new(rec, owner, sender.into(), HttpExchange::default())
     };
     executor.scheduler.run_dispatch(make_job(1));
     let slot = executor
@@ -752,7 +745,7 @@ fn a_queued_join_rechecks_memory_before_starting() {
         "the original job returns to admission once"
     );
     let job = rerouted.pop().expect("one rerouted job");
-    let owner = job.completion.clone();
+    let owner = job.owner().clone();
     executor.scheduler.run_dispatch(job);
     assert_ne!(
         owner.instance(),
@@ -894,14 +887,12 @@ fn a_wake_visit_runs_one_slice_and_requeues_remaining_completions() {
         .completion_owner(&module, &rec)
         .expect("dispatch owner");
     let (sender, response) = std::sync::mpsc::sync_channel(1);
-    executor.scheduler.run_dispatch(UnstartedInvocation {
-        provisional: None,
+    executor.scheduler.run_dispatch(UnstartedInvocation::new(
         rec,
-        responder: sender.into(),
-        stream: None,
-        upload: None,
-        completion: owner.clone(),
-    });
+        owner.clone(),
+        sender.into(),
+        HttpExchange::default(),
+    ));
     let slot = executor
         .slot(owner.instance().expect("instance acquired"))
         .expect("resident");
@@ -1177,7 +1168,7 @@ fn a_grace_hold_started_after_reservation_returns_the_unentered_join() {
     else {
         panic!("expected a dispatch")
     };
-    assert!(Arc::ptr_eq(&next, &returned.completion));
+    assert!(Arc::ptr_eq(&next, returned.owner()));
     assert!(next.instance().is_none());
     assert_eq!(next.usage().slices, 0);
     assert!(waiting.try_recv().is_err());

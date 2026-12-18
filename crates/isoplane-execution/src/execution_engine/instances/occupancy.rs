@@ -3,14 +3,15 @@
 use std::sync::Arc;
 
 use super::resident::ResidentInstance;
-use crate::execution_engine::admission::request::Responder;
 use isoplane_contracts::{capacity::CapacityLease, identity::InstanceId};
 #[cfg(any(test, feature = "test-util"))]
 use std::sync::atomic::Ordering;
 
 use super::InstanceManager;
 use crate::execution_engine::{
-    completion::InvocationOwner, lifecycle::Registration, state::UnstartedInvocation,
+    completion::{InvocationOwner, Responder},
+    lifecycle::Registration,
+    state::UnstartedInvocation,
 };
 
 /// The request charge stays attached while the guest is parked, including
@@ -367,7 +368,7 @@ impl InstanceManager {
 }
 
 pub(in crate::execution_engine) enum ResponseClaim {
-    Open(super::super::admission::request::Responder),
+    Open(Responder),
     Answered,
     Stale,
 }

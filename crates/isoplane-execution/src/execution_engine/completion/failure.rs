@@ -3,9 +3,11 @@ use std::sync::Arc;
 use isoplane_contracts::identity::InstanceId;
 use isoplane_sandbox::wasm_sandbox::EntryError;
 
-use super::{BoundaryAction, InvocationCompletion, InvocationOwner, TerminalReason};
+use super::{
+    BoundaryAction, InvocationCompletion, InvocationOwner, InvocationReply, Responder,
+    TerminalReason,
+};
 use crate::execution_engine::{
-    admission::request::{answer, InvocationReply, Responder},
     instances::{
         self,
         resident::{ResidentInstance, TransitionError},
@@ -22,10 +24,13 @@ pub(in crate::execution_engine) struct TurnRecovery {
 }
 
 impl TurnRecovery {
-    pub(in crate::execution_engine) fn start(job: &UnstartedInvocation) -> Self {
+    pub(in crate::execution_engine) fn start(
+        owner: Arc<InvocationOwner>,
+        responder: Responder,
+    ) -> Self {
         Self {
-            owner: job.completion.clone(),
-            pending: Some(job.responder.clone()),
+            owner,
+            pending: Some(responder),
         }
     }
 
@@ -44,15 +49,16 @@ impl InvocationCompletion {
         job: UnstartedInvocation,
         rejection: super::AdmissionRejection,
     ) {
-        let id = job.rec.dispatch_id;
+        let (owner, responder) = job.withdraw();
+        let id = owner.dispatch_id();
         let reply = match &rejection {
             super::AdmissionRejection::Breaker(_) => {
                 InvocationReply::breaker_rejected(id, rejection.code())
             }
             super::AdmissionRejection::Queue(_) => InvocationReply::shed(id),
         };
-        job.completion.reject(rejection);
-        answer(&job.responder, reply);
+        owner.reject(rejection);
+        responder.send(reply);
     }
 
     /// Ends an instance that refused to park after a slice: the dispatches
@@ -142,7 +148,7 @@ impl InvocationCompletion {
 
     fn end_queued_starts(&self, instance: InstanceId, reason: TerminalReason, status: u16) {
         self.instances.withdraw_starts(instance, |job, joined| {
-            let owner = job.completion.clone();
+            let owner = job.owner().clone();
             owner.in_scope(|| {
                 if reason == TerminalReason::EntryRefused && joined {
                     Self::refuse_joined_start(job);
@@ -156,18 +162,15 @@ impl InvocationCompletion {
     /// Answers a dispatch that reserved a place on an instance which ended
     /// before the dispatch began there, and gives the place up.
     fn refuse_joined_start(job: UnstartedInvocation) {
-        if let Some(upload) = job.upload {
-            upload.close();
-        }
-        job.completion
-            .select(TerminalReason::InstanceDiscarded, 503);
-        let _completion = job.completion.settlement();
-        job.completion.answer(
-            &job.responder,
+        let (owner, responder) = job.withdraw();
+        owner.select(TerminalReason::InstanceDiscarded, 503);
+        let _completion = owner.settlement();
+        owner.answer(
+            &responder,
             InvocationReply {
                 status: 503,
                 body: bytes::Bytes::from_static(b"instance_discarded"),
-                ..InvocationReply::shed(job.rec.dispatch_id)
+                ..InvocationReply::shed(owner.dispatch_id())
             },
         );
     }
@@ -297,7 +300,7 @@ impl InvocationCompletion {
                 PlacementError::Pressure => (TerminalReason::MemoryCapacityUnavailable, 503),
                 PlacementError::Busy => (TerminalReason::InstanceCapacityUnavailable, 503),
                 PlacementError::Activation(error) | PlacementError::Acquisition(error) => {
-                    job.completion.record_acquisition_error(&error);
+                    job.owner().record_acquisition_error(&error);
                     (TerminalReason::AcquisitionFailed, 500)
                 }
             },
@@ -306,24 +309,20 @@ impl InvocationCompletion {
     }
 
     fn finish_before_entry(job: UnstartedInvocation, reason: TerminalReason, status: u16) {
-        drop(job.provisional);
-        if let Some(upload) = job.upload {
-            upload.close();
-        }
-        drop(job.stream);
-        job.completion.select(reason, status);
-        job.completion.finish();
+        let (owner, responder) = job.withdraw();
+        owner.select(reason, status);
+        owner.finish();
         let reply = match reason {
-            TerminalReason::Shed => InvocationReply::shed(job.rec.dispatch_id),
+            TerminalReason::Shed => InvocationReply::shed(owner.dispatch_id()),
             TerminalReason::InstanceCapacityUnavailable
             | TerminalReason::MemoryCapacityUnavailable => {
-                let mut reply = job.completion.failure_result(status, reason.label());
+                let mut reply = owner.failure_result(status, reason.label());
                 reply.headers = InvocationReply::retry_headers();
                 reply
             }
-            _ => job.completion.failure_result(status, reason.label()),
+            _ => owner.failure_result(status, reason.label()),
         };
-        job.completion.answer(&job.responder, reply);
+        owner.answer(&responder, reply);
     }
 }
 

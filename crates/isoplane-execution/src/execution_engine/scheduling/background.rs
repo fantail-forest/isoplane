@@ -16,7 +16,7 @@ use std::time::Duration;
 #[cfg(test)]
 use super::Visit;
 #[cfg(test)]
-use crate::execution_engine::{admission::request::RequestRoute, ExecutionConfig};
+use crate::execution_engine::{admission::fixtures::RequestRoute, ExecutionConfig};
 
 impl SliceScheduler {
     pub(in crate::execution_engine) fn schedule_remaining(

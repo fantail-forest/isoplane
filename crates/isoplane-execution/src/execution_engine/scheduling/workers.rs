@@ -1,10 +1,7 @@
 use std::sync::{Arc, Weak};
 
 use super::{SliceScheduler, Visit};
-use crate::execution_engine::{
-    completion::{InvocationCompletion, TurnRecovery},
-    shutdown::ShutdownStatus,
-};
+use crate::execution_engine::{completion::InvocationCompletion, shutdown::ShutdownStatus};
 
 #[cfg(test)]
 use std::{sync::atomic::Ordering, time::Duration};
@@ -17,9 +14,10 @@ use isoplane_contracts::{
 
 #[cfg(test)]
 use crate::execution_engine::{
-    admission::request::RequestRoute,
+    admission::fixtures::RequestRoute,
+    completion::TurnRecovery,
     instances::{self, idle::Allocation, resident::LifecycleTier},
-    state::{scope::ExecutionServices, UnstartedInvocation},
+    state::{scope::ExecutionServices, HttpExchange, UnstartedInvocation},
     ExecutionConfig, ExecutionEngine,
 };
 
@@ -77,7 +75,7 @@ impl SliceScheduler {
             let scheduler = me.upgrade();
             if let Some(scheduler) = &scheduler {
                 let mut recovery = match &selection.visit {
-                    Visit::Dispatch(job) => Some(TurnRecovery::start(job)),
+                    Visit::Dispatch(job) => Some(job.recovery()),
                     Visit::Wake(_) => None,
                 };
                 let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -321,17 +319,17 @@ pub(in crate::execution_engine) mod worker_tests {
             .expect("register reusable guest");
         let run = |id, upload| {
             let (responder, response) = std::sync::mpsc::sync_channel(1);
-            executor.scheduler.run_dispatch(UnstartedInvocation {
-                provisional: None,
-                stream: None,
-                upload,
-
-                rec: http(id),
-                responder: responder.into(),
-                completion: executor
+            executor.scheduler.run_dispatch(UnstartedInvocation::new(
+                http(id),
+                executor
                     .completion_owner(&module, &http(id))
                     .expect("registered dispatch owner"),
-            });
+                responder.into(),
+                HttpExchange {
+                    stream: None,
+                    upload,
+                },
+            ));
             response
         };
         let first = run(1, None).try_recv().expect("first request");
@@ -757,17 +755,14 @@ pub(in crate::execution_engine) mod worker_tests {
 
         let job = |id: u64| {
             let (responder, answer) = std::sync::mpsc::sync_channel(1);
-            let job = UnstartedInvocation {
-                provisional: None,
-                stream: None,
-                upload: None,
-
-                rec: http(id),
-                responder: responder.into(),
-                completion: executor
+            let job = UnstartedInvocation::new(
+                http(id),
+                executor
                     .completion_owner(&module, &http(id))
                     .expect("registered dispatch owner"),
-            };
+                responder.into(),
+                HttpExchange::default(),
+            );
             (job, answer)
         };
         let reserve = |id| {
