@@ -5,7 +5,7 @@ use isoplane_sandbox::wasm_sandbox::Completion;
 use super::{
     BoundaryAction, InvocationCompletion, InvocationOwner, InvocationReply, TerminalReason,
 };
-use crate::execution_engine::{instances::Reuse, lifecycle::Registration, state::SettlementLease};
+use crate::execution_engine::{instances::Reuse, state::SettlementLease};
 
 impl InvocationCompletion {
     /// Subscribe after the dispatch becomes visible. The callback can fire
@@ -38,7 +38,7 @@ impl InvocationCompletion {
             }
         }));
         drop(dispatch);
-        self.end_stream_at_boundary(slot, owner.registration(), did, None)
+        self.end_stream_at_boundary(slot, did, None)
     }
 
     /// Settle any pending disconnects before selecting a delivery. An
@@ -47,18 +47,12 @@ impl InvocationCompletion {
         self: &Arc<Self>,
         slot: &SettlementLease<'_>,
     ) -> bool {
-        let Some(entry) = slot.active_registration() else {
-            return false;
-        };
-        if self.kill_after_grace(slot) {
+        let active = slot.active_dispatch_ids();
+        if active.is_empty() || self.kill_after_grace(slot) {
             return false;
         }
-        for dispatch in slot.active_dispatch_ids() {
-            if self
-                .end_stream_at_boundary(slot, &entry, dispatch, None)
-                .is_some()
-                && !slot.occupied()
-            {
+        for dispatch in active {
+            if self.end_stream_at_boundary(slot, dispatch, None).is_some() && !slot.occupied() {
                 return false;
             }
         }
@@ -70,13 +64,14 @@ impl InvocationCompletion {
     pub(super) fn finish_request(
         self: &Arc<Self>,
         slot: &SettlementLease<'_>,
-        entry: &Arc<Registration>,
-        did: u64,
+        owner: &InvocationOwner,
     ) -> BoundaryAction {
+        let entry = owner.registration();
+        let did = owner.dispatch_id();
         if let Some(request) = slot.scopes().dispatch(did) {
             request.scope.close_upload();
         }
-        let work = self.operations.survivors(slot.id(), did);
+        let work = self.operations.survivors(owner.operations(slot.id()));
         // With no work to transfer, the instance still goes through
         // ordinary release, including any refused transition.
         if work.is_empty() {
@@ -120,7 +115,6 @@ impl InvocationCompletion {
     pub(super) fn end_stream_at_boundary(
         self: &Arc<Self>,
         slot: &SettlementLease<'_>,
-        entry: &Arc<Registration>,
         did: u64,
         completion: Option<Completion>,
     ) -> Option<BoundaryAction> {
@@ -174,7 +168,7 @@ impl InvocationCompletion {
         drop(dispatch);
         match completion {
             Some(Completion::Done | Completion::Cancelled | Completion::Failed) => {
-                Some(self.finish_request(slot, entry, did))
+                Some(self.finish_request(slot, &owner))
             }
             Some(Completion::Parked) | None => {
                 self.arm_grace(&slot.grace_target(&owner));

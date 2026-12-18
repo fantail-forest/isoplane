@@ -15,7 +15,6 @@ use isoplane_contracts::{capacity::CapacityLease, identity::InstanceId};
 use super::InstanceManager;
 use crate::execution_engine::{
     completion::{InvocationOwner, Responder, TurnRecovery},
-    lifecycle::Registration,
     state::{
         index::ShardedMap,
         scope::{InstanceExecution, ParkedScope},
@@ -450,20 +449,6 @@ impl SettlementLease<'_> {
                     .filter(|flight| Arc::ptr_eq(&flight.owner, expected))?
                     .responder
                     .take()
-            })
-            .flatten()
-    }
-
-    pub(in crate::execution_engine) fn active_registration(&self) -> Option<Arc<Registration>> {
-        self.0
-            .manager
-            .occupancy
-            .active
-            .with(&self.id(), |active| {
-                active
-                    .iter()
-                    .next()
-                    .map(|req| req.owner.registration().clone())
             })
             .flatten()
     }

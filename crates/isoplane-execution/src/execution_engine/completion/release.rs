@@ -77,13 +77,16 @@ impl InvocationCompletion {
         let req = removal.dispatch;
         let _completion = req.as_ref().map(|owner| owner.owner().settlement());
         slot.scopes().end_dispatch(did);
-        let mut abandoned_guest_work = false;
-        if let Some(r) = &req {
-            if did != crate::execution_engine::operations::INSTANCE_WORK {
-                r.owner().donate_to(slot.background());
-                abandoned_guest_work = self.operations.finish(slot.id(), did, keep).abandoned;
+        let abandoned = req.as_ref().is_some_and(|dispatch| {
+            let owner = dispatch.owner();
+            if !owner.is_request() {
+                return false;
             }
-        }
+            owner.donate_to(slot.background());
+            self.operations
+                .finish(owner.operations(slot.id()), keep)
+                .abandoned
+        });
         if removal.remaining == 0 {
             self.operations.release_idle(slot.id());
         }
@@ -91,7 +94,7 @@ impl InvocationCompletion {
             _terminal: _completion,
             _stream: _settlement,
             _dispatch: req,
-            abandoned: abandoned_guest_work,
+            abandoned,
         }
     }
 

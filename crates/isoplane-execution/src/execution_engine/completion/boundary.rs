@@ -37,11 +37,8 @@ impl InvocationCompletion {
             Err(error) => return self.end_refused_turn(slot, error),
             Ok(slice) => slice,
         };
-        // Only instance work lacks a caller. An explicit timer still
-        // receives a reply and terminal receipt.
-        let has_caller = owner.accounting.invocation().is_some();
         owner.add_slice(&report);
-        if !has_caller {
+        if !owner.is_request() {
             slot.background()
                 .charge(Duration::from_nanos(report.occupancy_ns));
             return self.settle_background(owner, slot, report);
@@ -125,8 +122,7 @@ impl InvocationCompletion {
             slice_completion
         };
 
-        if let Some(action) = self.end_stream_at_boundary(slot, entry, did, Some(slice_completion))
-        {
+        if let Some(action) = self.end_stream_at_boundary(slot, did, Some(slice_completion)) {
             return action;
         }
 
@@ -253,7 +249,7 @@ impl InvocationCompletion {
                 if completion == Completion::Done {
                     owner.disposed();
                 }
-                self.finish_request(slot, entry, did)
+                self.finish_request(slot, owner)
             }
             DispatchEnd::Release(Reuse::Retire) => {
                 self.finish_and_release(slot, entry, did, Reuse::Retire)

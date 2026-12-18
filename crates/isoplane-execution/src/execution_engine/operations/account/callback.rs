@@ -15,8 +15,8 @@ use isoplane_sandbox::wasm_sandbox::{
 };
 
 use super::{
-    OperationAccount, OperationKey, OperationNotice, OperationSet, OwnerGeneration,
-    PendingOperations, ReadSpace, WakeTarget,
+    OperationAccount, OperationKey, OperationNotice, OperationSet, PendingOperations, ReadSpace,
+    WakeTarget,
 };
 use crate::execution_engine::state::scope::ReadySignal;
 
@@ -24,14 +24,6 @@ use crate::execution_engine::state::scope::ReadySignal;
 use isoplane_sandbox::wasm_sandbox::OperationValue;
 #[cfg(test)]
 use parking_lot::Mutex;
-
-pub(super) fn destination(owner: OperationOwner) -> u64 {
-    match owner {
-        OperationOwner::Dispatch { dispatch, .. } => dispatch,
-        OperationOwner::Retained(_) => INSTANCE_WORK,
-        OperationOwner::Initialization(_) => 0,
-    }
-}
 
 /// Only the execution owner can mint a scope. A callback can release or
 /// settle its own transferred ticket after handoff, but cannot launch new work.
@@ -42,34 +34,16 @@ pub(in crate::execution_engine) struct OperationAuthority {
     limit: u32,
 }
 
-pub(super) fn generation(
-    state: &mut OperationSet,
-    owner: OperationOwner,
-) -> Option<OperationGeneration> {
-    if state.closed {
-        return None;
-    }
-    Some(match state.generations.entry(owner) {
-        std::collections::hash_map::Entry::Occupied(existing) => existing.get().id,
-        std::collections::hash_map::Entry::Vacant(vacant) => {
-            vacant
-                .insert(OwnerGeneration {
-                    id: OperationGeneration::issue()?,
-                    continuation: None,
-                    cancellation: None,
-                })
-                .id
-        }
-    })
-}
-
 impl OperationAccount {
     pub(in crate::execution_engine::operations) fn authorize(
         self: &Arc<Self>,
         owner: OperationOwner,
         limit: u32,
     ) -> Option<OperationAuthority> {
-        let generation = generation(&mut self.inner.lock(), owner)?;
+        if owner.instance() != self.instance() {
+            return None;
+        }
+        let generation = self.inner.lock().bind(owner)?;
         Some(OperationAuthority {
             account: self.clone(),
             owner,
@@ -81,11 +55,7 @@ impl OperationAccount {
 
 impl OperationAuthority {
     fn live(&self, state: &OperationSet) -> bool {
-        !state.closed
-            && state
-                .generations
-                .get(&self.owner)
-                .is_some_and(|generation| generation.id == self.generation)
+        state.generation(self.owner) == Some(self.generation)
     }
 
     pub(in crate::execution_engine) fn can_capture(&self, instance: InstanceId) -> bool {
@@ -115,7 +85,7 @@ impl OperationAuthority {
             return None;
         }
         self.account
-            .alloc_control(&mut state, dispatch, signal, self.generation)
+            .alloc_control(&mut state, self.owner, signal, self.generation)
     }
 
     pub(in crate::execution_engine) fn signal(
@@ -144,7 +114,7 @@ impl OperationAuthority {
         if !self.live(&state) {
             return CompletionStatus::Stale;
         }
-        let removed = state.remove(self.account.instance(), id);
+        let removed = state.remove(id);
         drop(state);
         if self.account.cancel(removed) {
             CompletionStatus::Accepted
@@ -265,13 +235,7 @@ impl OperationAuthority {
             kind,
         };
         self.account
-            .register(
-                &mut state,
-                destination(self.owner),
-                self.limit,
-                import,
-                ticket,
-            )
+            .register(&mut state, self.owner, self.limit, import, ticket)
             .map_err(|error| {
                 tracing::debug!(?error,owner=?self.owner,import,"operation reservation refused");
                 OperationError::Quota
@@ -645,7 +609,7 @@ mod tests {
         assert_eq!(port.attach(ticket, late.abort_handle()), Duplicate);
         assert!(late.await.unwrap_err().is_cancelled());
         assert_eq!(port.discard(ticket), Accepted);
-        assert!(table.take_ready(instance).is_none());
+        assert!(table.take_initialization(instance).is_none());
         assert_eq!(*signals.0.lock(), [instance]);
     }
     #[tokio::test]

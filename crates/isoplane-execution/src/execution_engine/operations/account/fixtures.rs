@@ -60,8 +60,12 @@ impl PendingOperations {
     ) -> Result<u64, OperationLimit> {
         let account = self.account(instance);
         let mut state = account.inner.lock();
+        let owner = match dispatch {
+            INSTANCE_WORK => OperationOwner::Retained(instance),
+            _ => OperationOwner::Dispatch { instance, dispatch },
+        };
         account
-            .register(&mut state, dispatch, limit, import, |id| {
+            .register(&mut state, owner, limit, import, |id| {
                 OperationKey::Fixture { id, kind }
             })
             .map(|key| key.id().0)
@@ -79,11 +83,11 @@ impl PendingOperations {
         let account = self.account(instance);
         let mut state = account.inner.lock();
         let target = OperationOwner::Dispatch { instance, dispatch };
-        let Some(generation) = callback::generation(&mut state, target) else {
+        let Some(generation) = state.bind(target) else {
             return INVALID_FUTURE;
         };
         account
-            .alloc_control(&mut state, dispatch, signal, generation)
+            .alloc_control(&mut state, target, signal, generation)
             .map_or(INVALID_FUTURE, |key| key.id().0)
     }
 
@@ -165,7 +169,7 @@ impl PendingOperations {
         let Some(account) = self.existing(instance) else {
             return false;
         };
-        let removed = account.inner.lock().remove(instance, id);
+        let removed = account.inner.lock().remove(id);
         account.cancel(removed)
     }
 
@@ -194,7 +198,8 @@ impl PendingOperations {
             .entries
             .iter()
             .filter_map(|(id, op)| {
-                (op.pending() && op.dispatch == dispatch && op.import == import).then_some(id.0)
+                (op.pending() && guest_dispatch(op.receiver) == dispatch && op.import == import)
+                    .then_some(id.0)
             })
             .collect()
     }

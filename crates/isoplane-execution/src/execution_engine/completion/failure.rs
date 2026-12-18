@@ -198,7 +198,8 @@ impl InvocationCompletion {
                     stream.settlement()
                 })
             });
-            self.operations.finish(turn.instance(), did, None);
+            self.operations
+                .finish(owner.operations(turn.instance()), None);
             let sender = turn.finish(
                 |work| self.end_stopped(work, HostFailure::DISCARDED),
                 HostFailure::lost_start,
@@ -241,7 +242,7 @@ impl InvocationCompletion {
             if let Some(scopes) = scopes {
                 scopes.end_dispatch(owner.dispatch_id());
             }
-            self.operations.finish(instance, owner.dispatch_id(), None);
+            self.operations.finish(owner.operations(instance), None);
             if let Some(sender) = dispatch.responder() {
                 owner.answer(sender, failure.reply(owner));
             }

@@ -34,6 +34,15 @@ use super::{
 };
 use payload::{ByteBudget, ByteCharge, Payload, ReadSpace};
 
+/// Convert to the guest convention only for the entry record and tracing.
+fn guest_dispatch(owner: OperationOwner) -> u64 {
+    match owner {
+        OperationOwner::Dispatch { dispatch, .. } => dispatch,
+        OperationOwner::Retained(_) => INSTANCE_WORK,
+        OperationOwner::Initialization(_) => 0,
+    }
+}
+
 /// Producer identity is immutable even when a foreground operation is
 /// transferred to the retained queue.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -132,8 +141,10 @@ impl Progress {
 }
 
 struct Operation {
+    // Handover changes the receiver. The original ticket still identifies
+    // the task allowed to complete this operation.
     key: OperationKey,
-    dispatch: u64,
+    receiver: OperationOwner,
     #[cfg(any(test, feature = "test-util", feature = "rust-guests"))]
     import: &'static str,
     progress: Progress,
@@ -170,32 +181,33 @@ impl Operation {
     }
 }
 
-/// The cancellation ID is stable for the dispatch lifetime. A continuation
-/// can rearm after delivery. Neither slot counts against guest limits.
-struct OwnerGeneration {
-    id: OperationGeneration,
+/// An instance can inherit waiting operations before it opens its own
+/// callback. Bind its generation on first launch without losing that count.
+/// The two coalesced control slots never consume the pending allowance.
+#[derive(Default)]
+struct Receiver {
+    pending: u32,
+    generation: Option<OperationGeneration>,
     continuation: Option<OperationId>,
     cancellation: Option<OperationId>,
 }
 
 struct OperationSet {
     closed: bool,
-    generations: HashMap<OperationOwner, OwnerGeneration>,
+    receivers: HashMap<OperationOwner, Receiver>,
     retained: u32,
     entries: BTreeMap<OperationId, Operation>,
     ready: VecDeque<OperationId>,
-    per_dispatch: HashMap<u64, u32>,
 }
 
 impl OperationSet {
     fn new() -> Self {
         Self {
             closed: false,
-            generations: HashMap::new(),
+            receivers: HashMap::new(),
             retained: 0,
             entries: BTreeMap::new(),
             ready: VecDeque::new(),
-            per_dispatch: HashMap::new(),
         }
     }
 
@@ -208,27 +220,42 @@ impl OperationSet {
     }
 
     fn has_undelivered(&self) -> bool {
-        self.entries
-            .values()
-            .any(|entry| entry.dispatch != INSTANCE_WORK && entry.is_guest_work())
+        self.entries.values().any(|entry| {
+            !matches!(entry.receiver, OperationOwner::Retained(_)) && entry.is_guest_work()
+        })
     }
 
-    fn finished_waiting(&mut self, dispatch: u64) {
-        if let Some(count) = self.per_dispatch.get_mut(&dispatch) {
-            *count -= 1;
+    fn bind(&mut self, owner: OperationOwner) -> Option<OperationGeneration> {
+        if self.closed {
+            return None;
+        }
+        let generation = &mut self.receivers.entry(owner).or_default().generation;
+        if generation.is_none() {
+            *generation = OperationGeneration::issue();
+        }
+        *generation
+    }
+
+    fn generation(&self, owner: OperationOwner) -> Option<OperationGeneration> {
+        self.receivers.get(&owner)?.generation
+    }
+
+    fn finished_waiting(&mut self, owner: OperationOwner) {
+        if let Some(receiver) = self.receivers.get_mut(&owner) {
+            receiver.pending -= 1;
         }
     }
 
     /// Remove the complete record. The caller owns disposal or transfer
     /// of the returned value after unlocking the instance.
-    fn remove(&mut self, instance: InstanceId, id: OperationId) -> Option<Operation> {
+    fn remove(&mut self, id: OperationId) -> Option<Operation> {
         let entry = self.entries.remove(&id)?;
         if !entry.pending() {
             if let Some(offset) = self.ready.iter().position(|next| *next == id) {
                 self.ready.remove(offset);
             }
         } else if !entry.is_control() {
-            self.finished_waiting(entry.dispatch);
+            self.finished_waiting(entry.receiver);
         }
         match entry.key {
             OperationKey::Control {
@@ -236,14 +263,10 @@ impl OperationSet {
                 generation,
                 ..
             } => {
-                let owner = OperationOwner::Dispatch {
-                    instance,
-                    dispatch: entry.dispatch,
-                };
                 if let Some(scope) = self
-                    .generations
-                    .get_mut(&owner)
-                    .filter(|scope| scope.id == generation)
+                    .receivers
+                    .get_mut(&entry.receiver)
+                    .filter(|scope| scope.generation == Some(generation))
                 {
                     scope.continuation = None;
                 }
@@ -333,9 +356,9 @@ impl OperationAccount {
         let payload = Payload::prepare(self, key, result, reservation, &mut delivery);
         let cancelled = if cancel { entry.task.take() } else { None };
         let mut wait = std::mem::replace(&mut entry.progress, Progress::Ready(payload));
-        let dispatch = entry.dispatch;
+        let receiver = entry.receiver;
         if !entry.is_control() {
-            state.finished_waiting(dispatch);
+            state.finished_waiting(receiver);
         }
         state.ready.push_back(key.id());
         drop(state);
@@ -350,7 +373,7 @@ impl OperationAccount {
         if state.find(key).is_none() {
             return false;
         }
-        let removed = state.remove(self.instance, key.id());
+        let removed = state.remove(key.id());
         drop(state);
         self.cancel(removed)
     }
@@ -368,8 +391,7 @@ impl OperationAccount {
         let entries = {
             let mut state = self.inner.lock();
             state.closed = true;
-            state.generations.clear();
-            state.per_dispatch.clear();
+            state.receivers.clear();
             state.ready.clear();
             state.retained = 0;
             std::mem::take(&mut state.entries)

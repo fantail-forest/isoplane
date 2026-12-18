@@ -11,7 +11,7 @@ impl OperationAccount {
     pub(super) fn register<T: Copy + Into<OperationKey>>(
         &self,
         state: &mut OperationSet,
-        dispatch: u64,
+        owner: OperationOwner,
         limit: u32,
         import: &'static str,
         issue: impl FnOnce(OperationId) -> T,
@@ -24,7 +24,7 @@ impl OperationAccount {
         if state.closed || state.retained >= self.entry_limit {
             return Err(instance_limit);
         }
-        let outstanding = state.per_dispatch.get(&dispatch).copied().unwrap_or(0);
+        let outstanding = state.receivers.get(&owner).map_or(0, |scope| scope.pending);
         if outstanding >= limit {
             return Err(OperationLimit {
                 scope: PendingCapScope::Dispatch,
@@ -35,14 +35,14 @@ impl OperationAccount {
         let id = self.ids.issue().ok_or(instance_limit)?;
         let trace = PendingWait {
             span: tracing::info_span!("host_future_wait",
-                instance = %self.instance(), dispatch_id = dispatch, future_id = id.0, import,
+                instance = %self.instance(), dispatch_id = super::guest_dispatch(owner), future_id = id.0, import,
                 outcome = tracing::field::Empty),
             outcome: "discarded",
         };
         let issued = issue(id);
         let entry = Operation {
             key: issued.into(),
-            dispatch,
+            receiver: owner,
             #[cfg(any(test, feature = "test-util", feature = "rust-guests"))]
             import,
             progress: Progress::Pending(Some(trace)),
@@ -50,25 +50,21 @@ impl OperationAccount {
         };
         state.entries.insert(id, entry);
         state.retained += 1;
-        *state.per_dispatch.entry(dispatch).or_default() += 1;
+        state.receivers.entry(owner).or_default().pending += 1;
         Ok(issued)
     }
 
     pub(super) fn alloc_control(
         &self,
         state: &mut OperationSet,
-        dispatch: u64,
+        owner: OperationOwner,
         signal: ControlSignal,
         generation: OperationGeneration,
     ) -> Option<OperationKey> {
-        let owner = OperationOwner::Dispatch {
-            instance: self.instance(),
-            dispatch,
-        };
         let bound = state
-            .generations
+            .receivers
             .get_mut(&owner)
-            .filter(|bound| bound.id == generation)?;
+            .filter(|bound| bound.generation == Some(generation))?;
         let slot = match signal {
             ControlSignal::Continuation => &mut bound.continuation,
             ControlSignal::Cancellation => &mut bound.cancellation,
@@ -89,7 +85,7 @@ impl OperationAccount {
             id,
             Operation {
                 key,
-                dispatch,
+                receiver: owner,
                 #[cfg(any(test, feature = "test-util", feature = "rust-guests"))]
                 import: match signal {
                     ControlSignal::Continuation => "dispatch_ready",

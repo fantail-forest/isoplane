@@ -13,14 +13,11 @@ use std::{sync::Arc, time::Duration};
 
 use isoplane_contracts::{
     dispatch::{Refusal, WorkPermit},
-    guest::{
-        invocation::{DispatchKind, DispatchRecord},
-        status::TrapCode,
-    },
+    guest::{invocation::DispatchRecord, status::TrapCode},
     identity::{DispatchToken, InstanceId},
     outcome::Outcome,
 };
-use isoplane_sandbox::wasm_sandbox::{Completion, RemainingBudget, SliceReport};
+use isoplane_sandbox::wasm_sandbox::{Completion, OperationOwner, RemainingBudget, SliceReport};
 use parking_lot::Mutex;
 
 use super::{
@@ -162,7 +159,6 @@ struct State {
 /// can retain this owner after a slice returns, without retaining a worker.
 pub(super) struct InvocationOwner {
     entry: Arc<Registration>,
-    is_http: bool,
     accounting: ExecutionAccounting,
     state: Mutex<State>,
 }
@@ -197,7 +193,6 @@ impl InvocationOwner {
         Ok(Arc::new(Self {
             accounting,
             entry,
-            is_http: matches!(record.kind, DispatchKind::Http(_)),
             state: Mutex::new(State {
                 ownership: Some(ownership),
                 receipt,
@@ -221,7 +216,18 @@ impl InvocationOwner {
     }
 
     pub(super) fn is_request(&self) -> bool {
-        self.is_http
+        self.accounting.invocation().is_some()
+    }
+
+    fn operations(&self, instance: InstanceId) -> OperationOwner {
+        if self.is_request() {
+            OperationOwner::Dispatch {
+                instance,
+                dispatch: self.dispatch_id(),
+            }
+        } else {
+            OperationOwner::Retained(instance)
+        }
     }
 
     pub(super) fn arrival_order(&self) -> DispatchToken {

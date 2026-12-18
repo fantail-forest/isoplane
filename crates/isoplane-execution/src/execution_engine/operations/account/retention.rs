@@ -2,20 +2,16 @@
 //! Commit transfer and revoke the other tickets under the same owner lock.
 use std::{collections::BTreeSet, sync::Arc};
 
-use isoplane_contracts::{
-    guest::{invocation::INSTANCE_WORK, result::FutureError},
-    identity::InstanceId,
-};
+use isoplane_contracts::{guest::result::FutureError, identity::InstanceId};
 use isoplane_sandbox::wasm_sandbox::{OperationId, OperationKind, OperationOwner};
 
-use super::{callback, payload::Payload, OperationAccount, PendingOperations, Progress};
+use super::{payload::Payload, OperationAccount, PendingOperations, Progress};
 
 #[cfg(test)]
 use super::WakeTarget;
 
 pub(in crate::execution_engine) struct RetainedWork {
-    instance: InstanceId,
-    dispatch: u64,
+    source: OperationOwner,
     account: Option<Arc<OperationAccount>>,
     ids: BTreeSet<OperationId>,
 }
@@ -33,7 +29,7 @@ impl RetainedWork {
         self,
         instance: InstanceId,
     ) -> Result<RetainedOperations, Self> {
-        if self.instance != instance
+        if self.source.instance() != instance
             || self
                 .account
                 .as_ref()
@@ -56,25 +52,17 @@ pub(in crate::execution_engine) struct OperationEnd {
 impl PendingOperations {
     /// Identify individual operations before detaching the request.
     /// Dispatch control events and preparation tasks never migrate.
-    pub(in crate::execution_engine) fn survivors(
-        &self,
-        instance: InstanceId,
-        dispatch: u64,
-    ) -> RetainedWork {
-        let account = self.existing(instance);
+    pub(in crate::execution_engine) fn survivors(&self, source: OperationOwner) -> RetainedWork {
+        let account = self.existing(source.instance());
         let mut ids = BTreeSet::new();
-        if let Some(owner) = &account {
+        if let (OperationOwner::Dispatch { .. }, Some(owner)) = (source, &account) {
             let state = owner.inner.lock();
-            let generation = state
-                .generations
-                .get(&OperationOwner::Dispatch { instance, dispatch })
-                .map(|generation| &generation.id);
+            let generation = state.generation(source);
             for (&id, entry) in &state.entries {
-                if entry.dispatch == dispatch
+                if entry.receiver == source
                     && !entry.is_control()
                     && entry.key.ticket().is_none_or(|ticket| {
-                        ticket.owner == (OperationOwner::Dispatch { instance, dispatch })
-                            && Some(&ticket.generation) == generation
+                        ticket.owner == source && Some(ticket.generation) == generation
                     })
                 {
                     ids.insert(id);
@@ -82,8 +70,7 @@ impl PendingOperations {
             }
         }
         RetainedWork {
-            instance,
-            dispatch,
+            source,
             account,
             ids,
         }
@@ -94,36 +81,34 @@ impl PendingOperations {
     /// buffered upload payload or unfinished read transaction.
     pub(in crate::execution_engine) fn finish(
         &self,
-        instance: InstanceId,
-        dispatch: u64,
+        source: OperationOwner,
         keep: Option<RetainedOperations>,
     ) -> OperationEnd {
         let mut end = OperationEnd::default();
+        let instance = source.instance();
         let Some(account) = self.existing(instance) else {
             return end;
         };
         let mut state = account.inner.lock();
         let keep = keep.map(|batch| batch.0).filter(|work| {
-            work.instance == instance
-                && work.dispatch == dispatch
+            work.source == source
                 && work
                     .account
                     .as_ref()
                     .is_some_and(|source| Arc::ptr_eq(source, &account))
         });
-        state
-            .generations
-            .retain(|owner, _| callback::destination(*owner) != dispatch);
+        state.receivers.remove(&source);
+        let retained = OperationOwner::Retained(instance);
         let ids: Vec<_> = state
             .entries
             .iter()
-            .filter_map(|(&id, entry)| (entry.dispatch == dispatch).then_some(id))
+            .filter_map(|(&id, entry)| (entry.receiver == source).then_some(id))
             .collect();
         let mut discarded = Vec::new();
         let mut rollback = Vec::new();
         for id in ids {
             if !keep.as_ref().is_some_and(|set| set.ids.contains(&id)) {
-                if let Some(op) = state.remove(instance, id) {
+                if let Some(op) = state.remove(id) {
                     end.abandoned |= op.is_guest_work();
                     discarded.push(op);
                 }
@@ -132,7 +117,7 @@ impl PendingOperations {
             let Some(entry) = state.entries.get_mut(&id) else {
                 continue;
             };
-            entry.dispatch = INSTANCE_WORK;
+            entry.receiver = retained;
             #[cfg(any(test, feature = "test-util"))]
             {
                 end.transferred += 1;
@@ -154,10 +139,9 @@ impl PendingOperations {
                     state.ready.push_back(id);
                 }
             } else if pending {
-                *state.per_dispatch.entry(INSTANCE_WORK).or_default() += 1;
+                state.receivers.entry(retained).or_default().pending += 1;
             }
         }
-        state.per_dispatch.remove(&dispatch);
         // Aborts and read rollback may reenter a completion callback.
         drop(state);
         account.budget.changed.notify_waiters();
@@ -175,21 +159,14 @@ impl PendingOperations {
             return;
         };
         let mut state = account.inner.lock();
-        state
-            .generations
-            .retain(|owner, _| matches!(owner, OperationOwner::Retained(_)));
+        let retained = OperationOwner::Retained(instance);
+        state.receivers.retain(|owner, _| *owner == retained);
         let ids: Vec<_> = state
             .entries
             .iter()
-            .filter_map(|(&id, entry)| (entry.dispatch != INSTANCE_WORK).then_some(id))
+            .filter_map(|(&id, entry)| (entry.receiver != retained).then_some(id))
             .collect();
-        let discarded: Vec<_> = ids
-            .into_iter()
-            .filter_map(|id| state.remove(instance, id))
-            .collect();
-        state
-            .per_dispatch
-            .retain(|dispatch, _| *dispatch == INSTANCE_WORK);
+        let discarded: Vec<_> = ids.into_iter().filter_map(|id| state.remove(id)).collect();
         drop(state);
         if !discarded.is_empty() {
             account.budget.changed.notify_waiters();
@@ -201,13 +178,15 @@ impl PendingOperations {
 
     #[cfg(any(test, feature = "test-util"))]
     pub fn end_dispatch(&self, instance: InstanceId, dispatch: u64) -> bool {
-        self.finish(instance, dispatch, None).abandoned
+        self.finish(OperationOwner::Dispatch { instance, dispatch }, None)
+            .abandoned
     }
 
     #[cfg(any(test, feature = "test-util"))]
     pub fn finish_retaining(&self, instance: InstanceId, dispatch: u64) -> usize {
-        let keep = self.survivors(instance, dispatch).accept(instance).ok();
-        self.finish(instance, dispatch, keep).transferred
+        let owner = OperationOwner::Dispatch { instance, dispatch };
+        let keep = self.survivors(owner).accept(instance).ok();
+        self.finish(owner, keep).transferred
     }
 }
 
@@ -226,10 +205,14 @@ mod tests {
         let timer = table.alloc(instance, 3, "clock_deadline_in", 8).unwrap();
         let control = table.alloc_cancellation(instance, 3);
         table.complete(read, ResultRecord::Ok(vec![7; 16]));
-        let keep = background.retain(table.survivors(instance, 3)).ok();
+        let source = OperationOwner::Dispatch {
+            instance,
+            dispatch: 3,
+        };
+        let keep = background.retain(table.survivors(source)).ok();
         assert!(keep.is_some());
         let late = table.alloc(instance, 3, "http_fetch", 8).unwrap();
-        let outcome = table.finish(instance, 3, keep);
+        let outcome = table.finish(source, keep);
         assert!(outcome.abandoned);
         assert_eq!(outcome.transferred, 2);
         assert_eq!(table.existing(instance).unwrap().budget.used(), 0);
@@ -258,9 +241,13 @@ mod tests {
         let retired = BackgroundWork::new(instance, None, Default::default());
         retired.retire();
         let id = table.alloc(instance, 8, "clock_deadline_in", 8).unwrap();
-        let rejected = peer.retain(table.survivors(instance, 8)).err().unwrap();
+        let source = OperationOwner::Dispatch {
+            instance,
+            dispatch: 8,
+        };
+        let rejected = peer.retain(table.survivors(source)).err().unwrap();
         assert!(retired.retain(rejected).is_err());
-        assert!(table.finish(instance, 8, None).abandoned);
+        assert!(table.finish(source, None).abandoned);
         assert_eq!(
             table.complete(id, ResultRecord::Ok(vec![])),
             WakeTarget::Orphan

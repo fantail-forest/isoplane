@@ -2,7 +2,7 @@
 //! payload or rollback guard moves until the store and ticket agree.
 use std::sync::Arc;
 
-use isoplane_contracts::{guest::invocation::INSTANCE_WORK, identity::InstanceId};
+use isoplane_contracts::identity::InstanceId;
 use isoplane_sandbox::wasm_sandbox::{OperationOwner, SlicePermit};
 
 use super::{OperationAccount, OperationKey, OperationSet, PendingOperations, Progress, Ready};
@@ -18,22 +18,22 @@ pub(in crate::execution_engine) enum Selection {
 /// and the start of a slice. It never changes the producer key.
 pub(in crate::execution_engine) struct DeliveryTicket {
     account: Arc<OperationAccount>,
-    dispatch: u64,
+    receiver: OperationOwner,
     key: OperationKey,
 }
 
 impl DeliveryTicket {
     pub(in crate::execution_engine) fn destination(&self) -> DispatchAddress {
         DispatchAddress {
-            instance: self.account.instance(),
-            dispatch_id: self.dispatch,
+            instance: self.receiver.instance(),
+            dispatch_id: super::guest_dispatch(self.receiver),
         }
     }
 
     fn matches(&self, state: &OperationSet) -> bool {
         state
             .find(self.key)
-            .is_some_and(|op| op.dispatch == self.dispatch)
+            .is_some_and(|op| op.receiver == self.receiver)
     }
 }
 
@@ -43,13 +43,21 @@ pub(in crate::execution_engine) enum OperationRead {
     Ready(Ready),
 }
 
+impl Selection {
+    fn accepts(self, receiver: OperationOwner) -> bool {
+        match receiver {
+            OperationOwner::Dispatch { .. } => self == Self::Foreground,
+            OperationOwner::Retained(_) => self == Self::Background,
+            OperationOwner::Initialization(_) => false,
+        }
+    }
+}
+
 impl OperationSet {
-    fn selected(&self, selection: Selection) -> Option<(OperationKey, u64)> {
-        self.ready.iter().find_map(|&id| {
-            let op = self.entries.get(&id)?;
-            let background = op.dispatch == INSTANCE_WORK;
-            (background == (selection == Selection::Background)).then_some((op.key, op.dispatch))
-        })
+    fn selected(&self, accepts: impl Fn(OperationOwner) -> bool) -> Option<&super::Operation> {
+        self.ready
+            .iter()
+            .find_map(|id| self.entries.get(id).filter(|op| accepts(op.receiver)))
     }
 }
 
@@ -59,8 +67,13 @@ impl PendingOperations {
         instance: InstanceId,
         selection: Selection,
     ) -> bool {
-        self.existing(instance)
-            .is_some_and(|account| account.inner.lock().selected(selection).is_some())
+        self.existing(instance).is_some_and(|account| {
+            account
+                .inner
+                .lock()
+                .selected(|owner| selection.accepts(owner))
+                .is_some()
+        })
     }
 
     pub(in crate::execution_engine) fn next(
@@ -68,11 +81,23 @@ impl PendingOperations {
         instance: InstanceId,
         selection: Selection,
     ) -> Option<DeliveryTicket> {
+        self.select(instance, |owner| selection.accepts(owner))
+    }
+
+    fn select(
+        &self,
+        instance: InstanceId,
+        accepts: impl Fn(OperationOwner) -> bool,
+    ) -> Option<DeliveryTicket> {
         let account = self.existing(instance)?;
-        let (key, dispatch) = account.inner.lock().selected(selection)?;
+        let (key, receiver) = {
+            let state = account.inner.lock();
+            let op = state.selected(accepts)?;
+            (op.key, op.receiver)
+        };
         Some(DeliveryTicket {
             account,
-            dispatch,
+            receiver,
             key,
         })
     }
@@ -94,7 +119,7 @@ impl PendingOperations {
         if !ticket.matches(&state) || state.pending(ticket.key) {
             return;
         }
-        let removed = state.remove(account.instance(), ticket.key.id());
+        let removed = state.remove(ticket.key.id());
         drop(state);
         account.cancel(removed);
     }
@@ -108,7 +133,7 @@ impl PendingOperations {
         if state.pending(ticket.key) {
             return OperationRead::Pending;
         }
-        let Some(entry) = state.remove(account.instance(), ticket.key.id()) else {
+        let Some(entry) = state.remove(ticket.key.id()) else {
             return OperationRead::Stale;
         };
         drop(state);
@@ -121,9 +146,10 @@ impl PendingOperations {
         OperationRead::Ready(Ready {
             _charge: payload.charge,
             future: ticket.key.id().0,
-            dispatch: ticket.dispatch,
+            dispatch: super::guest_dispatch(ticket.receiver),
             result: payload.record,
-            waited: (ticket.dispatch != INSTANCE_WORK).then(|| payload.since.elapsed()),
+            waited: (!matches!(ticket.receiver, OperationOwner::Retained(_)))
+                .then(|| payload.since.elapsed()),
         })
     }
 
@@ -133,14 +159,9 @@ impl PendingOperations {
         &self,
         instance: InstanceId,
     ) -> Option<Ready> {
-        let ticket = self.next(instance, Selection::Foreground)?;
-        if ticket
-            .key
-            .ticket()
-            .is_some_and(|source| source.owner != OperationOwner::Initialization(instance))
-        {
-            return None;
-        }
+        let ticket = self.select(instance, |owner| {
+            owner == OperationOwner::Initialization(instance)
+        })?;
         match self.consume(&ticket) {
             OperationRead::Ready(result) => Some(result),
             _ => None,
@@ -187,7 +208,10 @@ mod tests {
         let pending = DeliveryTicket {
             account,
             key,
-            dispatch: 1,
+            receiver: OperationOwner::Dispatch {
+                instance: first.id(),
+                dispatch: 1,
+            },
         };
         let permit = first.hold_store();
         let other = peer.hold_store();
