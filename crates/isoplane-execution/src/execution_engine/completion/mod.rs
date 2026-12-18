@@ -6,6 +6,7 @@ mod grace;
 mod release;
 mod reply;
 pub use reply::InvocationReply;
+use reply::ReplyHandoff;
 pub(super) use reply::Responder;
 
 use std::{sync::Arc, time::Duration};
@@ -147,22 +148,9 @@ impl Receipt {
     }
 }
 
-/// A retry must see the committed cooldown. A subsequent debug request
-/// must see the released execution turn. Neither waits on a client read.
-struct DeferredReply {
-    sender: Responder,
-    response: InvocationReply,
-}
-
-impl DeferredReply {
-    fn send(self) {
-        self.sender.send(self.response);
-    }
-}
-
 struct State {
     ownership: Option<tokio::sync::watch::Receiver<()>>,
-    deferred: Option<Box<DeferredReply>>,
+    deferred: Option<Box<ReplyHandoff>>,
     receipt: Option<Receipt>,
     record: ExecutionRecord,
     outcome: Option<(TerminalReason, u16)>,
@@ -363,6 +351,10 @@ impl InvocationOwner {
     }
 
     pub(super) fn answer(&self, sender: &Responder, result: InvocationReply) {
+        self.handoff(ReplyHandoff::new(sender.clone(), result, None));
+    }
+
+    fn handoff(&self, reply: ReplyHandoff) {
         let mut state = self.state.lock();
         if state.responded {
             return;
@@ -374,19 +366,15 @@ impl InvocationOwner {
                     state.outcome,
                     Some((TerminalReason::CancellationGraceExpired, _))
                 ));
-        // A completed single-use guest can otherwise send its entire
-        // buffered reply while the worker still owns the debug turn.
-        // Streaming heads remain independent of terminal accounting.
-        let single_use = self.entry.single_use() && result.completion != Completion::Parked;
+        // The next request must observe the cooldown or the released
+        // debug turn. Streamed headers and intermediate writes stay live.
+        let single_use = self.entry.single_use() && reply.completion() != Completion::Parked;
         if !state.record.closing() && (cooldown || single_use) {
-            state.deferred = Some(Box::new(DeferredReply {
-                sender: sender.clone(),
-                response: result,
-            }));
+            state.deferred = Some(Box::new(reply));
             return;
         }
         drop(state);
-        sender.send(result);
+        reply.send();
     }
 
     pub(super) fn disposed(&self) {

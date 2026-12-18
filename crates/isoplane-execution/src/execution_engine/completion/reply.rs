@@ -85,6 +85,40 @@ impl InvocationReply {
     }
 }
 
+/// The right to end a successful stream travels with the answer. Sending
+/// its final frame independently can let the client start a new request
+/// while the previous invocation still owns an exclusive debug turn.
+pub(super) struct ReplyHandoff {
+    sender: Responder,
+    response: InvocationReply,
+    stream: Option<Arc<ReplyStream>>,
+}
+
+impl ReplyHandoff {
+    pub(super) fn new(
+        sender: Responder,
+        response: InvocationReply,
+        stream: Option<Arc<ReplyStream>>,
+    ) -> Self {
+        Self {
+            sender,
+            response,
+            stream,
+        }
+    }
+
+    pub(super) fn completion(&self) -> Completion {
+        self.response.completion
+    }
+
+    pub(super) fn send(self) {
+        if let Some(stream) = self.stream {
+            stream.finish();
+        }
+        self.sender.send(self.response);
+    }
+}
+
 enum Sender {
     Async(oneshot::Sender<InvocationReply>),
     #[cfg(any(test, feature = "test-util"))]
@@ -181,10 +215,9 @@ fn deliver(
                     .retain(|(name, _)| name.eq_ignore_ascii_case("retry-after"));
             }
             if stream.has_started() {
+                // A successful stream ends at the owner's handoff.
                 if let Some(error) = result.trap {
                     stream.fail(error);
-                } else {
-                    stream.finish();
                 }
             } else {
                 if let Err(error) =

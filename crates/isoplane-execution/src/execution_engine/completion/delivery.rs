@@ -97,17 +97,18 @@ impl InvocationCompletion {
             .scopes()
             .dispatch(did)
             .and_then(|dispatch| dispatch.scope.reply_for(owner.accounting.invocation()?));
-        if let Some(stream) = stream {
-            if stream.has_started() {
-                if let Some(error) = &result.trap {
-                    stream.fail(error.clone());
-                } else {
-                    stream.finish();
-                }
+        let stream = stream.filter(|stream| stream.has_started());
+        // Record a failure before settlement can make a bodyless reply
+        // final. Only the successful end belongs to the reply handoff.
+        let end = match (stream, &result.trap) {
+            (Some(stream), Some(error)) => {
+                stream.fail(error.clone());
+                None
             }
-        }
+            (stream, _) => stream,
+        };
         if let Some(sender) = slot.claim_response(&owner) {
-            owner.answer(&sender, result);
+            owner.handoff(super::ReplyHandoff::new(sender, result, end));
         }
     }
 
