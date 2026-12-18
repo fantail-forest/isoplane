@@ -158,6 +158,16 @@ pub(super) mod artifacts;
 
 pub(super) mod tasks;
 
+/// The source after lifecycle verification. Only a candidate needs a
+/// first-use decision, and only a prior selection can prefetch.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RegistrationMode {
+    Candidate,
+    Selected,
+    #[cfg(feature = "local-debug")]
+    Debug,
+}
+
 /// Immutable information for one accepted placement. The consumed local
 /// right is retained through settlement. Clones confer no dispatch authority.
 pub(super) struct PlacementRequest {

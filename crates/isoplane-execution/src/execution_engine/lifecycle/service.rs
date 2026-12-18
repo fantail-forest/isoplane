@@ -8,7 +8,8 @@ use std::{
 use isoplane_contracts::{
     identity::{RegistrationId, Revision},
     lifecycle::{
-        DrainReport, LifecycleError, RegistrationSource, RevisionRegistration, TemplateReference,
+        DrainReport, LifecycleError, RegistrationRole, RegistrationSource, RevisionRegistration,
+        TemplateReference,
     },
 };
 
@@ -30,7 +31,7 @@ impl DeploymentLifecycle {
     fn existing(
         self: &Arc<Self>,
         reference: &TemplateReference,
-        candidate: bool,
+        mode: RegistrationMode,
     ) -> Result<Option<RevisionRegistration>, LifecycleError> {
         let modules = self.serving.current.read();
         let Some(current) = modules.get(&reference.revision) else {
@@ -39,14 +40,18 @@ impl DeploymentLifecycle {
         if current.debug_backstop().is_some() {
             return Err(LifecycleError::Denied);
         }
-        if current.mode != RegistrationMode::from_candidate(candidate)
+        if current.mode != mode
             || current.generation.template() != reference
             || current.closed.load(Ordering::Acquire)
             || current.first.rejected()
         {
             return Err(LifecycleError::Stale);
         }
-        Ok(Some(current.handle(self, false)))
+        let role = match mode {
+            RegistrationMode::Candidate => RegistrationRole::Observer,
+            _ => RegistrationRole::Selected,
+        };
+        Ok(Some(current.handle(self, role)))
     }
 }
 
@@ -57,15 +62,15 @@ impl DeploymentLifecycle {
         template: TemplateReference,
         source: RegistrationSource,
     ) -> Result<RevisionRegistration, LifecycleError> {
-        let candidate = match source {
-            RegistrationSource::Candidate => true,
+        let mode = match source {
+            RegistrationSource::Candidate => RegistrationMode::Candidate,
             RegistrationSource::Selected(proof) => {
                 self.serving
                     .selection
                     .as_ref()
                     .ok_or(LifecycleError::Denied)?
                     .check(&proof, &template)?;
-                false
+                RegistrationMode::Selected
             }
         };
         if self.shutdown.load(Ordering::Acquire) {
@@ -74,7 +79,7 @@ impl DeploymentLifecycle {
         if revision != &template.revision {
             return Err(LifecycleError::Stale);
         }
-        if let Some(pin) = self.existing(&template, candidate)? {
+        if let Some(pin) = self.existing(&template, mode)? {
             return Ok(pin);
         }
         let generation = self
@@ -88,10 +93,10 @@ impl DeploymentLifecycle {
         if self.shutdown.load(Ordering::Acquire) {
             return Err(LifecycleError::Stopped);
         }
-        if let Some(pin) = self.existing(&template, candidate)? {
+        if let Some(pin) = self.existing(&template, mode)? {
             return Ok(pin);
         }
-        self.publish_generation(generation, RegistrationMode::from_candidate(candidate))
+        self.publish_generation(generation, mode)
     }
 
     pub(in crate::execution_engine) async fn check_ready(

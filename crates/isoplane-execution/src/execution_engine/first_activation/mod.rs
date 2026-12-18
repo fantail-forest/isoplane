@@ -2,10 +2,13 @@
 //! Only the publication task can claim and record the durable decision.
 use std::sync::Arc;
 
-use isoplane_contracts::lifecycle::{LifecycleError, SelectionDecision};
+use isoplane_contracts::{
+    identity::RegistrationId,
+    lifecycle::{FirstUseDecision, LifecycleError, RegistrationRole, SelectionDecision},
+};
 use tokio::sync::watch;
 
-use super::state::PlacementError;
+use super::state::{PlacementError, RegistrationMode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
@@ -18,6 +21,7 @@ enum Phase {
 }
 
 pub(super) struct FirstActivation {
+    registration: RegistrationId,
     phase: watch::Sender<Phase>,
 }
 
@@ -30,16 +34,31 @@ pub(super) enum RestoreResult {
     Failed,
 }
 
+struct DecisionOwner(Arc<FirstActivation>);
+
 impl FirstActivation {
-    pub(super) fn open(candidate: bool) -> Arc<Self> {
+    /// Issue the decision channel together with the gate. A retry can
+    /// observe this registration, but cannot create a second channel.
+    pub(super) fn open(
+        registration: RegistrationId,
+        mode: RegistrationMode,
+    ) -> (Arc<Self>, RegistrationRole) {
+        let candidate = mode == RegistrationMode::Candidate;
         let initial = if candidate {
             Phase::Pending
         } else {
             Phase::Ready(SelectionDecision::Selected)
         };
-        Arc::new(Self {
+        let gate = Arc::new(Self {
+            registration,
             phase: watch::Sender::new(initial),
-        })
+        });
+        let role = if candidate {
+            RegistrationRole::Candidate(Box::new(DecisionOwner(gate.clone())))
+        } else {
+            RegistrationRole::Selected
+        };
+        (gate, role)
     }
 
     fn replace(&self, from: Phase, to: Phase) -> bool {
@@ -74,40 +93,6 @@ impl FirstActivation {
                     .await
                     .map_err(|_| PlacementError::Stopped)?,
             }
-        }
-    }
-
-    /// Claim the right to commit under the same fence as withdrawal.
-    pub(super) async fn first_use(&self) -> Result<(), LifecycleError> {
-        let mut changed = self.phase.subscribe();
-        loop {
-            let phase = *changed.borrow_and_update();
-            match phase {
-                Phase::AwaitingDecision => {
-                    if self.replace(Phase::AwaitingDecision, Phase::Committing) {
-                        return Ok(());
-                    }
-                }
-                Phase::Committing => return Ok(()),
-                Phase::Ready(_) => return Err(LifecycleError::Stale),
-                Phase::Rejected(error) => return Err(error),
-                _ => changed
-                    .changed()
-                    .await
-                    .map_err(|_| LifecycleError::Stopped)?,
-            }
-        }
-    }
-
-    pub(super) fn confirm(&self, decision: SelectionDecision) -> Result<(), LifecycleError> {
-        let target = match decision {
-            SelectionDecision::Rejected => Phase::Rejected(LifecycleError::Verification),
-            selected => Phase::Ready(selected),
-        };
-        if self.replace(Phase::Committing, target) || *self.phase.borrow() == target {
-            Ok(())
-        } else {
-            Err(LifecycleError::Stale)
         }
     }
 
@@ -146,11 +131,11 @@ impl FirstActivation {
     /// A completed restore belongs to this generation, independently of
     /// the client that caused it. The worker never waits for selection.
     pub(super) fn complete(
-        self: &Arc<Self>,
+        &self,
         permit: RestorePermit,
         result: RestoreResult,
     ) -> Result<(), PlacementError> {
-        if !Arc::ptr_eq(self, &permit.0) {
+        if self.registration != permit.0.registration {
             return Err(PlacementError::Stale);
         }
         let next = match result {
@@ -160,6 +145,48 @@ impl FirstActivation {
         self.replace(Phase::Restoring, next)
             .then_some(())
             .ok_or(PlacementError::Selection(LifecycleError::Stale))
+    }
+}
+
+#[async_trait::async_trait]
+impl FirstUseDecision for DecisionOwner {
+    /// Claim the right to commit under the same fence as withdrawal.
+    async fn first_use(&mut self) -> Result<(), LifecycleError> {
+        let mut changed = self.0.phase.subscribe();
+        loop {
+            let phase = *changed.borrow_and_update();
+            match phase {
+                Phase::AwaitingDecision => {
+                    if self.0.replace(Phase::AwaitingDecision, Phase::Committing) {
+                        return Ok(());
+                    }
+                }
+                Phase::Committing => return Ok(()),
+                Phase::Ready(_) => return Err(LifecycleError::Stale),
+                Phase::Rejected(error) => return Err(error),
+                _ => changed
+                    .changed()
+                    .await
+                    .map_err(|_| LifecycleError::Stopped)?,
+            }
+        }
+    }
+
+    fn confirm(&mut self, decision: SelectionDecision) -> Result<(), LifecycleError> {
+        let target = match decision {
+            SelectionDecision::Rejected => Phase::Rejected(LifecycleError::Verification),
+            selected => Phase::Ready(selected),
+        };
+        if self.0.replace(Phase::Committing, target) || *self.0.phase.borrow() == target {
+            Ok(())
+        } else {
+            Err(LifecycleError::Stale)
+        }
+    }
+
+    fn abandon(&mut self) -> bool {
+        self.0.withdraw();
+        self.0.rejected()
     }
 }
 

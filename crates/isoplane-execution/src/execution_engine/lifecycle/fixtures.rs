@@ -74,8 +74,13 @@ impl ExecutionEngine {
     ) -> anyhow::Result<RevisionRegistration> {
         let image = Self::fixture_image(tenant, activator, manifest, grant);
         let generation = self.instances.stage_fixture(image)?;
+        let mode = if candidate {
+            RegistrationMode::Candidate
+        } else {
+            RegistrationMode::Selected
+        };
         self.lifecycle
-            .publish_generation(generation, RegistrationMode::from_candidate(candidate))
+            .publish_generation(generation, mode)
             .map_err(Into::into)
     }
 
@@ -154,7 +159,11 @@ impl Registration {
     pub(in crate::execution_engine) fn fixture(lease: Arc<ServingImage>) -> Arc<Self> {
         let authority = isoplane_contracts::identity::RegistrationAuthority::issue().unwrap();
         Arc::new(Self {
-            first: first_activation::FirstActivation::open(false),
+            first: first_activation::FirstActivation::open(
+                authority.id(),
+                RegistrationMode::Selected,
+            )
+            .0,
             work: tokio::sync::watch::Sender::new(()),
             accounting: accounting::GenerationAccounting::new(
                 authority.id(),

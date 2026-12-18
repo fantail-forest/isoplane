@@ -240,22 +240,26 @@ impl Drop for ReuseHold {
 
 /// The implementation binds these operations to one generation. Neither
 /// the publisher nor the ingress layer sees engine state or storage hooks.
-#[async_trait]
 pub trait RegistrationEndpoint: Send + Sync {
     fn matches_policy(&self, policy: &crate::config::AppManifest) -> bool;
-    async fn first_use(&self) -> Result<(), LifecycleError>;
-    fn confirm(&self, decision: SelectionDecision) -> Result<(), LifecycleError>;
-    fn abandon(&self);
     fn hold_reuse(&self, successor: RegistrationId) -> Result<ReuseHold, LifecycleError>;
     fn retire(&self);
 }
 
-/// Startup and the sole provisional decision owner are distinct. An
-/// observing candidate pin cannot promote itself through a startup path.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// Only the original candidate receives this channel. A route pin can
+/// keep a generation alive without keeping a decision open.
+#[async_trait]
+pub trait FirstUseDecision: Send + Sync {
+    async fn first_use(&mut self) -> Result<(), LifecycleError>;
+    fn confirm(&mut self, decision: SelectionDecision) -> Result<(), LifecycleError>;
+    /// Return true when losing the owner rejected the candidate and its
+    /// issuing endpoint must retire. An in-progress commit stays fenced.
+    fn abandon(&mut self) -> bool;
+}
+
 pub enum RegistrationRole {
     Selected,
-    Candidate,
+    Candidate(Box<dyn FirstUseDecision>),
     Observer,
 }
 
@@ -294,10 +298,10 @@ impl RevisionRegistration {
         &self.target
     }
     pub fn can_decide(&self) -> bool {
-        self.role == RegistrationRole::Candidate
+        matches!(self.role, RegistrationRole::Candidate(_))
     }
     pub fn selected(&self) -> bool {
-        self.role == RegistrationRole::Selected
+        matches!(self.role, RegistrationRole::Selected)
     }
     pub fn pin(&self) -> Self {
         Self::new(
@@ -312,16 +316,16 @@ impl RevisionRegistration {
         )
     }
     pub async fn first_use(&mut self) -> Result<(), LifecycleError> {
-        if !self.can_decide() {
-            return Err(LifecycleError::Denied);
-        }
-        self.endpoint.first_use().await
+        self.decision()?.first_use().await
     }
     pub fn confirm(&mut self, decision: SelectionDecision) -> Result<(), LifecycleError> {
-        if !self.can_decide() {
-            return Err(LifecycleError::Denied);
+        self.decision()?.confirm(decision)
+    }
+    fn decision(&mut self) -> Result<&mut dyn FirstUseDecision, LifecycleError> {
+        match &mut self.role {
+            RegistrationRole::Candidate(owner) => Ok(owner.as_mut()),
+            _ => Err(LifecycleError::Denied),
         }
-        self.endpoint.confirm(decision)
     }
     pub fn hold_reuse(&self, successor: RegistrationId) -> Result<ReuseHold, LifecycleError> {
         self.endpoint.hold_reuse(successor)
@@ -333,8 +337,10 @@ impl RevisionRegistration {
 }
 impl Drop for RevisionRegistration {
     fn drop(&mut self) {
-        if self.can_decide() {
-            self.endpoint.abandon();
+        if let RegistrationRole::Candidate(owner) = &mut self.role {
+            if owner.abandon() {
+                self.endpoint.retire();
+            }
         }
     }
 }

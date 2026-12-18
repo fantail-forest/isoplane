@@ -5,22 +5,7 @@ mod debug;
 #[cfg(feature = "local-debug")]
 pub use debug::DebugRegistration;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum RegistrationMode {
-    Candidate,
-    Selected,
-    #[cfg(feature = "local-debug")]
-    Debug,
-}
-
 impl RegistrationMode {
-    fn from_candidate(candidate: bool) -> Self {
-        if candidate {
-            Self::Candidate
-        } else {
-            Self::Selected
-        }
-    }
     fn backstop(self) -> Option<u32> {
         match self {
             Self::Candidate | Self::Selected => None,
@@ -56,7 +41,7 @@ use super::{
     first_activation,
     instances::{self, InstanceManager},
     preparation,
-    state::artifacts::ServingArtifacts,
+    state::{artifacts::ServingArtifacts, RegistrationMode},
 };
 
 #[cfg(feature = "local-debug")]
@@ -191,12 +176,12 @@ impl DeploymentLifecycle {
         }
         let tenant = generation.tenant();
         let module = generation.template().revision.clone();
-        let candidate = mode == RegistrationMode::Candidate;
         let authority = isoplane_contracts::identity::RegistrationAuthority::issue()
             .ok_or(LifecycleError::Unavailable)?;
+        let (first, role) = first_activation::FirstActivation::open(authority.id(), mode);
         let entry = Registration {
             mode,
-            first: first_activation::FirstActivation::open(candidate),
+            first,
             work: tokio::sync::watch::Sender::new(()),
             accounting: accounting::GenerationAccounting::new(
                 authority.id(),
@@ -214,7 +199,7 @@ impl DeploymentLifecycle {
             self.serving.instances.prefetch(&entry)?;
         }
         let entry = Arc::new(entry);
-        let handle = entry.handle(self, candidate);
+        let handle = entry.handle(self, role);
         if let Some(previous) = self.install(module, entry)? {
             self.serving.instances.retire(&previous);
         }

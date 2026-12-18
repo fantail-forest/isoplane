@@ -3,12 +3,12 @@ use std::sync::{atomic::Ordering, Arc, Weak};
 use isoplane_contracts::{
     identity::{CodeTier, RegistrationId, RegistrationTarget},
     lifecycle::{
-        DrainReport, LifecycleError, RegistrationEndpoint, ReuseHold, RevisionRegistration,
-        SelectionDecision,
+        DrainReport, LifecycleError, RegistrationEndpoint, RegistrationRole, ReuseHold,
+        RevisionRegistration,
     },
 };
 
-use super::{DeploymentLifecycle, Registration, RegistrationMode};
+use super::{DeploymentLifecycle, Registration};
 
 /// Cloning a publication handle keeps the backing alive, without granting
 /// access to scheduling, storage or any other registration.
@@ -41,16 +41,8 @@ impl Registration {
     pub(super) fn handle(
         self: &Arc<Self>,
         lifecycle: &Arc<DeploymentLifecycle>,
-        can_decide: bool,
+        role: RegistrationRole,
     ) -> RevisionRegistration {
-        use isoplane_contracts::lifecycle::RegistrationRole;
-        let role = if can_decide {
-            RegistrationRole::Candidate
-        } else if self.mode == RegistrationMode::Candidate {
-            RegistrationRole::Observer
-        } else {
-            RegistrationRole::Selected
-        };
         RevisionRegistration::new(
             self.target(self.generation.tier()),
             self.generation.template().clone(),
@@ -87,22 +79,9 @@ impl Registration {
     }
 }
 
-#[async_trait::async_trait]
 impl RegistrationEndpoint for Endpoint {
     fn matches_policy(&self, policy: &isoplane_contracts::config::AppManifest) -> bool {
         self.entry.generation.matches_policy(policy)
-    }
-    async fn first_use(&self) -> Result<(), LifecycleError> {
-        self.entry.first.first_use().await
-    }
-    fn confirm(&self, decision: SelectionDecision) -> Result<(), LifecycleError> {
-        self.entry.first.confirm(decision)
-    }
-    fn abandon(&self) {
-        self.entry.first.withdraw();
-        if self.entry.first.rejected() {
-            self.retire();
-        }
     }
     fn retire(&self) {
         if let Some(lifecycle) = self.lifecycle.upgrade() {
