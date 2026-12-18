@@ -1,14 +1,13 @@
-//! Reclaim unreferenced application directories. A full pass requires
-//! deployment exclusion. The last reader may revisit only its own object,
-//! so it cannot interfere with an in-flight socket handoff.
-use super::{ArtifactLease, ArtifactLocator, LocalArtifactStore};
+//! Remove unreferenced application artifacts within a scoped pass.
+//! Only a full sweep can reclaim a crash before marker creation.
+use super::{CollectionScope, Trigger};
+use crate::artifacts::{ArtifactLease, ArtifactLocator};
 use crate::{
-    catalog::{record_io, DeploymentLock, DeploymentRecords, RecordError, Transaction},
-    protected::{FileId, PrivateFileError},
+    catalog::{record_io, RecordError},
+    protected::PrivateFileError,
 };
-use std::collections::HashSet;
 
-struct ArtifactCollection;
+pub(super) struct ArtifactCollection;
 
 #[derive(Debug, Default)]
 pub struct CollectionReport {
@@ -19,7 +18,7 @@ pub struct CollectionReport {
 }
 
 impl CollectionReport {
-    fn report(self) -> Self {
+    pub(super) fn report(self) -> Self {
         if let Some(error) = &self.scan_fault {
             tracing::warn!(%error,"artifact scan could not confirm durable selections");
         }
@@ -46,36 +45,6 @@ impl CollectionReport {
     }
 }
 
-struct CollectionScope<'a> {
-    records: &'a DeploymentRecords,
-    guard: Transaction<'a>,
-    selected: HashSet<String>,
-    trigger: Trigger<'a>,
-}
-
-enum Trigger<'a> {
-    Publication(&'a DeploymentLock),
-    LastReader(&'a ArtifactLocator, FileId),
-}
-
-impl LocalArtifactStore {
-    /// Collect only while holding exclusive deployment authority.
-    pub fn collect(producer: &DeploymentLock) -> CollectionReport {
-        let report = match producer.verify() {
-            Ok(records) => ArtifactCollection::collect(records, Trigger::Publication(producer)),
-            Err(error) => CollectionReport {
-                scan_fault: Some(error),
-                ..Default::default()
-            },
-        };
-        report.report()
-    }
-
-    pub(super) fn retired(records: &DeploymentRecords, key: &ArtifactLocator, id: FileId) {
-        ArtifactCollection::collect(records, Trigger::LastReader(key, id)).report();
-    }
-}
-
 enum Removal {
     Removed,
     Deferred,
@@ -83,41 +52,29 @@ enum Removal {
 }
 
 impl ArtifactCollection {
-    fn collect(records: &DeploymentRecords, trigger: Trigger<'_>) -> CollectionReport {
+    pub(super) fn collect(scope: CollectionScope<'_>) -> CollectionReport {
         let mut report = CollectionReport::default();
-        if let Err(error) = Self::scan(records, trigger, &mut report) {
+        if let Err(error) = Self::scan(&scope, &mut report) {
             report.scan_fault = Some(error);
         }
         report
     }
 
-    fn scan<'a>(
-        records: &'a DeploymentRecords,
-        trigger: Trigger<'a>,
-        report: &mut CollectionReport,
-    ) -> Result<(), RecordError> {
-        let guard = records.transaction()?;
-        let selected = records.durable_keys(&guard)?;
-        let scope = CollectionScope {
-            records,
-            guard,
-            selected,
-            trigger,
-        };
+    fn scan(scope: &CollectionScope<'_>, report: &mut CollectionReport) -> Result<(), RecordError> {
         let candidates = match scope.trigger {
             Trigger::LastReader(key, _) => vec![key.clone()],
-            Trigger::Publication(_) => records
-                .artifacts()
+            Trigger::Publication => scope
+                .registry
                 .entries()?
                 .iter()
                 .filter_map(|path| path.file_name()?.to_str()?.to_owned().try_into().ok())
                 .collect(),
         };
         for key in candidates {
-            if scope.selected.contains(key.as_str()) {
+            if scope.references.contains(&key) {
                 continue;
             }
-            match Self::remove(&scope, &key) {
+            match Self::remove(scope, &key) {
                 Ok(Removal::Removed) => report.removed += 1,
                 Ok(Removal::Deferred) => report.deferred += 1,
                 Ok(Removal::Absent) => {}
@@ -131,7 +88,7 @@ impl ArtifactCollection {
     }
 
     fn remove(scope: &CollectionScope<'_>, key: &ArtifactLocator) -> Result<Removal, RecordError> {
-        let registry = scope.records.artifacts();
+        let registry = scope.registry;
         let directory = match registry.child(key.as_str(), false) {
             Ok(directory) => directory,
             Err(PrivateFileError::Missing(_)) => return Ok(Removal::Absent),
@@ -147,21 +104,13 @@ impl ArtifactCollection {
             Ok(None) => return Ok(Removal::Deferred),
             // Only a full recovery pass with producer and allocation
             // exclusion can claim a crash before marker creation.
-            Err(PrivateFileError::Missing(_))
-                if matches!(scope.trigger, Trigger::Publication(_)) =>
-            {
+            Err(PrivateFileError::Missing(_)) if matches!(scope.trigger, Trigger::Publication) => {
                 directory.verify()?;
                 ArtifactLease::reserve(directory)?
             }
             Err(error) => return Err(error.into()),
         };
-        if let Trigger::Publication(producer) = scope.trigger {
-            producer.verify()?;
-        }
-        // Serialization excludes selection writers. Re-read after
-        // acquiring the marker to catch a changed external binding too.
-        let selected = scope.records.durable_keys(&scope.guard)?;
-        if selected != scope.selected || selected.contains(key.as_str()) {
+        if !scope.references.remains_unselected(key)? {
             return Ok(Removal::Deferred);
         }
         lease.verify()?;

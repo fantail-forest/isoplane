@@ -101,7 +101,9 @@ pub(crate) type DeploymentRecords = records::DeploymentRecords<records::installa
 #[cfg(unix)]
 pub use crate::artifacts::DeploymentPin;
 #[cfg(unix)]
-pub(crate) use records::installation::{io as record_io, StagedRecord, Transaction};
+pub(crate) use records::installation::{
+    io as record_io, DurableReferences, StagedRecord, Transaction,
+};
 #[cfg(unix)]
 pub use records::installation::{
     DaemonLease, DeploymentLock, OperatorDirectory, RecordError, MAX_SELECTION_BYTES,

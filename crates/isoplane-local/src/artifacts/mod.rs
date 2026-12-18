@@ -18,20 +18,15 @@ mod pins;
 pub use pins::DeploymentPin;
 #[cfg(all(unix, test))]
 pub(crate) use writer::new_publication;
-#[cfg(unix)]
-mod collection;
-#[cfg(unix)]
-pub use collection::CollectionReport;
-
 mod loader;
 mod store;
 #[cfg(unix)]
 pub use pins::RegistrationPin;
-#[cfg(unix)]
-pub use store::InstalledArtifacts;
 pub(crate) use store::LocalArtifactStore;
 #[cfg(unix)]
 pub(crate) use store::RegistrationIndex;
+#[cfg(unix)]
+pub use store::{CollectionReport, InstalledArtifacts};
 
 mod baseline;
 #[cfg(unix)]

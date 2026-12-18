@@ -8,7 +8,7 @@ use isoplane_contracts::{
 };
 
 /// An opaque directory name beneath this node's prepared-artifact registry.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct ArtifactLocator(String);
 

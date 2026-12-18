@@ -54,12 +54,21 @@ impl ArtifactManager<Image> for LocalArtifactStore<ProjectImage> {
 }
 
 #[cfg(unix)]
+mod collection;
+#[cfg(unix)]
 use super::{
     loader::{ExecutableLoader, InstalledLoader},
-    RegistrationPin,
+    ArtifactLocator, RegistrationPin,
 };
 #[cfg(unix)]
-use crate::catalog::{DeploymentPin, DeploymentRecords};
+use crate::{
+    catalog::{DeploymentLock, DeploymentPin, DeploymentRecords, DurableReferences, RecordError},
+    protected::{Directory, FileId},
+};
+#[cfg(unix)]
+use collection::ArtifactCollection;
+#[cfg(unix)]
+pub use collection::CollectionReport;
 #[cfg(unix)]
 use isoplane_contracts::lifecycle::SelectionVerifier;
 #[cfg(unix)]
@@ -215,5 +224,58 @@ impl ArtifactManager<Image> for LocalArtifactStore {
             .acquire(Self::readback(&self.0.loader, pin.clone()))
             .await?;
         Ok(Executable::Ready(lease))
+    }
+}
+
+/// The store binds the registry and the durable reference view to the
+/// same installation before handing removal to the collector.
+#[cfg(unix)]
+struct CollectionScope<'a> {
+    registry: &'a Directory,
+    references: DurableReferences<'a>,
+    trigger: Trigger<'a>,
+}
+
+#[cfg(unix)]
+enum Trigger<'a> {
+    Publication,
+    LastReader(&'a ArtifactLocator, FileId),
+}
+
+#[cfg(unix)]
+impl LocalArtifactStore {
+    pub(crate) fn collect(producer: &DeploymentLock) -> CollectionReport {
+        Self::collect_in(
+            producer
+                .durable_references()
+                .map(|references| CollectionScope {
+                    registry: producer.registry(),
+                    references,
+                    trigger: Trigger::Publication,
+                }),
+        )
+    }
+
+    pub(super) fn retired(records: &DeploymentRecords, key: &ArtifactLocator, id: FileId) {
+        Self::collect_in(
+            records
+                .retired_references()
+                .map(|references| CollectionScope {
+                    registry: records.artifacts(),
+                    references,
+                    trigger: Trigger::LastReader(key, id),
+                }),
+        );
+    }
+
+    fn collect_in(scope: Result<CollectionScope<'_>, RecordError>) -> CollectionReport {
+        match scope {
+            Ok(scope) => ArtifactCollection::collect(scope),
+            Err(error) => CollectionReport {
+                scan_fault: Some(error),
+                ..Default::default()
+            },
+        }
+        .report()
     }
 }

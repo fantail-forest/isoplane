@@ -5,7 +5,6 @@ use isoplane_contracts::lifecycle::RegistrationSource;
 use isoplane_contracts::lifecycle::TemplateReference;
 use isoplane_contracts::lifecycle::{SelectionAuthority, SelectionProof, SelectionVerifier};
 use isoplane_providers::application_metadata_source::{Descriptor, RecordError as MetadataError};
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -14,8 +13,10 @@ use crate::artifacts::LocalArtifactStore;
 use crate::artifacts::{DeploymentPin, PendingClaim, RegistrationPin};
 use crate::protected::{Directory, Lock, LockMode};
 mod authority;
+mod references;
 pub(crate) use authority::Transaction;
 pub use authority::{DaemonLease, OperatorDirectory};
+pub(crate) use references::DurableReferences;
 #[cfg(test)]
 mod tests;
 
@@ -471,36 +472,6 @@ impl DeploymentRecords {
             .selected
             .flush()
             .map_err(|e| io("flushing selections", self.0.selected.path(), e))
-    }
-
-    /// A scan is valid only while its publication lock is held. No
-    /// metadata or artifact is modified by this read.
-    pub(crate) fn durable_keys(
-        &self,
-        guard: &Transaction<'_>,
-    ) -> Result<HashSet<String>, RecordError> {
-        guard.verify(self)?;
-        self.flush_selections()?;
-        let mut keys = HashSet::new();
-        let mut owner = None;
-        for path in self.0.selected.entries()? {
-            if !path.extension().is_some_and(|ext| ext == "json") {
-                continue;
-            }
-            let selection = self.read(&path)?;
-            let app = &selection.receipt.manifest.name;
-            let receipt = &selection.receipt;
-            if owner
-                .as_ref()
-                .is_some_and(|expected| expected != &selection.owner)
-                || !keys.insert(receipt.artifact_key.as_str().to_owned())
-            {
-                return Err(RecordError::Identity(app.clone()));
-            }
-            owner = Some(selection.owner);
-        }
-        guard.verify(self)?;
-        Ok(keys)
     }
 
     #[cfg(test)]
