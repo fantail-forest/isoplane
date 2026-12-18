@@ -1,7 +1,6 @@
-mod common;
-
 use isoplane_contracts::guest::invocation::HttpRequest;
 use isoplane_execution::execution_engine::testing::{InvocationReply, RequestRoute};
+use isoplane_harness::execution;
 use isoplane_sandbox::wasm_sandbox::{Completion, SandboxProfile, WasmSandbox};
 use std::sync::Arc;
 use std::time::Duration;
@@ -49,13 +48,18 @@ fn dispatch(handle: &str, wake: &str) -> InvocationReply {
             .map(|template| ActivationImage::new(engine, template, module.clone()))
             .expect("a module importing poll_call must link"),
     );
-    let (cell, _) = common::rig_resolving(
+    let (executor, _) = execution::start_resolving(
         isoplane_harness::fakes::execution_config("timer-side-channels"),
         "93.184.216.34:80",
     );
-    cell.register_module("owner", activator, common::manifest("timer-side-channels"))
+    executor
+        .register_module(
+            "owner",
+            activator,
+            execution::manifest("timer-side-channels"),
+        )
         .expect("register the hostile module");
-    let record = cell.http_record(
+    let record = executor.http_record(
         &module,
         HttpRequest {
             method: "GET".into(),
@@ -65,7 +69,7 @@ fn dispatch(handle: &str, wake: &str) -> InvocationReply {
             headers: vec![],
         },
     );
-    let result = cell
+    let result = executor
         .dispatch_blocking(
             &module,
             RequestRoute::Handler { route: "/".into() },
@@ -73,7 +77,7 @@ fn dispatch(handle: &str, wake: &str) -> InvocationReply {
             Duration::from_secs(30),
         )
         .expect("the dispatch must finish before its hang deadline");
-    cell.shutdown_blocking();
+    executor.shutdown_blocking();
     result
 }
 

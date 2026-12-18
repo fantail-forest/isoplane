@@ -185,7 +185,7 @@ async fn a_managed_network_stream_exchanges_partial_payloads_through_a_real_node
     .await
     .expect("the ordinary NetworkStream fixture must deploy");
     let rig = serve(node, directory).await;
-    let cell = rig.node.engine().clone();
+    let executor = rig.node.engine().clone();
     let proxy = rig.proxy;
     let request = tokio::spawn(async move {
         get(
@@ -202,13 +202,13 @@ async fn a_managed_network_stream_exchanges_partial_payloads_through_a_real_node
             .await
             .expect("the managed connect must reach its checked peer");
         stage = "first partial read";
-        let parks = parked_stream(&cell, 0).await;
+        let parks = parked_stream(&executor, 0).await;
         server
             .write_all(b"pi")
             .await
             .expect("the first partial payload must reach the guest");
         stage = "second partial read";
-        parked_stream(&cell, parks).await;
+        parked_stream(&executor, parks).await;
         server
             .write_all(b"ng")
             .await
@@ -243,15 +243,15 @@ async fn a_managed_network_stream_exchanges_partial_payloads_through_a_real_node
         );
     };
     let result = tokio::time::timeout(std::time::Duration::from_secs(60), exchange).await;
-    let owners: Vec<_> = cell
+    let owners: Vec<_> = executor
         .resident_ids()
         .into_iter()
         .map(|owner| {
             (
                 owner,
-                cell.instance_state(owner),
-                cell.futures().pending_total(owner),
-                cell.futures().has_ready(owner),
+                executor.instance_state(owner),
+                executor.futures().pending_total(owner),
+                executor.futures().has_ready(owner),
             )
         })
         .collect();
@@ -260,19 +260,19 @@ async fn a_managed_network_stream_exchanges_partial_payloads_through_a_real_node
 }
 
 async fn parked_stream(
-    cell: &isoplane_execution::execution_engine::ExecutionEngine,
+    executor: &isoplane_execution::execution_engine::ExecutionEngine,
     previous_parks: u64,
 ) -> u64 {
     loop {
-        if let [owner] = cell.resident_ids().as_slice() {
-            if let Some(slot) = cell.slot(*owner) {
+        if let [owner] = executor.resident_ids().as_slice() {
+            if let Some(slot) = executor.slot(*owner) {
                 let parks = slot.parks();
                 if parks > previous_parks
                     && slot.state() == isoplane_contracts::config::LifecycleTier::Parked
-                    && !cell.futures().has_ready(*owner)
-                    && cell.futures().pending_total(*owner) == 2
+                    && !executor.futures().has_ready(*owner)
+                    && executor.futures().pending_total(*owner) == 2
                 {
-                    assert!(cell
+                    assert!(executor
                         .reclamation_candidates()
                         .iter()
                         .all(|candidate| candidate.instance != *owner));

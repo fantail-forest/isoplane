@@ -443,7 +443,7 @@ async fn an_aspnet_request_that_calls_out_through_a_factory_client_leaves_its_in
     );
     let module = isoplane_contracts::identity::Revision::new("http-pooling", "v1");
     let services = reactor.runtime().services().clone();
-    let cell = prepared_cell(
+    let executor = prepared_executor(
         &application,
         &module,
         isoplane_harness::fakes::execution_config("http-pooling"),
@@ -458,13 +458,13 @@ async fn an_aspnet_request_that_calls_out_through_a_factory_client_leaves_its_in
             query: vec![],
             headers: vec![],
         };
-        let response = cell
+        let response = executor
             .dispatch(
                 &module,
                 isoplane_execution::execution_engine::testing::RequestRoute::Handler {
                     route: "/outbound".into(),
                 },
-                cell.http_record(&module, request),
+                executor.http_record(&module, request),
                 std::time::Duration::from_secs(60),
             )
             .await
@@ -484,7 +484,7 @@ async fn an_aspnet_request_that_calls_out_through_a_factory_client_leaves_its_in
         instance = Some(response.instance);
         wait_until(
             "the request must hand remaining work to its instance",
-            || cell.idle_instances(&module) == Some(1),
+            || executor.idle_instances(&module) == Some(1),
         )
         .await;
         assert_eq!(
@@ -498,7 +498,7 @@ async fn an_aspnet_request_that_calls_out_through_a_factory_client_leaves_its_in
         (2, 1),
         "warm-up closes its connections; all later calls reuse one pooled connection"
     );
-    cell.shutdown_blocking();
+    executor.shutdown_blocking();
 }
 
 /// One browser's visits to the `session` package, prepared with `settings`,
@@ -512,7 +512,7 @@ struct SessionVisitor {
 }
 
 /// What one visit answered, and whether it left a timer or read pending,
-/// which would cost the instance in a cell.
+/// which would cost the instance in an executor.
 struct Visit {
     status: u16,
     location: Option<String>,
@@ -604,7 +604,7 @@ impl SessionVisitor {
                 self.logs()
             );
             // Each park waits on one of the cache's one-millisecond timers,
-            // which falls due by the clock a cell sets as a slice begins.
+            // which falls due by the clock an executor sets as a slice begins.
             tokio::time::advance(std::time::Duration::from_millis(1)).await;
             self.now_ms += 1;
             self.reactor.context.begin_slice(self.now_ms, self.dispatch);
@@ -825,7 +825,7 @@ fn a_recorded_handler_the_assembly_lacks_is_refused() {
 }
 
 /// Answers `path` on `guest` at `at_ms` on its clock, across a park on a
-/// handler's own 50 ms delay if it takes one, and ends the request as the cell
+/// handler's own 50 ms delay if it takes one, and ends the request as the executor
 /// does.
 async fn answer_at(
     guest: &mut ReturnedGuest,
@@ -935,9 +935,9 @@ fn alpha_initialized_by(initializer: &str) -> Application {
     prepare_on_the_shared_runtime(alpha_files_initialized_by(initializer))
 }
 
-/// A cell serving `application` as module `module`, whose instances stop after
+/// An executor serving `application` as module `module`, whose instances stop after
 /// `background_idle_limit_ms` without a request. Its resolver answers every name with no address.
-fn serving_cell(
+fn serving_executor(
     application: &Application,
     module: &isoplane_contracts::identity::Revision,
     background_idle_limit_ms: u64,
@@ -951,7 +951,7 @@ fn serving_cell(
         )
         .with_http(Arc::new(isoplane_harness::fakes::FakeFetcher::default())),
     );
-    prepared_cell(
+    prepared_executor(
         application,
         module,
         isoplane_execution::execution_engine::ExecutionConfig {
@@ -962,7 +962,7 @@ fn serving_cell(
     )
 }
 
-fn prepared_cell(
+fn prepared_executor(
     application: &Application,
     module: &isoplane_contracts::identity::Revision,
     config: isoplane_execution::execution_engine::ExecutionConfig,
@@ -974,32 +974,33 @@ fn prepared_cell(
             .expect("the serving engine must initialize"),
     );
     let template = application.load(&engine);
-    let cell = isoplane_execution::execution_engine::ExecutionEngine::new(config, services)
-        .expect("the cell must start");
-    cell.register_module(
-        "tenant",
-        Arc::new(
-            isoplane_sandbox::wasm_sandbox::testing::ActivationImage::new(
-                engine,
-                template,
-                module.clone(),
+    let executor = isoplane_execution::execution_engine::ExecutionEngine::new(config, services)
+        .expect("the executor must start");
+    executor
+        .register_module(
+            "tenant",
+            Arc::new(
+                isoplane_sandbox::wasm_sandbox::testing::ActivationImage::new(
+                    engine,
+                    template,
+                    module.clone(),
+                ),
             ),
-        ),
-        isoplane_contracts::config::AppManifest {
-            guest_memory_bytes: None,
-            resource_limits: Default::default(),
-            validation_limits: Default::default(),
-            name: module.app.clone(),
-            bindings: Default::default(),
-        },
-    )
-    .expect("the module must register");
-    cell
+            isoplane_contracts::config::AppManifest {
+                guest_memory_bytes: None,
+                resource_limits: Default::default(),
+                validation_limits: Default::default(),
+                name: module.app.clone(),
+                bindings: Default::default(),
+            },
+        )
+        .expect("the module must register");
+    executor
 }
 
-/// Asks `module` for `/beats`, answered by whichever instance the cell picks.
+/// Asks `module` for `/beats`, answered by whichever instance the executor picks.
 async fn ask_for_beats(
-    cell: &Arc<isoplane_execution::execution_engine::ExecutionEngine>,
+    executor: &Arc<isoplane_execution::execution_engine::ExecutionEngine>,
     module: &isoplane_contracts::identity::Revision,
 ) -> isoplane_execution::execution_engine::testing::InvocationReply {
     let request = isoplane_contracts::guest::invocation::HttpRequest {
@@ -1009,13 +1010,13 @@ async fn ask_for_beats(
         query: vec![],
         headers: vec![],
     };
-    let result = cell
+    let result = executor
         .dispatch(
             module,
             isoplane_execution::execution_engine::testing::RequestRoute::Handler {
                 route: "/beats".into(),
             },
-            cell.http_record(module, request),
+            executor.http_record(module, request),
             std::time::Duration::from_secs(60),
         )
         .await
@@ -1035,11 +1036,11 @@ async fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
 }
 
 fn alpha_request(
-    cell: &isoplane_execution::execution_engine::ExecutionEngine,
+    executor: &isoplane_execution::execution_engine::ExecutionEngine,
     module: &isoplane_contracts::identity::Revision,
     path: &str,
 ) -> isoplane_contracts::guest::invocation::DispatchRecord {
-    cell.http_record(
+    executor.http_record(
         module,
         isoplane_contracts::guest::invocation::HttpRequest {
             method: "GET".into(),
@@ -1054,24 +1055,25 @@ fn alpha_request(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_request_that_unblocks_another_on_its_instance_leaves_it_to_resume_in_its_own_slice() {
     let module = isoplane_contracts::identity::Revision::new("alpha", "v1");
-    let cell = serving_cell(&prepared_package("alpha"), &module, 300_000);
+    let executor = serving_executor(&prepared_package("alpha"), &module, 300_000);
     let gate = |path: &str| isoplane_execution::execution_engine::testing::RequestRoute::Handler {
         route: path.into(),
     };
 
-    let waiting = cell
+    let waiting = executor
         .submit(
             &module,
             gate("/gate/wait"),
-            alpha_request(&cell, &module, "/gate/wait"),
+            alpha_request(&executor, &module, "/gate/wait"),
         )
-        .expect("step 1: the cell must admit the waiting request");
+        .expect("step 1: the executor must admit the waiting request");
     wait_until(
         "step 1: the waiting request must park on its instance",
         || {
-            cell.resident_ids()
+            executor
+                .resident_ids()
                 .first()
-                .and_then(|id| cell.slot(*id))
+                .and_then(|id| executor.slot(*id))
                 .is_some_and(|slot| {
                     slot.state() == isoplane_contracts::config::LifecycleTier::Parked
                         && slot.parks() > 0
@@ -1080,11 +1082,11 @@ async fn a_request_that_unblocks_another_on_its_instance_leaves_it_to_resume_in_
     )
     .await;
 
-    let opened = cell
+    let opened = executor
         .dispatch(
             &module,
             gate("/gate/open"),
-            alpha_request(&cell, &module, "/gate/open"),
+            alpha_request(&executor, &module, "/gate/open"),
             std::time::Duration::from_secs(60),
         )
         .await
@@ -1111,7 +1113,7 @@ async fn a_request_that_unblocks_another_on_its_instance_leaves_it_to_resume_in_
         .iter()
         .any(|(name, value)| name == "x-route" && value == "/gate/wait"));
     assert!(!opened.headers.iter().any(|(name, _)| name == "x-route"));
-    let resumed_in: Vec<u64> = cell
+    let resumed_in: Vec<u64> = executor
         .slot(opened.instance)
         .expect("step 4: the instance stays resident")
         .test_context()
@@ -1125,25 +1127,25 @@ async fn a_request_that_unblocks_another_on_its_instance_leaves_it_to_resume_in_
         vec![resumed.dispatch_id],
         "step 4: the waiting request's continuation must run in its own dispatch's slice, not the one that opened the gate"
     );
-    cell.shutdown_blocking();
+    executor.shutdown_blocking();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn streaming_responses_use_the_captured_or_scheduled_request_owner() {
     let module = isoplane_contracts::identity::Revision::new("alpha", "v1");
-    let cell = serving_cell(
+    let executor = serving_executor(
         &alpha_initialized_by("StartHeartbeatAsync"),
         &module,
         300_000,
     );
     for path in ["/stream/no-flow", "/stream/heartbeat"] {
-        let response = cell
+        let response = executor
             .dispatch(
                 &module,
                 isoplane_execution::execution_engine::testing::RequestRoute::Handler {
                     route: path.into(),
                 },
-                alpha_request(&cell, &module, path),
+                alpha_request(&executor, &module, path),
                 std::time::Duration::from_secs(60),
             )
             .await
@@ -1161,20 +1163,20 @@ async fn streaming_responses_use_the_captured_or_scheduled_request_owner() {
             "{path}"
         );
     }
-    cell.shutdown_blocking();
+    executor.shutdown_blocking();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn idle_timers_run_by_default_without_counting_http_requests_and_stop_after_inactivity() {
     let module = isoplane_contracts::identity::Revision::new("alpha", "v1");
-    let cell = serving_cell(&alpha_initialized_by("StartHeartbeatAsync"), &module, 1_000);
-    let meters = cell.meters(&module).expect("the module has meters");
+    let executor = serving_executor(&alpha_initialized_by("StartHeartbeatAsync"), &module, 1_000);
+    let meters = executor.meters(&module).expect("the module has meters");
 
-    let first = ask_for_beats(&cell, &module).await;
+    let first = ask_for_beats(&executor, &module).await;
     wait_until(
         "step 1: the idle instance must be woken for its timers without a request",
         || {
-            cell.slot(first.instance).is_some_and(|slot| {
+            executor.slot(first.instance).is_some_and(|slot| {
                 slot.test_context().logs().iter().any(|log| {
                     log.fields.contains("heartbeat")
                         && log.dispatch
@@ -1184,7 +1186,7 @@ async fn idle_timers_run_by_default_without_counting_http_requests_and_stop_afte
         },
     )
     .await;
-    let instance = cell
+    let instance = executor
         .slot(first.instance)
         .expect("step 2: the woken instance must still be resident");
     assert!(instance
@@ -1202,15 +1204,15 @@ async fn idle_timers_run_by_default_without_counting_http_requests_and_stop_afte
     wait_until(
         "step 3: the instance must stop once it has gone 1 s without a request",
         // Not merely out of the pool, which it also is while a wake runs.
-        || cell.slot(first.instance).is_none(),
+        || executor.slot(first.instance).is_none(),
     )
     .await;
-    let after = ask_for_beats(&cell, &module).await;
+    let after = ask_for_beats(&executor, &module).await;
     assert_ne!(
         after.instance, first.instance,
         "step 5: a request after the stop must start a new instance"
     );
-    cell.shutdown_blocking();
+    executor.shutdown_blocking();
 }
 
 async fn native_use(path: &str) -> String {

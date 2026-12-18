@@ -141,12 +141,12 @@ async fn dropping_a_streaming_client_releases_guest_io_and_dispatch_futures() {
             0,
             "client disconnect must release the guest's pending TCP connection"
         );
-        let cell = rig.node.engine();
-        while cell.futures().live_futures() != 0 {
+        let executor = rig.node.engine();
+        while executor.futures().live_futures() != 0 {
             tokio::task::yield_now().await;
         }
         assert_eq!(
-            cell.futures().live_futures(),
+            executor.futures().live_futures(),
             0,
             "client disconnect must release every dispatch-owned future"
         );
@@ -200,8 +200,8 @@ async fn a_parked_application_queues_within_its_budget_after_routing() {
             .await
             .expect("response completion");
         assert_eq!(queued.await.status, StatusCode::OK);
-        let cell = rig.node.engine();
-        while !cell.reclamation_candidates().iter().any(|candidate| {
+        let executor = rig.node.engine();
+        while !executor.reclamation_candidates().iter().any(|candidate| {
             candidate.kind == isoplane_execution::execution_engine::testing::ReclaimKind::Idle
         }) {
             tokio::task::yield_now().await;
@@ -224,16 +224,16 @@ async fn an_open_http_response_is_ineligible_for_eviction_while_waiting_on_guest
     tokio::time::timeout(Duration::from_secs(30), async {
         let mut client = first_chunk(rig.proxy, &gate).await;
         let (mut peer, _) = gate.accept().await.expect("the guest must await the gate");
-        let cell = rig.node.engine().clone();
-        let instance = *cell
+        let executor = rig.node.engine().clone();
+        let instance = *executor
             .resident_ids()
             .first()
             .expect("the streaming guest must remain resident");
-        let slot = cell.slot(instance).expect("streaming slot");
+        let slot = executor.slot(instance).expect("streaming slot");
         while slot.state() != LifecycleTier::Parked || slot.parks() == 0 {
             tokio::task::yield_now().await;
         }
-        assert!(cell
+        assert!(executor
             .reclamation_candidates()
             .iter()
             .all(|candidate| candidate.instance != instance));
@@ -254,12 +254,13 @@ async fn an_open_http_response_is_ineligible_for_eviction_while_waiting_on_guest
 /// requester leaving. A slot is Parked from creation, so only its count of parks tells a
 /// finished slice from one that has not started.
 async fn awaiting_departure(
-    cell: &isoplane_execution::execution_engine::ExecutionEngine,
+    executor: &isoplane_execution::execution_engine::ExecutionEngine,
 ) -> InstanceId {
-    let futures = cell.futures();
+    let futures = executor.futures();
     loop {
-        if let Some(id) = cell.resident_ids().into_iter().find(|id| {
-            cell.slot(*id)
+        if let Some(id) = executor.resident_ids().into_iter().find(|id| {
+            executor
+                .slot(*id)
                 .is_some_and(|slot| slot.parks() > 0 && slot.state() == LifecycleTier::Parked)
                 && !futures.has_runnable(*id)
                 && futures.pending_total(*id) == 1
@@ -280,18 +281,20 @@ async fn dropping_a_requester_before_headers_cancels_the_parked_dispatch() {
             tokio::spawn(
                 async move { common::get(address, "quotes.isoplane.dev", "/cancel").await },
             );
-        let cell = rig.node.engine();
-        awaiting_departure(cell).await;
+        let executor = rig.node.engine();
+        awaiting_departure(executor).await;
         request.abort();
         assert!(
             matches!(request.await, Err(error) if error.is_cancelled()),
             "the requester must leave before headers arrive"
         );
-        while cell.counters().measured_dispatches() == 0 || cell.futures().live_futures() != 0 {
+        while executor.counters().measured_dispatches() == 0
+            || executor.futures().live_futures() != 0
+        {
             tokio::task::yield_now().await;
         }
         assert_eq!(
-            cell.futures().live_futures(),
+            executor.futures().live_futures(),
             0,
             "pre-header disconnect must release the parked dispatch's futures"
         );
@@ -302,7 +305,7 @@ async fn dropping_a_requester_before_headers_cancels_the_parked_dispatch() {
 }
 
 /// What a handler saw after its requester left, as the next request on its instance reports
-/// it, and the outcomes the cell recorded for the departed dispatch.
+/// it, and the outcomes the executor recorded for the departed dispatch.
 struct Departure {
     seen: String,
     outcomes: BTreeMap<(&'static str, u16), u64>,
@@ -313,25 +316,27 @@ async fn depart(rig: &common::Rig, path: &'static str) -> Departure {
     let address = rig.proxy;
     let request =
         tokio::spawn(async move { common::get(address, "quotes.isoplane.dev", path).await });
-    let cell = rig.node.engine();
-    let parked = awaiting_departure(cell).await;
+    let executor = rig.node.engine();
+    let parked = awaiting_departure(executor).await;
     request.abort();
     assert!(
         matches!(request.await, Err(error) if error.is_cancelled()),
         "the requester must leave before headers arrive"
     );
-    while cell.counters().dispatch_outcomes().is_empty() || cell.futures().live_futures() != 0 {
+    while executor.counters().dispatch_outcomes().is_empty()
+        || executor.futures().live_futures() != 0
+    {
         tokio::task::yield_now().await;
     }
-    let outcomes = cell.counters().dispatch_outcomes();
+    let outcomes = executor.counters().dispatch_outcomes();
     let report = common::get(address, "quotes.isoplane.dev", "/departure").await;
     assert_eq!(report.status, StatusCode::OK, "{}", report.body);
     assert_eq!(
-        cell.resident_ids(),
+        executor.resident_ids(),
         [parked],
         "the instance that served the departed requester serves the next one"
     );
-    assert_eq!(cell.metrics().traps, 0, "no trap is counted");
+    assert_eq!(executor.metrics().traps, 0, "no trap is counted");
     Departure {
         seen: report.body,
         outcomes,

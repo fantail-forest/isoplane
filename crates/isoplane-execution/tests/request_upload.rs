@@ -1,5 +1,5 @@
+use isoplane_harness::execution;
 use isoplane_test_support::WAT_DISPATCH_ID;
-mod common;
 
 use isoplane_contracts::guest::invocation::HttpRequest;
 use isoplane_contracts::guest::result::{FutureError, ResultRecord, WakeRecord};
@@ -16,11 +16,11 @@ use {
 fn request_body_reads_reject_zero_and_negative_sizes_through_the_real_import() {
     for max_bytes in [0, -1] {
         let module = Revision::new("read-size", "v1");
-        let (cell, _) = common::rig_resolving(
+        let (executor, _) = execution::start_resolving(
             isoplane_harness::fakes::execution_config("read-size"),
             "93.184.216.34:80",
         );
-        let request = cell.http_record(
+        let request = executor.http_record(
             &module,
             HttpRequest {
                 method: "POST".into(),
@@ -74,9 +74,10 @@ fn request_body_reads_reject_zero_and_negative_sizes_through_the_real_import() {
                 .map(|template| ActivationImage::new(engine, template, module.clone()))
                 .expect("optional request import must link"),
         );
-        cell.register_module("owner", activator, common::manifest("read-size"))
+        executor
+            .register_module("owner", activator, execution::manifest("read-size"))
             .expect("register hostile read guest");
-        let result = cell
+        let result = executor
             .dispatch_blocking(
                 &module,
                 RequestRoute::Handler { route: "/".into() },
@@ -85,7 +86,7 @@ fn request_body_reads_reject_zero_and_negative_sizes_through_the_real_import() {
             )
             .expect("invalid read must settle");
         assert_eq!(result.completion, Completion::Done, "read size {max_bytes} must return the canonical Denied result instead of EOF or a huge read");
-        cell.shutdown_blocking();
+        executor.shutdown_blocking();
     }
 }
 
@@ -106,7 +107,7 @@ impl isoplane_contracts::streams::BodyReader for UnreadUpload {
     }
 }
 
-fn response_cell(
+fn response_executor(
     imports: &str,
     before_response: &str,
 ) -> Arc<isoplane_execution::execution_engine::ExecutionEngine> {
@@ -145,13 +146,14 @@ fn response_cell(
             .map(|template| ActivationImage::new(engine, template, module))
             .expect("upload-aware guest"),
     );
-    let (cell, _) = common::rig_resolving(
+    let (executor, _) = execution::start_resolving(
         isoplane_harness::fakes::execution_config("early-upload"),
         "93.184.216.34:80",
     );
-    cell.register_module("owner", activator, common::manifest("early-upload"))
+    executor
+        .register_module("owner", activator, execution::manifest("early-upload"))
         .expect("register early response guest");
-    cell
+    executor
 }
 
 #[tokio::test]
@@ -159,9 +161,9 @@ async fn an_early_response_releases_the_unread_upload_at_dispatch_settlement() {
     use isoplane_contracts::dispatch::Invocation;
     use isoplane_contracts::dispatch::InvocationDispatcher;
     use isoplane_contracts::identity::CodeTier;
-    let cell = response_cell("", "");
+    let executor = response_executor("", "");
     let (dropped, disposal) = tokio::sync::oneshot::channel();
-    let target = cell
+    let target = executor
         .local_target(
             &isoplane_contracts::identity::Revision::new("early-upload", "v1"),
             CodeTier::Fast,
@@ -171,7 +173,7 @@ async fn an_early_response_releases_the_unread_upload_at_dispatch_settlement() {
         .unwrap();
     let permit = isoplane_contracts::dispatch::WorkPermit::hold(&target, Box::new(()));
     let mut response = InvocationDispatcher::dispatch(
-        cell.as_ref(),
+        executor.as_ref(),
         target,
         Invocation::http(
             isoplane_contracts::identity::InvocationId::issue().unwrap(),
@@ -214,20 +216,20 @@ async fn an_early_response_releases_the_unread_upload_at_dispatch_settlement() {
     tokio::time::timeout(Duration::from_secs(10), disposal)
         .await
         .expect("dispatch settlement must promptly release unread upload ownership")
-        .expect("the actual upload body must be dropped before cell shutdown");
+        .expect("the actual upload body must be dropped before executor shutdown");
     tokio::time::timeout(Duration::from_secs(10), async {
-        while cell.counters().measured_dispatches() == 0 {
+        while executor.counters().measured_dispatches() == 0 {
             tokio::task::yield_now().await;
         }
     })
     .await
     .expect("dispatch settlement must finish after disposing the upload");
     assert_eq!(
-        cell.futures().live_futures(),
+        executor.futures().live_futures(),
         0,
         "settling the early response leaves no request futures behind"
     );
-    cell.shutdown_blocking();
+    executor.shutdown_blocking();
 }
 
 struct UploadChunks(std::collections::VecDeque<Vec<u8>>);
@@ -244,14 +246,14 @@ async fn a_metadata_only_guest_distinguishes_unknown_length_empty_uploads_from_b
     use isoplane_contracts::dispatch::InvocationDispatcher;
     use isoplane_contracts::identity::CodeTier;
     for can_have_body in [true, false] {
-        let cell = response_cell(
+        let executor = response_executor(
             r#"(import "isoplane" "req_body_can_have_body" (func $has_body (param i64) (result i32)))"#,
             &format!(
                 "(if (i32.ne (call $has_body (call $dispatch_id (local.get 0))) (i32.const {})) (then unreachable))",
                 u8::from(can_have_body)
             ),
         );
-        let target = cell
+        let target = executor
             .local_target(
                 &isoplane_contracts::identity::Revision::new("early-upload", "v1"),
                 CodeTier::Fast,
@@ -261,7 +263,7 @@ async fn a_metadata_only_guest_distinguishes_unknown_length_empty_uploads_from_b
             .unwrap();
         let permit = isoplane_contracts::dispatch::WorkPermit::hold(&target, Box::new(()));
         let mut response = InvocationDispatcher::dispatch(
-            cell.as_ref(),
+            executor.as_ref(),
             target,
             Invocation::http(
                 isoplane_contracts::identity::InvocationId::issue().unwrap(),
@@ -301,6 +303,6 @@ async fn a_metadata_only_guest_distinguishes_unknown_length_empty_uploads_from_b
                 .is_none(),
             "the metadata probe response remains bodyless"
         );
-        cell.shutdown_blocking();
+        executor.shutdown_blocking();
     }
 }

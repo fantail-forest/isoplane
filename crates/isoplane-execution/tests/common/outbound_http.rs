@@ -229,25 +229,26 @@ impl Rig {
 /// Registers `activator`'s module. Registering it again replaces the
 /// registration, which discards the idle instances of the one it replaces.
 pub fn register(
-    cell: &Arc<isoplane_execution::execution_engine::ExecutionEngine>,
+    executor: &Arc<isoplane_execution::execution_engine::ExecutionEngine>,
     activator: Arc<dyn isoplane_sandbox::wasm_sandbox::testing::InstanceSource>,
 ) {
     let app = activator.module().app.clone();
-    cell.register_module(
-        "tenant",
-        activator,
-        isoplane_contracts::config::AppManifest {
-            guest_memory_bytes: None,
-            resource_limits: Default::default(),
-            validation_limits: Default::default(),
-            name: app,
-            bindings: Default::default(),
-        },
-    )
-    .expect("the HTTP guest must register");
+    executor
+        .register_module(
+            "tenant",
+            activator,
+            isoplane_contracts::config::AppManifest {
+                guest_memory_bytes: None,
+                resource_limits: Default::default(),
+                validation_limits: Default::default(),
+                name: app,
+                bindings: Default::default(),
+            },
+        )
+        .expect("the HTTP guest must register");
 }
 
-pub fn cell(
+pub fn executor(
     services: Arc<OperationServices>,
     activator: Arc<dyn isoplane_sandbox::wasm_sandbox::testing::InstanceSource>,
 ) -> (
@@ -255,13 +256,13 @@ pub fn cell(
     std::sync::mpsc::Receiver<isoplane_execution::execution_engine::testing::InvocationReply>,
 ) {
     let module = activator.module().clone();
-    let cell = isoplane_execution::execution_engine::ExecutionEngine::new(
+    let executor = isoplane_execution::execution_engine::ExecutionEngine::new(
         isoplane_harness::fakes::execution_config("outbound-http"),
         services,
     )
-    .expect("the HTTP cell must start");
-    register(&cell, activator);
-    let record = cell.http_record(
+    .expect("the HTTP executor must start");
+    register(&executor, activator);
+    let record = executor.http_record(
         &module,
         isoplane_contracts::guest::invocation::HttpRequest {
             method: "GET".into(),
@@ -271,7 +272,7 @@ pub fn cell(
             headers: vec![],
         },
     );
-    let response = cell
+    let response = executor
         .submit(
             &module,
             isoplane_execution::execution_engine::testing::RequestRoute::Handler {
@@ -280,7 +281,7 @@ pub fn cell(
             record,
         )
         .expect("the dispatch must be admitted");
-    (cell, response)
+    (executor, response)
 }
 
 pub async fn completed(

@@ -147,14 +147,17 @@ async fn an_actual_http_guest_completion_crosses_the_otlp_boundary() {
     driver.await.unwrap().unwrap();
     server.await.unwrap();
     tokio::task::spawn_blocking(move || {
-        let cell = node.engine();
-        assert!(!cell.resident_ids().is_empty(), "resident HTTP instance");
+        let executor = node.engine();
+        assert!(
+            !executor.resident_ids().is_empty(),
+            "resident HTTP instance"
+        );
         assert!(
             isoplane_test_support::wait_for(
-                || cell
+                || executor
                     .reclamation_candidates()
                     .into_iter()
-                    .any(|candidate| cell.reclaim_candidate(candidate)),
+                    .any(|candidate| executor.reclaim_candidate(candidate)),
                 std::time::Duration::from_secs(10),
             ),
             "completed HTTP handler must become eligible for eviction"

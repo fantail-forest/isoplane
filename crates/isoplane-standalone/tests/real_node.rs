@@ -128,7 +128,7 @@ async fn a_real_node_reports_dispatch_measurements() {
     assert_eq!(
         metric("isoplane_cell_dispatches_total"),
         Some(20.0),
-        "the cell counted the same 20 dispatches the proxy did"
+        "the executor counted the same 20 dispatches the proxy did"
     );
     assert!(
         metric("isoplane_occupancy_ms_total").unwrap() > 0.0,

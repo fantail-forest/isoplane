@@ -1,8 +1,7 @@
 // Production daemon policy is qualified on its Linux deployment platform.
 #![cfg(target_os = "linux")]
 
-mod common;
-
+use isoplane_harness::execution;
 use isoplane_test_support::WAT_DISPATCH_ID;
 use std::sync::Arc;
 use std::time::Duration;
@@ -94,10 +93,11 @@ async fn response_program_with(
             .map(|template| ActivationImage::new(engine, template, module))
             .expect("real response guest"),
     );
-    let (cell, _) = common::rig_resolving(config, "93.184.216.34:80");
-    cell.register_module("owner", activator, common::manifest("response"))
+    let (executor, _) = execution::start_resolving(config, "93.184.216.34:80");
+    executor
+        .register_module("owner", activator, execution::manifest("response"))
         .expect("register response guest");
-    let target = cell
+    let target = executor
         .local_target(
             &isoplane_contracts::identity::Revision::new("response", "v1"),
             CodeTier::Fast,
@@ -107,7 +107,7 @@ async fn response_program_with(
         .unwrap();
     let permit = isoplane_contracts::dispatch::WorkPermit::hold(&target, dispatch_permit);
     let exchange = InvocationDispatcher::dispatch(
-        cell.as_ref(),
+        executor.as_ref(),
         target,
         Invocation::http(
             isoplane_contracts::identity::InvocationId::issue().unwrap(),
@@ -134,14 +134,14 @@ async fn response_program_with(
     .await
     .expect("reply stream")
     .expect("response headers");
-    (cell, exchange)
+    (executor, exchange)
 }
 
 #[tokio::test]
 async fn dispatch_admission_follows_guest_completion_with_an_unread_response() {
     tokio::time::timeout(Duration::from_secs(10), async {
         let (permit, mut released) = tokio::sync::oneshot::channel::<()>();
-        let (cell, mut response) = response_program_with(
+        let (executor, mut response) = response_program_with(
             isoplane_harness::fakes::execution_config("admission"),
             Box::new(permit),
             "(drop (call $start (i32.const 1024) (i32.const {head_len}) (call $dispatch_id (local.get 0))))
@@ -149,24 +149,24 @@ async fn dispatch_admission_follows_guest_completion_with_an_unread_response() {
             "(i64.const 0)",
         ).await;
         assert!(matches!(released.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)));
-        let instance = cell.resident_ids()[0];
-        let slot = cell.slot(instance).unwrap();
+        let instance = executor.resident_ids()[0];
+        let slot = executor.slot(instance).unwrap();
         let timer = loop {
-            let timers = cell.futures().pending_of_dispatch(instance, slot.test_context().dispatch_id(), "clock_deadline_in");
+            let timers = executor.futures().pending_of_dispatch(instance, slot.test_context().dispatch_id(), "clock_deadline_in");
             if let Some(id) = timers.first() { break *id; }
             tokio::task::yield_now().await;
         };
-        cell.complete_future(timer, isoplane_contracts::guest::result::ResultRecord::Ok(vec![]));
+        executor.complete_future(timer, isoplane_contracts::guest::result::ResultRecord::Ok(vec![]));
         released.await.expect_err("dispatch completion must drop the admission permit");
         assert_eq!(response.body.read().await.unwrap(), Some(b"A".to_vec()));
-        cell.shutdown_blocking();
+        executor.shutdown_blocking();
     }).await.expect("dispatch should complete while the body is unread");
 }
 
 #[tokio::test]
 async fn finishing_a_response_hands_pending_work_to_background() {
     tokio::time::timeout(Duration::from_secs(10), async {
-        let (cell, mut response) = response_program(
+        let (executor, mut response) = response_program(
             "(call $finish (call $start (i32.const 1024) (i32.const {head_len}) (call $dispatch_id (local.get 0)))) (drop (call $timer (i64.const 0))) (i64.const 1)",
             "(i64.const 0)",
         ).await;
@@ -183,16 +183,16 @@ async fn finishing_a_response_hands_pending_work_to_background() {
             body, b"A",
             "the completed response must deliver its initial body"
         );
-        while cell.counters().measured_dispatches() < 2 {
+        while executor.counters().measured_dispatches() < 2 {
             tokio::task::yield_now().await;
         }
         assert_eq!(
-            cell.futures().live_futures(),
+            executor.futures().live_futures(),
             0,
             "the background wake must consume the retained timer"
         );
-        assert_eq!(cell.resident_ids().len(), 1, "background completion keeps the instance warm");
-        cell.shutdown_blocking();
+        assert_eq!(executor.resident_ids().len(), 1, "background completion keeps the instance warm");
+        executor.shutdown_blocking();
     })
     .await
     .expect("response completion must not hang");
@@ -201,7 +201,7 @@ async fn finishing_a_response_hands_pending_work_to_background() {
 #[tokio::test]
 async fn a_trap_after_finish_in_the_same_hot_slice_cannot_publish_successful_eof() {
     tokio::time::timeout(Duration::from_secs(10), async {
-        let (cell, mut response) = response("unreachable").await;
+        let (executor, mut response) = response("unreachable").await;
         loop {
             match response.body.read().await {
                 Ok(Some(_)) => {}
@@ -209,14 +209,14 @@ async fn a_trap_after_finish_in_the_same_hot_slice_cannot_publish_successful_eof
                 Err(_) => break,
             }
         }
-        cell.shutdown_blocking();
+        executor.shutdown_blocking();
     }).await.expect("the trapping response must not hang");
 }
 
 #[tokio::test]
 async fn suppressing_a_response_body_keeps_leftover_work_running() {
     tokio::time::timeout(Duration::from_secs(10), async {
-        let (cell, response) = response_program(
+        let (executor, response) = response_program(
             "(drop (call $start (i32.const 1024) (i32.const {head_len}) (call $dispatch_id (local.get 0))))
              (global.set $timer_id (call $timer (i64.const 600000))) (i64.const 1)",
             "(if (i64.ne (local.get $id) (global.get $timer_id)) (then unreachable))
@@ -228,26 +228,26 @@ async fn suppressing_a_response_body_keeps_leftover_work_running() {
             .finish(Disposition::NoBody)
             .await
             .expect("successful body suppression");
-        let ids = cell.resident_ids();
+        let ids = executor.resident_ids();
         assert_eq!(ids.len(), 1);
         let instance = ids[0];
-        let slot = cell.slot(instance).expect("response instance");
+        let slot = executor.slot(instance).expect("response instance");
         let dispatch = slot.test_context().dispatch_id();
-        let timers = cell
+        let timers = executor
             .futures()
             .pending_of_dispatch(instance, dispatch, "clock_deadline_in");
         assert_eq!(timers.len(), 1);
-        cell.complete_future(timers[0], isoplane_contracts::guest::result::ResultRecord::Ok(vec![]));
-        while cell.counters().measured_dispatches() == 0 {
+        executor.complete_future(timers[0], isoplane_contracts::guest::result::ResultRecord::Ok(vec![]));
+        while executor.counters().measured_dispatches() == 0 {
             tokio::task::yield_now().await;
         }
         assert!(
-            cell.slot(instance).is_some(),
+            executor.slot(instance).is_some(),
             "body suppression must not cancel the guest and trigger its trapping cancellation wake"
         );
-        assert_eq!(cell.metrics().cancellation_grace_kills, 0);
-        assert_eq!(cell.futures().live_futures(), 0);
-        cell.shutdown_blocking();
+        assert_eq!(executor.metrics().cancellation_grace_kills, 0);
+        assert_eq!(executor.futures().live_futures(), 0);
+        executor.shutdown_blocking();
     })
     .await
     .expect("bodyless response and leftover work must settle");
@@ -260,7 +260,7 @@ async fn a_nonreturning_background_callback_is_killed_after_its_request_complete
             slice_wall_ms_cap: 50,
             ..isoplane_harness::fakes::execution_config("background-hard-stop")
         };
-        let (cell, mut response) = response_program_with(config, Box::new(()),
+        let (executor, mut response) = response_program_with(config, Box::new(()),
             "(call $finish (call $start (i32.const 1024) (i32.const {head_len}) (call $dispatch_id (local.get 0)))) (drop (call $timer (i64.const 0))) (i64.const 1)",
             "(loop $spin (br $spin)) (i64.const 0)",
         ).await;
@@ -269,11 +269,11 @@ async fn a_nonreturning_background_callback_is_killed_after_its_request_complete
             body.extend(chunk);
         }
         assert_eq!(body, b"A");
-        while !cell.resident_ids().is_empty() {
+        while !executor.resident_ids().is_empty() {
             tokio::task::yield_now().await;
         }
-        assert_eq!(cell.metrics().budget_kills, 1);
-        assert_eq!(cell.futures().live_futures(), 0);
-        cell.shutdown_blocking();
+        assert_eq!(executor.metrics().budget_kills, 1);
+        assert_eq!(executor.futures().live_futures(), 0);
+        executor.shutdown_blocking();
     }).await.expect("the background hard stop must evict the spinning instance");
 }

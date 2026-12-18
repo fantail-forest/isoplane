@@ -1,5 +1,5 @@
+use isoplane_harness::execution;
 use isoplane_harness::logging::GuestLogs;
-mod common;
 #[path = "common/managed.rs"]
 mod managed;
 
@@ -34,12 +34,12 @@ fn shared_runtime() -> &'static (
     })
 }
 
-fn cleanup_cell(
+fn cleanup_executor(
     runtime: GuestRuntime,
     work: Arc<PendingWork>,
     operation: &str,
 ) -> (Arc<ExecutionEngine>, Revision) {
-    cleanup_cell_with(
+    cleanup_executor_with(
         isoplane_harness::fakes::execution_config("managed-cleanup"),
         runtime,
         work,
@@ -47,7 +47,7 @@ fn cleanup_cell(
     )
 }
 
-fn cleanup_cell_with(
+fn cleanup_executor_with(
     config: ExecutionConfig,
     runtime: GuestRuntime,
     work: Arc<PendingWork>,
@@ -62,8 +62,8 @@ fn cleanup_cell_with(
         .with_application_files(managed::files("isoplane_guest_dotnet_native_io"))
         .expect("the cleanup fixture must bind its application files");
     let activator = ActivationImage::new(engine.clone(), template, module.clone());
-    let cell = if operation == "/timer" {
-        common::rig_resolving(config, "93.184.216.34:80").0
+    let executor = if operation == "/timer" {
+        execution::start_resolving(config, "93.184.216.34:80").0
     } else {
         let egress = isoplane_sandbox::wasm_sandbox::ConnectionSettings::new(
             Box::new(PendingResolver(work.clone())),
@@ -74,29 +74,30 @@ fn cleanup_cell_with(
             isoplane_sandbox::wasm_sandbox::OperationServices::new(egress)
                 .with_http(Arc::new(isoplane_harness::fakes::FakeFetcher::default())),
         );
-        ExecutionEngine::new(config, services).expect("the production cell must start")
+        ExecutionEngine::new(config, services).expect("the production executor must start")
     };
-    cell.register_module(
-        "tenant",
-        Arc::new(activator),
-        common::manifest("managed-cleanup"),
-    )
-    .expect("the cleanup module must register");
-    (cell, module)
+    executor
+        .register_module(
+            "tenant",
+            Arc::new(activator),
+            execution::manifest("managed-cleanup"),
+        )
+        .expect("the cleanup module must register");
+    (executor, module)
 }
 
 async fn dispatch_at_idle(
-    cell: &Arc<ExecutionEngine>,
+    executor: &Arc<ExecutionEngine>,
     module: &Revision,
     path: &str,
 ) -> isoplane_execution::execution_engine::testing::InvocationReply {
-    let result = dispatch_request(cell, module, path);
-    wait_until_idle(cell, module).await;
+    let result = dispatch_request(executor, module, path);
+    wait_until_idle(executor, module).await;
     result
 }
 
 fn dispatch_request(
-    cell: &Arc<ExecutionEngine>,
+    executor: &Arc<ExecutionEngine>,
     module: &Revision,
     operation: &str,
 ) -> isoplane_execution::execution_engine::testing::InvocationReply {
@@ -108,11 +109,11 @@ fn dispatch_request(
         query: vec![],
         headers: vec![],
     };
-    let result = cell
+    let result = executor
         .dispatch_blocking(
             module,
             RequestRoute::Handler { route: path },
-            cell.http_record(module, request),
+            executor.http_record(module, request),
             Duration::from_secs(60),
         )
         .expect("the managed request must complete");
@@ -123,11 +124,11 @@ fn dispatch_request(
     result
 }
 
-async fn wait_until_idle(cell: &Arc<ExecutionEngine>, module: &Revision) {
+async fn wait_until_idle(executor: &Arc<ExecutionEngine>, module: &Revision) {
     // The response precedes release into the warm pool. Observe that boundary
     // before inspecting cleanup or dispatching onto the same instance again.
     tokio::time::timeout(Duration::from_secs(60), async {
-        while cell.idle_instances(module) != Some(1) {
+        while executor.idle_instances(module) != Some(1) {
             tokio::task::yield_now().await;
         }
     })
@@ -137,32 +138,32 @@ async fn wait_until_idle(cell: &Arc<ExecutionEngine>, module: &Revision) {
 
 async fn check_work_after_the_response(runtime: GuestRuntime, operation: &str) {
     let work = Arc::new(PendingWork::default());
-    let (cell, module) = cleanup_cell(runtime, work.clone(), operation);
-    let armed = dispatch_request(&cell, &module, operation);
+    let (executor, module) = cleanup_executor(runtime, work.clone(), operation);
+    let armed = dispatch_request(&executor, &module, operation);
     assert_eq!(
         armed.body.as_ref(),
         b"armed",
         "the client is answered while the guest's operation is still pending"
     );
-    wait_until_idle(&cell, &module).await;
+    wait_until_idle(&executor, &module).await;
     // Returning the store precedes terminal accounting. Require both
     // milestones while the operation is still held by this test.
     tokio::time::timeout(Duration::from_secs(10), async {
-        while cell.counters().measured_dispatches() == 0 {
+        while executor.counters().measured_dispatches() == 0 {
             tokio::task::yield_now().await;
         }
     })
     .await
     .expect("the request's measurement must not wait for the retained operation");
     assert_eq!(
-        cell.counters().measured_dispatches(),
+        executor.counters().measured_dispatches(),
         1,
         "request completion does not wait for the pending operation"
     );
     work.release.notify_one();
     let callback = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            if let Some(record) = cell
+            if let Some(record) = executor
                 .slot(armed.instance)
                 .expect("retained instance")
                 .test_context()
@@ -181,8 +182,8 @@ async fn check_work_after_the_response(runtime: GuestRuntime, operation: &str) {
         callback.dispatch,
         isoplane_execution::execution_engine::testing::INSTANCE_WORK
     );
-    wait_until_idle(&cell, &module).await;
-    let observed = dispatch_at_idle(&cell, &module, "/observe").await;
+    wait_until_idle(&executor, &module).await;
+    let observed = dispatch_at_idle(&executor, &module, "/observe").await;
     assert_eq!(
         observed.instance, armed.instance,
         "work left after the response must not cost its instance"
@@ -193,11 +194,11 @@ async fn check_work_after_the_response(runtime: GuestRuntime, operation: &str) {
         "the left-behind work must have run to completion on the instance"
     );
     assert_eq!(
-        cell.futures().live_futures(),
+        executor.futures().live_futures(),
         0,
         "the finished work must leave no host futures behind"
     );
-    cell.shutdown_blocking();
+    executor.shutdown_blocking();
 }
 
 #[derive(Default)]
@@ -257,12 +258,12 @@ impl isoplane_sandbox::wasm_sandbox::ConnectionFactory for PendingConnection {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_guest_cancelled_request_fails_without_discarding_its_instance() {
-    let (cell, module) = cleanup_cell(
+    let (executor, module) = cleanup_executor(
         GuestRuntime::Mono,
         Arc::new(PendingWork::default()),
         "/timer",
     );
-    let before = dispatch_at_idle(&cell, &module, "/observe").await;
+    let before = dispatch_at_idle(&executor, &module, "/observe").await;
     let request = HttpRequest {
         method: "GET".into(),
         url: "https://cleanup.test/cleanup/cancel".into(),
@@ -270,13 +271,13 @@ async fn a_guest_cancelled_request_fails_without_discarding_its_instance() {
         query: vec![],
         headers: vec![],
     };
-    let cancelled = cell
+    let cancelled = executor
         .dispatch(
             &module,
             RequestRoute::Handler {
                 route: request.path.clone(),
             },
-            cell.http_record(&module, request),
+            executor.http_record(&module, request),
             Duration::from_secs(60),
         )
         .await
@@ -287,16 +288,16 @@ async fn a_guest_cancelled_request_fails_without_discarding_its_instance() {
         isoplane_sandbox::wasm_sandbox::Completion::Failed
     );
     assert_eq!(cancelled.instance, before.instance);
-    wait_until_idle(&cell, &module).await;
-    let after = dispatch_at_idle(&cell, &module, "/observe").await;
+    wait_until_idle(&executor, &module).await;
+    let after = dispatch_at_idle(&executor, &module, "/observe").await;
     assert_eq!(after.instance, before.instance);
     assert_eq!(
         after.body.as_ref(),
         b"3:1",
         "cancellation must run finally and preserve instance state"
     );
-    assert_eq!(cell.metrics().cancellation_grace_kills, 0);
-    cell.shutdown_blocking();
+    assert_eq!(executor.metrics().cancellation_grace_kills, 0);
+    executor.shutdown_blocking();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -315,7 +316,7 @@ async fn managed_request_failures_leave_other_requests_and_instance_state_intact
             ),
         ] {
             let work = Arc::new(PendingWork::default());
-            let (cell, module) = cleanup_cell(GuestRuntime::Mono, work.clone(), "/dns");
+            let (executor, module) = cleanup_executor(GuestRuntime::Mono, work.clone(), "/dns");
             let request = |path: &str| HttpRequest {
                 method: "GET".into(),
                 url: format!("https://cleanup.test{path}"),
@@ -323,31 +324,31 @@ async fn managed_request_failures_leave_other_requests_and_instance_state_intact
                 query: vec![],
                 headers: vec![],
             };
-            let waiting_cell = cell.clone();
+            let waiting_executor = executor.clone();
             let waiting_module = module.clone();
             let waiting_request = request("/cleanup/wait");
             let waiting = tokio::spawn(async move {
-                waiting_cell
+                waiting_executor
                     .dispatch(
                         &waiting_module,
                         RequestRoute::Handler {
                             route: waiting_request.path.clone(),
                         },
-                        waiting_cell.http_record(&waiting_module, waiting_request),
+                        waiting_executor.http_record(&waiting_module, waiting_request),
                         Duration::from_secs(60),
                     )
                     .await
                     .expect("the concurrent request must complete")
             });
             work.started.notified().await;
-            let instances = cell.resident_ids();
+            let instances = executor.resident_ids();
             assert_eq!(instances.len(), 1);
             let failed_request = request(path);
-            let failure = cell
+            let failure = executor
                 .dispatch(
                     &module,
                     RequestRoute::Handler { route: path.into() },
-                    cell.http_record(&module, failed_request),
+                    executor.http_record(&module, failed_request),
                     Duration::from_secs(60),
                 )
                 .await
@@ -364,8 +365,8 @@ async fn managed_request_failures_leave_other_requests_and_instance_state_intact
             assert_eq!(success.instance, failure.instance);
             assert_eq!(success.status, 200);
             assert_eq!(success.body.as_ref(), b"released");
-            wait_until_idle(&cell, &module).await;
-            let next = dispatch_at_idle(&cell, &module, "/observe").await;
+            wait_until_idle(&executor, &module).await;
+            let next = dispatch_at_idle(&executor, &module, "/observe").await;
             assert_eq!(next.instance, failure.instance);
             assert_eq!(
                 next.body.as_ref(),
@@ -379,14 +380,14 @@ async fn managed_request_failures_leave_other_requests_and_instance_state_intact
                 use isoplane_contracts::dispatch::Invocation;
                 use isoplane_contracts::dispatch::InvocationDispatcher;
                 use isoplane_contracts::identity::CodeTier;
-                let target = cell
+                let target = executor
                     .local_target(&module, CodeTier::Fast)
                     .unwrap()
                     .pin(Arc::new(()))
                     .unwrap();
                 let permit = isoplane_contracts::dispatch::WorkPermit::hold(&target, Box::new(()));
                 let mut response = InvocationDispatcher::dispatch(
-                    cell.as_ref(),
+                    executor.as_ref(),
                     target,
                     Invocation::http(
                         isoplane_contracts::identity::InvocationId::issue().unwrap(),
@@ -415,10 +416,10 @@ async fn managed_request_failures_leave_other_requests_and_instance_state_intact
                         .expect("a complete error response"),
                     None
                 );
-                wait_until_idle(&cell, &module).await;
-                assert!(cell.slot(failure.instance).is_some());
+                wait_until_idle(&executor, &module).await;
+                assert!(executor.slot(failure.instance).is_some());
             }
-            cell.shutdown_blocking();
+            executor.shutdown_blocking();
         }
     })
     .await
@@ -427,13 +428,13 @@ async fn managed_request_failures_leave_other_requests_and_instance_state_intact
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_fatal_exception_inside_an_aggregate_discards_the_instance() {
-    let (cell, module) = cleanup_cell(
+    let (executor, module) = cleanup_executor(
         GuestRuntime::Mono,
         Arc::new(PendingWork::default()),
         "/timer",
     );
-    let before = dispatch_at_idle(&cell, &module, "/observe").await;
-    wait_until_idle(&cell, &module).await;
+    let before = dispatch_at_idle(&executor, &module, "/observe").await;
+    wait_until_idle(&executor, &module).await;
     let request = HttpRequest {
         method: "GET".into(),
         url: "https://cleanup.test/cleanup/fatal-aggregate".into(),
@@ -441,13 +442,13 @@ async fn a_fatal_exception_inside_an_aggregate_discards_the_instance() {
         query: vec![],
         headers: vec![],
     };
-    let failed = cell
+    let failed = executor
         .dispatch(
             &module,
             RequestRoute::Handler {
                 route: request.path.clone(),
             },
-            cell.http_record(&module, request),
+            executor.http_record(&module, request),
             Duration::from_secs(60),
         )
         .await
@@ -457,26 +458,26 @@ async fn a_fatal_exception_inside_an_aggregate_discards_the_instance() {
         isoplane_sandbox::wasm_sandbox::Completion::Trapped
     );
     assert_eq!(failed.instance, before.instance);
-    let next = dispatch_at_idle(&cell, &module, "/observe").await;
+    let next = dispatch_at_idle(&executor, &module, "/observe").await;
     assert_ne!(next.instance, before.instance);
-    cell.shutdown_blocking();
+    executor.shutdown_blocking();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_timer_left_pending_keeps_its_instance() {
-    let (cell, module) = cleanup_cell(
+    let (executor, module) = cleanup_executor(
         GuestRuntime::Mono,
         Arc::new(PendingWork::default()),
         "/timer",
     );
-    let long = dispatch_at_idle(&cell, &module, "/timer").await;
+    let long = dispatch_at_idle(&executor, &module, "/timer").await;
     assert_eq!(
         long.body.as_ref(),
         b"armed",
         "step 1: the guest must leave a timer pending"
     );
     tokio::time::timeout(Duration::from_secs(10), async {
-        while cell
+        while executor
             .futures()
             .pending_of_dispatch(
                 long.instance,
@@ -492,14 +493,14 @@ async fn a_timer_left_pending_keeps_its_instance() {
     .await
     .expect("the background timer driver must arm its retained timer");
     // Timer registration is visible before the background slice returns to the pool.
-    wait_until_idle(&cell, &module).await;
-    let waiting = dispatch_at_idle(&cell, &module, "/observe").await;
+    wait_until_idle(&executor, &module).await;
+    let waiting = dispatch_at_idle(&executor, &module, "/observe").await;
     assert_eq!(
         (waiting.instance, waiting.body.as_ref()),
         (long.instance, &b"2:0"[..]),
         "step 2: the instance must be kept, its timer not yet due"
     );
-    cell.shutdown_blocking();
+    executor.shutdown_blocking();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -519,16 +520,16 @@ async fn a_connection_left_pending_after_the_response_completes_on_its_instance(
 
 async fn check_guest_timer_after_clock_advances(runtime: GuestRuntime) {
     let work = Arc::new(PendingWork::default());
-    let (cell, module) = cleanup_cell(runtime, work.clone(), "/dns");
-    let armed = dispatch_at_idle(&cell, &module, "/observe").await;
-    let slot = cell
+    let (executor, module) = cleanup_executor(runtime, work.clone(), "/dns");
+    let armed = dispatch_at_idle(&executor, &module, "/observe").await;
+    let slot = executor
         .slot(armed.instance)
         .expect("the reused handler must remain resident");
     let after_deadline_ms = slot.test_context().slice_clock_ms() + 2 * 24 * 60 * 60 * 1000;
     slot.test_context()
         .begin_slice(after_deadline_ms, slot.test_context().dispatch_id());
 
-    let requester = cell.clone();
+    let requester = executor.clone();
     let request_module = module.clone();
     let response = tokio::task::spawn_blocking(move || {
         let request = HttpRequest {
@@ -569,19 +570,19 @@ async fn check_guest_timer_after_clock_advances(runtime: GuestRuntime) {
         "the dispatch's own timer must complete: {result:?}"
     );
     assert_eq!(result.body.as_ref(), b"2:0", "no other callback may run");
-    wait_until_idle(&cell, &module).await;
+    wait_until_idle(&executor, &module).await;
     assert_eq!(
-        cell.metrics().dispatches,
+        executor.metrics().dispatches,
         2,
         "request timers and unsafe callbacks must complete without background dispatches"
     );
-    let observed = dispatch_at_idle(&cell, &module, "/observe").await;
+    let observed = dispatch_at_idle(&executor, &module, "/observe").await;
     assert_eq!(
         observed.body.as_ref(),
         b"3:0",
         "a delayed continuation must not run after the second response was formed"
     );
-    cell.shutdown_blocking();
+    executor.shutdown_blocking();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -590,19 +591,19 @@ async fn a_clean_interpreted_guest_drives_its_timer_after_clock_advances() {
 }
 
 async fn check_dormant_promise(runtime: GuestRuntime) {
-    let (cell, module) = cleanup_cell(runtime, Arc::new(PendingWork::default()), "/timer");
-    let armed = dispatch_at_idle(&cell, &module, "/promise-arm").await;
+    let (executor, module) = cleanup_executor(runtime, Arc::new(PendingWork::default()), "/timer");
+    let armed = dispatch_at_idle(&executor, &module, "/promise-arm").await;
     assert_eq!(
         armed.body.as_ref(),
         b"armed",
         "the first dispatch must register a dormant managed continuation"
     );
     assert_eq!(
-        cell.futures().live_futures(),
+        executor.futures().live_futures(),
         0,
         "a managed promise must remain invisible to native-future detection after response"
     );
-    let signalled = dispatch_at_idle(&cell, &module, "/promise-signal").await;
+    let signalled = dispatch_at_idle(&executor, &module, "/promise-signal").await;
     assert_eq!(
         signalled.instance, armed.instance,
         "the later dispatch must signal the retained promise in the same guest"
@@ -614,7 +615,7 @@ async fn check_dormant_promise(runtime: GuestRuntime) {
     );
     let callback = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            if let Some(record) = cell
+            if let Some(record) = executor
                 .slot(armed.instance)
                 .expect("retained instance")
                 .test_context()
@@ -634,7 +635,7 @@ async fn check_dormant_promise(runtime: GuestRuntime) {
         isoplane_execution::execution_engine::testing::INSTANCE_WORK,
         "the signalling request must not execute the retained callback"
     );
-    let observed = dispatch_at_idle(&cell, &module, "/observe").await;
+    let observed = dispatch_at_idle(&executor, &module, "/observe").await;
     assert_eq!(
         observed.instance, armed.instance,
         "the callback observation must retain the original guest state"
@@ -644,12 +645,12 @@ async fn check_dormant_promise(runtime: GuestRuntime) {
         "3:1",
         "a later active dispatch may explicitly signal retained managed state"
     );
-    cell.shutdown_blocking();
+    executor.shutdown_blocking();
 }
 
 async fn check_same_dispatch_promise(runtime: GuestRuntime) {
-    let (cell, module) = cleanup_cell(runtime, Arc::new(PendingWork::default()), "/timer");
-    let completed = dispatch_at_idle(&cell, &module, "/promise-complete").await;
+    let (executor, module) = cleanup_executor(runtime, Arc::new(PendingWork::default()), "/timer");
+    let completed = dispatch_at_idle(&executor, &module, "/promise-complete").await;
     assert!(
         completed.slices > 1,
         "a callback chain must yield between bounded batches"
@@ -660,11 +661,11 @@ async fn check_same_dispatch_promise(runtime: GuestRuntime) {
         "an awaited continuation completed within its own dispatch must run once"
     );
     assert_eq!(
-        cell.futures().live_futures(),
+        executor.futures().live_futures(),
         0,
         "the positive control must also need no native future"
     );
-    let observed = dispatch_at_idle(&cell, &module, "/observe").await;
+    let observed = dispatch_at_idle(&executor, &module, "/observe").await;
     assert_eq!(
         observed.instance, completed.instance,
         "the positive control must observe the same guest"
@@ -674,7 +675,7 @@ async fn check_same_dispatch_promise(runtime: GuestRuntime) {
         "2:1",
         "the completed continuation must not run twice"
     );
-    cell.shutdown_blocking();
+    executor.shutdown_blocking();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -688,19 +689,19 @@ async fn an_interpreted_promise_can_resume_work_within_its_own_dispatch() {
 }
 
 async fn check_idle_socket_reuse(runtime: GuestRuntime) {
-    let (cell, module) = cleanup_cell(runtime, Arc::new(PendingWork::default()), "/timer");
-    let retained = dispatch_at_idle(&cell, &module, "/idle-socket").await;
+    let (executor, module) = cleanup_executor(runtime, Arc::new(PendingWork::default()), "/timer");
+    let retained = dispatch_at_idle(&executor, &module, "/idle-socket").await;
     assert_eq!(
         retained.body.as_ref(),
         b"retained",
         "the fixture must retain an owned native socket"
     );
     assert_eq!(
-        cell.futures().live_futures(),
+        executor.futures().live_futures(),
         0,
         "an idle socket must not own pending guest work"
     );
-    let observed = dispatch_at_idle(&cell, &module, "/read-idle-socket").await;
+    let observed = dispatch_at_idle(&executor, &module, "/read-idle-socket").await;
     assert_eq!(
         observed.instance, retained.instance,
         "an idle native handle must not force eviction"
@@ -710,7 +711,7 @@ async fn check_idle_socket_reuse(runtime: GuestRuntime) {
         b"2:True",
         "the reused guest must retain its socket and configuration"
     );
-    cell.shutdown_blocking();
+    executor.shutdown_blocking();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -718,7 +719,7 @@ async fn an_idle_interpreted_socket_does_not_prevent_clean_guest_reuse() {
     check_idle_socket_reuse(GuestRuntime::Mono).await;
 }
 
-fn upload_cell() -> (Arc<ExecutionEngine>, Revision) {
+fn upload_executor() -> (Arc<ExecutionEngine>, Revision) {
     let (engine, template) = shared_runtime();
     let module = Revision::new("managed-upload", "v1");
     let template = template
@@ -726,17 +727,18 @@ fn upload_cell() -> (Arc<ExecutionEngine>, Revision) {
         .with_application_files(managed::files("isoplane_guest_dotnet_upload"))
         .expect("the upload fixture must bind its application files");
     let activator = ActivationImage::new(engine.clone(), template, module.clone());
-    let (cell, _) = common::rig_resolving(
+    let (executor, _) = execution::start_resolving(
         isoplane_harness::fakes::execution_config("managed-upload"),
         "93.184.216.34:80",
     );
-    cell.register_module(
-        "tenant",
-        Arc::new(activator),
-        common::manifest("managed-upload"),
-    )
-    .expect("the upload module must register");
-    (cell, module)
+    executor
+        .register_module(
+            "tenant",
+            Arc::new(activator),
+            execution::manifest("managed-upload"),
+        )
+        .expect("the upload module must register");
+    (executor, module)
 }
 
 /// An upload whose next bytes never arrive.
@@ -782,13 +784,18 @@ impl isoplane_contracts::streams::BodyReader for AnnouncedStall {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn slow_uploads_leave_buffer_space_for_available_data_on_the_same_instance() {
-    let (cell, _) = upload_cell();
+    let (executor, _) = upload_executor();
     let mut stalled = Vec::new();
     for _ in 0..2 {
         let (entered, reading) = tokio::sync::oneshot::channel();
-        let request_cell = cell.clone();
+        let request_executor = executor.clone();
         stalled.push(tokio::spawn(async move {
-            upload(&request_cell, "/", Box::new(AnnouncedStall(Some(entered)))).await
+            upload(
+                &request_executor,
+                "/",
+                Box::new(AnnouncedStall(Some(entered))),
+            )
+            .await
         }));
         tokio::time::timeout(Duration::from_secs(10), reading)
             .await
@@ -798,7 +805,7 @@ async fn slow_uploads_leave_buffer_space_for_available_data_on_the_same_instance
     let result = tokio::time::timeout(
         Duration::from_secs(10),
         upload(
-            &cell,
+            &executor,
             "/",
             Box::new(UploadChunk(Some(b"available".to_vec()))),
         ),
@@ -807,7 +814,7 @@ async fn slow_uploads_leave_buffer_space_for_available_data_on_the_same_instance
     .expect("slow clients must not reserve the entire result buffer");
     assert_eq!(result, "stream:YXZhaWxhYmxl");
     assert_eq!(
-        cell.resident_ids().len(),
+        executor.resident_ids().len(),
         1,
         "all three requests share the buffer"
     );
@@ -818,18 +825,18 @@ async fn slow_uploads_leave_buffer_space_for_available_data_on_the_same_instance
             .expect_err("stalled caller cancelled")
             .is_cancelled());
     }
-    cell.shutdown_blocking();
+    executor.shutdown_blocking();
 }
 
 async fn upload(
-    cell: &Arc<ExecutionEngine>,
+    executor: &Arc<ExecutionEngine>,
     path: &str,
     body: Box<dyn isoplane_contracts::streams::BodyReader>,
 ) -> String {
     use isoplane_contracts::dispatch::Invocation;
     use isoplane_contracts::dispatch::InvocationDispatcher;
     use isoplane_contracts::identity::CodeTier;
-    let target = cell
+    let target = executor
         .local_target(
             &isoplane_contracts::identity::Revision::new("managed-upload", "v1"),
             CodeTier::Fast,
@@ -846,7 +853,7 @@ async fn upload(
     };
     let permit = isoplane_contracts::dispatch::WorkPermit::hold(&target, Box::new(()));
     let mut response = InvocationDispatcher::dispatch(
-        cell.as_ref(),
+        executor.as_ref(),
         target,
         Invocation::http(
             isoplane_contracts::identity::InvocationId::issue().unwrap(),
@@ -876,19 +883,19 @@ async fn upload(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_request_body_read_left_after_the_response_fails_instead_of_waiting_forever() {
-    let (cell, module) = upload_cell();
+    let (executor, module) = upload_executor();
     assert_eq!(
-        upload(&cell, "/leave-read", Box::new(StalledUpload)).await,
+        upload(&executor, "/leave-read", Box::new(StalledUpload)).await,
         "left",
         "the handler responds while its read of the upload is pending"
     );
-    wait_until_idle(&cell, &module).await;
+    wait_until_idle(&executor, &module).await;
     assert_eq!(
-        upload(&cell, "/left-read", Box::new(EmptyUpload)).await,
+        upload(&executor, "/left-read", Box::new(EmptyUpload)).await,
         "failed",
         "a read the response has ended must fail, so the code awaiting it can finish"
     );
-    cell.shutdown_blocking();
+    executor.shutdown_blocking();
 }
 
 struct ObservedUploadDrop(Option<tokio::sync::oneshot::Sender<()>>);
@@ -912,12 +919,12 @@ impl Drop for ObservedUploadDrop {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelling_a_pending_managed_upload_read_releases_the_operation_and_keeps_the_instance() {
-    let (cell, module) = upload_cell();
+    let (executor, module) = upload_executor();
     let (dropped, released) = tokio::sync::oneshot::channel();
     let response = tokio::time::timeout(
         Duration::from_secs(30),
         upload(
-            &cell,
+            &executor,
             "/cancel-read",
             Box::new(ObservedUploadDrop(Some(dropped))),
         ),
@@ -929,15 +936,18 @@ async fn cancelling_a_pending_managed_upload_read_releases_the_operation_and_kee
         .await
         .expect("the cancelled upload must be released")
         .expect("upload release signal");
-    wait_until_idle(&cell, &module).await;
-    let before = cell.resident_ids();
+    wait_until_idle(&executor, &module).await;
+    let before = executor.resident_ids();
     assert_eq!(before.len(), 1);
-    assert_eq!(upload(&cell, "/", Box::new(EmptyUpload)).await, "stream:");
-    wait_until_idle(&cell, &module).await;
-    assert_eq!(cell.resident_ids(), before);
+    assert_eq!(
+        upload(&executor, "/", Box::new(EmptyUpload)).await,
+        "stream:"
+    );
+    wait_until_idle(&executor, &module).await;
+    assert_eq!(executor.resident_ids(), before);
     assert_eq!(
         upload(
-            &cell,
+            &executor,
             "/cancel-then-read",
             Box::new(UploadChunk(Some(b"abcdefgh".to_vec())))
         )
@@ -945,5 +955,5 @@ async fn cancelling_a_pending_managed_upload_read_releases_the_operation_and_kee
         "resumed:YWJjZGVmZ2g=",
         "a smaller subsequent read preserves cancelled completion bytes"
     );
-    cell.shutdown_blocking();
+    executor.shutdown_blocking();
 }

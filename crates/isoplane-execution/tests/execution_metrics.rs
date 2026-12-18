@@ -1,59 +1,34 @@
+use isoplane_harness::execution;
 use std::sync::Arc;
 use std::time::Duration;
 
 use isoplane_test_support::wait_for;
 
-use isoplane_contracts::guest::invocation::{DispatchRecord, HttpRequest};
-
-use isoplane_execution::execution_engine::{
-    testing::RequestRoute, ExecutionConfig, ExecutionEngine,
-};
+use isoplane_execution::execution_engine::testing::RequestRoute;
 use isoplane_harness::fakes::*;
 use {
     isoplane_contracts::identity::Revision, isoplane_sandbox::wasm_sandbox::testing::InstanceSource,
 };
 
-mod common;
-use common::manifest;
-
-struct Rig {
-    cell: Arc<ExecutionEngine>,
-}
-
-fn rig(cfg: ExecutionConfig) -> Rig {
-    let (cell, _fetcher) = common::rig_resolving(cfg, "93.184.216.34:80");
-    Rig { cell }
-}
-
-fn http(cell: &ExecutionEngine, module: &Revision, path: &str) -> DispatchRecord {
-    cell.http_record(
-        module,
-        HttpRequest {
-            method: "GET".into(),
-            url: format!("http://app.example{path}"),
-            path: path.into(),
-            query: vec![],
-            headers: vec![],
-        },
-    )
-}
+use isoplane_harness::execution::{http, manifest};
 
 const T: Duration = Duration::from_secs(10);
 
 #[test]
 fn sequential_dispatches_are_counted_and_pay_for_one_activation() {
-    let r = rig(isoplane_harness::fakes::execution_config("metrics"));
+    let executor = execution::start(isoplane_harness::fakes::execution_config("metrics"));
     let act = Arc::new(FakeActivator::named(
         Revision::new("m", "v1"),
         FakeBehaviour::done(),
     ));
     let module = act.module().clone();
-    r.cell.register_module("acme", act, manifest("m")).unwrap();
+    executor
+        .register_module("acme", act, manifest("m"))
+        .unwrap();
     let mut acquired = Vec::new();
     for i in 0..5 {
-        let rec = http(&r.cell, &module, "/");
-        let result = r
-            .cell
+        let rec = http(&executor, &module, "/");
+        let result = executor
             .dispatch_blocking(&module, RequestRoute::Handler { route: "/".into() }, rec, T)
             .unwrap();
         acquired.push(result.acquired);
@@ -62,7 +37,9 @@ fn sequential_dispatches_are_counted_and_pay_for_one_activation() {
         // second activation; waiting for the pool measures the steady state.
         assert!(
             wait_for(
-                || r.cell.idle_instances(&module).is_some_and(|idle| idle >= 1),
+                || executor
+                    .idle_instances(&module)
+                    .is_some_and(|idle| idle >= 1),
                 Duration::from_secs(5)
             ),
             "the instance never returned to the pool after dispatch {i}"
@@ -75,24 +52,24 @@ fn sequential_dispatches_are_counted_and_pay_for_one_activation() {
     );
     assert_eq!(
         (
-            r.cell.metrics().dispatches,
-            r.cell.metrics().activation_count
+            executor.metrics().dispatches,
+            executor.metrics().activation_count
         ),
         (5, 1),
-        "the cell counts every dispatch and the one activation"
+        "the executor counts every dispatch and the one activation"
     );
-    r.cell.shutdown_blocking();
+    executor.shutdown_blocking();
 }
 
 #[test]
 fn each_application_is_charged_for_its_own_dispatches() {
-    let r = rig(isoplane_harness::fakes::execution_config("occupancy"));
+    let executor = execution::start(isoplane_harness::fakes::execution_config("occupancy"));
     let app = |name: &str, slice_occupancy_ns: u64| {
         let mut behaviour = FakeBehaviour::done();
         behaviour.slice_occupancy = Some(Duration::from_nanos(slice_occupancy_ns));
         let activator = Arc::new(FakeActivator::named(Revision::new(name, "v1"), behaviour));
         let module = activator.module().clone();
-        r.cell
+        executor
             .register_module("acme", activator, manifest(name))
             .unwrap();
         module
@@ -101,12 +78,11 @@ fn each_application_is_charged_for_its_own_dispatches() {
 
     for (module, dispatches) in [(&brief, 2), (&long, 3)] {
         for _ in 0..dispatches {
-            let result = r
-                .cell
+            let result = executor
                 .dispatch_blocking(
                     module,
                     RequestRoute::Handler { route: "/".into() },
-                    http(&r.cell, module, "/"),
+                    http(&executor, module, "/"),
                     T,
                 )
                 .unwrap();
@@ -114,11 +90,16 @@ fn each_application_is_charged_for_its_own_dispatches() {
         }
     }
 
-    let occupancy_ns = |module| r.cell.meters(module).expect("module meters").occupancy_ns();
+    let occupancy_ns = |module| {
+        executor
+            .meters(module)
+            .expect("module meters")
+            .occupancy_ns()
+    };
     assert_eq!(
         (occupancy_ns(&brief), occupancy_ns(&long)),
         (2 * 7, 3 * 13),
         "each application's meter holds the occupancy of its own slices"
     );
-    r.cell.shutdown_blocking();
+    executor.shutdown_blocking();
 }

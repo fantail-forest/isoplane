@@ -1,48 +1,22 @@
+use isoplane_harness::execution;
 use std::sync::Arc;
 use std::time::Duration;
 
 use isoplane_test_support::wait_for;
 
-use isoplane_contracts::guest::invocation::{DispatchRecord, HttpRequest};
 use isoplane_contracts::guest::result::{FutureError, ResultRecord};
 
-use isoplane_execution::execution_engine::{
-    testing::RequestRoute, ExecutionConfig, ExecutionEngine,
-};
+use isoplane_execution::execution_engine::testing::RequestRoute;
 use isoplane_harness::fakes::*;
 use {
     isoplane_contracts::identity::Revision, isoplane_sandbox::wasm_sandbox::testing::InstanceSource,
 };
 
-mod common;
-use common::manifest;
-
-struct Rig {
-    cell: Arc<ExecutionEngine>,
-    fetcher: Arc<FakeFetcher>,
-}
-
-fn rig_resolving(cfg: ExecutionConfig, addr: &str) -> Rig {
-    let (cell, fetcher) = common::rig_resolving(cfg, addr);
-    Rig { cell, fetcher }
-}
-
-fn http(cell: &ExecutionEngine, module: &Revision, path: &str) -> DispatchRecord {
-    cell.http_record(
-        module,
-        HttpRequest {
-            method: "GET".into(),
-            url: format!("http://app.example{path}"),
-            path: path.into(),
-            query: vec![],
-            headers: vec![],
-        },
-    )
-}
+use isoplane_harness::execution::{http, manifest};
 
 #[test]
 fn a_guest_cannot_fetch_a_private_address() {
-    let r = rig_resolving(
+    let (executor, fetcher) = execution::start_resolving(
         isoplane_harness::fakes::execution_config("ssrf"),
         "169.254.169.254:80",
     );
@@ -54,18 +28,17 @@ fn a_guest_cannot_fetch_a_private_address() {
         }]),
     ));
     let module = act.module().clone();
-    r.cell
+    executor
         .register_module("acme", act.clone(), manifest("prober"))
         .unwrap();
 
-    let rx = r
-        .cell
+    let rx = executor
         .submit(
             &module,
             RequestRoute::Handler {
                 route: "/probe".into(),
             },
-            http(&r.cell, &module, "/probe"),
+            http(&executor, &module, "/probe"),
         )
         .unwrap();
     assert!(
@@ -80,16 +53,16 @@ fn a_guest_cannot_fetch_a_private_address() {
         other => panic!("the metadata endpoint was reachable: {other:?}"),
     }
     assert!(
-        r.fetcher.connected_to.lock().is_empty(),
+        fetcher.connected_to.lock().is_empty(),
         "the host dialled a link-local address"
     );
     drop(rx);
-    r.cell.shutdown_blocking();
+    executor.shutdown_blocking();
 }
 
 #[test]
 fn an_endpoint_exception_lets_only_its_own_application_reach_a_private_peer() {
-    let r = rig_resolving(
+    let (executor, _fetcher) = execution::start_resolving(
         isoplane_harness::fakes::execution_config("exceptions"),
         "10.0.0.5:80",
     );
@@ -104,7 +77,7 @@ fn an_endpoint_exception_lets_only_its_own_application_reach_a_private_peer() {
     };
     let excepted = fetching("database-client");
     let other = fetching("neighbour");
-    r.cell
+    executor
         .register_with_grant(
             "acme",
             excepted.clone(),
@@ -120,20 +93,20 @@ fn an_endpoint_exception_lets_only_its_own_application_reach_a_private_peer() {
             .unwrap(),
         )
         .unwrap();
-    r.cell
+    executor
         .register_module("acme", other.clone(), manifest("neighbour"))
         .unwrap();
     let mut pending = Vec::new();
     for act in [&excepted, &other] {
         let module = act.module().clone();
         pending.push(
-            r.cell
+            executor
                 .submit(
                     &module,
                     RequestRoute::Handler {
                         route: "/query".into(),
                     },
-                    http(&r.cell, &module, "/query"),
+                    http(&executor, &module, "/query"),
                 )
                 .unwrap(),
         );
@@ -155,9 +128,9 @@ fn an_endpoint_exception_lets_only_its_own_application_reach_a_private_peer() {
             other.wakes()[0].result,
             ResultRecord::Err(FutureError::Denied(_))
         ),
-        "another application on the same cell must not inherit the exception: {:?}",
+        "another application on the same executor must not inherit the exception: {:?}",
         other.wakes()[0].result
     );
     drop(pending);
-    r.cell.shutdown_blocking();
+    executor.shutdown_blocking();
 }

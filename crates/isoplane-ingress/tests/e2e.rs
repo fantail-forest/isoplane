@@ -9,7 +9,7 @@ use isoplane_contracts::identity::CodeTier;
 use isoplane_ingress::AdmissionLimits;
 
 #[tokio::test]
-async fn http_request_resolves_to_a_version_and_reaches_the_cell() {
+async fn http_request_resolves_to_a_version_and_reaches_the_dispatcher() {
     let rig = start(
         Arc::new(FakeDispatcher::new()),
         standard_routes(),
@@ -27,9 +27,17 @@ async fn http_request_resolves_to_a_version_and_reaches_the_cell() {
     assert_eq!(r.status, 200, "a routed request is served");
     assert!(r.header("x-isoplane-version").is_none());
     assert!(r.header("x-isoplane-tier").is_none());
-    assert_eq!(r.json()["app"], "quotes", "the cell saw the routed app");
-    assert_eq!(r.json()["version"], "v1", "the cell saw the routed version");
-    assert_eq!(r.json()["tenant"], "acme", "the cell saw the tenant");
+    assert_eq!(
+        r.json()["app"],
+        "quotes",
+        "the dispatcher saw the routed app"
+    );
+    assert_eq!(
+        r.json()["version"],
+        "v1",
+        "the dispatcher saw the routed version"
+    );
+    assert_eq!(r.json()["tenant"], "acme", "the dispatcher saw the tenant");
     assert_eq!(r.json()["path"], "/api/quote");
     assert_eq!(r.json()["uri"], "/api/quote?x=1&&x=+%26&no&y=z=t");
     assert_eq!(
@@ -37,14 +45,14 @@ async fn http_request_resolves_to_a_version_and_reaches_the_cell() {
         serde_json::json!([["x", "1"], ["x", "+%26"], ["no", ""], ["y", "z=t"]])
     );
     assert_eq!(
-        rig.cell.http_dispatches(),
+        rig.recorder.http_dispatches(),
         1,
-        "exactly one dispatch reached the cell"
+        "exactly one dispatch reached the dispatcher"
     );
 }
 
 #[tokio::test]
-async fn an_unrouted_host_is_a_404_and_never_reaches_a_cell() {
+async fn an_unrouted_host_is_a_404_and_never_reaches_a_dispatcher() {
     let rig = start(
         Arc::new(FakeDispatcher::new()),
         standard_routes(),
@@ -54,7 +62,11 @@ async fn an_unrouted_host_is_a_404_and_never_reaches_a_cell() {
     let r = get(rig.addr, "nobody.isoplane.dev", "/", &[]).await;
     assert_eq!(r.status, 404, "an unrouted host is refused at the edge");
     assert!(r.body.is_empty());
-    assert_eq!(rig.cell.http_dispatches(), 0, "no cell was consulted");
+    assert_eq!(
+        rig.recorder.http_dispatches(),
+        0,
+        "no dispatcher was consulted"
+    );
 }
 
 #[tokio::test]
@@ -80,7 +92,7 @@ async fn malformed_hosts_never_dispatch_or_fall_back_to_an_installed_application
             "malformed Host {host} must not select an application"
         );
     }
-    assert_eq!(rig.cell.http_dispatches(), 0);
+    assert_eq!(rig.recorder.http_dispatches(), 0);
 }
 
 #[tokio::test]
@@ -121,7 +133,7 @@ async fn only_absent_hosts_use_the_absolute_request_authority() {
         drop(sender);
         driver.await.unwrap().unwrap();
     }
-    assert_eq!(rig.cell.http_dispatches(), 2);
+    assert_eq!(rig.recorder.http_dispatches(), 2);
 }
 
 #[tokio::test]
@@ -144,13 +156,18 @@ async fn one_ingress_port_routes_independent_applications_by_their_expected_host
     assert_eq!(quotes.json()["app"], "quotes");
     assert_eq!(orders.json()["app"], "orders");
     assert_eq!(orders.json()["tenant"], "acme");
-    assert_eq!(rig.cell.http_dispatches(), 2);
+    assert_eq!(rig.recorder.http_dispatches(), 2);
 }
 
 #[tokio::test]
 async fn a_guest_cannot_forge_platform_headers() {
-    let cell = Arc::new(FakeDispatcher::new());
-    let rig = start(cell.clone(), standard_routes(), AdmissionLimits::default()).await;
+    let recorder = Arc::new(FakeDispatcher::new());
+    let rig = start(
+        recorder.clone(),
+        standard_routes(),
+        AdmissionLimits::default(),
+    )
+    .await;
     rig.routes
         .insert(
             quotes_target("v2", CodeTier::Fast),
@@ -324,14 +341,14 @@ async fn proxy_shutdown_closes_keepalives_and_prevents_new_http_admission() {
         .collect()
         .await
         .unwrap();
-    let before = rig.cell.http_dispatches();
+    let before = rig.recorder.http_dispatches();
     rig.shutdown().await;
     assert!(
         sender.send_request(request()).await.is_err(),
         "a stopped proxy cannot accept a second keepalive request"
     );
     assert_eq!(
-        rig.cell.http_dispatches(),
+        rig.recorder.http_dispatches(),
         before,
         "shutdown must prevent further guest admission"
     );
@@ -371,7 +388,7 @@ async fn proxy_shutdown_cancels_an_incomplete_upload_without_waiting_for_more_by
         "shutdown must drop the pending upload transport"
     );
     assert_eq!(
-        rig.cell.http_dispatches(),
+        rig.recorder.http_dispatches(),
         0,
         "an incomplete legacy upload must not dispatch after cancellation"
     );
@@ -387,7 +404,7 @@ async fn proxy_shutdown_drops_a_blocked_response_body_before_returning() {
     use hyper::Request;
     use tokio_util::sync::CancellationToken;
 
-    let cell = Arc::new(FakeDispatcher::new());
+    let recorder = Arc::new(FakeDispatcher::new());
     let dispatcher = Arc::new(shutdown::BlockedResponse {
         polled: CancellationToken::new(),
         dropped: CancellationToken::new(),
@@ -396,7 +413,7 @@ async fn proxy_shutdown_drops_a_blocked_response_body_before_returning() {
     let news = common::local_target("news", "v1", CodeTier::Fast);
     routes.insert(news, &["news.example".into()]).unwrap();
     let mut rig = start_with_dispatcher(
-        cell,
+        recorder,
         routes,
         AdmissionLimits {
             max_in_flight: 1,
@@ -476,7 +493,7 @@ async fn an_upload_that_stops_sending_releases_the_connection() {
         .await
         .expect("stalled upload must close")
         .unwrap();
-    assert_eq!(rig.cell.http_dispatches(), 0);
+    assert_eq!(rig.recorder.http_dispatches(), 0);
     rig.shutdown().await;
 }
 

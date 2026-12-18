@@ -1,5 +1,4 @@
-mod common;
-
+use isoplane_harness::execution;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,22 +26,27 @@ fn rig() -> (Arc<ExecutionEngine>, Revision) {
         .load_template(&isoplane_fixtures::rust("quotes-api"))
         .map(|template| ActivationImage::new(engine, template, module.clone()))
         .expect("quotes-api.wasm must compile");
-    let (cell, _) = common::rig_resolving(
+    let (executor, _) = execution::start_resolving(
         isoplane_harness::fakes::execution_config("interleaving"),
         "93.184.216.34:80",
     );
-    cell.register_module("acme", Arc::new(activator), common::manifest("quotes-api"))
+    executor
+        .register_module(
+            "acme",
+            Arc::new(activator),
+            execution::manifest("quotes-api"),
+        )
         .expect("register quotes-api");
-    (cell, module)
+    (executor, module)
 }
 
 fn request(
-    cell: &ExecutionEngine,
+    executor: &ExecutionEngine,
     module: &Revision,
     path: &str,
     query: Vec<(String, String)>,
 ) -> isoplane_contracts::guest::invocation::DispatchRecord {
-    cell.http_record(
+    executor.http_record(
         module,
         HttpRequest {
             method: "GET".into(),
@@ -55,30 +59,36 @@ fn request(
 }
 
 /// Starts a dispatch that waits on a host timer for [`WAIT_MS`].
-fn waiting(cell: &ExecutionEngine, module: &Revision) -> Receiver<InvocationReply> {
-    let record = request(cell, module, "/park", vec![("ms".into(), WAIT_MS.into())]);
-    cell.submit(
+fn waiting(executor: &ExecutionEngine, module: &Revision) -> Receiver<InvocationReply> {
+    let record = request(
+        executor,
         module,
-        RequestRoute::Handler {
-            route: "/park".into(),
-        },
-        record,
-    )
-    .expect("the cell must admit the waiting dispatch")
+        "/park",
+        vec![("ms".into(), WAIT_MS.into())],
+    );
+    executor
+        .submit(
+            module,
+            RequestRoute::Handler {
+                route: "/park".into(),
+            },
+            record,
+        )
+        .expect("the executor must admit the waiting dispatch")
 }
 
 /// Waits, within a deadline that fails a hung test, until `admitted`
 /// dispatches have their instances and every resident instance has run a
 /// slice and parked.
-fn until_parked(cell: &ExecutionEngine, admitted: u64) -> Vec<InstanceId> {
+fn until_parked(executor: &ExecutionEngine, admitted: u64) -> Vec<InstanceId> {
     let mut ids = Vec::new();
     assert!(
         wait_for(
             || {
-                let metrics = cell.metrics();
-                ids = cell.resident_ids();
+                let metrics = executor.metrics();
+                ids = executor.resident_ids();
                 let parked = ids.iter().all(|id| {
-                    cell.slot(*id).is_some_and(|slot| {
+                    executor.slot(*id).is_some_and(|slot| {
                         slot.parks() > 0 && slot.state() == LifecycleTier::Parked
                     })
                 });
@@ -86,19 +96,19 @@ fn until_parked(cell: &ExecutionEngine, admitted: u64) -> Vec<InstanceId> {
             },
             Duration::from_secs(30)
         ),
-        "the cell never parked {admitted} dispatches: {ids:?}"
+        "the executor never parked {admitted} dispatches: {ids:?}"
     );
     ids
 }
 
 #[test]
 fn a_dispatch_joins_an_instance_whose_dispatch_is_waiting_and_finishes_first() {
-    let (cell, module) = rig();
-    let first = waiting(&cell, &module);
-    let instance = until_parked(&cell, 1)[0];
+    let (executor, module) = rig();
+    let first = waiting(&executor, &module);
+    let instance = until_parked(&executor, 1)[0];
 
-    let record = request(&cell, &module, "/routes", vec![]);
-    let second = cell
+    let record = request(&executor, &module, "/routes", vec![]);
+    let second = executor
         .dispatch_blocking(
             &module,
             RequestRoute::Handler {
@@ -122,25 +132,25 @@ fn a_dispatch_joins_an_instance_whose_dispatch_is_waiting_and_finishes_first() {
         "the first dispatch must still be waiting when the second finishes"
     );
     assert_eq!(
-        cell.metrics().served_shared,
+        executor.metrics().served_shared,
         1,
         "the second dispatch joined, it did not activate"
     );
-    cell.shutdown_blocking();
+    executor.shutdown_blocking();
 }
 
 #[test]
 fn a_full_instance_sends_the_next_dispatch_to_another() {
-    let (cell, module) = rig();
+    let (executor, module) = rig();
     let mut held = Vec::new();
     for admitted in 1..=8 {
-        held.push(waiting(&cell, &module));
-        until_parked(&cell, admitted);
+        held.push(waiting(&executor, &module));
+        until_parked(&executor, admitted);
     }
-    held.push(waiting(&cell, &module));
-    let instances = until_parked(&cell, 9);
+    held.push(waiting(&executor, &module));
+    let instances = until_parked(&executor, 9);
     assert_eq!(
-        (instances.len(), cell.metrics().served_shared),
+        (instances.len(), executor.metrics().served_shared),
         (2, 7),
         "the ninth dispatch must get a second instance once the first holds eight"
     );
@@ -150,5 +160,5 @@ fn a_full_instance_sends_the_next_dispatch_to_another() {
             "every dispatch must still be waiting"
         );
     }
-    cell.shutdown_blocking();
+    executor.shutdown_blocking();
 }

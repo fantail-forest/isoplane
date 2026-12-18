@@ -1,4 +1,5 @@
 mod compiled_guest;
+pub mod execution;
 pub mod fakes;
 pub mod logging;
 pub mod preparation;

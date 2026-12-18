@@ -1,5 +1,3 @@
-mod common;
-
 use isoplane_contracts::guest::invocation::HttpRequest;
 use isoplane_contracts::guest::result::ResultRecord;
 use isoplane_contracts::{
@@ -9,6 +7,7 @@ use isoplane_contracts::{
     lifecycle::LifecycleError,
 };
 use isoplane_execution::execution_engine::DebugRegistration;
+use isoplane_harness::execution;
 use isoplane_providers::application_secret_source::SettingsSnapshot;
 use isoplane_sandbox::wasm_sandbox::{Completion, SandboxProfile, WasmSandbox};
 use isoplane_sandbox::wasm_sandbox::{
@@ -25,21 +24,21 @@ use {
 };
 
 struct Rig {
-    cell: Arc<ExecutionEngine>,
+    executor: Arc<ExecutionEngine>,
     module: Revision,
     debug: Option<DebugRegistration>,
 }
 impl Drop for Rig {
     fn drop(&mut self) {
         drop(self.debug.take());
-        self.cell.shutdown_blocking();
+        self.executor.shutdown_blocking();
     }
 }
 
 const ENDPOINT: &str = "127.0.0.1:54121";
 
 fn manifest() -> AppManifest {
-    let mut policy = common::manifest("debug-cell");
+    let mut policy = execution::manifest("debug-executor");
     policy.guest_memory_bytes = Some((2u64 << 20).try_into().unwrap());
     policy
 }
@@ -47,7 +46,7 @@ fn manifest() -> AppManifest {
 fn capability(endpoint: &str) -> Result<DebugCapability, DebugFault> {
     let settings = SettingsSnapshot::freeze(
         "owner",
-        Revision::new("debug-cell", "v1"),
+        Revision::new("debug-executor", "v1"),
         Default::default(),
         vec![],
     )
@@ -126,22 +125,22 @@ fn program(park: bool) -> DebugModule {
 }
 
 fn rig(park: bool) -> Rig {
-    let module = Revision::new("debug-cell", "v1");
+    let module = Revision::new("debug-executor", "v1");
     let cfg = isoplane_harness::fakes::execution_config("debug");
     let capacity = isoplane_execution::execution_engine::testing::capacity(&cfg);
-    let (services, _) = common::services_resolving("93.184.216.34:80");
-    let cell = ExecutionEngine::start_debug(
+    let (services, _) = execution::services_resolving("93.184.216.34:80");
+    let executor = ExecutionEngine::start_debug(
         cfg,
         services,
         capacity,
         Arc::new(tokio::sync::mpsc::channel(1).0),
     )
     .unwrap();
-    let debug = cell
+    let debug = executor
         .register_debug(capability(ENDPOINT).unwrap(), program(park))
         .expect("register an approved guest");
     Rig {
-        cell,
+        executor,
         module,
         debug: Some(debug),
     }
@@ -160,54 +159,58 @@ fn request() -> HttpRequest {
 #[tokio::test]
 async fn a_debug_dispatch_initializes_raw_state_and_is_discarded_after_completion() {
     let rig = rig(false);
-    let record = rig.cell.http_record(&rig.module, request());
+    let record = rig.executor.http_record(&rig.module, request());
     assert_eq!(
         record.occupancy_budget_ms, DEBUG_BUDGET_MS,
         "debugger pauses must use the explicit local execution backstop"
     );
     let result = rig
-        .cell
+        .executor
         .dispatch_blocking(
             &rig.module,
             RequestRoute::Handler { route: "/".into() },
             record,
             Duration::from_secs(30),
         )
-        .expect("the shared cell must complete the debug dispatch");
+        .expect("the shared executor must complete the debug dispatch");
     assert_eq!(
         result.completion,
         Completion::Done,
         "raw initialization must precede the handler"
     );
     assert_eq!(result.status, 204, "the fixture has no response body");
-    await_terminal_cleanup(&rig.cell, result.instance).await;
+    await_terminal_cleanup(&rig.executor, result.instance).await;
     assert!(
-        rig.cell.resident_ids().is_empty(),
+        rig.executor.resident_ids().is_empty(),
         "debug state must not enter an idle reuse pool"
     );
     assert!(
-        rig.cell.futures().live_guest_future_ids().is_empty(),
+        rig.executor.futures().live_guest_future_ids().is_empty(),
         "completion must release every debug dispatch future"
     );
 }
 
 #[tokio::test]
-async fn an_awaiting_debug_guest_wakes_through_the_cell() {
+async fn an_awaiting_debug_guest_wakes_through_the_executor() {
     let rig = rig(true);
     let receiver = rig
-        .cell
+        .executor
         .submit(
             &rig.module,
             RequestRoute::Handler { route: "/".into() },
-            rig.cell.http_record(&rig.module, request()),
+            rig.executor.http_record(&rig.module, request()),
         )
         .expect("the debug dispatch must be admitted");
     let future = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
-            if let Some(instance) = rig.cell.resident_ids().first().copied() {
-                if rig.cell.instance_state(instance) == Some(LifecycleTier::Parked) {
-                    if let Some(future) =
-                        rig.cell.futures().live_guest_future_ids().first().copied()
+            if let Some(instance) = rig.executor.resident_ids().first().copied() {
+                if rig.executor.instance_state(instance) == Some(LifecycleTier::Parked) {
+                    if let Some(future) = rig
+                        .executor
+                        .futures()
+                        .live_guest_future_ids()
+                        .first()
+                        .copied()
                     {
                         break future;
                     }
@@ -218,7 +221,8 @@ async fn an_awaiting_debug_guest_wakes_through_the_cell() {
     })
     .await
     .expect("the debug dispatch never parked on its real host timer");
-    rig.cell.complete_future(future, ResultRecord::Ok(vec![]));
+    rig.executor
+        .complete_future(future, ResultRecord::Ok(vec![]));
     let result =
         tokio::task::spawn_blocking(move || receiver.recv_timeout(Duration::from_secs(30)))
             .await
@@ -227,25 +231,25 @@ async fn an_awaiting_debug_guest_wakes_through_the_cell() {
     assert_eq!(
         result.completion,
         Completion::Done,
-        "the shared cell must deliver the debug continuation"
+        "the shared executor must deliver the debug continuation"
     );
-    await_terminal_cleanup(&rig.cell, result.instance).await;
+    await_terminal_cleanup(&rig.executor, result.instance).await;
     assert!(
-        rig.cell.resident_ids().is_empty(),
+        rig.executor.resident_ids().is_empty(),
         "the resumed debug guest must be discarded"
     );
     assert!(
-        rig.cell.futures().live_guest_future_ids().is_empty(),
+        rig.executor.futures().live_guest_future_ids().is_empty(),
         "the timer and cancellation ownership must end"
     );
 }
 
 async fn await_terminal_cleanup(
-    cell: &ExecutionEngine,
+    executor: &ExecutionEngine,
     instance: isoplane_contracts::identity::InstanceId,
 ) {
     tokio::time::timeout(Duration::from_secs(30), async {
-        while cell.resident_ids().contains(&instance) {
+        while executor.resident_ids().contains(&instance) {
             tokio::task::yield_now().await;
         }
     })
@@ -255,17 +259,17 @@ async fn await_terminal_cleanup(
 
 #[test]
 fn debug_registration_refuses_a_production_wall_backstop() {
-    let (cell, _) = common::rig_resolving(
+    let (executor, _) = execution::start_resolving(
         isoplane_harness::fakes::execution_config("ordinary"),
         "93.184.216.34:80",
     );
     let rig = Rig {
-        cell,
-        module: Revision::new("debug-cell", "v1"),
+        executor,
+        module: Revision::new("debug-executor", "v1"),
         debug: None,
     };
     assert!(matches!(
-        rig.cell
+        rig.executor
             .register_debug(capability(ENDPOINT).unwrap(), program(false)),
         Err(LifecycleError::Denied)
     ));
@@ -282,7 +286,7 @@ fn debug_registration_requires_matching_loopback_authority_and_an_exclusive_engi
     ));
     let mut rig = rig(false);
     assert!(matches!(
-        rig.cell
+        rig.executor
             .register_debug(capability(ENDPOINT).unwrap(), program(false)),
         Err(LifecycleError::Denied)
     ));
@@ -290,9 +294,9 @@ fn debug_registration_requires_matching_loopback_authority_and_an_exclusive_engi
     assert!(target.pin(Arc::new(())).is_some());
     drop(rig.debug.take());
     assert!(target.pin(Arc::new(())).is_none());
-    rig.cell.shutdown_blocking();
+    rig.executor.shutdown_blocking();
     assert!(matches!(
-        rig.cell
+        rig.executor
             .register_debug(capability(ENDPOINT).unwrap(), program(false)),
         Err(LifecycleError::Stopped)
     ));
@@ -342,14 +346,14 @@ async fn a_debug_generation_denies_ordinary_readiness_activation() {
         .registration();
     assert!(
         matches!(
-            rig.cell
+            rig.executor
                 .check_ready(&id, std::time::Instant::now() + Duration::from_secs(10))
                 .await,
             Err(LifecycleError::Denied)
         ),
         "a private probe cannot open an unaccounted debug store"
     );
-    assert!(rig.cell.resident_ids().is_empty());
+    assert!(rig.executor.resident_ids().is_empty());
     assert!(rig
         .debug
         .as_ref()
@@ -361,7 +365,7 @@ async fn a_debug_generation_denies_ordinary_readiness_activation() {
 
 #[test]
 fn a_matching_wall_limit_does_not_grant_debug_authority() {
-    let (engine, _) = common::rig_resolving(
+    let (engine, _) = execution::start_resolving(
         ExecutionConfig {
             slice_wall_ms_cap: DEBUG_BUDGET_MS,
             ..isoplane_harness::fakes::execution_config("ordinary")

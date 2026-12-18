@@ -19,22 +19,22 @@ use tokio::net::TcpStream;
 pub struct Rig {
     pub addr: SocketAddr,
     pub proxy: HTTPServer,
-    pub cell: Arc<FakeDispatcher>,
+    pub recorder: Arc<FakeDispatcher>,
     pub routes: Arc<RoutePublication>,
     pub metrics: Arc<IngressMetrics>,
     server: Option<tokio::task::JoinHandle<Result<(), isoplane_ingress::http_server::HttpError>>>,
 }
 
 pub async fn start(
-    cell: Arc<FakeDispatcher>,
+    recorder: Arc<FakeDispatcher>,
     routes: Arc<RoutePublication>,
     cfg: AdmissionLimits,
 ) -> Rig {
-    start_with_dispatcher(cell.clone(), routes, cfg, cell).await
+    start_with_dispatcher(recorder.clone(), routes, cfg, recorder).await
 }
 
 pub async fn start_with_dispatcher(
-    cell: Arc<FakeDispatcher>,
+    recorder: Arc<FakeDispatcher>,
     routes: Arc<RoutePublication>,
     cfg: AdmissionLimits,
     dispatcher: Arc<dyn InvocationDispatcher>,
@@ -66,7 +66,7 @@ pub async fn start_with_dispatcher(
     Rig {
         addr,
         proxy,
-        cell,
+        recorder,
         routes,
         metrics,
         server: Some(server),

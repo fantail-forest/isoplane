@@ -69,12 +69,12 @@ async fn no_body_framing_returns_the_wire_response_and_preserves_background_work
             let response = request(&rig, method.clone()).await;
             assert_eq!(response.status.as_u16(), status, "{method}/{status} must finish successfully rather than being classified as requester cancellation");
             assert!(response.body.is_empty(), "HTTP no-body framing must suppress the guest's queued payload");
-            let cell = rig.node.engine();
-            while cell.counters().measured_dispatches() == 0 {
+            let executor = rig.node.engine();
+            while executor.counters().measured_dispatches() == 0 {
                 tokio::task::yield_now().await;
             }
-            assert_eq!(cell.futures().live_futures(), 1, "response framing must preserve the handed-over timer");
-            assert_eq!(cell.metrics().traps, 0, "completing a bodyless response must not trap");
+            assert_eq!(executor.futures().live_futures(), 1, "response framing must preserve the handed-over timer");
+            assert_eq!(executor.metrics().traps, 0, "completing a bodyless response must not trap");
         }).await.expect("a bodyless response must finish without awaiting its background timer");
         rig.shutdown().await;
     }
@@ -90,19 +90,22 @@ async fn a_same_slice_trap_cannot_be_hidden_by_no_body_response_headers() {
             StatusCode::BAD_GATEWAY,
             "the proxy must not publish 204 success before the trapping hot slice settles"
         );
-        let cell = rig.node.engine();
+        let executor = rig.node.engine();
         assert_eq!(
-            cell.metrics().traps,
+            executor.metrics().traps,
             1,
             "the original same-slice trap must remain visible to the host"
         );
         // The host answers before the dispatch's books close, so its
         // settlement is awaited rather than expected with the 502.
-        while cell.counters().measured_dispatches() == 0 {
+        while executor.counters().measured_dispatches() == 0 {
             tokio::task::yield_now().await;
         }
         assert_eq!(
-            (cell.counters().measured_dispatches(), cell.metrics().traps),
+            (
+                executor.counters().measured_dispatches(),
+                executor.metrics().traps
+            ),
             (1, 1),
             "the dispatch behind a failed no-body response settles once, as the trap it was"
         );

@@ -1,44 +1,19 @@
+use isoplane_harness::execution;
 use isoplane_harness::logging::GuestLogs;
 use std::sync::Arc;
 use std::time::Duration;
 
 use isoplane_test_support::wait_for;
 
-use isoplane_contracts::guest::invocation::{DispatchRecord, HttpRequest};
 use isoplane_sandbox::wasm_sandbox::Completion;
 
-use isoplane_execution::execution_engine::{
-    testing::RequestRoute, ExecutionConfig, ExecutionEngine,
-};
+use isoplane_execution::execution_engine::testing::RequestRoute;
 use isoplane_harness::fakes::*;
 use {
     isoplane_contracts::identity::Revision, isoplane_sandbox::wasm_sandbox::testing::InstanceSource,
 };
 
-mod common;
-use common::manifest;
-
-struct Rig {
-    cell: Arc<ExecutionEngine>,
-}
-
-fn rig(cfg: ExecutionConfig) -> Rig {
-    let (cell, _fetcher) = common::rig_resolving(cfg, "93.184.216.34:80");
-    Rig { cell }
-}
-
-fn http(cell: &ExecutionEngine, module: &Revision, path: &str) -> DispatchRecord {
-    cell.http_record(
-        module,
-        HttpRequest {
-            method: "GET".into(),
-            url: format!("http://app.example{path}"),
-            path: path.into(),
-            query: vec![],
-            headers: vec![],
-        },
-    )
-}
+use isoplane_harness::execution::{http, manifest};
 
 const T: Duration = Duration::from_secs(10);
 
@@ -48,7 +23,7 @@ const PARK_MS: u64 = 600_000;
 
 #[test]
 fn the_pending_futures_cap_refuses_the_extra_operation_and_keeps_the_instance_serving() {
-    let r = rig(isoplane_harness::fakes::execution_config(
+    let executor = execution::start(isoplane_harness::fakes::execution_config(
         "independent-app-limits",
     ));
     let limit = 6;
@@ -70,16 +45,15 @@ fn the_pending_futures_cap_refuses_the_extra_operation_and_keeps_the_instance_se
     let module = act.module().clone();
     let mut bounded = manifest("greedy");
     bounded.resource_limits.pending_futures_per_dispatch = Some(limit);
-    r.cell.register_module("acme", act, bounded).unwrap();
+    executor.register_module("acme", act, bounded).unwrap();
 
-    let mut rec = http(&r.cell, &module, "/greedy");
+    let mut rec = http(&executor, &module, "/greedy");
     rec.dispatch_id = 1;
     assert_eq!(
         rec.pending_futures_limit, limit,
         "the record tells the guest the cap the host applies"
     );
-    let greedy = r
-        .cell
+    let greedy = executor
         .submit(
             &module,
             RequestRoute::Handler {
@@ -89,13 +63,13 @@ fn the_pending_futures_cap_refuses_the_extra_operation_and_keeps_the_instance_se
         )
         .unwrap();
     assert!(
-        wait_for(|| r.cell.metrics().pending_cap_rejections == 1, T),
+        wait_for(|| executor.metrics().pending_cap_rejections == 1, T),
         "the operation past the cap is refused: {:?}",
-        r.cell.metrics()
+        executor.metrics()
     );
-    let instance = r.cell.resident_ids()[0];
+    let instance = executor.resident_ids()[0];
     assert_eq!(
-        r.cell
+        executor
             .futures()
             .pending_for_import(instance, "clock_deadline_in"),
         limit as usize,
@@ -106,10 +80,9 @@ fn the_pending_futures_cap_refuses_the_extra_operation_and_keeps_the_instance_se
         "the capped dispatch keeps waiting on the operations it was allowed"
     );
 
-    let mut rec = http(&r.cell, &module, "/again");
+    let mut rec = http(&executor, &module, "/again");
     rec.dispatch_id = 2;
-    let again = r
-        .cell
+    let again = executor
         .dispatch_blocking(
             &module,
             RequestRoute::Handler {
@@ -129,7 +102,7 @@ fn the_pending_futures_cap_refuses_the_extra_operation_and_keeps_the_instance_se
         (instance, Completion::Done, 200, b"still serving".as_slice()),
         "the instance the cap refused on still serves its next dispatch"
     );
-    assert_eq!(r.cell.metrics().traps, 0, "a cap refusal is not a trap");
+    assert_eq!(executor.metrics().traps, 0, "a cap refusal is not a trap");
 
     let ok = Arc::new(FakeActivator::named(
         Revision::new("higher-limit-app", "v1"),
@@ -140,13 +113,12 @@ fn the_pending_futures_cap_refuses_the_extra_operation_and_keeps_the_instance_se
         }]),
     ));
     let ok_mod = ok.module().clone();
-    r.cell
+    executor
         .register_module("acme", ok, manifest("higher-limit-app"))
         .unwrap();
-    let mut rec = http(&r.cell, &ok_mod, "/ok");
+    let mut rec = http(&executor, &ok_mod, "/ok");
     rec.dispatch_id = 2;
-    let rx = r
-        .cell
+    let rx = executor
         .submit(
             &ok_mod,
             RequestRoute::Handler {
@@ -157,24 +129,24 @@ fn the_pending_futures_cap_refuses_the_extra_operation_and_keeps_the_instance_se
         .unwrap();
     assert!(
         wait_for(
-            || r.cell.futures().live_futures() >= (limit + 3) as usize,
+            || executor.futures().live_futures() >= (limit + 3) as usize,
             Duration::from_secs(5)
         ),
         "the sibling application was capped by another application's allowance"
     );
     assert_eq!(
-        r.cell.metrics().pending_cap_rejections,
+        executor.metrics().pending_cap_rejections,
         1,
         "only the application with the small allowance was capped"
     );
     drop(rx);
     drop(greedy);
-    r.cell.shutdown_blocking();
+    executor.shutdown_blocking();
 }
 
 #[test]
 fn response_completion_hands_work_to_background_without_holding_the_request_open() {
-    let r = rig(isoplane_harness::fakes::execution_config("handover"));
+    let executor = execution::start(isoplane_harness::fakes::execution_config("handover"));
     let act = Arc::new(FakeActivator::named(
         Revision::new("handover", "v1"),
         FakeBehaviour::program([
@@ -189,15 +161,15 @@ fn response_completion_hands_work_to_background_without_holding_the_request_open
         ]),
     ));
     let module = act.module().clone();
-    r.cell
+    executor
         .register_module("acme", act, manifest("handover"))
         .unwrap();
     let send = || {
-        r.cell
+        executor
             .dispatch_blocking(
                 &module,
                 RequestRoute::Handler { route: "/".into() },
-                http(&r.cell, &module, "/"),
+                http(&executor, &module, "/"),
                 T,
             )
             .unwrap()
@@ -209,28 +181,27 @@ fn response_completion_hands_work_to_background_without_holding_the_request_open
     );
     assert!(
         wait_for(
-            || r.cell.counters().measured_dispatches() == 1
-                && r.cell.idle_instances(&module) == Some(1),
+            || executor.counters().measured_dispatches() == 1
+                && executor.idle_instances(&module) == Some(1),
             T
         ),
         "the request ends while its operation is still pending"
     );
-    assert_eq!(r.cell.futures().live_futures(), 1);
-    let future = r.cell.futures().live_future_ids()[0];
-    r.cell.complete_future(
+    assert_eq!(executor.futures().live_futures(), 1);
+    let future = executor.futures().live_future_ids()[0];
+    executor.complete_future(
         future,
         isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),
     );
     assert!(
         wait_for(
-            || r.cell.counters().measured_dispatches() == 2
-                && r.cell.idle_instances(&module) == Some(1),
+            || executor.counters().measured_dispatches() == 2
+                && executor.idle_instances(&module) == Some(1),
             T
         ),
         "background work runs without a new request"
     );
-    let slot = r
-        .cell
+    let slot = executor
         .slot(first.instance)
         .expect("the instance remains warm");
     assert_eq!(
@@ -238,7 +209,7 @@ fn response_completion_hands_work_to_background_without_holding_the_request_open
         isoplane_execution::execution_engine::testing::INSTANCE_WORK
     );
     assert_eq!(
-        r.cell.meters(&module).unwrap().dispatches(),
+        executor.meters(&module).unwrap().dispatches(),
         1,
         "background execution is not a request"
     );
@@ -247,12 +218,12 @@ fn response_completion_hands_work_to_background_without_holding_the_request_open
         (second.instance, second.status, second.body.as_ref()),
         (first.instance, 200, b"warm".as_slice())
     );
-    r.cell.shutdown_blocking();
+    executor.shutdown_blocking();
 }
 
 #[test]
 fn entering_grace_wakes_the_dispatch_cancellation_future() {
-    let rig = rig(isoplane_harness::fakes::execution_config("cancellation"));
+    let executor = execution::start(isoplane_harness::fakes::execution_config("cancellation"));
     let activator = Arc::new(FakeActivator::named(
         Revision::new("cancellation", "v1"),
         FakeBehaviour::program([
@@ -264,15 +235,14 @@ fn entering_grace_wakes_the_dispatch_cancellation_future() {
         ]),
     ));
     let module = activator.module().clone();
-    rig.cell
+    executor
         .register_module("tenant", activator, manifest("cancellation"))
         .expect("registering the cancellation guest");
-    let result = rig
-        .cell
+    let result = executor
         .dispatch_blocking(
             &module,
             RequestRoute::Handler { route: "/".into() },
-            http(&rig.cell, &module, "/"),
+            http(&executor, &module, "/"),
             T,
         )
         .expect("the cancellation wake must resume the parked guest");
@@ -285,7 +255,7 @@ fn entering_grace_wakes_the_dispatch_cancellation_future() {
 
 #[test]
 fn operator_budgets_reach_the_dispatch_and_pending_future_table() {
-    let r = rig(isoplane_harness::fakes::execution_config(
+    let executor = execution::start(isoplane_harness::fakes::execution_config(
         "operator-budgets",
     ));
     let act = Arc::new(FakeActivator::named(
@@ -298,17 +268,16 @@ fn operator_budgets_reach_the_dispatch_and_pending_future_table() {
     let mut app = manifest("bounded");
     app.resource_limits.pending_futures_per_dispatch = Some(2);
     app.resource_limits.occupancy_ms_per_dispatch = Some(1234);
-    r.cell
+    executor
         .register_module("acme", act, app)
         .expect("configured module registers");
-    let rec = http(&r.cell, &module, "/bounded");
+    let rec = http(&executor, &module, "/bounded");
     assert_eq!(
         (rec.occupancy_budget_ms, rec.pending_futures_limit),
         (1234, 2),
         "the dispatch must carry the configured occupancy budget and pending cap"
     );
-    let parked = r
-        .cell
+    let parked = executor
         .submit(
             &module,
             RequestRoute::Handler {
@@ -316,24 +285,24 @@ fn operator_budgets_reach_the_dispatch_and_pending_future_table() {
             },
             rec,
         )
-        .expect("the cell admits the dispatch");
+        .expect("the executor admits the dispatch");
     assert!(
-        wait_for(|| r.cell.metrics().pending_cap_rejections == 1, T),
+        wait_for(|| executor.metrics().pending_cap_rejections == 1, T),
         "the third pending future must trip the operator cap: {:?}",
-        r.cell.metrics()
+        executor.metrics()
     );
     assert_eq!(
-        r.cell
+        executor
             .futures()
-            .pending_for_import(r.cell.resident_ids()[0], "clock_deadline_in"),
+            .pending_for_import(executor.resident_ids()[0], "clock_deadline_in"),
         2,
         "the first two stay pending"
     );
     assert_eq!(
-        r.cell.metrics().traps,
+        executor.metrics().traps,
         0,
         "the configured cap refuses an operation without trapping"
     );
     drop(parked);
-    r.cell.shutdown_blocking();
+    executor.shutdown_blocking();
 }

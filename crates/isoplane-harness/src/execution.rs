@@ -1,8 +1,12 @@
+//! Execution fixtures shared across integration binaries. Each call binds
+//! new services and an isolated worker pool to the requested configuration.
+use isoplane_contracts::guest::invocation::{DispatchRecord, HttpRequest};
+use isoplane_contracts::identity::Revision;
 use std::sync::Arc;
 
 use isoplane_contracts::config::{AppManifest, Bindings};
 
-use isoplane_harness::fakes::FakeFetcher;
+use crate::fakes::FakeFetcher;
 use isoplane_sandbox::wasm_sandbox::ConnectionSettings;
 use isoplane_sandbox::wasm_sandbox::Resolver;
 use {
@@ -10,7 +14,7 @@ use {
     isoplane_sandbox::wasm_sandbox::OperationServices,
 };
 
-pub struct Fixed(pub Vec<std::net::SocketAddr>);
+struct Fixed(Vec<std::net::SocketAddr>);
 #[async_trait::async_trait]
 impl Resolver for Fixed {
     async fn resolve(
@@ -22,23 +26,22 @@ impl Resolver for Fixed {
     }
 }
 
-/// A cell with a controlled fetcher and an egress resolver fixed to `addr`.
-#[allow(
-    dead_code,
-    reason = "Integration test binaries share helpers and use different entry points"
-)]
-pub fn rig_resolving(cfg: ExecutionConfig, addr: &str) -> (Arc<ExecutionEngine>, Arc<FakeFetcher>) {
-    isoplane_harness::logging::LogCapture::global();
+/// An executor with a controlled fetcher and an egress resolver fixed to `addr`.
+pub fn start_resolving(
+    cfg: ExecutionConfig,
+    addr: &str,
+) -> (Arc<ExecutionEngine>, Arc<FakeFetcher>) {
+    crate::logging::LogCapture::global();
     let (svc, fetcher) = services_resolving(addr);
-    let cell = ExecutionEngine::new(cfg, svc).expect("a cell starts");
-    (cell, fetcher)
+    let executor = ExecutionEngine::new(cfg, svc).expect("an executor starts");
+    (executor, fetcher)
 }
 
 pub fn services_resolving(addr: &str) -> (Arc<OperationServices>, Arc<FakeFetcher>) {
     let fetcher = Arc::new(FakeFetcher::default());
     let egress = ConnectionSettings::new(
         Box::new(Fixed(vec![addr.parse().expect("a literal address")])),
-        isoplane_harness::uniform_connection_limits(1024),
+        crate::uniform_connection_limits(1024),
     );
     let svc = Arc::new(OperationServices::new(egress).with_http(fetcher.clone()));
     (svc, fetcher)
@@ -52,4 +55,21 @@ pub fn manifest(name: &str) -> AppManifest {
         name: name.into(),
         bindings: Bindings::default(),
     }
+}
+
+pub fn start(cfg: ExecutionConfig) -> Arc<ExecutionEngine> {
+    start_resolving(cfg, "93.184.216.34:80").0
+}
+
+pub fn http(executor: &ExecutionEngine, module: &Revision, path: &str) -> DispatchRecord {
+    executor.http_record(
+        module,
+        HttpRequest {
+            method: "GET".into(),
+            url: format!("http://app.example{path}"),
+            path: path.into(),
+            query: vec![],
+            headers: vec![],
+        },
+    )
 }

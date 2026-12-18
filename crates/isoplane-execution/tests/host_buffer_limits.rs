@@ -1,5 +1,5 @@
+use isoplane_harness::execution;
 use isoplane_test_support::WAT_DISPATCH_ID;
-mod common;
 
 use std::mem::size_of;
 use std::sync::Arc;
@@ -40,23 +40,24 @@ fn rig(
             .map(|template| ActivationImage::new(engine, template, module.clone()))
             .expect("hostile guest passes the real validator"),
     );
-    let (cell, _) = common::rig_resolving(
+    let (executor, _) = execution::start_resolving(
         ExecutionConfig {
             guest_resources: resources,
             ..isoplane_harness::fakes::execution_config("host-buffers")
         },
         "93.184.216.34:80",
     );
-    let mut manifest = common::manifest("host-buffers");
+    let mut manifest = execution::manifest("host-buffers");
     manifest.guest_memory_bytes =
         Some(GuestMemoryBytes::new(memory_pages * 65536).expect("whole-page allowance"));
-    cell.register_module("owner", activator, manifest)
+    executor
+        .register_module("owner", activator, manifest)
         .expect("register hostile guest");
-    (cell, module)
+    (executor, module)
 }
 
-fn dispatch(cell: &ExecutionEngine, module: &Revision) -> InvocationReply {
-    let record = cell.http_record(
+fn dispatch(executor: &ExecutionEngine, module: &Revision) -> InvocationReply {
+    let record = executor.http_record(
         module,
         HttpRequest {
             method: "GET".into(),
@@ -66,13 +67,14 @@ fn dispatch(cell: &ExecutionEngine, module: &Revision) -> InvocationReply {
             headers: vec![],
         },
     );
-    cell.dispatch_blocking(
-        module,
-        RequestRoute::Handler { route: "/".into() },
-        record,
-        Duration::from_secs(10),
-    )
-    .expect("hostile dispatch completes without hanging")
+    executor
+        .dispatch_blocking(
+            module,
+            RequestRoute::Handler { route: "/".into() },
+            record,
+            Duration::from_secs(10),
+        )
+        .expect("hostile dispatch completes without hanging")
 }
 
 #[test]
@@ -97,7 +99,7 @@ fn repeated_trace_names_and_empty_spans_are_bounded_and_released_between_warm_re
     ] {
         // This test needs four requests on one store. Give the one-page
         // guest room below the retirement threshold.
-        let (cell, module) = rig(
+        let (executor, module) = rig(
             2,
             &format!(
                 r#"(module
@@ -119,7 +121,7 @@ fn repeated_trace_names_and_empty_spans_are_bounded_and_released_between_warm_re
         );
         let mut instance = None;
         for _ in 0..4 {
-            let result = dispatch(&cell, &module);
+            let result = dispatch(&executor, &module);
             assert_eq!(
                 result.completion,
                 Completion::Done,
@@ -134,13 +136,13 @@ fn repeated_trace_names_and_empty_spans_are_bounded_and_released_between_warm_re
             instance = Some(result.instance);
             assert!(
                 wait_for(
-                    || cell.idle_instances(&module) == Some(1),
+                    || executor.idle_instances(&module) == Some(1),
                     Duration::from_secs(10)
                 ),
                 "the completed instance never returned to its warm pool"
             );
         }
-        cell.shutdown_blocking();
+        executor.shutdown_blocking();
     }
 }
 
@@ -154,7 +156,7 @@ fn repeating_a_small_response_write_cannot_exceed_the_effective_application_buff
     })
     .expect("encode response head");
     let encoded = isoplane_test_support::wat_bytes(&head);
-    let (cell, module) = rig(
+    let (executor, module) = rig(
         1,
         &format!(
             r#"(module
@@ -179,7 +181,7 @@ fn repeating_a_small_response_write_cannot_exceed_the_effective_application_buff
         ),
         GuestResourceLimits::default(),
     );
-    let result = dispatch(&cell, &module);
+    let result = dispatch(&executor, &module);
     assert_eq!(
         result.completion,
         Completion::Done,
@@ -188,7 +190,9 @@ fn repeating_a_small_response_write_cannot_exceed_the_effective_application_buff
     let accepted_bytes =
         ((65536 - size_of::<isoplane_sandbox::wasm_sandbox::testing::Response>()) / 4096) * 4096;
     assert_eq!(result.body.len(), accepted_bytes, "the same 4KiB guest buffer cannot create 96KiB of retained host body under a 64KiB allowance");
-    let slot = cell.slot(result.instance).expect("the producing instance");
+    let slot = executor
+        .slot(result.instance)
+        .expect("the producing instance");
     let mut responses = slot.test_context().test_platform().inspect_responses();
     let next_response = || ResponseHead {
         status: 200,
@@ -207,7 +211,7 @@ fn repeating_a_small_response_write_cannot_exceed_the_effective_application_buff
         .expect("dropping the result returns capacity to its producer");
     responses.take(handle).unwrap();
     drop(responses);
-    cell.shutdown_blocking();
+    executor.shutdown_blocking();
 }
 
 #[test]
@@ -220,7 +224,7 @@ fn repeated_response_heads_exhaust_the_configured_handle_count() {
     })
     .expect("encode response head");
     let encoded = isoplane_test_support::wat_bytes(&head);
-    let (cell, module) = rig(
+    let (executor, module) = rig(
         1,
         &format!(
             r#"(module
@@ -242,13 +246,13 @@ fn repeated_response_heads_exhaust_the_configured_handle_count() {
             ..Default::default()
         },
     );
-    let result = dispatch(&cell, &module);
+    let result = dispatch(&executor, &module);
     assert_eq!(
         result.completion,
         Completion::Trapped,
         "synchronous response allocation failure is contained as a guest trap"
     );
-    cell.shutdown_blocking();
+    executor.shutdown_blocking();
 }
 
 /// Two requests share one instance. The second finishes by naming the response
@@ -268,7 +272,7 @@ fn completion_cannot_select_another_live_requests_response() {
     // test. The second call asks the host to resume the first request, then
     // completes with the first request's handle. The resumed first request
     // completes with that same handle, which it owns.
-    let (cell, module) = rig(
+    let (executor, module) = rig(
         2,
         &format!(
             r#"(module
@@ -297,11 +301,11 @@ fn completion_cannot_select_another_live_requests_response() {
         ),
         GuestResourceLimits::default(),
     );
-    let first = cell
+    let first = executor
         .submit(
             &module,
             RequestRoute::Handler { route: "/".into() },
-            cell.http_record(
+            executor.http_record(
                 &module,
                 HttpRequest {
                     method: "GET".into(),
@@ -315,18 +319,18 @@ fn completion_cannot_select_another_live_requests_response() {
         .expect("first request");
     assert!(
         wait_for(
-            || cell
+            || executor
                 .resident_ids()
                 .first()
-                .is_some_and(|id| cell.slot(*id).is_some_and(|slot| slot.parks() > 0)),
+                .is_some_and(|id| executor.slot(*id).is_some_and(|slot| slot.parks() > 0)),
             Duration::from_secs(10)
         ),
         "the first request never parked"
     );
 
-    let second = dispatch(&cell, &module);
+    let second = dispatch(&executor, &module);
     assert_eq!(
-        cell.metrics().served_shared,
+        executor.metrics().served_shared,
         1,
         "the second request must join the instance the first is waiting on"
     );
@@ -356,5 +360,5 @@ fn completion_cannot_select_another_live_requests_response() {
         ),
         "the first request must receive the response it created, intact"
     );
-    cell.shutdown_blocking();
+    executor.shutdown_blocking();
 }

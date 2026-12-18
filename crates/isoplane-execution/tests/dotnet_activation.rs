@@ -1,5 +1,5 @@
+use isoplane_harness::execution;
 use isoplane_harness::logging::GuestLogs;
-mod common;
 
 use isoplane_contracts::guest::invocation::HttpRequest;
 use isoplane_contracts::identity::Revision;
@@ -10,7 +10,7 @@ use isoplane_sandbox::wasm_sandbox::{GuestFile, GuestFiles, WasmSandbox};
 use std::sync::Arc;
 use std::time::Duration;
 
-fn activation_cell(settings: &[u8]) -> (Arc<ExecutionEngine>, Revision) {
+fn activation_executor(settings: &[u8]) -> (Arc<ExecutionEngine>, Revision) {
     let engine = Arc::new(
         WasmSandbox::new(isoplane_fixtures::engine_config(4))
             .expect("the managed activation engine must start"),
@@ -28,7 +28,7 @@ fn activation_cell(settings: &[u8]) -> (Arc<ExecutionEngine>, Revision) {
         .with_application_files(GuestFiles::new(files).expect("valid activation package files"))
         .expect("bind the managed activation probe");
     let activator = ActivationImage::new(engine, template, module.clone());
-    let cell = common::rig_resolving(
+    let executor = execution::start_resolving(
         isoplane_harness::fakes::execution_config("managed-activation"),
         "93.184.216.34:80",
     )
@@ -44,19 +44,21 @@ fn activation_cell(settings: &[u8]) -> (Arc<ExecutionEngine>, Revision) {
     .unwrap()
     .authorize("tenant", &module)
     .unwrap();
-    cell.register_with_grant(
-        "tenant",
-        Arc::new(activator),
-        common::manifest("managed-activation"),
-        grant,
-    )
-    .expect("the activation fixture must receive its settings");
-    (cell, module)
+    executor
+        .register_with_grant(
+            "tenant",
+            Arc::new(activator),
+            execution::manifest("managed-activation"),
+            grant,
+        )
+        .expect("the activation fixture must receive its settings");
+    (executor, module)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn interpreted_activation_awaits_its_timer_before_dispatch_and_does_not_repeat() {
-    let (cell, module) = activation_cell(br#"{"activation-timer":"enabled","probe":"unprepared"}"#);
+    let (executor, module) =
+        activation_executor(br#"{"activation-timer":"enabled","probe":"unprepared"}"#);
     let mut first_instance = None;
     for _ in 0..2 {
         let request = HttpRequest {
@@ -66,13 +68,13 @@ async fn interpreted_activation_awaits_its_timer_before_dispatch_and_does_not_re
             query: vec![],
             headers: vec![],
         };
-        let response = cell
+        let response = executor
             .dispatch(
                 &module,
                 RequestRoute::Handler {
                     route: "/activations".into(),
                 },
-                cell.http_record(&module, request),
+                executor.http_record(&module, request),
                 Duration::from_secs(60),
             )
             .await
@@ -81,7 +83,8 @@ async fn interpreted_activation_awaits_its_timer_before_dispatch_and_does_not_re
             response.status,
             200,
             "activation must complete successfully: {response:?}; logs: {:?}",
-            cell.slot(response.instance)
+            executor
+                .slot(response.instance)
                 .map(|slot| slot.test_context().logs())
         );
         assert_eq!(
@@ -95,19 +98,19 @@ async fn interpreted_activation_awaits_its_timer_before_dispatch_and_does_not_re
             "both requests must exercise the same activated instance"
         );
         tokio::time::timeout(Duration::from_secs(60), async {
-            while cell.idle_instances(&module) != Some(1) {
+            while executor.idle_instances(&module) != Some(1) {
                 tokio::task::yield_now().await;
             }
         })
         .await
         .expect("the activated guest must return to the reuse pool");
     }
-    cell.shutdown_blocking();
+    executor.shutdown_blocking();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn failed_activation_discards_the_instance_before_another_request() {
-    let (cell, module) = activation_cell(
+    let (executor, module) = activation_executor(
         br#"{"activation-timer":"enabled","activation-failure":"enabled","probe":"unprepared"}"#,
     );
     let mut previous = None;
@@ -119,13 +122,13 @@ async fn failed_activation_discards_the_instance_before_another_request() {
             query: vec![],
             headers: vec![],
         };
-        let result = cell
+        let result = executor
             .dispatch(
                 &module,
                 RequestRoute::Handler {
                     route: "/activations".into(),
                 },
-                cell.http_record(&module, request),
+                executor.http_record(&module, request),
                 Duration::from_secs(60),
             )
             .await
@@ -137,11 +140,11 @@ async fn failed_activation_discards_the_instance_before_another_request() {
         );
         tokio::time::timeout(Duration::from_secs(60), async {
             loop {
-                if cell.slot(result.instance).is_none() {
+                if executor.slot(result.instance).is_none() {
                     break;
                 }
                 assert_ne!(
-                    cell.idle_instances(&module),
+                    executor.idle_instances(&module),
                     Some(1),
                     "a failed activation must not return to the reuse pool"
                 );
@@ -153,5 +156,5 @@ async fn failed_activation_discards_the_instance_before_another_request() {
         assert_ne!(previous, Some(result.instance));
         previous = Some(result.instance);
     }
-    cell.shutdown_blocking();
+    executor.shutdown_blocking();
 }

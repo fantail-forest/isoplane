@@ -1,9 +1,9 @@
+use isoplane_harness::execution;
 use std::sync::Arc;
 use std::time::Duration;
 
 use isoplane_test_support::wait_for;
 
-use isoplane_contracts::guest::invocation::{DispatchRecord, HttpRequest};
 use isoplane_contracts::guest::result::ResultRecord;
 use isoplane_sandbox::wasm_sandbox::Completion;
 
@@ -15,30 +15,7 @@ use {
     isoplane_contracts::identity::Revision, isoplane_sandbox::wasm_sandbox::testing::InstanceSource,
 };
 
-mod common;
-use common::manifest;
-
-struct Rig {
-    cell: Arc<ExecutionEngine>,
-}
-
-fn rig(cfg: ExecutionConfig) -> Rig {
-    let (cell, _fetcher) = common::rig_resolving(cfg, "93.184.216.34:80");
-    Rig { cell }
-}
-
-fn http(cell: &ExecutionEngine, module: &Revision, path: &str) -> DispatchRecord {
-    cell.http_record(
-        module,
-        HttpRequest {
-            method: "GET".into(),
-            url: format!("http://app.example{path}"),
-            path: path.into(),
-            query: vec![],
-            headers: vec![],
-        },
-    )
-}
+use isoplane_harness::execution::{http, manifest};
 
 const T: Duration = Duration::from_secs(10);
 
@@ -48,7 +25,7 @@ const PARK_MS: u64 = 600_000;
 
 #[test]
 fn a_budget_killed_spinner_does_not_block_another_tenants_wake() {
-    let r = rig(ExecutionConfig {
+    let executor = execution::start(ExecutionConfig {
         exec_threads: 1,
         ..isoplane_harness::fakes::execution_config("c7")
     });
@@ -58,7 +35,7 @@ fn a_budget_killed_spinner_does_not_block_another_tenants_wake() {
         FakeBehaviour::program([Step::HardKill]),
     ));
     let spin_mod = spinner.module().clone();
-    r.cell
+    executor
         .register_module("noisy", spinner, manifest("spinner"))
         .unwrap();
 
@@ -78,19 +55,19 @@ fn a_budget_killed_spinner_does_not_block_another_tenants_wake() {
         FakeBehaviour::program(round_trip.iter().cloned().chain(round_trip.iter().cloned())),
     ));
     let victim_mod = victim.module().clone();
-    r.cell
+    executor
         .register_module("quiet", victim, manifest("victim"))
         .unwrap();
 
-    wake_once(&r, &victim_mod);
+    wake_once(&executor, &victim_mod);
 
     let mut spins = Vec::new();
     for i in 0..2 {
-        let mut rec = http(&r.cell, &spin_mod, "/spin");
+        let mut rec = http(&executor, &spin_mod, "/spin");
         rec.dispatch_id = 1000 + i;
         rec.occupancy_budget_ms = 50;
         spins.push(
-            r.cell
+            executor
                 .submit(
                     &spin_mod,
                     RequestRoute::Handler {
@@ -117,24 +94,23 @@ fn a_budget_killed_spinner_does_not_block_another_tenants_wake() {
         );
     }
 
-    wake_once(&r, &victim_mod);
+    wake_once(&executor, &victim_mod);
 
-    let m = r.cell.metrics();
+    let m = executor.metrics();
     assert_eq!(
         m.traps, 0,
         "budget kills are not guest traps, and the victim never trapped"
     );
     assert_eq!(m.budget_kills, 2, "both spinners were killed at budget");
-    r.cell.shutdown_blocking();
+    executor.shutdown_blocking();
 }
 
 /// One park-then-wake round trip for the victim tenant.
-fn wake_once(r: &Rig, module: &Revision) {
+fn wake_once(executor: &ExecutionEngine, module: &Revision) {
     let before: std::collections::HashSet<u64> =
-        r.cell.futures().live_future_ids().into_iter().collect();
-    let rec = http(&r.cell, module, "/wake");
-    let rx = r
-        .cell
+        executor.futures().live_future_ids().into_iter().collect();
+    let rec = http(executor, module, "/wake");
+    let rx = executor
         .submit(
             module,
             RequestRoute::Handler {
@@ -151,8 +127,7 @@ fn wake_once(r: &Rig, module: &Revision) {
         assert!(
             wait_for(
                 || {
-                    found = r
-                        .cell
+                    found = executor
                         .futures()
                         .live_future_ids()
                         .into_iter()
@@ -166,7 +141,7 @@ fn wake_once(r: &Rig, module: &Revision) {
         found.unwrap()
     };
 
-    r.cell.complete_future(id, ResultRecord::Ok(b"v".to_vec()));
+    executor.complete_future(id, ResultRecord::Ok(b"v".to_vec()));
     let out = rx.recv_timeout(T).expect("the victim never woke");
     assert_eq!(out.status, 200, "victim failed: {:?}", out.trap);
     assert_eq!(out.slices, 2, "expected dispatch + one wake");
@@ -174,7 +149,7 @@ fn wake_once(r: &Rig, module: &Revision) {
 
 #[test]
 fn the_breaker_fails_a_repeat_offender_fast_without_entering_the_guest() {
-    let r = rig(ExecutionConfig {
+    let executor = execution::start(ExecutionConfig {
         exec_threads: 2,
         ..isoplane_harness::fakes::execution_config("breaker")
     });
@@ -183,16 +158,15 @@ fn the_breaker_fails_a_repeat_offender_fast_without_entering_the_guest() {
         FakeBehaviour::program([Step::HardKill]),
     ));
     let module = act.module().clone();
-    r.cell
+    executor
         .register_module("acme", act.clone(), manifest("hangs"))
         .unwrap();
 
     let mut killed_occupancy = Vec::new();
     for _ in 0..3 {
-        let mut rec = http(&r.cell, &module, "/hang");
+        let mut rec = http(&executor, &module, "/hang");
         rec.occupancy_budget_ms = 10;
-        let out = r
-            .cell
+        let out = executor
             .dispatch_blocking(
                 &module,
                 RequestRoute::Handler {
@@ -215,11 +189,10 @@ fn the_breaker_fails_a_repeat_offender_fast_without_entering_the_guest() {
     );
     let activations_before = act.activation_count();
 
-    let mut rec = http(&r.cell, &module, "/hang");
+    let mut rec = http(&executor, &module, "/hang");
     rec.dispatch_id = 99;
     rec.occupancy_budget_ms = 10;
-    let out = r
-        .cell
+    let out = executor
         .dispatch_blocking(
             &module,
             RequestRoute::Handler {
@@ -241,16 +214,16 @@ fn the_breaker_fails_a_repeat_offender_fast_without_entering_the_guest() {
         "the breaker activated an instance to reject the dispatch"
     );
     assert_eq!(
-        r.cell.metrics().breaker_rejections,
+        executor.metrics().breaker_rejections,
         1,
         "the rejection is counted"
     );
-    r.cell.shutdown_blocking();
+    executor.shutdown_blocking();
 }
 
 #[test]
 fn many_dispatches_share_one_channel_and_stay_matchable() {
-    let r = rig(ExecutionConfig {
+    let executor = execution::start(ExecutionConfig {
         exec_threads: 4,
         queue_depth_per_worker: 64,
         ..isoplane_harness::fakes::execution_config("share")
@@ -269,7 +242,7 @@ fn many_dispatches_share_one_channel_and_stay_matchable() {
         ]),
     ));
     let slow_mod = slow.module().clone();
-    r.cell
+    executor
         .register_module("acme", slow, manifest("slow"))
         .unwrap();
 
@@ -281,7 +254,7 @@ fn many_dispatches_share_one_channel_and_stay_matchable() {
         }]),
     ));
     let fast_mod = fast.module().clone();
-    r.cell
+    executor
         .register_module("acme", fast, manifest("fast"))
         .unwrap();
 
@@ -291,9 +264,9 @@ fn many_dispatches_share_one_channel_and_stay_matchable() {
         isoplane_execution::execution_engine::testing::InvocationReply,
     >(1024);
 
-    let mut rec = http(&r.cell, &slow_mod, "/slow");
+    let mut rec = http(&executor, &slow_mod, "/slow");
     rec.dispatch_id = SLOW_ID;
-    r.cell
+    executor
         .submit_with(
             &slow_mod,
             RequestRoute::Handler {
@@ -305,9 +278,9 @@ fn many_dispatches_share_one_channel_and_stay_matchable() {
         .expect("the slow dispatch is submitted");
 
     for i in 1..=FAST {
-        let mut rec = http(&r.cell, &fast_mod, "/fast");
+        let mut rec = http(&executor, &fast_mod, "/fast");
         rec.dispatch_id = i;
-        r.cell
+        executor
             .submit_with(
                 &fast_mod,
                 RequestRoute::Handler {
@@ -354,12 +327,12 @@ fn many_dispatches_share_one_channel_and_stay_matchable() {
         "the ids that came back are not the ids that went in"
     );
 
-    r.cell.shutdown_blocking();
+    executor.shutdown_blocking();
 }
 
 #[test]
 fn a_shed_submission_says_so_rather_than_going_quiet() {
-    let r = rig(ExecutionConfig {
+    let executor = execution::start(ExecutionConfig {
         exec_threads: 1,
         queue_depth_per_worker: 1,
         ..isoplane_harness::fakes::execution_config("shed")
@@ -374,18 +347,18 @@ fn a_shed_submission_says_so_rather_than_going_quiet() {
         }]),
     ));
     let module = act.module().clone();
-    r.cell
+    executor
         .register_module("acme", act, manifest("spin"))
         .unwrap();
 
     let (tx, rx) = std::sync::mpsc::sync_channel::<
         isoplane_execution::execution_engine::testing::InvocationReply,
     >(128);
-    let mut rec = http(&r.cell, &module, "/spin");
+    let mut rec = http(&executor, &module, "/spin");
     const HELD: u64 = 1;
     rec.dispatch_id = HELD;
     rec.occupancy_budget_ms = 50;
-    r.cell
+    executor
         .submit_with(
             &module,
             RequestRoute::Handler {
@@ -401,10 +374,10 @@ fn a_shed_submission_says_so_rather_than_going_quiet() {
 
     const QUEUED: u64 = HELD + 1;
     for i in QUEUED..=64 {
-        let mut rec = http(&r.cell, &module, "/spin");
+        let mut rec = http(&executor, &module, "/spin");
         rec.dispatch_id = i;
         rec.occupancy_budget_ms = 50;
-        r.cell
+        executor
             .submit_with(
                 &module,
                 RequestRoute::Handler {
@@ -434,8 +407,8 @@ fn a_shed_submission_says_so_rather_than_going_quiet() {
         );
     }
     assert!(
-        r.cell.metrics().shed >= 62,
-        "the cell must count what it shed"
+        executor.metrics().shed >= 62,
+        "the executor must count what it shed"
     );
 
     drop(release);
@@ -453,12 +426,12 @@ fn a_shed_submission_says_so_rather_than_going_quiet() {
         [(HELD, 200), (QUEUED, 200)],
         "the held and the queued dispatch must each run"
     );
-    r.cell.shutdown_blocking();
+    executor.shutdown_blocking();
 }
 
 #[test]
 fn async_dispatch_completes_while_the_blocking_pool_is_occupied() {
-    let r = rig(isoplane_harness::fakes::execution_config("async-dispatch"));
+    let executor = execution::start(isoplane_harness::fakes::execution_config("async-dispatch"));
     let guest = Arc::new(FakeActivator::named(
         Revision::new("async-dispatch", "v1"),
         FakeBehaviour::program([
@@ -472,7 +445,7 @@ fn async_dispatch_completes_while_the_blocking_pool_is_occupied() {
         ]),
     ));
     let module = guest.module().clone();
-    r.cell
+    executor
         .register_module("tenant", guest, manifest("async-dispatch"))
         .unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -495,10 +468,10 @@ fn async_dispatch_completes_while_the_blocking_pool_is_occupied() {
         running.await.expect("blocking worker must start");
         tokio::time::timeout(
             T,
-            r.cell.dispatch(
+            executor.dispatch(
                 &module,
                 RequestRoute::Handler { route: "/".into() },
-                http(&r.cell, &module, "/"),
+                http(&executor, &module, "/"),
                 T,
             ),
         )
@@ -519,5 +492,5 @@ fn async_dispatch_completes_while_the_blocking_pool_is_occupied() {
         result.slices, 2,
         "the regression must exercise a park and wake"
     );
-    r.cell.shutdown_blocking();
+    executor.shutdown_blocking();
 }

@@ -1,3 +1,4 @@
+use isoplane_harness::execution;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,8 +10,6 @@ use {
     isoplane_contracts::identity::Revision,
     isoplane_sandbox::wasm_sandbox::testing::ActivationImage,
 };
-
-mod common;
 
 const PAGE: u64 = 65536;
 
@@ -52,14 +51,15 @@ fn dispatch_growth(
                 .map(|template| ActivationImage::new(engine, template, module.clone()))
                 .expect("small initial memory fits the engine"),
         );
-        let (cell, _) = common::rig_resolving(
+        let (executor, _) = execution::start_resolving(
             isoplane_harness::fakes::execution_config("memory-budget"),
             "93.184.216.34:80",
         );
-        let mut manifest = common::manifest("memory-budget");
+        let mut manifest = execution::manifest("memory-budget");
         manifest.guest_memory_bytes = memory_override
             .map(|bytes| GuestMemoryBytes::new(bytes).expect("override is a valid memory size"));
-        cell.register_module("tenant", activator, manifest)
+        executor
+            .register_module("tenant", activator, manifest)
             .expect("application registers");
         let request = isoplane_contracts::guest::HttpRequest {
             method: "GET".into(),
@@ -68,11 +68,11 @@ fn dispatch_growth(
             query: vec![],
             headers: vec![],
         };
-        let result = cell
+        let result = executor
             .dispatch_blocking(
                 &module,
                 RequestRoute::Handler { route: "/".into() },
-                cell.http_record(&module, request),
+                executor.http_record(&module, request),
                 Duration::from_secs(10),
             )
             .expect("memory refusal remains in the guest");
@@ -82,21 +82,21 @@ fn dispatch_growth(
             "memory.grow must observe the application ceiling under either allocator"
         );
         assert_eq!(
-            cell.metrics().memory_limit_retirements,
+            executor.metrics().memory_limit_retirements,
             expected_retirements,
             "an instance retires when its memory reaches its limit"
         );
         if expected_retirements > 0 {
             assert!(
                 wait_for(
-                    || cell.slot(result.instance).is_none(),
+                    || executor.slot(result.instance).is_none(),
                     Duration::from_secs(10)
                 ),
                 "a retired instance must be discarded once its dispatch ends"
             );
         }
-        cell.shutdown_blocking();
-        drop(cell);
+        executor.shutdown_blocking();
+        drop(executor);
     }
 }
 
@@ -172,7 +172,7 @@ fn a_template_larger_than_the_application_budget_is_refused_at_activation() {
 
 #[test]
 fn a_dispatch_does_not_join_an_instance_at_its_memory_limit() {
-    let (cell, _) = common::rig_resolving(
+    let (executor, _) = execution::start_resolving(
         isoplane_harness::fakes::execution_config("memory-retiring"),
         "93.184.216.34:80",
     );
@@ -185,9 +185,10 @@ fn a_dispatch_does_not_join_an_instance_at_its_memory_limit() {
     let activator = Arc::new(isoplane_harness::fakes::FakeActivator::new(behaviour));
     let module =
         isoplane_sandbox::wasm_sandbox::testing::InstanceSource::module(&*activator).clone();
-    let mut manifest = common::manifest(&module.app);
+    let mut manifest = execution::manifest(&module.app);
     manifest.guest_memory_bytes = Some(GuestMemoryBytes::new(PAGE).expect("one page"));
-    cell.register_module("tenant", activator, manifest)
+    executor
+        .register_module("tenant", activator, manifest)
         .expect("application registers");
     let submit = || {
         let request = isoplane_contracts::guest::HttpRequest {
@@ -197,20 +198,21 @@ fn a_dispatch_does_not_join_an_instance_at_its_memory_limit() {
             query: vec![],
             headers: vec![],
         };
-        cell.submit(
-            &module,
-            RequestRoute::Handler { route: "/".into() },
-            cell.http_record(&module, request),
-        )
-        .expect("the cell admits the dispatch")
+        executor
+            .submit(
+                &module,
+                RequestRoute::Handler { route: "/".into() },
+                executor.http_record(&module, request),
+            )
+            .expect("the executor admits the dispatch")
     };
     let _first = submit();
     assert!(
         wait_for(
-            || cell
+            || executor
                 .resident_ids()
                 .into_iter()
-                .any(|id| cell.slot(id).is_some_and(|slot| slot.parks() > 0)),
+                .any(|id| executor.slot(id).is_some_and(|slot| slot.parks() > 0)),
             Duration::from_secs(30)
         ),
         "the first request never parked"
@@ -218,17 +220,17 @@ fn a_dispatch_does_not_join_an_instance_at_its_memory_limit() {
     let _second = submit();
     assert!(
         wait_for(
-            || cell.metrics().served_activated >= 2,
+            || executor.metrics().served_activated >= 2,
             Duration::from_secs(30)
         ),
         "the second dispatch never got an instance"
     );
     assert_eq!(
-        cell.metrics().served_shared,
+        executor.metrics().served_shared,
         0,
         "an instance at its soft limit takes no additional dispatches"
     );
-    cell.shutdown_blocking();
+    executor.shutdown_blocking();
 }
 
 #[test]

@@ -237,7 +237,7 @@ async fn a_body_transport_error_releases_its_connection_permit() {
 }
 
 #[tokio::test]
-async fn completing_a_cell_dispatch_preserves_its_body_until_instance_discard() {
+async fn completing_an_executor_dispatch_preserves_its_body_until_instance_discard() {
     deadline(async {
         let mut server = Server::start().await;
         let svc = services(server.address);
@@ -250,7 +250,7 @@ async fn completing_a_cell_dispatch_preserves_its_body_until_instance_discard() 
                 },
             ]),
         ));
-        let (cell, response) = common::cell(svc.clone(), activator.clone());
+        let (executor, response) = common::executor(svc.clone(), activator.clone());
         let exchange = server
             .requests
             .recv()
@@ -267,16 +267,16 @@ async fn completing_a_cell_dispatch_preserves_its_body_until_instance_discard() 
         );
         assert_eq!(svc.instance_connections(result.instance), 1);
         let module = isoplane_sandbox::wasm_sandbox::testing::InstanceSource::module(&*activator).clone();
-        while cell.idle_instances(&module) != Some(1) {
+        while executor.idle_instances(&module) != Some(1) {
             tokio::task::yield_now().await;
         }
-        common::register(&cell, activator);
+        common::register(&executor, activator);
         assert_eq!(
             svc.instance_connections(result.instance),
             0,
             "discarding the instance with its replaced registration must release the retained response's permit"
         );
-        cell.shutdown_blocking();
+        executor.shutdown_blocking();
     })
     .await;
 }
@@ -298,7 +298,7 @@ async fn a_discarded_slot_releases_its_body_while_its_context_remains_reachable(
                 },
             ]),
         ));
-        let (cell, _response) = common::cell(svc.clone(), activator.clone());
+        let (executor, _response) = common::executor(svc.clone(), activator.clone());
         let exchange = server
             .requests
             .recv()
@@ -311,9 +311,9 @@ async fn a_discarded_slot_releases_its_body_while_its_context_remains_reachable(
         while activator.wakes().is_empty() {
             tokio::task::yield_now().await;
         }
-        let instance = cell.resident_ids()[0];
+        let instance = executor.resident_ids()[0];
         assert_eq!(svc.instance_connections(instance), 1);
-        let slot = cell
+        let slot = executor
             .slot(instance)
             .expect("the body owner must be resident");
         slot.discard();
@@ -322,7 +322,7 @@ async fn a_discarded_slot_releases_its_body_while_its_context_remains_reachable(
             0,
             "a discarded slot cannot retain the outbound transport in its surviving context"
         );
-        cell.shutdown_blocking();
+        executor.shutdown_blocking();
     })
     .await;
 }
