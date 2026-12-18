@@ -270,6 +270,10 @@ impl PlacementRequest {
         &self.entry
     }
 
+    pub(super) fn revision(&self) -> &Revision {
+        self.target.revision()
+    }
+
     pub(super) fn instance(&self) -> Option<InstanceId> {
         self.target.instance()
     }

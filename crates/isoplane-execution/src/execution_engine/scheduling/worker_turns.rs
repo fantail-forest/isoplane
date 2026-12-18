@@ -135,7 +135,7 @@ impl TurnRequest {
                     let worker = capacity
                         .reserve(
                             CapacityRequest::WorkerTurn {
-                                revision: start.entry().revision().clone(),
+                                revision: start.revision().clone(),
                                 work: WorkClass::Start(start.invocation()),
                             },
                             ReservationPolicy::Wait(expires),

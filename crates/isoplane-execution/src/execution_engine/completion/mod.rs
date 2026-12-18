@@ -120,10 +120,6 @@ impl Receipt {
         }
     }
 
-    pub(super) fn registration(&self) -> &Arc<Registration> {
-        self.placement.entry()
-    }
-
     #[cfg(any(test, feature = "test-util"))]
     pub(super) fn fixture(
         entry: Arc<Registration>,
@@ -179,7 +175,7 @@ impl InvocationOwner {
         receipt: Receipt,
     ) -> Result<Arc<Self>, CorrelationExhausted> {
         Self::new(
-            receipt.registration().clone(),
+            receipt.placement.entry().clone(),
             record,
             budget,
             Some(receipt),

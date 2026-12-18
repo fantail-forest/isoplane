@@ -50,7 +50,7 @@ impl InvocationCompletion {
         let Some(entry) = slot.active_registration() else {
             return false;
         };
-        if self.kill_after_grace(slot, &entry) {
+        if self.kill_after_grace(slot) {
             return false;
         }
         for dispatch in slot.active_dispatch_ids() {

@@ -5,9 +5,18 @@ use std::sync::{Arc, Weak};
 
 use crate::execution_engine::{
     completion::InvocationOwner,
+    lifecycle::Registration,
     state::{DispatchAddress, ReadyWork, SettlementLease},
 };
 use tokio::time::Instant;
+
+/// A single observation under the admission hold. Completion settles this
+/// group after the occupancy lock is released.
+pub(in crate::execution_engine) struct GraceStatus {
+    pub(in crate::execution_engine) registration: Arc<Registration>,
+    pub(in crate::execution_engine) expired: Vec<u64>,
+    pub(in crate::execution_engine) collateral: Vec<u64>,
+}
 
 #[derive(Clone)]
 pub(in crate::execution_engine) struct GraceTarget {
@@ -31,23 +40,33 @@ impl SettlementLease<'_> {
         }
     }
 
-    pub(in crate::execution_engine) fn grace_status(&self, now: Instant) -> Vec<(u64, bool)> {
+    pub(in crate::execution_engine) fn grace_status(&self) -> Option<GraceStatus> {
         self.0
             .manager
             .occupancy
             .active
             .with(&self.id(), |active| {
-                active
-                    .iter()
-                    .map(|dispatch| {
-                        (
-                            dispatch.owner.dispatch_id(),
-                            dispatch.owner.grace().is_some_and(|at| at <= now),
-                        )
-                    })
-                    .collect()
+                if !active.held {
+                    return None;
+                }
+                let now = Instant::now();
+                let mut expired = Vec::new();
+                let mut collateral = Vec::new();
+                for dispatch in active.iter() {
+                    let owner = &dispatch.owner;
+                    if owner.grace().is_some_and(|at| at <= now) {
+                        expired.push(owner.dispatch_id());
+                    } else {
+                        collateral.push(owner.dispatch_id());
+                    }
+                }
+                Some(GraceStatus {
+                    registration: active.iter().next()?.owner.registration().clone(),
+                    expired,
+                    collateral,
+                })
             })
-            .unwrap_or_default()
+            .flatten()
     }
 }
 

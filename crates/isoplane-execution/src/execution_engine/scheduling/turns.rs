@@ -166,10 +166,7 @@ impl SliceScheduler {
         recovery: &mut Option<TurnRecovery>,
     ) {
         let lease = self.instances.settlement(execution);
-        if lease
-            .active_registration()
-            .is_some_and(|entry| self.completion.kill_after_grace(&lease, &entry))
-        {
+        if self.completion.kill_after_grace(&lease) {
             return;
         }
         let request_ready = self.has_starts(execution.id()) || self.has_runnable(execution.id());

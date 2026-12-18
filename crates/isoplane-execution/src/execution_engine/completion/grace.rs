@@ -5,7 +5,6 @@ use std::sync::Arc;
 use super::{failure::HostFailure, InvocationCompletion};
 use crate::execution_engine::{
     instances::{GraceTarget, Reuse},
-    lifecycle::Registration,
     state::SettlementLease,
 };
 
@@ -32,33 +31,30 @@ impl InvocationCompletion {
     pub(in crate::execution_engine) fn kill_after_grace(
         self: &Arc<Self>,
         slot: &SettlementLease<'_>,
-        entry: &Arc<Registration>,
     ) -> bool {
-        let now = tokio::time::Instant::now();
-        let (expired, others): (Vec<_>, Vec<_>) = slot
-            .grace_status(now)
-            .into_iter()
-            .partition(|(_, expired)| *expired);
-        let Some(((last, _), expired)) = expired.split_last() else {
+        let Some(status) = slot.grace_status() else {
+            return false;
+        };
+        let Some((last, expired)) = status.expired.split_last() else {
             return false;
         };
         tracing::warn!(
-            tenant = %entry.tenant(), instance = %slot.id(),
-            dispatches = ?expired.iter().map(|(id, _)| *id).chain([*last]).collect::<Vec<_>>(),
+            tenant = %status.registration.tenant(), instance = %slot.id(),
+            dispatches = ?status.expired,
             grace_ms = self.grace.as_millis() as u64,
             "dispatch still in progress after the grace for its cancellation: killing its instance"
         );
-        for (dispatch, _) in others {
+        for dispatch in status.collateral {
             self.fail_dispatch(slot, dispatch, HostFailure::DISCARDED);
             self.detach(slot, dispatch);
         }
-        for &(dispatch, _) in expired {
+        for &dispatch in expired {
             self.fail_grace_expired(slot, dispatch);
             self.detach(slot, dispatch);
         }
         self.fail_grace_expired(slot, *last);
         slot.discard_store();
-        self.finish_and_release(slot, entry, *last, Reuse::Retire);
+        self.finish_and_release(slot, &status.registration, *last, Reuse::Retire);
         true
     }
 
