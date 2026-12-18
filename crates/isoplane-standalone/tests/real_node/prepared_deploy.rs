@@ -8,7 +8,7 @@ use isoplane_local::{
     catalog::{InputError, InstallationError},
 };
 use isoplane_providers::application_secret_source::SettingsSnapshot;
-use isoplane_standalone::deployment::{DeployError, InitializationFailure};
+use isoplane_standalone::testing::{DeployError, InitializationFailure};
 use std::sync::Arc;
 
 struct Refusal;

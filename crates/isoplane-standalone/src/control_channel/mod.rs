@@ -14,7 +14,8 @@ use std::{io, sync::Arc};
 use tokio_util::sync::CancellationToken;
 
 mod socket;
-pub(crate) use socket::{OperatorBinding, OperatorSocket};
+pub(crate) use socket::OperatorBinding;
+pub use socket::{Client, OperatorSocket};
 mod listener;
 use listener::CommandListener;
 mod startup;
@@ -68,14 +69,14 @@ pub enum Rejection {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Activation {
+pub struct Activation {
     owner: String,
     hosts: Vec<String>,
     receipt: DeploymentReceipt,
 }
 
 impl Activation {
-    pub(crate) fn new(owner: &str, hosts: &[String], receipt: DeploymentReceipt) -> Self {
+    pub fn new(owner: &str, hosts: &[String], receipt: DeploymentReceipt) -> Self {
         Self {
             owner: owner.into(),
             hosts: hosts.to_vec(),
@@ -86,9 +87,9 @@ impl Activation {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(from = "(bool,Option<String>)", into = "(bool,Option<String>)")]
-pub(crate) struct ActivationReply {
-    pub(crate) pending: bool,
-    pub(crate) draining: Option<String>,
+pub struct ActivationReply {
+    pub pending: bool,
+    pub draining: Option<String>,
 }
 
 impl From<RouteStatus> for ActivationReply {
@@ -110,16 +111,18 @@ impl From<ActivationReply> for (bool, Option<String>) {
     }
 }
 
-pub(crate) struct ControlChannel<Role>(Role);
+/// The operator endpoint. A producer receives a client bound to an
+/// installation. Only runtime assembly constructs the server role.
+pub struct ControlChannel<Role>(Role);
 
 #[derive(Debug)]
-pub(crate) struct StartupReport {
-    pub(crate) restored: usize,
+pub struct StartupReport {
+    pub restored: usize,
 }
 
 /// Components receive a bound set of reads and explicit lifecycle and
 /// publication handles. Neither can create new deployment inputs.
-pub(crate) struct Server {
+pub struct Server {
     commands: CommandListener,
     startup: StartupReconciliation,
 }
@@ -193,14 +196,11 @@ impl ControlChannel<Server> {
         })
     }
 
-    pub(crate) async fn reconcile(
-        &self,
-        guard: &mut StartupGuard,
-    ) -> Result<StartupReport, ControlError> {
+    pub async fn reconcile(&self, guard: &mut StartupGuard) -> Result<StartupReport, ControlError> {
         Ok(self.0.startup.reconcile(guard).await?)
     }
 
-    pub(crate) async fn listen(
+    pub async fn listen(
         &self,
         socket: OperatorSocket,
         stop: &CancellationToken,

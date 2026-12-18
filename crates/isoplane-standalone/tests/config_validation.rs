@@ -42,7 +42,7 @@ manifest = { name = "orders", guest_memory_bytes = 16777216 }
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let config: isoplane_standalone::CommandInputs =
+    let config: isoplane_standalone::testing::CommandInputs =
         toml::from_str(std::str::from_utf8(&out.stdout).unwrap()).unwrap();
     assert_eq!(config.apps.len(), 2);
     assert_eq!(config.owner, "acme");

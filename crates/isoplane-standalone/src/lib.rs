@@ -6,24 +6,34 @@ const _: () = assert!(
     "isoplane-standalone/test-util cannot be shipped in a release artifact"
 );
 
-pub mod cli;
-pub mod configuration;
-mod control_channel;
-pub mod deployment;
+mod capacity;
+mod cli;
+mod configuration;
+pub mod control_channel;
+mod deployment;
 mod diagnostics;
-pub mod ingress_capacity;
-pub mod memory_pressure;
+mod ingress_capacity;
+mod memory_pressure;
+mod observation;
+mod package;
 mod runtime_assembly;
-pub use runtime_assembly::serve;
+
+pub use cli::run;
+
+/// Inputs and probes for real host integration tests. Excluded from releases.
 #[cfg(any(test, feature = "test-util"))]
-pub use runtime_assembly::testing;
-pub mod observation;
-pub mod package;
-
-pub use configuration::CommandInputs;
-
-/// Process-wide execution grants and release.
-pub mod capacity;
+pub mod testing {
+    #[cfg(test)]
+    pub(crate) use crate::runtime_assembly::testing::measured;
+    pub use crate::{
+        configuration::{
+            ApplicationPolicy, CommandInputs, PreparationPolicy, RuntimeRelease, SandboxLimits,
+        },
+        deployment::{DeployError, DeployRequest, DeploymentProducer, InitializationFailure},
+        observation::{init_with_limits, OtlpEndpoint, TelemetryError},
+        runtime_assembly::testing::StandaloneFixture,
+    };
+}
 
 #[cfg(feature = "offline-publication")]
 pub mod offline;

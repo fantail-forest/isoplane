@@ -143,16 +143,16 @@ pub(super) fn authorize(stream: &UnixStream) -> Result<(), ControlError> {
     Ok(())
 }
 
-pub(crate) struct Client<'a> {
+pub struct Client<'a> {
     root: OperatorDirectory<'a>,
 }
 
 impl<'a> ControlChannel<Client<'a>> {
-    pub(crate) fn client(root: OperatorDirectory<'a>) -> Self {
+    pub fn client(root: OperatorDirectory<'a>) -> Self {
         Self(Client { root })
     }
 
-    pub(crate) async fn activate(
+    pub async fn activate(
         &self,
         command: Activation,
         stop: &CancellationToken,
@@ -211,7 +211,7 @@ async fn send(address: &Address, bytes: &[u8]) -> Result<UnixStream, ControlErro
 
 /// A ready, installation-owned acceptor. Path cleanup stays with
 /// OperatorBinding until the last worker has joined.
-pub(crate) struct OperatorSocket(tokio::net::UnixListener);
+pub struct OperatorSocket(tokio::net::UnixListener);
 impl OperatorSocket {
     pub(crate) fn attach(listener: std::os::unix::net::UnixListener) -> Result<Self, ControlError> {
         tokio::net::UnixListener::from_std(listener)

@@ -35,7 +35,7 @@ use tokio::{net::TcpListener, sync::OnceCell};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 /// Execute a foreground serve command, including its static validation modes.
-pub async fn serve(
+pub(crate) async fn serve(
     args: ServeArgs,
     signal: impl Future<Output = io::Result<()>>,
 ) -> anyhow::Result<()> {

@@ -1,5 +1,13 @@
+#![forbid(unsafe_code)]
+
+use crate::{
+    configuration::ServerConfiguration,
+    deployment::{DeployRequest, DeploymentProducer},
+};
 use clap::{Parser, Subcommand};
+use std::io;
 use std::path::PathBuf;
+use tokio::signal::unix::{signal, SignalKind};
 
 /// Local host entry point.
 #[derive(Parser, Debug)]
@@ -8,15 +16,15 @@ use std::path::PathBuf;
     version,
     about = "Serve and deploy trusted applications on one local host"
 )]
-pub struct Args {
+struct Args {
     /// Operation performed on this host.
     #[command(subcommand)]
-    pub command: Command,
+    command: Command,
 }
 
 /// Local operations; no remote deployment transport is implied.
 #[derive(Subcommand, Debug)]
-pub enum Command {
+enum Command {
     /// Serve configured applications in the foreground.
     Serve(ServeArgs),
     /// Deploy a portable bundle. On a running host, the first activation selects it.
@@ -52,7 +60,7 @@ pub struct ServeArgs {
 
 /// Local bundle deployment options.
 #[derive(clap::Args, Debug)]
-pub struct DeployArgs {
+struct DeployArgs {
     /// Host configuration file.
     #[arg(long, value_name = "PATH")]
     pub config: PathBuf,
@@ -62,4 +70,64 @@ pub struct DeployArgs {
     /// Portable IL archive built by `isoplane bundle`.
     #[arg(long, value_name = "FILE")]
     pub bundle: PathBuf,
+}
+
+/// Run the operator command selected by the isoplaned arguments.
+pub fn run() -> anyhow::Result<()> {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(isoplane_execution::execution_engine::ThreadAllocation::production().outer)
+        .enable_all()
+        .build()?
+        .block_on(command())
+}
+
+async fn command() -> anyhow::Result<()> {
+    match Args::parse().command {
+        Command::Deploy(args) => {
+            tracing_subscriber::fmt()
+                .with_writer(std::io::stderr)
+                .try_init()
+                .map_err(|error| anyhow::anyhow!("initialize deployment logging: {error}"))?;
+            let cfg = ServerConfiguration::load(&args.config)?;
+            let cancellation = tokio_util::sync::CancellationToken::new();
+            let deployed = DeploymentProducer::deploy(DeployRequest {
+                configuration: &cfg,
+                application: &args.app,
+                bundle: &args.bundle,
+                stop: &cancellation,
+            });
+            tokio::pin!(deployed);
+            let result = tokio::select! {
+                biased;
+                read=termination()=> {
+                    if let Err(error)=read {
+                        eprintln!("reading shutdown signal: {error}");
+                    }
+                    cancellation.cancel();
+                    // Selection can already be committed. Finish the same
+                    // handoff and preserve its actual result.
+                    deployed.await
+                }
+                result=&mut deployed=>result,
+            }?;
+            println!("{}", serde_json::to_string(&result)?);
+            Ok(())
+        }
+        Command::Serve(args) => crate::runtime_assembly::serve(args, termination()).await,
+    }
+}
+
+fn termination() -> impl std::future::Future<Output = io::Result<()>> {
+    // Install both handlers before the first potentially long startup read.
+    let signals = (
+        signal(SignalKind::interrupt()),
+        signal(SignalKind::terminate()),
+    );
+    async move {
+        let (mut interrupt, mut terminate) = (signals.0?, signals.1?);
+        tokio::select! {
+            event=interrupt.recv()=>event.ok_or_else(||io::Error::other("SIGINT stream closed")),
+            event=terminate.recv()=>event.ok_or_else(||io::Error::other("SIGTERM stream closed")),
+        }
+    }
 }

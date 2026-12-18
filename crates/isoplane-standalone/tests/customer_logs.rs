@@ -9,7 +9,7 @@ async fn managed_logs_keep_request_and_background_ownership_across_park_wake() {
     let capture = LogCapture::default();
     let writer = capture.clone();
     let logging = tokio::task::spawn_blocking(move || {
-        isoplane_standalone::observation::init_with_limits(
+        isoplane_standalone::testing::init_with_limits(
             true,
             writer,
             "customer-log-test",

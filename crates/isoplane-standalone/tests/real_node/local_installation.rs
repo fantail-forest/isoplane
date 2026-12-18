@@ -1,5 +1,5 @@
 use super::common;
-use isoplane_standalone::{testing::StandaloneFixture, CommandInputs};
+use isoplane_standalone::testing::{CommandInputs, StandaloneFixture};
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -54,7 +54,7 @@ fn config(directory: &std::path::Path) -> CommandInputs {
         serde_json::to_vec(&serde_json::json!({"sdkVersions":[version]})).unwrap(),
     )
     .unwrap();
-    config.preparation = Some(isoplane_standalone::configuration::PreparationPolicy {
+    config.preparation = Some(isoplane_standalone::testing::PreparationPolicy {
         runtimes: Some(runtimes),
         initialization_occupancy_ms: isoplane_contracts::capacity::InitializationLimits::default()
             .occupancy_ms,
@@ -199,8 +199,8 @@ async fn a_live_replacement_survives_restart_and_failed_preparation_preserves_li
         });
     let cancellation = tokio_util::sync::CancellationToken::new();
     for (app, package) in [("quotes", "alpha"), ("ledger", "beta")] {
-        let result = isoplane_standalone::deployment::DeploymentProducer::deploy(
-            isoplane_standalone::deployment::DeployRequest {
+        let result = isoplane_standalone::testing::DeploymentProducer::deploy(
+            isoplane_standalone::testing::DeployRequest {
                 configuration: &config,
                 application: app,
                 bundle: &isoplane_fixtures::mono_package(package),
@@ -255,8 +255,8 @@ async fn a_live_replacement_survives_restart_and_failed_preparation_preserves_li
     let before = selection_bytes(&config, "quotes");
     let invalid = directory.path().join("invalid.tar");
     std::fs::write(&invalid, b"invalid bundle").unwrap();
-    assert!(isoplane_standalone::deployment::DeploymentProducer::deploy(
-        isoplane_standalone::deployment::DeployRequest {
+    assert!(isoplane_standalone::testing::DeploymentProducer::deploy(
+        isoplane_standalone::testing::DeployRequest {
             configuration: &config,
             application: "quotes",
             bundle: &invalid,
@@ -274,8 +274,8 @@ async fn a_live_replacement_survives_restart_and_failed_preparation_preserves_li
     );
 
     assert!(
-        isoplane_standalone::deployment::DeploymentProducer::deploy(
-            isoplane_standalone::deployment::DeployRequest {
+        isoplane_standalone::testing::DeploymentProducer::deploy(
+            isoplane_standalone::testing::DeployRequest {
                 configuration: &config,
                 application: "quotes",
                 bundle: &isoplane_fixtures::mono_package("beta"),
@@ -297,8 +297,8 @@ async fn a_live_replacement_survives_restart_and_failed_preparation_preserves_li
     let mut oversized = config.clone();
     oversized.apps[0].manifest.bindings.fetch_allowlist =
         Some(vec!["large.example:443".into(); 64 * 1024]);
-    let error = isoplane_standalone::deployment::DeploymentProducer::deploy(
-        isoplane_standalone::deployment::DeployRequest {
+    let error = isoplane_standalone::testing::DeploymentProducer::deploy(
+        isoplane_standalone::testing::DeployRequest {
             configuration: &oversized,
             application: "quotes",
             bundle: &isoplane_fixtures::mono_package("beta"),
@@ -323,8 +323,8 @@ async fn a_live_replacement_survives_restart_and_failed_preparation_preserves_li
     conflicting.apps.retain(|app| app.manifest.name == "quotes");
     conflicting.apps[0].hosts = vec!["ledger.example".into()];
     assert!(
-        isoplane_standalone::deployment::DeploymentProducer::deploy(
-            isoplane_standalone::deployment::DeployRequest {
+        isoplane_standalone::testing::DeploymentProducer::deploy(
+            isoplane_standalone::testing::DeployRequest {
                 configuration: &conflicting,
                 application: "quotes",
                 bundle: &isoplane_fixtures::mono_package("beta"),
@@ -343,8 +343,8 @@ async fn a_live_replacement_survives_restart_and_failed_preparation_preserves_li
         "alpha:/original"
     );
 
-    let result = isoplane_standalone::deployment::DeploymentProducer::deploy(
-        isoplane_standalone::deployment::DeployRequest {
+    let result = isoplane_standalone::testing::DeploymentProducer::deploy(
+        isoplane_standalone::testing::DeployRequest {
             configuration: &config,
             application: "quotes",
             bundle: &isoplane_fixtures::mono_package("beta"),
@@ -662,7 +662,7 @@ async fn publication_replay_checks_the_complete_selection_and_supersession_rolls
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_pinned_release_serves_offline_and_live_deployments_without_a_signer_or_compiler() {
     use isoplane_local::protected;
-    use isoplane_standalone::configuration::RuntimeRelease;
+    use isoplane_standalone::testing::RuntimeRelease;
     use ring::signature::{Ed25519KeyPair, KeyPair};
     let directory = common::private_directory().unwrap();
     let mut config = config(directory.path());

@@ -1,4 +1,4 @@
-use isoplane_standalone::configuration::CommandInputs;
+use isoplane_standalone::testing::CommandInputs;
 
 #[test]
 fn telemetry_configuration_uses_flag_then_environment_then_file() {

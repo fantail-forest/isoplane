@@ -1,9 +1,10 @@
 //! Pressure monitoring belongs to the server. It samples the operating
 //! system and adjusts fresh admission without ever seeing a candidate list.
 mod sampling;
+#[cfg(test)]
+use sampling::{MemoryBytes, MemorySample};
 pub use sampling::{
-    MemoryBytes, MemoryPressureError, MemoryPressureSource, MemorySample, ReclamationConfig,
-    SystemMemoryPressure,
+    MemoryPressureError, MemoryPressureSource, ReclamationConfig, SystemMemoryPressure,
 };
 
 use crate::capacity::LocalExecutionCapacity;
@@ -132,7 +133,7 @@ mod tests {
         let directory = directory_builder
             .tempdir()
             .expect("create owned node snapshot directory");
-        let mut config = crate::CommandInputs::from_toml(r#"owner = "acme""#)
+        let mut config = crate::configuration::CommandInputs::from_toml(r#"owner = "acme""#)
             .expect("a configuration naming only its owner");
         let app = "app".to_owned();
         let version = "v1".to_owned();

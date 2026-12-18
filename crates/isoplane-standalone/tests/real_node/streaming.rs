@@ -22,7 +22,7 @@ async fn start() -> (common::Rig, TcpListener) {
 }
 
 async fn start_with_config(
-    configure: impl FnOnce(&mut isoplane_standalone::configuration::CommandInputs),
+    configure: impl FnOnce(&mut isoplane_standalone::testing::CommandInputs),
 ) -> (common::Rig, TcpListener) {
     let gate = TcpListener::bind("127.0.0.1:0")
         .await

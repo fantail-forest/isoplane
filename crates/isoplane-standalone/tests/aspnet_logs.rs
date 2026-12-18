@@ -7,7 +7,7 @@ async fn the_packaged_aspnet_provider_emits_attributed_customer_logs() {
     let capture = LogCapture::default();
     let writer = capture.clone();
     let logging = tokio::task::spawn_blocking(move || {
-        isoplane_standalone::observation::init_with_limits(
+        isoplane_standalone::testing::init_with_limits(
             true,
             writer,
             "customer-log-test",

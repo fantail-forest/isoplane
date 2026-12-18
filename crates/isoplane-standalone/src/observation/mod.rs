@@ -21,7 +21,7 @@ mod complete_traces;
 mod diagnostics;
 mod export;
 pub use complete_traces::TraceLimits;
-pub use export::{EndpointError, OtlpEndpoint};
+pub use export::OtlpEndpoint;
 
 /// Subscriber, observer or exporter failure.
 #[derive(Debug, thiserror::Error)]

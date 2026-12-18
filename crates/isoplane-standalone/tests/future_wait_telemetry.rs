@@ -14,7 +14,7 @@ async fn host_future_waits_export_one_terminal_outcome() {
     let mut collector = otlp::Collector::<ExportTraceServiceRequest>::start(StatusCode::OK).await;
     let endpoint = collector.endpoint.parse().expect("collector endpoint");
     let logging = tokio::task::spawn_blocking(move || {
-        isoplane_standalone::observation::init_with_limits(
+        isoplane_standalone::testing::init_with_limits(
             true,
             std::io::sink,
             "future-waits",

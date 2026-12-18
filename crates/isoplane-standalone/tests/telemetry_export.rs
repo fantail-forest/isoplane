@@ -2,7 +2,7 @@ use hyper::StatusCode;
 use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
 use opentelemetry_proto::tonic::common::v1::any_value::Value;
 
-use isoplane_standalone::observation::{init_with_limits, OtlpEndpoint, TelemetryError};
+use isoplane_standalone::testing::{init_with_limits, OtlpEndpoint, TelemetryError};
 use isoplane_test_support::{run_successfully, ChildTest};
 
 #[path = "common/otlp.rs"]

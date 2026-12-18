@@ -1,4 +1,4 @@
-use super::{EndpointError, OtlpEndpoint};
+use super::export::{EndpointError, OtlpEndpoint};
 
 #[test]
 fn telemetry_endpoints_refuse_embedded_secret_material() {
