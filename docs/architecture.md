@@ -1,0 +1,128 @@
+# How Isoplane runs an application
+
+Use this guide to find the owner of a change. To run an application, start with
+the [SDK](../guest-sdks/dotnet/README.md) or the
+[deployment guide](userdocs/docs/how-to/deploy-an-application.md).
+
+The Rust host has two entry points. [`isoplane-standalone`](../crates/isoplane-standalone/src/)
+builds the Linux `isoplaned` command. [`isoplane-development`](../crates/isoplane-development/src/)
+builds the native library that the .NET tools use on Linux, macOS and Windows.
+They choose different listeners, capacity policies and lifetimes. They share
+the request, preparation and guest execution paths.
+
+## Follow a request
+
+These arrows show calls at runtime. The host supplies the local implementations
+when it starts.
+
+```mermaid
+flowchart TD
+    HTTP[HTTPServer] --> Listener[RequestListener]
+    Listener --> Delivery[ResponseDelivery]
+    Delivery -->|resolve and dispatch| Router[ApplicationRouter]
+    Router -->|ApplicationMetadataSource| Catalog[LocalApplicationCatalog]
+    Delivery -->|admit pinned target| Admission[RequestAdmission]
+    Router -->|InvocationDispatcher| Engine[ExecutionEngine]
+    Engine --> Check[InvocationAdmission]
+    Check -->|accepted start| Queue[SliceScheduler]
+    Queue -->|reserve instance| Instances[InstanceManager]
+    Instances -->|ArtifactManager| Store[LocalArtifactStore]
+    Queue -->|run one slice| Sandbox[WasmSandbox]
+    Sandbox -->|OperationCompletion| Ops[PendingOperations]
+    Ops -->|schedule wake| Queue
+    Queue -->|settle slice| Finish[InvocationCompletion]
+    Finish --> Usage[ExecutionAccounting]
+```
+
+1. [Ingress](../crates/isoplane-ingress/src/http_server/) owns the connection,
+   request parsing and response delivery. Each request resolves its own target,
+   even on a reused connection. A route pin keeps the selected revision alive
+   across a queue wait or a deployment. Admission separates the right to do work
+   from the capacity needed to deliver the response.
+2. [Execution](../crates/isoplane-execution/src/execution_engine/) accepts or
+   refuses the invocation. A refusal goes back to ingress. An accepted start has
+   one owner through queueing, placement and completion. If another application
+   displaces it under load, the scheduler settles it as shed. A matching
+   deadline applies to waiting for a start. A resumed request keeps its
+   remaining execution budget.
+3. The scheduler reserves a worker turn. The instance manager chooses a resident
+   or restores one from the pinned template. Each call into
+   [the sandbox](../crates/isoplane-sandbox/src/wasm_sandbox/) requires exclusive
+   access to the store. A parked request keeps its request slot and gives up
+   the worker. The sandbox returns with an empty guest stack.
+4. The host registers asynchronous work before starting it. A completion
+   carries the original operation ticket. `PendingOperations` retains the result
+   and notifies the scheduler, which can combine wakes for the same instance.
+   Only a subsequent turn can enter the guest. `BackgroundWork` owns the
+   separate allowance for work that outlives a request.
+5. `InvocationCompletion` settles each slice and closes the invocation at its
+   terminal outcome. `ExecutionAccounting` records usage. Delivery can still
+   fail after the HTTP status has been sent. The
+   [observer](../crates/isoplane-standalone/src/observation/) keeps the execution
+   outcome and the transport result separate.
+
+The portable interfaces live in [`isoplane-contracts`](../crates/isoplane-contracts/src/)
+and [`isoplane-providers`](../crates/isoplane-providers/src/). Ingress builds
+against these interfaces. It can submit work and report disconnection without
+access to a store, the worker queue or the installation.
+
+## From bundle to selected revision
+
+`isoplane bundle` packages the application. [`DeploymentProducer`](../crates/isoplane-standalone/src/deployment/)
+validates the command, takes the installation lock and admits the bundle
+against the configured runtime inventory. [`DeploymentInstallation`](../crates/isoplane-local/src/catalog/installation.rs)
+stages a new revision with immutable application files and settings.
+
+The producer receives a preparation handle. Through `ApplicationLifecycle`,
+`DeploymentLifecycle` joins matching requests and `TemplatePreparation` drives
+sandbox initialization and capture. [`isoplane-runtime-build`](../crates/isoplane-runtime-build/src/)
+owns runtime validation and compilation storage. The
+[local artifact store](../crates/isoplane-local/src/artifacts/) stages the image
+and verifies the published files through the ordinary loader. The catalog binds
+the revision to its settings.
+The candidate receipt identifies that exact publication.
+
+| Situation | Who changes the selection |
+| --- | --- |
+| No daemon owns the installation | The producer commits the verified receipt for the next startup. |
+| A daemon owns the installation | The producer submits the receipt over the local control channel. The daemon stages all candidate hosts together and retains the last confirmed routes. |
+| The first request restores a candidate | `FirstActivation` coordinates one restore. The route table confirms the matching generation and records the selection before the handler starts. |
+| Restore or selection fails before commit | The route table restores the previous host set or removes a new application. Requests pinned to a confirmed generation can finish. |
+| A reply is lost after handoff | The command can report an unconfirmed result. Only the installation owner can reconcile it. |
+| The daemon restarts | `StartupReconciliation` verifies the selected revisions under the startup guard. The route table publishes the complete set before traffic starts. |
+
+The [catalog](../crates/isoplane-local/src/catalog/) keeps route lookup,
+publication, startup inventory and revision access separate. A route lookup
+returns one dispatch right. The artifact loader receives a verified grant for
+the pinned revision. A later edit to an application's settings takes effect
+through a new deployment.
+
+## Local development and debugging
+
+The [.NET CLI](../tools/Isoplane.Cli/), [test host](../tools/Isoplane.Testing/)
+and [VS Code extension](../tools/vscode-isoplane/) use the local toolchain.
+[`DevelopmentSession`](../crates/isoplane-development/src/session.rs) holds one
+project lock and one loopback listener. It prepares a replacement while the
+current revision serves requests. A failed preparation leaves the current app
+running. On ordinary replacement the session stops the previous app and starts
+the prepared revision on the same port.
+
+[`DebugSession`](../crates/isoplane-development/src/debug.rs) requires a debug
+module and a session-owned endpoint. A debug request can park and resume.
+Its store is single-use. Debug replacement waits for the active request.
+Detaching prepares an ordinary revision and leaves the debugger available if
+preparation fails.
+
+## Capacity and shutdown
+
+The host supplies `ExecutionCapacity`. Execution holds worker time for one turn,
+a request slot from placement through settlement, and memory for the lifetime
+of a resident. The standalone memory sampler asks `MemoryReclamation` to release
+safe candidates and resamples before deciding whether to pause new starts.
+An existing parked request can still resume during a pause.
+
+[`RuntimeAssembly`](../crates/isoplane-standalone/src/runtime_assembly/) owns
+listener supervision and shutdown. The scheduler stops accepting new work,
+joins workers and settles waiting requests. The host waits for cleanup and
+observation before releasing the installation. The development host also joins
+outstanding native callbacks before returning control to the caller.

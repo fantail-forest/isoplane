@@ -14,6 +14,6 @@ The [error-handling rules](../../../AGENTS.md#error-handling) place responsibili
 
 Recovery also needs the error's meaning: a missing file may be recreated, while a failed read of an existing file does not establish that replacing it is safe. A fallback that erases this distinction can turn a temporary failure into permanent loss even when it logs the error.
 
-**Not this:** A panic in host bookkeeping taking the cell down; an error swallowed into a `let _ =` so the request simply never answers; or a cleanup job deleting snapshots because it could not read their headers.
+**Not this:** A bookkeeping panic takes down the execution pool. A handler discards an error with `let _ =` and leaves the request unanswered. A cleanup job deletes snapshots because it could not read their headers.
 
 **Exception:** None.

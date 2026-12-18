@@ -5,10 +5,12 @@ This repository contains the SDK and tools for local development, testing and
 debugging, plus the Isoplane engine, which runs your applications on a single
 machine. The engine is Rust; the SDK is C#.
 
-[`AGENTS.md`](AGENTS.md) is the engineering handbook: architecture, tooling,
-the rules code is held to, and the four invariants every engine mechanism
-derives from. [Customer guides](docs/userdocs/) cover local development, testing,
-debugging and [self-hosted deployment](docs/userdocs/docs/how-to/deploy-an-application.md).
+[How Isoplane runs an application](docs/architecture.md) follows a request,
+a deployment and a local reload through the host. The
+[engineering handbook](AGENTS.md) covers tooling, code review and the four
+invariants that guide the design. [Customer guides](docs/userdocs/) cover
+local development, testing, debugging and
+[self-hosted deployment](docs/userdocs/docs/how-to/deploy-an-application.md).
 One engine serves multiple applications by their configured Host names.
 
 ## Design target
@@ -205,8 +207,8 @@ act workflow_dispatch -W .github/workflows/ci.yml -j tooling \
 
 ## Layout
 
-The engine's crates live under `crates/`; each manifest carries a `description`,
-and that is the crate inventory:
+Each Rust crate describes its responsibility in its manifest. To list the
+crates and their descriptions, run
 
 ```sh
 cargo metadata --no-deps --format-version 1 \
@@ -215,7 +217,7 @@ cargo metadata --no-deps --format-version 1 \
 
 | Path                  | What it is                                                                |
 | --------------------- | ------------------------------------------------------------------------- |
-| `crates/`              | The Isoplane engine: the contract, wasmtime embedding, local snapshots, proxy, execution pool, preparation, `isoplaned` and the native Isoplane support library. |
+| `crates/`              | [Rust host components](docs/architecture.md), the `isoplaned` command, the development library and their test support. |
 | `guest-sdks/dotnet`    | The C# guest SDK. |
 | `guest-sdks/rust`      | Internal Rust helpers for guest test fixtures. |
 | `guests/`             | The guest modules: fixtures the engine's tests drive.                     |

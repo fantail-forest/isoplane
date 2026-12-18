@@ -83,7 +83,7 @@ The order is a preference. A `test-util` feature is acceptable where rewriting t
 
 `task lint:shipped`, which `task lint:gate` runs, lints the shipped packages without their tests, which is where code only the feature reaches shows up as dead. The node and native library release builds reject `test-util` in the Isoplane crates that define it. The native library enables `isoplane-execution/local-debug` for the local debugger. The node release build rejects it.
 
-**This, not that:** a test that needs a small cell configuration calls a function in the harness crate that fills in the public fields, not a `for_test` constructor on the product type.
+**This, not that:** a test that needs a small execution pool calls a harness function that fills in the public configuration fields. The product type stays free of test constructors.
 
 ## Ask the owner for acceptance criteria
 

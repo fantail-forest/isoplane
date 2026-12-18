@@ -44,7 +44,7 @@ When you want to write "callers MUST" or "never call this while", a guarantee th
 
 Imagine deleting the module. If complexity vanishes, it was a pass-through. If complexity reappears across N callers, it was earning its keep. Pass-throughs aren't abstractions; they're a second place to look.
 
-**Not this:** A route table in the control crate that the proxy never reads because the proxy has its own, bridged by an adapter with no non-test callers.
+**Not this:** A catalog and an HTTP server that each keep a routing table, linked by an adapter used only in tests.
 
 **Exception:** Extraction at a boundary so that the code above it can be tested with a double.
 
@@ -68,6 +68,6 @@ Several implementations of one interface are normal: the production one, one beh
 
 A file that holds the queue, the lifecycle state machine, the socket handling, and its own tests is four files. Size is the symptom; the disease is that a reader cannot find the interface.
 
-**Not this:** A cell module measured in thousands of lines with a table of contents in its header.
+**Not this:** A scheduler module measured in thousands of lines with a table of contents in its header.
 
 **Exception:** None. Consistency with an existing large file is not a reason to grow it.

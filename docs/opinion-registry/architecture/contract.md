@@ -1,6 +1,6 @@
 # The Contract Crate
 
-## Keep one definition of the boundary, in the ABI crate
+## Define the sandbox boundary once in the contracts crate
 
 Give every type, constant, and capability that crosses the sandbox boundary one definition, in `isoplane-contracts`. How the validator, the linker, and the guest SDKs consume it is their business, and it may change to serve developer experience; what does not change is that anything describing the boundary elsewhere must be generated from that definition. A description that is not generated is a second contract waiting to drift.
 
@@ -10,7 +10,7 @@ Give every type, constant, and capability that crosses the sandbox boundary one 
 
 ## Generate mirrors
 
-When a language boundary forces a copy of a table (C# import declarations, a documentation page listing capabilities, an MSBuild property holding a limit), produce the copy with a generator from the ABI crate. The generated copy may be committed. [Regenerating it before each commit](../workflow/tooling.md#regenerate-generated-files-instead-of-testing-them) keeps it current, so no test compares it with its source. Retain real-boundary tests for capability enforcement.
+When a language boundary forces a copy of a table (C# import declarations, a documentation page listing capabilities, an MSBuild property holding a limit), produce the copy with a generator from `isoplane-contracts`. The generated copy may be committed. [Regenerating it before each commit](../workflow/tooling.md#regenerate-generated-files-instead-of-testing-them) keeps it current, so no test compares it with its source. Retain real-boundary tests for capability enforcement.
 
 The host interface is always generated. For any other table, a hand-kept copy with a comparing test is the last resort, for a copy that cannot be generated; say beside the copy why. Such a test compares the declarations or values that form the contract, not incidental source spelling.
 
@@ -24,7 +24,7 @@ Follow the [configuration guidance](../../../AGENTS.md#environment--configuratio
 
 **Not this:** A contract memory ceiling repeated by hand across languages, a new configuration knob with no operational use, or coupling unrelated timeouts because their defaults currently match.
 
-**Exception:** A guest-side build property that cannot import Rust takes the value from a file generated from the ABI crate.
+**Exception:** A guest-side build property that cannot import Rust takes the value from a file generated from `isoplane-contracts`.
 
 ## A variant needs a producer
 

@@ -10,7 +10,7 @@ Build production execution and local development/testing on the same core: sandb
 
 ## Keep the execution core small independently of what is public
 
-Admit a responsibility to the core when it is necessary to execute a supplied application correctly in one local cell. Public SDKs, preparation tools and development conveniences may be distributed alongside it without becoming engine dependencies; retain distinct engine and cell responsibilities where their interfaces earn that separation.
+Admit a responsibility to the core when it is necessary to execute a supplied application correctly on one host. Keep the SDK, deployment tools and development services outside the engine's dependencies. Separate the execution of a single sandbox slice from scheduling work across instances. See [the host architecture](../../architecture.md).
 
 **Not this:** A public edition of the daemon that still needs registry, deployment and fleet configuration because those components were safe to disclose.
 

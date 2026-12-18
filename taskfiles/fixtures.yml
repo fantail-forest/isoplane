@@ -61,7 +61,7 @@ tasks:
       - cp "{{.TEST_DOTNET}}/offline.config" "{{.PROJECT}}/nuget.config"
 
   compiled-runtime:
-    desc: Compile the shared runtime for the engine tests load it under
+    desc: Precompile the shared runtime with the sandbox configuration used in tests
     cmds:
       - task: ':runtime'
       - task: compiled-runtime:prepared
@@ -441,7 +441,7 @@ tasks:
 
   compiled-runtime:prepared:
     internal: true
-    desc: Compile the shared runtime for the engine tests load it under
+    desc: Precompile the shared runtime with the sandbox configuration used in tests
     label: 'fixtures:compiled-runtime:{{.TEST_COMPILED_RUNTIME}}'
     run: once
     deps: [':initialize']

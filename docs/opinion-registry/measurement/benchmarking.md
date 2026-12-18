@@ -14,7 +14,7 @@ Report measurements with their workload, source revision, environment and uncert
 
 Drive the customer entry point with a stated arrival process and measure at the response. A benchmark below that boundary measures an internal component, not end-to-end platform throughput.
 
-**Not this:** A generator that submits directly to a cell's queue and reports the result as requests per second.
+**Not this:** A generator that submits directly to the scheduler's queue and reports the result as requests per second.
 
 **Exception:** A microbenchmark of one mechanism, named as such, quoted with the interface it drove.
 

@@ -20,8 +20,8 @@ isolation boundary is the WASM sandbox, not the CLR and not a hypervisor.
 Guests are pre-initialised at deploy time into a memory template, activate
 copy-on-write from it, park with an empty stack while waiting on host I/O, and
 resume when their host futures become ready. Under memory pressure the host
-evicts idle handlers. The engine also supports explicit template-relative
-snapshot capture and restore. The host is Rust and the guest SDK is C#.
+evicts idle instances. The sandbox also supports template-relative checkpoint
+capture and restore in the test harness. The host is Rust and the guest SDK is C#.
 
 ## Architecture
 
@@ -29,9 +29,12 @@ Two Cargo workspaces. The root workspace holds the host crates. `guests/` is a
 separate workspace because guests target wasm32 under a size-tuned profile and
 share nothing with the host build but the contract crate.
 
-Keep host crates depending downward only: the contract crate depends on nothing
-in the workspace, the engine and cell layers know nothing of HTTP, deploys, or
-tenants, and only the daemon wires layers together.
+Keep host crates depending downward. `isoplane-contracts` has no workspace
+dependencies. `isoplane-providers` depends only on those contracts within the
+workspace. Ingress owns HTTP transport and submits through `InvocationDispatcher`.
+Execution schedules guest calls through the sandbox. Keep application selection
+and persistence outside execution. The standalone and development hosts wire
+these components together. See [the host architecture](docs/architecture.md).
 
 Give every crate a `description` in its manifest; that is the crate inventory:
 
