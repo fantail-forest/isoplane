@@ -38,6 +38,7 @@ libc.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]
+isoplane-sandbox = { workspace = true, features = ["test-util"] }
 ring.workspace = true
 wat.workspace = true
 toml.workspace = true

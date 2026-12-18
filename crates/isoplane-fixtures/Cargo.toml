@@ -11,5 +11,5 @@ description = "Test support: locates and reads the fixtures Task prepared"
 isoplane-runtime-build = { workspace = true, features = ["test-util"] }
 tar.workspace = true
 isoplane-contracts.workspace = true
-isoplane-sandbox.workspace = true
+isoplane-sandbox = { workspace = true, features = ["test-util"] }
 isoplane-test-support.workspace = true

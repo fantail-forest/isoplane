@@ -72,32 +72,45 @@ impl LocalSecretStore {
         })
     }
 
-    /// A storage retry runs on the restoring worker. Its only authority is
-    /// to recheck the pinned envelope, never to obtain fresher settings.
+    /// A reload can only revalidate the grant for the pinned publication.
+    /// Both reads share an immutable binding and re-read the envelope.
     #[cfg(unix)]
-    pub(crate) fn verify_restoration(
+    pub(crate) fn readback(
         owner: &str,
         registry: &Path,
         receipt: &DeploymentReceipt,
-    ) -> Result<(), SettingsError> {
-        let binding = Self::sealed(owner, registry, receipt)?;
+    ) -> Result<
+        (
+            Self,
+            impl Fn() -> Result<(), SettingsError> + Send + Sync + 'static,
+        ),
+        SettingsError,
+    > {
+        let installed = Self::sealed(owner, registry, receipt)?;
+        let reader = Self(Binding::Sealed(installed.clone()));
+        let binding = Binding::Sealed(installed);
         let reference = receipt.template().map_err(|_| SettingsError::Malformed)?;
-        let grant = SettingsReader::host_grant(&binding, &reference.revision, &reference)?;
-        grant.verify(owner, &reference)?;
-        if grant.epoch() != receipt.condition().settings {
-            return Err(SettingsError::WrongEpoch);
-        }
-        Ok(())
+        let epoch = receipt.condition().settings;
+        let owner = owner.to_owned();
+        let recheck = move || {
+            let grant = SettingsReader::host_grant(&binding, &reference.revision, &reference)?;
+            grant.verify(&owner, &reference)?;
+            if grant.epoch() != epoch {
+                return Err(SettingsError::WrongEpoch);
+            }
+            Ok(())
+        };
+        Ok((reader, recheck))
     }
 
     fn sealed(
         owner: &str,
         registry: &Path,
         receipt: &DeploymentReceipt,
-    ) -> Result<Binding, SettingsError> {
-        Ok(Binding::Sealed(std::sync::Arc::new(
-            envelope::Installed::bind(owner, registry, receipt)?,
-        )))
+    ) -> Result<std::sync::Arc<envelope::Installed>, SettingsError> {
+        Ok(std::sync::Arc::new(envelope::Installed::bind(
+            owner, registry, receipt,
+        )?))
     }
 }
 
@@ -107,9 +120,9 @@ pub fn installed(
     registry: &Path,
     receipt: &DeploymentReceipt,
 ) -> Result<impl ApplicationSecretSource, SettingsError> {
-    Ok(LocalSecretStore(LocalSecretStore::sealed(
+    Ok(LocalSecretStore(Binding::Sealed(LocalSecretStore::sealed(
         owner, registry, receipt,
-    )?))
+    )?)))
 }
 
 #[async_trait::async_trait]

@@ -4,11 +4,7 @@ use crate::artifacts::{
     baseline::read_error, receipt::StoredBase, store::ImageLease, DeploymentReceipt,
     RegistrationPin,
 };
-use crate::{
-    catalog::{LocalApplicationCatalog, RevisionMetadata},
-    protected,
-    settings::LocalSecretStore,
-};
+use crate::protected;
 use isoplane_contracts::identity::{CodeTier, HostGrant};
 use isoplane_providers::{
     application_metadata_source::Descriptor,
@@ -70,23 +66,14 @@ impl ExecutableLoader {
         })
     }
 
-    pub(in crate::artifacts) fn metadata(
+    /// The owning store can request metadata for this exact installation
+    /// only after verifying the caller's backing lease.
+    pub(in crate::artifacts) fn location(
         &self,
         pin: &RegistrationPin,
-    ) -> Result<LocalApplicationCatalog<RevisionMetadata>, ArtifactError> {
+    ) -> Result<(&str, &Path), ArtifactError> {
         pin.verify(&self.registry).map_err(private)?;
-        let receipt = pin.receipt();
-        let reference = receipt.template().map_err(|_| ArtifactError::Corrupt)?;
-        let reader = crate::settings::installed(&self.owner, self.registry.path(), receipt)?;
-        Ok(LocalApplicationCatalog::readback(
-            Descriptor {
-                owner: self.owner.clone(),
-                policy: receipt.manifest.clone(),
-                condition: receipt.condition(),
-                template: Some(reference),
-            },
-            Arc::new(reader),
-        )?)
+        Ok((&self.owner, self.registry.path()))
     }
 
     pub(in crate::artifacts) async fn load(
@@ -94,6 +81,7 @@ impl ExecutableLoader {
         descriptor: Descriptor,
         grant: HostGrant,
         pin: Arc<RegistrationPin>,
+        revalidate: impl Fn() -> Result<(), ArtifactError> + Send + Sync + 'static,
     ) -> Result<ImageLease, ArtifactError> {
         let reference = descriptor.template.ok_or(ArtifactError::Missing)?;
         if descriptor.owner != self.owner
@@ -115,14 +103,8 @@ impl ExecutableLoader {
             pin.verify(&loader.registry).map_err(private)?;
             let reload: ImageReload = Box::new(move || {
                 pin.verify(&loader.registry).map_err(private)?;
-                let receipt = pin.receipt();
-                LocalSecretStore::verify_restoration(
-                    &loader.owner,
-                    loader.registry.path(),
-                    receipt,
-                )
-                .map_err(ArtifactError::from)?;
-                let restored = loader.restore(receipt)?;
+                revalidate()?;
+                let restored = loader.restore(pin.receipt())?;
                 pin.verify(&loader.registry).map_err(private)?;
                 Ok(restored)
             });
