@@ -1,5 +1,7 @@
 mod background;
-pub(super) mod notifications;
+mod notifications;
+use notifications::WakeReservation;
+pub(super) use notifications::{ScheduleNotification, WakeState};
 pub(super) mod parallelism;
 mod turns;
 mod worker_turns;
@@ -39,12 +41,7 @@ type Submission = Result<
 pub(super) enum Visit {
     Dispatch(Box<UnstartedInvocation>),
     /// A host future completed for this instance; deliver it.
-    Wake(crate::execution_engine::instances::resident::WakeReservation),
-}
-
-/// A queued wake.
-pub(super) struct WakeItem {
-    pub(super) slot: Arc<ResidentInstance>,
+    Wake(WakeReservation),
 }
 
 /// Assign one worker turn to one invocation or wake. Capacity is held
@@ -308,7 +305,7 @@ impl ScheduledInvocation {
 }
 
 struct QueuedWake {
-    reservation: crate::execution_engine::instances::resident::WakeReservation,
+    reservation: WakeReservation,
     _waiting: tracing::Span,
 }
 
@@ -531,27 +528,20 @@ impl ReadyQueue {
     }
 
     /// A wake is never shed, so it is placed regardless of the lane's depth.
-    fn push_wake(self: &Arc<Self>, item: WakeItem) -> ScheduleResult {
+    fn push_wake(self: &Arc<Self>, slot: &Arc<ResidentInstance>) -> ScheduleResult {
         if self.state.lock().closed {
             return ScheduleResult::Stopped;
         }
-        let ctx = &item.slot.ctx;
-        if ctx.background.ready() {
-            ctx.background.queued();
-        }
-        let Some(reservation) = item.slot.reserve_wake() else {
+        slot.ctx.background.observe_queue();
+        let Some(reservation) = WakeReservation::reserve(slot) else {
             return ScheduleResult::Coalesced;
         };
         let queue = self.clone();
-        item.slot
-            .enqueue_when_idle(move || queue.push_reserved(reservation));
+        slot.enqueue_when_idle(move || queue.push_reserved(reservation));
         ScheduleResult::Queued
     }
 
-    fn push_reserved(
-        &self,
-        reservation: crate::execution_engine::instances::resident::WakeReservation,
-    ) {
+    fn push_reserved(&self, reservation: WakeReservation) {
         let slot = &reservation.slot;
         let mut state = self.state.lock();
         if state.closed {
@@ -744,10 +734,6 @@ mod queue_tests {
         slot
     }
 
-    fn wake_of(slot: &Arc<ResidentInstance>) -> WakeItem {
-        WakeItem { slot: slot.clone() }
-    }
-
     /// A lost wake-up is a thread that never returns, so every join here has
     /// a deadline that fails the test rather than hanging it.
     pub(super) fn join_before<T>(h: std::thread::JoinHandle<T>, within: Duration, what: &str) -> T {
@@ -810,7 +796,7 @@ mod queue_tests {
             "the lane is full"
         );
         let slot = a_slot();
-        q.push_wake(wake_of(&slot));
+        q.push_wake(&slot);
         assert!(
             matches!(q.pop(0), Some(Visit::Wake(_))),
             "a wake pushed onto a full lane must still be queued, and ahead of the dispatch"
@@ -921,7 +907,7 @@ mod queue_tests {
         let q = Arc::new(ReadyQueue::new(8, 4));
         let slot = a_slot();
         for _ in 0..400 {
-            q.push_wake(wake_of(&slot));
+            q.push_wake(&slot);
         }
         assert_eq!(q.depth(), 1);
     }
@@ -931,16 +917,16 @@ mod queue_tests {
         let slot = a_slot();
         let q = Arc::new(ReadyQueue::new(8, 1));
         assert!(q.push_dispatch(ScheduledInvocation::waiting(job())).is_ok());
-        q.push_wake(wake_of(&slot));
+        q.push_wake(&slot);
         assert!(matches!(q.pop(0), Some(Visit::Wake(_))));
-        q.push_wake(wake_of(&slot));
+        q.push_wake(&slot);
         assert!(matches!(q.pop(0), Some(Visit::Dispatch(_))));
         assert!(matches!(q.pop(0), Some(Visit::Wake(_))));
         assert_eq!(q.depth(), 0);
         q.close();
-        q.push_wake(wake_of(&slot));
+        q.push_wake(&slot);
         assert!(
-            slot.reserve_wake().is_some(),
+            WakeReservation::reserve(&slot).is_some(),
             "closed queues release reservations"
         );
     }
@@ -953,7 +939,7 @@ mod queue_tests {
             q.push_dispatch(ScheduledInvocation::waiting(job())).is_ok(),
             "the dispatch"
         );
-        q.push_wake(wake_of(&slot));
+        q.push_wake(&slot);
         assert!(
             matches!(q.pop(0), Some(Visit::Wake(_))),
             "the wake queued second must come out first"

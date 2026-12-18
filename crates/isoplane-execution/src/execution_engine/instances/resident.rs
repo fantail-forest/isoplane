@@ -11,10 +11,6 @@ pub use isoplane_contracts::config::LifecycleTier;
 
 use isoplane_sandbox::wasm_sandbox::InstanceStore;
 
-pub(crate) struct WakeReservation {
-    pub(crate) slot: Arc<ResidentInstance>,
-}
-
 type DeferredWake = Box<dyn FnOnce() + Send>;
 
 #[derive(Default)]
@@ -37,12 +33,6 @@ impl ExecutionGuard<'_> {
     }
 }
 
-impl WakeReservation {
-    pub(in crate::execution_engine) async fn available(&self) {
-        isoplane_sandbox::wasm_sandbox::WasmSandbox::available(&self.slot.store).await
-    }
-}
-
 impl Drop for ExecutionGuard<'_> {
     fn drop(&mut self) {
         let slot = self.0;
@@ -58,12 +48,6 @@ impl Drop for ExecutionGuard<'_> {
     }
 }
 
-impl Drop for WakeReservation {
-    fn drop(&mut self) {
-        self.slot.wake_queued.store(false, Ordering::Release);
-    }
-}
-
 pub struct ResidentInstance {
     pub id: InstanceId,
     pub ctx: Arc<InstanceExecution>,
@@ -71,7 +55,7 @@ pub struct ResidentInstance {
     pub(super) idle: super::idle_deadline::IdleDeadline,
     execution: Mutex<Execution>,
     execution_available: parking_lot::Condvar,
-    wake_queued: std::sync::atomic::AtomicBool,
+    wakes: crate::execution_engine::scheduling::WakeState,
 
     last_used_ms: AtomicU64,
     /// Set once the instance's memory has passed its limit: it takes no new
@@ -88,19 +72,21 @@ impl ResidentInstance {
             idle: Default::default(),
             execution: Mutex::default(),
             execution_available: parking_lot::Condvar::new(),
-            wake_queued: std::sync::atomic::AtomicBool::new(false),
+            wakes: Default::default(),
 
             last_used_ms: AtomicU64::new(0),
             retiring: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
-    /// Coalesces notifications without consuming their separately stored results.
-    pub(crate) fn reserve_wake(self: &Arc<Self>) -> Option<WakeReservation> {
-        self.wake_queued
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .ok()
-            .map(|_| WakeReservation { slot: self.clone() })
+    pub(in crate::execution_engine) fn wakes(
+        &self,
+    ) -> &crate::execution_engine::scheduling::WakeState {
+        &self.wakes
+    }
+
+    pub(in crate::execution_engine) async fn available(&self) {
+        isoplane_sandbox::wasm_sandbox::WasmSandbox::available(&self.store).await
     }
 
     /// Serializes a dispatch slice with its settlement and pool release, so

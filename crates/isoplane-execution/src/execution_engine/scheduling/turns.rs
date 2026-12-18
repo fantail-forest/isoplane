@@ -1,6 +1,6 @@
 use std::{
     sync::{atomic::Ordering, Arc},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 #[cfg(test)]
@@ -8,7 +8,7 @@ use isoplane_contracts::guest::invocation::DispatchKind;
 use isoplane_contracts::identity::InstanceId;
 use isoplane_sandbox::wasm_sandbox::{EntryError, SliceEntry, SlicePermit, WasmSandbox};
 
-use super::{workers::IN_FLIGHT, SliceScheduler, WakeItem};
+use super::{workers::IN_FLIGHT, SliceScheduler, WakeReservation};
 use crate::execution_engine::{
     completion::{BoundaryAction, InvocationCompletion, InvocationOwner},
     first_activation,
@@ -23,6 +23,8 @@ use crate::execution_engine::{
 
 #[cfg(test)]
 use super::Visit;
+#[cfg(test)]
+use std::time::Duration;
 
 impl SliceScheduler {
     pub(in crate::execution_engine) fn run_dispatch(self: &Arc<Self>, job: UnstartedInvocation) {
@@ -150,12 +152,12 @@ impl SliceScheduler {
     /// Keep a single wake off the runnable lanes until the reservation
     /// returns. Shutdown owns all queued starts even if this wait is cancelled.
     pub(super) fn wait_for_store(&self, slot: &Arc<ResidentInstance>) {
-        let Some(wake) = slot.reserve_wake() else {
+        let Some(wake) = WakeReservation::reserve(slot) else {
             return;
         };
         let ready = Arc::downgrade(&self.ready);
         self.tasks.spawn(async move {
-            wake.available().await;
+            wake.slot.available().await;
             if let Some(queue) = ready.upgrade() {
                 queue.push_reserved(wake);
             }
@@ -217,14 +219,11 @@ impl SliceScheduler {
     }
 
     pub(in crate::execution_engine) fn queue_wake(&self, slot: Arc<ResidentInstance>) {
-        self.ready.push_wake(WakeItem { slot });
+        self.ready.push_wake(&slot);
     }
 
     /// Runs one guest slice, then returns remaining work to the queue.
-    pub(in crate::execution_engine) fn run_reserved_wake(
-        self: &Arc<Self>,
-        wake: crate::execution_engine::instances::resident::WakeReservation,
-    ) {
+    pub(in crate::execution_engine) fn run_reserved_wake(self: &Arc<Self>, wake: WakeReservation) {
         let slot = wake.slot.clone();
         let queue = self.ready.clone();
         let Some(execution) = slot.claim_wake(move || queue.push_reserved(wake)) else {
@@ -254,9 +253,9 @@ impl SliceScheduler {
             return;
         }
         let request_ready = self.has_starts(slot.id) || self.has_runnable(slot);
-        let background_first = !request_ready || !slot.ctx.background.last_was_background();
+        let background_first = slot.wakes().prefer_background(request_ready);
         if !(background_first && self.run_background(execution)) {
-            slot.ctx.background.ran_background(false);
+            slot.wakes().selected(operations::Selection::Foreground);
             if !self.begin_joined(execution) {
                 self.run_woken(execution);
             }
@@ -282,7 +281,7 @@ impl SliceScheduler {
             return false;
         };
         let owner = job.completion.clone();
-        self.waited_for_thread(&owner, queued.elapsed());
+        owner.add_thread_wait(queued.elapsed());
         IN_FLIGHT.replace(Some(Arc::downgrade(&owner)));
         owner.in_scope(|| self.enter_start(slot, job, source, permit));
         true
@@ -339,7 +338,7 @@ impl SliceScheduler {
         // a fresh budget each time.
         let budget = owner.next_budget();
         if let Some(waited) = ready.waited {
-            self.waited_for_thread(owner, waited);
+            owner.add_thread_wait(waited);
         }
         slot.ctx
             .begin_slice(crate::execution_engine::now_ms(), ready.dispatch);
@@ -358,16 +357,6 @@ impl SliceScheduler {
         });
         self.completion
             .settle(InstanceLease::returned(slot, owner, outcome));
-    }
-
-    /// Records how long a slice of `owner` waited for its instance's thread
-    /// after it was ready to run.
-    pub(in crate::execution_engine) fn waited_for_thread(
-        &self,
-        owner: &InvocationOwner,
-        waited: Duration,
-    ) {
-        owner.add_thread_wait(waited);
     }
 
     /// Whether a request has a result it can run now.

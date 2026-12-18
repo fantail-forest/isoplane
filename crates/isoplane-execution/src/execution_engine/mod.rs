@@ -46,7 +46,7 @@ use completion::InvocationCompletion;
 use instances::InstanceManager;
 use isoplane_contracts::identity::Revision;
 use lifecycle::DeploymentLifecycle;
-use scheduling::{notifications::ScheduleNotification, SliceScheduler};
+use scheduling::{ScheduleNotification, SliceScheduler};
 pub use state::artifacts::{ServingArtifacts, ServingImage};
 
 /// Test drivers can exercise individual turns and inspect accounting. The

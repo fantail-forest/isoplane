@@ -1,14 +1,58 @@
-#[cfg(any(test, feature = "test-util"))]
-use std::sync::atomic::Ordering;
-use std::sync::{Arc, Weak};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Weak,
+};
 
-use super::WakeItem;
 #[cfg(any(test, feature = "test-util"))]
 use crate::execution_engine::accounting::statistics::ExecutionMetrics;
+use crate::execution_engine::instances::resident::ResidentInstance;
 use crate::execution_engine::{
     instances, operations,
     state::{self, scope::ReadySignal},
 };
+
+/// Per-resident scheduler state. Queue membership is independent from
+/// turn order. Neither readiness nor fairness spends background credit.
+#[derive(Default)]
+pub(in crate::execution_engine) struct WakeState {
+    reserved: AtomicBool,
+    background_last: AtomicBool,
+}
+
+impl WakeState {
+    pub(super) fn prefer_background(&self, request_ready: bool) -> bool {
+        !request_ready || !self.background_last.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn selected(&self, scope: operations::Selection) {
+        self.background_last.store(
+            scope == operations::Selection::Background,
+            Ordering::Relaxed,
+        );
+    }
+}
+
+/// Retain one place for queued, deferred or waiting work. Dropping the
+/// reservation allows a later notification to request a fresh visit.
+pub(in crate::execution_engine) struct WakeReservation {
+    pub(super) slot: Arc<ResidentInstance>,
+}
+
+impl WakeReservation {
+    pub(super) fn reserve(slot: &Arc<ResidentInstance>) -> Option<Self> {
+        slot.wakes()
+            .reserved
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| Self { slot: slot.clone() })
+    }
+}
+
+impl Drop for WakeReservation {
+    fn drop(&mut self) {
+        self.slot.wakes().reserved.store(false, Ordering::Release);
+    }
+}
 
 /// Routes completions onto the exec pool. Weak references, so a discarded
 /// instance's late completion is a no-op rather than a resurrection.
@@ -65,7 +109,7 @@ impl ScheduleNotification {
             state::ReadyWork::Background(_) => !slot.idle_expired(),
         };
         if current {
-            queue.push_wake(WakeItem { slot })
+            queue.push_wake(&slot)
         } else {
             ScheduleResult::Stale
         }

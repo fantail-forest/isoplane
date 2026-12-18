@@ -1,7 +1,6 @@
 use std::sync::{atomic::Ordering, Arc};
 
-use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord};
-use isoplane_sandbox::wasm_sandbox::{RemainingBudget, SliceEntry, WasmSandbox};
+use isoplane_sandbox::wasm_sandbox::{SliceEntry, WasmSandbox};
 
 use super::{workers::IN_FLIGHT, SliceScheduler};
 use crate::execution_engine::{
@@ -37,29 +36,18 @@ impl SliceScheduler {
         execution: &ExecutionGuard<'_>,
     ) -> bool {
         let slot = execution.resident();
-        if !slot.ctx.background.ready() || !slot.state().is_resident() {
+        if !slot.state().is_resident() {
             return false;
         }
-        let Ok(allowance) = slot.ctx.background.allowance() else {
+        let Some((record, budget)) = slot
+            .ctx
+            .background
+            .plan(self.wall_cap, slot.ctx.pending_futures_limit(INSTANCE_WORK))
+        else {
             return false;
         };
-        let entry = self.instances.registration(slot.id);
-        let Some(entry) = entry else {
+        let Some(entry) = self.instances.registration(slot.id) else {
             return false;
-        };
-        let budget_ms = allowance.as_nanos().div_ceil(1_000_000) as u32;
-        let budget = RemainingBudget {
-            occupancy_ms: budget_ms,
-            slice_wall_ms_cap: self.wall_cap,
-            spent_ns: u64::from(budget_ms) * 1_000_000 - allowance.as_nanos() as u64,
-        };
-        let record = DispatchRecord {
-            dispatch_id: INSTANCE_WORK,
-            kind: DispatchKind::Background,
-            cancel_future: 0,
-            occupancy_budget_ms: budget_ms,
-            pending_futures_limit: slot.ctx.pending_futures_limit(INSTANCE_WORK),
-            now_ms: crate::execution_engine::now_ms(),
         };
         let Some(permit) = self.claim_pending(execution) else {
             return true;
@@ -71,12 +59,12 @@ impl SliceScheduler {
             return false;
         };
         owner.acquired(slot.id, "background");
-        self.waited_for_thread(&owner, slot.ctx.background.take_thread_wait());
+        owner.add_thread_wait(slot.ctx.background.begin_turn());
+        slot.wakes().selected(operations::Selection::Background);
         self.ready
             .metrics
             .dispatches
             .fetch_add(1, Ordering::Relaxed);
-        slot.ctx.background.begin_turn();
         let dispatch = slot
             .ctx
             .start_dispatch(crate::execution_engine::now_ms(), INSTANCE_WORK);

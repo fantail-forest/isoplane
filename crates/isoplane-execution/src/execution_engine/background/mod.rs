@@ -7,7 +7,11 @@ use tokio::time::Instant;
 
 use crate::execution_engine::operations::{RetainedOperations, RetainedWork};
 use crate::execution_engine::state::scope::ReadySignal;
-use isoplane_contracts::identity::InstanceId;
+use isoplane_contracts::{
+    guest::invocation::{DispatchKind, DispatchRecord, INSTANCE_WORK},
+    identity::InstanceId,
+};
+use isoplane_sandbox::wasm_sandbox::RemainingBudget;
 
 const INITIAL_NS: i64 = 5_000_000_000;
 const CAPACITY_NS: i64 = 30_000_000_000;
@@ -26,7 +30,6 @@ struct Credit {
     throttled_since: Option<Instant>,
     eligible_since: Option<Instant>,
     throttled: Duration,
-    last_was_background: bool,
 }
 
 impl Credit {
@@ -43,7 +46,6 @@ impl Credit {
             throttled_since: None,
             eligible_since: None,
             throttled: Duration::ZERO,
-            last_was_background: false,
         }
     }
 
@@ -125,14 +127,6 @@ impl BackgroundWork {
         Instant::now()
     }
 
-    pub(crate) fn last_was_background(&self) -> bool {
-        self.credit.lock().last_was_background
-    }
-
-    pub(crate) fn ran_background(&self, background: bool) {
-        self.credit.lock().last_was_background = background;
-    }
-
     pub(crate) fn has_work(&self) -> bool {
         self.requested.load(Ordering::Acquire) || self.active_polls.load(Ordering::Acquire) > 0
     }
@@ -149,9 +143,45 @@ impl BackgroundWork {
                 .is_some_and(|host| host.pending.background(self.instance))
     }
 
-    pub(in crate::execution_engine) fn begin_turn(&self) {
+    /// Report the currently spendable grant without consuming demand.
+    /// A failed store claim must leave the next turn eligible.
+    pub(in crate::execution_engine) fn plan(
+        &self,
+        slice_wall_ms_cap: u32,
+        pending_futures_limit: u32,
+    ) -> Option<(DispatchRecord, RemainingBudget)> {
+        if !self.ready() || self.credit.lock().retired {
+            return None;
+        }
+        let allowance = self.allowance().ok()?;
+        // The guest field is in milliseconds. Carry the rounded fraction
+        // as already spent so that resuming never creates fresh credit.
+        let occupancy_ms = allowance.as_nanos().div_ceil(1_000_000) as u32;
+        let budget = RemainingBudget {
+            occupancy_ms,
+            slice_wall_ms_cap,
+            spent_ns: u64::from(occupancy_ms) * 1_000_000 - allowance.as_nanos() as u64,
+        };
+        let record = DispatchRecord {
+            dispatch_id: INSTANCE_WORK,
+            kind: DispatchKind::Background,
+            cancel_future: 0,
+            occupancy_budget_ms: occupancy_ms,
+            pending_futures_limit,
+            now_ms: crate::execution_engine::now_ms(),
+        };
+        Some((record, budget))
+    }
+
+    pub(in crate::execution_engine) fn observe_queue(&self) {
+        if self.ready() {
+            self.queued();
+        }
+    }
+
+    pub(in crate::execution_engine) fn begin_turn(&self) -> Duration {
         self.requested.store(false, Ordering::Release);
-        self.ran_background(true);
+        self.take_thread_wait()
     }
 
     fn notify(&self) -> bool {
@@ -227,7 +257,7 @@ impl BackgroundWork {
         }
     }
 
-    pub(crate) fn allowance(&self) -> Result<Duration, Instant> {
+    fn allowance(&self) -> Result<Duration, Instant> {
         let now = self.now();
         let mut credit = self.credit.lock();
         credit.refill(now);
@@ -241,7 +271,7 @@ impl BackgroundWork {
         }
     }
 
-    pub(crate) fn queued(&self) {
+    fn queued(&self) {
         let now = self.now();
         let mut credit = self.credit.lock();
         credit.refill(now);
@@ -250,7 +280,7 @@ impl BackgroundWork {
         }
     }
 
-    pub(crate) fn take_thread_wait(&self) -> Duration {
+    fn take_thread_wait(&self) -> Duration {
         self.credit
             .lock()
             .eligible_since
