@@ -39,7 +39,9 @@ pub use api::{
 pub use api::{DebugCapability, DebugFault, DebugModule, DebugStop, DEBUG_BUDGET_MS};
 pub use entry::clock::try_occupancy_nanos;
 pub use filesystem::{FileSystemError, GuestFile, GuestFiles};
-pub use store::{Initializing, InstanceStore, PopulationSnapshot, StorePopulation};
+pub use store::{
+    Initializing, InstanceStore, PopulationSnapshot, Prefetched, ServingTemplate, StorePopulation,
+};
 
 // Immutable inputs, captured output and storage contracts.
 pub use image::{
@@ -51,7 +53,7 @@ pub use image::{
         PreparedPayload, PreparedTemplate, ReadAhead,
     },
     runtime::{BaselineImage, BaselineRequest, RuntimeImage, RuntimeSource},
-    ImageReload, ModuleHash, Prefetched, RestoredImage, ServingTemplate,
+    ImageReload, ModuleHash, RestoredImage,
 };
 use image::{state::CapturedState, BackingFault, MemoryLayer, TemplateImage};
 
@@ -77,8 +79,10 @@ pub use streams::{ReplyOutput, ReplySettlement, ReplyStream, UploadReader};
 
 use api::{GuestImport, PlatformServices};
 #[cfg(any(test, feature = "test-util"))]
+use store::reservation::ReservedMapping;
+use store::MappedState;
+#[cfg(any(test, feature = "test-util"))]
 use store::StoreBackend;
-use store::{reservation::ReservedMapping, MappedState};
 
 use store::context::StoreState;
 

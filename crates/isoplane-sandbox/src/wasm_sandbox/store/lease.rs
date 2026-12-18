@@ -1,12 +1,11 @@
-//! An installed or project image is bound to one trusted publication.
-//! No adapter outside this sandbox receives a mutable store or mapping.
-#[cfg(any(test, feature = "test-util"))]
-use super::InstanceSource;
-use super::{ActivationImage, ImageReload, RestoredImage};
+//! Bind a published image to the store runtime that will map it. The
+//! store owns prefetch and chooses the entry path for this lease.
+use super::{reservation::ReservedMapping, MappedState, ResidentGuest};
 use crate::wasm_sandbox::{
-    api::{ActivationError, ExecutableLease},
-    store::ResidentGuest,
-    PlatformServices, ReservedMapping,
+    api::{ActivationError, ExecutableLease, PlatformServices},
+    image::{ImageReload, MapAccess, PublishedImage, RestoredImage},
+    runtime::StoreRuntime,
+    WasmSandbox,
 };
 use isoplane_contracts::{
     config::AppManifest,
@@ -16,12 +15,44 @@ use isoplane_contracts::{
 use isoplane_providers::artifact_manager::{ArtifactError, TemplateLease};
 use std::sync::{Arc, Weak};
 
+#[cfg(any(test, feature = "test-util"))]
+mod fixtures;
+#[cfg(any(test, feature = "test-util"))]
+pub use fixtures::InstanceSource;
+#[cfg(all(test, target_os = "linux"))]
+mod tests;
+
+pub struct ActivationImage {
+    runtime: Arc<StoreRuntime>,
+    source: PublishedImage,
+}
+
+impl ActivationImage {
+    fn check_compatibility(&self, limit: u64) -> Result<(), ActivationError> {
+        self.source.check(&self.runtime, limit)
+    }
+
+    fn map(&self, bindings: Box<dyn PlatformServices>) -> anyhow::Result<MappedState> {
+        self.source
+            .acquire(&self.runtime)?
+            .map(&self.runtime, MapAccess::Serving(bindings))
+    }
+
+    fn map_activation(
+        &self,
+        limit: isoplane_contracts::config::GuestMemoryBytes,
+    ) -> anyhow::Result<Option<Box<ReservedMapping>>> {
+        let image = self.source.acquire(&self.runtime)?;
+        ReservedMapping::reserve(&self.runtime, &image, limit)
+    }
+}
+
 /// A published application can only restore from a capture. A session
 /// capability can only start a local debug store.
 enum Program {
-    Prepared(Arc<ActivationImage>),
+    Prepared(ActivationImage),
     #[cfg(feature = "local-debug")]
-    Debug(Arc<crate::wasm_sandbox::store::debug::DebugProgram>),
+    Debug(Arc<super::debug::DebugProgram>),
     #[cfg(any(test, feature = "test-util"))]
     Fixture(Arc<dyn InstanceSource>),
 }
@@ -29,7 +60,7 @@ enum Program {
 impl Program {
     fn module(&self) -> &Revision {
         match self {
-            Self::Prepared(image) => image.module(),
+            Self::Prepared(image) => image.source.revision(),
             #[cfg(feature = "local-debug")]
             Self::Debug(debug) => debug.revision(),
             #[cfg(any(test, feature = "test-util"))]
@@ -65,39 +96,21 @@ impl ServingTemplate {
     /// and accepts recovery only from the same publication and engine.
     pub fn prepared(
         lease: TemplateLease<RestoredImage>,
-        engine: Arc<crate::wasm_sandbox::WasmSandbox>,
+        engine: Arc<WasmSandbox>,
         reload: Option<ImageReload>,
     ) -> Result<ExecutableLease, ArtifactError> {
-        let image = &lease.image;
-        let origin = image.template.inner.origin.ok_or(ArtifactError::Corrupt)?;
-        if origin.sha256 != lease.reference.manifest_sha256
-            || origin.module != image.identity()
-            || image.has_initialize()
-        {
-            return Err(ArtifactError::Corrupt);
-        }
-        if lease.reference.runtime.digest().ok() != Some(image.prepared_identity().runtime_profile)
-        {
-            return Err(ArtifactError::Incompatible);
-        }
-        let revision = lease.reference.revision.clone();
-        Ok(Self::seal(lease, |image| {
-            let source = match reload {
-                Some(restore) => ActivationImage::reloading(
-                    engine,
-                    image.template,
-                    revision,
-                    Box::new(move || restore().map(|verified| verified.template)),
-                ),
-                None => ActivationImage::new(engine, image.template, revision),
-            };
-            Program::Prepared(Arc::new(source))
+        let published = PublishedImage::bind(lease, reload)?;
+        Ok(Self::seal(published, |source| {
+            Program::Prepared(ActivationImage {
+                runtime: engine.stores().clone(),
+                source,
+            })
         }))
     }
 
     #[cfg(feature = "local-debug")]
     pub(in crate::wasm_sandbox) fn debug(
-        lease: TemplateLease<Arc<crate::wasm_sandbox::store::debug::DebugProgram>>,
+        lease: TemplateLease<Arc<super::debug::DebugProgram>>,
     ) -> ExecutableLease {
         Self::seal(lease, Program::Debug)
     }
@@ -107,7 +120,7 @@ impl ServingTemplate {
         Self::seal(lease, Program::Fixture)
     }
 
-    fn seal<I>(lease: TemplateLease<I>, source: impl FnOnce(I) -> Program) -> ExecutableLease {
+    fn seal<I>(lease: TemplateLease<I>, bind: impl FnOnce(I) -> Program) -> ExecutableLease {
         let TemplateLease {
             reference,
             owner,
@@ -121,7 +134,7 @@ impl ServingTemplate {
             owner: owner.clone(),
             policy: policy.clone(),
             tier,
-            source: source(image),
+            source: bind(image),
         });
         TemplateLease {
             reference,
@@ -167,7 +180,7 @@ impl ServingTemplate {
         Ok(())
     }
 
-    pub(in crate::wasm_sandbox) fn verify(lease: &ExecutableLease) -> Result<(), ActivationError> {
+    pub(super) fn verify(lease: &ExecutableLease) -> Result<(), ActivationError> {
         let program = &lease.image;
         Self::verify_for(lease, program.revision(), &program.reference.runtime)
             .map_err(|e| ActivationError::Corrupt(e.into()))?;
@@ -183,7 +196,7 @@ impl ServingTemplate {
 
     pub fn warm_page_cache(&self) -> anyhow::Result<()> {
         match &self.source {
-            Program::Prepared(source) => source.warm_page_cache(),
+            Program::Prepared(image) => image.source.warm_page_cache(),
             #[cfg(feature = "local-debug")]
             Program::Debug(_) => Ok(()),
             #[cfg(any(test, feature = "test-util"))]
@@ -214,7 +227,7 @@ impl ServingTemplate {
         }))
     }
 
-    pub(in crate::wasm_sandbox) fn restore(
+    pub(super) fn restore(
         self: &Arc<Self>,
         mapping: Option<Prefetched>,
         bindings: Box<dyn PlatformServices>,
@@ -245,7 +258,7 @@ impl ServingTemplate {
     }
 
     #[cfg(feature = "local-debug")]
-    pub(in crate::wasm_sandbox) fn start_debugger(
+    pub(super) fn start_debugger(
         &self,
         bindings: Box<dyn PlatformServices>,
     ) -> Result<ResidentGuest, ActivationError> {

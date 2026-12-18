@@ -9,7 +9,7 @@ use crate::wasm_sandbox::{
     PlatformServices, TemplateImage,
 };
 #[cfg(any(test, feature = "test-util"))]
-use crate::wasm_sandbox::{image::InstanceSource, StoreBackend, WasmSandbox};
+use crate::wasm_sandbox::{store::InstanceSource, StoreBackend, WasmSandbox};
 use isoplane_contracts::identity::Revision;
 use std::sync::Arc;
 

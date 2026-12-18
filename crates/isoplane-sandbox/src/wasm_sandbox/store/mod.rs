@@ -1,6 +1,10 @@
 //! Store exclusivity. No scheduler operation can borrow the guest's memory.
 mod activation;
+mod lease;
 pub use activation::StoreRequest;
+#[cfg(any(test, feature = "test-util"))]
+pub use lease::{ActivationImage, InstanceSource};
+pub use lease::{Prefetched, ServingTemplate};
 pub(crate) mod context;
 mod initialization;
 pub use initialization::Initializing;

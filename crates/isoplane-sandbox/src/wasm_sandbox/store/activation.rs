@@ -2,10 +2,9 @@
 //! attempt after a capacity failure, but never sees the backend.
 use super::super::{
     api::{ActivationError, ExecutableLease},
-    image::{Prefetched, ServingTemplate},
     WasmSandbox,
 };
-use super::{InstanceStore, MappedState};
+use super::{InstanceStore, MappedState, Prefetched, ServingTemplate};
 use std::sync::Arc;
 
 use isoplane_contracts::identity::InstanceId;

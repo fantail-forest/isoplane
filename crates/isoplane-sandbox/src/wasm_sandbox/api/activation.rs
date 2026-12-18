@@ -1,6 +1,6 @@
 //! Admission of one live store. A capacity refusal preserves the original
 //! reservation for the instance manager's single bounded retry.
-use super::super::image::ServingTemplate;
+use super::super::store::ServingTemplate;
 pub use super::super::store::StoreRequest;
 use isoplane_providers::artifact_manager::TemplateLease;
 use std::sync::Arc;

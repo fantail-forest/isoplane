@@ -15,12 +15,13 @@ pub use super::{
     image::{
         checkpoint,
         state::{CapturedState, GlobalValue, SnapshotError},
-        ActivationImage, BackingFault, InstanceSource, MemoryLayer, ReloadedTemplateDiffers,
-        TemplateImage, IMAGE_PAGE_BYTES,
+        BackingFault, MemoryLayer, ReloadedTemplateDiffers, TemplateImage, IMAGE_PAGE_BYTES,
     },
     network::{ConnectAttempt, LocalConnections},
     platform::{ApplicationPolicy, NativeResources, ServingPlatform},
     resources::{ResourceCount, ResourceLimits},
-    store::{reservation::ReservedMapping, MappedState, StoreBackend},
+    store::{
+        reservation::ReservedMapping, ActivationImage, InstanceSource, MappedState, StoreBackend,
+    },
     streams::handles::{ReplyHandles, Response, ResponseError},
 };

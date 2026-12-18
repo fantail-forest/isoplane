@@ -18,7 +18,7 @@ impl ReservedMapping {
     /// Map a captured application before dispatch admission, without host resources.
     /// Returns `None` without Linux pooling or a captured template image.
     /// The retained activation consumes one slot from the engine's capacity.
-    pub(in crate::wasm_sandbox) fn reserve(
+    pub(super) fn reserve(
         runtime: &Arc<StoreRuntime>,
         template: &TemplateImage,
         memory_limit_bytes: isoplane_contracts::config::GuestMemoryBytes,

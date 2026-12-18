@@ -319,12 +319,7 @@ impl TemplateImage {
     }
 }
 
-mod activation;
-#[cfg(any(test, feature = "test-util"))]
-pub use activation::InstanceSource;
-pub use activation::{ActivationImage, ImageReload, ReloadedTemplateDiffers};
-
+mod publication;
+pub(super) use publication::PublishedImage;
+pub use publication::{ImageReload, ReloadedTemplateDiffers};
 pub mod application;
-
-mod serving;
-pub use serving::{Prefetched, ServingTemplate};

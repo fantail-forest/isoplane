@@ -3,7 +3,8 @@
 use super::{AdmittedModule, ModuleProfile, ModulePurpose};
 pub use crate::wasm_sandbox::platform::DebugStop;
 use crate::wasm_sandbox::{
-    image::ServingTemplate, store::debug::DebugProgram, TemplateImage, WasmSandbox,
+    store::{debug::DebugProgram, ServingTemplate},
+    TemplateImage, WasmSandbox,
 };
 use isoplane_contracts::{
     config::AppManifest,
