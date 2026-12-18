@@ -241,7 +241,9 @@ fn pending_selection_owns_the_checked_bytes_until_a_single_commit() {
     let (_root, records) = store();
     let (one, lease, _) = publication(&records, "app", "one");
     drop(lease);
-    let pin = records.candidate(one.clone()).unwrap().registration();
+    let pin = LocalArtifactStore::candidate(&records, one.clone())
+        .unwrap()
+        .registration();
     let mut intent = PublicationIntent {
         owner: "owner".into(),
         hosts: vec!["app.local".into()],
@@ -462,7 +464,7 @@ fn durable_selection_is_bound_to_the_full_receipt_and_issuing_installation() {
         .select_receipt("owner", &receipt, &producer)
         .unwrap();
     drop(producer);
-    let candidate = records.candidate(receipt.clone()).unwrap();
+    let candidate = LocalArtifactStore::candidate(&records, receipt.clone()).unwrap();
     assert!(matches!(candidate.source(), RegistrationSource::Candidate));
     drop(candidate);
     let selected = records.load("owner", &["app"]).unwrap();
@@ -663,7 +665,9 @@ fn a_changed_lease_blocks_a_pending_commit() {
     let (root, records) = store();
     let (receipt, producer, path) = publication(&records, "app", "first");
     drop(producer);
-    let pin = records.candidate(receipt.clone()).unwrap().registration();
+    let pin = LocalArtifactStore::candidate(&records, receipt.clone())
+        .unwrap()
+        .registration();
     let intent = PublicationIntent {
         owner: "owner".into(),
         hosts: vec!["app.local".into()],
@@ -701,7 +705,9 @@ fn a_later_claim_of_the_same_artifact_does_not_revive_an_abandoned_decision() {
     let (_root, records) = store();
     let (receipt, producer, _) = publication(&records, "app", "first");
     drop(producer);
-    let initial = records.candidate(receipt.clone()).unwrap().registration();
+    let initial = LocalArtifactStore::candidate(&records, receipt.clone())
+        .unwrap()
+        .registration();
     let intent = PublicationIntent {
         owner: "owner".into(),
         hosts: vec!["app.local".into()],
@@ -709,8 +715,7 @@ fn a_later_claim_of_the_same_artifact_does_not_revive_an_abandoned_decision() {
     };
     let abandoned = records.prepare_selection(&intent, &initial).unwrap();
     drop(initial);
-    let later = records
-        .candidate(intent.receipt.clone())
+    let later = LocalArtifactStore::candidate(&records, intent.receipt.clone())
         .unwrap()
         .registration();
     assert!(abandoned.commit().is_err());

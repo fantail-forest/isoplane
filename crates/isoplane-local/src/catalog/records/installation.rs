@@ -1,13 +1,17 @@
 use crate::catalog::{DeploymentRecords, PublicationIntent};
 use isoplane_contracts::lifecycle::PublicationCondition;
+#[cfg(test)]
+use isoplane_contracts::lifecycle::RegistrationSource;
 use isoplane_contracts::lifecycle::TemplateReference;
-use isoplane_contracts::lifecycle::{RegistrationSource, SelectionAuthority, SelectionVerifier};
+use isoplane_contracts::lifecycle::{SelectionAuthority, SelectionProof, SelectionVerifier};
 use isoplane_providers::application_metadata_source::{Descriptor, RecordError as MetadataError};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::artifacts::{DeploymentPin, LocalArtifactStore, PendingClaim, RegistrationPin};
+#[cfg(test)]
+use crate::artifacts::LocalArtifactStore;
+use crate::artifacts::{DeploymentPin, PendingClaim, RegistrationPin};
 use crate::protected::{Directory, Lock, LockMode};
 mod authority;
 pub(crate) use authority::Transaction;
@@ -263,24 +267,20 @@ impl DeploymentRecords {
             return Err(RecordError::Identity(owner.to_owned()));
         }
         Ok(SelectionRead {
-            records: self,
             owner,
-            _transaction: self.transaction()?,
+            transaction: self.transaction()?,
         })
     }
 
     #[cfg(test)]
     fn load(&self, owner: &str, apps: &[&str]) -> Result<Vec<DeploymentPin>, RecordError> {
-        let read = self.read_selections(owner)?;
-        apps.iter().map(|app| read.pin(app)).collect()
-    }
-
-    pub(in crate::catalog) fn candidate(
-        &self,
-        receipt: DeploymentReceipt,
-    ) -> Result<DeploymentPin, RecordError> {
-        let _transaction = self.transaction()?;
-        LocalArtifactStore::pin(self, receipt, RegistrationSource::Candidate)
+        Ok(
+            crate::catalog::inventory::SelectionInventory::new(self, owner, apps)
+                .load()?
+                .into_iter()
+                .map(|selected| selected.backing)
+                .collect(),
+        )
     }
 
     pub(crate) fn same_installation(&self, records: &Self) -> bool {
@@ -513,17 +513,26 @@ impl DeploymentRecords {
 /// Startup owns this read transaction only while it is acquiring every
 /// configured pin. A candidate read can never issue a selection proof.
 pub(in crate::catalog) struct SelectionRead<'a> {
-    records: &'a DeploymentRecords,
     owner: &'a str,
-    _transaction: Transaction<'a>,
+    transaction: Transaction<'a>,
 }
 
 impl SelectionRead<'_> {
-    pub(in crate::catalog) fn pin(&self, app: &str) -> Result<DeploymentPin, RecordError> {
+    pub(in crate::catalog) fn transaction(&self) -> &Transaction<'_> {
+        &self.transaction
+    }
+
+    /// Prove the selection read from this owner's record. The inventory
+    /// acquires its artifact backing before releasing the transaction.
+    pub(in crate::catalog) fn selected(
+        &self,
+        app: &str,
+    ) -> Result<(DeploymentReceipt, SelectionProof), RecordError> {
         if app.trim().is_empty() {
             return Err(RecordError::Identity(app.into()));
         }
-        let selection = match self.records.read(&self.records.path(app)) {
+        let records = self.transaction.records()?;
+        let selection = match records.read(&records.path(app)) {
             Err(RecordError::Protection(protected::PrivateFileError::Missing(_))) => {
                 return Err(RecordError::Missing(app.to_owned()))
             }
@@ -536,16 +545,11 @@ impl SelectionRead<'_> {
             .receipt
             .template()
             .map_err(|_| RecordError::Identity(app.to_owned()))?;
-        let proof = self
-            .records
+        let proof = records
             .0
             .authority
             .selected(&template)
             .map_err(|_| RecordError::Identity(app.to_owned()))?;
-        LocalArtifactStore::pin(
-            self.records,
-            selection.receipt,
-            RegistrationSource::Selected(proof),
-        )
+        Ok((selection.receipt, proof))
     }
 }

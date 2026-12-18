@@ -1,7 +1,7 @@
 //! Startup receives the complete set or an error. Pins already acquired
 //! are dropped under the same read transaction on any failure.
 use super::{DeploymentPin, DeploymentRecords, RecordError};
-use crate::protected::PrivateFileError;
+use crate::{artifacts::LocalArtifactStore, protected::PrivateFileError};
 use isoplane_contracts::lifecycle::RegistrationSource;
 use isoplane_providers::application_metadata_source::{LookupError, SelectedRevision};
 use parking_lot::Mutex;
@@ -49,23 +49,26 @@ impl SelectionInventory {
             })
     }
 
-    fn load(&self) -> Result<Vec<SelectedRevision<DeploymentPin>>, RecordError> {
+    pub(in crate::catalog) fn load(
+        &self,
+    ) -> Result<Vec<SelectedRevision<DeploymentPin>>, RecordError> {
         let read = self.records.read_selections(&self.owner)?;
         self.configured
             .iter()
             .map(|app| {
-                let pin = read.pin(app)?;
-                let RegistrationSource::Selected(proof) = pin.source() else {
-                    return Err(RecordError::Identity(app.clone()));
-                };
-                let template = pin
-                    .receipt()
+                let (receipt, proof) = read.selected(app)?;
+                let template = receipt
                     .template()
                     .map_err(|_| RecordError::Identity(app.clone()))?;
                 self.records
                     .verifier()
                     .check(&proof, &template)
                     .map_err(|_| RecordError::Identity(app.clone()))?;
+                let pin = LocalArtifactStore::pin(
+                    read.transaction(),
+                    receipt,
+                    RegistrationSource::Selected(proof.clone()),
+                )?;
                 Ok(SelectedRevision {
                     revision: template.revision.clone(),
                     policy: pin.receipt().manifest.clone(),

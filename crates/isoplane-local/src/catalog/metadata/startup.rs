@@ -140,32 +140,28 @@ impl LocalApplicationCatalog<DeploymentRecords> {
         receipt: crate::artifacts::DeploymentReceipt,
     ) -> Result<DeploymentPin, RecordError> {
         let records = self.0.clone();
-        tokio::task::spawn_blocking(move || records.candidate(receipt))
-            .await
-            .map_err(|_| RecordError::Unavailable)?
-            .map_err(|error| {
-                use crate::protected::PrivateFileError;
-                match error {
-                    StorageError::Missing(_)
-                    | StorageError::Protection(PrivateFileError::Missing(_)) => {
-                        RecordError::Missing
-                    }
-                    StorageError::Io { source, .. }
-                        if source.kind() == std::io::ErrorKind::NotFound =>
-                    {
-                        RecordError::Missing
-                    }
-                    StorageError::Identity(_)
-                    | StorageError::Protection(PrivateFileError::Protection(_)) => {
-                        RecordError::Denied
-                    }
-                    StorageError::Record { .. }
-                    | StorageError::TooLarge(_)
-                    | StorageError::Protection(PrivateFileError::Changed(_)) => {
-                        RecordError::Corrupt
-                    }
-                    _ => RecordError::Unavailable,
+        tokio::task::spawn_blocking(move || {
+            crate::artifacts::LocalArtifactStore::candidate(&records, receipt)
+        })
+        .await
+        .map_err(|_| RecordError::Unavailable)?
+        .map_err(|error| {
+            use crate::protected::PrivateFileError;
+            match error {
+                StorageError::Missing(_)
+                | StorageError::Protection(PrivateFileError::Missing(_)) => RecordError::Missing,
+                StorageError::Io { source, .. }
+                    if source.kind() == std::io::ErrorKind::NotFound =>
+                {
+                    RecordError::Missing
                 }
-            })
+                StorageError::Identity(_)
+                | StorageError::Protection(PrivateFileError::Protection(_)) => RecordError::Denied,
+                StorageError::Record { .. }
+                | StorageError::TooLarge(_)
+                | StorageError::Protection(PrivateFileError::Changed(_)) => RecordError::Corrupt,
+                _ => RecordError::Unavailable,
+            }
+        })
     }
 }

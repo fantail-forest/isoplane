@@ -3,7 +3,7 @@
 use super::store::ImageLease;
 use super::{ArtifactLease, ArtifactLocator, DeploymentReceipt, LocalArtifactStore, PendingClaim};
 use crate::{
-    catalog::{DeploymentLock, DeploymentRecords, RecordError},
+    catalog::{DeploymentLock, DeploymentRecords, RecordError, Transaction},
     protected::{Directory, PrivateFileError},
 };
 use isoplane_contracts::lifecycle::RegistrationSource;
@@ -185,11 +185,25 @@ impl Drop for RetiredArtifact {
 }
 
 impl LocalArtifactStore {
-    pub(crate) fn pin(
+    /// Candidate registration has no selection proof. Serialize the
+    /// binding with retirement before offering it to the serving registry.
+    pub(crate) fn candidate(
         records: &DeploymentRecords,
+        receipt: DeploymentReceipt,
+    ) -> Result<DeploymentPin, RecordError> {
+        Self::pin(
+            &records.transaction()?,
+            receipt,
+            RegistrationSource::Candidate,
+        )
+    }
+
+    pub(crate) fn pin(
+        transaction: &Transaction<'_>,
         receipt: DeploymentReceipt,
         source: RegistrationSource,
     ) -> Result<DeploymentPin, RecordError> {
+        let records = transaction.records()?;
         let directory = records
             .artifacts()
             .child(receipt.artifact_key.as_str(), false)?;
