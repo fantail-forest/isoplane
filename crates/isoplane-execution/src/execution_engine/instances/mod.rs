@@ -1,5 +1,4 @@
 //! Placement, grace holds and exclusive reservations on live instances.
-mod activation;
 mod directory;
 pub(super) use directory::ResidentLookup;
 use directory::{Resident, Residents};
@@ -33,14 +32,18 @@ pub(super) mod fixtures {
         #[track_caller]
         pub(in crate::execution_engine) fn assert_join_full(
             &self,
-            entry: &super::Registration,
+            entry: &std::sync::Arc<super::Registration>,
             allow_queued: bool,
             message: &str,
         ) {
             assert!(
                 matches!(
-                    self.join_shared(entry, allow_queued),
-                    super::Join::Unavailable { held: false }
+                    self.placement(entry).join(if allow_queued {
+                        super::generation::JoinPolicy::Queued
+                    } else {
+                        super::generation::JoinPolicy::Ready
+                    }),
+                    super::generation::Join::Unavailable { held: false }
                 ),
                 "{message}"
             );
@@ -54,10 +57,11 @@ pub(super) type ExecutionLease<'a> = InstanceLease<resident::Exclusive<'a>>;
 pub(super) mod test_capacity;
 
 use std::{
-    sync::{atomic::AtomicU64, Arc, Weak},
+    sync::{atomic::AtomicU64, Arc},
     time::Duration,
 };
 
+#[cfg(any(test, feature = "test-util"))]
 use isoplane_contracts::identity::InstanceId;
 use parking_lot::Mutex;
 
@@ -157,104 +161,12 @@ impl PlacementSetup {
     }
 }
 
+use occupancy::Occupancy;
 pub(super) use occupancy::{
     GraceTarget, InFlight, InterruptedTurn, Removal, StoppedWork, WithdrawnStart,
 };
-use occupancy::{JoinDecision, Occupancy};
-
-/// Whether a dispatch found an instance already running others to join.
-enum Join {
-    Joined(Arc<ResidentInstance>),
-    /// None had room. `held` is whether one would have, but for a dispatch
-    /// in its grace.
-    Unavailable {
-        held: bool,
-    },
-}
-
-/// Where a Handler dispatch begins.
-enum Placement {
-    Joined(Arc<ResidentInstance>),
-    /// None had room. `idle` is an instance taken from the pool for
-    /// acquisition to try first; `held` is as for [`Join::Unavailable`].
-    Acquire {
-        idle: Option<Arc<ResidentInstance>>,
-        held: bool,
-    },
-}
 
 impl InstanceManager {
-    /// An instance of `entry` that already has dispatches in progress and room
-    /// for another, with a place reserved for it, so the instance is not
-    /// released before the dispatch begins. Instances are tried oldest first.
-    fn join_shared(&self, entry: &Registration, allow_queued: bool) -> Join {
-        self.join_listed(&mut entry.generation().shared.lock(), allow_queued, None)
-    }
-
-    /// An instance to join, as [`InstanceManager::join_shared`] finds one, or else an
-    /// idle instance taken from the pool in the same step.
-    fn place(&self, entry: &Registration) -> Placement {
-        let mut shared = entry.generation().shared.lock();
-        match self.join_listed(&mut shared, false, None) {
-            Join::Joined(slot) => Placement::Joined(slot),
-            Join::Unavailable { held } => Placement::Acquire {
-                idle: entry.generation().pool.pop_idle(),
-                held,
-            },
-        }
-    }
-
-    fn join_listed(
-        &self,
-        shared: &mut Vec<Weak<ResidentInstance>>,
-        allow_queued: bool,
-        exact: Option<InstanceId>,
-    ) -> Join {
-        let mut joined = None;
-        let mut held = false;
-        shared.retain(|candidate| {
-            let Some(slot) = candidate.upgrade() else {
-                return false;
-            };
-            if joined.is_some() || exact.is_some_and(|id| id != slot.id()) {
-                return true;
-            }
-            if slot.state() == LifecycleTier::Discarded || slot.is_retiring() {
-                return false;
-            }
-            match self.occupancy.reserve_join(&slot, allow_queued) {
-                None => false,
-                Some(JoinDecision::Reserved) => {
-                    joined = Some(slot);
-                    true
-                }
-                Some(JoinDecision::Held) => {
-                    held = true;
-                    true
-                }
-                Some(JoinDecision::Unavailable) => true,
-            }
-        });
-        match joined {
-            Some(slot) => Join::Joined(slot),
-            None => Join::Unavailable { held },
-        }
-    }
-
-    /// Offers an instance that has begun a dispatch to later dispatches.
-    fn share(&self, entry: &Registration, slot: &Arc<ResidentInstance>) {
-        Self::list_shared(&mut entry.generation().shared.lock(), slot);
-    }
-
-    fn list_shared(shared: &mut Vec<Weak<ResidentInstance>>, slot: &Arc<ResidentInstance>) {
-        if !shared
-            .iter()
-            .any(|candidate| std::ptr::eq(candidate.as_ptr(), Arc::as_ptr(slot)))
-        {
-            shared.push(Arc::downgrade(slot));
-        }
-    }
-
     fn discard(&self, slot: &Arc<ResidentInstance>) {
         self.residents.forget(slot);
         slot.discard();
@@ -269,26 +181,6 @@ impl InstanceManager {
         self.acquire_resident(entry, idle, None)
     }
 
-    /// A provisional grant is private until restore succeeds. A host fault
-    /// or retained context cannot strand the charge after failed activation.
-    fn acquire_resident(
-        &self,
-        entry: &Arc<Registration>,
-        idle: Option<Arc<ResidentInstance>>,
-        expires: Option<tokio::time::Instant>,
-    ) -> Result<(Arc<ResidentInstance>, Allocation), PlacementError> {
-        let (slot, src) = match entry
-            .generation()
-            .pool
-            .reusable(idle, |slot| self.residents.forget(slot))
-        {
-            Some(slot) => (slot, Allocation::Reused),
-            None => (self.activate(entry, expires, true)?, Allocation::Restored),
-        };
-        self.residents.track(entry, &slot, &self.metrics);
-        Ok((slot, src))
-    }
-
     fn discard_idle_sibling(&self, entry: &Arc<Registration>) -> bool {
         let mut siblings = self.residents.siblings(entry);
         siblings.sort_by_key(|r| (r.slot.last_used_ms(), r.slot.id()));
@@ -300,12 +192,12 @@ impl InstanceManager {
             let Some(_execution) = slot.try_lock_execution() else {
                 continue;
             };
+            let placement = self.placement(&sibling);
             if self.occupied(slot.id()) {
                 continue;
             }
-            if let Some(idle) = sibling.generation().pool.take_idle(slot.id(), |slot| {
-                matches!(slot.state(), LifecycleTier::Parked)
-            }) {
+            if let Some(idle) = placement.take_parked(slot.id()) {
+                drop(placement);
                 self.discard(&idle);
                 return true;
             }
@@ -324,8 +216,7 @@ impl InstanceManager {
     /// reservations and drains. A subsequent registration of the same
     /// revision has a different idle set and cannot inherit its work.
     pub(super) fn retire(&self, entry: &Arc<Registration>) {
-        drop(entry.generation().mapping.take());
-        entry.generation().pool.retire();
+        entry.generation().retire();
         for slot in self.residents.in_generation(entry) {
             slot.retire();
             if slot.state() == LifecycleTier::Discarded {

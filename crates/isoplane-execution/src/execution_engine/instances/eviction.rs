@@ -25,7 +25,7 @@ impl ReleaseResident for InstanceManager {
             registration: entry,
         } = self.residents.pin(id)?;
         let execution = slot.try_lock_execution()?;
-        let shared = entry.generation().shared.lock();
+        let placement = self.placement(&entry);
         if sample.generation != entry.id()
             || sample.parks != slot.parks()
             || slot.state() != LifecycleTier::Parked
@@ -39,7 +39,7 @@ impl ReleaseResident for InstanceManager {
                 if self.occupied(id) {
                     return None;
                 }
-                _claim = entry.generation().pool.claim_idle(id)?;
+                _claim = placement.claim_idle(id)?;
                 None
             }
             kind @ ReclaimKind::Queued { .. } => {
@@ -49,7 +49,7 @@ impl ReleaseResident for InstanceManager {
         };
         let bytes = slot.memory_bytes();
         slot.retire();
-        drop(shared);
+        drop(placement);
         slot.discard();
         self.residents.forget(&slot);
         let revision = entry.revision();

@@ -14,9 +14,10 @@ use isoplane_contracts::{
 use isoplane_sandbox::wasm_sandbox::SlicePermit;
 
 use super::{
+    generation::{Join, JoinPolicy, Placement},
     idle::Allocation,
-    resident::{LifecycleTier, ResidentInstance},
-    InFlight, InstanceLease, InstanceManager, Join, Placement, ProvisionalStore, Release,
+    resident::ResidentInstance,
+    InFlight, InstanceLease, InstanceManager, ProvisionalStore, Release,
 };
 use crate::execution_engine::{
     completion::InvocationOwner,
@@ -196,7 +197,7 @@ impl InstanceManager {
         // Debug initialization runs inside the exclusive first request.
         let entry = owner.registration();
         if !entry.single_use() {
-            self.share(entry, slot);
+            self.placement(entry).offer(slot);
         }
         slot.record_dispatch(&record);
         #[cfg(any(test, feature = "test-util"))]
@@ -219,15 +220,11 @@ impl InstanceManager {
         if !self.residents.belongs_to(id, entry) {
             return Err(PlacementError::Stale);
         }
-        let mut shared = entry.generation().shared.lock();
-        if let Join::Joined(slot) = self.join_listed(&mut shared, true, Some(id)) {
+        let mut placement = self.placement(entry);
+        if let Join::Joined(slot) = placement.join(JoinPolicy::Named(id)) {
             return Ok(InstanceLease::reserved(slot, Allocation::Joined));
         }
-        if let Some(slot) = entry
-            .generation()
-            .pool
-            .take_idle(id, |slot| slot.state() == LifecycleTier::Parked)
-        {
+        if let Some(slot) = placement.take_parked(id) {
             return Ok(InstanceLease::reserved(slot, Allocation::Reused));
         }
         Err(PlacementError::Busy)
@@ -273,7 +270,7 @@ impl InstanceManager {
         if let Some(id) = request.instance() {
             return self.acquire_exact(entry, id);
         }
-        let (idle, held) = match self.place(entry) {
+        let (idle, held) = match self.placement(entry).select() {
             Placement::Joined(slot) => {
                 return Ok(InstanceLease::reserved(slot, Allocation::Joined))
             }
@@ -292,7 +289,7 @@ impl InstanceManager {
                 }
                 // A failed attempt to create fresh residency leaves the
                 // existing generation eligible for one queued join.
-                if let Join::Joined(slot) = self.join_shared(entry, true) {
+                if let Join::Joined(slot) = self.placement(entry).join(JoinPolicy::Queued) {
                     return Ok(InstanceLease::reserved(slot, Allocation::Joined));
                 }
                 if matches!(cause, PlacementError::Pressure) {

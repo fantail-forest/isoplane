@@ -7,7 +7,9 @@ use isoplane_sandbox::wasm_sandbox::{
     ActivationError, InstancePlatform, ServingTemplate, StoreRequest, WasmSandbox,
 };
 
-use super::{resident::ResidentInstance, IdleDeadline, InstanceManager};
+use crate::execution_engine::instances::{
+    resident::ResidentInstance, IdleDeadline, InstanceManager,
+};
 use crate::execution_engine::{
     lifecycle::Registration,
     state::{scope::InstanceExecution, PlacementError},
@@ -36,7 +38,7 @@ impl InstanceManager {
         })
     }
 
-    pub(super) fn activate(
+    pub(in crate::execution_engine::instances) fn activate(
         &self,
         entry: &Arc<Registration>,
         expires: Option<tokio::time::Instant>,

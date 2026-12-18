@@ -68,9 +68,9 @@ impl InstanceManager {
             return;
         }
         self.templates_warmed_ms.store(now, Ordering::Relaxed);
-        for entry in entries {
-            if let Err(error) = entry.image.warm_page_cache() {
-                tracing::warn!(module = %entry.image.revision(), %error,
+        for template in entries {
+            if let Err(error) = template.warm_page_cache() {
+                tracing::warn!(module = %template.revision(), %error,
                     "could not warm the template's page cache");
             }
         }

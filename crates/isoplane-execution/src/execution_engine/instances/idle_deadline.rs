@@ -3,10 +3,7 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 use tokio::{task::AbortHandle, time::Instant};
 
-use super::{
-    resident::{LifecycleTier, ResidentInstance},
-    InstanceManager,
-};
+use super::{resident::ResidentInstance, InstanceManager};
 use crate::execution_engine::lifecycle::Registration;
 
 /// Only requests renew an idle window. A watcher can be superseded by
@@ -169,17 +166,11 @@ impl InstanceManager {
         {
             return;
         }
-        let shared = entry.generation().shared.lock();
-        let Some(idle) = entry
-            .generation()
-            .pool
-            .take_idle(slot.id(), |slot| slot.state() == LifecycleTier::Parked)
-        else {
+        let Some(idle) = self.placement(entry).take_parked(slot.id()) else {
             // A pending reservation was removed from the idle list. Its
             // owner must revalidate the deadline at entry.
             return;
         };
-        drop(shared);
         self.stop_idle(entry, idle);
     }
     pub(in crate::execution_engine) fn stop_idle(

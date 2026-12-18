@@ -35,12 +35,17 @@ use crate::execution_engine::{
 #[cfg(feature = "local-debug")]
 use isoplane_sandbox::wasm_sandbox::{DebugCapability, DebugModule};
 
+mod activation;
+mod availability;
+use availability::PlacementGuard;
+pub(super) use availability::{Join, JoinPolicy, Placement};
+
 pub(in crate::execution_engine) struct GenerationPool {
     // This pin and its grant never leave the instance manager.
-    pub(super) executable: Arc<ServingImage>,
-    pub(super) pool: IdleInstances,
-    pub(super) mapping: reclamation::MappingSlot<Prefetched>,
-    pub(super) shared: Mutex<Vec<Weak<ResidentInstance>>>,
+    executable: Arc<ServingImage>,
+    pool: IdleInstances,
+    mapping: reclamation::MappingSlot<Prefetched>,
+    shared: Mutex<Vec<Weak<ResidentInstance>>>,
     reuse: Mutex<Option<RegistrationId>>,
 }
 
@@ -57,6 +62,19 @@ impl GenerationPool {
             shared: Mutex::default(),
             reuse: Mutex::new(None),
         }
+    }
+
+    pub(super) fn residency_bytes(&self) -> u64 {
+        isoplane_contracts::config::memory_ceiling_bytes(self.executable.policy.memory_max_bytes())
+    }
+
+    pub(super) fn template_for_warming(&self) -> Arc<ServingTemplate> {
+        self.executable.image.clone()
+    }
+
+    pub(super) fn retire(&self) {
+        drop(self.mapping.take());
+        self.pool.retire();
     }
 
     pub(in crate::execution_engine) fn tenant(&self) -> &str {
@@ -318,35 +336,6 @@ impl InstanceManager {
             PlacementError::Stopped => LifecycleError::Stopped,
             _ => LifecycleError::Unavailable,
         })
-    }
-}
-
-/// Serializes the last active request leaving with a new start finding
-/// shared or idle state. Callers cannot edit either collection.
-pub(super) struct PlacementGuard<'a> {
-    entry: &'a Arc<Registration>,
-    shared: parking_lot::MutexGuard<'a, Vec<Weak<ResidentInstance>>>,
-}
-
-impl PlacementGuard<'_> {
-    fn take_idle(&self, id: InstanceId, permit: &SlicePermit<'_>) -> bool {
-        self.entry
-            .generation()
-            .pool
-            .take_idle(id, |slot| permit.permits(slot.id()))
-            .is_some()
-    }
-    fn offer(&mut self, slot: &Arc<ResidentInstance>) {
-        InstanceManager::list_shared(&mut self.shared, slot);
-    }
-}
-
-impl InstanceManager {
-    pub(super) fn placement<'a>(&self, entry: &'a Arc<Registration>) -> PlacementGuard<'a> {
-        PlacementGuard {
-            entry,
-            shared: entry.generation().shared.lock(),
-        }
     }
 }
 

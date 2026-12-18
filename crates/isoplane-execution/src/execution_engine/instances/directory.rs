@@ -1,11 +1,9 @@
 //! A resident belongs to one registration until removal. Never hold this
 //! directory across a queue lookup, an instance claim, I/O or teardown.
 use super::{LifecycleTier, Registration, ResidentInstance, WakeHandle};
-use crate::execution_engine::{
-    accounting::statistics::ExecutionMetrics,
-    state::{self, artifacts::ServingImage},
-};
+use crate::execution_engine::{accounting::statistics::ExecutionMetrics, state};
 use isoplane_contracts::identity::{InstanceId, RegistrationId};
+use isoplane_sandbox::wasm_sandbox::ServingTemplate;
 use parking_lot::Mutex;
 use std::{
     collections::HashMap,
@@ -127,14 +125,14 @@ impl Residents {
             .count()
     }
 
-    pub(super) fn active_images(&self) -> Vec<Arc<ServingImage>> {
+    pub(super) fn active_images(&self) -> Vec<Arc<ServingTemplate>> {
         let mut images = HashMap::new();
         for resident in self.entries.lock().values() {
             let entry = &resident.registration;
             if !entry.is_closed() {
                 images
                     .entry(entry.id())
-                    .or_insert_with(|| entry.generation().executable.clone());
+                    .or_insert_with(|| entry.generation().template_for_warming());
             }
         }
         images.into_values().collect()

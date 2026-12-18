@@ -62,9 +62,7 @@ impl InstanceManager {
             first => first,
         };
         let resident = grant?;
-        let bytes = isoplane_contracts::config::memory_ceiling_bytes(
-            entry.generation().executable.policy.memory_max_bytes(),
-        );
+        let bytes = entry.generation().residency_bytes();
         let memory = match reserve_now(
             self.capacity.as_ref(),
             CapacityRequest::Memory {
