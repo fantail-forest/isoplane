@@ -9,11 +9,11 @@ use parking_lot::Mutex;
 use crate::{
     execution_engine::{
         admission::fixtures::RequestRoute,
+        admission::fixtures::ScriptedExchange,
         completion::InvocationReply,
         instances::{resident::LifecycleTier, Reuse},
         route_breaker::{RouteBreakerConfig, RouteKeyId},
         scheduling::workers::worker_tests::{app, executor, http},
-        state::HttpExchange,
         EngineSource, ExecutionConfig, ExecutionEngine,
     },
     fakes::{FakeBehaviour, Step},
@@ -30,11 +30,11 @@ fn job(
     let rec = http(did);
     let owner = executor.completion_owner(module, &rec).expect("owner");
     let (sender, response) = std::sync::mpsc::sync_channel(1);
-    let job = UnstartedInvocation::new(
+    let job = UnstartedInvocation::fixture(
         rec,
         owner.clone(),
         sender.into(),
-        HttpExchange {
+        ScriptedExchange {
             stream,
             upload: None,
         },
@@ -601,11 +601,11 @@ fn queued_instances_are_joined_only_when_activation_cannot_serve() {
             let completion = executor.completion_owner(&module, &rec).expect("owner");
             let (sender, response) = std::sync::mpsc::sync_channel(1);
             (
-                UnstartedInvocation::new(
+                UnstartedInvocation::fixture(
                     rec,
                     completion.clone(),
                     sender.into(),
-                    HttpExchange::default(),
+                    ScriptedExchange::default(),
                 ),
                 response,
                 completion,
@@ -702,7 +702,7 @@ fn a_queued_join_rechecks_memory_before_starting() {
             .completion_owner(&module, &rec)
             .expect("completion");
         let (sender, _) = std::sync::mpsc::sync_channel(1);
-        UnstartedInvocation::new(rec, owner, sender.into(), HttpExchange::default())
+        UnstartedInvocation::fixture(rec, owner, sender.into(), ScriptedExchange::default())
     };
     executor.scheduler.run_dispatch(make_job(1));
     let slot = executor
@@ -890,12 +890,14 @@ fn a_wake_visit_runs_one_slice_and_requeues_remaining_completions() {
         .completion_owner(&module, &rec)
         .expect("dispatch owner");
     let (sender, response) = std::sync::mpsc::sync_channel(1);
-    executor.scheduler.run_dispatch(UnstartedInvocation::new(
-        rec,
-        owner.clone(),
-        sender.into(),
-        HttpExchange::default(),
-    ));
+    executor
+        .scheduler
+        .run_dispatch(UnstartedInvocation::fixture(
+            rec,
+            owner.clone(),
+            sender.into(),
+            ScriptedExchange::default(),
+        ));
     let slot = executor
         .slot(owner.instance().expect("instance acquired"))
         .expect("resident");

@@ -71,7 +71,7 @@ fn job_on(
         Some(receipt),
     )
     .expect("queue fixture correlation token");
-    Box::new(UnstartedInvocation::new(
+    Box::new(UnstartedInvocation::fixture(
         rec,
         completion,
         responder.into(),

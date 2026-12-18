@@ -20,8 +20,9 @@ use isoplane_contracts::{
 #[cfg(test)]
 use crate::execution_engine::{
     admission::fixtures::RequestRoute,
+    admission::fixtures::ScriptedExchange,
     instances::{self, idle::Allocation, resident::LifecycleTier},
-    state::{HttpExchange, UnstartedInvocation},
+    state::UnstartedInvocation,
     ExecutionConfig, ExecutionEngine,
 };
 
@@ -326,17 +327,19 @@ pub(in crate::execution_engine) mod worker_tests {
             .expect("register reusable guest");
         let run = |id, upload| {
             let (responder, response) = std::sync::mpsc::sync_channel(1);
-            executor.scheduler.run_dispatch(UnstartedInvocation::new(
-                http(id),
-                executor
-                    .completion_owner(&module, &http(id))
-                    .expect("registered dispatch owner"),
-                responder.into(),
-                HttpExchange {
-                    stream: None,
-                    upload,
-                },
-            ));
+            executor
+                .scheduler
+                .run_dispatch(UnstartedInvocation::fixture(
+                    http(id),
+                    executor
+                        .completion_owner(&module, &http(id))
+                        .expect("registered dispatch owner"),
+                    responder.into(),
+                    ScriptedExchange {
+                        stream: None,
+                        upload,
+                    },
+                ));
             response
         };
         let first = run(1, None).try_recv().expect("first request");
@@ -759,13 +762,13 @@ pub(in crate::execution_engine) mod worker_tests {
 
         let job = |id: u64| {
             let (responder, answer) = std::sync::mpsc::sync_channel(1);
-            let job = UnstartedInvocation::new(
+            let job = UnstartedInvocation::fixture(
                 http(id),
                 executor
                     .completion_owner(&module, &http(id))
                     .expect("registered dispatch owner"),
                 responder.into(),
-                HttpExchange::default(),
+                ScriptedExchange::default(),
             );
             (job, answer)
         };

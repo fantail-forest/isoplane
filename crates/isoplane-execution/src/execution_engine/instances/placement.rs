@@ -6,11 +6,9 @@ use std::{
 };
 
 use isoplane_contracts::{
-    capacity::CapacityLease,
-    guest::invocation::{DispatchKind, DispatchRecord},
-    identity::{InstanceId, InvocationId},
+    capacity::CapacityLease, guest::invocation::DispatchRecord, identity::InstanceId,
 };
-use isoplane_sandbox::wasm_sandbox::{DispatchScope, SlicePermit, UploadReader};
+use isoplane_sandbox::wasm_sandbox::SlicePermit;
 
 use super::{
     idle::Allocation,
@@ -21,13 +19,8 @@ use crate::execution_engine::{
     completion::InvocationOwner,
     first_activation::{RestorePermit, RestoreResult},
     lifecycle::Registration,
-    state::{PlacementError, PlacementRequest, StartLease, UnstartedInvocation},
+    state::{PlacementError, PlacementRequest, StartLease, StartedInvocation, UnstartedInvocation},
 };
-
-struct StartPermit {
-    request: CapacityLease,
-    invocation: InvocationId,
-}
 
 pub(in crate::execution_engine) enum Withdrawal {
     Retry,
@@ -131,7 +124,7 @@ impl InstanceManager {
         slot: &Arc<ResidentInstance>,
         source: Allocation,
         request: &PlacementRequest,
-    ) -> Result<StartPermit, Withdrawal> {
+    ) -> Result<CapacityLease, Withdrawal> {
         self.check(request)?;
         if request.target.instance().is_some_and(|id| id != slot.id())
             || self
@@ -149,10 +142,7 @@ impl InstanceManager {
                 Err(Withdrawal::Retry)
             };
         }
-        Ok(StartPermit {
-            request: lease,
-            invocation: request.invocation,
-        })
+        Ok(lease)
     }
 
     /// Commit one reserved start to the generation that accepted it. A
@@ -169,10 +159,7 @@ impl InstanceManager {
             .placement()
             .map_err(Withdrawal::Failed)
             .and_then(|request| self.authorize_start(slot, source, &request));
-        let StartPermit {
-            request,
-            invocation,
-        } = match plan {
+        let request = match plan {
             Ok(plan) => plan,
             Err(reason) => {
                 drop(permit);
@@ -185,22 +172,15 @@ impl InstanceManager {
             }
         };
 
-        let (mut rec, exchange, owner, responder) = job.enter();
         let joined = source == Allocation::Joined;
         if joined {
             self.note_acquired(source, Duration::ZERO);
         }
-        owner.acquired(slot.id(), source.label());
-        let upload = match &rec.kind {
-            DispatchKind::Http(_) => Some(
-                exchange
-                    .upload
-                    .unwrap_or_else(|| UploadReader::new(None, false)),
-            ),
-            DispatchKind::Background => None,
-        };
-        let scope = DispatchScope::request(rec.dispatch_id, invocation, upload, exchange.stream);
-        rec.cancel_future = slot.scopes().start_request(scope, owner.clone());
+        let StartedInvocation {
+            record,
+            owner,
+            responder,
+        } = job.enter(slot.scopes(), source.label());
         self.insert_active(
             slot.id(),
             InFlight::request(owner.clone(), request, responder),
@@ -213,14 +193,14 @@ impl InstanceManager {
         if !entry.single_use() {
             self.share(entry, slot);
         }
-        slot.record_dispatch(&rec);
+        slot.record_dispatch(&record);
         #[cfg(any(test, feature = "test-util"))]
-        if matches!(rec.kind, DispatchKind::Http(_)) {
+        if owner.is_request() {
             entry.usage().record_dispatch();
         }
         StartDecision::Enter {
             permit,
-            record: rec,
+            record,
             owner,
         }
     }

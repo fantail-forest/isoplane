@@ -47,12 +47,14 @@ fn dispatch(
     let owner = executor
         .completion_owner(module, &rec)
         .expect("registered completion owner");
-    executor.scheduler.run_dispatch(UnstartedInvocation::new(
-        rec,
-        owner,
-        responder.into(),
-        Default::default(),
-    ));
+    executor
+        .scheduler
+        .run_dispatch(UnstartedInvocation::fixture(
+            rec,
+            owner,
+            responder.into(),
+            Default::default(),
+        ));
     response
 }
 

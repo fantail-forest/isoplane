@@ -4,11 +4,44 @@ use std::{sync::Arc, time::Duration};
 
 use crate::execution_engine::{
     completion::{InvocationReply, Responder},
-    state::{HttpExchange, UnstartedInvocation},
+    state::UnstartedInvocation,
     ExecutionEngine,
 };
 #[cfg(test)]
 use crate::execution_engine::{scheduling::Visit, ExecutionConfig};
+
+#[derive(Default)]
+pub(in crate::execution_engine) struct ScriptedExchange {
+    pub(in crate::execution_engine) stream:
+        Option<Arc<isoplane_sandbox::wasm_sandbox::ReplyStream>>,
+    pub(in crate::execution_engine) upload:
+        Option<Arc<isoplane_sandbox::wasm_sandbox::UploadReader>>,
+}
+
+impl UnstartedInvocation {
+    pub(in crate::execution_engine) fn fixture(
+        record: DispatchRecord,
+        owner: Arc<super::InvocationOwner>,
+        responder: Responder,
+        exchange: ScriptedExchange,
+    ) -> Self {
+        let invocation = owner
+            .placement()
+            .expect("scripted invocation has a receipt")
+            .invocation;
+        let upload = match &record.kind {
+            super::DispatchKind::Http(_) => Some(
+                exchange
+                    .upload
+                    .unwrap_or_else(|| super::UploadReader::new(None, false)),
+            ),
+            super::DispatchKind::Background => None,
+        };
+        let scope =
+            super::DispatchScope::request(record.dispatch_id, invocation, upload, exchange.stream);
+        Self::new(record, owner, responder, scope)
+    }
+}
 
 #[derive(Debug, Clone)]
 pub enum RequestRoute {
@@ -37,7 +70,7 @@ impl ExecutionEngine {
         timeout: Duration,
         stream: Option<Arc<isoplane_sandbox::wasm_sandbox::ReplyStream>>,
     ) -> anyhow::Result<InvocationReply> {
-        let resources = HttpExchange {
+        let resources = ScriptedExchange {
             stream,
             upload: None,
         };
@@ -52,12 +85,14 @@ impl ExecutionEngine {
         module: &Revision,
         target: RequestRoute,
         rec: DispatchRecord,
-        resources: HttpExchange,
+        resources: ScriptedExchange,
         responder: Responder,
     ) -> anyhow::Result<()> {
         let owner = self.completion_owner(module, &rec)?;
         let RequestRoute::Handler { route } = target;
-        let job = Box::new(UnstartedInvocation::new(rec, owner, responder, resources));
+        let job = Box::new(UnstartedInvocation::fixture(
+            rec, owner, responder, resources,
+        ));
         // The synchronous test submission observes refusal on its responder.
         if let Err(reason) = self.admission.enqueue(route, job) {
             tracing::debug!(?reason, "submission refused");
@@ -72,7 +107,7 @@ impl ExecutionEngine {
         rec: DispatchRecord,
     ) -> anyhow::Result<InvocationReply> {
         let (tx, rx) = Responder::channel();
-        self.enqueue_dispatch(module, target, rec, HttpExchange::default(), tx)?;
+        self.enqueue_dispatch(module, target, rec, ScriptedExchange::default(), tx)?;
         rx.await
             .map_err(|_| anyhow::anyhow!("dispatch response channel closed before completion"))
     }
@@ -106,7 +141,7 @@ impl ExecutionEngine {
             module,
             target,
             rec,
-            HttpExchange::default(),
+            ScriptedExchange::default(),
             responder.into(),
         )
     }

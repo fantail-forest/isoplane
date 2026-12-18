@@ -11,7 +11,7 @@ use isoplane_contracts::{
     guest::invocation::{DispatchKind, DispatchRecord},
     identity::LocalTarget,
 };
-use isoplane_sandbox::wasm_sandbox::RemainingBudget;
+use isoplane_sandbox::wasm_sandbox::{DispatchScope, RemainingBudget, ReplyStream, UploadReader};
 use tokio::sync::oneshot;
 use tracing::{instrument::WithSubscriber, Instrument};
 
@@ -21,9 +21,7 @@ use super::{
     lifecycle::Registration,
     route_breaker::{RouteBreaker, RouteKeyId},
     scheduling::{InvocationQueue, ScheduledInvocation},
-    state::{
-        self, AdmissionRejection, HttpExchange, RegisteredTargets, TargetMatch, UnstartedInvocation,
-    },
+    state::{self, AdmissionRejection, RegisteredTargets, TargetMatch, UnstartedInvocation},
     ExecutionConfig,
 };
 
@@ -160,20 +158,16 @@ impl InvocationAdmission {
             .completion_for(entry, &record, receipt)
             .map_err(|_| Refusal::Unavailable)?;
         let dispatch_id = record.dispatch_id;
-        let transport = isoplane_sandbox::wasm_sandbox::ReplyStream::new(self.response_bytes);
+        let transport = ReplyStream::new(self.response_bytes);
         let possible = upload.possible;
-        let upload =
-            isoplane_sandbox::wasm_sandbox::UploadReader::new(upload.into_reader(), possible);
+        let upload = UploadReader::new(upload.into_reader(), possible);
         let (responder, reply) =
             Responder::for_http(transport.clone(), dispatch_id, cancel.clone());
+        // Bind the guest endpoints once, before this invocation can wait,
+        // change lanes or lend its place. A queued scope contains a lazy reader.
+        let scope = DispatchScope::request(dispatch_id, id, Some(upload), Some(transport.clone()));
         let job = Box::new(UnstartedInvocation::new(
-            record,
-            completion,
-            responder,
-            HttpExchange {
-                stream: Some(transport.clone()),
-                upload: Some(upload),
-            },
+            record, completion, responder, scope,
         ));
         self.enqueue(route, job)?;
         let guard = cancel.drop_guard();

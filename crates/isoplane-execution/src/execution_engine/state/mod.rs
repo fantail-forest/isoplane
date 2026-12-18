@@ -2,6 +2,7 @@
 pub(super) mod index;
 pub(super) mod scope;
 
+use isoplane_sandbox::wasm_sandbox::DispatchScope;
 use std::sync::Arc;
 
 use isoplane_contracts::{
@@ -65,10 +66,12 @@ pub(super) struct DispatchAddress {
     pub(super) dispatch_id: u64,
 }
 
-#[derive(Default)]
-pub(super) struct HttpExchange {
-    pub(super) stream: Option<Arc<isoplane_sandbox::wasm_sandbox::ReplyStream>>,
-    pub(super) upload: Option<Arc<isoplane_sandbox::wasm_sandbox::UploadReader>>,
+/// Entry moves the request scope to the resident before exposing
+/// the record to the scheduler. Only the live invocation keeps a responder.
+pub(super) struct StartedInvocation {
+    pub(super) record: DispatchRecord,
+    pub(super) owner: Arc<InvocationOwner>,
+    pub(super) responder: Responder,
 }
 
 /// The single owner of a request that has never entered guest code.
@@ -79,7 +82,7 @@ pub(super) struct UnstartedInvocation {
     record: DispatchRecord,
     owner: Arc<InvocationOwner>,
     responder: Responder,
-    exchange: HttpExchange,
+    scope: DispatchScope,
     restored: Option<ProvisionalStore>,
 }
 
@@ -88,13 +91,13 @@ impl UnstartedInvocation {
         record: DispatchRecord,
         owner: Arc<InvocationOwner>,
         responder: Responder,
-        exchange: HttpExchange,
+        scope: DispatchScope,
     ) -> Self {
         Self {
             record,
             owner,
             responder,
-            exchange,
+            scope,
             restored: None,
         }
     }
@@ -121,13 +124,17 @@ impl UnstartedInvocation {
 
     pub(super) fn enter(
         self,
-    ) -> (
-        DispatchRecord,
-        HttpExchange,
-        Arc<InvocationOwner>,
-        Responder,
-    ) {
-        (self.record, self.exchange, self.owner, self.responder)
+        destination: &scope::InstanceExecution,
+        source: &'static str,
+    ) -> StartedInvocation {
+        let mut record = self.record;
+        self.owner.acquired(destination.instance(), source);
+        record.cancel_future = destination.start_request(self.scope, self.owner.clone());
+        StartedInvocation {
+            record,
+            owner: self.owner,
+            responder: self.responder,
+        }
     }
 
     /// Refusal consumes a provisional submission. It releases the ticket
@@ -139,10 +146,8 @@ impl UnstartedInvocation {
 
     pub(super) fn withdraw(self) -> (Arc<InvocationOwner>, Responder) {
         drop(self.restored);
-        if let Some(upload) = self.exchange.upload {
-            upload.close();
-        }
-        drop(self.exchange.stream);
+        self.scope.close_upload();
+        drop(self.scope);
         (self.owner, self.responder)
     }
 }
