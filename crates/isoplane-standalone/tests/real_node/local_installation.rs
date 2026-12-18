@@ -709,7 +709,11 @@ async fn a_pinned_release_serves_offline_and_live_deployments_without_a_signer_o
     );
     let published = String::from_utf8(output.stdout).unwrap();
     assert_eq!(hex::decode(published.trim()).unwrap().len(), 32);
+    // A new invocation must reopen and verify the same published output.
+    // Reinitializing the interpreter can produce a different image.
+    std::fs::rename(&offline, root.join("offline-disabled")).unwrap();
     let again = publisher().output().await.unwrap();
+    assert!(!offline.exists(), "a retry recreated the compiler cache");
     assert!(
         again.status.success(),
         "{}",
@@ -717,7 +721,6 @@ async fn a_pinned_release_serves_offline_and_live_deployments_without_a_signer_o
     );
     assert_eq!(again.stdout, published.as_bytes());
     std::fs::remove_file(key_path).unwrap();
-    std::fs::rename(&offline, root.join("offline-disabled")).unwrap();
     std::fs::write(&local, b"local compiler disabled").unwrap();
 
     deploy_bundle(&config, "quotes", &isoplane_fixtures::mono_package("alpha")).await;

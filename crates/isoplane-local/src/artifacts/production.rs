@@ -18,7 +18,9 @@ use isoplane_sandbox::wasm_sandbox::{ApplicationCapture, ApplicationPlan};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
+#[cfg(feature = "development")]
 mod project;
+#[cfg(feature = "development")]
 pub use project::{project, ProjectPreparation, ProjectPublication};
 #[cfg(unix)]
 mod installation;

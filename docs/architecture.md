@@ -99,6 +99,14 @@ command uses the server's validated inventory and target profile to run
 release writer. The server can load that installed runtime after both the key
 and the compiler cache have been removed.
 
+The standard server enables `local-build`. Building `isoplane-standalone`
+alone without default features leaves `isoplane-runtime-build` out of the
+daemon. In that configuration every application needs a
+[release pin](userdocs/docs/how-to/deploy-an-application.md#optional-signed-runtime-releases-for-source-builds).
+The live control channel carries a receipt and host names. The loader
+checks the release under the operator policy it received at startup.
+The development host enables its own project cache independently.
+
 | Situation | Who changes the selection |
 | --- | --- |
 | No daemon owns the installation | The producer commits the verified receipt for the next startup. |

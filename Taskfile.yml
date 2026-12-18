@@ -126,12 +126,22 @@ tasks:
       - '{{.DEVELOPMENT_COMMAND}}cargo clippy {{.CLI_ARGS}} --all-targets -- -D warnings'
 
   lint:gate:
-    desc: The full Rust lint gate, lint and then lint:shipped, each given the arguments after --
+    desc: Lint all targets, shipped packages and the Linux server without local builds
     cmds:
       - task: lint
         vars: {CLI_ARGS: '{{.RUST_WORKSPACE}} {{if eq OS "linux"}}--features isoplane-standalone/offline-publication {{end}}{{.CLI_ARGS}}'}
       - task: lint:shipped
         vars: {CLI_ARGS: '{{.CLI_ARGS}}'}
+      - task: lint:release-only
+        vars: {CLI_ARGS: '{{.CLI_ARGS}}'}
+
+  lint:release-only:
+    internal: true
+    platforms: [linux]
+    cmds:
+      # Build separately so development and test dependencies cannot enable local builds.
+      - task: lint:shipped
+        vars: {SHIPPED: 'isoplane-standalone', CLI_ARGS: '--no-default-features {{.CLI_ARGS}}'}
 
   lint:shipped:
     desc: Lint the shipped packages as a release builds them, without their tests

@@ -5,8 +5,9 @@ use super::{
     LocalApplicationCatalog,
 };
 use crate::settings::LocalSecretStore;
+#[cfg(feature = "development")]
+use isoplane_contracts::config::AppManifest;
 use isoplane_contracts::{
-    config::AppManifest,
     identity::{HostGrant, Revision},
     lifecycle::{PublicationCondition, TemplateReference, TemplateScope},
 };
@@ -36,6 +37,7 @@ fn frozen(
     Ok(Arc::new(LocalSecretStore::frozen(owner, settings, scope)))
 }
 
+#[cfg(feature = "development")]
 pub(crate) fn session_revision(
     owner: String,
     policy: AppManifest,

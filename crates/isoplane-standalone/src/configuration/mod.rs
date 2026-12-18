@@ -155,7 +155,23 @@ impl ServerConfiguration {
         inputs: CommandInputs,
     ) -> Result<ValidatedConfiguration, ConfigurationError> {
         Self::limits(&inputs)?;
-        Self::applications(&inputs.apps, inputs.engine.memory_limit_mib << 20)?;
+        Self::routes(
+            inputs
+                .apps
+                .iter()
+                .map(|app| (&app.manifest, app.hosts.as_slice())),
+            inputs.engine.memory_limit_mib << 20,
+        )?;
+        for app in &inputs.apps {
+            if let Some(pin) = &app.runtime_release {
+                pin.validate()?;
+            } else if !cfg!(feature = "local-build") {
+                return Err(FieldViolation::Preparation(format!(
+                    "application `{}` requires apps.runtime_release because this host was built without local-build",
+                    app.manifest.name
+                )).into());
+            }
+        }
         if !inputs.apps.is_empty()
             && inputs
                 .preparation
@@ -233,44 +249,47 @@ impl ServerConfiguration {
         Ok(())
     }
 
-    /// Also check a live candidate against the original process limits,
-    /// without reopening files or requiring the new app in the startup set.
-    pub(crate) fn applications(
-        apps: &[ApplicationPolicy],
+    /// Validate the routing and memory fields common to operator configuration
+    /// and live receipts. Only the operator supplies runtime release pins.
+    pub(crate) fn routes<'a>(
+        applications: impl IntoIterator<
+            Item = (&'a isoplane_contracts::config::AppManifest, &'a [String]),
+        >,
         memory_ceiling: u64,
     ) -> Result<(), ConfigurationError> {
+        use isoplane_providers::application_metadata_source::RouteKey;
         let mut hosts = std::collections::HashMap::new();
         let mut names = BTreeSet::new();
-        for app in apps {
-            if !names.insert(&app.manifest.name) {
+        for (manifest, routes) in applications {
+            if !names.insert(&manifest.name) {
                 return Err(ConfigurationError::Conflict(format!(
                     "duplicate app name {}",
-                    app.manifest.name
+                    manifest.name
                 )));
             }
-            if app.manifest.name.trim().is_empty() || app.hosts.is_empty() {
+            if manifest.name.trim().is_empty() || routes.is_empty() {
                 return Err(FieldViolation::Routing(
                     "each application needs a name and at least one host".into(),
                 )
                 .into());
             }
-            if let Some(pin) = &app.runtime_release {
-                pin.validate()?;
-            }
-            for host in &app.hosts {
-                let normalized=isoplane_providers::application_metadata_source::RouteKey::configured(host)
-                .ok_or_else(||FieldViolation::Routing(format!("invalid host {host:?}, supply a hostname without a scheme, path or port")))?;
-                if let Some(previous) = hosts.insert(normalized, &app.manifest.name) {
+            for host in routes {
+                let normalized = RouteKey::configured(host).ok_or_else(|| {
+                    FieldViolation::Routing(format!(
+                        "invalid host {host:?}, supply a hostname without a scheme, path or port"
+                    ))
+                })?;
+                if let Some(previous) = hosts.insert(normalized, &manifest.name) {
                     return Err(ConfigurationError::Conflict(format!(
                         "host `{host}` is repeated by `{previous}` and `{}`",
-                        app.manifest.name
+                        manifest.name
                     )));
                 }
             }
-            if app.manifest.memory_max_bytes() > memory_ceiling {
+            if manifest.memory_max_bytes() > memory_ceiling {
                 return Err(FieldViolation::InvalidEngine(format!(
                     "application `{}` exceeds engine memory_limit_mib",
-                    app.manifest.name
+                    manifest.name
                 ))
                 .into());
             }

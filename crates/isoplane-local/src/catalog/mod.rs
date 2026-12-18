@@ -95,6 +95,7 @@ pub use installation::{AdmittedPackage, DeploymentInstallation};
 mod inventory;
 #[cfg(unix)]
 pub use inventory::SelectionError;
+#[cfg(any(unix, feature = "development"))]
 mod records;
 
 /// Access to the selected applications of a protected local installation.
@@ -116,7 +117,9 @@ pub use routes::publication::{PublicationError, PublicationIntent, PublicationLi
 #[cfg(unix)]
 pub use routes::StartupGuard;
 
+#[cfg(any(unix, feature = "development"))]
 mod metadata;
+#[cfg(feature = "development")]
 pub(crate) use metadata::session_revision;
 #[cfg(unix)]
 pub(crate) use metadata::{installed_revision, staged_revision};

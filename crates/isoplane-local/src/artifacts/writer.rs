@@ -22,7 +22,7 @@ use std::os::unix::fs::PermissionsExt;
 #[cfg(feature = "offline-publication")]
 mod offline;
 #[cfg(feature = "offline-publication")]
-pub use offline::offline;
+pub use offline::{offline, OfflineRelease};
 
 pub(crate) struct ArtifactWriter<A = Producer> {
     registry: Directory,

@@ -147,6 +147,19 @@ sdk_version = "0.1.0"
 public_key = "REPLACE_WITH_64_HEXADECIMAL_DIGITS"
 ```
 
+To build a Linux daemon without the local SDK builder, compile the server
+by itself from a source checkout.
+
+```bash
+task exec -- cargo build --locked --release -p isoplane-standalone \
+  --bin isoplaned --no-default-features
+```
+
+This build requires a pin for every application. The running daemon checks
+live replacements against the pins it read at startup. Stop the daemon
+before adding an application or changing a pin. The standard node archive
+retains local builds for unpinned applications.
+
 The offline publisher is an optional Linux build tool. It is separate from
 the node archive. From a checkout of the same source used to build the node,
 run this command as the installation owner. Supply an owner-only binary
@@ -160,7 +173,9 @@ task exec -- cargo run --locked --release -p isoplane-standalone \
 ```
 
 The command installs the runtime in the configured data directory and
-prints its authenticated identity. It reads the application's resource
+prints its authenticated identity. Repeating this command with the same
+pin and inputs verifies the installed files and returns the same identity
+without rebuilding. It reads the application's resource
 policy and the installed SDK. It does not open the application bundle
 or its settings files. Deploy and serve use only the public verification
 key. An absent or incompatible release fails closed even when the host

@@ -1,10 +1,9 @@
 //! An installation maps a revision only while its catalog pin is live.
 //! The index is weak. Verified mappings retain that exact pin through
 //! registration, execution and recovery. A project has one private lease.
-use isoplane_contracts::{
-    identity::{Revision, RuntimeVersion},
-    lifecycle::TemplateScope,
-};
+use isoplane_contracts::identity::{Revision, RuntimeVersion};
+#[cfg(feature = "development")]
+use isoplane_contracts::lifecycle::TemplateScope;
 use isoplane_providers::artifact_manager::{
     ArtifactError, ArtifactManager, Executable, TemplateLease,
 };
@@ -17,10 +16,12 @@ pub(super) type ImageLease = TemplateLease<Image>;
 pub(crate) struct LocalArtifactStore<Access = Serving>(pub(super) Access);
 
 /// The project handoff keeps the first lease until registration takes it.
+#[cfg(feature = "development")]
 pub(super) struct ProjectImage {
     lease: Weak<ImageLease>,
 }
 
+#[cfg(feature = "development")]
 impl LocalArtifactStore<ProjectImage> {
     pub(super) fn session(lease: &Arc<ImageLease>) -> Result<Self, ArtifactError> {
         if lease.reference.scope != TemplateScope::Session {
@@ -34,6 +35,7 @@ impl LocalArtifactStore<ProjectImage> {
 }
 
 #[async_trait::async_trait]
+#[cfg(feature = "development")]
 impl ArtifactManager<Image> for LocalArtifactStore<ProjectImage> {
     async fn executable(
         &self,

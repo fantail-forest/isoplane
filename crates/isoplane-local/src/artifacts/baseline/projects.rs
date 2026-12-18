@@ -1,6 +1,6 @@
 //! Session-local reuse of the last verified runtime. Layers never enter
 //! this cache, so changing application settings retains the runtime.
-use super::{AcquisitionError, BaselineLease, LocalBaselineCache};
+use super::{creation::AcquisitionError, BaselineLease, LocalBaselineCache};
 use isoplane_runtime_build::baseline::{BaselineBuildError, BaselineEntry, RuntimeBaselines};
 use isoplane_sandbox::wasm_sandbox::{CaptureError, RuntimeImage, WasmSandbox};
 use std::{path::PathBuf, sync::Arc};

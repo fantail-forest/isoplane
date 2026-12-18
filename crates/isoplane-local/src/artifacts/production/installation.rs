@@ -61,6 +61,7 @@ impl InstallationInput {
             self.whole().await?
         };
         let (storage, release) = match &self.provision {
+            #[cfg(feature = "local-build")]
             RuntimeProvision::Local(compiler) => (compiler.directory().to_owned(), None),
             RuntimeProvision::Released(authority) => (
                 registry.to_owned(),

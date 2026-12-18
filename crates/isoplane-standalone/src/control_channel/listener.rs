@@ -3,7 +3,7 @@ use super::{
     socket, Activation, ActivationReply, ApplicationLifecycle, ControlCause, ControlError,
     Installation,
 };
-use crate::configuration::ApplicationPolicy;
+use crate::configuration::ServerConfiguration;
 use isoplane_contracts::dispatch::Cancellation;
 use isoplane_contracts::lifecycle::RegistrationSource;
 use isoplane_local::catalog::CandidateInventory;
@@ -83,12 +83,7 @@ impl CommandListener {
         if owner != self.installed.owner {
             return Err(ControlCause::Owner.into());
         }
-        let app = ApplicationPolicy {
-            runtime_release: None,
-            manifest: receipt.manifest.clone(),
-            hosts: hosts.clone(),
-        };
-        crate::configuration::ServerConfiguration::applications(&[app], self.memory_ceiling)
+        ServerConfiguration::routes([(&receipt.manifest, hosts.as_slice())], self.memory_ceiling)
             .map_err(ControlCause::from)?;
         self.installed.check_runtime(&receipt)?;
         let intent = PublicationIntent {

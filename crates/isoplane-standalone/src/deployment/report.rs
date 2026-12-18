@@ -6,7 +6,9 @@ use isoplane_contracts::{
     identity::DeploymentId,
     lifecycle::{CapabilityCount, PreparationFailure, PreparationReport, PreparationWarning},
 };
-use isoplane_local::catalog::{InstallationError, InstallationStorage};
+use isoplane_local::catalog::InstallationError;
+#[cfg(feature = "local-build")]
+use isoplane_local::catalog::InstallationStorage;
 use isoplane_sandbox::wasm_sandbox::{CaptureError, Completion};
 
 #[derive(Debug, thiserror::Error)]
@@ -47,6 +49,7 @@ pub enum SetupError {
     #[error("preparation.runtimes must name the installed SDK runtime directory")]
     Inventory,
     #[error(transparent)]
+    #[cfg(feature = "local-build")]
     Cache(InstallationStorage),
     #[error("deployment input worker unavailable")]
     Worker,
@@ -64,6 +67,7 @@ pub enum SelectionFailure {
 impl DeployError {
     pub(super) fn stage(error: InstallationError) -> Self {
         match error {
+            #[cfg(feature = "local-build")]
             InstallationError::Unavailable(cause @ InstallationStorage::RuntimeCache(_)) => {
                 Self::Configuration(SetupError::Cache(cause))
             }

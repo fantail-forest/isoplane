@@ -2,7 +2,10 @@
 //! can neither compile a replacement nor install a different release.
 use super::{baseline::read_error, loader::private, receipt::StoredBase, BaselineLease};
 use crate::protected;
+#[cfg(feature = "offline-publication")]
+use isoplane_contracts::identity::BaselineId;
 use isoplane_providers::artifact_manager::{ArtifactError, Manifest, ReleaseAuthority};
+#[cfg(feature = "local-build")]
 use isoplane_runtime_build::baseline::NativeStorage;
 use isoplane_sandbox::wasm_sandbox::{
     BaselineRequest, ImageSelection, PreparedIdentity, RestoredImage, RuntimeImage, WasmSandbox,
@@ -16,6 +19,7 @@ use std::{
 #[derive(Clone)]
 pub(super) enum RuntimeProvision {
     /// Permit local compilation from the verified SDK.
+    #[cfg(feature = "local-build")]
     Local(NativeStorage),
     /// Only an already authenticated release may satisfy this request.
     Released(Arc<ReleaseAuthority>),
@@ -71,13 +75,14 @@ impl InstalledRelease {
         &self,
         directory: &Path,
         engine: &WasmSandbox,
-        expected: &Manifest,
-    ) -> Result<RestoredImage, ArtifactError> {
+        expected: Option<&Manifest>,
+    ) -> Result<(BaselineId, RestoredImage), ArtifactError> {
         let verified = Self::read(directory, &self.authority)?;
-        if &verified != expected {
+        if expected.is_some_and(|manifest| manifest != &verified) {
             return Err(ArtifactError::Conflict);
         }
-        self.load(directory, engine, &verified)
+        let id = verified.verify(&self.authority)?;
+        Ok((id, self.load(directory, engine, &verified)?))
     }
 
     fn load(

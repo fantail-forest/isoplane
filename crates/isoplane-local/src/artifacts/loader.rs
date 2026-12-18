@@ -1,15 +1,22 @@
 //! Readers are bound to one preparation plan or one installation.
 //! A plan can verify a capture and pin a project layer. A serving
 //! installation can only open a descriptor with a verified backing lease.
-use super::{baseline::read_error, project::ProjectLayers, store::ImageLease};
+use super::baseline::read_error;
+#[cfg(feature = "development")]
+use super::{project::ProjectLayers, store::ImageLease};
 use isoplane_contracts::lifecycle::PublicationCondition;
+#[cfg(feature = "development")]
+use isoplane_providers::artifact_manager::TemplateLease;
 use isoplane_providers::{
     application_metadata_source::{Descriptor, PreparationRecord},
-    artifact_manager::{ArtifactError, PreparationInputs, TemplateLease},
+    artifact_manager::{ArtifactError, PreparationInputs},
 };
+#[cfg(feature = "development")]
+use isoplane_sandbox::wasm_sandbox::ServingTemplate;
 use isoplane_sandbox::wasm_sandbox::{
-    ApplicationCapture, ApplicationPlan, PreparedTemplate, RestoredImage, ServingTemplate,
+    ApplicationCapture, ApplicationPlan, PreparedTemplate, RestoredImage,
 };
+#[cfg(feature = "development")]
 use std::sync::Arc;
 
 #[cfg(unix)]
@@ -68,6 +75,7 @@ impl ExecutableLoader<ApplicationPlan> {
 
     /// Load an optional cached application for the same baseline and
     /// frozen inputs. Publication still belongs to the calling store.
+    #[cfg(feature = "development")]
     pub(super) async fn project(
         &self,
         layers: Arc<ProjectLayers>,
@@ -121,6 +129,7 @@ impl ExecutableLoader<ApplicationPlan> {
         Ok(())
     }
 
+    #[cfg(feature = "development")]
     pub(super) fn session(
         &self,
         layers: &ProjectLayers,

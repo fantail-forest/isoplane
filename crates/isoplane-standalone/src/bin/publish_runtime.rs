@@ -47,7 +47,7 @@ async fn publish(
         ..
     } = inputs;
     let profile = BuildProfile {
-        engine,
+        engine: engine.clone(),
         module: request.source.policy.clone(),
     };
     let producer = {
@@ -57,7 +57,11 @@ async fn publish(
     // SAFETY: the operator selects this private installation and its signing
     // pin independently of any package. Only the offline writer can
     // install immutable releases.
-    let destination = unsafe { artifacts::offline(&data_dir, authority)? };
+    let release = unsafe { artifacts::offline(&data_dir, authority)? };
+    if let Some(installed) = release.installed(&engine)? {
+        return Ok(installed);
+    }
+    let destination = release.into_publisher();
     // SAFETY: this cache is inside the operator-owned installation and only
     // the trusted compiler populates it.
     let cache =

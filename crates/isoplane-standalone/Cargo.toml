@@ -18,6 +18,10 @@ path = "src/bin/publish_runtime.rs"
 required-features = ["offline-publication"]
 
 [features]
+# Normal nodes build a missing runtime from the SDK. Without this feature,
+# deployment and startup require an operator-approved release for every app.
+default = ["local-build"]
+local-build = ["isoplane-local/local-build"]
 # Explicit offline tool only. Packaged serving artifacts omit this feature.
 offline-publication = [
     "isoplane-local/offline-publication",
@@ -29,6 +33,7 @@ offline-publication = [
 test-util = ["isoplane-local/test-util", "isoplane-execution/test-util"]
 # Experimental: Rust guests are not a supported guest language yet.
 rust-guests = [
+    "local-build",
     "isoplane-local/rust-guests",
     "isoplane-contracts/rust-guests",
     "isoplane-sandbox/rust-guests",

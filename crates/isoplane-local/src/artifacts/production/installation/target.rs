@@ -12,6 +12,7 @@ use isoplane_contracts::{
     lifecycle::PublicationCondition,
 };
 use isoplane_providers::artifact_manager::{ArtifactError, ReleaseAuthority};
+#[cfg(feature = "local-build")]
 use isoplane_runtime_build::baseline::NativeStorage;
 use isoplane_sandbox::wasm_sandbox::{
     ApplicationBundle, NetworkAuthority, PreparationNetwork, WasmSandbox,
@@ -41,13 +42,16 @@ pub(crate) struct InstallationTarget<Inputs = BundleInput> {
 impl InstallationRequest {
     pub(crate) fn open(
         self,
-        producer: &DeploymentLock,
+        _producer: &DeploymentLock,
         package: AdmittedPackage,
     ) -> Result<InstallationTarget, InstallationError> {
         let provision = match self.release {
             Some(authority) => RuntimeProvision::Released(Arc::new(authority)),
+            #[cfg(not(feature = "local-build"))]
+            None => return Err(InstallationError::Denied),
+            #[cfg(feature = "local-build")]
             None => {
-                let directory = producer.compiler_directory()?;
+                let directory = _producer.compiler_directory()?;
                 // SAFETY: the directory belongs to the installation verified
                 // by begin. Only its local compiler can populate the cache.
                 let compiler = unsafe { NativeStorage::from_trusted_directory(directory) }

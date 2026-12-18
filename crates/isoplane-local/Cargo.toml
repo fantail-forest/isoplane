@@ -11,8 +11,11 @@ description = "Application catalog, immutable deployments, artifact storage, set
 # The installer accepts a signed baseline. Only the offline command
 # and its integration tests need the runtime publisher.
 offline-publication = []
-development = []
+# A project can use its private cache without enabling compilation for an installation.
+development = ["dep:isoplane-runtime-build"]
+local-build = ["dep:isoplane-runtime-build"]
 rust-guests = [
+    "local-build",
     "isoplane-runtime-build/rust-guests",
     "isoplane-sandbox/rust-guests",
     "isoplane-contracts/rust-guests",
@@ -22,7 +25,7 @@ test-util = []
 [dependencies]
 isoplane-contracts = { workspace = true, features = ["host"] }
 isoplane-providers.workspace = true
-isoplane-runtime-build.workspace = true
+isoplane-runtime-build = { workspace = true, optional = true }
 isoplane-sandbox.workspace = true
 
 async-trait.workspace = true
@@ -49,6 +52,7 @@ libc.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]
+isoplane-local = { path = ".", features = ["local-build", "development"] }
 isoplane-runtime-build = { workspace = true, features = ["test-util", "offline-publication"] }
 isoplane-sandbox = { workspace = true, features = ["test-util"] }
 isoplane-test-support.workspace = true

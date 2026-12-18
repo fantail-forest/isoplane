@@ -30,7 +30,7 @@ tracing-subscriber.workspace = true
 wat.workspace = true
 
 [dev-dependencies]
-isoplane-local.workspace = true
+isoplane-local = { workspace = true, features = ["local-build"] }
 isoplane-test-support.workspace = true
 
 rustls-pki-types.workspace = true

@@ -1640,6 +1640,7 @@ dependencies = [
  "hex",
  "httpdate",
  "isoplane-contracts",
+ "isoplane-local",
  "isoplane-providers",
  "isoplane-runtime-build",
  "isoplane-sandbox",

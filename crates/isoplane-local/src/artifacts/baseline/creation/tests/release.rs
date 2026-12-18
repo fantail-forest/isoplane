@@ -63,6 +63,7 @@ impl Installation {
     ) -> impl BaselinePublisher<RuntimeImage, isoplane_sandbox::wasm_sandbox::CaptureOutput> {
         // SAFETY: these private test installations have independent signers.
         unsafe { offline(&self.directory.path().join("node"), policy.clone()).unwrap() }
+            .into_publisher()
     }
 
     fn source(&self) -> LocalBaselineCache {

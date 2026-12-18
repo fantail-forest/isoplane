@@ -3,6 +3,7 @@ use isoplane_contracts::{
     config::{AppManifest, GuestMemoryBytes},
     identity::RuntimeVersion,
 };
+use isoplane_sandbox::wasm_sandbox::WasmSandbox;
 use isoplane_sandbox::wasm_sandbox::{ApplicationBundle, ModuleInput, SandboxProfile};
 
 fn request() -> BaselineRequest {

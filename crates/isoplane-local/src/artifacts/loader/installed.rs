@@ -149,6 +149,12 @@ impl Installation {
             .map_err(|_| ArtifactError::Incompatible)?;
         let has_base = reference.runtime.shared_runtime_sdk_version().is_some();
         let release = self.releases.get(&reference.revision.app);
+        // A running server knows only the pins approved at startup.
+        // A live handoff cannot grant it permission to use a local image.
+        #[cfg(not(feature = "local-build"))]
+        if release.is_none() {
+            return Err(ArtifactError::Denied);
+        }
         if release.is_some() && !has_base {
             return Err(ArtifactError::Denied);
         }

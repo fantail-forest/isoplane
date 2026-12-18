@@ -13,10 +13,28 @@ use isoplane_contracts::identity::BaselineId;
 use isoplane_providers::artifact_manager::{
     ArtifactError, BaselinePublisher, Manifest, ReleaseAuthority,
 };
-use isoplane_sandbox::wasm_sandbox::{BaselineImage, CaptureOutput, RuntimeImage};
+use isoplane_sandbox::wasm_sandbox::{BaselineImage, CaptureOutput, RuntimeImage, WasmSandbox};
 use std::{path::Path, sync::Arc};
 
 type Offline = Arc<ArtifactWriter<ReleaseAuthority>>;
+
+/// An offline writer bound to one release. Before starting a new build
+/// the operator can confirm an earlier invocation without its compiler cache.
+pub struct OfflineRelease(Offline);
+
+impl OfflineRelease {
+    /// Verify the signed binding and every payload, then confirm durability.
+    /// Only an absent name permits a new build. A broken release is an error.
+    pub fn installed(&self, engine: &WasmSandbox) -> Result<Option<BaselineId>, ArtifactError> {
+        let _exclusive = self.0.lock()?;
+        self.0.existing(&self.0.release(), engine, None)
+    }
+
+    /// Give the builder only the right to submit a signed image.
+    pub fn into_publisher(self) -> impl BaselinePublisher<RuntimeImage, CaptureOutput> {
+        LocalArtifactStore(self.0)
+    }
+}
 
 /// Issue an offline publication capability for one specific name,
 /// signer, source and target. It cannot install an application.
@@ -28,11 +46,11 @@ type Offline = Arc<ArtifactWriter<ReleaseAuthority>>;
 pub unsafe fn offline(
     root: &Path,
     authority: ReleaseAuthority,
-) -> Result<impl BaselinePublisher<RuntimeImage, CaptureOutput>, ArtifactError> {
+) -> Result<OfflineRelease, ArtifactError> {
     let registry = protected::Directory::create(root)
         .and_then(|dir| dir.child("registry", true))
         .map_err(|_| ArtifactError::Denied)?;
-    Ok(LocalArtifactStore(Arc::new(ArtifactWriter {
+    Ok(OfflineRelease(Arc::new(ArtifactWriter {
         registry,
         authority,
     })))
@@ -80,25 +98,12 @@ impl ArtifactWriter<ReleaseAuthority> {
         if product.manifest_sha256().map_err(read_error)? != manifest.output() {
             return Err(ArtifactError::Corrupt);
         }
-        let release = InstalledRelease::at(self.registry.path(), self.authority.clone());
-        // Only other offline issuers compete for this fixed name. No
-        // deployment lock is needed and readers never observe a partial.
+        let release = self.release();
+        // Another publisher could have committed since the command checked
+        // the name. Only the exact signed output can win at this point.
         let exclusive = self.lock()?;
-        match std::fs::symlink_metadata(release.path()) {
-            Ok(existing) if existing.is_dir() => {
-                // Never replace a winner. A retry must re-verify the exact
-                // contents and complete the parent flush before succeeding.
-                release
-                    .verify_at(release.path(), engine, manifest)
-                    .map_err(|error| match error {
-                        ArtifactError::Incompatible => ArtifactError::Conflict,
-                        error => error,
-                    })?;
-                return self.confirm(release.path());
-            }
-            Ok(_) => return Err(ArtifactError::Corrupt),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(storage(e)),
+        if self.existing(&release, engine, Some(manifest))?.is_some() {
+            return Ok(());
         }
         use std::os::unix::fs::PermissionsExt;
         let pending = tempfile::Builder::new()
@@ -111,7 +116,7 @@ impl ArtifactWriter<ReleaseAuthority> {
             .map_err(write_error)?;
         protected::write_new(&pending.path().join(SIGNED_BINDING), &manifest.encode()?)
             .map_err(|_| ArtifactError::Storage)?;
-        let restored = release.verify_at(pending.path(), engine, manifest)?;
+        let (_, restored) = release.verify_at(pending.path(), engine, Some(manifest))?;
         if restored.identity() != image.baseline.restored().identity() {
             return Err(ArtifactError::Corrupt);
         }
@@ -119,6 +124,33 @@ impl ArtifactWriter<ReleaseAuthority> {
         exclusive.verify().map_err(|_| ArtifactError::Denied)?;
         std::fs::rename(pending.path(), release.path()).map_err(storage)?;
         self.confirm(release.path())
+    }
+
+    fn release(&self) -> InstalledRelease {
+        InstalledRelease::at(self.registry.path(), self.authority.clone())
+    }
+
+    /// The caller holds the name lock, including across the directory flush.
+    fn existing(
+        &self,
+        release: &InstalledRelease,
+        engine: &WasmSandbox,
+        expected: Option<&Manifest>,
+    ) -> Result<Option<BaselineId>, ArtifactError> {
+        match std::fs::symlink_metadata(release.path()) {
+            Ok(existing) if existing.is_dir() => {}
+            Ok(_) => return Err(ArtifactError::Corrupt),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(storage(e)),
+        }
+        let (id, _) = release
+            .verify_at(release.path(), engine, expected)
+            .map_err(|error| match error {
+                ArtifactError::Incompatible => ArtifactError::Conflict,
+                error => error,
+            })?;
+        self.confirm(release.path())?;
+        Ok(Some(id))
     }
 
     fn lock(&self) -> Result<protected::Lock, ArtifactError> {

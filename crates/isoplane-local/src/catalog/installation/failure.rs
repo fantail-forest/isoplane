@@ -36,6 +36,7 @@ pub enum InstallationError {
 pub enum InstallationStorage {
     /// The configured compiler directory could not be opened.
     #[error("opening the local runtime cache: {0}")]
+    #[cfg(feature = "local-build")]
     RuntimeCache(#[source] isoplane_runtime_build::baseline::CacheError),
     /// Opening the installation or accessing an application record failed.
     #[error("deployment record: {0}")]
