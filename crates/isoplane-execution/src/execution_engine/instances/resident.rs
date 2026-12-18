@@ -52,7 +52,7 @@ pub struct ResidentInstance {
     pub id: InstanceId,
     pub ctx: Arc<InstanceExecution>,
     store: InstanceStore,
-    pub(super) idle: super::idle_deadline::IdleDeadline,
+    pub(super) idle: Arc<super::IdleDeadline>,
     execution: Mutex<Execution>,
     execution_available: parking_lot::Condvar,
     wakes: crate::execution_engine::scheduling::WakeState,
@@ -64,12 +64,27 @@ pub struct ResidentInstance {
 }
 
 impl ResidentInstance {
-    pub fn new(id: InstanceId, ctx: Arc<InstanceExecution>, store: InstanceStore) -> Self {
+    #[cfg(test)]
+    pub(in crate::execution_engine) fn fixture(
+        id: InstanceId,
+        ctx: Arc<InstanceExecution>,
+        store: InstanceStore,
+    ) -> Self {
+        let idle = ctx.background.test_deadline();
+        Self::new(id, ctx, store, idle)
+    }
+
+    pub(super) fn new(
+        id: InstanceId,
+        ctx: Arc<InstanceExecution>,
+        store: InstanceStore,
+        idle: Arc<super::IdleDeadline>,
+    ) -> Self {
         Self {
             id,
             ctx,
             store,
-            idle: Default::default(),
+            idle,
             execution: Mutex::default(),
             execution_available: parking_lot::Condvar::new(),
             wakes: Default::default(),

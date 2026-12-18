@@ -5,13 +5,14 @@ use std::time::Duration;
 use parking_lot::Mutex;
 use tokio::time::Instant;
 
+use crate::execution_engine::instances::IdleDeadline;
 use crate::execution_engine::operations::{RetainedOperations, RetainedWork};
 use crate::execution_engine::state::scope::ReadySignal;
 use isoplane_contracts::{
     guest::invocation::{DispatchKind, DispatchRecord, INSTANCE_WORK},
     identity::InstanceId,
 };
-use isoplane_sandbox::wasm_sandbox::RemainingBudget;
+use isoplane_sandbox::wasm_sandbox::{IdleTimers, RemainingBudget};
 
 const INITIAL_NS: i64 = 5_000_000_000;
 const CAPACITY_NS: i64 = 30_000_000_000;
@@ -96,6 +97,7 @@ pub(crate) struct BackgroundWork {
     credit: Mutex<Credit>,
     instance: InstanceId,
     signals: Option<BackgroundSignals>,
+    idle: Arc<IdleDeadline>,
     requested: AtomicBool,
     refill_watch: AtomicBool,
     active_polls: AtomicUsize,
@@ -106,6 +108,7 @@ impl BackgroundWork {
     pub(in crate::execution_engine) fn new(
         instance: InstanceId,
         signals: Option<BackgroundSignals>,
+        idle: Arc<IdleDeadline>,
     ) -> Self {
         let start = {
             let _clock = signals.as_ref().map(|host| host.reactor.enter());
@@ -115,11 +118,17 @@ impl BackgroundWork {
             credit: Mutex::new(Credit::new(start)),
             instance,
             signals,
+            idle,
             requested: AtomicBool::new(false),
             refill_watch: AtomicBool::new(false),
             active_polls: AtomicUsize::new(0),
             changed: tokio::sync::Notify::new(),
         }
+    }
+
+    #[cfg(test)]
+    pub(in crate::execution_engine) fn test_deadline(&self) -> Arc<IdleDeadline> {
+        self.idle.clone()
     }
 
     pub(crate) fn now(&self) -> Instant {
@@ -129,6 +138,23 @@ impl BackgroundWork {
 
     pub(crate) fn has_work(&self) -> bool {
         self.requested.load(Ordering::Acquire) || self.active_polls.load(Ordering::Acquire) > 0
+    }
+
+    pub(in crate::execution_engine) fn next_timer(
+        timers: Option<IdleTimers>,
+        stop_at: Instant,
+    ) -> Option<Instant> {
+        timers?.earliest_deadline.filter(|at| *at < stop_at)
+    }
+
+    /// The manager has revalidated the exact idle generation under its
+    /// lock. Do not notify the scheduler until it releases that lock.
+    pub(in crate::execution_engine) fn timer_due(&self, stop_at: Instant) -> bool {
+        if self.now() >= stop_at {
+            return false;
+        }
+        self.request();
+        true
     }
 
     pub(in crate::execution_engine) fn request(&self) {
@@ -185,6 +211,11 @@ impl BackgroundWork {
     }
 
     fn notify(&self) -> bool {
+        // A refill or donation may have arrived after the idle cutoff.
+        if self.idle.expired(self.now()) {
+            self.requested.store(false, Ordering::Release);
+            return false;
+        }
         if let Some(host) = &self.signals {
             use crate::execution_engine::state::{BackgroundTurn, ScheduleResult};
             if matches!(
@@ -201,6 +232,11 @@ impl BackgroundWork {
     /// A guest can request a turn while the instance is hot. Wake
     /// coalescing keeps the callback out of the current slice.
     pub(in crate::execution_engine) fn request_turn(&self) -> bool {
+        // Coalesced and throttled requests can return without a callback.
+        // Check the manager's original deadline before accepting either.
+        if self.idle.expired(self.now()) {
+            return false;
+        }
         {
             let credit = self.credit.lock();
             if credit.retired {
@@ -219,7 +255,11 @@ impl BackgroundWork {
         self: &Arc<Self>,
         tasks: &crate::execution_engine::state::tasks::TaskScope,
     ) {
-        if !self.ready() || self.credit.lock().retired || tasks.stopped() {
+        if !self.ready()
+            || self.credit.lock().retired
+            || tasks.stopped()
+            || self.idle.expired(self.now())
+        {
             return;
         }
         if self.allowance().is_ok() {
@@ -401,9 +441,23 @@ impl crate::execution_engine::accounting::reactor::Observer for BackgroundWork {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_idle_stop_applies_to_timers_and_non_timer_resources() {
+        let now = Instant::now();
+        let stop_at = now + Duration::from_secs(300);
+        let next = |earliest_deadline| {
+            BackgroundWork::next_timer(Some(IdleTimers { earliest_deadline }), stop_at)
+        };
+        for deadline in [None, Some(stop_at), Some(stop_at + Duration::from_secs(1))] {
+            assert_eq!(next(deadline), None);
+        }
+        let due = now + Duration::from_secs(1);
+        assert_eq!(next(Some(due)), Some(due));
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_late_donation_cannot_revive_retired_instance_work() {
-        let pool = BackgroundWork::new(InstanceId(4), None);
+        let pool = BackgroundWork::new(InstanceId(4), None, Default::default());
         pool.charge(Duration::from_secs(1));
         pool.retire();
         pool.credit_unused(Duration::from_secs(3));
@@ -413,7 +467,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn refill_and_donations_repay_debt_without_exceeding_the_credit_cap() {
-        let pool = BackgroundWork::new(InstanceId(1), None);
+        let pool = BackgroundWork::new(InstanceId(1), None, Default::default());
         assert_eq!(pool.allowance(), Ok(Duration::from_secs(5)));
         pool.queued();
         pool.charge(Duration::from_millis(10));
@@ -461,7 +515,7 @@ mod tests {
         tokio::time::advance(Duration::from_secs(1)).await;
         assert_eq!(pool.allowance(), Ok(Duration::from_secs(5)));
         assert_eq!(
-            BackgroundWork::new(InstanceId(2), None).allowance(),
+            BackgroundWork::new(InstanceId(2), None, Default::default()).allowance(),
             Ok(Duration::from_secs(5))
         );
     }
@@ -470,7 +524,7 @@ mod tests {
         use crate::execution_engine::accounting::reactor::{Attribution, Observer, TaskUsage};
         use std::future::{poll_fn, Future};
         use std::task::{Context, Poll, Waker};
-        let pool = Arc::new(BackgroundWork::new(InstanceId(1), None));
+        let pool = Arc::new(BackgroundWork::new(InstanceId(1), None, Default::default()));
         pool.charge(Duration::from_secs(6));
         let attribution = Attribution::default();
         let observer: Arc<dyn Observer> = pool.clone();

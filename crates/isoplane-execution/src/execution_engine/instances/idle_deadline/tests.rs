@@ -32,7 +32,18 @@ fn retained_non_timer_work_arms_the_idle_stop() {
             8,
         )
         .expect("retained operation");
-    slot.idle.begin(slot.ctx.background.now());
+    {
+        use isoplane_sandbox::wasm_sandbox::{ControlSignal, ExecutionControl, SignalResult};
+        let _turn = slot.lock_execution();
+        let retained = slot.ctx.context_for(&slot.ctx.retained()).unwrap();
+        slot.ctx.background.charge(Duration::from_secs(30));
+        slot.idle.begin(slot.ctx.background.now());
+        assert_eq!(
+            retained.callbacks().signal(ControlSignal::Background),
+            SignalResult::Inactive,
+            "a throttled callback cannot request a turn at the idle deadline"
+        );
+    }
     let entry = executor.lifecycle.current(&module).unwrap();
     executor.instances.watch_idle_timers(&slot, &entry);
     assert!(wait_for(
@@ -41,33 +52,6 @@ fn retained_non_timer_work_arms_the_idle_stop() {
     ));
     assert_eq!(executor.futures().live_futures(), 0);
     executor.shutdown_blocking();
-}
-
-#[test]
-fn the_idle_stop_applies_to_timers_and_non_timer_resources() {
-    let now = tokio::time::Instant::now();
-    let stop_at = now + Duration::from_secs(300);
-    for deadline in [None, Some(stop_at), Some(stop_at + Duration::from_secs(1))] {
-        assert_eq!(
-            IdleStep::after(
-                IdleTimers {
-                    earliest_deadline: deadline
-                },
-                stop_at
-            ),
-            IdleStep::Stop { at: stop_at }
-        );
-    }
-    let due = now + Duration::from_secs(1);
-    assert_eq!(
-        IdleStep::after(
-            IdleTimers {
-                earliest_deadline: Some(due)
-            },
-            stop_at
-        ),
-        IdleStep::Wake { at: due, stop_at }
-    );
 }
 
 #[tokio::test(start_paused = true)]

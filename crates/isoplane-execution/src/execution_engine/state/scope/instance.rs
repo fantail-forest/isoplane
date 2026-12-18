@@ -131,6 +131,7 @@ impl InstanceExecution {
             meters,
             rt,
             crate::execution_engine::DEFAULT_REQUESTS_PER_INSTANCE,
+            Default::default(),
         )
     }
 
@@ -139,12 +140,14 @@ impl InstanceExecution {
         meters: Arc<ApplicationUsage>,
         rt: Option<Arc<OperationRuntime>>,
         requests_per_instance: std::num::NonZeroU16,
+        idle: Arc<crate::execution_engine::instances::IdleDeadline>,
     ) -> Self {
         let instance = platform.instance();
         let no_dispatch = InvocationState::new(DispatchScope::new(0), None);
         let background = Arc::new(crate::execution_engine::background::BackgroundWork::new(
             instance,
             rt.as_ref().map(|host| host.background_signals()),
+            idle,
         ));
         let background_io = InvocationState::new(
             DispatchScope::new(crate::execution_engine::operations::INSTANCE_WORK),

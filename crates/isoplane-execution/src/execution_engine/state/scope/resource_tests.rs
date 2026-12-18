@@ -1660,7 +1660,7 @@ mod readiness {
         let instance = activator
             .activate(LivePlatform::boxed(bindings.execution().clone()))
             .expect("the slot fixture must activate");
-        let slot = crate::execution_engine::instances::resident::ResidentInstance::new(
+        let slot = crate::execution_engine::instances::resident::ResidentInstance::fixture(
             bindings.execution().platform.instance(),
             bindings.execution().clone(),
             isoplane_sandbox::wasm_sandbox::InstanceStore::fixture(

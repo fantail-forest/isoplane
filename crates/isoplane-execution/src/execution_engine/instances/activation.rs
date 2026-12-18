@@ -3,10 +3,15 @@
 use std::sync::Arc;
 
 use isoplane_contracts::identity::InstanceId;
-use isoplane_sandbox::wasm_sandbox::{ActivationError, ServingTemplate, StoreRequest, WasmSandbox};
+use isoplane_sandbox::wasm_sandbox::{
+    ActivationError, InstancePlatform, ServingTemplate, StoreRequest, WasmSandbox,
+};
 
-use super::{resident::ResidentInstance, InstanceManager};
-use crate::execution_engine::{lifecycle::Registration, state::AcquisitionOperation};
+use super::{resident::ResidentInstance, IdleDeadline, InstanceManager};
+use crate::execution_engine::{
+    lifecycle::Registration,
+    state::{scope::InstanceExecution, AcquisitionOperation},
+};
 
 impl InstanceManager {
     pub(in crate::execution_engine) fn prefetch(
@@ -39,7 +44,17 @@ impl InstanceManager {
     ) -> anyhow::Result<Arc<ResidentInstance>> {
         let id =
             InstanceId::issue().ok_or_else(|| anyhow::anyhow!("instance identifiers exhausted"))?;
-        let (ctx, backing) = self.reserve_activation(entry, id, expires)?;
+        let backing = self.reserve_residency(entry, id, expires)?;
+        let platform =
+            InstancePlatform::for_lease(id, self.guest_resources, &entry.generation().executable)?;
+        let idle = Arc::new(IdleDeadline::default());
+        let ctx = Arc::new(InstanceExecution::on_platform(
+            platform,
+            entry.usage(),
+            Some(self.runtime.clone()),
+            self.requests_per_instance,
+            idle.clone(),
+        ));
         let mut request = StoreRequest::new(id, ctx.clone(), backing);
         let generation = entry.generation();
         let mapping = if consume_prefetch {
@@ -65,6 +80,6 @@ impl InstanceManager {
             };
             anyhow::Error::new(error).context(AcquisitionOperation(operation))
         })?;
-        Ok(Arc::new(ResidentInstance::new(id, ctx, store)))
+        Ok(Arc::new(ResidentInstance::new(id, ctx, store, idle)))
     }
 }

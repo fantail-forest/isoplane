@@ -1200,6 +1200,7 @@ fn completion_waits_for_the_active_poll_but_not_transferred_operations_or_childr
     let pool = Arc::new(crate::execution_engine::background::BackgroundWork::new(
         InstanceId::issue().unwrap(),
         None,
+        Default::default(),
     ));
     let background: Arc<dyn crate::execution_engine::accounting::reactor::Observer> = pool.clone();
     let mut child = None;

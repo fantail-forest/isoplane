@@ -13,7 +13,7 @@ use isoplane_contracts::{
 use super::{resident::ResidentInstance, InstanceManager};
 use crate::execution_engine::{
     lifecycle::Registration,
-    state::{scope::InstanceExecution, PlacementError, PlacementRequest},
+    state::{PlacementError, PlacementRequest},
 };
 
 /// Declaration order returns memory before removing the resident charge.
@@ -50,18 +50,7 @@ fn reserve_now(
 }
 
 impl InstanceManager {
-    pub(super) fn reserve_activation(
-        &self,
-        entry: &Arc<Registration>,
-        instance: InstanceId,
-        expires: Option<tokio::time::Instant>,
-    ) -> anyhow::Result<(Arc<InstanceExecution>, Residency)> {
-        let reservation = self.reserve_residency(entry, instance, expires)?;
-        let context = self.make_ctx(entry, instance)?;
-        Ok((context, reservation))
-    }
-
-    fn reserve_residency(
+    pub(super) fn reserve_residency(
         &self,
         entry: &Arc<Registration>,
         instance: InstanceId,

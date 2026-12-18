@@ -2,6 +2,7 @@
 mod activation;
 pub(super) mod idle;
 mod idle_deadline;
+pub(super) use idle_deadline::IdleDeadline;
 mod placement;
 pub(super) use placement::{StartDecision, Withdrawal};
 pub(super) mod reservations;
@@ -29,10 +30,7 @@ use super::{
     lifecycle::Registration,
     reclamation,
     state::{
-        self,
-        index::ShardedMap,
-        scope::{InstanceExecution, OperationRuntime},
-        InstanceLease, PlacementError, Resident,
+        self, index::ShardedMap, scope::OperationRuntime, InstanceLease, PlacementError, Resident,
     },
     EngineSource, ExecutionConfig, ACTIVE_SHARDS,
 };
@@ -284,24 +282,6 @@ impl InstanceManager {
 
     pub(super) fn forget(&self, slot: &Arc<ResidentInstance>) {
         self.residents.entries.lock().remove(&slot.id);
-    }
-
-    pub(super) fn make_ctx(
-        &self,
-        entry: &Arc<Registration>,
-        id: InstanceId,
-    ) -> anyhow::Result<Arc<InstanceExecution>> {
-        let platform = isoplane_sandbox::wasm_sandbox::InstancePlatform::for_lease(
-            id,
-            self.guest_resources,
-            &entry.generation().executable,
-        )?;
-        Ok(Arc::new(InstanceExecution::on_platform(
-            platform,
-            entry.usage(),
-            Some(self.runtime.clone()),
-            self.requests_per_instance,
-        )))
     }
 
     #[cfg(test)]

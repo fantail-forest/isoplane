@@ -154,7 +154,11 @@ mod tests {
     fn a_late_child_cannot_poll_through_a_closed_or_expired_owner() {
         use crate::execution_engine::background::BackgroundWork;
         use isoplane_contracts::identity::InstanceId;
-        let background = Arc::new(BackgroundWork::new(InstanceId::issue().unwrap(), None));
+        let background = Arc::new(BackgroundWork::new(
+            InstanceId::issue().unwrap(),
+            None,
+            Default::default(),
+        ));
         let observer: Arc<dyn Observer> = background.clone();
         let attribution = Attribution::default();
         attribution.set(&observer);

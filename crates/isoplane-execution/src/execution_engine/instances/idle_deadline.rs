@@ -1,38 +1,17 @@
 use std::sync::Arc;
 
-use isoplane_sandbox::wasm_sandbox::IdleTimers;
 use parking_lot::Mutex;
 
 use super::{
     resident::{LifecycleTier, ResidentInstance},
     InstanceManager,
 };
-use crate::execution_engine::lifecycle::Registration;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum IdleStep {
-    Wake {
-        at: tokio::time::Instant,
-        stop_at: tokio::time::Instant,
-    },
-    Stop {
-        at: tokio::time::Instant,
-    },
-}
-
-impl IdleStep {
-    fn after(timers: IdleTimers, stop_at: tokio::time::Instant) -> Self {
-        match timers.earliest_deadline {
-            Some(at) if at < stop_at => Self::Wake { at, stop_at },
-            Some(_) | None => Self::Stop { at: stop_at },
-        }
-    }
-}
+use crate::execution_engine::{background::BackgroundWork, lifecycle::Registration};
 
 /// Only requests renew an idle window. A watcher can be superseded by
 /// a background turn without moving the absolute stop time.
 #[derive(Default)]
-pub(super) struct IdleDeadline(Mutex<Option<Window>>);
+pub(in crate::execution_engine) struct IdleDeadline(Mutex<Option<Window>>);
 
 struct Window {
     stop_at: tokio::time::Instant,
@@ -76,7 +55,7 @@ impl IdleDeadline {
         self.0.lock().as_ref().map(|window| window.stop_at)
     }
 
-    pub(super) fn expired(&self, now: tokio::time::Instant) -> bool {
+    pub(in crate::execution_engine) fn expired(&self, now: tokio::time::Instant) -> bool {
         self.0
             .lock()
             .as_ref()
@@ -127,19 +106,14 @@ impl InstanceManager {
             return;
         };
         let stop_at = window.stop_at;
-        let step = IdleStep::after(
-            timers.unwrap_or(IdleTimers {
-                earliest_deadline: None,
-            }),
-            stop_at,
-        );
+        let timer = BackgroundWork::next_timer(timers, stop_at);
         let manager = Arc::downgrade(self);
         let watched = Arc::downgrade(slot);
         let entry = Arc::downgrade(entry);
         let generation = Arc::new(());
         let check = generation.clone();
         let task = self.tasks.spawn(async move {
-            if let IdleStep::Wake { at, .. } = step {
+            if let Some(at) = timer {
                 tokio::time::sleep_until(at).await;
                 let (Some(manager), Some(slot)) = (manager.upgrade(), watched.upgrade()) else {
                     return;
@@ -153,11 +127,7 @@ impl InstanceManager {
                     {
                         return;
                     }
-                    let due = slot.ctx.background.now() < stop_at;
-                    if due {
-                        slot.ctx.background.request();
-                    }
-                    due
+                    slot.ctx.background.timer_due(stop_at)
                 };
                 if due {
                     slot.ctx.background.schedule(&manager.tasks);
