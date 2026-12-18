@@ -141,7 +141,7 @@ impl InstanceManager {
     }
 }
 
-pub(super) use occupancy::{InFlight, Removal, ResponseClaim};
+pub(super) use occupancy::{InFlight, Removal, ResponseClaim, StoppedWork};
 use occupancy::{JoinDecision, Occupants};
 
 /// Whether a dispatch found an instance already running others to join.

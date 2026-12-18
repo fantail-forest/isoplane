@@ -112,9 +112,7 @@ impl InvocationCompletion {
         if !self.instances.withdraw_refused(slot) {
             return BoundaryAction::Discard;
         }
-        for dispatch in self.instances.active_dispatch_ids(slot.id()) {
-            self.end_on_stopped_instance(slot, dispatch, reason, status, code);
-        }
+        self.end_stopped(self.instances.withdraw_active(slot), reason, status, code);
         self.end_queued_starts(slot.id(), reason, status);
         self.instances.discard(slot);
         BoundaryAction::Discard
@@ -196,15 +194,12 @@ impl InvocationCompletion {
         // The panic may have left the instance's host state inconsistent, so
         // the dispatches still on it fail with it.
         if let Some(slot) = self.instances.resident(id) {
-            for dispatch in self.instances.active_dispatch_ids(id) {
-                self.end_on_stopped_instance(
-                    &slot,
-                    dispatch,
-                    TerminalReason::InstanceDiscarded,
-                    503,
-                    "instance_discarded",
-                );
-            }
+            self.end_stopped(
+                self.instances.withdraw_active(&slot),
+                TerminalReason::InstanceDiscarded,
+                503,
+                "instance_discarded",
+            );
             self.refuse_queued_starts(id);
             self.instances.discard(&slot);
         } else {
@@ -216,42 +211,50 @@ impl InvocationCompletion {
         }
     }
 
-    /// Answers and ends a dispatch whose instance is going away without a
-    /// further slice.
-    pub(in crate::execution_engine) fn end_on_stopped_instance(
+    pub(in crate::execution_engine) fn stop_active(&self, stopped: instances::StoppedWork<'_>) {
+        self.end_stopped(stopped, TerminalReason::Stopped, 503, "cell_stopped");
+    }
+
+    /// Complete the group outside the occupancy lock. Retain the request
+    /// lease through final accounting and transport settlement.
+    fn end_stopped(
         &self,
-        slot: &Arc<ResidentInstance>,
-        dispatch: u64,
+        stopped: instances::StoppedWork<'_>,
         reason: TerminalReason,
         status: u16,
         code: &'static str,
     ) {
-        let Some(active) = self.instances.remove_active(slot.id(), dispatch).dispatch else {
-            return;
-        };
-        let owner = active.owner();
-        owner.select(reason, status);
-        let stream = slot
-            .scopes()
-            .dispatch(dispatch)
-            .and_then(|state| state.scope.take_reply());
-        let _response = stream.as_ref().map(|stream| stream.clone().settlement());
-        let _completion = owner.settlement();
-        if let Some(stream) = stream {
-            stream.fail(code.into());
+        let instances::StoppedWork {
+            instance,
+            scopes,
+            dispatches,
+        } = stopped;
+        for dispatch in dispatches {
+            let owner = dispatch.owner();
+            owner.select(reason, status);
+            let state = scopes.and_then(|scopes| scopes.dispatch(owner.dispatch_id()));
+            let stream = state.as_ref().and_then(|state| state.scope.take_reply());
+            let _response = stream.as_ref().map(|stream| stream.clone().settlement());
+            let _completion = owner.settlement();
+            if let Some(stream) = stream {
+                stream.fail(code.into());
+            }
+            if let Some(state) = state {
+                state.request_cancellation();
+            }
+            if let Some(scopes) = scopes {
+                scopes.end_dispatch(owner.dispatch_id());
+            }
+            self.operations.finish(instance, owner.dispatch_id(), None);
+            if let Some(sender) = dispatch.responder() {
+                owner.answer(sender, owner.failure_result(status, code));
+            }
         }
-        if let Some(state) = slot.scopes().dispatch(dispatch) {
-            state.request_cancellation();
-        }
-        slot.scopes().end_dispatch(dispatch);
-        self.operations.finish(slot.id(), dispatch, None);
-        if let Some(sender) = active.responder() {
-            owner.answer(sender, owner.failure_result(status, code));
+        if scopes.is_none() {
+            self.operations.release_instance(instance);
         }
     }
-}
 
-impl InvocationCompletion {
     pub(in crate::execution_engine) fn stop_unstarted(job: UnstartedInvocation) {
         Self::finish_unstarted(job, UnstartedCause::HostStop);
     }
@@ -306,43 +309,5 @@ impl InvocationCompletion {
             _ => owner.failure_result(status, reason.label()),
         };
         owner.answer(&responder, reply);
-    }
-}
-
-impl InvocationCompletion {
-    /// Called after worker and placement admission have stopped.
-    pub(in crate::execution_engine) fn stop_active(&self) {
-        self.instances
-            .close_requests(Self::stop_unstarted, |id, dispatches| {
-                let slot = self.instances.resident(id);
-                for dispatch in dispatches {
-                    let owner = dispatch.owner();
-                    owner.select(TerminalReason::Stopped, 503);
-                    let state = slot
-                        .as_ref()
-                        .and_then(|slot| slot.scopes().dispatch(owner.dispatch_id()));
-                    let stream = state.as_ref().and_then(|state| state.scope.take_reply());
-                    let _response = stream.as_ref().map(|stream| stream.clone().settlement());
-                    let _completion = owner.settlement();
-                    if let Some(stream) = stream {
-                        stream.fail("cell_stopped".into());
-                    }
-                    if let Some(state) = state {
-                        state.request_cancellation();
-                    }
-                    if let Some(slot) = &slot {
-                        slot.scopes().end_dispatch(owner.dispatch_id());
-                    }
-                    self.operations.finish(id, owner.dispatch_id(), None);
-                    if let Some(sender) = dispatch.responder() {
-                        owner.answer(sender, owner.failure_result(503, "cell_stopped"));
-                    }
-                }
-                if let Some(slot) = slot {
-                    self.instances.discard(&slot);
-                } else {
-                    self.operations.release_instance(id);
-                }
-            });
     }
 }

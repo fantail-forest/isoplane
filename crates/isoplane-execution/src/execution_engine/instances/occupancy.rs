@@ -14,7 +14,10 @@ use super::InstanceManager;
 use crate::execution_engine::{
     completion::{InvocationOwner, Responder, TurnRecovery},
     lifecycle::Registration,
-    state::{scope::ParkedScope, DispatchAddress, UnstartedInvocation},
+    state::{
+        scope::{InstanceExecution, ParkedScope},
+        DispatchAddress, UnstartedInvocation,
+    },
 };
 
 /// The request charge stays attached while the guest is parked, including
@@ -118,6 +121,14 @@ impl Occupants {
     pub(super) fn count(&self) -> usize {
         self.dispatches.len() + self.joining
     }
+}
+
+/// Transfer every started owner of one stopped instance. A late waiting
+/// start can outlive a discarded store, in which case there are no scopes.
+pub(in crate::execution_engine) struct StoppedWork<'a> {
+    pub(in crate::execution_engine) instance: InstanceId,
+    pub(in crate::execution_engine) scopes: Option<&'a InstanceExecution>,
+    pub(in crate::execution_engine) dispatches: Vec<InFlight>,
 }
 
 /// What [`InstanceManager::remove_active`] removed.
@@ -381,12 +392,37 @@ impl InstanceManager {
             .unwrap_or_default()
     }
 
+    /// The instance has been withdrawn from placement. Transfer the active
+    /// dispatches together, leaving reservations with their unentered owners.
+    pub(in crate::execution_engine) fn withdraw_active<'a>(
+        &self,
+        slot: &'a ResidentInstance,
+    ) -> StoppedWork<'a> {
+        let instance = slot.id();
+        let dispatches = self
+            .active
+            .with_mut_or_remove(
+                &instance,
+                |group| {
+                    group.held = false;
+                    std::mem::take(&mut group.dispatches)
+                },
+                |group| group.count() == 0,
+            )
+            .unwrap_or_default();
+        StoppedWork {
+            instance,
+            scopes: Some(slot.scopes()),
+            dispatches,
+        }
+    }
+
     /// Workers have joined. Transfer each pending start and each occupied
     /// request to its finalizer exactly once.
     pub(in crate::execution_engine) fn close_requests(
         &self,
         mut unstarted: impl FnMut(UnstartedInvocation),
-        mut running: impl FnMut(InstanceId, Vec<InFlight>),
+        mut running: impl FnMut(StoppedWork<'_>),
     ) {
         for (_, starts) in self.starts.drain() {
             for waiting in starts {
@@ -394,7 +430,15 @@ impl InstanceManager {
             }
         }
         for (id, group) in self.active.drain() {
-            running(id, group.dispatches);
+            let slot = self.resident(id);
+            running(StoppedWork {
+                instance: id,
+                scopes: slot.as_ref().map(|slot| slot.scopes()),
+                dispatches: group.dispatches,
+            });
+            if let Some(slot) = slot {
+                self.discard(&slot);
+            }
         }
     }
 }
