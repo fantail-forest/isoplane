@@ -308,6 +308,7 @@ async fn cancelling_a_reserved_start_cannot_be_misreported_as_load_shedding() {
 }
 
 struct Contended {
+    first_poll: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     blocked: tokio::sync::Notify,
     turns: Arc<tokio::sync::Semaphore>,
     calls: AtomicU64,
@@ -332,6 +333,10 @@ impl isoplane_contracts::capacity::ExecutionCapacity for Contended {
             assert_eq!(policy, ReservationPolicy::Wait(None));
             if revision.app == "first" {
                 self.calls.fetch_add(1, Ordering::Relaxed);
+                let during_poll = self.first_poll.lock().take();
+                if let Some(submit) = during_poll {
+                    submit();
+                }
                 self.blocked.notify_one();
                 return Ok(CapacityLease::hold(
                     self.turns.clone().acquire_owned().await.unwrap(),
@@ -345,6 +350,7 @@ impl isoplane_contracts::capacity::ExecutionCapacity for Contended {
 fn contended(depth: usize) -> (Arc<ExecutionEngine>, Arc<Contended>) {
     use crate::execution_engine::scheduling::workers::worker_tests::services;
     let capacity = Arc::new(Contended {
+        first_poll: Mutex::default(),
         blocked: tokio::sync::Notify::new(),
         turns: Arc::new(tokio::sync::Semaphore::new(0)),
         calls: AtomicU64::new(0),
@@ -1052,8 +1058,28 @@ async fn a_full_start_backlog_cannot_block_a_wake_for_an_already_parked_request(
     })
     .await
     .expect("the first slice must park");
+    // A concurrent admission can arrive while the worker is polling
+    // capacity, before the pending reservation moves to the reactor.
+    let (send, received) = oneshot::channel();
+    let peer = Arc::downgrade(&engine);
+    *provider.first_poll.lock() = Some(Box::new(move || {
+        let engine = peer.upgrade().unwrap();
+        let target = target(&engine, "second");
+        let invocation = work(&target, ());
+        let decision = engine.admission.submit(
+            target.into_local(),
+            invocation,
+            MatchDeadline::None,
+            Cancellation::new(),
+        );
+        let _ = send.send(decision);
+    }));
     let cancel = Cancellation::new();
     let first = blocked_turn(&engine, &provider, cancel.clone()).await;
+    assert!(
+        matches!(received.await.unwrap(), Err(Refusal::Overloaded)),
+        "the pending start still owns the only backlog place"
+    );
     engine.complete_future(
         timer,
         isoplane_contracts::guest::result::ResultRecord::Ok(vec![]),

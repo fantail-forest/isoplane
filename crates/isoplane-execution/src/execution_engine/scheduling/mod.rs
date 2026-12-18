@@ -16,6 +16,7 @@ use std::{
 
 use isoplane_contracts::dispatch::Refusal;
 use parking_lot::{Condvar, Mutex};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use worker_turns::{PendingTurns, Selection};
 
 use super::{
@@ -145,7 +146,7 @@ pub(super) struct ReadyQueue {
     metrics: Arc<super::ExecutionMetrics>,
     state: Mutex<RunnableSet>,
     available: Condvar,
-    capacity: usize,
+    places: Arc<Semaphore>,
     handoffs: Vec<Arc<AtomicU64>>,
     #[cfg(test)]
     waiter_arrived: Condvar,
@@ -154,7 +155,7 @@ pub(super) struct ReadyQueue {
 #[derive(Default)]
 struct Application {
     wakes: VecDeque<QueuedWake>,
-    dispatches: VecDeque<ScheduledInvocation>,
+    dispatches: VecDeque<QueuedStart>,
     running: usize,
     last_was_wake: bool,
     ticket: u64,
@@ -165,17 +166,17 @@ impl Application {
         !(self.wakes.is_empty() && self.dispatches.is_empty())
     }
 
-    fn take(&mut self) -> Option<Visit> {
+    fn take(&mut self) -> Option<Selection> {
         if !self.last_was_wake || self.dispatches.is_empty() {
             if let Some(wake) = self.wakes.pop_front() {
                 self.last_was_wake = true;
-                return Some(Visit::Wake(wake.reservation));
+                return Some(Selection::wake(wake.reservation));
             }
         }
         self.last_was_wake = false;
         self.dispatches
             .pop_front()
-            .map(|queued| Visit::Dispatch(queued.job))
+            .map(|queued| Selection::dispatch(queued.scheduled.job, queued.place))
     }
 }
 
@@ -191,8 +192,6 @@ struct RunnableSet {
     next_ticket: u64,
     occupied: usize,
     turns: Vec<Option<Turn>>,
-    queued: usize,
-    returning: usize,
     closed: bool,
     handoff: Option<usize>,
     #[cfg(test)]
@@ -215,7 +214,7 @@ impl RunnableSet {
         queue
     }
 
-    fn lend_queue_slot(&mut self, newcomer: &str) -> Option<ScheduledInvocation> {
+    fn lend_queue_slot(&mut self, newcomer: &str) -> Option<QueuedStart> {
         let (held, running) = self
             .apps
             .get(newcomer)
@@ -239,7 +238,6 @@ impl RunnableSet {
                 self.apps.remove(&app);
             }
         }
-        self.queued -= 1;
         Some(displaced)
     }
 }
@@ -304,6 +302,11 @@ impl ScheduledInvocation {
     }
 }
 
+struct QueuedStart {
+    scheduled: ScheduledInvocation,
+    place: OwnedSemaphorePermit,
+}
+
 struct QueuedWake {
     reservation: WakeReservation,
     _waiting: tracing::Span,
@@ -313,7 +316,7 @@ use super::state::{ReserveReturns, ReturnError};
 
 struct QueuePlaces {
     queue: Arc<ReadyQueue>,
-    remaining: usize,
+    places: OwnedSemaphorePermit,
 }
 
 impl QueuePlaces {
@@ -323,7 +326,7 @@ impl QueuePlaces {
             .map(|job| ScheduledInvocation::waiting(Box::new(job)))
             .collect::<Vec<_>>();
         let mut state = self.queue.state.lock();
-        if state.closed {
+        if state.closed || scheduled.len() > self.places.num_permits() {
             drop(state);
             for item in scheduled {
                 InvocationCompletion::stop_unstarted(*item.job);
@@ -335,24 +338,23 @@ impl QueuePlaces {
             let arrival = item.job.completion.arrival_order();
             let index = dispatches
                 .iter()
-                .position(|other| other.job.completion.arrival_order() > arrival)
+                .position(|other| other.scheduled.job.completion.arrival_order() > arrival)
                 .unwrap_or(dispatches.len());
-            dispatches.insert(index, item);
-            self.remaining -= 1;
-            state.returning -= 1;
-            state.queued += 1;
+            let place = self
+                .places
+                .split(1)
+                .expect("the entire batch fits the reservation checked above");
+            dispatches.insert(
+                index,
+                QueuedStart {
+                    scheduled: item,
+                    place,
+                },
+            );
         }
         self.queue.update_handoff(&mut state);
         drop(state);
         self.queue.available.notify_all();
-    }
-}
-
-impl Drop for QueuePlaces {
-    fn drop(&mut self) {
-        if self.remaining != 0 {
-            self.queue.state.lock().returning -= self.remaining;
-        }
     }
 }
 
@@ -375,7 +377,12 @@ impl ReadyQueue {
         Self {
             stopping: Default::default(),
             metrics,
-            capacity: depth_per_worker.max(1).saturating_mul(workers),
+            places: Arc::new(Semaphore::new(
+                depth_per_worker
+                    .max(1)
+                    .saturating_mul(workers)
+                    .min(Semaphore::MAX_PERMITS),
+            )),
             available: Condvar::new(),
             handoffs: (0..workers).map(|_| Arc::default()).collect(),
             state: Mutex::new(RunnableSet {
@@ -385,8 +392,6 @@ impl ReadyQueue {
                 next_ticket: 0,
                 occupied: 0,
                 turns: (0..workers).map(|_| None).collect(),
-                queued: 0,
-                returning: 0,
                 closed: false,
                 handoff: None,
                 #[cfg(test)]
@@ -481,19 +486,19 @@ impl ReadyQueue {
         if state.closed {
             return Err((Refusal::Unavailable, scheduled.job));
         }
-        let displaced = if state.queued + state.returning >= self.capacity {
-            let Some(displaced) = state.lend_queue_slot(&scheduled.job.revision().app) else {
-                return Err((Refusal::Overloaded, scheduled.job));
-            };
-            Some(displaced)
-        } else {
-            None
+        let (place, displaced) = match self.places.clone().try_acquire_owned() {
+            Ok(place) => (place, None),
+            Err(_) => {
+                let Some(donor) = state.lend_queue_slot(&scheduled.job.revision().app) else {
+                    return Err((Refusal::Overloaded, scheduled.job));
+                };
+                (donor.place, Some(donor.scheduled))
+            }
         };
         state
             .queue_for(&scheduled.job.revision().app)
             .dispatches
-            .push_back(scheduled);
-        state.queued += 1;
+            .push_back(QueuedStart { scheduled, place });
         self.update_handoff(&mut state);
         drop(state);
         self.available.notify_one();
@@ -513,17 +518,19 @@ impl ReadyQueue {
     }
 
     fn reserve_returns(self: &Arc<Self>, count: usize) -> Result<QueuePlaces, ReturnError> {
-        let mut state = self.state.lock();
+        let state = self.state.lock();
         if state.closed {
             return Err(ReturnError::Closed);
         }
-        if self.capacity.saturating_sub(state.queued + state.returning) < count {
-            return Err(ReturnError::Full);
-        }
-        state.returning += count;
+        let count = u32::try_from(count).map_err(|_| ReturnError::Full)?;
+        let places = self
+            .places
+            .clone()
+            .try_acquire_many_owned(count)
+            .map_err(|_| ReturnError::Full)?;
         Ok(QueuePlaces {
             queue: self.clone(),
-            remaining: count,
+            places,
         })
     }
 
@@ -606,14 +613,13 @@ impl ReadyQueue {
     fn drain_stopped(&self) -> Vec<UnstartedInvocation> {
         let mut state = self.state.lock();
         state.ready.clear();
-        state.queued = 0;
         let grants = std::mem::take(&mut state.grants);
         let apps = std::mem::take(&mut state.apps);
         drop(state);
         let mut unstarted: Vec<_> = apps
             .into_values()
             .flat_map(|queue| queue.dispatches)
-            .map(|queued| *queued.job)
+            .map(|queued| *queued.scheduled.job)
             .collect();
         grants.drain_into(&mut unstarted);
         unstarted

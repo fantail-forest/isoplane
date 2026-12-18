@@ -24,23 +24,43 @@ type Grant = Result<TurnGrant, PlacementError>;
 pub(super) struct Selection {
     pub(super) visit: Visit,
     grant: Option<Grant>,
+    // A start retains the place through the first poll and any reactor
+    // wait. Wakes are bounded separately by their store reservation.
+    place: Option<tokio::sync::OwnedSemaphorePermit>,
+}
+
+impl Selection {
+    pub(super) fn dispatch(
+        job: Box<UnstartedInvocation>,
+        place: tokio::sync::OwnedSemaphorePermit,
+    ) -> Self {
+        Self {
+            visit: Visit::Dispatch(job),
+            grant: None,
+            place: Some(place),
+        }
+    }
+
+    pub(super) fn wake(reservation: super::WakeReservation) -> Self {
+        Self {
+            visit: Visit::Wake(reservation),
+            grant: None,
+            place: None,
+        }
+    }
 }
 
 #[derive(Default)]
 pub(super) struct PendingTurns {
     next: u64,
-    pending: HashMap<u64, Visit>,
+    pending: HashMap<u64, Selection>,
     granted: VecDeque<Selection>,
 }
 
 impl PendingTurns {
     pub(super) fn drain_into(self, stopped: &mut Vec<UnstartedInvocation>) {
-        for visit in self
-            .pending
-            .into_values()
-            .chain(self.granted.into_iter().map(|grant| grant.visit))
-        {
-            if let Visit::Dispatch(job) = visit {
+        for selected in self.pending.into_values().chain(self.granted) {
+            if let Visit::Dispatch(job) = selected.visit {
                 stopped.push(*job);
             }
         }
@@ -78,7 +98,6 @@ impl RunnableSet {
         // Grants were ordered at the original fair selection. Account the
         // running turn only while a worker is actually assigned to it.
         let (app, selected) = if let Some(ready) = self.grants.granted.pop_front() {
-            self.returning -= usize::from(matches!(ready.visit, Visit::Dispatch(_)));
             let app: Arc<str> = Arc::from(ready.visit.revision().app.as_str());
             let queue = self.apps.entry(app.clone()).or_default();
             if queue.runnable() {
@@ -90,9 +109,8 @@ impl RunnableSet {
             // Wakes have an independent bound of one reservation per store.
             // Applying the start cap to both can strand a runnable instance.
             let (_, app) = self.ready.pop_first()?;
-            let visit = self.apps.get_mut(&app)?.take()?;
-            self.queued -= usize::from(matches!(visit, Visit::Dispatch(_)));
-            (app, Selection { visit, grant: None })
+            let selected = self.apps.get_mut(&app)?.take()?;
+            (app, selected)
         };
         let queue = self.apps.get_mut(&app)?;
         queue.running += 1;
@@ -112,10 +130,9 @@ impl RunnableSet {
 }
 
 impl SliceScheduler {
-    pub(super) fn run_turn(self: &Arc<Self>, selected: Selection) {
-        let Selection { visit, grant } = selected;
+    pub(super) fn run_turn(self: &Arc<Self>, mut selected: Selection) {
         if self.tasks.stopped() {
-            if let Visit::Dispatch(job) = visit {
+            if let Visit::Dispatch(job) = selected.visit {
                 InvocationCompletion::finish_unstarted(
                     *job,
                     UnstartedCause::Placement(PlacementError::Stopped),
@@ -123,14 +140,14 @@ impl SliceScheduler {
             }
             return;
         }
-        let grant = match grant {
+        let grant = match selected.grant.take() {
             Some(grant) => grant,
             None => {
-                let (work, expires, cancel, gate) = match &visit {
+                let (work, expires, cancel, gate) = match &selected.visit {
                     Visit::Dispatch(job) => {
                         let request = match job.completion.placement() {
                             Ok(request) => request,
-                            Err(cause) => return visit.refuse(self, cause),
+                            Err(cause) => return selected.visit.refuse(self, cause),
                         };
                         (
                             WorkClass::Start(request.invocation),
@@ -142,7 +159,7 @@ impl SliceScheduler {
                     Visit::Wake(wake) => (WorkClass::Wake(wake.slot.id()), None, None, None),
                 };
                 let request = CapacityRequest::WorkerTurn {
-                    revision: visit.revision().clone(),
+                    revision: selected.visit.revision().clone(),
                     work,
                 };
                 let provider = self.capacity.clone();
@@ -187,17 +204,9 @@ impl SliceScheduler {
                 match first {
                     Some(result) => result.unwrap_or(Err(PlacementError::HostPanic)),
                     None => {
-                        let ticket = {
-                            let mut state = self.ready.state.lock();
-                            let ticket = state.grants.next;
-                            let Some(next) = ticket.checked_add(1).filter(|_| !state.closed) else {
-                                drop(state);
-                                return visit.refuse(self, PlacementError::Stopped);
-                            };
-                            state.grants.next = next;
-                            state.returning += usize::from(matches!(visit, Visit::Dispatch(_)));
-                            state.grants.pending.insert(ticket, visit);
-                            ticket
+                        let ticket = match self.ready.defer(selected) {
+                            Ok(ticket) => ticket,
+                            Err(visit) => return visit.refuse(self, PlacementError::Stopped),
                         };
                         let queue = Arc::downgrade(&self.ready);
                         self.tasks.spawn(async move {
@@ -211,6 +220,8 @@ impl SliceScheduler {
                 }
             }
         };
+        let Selection { visit, place, .. } = selected;
+        drop(place);
         let TurnGrant { _worker, restore } = match grant {
             Ok(grant) => grant,
             Err(error) => return visit.refuse(self, error),
@@ -226,16 +237,26 @@ impl SliceScheduler {
 }
 
 impl ReadyQueue {
+    /// Transfer the whole selection without releasing its backlog place.
+    fn defer(&self, selected: Selection) -> Result<u64, Visit> {
+        let mut state = self.state.lock();
+        let ticket = state.grants.next;
+        let Some(next) = ticket.checked_add(1).filter(|_| !state.closed) else {
+            return Err(selected.visit);
+        };
+        state.grants.next = next;
+        state.grants.pending.insert(ticket, selected);
+        Ok(ticket)
+    }
+
     fn resume(&self, ticket: u64, grant: Grant) {
         let mut state = self.state.lock();
         if state.closed {
             return;
         }
-        if let Some(visit) = state.grants.pending.remove(&ticket) {
-            state.grants.granted.push_back(Selection {
-                visit,
-                grant: Some(grant),
-            });
+        if let Some(mut selected) = state.grants.pending.remove(&ticket) {
+            selected.grant = Some(grant);
+            state.grants.granted.push_back(selected);
             drop(state);
             self.available.notify_one();
         }
