@@ -1,6 +1,6 @@
 //! Common identities for prepared applications and their lifecycle.
 use crate::identity::{
-    RegistrationId, RegistrationTarget, Revision, RuntimeVersion, SettingsIdentity,
+    RegistrationId, RegistrationTarget, Revision, RuntimeVersion, SettingsEpoch,
 };
 use async_trait::async_trait;
 use std::sync::Arc;
@@ -45,7 +45,7 @@ pub struct PublicationCondition {
     pub bundle: [u8; 32],
     pub baseline: Option<[u8; 32]>,
     pub initialization: [u8; 32],
-    pub settings: SettingsIdentity,
+    pub settings: SettingsEpoch,
     pub record_version: u64,
 }
 
@@ -286,7 +286,7 @@ impl RevisionRegistration {
         }
     }
     pub fn id(&self) -> RegistrationId {
-        self.target.registration
+        self.target.id()
     }
     pub fn matches_policy(&self, policy: &crate::config::AppManifest) -> bool {
         self.endpoint.matches_policy(policy)

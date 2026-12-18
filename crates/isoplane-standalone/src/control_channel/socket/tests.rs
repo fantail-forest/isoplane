@@ -58,7 +58,7 @@ async fn lost_acknowledgement_replays_one_identical_frame_on_a_fresh_connection(
     let (response, ()) = tokio::join!(endpoint.exchange(&stop), server);
     let reply = response.unwrap();
     assert!(reply.pending);
-    assert_eq!(reply.draining.as_deref(), Some("old"));
+    assert_eq!(reply.draining.as_ref().map(|id| id.as_str()), Some("old"));
 }
 
 #[tokio::test]

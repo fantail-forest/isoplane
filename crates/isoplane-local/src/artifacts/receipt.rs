@@ -2,7 +2,10 @@ use isoplane_contracts::config::AppManifest;
 use isoplane_contracts::identity::Revision;
 use isoplane_contracts::lifecycle::{SettingsDigest, TemplateReference, TemplateScope};
 #[cfg(unix)]
-use isoplane_contracts::{identity::SettingsIdentity, lifecycle::PublicationCondition};
+use isoplane_contracts::{
+    identity::{DeploymentId, SettingsEpoch},
+    lifecycle::PublicationCondition,
+};
 
 /// An opaque directory name beneath this node's prepared-artifact registry.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -38,7 +41,7 @@ impl From<ArtifactLocator> for String {
 pub struct DeploymentReceipt {
     pub(crate) inputs: StoredInputs,
     /// Immutable deployment version.
-    pub version: String,
+    pub version: DeploymentId,
     /// Node-local artifact identity; never an arbitrary filesystem path.
     pub artifact_key: ArtifactLocator,
     /// SHA256 of the complete prepared manifest.
@@ -65,7 +68,7 @@ impl ArtifactLocator {
 pub(crate) struct StoredInputs {
     bundle: [u8; 32],
     initialization: [u8; 32],
-    epoch: [u8; 32],
+    epoch: SettingsEpoch,
     record_version: u64,
     pub(super) baseline: Option<StoredBase>,
 }
@@ -111,18 +114,18 @@ impl StoredInputs {
         Ok(Self {
             bundle: expected.bundle,
             initialization: expected.initialization,
-            epoch: expected.settings.0,
+            epoch: expected.settings,
             record_version: expected.record_version,
             baseline,
         })
     }
 
     #[cfg(test)]
-    pub(crate) fn fixture(epoch: SettingsIdentity) -> Self {
+    pub(crate) fn fixture(epoch: SettingsEpoch) -> Self {
         Self {
             bundle: [0; 32],
             initialization: [1; 32],
-            epoch: epoch.0,
+            epoch,
             record_version: 1,
             baseline: Some(StoredBase {
                 key: [2; 32],
@@ -142,14 +145,14 @@ impl DeploymentReceipt {
             runtime: self.runtime_profile.clone(),
             bundle: self.inputs.bundle,
             initialization: self.inputs.initialization,
-            settings: SettingsIdentity(self.inputs.epoch),
+            settings: self.inputs.epoch,
             record_version: self.inputs.record_version,
             baseline: self.inputs.baseline.as_ref().map(|base| base.image),
         }
     }
 
     pub fn revision(&self) -> Revision {
-        Revision::new(&self.manifest.name, &self.version)
+        Revision::new(&self.manifest.name, self.version.clone())
     }
 
     pub fn template(&self) -> Result<TemplateReference, ReceiptError> {

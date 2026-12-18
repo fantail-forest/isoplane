@@ -91,7 +91,7 @@ impl ExecutionEngine {
         policy: AppManifest,
         grant: HostGrant,
     ) -> Arc<ServingImage> {
-        use isoplane_contracts::lifecycle::{SettingsDigest, TemplateReference, TemplateScope};
+        use isoplane_contracts::lifecycle::{TemplateReference, TemplateScope};
         Arc::new(ServingTemplate::fixture(
             isoplane_providers::artifact_manager::TemplateLease {
                 reference: TemplateReference {
@@ -100,7 +100,7 @@ impl ExecutionEngine {
                         sdk_version: "fixture".into(),
                     },
                     manifest_sha256: [0; 32],
-                    settings: SettingsDigest(grant.epoch().0),
+                    settings: grant.epoch().session_digest(),
                     scope: TemplateScope::Session,
                 },
                 owner: tenant.to_owned(),

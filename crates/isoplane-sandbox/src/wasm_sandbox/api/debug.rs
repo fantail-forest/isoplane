@@ -9,7 +9,7 @@ use isoplane_contracts::{
     config::AppManifest,
     guest::filesystem::DEBUG_AGENT_PATH,
     identity::{CodeTier, Revision},
-    lifecycle::{SettingsDigest, TemplateReference, TemplateScope},
+    lifecycle::{TemplateReference, TemplateScope},
 };
 use sha2::Digest;
 use std::{
@@ -150,7 +150,7 @@ impl DebugModule {
             runtime: self.profile.runtime,
             scope: TemplateScope::Session,
             manifest_sha256: sha2::Sha256::digest(binding).into(),
-            settings: SettingsDigest(grant.epoch().0),
+            settings: grant.epoch().session_digest(),
         };
         let program = DebugProgram::raw(self.engine, revision, self.code)?;
         let interrupt = program.interrupt();

@@ -201,7 +201,7 @@ impl DeploymentRecords {
         if descriptor.template.is_some()
             || descriptor.condition.baseline.is_some()
             || revision.app.trim().is_empty()
-            || revision.version.trim().is_empty()
+            || revision.version.as_str().trim().is_empty()
             || descriptor.policy.name != revision.app
         {
             return Err(MetadataError::Stale);
@@ -247,7 +247,7 @@ impl DeploymentRecords {
         if app.trim().is_empty()
             || selection.owner.trim().is_empty()
             || self.path(app) != path
-            || receipt.version.trim().is_empty()
+            || receipt.version.as_str().trim().is_empty()
             || receipt.template().is_err()
         {
             return Err(RecordError::Identity(app.clone()));

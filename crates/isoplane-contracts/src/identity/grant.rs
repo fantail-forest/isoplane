@@ -1,6 +1,6 @@
 //! One immutable policy binds all configuration and endpoint permissions
 //! to one owner, revision and template. A host grant has no snapshot API.
-use super::{Revision, SettingsIdentity};
+use super::{Revision, SettingsEpoch};
 use crate::{
     guest::imports::MAX_RUNTIME_CONFIGURATION_BYTES,
     lifecycle::{TemplateReference, TemplateScope},
@@ -64,7 +64,7 @@ pub struct SettingsSnapshot {
     revision: Revision,
     configuration: GuestSettings,
     endpoints: Arc<[SocketAddr]>,
-    epoch: SettingsIdentity,
+    epoch: SettingsEpoch,
 }
 
 /// Only exact individual destinations can supplement the default policy.
@@ -83,7 +83,7 @@ impl SettingsSnapshot {
     ) -> Result<Self, SettingsError> {
         if owner.trim().is_empty()
             || revision.app.trim().is_empty()
-            || revision.version.trim().is_empty()
+            || revision.version.as_str().trim().is_empty()
         {
             return Err(SettingsError::Denied);
         }
@@ -97,7 +97,7 @@ impl SettingsSnapshot {
         for bytes in [
             owner.as_bytes(),
             revision.app.as_bytes(),
-            revision.version.as_bytes(),
+            revision.version.as_str().as_bytes(),
             configuration.0.as_ref(),
         ] {
             hash.update(&(bytes.len() as u64).to_le_bytes());
@@ -108,7 +108,7 @@ impl SettingsSnapshot {
             hash.update(&(encoded.len() as u64).to_le_bytes());
             hash.update(encoded.as_bytes());
         }
-        let epoch = SettingsIdentity(*hash.finalize().as_bytes());
+        let epoch = SettingsEpoch(*hash.finalize().as_bytes());
         Ok(Self {
             owner: Arc::from(owner),
             revision,
@@ -119,7 +119,7 @@ impl SettingsSnapshot {
     }
 
     /// Identity covering both guest and host policy.
-    pub fn epoch(&self) -> SettingsIdentity {
+    pub fn epoch(&self) -> SettingsEpoch {
         self.epoch
     }
     /// The sole deployment allowed to consume this snapshot.
@@ -189,7 +189,11 @@ impl HostGrant {
             (Some(installed), TemplateScope::Installation) if installed.as_ref() == reference => {
                 Ok(())
             }
-            (None, TemplateScope::Session) if reference.settings.0 == self.epoch().0 => Ok(()),
+            (None, TemplateScope::Session)
+                if reference.settings == self.epoch().session_digest() =>
+            {
+                Ok(())
+            }
             _ => Err(SettingsError::WrongEpoch),
         }
     }
@@ -199,7 +203,7 @@ impl HostGrant {
         self.snapshot.check(owner, revision)
     }
     /// Identity covering both guest and host policy.
-    pub fn epoch(&self) -> SettingsIdentity {
+    pub fn epoch(&self) -> SettingsEpoch {
         self.snapshot.epoch
     }
     /// Copy only the original guest JSON for runtime_config_get. The

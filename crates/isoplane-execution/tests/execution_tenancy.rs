@@ -69,11 +69,8 @@ fn runtime_configuration_requires_the_registered_module_owner() {
         LifecycleError::Denied
     );
     assert_eq!(
-        rig.cell
-            .local_target(&module, CodeTier::Fast)
-            .unwrap()
-            .registration,
-        published.registration
+        rig.cell.local_target(&module, CodeTier::Fast).unwrap().id(),
+        published.id()
     );
     rig.cell.shutdown_blocking();
 }

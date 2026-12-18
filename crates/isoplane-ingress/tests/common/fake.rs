@@ -58,9 +58,10 @@ impl InvocationDispatcher for FakeDispatcher {
             uploaded.extend(chunk);
         }
         self.http_dispatches.fetch_add(1, Relaxed);
+        let target = target.into_local();
         let body = serde_json::json!({
-            "app": target.app(),
-            "version": target.version(),
+            "app": target.revision().app,
+            "version": target.revision().version,
             "tenant": target.tenant(),
             "tier": match target.tier() { CodeTier::Fast => "fast", CodeTier::Optimized => "optimized" },
             "method": req.method,
@@ -76,7 +77,10 @@ impl InvocationDispatcher for FakeDispatcher {
                 200,
                 vec![
                     ("content-type".into(), "application/json".into()),
-                    ("x-isoplane-version".into(), target.version().to_owned()),
+                    (
+                        "x-isoplane-version".into(),
+                        target.revision().version.to_string(),
+                    ),
                 ],
                 body.to_string().into_bytes(),
             ),

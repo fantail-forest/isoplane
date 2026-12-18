@@ -28,6 +28,21 @@ fn startup_releases_exclusion_even_while_a_child_inherits_the_file() {
     drop(next);
 }
 
+fn epoch(
+    revision: isoplane_contracts::identity::Revision,
+    values: &[u8],
+) -> isoplane_contracts::identity::SettingsEpoch {
+    use isoplane_contracts::identity::{GuestSettings, SettingsSnapshot};
+    SettingsSnapshot::freeze(
+        "owner",
+        revision,
+        GuestSettings::from_json(values).unwrap(),
+        vec![],
+    )
+    .unwrap()
+    .epoch()
+}
+
 fn publication(
     store: &DeploymentRecords,
     app: &str,
@@ -42,9 +57,10 @@ fn publication(
     let lease = ArtifactLease::create(directory.path()).unwrap();
     let path = directory.keep();
     let receipt = DeploymentReceipt {
-        inputs: crate::artifacts::StoredInputs::fixture(
-            isoplane_contracts::identity::SettingsIdentity([0; 32]),
-        ),
+        inputs: crate::artifacts::StoredInputs::fixture(epoch(
+            isoplane_contracts::identity::Revision::new(app, version),
+            b"{}",
+        )),
         version: version.into(),
         artifact_key: ArtifactLocator::try_from(
             path.file_name().unwrap().to_str().unwrap().to_owned(),
@@ -130,7 +146,7 @@ fn an_installation_can_only_complete_the_record_it_staged() {
         .unwrap();
     assert_eq!(second.descriptor(), staged.descriptor());
     let mut rival = descriptor.clone();
-    rival.condition.settings.0[0] ^= 1;
+    rival.condition.settings = epoch(rival.condition.revision.clone(), br#"{"key":"changed"}"#);
     assert!(matches!(
         records.create(producer.clone(), rival),
         Err(MetadataError::Stale)
@@ -232,7 +248,7 @@ fn pending_selection_owns_the_checked_bytes_until_a_single_commit() {
     let pending = records.prepare_selection(&intent).unwrap();
     drop(records.prepare_selection(&intent).unwrap());
     assert!(!records.path("app").exists());
-    intent.receipt.version.push('x');
+    intent.receipt.version = format!("{}x", intent.receipt.version).into();
     pending.commit().unwrap();
     records.confirm_receipt("owner", &one).unwrap();
     assert!(records.confirm_selection(&intent).is_err());
@@ -269,7 +285,10 @@ fn replacement_retains_only_the_selected_and_live_backing_artifacts() {
     drop(execution);
     assert!(!old_path.exists(), "retirement follows the last live owner");
     assert_eq!(
-        store.load("owner", &["one"]).unwrap()[0].receipt().version,
+        store.load("owner", &["one"]).unwrap()[0]
+            .receipt()
+            .version
+            .as_str(),
         "third"
     );
 }
@@ -356,7 +375,10 @@ fn oversized_replacements_preserve_readable_selections_and_collection() {
     let before = std::fs::read(store.path("one")).unwrap();
     assert_eq!(before.len(), 1024 * 1024);
     assert_eq!(
-        store.load("owner", &["one"]).unwrap()[0].receipt().version,
+        store.load("owner", &["one"]).unwrap()[0]
+            .receipt()
+            .version
+            .as_str(),
         "first"
     );
 
@@ -377,7 +399,10 @@ fn oversized_replacements_preserve_readable_selections_and_collection() {
     assert!(first_path.is_dir() && sibling_path.is_dir());
     assert!(!next_path.exists());
     assert_eq!(
-        store.load("owner", &["one"]).unwrap()[0].receipt().version,
+        store.load("owner", &["one"]).unwrap()[0]
+            .receipt()
+            .version
+            .as_str(),
         "first"
     );
 }

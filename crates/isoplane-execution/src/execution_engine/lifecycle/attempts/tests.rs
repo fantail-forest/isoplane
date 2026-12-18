@@ -4,9 +4,7 @@ use isoplane_contracts::{
     capacity::{CapacityError, CapacityLease, CapacityRequest, ReservationPolicy, WorkClass},
     config::{memory_ceiling_bytes, AppManifest, GuestMemoryBytes},
     identity::CodeTier,
-    lifecycle::{
-        PreparationPhase, PreparationStages, PublicationFailure, SettingsDigest, TemplateScope,
-    },
+    lifecycle::{PreparationPhase, PreparationStages, PublicationFailure, TemplateScope},
 };
 use isoplane_providers::{
     application_secret_source::SettingsSnapshot,
@@ -149,7 +147,7 @@ impl ArtifactManager<Arc<ServingTemplate>, ApplicationPlan, ApplicationCapture> 
         let reference = TemplateReference {
             revision: capture.revision.clone(),
             runtime: capture.runtime,
-            settings: SettingsDigest(self.settings.epoch().0),
+            settings: self.settings.epoch().session_digest(),
             manifest_sha256: product.manifest_sha256(),
             scope: TemplateScope::Session,
         };

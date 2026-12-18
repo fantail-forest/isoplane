@@ -38,7 +38,7 @@ impl BundleStaging {
         manifest: &AppManifest,
         package: AdmittedPackage,
     ) -> Result<AdmittedPackage, BundleError> {
-        if revision.app != manifest.name || revision.version.trim().is_empty() {
+        if revision.app != manifest.name || revision.version.as_str().trim().is_empty() {
             return Err(BundleError::Denied);
         }
         let limits = ArchiveLimits::of(manifest);

@@ -814,10 +814,7 @@ mod activation {
 async fn concurrent_stops_join_the_last_poll_even_when_the_initiator_is_dropped() {
     let engine = engine();
     let issued = target(&engine, "first");
-    let entry = engine
-        .lifecycle
-        .current(&Revision::new(issued.app(), issued.version()))
-        .unwrap();
+    let entry = engine.lifecycle.current(issued.revision()).unwrap();
     let owner = engine
         .completion_owner(&Revision::new("first", "v1"), &http(8))
         .unwrap();

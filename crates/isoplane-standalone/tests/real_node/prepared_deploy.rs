@@ -100,7 +100,7 @@ async fn prepared_deployment_serves_initialized_state_without_repeating_initiali
     node.install_application("acme", installed)
         .await
         .expect("actual registration");
-    crate::common::preparation::route(&node, "quotes", &receipt.version);
+    crate::common::preparation::route(&node, "quotes", receipt.version.as_str());
     let (duplicate, _) = node
         .prepare_fixture(
             &manifest("quotes"),

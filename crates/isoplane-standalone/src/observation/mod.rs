@@ -287,13 +287,13 @@ mod tests {
                     (
                         record.tenant.as_str(),
                         &record.app,
-                        &record.version,
+                        record.version.as_str(),
                         &record.module
                     ),
                     (
                         context.test_platform().tenant(),
                         &context.test_platform().revision().app,
-                        &context.test_platform().revision().version,
+                        context.test_platform().revision().version.as_str(),
                         &context.test_platform().revision().to_string()
                     )
                 );

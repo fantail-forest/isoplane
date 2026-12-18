@@ -9,7 +9,7 @@ use std::sync::{
 use isoplane_contracts::{
     dispatch::{Accepted, Cancellation, Invocation, MatchDeadline, Refusal},
     guest::invocation::{DispatchKind, DispatchRecord},
-    identity::{LocalTarget, Revision},
+    identity::LocalTarget,
 };
 use isoplane_sandbox::wasm_sandbox::RemainingBudget;
 use parking_lot::RwLock;
@@ -27,7 +27,10 @@ use super::{
 };
 
 #[cfg(test)]
-use isoplane_contracts::{dispatch::InvocationDispatcher, identity::InvocationTarget};
+use isoplane_contracts::{
+    dispatch::InvocationDispatcher,
+    identity::{InvocationTarget, Revision},
+};
 
 /// Consume dispatch rights and transfer exactly one unstarted owner into
 /// the scheduler. An admission can neither operate a store nor choose a victim.
@@ -85,7 +88,7 @@ impl InvocationAdmission {
             "module `{module}` has no tenant identity"
         );
         anyhow::ensure!(
-            !module.app.trim().is_empty() && !module.version.trim().is_empty(),
+            !module.app.trim().is_empty() && !module.version.as_str().trim().is_empty(),
             "module `{module}` has incomplete app/version identity"
         );
         InvocationOwner::new(
@@ -108,7 +111,7 @@ impl InvocationAdmission {
         deadline: MatchDeadline,
         cancel: Cancellation,
     ) -> Result<Accepted, Refusal> {
-        let revision = Revision::new(target.app(), target.version());
+        let revision = target.revision().clone();
         let registration = target.registration();
         let invocation = work.id;
         let accepted = self.submit(target, work, deadline, cancel);

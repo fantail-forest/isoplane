@@ -3,6 +3,7 @@
 use crate::control_channel::{ActivationReply, ControlError};
 use isoplane_contracts::{
     capacity::CapacityError,
+    identity::DeploymentId,
     lifecycle::{CapabilityCount, PreparationFailure, PreparationReport, PreparationWarning},
 };
 use isoplane_local::catalog::InstallationError;
@@ -83,10 +84,10 @@ impl InitializationFailure {
 #[derive(Debug, serde::Serialize)]
 pub struct DeployReport {
     pub app: String,
-    pub deployment: String,
+    pub deployment: DeploymentId,
     pub restart_required: bool,
     pub activation_pending: bool,
-    pub draining: Option<String>,
+    pub draining: Option<DeploymentId>,
     pub initialization: Initialization,
     pub stages: [Stage; 3],
     pub reused: bool,

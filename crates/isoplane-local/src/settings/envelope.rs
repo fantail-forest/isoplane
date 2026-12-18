@@ -14,10 +14,10 @@ const MAX_BYTES: usize = 8 * isoplane_contracts::guest::imports::MAX_RUNTIME_CON
 struct Envelope {
     tenant: String,
     application: String,
-    version: String,
+    version: isoplane_contracts::identity::DeploymentId,
     manifest_sha256: String,
     policy: [u8; 32],
-    epoch: [u8; 32],
+    epoch: isoplane_contracts::identity::SettingsEpoch,
     configuration: Vec<u8>,
     allowed_destinations: Vec<std::net::SocketAddr>,
 }
@@ -98,7 +98,7 @@ impl SettingsCapture {
             version: receipt.version.clone(),
             manifest_sha256: receipt.manifest_sha256.clone(),
             policy: policy(receipt)?,
-            epoch: settings.epoch().0,
+            epoch: settings.epoch(),
             configuration,
             allowed_destinations: settings.destinations().to_vec(),
         };
@@ -129,7 +129,7 @@ impl Installed {
     ) -> Result<Self, SettingsError> {
         if owner.trim().is_empty()
             || receipt.manifest.name.trim().is_empty()
-            || receipt.version.trim().is_empty()
+            || receipt.version.as_str().trim().is_empty()
         {
             return Err(SettingsError::Denied);
         }
@@ -176,7 +176,7 @@ impl Installed {
             configuration,
             envelope.allowed_destinations,
         )?;
-        if snapshot.epoch().0 != envelope.epoch {
+        if snapshot.epoch() != envelope.epoch {
             return Err(SettingsError::WrongEpoch);
         }
         snapshot.authorize_installed(&self.owner, receipt)

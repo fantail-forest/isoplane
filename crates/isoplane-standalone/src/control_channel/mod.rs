@@ -1,7 +1,10 @@
 //! Live commands and startup use disjoint authority. The deployment
 //! process only constructs the client, never a server or a route table.
 use crate::configuration::{ApplicationPolicy, RuntimeInventory};
-use isoplane_contracts::lifecycle::{ApplicationLifecycle, LifecycleError};
+use isoplane_contracts::{
+    identity::DeploymentId,
+    lifecycle::{ApplicationLifecycle, LifecycleError},
+};
 use isoplane_local::{
     artifacts::DeploymentReceipt,
     catalog::{
@@ -50,7 +53,7 @@ pub enum Rejection {
     #[error("installed deployments must use a shared runtime")]
     Platform,
     #[error("installed deployment {version} was prepared on SDK {sdk}'s runtime, which this server does not install")]
-    Runtime { version: String, sdk: String },
+    Runtime { version: DeploymentId, sdk: String },
     #[error(transparent)]
     Storage(#[from] RecordError),
     #[error(transparent)]
@@ -86,10 +89,13 @@ impl Activation {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(from = "(bool,Option<String>)", into = "(bool,Option<String>)")]
+#[serde(
+    from = "(bool,Option<DeploymentId>)",
+    into = "(bool,Option<DeploymentId>)"
+)]
 pub struct ActivationReply {
     pub pending: bool,
-    pub draining: Option<String>,
+    pub draining: Option<DeploymentId>,
 }
 
 impl From<RouteStatus> for ActivationReply {
@@ -100,12 +106,12 @@ impl From<RouteStatus> for ActivationReply {
         }
     }
 }
-impl From<(bool, Option<String>)> for ActivationReply {
-    fn from((pending, draining): (bool, Option<String>)) -> Self {
+impl From<(bool, Option<DeploymentId>)> for ActivationReply {
+    fn from((pending, draining): (bool, Option<DeploymentId>)) -> Self {
         Self { pending, draining }
     }
 }
-impl From<ActivationReply> for (bool, Option<String>) {
+impl From<ActivationReply> for (bool, Option<DeploymentId>) {
     fn from(reply: ActivationReply) -> Self {
         (reply.pending, reply.draining)
     }
@@ -134,7 +140,7 @@ struct Installation {
 
 impl Installation {
     fn check_runtime(&self, receipt: &DeploymentReceipt) -> Result<(), Rejection> {
-        if receipt.version.trim().is_empty() || receipt.template().is_err() {
+        if receipt.version.as_str().trim().is_empty() || receipt.template().is_err() {
             return Err(Rejection::Receipt);
         }
         let sdk = receipt

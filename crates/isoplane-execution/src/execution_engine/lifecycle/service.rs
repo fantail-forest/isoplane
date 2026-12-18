@@ -172,7 +172,7 @@ mod tests {
                 sdk_version: "fixture".into(),
             },
             manifest_sha256: [0; 32],
-            settings: isoplane_contracts::lifecycle::SettingsDigest(settings.epoch().0),
+            settings: settings.epoch().session_digest(),
             scope: TemplateScope::Installation,
         };
         let image = Arc::new(ServingTemplate::fixture(

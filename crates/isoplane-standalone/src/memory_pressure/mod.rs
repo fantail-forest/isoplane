@@ -194,7 +194,7 @@ mod tests {
         };
         let settings = isoplane_providers::application_secret_source::SettingsSnapshot::freeze(
             &node.settings().owner,
-            isoplane_contracts::identity::Revision::new(&app, &version),
+            isoplane_contracts::identity::Revision::new(&app, version.as_str()),
             Default::default(),
             vec![],
         )
@@ -207,7 +207,7 @@ mod tests {
             .await
             .expect("register the real guest for memory reclamation");
         node.route(
-            &isoplane_contracts::identity::Revision::new(&app, &version),
+            &isoplane_contracts::identity::Revision::new(&app, version.as_str()),
             isoplane_contracts::identity::CodeTier::Fast,
             std::slice::from_ref(&hostname),
         )

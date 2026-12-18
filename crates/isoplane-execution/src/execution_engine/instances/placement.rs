@@ -71,8 +71,7 @@ impl InstanceManager {
         }
         if entry.id() != target.registration()
             || entry.tenant() != target.tenant()
-            || revision.app != target.app()
-            || revision.version != target.version()
+            || revision != target.revision()
         {
             return Err(PlacementError::Stale);
         }

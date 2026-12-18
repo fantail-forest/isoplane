@@ -2,15 +2,61 @@ use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
+/// The same application competes for the same admission capacity while
+/// its old and new deployments overlap. Only registration binds this key.
+/// Sources can compare it without interpreting the publisher's namespace.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct ApplicationId {
+    owner: Arc<str>,
+    name: Arc<str>,
+}
+
+impl OpaqueId for ApplicationId {}
+
+/// A deployment name is scoped to the publishing application. It is
+/// independent of the runtime version and the registration generation.
+/// Receipts and command messages use the original string encoding.
+#[derive(
+    Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+#[serde(transparent)]
+pub struct DeploymentId(String);
+
+impl OpaqueId for DeploymentId {}
+
+impl DeploymentId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for DeploymentId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl From<String> for DeploymentId {
+    fn from(version: String) -> Self {
+        Self(version)
+    }
+}
+
+impl From<&str> for DeploymentId {
+    fn from(version: &str) -> Self {
+        Self(version.to_owned())
+    }
+}
+
 /// One immutable deployment of an application, including its captured settings.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Revision {
     pub app: String,
-    pub version: String,
+    pub version: DeploymentId,
 }
 
 impl Revision {
-    pub fn new(app: impl Into<String>, version: impl Into<String>) -> Self {
+    pub fn new(app: impl Into<String>, version: impl Into<DeploymentId>) -> Self {
         Self {
             app: app.into(),
             version: version.into(),
@@ -87,48 +133,58 @@ impl RegistrationAuthority {
         acquire: impl Fn() -> Option<Arc<dyn Send + Sync>> + Send + Sync + 'static,
     ) -> RegistrationTarget {
         RegistrationTarget {
-            address: LocalAddress {
-                app: revision.app,
-                version: revision.version,
-                tenant,
+            address: Arc::new(LocalAddress {
+                application: ApplicationId {
+                    owner: tenant.into(),
+                    name: revision.app.as_str().into(),
+                },
+                revision,
                 tier,
                 registration: self.id(),
-            },
+            }),
             acquire: Arc::new(acquire),
         }
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct LocalAddress {
-    pub app: String,
-    pub version: String,
-    pub tenant: String,
-    pub tier: CodeTier,
-    pub registration: RegistrationId,
+struct LocalAddress {
+    application: ApplicationId,
+    revision: Revision,
+    tier: CodeTier,
+    registration: RegistrationId,
 }
 
-/// The trusted destination held by a local publisher.
+/// A trusted local publisher can verify the owner before exposing routes.
+/// The source receives only the resulting one-shot invocation target.
 #[derive(Clone)]
 pub struct RegistrationTarget {
-    address: LocalAddress,
+    address: Arc<LocalAddress>,
     acquire: Arc<dyn Fn() -> Option<Arc<dyn Send + Sync>> + Send + Sync>,
-}
-
-impl std::ops::Deref for RegistrationTarget {
-    type Target = LocalAddress;
-    fn deref(&self) -> &LocalAddress {
-        &self.address
-    }
 }
 
 impl fmt::Debug for RegistrationTarget {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.address.fmt(f)
+        f.debug_struct("RegistrationTarget")
+            .field("revision", self.revision())
+            .field("tier", &self.address.tier)
+            .field("registration", &self.id())
+            .finish_non_exhaustive()
     }
 }
 
 impl RegistrationTarget {
+    pub fn id(&self) -> RegistrationId {
+        self.address.registration
+    }
+
+    pub fn tenant(&self) -> &str {
+        &self.address.application.owner
+    }
+
+    pub fn revision(&self) -> &Revision {
+        &self.address.revision
+    }
+
     /// Issue one right while the generation accepts lookups.
     pub fn pin(&self, backing: Arc<dyn Send + Sync>) -> Option<InvocationTarget> {
         self.issue(backing, None)
@@ -177,14 +233,11 @@ impl InvocationTarget {
         self.local.backing.clone()
     }
 
-    pub fn app(&self) -> &str {
-        self.local.app()
+    pub fn application(&self) -> &ApplicationId {
+        &self.local.address.application
     }
-    pub fn version(&self) -> &str {
-        self.local.version()
-    }
-    pub fn tenant(&self) -> &str {
-        self.local.tenant()
+    pub fn revision(&self) -> &Revision {
+        self.local.revision()
     }
     pub fn tier(&self) -> CodeTier {
         self.local.tier()
@@ -205,7 +258,7 @@ impl InvocationTarget {
 /// The exact generation, optional resident constraint and backing of a
 /// consumed dispatch right. No API converts this back into a fresh lookup.
 pub struct LocalTarget {
-    address: LocalAddress,
+    address: Arc<LocalAddress>,
     instance: Option<InstanceId>,
     backing: Arc<dyn Send + Sync>,
 }
@@ -218,14 +271,11 @@ impl LocalTarget {
         binding.0.ptr_eq(&Arc::downgrade(&self.backing))
     }
 
-    pub fn app(&self) -> &str {
-        &self.address.app
-    }
-    pub fn version(&self) -> &str {
-        &self.address.version
+    pub fn revision(&self) -> &Revision {
+        &self.address.revision
     }
     pub fn tenant(&self) -> &str {
-        &self.address.tenant
+        &self.address.application.owner
     }
     pub fn tier(&self) -> CodeTier {
         self.address.tier
@@ -296,14 +346,23 @@ mod runtime;
 pub use runtime::RuntimeVersion;
 
 /// Identifies immutable private settings, without giving access to their values.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub struct SettingsIdentity(pub [u8; 32]);
+#[derive(Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct SettingsEpoch([u8; 32]);
 
-impl OpaqueId for SettingsIdentity {}
+impl SettingsEpoch {
+    /// An in-memory session has no envelope. Its template binds directly
+    /// to the epoch captured during project preparation.
+    pub fn session_digest(self) -> crate::lifecycle::SettingsDigest {
+        crate::lifecycle::SettingsDigest(self.0)
+    }
+}
 
-impl fmt::Debug for SettingsIdentity {
+impl OpaqueId for SettingsEpoch {}
+
+impl fmt::Debug for SettingsEpoch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("SettingsIdentity(..)")
+        f.write_str("SettingsEpoch(..)")
     }
 }
 

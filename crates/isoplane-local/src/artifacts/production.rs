@@ -15,7 +15,7 @@ use crate::catalog::{LocalApplicationCatalog, RevisionMetadata};
 use isoplane_contracts::{
     config::AppManifest,
     identity::{CodeTier, Revision, RuntimeVersion},
-    lifecycle::{PublicationCondition, SettingsDigest, TemplateReference, TemplateScope},
+    lifecycle::{PublicationCondition, TemplateReference, TemplateScope},
 };
 use isoplane_providers::{
     application_metadata_source::{ApplicationMetadataSource, Descriptor},
@@ -221,7 +221,7 @@ impl BoundInputs {
             revision: condition.revision.clone(),
             runtime: condition.runtime.clone(),
             scope: TemplateScope::Session,
-            settings: SettingsDigest(condition.settings.0),
+            settings: condition.settings.session_digest(),
             manifest_sha256: digest,
         };
         self.catalog

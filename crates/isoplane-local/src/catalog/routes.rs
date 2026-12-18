@@ -5,7 +5,7 @@ use std::sync::Arc;
 use isoplane_contracts::identity::RegistrationTarget;
 use parking_lot::RwLock;
 
-use isoplane_contracts::identity::{InvocationTarget, RegistrationId};
+use isoplane_contracts::identity::{DeploymentId, InvocationTarget, RegistrationId};
 use isoplane_providers::application_metadata_source::{
     ApplicationMetadataSource, LookupError, RouteKey,
 };
@@ -66,9 +66,8 @@ impl From<RegistrationTarget> for PublishedRoute {
     }
 }
 
-impl std::ops::Deref for PublishedRoute {
-    type Target = RegistrationTarget;
-    fn deref(&self) -> &RegistrationTarget {
+impl PublishedRoute {
+    fn target(&self) -> &RegistrationTarget {
         match &self.binding {
             #[cfg(unix)]
             Binding::Installed(route) => route.target(),
@@ -76,9 +75,11 @@ impl std::ops::Deref for PublishedRoute {
             Binding::Fixture(target) => target,
         }
     }
-}
 
-impl PublishedRoute {
+    fn revision(&self) -> &isoplane_contracts::identity::Revision {
+        self.target().revision()
+    }
+
     fn registration(&self) -> Option<&RevisionRegistration> {
         match &self.binding {
             #[cfg(unix)]
@@ -113,11 +114,15 @@ struct Selections {
 
 impl Selections {
     fn current(&self, app: &str) -> Option<&Arc<PublishedRoute>> {
-        self.hosts.values().find(|route| route.app == app)
+        self.hosts
+            .values()
+            .find(|route| route.revision().app == app)
     }
 
     fn remove(&mut self, app: &str) -> HostSet {
-        self.hosts.extract_if(|_, route| route.app == app).collect()
+        self.hosts
+            .extract_if(|_, route| route.revision().app == app)
+            .collect()
     }
 
     fn check(&self, hosts: &[String], app: &str, max: Option<usize>) -> Result<(), RouteError> {
@@ -129,10 +134,10 @@ impl Selections {
                     .find(|(name, _)| name == host)
                     .map(|(_, route)| route)
             });
-            if let Some(other) = other.filter(|other| other.app != app) {
+            if let Some(other) = other.filter(|other| other.revision().app != app) {
                 return Err(RouteError::DuplicateHost {
                     host: host.clone(),
-                    first: other.app.clone(),
+                    first: other.revision().app.clone(),
                     second: app.to_owned(),
                 });
             }
@@ -186,7 +191,10 @@ impl RouteTable {
         let table = self.table.read();
         let host = key.host().ok_or(LookupError::Unknown)?;
         let route = table.hosts.get(host).ok_or(LookupError::Unknown)?;
-        route.pin(route.clone()).ok_or(LookupError::Unavailable)
+        route
+            .target()
+            .pin(route.clone())
+            .ok_or(LookupError::Unavailable)
     }
     pub(super) fn generation(&self) -> u64 {
         self.generation.load(Ordering::Acquire)
@@ -199,9 +207,9 @@ impl RouteTable {
         target: &RegistrationTarget,
         hosts: Vec<String>,
     ) -> Result<Assignment<'_>, RouteError> {
-        if target.app.trim().is_empty()
-            || target.tenant.trim().is_empty()
-            || target.version.trim().is_empty()
+        if target.revision().app.trim().is_empty()
+            || target.tenant().trim().is_empty()
+            || target.revision().version.as_str().trim().is_empty()
         {
             return Err(RouteError::Identity);
         }
@@ -211,11 +219,11 @@ impl RouteTable {
         }
         self.table
             .read()
-            .check(&hosts, &target.app, self.max_applications)?;
+            .check(&hosts, &target.revision().app, self.max_applications)?;
         Ok(Assignment {
             routes: self,
             _writer: writer,
-            generation: target.registration,
+            generation: target.id(),
             hosts,
         })
     }
@@ -223,13 +231,13 @@ impl RouteTable {
     #[cfg(any(test, feature = "test-util"))]
     fn replace(
         &self,
-        target: PublishedRoute,
+        candidate: PublishedRoute,
         hosts: Vec<String>,
         pending: bool,
-    ) -> Result<Option<String>, RouteError> {
-        let app = target.app.clone();
-        let id = target.registration;
-        let draining = self.assign(&target, hosts)?.install(target)?;
+    ) -> Result<Option<DeploymentId>, RouteError> {
+        let app = candidate.revision().app.clone();
+        let id = candidate.target().id();
+        let draining = self.assign(candidate.target(), hosts)?.install(candidate)?;
         if !pending {
             self.finish(&app, id, || SelectionDecision::Selected)
                 .ok_or(RouteError::Stale)?;
@@ -262,7 +270,7 @@ impl RouteTable {
             || !table.previous.contains_key(app)
             || !table
                 .current(app)
-                .is_some_and(|current| current.registration == id)
+                .is_some_and(|current| current.target().id() == id)
         {
             return None;
         }
@@ -319,12 +327,12 @@ struct Assignment<'a> {
 }
 
 impl Assignment<'_> {
-    fn install(self, mut target: PublishedRoute) -> Result<Option<String>, RouteError> {
-        if target.registration != self.generation {
+    fn install(self, mut candidate: PublishedRoute) -> Result<Option<DeploymentId>, RouteError> {
+        if candidate.target().id() != self.generation {
             return Err(RouteError::Stale);
         }
         let table = self.routes.table.read();
-        let app = target.app.clone();
+        let app = candidate.revision().app.clone();
         let is_new = table.current(&app).is_none();
         let predecessor = match table.previous.get(&app) {
             Some(rollback) => rollback.hosts.first().map(|(_, previous)| previous),
@@ -335,14 +343,14 @@ impl Assignment<'_> {
             .map(|binding| binding.hold_reuse(self.generation))
             .transpose()
             .map_err(|_| RouteError::Stale)?;
-        target.previous = predecessor.map(Arc::downgrade).unwrap_or_default();
+        candidate.previous = predecessor.map(Arc::downgrade).unwrap_or_default();
         drop(table);
 
         let mut table = self.routes.table.write();
         let mut old = table.remove(&app);
         let retained = table.previous.get(&app).map_or(&old, |r| &r.hosts);
         let draining = retained.first().and_then(|(_, route)| {
-            (Arc::strong_count(route) > retained.len()).then(|| route.version.clone())
+            (Arc::strong_count(route) > retained.len()).then(|| route.revision().version.clone())
         });
         if let Some(previous) = table.previous.get_mut(&app) {
             previous.hold = hold;
@@ -355,7 +363,7 @@ impl Assignment<'_> {
                 },
             );
         }
-        let route = Arc::new(target);
+        let route = Arc::new(candidate);
         for host in self.hosts {
             table.hosts.insert(host, route.clone());
         }
@@ -457,7 +465,7 @@ mod tests {
         assert_eq!(
             table.routes.finish(
                 "a",
-                table.published("a.example").unwrap().registration,
+                table.published("a.example").unwrap().target().id(),
                 || SelectionDecision::Rejected
             ),
             Some(SelectionDecision::Rejected)
@@ -476,9 +484,15 @@ mod tests {
         table
             .insert(target("two", "b"), &["two.example".into()])
             .unwrap();
-        assert_eq!(table.published("one.example:8080").unwrap().app, "one");
-        assert_eq!(table.published("[::1]:8080").unwrap().app, "one");
-        assert_eq!(table.published("two.example").unwrap().app, "two");
+        assert_eq!(
+            table.published("one.example:8080").unwrap().revision().app,
+            "one"
+        );
+        assert_eq!(table.published("[::1]:8080").unwrap().revision().app, "one");
+        assert_eq!(
+            table.published("two.example").unwrap().revision().app,
+            "two"
+        );
         for host in [
             "",
             "other.example",
@@ -502,7 +516,7 @@ mod tests {
         let mut staged = vec![];
         for candidate in ["first", "second"] {
             let revision = target("app", candidate);
-            staged.push(revision.registration);
+            staged.push(revision.id());
             table
                 .routes
                 .replace(
@@ -523,7 +537,15 @@ mod tests {
             .routes
             .finish("app", staged[1], || SelectionDecision::Rejected);
         assert_eq!(result, Some(SelectionDecision::Rejected));
-        assert_eq!(table.published("old.example").unwrap().version, "old");
+        assert_eq!(
+            table
+                .published("old.example")
+                .unwrap()
+                .revision()
+                .version
+                .as_str(),
+            "old"
+        );
         assert!(table.published("new.example").is_none());
         assert!(!table.is_pending("app"));
     }
@@ -538,12 +560,23 @@ mod tests {
             table.insert(target("two", "b"), &["ONE.example".into()]),
             Err(RouteError::DuplicateHost { .. })
         ));
-        assert_eq!(table.published("one.example").unwrap().app, "one");
+        assert_eq!(
+            table.published("one.example").unwrap().revision().app,
+            "one"
+        );
         table
             .insert(target("one", "c"), &["new.example".into()])
             .unwrap();
         assert!(table.published("one.example").is_none());
-        assert_eq!(table.published("new.example").unwrap().version, "c");
+        assert_eq!(
+            table
+                .published("new.example")
+                .unwrap()
+                .revision()
+                .version
+                .as_str(),
+            "c"
+        );
     }
 
     #[test]
@@ -554,7 +587,7 @@ mod tests {
             .insert(target("app", "one"), &["app.local".into()])
             .unwrap();
         let candidate = target("app", "two");
-        let generation = candidate.registration;
+        let generation = candidate.id();
         let table = &routes.routes;
         table
             .replace(candidate.into(), vec!["app.local".into()], true)
@@ -568,13 +601,19 @@ mod tests {
             generation,
             || {
                 check();
-                assert_eq!(table.resolve(&key).unwrap().version(), "two");
+                assert_eq!(
+                    table.resolve(&key).unwrap().revision().version.as_str(),
+                    "two"
+                );
                 SelectionDecision::Rejected
             },
             |decision| {
                 check();
                 assert_eq!(decision, SelectionDecision::Rejected);
-                assert_eq!(table.resolve(&key).unwrap().version(), "one");
+                assert_eq!(
+                    table.resolve(&key).unwrap().revision().version.as_str(),
+                    "one"
+                );
             },
         );
         assert_eq!(decision, Some(SelectionDecision::Rejected));
@@ -587,7 +626,7 @@ mod tests {
         let mut staged = vec![];
         for version in ["one", "two", "one"] {
             let candidate = target("a", version);
-            staged.push(candidate.registration);
+            staged.push(candidate.id());
             routes
                 .routes
                 .replace(
@@ -661,8 +700,17 @@ mod tests {
         let pending = catalog.resolve(&key).await.unwrap();
         routes.insert(target("a", "new"), &hosts).unwrap();
         let delivery = pending.retain();
-        assert_eq!(pending.version(), "old");
-        assert_eq!(catalog.resolve(&key).await.unwrap().version(), "new");
+        assert_eq!(pending.revision().version.as_str(), "old");
+        assert_eq!(
+            catalog
+                .resolve(&key)
+                .await
+                .unwrap()
+                .revision()
+                .version
+                .as_str(),
+            "new"
+        );
         drop(pending);
         assert_eq!(Arc::strong_count(&lease), 2);
         drop(delivery);

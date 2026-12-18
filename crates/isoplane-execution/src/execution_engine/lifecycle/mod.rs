@@ -276,15 +276,15 @@ impl DeploymentLifecycle {
             .read()
             .get(&target.registration())
             .and_then(Weak::upgrade);
-        let revision = Revision::new(target.app(), target.version());
+        let revision = target.revision();
         match generation {
             Some(entry) if entry.tenant() != target.tenant() => Err(Refusal::Forbidden),
-            Some(entry) if entry.revision() == &revision => Ok(Some(entry)),
+            Some(entry) if entry.revision() == revision => Ok(Some(entry)),
             _ if self
                 .serving
                 .current
                 .read()
-                .get(&revision)
+                .get(revision)
                 .is_some_and(|current| current.tenant() != target.tenant()) =>
             {
                 Err(Refusal::Forbidden)

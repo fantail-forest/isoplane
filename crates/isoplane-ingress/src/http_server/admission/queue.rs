@@ -1,29 +1,20 @@
 //! The release rank is sampled while the returning request still counts.
 //! Each change reindexes just the affected application.
 use super::{AdmissionLimits, Cancellation, Grant, HttpAdmissionError, Interest, InvocationTarget};
-use std::{
-    collections::{BTreeMap, HashMap},
-    sync::Arc,
-};
+use isoplane_contracts::identity::ApplicationId;
+use std::collections::{BTreeMap, HashMap};
 use tokio::{sync::oneshot, time::Instant};
-
-/// A new revision competes for the same places as its draining predecessor.
-#[derive(Clone, PartialEq, Eq, Hash)]
-pub(super) struct Application {
-    owner: Arc<str>,
-    name: Arc<str>,
-}
 
 type Order = u64;
 type Sender = oneshot::Sender<Grant>;
 
 pub(super) struct Reservation {
-    app: Application,
+    app: ApplicationId,
     order: Order,
 }
 
 pub(super) enum Entry {
-    Running(Application),
+    Running(ApplicationId),
     Waiting {
         reservation: Reservation,
         grant: oneshot::Receiver<Grant>,
@@ -44,7 +35,7 @@ impl Refused {
 
 #[derive(Default)]
 pub(super) struct Transfer {
-    pub(super) next: Option<(Application, Sender)>,
+    pub(super) next: Option<(ApplicationId, Sender)>,
     pub(super) refused: Vec<Refused>,
 }
 
@@ -70,9 +61,9 @@ pub(super) struct Backlog {
     occupancy: usize,
     waiting: usize,
     serial: Order,
-    demand: HashMap<Application, Demand>,
-    release_order: BTreeMap<(usize, Order), Application>,
-    displacement_order: BTreeMap<(usize, usize, Order), Application>,
+    demand: HashMap<ApplicationId, Demand>,
+    release_order: BTreeMap<(usize, Order), ApplicationId>,
+    displacement_order: BTreeMap<(usize, usize, Order), ApplicationId>,
 }
 
 impl Backlog {
@@ -88,7 +79,7 @@ impl Backlog {
         }
     }
 
-    fn change<T>(&mut self, app: &Application, change: impl FnOnce(&mut Demand) -> T) -> T {
+    fn change<T>(&mut self, app: &ApplicationId, change: impl FnOnce(&mut Demand) -> T) -> T {
         let demand = self.demand.entry(app.clone()).or_default();
         if let Some(rank) = demand.rank() {
             self.release_order.remove(&rank);
@@ -108,7 +99,7 @@ impl Backlog {
 
     fn displace(
         &mut self,
-        incoming: &Application,
+        incoming: &ApplicationId,
         stop: &Cancellation,
     ) -> Result<Refused, HttpAdmissionError> {
         let Some((&(queued, active, _), donor)) = self.displacement_order.last_key_value() else {
@@ -143,10 +134,7 @@ impl Backlog {
         stop: &Cancellation,
     ) -> Result<Entry, HttpAdmissionError> {
         interest.check(stop)?;
-        let app = Application {
-            owner: Arc::from(target.tenant()),
-            name: Arc::from(target.app()),
-        };
+        let app = target.application().clone();
         if self.occupancy < self.limits.max_in_flight {
             self.change(&app, |app| app.running += 1);
             self.occupancy += 1;
@@ -187,7 +175,7 @@ impl Backlog {
         Some(removed.send)
     }
 
-    pub(super) fn release(&mut self, from: &Application, stop: &Cancellation) -> Transfer {
+    pub(super) fn release(&mut self, from: &ApplicationId, stop: &Cancellation) -> Transfer {
         let mut transfer = Transfer::default();
         while let Some((_, next)) = self.release_order.first_key_value() {
             let next = next.clone();

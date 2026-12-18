@@ -7,10 +7,10 @@ mod tests;
 use crate::metrics::IngressMetrics;
 use isoplane_contracts::{
     dispatch::{Cancellation, MatchDeadline, WorkPermit},
-    identity::InvocationTarget,
+    identity::{ApplicationId, InvocationTarget},
 };
 use parking_lot::Mutex;
-use queue::{Application, Backlog, Entry, Reservation};
+use queue::{Backlog, Entry, Reservation};
 use std::sync::Arc;
 use tokio::{
     sync::{oneshot, OwnedSemaphorePermit, Semaphore},
@@ -97,7 +97,7 @@ struct WorkCapacity {
 /// returns it exactly like a dispatcher that refused the invocation.
 struct WorkCharge {
     capacity: Arc<WorkCapacity>,
-    app: Option<Application>,
+    app: Option<ApplicationId>,
 }
 
 impl Drop for WorkCharge {
@@ -135,14 +135,14 @@ impl Drop for Pending {
 }
 
 impl WorkCapacity {
-    fn permit(self: &Arc<Self>, app: Application) -> WorkCharge {
+    fn permit(self: &Arc<Self>, app: ApplicationId) -> WorkCharge {
         WorkCharge {
             capacity: self.clone(),
             app: Some(app),
         }
     }
 
-    fn release(self: &Arc<Self>, mut app: Application) {
+    fn release(self: &Arc<Self>, mut app: ApplicationId) {
         // Wake outside the lock. If a receiver closes concurrently, carry
         // its unclaimed place forward iteratively, even for a long queue.
         loop {

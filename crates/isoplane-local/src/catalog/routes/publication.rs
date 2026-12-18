@@ -23,7 +23,7 @@ pub struct PublicationIntent {
 #[derive(Debug, PartialEq, Eq)]
 pub struct RouteStatus {
     pub pending: bool,
-    pub draining: Option<String>,
+    pub draining: Option<DeploymentId>,
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -143,9 +143,8 @@ impl RoutePublication {
             .receipt
             .template()
             .map_err(|_| PublicationError::Stale)?;
-        if target.tenant != intent.owner
-            || target.app != template.revision.app
-            || target.version != template.revision.version
+        if target.tenant() != intent.owner
+            || target.revision() != &template.revision
             || registration.template() != &template
             || !registration.matches_policy(&intent.receipt.manifest)
         {
@@ -228,11 +227,11 @@ impl RouteTable {
         let Some(route) = table
             .hosts
             .get(&hosts[0])
-            .filter(|route| route.app == receipt.manifest.name && route.version == receipt.version)
+            .filter(|route| route.revision() == &receipt.revision())
         else {
             return Ok(None);
         };
-        if route.tenant != intent.owner
+        if route.target().tenant() != intent.owner
             || !route.matches_receipt(receipt)
             || !hosts.iter().all(|host| {
                 table
@@ -249,13 +248,13 @@ impl RouteTable {
         {
             return Err(PublicationError::Stale);
         }
-        let pending = table.previous.contains_key(&route.app);
+        let pending = table.previous.contains_key(&route.revision().app);
         let draining = route.previous.upgrade().and_then(|old| {
             let reserved = table
                 .previous
-                .get(&route.app)
+                .get(&route.revision().app)
                 .map_or(0, |previous| previous.hosts.len());
-            (Arc::strong_count(&old) > reserved + 1).then(|| old.version.clone())
+            (Arc::strong_count(&old) > reserved + 1).then(|| old.revision().version.clone())
         });
         drop(table);
         if !pending {
@@ -308,7 +307,7 @@ impl RouteTable {
                     routes.decide(
                         &app,
                         id,
-                        || Self::commit(&app, &version, restored, || select.commit()),
+                        || Self::commit(&app, version.as_str(), restored, || select.commit()),
                         &mut acknowledge,
                     )
                 });

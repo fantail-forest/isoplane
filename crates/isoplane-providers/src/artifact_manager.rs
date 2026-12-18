@@ -241,7 +241,7 @@ mod tests {
         lease.reference.manifest_sha256[0] ^= 1;
         assert_eq!(check(&lease), Err(ArtifactError::Corrupt));
         lease.grant = settings.authorize("owner", &revision).unwrap();
-        lease.reference.settings = SettingsDigest(settings.epoch().0);
+        lease.reference.settings = settings.epoch().session_digest();
         assert_eq!(check(&lease), Err(ArtifactError::Corrupt));
         lease.reference.scope = TemplateScope::Session;
         check(&lease).unwrap();

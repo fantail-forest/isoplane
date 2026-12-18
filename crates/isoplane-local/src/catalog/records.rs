@@ -29,7 +29,7 @@ impl DeploymentRecords<RevisionRecord> {
         let revision = &descriptor.condition.revision;
         if descriptor.owner.trim().is_empty()
             || revision.app.trim().is_empty()
-            || revision.version.trim().is_empty()
+            || revision.version.as_str().trim().is_empty()
         {
             return Err(RecordError::Denied);
         }
@@ -100,7 +100,7 @@ impl DeploymentRecords<RevisionRecord> {
             || reference.revision != expected.revision
             || reference.runtime != expected.runtime
             || (reference.scope == TemplateScope::Session
-                && reference.settings.0 != expected.settings.0)
+                && reference.settings != expected.settings.session_digest())
         {
             return Err(RecordError::Stale);
         }

@@ -1,5 +1,5 @@
 use super::*;
-use isoplane_contracts::{identity::RuntimeVersion, lifecycle::SettingsDigest};
+use isoplane_contracts::identity::RuntimeVersion;
 use isoplane_providers::application_metadata_source::{LookupError, RouteKey};
 
 #[tokio::test]
@@ -124,7 +124,7 @@ fn example() -> (
         revision: revision.clone(),
         runtime,
         manifest_sha256: [9; 32],
-        settings: SettingsDigest(settings.epoch().0),
+        settings: settings.epoch().session_digest(),
         scope: TemplateScope::Session,
     };
     let policy = toml::from_str("name='app'").unwrap();

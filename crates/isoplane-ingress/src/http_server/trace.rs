@@ -65,14 +65,12 @@ impl RequestTrace {
     }
 
     pub(super) fn resolved(&mut self, target: &InvocationTarget) {
-        self.span.record("app", target.app());
-        self.span.record("version", target.version());
+        self.span.record("app", target.revision().app.as_str());
+        self.span
+            .record("version", target.revision().version.as_str());
         self.span
             .record("tier", tracing::field::debug(target.tier()));
-        self.target = Some((
-            Revision::new(target.app(), target.version()),
-            target.registration(),
-        ));
+        self.target = Some((target.revision().clone(), target.registration()));
         self.span
             .record("registration", tracing::field::debug(target.registration()));
     }

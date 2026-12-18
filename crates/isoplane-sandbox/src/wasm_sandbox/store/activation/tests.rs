@@ -6,7 +6,7 @@ use crate::wasm_sandbox::{
 };
 use isoplane_contracts::{
     identity::{CodeTier, InstanceId, Revision, RuntimeVersion},
-    lifecycle::{SettingsDigest, TemplateReference, TemplateScope},
+    lifecycle::{TemplateReference, TemplateScope},
 };
 use isoplane_providers::{
     application_secret_source::SettingsSnapshot,
@@ -137,7 +137,7 @@ fn input(product: &PreparedTemplate, image: RestoredImage) -> TemplateLease<Rest
             revision: revision(),
             runtime: RuntimeVersion::RawWasm,
             manifest_sha256: product.manifest_sha256().unwrap(),
-            settings: SettingsDigest(settings.epoch().0),
+            settings: settings.epoch().session_digest(),
             scope: TemplateScope::Session,
         },
         image,
