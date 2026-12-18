@@ -91,11 +91,14 @@ impl ExecutionEngine {
         let owner = self.completion_owner(module, &rec)?;
         let RequestRoute::Handler { route } = target;
         let job = Box::new(UnstartedInvocation::fixture(
-            rec, owner, responder, resources,
+            rec,
+            owner.clone(),
+            responder.clone(),
+            resources,
         ));
         // The synchronous test submission observes refusal on its responder.
         if let Err(reason) = self.admission.enqueue(route, job) {
-            tracing::debug!(?reason, "submission refused");
+            responder.refuse_fixture(&owner, reason);
         }
         Ok(())
     }

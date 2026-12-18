@@ -21,6 +21,7 @@ pub use aggregate::ApplicationUsage;
 pub use clock::{try_read_mono_ns, wall_millis, OccupancyInterval};
 
 use isoplane_contracts::{
+    dispatch::Refusal,
     guest::{invocation::DispatchRecord, status::TrapCode},
     identity::{InstanceId, InvocationId, RegistrationId, Revision},
     observation::ExecutionWork,
@@ -29,6 +30,19 @@ use isoplane_contracts::{
 use statistics::ExecutionMetrics;
 mod finalization;
 pub(super) use finalization::AllowanceDonation;
+
+pub(super) fn refusal_label(reason: Refusal) -> &'static str {
+    match reason {
+        Refusal::Capacity => "capacity",
+        Refusal::Cancelled => "request_cancelled",
+        Refusal::Expired => "expired",
+        Refusal::Forbidden => "forbidden",
+        Refusal::StaleTarget => "stale_target",
+        Refusal::Overloaded | Refusal::Unavailable => "queue_unavailable",
+        Refusal::BreakerOpen => "breaker_open",
+        Refusal::BreakerCapacity => "breaker_capacity",
+    }
+}
 
 static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
 
@@ -266,10 +280,19 @@ impl ExecutionAccounting {
         self.span.record("instance", tracing::field::display(id));
     }
 
-    pub(super) fn refused(&self, reason: &'static str) {
-        self.in_scope(||tracing::warn!(event="dispatch_rejected",tenant=%self.source.tenant,
-            app=%self.source.revision.app,version=%self.source.revision.version,dispatch_id=self.dispatch_id,
-            dispatch_token=self.token.0,reason,"dispatch admission refused"))
+    pub(super) fn refused(&self, reason: Refusal) {
+        self.in_scope(|| {
+            tracing::warn!(
+                event = "dispatch_rejected",
+                tenant = %self.source.tenant,
+                app = %self.source.revision.app,
+                version = %self.source.revision.version,
+                dispatch_id = self.dispatch_id,
+                dispatch_token = self.token.0,
+                reason = refusal_label(reason),
+                "dispatch admission refused"
+            )
+        })
     }
 
     fn elapsed_ns(&self) -> Option<u64> {

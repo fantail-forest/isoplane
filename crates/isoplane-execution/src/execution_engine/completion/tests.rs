@@ -59,7 +59,7 @@ fn terminal_dispatches_release_the_breaker_probe_before_their_last_reference() {
             .check_at(&key, 6_000)
             .expect("probe"),
     );
-    owner.reject(AdmissionRejection::Queue(Refusal::Overloaded));
+    owner.reject(Refusal::Overloaded);
     assert!(executor.admission.breaker().check_at(&key, 6_000).is_ok());
     executor.shutdown_blocking();
 }

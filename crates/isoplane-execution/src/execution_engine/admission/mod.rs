@@ -22,10 +22,7 @@ use super::{
     lifecycle::Registration,
     route_breaker::{RouteBreaker, RouteKeyId},
     scheduling::{InvocationQueue, ScheduledInvocation},
-    state::{
-        self, AdmissionRejection, PlacementRequest, RegisteredTargets, TargetMatch,
-        UnstartedInvocation,
-    },
+    state::{self, PlacementRequest, RegisteredTargets, TargetMatch, UnstartedInvocation},
     ExecutionConfig,
 };
 
@@ -200,14 +197,14 @@ impl InvocationAdmission {
             Ok(ticket) => job.owner().protect(ticket),
             Err(reason) => {
                 self.metrics.count(Count::BreakerRefusal);
-                job.reject(AdmissionRejection::Breaker(reason));
+                job.reject(reason);
                 return Err(reason);
             }
         }
         // This binding is immutable. Only a new submission spends a work
         // permit. Later queue visits recheck the pin and waiting conditions.
         if !job.owner().has_work_permit() {
-            job.reject(AdmissionRejection::Queue(Refusal::Capacity));
+            job.reject(Refusal::Capacity);
             return Err(Refusal::Capacity);
         }
         self.queue.enqueue(ScheduledInvocation::waiting(job))

@@ -63,26 +63,6 @@ impl InvocationReply {
             slices: 0,
         }
     }
-    pub(super) fn breaker_rejected(dispatch_id: u64, reason: &'static str) -> Self {
-        Self {
-            dispatch_id,
-            status: 503,
-            headers: vec![],
-            body: bytes::Bytes::from_static(reason.as_bytes()),
-            completion: Completion::Trapped,
-            #[cfg(any(test, feature = "test-util"))]
-            occupancy_ns: 0,
-            #[cfg(any(test, feature = "test-util"))]
-            wall_ns: 0,
-            trap: Some(reason.into()),
-            #[cfg(any(test, feature = "test-util"))]
-            instance: InstanceId(0),
-            #[cfg(any(test, feature = "test-util"))]
-            acquired: "none",
-            #[cfg(any(test, feature = "test-util"))]
-            slices: 0,
-        }
-    }
 }
 
 /// The right to end a successful stream travels with the answer. Sending
@@ -163,19 +143,27 @@ impl Responder {
         })
     }
 
-    pub(in crate::execution_engine) fn reject(
+    /// Scripted callers wait on the same channel for both admission and
+    /// execution. Only that adapter translates a refusal to an answer.
+    #[cfg(any(test, feature = "test-util"))]
+    pub(in crate::execution_engine) fn refuse_fixture(
         self,
-        owner: Arc<super::InvocationOwner>,
-        rejection: super::AdmissionRejection,
+        owner: &super::InvocationOwner,
+        reason: super::Refusal,
     ) {
-        let id = owner.dispatch_id();
-        let reply = match &rejection {
-            super::AdmissionRejection::Breaker(_) => {
-                InvocationReply::breaker_rejected(id, rejection.code())
+        let reply = match reason {
+            super::Refusal::BreakerOpen | super::Refusal::BreakerCapacity => {
+                let code = crate::execution_engine::accounting::refusal_label(reason);
+                owner.failure_result(503, code)
             }
-            super::AdmissionRejection::Queue(_) => InvocationReply::shed(id),
+            super::Refusal::Cancelled
+            | super::Refusal::Expired
+            | super::Refusal::StaleTarget
+            | super::Refusal::Forbidden
+            | super::Refusal::Overloaded
+            | super::Refusal::Capacity
+            | super::Refusal::Unavailable => InvocationReply::shed(owner.dispatch_id()),
         };
-        owner.reject(rejection);
         self.send(reply);
     }
 

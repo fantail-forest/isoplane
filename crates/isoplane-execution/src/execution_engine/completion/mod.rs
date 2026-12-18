@@ -12,7 +12,7 @@ pub(super) use reply::Responder;
 use std::{sync::Arc, time::Duration};
 
 use isoplane_contracts::{
-    dispatch::WorkPermit,
+    dispatch::{Refusal, WorkPermit},
     guest::{
         invocation::{DispatchKind, DispatchRecord},
         status::TrapCode,
@@ -28,7 +28,7 @@ use super::{
     lifecycle::Registration,
     operations::PendingOperations,
     route_breaker::{RouteOutcome, RouteTicket},
-    state::{self, scope::ReadySignal, AdmissionRejection, InvalidStart, PlacementRequest},
+    state::{self, scope::ReadySignal, InvalidStart, PlacementRequest},
 };
 
 /// Ownership at an empty guest stack. A parked invocation keeps all its
@@ -248,7 +248,7 @@ impl InvocationOwner {
     }
 
     /// Only an invocation refused before commit reaches this path.
-    pub(super) fn reject(&self, reason: AdmissionRejection) {
+    pub(super) fn reject(&self, reason: Refusal) {
         let rights = {
             let mut state = self.state.lock();
             (
@@ -258,7 +258,7 @@ impl InvocationOwner {
             )
         };
         drop(rights);
-        self.accounting.refused(reason.code());
+        self.accounting.refused(reason);
     }
 
     pub(super) fn in_scope<T>(&self, f: impl FnOnce() -> T) -> T {

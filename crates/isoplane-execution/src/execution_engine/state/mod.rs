@@ -38,26 +38,6 @@ pub(super) enum TargetMatch {
     Missing,
 }
 
-pub(super) enum AdmissionRejection {
-    Queue(Refusal),
-    Breaker(Refusal),
-}
-impl AdmissionRejection {
-    pub(super) fn code(&self) -> &'static str {
-        match self {
-            Self::Queue(Refusal::Capacity) => "capacity",
-            Self::Queue(Refusal::Cancelled) => "request_cancelled",
-            Self::Queue(Refusal::Expired) => "expired",
-            Self::Queue(Refusal::Forbidden) => "forbidden",
-            Self::Queue(Refusal::StaleTarget) => "stale_target",
-            Self::Queue(_) => "queue_unavailable",
-            Self::Breaker(Refusal::BreakerOpen) => "breaker_open",
-            Self::Breaker(Refusal::BreakerCapacity) => "breaker_capacity",
-            Self::Breaker(_) => "breaker_unavailable",
-        }
-    }
-}
-
 /// A guest dispatch number has meaning only inside its own resident.
 /// The operation ticket separately controls which result can be taken.
 #[derive(Clone, Copy)]
@@ -139,9 +119,9 @@ impl UnstartedInvocation {
 
     /// Refusal consumes a provisional submission. It releases the ticket
     /// without breaker feedback and creates no accepted terminal outcome.
-    pub(super) fn reject(self, reason: AdmissionRejection) {
-        let (owner, responder) = self.withdraw();
-        responder.reject(owner, reason);
+    pub(super) fn reject(self, reason: Refusal) {
+        let (owner, _) = self.withdraw();
+        owner.reject(reason);
     }
 
     pub(super) fn withdraw(self) -> (Arc<InvocationOwner>, Responder) {

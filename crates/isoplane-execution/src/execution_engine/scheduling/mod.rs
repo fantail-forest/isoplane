@@ -30,8 +30,8 @@ use super::{
     instances::{InstanceManager, ResidentLookup},
     operations::PendingOperations,
     state::{
-        scope::ReadySignal, tasks::TaskScope, AdmissionRejection, InvalidStart, ReserveReturns,
-        UnstartedCause, UnstartedInvocation,
+        scope::ReadySignal, tasks::TaskScope, InvalidStart, ReserveReturns, UnstartedCause,
+        UnstartedInvocation,
     },
 };
 
@@ -221,7 +221,7 @@ impl InvocationQueue for SliceScheduler {
                         Refusal::Overloaded
                     }
                 };
-                job.reject(AdmissionRejection::Queue(reason));
+                job.reject(reason);
                 Err(reason)
             }
         }
