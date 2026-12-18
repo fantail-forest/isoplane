@@ -3,7 +3,7 @@ use super::*;
 use crate::runtime_validation::SdkRuntime;
 use isoplane_sandbox::wasm_sandbox::ModuleInput;
 
-pub struct DebugCompilation {
+pub(crate) struct DebugCompilation {
     pub module: isoplane_sandbox::wasm_sandbox::DebugModule,
     pub compilation: crate::compilation_cache::Compilation,
 }
@@ -23,13 +23,13 @@ pub struct RuntimePreparation {
 
 impl BaselinePreparation<ProjectCompiler> {
     /// Only a compiler issued for this development host can prepare debug code.
-    pub fn for_development(compiler: &ProjectCompiler) -> Self {
+    pub(crate) fn for_development(compiler: &ProjectCompiler) -> Self {
         Self {
             compiler: compiler.clone(),
         }
     }
 
-    pub async fn prime(
+    pub(crate) async fn prime(
         &self,
         pair: RuntimePair<impl RuntimeBaselines>,
     ) -> Result<RuntimePreparation, BaselineBuildError> {
@@ -60,7 +60,7 @@ impl BaselinePreparation<ProjectCompiler> {
 
     /// Debug attachment and cache priming validate the original bytes and
     /// use the same separate profile. This cannot produce a runtime image.
-    pub fn debug(
+    pub(crate) fn debug(
         &self,
         profile: BuildProfile,
         module: ModuleInput,

@@ -14,7 +14,10 @@ use isoplane_local::{
     catalog::archive::ArchiveLimits,
 };
 use isoplane_providers::application_secret_source::{GuestSettings, SettingsSnapshot};
-use isoplane_runtime_build::{baseline::RuntimeBaselines, compilation_cache::ProjectCompiler};
+use isoplane_runtime_build::{
+    administration::CacheAdministration, baseline::RuntimeBaselines,
+    compilation_cache::ProjectCompiler,
+};
 use isoplane_sandbox::wasm_sandbox::{
     ApplicationBase, ApplicationBundle, ApplicationPlan, GuestFiles, ModuleInput, NetworkAuthority,
     PreparationNetwork,
@@ -44,7 +47,7 @@ struct Package {
     module: ModuleInput,
     platform: GuestFiles,
     files: GuestFiles,
-    compiler: ProjectCompiler,
+    cache: CacheAdministration<ProjectCompiler>,
     storage: PathBuf,
 }
 
@@ -134,22 +137,9 @@ impl Project {
         let source = match debug {
             #[cfg(feature = "local-debug")]
             Some(endpoint) => {
-                use crate::debug::{DebugRequest, DebugSession};
-                RevisionSource::Debug(Box::new(
-                    DebugSession::attach(DebugRequest {
-                        endpoint,
-                        owner: package.owner,
-                        policy: package.policy,
-                        settings: package.settings,
-                        runtime: package.runtime,
-                        platform: package.platform,
-                        files: package.files,
-                        module: package.module,
-                        compiler: package.compiler,
-                        stop: stop.clone(),
-                    })
-                    .await?,
-                ))
+                let request = package.debug_request(endpoint, stop.clone());
+                let session = crate::debug::DebugSession::attach(request).await?;
+                RevisionSource::Debug(Box::new(session))
             }
             #[cfg(not(feature = "local-debug"))]
             Some(_) => anyhow::bail!("the host was built without local debugging support"),
@@ -211,8 +201,7 @@ impl Package {
         .files();
         let settings = GuestSettings::from_json(&serde_json::to_vec(&options.configuration)?)?;
         let settings = SettingsSnapshot::freeze(&owner, revision, settings, vec![])?;
-        let compiler = developer_cache(&options.runtime_cache_directory, &options.runtime_library)?
-            .into_compiler();
+        let cache = developer_cache(&options.runtime_cache_directory, &options.runtime_library)?;
         Ok(Self {
             owner,
             policy,
@@ -221,9 +210,37 @@ impl Package {
             platform,
             files: package.files,
             module: ModuleInput::new(&build.wasm),
-            compiler,
+            cache,
             storage: options.compilation_directory,
         })
+    }
+
+    #[cfg(feature = "local-debug")]
+    fn debug_request(
+        self,
+        endpoint: std::net::SocketAddr,
+        stop: CancellationToken,
+    ) -> crate::debug::DebugRequest {
+        use crate::debug::{DebugError, DebugRequest};
+        use isoplane_runtime_build::baseline::BaselineBuildError;
+        DebugRequest {
+            endpoint,
+            owner: self.owner,
+            profile: profile(&self.policy, self.platform),
+            policy: self.policy,
+            settings: self.settings,
+            runtime: self.runtime,
+            files: self.files,
+            build: Box::new(move |sandbox, profile| {
+                self.cache
+                    .prepare_debug(self.module, sandbox, profile)
+                    .map_err(|error| match error {
+                        BaselineBuildError::Cancelled => DebugError::Stopped,
+                        other => DebugError::Preparation(other.into()),
+                    })
+            }),
+            stop,
+        }
     }
 
     async fn prepare(
@@ -253,10 +270,11 @@ impl Package {
             Some(network),
             Default::default(),
         );
+        let compiler = self.cache.into_compiler();
         let baseline = tokio::select! {
             biased;
             ()=stop.cancelled()=>anyhow::bail!("local session has stopped"),
-            result=baselines.acquire(&self.compiler,bundle.baseline())=>result?,
+            result=baselines.acquire(&compiler,bundle.baseline())=>result?,
         };
         let revision = self.settings.revision().clone();
         let plan = ApplicationPlan {

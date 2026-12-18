@@ -205,4 +205,4 @@ pub trait RuntimeBaselines: Send + Sync {
 #[cfg(feature = "local-debug")]
 mod priming;
 #[cfg(feature = "local-debug")]
-pub use priming::{DebugCompilation, RuntimePair, RuntimePreparation};
+pub use priming::{RuntimePair, RuntimePreparation};

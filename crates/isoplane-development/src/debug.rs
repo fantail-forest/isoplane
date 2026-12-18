@@ -1,6 +1,5 @@
 //! A debugger can authorize a single raw dispatch at a time. All native
 //! compilation and store access stays with the compiler and the sandbox.
-use crate::session::runtime::profile;
 use isoplane_contracts::{
     config::AppManifest,
     guest::filesystem::DEBUG_AGENT_PATH,
@@ -9,14 +8,9 @@ use isoplane_contracts::{
 };
 use isoplane_execution::execution_engine::{DebugRegistration, ExecutionEngine};
 use isoplane_providers::application_secret_source::SettingsSnapshot;
-use isoplane_runtime_build::{
-    baseline::{BaselineBuildError, BaselinePreparation},
-    compilation_cache::ProjectCompiler,
-    runtime_validation::BuildProfile,
-};
 use isoplane_sandbox::wasm_sandbox::{
-    DebugCapability, DebugFault, DebugModule, GuestFile, GuestFiles, ModuleInput, ModuleProfile,
-    ModulePurpose, WasmSandbox,
+    DebugCapability, DebugFault, DebugModule, GuestFile, GuestFiles, ModuleProfile, ModulePurpose,
+    SandboxProfile, WasmSandbox,
 };
 use parking_lot::Mutex;
 use std::{
@@ -40,16 +34,20 @@ pub(crate) enum DebugError {
     Stopped,
 }
 
+/// The project binds the portable bytes and its own compiler before
+/// attachment. The debugger supplies the single-use store profile.
+pub(crate) type DebugBuild =
+    Box<dyn FnOnce(Arc<WasmSandbox>, ModuleProfile) -> Result<DebugModule, DebugError> + Send>;
+
 pub(crate) struct DebugRequest {
     pub(crate) endpoint: SocketAddr,
     pub(crate) owner: String,
     pub(crate) policy: AppManifest,
     pub(crate) settings: SettingsSnapshot,
     pub(crate) runtime: RuntimeVersion,
-    pub(crate) platform: GuestFiles,
+    pub(crate) profile: SandboxProfile,
     pub(crate) files: GuestFiles,
-    pub(crate) module: ModuleInput,
-    pub(crate) compiler: ProjectCompiler,
+    pub(crate) build: DebugBuild,
     pub(crate) stop: CancellationToken,
 }
 
@@ -88,10 +86,9 @@ impl DebugSession {
             policy,
             settings,
             runtime,
-            platform,
+            mut profile,
             files,
-            module,
-            compiler,
+            build,
             stop,
         } = request;
         let capability = DebugCapability::for_session(endpoint, owner, policy.clone(), settings)
@@ -104,32 +101,22 @@ impl DebugSession {
             bytes: endpoint.to_string().into_bytes().into(),
             modified_ns: 0,
         };
-        let platform = GuestFiles::new(vec![address])
-            .and_then(|agent| platform.merge(&agent))
+        profile.platform_files = GuestFiles::new(vec![address])
+            .and_then(|agent| profile.platform_files.merge(&agent))
             .and_then(|platform| platform.merge(&files))
             .map_err(|error| DebugError::Preparation(error.into()))?;
-        let engine =
-            WasmSandbox::new(profile(&policy, platform)).map_err(DebugError::Preparation)?;
-        let build = BuildProfile {
-            engine: Arc::new(engine),
-            module: ModuleProfile::for_application(runtime, &policy, ModulePurpose::Debug),
-        };
+        let sandbox = WasmSandbox::new(profile).map_err(DebugError::Preparation)?;
+        let module = ModuleProfile::for_application(runtime, &policy, ModulePurpose::Debug);
         if stop.is_cancelled() {
             return Err(DebugError::Stopped);
         }
-        let output = BaselinePreparation::for_development(&compiler)
-            .debug(build, module)
-            .map_err(|error| match error {
-                BaselineBuildError::Cancelled => DebugError::Stopped,
-                other => DebugError::Preparation(other.into()),
-            })?;
-        tracing::info!(
-            compiled = output.compilation.compiled(),
-            "local debug runtime compilation ready"
-        );
+        let module = build(Arc::new(sandbox), module)?;
+        if stop.is_cancelled() {
+            return Err(DebugError::Stopped);
+        }
         Ok(Self {
             capability,
-            module: output.module,
+            module,
             endpoint,
         })
     }

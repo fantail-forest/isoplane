@@ -5,6 +5,9 @@ use crate::compilation_cache::{
 };
 use std::path::{Component, Path};
 
+#[cfg(feature = "local-debug")]
+use isoplane_sandbox::wasm_sandbox::{DebugModule, ModuleInput, ModuleProfile, WasmSandbox};
+
 #[derive(Debug, thiserror::Error)]
 pub enum AdminError {
     #[error("the runtime cache directory must be an absolute path")]
@@ -79,8 +82,32 @@ impl CacheAdministration {
 }
 
 impl CacheAdministration<ProjectCompiler> {
+    /// Transfer the project cache to the provider building the ordinary baseline.
     pub fn into_compiler(self) -> ProjectCompiler {
         self.access
+    }
+
+    /// Consume the project compiler for one debug attachment. Priming and
+    /// attachment admit the same portable bytes under the debug profile.
+    /// Only validated code leaves this call. No application state is cached.
+    #[cfg(feature = "local-debug")]
+    pub fn prepare_debug(
+        self,
+        source: ModuleInput,
+        sandbox: std::sync::Arc<WasmSandbox>,
+        module: ModuleProfile,
+    ) -> Result<DebugModule, crate::baseline::BaselineBuildError> {
+        let profile = crate::runtime_validation::BuildProfile {
+            engine: sandbox,
+            module,
+        };
+        let output = crate::baseline::BaselinePreparation::for_development(&self.access)
+            .debug(profile, source)?;
+        tracing::info!(
+            compiled = output.compilation.compiled(),
+            "local debug runtime compilation ready"
+        );
+        Ok(output.module)
     }
 
     /// Check the SDK before acquiring a build lease. Ordinary and debug
