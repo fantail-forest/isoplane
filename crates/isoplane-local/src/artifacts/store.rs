@@ -13,24 +13,34 @@ use std::sync::{Arc, Weak};
 pub(super) type Image = Arc<ServingTemplate>;
 pub(super) type ImageLease = TemplateLease<Image>;
 
-pub(crate) struct LocalArtifactStore<Access = Serving>(pub(super) Access);
+/// Only this module can construct a store. Each constructor binds a single
+/// role, and only that role's implementation can reach its private state.
+pub(crate) struct LocalArtifactStore<Access = Serving> {
+    access: Access,
+}
+
+#[cfg(all(unix, feature = "offline-publication"))]
+pub(super) mod offline;
+pub(super) mod production;
 
 /// The project handoff keeps the first lease until registration takes it.
 #[cfg(feature = "development")]
-pub(super) struct ProjectImage {
+struct ProjectImage {
     lease: Weak<ImageLease>,
 }
 
 #[cfg(feature = "development")]
 impl LocalArtifactStore<ProjectImage> {
-    pub(super) fn session(lease: &Arc<ImageLease>) -> Result<Self, ArtifactError> {
+    fn session(lease: &Arc<ImageLease>) -> Result<Self, ArtifactError> {
         if lease.reference.scope != TemplateScope::Session {
             return Err(ArtifactError::Denied);
         }
         lease.verify(&lease.reference.revision, &lease.reference.runtime)?;
-        Ok(Self(ProjectImage {
-            lease: Arc::downgrade(lease),
-        }))
+        Ok(Self {
+            access: ProjectImage {
+                lease: Arc::downgrade(lease),
+            },
+        })
     }
 }
 
@@ -43,7 +53,7 @@ impl ArtifactManager<Image> for LocalArtifactStore<ProjectImage> {
         runtime: &RuntimeVersion,
     ) -> Result<Executable<Image>, ArtifactError> {
         let Some(lease) = self
-            .0
+            .access
             .lease
             .upgrade()
             .filter(|lease| lease.reference.revision == *revision)
@@ -174,11 +184,13 @@ impl InstalledArtifacts {
                     .collect(),
             )
         }?;
-        Ok(Arc::new(LocalArtifactStore(Serving {
-            verifier: records.verifier(),
-            registrations: self.registrations,
-            loader: Arc::new(loader),
-        })))
+        Ok(Arc::new(LocalArtifactStore {
+            access: Serving {
+                verifier: records.verifier(),
+                registrations: self.registrations,
+                loader: Arc::new(loader),
+            },
+        }))
     }
 }
 
@@ -208,7 +220,7 @@ impl LocalArtifactStore {
 #[async_trait::async_trait]
 impl ArtifactManager<Image> for LocalArtifactStore {
     fn verifier(&self) -> Option<SelectionVerifier> {
-        Some(self.0.verifier.clone())
+        Some(self.access.verifier.clone())
     }
 
     async fn executable(
@@ -216,14 +228,14 @@ impl ArtifactManager<Image> for LocalArtifactStore {
         revision: &Revision,
         runtime: &RuntimeVersion,
     ) -> Result<Executable<Image>, ArtifactError> {
-        let Some(pin) = self.0.registrations.find(revision) else {
+        let Some(pin) = self.access.registrations.find(revision) else {
             return Ok(Executable::Unprepared);
         };
         if pin.receipt().runtime_profile != *runtime {
             return Err(ArtifactError::Incompatible);
         }
         let lease = pin
-            .acquire(Self::readback(&self.0.loader, pin.clone()))
+            .acquire(Self::readback(&self.access.loader, pin.clone()))
             .await?;
         Ok(Executable::Ready(lease))
     }

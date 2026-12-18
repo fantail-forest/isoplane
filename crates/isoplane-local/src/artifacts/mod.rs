@@ -9,7 +9,7 @@ pub use receipt::{ArtifactLocator, DeploymentReceipt, ReceiptError};
 #[cfg(unix)]
 mod writer;
 #[cfg(all(unix, feature = "offline-publication"))]
-pub use writer::{offline, OfflineRelease};
+pub use store::offline::{offline, OfflineRelease};
 
 #[cfg(unix)]
 mod lease;
@@ -27,7 +27,7 @@ mod loader;
 mod store;
 #[cfg(unix)]
 pub use pins::RegistrationPin;
-#[cfg(any(unix, feature = "development"))]
+#[cfg(unix)]
 pub(crate) use store::LocalArtifactStore;
 #[cfg(unix)]
 pub(crate) use store::RegistrationIndex;
@@ -43,21 +43,19 @@ use baseline::LocalBaselineCache;
 #[cfg(feature = "development")]
 pub use baseline::ProjectBaselines;
 
-#[cfg(any(unix, feature = "development"))]
-mod production;
 #[cfg(feature = "development")]
 mod project;
 #[cfg(unix)]
-pub(crate) use production::InstallationPreparation;
+pub(crate) use store::production::InstallationPreparation;
 #[cfg(any(unix, feature = "development"))]
-pub use production::PreparationArtifacts;
+pub use store::production::PreparationArtifacts;
 #[cfg(feature = "development")]
-pub use production::{project, ProjectPreparation, ProjectPublication};
+pub use store::production::{project, ProjectPreparation, ProjectPublication};
 
 #[cfg(unix)]
-pub use production::InstallationRequest;
+pub use store::production::InstallationRequest;
 #[cfg(unix)]
-pub(crate) use production::InstallationTarget;
+pub(crate) use store::production::InstallationTarget;
 
 #[cfg(unix)]
 mod bundles;

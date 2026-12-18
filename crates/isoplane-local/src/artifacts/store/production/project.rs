@@ -6,7 +6,7 @@ use super::{
 };
 use crate::artifacts::{
     project::ProjectLayers,
-    store::{Image, ImageLease},
+    store::{Image, ImageLease, ProjectImage},
 };
 use isoplane_contracts::{
     config::AppManifest,
@@ -98,11 +98,17 @@ impl ProjectPreparation {
         self,
         expected: &TemplateReference,
     ) -> Result<ProjectPublication, ArtifactError> {
-        let lease = self.provider.handoff(expected).await?.lease;
-        let reader = Arc::new(LocalArtifactStore::session(&lease)?);
-        Ok(ProjectPublication { reader, lease })
+        let Publication { lease, proof } = self.provider.handoff(expected).await?;
+        Ok(ProjectPublication {
+            reader: Arc::new(proof),
+            lease,
+        })
     }
 }
+
+/// The verified session reader is the only proof a project may hand off.
+/// It cannot be presented to an installation for selection.
+type SessionReader = LocalArtifactStore<ProjectImage>;
 
 impl Project {
     async fn session(
@@ -110,7 +116,7 @@ impl Project {
         descriptor: Descriptor,
         template: RestoredImage,
         digest: [u8; 32],
-    ) -> Result<Publication<()>, ArtifactError> {
+    ) -> Result<Publication<SessionReader>, ArtifactError> {
         let condition = descriptor.condition;
         let reference = TemplateReference {
             revision: condition.revision.clone(),
@@ -128,26 +134,27 @@ impl Project {
             .catalog
             .host_grant(&reference.revision, &reference)
             .await?;
+        let lease = Arc::new(self.inputs.loader.session(
+            &self.layers,
+            TemplateLease {
+                reference,
+                owner: descriptor.owner,
+                policy: descriptor.policy,
+                grant,
+                tier: CodeTier::Fast,
+                image: template,
+            },
+        )?);
         Ok(Publication {
-            lease: Arc::new(self.inputs.loader.session(
-                &self.layers,
-                TemplateLease {
-                    reference,
-                    owner: descriptor.owner,
-                    policy: descriptor.policy,
-                    grant,
-                    tier: CodeTier::Fast,
-                    image: template,
-                },
-            )?),
-            proof: (),
+            proof: LocalArtifactStore::session(&lease)?,
+            lease,
         })
     }
 }
 
 #[async_trait::async_trait]
 impl Destination for Project {
-    type Proof = ();
+    type Proof = SessionReader;
     const SCOPE: TemplateScope = TemplateScope::Session;
 
     fn bound(&self) -> Result<&BoundInputs, ArtifactError> {
@@ -157,7 +164,7 @@ impl Destination for Project {
     async fn cached(
         &self,
         descriptor: Descriptor,
-    ) -> Result<Option<Publication<()>>, ArtifactError> {
+    ) -> Result<Option<Publication<SessionReader>>, ArtifactError> {
         let hit = self
             .inputs
             .loader
@@ -173,7 +180,7 @@ impl Destination for Project {
         &self,
         _inputs: PreparationInputs<ApplicationPlan>,
         output: VerifiedOutput,
-    ) -> Result<Publication<()>, ArtifactError> {
+    ) -> Result<Publication<SessionReader>, ArtifactError> {
         let VerifiedOutput {
             descriptor,
             product,

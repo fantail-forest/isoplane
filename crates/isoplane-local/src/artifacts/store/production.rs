@@ -1,11 +1,8 @@
 //! The provider holds one attempt through verification and publication.
 //! A session may accept a live mapping. An installation must produce the
 //! verified pin from durable readback. The engine sees the same contract.
-use super::{
-    loader::{ExecutableLoader, VerifiedOutput},
-    store::{Image, ImageLease},
-    LocalArtifactStore,
-};
+use super::{Image, ImageLease, LocalArtifactStore};
+use crate::artifacts::loader::{ExecutableLoader, VerifiedOutput};
 use isoplane_contracts::{
     identity::{Revision, RuntimeVersion},
     lifecycle::{PublicationCondition, TemplateReference, TemplateScope},
@@ -86,12 +83,14 @@ struct Production<D: Destination> {
 
 impl<D: Destination> LocalArtifactStore<Production<D>> {
     fn producer(destination: D) -> Arc<Self> {
-        Arc::new(Self(Production {
-            state: Mutex::new(Some(Attempt {
-                destination,
-                publication: None,
-            })),
-        }))
+        Arc::new(Self {
+            access: Production {
+                state: Mutex::new(Some(Attempt {
+                    destination,
+                    publication: None,
+                })),
+            },
+        })
     }
 
     /// Transfer the proof once. Even if the engine retains its handle,
@@ -100,7 +99,7 @@ impl<D: Destination> LocalArtifactStore<Production<D>> {
         &self,
         expected: &TemplateReference,
     ) -> Result<Publication<D::Proof>, ArtifactError> {
-        let mut state = self.0.state.lock().await;
+        let mut state = self.access.state.lock().await;
         let attempt = state.as_mut().ok_or(ArtifactError::Denied)?;
         attempt.destination.bound()?;
         let publication = attempt.publication.as_ref().ok_or(ArtifactError::Missing)?;
@@ -122,7 +121,7 @@ impl<D: Destination> ArtifactManager<Image, ApplicationPlan, ApplicationCapture>
         revision: &Revision,
         runtime: &RuntimeVersion,
     ) -> Result<Product, ArtifactError> {
-        let mut state = self.0.state.lock().await;
+        let mut state = self.access.state.lock().await;
         let attempt = state.as_mut().ok_or(ArtifactError::Denied)?;
         let access = attempt.destination.bind(revision, runtime).await?;
         let descriptor = access.catalog.describe(revision).await?;
@@ -151,7 +150,7 @@ impl<D: Destination> ArtifactManager<Image, ApplicationPlan, ApplicationCapture>
         capture: Capture<ApplicationCapture>,
         expected: PublicationCondition,
     ) -> Result<TemplateReference, ArtifactError> {
-        let mut state = self.0.state.lock().await;
+        let mut state = self.access.state.lock().await;
         let attempt = state.as_mut().ok_or(ArtifactError::Denied)?;
         let access = attempt.destination.bound()?;
         let descriptor = access.catalog.describe(&capture.revision).await?;

@@ -5,70 +5,39 @@ use crate::{
     artifacts::{
         baseline::{read_error, storage, write_error},
         release::{InstalledRelease, SIGNED_BINDING},
-        LocalArtifactStore,
     },
     protected,
 };
 use isoplane_contracts::identity::BaselineId;
-use isoplane_providers::artifact_manager::{
-    ArtifactError, BaselinePublisher, Manifest, ReleaseAuthority,
-};
-use isoplane_sandbox::wasm_sandbox::{BaselineImage, CaptureOutput, RuntimeImage, WasmSandbox};
+use isoplane_providers::artifact_manager::{ArtifactError, Manifest, ReleaseAuthority};
+use isoplane_sandbox::wasm_sandbox::{BaselineImage, WasmSandbox};
 use std::{path::Path, sync::Arc};
 
-type Offline = Arc<ArtifactWriter<ReleaseAuthority>>;
-
-/// An offline writer bound to one release. Before starting a new build
-/// the operator can confirm an earlier invocation without its compiler cache.
-pub struct OfflineRelease(Offline);
-
-impl OfflineRelease {
-    /// Verify the signed binding and every payload, then confirm durability.
-    /// Only an absent name permits a new build. A broken release is an error.
-    pub fn installed(&self, engine: &WasmSandbox) -> Result<Option<BaselineId>, ArtifactError> {
-        let _exclusive = self.0.lock()?;
-        self.0.existing(&self.0.release(), engine, None)
-    }
-
-    /// Give the builder only the right to submit a signed image.
-    pub fn into_publisher(self) -> impl BaselinePublisher<RuntimeImage, CaptureOutput> {
-        LocalArtifactStore(self.0)
-    }
-}
-
-/// Issue an offline publication capability for one specific name,
-/// signer, source and target. It cannot install an application.
-///
-/// # Safety
-/// The registry is a private operator installation with immutable
-/// releases. The public key is pinned by the operator and authorizes
-/// the native-code producer independently of the submitted image.
-pub unsafe fn offline(
-    root: &Path,
-    authority: ReleaseAuthority,
-) -> Result<OfflineRelease, ArtifactError> {
-    let registry = protected::Directory::create(root)
-        .and_then(|dir| dir.child("registry", true))
-        .map_err(|_| ArtifactError::Denied)?;
-    Ok(OfflineRelease(Arc::new(ArtifactWriter {
-        registry,
-        authority,
-    })))
-}
-
-#[async_trait::async_trait]
-impl BaselinePublisher<RuntimeImage, CaptureOutput> for LocalArtifactStore<Offline> {
-    async fn publish_baseline(
-        &self,
-        manifest: Manifest,
-        image: BaselineImage,
-    ) -> Result<BaselineId, ArtifactError> {
-        self.0.install(manifest, image).await
-    }
-}
-
 impl ArtifactWriter<ReleaseAuthority> {
-    async fn install(
+    /// # Safety
+    /// The operator controls the immutable registry and release authority.
+    pub(in crate::artifacts) unsafe fn offline(
+        root: &Path,
+        authority: ReleaseAuthority,
+    ) -> Result<Self, ArtifactError> {
+        let registry = protected::Directory::create(root)
+            .and_then(|dir| dir.child("registry", true))
+            .map_err(|_| ArtifactError::Denied)?;
+        Ok(Self {
+            registry,
+            authority,
+        })
+    }
+
+    pub(in crate::artifacts) fn installed(
+        &self,
+        engine: &WasmSandbox,
+    ) -> Result<Option<BaselineId>, ArtifactError> {
+        let _exclusive = self.lock()?;
+        self.existing(&self.release(), engine, None)
+    }
+
+    pub(in crate::artifacts) async fn install(
         self: &Arc<Self>,
         manifest: Manifest,
         image: BaselineImage,
