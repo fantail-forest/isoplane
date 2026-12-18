@@ -14,6 +14,7 @@ use isoplane_contracts::{
 };
 
 use super::{DeploymentLifecycle, RegistrationMode};
+use isoplane_providers::artifact_manager::ExecutableRead;
 
 #[cfg(test)]
 use std::time::Duration;
@@ -82,11 +83,9 @@ impl DeploymentLifecycle {
         if let Some(pin) = self.existing(&template, mode)? {
             return Ok(pin);
         }
-        let generation = self
-            .serving
-            .instances
-            .executable(revision, &template)
-            .await?;
+        let images = self.serving.source.reader().ok_or(LifecycleError::Denied)?;
+        let read = ExecutableRead::bind(images.as_ref(), &template);
+        let generation = self.serving.instances.executable(read).await?;
         // A concurrent lookup may have completed during verification. Only
         // one publisher can allocate an id or prefetch a private mapping.
         let _exclusive = self.serving.register.lock();

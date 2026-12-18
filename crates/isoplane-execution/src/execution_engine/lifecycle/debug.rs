@@ -42,7 +42,7 @@ impl DeploymentLifecycle {
         if self.shutdown.load(Ordering::Acquire) {
             return Err(LifecycleError::Stopped);
         }
-        if !self.serving.current.read().is_empty() {
+        if !self.serving.source.debug_only() || !self.serving.current.read().is_empty() {
             return Err(LifecycleError::Denied);
         }
         let (generation, interrupt) = self.serving.instances.stage_debug(capability, module)?;

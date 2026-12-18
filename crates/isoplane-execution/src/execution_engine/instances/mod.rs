@@ -66,7 +66,7 @@ use super::{
     lifecycle::Registration,
     reclamation,
     state::{self, index::ShardedMap, scope::OperationRuntime, PlacementError},
-    EngineSource, ExecutionConfig,
+    ExecutionConfig,
 };
 
 mod eviction;
@@ -140,12 +140,10 @@ pub(super) struct PlacementSetup<'a> {
     cfg: &'a ExecutionConfig,
     residents: Arc<Residents>,
     capacity: Arc<dyn isoplane_contracts::capacity::ExecutionCapacity>,
-    source: EngineSource,
     metrics: Arc<ExecutionMetrics>,
 }
 
 pub(super) struct InstanceManager {
-    source: EngineSource,
     residents: Arc<Residents>,
     active: ShardedMap<InstanceId, Occupants>,
     requests_per_instance: std::num::NonZeroU16,
@@ -167,14 +165,12 @@ impl InstanceManager {
     pub(super) fn configure(
         cfg: &ExecutionConfig,
         capacity: Arc<dyn isoplane_contracts::capacity::ExecutionCapacity>,
-        source: EngineSource,
         metrics: Arc<ExecutionMetrics>,
     ) -> PlacementSetup<'_> {
         PlacementSetup {
             cfg,
             residents: Arc::default(),
             capacity,
-            source,
             metrics,
         }
     }
@@ -195,7 +191,6 @@ impl PlacementSetup<'_> {
             cfg,
             residents,
             capacity,
-            source,
             metrics,
         } = self;
         Arc::new(InstanceManager {
@@ -208,7 +203,6 @@ impl PlacementSetup<'_> {
             guest_resources: cfg.guest_resources,
             runtime,
             capacity,
-            source,
             tasks,
             idle_limit: Duration::from_millis(cfg.background_idle_limit_ms),
             metrics,

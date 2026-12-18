@@ -1,10 +1,7 @@
 //! Immutable provider values shared by registration and preparation.
 use std::sync::Arc;
 
-use isoplane_contracts::{
-    identity::{Revision, RuntimeVersion},
-    lifecycle::LifecycleError,
-};
+use isoplane_contracts::lifecycle::LifecycleError;
 use isoplane_providers::artifact_manager::{ArtifactError, ArtifactManager, Executable};
 use isoplane_sandbox::wasm_sandbox::ServingTemplate;
 
@@ -29,14 +26,15 @@ pub(in crate::execution_engine) fn read_error(error: ArtifactError) -> Lifecycle
 /// Only an unavailable read is transient. Retry that exact identity after
 /// releasing the failed request. Capture, initialization and publication
 /// are outside the retry loop, even when reconciling a competing write.
-pub(in crate::execution_engine) async fn read_executable<B: Send + 'static, P: Send + 'static>(
-    images: &dyn ArtifactManager<Arc<ServingTemplate>, B, P>,
-    revision: &Revision,
-    runtime: &RuntimeVersion,
-) -> Result<Executable<Arc<ServingTemplate>, B>, LifecycleError> {
+pub(in crate::execution_engine) async fn read_executable<B, F>(
+    mut lookup: impl FnMut() -> F,
+) -> Result<Executable<Arc<ServingTemplate>, B>, LifecycleError>
+where
+    F: std::future::Future<Output = Result<Executable<Arc<ServingTemplate>, B>, ArtifactError>>,
+{
     let mut backoff = [10, 30].into_iter();
     loop {
-        match images.executable(revision, runtime).await {
+        match lookup().await {
             Err(ArtifactError::Unavailable) => {
                 let Some(delay) = backoff.next() else {
                     return Err(LifecycleError::Unavailable);
@@ -49,12 +47,10 @@ pub(in crate::execution_engine) async fn read_executable<B: Send + 'static, P: S
 }
 
 /// The serving capability cannot prepare on a cache miss.
-pub(in crate::execution_engine) async fn read_serving(
-    images: &ServingArtifacts,
-    revision: &Revision,
-    runtime: &RuntimeVersion,
+pub(in crate::execution_engine) fn require_ready(
+    image: Executable<Arc<ServingTemplate>>,
 ) -> Result<Arc<ServingImage>, LifecycleError> {
-    match read_executable(images, revision, runtime).await? {
+    match image {
         Executable::Ready(lease) => Ok(lease),
         Executable::Unprepared => Err(LifecycleError::Verification),
         Executable::Inputs(inputs) => match inputs.bundle {},

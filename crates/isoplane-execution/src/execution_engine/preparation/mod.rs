@@ -2,7 +2,7 @@
 //! separate authority to read immutable inputs and conditionally publish.
 mod initialization;
 use super::{
-    state::artifacts::{read_error, read_executable, read_serving},
+    state::artifacts::{read_error, read_executable, require_ready},
     ServingArtifacts, ServingImage,
 };
 use isoplane_contracts::{
@@ -124,10 +124,11 @@ impl TemplatePreparation {
         let image = match self {
             Self::Reader(reader) => {
                 let images = reader.as_deref().ok_or(LifecycleError::Denied)?;
-                read_serving(images, revision, runtime).await?
+                let image = read_executable(|| images.executable(revision, runtime)).await?;
+                require_ready(image)?
             }
             Self::Producer { images, .. } => {
-                match read_executable(images.as_ref(), revision, runtime).await? {
+                match read_executable(|| images.executable(revision, runtime)).await? {
                     Executable::Ready(lease) => lease,
                     Executable::Unprepared => return Err(LifecycleError::Verification),
                     Executable::Inputs(inputs) => {

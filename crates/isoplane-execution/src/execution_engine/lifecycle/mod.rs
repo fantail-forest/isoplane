@@ -125,7 +125,41 @@ pub(super) struct DeploymentLifecycle<S = Registrations> {
     serving: S,
 }
 
+/// Only the dedicated debugger constructor can select raw activation.
+/// Backstops and worker counts configure execution, never authority.
+pub(super) enum EngineSource {
+    Registered(Arc<ServingArtifacts>),
+    #[cfg(feature = "local-debug")]
+    Debug,
+    #[cfg(any(test, feature = "test-util"))]
+    Isolated,
+}
+
+impl EngineSource {
+    fn reader(&self) -> Option<&Arc<ServingArtifacts>> {
+        match self {
+            Self::Registered(images) => Some(images),
+            #[cfg(feature = "local-debug")]
+            Self::Debug => None,
+            #[cfg(any(test, feature = "test-util"))]
+            Self::Isolated => None,
+        }
+    }
+
+    pub(super) fn debug_only(&self) -> bool {
+        #[cfg(feature = "local-debug")]
+        {
+            matches!(self, Self::Debug)
+        }
+        #[cfg(not(feature = "local-debug"))]
+        {
+            false
+        }
+    }
+}
+
 pub(super) struct Registrations {
+    source: EngineSource,
     instances: Arc<InstanceManager>,
     reports: accounting::ExecutionReports,
     metrics: Arc<ExecutionMetrics>,
@@ -143,17 +177,20 @@ impl DeploymentLifecycle {
         reports: accounting::ExecutionReports,
         metrics: Arc<ExecutionMetrics>,
         shutdown: Arc<AtomicBool>,
-        images: Option<Arc<ServingArtifacts>>,
+        source: EngineSource,
     ) -> Arc<Self> {
+        let images = source.reader().cloned();
+        let selection = images.as_ref().and_then(|provider| provider.verifier());
         Arc::new(Self {
             shutdown,
-            templates: Arc::new(preparation::TemplatePreparation::Reader(images.clone())),
+            templates: Arc::new(preparation::TemplatePreparation::Reader(images)),
             attempts: Default::default(),
             serving: Registrations {
                 instances,
                 reports,
                 metrics,
-                selection: images.as_ref().and_then(|provider| provider.verifier()),
+                source,
+                selection,
                 register: Mutex::new(()),
                 current: RwLock::default(),
                 issued: RwLock::default(),

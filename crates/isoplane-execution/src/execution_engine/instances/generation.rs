@@ -12,6 +12,7 @@ use isoplane_contracts::{
     identity::{InstanceId, RegistrationId, Revision},
     lifecycle::{DrainReport, LifecycleError, ReuseHold, SelectionDecision},
 };
+use isoplane_providers::artifact_manager::ExecutableRead;
 use isoplane_sandbox::wasm_sandbox::{Prefetched, RemainingBudget, ServingTemplate, SlicePermit};
 use parking_lot::Mutex;
 
@@ -25,7 +26,10 @@ use crate::execution_engine::{
     completion::InvocationOwner,
     lifecycle::Registration,
     reclamation,
-    state::{artifacts::ServingImage, PlacementError, SettlementLease},
+    state::{
+        artifacts::{read_executable, require_ready, ServingImage},
+        PlacementError, SettlementLease,
+    },
 };
 
 #[cfg(feature = "local-debug")]
@@ -104,13 +108,12 @@ impl InstanceManager {
     /// precedes any first use. Existing pins survive a later publication.
     pub(in crate::execution_engine) async fn executable(
         &self,
-        revision: &Revision,
-        reference: &isoplane_contracts::lifecycle::TemplateReference,
+        read: ExecutableRead<'_, Arc<ServingTemplate>>,
     ) -> Result<GenerationPool, LifecycleError> {
-        use crate::execution_engine::state::artifacts::read_serving;
-        let reader = self.source.reader().ok_or(LifecycleError::Denied)?;
-        let image = read_serving(reader.as_ref(), revision, &reference.runtime).await?;
-        let generation = self.stage(image, revision, &reference.runtime, false)?;
+        let reference = read.reference();
+        let executable = read_executable(|| read.executable()).await?;
+        let image = require_ready(executable)?;
+        let generation = self.stage(image, &reference.revision, &reference.runtime, false)?;
         if generation.template() != reference {
             return Err(LifecycleError::Stale);
         }
@@ -124,9 +127,6 @@ impl InstanceManager {
         module: DebugModule,
     ) -> Result<(GenerationPool, isoplane_sandbox::wasm_sandbox::DebugStop), LifecycleError> {
         use isoplane_sandbox::wasm_sandbox::DebugFault;
-        if !self.source.debug_only() {
-            return Err(LifecycleError::Denied);
-        }
         let authorized = module.bind(capability).map_err(|error| match error {
             DebugFault::Endpoint | DebugFault::Denied => LifecycleError::Denied,
             DebugFault::Incompatible | DebugFault::MissingInitialize => {
@@ -148,9 +148,6 @@ impl InstanceManager {
         &self,
         image: Arc<ServingImage>,
     ) -> Result<GenerationPool, LifecycleError> {
-        if self.source.debug_only() {
-            return Err(LifecycleError::Denied);
-        }
         self.stage(
             image.clone(),
             image.image.revision(),
@@ -282,7 +279,7 @@ impl InstanceManager {
             if entry.is_closed() {
                 return Err(LifecycleError::Stale);
             }
-            if self.source.debug_only() {
+            if entry.single_use() {
                 return Err(LifecycleError::Denied);
             }
             if Instant::now() >= deadline {

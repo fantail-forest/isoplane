@@ -72,6 +72,9 @@ impl ExecutionEngine {
         grant: HostGrant,
         candidate: bool,
     ) -> anyhow::Result<RevisionRegistration> {
+        if self.lifecycle.serving.source.debug_only() {
+            return Err(isoplane_contracts::lifecycle::LifecycleError::Denied.into());
+        }
         let image = Self::fixture_image(tenant, activator, manifest, grant);
         let generation = self.instances.stage_fixture(image)?;
         let mode = if candidate {

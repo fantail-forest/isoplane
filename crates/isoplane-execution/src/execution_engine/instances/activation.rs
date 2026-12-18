@@ -63,7 +63,7 @@ impl InstanceManager {
         };
         let mut attempt = |mapping| {
             #[cfg(feature = "local-debug")]
-            if self.source.debug_only() {
+            if entry.single_use() {
                 return WasmSandbox::open_debug(&generation.executable, &mut request);
             }
             WasmSandbox::activate(&generation.executable, &mut request, mapping)

@@ -45,7 +45,7 @@ pub use reclamation::ReclaimProgress;
 use completion::InvocationCompletion;
 use instances::InstanceManager;
 use isoplane_contracts::identity::Revision;
-use lifecycle::DeploymentLifecycle;
+use lifecycle::{DeploymentLifecycle, EngineSource};
 use scheduling::SliceScheduler;
 pub use state::artifacts::{ServingArtifacts, ServingImage};
 
@@ -190,39 +190,6 @@ impl ExecutionConfig {
     }
 }
 
-/// Only the dedicated debugger constructor can select raw activation.
-/// Backstops and worker counts configure execution, never authority.
-enum EngineSource {
-    Registered(Arc<ServingArtifacts>),
-    #[cfg(feature = "local-debug")]
-    Debug,
-    #[cfg(any(test, feature = "test-util"))]
-    Isolated,
-}
-
-impl EngineSource {
-    fn reader(&self) -> Option<Arc<ServingArtifacts>> {
-        match self {
-            Self::Registered(images) => Some(images.clone()),
-            #[cfg(feature = "local-debug")]
-            Self::Debug => None,
-            #[cfg(any(test, feature = "test-util"))]
-            Self::Isolated => None,
-        }
-    }
-
-    fn debug_only(&self) -> bool {
-        #[cfg(feature = "local-debug")]
-        {
-            matches!(self, Self::Debug)
-        }
-        #[cfg(not(feature = "local-debug"))]
-        {
-            false
-        }
-    }
-}
-
 /// Owns the lifetime of registered application revisions and accepted work.
 /// Callers submit invocations through [`isoplane_contracts::dispatch::InvocationDispatcher`].
 pub struct ExecutionEngine {
@@ -356,8 +323,7 @@ impl ExecutionEngine {
         let metrics = Arc::new(ExecutionMetrics::new());
         let shutdown = Arc::new(AtomicBool::new(false));
         let operations = Arc::new(PendingOperations::new(cfg.buffered_future_bytes));
-        let images = source.reader();
-        let placement = InstanceManager::configure(&cfg, capacity.clone(), source, metrics.clone());
+        let placement = InstanceManager::configure(&cfg, capacity.clone(), metrics.clone());
         let scheduling = SliceScheduler::configure(
             plan,
             capacity,
@@ -380,7 +346,7 @@ impl ExecutionEngine {
             reports.clone(),
             metrics.clone(),
             shutdown.clone(),
-            images,
+            source,
         );
         let completion = InvocationCompletion::new(
             operations,

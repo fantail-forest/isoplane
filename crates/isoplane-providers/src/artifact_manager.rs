@@ -141,6 +141,30 @@ where
     }
 }
 
+/// A read for one selected template. The holder can retry this exact
+/// lookup without selecting another revision, requesting preparation
+/// inputs or publishing a replacement.
+pub struct ExecutableRead<'a, I> {
+    images: &'a dyn ArtifactManager<I>,
+    reference: &'a TemplateReference,
+}
+
+impl<'a, I: Send + Sync + 'static> ExecutableRead<'a, I> {
+    pub fn bind(images: &'a dyn ArtifactManager<I>, reference: &'a TemplateReference) -> Self {
+        Self { images, reference }
+    }
+
+    pub fn reference(&self) -> &TemplateReference {
+        self.reference
+    }
+
+    pub async fn executable(&self) -> Result<Executable<I>, ArtifactError> {
+        self.images
+            .executable(&self.reference.revision, &self.reference.runtime)
+            .await
+    }
+}
+
 /// A portable runtime and target chosen by the trusted builder. A private
 /// application bundle and deployment settings are never part of this request.
 #[derive(Clone)]
