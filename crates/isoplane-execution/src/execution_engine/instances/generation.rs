@@ -172,7 +172,11 @@ impl InstanceManager {
             return Err(LifecycleError::Denied);
         }
         Ok(GenerationPool::new(
-            IdleInstances::new(if debug { 0 } else { self.max_idle }),
+            IdleInstances::new(if debug {
+                0
+            } else {
+                self.policy.max_idle_per_generation
+            }),
             image,
             self.pressure.mapping_slot(),
         ))
@@ -232,7 +236,7 @@ impl InstanceManager {
     pub(super) fn note_refused_transition(&self, tenant: &str, refused: TransitionError) {
         self.metrics.count(Count::TransitionRefusal);
         tracing::warn!(
-            engine = %self.name, tenant, instance = %refused.instance,
+            engine = %self.policy.name, tenant, instance = %refused.instance,
             from = %refused.from, to = %refused.to,
             "an instance refused a lifecycle transition"
         );
@@ -255,7 +259,8 @@ impl InstanceManager {
         slot: &Arc<ResidentInstance>,
     ) -> Release {
         let entry = placement.entry;
-        slot.idle.ensure(slot.background().now() + self.idle_limit);
+        slot.idle
+            .ensure(slot.background().now() + self.policy.idle_limit);
         match entry.generation().pool.offer(slot.clone()) {
             Ok(IdleReturn::Kept) => return Release::Pooled,
             Ok(IdleReturn::Discarded) => {}

@@ -25,7 +25,7 @@ use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 
 use super::{
-    accounting::statistics::ExecutionMetrics,
+    accounting::statistics::{Count, ExecutionMetrics},
     completion::InvocationCompletion,
     instances::{InstanceManager, ResidentLookup},
     operations::PendingOperations,
@@ -47,6 +47,7 @@ enum Visit<Start = Box<UnstartedInvocation>> {
 /// Only the admission port accepts new work.
 pub(super) struct SliceScheduler {
     ready: Arc<ReadyQueue>,
+    metrics: Arc<ExecutionMetrics>,
     capacity: Arc<dyn ExecutionCapacity>,
     instances: Arc<InstanceManager>,
     operations: Arc<PendingOperations>,
@@ -102,6 +103,7 @@ impl<'a> SchedulerPlan<'a> {
 pub(super) struct SchedulerSetup<'a> {
     plan: SchedulerPlan<'a>,
     ready: Arc<ReadyQueue>,
+    metrics: Arc<ExecutionMetrics>,
     capacity: Arc<dyn ExecutionCapacity>,
     operations: Arc<PendingOperations>,
     wake: Arc<dyn ReadySignal>,
@@ -115,15 +117,16 @@ impl SliceScheduler {
         lookup: ResidentLookup,
         metrics: Arc<ExecutionMetrics>,
     ) -> SchedulerSetup<'_> {
-        let ready = Arc::new(ReadyQueue::for_host(&plan, metrics.clone()));
+        let ready = Arc::new(ReadyQueue::for_host(&plan));
         let wake = notifications::ScheduleNotification::for_host(
             &ready,
             lookup,
             operations.readiness(),
             #[cfg(any(test, feature = "test-util"))]
-            metrics,
+            metrics.clone(),
         );
         SchedulerSetup {
+            metrics,
             plan,
             ready,
             capacity,
@@ -154,6 +157,7 @@ impl SchedulerSetup<'_> {
     ) -> Arc<SliceScheduler> {
         Arc::new(SliceScheduler {
             ready: self.ready,
+            metrics: self.metrics,
             instances,
             operations: self.operations,
             completion,
@@ -170,6 +174,15 @@ impl SchedulerSetup<'_> {
 }
 
 impl SliceScheduler {
+    #[cfg(any(test, feature = "test-util"))]
+    fn note_shed(&self) {
+        self.metrics.count(Count::Shed);
+    }
+
+    fn note_dispatch(&self) {
+        self.metrics.count(Count::RequestStart);
+    }
+
     pub(super) fn close(&self) {
         self.ready.close();
     }
@@ -213,7 +226,7 @@ impl InvocationQueue for SliceScheduler {
                     QueueError::Closed => Refusal::Unavailable,
                     QueueError::Full => {
                         #[cfg(any(test, feature = "test-util"))]
-                        self.ready.note_shed();
+                        self.note_shed();
                         Refusal::Overloaded
                     }
                 };
@@ -240,7 +253,7 @@ impl SliceScheduler {
 
     fn shed(&self, job: UnstartedInvocation) {
         #[cfg(any(test, feature = "test-util"))]
-        self.ready.note_shed();
+        self.note_shed();
         InvocationCompletion::finish_unstarted(job, UnstartedCause::Shed);
     }
 }

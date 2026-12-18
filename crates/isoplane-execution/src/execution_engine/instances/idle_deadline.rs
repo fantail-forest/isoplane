@@ -123,7 +123,8 @@ impl IdleDeadline {
 
 impl InstanceManager {
     pub(super) fn last_request_ended(&self, slot: &ResidentInstance) {
-        slot.idle.begin(slot.background().now() + self.idle_limit);
+        slot.idle
+            .begin(slot.background().now() + self.policy.idle_limit);
     }
 
     /// Always arm the stop, even for a resident without background work.
@@ -186,10 +187,10 @@ impl InstanceManager {
         entry: &Arc<Registration>,
         slot: Arc<ResidentInstance>,
     ) {
-        let module = entry.revision();
+        let revision = entry.revision();
         tracing::info!(target: isoplane_contracts::observation::TRANSITION_TARGET,
             event = "instance_transition", tenant = %entry.tenant(),
-            app = %module.app, version = %module.version,
+            app = %revision.app, version = %revision.version,
             instance = slot.id().0, previous = slot.state().as_str(), current = "discarded",
             cause = "no_request_for_background");
         self.discard(&slot);

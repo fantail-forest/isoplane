@@ -44,8 +44,11 @@ impl InstanceManager {
     ) -> Result<Arc<ResidentInstance>, PlacementError> {
         let id = InstanceId::issue().ok_or(PlacementError::IdentifiersExhausted)?;
         let backing = self.reserve_residency(entry, id, expires)?;
-        let platform =
-            InstancePlatform::for_lease(id, self.guest_resources, &entry.generation().executable)?;
+        let platform = InstancePlatform::for_lease(
+            id,
+            self.policy.guest_resources,
+            &entry.generation().executable,
+        )?;
         let idle = Arc::new(IdleDeadline::default());
         let ctx = Arc::new(InstanceExecution::on_platform(
             platform,

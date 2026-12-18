@@ -16,7 +16,7 @@ use crate::{
         instances,
         reclamation::ReclaimProgress,
         shutdown::ShutdownStatus,
-        EngineSource, ExecutionEngine, PressureRelief,
+        EngineSource, ExecutionConfig, ExecutionEngine, PressureRelief,
     },
     fakes::{execution_config, FakeBehaviour},
 };

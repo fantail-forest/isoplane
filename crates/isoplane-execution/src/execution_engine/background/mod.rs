@@ -383,12 +383,12 @@ impl BackgroundWork {
     pub(in crate::execution_engine) fn report(
         &self,
         tenant: &str,
-        module: &isoplane_contracts::identity::Revision,
+        revision: &isoplane_contracts::identity::Revision,
         retained_connections: u64,
     ) {
         let credit = self.credit.lock();
-        tracing::info!(event = "background_accounting", tenant, app = %module.app,
-            version = %module.version, instance = self.instance.0, retained_connections,
+        tracing::info!(event = "background_accounting", tenant, app = %revision.app,
+            version = %revision.version, instance = self.instance.0, retained_connections,
             occupancy_ns = credit.consumed_ns, refilled_ns = credit.refilled_ns,
             unmeasured_intervals = credit.unmeasured_intervals,
             donated_ns = credit.donated_ns, balance_ns = credit.balance_ns,

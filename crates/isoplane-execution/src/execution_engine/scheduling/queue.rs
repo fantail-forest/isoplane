@@ -1,6 +1,5 @@
 //! Serialize acceptance, displacement, worker selection and closure.
 //! Terminal settlement and releasing stopped work happen after unlocking.
-use crate::execution_engine::accounting::statistics::Count;
 mod lanes;
 
 use super::{
@@ -15,7 +14,6 @@ use crate::execution_engine::{
         InvalidStart, ReserveReturns, ReturnError, ReturnReservation, ScheduleResult,
         UnstartedInvocation,
     },
-    ExecutionMetrics,
 };
 use isoplane_contracts::dispatch::Cancellation;
 use lanes::ApplicationTurns;
@@ -39,7 +37,6 @@ type Submission = Result<Option<Box<UnstartedInvocation>>, (QueueError, Box<Unst
 /// remain coalesced per instance and never consume dispatch capacity.
 pub(super) struct ReadyQueue {
     stopping: Cancellation,
-    metrics: Arc<ExecutionMetrics>,
     state: Mutex<QueueState>,
     available: Condvar,
     places: Arc<Semaphore>,
@@ -151,14 +148,13 @@ impl ReadyQueue {
     #[cfg(test)]
     fn new(depth_per_worker: usize, workers: usize) -> Self {
         let plan = SchedulerPlan::new("test", workers, depth_per_worker, 0).unwrap();
-        Self::for_host(&plan, Arc::new(ExecutionMetrics::new()))
+        Self::for_host(&plan)
     }
 
-    pub(super) fn for_host(plan: &SchedulerPlan<'_>, metrics: Arc<ExecutionMetrics>) -> Self {
+    pub(super) fn for_host(plan: &SchedulerPlan<'_>) -> Self {
         let workers = SchedulerPlan::lanes(plan.workers);
         Self {
             stopping: Default::default(),
-            metrics,
             places: Arc::new(Semaphore::new(plan.dispatch_places)),
             available: Condvar::new(),
             handoffs: (0..workers).map(|_| Arc::default()).collect(),
@@ -185,15 +181,6 @@ impl ReadyQueue {
 
     pub(super) fn is_closed(&self) -> bool {
         self.state.lock().closed
-    }
-
-    #[cfg(any(test, feature = "test-util"))]
-    pub(super) fn note_shed(&self) {
-        self.metrics.count(Count::Shed);
-    }
-
-    pub(super) fn note_dispatch(&self) {
-        self.metrics.count(Count::RequestStart);
     }
 
     fn update_handoff(&self, state: &mut QueueState) {

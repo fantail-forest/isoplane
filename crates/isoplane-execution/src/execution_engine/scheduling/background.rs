@@ -48,7 +48,7 @@ impl SliceScheduler {
         execution
             .wakes()
             .selected(operations::Selection::Background);
-        self.ready.note_dispatch();
+        self.note_dispatch();
         execution.start_background();
         owner.in_scope(|| {
             let ready = self

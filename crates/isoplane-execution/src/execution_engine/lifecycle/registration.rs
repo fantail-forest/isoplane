@@ -108,15 +108,15 @@ impl DeploymentLifecycle {
     }
 
     pub(super) fn retire_generation(&self, entry: &Arc<Registration>) {
-        let mut modules = self.scope.current.write();
+        let mut registrations = self.scope.current.write();
         let revision = entry.revision();
-        if modules
+        if registrations
             .get(revision)
             .is_some_and(|current| Arc::ptr_eq(current, entry))
         {
-            modules.remove(revision);
+            registrations.remove(revision);
             entry.close();
-            drop(modules);
+            drop(registrations);
             self.scope.instances.retire(entry);
         }
     }

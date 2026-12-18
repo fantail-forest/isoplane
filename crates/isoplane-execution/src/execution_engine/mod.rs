@@ -100,19 +100,22 @@ pub mod testing {
 #[serde(default, deny_unknown_fields)]
 /// Per-host limits, scheduling policy and operating budgets.
 pub struct ExecutionConfig {
+    /// Label used in worker names and diagnostic events.
     #[serde(skip)]
     pub name: String,
     /// Maximum live instances for each application across its versions.
     pub instances_per_application: u32,
     /// Maximum concurrent HTTP request dispatches sharing one guest instance.
     pub requests_per_instance: std::num::NonZeroU16,
-    /// The bound on concurrently Hot dispatches.
+    /// Worker count and upper bound on concurrent guest turns.
     pub exec_threads: usize,
     /// Async workers serving guest I/O and wake sources.
     pub reactor_threads: usize,
     /// Queued dispatch capacity contributed by each execution thread to the shared backlog.
     pub queue_depth_per_worker: usize,
-    pub max_idle_per_module: usize,
+    /// Largest warm pool retained for each registered generation.
+    #[serde(rename = "max_idle_per_module")]
+    pub max_idle_per_generation: usize,
     /// Per-instance byte cap for undelivered future payloads and read reservations.
     /// Reads wait for capacity; zero refuses nonempty results. Transport buffers
     /// and the guest heap are excluded.
@@ -129,7 +132,9 @@ pub struct ExecutionConfig {
     pub cancellation_grace_ms: u64,
     /// Host resources retained on behalf of each guest instance.
     pub guest_resources: isoplane_sandbox::wasm_sandbox::GuestResourceLimits,
+    /// Per-route failure policy applied at invocation admission.
     pub breaker: RouteBreakerConfig,
+    /// Period between passes over idle residents.
     pub sweep_interval_ms: u64,
     /// Stop a resident this long after the final active request finishes,
     /// including residents with no timers or other retained work.
@@ -146,7 +151,7 @@ impl Default for ExecutionConfig {
             exec_threads: 1,
             reactor_threads: 1,
             queue_depth_per_worker: 64,
-            max_idle_per_module: 64,
+            max_idle_per_generation: 64,
             buffered_future_bytes: 256 * 1024,
             response_queue_bytes: isoplane_contracts::streams::DEFAULT_RESPONSE_QUEUE_BYTES,
             slice_wall_ms_cap: 30_000,
@@ -192,6 +197,25 @@ pub enum EngineStartError {
 }
 
 impl ExecutionConfig {
+    fn admission(&self) -> admission::AdmissionPolicy {
+        admission::AdmissionPolicy {
+            breaker: self.breaker,
+            slice_wall_ms_cap: self.slice_wall_ms_cap,
+            response_queue_bytes: self.response_queue_bytes,
+        }
+    }
+
+    fn placement(&self) -> instances::PlacementPolicy {
+        instances::PlacementPolicy {
+            name: self.name.clone(),
+            instances_per_application: self.instances_per_application,
+            requests_per_instance: self.requests_per_instance,
+            max_idle_per_generation: self.max_idle_per_generation,
+            guest_resources: self.guest_resources,
+            idle_limit: Duration::from_millis(self.background_idle_limit_ms),
+        }
+    }
+
     fn scheduling(&self) -> Result<scheduling::SchedulerPlan<'_>, InvalidExecutionConfig> {
         if self.response_queue_bytes == 0 {
             return Err(InvalidExecutionConfig::ResponseQueue);
@@ -365,7 +389,8 @@ impl ExecutionEngine {
         let metrics = Arc::new(ExecutionMetrics::new());
         let shutdown = Arc::new(AtomicBool::new(false));
         let operations = Arc::new(PendingOperations::new(cfg.buffered_future_bytes));
-        let placement = InstanceManager::configure(&cfg, capacity.clone(), metrics.clone());
+        let placement =
+            InstanceManager::configure(cfg.placement(), capacity.clone(), metrics.clone());
         let scheduling = SliceScheduler::configure(
             plan,
             capacity,
@@ -399,7 +424,7 @@ impl ExecutionEngine {
         );
         let scheduler = scheduling.bind(instances.clone(), completion, tasks.clone());
         let admission = admission::InvocationAdmission::new(
-            &cfg,
+            cfg.admission(),
             lifecycle.clone(),
             scheduler.clone(),
             metrics.clone(),
@@ -440,9 +465,9 @@ impl ExecutionEngine {
     /// moment the guest returns but acquirable only once `finish_and_release`
     /// pools it, and the response leaves before that.
     #[cfg(any(test, feature = "test-util"))]
-    pub fn idle_instances(&self, module: &Revision) -> Option<usize> {
+    pub fn idle_instances(&self, revision: &Revision) -> Option<usize> {
         self.lifecycle
-            .current(module)
+            .current(revision)
             .map(|e| e.generation().idle())
     }
 

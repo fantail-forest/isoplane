@@ -23,7 +23,6 @@ use super::{
     route_breaker::{RouteBreaker, RouteKeyId},
     scheduling::{InvocationQueue, ScheduledInvocation},
     state::{self, PlacementRequest, RegisteredTargets, TargetMatch, UnstartedInvocation},
-    ExecutionConfig,
 };
 
 #[cfg(test)]
@@ -31,6 +30,12 @@ use isoplane_contracts::{
     dispatch::InvocationDispatcher,
     identity::{InvocationTarget, Revision},
 };
+
+pub(super) struct AdmissionPolicy {
+    pub(super) breaker: super::RouteBreakerConfig,
+    pub(super) slice_wall_ms_cap: u32,
+    pub(super) response_queue_bytes: usize,
+}
 
 /// Consume dispatch rights and transfer exactly one unstarted owner into
 /// the scheduler. An admission can neither operate a store nor choose a victim.
@@ -48,7 +53,7 @@ pub(super) struct InvocationAdmission {
 
 impl InvocationAdmission {
     pub(super) fn new(
-        cfg: &ExecutionConfig,
+        policy: AdmissionPolicy,
         targets: Arc<dyn RegisteredTargets>,
         queue: Arc<dyn InvocationQueue>,
         metrics: Arc<ExecutionMetrics>,
@@ -61,9 +66,9 @@ impl InvocationAdmission {
             metrics,
             reports,
             tasks,
-            breaker: RouteBreaker::new(cfg.breaker),
-            wall_cap: cfg.slice_wall_ms_cap,
-            response_bytes: cfg.response_queue_bytes,
+            breaker: RouteBreaker::new(policy.breaker),
+            wall_cap: policy.slice_wall_ms_cap,
+            response_bytes: policy.response_queue_bytes,
             next_dispatch: AtomicU64::new(1),
         }
     }

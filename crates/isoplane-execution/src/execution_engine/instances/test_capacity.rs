@@ -1,4 +1,4 @@
-use super::ExecutionConfig;
+use crate::execution_engine::ExecutionConfig;
 use isoplane_contracts::capacity::{
     CapacityError, CapacityLease, CapacityRequest, ExecutionCapacity, ReservationPolicy,
 };

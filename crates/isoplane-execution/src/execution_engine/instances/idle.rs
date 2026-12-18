@@ -37,7 +37,7 @@ pub(super) enum IdleReturn {
 pub(in crate::execution_engine) struct IdleInstances {
     warm: Mutex<IdleList>,
     max_idle: usize,
-    /// Set once the module is retired; instances released afterwards are
+    /// Set when the generation retires. Instances released afterwards are
     /// discarded instead of pooled.
     retired: std::sync::atomic::AtomicBool,
 }

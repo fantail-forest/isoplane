@@ -52,10 +52,10 @@ impl ReleaseResident for InstanceManager {
         drop(shared);
         slot.discard();
         self.residents.forget(&slot);
-        let module = entry.revision();
+        let revision = entry.revision();
         tracing::info!(target: isoplane_contracts::observation::TRANSITION_TARGET,
-            event = "instance_transition", tenant = %entry.tenant(), app = %module.app,
-            version = %module.version, instance = id.0, previous = "parked", current = "discarded", cause);
+            event = "instance_transition", tenant = %entry.tenant(), app = %revision.app,
+            version = %revision.version, instance = id.0, previous = "parked", current = "discarded", cause);
         drop(execution);
         if let Some((places, jobs)) = returning {
             places.publish(jobs.collect());

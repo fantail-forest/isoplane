@@ -80,7 +80,7 @@ fn clones_of_one_template_never_share_entropy() {
     // may also join an instance whose dispatch has answered but not yet ended,
     // so every step draws.
     let executor = execution::start(ExecutionConfig {
-        max_idle_per_module: 0,
+        max_idle_per_generation: 0,
         ..isoplane_harness::fakes::execution_config("entropy")
     });
     let act = Arc::new(FakeActivator::named(

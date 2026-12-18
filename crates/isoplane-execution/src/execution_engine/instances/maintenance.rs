@@ -21,7 +21,7 @@ impl InstanceManager {
     ) -> std::io::Result<()> {
         let instances = Arc::downgrade(self);
         let tasks = self.tasks.clone();
-        let name = format!("{}-idle", self.name);
+        let name = format!("{}-idle", self.policy.name);
         let subscriber = tracing::dispatcher::get_default(Clone::clone);
         let handle = std::thread::Builder::new().name(name).spawn(move || {
             let _subscriber = tracing::dispatcher::set_default(&subscriber);
@@ -36,7 +36,7 @@ impl InstanceManager {
                 let swept =
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| manager.sweep_idle()));
                 if swept.is_err() {
-                    tracing::error!(engine=%manager.name,"a maintenance pass panicked");
+                    tracing::error!(engine=%manager.policy.name,"a maintenance pass panicked");
                 }
             }
         })?;
@@ -48,7 +48,7 @@ impl InstanceManager {
         if let Some(handle) = self.maintenance.lock().take() {
             handle.thread().unpark();
             if handle.thread().id() != std::thread::current().id() && handle.join().is_err() {
-                tracing::error!(engine=%self.name,"the maintenance worker panicked while stopping");
+                tracing::error!(engine=%self.policy.name,"the maintenance worker panicked while stopping");
                 return ShutdownStatus::Failed;
             }
         }

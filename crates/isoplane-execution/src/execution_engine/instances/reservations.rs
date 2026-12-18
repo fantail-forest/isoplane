@@ -84,7 +84,7 @@ impl InstanceManager {
     }
 
     fn recover_room(&self, entry: &Arc<Registration>) -> bool {
-        let limit = self.instances_per_application;
+        let limit = self.policy.instances_per_application;
         if limit == 0 {
             return false;
         }

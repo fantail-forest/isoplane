@@ -49,8 +49,8 @@ impl DeploymentLifecycle {
         reference: &TemplateReference,
         mode: RegistrationMode,
     ) -> Result<Option<RevisionRegistration>, LifecycleError> {
-        let modules = self.scope.current.read();
-        let Some(current) = modules.get(&reference.revision) else {
+        let registrations = self.scope.current.read();
+        let Some(current) = registrations.get(&reference.revision) else {
             return Ok(None);
         };
         if current.single_use() {

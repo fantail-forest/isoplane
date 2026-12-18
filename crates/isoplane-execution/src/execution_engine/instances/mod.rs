@@ -70,7 +70,6 @@ use super::{
     lifecycle::Registration,
     reclamation,
     state::{self, scope::OperationRuntime, PlacementError},
-    ExecutionConfig,
 };
 
 mod eviction;
@@ -80,9 +79,19 @@ mod maintenance;
 pub(super) use generation::{Closed, GenerationPool, Release, Reuse};
 mod occupancy;
 
+/// Placement is independent of queue sizing, admission and reactor policy.
+pub(super) struct PlacementPolicy {
+    pub(super) name: String,
+    pub(super) instances_per_application: u32,
+    pub(super) requests_per_instance: std::num::NonZeroU16,
+    pub(super) max_idle_per_generation: usize,
+    pub(super) guest_resources: isoplane_sandbox::wasm_sandbox::GuestResourceLimits,
+    pub(super) idle_limit: Duration,
+}
+
 /// Issue the read-only lookup before binding a runtime that can send wakes.
-pub(super) struct PlacementSetup<'a> {
-    cfg: &'a ExecutionConfig,
+pub(super) struct PlacementSetup {
+    policy: PlacementPolicy,
     residents: Arc<Residents>,
     capacity: Arc<dyn isoplane_contracts::capacity::ExecutionCapacity>,
     metrics: Arc<ExecutionMetrics>,
@@ -91,14 +100,10 @@ pub(super) struct PlacementSetup<'a> {
 pub(super) struct InstanceManager {
     residents: Arc<Residents>,
     occupancy: Arc<Occupancy>,
-    instances_per_application: u32,
-    max_idle: usize,
-    name: String,
-    guest_resources: isoplane_sandbox::wasm_sandbox::GuestResourceLimits,
+    policy: PlacementPolicy,
     runtime: Arc<OperationRuntime>,
     capacity: Arc<dyn isoplane_contracts::capacity::ExecutionCapacity>,
     tasks: state::tasks::TaskScope,
-    idle_limit: Duration,
     metrics: Arc<ExecutionMetrics>,
     pressure: reclamation::MemoryReclamation<Prefetched>,
     maintenance: Mutex<Option<std::thread::JoinHandle<()>>>,
@@ -107,12 +112,12 @@ pub(super) struct InstanceManager {
 
 impl InstanceManager {
     pub(super) fn configure(
-        cfg: &ExecutionConfig,
+        policy: PlacementPolicy,
         capacity: Arc<dyn isoplane_contracts::capacity::ExecutionCapacity>,
         metrics: Arc<ExecutionMetrics>,
-    ) -> PlacementSetup<'_> {
+    ) -> PlacementSetup {
         PlacementSetup {
-            cfg,
+            policy,
             residents: Arc::default(),
             capacity,
             metrics,
@@ -120,7 +125,7 @@ impl InstanceManager {
     }
 }
 
-impl PlacementSetup<'_> {
+impl PlacementSetup {
     pub(super) fn lookup(&self) -> ResidentLookup {
         self.residents.lookup()
     }
@@ -132,22 +137,18 @@ impl PlacementSetup<'_> {
         returns: state::ReserveReturns,
     ) -> Arc<InstanceManager> {
         let Self {
-            cfg,
+            policy,
             residents,
             capacity,
             metrics,
         } = self;
         Arc::new(InstanceManager {
             residents,
-            occupancy: Arc::new(Occupancy::new(cfg.requests_per_instance)),
-            instances_per_application: cfg.instances_per_application,
-            max_idle: cfg.max_idle_per_module,
-            name: cfg.name.clone(),
-            guest_resources: cfg.guest_resources,
+            occupancy: Arc::new(Occupancy::new(policy.requests_per_instance)),
+            policy,
             runtime,
             capacity,
             tasks,
-            idle_limit: Duration::from_millis(cfg.background_idle_limit_ms),
             metrics,
             pressure: reclamation::MemoryReclamation::new(returns),
             maintenance: Mutex::default(),

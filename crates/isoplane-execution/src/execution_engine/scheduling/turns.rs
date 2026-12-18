@@ -136,7 +136,7 @@ impl SliceScheduler {
                 return;
             }
         };
-        self.ready.note_dispatch();
+        self.note_dispatch();
         if self.completion.before_start(&lease, &owner).is_some() {
             return;
         }

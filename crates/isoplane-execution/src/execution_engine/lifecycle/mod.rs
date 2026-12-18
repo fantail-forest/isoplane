@@ -230,10 +230,10 @@ impl DeploymentLifecycle {
     ) -> Result<RevisionRegistration, LifecycleError> {
         self.ensure_running()?;
         let tenant = generation.tenant();
-        let module = generation.template().revision.clone();
+        let revision = generation.template().revision.clone();
         let authority = isoplane_contracts::identity::RegistrationAuthority::issue(
             tenant.to_owned(),
-            module.clone(),
+            revision.clone(),
         )
         .ok_or(LifecycleError::Unavailable)?;
         let (first, role) = first_activation::FirstActivation::open(authority.id(), mode);
@@ -256,7 +256,7 @@ impl DeploymentLifecycle {
         }
         let entry = Arc::new(entry);
         let handle = entry.handle(self, role);
-        if let Some(previous) = self.install(module, entry)? {
+        if let Some(previous) = self.install(revision, entry)? {
             self.scope.instances.retire(&previous);
         }
         Ok(handle)
@@ -267,14 +267,14 @@ impl DeploymentLifecycle {
         revision: Revision,
         entry: Arc<Registration>,
     ) -> Result<Option<Arc<Registration>>, LifecycleError> {
-        let mut modules = self.scope.current.write();
+        let mut registrations = self.scope.current.write();
         self.ensure_running()?;
         let mut generations = self.scope.issued.write();
         if generations.len() == generations.capacity() {
             generations.retain(|_, entry| entry.strong_count() != 0);
         }
         generations.insert(entry.authority.id(), Arc::downgrade(&entry));
-        let previous = modules.insert(revision, entry);
+        let previous = registrations.insert(revision, entry);
         if let Some(previous) = &previous {
             previous.close();
         }
@@ -283,8 +283,8 @@ impl DeploymentLifecycle {
 
     #[cfg(test)]
     fn withdraw(&self, revision: &Revision) -> Option<Arc<Registration>> {
-        let mut modules = self.scope.current.write();
-        let removed = modules.remove(revision)?;
+        let mut registrations = self.scope.current.write();
+        let removed = registrations.remove(revision)?;
         removed.close();
         Some(removed)
     }
