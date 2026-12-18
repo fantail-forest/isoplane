@@ -105,7 +105,7 @@ impl InstallationInput {
         )?;
         Ok(BoundInputs {
             catalog,
-            plan,
+            inputs: ExecutableLoader::preparation(plan),
             target: Target::Installation {
                 loader: Arc::new(loader),
                 writer: Arc::new(writer),

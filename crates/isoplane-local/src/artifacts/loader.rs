@@ -1,25 +1,41 @@
-//! Preparation and serving have separate entry points. An installed
-//! loader can only restore a descriptor with a verified backing lease.
+//! Readers are bound to one preparation plan or one installation.
+//! A plan can verify a capture and pin a project layer. A serving
+//! installation can only open a descriptor with a verified backing lease.
+use super::{baseline::read_error, project::ProjectLayers, store::ImageLease};
+use isoplane_contracts::lifecycle::PublicationCondition;
 use isoplane_providers::{
     application_metadata_source::{Descriptor, PreparationRecord},
-    artifact_manager::{ArtifactError, PreparationInputs},
+    artifact_manager::{ArtifactError, PreparationInputs, TemplateLease},
 };
-use isoplane_sandbox::wasm_sandbox::ApplicationPlan;
+use isoplane_sandbox::wasm_sandbox::{
+    ApplicationCapture, ApplicationPlan, PreparedTemplate, RestoredImage, ServingTemplate,
+};
+use std::sync::Arc;
 
 #[cfg(unix)]
 mod installed;
 #[cfg(unix)]
-pub(super) use installed::{private, ExecutableLoader};
+pub(super) use installed::private;
+#[cfg(unix)]
+pub(super) type InstalledLoader = ExecutableLoader<installed::Installation>;
 
-#[cfg(not(unix))]
-pub(super) struct ExecutableLoader;
+pub(super) struct ExecutableLoader<Source> {
+    source: Source,
+}
 
-impl ExecutableLoader {
-    pub(super) fn preparation(
-        plan: &ApplicationPlan,
+impl ExecutableLoader<ApplicationPlan> {
+    pub(super) fn preparation(plan: ApplicationPlan) -> Self {
+        Self { source: plan }
+    }
+
+    /// A descriptor alone cannot authorize preparation. Match the
+    /// record, its settings and the inputs of the bound plan.
+    pub(super) fn load(
+        &self,
         descriptor: &Descriptor,
         record: PreparationRecord,
     ) -> Result<PreparationInputs<ApplicationPlan>, ArtifactError> {
+        let plan = &self.source;
         record
             .settings
             .authorize(&descriptor.owner, &descriptor.condition.revision)?;
@@ -39,5 +55,67 @@ impl ExecutableLoader {
             settings: record.settings,
             bundle: plan.clone(),
         })
+    }
+
+    /// Load an optional cached application for the same baseline and
+    /// frozen inputs. Publication still belongs to the calling store.
+    pub(super) async fn project(
+        &self,
+        layers: Arc<ProjectLayers>,
+        expected: &PublicationCondition,
+    ) -> Result<Option<(RestoredImage, [u8; 32])>, ArtifactError> {
+        let plan = self.source.clone();
+        let hit = tokio::task::spawn_blocking(move || layers.load(&plan))
+            .await
+            .map_err(|_| ArtifactError::Unavailable)??;
+        if let Some((template, _)) = &hit {
+            self.verify(template, expected)?;
+        }
+        Ok(hit)
+    }
+
+    /// Decode only the immutable output paired with this verified
+    /// mapping. A repeated publication must still prove its contents.
+    pub(super) async fn capture(
+        &self,
+        payload: ApplicationCapture,
+        expected: &PublicationCondition,
+    ) -> Result<(PreparedTemplate, RestoredImage), ArtifactError> {
+        let (output, template) = payload.into_parts();
+        self.verify(&template, expected)?;
+        let base = self.source.base.clone();
+        let identity = template.prepared_identity();
+        let product = tokio::task::spawn_blocking(move || {
+            output
+                .decode(base.sandbox(), identity, base.baseline())
+                .map_err(read_error)
+        })
+        .await
+        .map_err(|_| ArtifactError::Unavailable)??;
+        Ok((product, template))
+    }
+
+    fn verify(
+        &self,
+        template: &RestoredImage,
+        expected: &PublicationCondition,
+    ) -> Result<(), ArtifactError> {
+        if !template.matches_application(expected, self.source.base.baseline()) {
+            return Err(ArtifactError::Corrupt);
+        }
+        Ok(())
+    }
+
+    pub(super) fn session(
+        &self,
+        layers: &ProjectLayers,
+        mut lease: TemplateLease<RestoredImage>,
+    ) -> Result<ImageLease, ArtifactError> {
+        let base = &self.source.base;
+        layers.pin(&mut lease.image);
+        if let Some(baseline) = base.baseline() {
+            lease.image.retain_storage(Arc::new(baseline.clone()));
+        }
+        ServingTemplate::prepared(lease, base.sandbox().clone(), None)
     }
 }

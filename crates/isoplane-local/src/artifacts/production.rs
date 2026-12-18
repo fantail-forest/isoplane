@@ -1,14 +1,14 @@
 //! A single authorized revision. The catalog owns binding, the writer owns
 //! durability, and only this handle can connect a private capture to both.
 use super::loader::ExecutableLoader;
-#[cfg(unix)]
-use super::writer::ArtifactWriter;
 use super::{
     baseline::read_error,
     project::ProjectLayers,
     store::{Image, ImageLease},
     LocalArtifactStore,
 };
+#[cfg(unix)]
+use super::{loader::InstalledLoader, writer::ArtifactWriter};
 #[cfg(unix)]
 use crate::catalog::DeploymentPin;
 use crate::catalog::{LocalApplicationCatalog, RevisionMetadata};
@@ -25,7 +25,7 @@ use isoplane_providers::{
     },
 };
 use isoplane_sandbox::wasm_sandbox::{
-    ApplicationCapture, ApplicationPlan, PreparedTemplate, RestoredImage, ServingTemplate,
+    ApplicationCapture, ApplicationPlan, PreparedTemplate, RestoredImage,
 };
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -34,7 +34,7 @@ enum Target {
     Project(Arc<ProjectLayers>),
     #[cfg(unix)]
     Installation {
-        loader: Arc<ExecutableLoader>,
+        loader: Arc<InstalledLoader>,
         writer: Arc<ArtifactWriter>,
     },
 }
@@ -69,7 +69,7 @@ pub(crate) struct Production {
 
 struct BoundInputs {
     catalog: LocalApplicationCatalog<RevisionMetadata>,
-    plan: ApplicationPlan,
+    inputs: ExecutableLoader<ApplicationPlan>,
     target: Target,
     publication: Option<Publication>,
 }
@@ -135,7 +135,7 @@ pub unsafe fn project(
     let catalog = LocalApplicationCatalog::session_revision(owner, policy, condition, settings)?;
     let inputs = BoundInputs {
         catalog,
-        plan,
+        inputs: ExecutableLoader::preparation(plan),
         target,
         publication: None,
     };
@@ -210,13 +210,10 @@ impl BoundInputs {
         &self,
         layers: &ProjectLayers,
         descriptor: Descriptor,
-        mut template: RestoredImage,
+        template: RestoredImage,
         digest: [u8; 32],
     ) -> Result<Publication, ArtifactError> {
         let condition = descriptor.condition;
-        if !template.matches_application(&condition, self.plan.base.baseline()) {
-            return Err(ArtifactError::Corrupt);
-        }
         let reference = TemplateReference {
             revision: condition.revision.clone(),
             runtime: condition.runtime.clone(),
@@ -231,12 +228,9 @@ impl BoundInputs {
             .catalog
             .host_grant(&reference.revision, &reference)
             .await?;
-        layers.pin(&mut template);
-        if let Some(base) = self.plan.base.baseline() {
-            template.retain_storage(Arc::new(base.clone()))
-        }
         Ok(Publication {
-            lease: Arc::new(ServingTemplate::prepared(
+            lease: Arc::new(self.inputs.session(
+                layers,
                 TemplateLease {
                     reference,
                     owner: descriptor.owner,
@@ -245,8 +239,6 @@ impl BoundInputs {
                     tier: CodeTier::Fast,
                     image: template,
                 },
-                self.plan.base.sandbox().clone(),
-                None,
             )?),
             #[cfg(unix)]
             pin: None,
@@ -337,14 +329,13 @@ impl ArtifactManager<Image, ApplicationPlan, ApplicationCapture>
             return Ok(Executable::Ready(publication.lease.clone()));
         }
         let record = access.catalog.preparation(revision).await?;
-        let inputs = ExecutableLoader::preparation(&access.plan, &descriptor, record)?;
+        let inputs = access.inputs.load(&descriptor, record)?;
         match &access.target {
             Target::Project(layers) => {
-                let plan = access.plan.clone();
-                let reader = layers.clone();
-                let hit = tokio::task::spawn_blocking(move || reader.load(&plan))
-                    .await
-                    .map_err(|_| ArtifactError::Unavailable)??;
+                let hit = access
+                    .inputs
+                    .project(layers.clone(), &descriptor.condition)
+                    .await?;
                 if let Some((template, digest)) = hit {
                     let publication = access.session(layers, descriptor, template, digest).await?;
                     let lease = publication.lease.clone();
@@ -369,19 +360,7 @@ impl ArtifactManager<Image, ApplicationPlan, ApplicationCapture>
         if expected != descriptor.condition || capture.runtime != expected.runtime {
             return Err(ArtifactError::Conflict);
         }
-        let (output, template) = capture.payload.into_parts();
-        if !template.matches_application(&expected, access.plan.base.baseline()) {
-            return Err(ArtifactError::Corrupt);
-        }
-        let plan = access.plan.clone();
-        let identity = template.prepared_identity();
-        let product = tokio::task::spawn_blocking(move || {
-            output
-                .decode(plan.base.sandbox(), identity, plan.base.baseline())
-                .map_err(read_error)
-        })
-        .await
-        .map_err(|_| ArtifactError::Unavailable)??;
+        let (product, template) = access.inputs.capture(capture.payload, &expected).await?;
         let digest = product.manifest_sha256().map_err(read_error)?;
         if let Some(winner) = &access.publication {
             let reference = &winner.lease.reference;
@@ -395,7 +374,7 @@ impl ArtifactManager<Image, ApplicationPlan, ApplicationCapture>
             return Ok(reference.clone());
         }
         let record = access.catalog.preparation(&capture.revision).await?;
-        let inputs = ExecutableLoader::preparation(&access.plan, &descriptor, record)?;
+        let inputs = access.inputs.load(&descriptor, record)?;
         let publication = access.write(inputs, product, template, digest).await?;
         let reference = publication.lease.reference.clone();
         access.publication = Some(publication);

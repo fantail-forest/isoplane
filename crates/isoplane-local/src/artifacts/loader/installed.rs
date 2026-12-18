@@ -1,5 +1,6 @@
 //! Read-only access to a pinned installation. Candidate verification,
 //! restart and a retry after a storage fault use the same decoder.
+use super::ExecutableLoader;
 use crate::artifacts::{
     baseline::read_error, receipt::StoredBase, store::ImageLease, DeploymentReceipt,
     RegistrationPin,
@@ -20,7 +21,7 @@ use std::{
     sync::{Arc, Weak},
 };
 
-pub(in crate::artifacts) struct ExecutableLoader {
+pub(in crate::artifacts) struct Installation {
     owner: String,
     registry: protected::Directory,
     engine: Arc<WasmSandbox>,
@@ -41,7 +42,7 @@ pub(in crate::artifacts) fn private(error: protected::PrivateFileError) -> Artif
     }
 }
 
-impl ExecutableLoader {
+impl ExecutableLoader<Installation> {
     /// # Safety
     /// Native payloads in this protected registry must originate only
     /// from the trusted compiler or authenticated runtime publication.
@@ -57,12 +58,14 @@ impl ExecutableLoader {
         }
         registry.verify().map_err(private)?;
         Ok(Self {
-            owner: owner.to_owned(),
-            registry: registry.to_owned(),
-            engine,
-            native,
-            bases: Mutex::default(),
-            releases,
+            source: Installation {
+                owner: owner.to_owned(),
+                registry: registry.to_owned(),
+                engine,
+                native,
+                bases: Mutex::default(),
+                releases,
+            },
         })
     }
 
@@ -72,8 +75,8 @@ impl ExecutableLoader {
         &self,
         pin: &RegistrationPin,
     ) -> Result<(&str, &Path), ArtifactError> {
-        pin.verify(&self.registry).map_err(private)?;
-        Ok((&self.owner, self.registry.path()))
+        pin.verify(&self.source.registry).map_err(private)?;
+        Ok((&self.source.owner, self.source.registry.path()))
     }
 
     pub(in crate::artifacts) async fn load(
@@ -84,7 +87,7 @@ impl ExecutableLoader {
         revalidate: impl Fn() -> Result<(), ArtifactError> + Send + Sync + 'static,
     ) -> Result<ImageLease, ArtifactError> {
         let reference = descriptor.template.ok_or(ArtifactError::Missing)?;
-        if descriptor.owner != self.owner
+        if descriptor.owner != self.source.owner
             || descriptor.condition != pin.receipt().condition()
             || descriptor.policy != pin.receipt().manifest
             || reference
@@ -95,19 +98,12 @@ impl ExecutableLoader {
         {
             return Err(ArtifactError::Corrupt);
         }
-        grant.verify(&self.owner, &reference)?;
+        grant.verify(&self.source.owner, &reference)?;
         let loader = self.clone();
         let (image, reload) = tokio::task::spawn_blocking(move || {
-            pin.verify(&loader.registry).map_err(private)?;
-            let template = loader.restore(pin.receipt())?;
-            pin.verify(&loader.registry).map_err(private)?;
-            let reload: ImageReload = Box::new(move || {
-                pin.verify(&loader.registry).map_err(private)?;
-                revalidate()?;
-                let restored = loader.restore(pin.receipt())?;
-                pin.verify(&loader.registry).map_err(private)?;
-                Ok(restored)
-            });
+            let template = loader.source.pinned(&pin, || Ok(()))?;
+            let reload: ImageReload =
+                Box::new(move || loader.source.pinned(&pin, &revalidate).map_err(Into::into));
             Ok::<_, ArtifactError>((template, reload))
         })
         .await
@@ -121,9 +117,25 @@ impl ExecutableLoader {
                 tier: CodeTier::Optimized,
                 image,
             },
-            self.engine.clone(),
+            self.source.engine.clone(),
             Some(reload),
         )
+    }
+}
+
+impl Installation {
+    /// Both first load and recovery keep the same verified pin across
+    /// the read. Recovery repeats the original grant check as well.
+    fn pinned(
+        &self,
+        pin: &RegistrationPin,
+        validate: impl FnOnce() -> Result<(), ArtifactError>,
+    ) -> Result<RestoredImage, ArtifactError> {
+        pin.verify(&self.registry).map_err(private)?;
+        validate()?;
+        let restored = self.restore(pin.receipt())?;
+        pin.verify(&self.registry).map_err(private)?;
+        Ok(restored)
     }
 
     fn restore(&self, receipt: &DeploymentReceipt) -> Result<RestoredImage, ArtifactError> {

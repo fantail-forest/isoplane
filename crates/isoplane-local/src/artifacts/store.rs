@@ -54,7 +54,10 @@ impl ArtifactManager<Image> for LocalArtifactStore<ProjectImage> {
 }
 
 #[cfg(unix)]
-use super::{loader::ExecutableLoader, RegistrationPin};
+use super::{
+    loader::{ExecutableLoader, InstalledLoader},
+    RegistrationPin,
+};
 #[cfg(unix)]
 use crate::catalog::{DeploymentPin, DeploymentRecords};
 #[cfg(unix)]
@@ -66,7 +69,7 @@ pub(crate) struct Serving {
     #[cfg(unix)]
     verifier: SelectionVerifier,
     #[cfg(unix)]
-    loader: Arc<ExecutableLoader>,
+    loader: Arc<InstalledLoader>,
     #[cfg(unix)]
     registrations: Arc<RegistrationIndex>,
 }
@@ -171,7 +174,7 @@ impl InstalledArtifacts {
 #[cfg(unix)]
 impl LocalArtifactStore {
     pub(super) async fn readback(
-        loader: &Arc<ExecutableLoader>,
+        loader: &Arc<InstalledLoader>,
         pin: Arc<RegistrationPin>,
     ) -> Result<ImageLease, ArtifactError> {
         use isoplane_providers::application_metadata_source::{
