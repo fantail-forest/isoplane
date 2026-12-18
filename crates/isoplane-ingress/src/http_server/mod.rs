@@ -4,6 +4,7 @@ mod delivery;
 mod headers;
 mod listener;
 mod reply;
+mod routes;
 mod trace;
 mod transport;
 
@@ -16,8 +17,6 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
-pub use crate::application_router::RoutePublisher;
-use crate::application_router::{ApplicationRouter, Routing};
 use crate::metrics::IngressMetrics;
 use admission::RequestAdmission;
 use bytes::Bytes;
@@ -30,6 +29,8 @@ use isoplane_contracts::dispatch::InvocationDispatcher;
 use isoplane_contracts::observation::ExecutionObserver;
 use isoplane_providers::application_metadata_source::ApplicationMetadataSource;
 use listener::{ListenerState, RequestListener};
+pub use routes::RoutePublisher;
+use routes::Routing;
 use tokio::net::TcpListener;
 
 type Body = UnsyncBoxBody<Bytes, anyhow::Error>;
@@ -84,7 +85,7 @@ impl HTTPServer {
         limits: AdmissionLimits,
         observer: Arc<dyn ExecutionObserver>,
     ) -> Self {
-        let routing = Routing::Fixed(Arc::new(ApplicationRouter::new(lookup, dispatcher)));
+        let routing = Routing::fixed(lookup, dispatcher);
         Self::configured(routing, metrics, limits, observer)
     }
 

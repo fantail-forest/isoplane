@@ -2,11 +2,12 @@ use super::{
     admission::{HttpAdmissionError, RequestAdmission},
     listener::Exchange,
     reply::{guest_stream_response, hold_until_body_end, host_response},
+    routes::Routing,
     trace::RequestTrace,
     transport::Delivery,
     Body, HttpError,
 };
-use crate::application_router::{RouteError, Routing};
+use crate::application_router::RouteError;
 use crate::metrics::IngressMetrics;
 use http_body_util::BodyExt;
 use hyper::header::{HeaderValue, RETRY_AFTER};
