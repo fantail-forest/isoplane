@@ -215,6 +215,7 @@ impl MemoryLayer {
     }
 
     /// Iterates stored regions in logical address order, without expanding zero gaps.
+    #[cfg(any(test, feature = "test-util", not(target_os = "linux")))]
     pub fn regions(&self) -> impl Iterator<Item = (usize, &[u8])> {
         self.runs.iter().map(|run| {
             (
@@ -537,11 +538,7 @@ impl MemoryLayer {
     }
 
     /// Logical memory length, including zero gaps.
-    #[expect(
-        clippy::len_without_is_empty,
-        reason = "nothing asks whether an image is empty"
-    )]
-    pub fn len(&self) -> usize {
+    pub(super) fn len(&self) -> usize {
         self.len
     }
     #[cfg(test)]

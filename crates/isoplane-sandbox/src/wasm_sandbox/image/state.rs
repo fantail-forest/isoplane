@@ -2,7 +2,7 @@ use anyhow::bail;
 use serde::{Deserialize, Serialize};
 use wasmtime::Val;
 
-/// LiveState state cannot be represented by the current snapshot format.
+/// The current snapshot format cannot represent the live state.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SnapshotError {
     /// A function-table entry or its size changed from this activation's baseline.

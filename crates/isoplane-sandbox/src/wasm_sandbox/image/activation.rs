@@ -268,7 +268,7 @@ mod tests {
         template
             .fixture()
             .memory_image_arc()
-            .page_eq(0, &[0; crate::wasm_sandbox::IMAGE_PAGE_BYTES]);
+            .page_eq(0, &[0; crate::wasm_sandbox::image::IMAGE_PAGE_BYTES]);
         assert!(
             template.storage_failed(),
             "the fixture must fail the template's storage"

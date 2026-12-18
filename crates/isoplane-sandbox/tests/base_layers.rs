@@ -301,7 +301,7 @@ fn a_layer_stores_only_the_pages_its_application_changed_and_no_native_code() {
         .len();
     assert_eq!(
         size("baseline.bin"),
-        65536 + isoplane_sandbox::wasm_sandbox::IMAGE_PAGE_BYTES as u64,
+        65536 + isoplane_sandbox::wasm_sandbox::testing::IMAGE_PAGE_BYTES as u64,
         "the layer must store one index block and the one page its application changed"
     );
     assert!(
@@ -363,9 +363,10 @@ fn a_failed_baseline_marks_every_layer_over_it_failed() {
     let template =
         load_over(&engine, &base, &directory.path().join("app")).expect("load the layer");
     isoplane_test_support::mapped_backing::truncate(&directory.path().join("base/baseline.bin"));
-    template
-        .memory_image_arc()
-        .page_eq(0, &[0; isoplane_sandbox::wasm_sandbox::IMAGE_PAGE_BYTES]);
+    template.memory_image_arc().page_eq(
+        0,
+        &[0; isoplane_sandbox::wasm_sandbox::testing::IMAGE_PAGE_BYTES],
+    );
     assert!(
         template.storage_failed(),
         "a layer must report the failure of the baseline it reads unchanged pages from"

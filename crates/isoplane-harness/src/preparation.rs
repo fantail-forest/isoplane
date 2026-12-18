@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use isoplane_sandbox::wasm_sandbox::GlobalValue;
+use isoplane_sandbox::wasm_sandbox::testing::GlobalValue;
 use isoplane_sandbox::wasm_sandbox::{ImageSelection, PreparedIdentity};
 use {
     isoplane_contracts::identity::RuntimeVersion,

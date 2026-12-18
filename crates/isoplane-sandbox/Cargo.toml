@@ -24,8 +24,8 @@ hyper-util = { workspace = true, optional = true }
 http-body-util = { workspace = true, optional = true }
 url = { workspace = true, optional = true }
 wasm-encoder.workspace = true
-crc32fast.workspace = true
-fs4.workspace = true
+crc32fast = { workspace = true, optional = true }
+fs4 = { workspace = true, optional = true }
 zstd = {workspace = true, optional = true}
 anyhow = { workspace = true }
 thiserror = { workspace = true }
@@ -51,12 +51,12 @@ libc = { workspace = true }
 windows-sys.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
-nix.workspace = true
+nix = { workspace = true, optional = true }
 
 [features]
 local-debug = []
 # Inspection the test suites use. No shipped build enables it.
-test-util = []
+test-util = ["dep:crc32fast", "dep:fs4", "dep:nix"]
 # Experimental: Rust guests are not a supported guest language yet.
 rust-guests = [
     "isoplane-contracts/rust-guests",

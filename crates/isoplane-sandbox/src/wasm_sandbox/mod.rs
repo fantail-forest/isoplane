@@ -40,21 +40,18 @@ pub use filesystem::{FileSystemError, GuestFile, GuestFiles};
 pub use store::{Initializing, InstanceStore, PopulationSnapshot, StorePopulation};
 
 // Immutable inputs, captured output and storage contracts.
-use image::TemplateImage;
 pub use image::{
     application::{ApplicationBase, ApplicationBundle, ApplicationCapture, ApplicationPlan},
     capture::{CaptureOutput, PreparationStatistics, VerifiedCapture},
-    checkpoint,
     executable::{CompiledModule, NativeInputError, PrecompiledTemplate},
     format::{
         ImageMismatch, ImageSelection, NativeLoad, PreparedError, PreparedIdentity,
         PreparedPayload, PreparedTemplate, ReadAhead,
     },
     runtime::{BaselineImage, BaselineRequest, RuntimeImage, RuntimeSource},
-    state::{CapturedState, GlobalValue, SnapshotError},
-    BackingFault, ImageReload, MemoryLayer, ModuleHash, Prefetched, RestoredImage, ServingTemplate,
-    ARTIFACT_FORMAT, IMAGE_PAGE_BYTES,
+    ImageReload, ModuleHash, Prefetched, RestoredImage, ServingTemplate, ARTIFACT_FORMAT,
 };
+use image::{state::CapturedState, BackingFault, MemoryLayer, TemplateImage};
 
 // Host policies and opaque handles for engine callbacks.
 pub use api::{

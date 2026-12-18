@@ -1,5 +1,7 @@
 //! Immutable template state, native code and verified image mappings.
 pub mod capture;
+// Standalone checkpoint exercises never run during serving or reclamation.
+#[cfg(any(test, feature = "test-util"))]
 pub mod checkpoint;
 pub(crate) mod executable;
 #[cfg(target_os = "linux")]
@@ -14,7 +16,9 @@ pub(crate) mod pages;
 pub mod runtime;
 pub mod state;
 
-pub use memory::{MemoryLayer, IMAGE_PAGE_BYTES};
+pub use memory::MemoryLayer;
+#[cfg(any(test, feature = "test-util"))]
+pub use memory::IMAGE_PAGE_BYTES;
 use std::sync::Arc;
 
 use anyhow::{bail, Result};

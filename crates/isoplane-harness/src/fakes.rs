@@ -12,8 +12,8 @@ use isoplane_contracts::guest::status::{PollStatus, TrapCode};
 use isoplane_contracts::guest::PAGE_SIZE;
 use isoplane_sandbox::wasm_sandbox::PinnedConnection;
 use isoplane_sandbox::wasm_sandbox::{
-    testing::{GuestImport, PlatformServices, StoreBackend},
-    CapturedState, Completion, RemainingBudget, SliceReport,
+    testing::{CapturedState, GuestImport, PlatformServices, StoreBackend},
+    Completion, RemainingBudget, SliceReport,
 };
 use isoplane_sandbox::wasm_sandbox::{GuestFailure, GuestTrap};
 

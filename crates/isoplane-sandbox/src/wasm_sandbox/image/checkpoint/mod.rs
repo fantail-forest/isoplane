@@ -1,4 +1,9 @@
+//! Save and restore a guest after its stack has unwound. The caller
+//! retains the live host context and decides when to deliver the next wake.
 #![forbid(unsafe_code)]
+
+mod transfer;
+pub use transfer::{GuestSnapshot, LocalCheckpoint};
 
 /// Snapshot operation result, retaining underlying storage errors.
 pub type Result<T> = anyhow::Result<T>;

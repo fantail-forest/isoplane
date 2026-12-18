@@ -129,12 +129,12 @@ impl isoplane_sandbox::wasm_sandbox::testing::StoreBackend for PanicsOnDispatch 
     }
     fn capture_mutable_state(
         &mut self,
-    ) -> anyhow::Result<isoplane_sandbox::wasm_sandbox::CapturedState> {
+    ) -> anyhow::Result<isoplane_sandbox::wasm_sandbox::testing::CapturedState> {
         Ok(Default::default())
     }
     fn restore_mutable_state(
         &mut self,
-        _i: &isoplane_sandbox::wasm_sandbox::CapturedState,
+        _i: &isoplane_sandbox::wasm_sandbox::testing::CapturedState,
     ) -> anyhow::Result<()> {
         Ok(())
     }

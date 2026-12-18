@@ -338,7 +338,7 @@ fn a_quarantined_mapping_cannot_be_rebound_or_replaced_by_identical_bytes_from_a
     );
     let mapping = ServingTemplate::prefetch(&lease).unwrap().unwrap();
     isoplane_test_support::mapped_backing::truncate(&path.join("baseline.bin"));
-    backing.page_eq(0, &[0; crate::wasm_sandbox::IMAGE_PAGE_BYTES]);
+    backing.page_eq(0, &[0; crate::wasm_sandbox::image::IMAGE_PAGE_BYTES]);
     assert!(backing.storage_failed());
     let (mut retained, _, _) = request(&lease);
     assert!(matches!(

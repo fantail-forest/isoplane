@@ -4,13 +4,7 @@ use std::path::Path;
 
 use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord};
 use isoplane_contracts::guest::result::ResultRecord;
-use isoplane_sandbox::wasm_sandbox::checkpoint::backing::{
-    LocalSnapshotStorage, SnapshotBytes, SnapshotStorage,
-};
-use isoplane_sandbox::wasm_sandbox::checkpoint::codec::{
-    save, size_bound, Snapshot, SnapshotShape,
-};
-use isoplane_sandbox::wasm_sandbox::checkpoint::Binding;
+use isoplane_sandbox::wasm_sandbox::testing::checkpoint::LocalCheckpoint;
 use isoplane_sandbox::wasm_sandbox::PreparedIdentity;
 use isoplane_sandbox::wasm_sandbox::{
     testing::{GuestImport, PlatformServices, StoreBackend, TemplateImage},
@@ -105,25 +99,9 @@ fn a_disk_delta_restores_the_final_grown_page_and_globals_into_retained_and_fres
         Completion::Parked
     );
     let address = instance.memory().as_ptr();
-    let capacity = size_bound(SnapshotShape {
-        max_memory_bytes: ceiling_bytes,
-        mutable_globals: template.mutable_global_count(),
-    })
-    .unwrap();
-    let storage = LocalSnapshotStorage::new(directory.path()).unwrap();
-    let mut reservation = storage.reserve(SnapshotBytes(capacity)).unwrap();
-    let binding = Binding::new(template.identity(), isoplane_contracts::guest::ABI_REV);
-    let image = instance.capture_mutable_state().unwrap();
-    let changed = instance.changed_ranges();
-    save(
-        reservation.as_mut(),
-        binding,
-        image,
-        instance.memory(),
-        &template.memory_image_arc(),
-        changed.as_deref(),
-    )
-    .unwrap();
+    let mut checkpoint =
+        LocalCheckpoint::capture(&mut instance, &template, directory.path(), ceiling_bytes)
+            .unwrap();
     let dormant = instance
         .evict()
         .expect("a parked Linux pooled layer retains its mappings");
@@ -134,11 +112,7 @@ fn a_disk_delta_restores_the_final_grown_page_and_globals_into_retained_and_fres
         retained.as_mut(),
         &mut fresh as &mut (dyn StoreBackend + Send),
     ] {
-        let snapshot = Snapshot::open(reservation.as_mut(), binding).unwrap();
-        target.restore_mutable_state(snapshot.image()).unwrap();
-        snapshot
-            .apply(reservation.as_mut(), target.memory())
-            .unwrap();
+        checkpoint.restore(&template, target).unwrap();
         assert_eq!(
             target
                 .wake(1, 1, &ResultRecord::Ok(vec![]), RemainingBudget::default())

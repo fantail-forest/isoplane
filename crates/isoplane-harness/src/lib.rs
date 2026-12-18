@@ -13,8 +13,11 @@ use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord, HttpRe
 use isoplane_contracts::guest::result::ResultRecord;
 use isoplane_sandbox::wasm_sandbox::PreparedTemplate;
 use isoplane_sandbox::wasm_sandbox::{
-    testing::{MappedState, StoreBackend, TemplateImage},
-    CapturedState, Completion, GuestFiles, RemainingBudget, SliceReport, WasmSandbox,
+    testing::{
+        checkpoint::{GuestSnapshot, LocalCheckpoint},
+        MappedState, StoreBackend, TemplateImage,
+    },
+    Completion, GuestFiles, RemainingBudget, SliceReport, WasmSandbox,
 };
 
 use isoplane_contracts::identity::{InstanceId, Revision};
@@ -312,7 +315,7 @@ pub struct ReturnedGuest {
     source: Source,
     platform_files: GuestFiles,
     context: Arc<InstanceExecution>,
-    snapshot: Option<(CapturedState, Vec<u8>)>,
+    snapshot: Option<GuestSnapshot>,
     dispatch_budget: RemainingBudget,
 }
 
@@ -473,95 +476,25 @@ impl ReturnedGuest {
     /// completion to the guest restored on another thread.
     pub async fn wake(&mut self, reactor: &Reactor) -> SliceReport {
         let ready = self.await_completion(reactor).await;
-        self.restore_and_wake(ready.future, &ready.result)
+        self.restore_and_wake(ready.future, &ready.result, WakePath::Direct)
     }
 
     /// Polls the saved guest without delivering a host completion.
     pub fn poll(&mut self) -> SliceReport {
-        self.restore_and_wake(0, &ResultRecord::Ok(Vec::new()))
+        self.restore_and_wake(0, &ResultRecord::Ok(Vec::new()), WakePath::Direct)
     }
 
     /// Saves the parked guest in a local snapshot reservation and restores it
     /// on another worker before waking. Host resources stay in the same context.
     pub async fn wake_through_delta(&mut self, reactor: &Reactor) -> SliceReport {
         let ready = self.await_completion(reactor).await;
-        self.restore_delta_and_wake(ready.future, &ready.result)
-            .await
+        self.restore_and_wake(ready.future, &ready.result, WakePath::ThroughDelta)
     }
 
     /// Restores the parked guest from a local snapshot and polls its ready
     /// managed work without delivering a host result. Held I/O stays held.
     pub async fn poll_through_delta(&mut self) -> SliceReport {
-        self.restore_delta_and_wake(0, &ResultRecord::Ok(Vec::new()))
-            .await
-    }
-
-    async fn restore_delta_and_wake(&mut self, future: u64, result: &ResultRecord) -> SliceReport {
-        let (image, memory) = self
-            .snapshot
-            .take()
-            .expect("a wake must follow an empty-stack park");
-        use isoplane_sandbox::wasm_sandbox::checkpoint::backing::SnapshotStorage;
-        let storage =
-            isoplane_sandbox::wasm_sandbox::checkpoint::backing::LocalSnapshotStorage::new(
-                std::env::temp_dir(),
-            )
-            .expect("local snapshot storage");
-        let bytes = isoplane_sandbox::wasm_sandbox::checkpoint::codec::size_bound(
-            isoplane_sandbox::wasm_sandbox::checkpoint::codec::SnapshotShape {
-                max_memory_bytes: memory.len() as u64,
-                mutable_globals: image.globals.len(),
-            },
-        )
-        .expect("bound the parked guest snapshot");
-        let mut reservation = storage
-            .reserve(isoplane_sandbox::wasm_sandbox::checkpoint::backing::SnapshotBytes(bytes))
-            .expect("reserve backing for the parked guest");
-        let binding = isoplane_sandbox::wasm_sandbox::checkpoint::Binding::new(
-            self.template.identity(),
-            isoplane_contracts::guest::ABI_REV,
-        );
-        isoplane_sandbox::wasm_sandbox::checkpoint::codec::save(
-            reservation.as_mut(),
-            binding,
-            image,
-            &memory,
-            &self.template.memory_image_arc(),
-            None,
-        )
-        .expect("capture the parked guest into its local reservation");
-        let saved = isoplane_sandbox::wasm_sandbox::checkpoint::codec::Snapshot::open(
-            reservation.as_mut(),
-            binding,
-        )
-        .expect("validate the local snapshot binding and header");
-        let (outcome, snapshot) = std::thread::scope(|scope| {
-            scope
-                .spawn(|| {
-                    let mut instance = self
-                        .engine
-                        .open_fixture(&self.template, LivePlatform::boxed(self.context.clone()))
-                        .expect("the guest must activate on another worker");
-                    instance
-                        .restore_mutable_state(saved.image())
-                        .expect("restore parked mutable state");
-                    saved
-                        .apply(reservation.as_mut(), instance.memory())
-                        .expect("restore parked memory over the template");
-                    let outcome = instance.wake(
-                        self.context.dispatch_id(),
-                        future,
-                        result,
-                        self.dispatch_budget,
-                    );
-                    let snapshot = capture(&mut instance, &outcome);
-                    (outcome, snapshot)
-                })
-                .join()
-                .expect("the worker must not panic")
-        });
-        self.record_return(&outcome, snapshot);
-        outcome
+        self.restore_and_wake(0, &ResultRecord::Ok(Vec::new()), WakePath::ThroughDelta)
     }
 
     /// Starts `path` and wakes the guest until it finishes, failing after
@@ -671,7 +604,7 @@ impl ReturnedGuest {
             .unwrap_or_else(|| panic!("{what} must produce a response"))
     }
 
-    fn record_return(&mut self, outcome: &SliceReport, snapshot: Option<(CapturedState, Vec<u8>)>) {
+    fn record_return(&mut self, outcome: &SliceReport, snapshot: Option<GuestSnapshot>) {
         self.dispatch_budget = self.dispatch_budget.after(
             self.dispatch_budget
                 .spent_ns
@@ -685,20 +618,36 @@ impl ReturnedGuest {
             .engine
             .open_fixture(&self.template, LivePlatform::boxed(self.context.clone()))
             .expect("the guest must activate");
-        if let Some((image, memory)) = self.snapshot.take() {
-            instance
-                .restore_mutable_state(&image)
-                .expect("the returning guest must restore its saved state");
-            instance.memory().copy_from_slice(&memory);
+        if let Some(snapshot) = self.snapshot.take() {
+            snapshot
+                .restore(&mut instance)
+                .expect("restore the returning guest");
         }
         instance
     }
 
-    fn restore_and_wake(&mut self, future: u64, result: &ResultRecord) -> SliceReport {
-        let (image, memory) = self
+    fn restore_and_wake(
+        &mut self,
+        future: u64,
+        result: &ResultRecord,
+        path: WakePath,
+    ) -> SliceReport {
+        enum Saved {
+            Memory(GuestSnapshot),
+            File(LocalCheckpoint),
+        }
+        let snapshot = self
             .snapshot
             .take()
             .expect("a wake must follow an empty-stack park");
+        let mut saved = match path {
+            WakePath::Direct => Saved::Memory(snapshot),
+            WakePath::ThroughDelta => Saved::File(
+                snapshot
+                    .save(&self.template, &std::env::temp_dir())
+                    .expect("save the parked guest in a local reservation"),
+            ),
+        };
         let (outcome, snapshot) = std::thread::scope(|scope| {
             scope
                 .spawn(|| {
@@ -706,10 +655,13 @@ impl ReturnedGuest {
                         .engine
                         .open_fixture(&self.template, LivePlatform::boxed(self.context.clone()))
                         .expect("the guest must activate on another worker");
-                    instance
-                        .restore_mutable_state(&image)
-                        .expect("the guest globals must restore");
-                    instance.memory().copy_from_slice(&memory);
+                    match &mut saved {
+                        Saved::Memory(snapshot) => snapshot.restore(&mut instance),
+                        Saved::File(checkpoint) => {
+                            checkpoint.restore(&self.template, &mut instance)
+                        }
+                    }
+                    .expect("restore the parked guest");
                     let outcome = instance.wake(
                         self.context.dispatch_id(),
                         future,
@@ -738,15 +690,9 @@ pub fn request(method: &str, path: &str, headers: Vec<(String, String)>) -> Http
     }
 }
 
-fn capture(instance: &mut MappedState, outcome: &SliceReport) -> Option<(CapturedState, Vec<u8>)> {
-    matches!(outcome.completion, Completion::Parked | Completion::Done).then(|| {
-        (
-            instance
-                .capture_mutable_state()
-                .expect("an empty-stack return must be capturable"),
-            instance.memory().to_vec(),
-        )
-    })
+fn capture(instance: &mut MappedState, outcome: &SliceReport) -> Option<GuestSnapshot> {
+    matches!(outcome.completion, Completion::Parked | Completion::Done)
+        .then(|| GuestSnapshot::capture(instance).expect("capture an empty-stack return"))
 }
 
 fn budget(context: &InstanceExecution) -> RemainingBudget {
