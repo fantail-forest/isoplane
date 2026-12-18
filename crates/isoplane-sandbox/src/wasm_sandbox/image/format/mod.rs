@@ -5,6 +5,7 @@ pub(crate) mod native;
 pub(crate) mod prefetch;
 mod residency;
 mod restore;
+pub(super) use restore::ImageReader;
 pub use restore::ImageSelection;
 mod state;
 

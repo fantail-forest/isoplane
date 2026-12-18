@@ -152,7 +152,7 @@ impl WasmSandbox {
             .get();
         let begin = Instant::now();
         let mut store = InstanceStore::begin_runtime(
-            self,
+            self.stores(),
             input.code.template.clone(),
             identity,
             memory_limit,

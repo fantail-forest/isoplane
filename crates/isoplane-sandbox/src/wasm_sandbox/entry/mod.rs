@@ -129,12 +129,12 @@ impl SliceExecutor {
     /// Preparation enters the same metered call path as serving. A
     /// mutable borrow suffices for an unpublished, single-owner store.
     pub(super) fn initialize(
-        sandbox: &super::WasmSandbox,
+        runtime: &std::sync::Arc<super::runtime::StoreRuntime>,
         store: &mut InstanceStore<super::store::Initializing>,
         step: InitializationStep<'_>,
         budget: RemainingBudget,
     ) -> Result<SliceReport, CaptureError> {
-        store.with_initializer(sandbox, step, |guest, step| {
+        store.with_initializer(runtime, step, |guest, step| {
             if budget.slice_wall_ms_cap == 0 {
                 return Err(CaptureError::Deadline);
             }

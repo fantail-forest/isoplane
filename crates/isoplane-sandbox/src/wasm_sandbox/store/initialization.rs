@@ -11,7 +11,8 @@ use crate::wasm_sandbox::{
         format::PreparedIdentity,
     },
     platform::InitializationPlatform,
-    Completion, ExecutionLimit, GuestTrap, SliceReport, TemplateImage, WasmSandbox,
+    runtime::StoreRuntime,
+    Completion, ExecutionLimit, GuestTrap, SliceReport, TemplateImage,
 };
 use std::sync::Arc;
 
@@ -35,7 +36,6 @@ pub struct Initializing {
     owner: PreparationId,
     identity: PreparedIdentity,
     source: CaptureBasis,
-    template: TemplateImage,
     guest: MappedState,
     bindings: InitializationPlatform,
     boundary: Boundary,
@@ -58,7 +58,7 @@ impl InstanceStore<Initializing> {
     }
 
     pub(in crate::wasm_sandbox) fn begin(
-        sandbox: &WasmSandbox,
+        runtime: &Arc<StoreRuntime>,
         input: ApplicationInitialization,
         owner: PreparationId,
         io: Option<std::sync::Arc<crate::wasm_sandbox::PreparationOperations>>,
@@ -66,18 +66,18 @@ impl InstanceStore<Initializing> {
         let (source, identity, settings) = input.into_parts();
         let bindings = InitializationPlatform::application(owner, io, settings)?;
         let (template, basis) = source.mount()?;
-        Self::open(sandbox, owner, identity, template, basis, bindings)
+        Self::open(runtime, owner, identity, template, basis, bindings)
     }
 
     pub(in crate::wasm_sandbox) fn begin_runtime(
-        sandbox: &WasmSandbox,
+        runtime: &Arc<StoreRuntime>,
         template: TemplateImage,
         identity: PreparedIdentity,
         memory_limit: u64,
         log_bytes: usize,
     ) -> Result<Self, CaptureError> {
         Self::open(
-            sandbox,
+            runtime,
             PreparationId::issue()?,
             identity,
             template,
@@ -87,7 +87,7 @@ impl InstanceStore<Initializing> {
     }
 
     fn open(
-        sandbox: &WasmSandbox,
+        runtime: &Arc<StoreRuntime>,
         owner: PreparationId,
         identity: PreparedIdentity,
         template: TemplateImage,
@@ -96,7 +96,7 @@ impl InstanceStore<Initializing> {
     ) -> Result<Self, CaptureError> {
         let guest = template
             .map(
-                sandbox.stores(),
+                runtime,
                 crate::wasm_sandbox::image::MapAccess::Initialization(Box::new(bindings.clone())),
             )
             .map_err(CaptureError::mapping)?;
@@ -129,7 +129,6 @@ impl InstanceStore<Initializing> {
                 owner,
                 identity,
                 source,
-                template,
                 guest,
                 bindings,
                 boundary,
@@ -141,12 +140,12 @@ impl InstanceStore<Initializing> {
     /// unwinds the store can neither be called again nor captured.
     pub(in crate::wasm_sandbox) fn with_initializer(
         &mut self,
-        sandbox: &WasmSandbox,
+        runtime: &Arc<StoreRuntime>,
         step: InitializationStep<'_>,
         run: impl FnOnce(&mut MappedState, InitializationStep<'_>) -> Result<SliceReport, CaptureError>,
     ) -> Result<SliceReport, CaptureError> {
         let state = &mut self.content;
-        state.verify_engine(sandbox)?;
+        state.verify_engine(runtime)?;
         let boundary = std::mem::replace(&mut state.boundary, Boundary::Failed);
         let stage = match (boundary, &step) {
             (Boundary::Begin(Stage::Runtime), InitializationStep::Runtime) => Stage::Runtime,
@@ -188,28 +187,22 @@ impl InstanceStore<Initializing> {
 
     pub(in crate::wasm_sandbox) fn into_capture_state(
         self,
-        sandbox: &WasmSandbox,
+        runtime: &Arc<StoreRuntime>,
     ) -> Result<CaptureState, CaptureError> {
         let state = self.content;
-        state.verify_engine(sandbox)?;
+        state.verify_engine(runtime)?;
         if !matches!(state.boundary, Boundary::Complete) {
             return Err(CaptureError::InvalidRequest(
                 "capture requires completed initialization",
             ));
         }
-        CaptureState::seal(
-            state.template,
-            state.source,
-            state.identity,
-            state.guest,
-            state.bindings,
-        )
+        CaptureState::seal(state.source, state.identity, state.guest, state.bindings)
     }
 }
 
 impl Initializing {
-    fn verify_engine(&self, sandbox: &WasmSandbox) -> Result<(), CaptureError> {
-        if !Arc::ptr_eq(&self.guest.runtime, sandbox.stores()) {
+    fn verify_engine(&self, runtime: &Arc<StoreRuntime>) -> Result<(), CaptureError> {
+        if !Arc::ptr_eq(&self.guest.runtime, runtime) {
             return Err(CaptureError::InvalidRequest(
                 "initialization belongs to a different sandbox",
             ));

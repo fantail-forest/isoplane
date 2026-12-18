@@ -199,7 +199,7 @@ impl WasmSandbox {
         owner: api::PreparationId,
         io: Option<std::sync::Arc<PreparationOperations>>,
     ) -> std::result::Result<InstanceStore<Initializing>, api::CaptureError> {
-        InstanceStore::begin(self, input, owner, io)
+        InstanceStore::begin(self.stores(), input, owner, io)
     }
 
     /// Run a single initialization, resume or collection turn.
@@ -209,7 +209,7 @@ impl WasmSandbox {
         step: api::InitializationStep<'_>,
         budget: RemainingBudget,
     ) -> std::result::Result<SliceReport, api::CaptureError> {
-        entry::SliceExecutor::initialize(self, store, step, budget)
+        entry::SliceExecutor::initialize(self.stores(), store, step, budget)
     }
 
     /// Only complete, independently restored images can reach publication.
@@ -218,6 +218,7 @@ impl WasmSandbox {
         store: InstanceStore<Initializing>,
         storage: &std::path::Path,
     ) -> std::result::Result<image::capture::VerifiedCapture, api::CaptureError> {
-        TemplateImage::capture(self, store.into_capture_state(self)?, storage)
+        let state = store.into_capture_state(self.stores())?;
+        TemplateImage::capture(state, self.image_reader(), storage)
     }
 }

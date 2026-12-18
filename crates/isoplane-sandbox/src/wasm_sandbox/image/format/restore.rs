@@ -86,14 +86,14 @@ impl<'a> ImageSelection<'a> {
     }
 }
 
-pub(in crate::wasm_sandbox::image) struct ImageReader<'a> {
+pub(in crate::wasm_sandbox) struct ImageReader<'a> {
     target: ImageTarget<'a>,
     platform: &'a GuestFiles,
     natives: &'a native::NativeIndex,
 }
 
 impl WasmSandbox {
-    pub(in crate::wasm_sandbox::image) fn image_reader(&self) -> ImageReader<'_> {
+    pub(in crate::wasm_sandbox) fn image_reader(&self) -> ImageReader<'_> {
         ImageReader {
             target: self.image_target(),
             platform: self.platform_files(),
@@ -185,6 +185,10 @@ impl ImageTarget<'_> {
 }
 
 impl ImageReader<'_> {
+    pub(in crate::wasm_sandbox::image) fn target(&self) -> ImageTarget<'_> {
+        self.target
+    }
+
     /// # Safety
     /// Only the controlled host compiler may produce these immutable bytes.
     pub(in crate::wasm_sandbox::image) unsafe fn decode(

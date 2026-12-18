@@ -74,6 +74,25 @@ impl MappedState {
         self.template.report_storage_failure();
     }
 
+    /// The capture basis always comes from the live mapping. An
+    /// initializer carries no independent copy of its template.
+    pub(in crate::wasm_sandbox) fn capture_source(&self) -> TemplateImage {
+        self.template.clone()
+    }
+
+    /// Reconstruct for comparison on this exact runtime. The probe has
+    /// no operation channel and never enters a guest export.
+    pub(in crate::wasm_sandbox) fn map_probe(
+        &self,
+        template: &TemplateImage,
+        bindings: &crate::wasm_sandbox::platform::InitializationPlatform,
+    ) -> Result<Self> {
+        template.map(
+            &self.runtime,
+            crate::wasm_sandbox::image::MapAccess::Initialization(Box::new(bindings.probe())),
+        )
+    }
+
     pub(in crate::wasm_sandbox) fn completed_for(&self, template: &TemplateImage) -> bool {
         self.is_capture_eligible()
             && self.last == Some(Completion::Done)
