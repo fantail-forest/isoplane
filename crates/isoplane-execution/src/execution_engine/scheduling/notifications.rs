@@ -89,7 +89,7 @@ impl ScheduleNotification {
         let Some(queue) = self.queue.upgrade() else {
             return ScheduleResult::Stopped;
         };
-        if queue.state.lock().closed {
+        if queue.is_closed() {
             return ScheduleResult::Stopped;
         }
         let slot = self

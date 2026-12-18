@@ -1,9 +1,6 @@
 //! A start keeps its backlog permit until a worker can enter or refuse it.
 //! A wake holds its own resident reservation through the same wait.
-use std::{
-    collections::{HashMap, VecDeque},
-    sync::Arc,
-};
+use std::sync::Arc;
 
 use futures::FutureExt;
 use isoplane_contracts::{
@@ -12,7 +9,7 @@ use isoplane_contracts::{
 };
 use tokio::sync::OwnedSemaphorePermit;
 
-use super::{ReadyQueue, RunnableSet, SliceScheduler, Turn, Visit, WakeReservation};
+use super::{SliceScheduler, Visit, WakeReservation};
 use crate::execution_engine::{
     completion::{InvocationCompletion, TurnRecovery},
     first_activation::RestorePermit,
@@ -86,7 +83,7 @@ impl Waiting {
         }
     }
 
-    fn release(self) -> Visit {
+    pub(super) fn release(self) -> Visit {
         match self {
             Self::Dispatch(start) => Visit::Dispatch(start.job),
             Self::Wake(wake) => Visit::Wake(wake),
@@ -185,85 +182,6 @@ impl Visit {
     }
 }
 
-#[derive(Clone, Copy, Hash, PartialEq, Eq)]
-pub(super) struct TurnTicket(u64);
-
-#[derive(Default)]
-pub(super) struct PendingTurns {
-    next: u64,
-    pending: HashMap<TurnTicket, Waiting>,
-    granted: VecDeque<Selection>,
-}
-
-impl PendingTurns {
-    pub(super) fn defer(&mut self, work: Waiting) -> Result<TurnTicket, Visit> {
-        let ticket = TurnTicket(self.next);
-        let Some(next) = self.next.checked_add(1) else {
-            return Err(work.release());
-        };
-        self.next = next;
-        self.pending.insert(ticket, work);
-        Ok(ticket)
-    }
-
-    pub(super) fn resolve(&mut self, ticket: TurnTicket, grant: Grant) -> bool {
-        let Some(work) = self.pending.remove(&ticket) else {
-            return false;
-        };
-        self.granted.push_back(Selection::Resumed(work, grant));
-        true
-    }
-
-    pub(super) fn next_ready(&mut self) -> Option<Selection> {
-        self.granted.pop_front()
-    }
-
-    pub(super) fn drain_into(self, stopped: &mut Vec<UnstartedInvocation>) {
-        let waiting = self.pending.into_values().map(Waiting::release);
-        for visit in waiting.chain(self.granted.into_iter().map(Selection::release)) {
-            if let Visit::Dispatch(job) = visit {
-                stopped.push(*job);
-            }
-        }
-    }
-}
-
-impl RunnableSet {
-    pub(super) fn select(&mut self, worker: usize) -> Option<Selection> {
-        // Grants were ordered at the original fair selection. Account the
-        // running turn only while a worker is actually assigned to it.
-        let (app, selected) = if let Some(ready) = self.grants.next_ready() {
-            let app: Arc<str> = Arc::from(ready.application());
-            let queue = self.apps.entry(app.clone()).or_default();
-            if queue.runnable() {
-                self.ready.remove(&(queue.running, queue.ticket));
-            }
-            (app, ready)
-        } else {
-            // Every waiting start already owns a returning queue place.
-            // Wakes have an independent bound of one reservation per store.
-            // Applying the start cap to both can strand a runnable instance.
-            let (_, app) = self.ready.pop_first()?;
-            let selected = self.apps.get_mut(&app)?.take()?;
-            (app, selected)
-        };
-        let queue = self.apps.get_mut(&app)?;
-        queue.running += 1;
-        if queue.runnable() {
-            queue.ticket = self.next_ticket;
-            self.next_ticket += 1;
-            self.ready
-                .insert((queue.running, queue.ticket), app.clone());
-        }
-        self.occupied += 1;
-        self.turns[worker] = Some(Turn {
-            app,
-            started_ns: crate::execution_engine::mono_ns().unwrap_or_default(),
-        });
-        Some(selected)
-    }
-}
-
 impl SliceScheduler {
     pub(super) fn run_turn(
         self: &Arc<Self>,
@@ -331,23 +249,5 @@ impl SliceScheduler {
             }
         });
         None
-    }
-}
-
-impl ReadyQueue {
-    fn defer(&self, work: Waiting) -> Result<TurnTicket, Visit> {
-        let mut state = self.state.lock();
-        if state.closed {
-            return Err(work.release());
-        }
-        state.grants.defer(work)
-    }
-
-    fn resume(&self, ticket: TurnTicket, grant: Grant) {
-        let mut state = self.state.lock();
-        if !state.closed && state.grants.resolve(ticket, grant) {
-            drop(state);
-            self.available.notify_one();
-        }
     }
 }

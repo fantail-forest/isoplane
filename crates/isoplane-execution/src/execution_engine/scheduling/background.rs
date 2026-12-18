@@ -1,4 +1,4 @@
-use std::sync::{atomic::Ordering, Arc};
+use std::sync::Arc;
 
 use isoplane_sandbox::wasm_sandbox::{SliceEntry, WasmSandbox};
 
@@ -65,10 +65,7 @@ impl SliceScheduler {
         *recovery = Some(TurnRecovery::active(&owner));
         owner.add_thread_wait(slot.background().begin_turn());
         slot.wakes().selected(operations::Selection::Background);
-        self.ready
-            .metrics
-            .dispatches
-            .fetch_add(1, Ordering::Relaxed);
+        self.ready.note_dispatch();
         slot.scopes().start_background();
         owner.in_scope(|| {
             let ready = self

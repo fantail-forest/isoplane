@@ -1,4 +1,4 @@
-use std::sync::{atomic::Ordering, Arc};
+use std::sync::Arc;
 use tokio::time::Instant;
 
 #[cfg(test)]
@@ -149,10 +149,7 @@ impl SliceScheduler {
                 return;
             }
         };
-        self.ready
-            .metrics
-            .dispatches
-            .fetch_add(1, Ordering::Relaxed);
+        self.ready.note_dispatch();
         if self.completion.before_start(slot, &owner).is_some() {
             return;
         }
