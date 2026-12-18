@@ -6,7 +6,7 @@ namespace Isoplane.Abi;
 
 /// <summary>
 /// The packed <c>u64</c> that every guest entrypoint returns, as
-/// <c>isoplane-contracts::status::PollStatus</c> encodes it.
+/// <c>isoplane_contracts::guest::status::PollStatus</c> encodes it.
 ///
 /// <code>
 ///   low bits    tag      a <see cref="PollTag"/>

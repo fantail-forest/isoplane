@@ -1,8 +1,6 @@
-use isoplane_guest::isoplane_contracts::guest::invocation::{
-    DispatchKind, DispatchRecord, HttpRequest,
-};
-use isoplane_guest::isoplane_contracts::guest::result::{ResultRecord, WakeRecord};
-use isoplane_guest::isoplane_contracts::guest::status::PollStatus;
+use isoplane_guest::isoplane_abi::dispatch::{DispatchKind, DispatchRecord, HttpRequest};
+use isoplane_guest::isoplane_abi::result::{ResultRecord, WakeRecord};
+use isoplane_guest::isoplane_abi::status::PollStatus;
 use isoplane_guest::testing::{with_stub_host, RESP_HANDLE};
 use isoplane_guest::{Clock, Ctx, Handler, Request, Response};
 
