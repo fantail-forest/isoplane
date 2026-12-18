@@ -1,16 +1,17 @@
 //! Registration, route and first-restore decision belong to this project.
 //! No local session can issue a durable selection or switch a server route.
 use super::project::{PreparedRevision, RevisionSource};
+use super::Failure;
 use isoplane_contracts::{
     identity::RegistrationTarget,
-    lifecycle::{ApplicationLifecycle, RegistrationSource, SelectionDecision},
+    lifecycle::{ApplicationLifecycle, LifecycleError, RegistrationSource, SelectionDecision},
     observation::ExecutionObserver,
 };
 use isoplane_ingress::http_server::RoutePublisher;
 use isoplane_local::catalog;
 use isoplane_sandbox::wasm_sandbox::{
-    ConnectionCeilings, ConnectionLimits, ConnectionSettings, LocalDevelopmentDestinations,
-    NetworkLimits,
+    ConnectionCeilings, ConnectionLimits, ConnectionLimitsError, ConnectionSettings, DnsError,
+    LocalDevelopmentDestinations, NetworkLimits,
 };
 use std::{net::SocketAddr, sync::Arc};
 use tokio::{sync::Notify, task::JoinHandle};
@@ -79,7 +80,23 @@ enum Binding {
     Debug(crate::debug::ActiveDebug),
 }
 
-fn services() -> anyhow::Result<Arc<OperationServices>> {
+/// The previous engine has already been stopped when this can fail.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum StartupError {
+    #[error(transparent)]
+    Limits(#[from] ConnectionLimitsError),
+    #[error(transparent)]
+    Resolver(#[from] DnsError),
+    #[error(transparent)]
+    Engine(#[from] isoplane_execution::execution_engine::EngineStartError),
+    #[error(transparent)]
+    Registration(#[from] LifecycleError),
+    #[cfg(feature = "local-debug")]
+    #[error(transparent)]
+    Debug(#[from] crate::debug::DebugError),
+}
+
+fn services() -> Result<Arc<OperationServices>, StartupError> {
     let network = NetworkLimits::default();
     let limits = ConnectionLimits::new(ConnectionCeilings {
         in_progress: network.instance_pending_connections,
@@ -95,7 +112,7 @@ impl ActiveRevision {
         prepared: PreparedRevision,
         reports: Arc<dyn ExecutionObserver>,
         _changed: Arc<Notify>,
-    ) -> anyhow::Result<Self> {
+    ) -> Result<Self, StartupError> {
         let PreparedRevision {
             generation,
             config,
@@ -181,7 +198,7 @@ impl ActiveRevision {
         routes.publish(route, self.engine.clone());
     }
 
-    pub(super) async fn shutdown(self) -> anyhow::Result<()> {
+    pub(super) async fn shutdown(self) -> Result<(), Failure> {
         let decision = match self.binding {
             Binding::Application { first_use, .. } => Some(first_use),
             #[cfg(feature = "local-debug")]
@@ -195,10 +212,9 @@ impl ActiveRevision {
         if let Some(task) = decision {
             task.await?;
         }
-        anyhow::ensure!(
-            status == ShutdownStatus::Stopped,
-            "execution cleanup failed"
-        );
-        Ok(())
+        match status {
+            ShutdownStatus::Stopped => Ok(()),
+            _ => Err(Failure::Cleanup),
+        }
     }
 }

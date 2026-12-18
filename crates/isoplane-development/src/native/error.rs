@@ -2,8 +2,8 @@
 pub(super) enum Error {
     #[error("owned process operation failed: {0}")]
     Process(#[from] std::io::Error),
-    #[error("local session failed: {0:#}")]
-    Session(#[source] anyhow::Error),
+    #[error("local session failed: {0}")]
+    Session(#[source] crate::session::SessionError),
     #[error("native input buffer is null or exceeds addressable memory")]
     Buffer,
     #[error("native input text is not UTF-8")]
@@ -16,6 +16,6 @@ pub(super) enum Error {
     CacheDirectory,
     #[error("runtime cache operation failed: {0}")]
     Cache(#[from] isoplane_runtime_build::administration::AdminError),
-    #[error("preparing the shared runtime failed: {0:#}")]
-    RuntimePreparation(#[source] anyhow::Error),
+    #[error("preparing the shared runtime failed: {0}")]
+    RuntimePreparation(#[source] crate::session::runtime::PrimingError),
 }

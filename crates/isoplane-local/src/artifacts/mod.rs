@@ -1,4 +1,7 @@
 //! Leased application backing. Only the installation writer can seal settings.
+/// The provider outcome of preparing or handing off a local publication.
+pub use isoplane_providers::artifact_manager::ArtifactError;
+
 mod receipt;
 #[cfg(all(unix, test))]
 pub(crate) use receipt::StoredInputs;

@@ -3,6 +3,7 @@
 use super::{
     activation::{ActiveRevision, EntryPolicy},
     project::Build,
+    Failure,
 };
 use isoplane_ingress::http_server::RoutePublisher;
 use parking_lot::Mutex;
@@ -53,9 +54,11 @@ pub(super) enum Action {
 }
 
 impl Changes {
-    pub(super) fn begin(&self) -> anyhow::Result<()> {
+    pub(super) fn begin(&self) -> Result<(), Failure> {
         let mut state = self.state.lock();
-        anyhow::ensure!(!state.started, "local session was already started");
+        if state.started {
+            return Err(Failure::AlreadyStarted);
+        }
         state.started = true;
         Ok(())
     }
@@ -69,9 +72,11 @@ impl Changes {
         self.state.lock().policy.endpoint()
     }
 
-    pub(super) fn offer(&self, build: Build) -> anyhow::Result<()> {
+    pub(super) fn offer(&self, build: Build) -> Result<(), Failure> {
         let mut state = self.state.lock();
-        anyhow::ensure!(!self.stop.is_cancelled(), "local session has stopped");
+        if self.stop.is_cancelled() {
+            return Err(Failure::Stopped);
+        }
         state.policy.pause();
         let previous = state.pending.take();
         state.pending = Some(Change::new(build, previous));

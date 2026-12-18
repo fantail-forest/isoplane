@@ -4,6 +4,25 @@ use isoplane_runtime_build::administration::CacheAdministration;
 #[cfg(feature = "local-debug")]
 use std::path::PathBuf;
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum PrimingError {
+    #[cfg(not(feature = "local-debug"))]
+    #[error("runtime priming requires local debugger support")]
+    Unavailable,
+    #[cfg(feature = "local-debug")]
+    #[error(transparent)]
+    Cache(#[from] isoplane_runtime_build::administration::AdminError),
+    #[cfg(feature = "local-debug")]
+    #[error(transparent)]
+    Runtime(#[from] isoplane_contracts::identity::SdkError),
+    #[cfg(feature = "local-debug")]
+    #[error(transparent)]
+    Trust(#[from] isoplane_local::trust::TrustError),
+    #[cfg(feature = "local-debug")]
+    #[error(transparent)]
+    Worker(#[from] std::io::Error),
+}
+
 /// What a shared runtime is compiled for: the settings a session of an
 /// application package on it would compile it with.
 #[cfg(feature = "local-debug")]
@@ -21,7 +40,7 @@ pub(crate) fn prepare_runtime(
     wasm: &[u8],
     debug_wasm: &[u8],
     options: Preparation,
-) -> anyhow::Result<isoplane_runtime_build::baseline::RuntimePreparation> {
+) -> Result<isoplane_runtime_build::baseline::RuntimePreparation, PrimingError> {
     use isoplane_contracts::identity::SdkRuntime;
     use isoplane_runtime_build::baseline::RuntimePair;
     use isoplane_sandbox::wasm_sandbox::{ApplicationBundle, ModuleInput};

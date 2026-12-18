@@ -1,5 +1,6 @@
 //! Route diagnostics only to the session whose tasks produced them.
 use super::Events;
+use crate::session::Failure;
 use isoplane_contracts::observation::{ExecutionEvent, ExecutionPhase};
 use tokio::sync::mpsc;
 thread_local! {
@@ -7,12 +8,12 @@ thread_local! {
 }
 
 impl Events {
-    pub(crate) fn run<T>(
+    pub(in crate::session) fn run(
         &self,
         listener_threads: usize,
         filter: &str,
-        session: impl std::future::Future<Output = anyhow::Result<T>>,
-    ) -> anyhow::Result<T> {
+        session: impl std::future::Future<Output = Result<(), Failure>>,
+    ) -> Result<(), Failure> {
         let subscriber = self.subscriber(filter)?;
         let worker_subscriber = subscriber.clone();
         let runtime = tokio::runtime::Builder::new_multi_thread()

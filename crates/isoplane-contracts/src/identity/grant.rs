@@ -25,13 +25,24 @@ pub enum InvalidSettings {
 }
 
 impl GuestSettings {
+    fn check_size(actual_bytes: usize) -> Result<(), InvalidSettings> {
+        if actual_bytes > MAX_RUNTIME_CONFIGURATION_BYTES {
+            return Err(InvalidSettings::TooLarge { actual_bytes });
+        }
+        Ok(())
+    }
+
+    /// Encode the effective project settings in key order. The same byte
+    /// limit applies to escaped JSON here and to a file supplied to a host.
+    pub fn from_values(values: &BTreeMap<String, String>) -> Result<Self, InvalidSettings> {
+        let bytes = serde_json::to_vec(values).map_err(|_| InvalidSettings::InvalidJson)?;
+        Self::check_size(bytes.len())?;
+        Ok(Self(bytes.into()))
+    }
+
     /// Validates a bounded JSON object of string keys and string values.
     pub fn from_json(bytes: &[u8]) -> Result<Self, InvalidSettings> {
-        if bytes.len() > MAX_RUNTIME_CONFIGURATION_BYTES {
-            return Err(InvalidSettings::TooLarge {
-                actual_bytes: bytes.len(),
-            });
-        }
+        Self::check_size(bytes.len())?;
         serde_json::from_slice::<BTreeMap<String, String>>(bytes)
             .map_err(|_| InvalidSettings::InvalidJson)?;
         Ok(Self(Arc::from(bytes)))

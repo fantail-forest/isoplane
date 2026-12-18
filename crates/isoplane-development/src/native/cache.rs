@@ -7,7 +7,6 @@ use super::{
     values::{NativeManifest, NativeText},
     NativeResult,
 };
-#[cfg(feature = "local-debug")]
 use crate::session::runtime;
 use isoplane_runtime_build::administration::{CacheAdministration, CacheInventory, ClearReport};
 use std::path::PathBuf;
@@ -192,9 +191,9 @@ unsafe fn prepare(
     _: &[u8],
     _: &NativeRuntimeOptions,
 ) -> Result<RuntimePreparation, Error> {
-    Err(Error::RuntimePreparation(anyhow::anyhow!(
-        "runtime priming requires local debugger support"
-    )))
+    Err(Error::RuntimePreparation(
+        runtime::PrimingError::Unavailable,
+    ))
 }
 
 /// Reports the compiled runtimes in the per-user runtime cache at the
