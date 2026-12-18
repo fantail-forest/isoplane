@@ -6,11 +6,29 @@ mod grace;
 mod release;
 pub(super) mod reply;
 
-use super::route_breaker::{RouteOutcome, RouteTicket};
-use super::*;
-use isoplane_contracts::dispatch::{Cancellation, MatchDeadline, Refusal};
-use isoplane_contracts::identity::InvocationId;
-use isoplane_contracts::outcome::Outcome;
+use std::{sync::Arc, time::Duration};
+
+use isoplane_contracts::{
+    dispatch::{Cancellation, MatchDeadline, Refusal},
+    guest::{
+        invocation::{DispatchKind, DispatchRecord},
+        status::TrapCode,
+    },
+    identity::{InstanceId, InvocationId},
+    outcome::Outcome,
+};
+use isoplane_sandbox::wasm_sandbox::{Completion, RemainingBudget, SliceReport};
+use parking_lot::{Mutex, RwLock};
+
+use super::{
+    accounting::statistics::ExecutionMetrics,
+    admission::request::{answer, InvocationReply},
+    instances::InstanceManager,
+    lifecycle::Registration,
+    operations::PendingOperations,
+    route_breaker::{RouteOutcome, RouteTicket},
+    state::{self, scope::ReadySignal, PlacementError, PlacementRequest},
+};
 
 /// Ownership at an empty guest stack. A parked invocation keeps all its
 /// request rights. Discard resolves every affected owner.

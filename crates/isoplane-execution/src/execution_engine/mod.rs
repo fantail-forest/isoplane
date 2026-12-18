@@ -3,36 +3,18 @@
 //! Only an accepted invocation can reach the live scheduler. Admission and
 //! delivery use separate ownership from terminal execution. Registration
 //! identity stays pinned through placement, completion and reclamation.
-use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Weak};
-use std::time::{Duration, Instant};
+use std::{
+    sync::{atomic::AtomicBool, Arc, Weak},
+    time::{Duration, Instant},
+};
 
-use parking_lot::{Mutex, RwLock};
-
-#[cfg(any(test, feature = "test-util"))]
-use isoplane_contracts::config::AppManifest;
-use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord};
-use isoplane_contracts::guest::status::{PollStatus, TrapCode};
-use isoplane_sandbox::wasm_sandbox::{Completion, RemainingBudget, SliceReport};
-
-use isoplane_sandbox::wasm_sandbox::WasmSandbox;
-use isoplane_sandbox::wasm_sandbox::{EntryError, SliceEntry, SlicePermit};
-
+use accounting::statistics::ExecutionMetrics;
 pub use accounting::statistics::{ExecutionCounters, ExecutionSnapshot};
-use accounting::{statistics::ExecutionMetrics, ApplicationUsage};
-use completion::disposition::{decide, evict, warm, DispatchEnd};
-use instances::idle::{Allocation, IdleInstances};
-use instances::resident::{LifecycleTier, ResidentInstance, TransitionError};
-#[cfg(any(test, feature = "test-util"))]
-use isoplane_sandbox::wasm_sandbox::testing::InstanceSource;
-use isoplane_sandbox::wasm_sandbox::ServingTemplate;
 use operations::PendingOperations;
+use parking_lot::RwLock;
 pub use route_breaker::RouteBreakerConfig;
-use route_breaker::{RouteBreaker, RouteKeyId};
-use state::index::ShardedMap;
 pub use state::scope::ExecutionServices;
-use state::scope::{InstanceExecution, OperationRuntime, ReadySignal};
+use state::scope::{OperationRuntime, ReadySignal};
 
 mod accounting;
 mod admission;
@@ -60,21 +42,12 @@ pub use lifecycle::DebugRegistration;
 pub use reclamation::ReclaimProgress;
 pub use scheduling::parallelism::ThreadAllocation;
 
-#[cfg(test)]
-use admission::request::RequestRoute;
-use admission::request::{answer, InvocationReply};
-use completion::{BoundaryAction, InvocationCompletion, InvocationOwner, TerminalReason};
-use instances::{InstanceManager, Removal};
-use isoplane_contracts::identity::{InstanceId, Revision};
-use lifecycle::{DeploymentLifecycle, Registration};
-use scheduling::notifications::ScheduleNotification;
-use scheduling::workers::IN_FLIGHT;
-use scheduling::{handoff_requested, SliceScheduler, Visit, WakeItem};
+use completion::InvocationCompletion;
+use instances::InstanceManager;
+use isoplane_contracts::identity::Revision;
+use lifecycle::DeploymentLifecycle;
+use scheduling::{notifications::ScheduleNotification, SliceScheduler};
 pub use state::artifacts::{ServingArtifacts, ServingImage};
-use state::{
-    HttpExchange, InFlight, InstanceLease, PlacementError, PlacementRequest, Resident,
-    UnstartedCause, UnstartedInvocation,
-};
 
 /// Test drivers can exercise individual turns and inspect accounting. The
 /// feature is unavailable in shipping builds.

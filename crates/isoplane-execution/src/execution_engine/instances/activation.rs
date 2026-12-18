@@ -1,8 +1,12 @@
 //! The instance manager owns reservations and bounded retry. A prefetched
 //! mapping is speculative and cannot stand in for the serving lease.
-use super::*;
-use crate::execution_engine::state::AcquisitionOperation;
-use isoplane_sandbox::wasm_sandbox::{ActivationError, StoreRequest, WasmSandbox};
+use std::sync::Arc;
+
+use isoplane_contracts::identity::InstanceId;
+use isoplane_sandbox::wasm_sandbox::{ActivationError, ServingTemplate, StoreRequest, WasmSandbox};
+
+use super::{resident::ResidentInstance, InstanceManager};
+use crate::execution_engine::{lifecycle::Registration, state::AcquisitionOperation};
 
 impl InstanceManager {
     pub(in crate::execution_engine) fn prefetch(

@@ -1,5 +1,6 @@
-use crate::execution_engine::InvocationReply;
 use isoplane_sandbox::wasm_sandbox::ReplyStream;
+
+use crate::execution_engine::admission::request::InvocationReply;
 pub(crate) fn deliver(
     stream: &ReplyStream,
     dispatch_id: u64,

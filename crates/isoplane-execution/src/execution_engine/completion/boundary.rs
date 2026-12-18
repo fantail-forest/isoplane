@@ -1,4 +1,19 @@
-use crate::execution_engine::*;
+use std::{
+    sync::{atomic::Ordering, Arc},
+    time::Duration,
+};
+
+use isoplane_contracts::guest::status::PollStatus;
+use isoplane_sandbox::wasm_sandbox::{Completion, EntryError, SliceReport};
+
+use super::{
+    disposition::{decide, evict, warm, DispatchEnd},
+    BoundaryAction, InvocationCompletion, InvocationOwner, TerminalReason,
+};
+use crate::execution_engine::{
+    instances::resident::{LifecycleTier, ResidentInstance},
+    state::InstanceLease,
+};
 
 /// Only a returned call can carry an active owner and measured usage.
 /// A refusal leaves the start queue or operation directory untouched.

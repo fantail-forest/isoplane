@@ -1,9 +1,11 @@
 //! Per-generation restore and publication fence. The engine owns restoration.
 //! Only the publication task can claim and record the durable decision.
-use super::PlacementError;
-use isoplane_contracts::lifecycle::{LifecycleError, SelectionDecision};
 use std::sync::Arc;
+
+use isoplane_contracts::lifecycle::{LifecycleError, SelectionDecision};
 use tokio::sync::watch;
+
+use super::state::PlacementError;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {

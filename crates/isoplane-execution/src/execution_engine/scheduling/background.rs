@@ -1,5 +1,22 @@
-use crate::execution_engine::operations::INSTANCE_WORK;
-use crate::execution_engine::*;
+use std::sync::{atomic::Ordering, Arc};
+
+use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord};
+use isoplane_sandbox::wasm_sandbox::{RemainingBudget, SliceEntry, WasmSandbox};
+
+use super::{workers::IN_FLIGHT, SliceScheduler};
+use crate::execution_engine::{
+    instances::resident::{LifecycleTier, ResidentInstance},
+    operations::{self, INSTANCE_WORK},
+    state::InstanceLease,
+};
+
+#[cfg(test)]
+use std::time::Duration;
+
+#[cfg(test)]
+use super::Visit;
+#[cfg(test)]
+use crate::execution_engine::{admission::request::RequestRoute, ExecutionConfig};
 
 impl SliceScheduler {
     pub(in crate::execution_engine) fn schedule_remaining(

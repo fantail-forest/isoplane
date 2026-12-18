@@ -1,9 +1,25 @@
 use super::*;
 use crate::execution_engine::scheduling::workers::worker_tests::{app, executor, http, manifest};
 use crate::fakes::*;
-use crate::test_events::Events;
-use isoplane_test_support::wait_for;
-use isoplane_test_support::WAT_DISPATCH_ID;
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Weak,
+};
+
+use isoplane_contracts::{guest::status::PollStatus, identity::Revision};
+use isoplane_sandbox::wasm_sandbox::{testing::InstanceSource, SliceEntry};
+use isoplane_test_support::{wait_for, WAT_DISPATCH_ID};
+
+use crate::{
+    execution_engine::{
+        admission::request::RequestRoute,
+        now_ms,
+        route_breaker::{RouteBreakerConfig, RouteKeyId},
+        scheduling::{SliceScheduler, Visit},
+        ExecutionConfig, ExecutionEngine,
+    },
+    test_events::Events,
+};
 
 #[test]
 fn terminal_dispatches_release_the_breaker_probe_before_their_last_reference() {

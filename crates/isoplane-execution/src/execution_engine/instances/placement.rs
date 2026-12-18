@@ -1,8 +1,23 @@
 //! Bounded placement. Pressure affects fresh residency only, and a
 //! fallback join never changes the cause of a failed acquisition.
-use super::*;
-use crate::execution_engine::first_activation::RestorePermit;
-use isoplane_contracts::capacity::CapacityLease;
+use std::{
+    sync::{atomic::Ordering, Arc},
+    time::{Duration, Instant},
+};
+
+use isoplane_contracts::{capacity::CapacityLease, identity::InstanceId};
+
+use super::{
+    idle::Allocation,
+    reservations,
+    resident::{LifecycleTier, ResidentInstance},
+    InstanceManager, Join, Placement, ProvisionalStore,
+};
+use crate::execution_engine::{
+    first_activation::RestorePermit,
+    lifecycle::Registration,
+    state::{self, InstanceLease, PlacementError, PlacementRequest},
+};
 
 impl PlacementError {
     pub(in crate::execution_engine) fn from_acquisition(error: anyhow::Error) -> Self {

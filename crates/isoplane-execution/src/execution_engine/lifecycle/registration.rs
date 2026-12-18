@@ -1,8 +1,14 @@
-use super::*;
-use isoplane_contracts::identity::RegistrationTarget;
-use isoplane_contracts::lifecycle::{
-    DrainReport, RegistrationEndpoint, ReuseHold, SelectionDecision,
+use std::sync::{atomic::Ordering, Arc, Weak};
+
+use isoplane_contracts::{
+    identity::{CodeTier, RegistrationId, RegistrationTarget},
+    lifecycle::{
+        DrainReport, LifecycleError, RegistrationEndpoint, ReuseHold, RevisionRegistration,
+        SelectionDecision,
+    },
 };
+
+use super::{DeploymentLifecycle, Registration, RegistrationMode};
 
 /// Cloning a publication handle keeps the backing alive, without granting
 /// access to scheduling, storage or any other registration.

@@ -1,12 +1,18 @@
 //! Freeze one terminal measurement for the observer, the dispatch log,
 //! the caller and, where eligible, the same instance's background work.
-use super::*;
+use std::time::Duration;
+
 use isoplane_contracts::{
     observation::{ExecutionMeasurement, ExecutionPhase},
-    outcome::Outcome,
+    outcome::{Outcome, TerminalReason},
 };
+use isoplane_sandbox::wasm_sandbox::RemainingBudget;
 
+use super::{ExecutionAccounting, FinalRecord, Usage};
 use crate::execution_engine::state::AllowanceDonation;
+
+#[cfg(test)]
+use isoplane_contracts::identity::InstanceId;
 
 pub(in crate::execution_engine) struct Accounted {
     outcome: Option<Outcome>,

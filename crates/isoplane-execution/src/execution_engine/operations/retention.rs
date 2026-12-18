@@ -1,6 +1,20 @@
 //! Select named survivors while the request still owns its admission.
 //! Commit transfer and revoke the other tickets under the same owner lock.
-use super::*;
+use std::{collections::BTreeSet, sync::Arc};
+
+use isoplane_contracts::{
+    guest::{
+        invocation::INSTANCE_WORK,
+        result::{FutureError, ResultRecord},
+    },
+    identity::InstanceId,
+};
+use isoplane_sandbox::wasm_sandbox::OperationOwner;
+
+use super::{callback, OwnedOperations, PendingOperations, State};
+
+#[cfg(test)]
+use super::WakeTarget;
 
 pub(in crate::execution_engine) struct RetainedWork {
     instance: InstanceId,

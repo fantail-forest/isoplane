@@ -1,20 +1,24 @@
-use std::collections::{BTreeSet, HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::{
+    collections::{BTreeSet, HashMap, VecDeque},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
+};
 
+use isoplane_contracts::{
+    guest::result::{FutureError, ResultRecord},
+    identity::InstanceId,
+};
 use parking_lot::Mutex;
-
-use isoplane_contracts::guest::result::{FutureError, ResultRecord};
-
-use isoplane_contracts::identity::InstanceId;
 
 pub use isoplane_contracts::guest::invocation::INSTANCE_WORK;
 #[cfg(any(test, feature = "test-util"))]
 pub use isoplane_contracts::guest::invocation::INVALID_FUTURE;
 
 use isoplane_sandbox::wasm_sandbox::{
-    CompletionStatus, ControlSignal, OperationError, OperationGeneration, OperationId,
-    OperationKind, OperationOwner, OperationResult, OperationTicket,
+    CompletionStatus, ControlSignal, OperationGeneration, OperationId, OperationKind,
+    OperationOwner, OperationTicket,
 };
 mod callback;
 pub(super) use callback::{OperationAuthority, OperationReadiness};
@@ -58,9 +62,7 @@ enum State {
     Ready,
 }
 
-#[cfg(test)]
-use isoplane_sandbox::wasm_sandbox::OperationValue;
-use isoplane_sandbox::wasm_sandbox::{ReadReservation, ResultDelivery};
+use isoplane_sandbox::wasm_sandbox::ResultDelivery;
 
 struct Launch {
     dispatch: u64,

@@ -2,7 +2,22 @@
 pub(super) mod index;
 pub(super) mod scope;
 
-use super::*;
+use std::{
+    collections::VecDeque,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use isoplane_contracts::{
+    guest::invocation::DispatchRecord,
+    identity::{InstanceId, Revision},
+};
+
+use super::{
+    completion::InvocationOwner,
+    instances::{idle::Allocation, resident::ResidentInstance},
+    lifecycle::Registration,
+};
 
 /// The executor's bookkeeping for one resident instance.
 pub(super) struct Resident {

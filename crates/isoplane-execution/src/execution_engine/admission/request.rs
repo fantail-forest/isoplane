@@ -1,4 +1,25 @@
-use crate::execution_engine::*;
+use std::sync::{atomic::Ordering, Arc};
+
+use isoplane_contracts::guest::invocation::{DispatchKind, DispatchRecord};
+use isoplane_sandbox::wasm_sandbox::Completion;
+use parking_lot::Mutex;
+
+use crate::execution_engine::{
+    completion::InvocationOwner,
+    lifecycle::Registration,
+    state::{HttpExchange, UnstartedInvocation},
+};
+
+#[cfg(any(test, feature = "test-util"))]
+use isoplane_contracts::identity::{InstanceId, Revision};
+#[cfg(any(test, feature = "test-util"))]
+use std::time::Duration;
+
+#[cfg(any(test, feature = "test-util"))]
+use crate::execution_engine::ExecutionEngine;
+
+#[cfg(test)]
+use crate::execution_engine::{scheduling::Visit, ExecutionConfig};
 
 #[cfg(any(test, feature = "test-util"))]
 #[derive(Debug, Clone)]

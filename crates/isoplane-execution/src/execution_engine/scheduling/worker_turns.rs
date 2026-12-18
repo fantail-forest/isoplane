@@ -1,15 +1,18 @@
 //! A visit has two owners in succession. The scheduler retains the work
 //! while the reactor waits on the capacity authority. Only a granted visit
 //! can run, and returning from the turn releases its CPU lease.
+use futures::FutureExt;
+use isoplane_contracts::{
+    capacity::{CapacityLease, CapacityRequest, ReservationPolicy, WorkClass},
+    identity::Revision,
+};
+
 use super::{Arc, HashMap, ReadyQueue, RunnableSet, SliceScheduler, Turn, VecDeque, Visit};
 use crate::execution_engine::{
-    InvocationCompletion, PlacementError, UnstartedCause, UnstartedInvocation,
+    completion::InvocationCompletion,
+    first_activation::RestorePermit,
+    state::{PlacementError, UnstartedCause, UnstartedInvocation},
 };
-use futures::FutureExt;
-use isoplane_contracts::capacity::{CapacityLease, CapacityRequest, ReservationPolicy, WorkClass};
-use isoplane_contracts::identity::Revision;
-
-use crate::execution_engine::first_activation::RestorePermit;
 
 struct TurnGrant {
     _worker: CapacityLease,

@@ -37,12 +37,30 @@ pub use attempts::PreparationAccess;
 mod service;
 #[cfg(test)]
 mod tests;
-use super::*;
-use isoplane_contracts::identity::{CodeTier, RegistrationId};
-use isoplane_contracts::lifecycle::{LifecycleError, RevisionRegistration};
+use std::{
+    collections::HashMap,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Weak,
+    },
+};
 
-#[cfg(any(test, feature = "test-util"))]
-use isoplane_contracts::identity::HostGrant;
+use isoplane_contracts::{
+    identity::{RegistrationId, Revision},
+    lifecycle::{LifecycleError, RevisionRegistration},
+};
+use parking_lot::{Mutex, RwLock};
+
+use super::{
+    accounting::{self, statistics::ExecutionMetrics, ApplicationUsage},
+    first_activation,
+    instances::{self, InstanceManager},
+    preparation,
+    state::artifacts::ServingArtifacts,
+};
+
+#[cfg(feature = "local-debug")]
+use isoplane_sandbox::wasm_sandbox::DEBUG_BUDGET_MS;
 
 /// Immutable binding and issuance fence for a single generation. A
 /// published target retains this binding through replacement or drain.

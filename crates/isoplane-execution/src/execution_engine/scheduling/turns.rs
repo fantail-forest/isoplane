@@ -1,4 +1,25 @@
-use crate::execution_engine::*;
+use std::{
+    sync::{atomic::Ordering, Arc},
+    time::{Duration, Instant},
+};
+
+#[cfg(any(test, feature = "test-util"))]
+use isoplane_contracts::guest::invocation::DispatchKind;
+use isoplane_contracts::identity::InstanceId;
+use isoplane_sandbox::wasm_sandbox::{EntryError, SliceEntry, SlicePermit, WasmSandbox};
+
+use super::{workers::IN_FLIGHT, SliceScheduler, WakeItem};
+use crate::execution_engine::{
+    completion::{BoundaryAction, InvocationCompletion, InvocationOwner},
+    first_activation,
+    instances::{self, idle::Allocation, resident::ResidentInstance},
+    lifecycle::Registration,
+    operations,
+    state::{self, InFlight, InstanceLease, UnstartedCause, UnstartedInvocation},
+};
+
+#[cfg(test)]
+use super::Visit;
 
 impl SliceScheduler {
     pub(in crate::execution_engine) fn run_dispatch(self: &Arc<Self>, job: UnstartedInvocation) {

@@ -1,4 +1,32 @@
-use crate::execution_engine::*;
+use std::sync::{Arc, Weak};
+
+use super::{SliceScheduler, Visit};
+use crate::execution_engine::{
+    completion::{InvocationCompletion, InvocationOwner, TerminalReason},
+    shutdown::ShutdownStatus,
+};
+
+#[cfg(test)]
+use std::{
+    sync::atomic::Ordering,
+    time::{Duration, Instant},
+};
+
+#[cfg(test)]
+use isoplane_contracts::{
+    guest::invocation::{DispatchKind, DispatchRecord},
+    identity::Revision,
+};
+#[cfg(test)]
+use isoplane_sandbox::wasm_sandbox::WasmSandbox;
+
+#[cfg(test)]
+use crate::execution_engine::{
+    admission::request::RequestRoute,
+    instances::{self, idle::Allocation, resident::LifecycleTier},
+    state::{scope::ExecutionServices, UnstartedInvocation},
+    ExecutionConfig, ExecutionEngine,
+};
 
 thread_local! {
     pub(in crate::execution_engine) static IN_FLIGHT: std::cell::RefCell<Option<Weak<InvocationOwner>>> =
@@ -111,6 +139,7 @@ pub(in crate::execution_engine) mod worker_tests {
     use crate::fakes::*;
     use crate::test_events::Events;
     use isoplane_contracts::config::{AppManifest, Bindings};
+    use isoplane_sandbox::wasm_sandbox::testing::InstanceSource;
     use isoplane_test_support::wait_for;
 
     struct NoResolver;

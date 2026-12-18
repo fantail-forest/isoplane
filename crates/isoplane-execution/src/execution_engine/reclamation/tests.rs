@@ -1,8 +1,21 @@
 use super::*;
-use crate::execution_engine::scheduling::workers::worker_tests::{http, manifest, services};
-use crate::execution_engine::*;
-use crate::fakes::{FakeActivator, FakeBehaviour, Step};
 use std::sync::mpsc::{Receiver, TryRecvError};
+
+use isoplane_contracts::{
+    guest::invocation::DispatchKind, identity::Revision, outcome::TerminalReason,
+};
+use isoplane_sandbox::wasm_sandbox::testing::InstanceSource;
+
+use crate::{
+    execution_engine::{
+        admission::request::InvocationReply,
+        instances::resident::{LifecycleTier, ResidentInstance},
+        scheduling::workers::worker_tests::{http, manifest, services},
+        state::UnstartedInvocation,
+        ExecutionConfig, ExecutionEngine,
+    },
+    fakes::{FakeActivator, FakeBehaviour, Step},
+};
 
 fn test_executor() -> Arc<ExecutionEngine> {
     ExecutionEngine::build(

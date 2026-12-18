@@ -1,5 +1,24 @@
 //! In-memory registrations only for the execution test harness.
-use super::*;
+use std::sync::{atomic::Ordering, Arc};
+
+use isoplane_contracts::{
+    config::AppManifest,
+    guest::invocation::DispatchRecord,
+    identity::{CodeTier, HostGrant, InstanceId, Revision},
+    lifecycle::RevisionRegistration,
+};
+use isoplane_sandbox::wasm_sandbox::{testing::InstanceSource, ServingTemplate};
+
+use super::RegistrationMode;
+use crate::execution_engine::{
+    accounting::ApplicationUsage,
+    completion::{self, InvocationOwner},
+    instances::resident::{LifecycleTier, ResidentInstance},
+    ExecutionEngine, ServingImage,
+};
+
+#[cfg(test)]
+use super::{accounting, first_activation, instances, AtomicBool, ExecutionMetrics, Registration};
 
 impl ExecutionEngine {
     /// Removes a deployment from admission and discards its idle instances.

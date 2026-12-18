@@ -1,6 +1,19 @@
 use super::*;
-use crate::execution_engine::scheduling::workers::worker_tests::{app, http, services};
-use crate::fakes::{execution_config, FakeBehaviour, Step};
+use parking_lot::Mutex;
+
+use crate::{
+    execution_engine::{
+        admission::request::RequestRoute,
+        completion::InvocationOwner,
+        instances::{idle::Allocation, resident::LifecycleTier},
+        scheduling::{
+            workers::worker_tests::{app, http, services},
+            Visit,
+        },
+        EngineSource, ExecutionConfig, ExecutionEngine,
+    },
+    fakes::{execution_config, FakeBehaviour, Step},
+};
 
 #[derive(Default)]
 struct Recorder {

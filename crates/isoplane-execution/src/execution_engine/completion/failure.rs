@@ -1,4 +1,19 @@
-use crate::execution_engine::*;
+use std::sync::Arc;
+
+use isoplane_contracts::identity::InstanceId;
+use isoplane_sandbox::wasm_sandbox::EntryError;
+
+use super::{BoundaryAction, InvocationCompletion, InvocationOwner, TerminalReason};
+use crate::execution_engine::{
+    admission::request::{answer, InvocationReply},
+    instances::{
+        self,
+        idle::Allocation,
+        resident::{ResidentInstance, TransitionError},
+    },
+    lifecycle::Registration,
+    state::{self, PlacementError, UnstartedCause, UnstartedInvocation},
+};
 
 impl InvocationCompletion {
     /// Rejection precedes ownership transfer. No terminal outcome or

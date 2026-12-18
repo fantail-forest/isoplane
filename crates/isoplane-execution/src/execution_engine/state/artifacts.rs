@@ -1,7 +1,9 @@
 //! Immutable provider values shared by registration and preparation.
-use super::*;
+use std::sync::Arc;
+
 use isoplane_contracts::lifecycle::LifecycleError;
 use isoplane_providers::artifact_manager::{ArtifactError, ArtifactManager};
+use isoplane_sandbox::wasm_sandbox::ServingTemplate;
 
 /// Verified executable backing, authorization and immutable policy.
 pub type ServingImage = isoplane_sandbox::wasm_sandbox::ExecutableLease;

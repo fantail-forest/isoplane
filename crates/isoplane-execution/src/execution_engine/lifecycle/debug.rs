@@ -1,8 +1,14 @@
 //! Local debugger registration has no durable selection or first-use vote.
 //! The guard owns both the route and the right to interrupt host waits.
-use super::*;
-use isoplane_contracts::identity::RegistrationTarget;
-use isoplane_sandbox::wasm_sandbox::DebugStop;
+use std::sync::{atomic::Ordering, Arc};
+
+use isoplane_contracts::{
+    identity::RegistrationTarget,
+    lifecycle::{LifecycleError, RevisionRegistration},
+};
+use isoplane_sandbox::wasm_sandbox::{DebugCapability, DebugModule, DebugStop};
+
+use super::{DeploymentLifecycle, RegistrationMode};
 
 #[must_use = "dropping the registration closes the debug session"]
 pub struct DebugRegistration {

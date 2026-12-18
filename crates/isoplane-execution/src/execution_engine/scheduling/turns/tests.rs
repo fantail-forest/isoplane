@@ -1,8 +1,22 @@
 use super::*;
-use crate::execution_engine::scheduling::workers::worker_tests::{app, executor, http};
-use crate::fakes::{FakeBehaviour, Step};
-use isoplane_test_support::wait_for;
 use std::collections::BTreeMap;
+
+use isoplane_contracts::identity::Revision;
+use isoplane_sandbox::wasm_sandbox::{Completion, RemainingBudget};
+use isoplane_test_support::wait_for;
+use parking_lot::Mutex;
+
+use crate::{
+    execution_engine::{
+        admission::request::{InvocationReply, RequestRoute},
+        completion::{disposition::warm, TerminalReason},
+        instances::resident::LifecycleTier,
+        route_breaker::{RouteBreakerConfig, RouteKeyId},
+        scheduling::workers::worker_tests::{app, executor, http},
+        EngineSource, ExecutionConfig, ExecutionEngine,
+    },
+    fakes::{FakeBehaviour, Step},
+};
 
 type Answer = std::sync::mpsc::Receiver<InvocationReply>;
 

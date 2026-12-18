@@ -4,22 +4,29 @@ pub(super) mod parallelism;
 mod turns;
 mod worker_turns;
 pub(super) mod workers;
-use worker_turns::{PendingTurns, Selection};
+use std::{
+    collections::{BTreeMap, HashMap, VecDeque},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
+};
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
-
-use super::state::{ScheduleResult, UnstartedInvocation};
-use super::{InvocationCompletion, UnstartedCause};
 use isoplane_contracts::dispatch::Refusal;
 use parking_lot::{Condvar, Mutex};
+use worker_turns::{PendingTurns, Selection};
+
+use super::{
+    completion::InvocationCompletion,
+    instances::resident::ResidentInstance,
+    state::{ScheduleResult, UnstartedCause, UnstartedInvocation},
+};
 
 #[cfg(test)]
-use super::InvocationReply;
-use crate::execution_engine::instances::resident::ResidentInstance;
-#[cfg(test)]
 use isoplane_contracts::identity::Revision;
+
+#[cfg(test)]
+use super::admission::request::InvocationReply;
 
 type Submission = Result<
     Option<Box<UnstartedInvocation>>,
@@ -672,8 +679,8 @@ mod queue_tests {
             Revision::new(app, "v1"),
             crate::fakes::FakeBehaviour::done(),
         ));
-        let entry =
-            super::super::Registration::fixture(super::super::ExecutionEngine::fixture_image(
+        let entry = crate::execution_engine::lifecycle::Registration::fixture(
+            super::super::ExecutionEngine::fixture_image(
                 "queue-test",
                 activator,
                 isoplane_contracts::config::AppManifest {
@@ -692,13 +699,14 @@ mod queue_tests {
                 .unwrap()
                 .authorize("queue-test", &Revision::new(app, "v1"))
                 .unwrap(),
-            ));
+            ),
+        );
         let target = entry
             .target(isoplane_contracts::identity::CodeTier::Fast)
             .pin(Arc::new(()))
             .unwrap();
         let receipt = super::super::completion::Receipt::fixture(target).unwrap();
-        let completion = super::super::InvocationOwner::new(
+        let completion = crate::execution_engine::completion::InvocationOwner::new(
             entry,
             &rec,
             isoplane_sandbox::wasm_sandbox::RemainingBudget::default(),

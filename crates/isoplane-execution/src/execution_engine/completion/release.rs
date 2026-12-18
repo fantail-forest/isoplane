@@ -1,4 +1,18 @@
-use crate::execution_engine::*;
+use std::sync::Arc;
+
+use isoplane_sandbox::wasm_sandbox::Completion;
+
+use super::{BoundaryAction, InvocationCompletion, TerminalReason};
+use crate::execution_engine::{
+    instances::{
+        self,
+        resident::{LifecycleTier, ResidentInstance},
+        Removal,
+    },
+    lifecycle::Registration,
+    operations,
+    state::InFlight,
+};
 
 /// Dispatch teardown returns these obligations to the caller. Declaration
 /// order puts final accounting before transport release and request capacity.

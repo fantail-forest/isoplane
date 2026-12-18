@@ -1,8 +1,27 @@
 use super::*;
-use crate::execution_engine::scheduling::workers::worker_tests::{app, executor, http};
-use crate::fakes::{execution_config, FakeBehaviour};
-use isoplane_contracts::identity::CodeTier;
-use isoplane_contracts::streams::BodyReader;
+use std::{
+    sync::Weak,
+    time::{Duration, Instant},
+};
+
+use isoplane_contracts::{
+    guest::invocation::DispatchKind, identity::CodeTier, streams::BodyReader,
+};
+
+use crate::{
+    execution_engine::{
+        completion::TerminalReason,
+        instances,
+        reclamation::ReclaimProgress,
+        scheduling::{
+            workers::worker_tests::{app, executor, http},
+            Visit,
+        },
+        shutdown::ShutdownStatus,
+        EngineSource, ExecutionEngine,
+    },
+    fakes::{execution_config, FakeBehaviour},
+};
 
 struct Empty;
 

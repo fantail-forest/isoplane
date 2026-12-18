@@ -1,7 +1,14 @@
 //! Peek at the oldest result in one delivery scope. No result, guest
 //! payload or rollback guard moves until the store and ticket agree.
-use super::*;
-use isoplane_sandbox::wasm_sandbox::SlicePermit;
+use std::sync::Arc;
+
+use isoplane_contracts::{guest::invocation::INSTANCE_WORK, identity::InstanceId};
+use isoplane_sandbox::wasm_sandbox::{OperationId, OperationOwner, OperationTicket, SlicePermit};
+
+use super::{Entry, OwnedOperations, PendingOperations, ReadSpace, Ready, State};
+
+#[cfg(test)]
+use isoplane_contracts::guest::result::ResultRecord;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::execution_engine) enum Selection {

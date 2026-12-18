@@ -9,7 +9,33 @@ pub(super) mod resident;
 #[cfg(any(test, feature = "test-util"))]
 pub(super) mod test_capacity;
 
-use super::*;
+#[cfg(any(test, feature = "test-util"))]
+use std::sync::atomic::Ordering;
+use std::{
+    collections::HashMap,
+    sync::{atomic::AtomicU64, Arc, Weak},
+    time::Duration,
+};
+
+use isoplane_contracts::identity::InstanceId;
+use parking_lot::Mutex;
+
+use self::{
+    idle::Allocation,
+    resident::{LifecycleTier, ResidentInstance},
+};
+use super::{
+    accounting::statistics::ExecutionMetrics,
+    lifecycle::Registration,
+    reclamation,
+    state::{
+        self,
+        index::ShardedMap,
+        scope::{InstanceExecution, OperationRuntime},
+        InstanceLease, PlacementError, Resident,
+    },
+    EngineSource, ExecutionConfig, ACTIVE_SHARDS,
+};
 
 mod eviction;
 use isoplane_sandbox::wasm_sandbox::Prefetched;

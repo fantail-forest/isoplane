@@ -1,5 +1,15 @@
 //! Maintenance is deliberately independent of the host pressure loop.
-use super::*;
+use std::{
+    collections::HashMap,
+    sync::{atomic::Ordering, Arc},
+    time::Duration,
+};
+
+use super::InstanceManager;
+use crate::execution_engine::{now_ms, shutdown::ShutdownStatus, TEMPLATE_WARM_INTERVAL_MS};
+
+#[cfg(any(test, feature = "test-util"))]
+use isoplane_contracts::identity::InstanceId;
 
 impl InstanceManager {
     /// Keep slow page reads off both the reactor and serving CPU workers.

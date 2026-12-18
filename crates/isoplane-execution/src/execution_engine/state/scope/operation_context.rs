@@ -1,10 +1,12 @@
-use super::{dispatch::InvocationState, InstanceExecution};
-use crate::execution_engine::{callbacks::CompletionPort, operations::INSTANCE_WORK};
+use std::sync::Arc;
+
 use isoplane_sandbox::wasm_sandbox::{
     DispatchScope, ExecutionControl, InstancePlatform, InvocationControl, OperationContext,
     OperationOwner,
 };
-use std::sync::Arc;
+
+use super::{dispatch::InvocationState, InstanceExecution};
+use crate::execution_engine::{callbacks::CompletionPort, operations::INSTANCE_WORK};
 
 impl InvocationControl for InvocationState {
     fn id(&self) -> u64 {
@@ -33,7 +35,7 @@ impl ExecutionControl for InstanceExecution {
         self.background_io.clone()
     }
     fn handoff_requested(&self) -> bool {
-        crate::execution_engine::handoff_requested()
+        crate::execution_engine::scheduling::handoff_requested()
     }
     fn launch_refused(&self) {
         #[cfg(any(test, feature = "test-util"))]

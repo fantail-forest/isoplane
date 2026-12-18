@@ -1,6 +1,15 @@
 //! Only the instance owner can change occupancy or move a waiting start.
 //! No caller retains a guard on either map across guest entry.
-use super::*;
+use std::{collections::VecDeque, sync::Arc, time::Instant};
+
+use isoplane_contracts::identity::InstanceId;
+
+use super::{idle::Allocation, InstanceManager};
+use crate::execution_engine::{
+    completion::InvocationOwner,
+    lifecycle::Registration,
+    state::{self, InFlight, UnstartedInvocation},
+};
 
 /// The dispatches in progress on one instance, and the ones that have joined
 /// it and wait for their first slice.

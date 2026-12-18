@@ -1,4 +1,11 @@
-use crate::execution_engine::*;
+#[cfg(any(test, feature = "test-util"))]
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+
+use super::{disposition::evict, InvocationCompletion, TerminalReason};
+use crate::execution_engine::{
+    instances::resident::ResidentInstance, lifecycle::Registration, state,
+};
 
 impl InvocationCompletion {
     /// Starts the grace of a dispatch whose cancellation has been requested,

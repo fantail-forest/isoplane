@@ -1,7 +1,31 @@
 //! The engine accepts only provider-scoped leases. Registration does not
 //! change routing or durable state.
-use super::*;
-use isoplane_contracts::lifecycle::{DrainReport, RegistrationSource, TemplateReference};
+use std::{
+    sync::{atomic::Ordering, Arc},
+    time::Instant,
+};
+
+use isoplane_contracts::{
+    identity::{RegistrationId, Revision},
+    lifecycle::{
+        DrainReport, LifecycleError, RegistrationSource, RevisionRegistration, TemplateReference,
+    },
+};
+
+use super::{DeploymentLifecycle, RegistrationMode};
+
+#[cfg(test)]
+use std::time::Duration;
+
+#[cfg(test)]
+use isoplane_contracts::identity::CodeTier;
+#[cfg(test)]
+use isoplane_sandbox::wasm_sandbox::ServingTemplate;
+
+#[cfg(test)]
+use crate::execution_engine::{
+    instances, state::artifacts::ServingImage, EngineSource, ExecutionEngine,
+};
 impl DeploymentLifecycle {
     fn existing(
         self: &Arc<Self>,

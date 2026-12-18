@@ -1,9 +1,19 @@
 //! Serving acquisition cannot wait on capacity. Keep partial leases local
 //! through activation so every unsuccessful path rolls back in reverse order.
-use super::*;
+use std::sync::Arc;
+
 use futures::FutureExt;
-use isoplane_contracts::capacity::{
-    CapacityError, CapacityLease, CapacityRequest, ExecutionCapacity, ReservationPolicy,
+use isoplane_contracts::{
+    capacity::{
+        CapacityError, CapacityLease, CapacityRequest, ExecutionCapacity, ReservationPolicy,
+    },
+    identity::InstanceId,
+};
+
+use super::{resident::ResidentInstance, InstanceManager};
+use crate::execution_engine::{
+    lifecycle::Registration,
+    state::{scope::InstanceExecution, PlacementError, PlacementRequest},
 };
 
 /// Declaration order returns memory before removing the resident charge.

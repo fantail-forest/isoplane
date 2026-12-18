@@ -1,5 +1,13 @@
-use crate::execution_engine::*;
+use std::sync::Arc;
+
 use isoplane_sandbox::wasm_sandbox::IdleTimers;
+use parking_lot::Mutex;
+
+use super::{
+    resident::{LifecycleTier, ResidentInstance},
+    InstanceManager,
+};
+use crate::execution_engine::lifecycle::Registration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum IdleStep {

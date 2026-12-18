@@ -1,8 +1,11 @@
 //! One termination per engine. The first caller closes intake and hands
 //! ownership to the engine before it can suspend. Every caller observes the
 //! same result, even when the first caller is itself cancelled.
-use super::*;
+use std::sync::{atomic::Ordering, Arc};
+
 use futures::FutureExt;
+
+use super::ExecutionEngine;
 
 /// Result shared by all callers of [ExecutionEngine::shutdown].
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]

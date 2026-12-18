@@ -1,4 +1,16 @@
-use crate::execution_engine::*;
+use std::sync::Arc;
+
+use isoplane_sandbox::wasm_sandbox::Completion;
+
+use super::{
+    disposition::{evict, warm},
+    BoundaryAction, InvocationCompletion, TerminalReason,
+};
+use crate::execution_engine::{
+    admission::request::InvocationReply,
+    instances::{self, resident::ResidentInstance},
+    lifecycle::Registration,
+};
 
 impl InvocationCompletion {
     /// Ends the dispatch and, when retaining its instance, hands remaining

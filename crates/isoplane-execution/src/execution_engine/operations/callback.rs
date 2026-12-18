@@ -1,6 +1,29 @@
 //! Issue capabilities only from a trusted execution or preparation scope.
-use super::*;
+use std::sync::Arc;
+
+use isoplane_contracts::{
+    guest::{
+        invocation::INSTANCE_WORK,
+        result::{FutureError, ResultRecord},
+    },
+    identity::InstanceId,
+};
+use isoplane_sandbox::wasm_sandbox::{
+    CompletionStatus, ControlSignal, OperationError, OperationGeneration, OperationId,
+    OperationKind, OperationOwner, OperationResult, OperationTicket, ReadReservation,
+    ResultDelivery,
+};
+
+use super::{
+    Launch, Owned, OwnedOperations, OwnerGeneration, PendingOperations, ReadSpace, State,
+    WakeTarget,
+};
 use crate::execution_engine::state::scope::ReadySignal;
+
+#[cfg(test)]
+use isoplane_sandbox::wasm_sandbox::OperationValue;
+#[cfg(test)]
+use parking_lot::Mutex;
 
 pub(super) fn destination(owner: OperationOwner) -> u64 {
     match owner {

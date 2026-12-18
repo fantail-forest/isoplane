@@ -1,4 +1,14 @@
-use crate::execution_engine::*;
+#[cfg(any(test, feature = "test-util"))]
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Weak};
+
+use super::WakeItem;
+#[cfg(any(test, feature = "test-util"))]
+use crate::execution_engine::accounting::statistics::ExecutionMetrics;
+use crate::execution_engine::{
+    instances, operations,
+    state::{self, scope::ReadySignal},
+};
 
 /// Routes completions onto the exec pool. Weak references, so a discarded
 /// instance's late completion is a no-op rather than a resurrection.

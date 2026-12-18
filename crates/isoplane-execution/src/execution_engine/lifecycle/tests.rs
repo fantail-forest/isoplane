@@ -1,6 +1,19 @@
 use super::*;
-use crate::execution_engine::scheduling::workers::worker_tests::{executor, http, manifest};
-use crate::fakes::{FakeActivator, FakeBehaviour};
+use std::time::Duration;
+
+use crate::{
+    execution_engine::{
+        admission::request::RequestRoute,
+        completion::disposition::{evict, warm},
+        instances::{idle::Allocation, resident::LifecycleTier},
+        scheduling::{
+            workers::worker_tests::{executor, http, manifest},
+            Visit,
+        },
+        ExecutionConfig, ExecutionEngine,
+    },
+    fakes::{FakeActivator, FakeBehaviour},
+};
 
 #[test]
 fn an_instance_keeps_its_versions_settings_after_retirement() {

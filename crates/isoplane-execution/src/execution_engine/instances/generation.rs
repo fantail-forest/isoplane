@@ -1,11 +1,36 @@
 //! Per-generation placement and reuse. Withdrawing a publication closes
 //! issuance. Accepted pins still own the image and can finish their work.
-use super::*;
+use std::{
+    sync::{atomic::Ordering, Arc, Weak},
+    time::Instant,
+};
+
 use isoplane_contracts::{
     capacity::{CapacityError, CapacityRequest, ReservationPolicy, WorkClass},
-    identity::RegistrationId,
+    identity::{InstanceId, RegistrationId, Revision},
     lifecycle::{DrainReport, LifecycleError, ReuseHold, SelectionDecision},
 };
+use isoplane_sandbox::wasm_sandbox::{Prefetched, ServingTemplate, SlicePermit};
+use parking_lot::Mutex;
+
+use super::{
+    idle::{Allocation, IdleInstances},
+    occupancy::Removal,
+    resident::{LifecycleTier, ResidentInstance, TransitionError},
+    InstanceManager,
+};
+use crate::execution_engine::{
+    completion::{disposition::warm, InvocationOwner},
+    lifecycle::Registration,
+    operations, reclamation,
+    state::{artifacts::ServingImage, InFlight, PlacementError},
+};
+
+#[cfg(feature = "local-debug")]
+use isoplane_sandbox::wasm_sandbox::{DebugCapability, DebugModule};
+
+#[cfg(test)]
+use crate::execution_engine::completion;
 
 pub(in crate::execution_engine) struct GenerationPool {
     // This pin and its grant never leave the instance manager.

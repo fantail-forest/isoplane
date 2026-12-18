@@ -1,14 +1,33 @@
 pub(super) mod request;
 
-use super::completion::Receipt;
-use super::*;
-use crate::execution_engine::admission::request::{dispatch_job, Responder};
-use isoplane_contracts::dispatch::{Accepted, Cancellation, Invocation, MatchDeadline, Refusal};
-use isoplane_contracts::identity::LocalTarget;
-#[cfg(test)]
-use isoplane_contracts::{dispatch::InvocationDispatcher, identity::InvocationTarget};
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc,
+};
+
+use isoplane_contracts::{
+    dispatch::{Accepted, Cancellation, Invocation, MatchDeadline, Refusal},
+    guest::invocation::DispatchRecord,
+    identity::{LocalTarget, Revision},
+};
+use isoplane_sandbox::wasm_sandbox::RemainingBudget;
+use parking_lot::{Mutex, RwLock};
 use tokio::sync::oneshot;
 use tracing::{instrument::WithSubscriber, Instrument};
+
+use self::request::{dispatch_job, Responder};
+use super::{
+    accounting::{self, statistics::ExecutionMetrics},
+    completion::{InvocationCompletion, InvocationOwner, Receipt},
+    lifecycle::{DeploymentLifecycle, Registration},
+    route_breaker::{RouteBreaker, RouteKeyId},
+    scheduling::{self, SliceScheduler},
+    state::{self, HttpExchange, UnstartedInvocation},
+    ExecutionConfig,
+};
+
+#[cfg(test)]
+use isoplane_contracts::{dispatch::InvocationDispatcher, identity::InvocationTarget};
 
 /// Consume dispatch rights and transfer exactly one unstarted owner into
 /// the scheduler. An admission can neither operate a store nor choose a victim.

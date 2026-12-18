@@ -1,8 +1,12 @@
 //! Sample without retaining a resident. A ticket grants one attempt to
 //! revalidate the exact generation and park boundary under the entry guard.
-use super::*;
+use isoplane_contracts::identity::InstanceId;
+
+use super::{resident::LifecycleTier, InstanceManager};
 use crate::execution_engine::{
-    reclamation::{ReclaimCandidate, ReclaimKind, ReclaimSample, ReleaseResident, Shortage},
+    reclamation::{
+        ReclaimCandidate, ReclaimKind, ReclaimProgress, ReclaimSample, ReleaseResident, Shortage,
+    },
     state::ReturnReservation,
 };
 
