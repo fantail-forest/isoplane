@@ -15,11 +15,11 @@ mod account;
 pub(super) mod preparation;
 
 use account::OperationAccount;
-pub use account::Ready;
 pub(super) use account::{
     OperationAuthority, OperationRead, OperationReadiness, RetainedOperations, RetainedWork,
     Selection,
 };
+pub use account::{OperationNotice, Ready};
 pub use isoplane_contracts::guest::invocation::INSTANCE_WORK;
 #[cfg(any(test, feature = "test-util"))]
 pub use isoplane_contracts::guest::invocation::INVALID_FUTURE;

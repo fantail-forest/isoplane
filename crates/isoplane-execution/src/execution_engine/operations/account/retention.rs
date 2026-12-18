@@ -72,7 +72,7 @@ impl PendingOperations {
             for (&id, entry) in &state.entries {
                 if entry.dispatch == dispatch
                     && !entry.is_control()
-                    && entry.ticket().is_none_or(|ticket| {
+                    && entry.key.ticket().is_none_or(|ticket| {
                         ticket.owner == (OperationOwner::Dispatch { instance, dispatch })
                             && Some(&ticket.generation) == generation
                     })

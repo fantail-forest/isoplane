@@ -34,20 +34,58 @@ use super::{
 };
 use payload::{ByteBudget, ByteCharge, Payload, ReadSpace};
 
-/// The address that issued an operation stays fixed through handover.
-/// A control notification has no guest-issued ticket.
-#[derive(Clone, Copy)]
-struct OperationKey {
-    id: OperationId,
-    ticket: Option<OperationTicket>,
+/// Producer identity is immutable even when a foreground operation is
+/// transferred to the retained queue.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OperationKey {
+    Guest(OperationTicket),
+    Control {
+        id: OperationId,
+        signal: ControlSignal,
+        generation: OperationGeneration,
+    },
+    #[cfg(any(test, feature = "test-util"))]
+    Fixture {
+        id: OperationId,
+        kind: OperationKind,
+    },
+}
+
+impl OperationKey {
+    fn id(self) -> OperationId {
+        match self {
+            Self::Guest(ticket) => ticket.id,
+            Self::Control { id, .. } => id,
+            #[cfg(any(test, feature = "test-util"))]
+            Self::Fixture { id, .. } => id,
+        }
+    }
+
+    fn ticket(self) -> Option<OperationTicket> {
+        match self {
+            Self::Guest(ticket) => Some(ticket),
+            _ => None,
+        }
+    }
 }
 
 impl From<OperationTicket> for OperationKey {
     fn from(ticket: OperationTicket) -> Self {
-        Self {
-            id: ticket.id,
-            ticket: Some(ticket),
-        }
+        Self::Guest(ticket)
+    }
+}
+
+/// The scheduler can route a wake without access to the producer ticket,
+/// buffered result, or task. The registry checks the original key.
+#[derive(Clone, Copy)]
+pub struct OperationNotice {
+    instance: InstanceId,
+    key: OperationKey,
+}
+
+impl OperationNotice {
+    pub(in crate::execution_engine) fn instance(&self) -> InstanceId {
+        self.instance
     }
 }
 
@@ -93,19 +131,8 @@ impl Progress {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Origin {
-    Guest(OperationTicket),
-    Control {
-        signal: ControlSignal,
-        generation: OperationGeneration,
-    },
-    #[cfg(any(test, feature = "test-util"))]
-    Fixture(OperationKind),
-}
-
 struct Operation {
-    origin: Origin,
+    key: OperationKey,
     dispatch: u64,
     #[cfg(any(test, feature = "test-util", feature = "rust-guests"))]
     import: &'static str,
@@ -114,23 +141,16 @@ struct Operation {
 }
 
 impl Operation {
-    fn ticket(&self) -> Option<OperationTicket> {
-        match self.origin {
-            Origin::Guest(ticket) => Some(ticket),
-            _ => None,
-        }
-    }
-
     fn is_control(&self) -> bool {
-        matches!(self.origin, Origin::Control { .. })
+        matches!(self.key, OperationKey::Control { .. })
     }
 
     fn kind(&self) -> Option<OperationKind> {
-        match self.origin {
-            Origin::Guest(ticket) => Some(ticket.kind),
-            Origin::Control { .. } => None,
+        match self.key {
+            OperationKey::Guest(ticket) => Some(ticket.kind),
+            OperationKey::Control { .. } => None,
             #[cfg(any(test, feature = "test-util"))]
-            Origin::Fixture(kind) => Some(kind),
+            OperationKey::Fixture { kind, .. } => Some(kind),
         }
     }
 
@@ -186,9 +206,7 @@ impl OperationSet {
     }
 
     fn find(&self, key: OperationKey) -> Option<&Operation> {
-        self.entries
-            .get(&key.id)
-            .filter(|entry| entry.ticket() == key.ticket)
+        self.entries.get(&key.id()).filter(|entry| entry.key == key)
     }
 
     fn pending(&self, key: OperationKey) -> bool {
@@ -218,10 +236,11 @@ impl OperationSet {
         } else if !entry.is_control() {
             self.finished_waiting(entry.dispatch);
         }
-        match entry.origin {
-            Origin::Control {
+        match entry.key {
+            OperationKey::Control {
                 signal: ControlSignal::Continuation,
                 generation,
+                ..
             } => {
                 let owner = OperationOwner::Dispatch {
                     instance,
@@ -235,7 +254,7 @@ impl OperationSet {
                     scope.continuation = None;
                 }
             }
-            Origin::Control { .. } => {}
+            OperationKey::Control { .. } => {}
             _ => self.retained -= 1,
         }
         Some(entry)
@@ -286,8 +305,8 @@ impl OperationAccount {
         // A late attachment is always aborted outside the lock.
         let task = AttachedTask(task);
         let mut state = self.inner.lock();
-        match state.entries.get_mut(&key.id) {
-            Some(entry) if entry.ticket() == key.ticket => {
+        match state.entries.get_mut(&key.id()) {
+            Some(entry) if entry.key == key => {
                 if entry.pending() && entry.task.is_none() {
                     entry.task = Some(task);
                     CompletionStatus::Accepted
@@ -307,11 +326,7 @@ impl OperationAccount {
         mut delivery: Option<Box<dyn ResultDelivery>>,
     ) -> WakeTarget {
         let mut state = self.inner.lock();
-        let Some(entry) = state
-            .entries
-            .get_mut(&key.id)
-            .filter(|op| op.ticket() == key.ticket)
-        else {
+        let Some(entry) = state.entries.get_mut(&key.id()).filter(|op| op.key == key) else {
             return WakeTarget::Orphan;
         };
         if !entry.pending() {
@@ -325,7 +340,7 @@ impl OperationAccount {
         if !entry.is_control() {
             state.finished_waiting(dispatch);
         }
-        state.ready.push_back(key.id);
+        state.ready.push_back(key.id());
         drop(state);
         self.budget.changed.notify_waiters();
         wait.end_wait("ready");
@@ -338,7 +353,7 @@ impl OperationAccount {
         if state.find(key).is_none() {
             return false;
         }
-        let removed = state.remove(self.instance, key.id);
+        let removed = state.remove(self.instance, key.id());
         drop(state);
         self.cancel(removed)
     }

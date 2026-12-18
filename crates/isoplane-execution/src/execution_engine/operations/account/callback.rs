@@ -15,8 +15,8 @@ use isoplane_sandbox::wasm_sandbox::{
 };
 
 use super::{
-    OperationAccount, OperationKey, OperationSet, Origin, OwnerGeneration, PendingOperations,
-    ReadSpace, WakeTarget,
+    OperationAccount, OperationKey, OperationNotice, OperationSet, OwnerGeneration,
+    PendingOperations, ReadSpace, WakeTarget,
 };
 use crate::execution_engine::state::scope::ReadySignal;
 
@@ -112,7 +112,11 @@ impl OperationAuthority {
         matches!(self.owner, OperationOwner::Retained(_)) && self.live(&self.account.inner.lock())
     }
 
-    pub(in crate::execution_engine) fn arm(&self, signal: ControlSignal) -> Option<OperationId> {
+    pub(in crate::execution_engine) fn cancellation_id(&self) -> Option<OperationId> {
+        self.arm(ControlSignal::Cancellation).map(OperationKey::id)
+    }
+
+    fn arm(&self, signal: ControlSignal) -> Option<OperationKey> {
         let OperationOwner::Dispatch { dispatch, .. } = self.owner else {
             return None;
         };
@@ -137,12 +141,11 @@ impl OperationAuthority {
             ControlSignal::Cancellation => ResultRecord::Err(FutureError::Cancelled),
             ControlSignal::Background => return None,
         };
-        let id = self.arm(signal)?;
-        let key = OperationKey { id, ticket: None };
+        let key = self.arm(signal)?;
         let target = self.account.complete(key, value, None, None);
         match self.account.publish(receiver, key, target) {
             CompletionStatus::Stale => None,
-            CompletionStatus::Accepted | CompletionStatus::Duplicate => Some(id),
+            CompletionStatus::Accepted | CompletionStatus::Duplicate => Some(key.id()),
         }
     }
 
@@ -176,16 +179,11 @@ impl OperationAuthority {
 pub(in crate::execution_engine) struct OperationReadiness(std::sync::Weak<PendingOperations>);
 
 impl OperationReadiness {
-    pub(in crate::execution_engine) fn deliverable(
-        &self,
-        instance: InstanceId,
-        id: OperationId,
-        ticket: Option<OperationTicket>,
-    ) -> bool {
+    pub(in crate::execution_engine) fn deliverable(&self, notice: OperationNotice) -> bool {
         self.0.upgrade().is_some_and(|table| {
             table
-                .existing(instance)
-                .is_some_and(|account| account.deliverable(OperationKey { id, ticket }))
+                .existing(notice.instance)
+                .is_some_and(|account| account.deliverable(notice.key))
         })
     }
 
@@ -225,11 +223,7 @@ impl OperationAccount {
         if !self.deliverable(key) {
             return CompletionStatus::Accepted;
         }
-        match receiver.wake(ReadyWork::Operation {
-            instance,
-            id: key.id,
-            ticket: key.ticket,
-        }) {
+        match receiver.wake(ReadyWork::Operation(OperationNotice { instance, key })) {
             ScheduleResult::Queued | ScheduleResult::Coalesced => CompletionStatus::Accepted,
             ScheduleResult::Stopped | ScheduleResult::Stale => {
                 self.discard(key);
@@ -283,20 +277,18 @@ impl OperationAuthority {
             generation: self.generation,
             kind,
         };
-        let id = self
-            .account
+        self.account
             .register(
                 &mut state,
                 destination(self.owner),
                 self.limit,
                 import,
-                |id| Origin::Guest(ticket(id)),
+                ticket,
             )
             .map_err(|error| {
                 tracing::debug!(?error,owner=?self.owner,import,"operation reservation refused");
                 OperationError::Quota
-            })?;
-        Ok(ticket(id))
+            })
     }
     pub(in crate::execution_engine) fn attach(
         &self,
@@ -711,10 +703,10 @@ mod tests {
             fn wake(&self, ready: ReadyWork) -> ScheduleResult {
                 assert!(matches!(
                     ready,
-                    ReadyWork::Operation {
-                        ticket: Some(_),
+                    ReadyWork::Operation(OperationNotice {
+                        key: OperationKey::Guest(_),
                         ..
-                    }
+                    })
                 ));
                 self.0
             }

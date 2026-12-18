@@ -36,7 +36,7 @@ impl CompletionPort {
 
     /// Only the engine can arm the implicit future before first entry.
     pub(super) fn cancellation_id(&self) -> Option<OperationId> {
-        self.authority.arm(ControlSignal::Cancellation)
+        self.authority.cancellation_id()
     }
 }
 

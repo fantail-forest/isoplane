@@ -44,15 +44,7 @@ impl OperationSet {
         self.ready.iter().find_map(|&id| {
             let op = self.entries.get(&id)?;
             let background = op.dispatch == INSTANCE_WORK;
-            (background == (selection == Selection::Background)).then(|| {
-                (
-                    OperationKey {
-                        id,
-                        ticket: op.ticket(),
-                    },
-                    op.dispatch,
-                )
-            })
+            (background == (selection == Selection::Background)).then_some((op.key, op.dispatch))
         })
     }
 }
@@ -98,7 +90,7 @@ impl PendingOperations {
         if !ticket.matches(&state) || state.pending(ticket.key) {
             return;
         }
-        let removed = state.remove(account.instance(), ticket.key.id);
+        let removed = state.remove(account.instance(), ticket.key.id());
         drop(state);
         account.cancel(removed);
     }
@@ -112,7 +104,7 @@ impl PendingOperations {
         if state.pending(ticket.key) {
             return OperationRead::Pending;
         }
-        let Some(entry) = state.remove(account.instance(), ticket.key.id) else {
+        let Some(entry) = state.remove(account.instance(), ticket.key.id()) else {
             return OperationRead::Stale;
         };
         drop(state);
@@ -124,7 +116,7 @@ impl PendingOperations {
         }
         OperationRead::Ready(Ready {
             _charge: payload.charge,
-            future: ticket.key.id.0,
+            future: ticket.key.id().0,
             dispatch: ticket.dispatch,
             result: payload.record,
             waited: (ticket.dispatch != INSTANCE_WORK).then(|| payload.since.elapsed()),
@@ -140,7 +132,7 @@ impl PendingOperations {
         let ticket = self.next(instance, Selection::Foreground)?;
         if ticket
             .key
-            .ticket
+            .ticket()
             .is_some_and(|source| source.owner != OperationOwner::Initialization(instance))
         {
             return None;
@@ -186,12 +178,11 @@ mod tests {
         let (peer, _) = pool.acquire(activate).unwrap();
         let table = PendingOperations::new(8);
         let id = table.alloc(first.id(), 1, "test", 4).unwrap();
+        let account = table.existing(first.id()).unwrap();
+        let key = account.inner.lock().entries[&OperationId(id)].key;
         let pending = DeliveryTicket {
-            account: table.existing(first.id()).unwrap(),
-            key: OperationKey {
-                id: OperationId(id),
-                ticket: None,
-            },
+            account,
+            key,
             dispatch: 1,
         };
         let permit = first.hold_store();

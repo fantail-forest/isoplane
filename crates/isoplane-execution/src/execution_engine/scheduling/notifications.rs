@@ -100,11 +100,7 @@ impl ScheduleNotification {
             return ScheduleResult::Stale;
         };
         let current = match work {
-            state::ReadyWork::Operation {
-                instance,
-                id,
-                ticket,
-            } => self.operations.deliverable(instance, id, ticket),
+            state::ReadyWork::Operation(notice) => self.operations.deliverable(notice),
             state::ReadyWork::Dispatch { dispatch, .. } => {
                 slot.scopes().dispatch(dispatch).is_some()
             }

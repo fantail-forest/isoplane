@@ -51,10 +51,10 @@ impl PendingOperations {
         let account = self.account(instance);
         let mut state = account.inner.lock();
         account
-            .register(&mut state, dispatch, limit, import, |_| {
-                Origin::Fixture(kind)
+            .register(&mut state, dispatch, limit, import, |id| {
+                OperationKey::Fixture { id, kind }
             })
-            .map(|id| id.0)
+            .map(|key| key.id().0)
     }
 
     pub fn alloc_cancellation(&self, instance: InstanceId, dispatch: u64) -> u64 {
@@ -74,13 +74,21 @@ impl PendingOperations {
         };
         account
             .alloc_control(&mut state, dispatch, signal, generation)
-            .map_or(INVALID_FUTURE, |id| id.0)
+            .map_or(INVALID_FUTURE, |key| key.id().0)
     }
 
     fn locate(&self, id: OperationId) -> Option<(Arc<OperationAccount>, OperationKey)> {
         self.accounts.values().into_iter().find_map(|account| {
-            let ticket = account.inner.lock().entries.get(&id)?.ticket();
-            Some((account, OperationKey { id, ticket }))
+            let key = account.inner.lock().entries.get(&id)?.key;
+            Some((account, key))
+        })
+    }
+
+    #[cfg(test)]
+    pub(in crate::execution_engine) fn notice(&self, id: OperationId) -> Option<OperationNotice> {
+        self.locate(id).map(|(account, key)| OperationNotice {
+            instance: account.instance(),
+            key,
         })
     }
 

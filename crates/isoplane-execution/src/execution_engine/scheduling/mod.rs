@@ -867,11 +867,8 @@ mod queue_tests {
             Arc::new(super::super::ExecutionMetrics::new()),
         );
         let id = table.alloc(slot.id(), 1, "timer", 1).unwrap();
-        let ready = || ReadyWork::Operation {
-            instance: slot.id(),
-            id: id.into(),
-            ticket: None,
-        };
+        let notice = table.notice(id.into()).unwrap();
+        let ready = || ReadyWork::Operation(notice);
         assert_eq!(signal.wake(ready()), ScheduleResult::Stale);
         assert_eq!(queue.depth(), 0);
         table.complete(

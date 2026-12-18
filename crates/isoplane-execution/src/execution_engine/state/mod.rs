@@ -205,11 +205,7 @@ pub(super) type ReserveReturns =
 /// A wake carries no result ownership. The operation remains in its
 /// generation until a matching store claims delivery or the owner closes.
 pub enum ReadyWork {
-    Operation {
-        instance: InstanceId,
-        id: isoplane_sandbox::wasm_sandbox::OperationId,
-        ticket: Option<isoplane_sandbox::wasm_sandbox::OperationTicket>,
-    },
+    Operation(super::operations::OperationNotice),
     /// A stream state change or a cancellation grace deadline.
     Dispatch {
         instance: InstanceId,
@@ -223,7 +219,8 @@ pub struct BackgroundTurn(pub(in crate::execution_engine) InstanceId);
 impl ReadyWork {
     pub fn instance(&self) -> InstanceId {
         match self {
-            Self::Operation { instance, .. } | Self::Dispatch { instance, .. } => *instance,
+            Self::Operation(notice) => notice.instance(),
+            Self::Dispatch { instance, .. } => *instance,
             Self::Background(turn) => turn.0,
         }
     }

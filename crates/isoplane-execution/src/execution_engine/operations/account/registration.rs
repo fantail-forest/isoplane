@@ -1,21 +1,21 @@
 //! Allocate a guest entry and its quota together. Each dispatch has
 //! separate slots for its coalesced cancellation and continuation.
 use super::{
-    ControlSignal, Operation, OperationAccount, OperationGeneration, OperationId, OperationLimit,
-    OperationOwner, OperationSet, Origin, PendingCapScope, PendingWait, Progress,
+    ControlSignal, Operation, OperationAccount, OperationGeneration, OperationId, OperationKey,
+    OperationLimit, OperationOwner, OperationSet, PendingCapScope, PendingWait, Progress,
 };
 
 impl OperationAccount {
     /// Registration, quota reservation and publication are a single
     /// transition under the account lock. No host task exists yet.
-    pub(super) fn register(
+    pub(super) fn register<T: Copy + Into<OperationKey>>(
         &self,
         state: &mut OperationSet,
         dispatch: u64,
         limit: u32,
         import: &'static str,
-        origin: impl FnOnce(OperationId) -> Origin,
-    ) -> Result<OperationId, OperationLimit> {
+        issue: impl FnOnce(OperationId) -> T,
+    ) -> Result<T, OperationLimit> {
         let instance_limit = OperationLimit {
             scope: PendingCapScope::Instance,
             limit: state.entry_limit,
@@ -39,8 +39,9 @@ impl OperationAccount {
                 outcome = tracing::field::Empty),
             outcome: "discarded",
         };
+        let issued = issue(id);
         let entry = Operation {
-            origin: origin(id),
+            key: issued.into(),
             dispatch,
             #[cfg(any(test, feature = "test-util", feature = "rust-guests"))]
             import,
@@ -50,7 +51,7 @@ impl OperationAccount {
         state.entries.insert(id, entry);
         state.retained += 1;
         *state.per_dispatch.entry(dispatch).or_default() += 1;
-        Ok(id)
+        Ok(issued)
     }
 
     pub(super) fn alloc_control(
@@ -59,7 +60,7 @@ impl OperationAccount {
         dispatch: u64,
         signal: ControlSignal,
         generation: OperationGeneration,
-    ) -> Option<OperationId> {
+    ) -> Option<OperationKey> {
         let owner = OperationOwner::Dispatch {
             instance: self.instance(),
             dispatch,
@@ -73,15 +74,21 @@ impl OperationAccount {
             ControlSignal::Cancellation => &mut bound.cancellation,
             ControlSignal::Background => return None,
         };
+        let control = |id| OperationKey::Control {
+            id,
+            signal,
+            generation,
+        };
         if let Some(id) = *slot {
-            return Some(id);
+            return Some(control(id));
         }
         let id = self.ids.issue()?;
         *slot = Some(id);
+        let key = control(id);
         state.entries.insert(
             id,
             Operation {
-                origin: Origin::Control { signal, generation },
+                key,
                 dispatch,
                 #[cfg(any(test, feature = "test-util", feature = "rust-guests"))]
                 import: match signal {
@@ -92,6 +99,6 @@ impl OperationAccount {
                 task: None,
             },
         );
-        Some(id)
+        Some(key)
     }
 }
