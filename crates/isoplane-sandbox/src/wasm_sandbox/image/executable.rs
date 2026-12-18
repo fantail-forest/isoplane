@@ -140,7 +140,7 @@ impl WasmSandbox {
         }
         if meta.engine_fingerprint != self.inner.fingerprint {
             bail!(
-                "template artifact was built by engine {} but this cell is {}; artifacts are \
+                "template artifact was built by engine {} but this engine is {}. Artifacts are \
                  keyed by module hash and engine fingerprint",
                 meta.engine_fingerprint,
                 self.inner.fingerprint

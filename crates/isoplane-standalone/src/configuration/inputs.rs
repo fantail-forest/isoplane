@@ -86,9 +86,9 @@ fn default_response_queue_bytes() -> usize {
     isoplane_contracts::streams::DEFAULT_RESPONSE_QUEUE_BYTES
 }
 
-/// The engine sizing a real node's cells share. The pooling allocator
-/// reserves `max_instances × (max_memory + guard)` of address space up front,
-/// so several nodes on one machine have to be able to say "smaller".
+/// Process-wide sandbox limits. The pooling allocator reserves
+/// `max_instances × (max_memory + guard)` of address space up front.
+/// Operators can reduce this reservation when several servers share a host.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SandboxLimits {

@@ -21,7 +21,7 @@ use isoplane_contracts::identity::Revision;
 use isoplane_execution::execution_engine::testing::OccupancyInterval;
 use isoplane_sandbox::wasm_sandbox::testing::InstanceSource;
 
-/// A small cell configuration for tests: few threads and a short sweep.
+/// Use few execution threads and a short sweep interval in tests.
 pub fn execution_config(name: &str) -> isoplane_execution::execution_engine::ExecutionConfig {
     isoplane_execution::execution_engine::ExecutionConfig {
         name: name.into(),
@@ -32,7 +32,7 @@ pub fn execution_config(name: &str) -> isoplane_execution::execution_engine::Exe
     }
 }
 
-/// An instance context with no cell behind it, for tests of the slot machinery.
+/// An instance context without an execution engine, for tests of the slot machinery.
 pub fn instance_ctx(
     instance: isoplane_contracts::identity::InstanceId,
     limits: isoplane_contracts::config::Limits,
@@ -675,7 +675,7 @@ impl isoplane_sandbox::wasm_sandbox::HttpTransport for FakeFetcher {
     }
 }
 
-/// A [`isoplane_execution::execution_engine::testing::ReadySignal`] that records, for tests without a cell.
+/// A [`isoplane_execution::execution_engine::testing::ReadySignal`] that records, for tests without an execution engine.
 #[derive(Default)]
 pub struct RecordingWake {
     pub signalled: Mutex<Vec<isoplane_contracts::identity::InstanceId>>,

@@ -25,14 +25,14 @@ pub(crate) fn server() -> (tempfile::TempDir, Arc<StandaloneFixture>) {
 }
 
 pub(crate) fn register(
-    cell: &Arc<isoplane_execution::execution_engine::ExecutionEngine>,
+    engine: &Arc<isoplane_execution::execution_engine::ExecutionEngine>,
     behaviour: FakeBehaviour,
 ) -> Revision {
-    register_version(cell, "v1", behaviour)
+    register_version(engine, "v1", behaviour)
 }
 
 pub(crate) fn register_version(
-    cell: &Arc<isoplane_execution::execution_engine::ExecutionEngine>,
+    engine: &Arc<isoplane_execution::execution_engine::ExecutionEngine>,
     version: &str,
     behaviour: FakeBehaviour,
 ) -> Revision {
@@ -41,18 +41,19 @@ pub(crate) fn register_version(
         behaviour,
     ));
     let module = activator.module().clone();
-    cell.register_module(
-        "owner",
-        activator,
-        toml::from_str("name='app'\nguest_memory_bytes=134217728")
-            .expect("manifest within the test server memory limit"),
-    )
-    .expect("registered module");
+    engine
+        .register_module(
+            "owner",
+            activator,
+            toml::from_str("name='app'\nguest_memory_bytes=134217728")
+                .expect("manifest within the test server memory limit"),
+        )
+        .expect("registered module");
     module
 }
 
 pub(crate) fn dispatch(
-    cell: &Arc<isoplane_execution::execution_engine::ExecutionEngine>,
+    engine: &Arc<isoplane_execution::execution_engine::ExecutionEngine>,
     module: &Revision,
 ) -> isoplane_execution::execution_engine::testing::InvocationReply {
     let request = isoplane_contracts::guest::HttpRequest {
@@ -62,11 +63,14 @@ pub(crate) fn dispatch(
         query: vec![],
         headers: vec![],
     };
-    cell.dispatch_blocking(
-        module,
-        isoplane_execution::execution_engine::testing::RequestRoute::Handler { route: "/".into() },
-        cell.http_record(module, request),
-        Duration::from_secs(10),
-    )
-    .expect("dispatch result")
+    engine
+        .dispatch_blocking(
+            module,
+            isoplane_execution::execution_engine::testing::RequestRoute::Handler {
+                route: "/".into(),
+            },
+            engine.http_record(module, request),
+            Duration::from_secs(10),
+        )
+        .expect("dispatch result")
 }

@@ -63,7 +63,7 @@ impl LogCapture {
             .collect()
     }
 
-    /// Installs one guest-event writer for tests whose cells run on other threads.
+    /// Installs one guest-event writer for tests with separate execution threads.
     pub fn global() -> &'static Self {
         static CAPTURE: OnceLock<LogCapture> = OnceLock::new();
         CAPTURE.get_or_init(|| {

@@ -211,10 +211,10 @@ mod tests {
             std::slice::from_ref(&hostname),
         )
         .expect("publish the fixture route");
-        let cell = node.engine().clone();
+        let engine = node.engine().clone();
         let pressure = Arc::new(ControlledPressure(std::sync::atomic::AtomicU64::new(100)));
         let coordinator = MemoryPressureMonitor {
-            engine: Arc::downgrade(&cell),
+            engine: Arc::downgrade(&engine),
             capacity: capacity.clone(),
             interval: Duration::from_secs(1),
             pressure: pressure.clone(),
@@ -246,10 +246,11 @@ mod tests {
         });
         let (instance, future) = tokio::time::timeout(Duration::from_secs(60), async {
             loop {
-                let futures = cell.futures().live_guest_future_ids();
-                if let ([instance], [future]) = (cell.resident_ids().as_slice(), futures.as_slice())
+                let futures = engine.futures().live_guest_future_ids();
+                if let ([instance], [future]) =
+                    (engine.resident_ids().as_slice(), futures.as_slice())
                 {
-                    if cell.instance_state(*instance) == Some(LifecycleTier::Parked) {
+                    if engine.instance_state(*instance) == Some(LifecycleTier::Parked) {
                         break (*instance, *future);
                     }
                 }
@@ -262,7 +263,7 @@ mod tests {
             .reclaim_memory(&CancellationToken::new())
             .expect("sample healthy memory");
         assert_eq!(
-            cell.instance_state(instance),
+            engine.instance_state(instance),
             Some(LifecycleTier::Parked),
             "healthy memory must retain the waiting guest's resident Store"
         );
@@ -271,8 +272,8 @@ mod tests {
             .reclaim_memory(&CancellationToken::new())
             .expect("sample exhausted memory");
         assert!(capacity.paused());
-        assert_eq!(cell.instance_state(instance), Some(LifecycleTier::Parked));
-        cell.complete_future(future, ResultRecord::Ok(vec![]));
+        assert_eq!(engine.instance_state(instance), Some(LifecycleTier::Parked));
+        engine.complete_future(future, ResultRecord::Ok(vec![]));
         let response = tokio::time::timeout(Duration::from_secs(60), request)
             .await
             .expect("host completion must wake the HTTP request")
@@ -298,11 +299,11 @@ mod tests {
             .expect("join real listener")
             .expect("listener shutdown must succeed");
         node.wait_for_shutdown().await.unwrap();
-        drop(cell);
+        drop(engine);
         drop(capacity);
         tokio::task::spawn_blocking(move || drop(node))
             .await
-            .expect("drop the cell runtime outside its async executor");
+            .expect("drop the engine runtime outside its async executor");
     }
 
     struct ControlledPressure(std::sync::atomic::AtomicU64);

@@ -201,7 +201,7 @@ impl Reactor {
 
     /// Another instance of the same application on this reactor's runtime,
     /// sharing its outbound policy, limits and future table, as instances of
-    /// one cell do.
+    /// one execution engine do.
     pub fn sibling(&self, owner: InstanceId) -> Self {
         let runtime = self.context.test_runtime().clone();
         Self {
@@ -367,8 +367,8 @@ impl ReturnedGuest {
         )
     }
 
-    /// Serves trusted preparation output for `reactor`'s instance, as a cell
-    /// loads what its builder produced. The preparation must have used
+    /// Serves trusted preparation output for `reactor`'s instance, using
+    /// the same sandbox configuration. Preparation must have used
     /// [`engine_configuration`] with the reactor's platform files.
     pub fn prepared(prepared: PreparedTemplate, reactor: &Reactor) -> Self {
         Self::serving(Source::Prepared(Arc::new(prepared)), reactor)

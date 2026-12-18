@@ -143,7 +143,7 @@ impl Default for ExecutionConfig {
         let threads =
             crate::execution_engine::scheduling::parallelism::ThreadAllocation::production();
         Self {
-            name: "cell-0".into(),
+            name: "isoplane".into(),
             instances_per_application: 16,
             requests_per_instance: crate::execution_engine::DEFAULT_REQUESTS_PER_INSTANCE,
             exec_threads: threads.execution,

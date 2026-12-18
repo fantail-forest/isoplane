@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
-/// The lifecycle tiers an instance moves through. Defined here because the
-/// cell owns the transitions while the node status API reports their counts.
+/// The sandbox publishes these transitions. The status API reports
+/// population counts without retaining a store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LifecycleTier {

@@ -260,7 +260,7 @@ impl InstanceManager {
             .refused_transitions
             .fetch_add(1, Ordering::Relaxed);
         tracing::warn!(
-            cell = %self.name, tenant, instance = %refused.instance,
+            engine = %self.name, tenant, instance = %refused.instance,
             from = %refused.from, to = %refused.to,
             "an instance refused a lifecycle transition"
         );

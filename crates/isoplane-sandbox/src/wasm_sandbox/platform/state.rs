@@ -266,8 +266,8 @@ impl InstancePlatform {
     pub fn take_trap(&self) -> Option<TrapCode> {
         self.trap_latch.lock().take()
     }
-    /// Without consuming it: the cell decides whether a call ends the
-    /// instance while it still holds the guard, and `take_trap` comes later.
+    /// The slice executor checks for a terminal fault before releasing
+    /// the store guard. A subsequent `take_trap` consumes the fault.
     pub fn has_trap(&self) -> bool {
         self.trap_latch.lock().is_some()
     }

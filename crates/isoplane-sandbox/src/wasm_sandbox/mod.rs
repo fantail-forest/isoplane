@@ -115,9 +115,9 @@ pub struct SandboxProfile {
     /// Cranelift can drop the bounds check on any access whose static offset
     /// lands inside it. It does not enlarge what a guest may address. The
     /// pooling allocator reserves `max_instances * (max_memory_bytes + this)`
-    /// of address space up front, so at 2 GiB a cell could not be configured
-    /// past about ten thousand instances on x86-64; 32 MiB is wasmtime's own
-    /// default and leaves room for the densities this platform is built for.
+    /// of address space up front. A 2 GiB guard limits an x86-64 sandbox
+    /// to about ten thousand instances. Wasmtime's 32 MiB default leaves
+    /// room for the configured pool.
     /// Changing it changes generated code and so invalidates every cached
     /// artifact through the engine fingerprint.
     pub guard_size_bytes: u64,

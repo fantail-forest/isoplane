@@ -100,7 +100,7 @@ impl SliceScheduler {
         #[cfg(test)]
         self.caught_panics.fetch_add(1, Ordering::Relaxed);
         tracing::error!(
-            cell = %self.name, stage,
+            engine = %self.name, stage,
             "a host panic was caught at the thread boundary; a guest fault is a trap, so this \
              is a host bug"
         );

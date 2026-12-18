@@ -560,7 +560,7 @@ fn a_wake_panic_preserves_prior_slice_occupancy_and_marks_the_interrupted_slice_
     );
 }
 
-fn real_completion_cell(
+fn real_completion_engine(
     events: &Events,
     wasm: Vec<u8>,
     slice_wall_ms_cap: u32,
@@ -616,7 +616,7 @@ fn real_completion_outcome(
     slice_wall_ms_cap: u32,
 ) -> serde_json::Map<String, serde_json::Value> {
     let events = Events::new("real-completion");
-    let (executor, module) = real_completion_cell(
+    let (executor, module) = real_completion_engine(
         &events,
         real_completion_wasm("", "", body),
         slice_wall_ms_cap,
@@ -744,7 +744,7 @@ async fn ended_real_guest_response(transport_failure: bool) {
             &format!("(drop (call $response (i32.const 1024) (i32.const {}) (call $dispatch_id (local.get 0)))) (drop (call $timer (i64.const 600000))) i64.const 1", head.len()));
     let events = Events::new("real-response");
     let (executor, module) =
-        real_completion_cell(&events, wasm, ExecutionConfig::default().slice_wall_ms_cap);
+        real_completion_engine(&events, wasm, ExecutionConfig::default().slice_wall_ms_cap);
     let stream = isoplane_sandbox::wasm_sandbox::ReplyStream::new(1);
     let task = {
         let executor = executor.clone();
@@ -1380,7 +1380,7 @@ fn a_provisional_bodyless_reply_cannot_hide_a_later_guest_failure() {
 #[test]
 fn an_abort_returns_only_its_safe_classification_to_the_serving_path() {
     let events = Events::new("private-abort");
-    let (engine, module) = real_completion_cell(
+    let (engine, module) = real_completion_engine(
         &events,
         real_completion_wasm(
             r#"(import "isoplane" "abort" (func $abort (param i32 i32)))"#,

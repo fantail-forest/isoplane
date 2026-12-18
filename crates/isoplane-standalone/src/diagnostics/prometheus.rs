@@ -192,7 +192,7 @@ pub(super) fn render(node: &str, snap: MetricsSnapshot) -> String {
         ),
         family(
             "isoplane_cell_dispatches_total",
-            "Dispatches observed inside the cell",
+            "Dispatches observed by the execution engine",
             proto::MetricType::COUNTER,
             vec![counter(&node_labels, snap.dispatches_total as f64)],
         ),
@@ -270,7 +270,7 @@ pub(super) fn render(node: &str, snap: MetricsSnapshot) -> String {
         ),
         (
             "isoplane_proxy_requests_shed_total",
-            "Requests refused at the edge before cells saturated",
+            "Requests refused at ingress before execution",
             proxy.requests_shed,
         ),
         (

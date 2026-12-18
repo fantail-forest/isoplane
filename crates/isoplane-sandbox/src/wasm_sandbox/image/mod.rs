@@ -85,8 +85,7 @@ pub(crate) struct ImageBacking {
     /// The compiled module. Prepared templates with the same native payload
     /// share one, and holding it keeps its engine's index entry alive.
     pub native: Arc<crate::wasm_sandbox::image::format::native::SharedNative>,
-    /// The post-init linear memory, the baseline for the hibernation page
-    /// diff. Its own `Arc` so the cell's activator holds it by refcount.
+    /// Restored stores share this post-initialization memory image.
     pub image: Arc<crate::wasm_sandbox::image::MemoryLayer>,
     pub memory_pages: u32,
     pub prepared_resources: isoplane_contracts::guest::native_io::PreparedResources,
@@ -356,8 +355,8 @@ pub(crate) fn structural_check(wasm: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// The metadata sidecar of a compiled artifact: what a cell must check before
-/// it maps code, and what it needs beyond the `.cwasm` to finish a template.
+/// The executable loader checks this metadata before mapping compiled
+/// code. It also supplies the names needed alongside the `.cwasm` file.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct ArtifactMeta {
     pub magic: [u8; 8],
