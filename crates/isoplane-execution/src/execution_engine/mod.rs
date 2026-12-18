@@ -418,11 +418,6 @@ impl ExecutionEngine {
         }))
     }
 
-    /// Release one safe victim, allowing the host to resample before continuing.
-    pub fn reclaim_step(&self) -> ReclaimProgress {
-        self.instances.reclaim_step()
-    }
-
     #[cfg(any(test, feature = "test-util"))]
     pub fn reclamation_candidates(&self) -> Vec<reclamation::ReclaimSample> {
         self.instances.samples()
@@ -458,6 +453,19 @@ impl ExecutionEngine {
     #[cfg(any(test, feature = "test-util"))]
     pub fn reactor(&self) -> &tokio::runtime::Handle {
         self.reactor.handle()
+    }
+}
+
+/// The pressure monitor can request a single release. Scheduling and selection
+/// of the victim remain inside the engine.
+pub trait PressureRelief: Send + Sync {
+    /// Resample memory after a release before requesting another step.
+    fn reclaim_step(&self) -> ReclaimProgress;
+}
+
+impl PressureRelief for ExecutionEngine {
+    fn reclaim_step(&self) -> ReclaimProgress {
+        self.instances.reclaim_step()
     }
 }
 

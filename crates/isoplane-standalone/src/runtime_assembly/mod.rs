@@ -42,10 +42,18 @@ use {
     isoplane_sandbox::wasm_sandbox::OperationServices,
 };
 
-fn local_capacity(settings: &CommandInputs) -> Arc<LocalExecutionCapacity> {
-    Arc::new(LocalExecutionCapacity::new(CapacityLimits::server(
-        settings,
-    )))
+fn local_capacity(verified: &ValidatedConfiguration) -> Arc<LocalExecutionCapacity> {
+    let inputs = verified.inputs();
+    let execution = &inputs.host.execution;
+    Arc::new(LocalExecutionCapacity::new(CapacityLimits {
+        instances: inputs.engine.max_instances,
+        instances_per_application: execution.instances_per_application,
+        requests_per_instance: execution.requests_per_instance.get(),
+        memory_per_instance: isoplane_contracts::config::memory_ceiling_bytes(
+            inputs.engine.memory_limit_mib << 20,
+        ),
+        workers: execution.exec_threads,
+    }))
 }
 
 /// Assemble just the resources required for an installation. Use the same
@@ -80,7 +88,7 @@ pub(crate) fn deployment(
         engine,
         release,
     };
-    let capacity = local_capacity(verified.inputs());
+    let capacity = local_capacity(verified);
     Ok((request, move |stage: &StagedRevision| {
         ExecutionEngine::producer(capacity, stage.artifacts())
     }))
@@ -309,7 +317,7 @@ impl RuntimeAssembly {
                 .artifacts
                 .reader(&exclusion, sandbox.clone(), pins)
         }?;
-        let capacity = local_capacity(&settings);
+        let capacity = local_capacity(&verified);
         let engine = ExecutionEngine::start(
             ExecutionConfig {
                 response_queue_bytes: settings.response_queue_bytes,

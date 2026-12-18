@@ -11,26 +11,12 @@ use std::sync::Arc;
 use tokio::sync::Notify;
 
 #[derive(Clone, Copy)]
-pub struct CapacityLimits {
-    pub instances: u32,
-    pub instances_per_application: u32,
-    pub requests_per_instance: u16,
-    pub memory_per_instance: u64,
-    pub workers: usize,
-}
-
-impl CapacityLimits {
-    pub fn server(server: &crate::configuration::CommandInputs) -> Self {
-        Self {
-            instances: server.engine.max_instances,
-            instances_per_application: server.host.execution.instances_per_application,
-            requests_per_instance: server.host.execution.requests_per_instance.get(),
-            memory_per_instance: isoplane_contracts::config::memory_ceiling_bytes(
-                server.engine.memory_limit_mib << 20,
-            ),
-            workers: server.host.execution.exec_threads,
-        }
-    }
+pub(crate) struct CapacityLimits {
+    pub(crate) instances: u32,
+    pub(crate) instances_per_application: u32,
+    pub(crate) requests_per_instance: u16,
+    pub(crate) memory_per_instance: u64,
+    pub(crate) workers: usize,
 }
 
 #[derive(Default)]
@@ -67,12 +53,16 @@ struct Authority {
     changed: Notify,
 }
 
-/// The only handle that can pause or close the local capacity authority.
-/// Existing leases remain charged through a pause or shutdown.
-pub struct LocalExecutionCapacity(Arc<Authority>);
+/// The host can pause admission without reserving resources or closing the ledger.
+pub(crate) trait StartControl: Send + Sync {
+    fn pause_starts(&self, paused: bool);
+}
+
+/// The runtime closes the provider. Leases stay charged through a pause or shutdown.
+pub(crate) struct LocalExecutionCapacity(Arc<Authority>);
 
 impl LocalExecutionCapacity {
-    pub fn new(limits: CapacityLimits) -> Self {
+    pub(crate) fn new(limits: CapacityLimits) -> Self {
         Self(Arc::new(Authority {
             limits,
             starts: Default::default(),
@@ -81,24 +71,11 @@ impl LocalExecutionCapacity {
         }))
     }
 
-    pub fn paused(&self) -> bool {
-        self.0.starts.paused()
-    }
-
     pub(crate) fn start_gauge(&self) -> StartGauge {
         self.0.starts.clone()
     }
-    pub fn pause_starts(&self, paused: bool) {
-        let state = self.0.ledger.lock();
-        if state.closed || self.paused() == paused {
-            return;
-        }
-        self.0.starts.0.store(paused, Ordering::Release);
-        drop(state);
-        self.0.changed.notify_waiters();
-    }
 
-    pub fn close(&self) {
+    pub(crate) fn close(&self) {
         self.0.ledger.lock().closed = true;
         self.0.changed.notify_waiters();
     }
@@ -122,7 +99,7 @@ impl LocalExecutionCapacity {
                 {
                     return Err(CapacityError::Exhausted);
                 }
-                if self.paused()
+                if self.0.starts.paused()
                     || state.process.instances >= limits.instances
                     || application
                         .is_some_and(|counts| counts.instances >= limits.instances_per_application)
@@ -150,7 +127,7 @@ impl LocalExecutionCapacity {
                 {
                     return Err(CapacityError::Exhausted);
                 }
-                if self.paused()
+                if self.0.starts.paused()
                     || *bytes > total - state.process.memory
                     || application.is_some_and(|counts| *bytes > per_app - counts.memory)
                 {
@@ -243,10 +220,22 @@ impl Drop for Charge {
     }
 }
 
+impl StartControl for LocalExecutionCapacity {
+    fn pause_starts(&self, paused: bool) {
+        let state = self.0.ledger.lock();
+        if state.closed || self.0.starts.paused() == paused {
+            return;
+        }
+        self.0.starts.0.store(paused, Ordering::Release);
+        drop(state);
+        self.0.changed.notify_waiters();
+    }
+}
+
 #[async_trait::async_trait]
 impl ExecutionCapacity for LocalExecutionCapacity {
     fn starts_paused(&self) -> bool {
-        self.paused()
+        self.0.starts.paused()
     }
     async fn reserve(
         &self,

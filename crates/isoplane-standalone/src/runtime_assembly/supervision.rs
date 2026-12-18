@@ -80,7 +80,9 @@ impl RuntimeAssembly {
             &self.settings.node,
             self.observer.clone(),
         );
-        let monitor = MemoryPressureMonitor::new(&self.engine, &self.capacity, &self.settings.host);
+        let engine = std::sync::Arc::downgrade(&self.engine);
+        let monitor =
+            MemoryPressureMonitor::new(engine, self.capacity.clone(), &self.settings.host);
         let stopping = self.stop.child_token();
         let pressure = tokio::spawn(async move {
             if let SamplingStatus::Unsupported(reason) = monitor.run(stopping).await {

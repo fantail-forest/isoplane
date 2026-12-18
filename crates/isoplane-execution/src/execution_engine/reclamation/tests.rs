@@ -11,7 +11,7 @@ use crate::{
         fixtures::{http, manifest, services},
         instances::fixtures::{LifecycleTier, ResidentInstance},
         state::scope::RequestBackgroundTurn,
-        ExecutionConfig, ExecutionEngine,
+        ExecutionConfig, ExecutionEngine, PressureRelief,
     },
     fakes::{FakeActivator, FakeBehaviour, Step},
 };

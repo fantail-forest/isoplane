@@ -8,8 +8,8 @@ pub use sampling::{
 #[cfg(test)]
 use sampling::{MemoryBytes, MemorySample};
 
-use crate::capacity::LocalExecutionCapacity;
-use isoplane_execution::execution_engine::{ExecutionEngine, ReclaimProgress};
+use crate::capacity::StartControl;
+use isoplane_execution::execution_engine::{PressureRelief, ReclaimProgress};
 use parking_lot::Mutex;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -24,8 +24,8 @@ pub(crate) enum SamplingStatus {
 /// Performs one blocking pass at a time and skips missed samples.
 pub(crate) struct MemoryPressureMonitor {
     interval: Duration,
-    engine: Weak<ExecutionEngine>,
-    capacity: Arc<LocalExecutionCapacity>,
+    engine: Weak<dyn PressureRelief>,
+    starts: Arc<dyn StartControl>,
     pressure: Arc<dyn MemoryPressureSource>,
     policy: ReclamationConfig,
     reclaiming: Mutex<bool>,
@@ -33,13 +33,13 @@ pub(crate) struct MemoryPressureMonitor {
 
 impl MemoryPressureMonitor {
     pub(crate) fn new(
-        engine: &Arc<ExecutionEngine>,
-        capacity: &Arc<LocalExecutionCapacity>,
+        engine: Weak<dyn PressureRelief>,
+        starts: Arc<dyn StartControl>,
         policy: &crate::configuration::ExecutionPolicy,
     ) -> Arc<Self> {
         Arc::new(Self {
-            engine: Arc::downgrade(engine),
-            capacity: capacity.clone(),
+            engine,
+            starts,
             pressure: Arc::new(SystemMemoryPressure),
             policy: policy.reclamation,
             interval: Duration::from_millis(policy.execution.sweep_interval_ms),
@@ -94,14 +94,14 @@ impl MemoryPressureMonitor {
             }
             *reclaiming = self.policy.pressure_requested(sample, *reclaiming);
             if !*reclaiming {
-                self.capacity.pause_starts(false);
+                self.starts.pause_starts(false);
                 break;
             }
             match engine.reclaim_step() {
                 ReclaimProgress::Stopped => break,
                 ReclaimProgress::Released => continue,
                 ReclaimProgress::Exhausted => {
-                    self.capacity.pause_starts(true);
+                    self.starts.pause_starts(true);
                     break;
                 }
             }
@@ -215,9 +215,10 @@ mod tests {
         .expect("publish the fixture route");
         let engine = node.engine().clone();
         let pressure = Arc::new(ControlledPressure(std::sync::atomic::AtomicU64::new(100)));
+        let relief = Arc::downgrade(&engine);
         let coordinator = MemoryPressureMonitor {
-            engine: Arc::downgrade(&engine),
-            capacity: capacity.clone(),
+            engine: relief,
+            starts: capacity.clone(),
             interval: Duration::from_secs(1),
             pressure: pressure.clone(),
             policy: node.settings().host.reclamation,
@@ -273,7 +274,7 @@ mod tests {
         coordinator
             .reclaim_memory(&CancellationToken::new())
             .expect("sample exhausted memory");
-        assert!(capacity.paused());
+        assert!(capacity.start_gauge().paused());
         assert_eq!(engine.instance_state(instance), Some(LifecycleTier::Parked));
         engine.complete_future(future, ResultRecord::Ok(vec![]));
         let response = tokio::time::timeout(Duration::from_secs(60), request)
@@ -294,7 +295,7 @@ mod tests {
         coordinator
             .reclaim_memory(&CancellationToken::new())
             .expect("sample recovered memory");
-        assert!(!capacity.paused());
+        assert!(!capacity.start_gauge().paused());
         node.shutdown();
         serving
             .await

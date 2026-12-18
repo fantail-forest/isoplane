@@ -96,9 +96,10 @@ fn monitor(
     fixture: &StandaloneFixture,
     samples: impl IntoIterator<Item = Option<MemorySample>>,
 ) -> MemoryPressureMonitor {
+    let engine = Arc::downgrade(fixture.engine());
     MemoryPressureMonitor {
-        engine: Arc::downgrade(fixture.engine()),
-        capacity: fixture.capacity(),
+        engine,
+        starts: fixture.capacity(),
         policy: ReclamationConfig::default(),
         pressure: Arc::new(MemoryReads(Mutex::new(samples.into_iter().collect()))),
         interval: Duration::from_secs(1),
@@ -117,16 +118,19 @@ fn exhausted_memory_refuses_cold_activation_until_recovery_even_if_a_sample_fail
     );
     let stop = CancellationToken::new();
     monitor.reclaim_memory(&stop).unwrap();
-    assert!(fixture.capacity().paused());
+    assert!(fixture.capacity().start_gauge().paused());
     assert!(monitor.reclaim_memory(&stop).is_err());
-    assert!(fixture.capacity().paused());
+    assert!(fixture.capacity().start_gauge().paused());
     let refused = dispatch(engine, &module);
     assert_eq!(refused.status, 503);
     assert_eq!(refused.body.as_ref(), b"memory_capacity_unavailable");
     monitor.reclaim_memory(&stop).unwrap();
-    assert!(fixture.capacity().paused(), "the error cleared hysteresis");
+    assert!(
+        fixture.capacity().start_gauge().paused(),
+        "the error cleared hysteresis"
+    );
     monitor.reclaim_memory(&stop).unwrap();
-    assert!(!fixture.capacity().paused());
+    assert!(!fixture.capacity().start_gauge().paused());
     assert_eq!(dispatch(engine, &module).status, 200);
     engine.shutdown_blocking();
 }
@@ -154,7 +158,7 @@ fn healthy_or_failed_samples_retain_ownership_and_recovery_stops_after_one_relea
     assert!(monitor.reclaim_memory(&stop).is_err());
     assert_eq!(engine.resident_ids().len(), 2);
     monitor.reclaim_memory(&stop).unwrap();
-    assert!(!fixture.capacity().paused());
+    assert!(!fixture.capacity().start_gauge().paused());
     assert!(!*monitor.reclaiming.lock());
     assert_eq!(engine.resident_ids().len(), 1);
     stop.cancel();
@@ -172,7 +176,7 @@ async fn an_unsupported_host_retains_the_gate_and_ends_sampling_without_retrying
         status,
         SamplingStatus::Unsupported("injected unavailable sample")
     );
-    assert!(fixture.capacity().paused());
+    assert!(fixture.capacity().start_gauge().paused());
     let stop = CancellationToken::new();
     stop.cancel();
     let cancelled = Arc::new(monitor(&fixture, []));
