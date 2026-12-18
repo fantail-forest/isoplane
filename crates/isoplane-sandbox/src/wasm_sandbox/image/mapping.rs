@@ -1,30 +1,23 @@
-//! Resolve a verified image into one private Wasmtime store. Activation,
-//! preparation and speculative mapping use the same backing and limits.
+//! Verify the selected backing before allowing the store to bind its
+//! environment. All mappings share the same memory and globals restoration.
 use super::{ImageBacking, MutableExports, TemplateGlobal, TemplateImage, TemplateTable};
-#[cfg(any(test, feature = "test-util"))]
-use crate::wasm_sandbox::WasmSandbox;
 use crate::wasm_sandbox::{
-    api::{ActivationError, InitializationBindings, PlatformServices},
-    platform::PlatformAbstractionLayer,
+    api::ActivationError,
+    filesystem::GuestFileSystem,
     runtime::StoreRuntime,
     store::{context::StoreState, MappedState},
     BackingFault, Result,
 };
 use anyhow::Context;
-use isoplane_contracts::config::GuestMemoryBytes;
+use isoplane_contracts::guest::native_io::PreparedResources;
 use std::sync::Arc;
 use wasmtime::Store;
 
-/// A reservation has no platform access until a serving scope binds it.
-pub(in crate::wasm_sandbox) enum MapAccess {
-    Reserved(GuestMemoryBytes),
-    Initialization(Box<dyn InitializationBindings>),
-    Serving(Box<dyn PlatformServices>),
-    #[cfg(feature = "local-debug")]
-    Debug(
-        Box<dyn PlatformServices>,
-        crate::wasm_sandbox::platform::DebugWait,
-    ),
+/// The file namespace and portable resources from the same verified image.
+/// No live host services or debug endpoint are part of a template.
+pub(in crate::wasm_sandbox) struct ImageResources<'a> {
+    pub(in crate::wasm_sandbox) files: &'a GuestFileSystem,
+    pub(in crate::wasm_sandbox) prepared: &'a PreparedResources,
 }
 
 impl TemplateImage {
@@ -40,54 +33,36 @@ impl TemplateImage {
         Ok(())
     }
 
+    pub(in crate::wasm_sandbox) fn resources(&self) -> ImageResources<'_> {
+        ImageResources {
+            files: &self.inner.filesystem,
+            prepared: &self.inner.prepared_resources,
+        }
+    }
+
+    /// Invoke the binding only after compatibility and backing checks. A
+    /// failed mapping drops its private state before any guest can enter.
     pub(in crate::wasm_sandbox) fn map(
         &self,
         runtime: &Arc<StoreRuntime>,
-        access: MapAccess,
-    ) -> Result<MappedState> {
+        bind: impl FnOnce(
+            &StoreRuntime,
+            ImageResources<'_>,
+        ) -> std::result::Result<StoreState, ActivationError>,
+    ) -> std::result::Result<MappedState, ActivationError> {
         self.check_engine(runtime)?;
         if self.storage_failed() {
-            return Err(BackingFault.into());
+            return Err(ActivationError::StorageFault(BackingFault.into()));
         }
-        let data = match access {
-            MapAccess::Reserved(limit) => runtime.reserved(limit.get()),
-            MapAccess::Initialization(bindings) => runtime.bind(
-                PlatformAbstractionLayer::initializing(bindings, self.inner.filesystem.clone()),
-            ),
-            MapAccess::Serving(bindings) => runtime.bind(self.bind_platform(bindings)?),
-            #[cfg(feature = "local-debug")]
-            MapAccess::Debug(bindings, wait) => {
-                // Debug state always starts from a raw module.
-                if self.inner.prepared_resources != Default::default() {
-                    return Err(ActivationError::Incompatible.into());
-                }
-                runtime.bind(PlatformAbstractionLayer::debugging(
-                    bindings,
-                    self.inner.filesystem.clone(),
-                    wait,
-                ))
-            }
-        };
+        let data = bind(runtime, self.resources())?;
         if self.inner.image.len() > data.limits.memory_limit_bytes {
-            return Err(ActivationError::MemoryLimit.into());
+            return Err(ActivationError::MemoryLimit);
         }
-        let store = instantiate(runtime, self, data)?;
+        let store = instantiate(runtime, self, data).map_err(ActivationError::classify)?;
         if store.backing_failed() {
-            return Err(BackingFault.into());
+            return Err(ActivationError::StorageFault(BackingFault.into()));
         }
         Ok(store)
-    }
-
-    /// A reservation and a direct mapping must receive the identical file
-    /// namespace and prepared native handles before serving their first call.
-    pub(in crate::wasm_sandbox) fn bind_platform(
-        &self,
-        bindings: Box<dyn PlatformServices>,
-    ) -> Result<PlatformAbstractionLayer> {
-        let mut platform =
-            PlatformAbstractionLayer::runtime(bindings, self.inner.filesystem.clone());
-        platform.restore_prepared_resources(&self.inner.prepared_resources)?;
-        Ok(platform)
     }
 }
 
@@ -204,22 +179,4 @@ pub(super) fn restore_globals(
         global.set(&mut *store, wasmtime::Val::from(held.value))?;
     }
     Ok(())
-}
-
-#[cfg(any(test, feature = "test-util"))]
-impl WasmSandbox {
-    pub fn open_fixture(
-        &self,
-        template: &TemplateImage,
-        bindings: Box<dyn PlatformServices>,
-    ) -> Result<MappedState> {
-        template.map(self.stores(), MapAccess::Serving(bindings))
-    }
-    pub fn activate_initialization(
-        &self,
-        template: &TemplateImage,
-        bindings: Box<dyn InitializationBindings>,
-    ) -> Result<MappedState> {
-        template.map(self.stores(), MapAccess::Initialization(bindings))
-    }
 }

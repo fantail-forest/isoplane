@@ -10,7 +10,7 @@ use dispatch::http_dispatch;
 use isoplane_sandbox::wasm_sandbox::PreparedIdentity;
 use isoplane_sandbox::wasm_sandbox::{
     testing::{BackingFault, StoreBackend, TemplateImage},
-    Completion, GuestTrap, ImageSelection, RemainingBudget, WasmSandbox,
+    ActivationError, Completion, GuestTrap, ImageSelection, RemainingBudget, WasmSandbox,
 };
 use isoplane_test_support::mapped_backing::truncate;
 use isoplane_test_support::ChildTest;
@@ -126,7 +126,10 @@ fn a_template_whose_storage_failed_refuses_new_activations() {
         .err()
         .expect("a template whose storage failed must not activate again");
     assert!(
-        refused.is::<BackingFault>(),
+        matches!(
+            refused.downcast_ref::<ActivationError>(),
+            Some(ActivationError::StorageFault(source)) if source.is::<BackingFault>()
+        ),
         "the refusal must say the template's storage failed: {refused:#}"
     );
 }

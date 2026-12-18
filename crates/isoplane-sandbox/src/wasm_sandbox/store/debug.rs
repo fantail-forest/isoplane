@@ -3,8 +3,7 @@
 use crate::wasm_sandbox::{
     api::{DebugFault, DebugStop},
     entry::DebugDispatch,
-    image::MapAccess,
-    platform::DebugWait,
+    platform::{DebugWait, PlatformAbstractionLayer},
     runtime::StoreRuntime,
     PlatformServices, TemplateImage,
 };
@@ -82,9 +81,17 @@ impl DebugProgram {
         bindings: Box<dyn PlatformServices>,
     ) -> anyhow::Result<Box<DebugDispatch>> {
         anyhow::ensure!(!self.wait.stopped(), "debug session closed");
-        let instance = self
-            .code
-            .map(&self.runtime, MapAccess::Debug(bindings, self.wait.clone()))?;
+        let instance = self.code.map(&self.runtime, |runtime, resources| {
+            // A debugger starts from the raw module and owns its wait endpoint.
+            if resources.prepared != &Default::default() {
+                return Err(crate::wasm_sandbox::ActivationError::Incompatible);
+            }
+            Ok(runtime.bind(PlatformAbstractionLayer::debugging(
+                bindings,
+                resources.files.clone(),
+                self.wait.clone(),
+            )))
+        })?;
         Ok(Box::new(DebugDispatch::new(instance)))
     }
 }

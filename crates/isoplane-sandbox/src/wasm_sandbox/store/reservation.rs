@@ -2,7 +2,6 @@ use anyhow::ensure;
 #[cfg(target_os = "linux")]
 use anyhow::Context;
 
-use crate::wasm_sandbox::image::MapAccess;
 #[cfg(any(test, feature = "test-util"))]
 use crate::wasm_sandbox::WasmSandbox;
 use crate::wasm_sandbox::{
@@ -26,7 +25,9 @@ impl ReservedMapping {
         if !runtime.pooled() || !template.supports_reservation() {
             return Ok(None);
         }
-        let mut instance = template.map(runtime, MapAccess::Reserved(memory_limit_bytes))?;
+        let mut instance = template.map(runtime, |runtime, _| {
+            Ok(runtime.reserved(memory_limit_bytes.get()))
+        })?;
         #[cfg(target_os = "linux")]
         {
             let live = &mut instance.live;
@@ -108,9 +109,9 @@ impl ReservedMapping {
         if instance.backing_failed() {
             return Err(crate::wasm_sandbox::BackingFault.into());
         }
-        let bindings = instance.template.bind_platform(bindings)?;
+        let mut data =
+            super::bindings::serving(&instance.runtime, instance.template.resources(), bindings)?;
         let live = &mut instance.live;
-        let mut data = instance.runtime.bind(bindings);
         let retained = &live.store.data().limits;
         data.limits.ceiling_bytes = data.limits.ceiling_bytes.min(retained.ceiling_bytes);
         data.limits.memory_limit_bytes = data

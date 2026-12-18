@@ -96,7 +96,7 @@ impl TemplateImage {
             .map_err(|e| CaptureError::mapping(e.into()))?;
         let mut probe = guest
             .map_probe(&restored.template, &state.bindings)
-            .map_err(CaptureError::mapping)?;
+            .map_err(CaptureError::activation)?;
         let equal = probe.memory() == guest.memory();
         if guest.backing_failed() || probe.backing_failed() {
             return Err(CaptureError::StorageFault);

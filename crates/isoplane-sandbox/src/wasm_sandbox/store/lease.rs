@@ -3,7 +3,7 @@
 use super::{reservation::ReservedMapping, MappedState, ResidentGuest};
 use crate::wasm_sandbox::{
     api::{ActivationError, ExecutableLease, PlatformServices},
-    image::{ImageReload, MapAccess, PublishedImage, RestoredImage},
+    image::{ImageReload, PublishedImage, RestoredImage},
     runtime::StoreRuntime,
     WasmSandbox,
 };
@@ -33,9 +33,8 @@ impl ActivationImage {
     }
 
     fn map(&self, bindings: Box<dyn PlatformServices>) -> anyhow::Result<MappedState> {
-        self.source
-            .acquire(&self.runtime)?
-            .map(&self.runtime, MapAccess::Serving(bindings))
+        let template = self.source.acquire(&self.runtime)?;
+        Ok(MappedState::restore(&self.runtime, &template, bindings)?)
     }
 
     fn map_activation(

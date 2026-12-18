@@ -86,11 +86,8 @@ impl MappedState {
         &self,
         template: &TemplateImage,
         bindings: &crate::wasm_sandbox::platform::InitializationPlatform,
-    ) -> Result<Self> {
-        template.map(
-            &self.runtime,
-            crate::wasm_sandbox::image::MapAccess::Initialization(Box::new(bindings.probe())),
-        )
+    ) -> std::result::Result<Self, crate::wasm_sandbox::ActivationError> {
+        Self::initializing(&self.runtime, template, Box::new(bindings.probe()))
     }
 
     pub(in crate::wasm_sandbox) fn completed_for(&self, template: &TemplateImage) -> bool {

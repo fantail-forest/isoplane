@@ -74,6 +74,13 @@ pub enum CaptureError {
 }
 
 impl CaptureError {
+    pub(in crate::wasm_sandbox) fn activation(error: super::ActivationError) -> Self {
+        match error {
+            super::ActivationError::StorageFault(_) => Self::StorageFault,
+            other => Self::State(other.into()),
+        }
+    }
+
     pub(in crate::wasm_sandbox) fn mapping(error: anyhow::Error) -> Self {
         if error.is::<crate::wasm_sandbox::BackingFault>()
             || error.chain().any(|cause| cause.is::<std::io::Error>())

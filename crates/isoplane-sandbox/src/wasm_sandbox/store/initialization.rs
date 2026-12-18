@@ -94,12 +94,8 @@ impl InstanceStore<Initializing> {
         source: CaptureBasis,
         bindings: InitializationPlatform,
     ) -> Result<Self, CaptureError> {
-        let guest = template
-            .map(
-                runtime,
-                crate::wasm_sandbox::image::MapAccess::Initialization(Box::new(bindings.clone())),
-            )
-            .map_err(CaptureError::mapping)?;
+        let guest = MappedState::initializing(runtime, &template, Box::new(bindings.clone()))
+            .map_err(CaptureError::activation)?;
         let boundary = match &source {
             CaptureBasis::Runtime
                 if !template.has_initialize() || !guest.has_initialize_runtime() =>
