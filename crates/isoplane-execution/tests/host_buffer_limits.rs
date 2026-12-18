@@ -156,8 +156,12 @@ fn repeating_a_small_response_write_cannot_exceed_the_effective_application_buff
     })
     .expect("encode response head");
     let encoded = isoplane_test_support::wat_bytes(&head);
+    // Inspect the charge after the store goes idle. A one-page guest
+    // needs a second page of allowance to qualify for warm reuse.
+    const PAGES: u64 = 2;
+    const LIMIT: usize = PAGES as usize * isoplane_contracts::guest::WASM_PAGE_SIZE;
     let (executor, module) = rig(
-        1,
+        PAGES,
         &format!(
             r#"(module
         (import "isoplane" "resp_new" (func $new (param i32 i32 i64) (result i32)))
@@ -173,7 +177,7 @@ fn repeating_a_small_response_write_cannot_exceed_the_effective_application_buff
             (loop $again
                 (drop (call $write (local.get $response) (i32.const 8192) (i32.const 4096)))
                 (local.set $n (i32.add (local.get $n) (i32.const 1)))
-                (br_if $again (i32.lt_u (local.get $n) (i32.const 24))))
+                (br_if $again (i32.lt_u (local.get $n) (i32.const 48))))
             (call $finish (local.get $response))
             (i64.shl (i64.extend_i32_u (local.get $response)) (i64.const 32)))
         (func (export "isoplane_wake") (param i64 i32 i32) (result i64) (i64.const 0)))"#,
@@ -188,8 +192,19 @@ fn repeating_a_small_response_write_cannot_exceed_the_effective_application_buff
         "a buffered write refusal does not trap the instance"
     );
     let accepted_bytes =
-        ((65536 - size_of::<isoplane_sandbox::wasm_sandbox::testing::Response>()) / 4096) * 4096;
-    assert_eq!(result.body.len(), accepted_bytes, "the same 4KiB guest buffer cannot create 96KiB of retained host body under a 64KiB allowance");
+        ((LIMIT - size_of::<isoplane_sandbox::wasm_sandbox::testing::Response>()) / 4096) * 4096;
+    assert_eq!(
+        result.body.len(),
+        accepted_bytes,
+        "repeating the same 4 KiB write for 192 KiB must respect the 128 KiB allowance"
+    );
+    assert!(
+        wait_for(
+            || executor.idle_instances(&module) == Some(1),
+            Duration::from_secs(10)
+        ),
+        "the producing instance must be idle while the caller still owns the body"
+    );
     let slot = executor
         .slot(result.instance)
         .expect("the producing instance");
