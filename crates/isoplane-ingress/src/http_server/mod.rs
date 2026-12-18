@@ -26,10 +26,11 @@ use isoplane_contracts::dispatch::Cancellation;
 use isoplane_contracts::dispatch::InvocationDispatcher;
 use isoplane_contracts::observation::ExecutionObserver;
 use isoplane_providers::application_metadata_source::ApplicationMetadataSource;
-use listener::{ListenerState, RequestListener};
+use listener::RequestListener;
 pub use routes::RoutePublisher;
 use routes::Routing;
 use tokio::net::TcpListener;
+use trace::RequestReports;
 use transport::IncomingRequest;
 
 type Body = UnsyncBoxBody<Bytes, anyhow::Error>;
@@ -64,7 +65,8 @@ pub struct ListenerSettings {
 /// HTTP entry point for a pre-bound listener or a host-supplied connection.
 #[derive(Clone)]
 pub struct HTTPServer {
-    listener: Arc<ListenerState>,
+    delivery: Arc<ResponseDelivery>,
+    reports: Arc<RequestReports>,
     stop: Cancellation,
     connections: tokio_util::task::TaskTracker,
 }
@@ -106,7 +108,8 @@ impl HTTPServer {
         let admission = RequestAdmission::new(limits, metrics.clone(), stop.clone());
         let delivery = ResponseDelivery::new(routing, admission, metrics.clone());
         Self {
-            listener: Arc::new(ListenerState::new(delivery, observer, metrics)),
+            delivery: Arc::new(delivery),
+            reports: Arc::new(RequestReports::new(observer, metrics)),
             stop,
             connections: tokio_util::task::TaskTracker::new(),
         }
@@ -116,7 +119,7 @@ impl HTTPServer {
     /// This does not wait for guest activation or other host work to settle.
     pub fn shutdown(&self) {
         self.stop.cancel();
-        self.listener.close();
+        self.delivery.close();
     }
 
     /// Joins tracked transport cleanup after the listener's serve future has ended.
@@ -173,7 +176,8 @@ impl HTTPServer {
     }
 
     async fn respond(&self, req: IncomingRequest) -> Result<Response<Body>, HttpError> {
-        let (listener, head, upload) = RequestListener::receive(&self.listener, &self.stop, req)?;
+        let (listener, head, upload) =
+            RequestListener::receive(&self.delivery, &self.reports, &self.stop, req)?;
         Ok(listener.handle(head, upload).await?.commit())
     }
 }

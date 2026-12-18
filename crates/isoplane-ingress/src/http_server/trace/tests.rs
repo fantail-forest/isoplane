@@ -75,7 +75,10 @@ async fn observe(end: End) -> Fields {
 
 async fn observe_body(end: End) -> Fields {
     let (reports, mut events) = mpsc::channel(4);
-    let reports = Arc::new(reports);
+    let reports = Arc::new(RequestReports::new(
+        Arc::new(reports),
+        Arc::new(crate::IngressMetrics::new()),
+    ));
     let (closed, mut observed) = mpsc::unbounded_channel();
     let subscriber = tracing_subscriber::registry().with(Closed(closed));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -95,7 +98,7 @@ async fn observe_body(end: End) -> Fields {
                             .expect("receiver lock")
                             .take()
                             .expect("one request");
-                        let trace = RequestTrace::new(request.method(),reports.clone(),Arc::new(crate::IngressMetrics::new()),InvocationId::issue());
+                        let trace = reports.begin(request.method(), InvocationId::issue());
                         let body = StreamBody::new(futures::stream::unfold(
                             receiver,
                             |mut receiver| async move {

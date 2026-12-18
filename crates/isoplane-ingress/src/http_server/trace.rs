@@ -21,11 +21,17 @@ impl std::fmt::Display for RequestId {
     }
 }
 
+/// A server binds one sink to its counters. Only a per-request trace
+/// follows the head into admission and response delivery.
+pub(super) struct RequestReports {
+    metrics: Arc<crate::IngressMetrics>,
+    observer: Arc<dyn ExecutionObserver>,
+}
+
 /// Owns a local request span until its response body ends, fails, or is dropped.
 pub(super) struct RequestTrace {
-    metrics: Arc<crate::IngressMetrics>,
+    reports: Arc<RequestReports>,
     span: tracing::Span,
-    observer: Arc<dyn ExecutionObserver>,
     request: RequestId,
     started: Instant,
     target: Option<(Revision, RegistrationId)>,
@@ -35,20 +41,25 @@ pub(super) struct RequestTrace {
     head_request: bool,
 }
 
-impl RequestTrace {
+impl RequestReports {
     pub(super) fn new(
-        method: &Method,
         observer: Arc<dyn ExecutionObserver>,
         metrics: Arc<crate::IngressMetrics>,
-        invocation: Option<InvocationId>,
     ) -> Self {
+        Self { metrics, observer }
+    }
+
+    pub(super) fn begin(
+        self: &Arc<Self>,
+        method: &Method,
+        invocation: Option<InvocationId>,
+    ) -> RequestTrace {
         let id = RequestId(rand::random());
-        let trace = Self {
-            observer,
+        let trace = RequestTrace {
+            reports: self.clone(),
             request: id,
             started: Instant::now(),
             invocation,
-            metrics,
             target: None,
             committed: None,
             span: tracing::info_span!(parent: None, "request", request_id = %id, invocation = tracing::field::Empty, registration = tracing::field::Empty,
@@ -62,6 +73,14 @@ impl RequestTrace {
         }
         trace.report(HttpPhase::Received);
         trace
+    }
+}
+
+impl RequestTrace {
+    pub(super) fn attempts_exhausted(&self) {
+        self.reports.metrics.received(0);
+        self.span.record("refusal", "attempts_exhausted");
+        self.reports.metrics.failed();
     }
 
     pub(super) fn resolved(&mut self, target: &InvocationTarget) {
@@ -91,7 +110,7 @@ impl RequestTrace {
         // The observer owns drop accounting. A reporter fault, even during
         // body destruction, cannot affect the response or trigger a retry.
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.observer.try_record(event)
+            self.reports.observer.try_record(event)
         }))
         .is_err()
         {
@@ -109,7 +128,7 @@ impl RequestTrace {
         mut self,
         response: Response<B>,
     ) -> Response<TracedBody<B>> {
-        self.metrics.committed(response.status());
+        self.reports.metrics.committed(response.status());
         self.committed = Some(response.status().as_u16());
         self.span.record("status", response.status().as_u16());
         let bodyless = self.head_request
@@ -132,7 +151,7 @@ impl RequestTrace {
     fn finish(&mut self, outcome: DeliveryOutcome) {
         if !self.finished {
             self.finished = true;
-            self.metrics.finished(self.started.elapsed());
+            self.reports.metrics.finished(self.started.elapsed());
             self.report(HttpPhase::Delivery {
                 committed: self.committed,
                 outcome,

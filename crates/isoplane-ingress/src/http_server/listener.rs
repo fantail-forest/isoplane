@@ -2,51 +2,26 @@ use super::headers::strip_connection_headers;
 use super::transport::{IncomingRequest, PendingFlush};
 use super::{
     delivery::{ClientReply, ResponseDelivery},
-    trace::RequestTrace,
+    trace::{RequestReports, RequestTrace},
     HttpError,
 };
-use crate::IngressMetrics;
 use http_body_util::BodyExt;
 use hyper::body::{Body as HyperBody, Incoming};
 use hyper::Method;
 use isoplane_contracts::dispatch::{Cancellation, MatchDeadline};
 use isoplane_contracts::identity::InvocationId;
-use isoplane_contracts::observation::ExecutionObserver;
 use isoplane_contracts::streams::BodyReader;
 use isoplane_contracts::streams::{HttpHead, StreamError, Upload};
 use isoplane_providers::application_metadata_source::RouteKey;
 use std::sync::Arc;
 use tracing::Instrument;
 
-/// All connections on one server share the delivery policy and observation sinks.
-pub(super) struct ListenerState {
-    delivery: ResponseDelivery,
-    observer: Arc<dyn ExecutionObserver>,
-    metrics: Arc<IngressMetrics>,
-}
-
-impl ListenerState {
-    pub(super) fn new(
-        delivery: ResponseDelivery,
-        observer: Arc<dyn ExecutionObserver>,
-        metrics: Arc<IngressMetrics>,
-    ) -> Self {
-        Self {
-            delivery,
-            observer,
-            metrics,
-        }
-    }
-
-    pub(super) fn close(&self) {
-        self.delivery.close();
-    }
-}
-
 /// Transport metadata stays with this request. Its selector comes from
 /// the original authority, before connection options can remove headers.
 pub(super) struct RequestListener<'a> {
-    state: &'a ListenerState,
+    delivery: &'a ResponseDelivery,
+    trace: RequestTrace,
+    id: Option<InvocationId>,
     stop: &'a Cancellation,
     cancel: Cancellation,
     method: Method,
@@ -73,7 +48,8 @@ impl<'a> RequestListener<'a> {
     /// Hyper has checked the request line and framing. Don't poll the
     /// body here, even to distinguish an empty upload from an unknown size.
     pub(super) fn receive(
-        state: &'a ListenerState,
+        delivery: &'a ResponseDelivery,
+        reports: &Arc<RequestReports>,
         stop: &'a Cancellation,
         incoming: IncomingRequest,
     ) -> Result<(Self, HttpHead, Upload), HttpError> {
@@ -121,8 +97,11 @@ impl<'a> RequestListener<'a> {
                 expired,
             }),
         };
+        let id = InvocationId::issue();
         let listener = Self {
-            state,
+            delivery,
+            trace: reports.begin(&parts.method, id),
+            id,
             stop,
             cancel,
             selector,
@@ -138,17 +117,9 @@ impl<'a> RequestListener<'a> {
         head: HttpHead,
         upload: Upload,
     ) -> Result<ClientReply, HttpError> {
-        let id = InvocationId::issue();
-        let trace = RequestTrace::new(
-            &self.method,
-            self.state.observer.clone(),
-            self.state.metrics.clone(),
-            id,
-        );
-        let Some(id) = id else {
-            self.state.metrics.received(0);
-            trace.span().record("refusal", "attempts_exhausted");
-            self.state.metrics.failed();
+        let trace = self.trace;
+        let Some(id) = self.id else {
+            trace.attempts_exhausted();
             return Ok(ClientReply::local(
                 trace,
                 super::reply::host_response(hyper::StatusCode::SERVICE_UNAVAILABLE, &[]),
@@ -172,7 +143,7 @@ impl<'a> RequestListener<'a> {
             () = self.cancel.cancelled() => Err(HttpError::Disconnected),
             // Reading an upload can signal cancellation and settle the
             // dispatcher on the very same poll. Never commit its fallback.
-            result = self.state.delivery.open(exchange).instrument(span) => {
+            result = self.delivery.open(exchange).instrument(span) => {
                 if self.stop.is_cancelled() {
                     Err(HttpError::Shutdown)
                 } else if self.cancel.is_cancelled() {
