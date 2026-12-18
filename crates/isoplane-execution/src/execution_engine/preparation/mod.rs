@@ -1,7 +1,10 @@
 //! A serving reader can verify a published template. Creating one requires
 //! separate authority to read immutable inputs and conditionally publish.
 mod initialization;
-use super::{state::artifacts::read_error, ServingArtifacts, ServingImage};
+use super::{
+    state::artifacts::{read_error, read_executable, read_serving},
+    ServingArtifacts, ServingImage,
+};
 use isoplane_contracts::{
     capacity::ExecutionCapacity,
     identity::{Revision, RuntimeVersion},
@@ -130,29 +133,20 @@ impl TemplatePreparation {
     ) -> Result<Lookup, LifecycleError> {
         let start = Instant::now();
         let image = match self {
-            Self::Reader(reader) => match reader
-                .as_ref()
-                .ok_or(LifecycleError::Denied)?
-                .executable(revision, runtime)
-                .await
-                .map_err(read_error)?
-            {
-                Executable::Ready(lease) => lease,
-                Executable::Unprepared => return Err(LifecycleError::Verification),
-                Executable::Inputs(inputs) => match inputs.bundle {},
-            },
-            Self::Producer { images, .. } => match images
-                .executable(revision, runtime)
-                .await
-                .map_err(read_error)?
-            {
-                Executable::Ready(lease) => lease,
-                Executable::Unprepared => return Err(LifecycleError::Verification),
-                Executable::Inputs(inputs) => {
-                    validate(&inputs, revision, runtime)?;
-                    return Ok(Lookup::Inputs(inputs));
+            Self::Reader(reader) => {
+                let images = reader.as_deref().ok_or(LifecycleError::Denied)?;
+                read_serving(images, revision, runtime).await?
+            }
+            Self::Producer { images, .. } => {
+                match read_executable(images.as_ref(), revision, runtime).await? {
+                    Executable::Ready(lease) => lease,
+                    Executable::Unprepared => return Err(LifecycleError::Verification),
+                    Executable::Inputs(inputs) => {
+                        validate(&inputs, revision, runtime)?;
+                        return Ok(Lookup::Inputs(inputs));
+                    }
                 }
-            },
+            }
         };
         verify(image, revision, runtime, start)
             .map(Box::new)

@@ -117,18 +117,9 @@ impl InstanceManager {
         revision: &Revision,
         reference: &isoplane_contracts::lifecycle::TemplateReference,
     ) -> Result<GenerationPool, LifecycleError> {
-        use crate::execution_engine::state::artifacts::read_error;
-        use isoplane_providers::artifact_manager::Executable;
+        use crate::execution_engine::state::artifacts::read_serving;
         let reader = self.source.reader().ok_or(LifecycleError::Denied)?;
-        let image = match reader
-            .executable(revision, &reference.runtime)
-            .await
-            .map_err(read_error)?
-        {
-            Executable::Ready(lease) => lease,
-            Executable::Unprepared => return Err(LifecycleError::Verification),
-            Executable::Inputs(inputs) => match inputs.bundle {},
-        };
+        let image = read_serving(reader.as_ref(), revision, &reference.runtime).await?;
         let generation = self.stage(image, revision, &reference.runtime, false)?;
         if generation.template() != reference {
             return Err(LifecycleError::Stale);

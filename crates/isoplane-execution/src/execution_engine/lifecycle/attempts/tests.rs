@@ -99,6 +99,7 @@ struct Images {
     writes: AtomicUsize,
     stale: AtomicBool,
     conflict: AtomicBool,
+    winner_unavailable: AtomicBool,
     fail_publish: AtomicBool,
     _directory: tempfile::TempDir,
 }
@@ -111,6 +112,9 @@ impl ArtifactManager<Arc<ServingTemplate>, ApplicationPlan, ApplicationCapture> 
         _: &RuntimeVersion,
     ) -> Result<Executable<Arc<ServingTemplate>, ApplicationPlan>, ArtifactError> {
         if let Some(lease) = self.published.lock().clone() {
+            if self.winner_unavailable.swap(false, Ordering::AcqRel) {
+                return Err(ArtifactError::Unavailable);
+            }
             return Ok(Executable::Ready(lease));
         }
         let mut condition = self.plan.condition(&self.settings, 1).unwrap();
@@ -245,6 +249,7 @@ impl Fixture {
             writes: AtomicUsize::new(0),
             stale: AtomicBool::new(false),
             conflict: AtomicBool::new(false),
+            winner_unavailable: AtomicBool::new(false),
             fail_publish: AtomicBool::new(false),
             _directory: directory,
         });
@@ -352,6 +357,8 @@ async fn stale_inputs_never_run_and_a_published_winner_is_not_reinitialized() {
     f.assert_counts(0, 0, 0);
     f.images.stale.store(false, Ordering::Release);
     f.images.conflict.store(true, Ordering::Release);
+    // The winner is committed, but the first attempt to read it fails.
+    f.images.winner_unavailable.store(true, Ordering::Release);
     f.images.writable.notify_one();
     f.capacity.permits.add_permits(2);
     let a = bounded(f.prepare()).await.unwrap();
