@@ -43,24 +43,6 @@ impl TurnRecovery {
 }
 
 impl InvocationCompletion {
-    /// Rejection precedes ownership transfer. No terminal outcome or
-    /// breaker feedback belongs to a job that never entered the queue.
-    pub(in crate::execution_engine) fn reject_submission(
-        job: UnstartedInvocation,
-        rejection: super::AdmissionRejection,
-    ) {
-        let (owner, responder) = job.withdraw();
-        let id = owner.dispatch_id();
-        let reply = match &rejection {
-            super::AdmissionRejection::Breaker(_) => {
-                InvocationReply::breaker_rejected(id, rejection.code())
-            }
-            super::AdmissionRejection::Queue(_) => InvocationReply::shed(id),
-        };
-        owner.reject(rejection);
-        responder.send(reply);
-    }
-
     /// Ends an instance that refused to park after a slice: the dispatches
     /// still on it and the starts queued for it fail, and it leaves the executor
     /// and its pool.

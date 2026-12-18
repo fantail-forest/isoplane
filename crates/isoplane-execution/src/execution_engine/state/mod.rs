@@ -5,8 +5,9 @@ pub(super) mod scope;
 use std::sync::Arc;
 
 use isoplane_contracts::{
+    dispatch::Refusal,
     guest::invocation::DispatchRecord,
-    identity::{InstanceId, Revision},
+    identity::{InstanceId, LocalTarget, Revision},
 };
 
 use super::{
@@ -14,6 +15,39 @@ use super::{
     instances::ProvisionalStore,
     lifecycle::Registration,
 };
+
+/// A registration check cannot publish a revision or retire a generation.
+/// A missing right is distinct from an ownership mismatch so admission
+/// can apply the caller's cancellation and deadline in the correct order.
+pub(super) trait RegisteredTargets: Send + Sync {
+    fn resolve(&self, target: &LocalTarget) -> TargetMatch;
+}
+
+pub(super) enum TargetMatch {
+    Pinned(Arc<Registration>),
+    WrongOwner,
+    Missing,
+}
+
+pub(super) enum AdmissionRejection {
+    Queue(Refusal),
+    Breaker(Refusal),
+}
+impl AdmissionRejection {
+    pub(super) fn code(&self) -> &'static str {
+        match self {
+            Self::Queue(Refusal::Capacity) => "capacity",
+            Self::Queue(Refusal::Cancelled) => "request_cancelled",
+            Self::Queue(Refusal::Expired) => "expired",
+            Self::Queue(Refusal::Forbidden) => "forbidden",
+            Self::Queue(Refusal::StaleTarget) => "stale_target",
+            Self::Queue(_) => "queue_unavailable",
+            Self::Breaker(Refusal::BreakerOpen) => "breaker_open",
+            Self::Breaker(Refusal::BreakerCapacity) => "breaker_capacity",
+            Self::Breaker(_) => "breaker_unavailable",
+        }
+    }
+}
 
 /// A guest dispatch number has meaning only inside its own resident.
 /// The operation ticket separately controls which result can be taken.
@@ -86,6 +120,13 @@ impl UnstartedInvocation {
         Responder,
     ) {
         (self.record, self.exchange, self.owner, self.responder)
+    }
+
+    /// Refusal consumes a provisional submission. It releases the ticket
+    /// without breaker feedback and creates no accepted terminal outcome.
+    pub(super) fn reject(self, reason: AdmissionRejection) {
+        let (owner, responder) = self.withdraw();
+        responder.reject(owner, reason);
     }
 
     pub(super) fn withdraw(self) -> (Arc<InvocationOwner>, Responder) {

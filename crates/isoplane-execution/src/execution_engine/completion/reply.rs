@@ -129,6 +129,22 @@ impl Responder {
         })
     }
 
+    pub(in crate::execution_engine) fn reject(
+        self,
+        owner: Arc<super::InvocationOwner>,
+        rejection: super::AdmissionRejection,
+    ) {
+        let id = owner.dispatch_id();
+        let reply = match &rejection {
+            super::AdmissionRejection::Breaker(_) => {
+                InvocationReply::breaker_rejected(id, rejection.code())
+            }
+            super::AdmissionRejection::Queue(_) => InvocationReply::shed(id),
+        };
+        owner.reject(rejection);
+        self.send(reply);
+    }
+
     pub(super) fn send(&self, result: InvocationReply) {
         let dispatch_id = result.dispatch_id;
         let sender = self.0.lock().take();

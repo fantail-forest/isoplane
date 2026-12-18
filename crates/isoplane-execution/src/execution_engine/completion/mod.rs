@@ -28,7 +28,7 @@ use super::{
     lifecycle::Registration,
     operations::PendingOperations,
     route_breaker::{RouteOutcome, RouteTicket},
-    state::{self, scope::ReadySignal, PlacementError, PlacementRequest},
+    state::{self, scope::ReadySignal, AdmissionRejection, PlacementError, PlacementRequest},
 };
 
 /// Ownership at an empty guest stack. A parked invocation keeps all its
@@ -101,26 +101,6 @@ impl InvocationCompletion {
     #[cfg(test)]
     pub(super) fn use_clock(&self, clock: CompletionClock) {
         *self.clock.write() = clock;
-    }
-}
-
-pub(super) enum AdmissionRejection {
-    Queue(Refusal),
-    Breaker(Refusal),
-}
-impl AdmissionRejection {
-    pub(super) fn code(&self) -> &'static str {
-        match self {
-            Self::Queue(Refusal::Capacity) => "capacity",
-            Self::Queue(Refusal::Cancelled) => "request_cancelled",
-            Self::Queue(Refusal::Expired) => "expired",
-            Self::Queue(Refusal::Forbidden) => "forbidden",
-            Self::Queue(Refusal::StaleTarget) => "stale_target",
-            Self::Queue(_) => "queue_unavailable",
-            Self::Breaker(Refusal::BreakerOpen) => "breaker_open",
-            Self::Breaker(Refusal::BreakerCapacity) => "breaker_capacity",
-            Self::Breaker(_) => "breaker_unavailable",
-        }
     }
 }
 

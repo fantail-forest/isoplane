@@ -262,14 +262,16 @@ impl DeploymentLifecycle {
             entry.close();
         }
     }
+}
 
+impl super::state::RegisteredTargets for DeploymentLifecycle {
     /// A target issued before drain names an exact generation, independent
     /// of later route or settings changes. Other engines cannot adopt it.
-    pub(super) fn resolve(
+    fn resolve(
         &self,
         target: &isoplane_contracts::identity::LocalTarget,
-    ) -> Result<Option<Arc<Registration>>, isoplane_contracts::dispatch::Refusal> {
-        use isoplane_contracts::dispatch::Refusal;
+    ) -> super::state::TargetMatch {
+        use super::state::TargetMatch;
         let generation = self
             .serving
             .issued
@@ -278,8 +280,8 @@ impl DeploymentLifecycle {
             .and_then(Weak::upgrade);
         let revision = target.revision();
         match generation {
-            Some(entry) if entry.tenant() != target.tenant() => Err(Refusal::Forbidden),
-            Some(entry) if entry.revision() == revision => Ok(Some(entry)),
+            Some(entry) if entry.tenant() != target.tenant() => TargetMatch::WrongOwner,
+            Some(entry) if entry.revision() == revision => TargetMatch::Pinned(entry),
             _ if self
                 .serving
                 .current
@@ -287,9 +289,9 @@ impl DeploymentLifecycle {
                 .get(revision)
                 .is_some_and(|current| current.tenant() != target.tenant()) =>
             {
-                Err(Refusal::Forbidden)
+                TargetMatch::WrongOwner
             }
-            _ => Ok(None),
+            _ => TargetMatch::Missing,
         }
     }
 }

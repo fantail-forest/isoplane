@@ -18,11 +18,13 @@ use tracing::{instrument::WithSubscriber, Instrument};
 
 use super::{
     accounting::{self, statistics::ExecutionMetrics},
-    completion::{InvocationCompletion, InvocationOwner, Receipt, Responder},
-    lifecycle::{DeploymentLifecycle, Registration},
+    completion::{InvocationOwner, Receipt, Responder},
+    lifecycle::Registration,
     route_breaker::{RouteBreaker, RouteKeyId},
-    scheduling::{self, SliceScheduler},
-    state::{self, HttpExchange, UnstartedInvocation},
+    scheduling::{InvocationQueue, ScheduledInvocation},
+    state::{
+        self, AdmissionRejection, HttpExchange, RegisteredTargets, TargetMatch, UnstartedInvocation,
+    },
     ExecutionConfig,
 };
 
@@ -35,8 +37,8 @@ use isoplane_contracts::{
 /// Consume dispatch rights and transfer exactly one unstarted owner into
 /// the scheduler. An admission can neither operate a store nor choose a victim.
 pub(super) struct InvocationAdmission {
-    lifecycle: Arc<DeploymentLifecycle>,
-    scheduler: Arc<SliceScheduler>,
+    targets: Arc<dyn RegisteredTargets>,
+    queue: Arc<dyn InvocationQueue>,
     breaker: Arc<RouteBreaker>,
     metrics: Arc<ExecutionMetrics>,
     reports: accounting::ExecutionReports,
@@ -50,16 +52,16 @@ pub(super) struct InvocationAdmission {
 impl InvocationAdmission {
     pub(super) fn new(
         cfg: &ExecutionConfig,
-        lifecycle: Arc<DeploymentLifecycle>,
-        scheduler: Arc<SliceScheduler>,
+        targets: Arc<dyn RegisteredTargets>,
+        queue: Arc<dyn InvocationQueue>,
         metrics: Arc<ExecutionMetrics>,
         tasks: state::tasks::TaskScope,
         clock: Arc<RwLock<accounting::CompletionClock>>,
         reports: accounting::ExecutionReports,
     ) -> Self {
         Self {
-            lifecycle,
-            scheduler,
+            targets,
+            queue,
             metrics,
             reports,
             tasks,
@@ -139,7 +141,11 @@ impl InvocationAdmission {
         if self.tasks.stopped() {
             return Err(Refusal::Unavailable);
         }
-        let generation = self.lifecycle.resolve(&target)?;
+        let generation = match self.targets.resolve(&target) {
+            TargetMatch::WrongOwner => return Err(Refusal::Forbidden),
+            TargetMatch::Pinned(entry) => Some(entry),
+            TargetMatch::Missing => None,
+        };
         if cancel.is_cancelled() {
             return Err(Refusal::Cancelled);
         }
@@ -203,24 +209,17 @@ impl InvocationAdmission {
                 self.metrics
                     .breaker_rejections
                     .fetch_add(1, Ordering::Relaxed);
-                InvocationCompletion::reject_submission(
-                    *job,
-                    super::completion::AdmissionRejection::Breaker(reason),
-                );
+                job.reject(AdmissionRejection::Breaker(reason));
                 return Err(reason);
             }
         }
         // Validate the granted permit after the route check. The queue
         // rechecks the right and cancellation at its commit point.
         if let Some(reason) = job.owner().pre_entry_refusal() {
-            InvocationCompletion::reject_submission(
-                *job,
-                super::completion::AdmissionRejection::Queue(reason),
-            );
+            job.reject(AdmissionRejection::Queue(reason));
             return Err(reason);
         }
-        self.scheduler
-            .enqueue(scheduling::ScheduledInvocation::waiting(job))
+        self.queue.enqueue(ScheduledInvocation::waiting(job))
     }
 
     /// Freeze budget and limits from the same generation that issued the pin.

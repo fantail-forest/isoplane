@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use super::{
     completion::InvocationCompletion,
-    state::{UnstartedCause, UnstartedInvocation},
+    state::{AdmissionRejection, UnstartedCause, UnstartedInvocation},
 };
 
 pub(super) enum Visit<Start = Box<UnstartedInvocation>> {
@@ -83,10 +83,18 @@ impl SliceScheduler {
     pub(super) fn ready(&self) -> &Arc<ReadyQueue> {
         &self.ready
     }
+}
 
+/// Admission receives this interface alone. It cannot requeue accepted
+/// work or take a worker turn.
+pub(super) trait InvocationQueue: Send + Sync {
+    fn enqueue(&self, job: ScheduledInvocation) -> Result<(), Refusal>;
+}
+
+impl InvocationQueue for SliceScheduler {
     /// The submission is consumed on either decision. A successful slot
     /// loan makes only the displaced invocation eligible for settlement.
-    pub(super) fn enqueue(&self, job: ScheduledInvocation) -> Result<(), Refusal> {
+    fn enqueue(&self, job: ScheduledInvocation) -> Result<(), Refusal> {
         match self.ready.push_dispatch(job) {
             Ok(victim) => {
                 if let Some(job) = victim {
@@ -99,15 +107,14 @@ impl SliceScheduler {
                 if reason == Refusal::Overloaded {
                     self.ready.note_shed();
                 }
-                InvocationCompletion::reject_submission(
-                    *job,
-                    super::completion::AdmissionRejection::Queue(reason),
-                );
+                job.reject(AdmissionRejection::Queue(reason));
                 Err(reason)
             }
         }
     }
+}
 
+impl SliceScheduler {
     /// A reserved start has already passed admission. It has no second
     /// breaker check, charge or refusal channel.
     pub(super) fn return_unstarted(&self, job: Box<UnstartedInvocation>) {
