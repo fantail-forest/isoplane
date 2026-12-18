@@ -29,7 +29,6 @@ impl<E: ExecutionControl> ServingPlatform<E> {
         Box::new(Self::new(ctx))
     }
 
-    #[cfg(feature = "test-util")]
     pub fn execution(&self) -> &Arc<E> {
         &self.execution
     }
