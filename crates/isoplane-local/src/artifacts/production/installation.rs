@@ -12,6 +12,10 @@ use isoplane_sandbox::wasm_sandbox::{
 };
 use std::sync::Arc;
 
+mod target;
+pub use target::InstallationRequest;
+pub(crate) use target::InstallationTarget;
+
 pub(crate) struct InstallationInput {
     record: StagedRecord,
     engine: Arc<WasmSandbox>,
@@ -21,22 +25,6 @@ pub(crate) struct InstallationInput {
 }
 
 impl InstallationInput {
-    pub(crate) fn new(
-        record: StagedRecord,
-        settings: SettingsSnapshot,
-        bundle: ApplicationBundle,
-        engine: Arc<WasmSandbox>,
-        provision: RuntimeProvision,
-    ) -> Self {
-        Self {
-            record,
-            settings,
-            bundle,
-            engine,
-            provision,
-        }
-    }
-
     pub(super) async fn bind(
         &self,
         revision: &Revision,

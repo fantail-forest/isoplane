@@ -40,16 +40,20 @@ pub(crate) use production::Production;
 pub use production::{project, PreparationArtifacts, ProjectPreparation, ProjectPublication};
 
 #[cfg(unix)]
-pub(crate) use production::InstallationInput;
+pub use production::InstallationRequest;
+#[cfg(unix)]
+pub(crate) use production::InstallationTarget;
 
 #[cfg(unix)]
 mod bundles;
 #[cfg(unix)]
 pub use bundles::BundleError;
 #[cfg(unix)]
-pub(crate) use bundles::BundleStaging;
+use bundles::BundleLease;
+#[cfg(unix)]
+pub(crate) use bundles::{BundleInput, BundleStaging};
 
 #[cfg(unix)]
 mod release;
 #[cfg(unix)]
-pub(crate) use release::RuntimeProvision;
+use release::RuntimeProvision;

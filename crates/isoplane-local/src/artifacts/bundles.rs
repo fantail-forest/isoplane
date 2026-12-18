@@ -20,6 +20,58 @@ pub enum BundleError {
     Admission(#[from] AdmissionError),
 }
 
+/// Only portable content and the manifest's admission policy reach staging.
+pub(crate) struct BundleInput {
+    pub(super) policy: AppManifest,
+    pub(super) package: AdmittedPackage,
+}
+
+impl BundleInput {
+    pub(crate) fn runtime(&self) -> &RuntimeVersion {
+        &self.package.runtime
+    }
+
+    /// Check the portable source before the producer can reserve this slot.
+    /// This path never receives settings, a compiler or a live sandbox.
+    fn admit(self, revision: &Revision) -> Result<BundleLease, BundleError> {
+        let package = &self.package;
+        let manifest = &self.policy;
+        let shared = package.runtime.shared_runtime_sdk_version().is_some();
+        if !shared && !cfg!(feature = "rust-guests") {
+            return Err(BundleError::Denied);
+        }
+        let report = WasmSandbox::check_application(&package.module, &package.runtime, manifest)?;
+        if shared
+            && (!report.has_initialize()
+                || !report
+                    .optional_exports
+                    .contains(&isoplane_contracts::guest::imports::exports::INITIALIZE_RUNTIME))
+        {
+            return Err(BundleError::Invalid);
+        }
+        Ok(BundleLease {
+            revision: revision.clone(),
+            input: self,
+        })
+    }
+}
+
+/// A producer can hand off only the files it admitted for this revision.
+/// Moving the contents into a preparation plan retains the same backing.
+pub(crate) struct BundleLease {
+    revision: Revision,
+    input: BundleInput,
+}
+
+impl BundleLease {
+    pub(super) fn into_input(self, revision: &Revision) -> Result<BundleInput, BundleError> {
+        if &self.revision != revision {
+            return Err(BundleError::Denied);
+        }
+        Ok(self.input)
+    }
+}
+
 #[derive(PartialEq, Eq)]
 struct Binding {
     revision: Revision,
@@ -35,9 +87,12 @@ impl BundleStaging {
     pub(crate) fn stage(
         &self,
         revision: &Revision,
-        manifest: &AppManifest,
-        package: AdmittedPackage,
-    ) -> Result<AdmittedPackage, BundleError> {
+        input: BundleInput,
+    ) -> Result<BundleLease, BundleError> {
+        let BundleInput {
+            policy: manifest,
+            package,
+        } = &input;
         if revision.app != manifest.name || revision.version.as_str().trim().is_empty() {
             return Err(BundleError::Denied);
         }
@@ -66,24 +121,12 @@ impl BundleStaging {
         {
             return Err(BundleError::Conflict);
         }
-        let shared = package.runtime.shared_runtime_sdk_version().is_some();
-        if !shared && !cfg!(feature = "rust-guests") {
-            return Err(BundleError::Denied);
-        }
-        let report = WasmSandbox::check_application(&package.module, &package.runtime, manifest)?;
-        if shared
-            && (!report.has_initialize()
-                || !report
-                    .optional_exports
-                    .contains(&isoplane_contracts::guest::imports::exports::INITIALIZE_RUNTIME))
-        {
-            return Err(BundleError::Invalid);
-        }
+        let lease = input.admit(revision)?;
         let mut staged = self.0.lock();
         if staged.as_ref().is_some_and(|previous| previous != &binding) {
             return Err(BundleError::Conflict);
         }
         *staged = Some(binding);
-        Ok(package)
+        Ok(lease)
     }
 }

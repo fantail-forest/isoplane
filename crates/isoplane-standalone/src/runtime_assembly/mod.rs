@@ -20,8 +20,9 @@ use crate::{
 use anyhow::Context;
 use isoplane_contracts::{dispatch::InvocationDispatcher, lifecycle::ApplicationLifecycle};
 use isoplane_ingress::{HTTPServer, IngressMetrics};
+use isoplane_local::artifacts::InstallationRequest;
 use isoplane_local::catalog::{
-    self, AdmittedPackage, InstallationRequest, RoutePublication, StagedRevision, StartupGuard,
+    self, AdmittedPackage, RoutePublication, StagedRevision, StartupGuard,
 };
 use isoplane_providers::application_metadata_source::ApplicationMetadataSource;
 use isoplane_sandbox::wasm_sandbox::{ConnectionSettings, DestinationPolicy, WasmSandbox};

@@ -14,7 +14,7 @@ use std::{
 
 /// Installation policy chooses one source of native code for the whole attempt.
 #[derive(Clone)]
-pub(crate) enum RuntimeProvision {
+pub(super) enum RuntimeProvision {
     /// Permit local compilation from the verified SDK.
     Local(NativeStorage),
     /// Only an already authenticated release may satisfy this request.

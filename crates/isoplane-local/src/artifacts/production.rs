@@ -76,7 +76,11 @@ struct BoundInputs {
 #[cfg(unix)]
 mod installation;
 #[cfg(unix)]
-pub(crate) use installation::InstallationInput;
+use installation::InstallationInput;
+#[cfg(unix)]
+pub use installation::InstallationRequest;
+#[cfg(unix)]
+pub(crate) use installation::InstallationTarget;
 
 type Product = Executable<Image, ApplicationPlan>;
 

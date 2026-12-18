@@ -1,28 +1,22 @@
 //! Deployment-only authority. The lock spans package staging, publication
 //! readback and either selection or the complete live exchange.
 use super::{AdmittedPackage, DeploymentInstallation};
-use crate::artifacts::RuntimeProvision;
 use crate::{
     artifacts::{
-        BundleError, BundleStaging, DeploymentReceipt, InstallationInput, LocalArtifactStore,
-        PreparationArtifacts, Production,
+        BundleError, BundleStaging, DeploymentReceipt, InstallationRequest, InstallationTarget,
+        LocalArtifactStore, PreparationArtifacts, Production,
     },
     catalog::{DeploymentPin, DeploymentRecords, RecordError},
     settings::SourceError,
 };
 use isoplane_contracts::{
-    capacity::InitializationLimits,
-    config::AppManifest,
     identity::{Revision, RuntimeVersion},
     lifecycle::{TemplateReference, TemplateScope},
 };
 use isoplane_providers::{
     application_metadata_source::Descriptor,
     application_secret_source::{ApplicationSecretSource, SettingsSnapshot},
-    artifact_manager::{ArtifactError, ReleaseAuthority},
-};
-use isoplane_sandbox::wasm_sandbox::{
-    ApplicationBundle, NetworkAuthority, PreparationNetwork, WasmSandbox,
+    artifact_manager::ArtifactError,
 };
 use std::{path::Path, sync::Arc};
 
@@ -111,16 +105,6 @@ impl Drop for InstallationLease {
         }
         LocalArtifactStore::collect(&self.producer);
     }
-}
-
-/// Operator policy for one admitted package. The caller supplies no path
-/// or compiler. A pinned release excludes access to local compilation.
-pub struct InstallationRequest {
-    pub policy: AppManifest,
-    pub engine: Arc<WasmSandbox>,
-    pub release: Option<ReleaseAuthority>,
-    pub network: PreparationNetwork,
-    pub limits: InitializationLimits,
 }
 
 /// A staged application cannot update traffic or select itself.
@@ -217,15 +201,14 @@ impl DeploymentInstallation {
         request: InstallationRequest,
     ) -> Result<StagedRevision, InstallationError> {
         self.check(lease)?;
-        let provision = lease.provision(&request)?;
-        let revision = lease.records.reserve(&request.policy.name)?;
+        let target = request.open(&lease.producer, package)?;
+        let revision = lease.records.reserve(target.application())?;
         let settings = self
             .freeze(&revision)?
             .snapshot(&revision)
             .await
             .map_err(ArtifactError::from)?;
-        self.stage_bound(lease, package, request, provision, settings)
-            .await
+        self.stage_bound(lease, target, settings).await
     }
 
     /// Tests control the version and configuration bytes. All admission,
@@ -239,77 +222,44 @@ impl DeploymentInstallation {
         settings: SettingsSnapshot,
     ) -> Result<StagedRevision, InstallationError> {
         self.check(lease)?;
-        let provision = lease.provision(&request)?;
-        self.stage_bound(lease, package, request, provision, settings)
-            .await
+        let target = request.open(&lease.producer, package)?;
+        self.stage_bound(lease, target, settings).await
     }
 
     async fn stage_bound(
         &self,
         lease: &InstallationLease,
-        package: AdmittedPackage,
-        mut request: InstallationRequest,
-        provision: RuntimeProvision,
+        target: InstallationTarget,
         settings: SettingsSnapshot,
     ) -> Result<StagedRevision, InstallationError> {
-        let revision = settings.revision().clone();
-        let grant = settings
-            .authorize(&self.owner, &revision)
-            .map_err(|_| InstallationError::Denied)?;
-        if request.network.tenant != self.owner
-            || request.network.allowlist != request.policy.bindings.fetch_allowlist
-        {
-            return Err(InstallationError::Denied);
-        }
-        let NetworkAuthority::Public { exceptions, .. } = &mut request.network.destinations else {
-            return Err(InstallationError::Denied);
-        };
-        if !exceptions.is_empty() && exceptions.as_slice() != grant.destinations().as_ref() {
-            return Err(InstallationError::Denied);
-        }
-        *exceptions = grant.destinations().to_vec();
+        let (input, target) = target.authorize(&self.owner, settings)?;
+        let revision = target.revision().clone();
         let staging = lease.packages.clone();
         let records = lease.records.clone();
         let producer = lease.producer.clone();
         let owner = self.owner.clone();
-        let runtime = package.runtime.clone();
+        let runtime = input.runtime().clone();
         let inputs = tokio::task::spawn_blocking(move || {
-            let package = staging.stage(settings.revision(), &request.policy, package)?;
-            let bundle = ApplicationBundle::new(
-                package.module,
-                request.engine.configuration(),
-                package.runtime,
-                &request.policy,
-                package.files,
-                Some(request.network),
-                request.limits,
-            );
-            let descriptor = Descriptor {
-                owner,
-                policy: request.policy,
-                condition: bundle
-                    .staged_condition(&settings, 1)
-                    .map_err(|_| ArtifactError::Corrupt)?,
-                template: None,
-            };
-            let record = records
-                .create(producer, descriptor)
-                .map_err(|error| match error {
-                    isoplane_providers::application_metadata_source::RecordError::Denied => {
-                        InstallationError::Denied
-                    }
-                    isoplane_providers::application_metadata_source::RecordError::Stale => {
-                        InstallationError::Stale
-                    }
-                    other => InstallationError::Artifact(other.into()),
-                })?;
-            Ok::<_, InstallationError>(InstallationInput::new(
-                record,
-                settings,
-                bundle,
-                request.engine,
-                provision,
-            ))
+            let bundle = staging.stage(target.revision(), input)?;
+            target.bind(bundle, |policy, condition| {
+                let descriptor = Descriptor {
+                    owner,
+                    policy,
+                    condition,
+                    template: None,
+                };
+                records
+                    .create(producer, descriptor)
+                    .map_err(|error| match error {
+                        isoplane_providers::application_metadata_source::RecordError::Denied => {
+                            InstallationError::Denied
+                        }
+                        isoplane_providers::application_metadata_source::RecordError::Stale => {
+                            InstallationError::Stale
+                        }
+                        other => InstallationError::Artifact(other.into()),
+                    })
+            })
         })
         .await
         .map_err(|_| InstallationError::Unavailable)??;
@@ -359,25 +309,6 @@ impl DeploymentInstallation {
 }
 
 impl InstallationLease {
-    /// Choose the runtime before allocating a revision or freezing settings.
-    /// A released runtime must also work with local compilation disabled.
-    fn provision(
-        &self,
-        request: &InstallationRequest,
-    ) -> Result<RuntimeProvision, InstallationError> {
-        if let Some(release) = &request.release {
-            return Ok(RuntimeProvision::Released(Arc::new(release.clone())));
-        }
-        let directory = self.producer.compiler_directory()?;
-        // SAFETY: begin established operator ownership of this installation.
-        // Only the local compiler populates its private code cache.
-        let compiler = unsafe {
-            isoplane_runtime_build::baseline::NativeStorage::from_trusted_directory(directory)
-        }
-        .map_err(InstallationError::RuntimeCache)?;
-        Ok(RuntimeProvision::Local(compiler))
-    }
-
     pub fn operator(&self) -> crate::catalog::OperatorDirectory<'_> {
         self.producer.operator()
     }

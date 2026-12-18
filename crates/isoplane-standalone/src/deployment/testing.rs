@@ -2,7 +2,8 @@
 use super::*;
 use isoplane_contracts::{capacity::ExecutionCapacity, config::AppManifest};
 use isoplane_execution::execution_engine::ExecutionEngine;
-use isoplane_local::catalog::{AdmittedPackage, DeploymentPin, InstallationRequest};
+use isoplane_local::artifacts::InstallationRequest;
+use isoplane_local::catalog::{AdmittedPackage, DeploymentPin};
 use isoplane_providers::application_secret_source::SettingsSnapshot;
 use std::sync::Arc;
 

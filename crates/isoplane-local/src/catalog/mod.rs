@@ -127,8 +127,7 @@ pub mod archive;
 
 #[cfg(unix)]
 pub use installation::{
-    InputError, InstallationError, InstallationLease, InstallationRequest, OfflineSelection,
-    StagedRevision,
+    InputError, InstallationError, InstallationLease, OfflineSelection, StagedRevision,
 };
 
 #[cfg(all(unix, feature = "test-util"))]
