@@ -64,6 +64,15 @@ fn target(engine: &ExecutionEngine, name: &str) -> InvocationTarget {
         .unwrap()
 }
 
+fn local_id(target: &InvocationTarget) -> isoplane_contracts::identity::RegistrationId {
+    let isoplane_contracts::identity::TargetIdentity::Local { registration, .. } =
+        target.identity()
+    else {
+        panic!("fixture needs a local registration");
+    };
+    registration.id()
+}
+
 fn engine() -> Arc<ExecutionEngine> {
     let engine = executor(ExecutionConfig {
         exec_threads: 0,
@@ -211,9 +220,9 @@ async fn an_old_dispatch_right_cannot_name_a_new_registration_of_the_same_revisi
         }]),
     );
     let new = target(&engine, "first");
-    assert_ne!(old.registration(), new.registration());
+    assert_ne!(local_id(&old), local_id(&new));
     for (pin, status) in [(old, 200), (new, 409)] {
-        let generation = pin.registration();
+        let generation = local_id(&pin);
         let mut accepted = submit(
             engine.as_ref(),
             pin,
@@ -455,7 +464,7 @@ async fn observations_follow_receipts_and_report_refusals_without_a_terminal() {
     .unwrap();
     app(&engine, "first", FakeBehaviour::done());
     let destination = target(&engine, "first");
-    let registration = destination.registration();
+    let registration = local_id(&destination);
     let refused = work(&destination, ());
     let denied = refused.id;
     assert!(matches!(
@@ -804,7 +813,7 @@ mod activation {
             .unwrap()
             .is_empty());
         assert_ne!(
-            target(&engine, "candidate").registration(),
+            local_id(&target(&engine, "candidate")),
             id,
             "stale drain withdrew a replacement"
         );
@@ -845,7 +854,10 @@ async fn concurrent_stops_join_the_last_poll_even_when_the_initiator_is_dropped(
         FakeBehaviour::program([crate::fakes::Step::Park { imports: vec![] }]),
     );
     let issued = target(&engine, "polling");
-    let entry = engine.lifecycle.current(issued.revision()).unwrap();
+    let entry = engine
+        .lifecycle
+        .current(issued.identity().revision())
+        .unwrap();
     let accepted = submit(
         engine.as_ref(),
         target(&engine, "polling"),
@@ -1128,7 +1140,7 @@ async fn a_full_start_backlog_cannot_block_a_wake_for_an_already_parked_request(
         let target = target(&engine, "second");
         let invocation = work(&target, ());
         let decision = engine.admission.submit(
-            target.into_local(),
+            target.into_local().unwrap(),
             invocation,
             MatchDeadline::None,
             Cancellation::new(),
@@ -1214,5 +1226,74 @@ async fn a_work_permit_cannot_be_retargeted_even_within_the_same_registration() 
         .await,
         Err(Refusal::Expired)
     ));
+    assert_eq!(engine.shutdown().await, ShutdownStatus::Stopped);
+}
+
+#[tokio::test]
+async fn a_placement_grant_only_spends_the_original_permit_on_its_authorized_registration() {
+    use isoplane_contracts::identity::{PlacementScope, RoutePin};
+    let engine = engine();
+    let revision = Revision::new("first", "v1");
+    let runner = engine.local_target(&revision, CodeTier::Fast).unwrap();
+    let pin = |pool, generation, instance| {
+        RoutePin::new(
+            "acme".into(),
+            revision.clone(),
+            PlacementScope::new(pool, generation),
+            instance,
+        )
+    };
+    let lookup = || pin("west", 4, None).issue(Arc::new(()));
+    assert!(matches!(
+        submit(
+            &engine,
+            lookup(),
+            (),
+            MatchDeadline::None,
+            Cancellation::new()
+        )
+        .await,
+        Err(Refusal::Forbidden)
+    ));
+    let grant = pin("west", 4, None);
+    assert_eq!(
+        grant.authorize(&pin("east", 4, None)),
+        Err(Refusal::Forbidden)
+    );
+    assert_eq!(
+        grant.authorize(&pin("west", 3, None)),
+        Err(Refusal::StaleTarget)
+    );
+    let resident = isoplane_contracts::identity::InstanceId::issue().unwrap();
+    assert!(matches!(
+        lookup().bind(&pin("west", 4, Some(resident)), &runner),
+        Err(TerminalReason::EntryRefused)
+    ));
+    let other = engine
+        .local_target(&Revision::new("second", "v1"), CodeTier::Fast)
+        .unwrap();
+    assert!(matches!(
+        lookup().bind(&grant, &other),
+        Err(TerminalReason::EntryRefused)
+    ));
+    assert_eq!(engine.scheduler.queued_count(), 0);
+    let route = lookup();
+    let invocation = work(&route, ());
+    let id = invocation.id;
+    let bound = route.bind(&grant, &runner).unwrap();
+    let mut accepted = InvocationDispatcher::dispatch(
+        engine.as_ref(),
+        bound,
+        invocation,
+        MatchDeadline::None,
+        Cancellation::new(),
+    )
+    .await
+    .unwrap();
+    engine.scheduler.run_queued_dispatch();
+    assert_eq!(accepted.reply().await.unwrap().unwrap().head.status, 200);
+    let outcome = accepted.finish().await;
+    assert_eq!(outcome.invocation, id);
+    assert_eq!(outcome.reason, TerminalReason::Success);
     assert_eq!(engine.shutdown().await, ShutdownStatus::Stopped);
 }

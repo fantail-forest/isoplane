@@ -574,7 +574,7 @@ impl isoplane_contracts::dispatch::InvocationDispatcher for ExecutionEngine {
         cancel: isoplane_contracts::dispatch::Cancellation,
     ) -> Result<isoplane_contracts::dispatch::Accepted, isoplane_contracts::dispatch::Refusal> {
         self.admission
-            .admit(target.into_local(), work, deadline, cancel)
+            .admit(target.into_local()?, work, deadline, cancel)
             .await
     }
 }

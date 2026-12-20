@@ -107,7 +107,7 @@ impl ResponseDelivery {
             Ok(target) => target,
             Err(error) => return Ok(ClientReply::local(trace, self.failure(error))),
         };
-        trace.resolved(&target);
+        trace.resolved(target.identity());
         let (permit, delivery) = match self
             .admission
             .admit(&target, deadline, cancel.clone())
@@ -129,7 +129,6 @@ impl ResponseDelivery {
             }
         };
         trace.admission(true);
-        self.metrics.note_tier(target.tier());
         let hold = DeliveryHold {
             _route: target.retain(),
             flush,

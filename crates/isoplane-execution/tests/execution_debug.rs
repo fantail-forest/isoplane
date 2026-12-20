@@ -343,6 +343,8 @@ async fn a_debug_generation_denies_ordinary_readiness_activation() {
         .target()
         .pin(Arc::new(()))
         .unwrap()
+        .into_local()
+        .unwrap()
         .registration();
     assert!(
         matches!(

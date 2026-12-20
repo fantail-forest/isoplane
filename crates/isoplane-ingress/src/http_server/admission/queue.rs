@@ -134,7 +134,7 @@ impl Backlog {
         stop: &Cancellation,
     ) -> Result<Entry, HttpAdmissionError> {
         interest.check(stop)?;
-        let app = target.application().clone();
+        let app = target.identity().application().clone();
         if self.occupancy < self.limits.max_in_flight {
             self.change(&app, |app| app.running += 1);
             self.occupancy += 1;

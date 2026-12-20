@@ -132,7 +132,7 @@ impl Receipt {
         Ok(Self::new(
             PlacementRequest::new(
                 entry,
-                target.into_local(),
+                target.into_local()?,
                 id,
                 MatchDeadline::None,
                 Cancellation::new(),

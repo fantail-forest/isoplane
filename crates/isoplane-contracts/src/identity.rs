@@ -3,12 +3,21 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 /// The same application competes for the same admission capacity while
-/// its old and new deployments overlap. Only registration binds this key.
+/// its old and new deployments overlap. A lookup binds this key before placement.
 /// Sources can compare it without interpreting the publisher's namespace.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct ApplicationId {
     owner: Arc<str>,
     name: Arc<str>,
+}
+
+impl ApplicationId {
+    fn new(owner: String, revision: &Revision) -> Self {
+        Self {
+            owner: owner.into(),
+            name: revision.app.as_str().into(),
+        }
+    }
 }
 
 impl OpaqueId for ApplicationId {}
@@ -153,10 +162,7 @@ impl RegistrationAuthority {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let id = RegistrationId(issue(&NEXT)?);
         Some(Self(Arc::new(RegistrationIdentity {
-            application: ApplicationId {
-                owner: tenant.into(),
-                name: revision.app.as_str().into(),
-            },
+            application: ApplicationId::new(tenant, &revision),
             revision,
             id,
         })))
@@ -247,30 +253,159 @@ impl RegistrationTarget {
         backing: Arc<dyn Send + Sync>,
         instance: Option<InstanceId>,
     ) -> Option<InvocationTarget> {
-        let registration = (self.acquire)()?;
         Some(InvocationTarget {
-            local: LocalTarget {
-                address: self.address.clone(),
-                tier: self.tier,
-                instance,
-                backing: Arc::new(LookupBacking {
-                    _route: backing,
-                    _registration: registration,
-                }),
-            },
+            identity: self.local(instance),
+            backing: Arc::new(LookupBacking {
+                _route: backing,
+                registration: OnceLock::from((self.acquire)()?),
+            }),
         })
+    }
+
+    fn local(&self, instance: Option<InstanceId>) -> TargetIdentity {
+        TargetIdentity::Local {
+            registration: self.address.clone(),
+            tier: self.tier,
+            instance,
+        }
     }
 }
 
-/// The route and its registration are released together when both execution
-/// and transport have finished. Each successful lookup allocates its own pair.
-struct LookupBacking {
-    _route: Arc<dyn Send + Sync>,
-    _registration: Arc<dyn Send + Sync>,
+/// The pool and placement epoch authenticated by a host adapter. The engine
+/// neither interprets a pool name nor chooses a placement epoch.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct PlacementScope {
+    pool: Arc<str>,
+    generation: u64,
 }
 
-/// A read-only hold on the selected generation through body end. It cannot
-/// mint a dispatch right or recover either provider's underlying lease.
+impl PlacementScope {
+    /// Establish the scope from a trusted placement record.
+    pub fn new(pool: impl Into<Arc<str>>, generation: u64) -> Self {
+        Self {
+            pool: pool.into(),
+            generation,
+        }
+    }
+}
+
+/// Authorized lookup before a runner is known. No transport credentials or
+/// local registration are carried by the placement identity.
+#[derive(PartialEq, Eq)]
+pub struct RoutePin {
+    application: ApplicationId,
+    revision: Revision,
+    scope: PlacementScope,
+    instance: Option<InstanceId>,
+}
+
+impl fmt::Debug for RoutePin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RoutePin")
+            .field("revision", &self.revision)
+            .field("instance", &self.instance)
+            .finish_non_exhaustive()
+    }
+}
+
+impl RoutePin {
+    /// Bind the exact constraints of one authorized route or verified grant.
+    pub fn new(
+        owner: String,
+        revision: Revision,
+        scope: PlacementScope,
+        instance: Option<InstanceId>,
+    ) -> Self {
+        Self {
+            application: ApplicationId::new(owner, &revision),
+            revision,
+            scope,
+            instance,
+        }
+    }
+
+    /// Key into the adapter's pool assignments without interpreting their encoding.
+    pub fn scope(&self) -> &PlacementScope {
+        &self.scope
+    }
+
+    /// Before granting work, distinguish a route outside the authorized
+    /// scope from a superseded assignment within it.
+    pub fn authorize(&self, current: &Self) -> Result<(), crate::dispatch::Refusal> {
+        use crate::dispatch::Refusal;
+        if self.application.owner != current.application.owner
+            || self.scope.pool != current.scope.pool
+        {
+            return Err(Refusal::Forbidden);
+        }
+        if self != current {
+            return Err(Refusal::StaleTarget);
+        }
+        Ok(())
+    }
+
+    /// Issue one attempt. A retained observation cannot issue another.
+    pub fn issue(self, backing: Arc<dyn Send + Sync>) -> InvocationTarget {
+        InvocationTarget {
+            identity: TargetIdentity::Placement(Arc::new(self)),
+            backing: Arc::new(LookupBacking {
+                _route: backing,
+                registration: OnceLock::new(),
+            }),
+        }
+    }
+}
+
+/// Attribution without the right to dispatch or a hold on the backing.
+#[derive(Debug, Clone)]
+pub enum TargetIdentity {
+    /// The host already selected a local generation.
+    Local {
+        /// Exact registration selected before admission.
+        registration: Arc<RegistrationIdentity>,
+        /// Host-selected code tier.
+        tier: CodeTier,
+        /// Optional resident to which the attempt is confined.
+        instance: Option<InstanceId>,
+    },
+    /// An adapter still has to bind this route to a runner.
+    Placement(Arc<RoutePin>),
+}
+
+impl TargetIdentity {
+    /// The admission key shared across overlapping deployments.
+    pub fn application(&self) -> &ApplicationId {
+        match self {
+            TargetIdentity::Local { registration, .. } => &registration.application,
+            TargetIdentity::Placement(pin) => &pin.application,
+        }
+    }
+
+    /// Deployment resolved before the caller waits for admission.
+    pub fn revision(&self) -> &Revision {
+        match self {
+            TargetIdentity::Local { registration, .. } => registration.revision(),
+            TargetIdentity::Placement(pin) => &pin.revision,
+        }
+    }
+
+    /// An instance constraint rules out redirecting to any other resident.
+    pub fn instance(&self) -> Option<InstanceId> {
+        match self {
+            TargetIdentity::Local { instance, .. } => *instance,
+            TargetIdentity::Placement(pin) => pin.instance,
+        }
+    }
+}
+
+// A grant can arrive after delivery has taken its lease. Both paths must
+// retain the same lookup through the later of execution and delivery.
+struct LookupBacking {
+    _route: Arc<dyn Send + Sync>,
+    registration: OnceLock<Arc<dyn Send + Sync>>,
+}
+
+/// A read-only hold on the selected route through body end.
 #[must_use = "dropping this lease releases the delivery hold on the route"]
 pub struct DeliveryLease {
     _backing: Arc<LookupBacking>,
@@ -278,50 +413,67 @@ pub struct DeliveryLease {
 
 /// A single dispatch right. Its delivery lease alone cannot start work.
 pub struct InvocationTarget {
-    local: LocalTarget,
+    identity: TargetIdentity,
+    backing: Arc<LookupBacking>,
 }
 
 impl InvocationTarget {
     pub(crate) fn binding(&self) -> DispatchBinding {
-        DispatchBinding(Arc::downgrade(&self.local.backing))
+        DispatchBinding(Arc::downgrade(&self.backing))
     }
 
     /// Retain backing independently of the execution permit.
     pub fn retain(&self) -> DeliveryLease {
         DeliveryLease {
-            _backing: self.local.backing.clone(),
+            _backing: self.backing.clone(),
         }
     }
 
     /// Correlate the lookup without extending its backing lease.
-    pub fn identity(&self) -> &Arc<RegistrationIdentity> {
-        self.local.identity()
+    pub fn identity(&self) -> &TargetIdentity {
+        &self.identity
     }
 
-    /// The admission key shared across overlapping deployments.
-    pub fn application(&self) -> &ApplicationId {
-        &self.local.address.application
-    }
-    /// Deployment resolved before the caller waits for admission.
-    pub fn revision(&self) -> &Revision {
-        self.local.revision()
-    }
-    /// Code tier chosen by the publisher for this lookup.
-    pub fn tier(&self) -> CodeTier {
-        self.local.tier()
-    }
-    /// A required resident, when the caller cannot use another instance.
-    pub fn instance(&self) -> Option<InstanceId> {
-        self.local.instance()
-    }
-    /// The generation retained by execution and delivery.
-    pub fn registration(&self) -> RegistrationId {
-        self.local.registration()
+    /// Bind once after the adapter has authenticated the grant, attempt and
+    /// runner session. A failed binding consumes this attempt. After a grant
+    /// the adapter settles that failure through the existing receipt.
+    pub fn bind(
+        mut self,
+        grant: &RoutePin,
+        runner: &RegistrationTarget,
+    ) -> Result<Self, crate::outcome::TerminalReason> {
+        use crate::outcome::TerminalReason::EntryRefused;
+        let TargetIdentity::Placement(pin) = &self.identity else {
+            return Err(EntryRefused);
+        };
+        pin.authorize(grant).map_err(|_| EntryRefused)?;
+        if pin.application.owner.as_ref() != runner.tenant() || pin.revision != *runner.revision() {
+            return Err(EntryRefused);
+        }
+        let hold = (runner.acquire)().ok_or(EntryRefused)?;
+        self.backing
+            .registration
+            .set(hold)
+            .map_err(|_| EntryRefused)?;
+        self.identity = runner.local(pin.instance);
+        Ok(self)
     }
 
-    /// Consuming the lookup result is the only way into local admission.
-    pub fn into_local(self) -> LocalTarget {
-        self.local
+    /// Only a bound lookup can enter local admission.
+    pub fn into_local(self) -> Result<LocalTarget, crate::dispatch::Refusal> {
+        match self.identity {
+            TargetIdentity::Local {
+                registration,
+                tier,
+                instance,
+            } => Ok(LocalTarget {
+                address: registration,
+                tier,
+                instance,
+                backing: self.backing,
+            }),
+            TargetIdentity::Placement(_) => Err(crate::dispatch::Refusal::Forbidden),
+        }
     }
 }
 

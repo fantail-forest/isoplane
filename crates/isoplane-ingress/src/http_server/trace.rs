@@ -4,9 +4,7 @@ use std::task::{Context, Poll};
 use bytes::Buf;
 use hyper::body::{Body, Frame, SizeHint};
 use hyper::{Method, Response, StatusCode};
-use isoplane_contracts::identity::{
-    InvocationId, InvocationTarget, RegistrationIdentity, RequestId,
-};
+use isoplane_contracts::identity::{InvocationId, RequestId, TargetIdentity};
 use isoplane_contracts::observation::{
     DeliveryOutcome, ExecutionEvent, ExecutionObserver, HttpEvent, HttpPhase,
 };
@@ -26,7 +24,7 @@ pub(super) struct RequestTrace {
     span: tracing::Span,
     request: RequestId,
     started: Instant,
-    target: Option<Arc<RegistrationIdentity>>,
+    target: Option<TargetIdentity>,
     invocation: Option<InvocationId>,
     committed: Option<u16>,
     finished: bool,
@@ -75,18 +73,25 @@ impl RequestTrace {
         self.reports.metrics.failed();
     }
 
-    pub(super) fn resolved(&mut self, target: &InvocationTarget) {
+    pub(super) fn resolved(&mut self, target: &TargetIdentity) {
         self.span.record("app", target.revision().app.as_str());
         self.span
             .record("version", target.revision().version.as_str());
-        self.span
-            .record("tier", tracing::field::debug(target.tier()));
-        self.target = Some(target.identity().clone());
-        self.span
-            .record("registration", tracing::field::debug(target.registration()));
+        self.target = Some(target.clone());
+        if let TargetIdentity::Local {
+            registration, tier, ..
+        } = target
+        {
+            self.span.record("tier", tracing::field::debug(tier));
+            self.span
+                .record("registration", tracing::field::debug(registration.id()));
+        }
     }
 
     pub(super) fn admission(&self, accepted: bool) {
+        if let (true, Some(TargetIdentity::Local { tier, .. })) = (accepted, &self.target) {
+            self.reports.metrics.note_tier(*tier);
+        }
         self.report(HttpPhase::Admission { accepted });
     }
 

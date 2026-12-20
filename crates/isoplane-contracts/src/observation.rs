@@ -2,7 +2,9 @@
 //! execution outcomes. Neither event carries request contents or guest text.
 
 use crate::dispatch::Refusal;
-use crate::identity::{DispatchToken, InstanceId, InvocationId, RegistrationIdentity, RequestId};
+use crate::identity::{
+    DispatchToken, InstanceId, InvocationId, RegistrationIdentity, RequestId, TargetIdentity,
+};
 use crate::outcome::{BudgetEnd, TerminalReason};
 use std::sync::Arc;
 use std::time::Instant;
@@ -109,7 +111,7 @@ pub struct HttpEvent {
     /// Absent if the source could not allocate an attempt.
     pub invocation: Option<InvocationId>,
     /// Set only after successful route lookup.
-    pub target: Option<Arc<RegistrationIdentity>>,
+    pub target: Option<TargetIdentity>,
     /// Monotonic event time on the receiving host.
     pub observed: Instant,
     /// Time since receipt when the clock interval can be represented.

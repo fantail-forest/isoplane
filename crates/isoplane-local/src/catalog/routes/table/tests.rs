@@ -189,7 +189,13 @@ fn selection_and_acknowledgement_exclude_writers_without_blocking_lookup() {
         || {
             check();
             assert_eq!(
-                table.resolve(&key).unwrap().revision().version.as_str(),
+                table
+                    .resolve(&key)
+                    .unwrap()
+                    .identity()
+                    .revision()
+                    .version
+                    .as_str(),
                 "two"
             );
             SelectionDecision::Rejected
@@ -198,7 +204,13 @@ fn selection_and_acknowledgement_exclude_writers_without_blocking_lookup() {
             check();
             assert_eq!(decision, SelectionDecision::Rejected);
             assert_eq!(
-                table.resolve(&key).unwrap().revision().version.as_str(),
+                table
+                    .resolve(&key)
+                    .unwrap()
+                    .identity()
+                    .revision()
+                    .version
+                    .as_str(),
                 "one"
             );
         },
@@ -283,12 +295,13 @@ async fn replacement_allows_dispatched_work_and_delivery_to_release_the_old_sele
     let pending = catalog.resolve(&key).await.unwrap();
     routes.insert(target("a", "new"), &hosts).unwrap();
     let delivery = pending.retain();
-    assert_eq!(pending.revision().version.as_str(), "old");
+    assert_eq!(pending.identity().revision().version.as_str(), "old");
     assert_eq!(
         catalog
             .resolve(&key)
             .await
             .unwrap()
+            .identity()
             .revision()
             .version
             .as_str(),
