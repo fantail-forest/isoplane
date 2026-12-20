@@ -19,9 +19,8 @@ impl Registration {
     fn open(
         receiver: Arc<dyn OperationCompletion>,
         kind: OperationKind,
-        import: &'static str,
     ) -> Result<Self, OperationError> {
-        let ticket = receiver.register(kind, import)?;
+        let ticket = receiver.register(kind)?;
         Ok(Self { ticket, receiver })
     }
 
@@ -59,13 +58,9 @@ pub(in crate::wasm_sandbox) struct Operation {
 impl Operation {
     pub(in crate::wasm_sandbox) fn begin(
         context: OperationContext,
-        import: &'static str,
+        kind: OperationKind,
     ) -> Result<Self, OperationError> {
-        let registration = Registration::open(
-            context.operations,
-            OperationKind::for_import(import),
-            import,
-        )?;
+        let registration = Registration::open(context.operations, kind)?;
         Ok(Self {
             registration,
             executor: context.executor,
@@ -131,10 +126,9 @@ impl ReactorWork {
     pub(in crate::wasm_sandbox) fn launch(
         runtime: &OperationContext,
         kind: OperationKind,
-        import: &'static str,
         work: impl Future<Output = bool> + Send + 'static,
     ) -> Result<Option<Self>, isoplane_contracts::guest::native_io::Error> {
-        let registration = match Registration::open(runtime.operations.clone(), kind, import) {
+        let registration = match Registration::open(runtime.operations.clone(), kind) {
             Ok(registration) => registration,
             Err(OperationError::Quota) => return Ok(None),
             Err(_) => {

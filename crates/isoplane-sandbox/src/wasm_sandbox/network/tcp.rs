@@ -270,25 +270,20 @@ impl Readiness for TcpSocket {
             .ok_or(Error::Unsupported("outbound connect without reactor"))?;
         let context = runtime.connections().clone();
         let endpoint = self.endpoint.clone();
-        let registration = ReactorWork::launch(
-            &runtime,
-            OperationKind::Task,
-            isoplane_contracts::guest::native_io::canonical::SOCKET_IMPORT,
-            async move {
-                let opened = context
-                    .network()
-                    .open_tcp(context.lifetime(), owner, destination)
-                    .await;
-                if let Err(error) = &opened {
-                    #[cfg(any(test, feature = "test-util"))]
-                    if matches!(error, Error::Denied(_)) {
-                        context.record_denial();
-                    }
-                    tracing::warn!(%destination,%error,"outbound TCP connect failed");
+        let registration = ReactorWork::launch(&runtime, OperationKind::Socket, async move {
+            let opened = context
+                .network()
+                .open_tcp(context.lifetime(), owner, destination)
+                .await;
+            if let Err(error) = &opened {
+                #[cfg(any(test, feature = "test-util"))]
+                if matches!(error, Error::Denied(_)) {
+                    context.record_denial();
                 }
-                endpoint.complete(opened)
-            },
-        )?;
+                tracing::warn!(%destination,%error,"outbound TCP connect failed");
+            }
+            endpoint.complete(opened)
+        })?;
         if registration.is_some() {
             self.deferred = None;
             self.attempt = registration;

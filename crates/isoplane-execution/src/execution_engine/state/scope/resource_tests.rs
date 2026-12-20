@@ -1,10 +1,10 @@
 use super::LivePlatform;
+#[cfg(feature = "rust-guests")]
+use isoplane_contracts::guest::imports::HostImport;
 use isoplane_contracts::guest::native_io::{
     AddressFamily, ByteCount, Error, KeepAlive, KeepAliveChange, Request, ResourceHandle,
     ResourceKind, Response, SocketBuffer,
 };
-#[cfg(feature = "rust-guests")]
-use isoplane_sandbox::wasm_sandbox::testing::DEADLINE_IMPORT;
 use isoplane_sandbox::wasm_sandbox::testing::{
     ConnectedPeer, NativeResources, Output, ResourceCount, ResourceLimits,
 };
@@ -1174,7 +1174,7 @@ mod timer_tests {
         let mut bindings = LivePlatform::new(context.clone());
         let deadline = |bindings: &mut LivePlatform| {
             bindings.call_future(GuestImport {
-                import: isoplane_contracts::guest::imports::HostImport::ClockDeadlineIn,
+                import: HostImport::ClockDeadlineIn,
                 payload: &[],
                 scalars: [1_000, 0, 0],
             })
@@ -1186,7 +1186,7 @@ mod timer_tests {
         }
         deadline(&mut bindings);
         assert_eq!(
-            futures.pending_for_import(context.instance(), DEADLINE_IMPORT),
+            futures.pending_for_import(context.instance(), HostImport::ClockDeadlineIn.name()),
             1,
             "a deadline future takes the last timer"
         );
@@ -1199,7 +1199,7 @@ mod timer_tests {
         );
         deadline(&mut bindings);
         assert_eq!(
-            futures.pending_for_import(context.instance(), DEADLINE_IMPORT),
+            futures.pending_for_import(context.instance(), HostImport::ClockDeadlineIn.name()),
             1,
             "a deadline future past the limit is settled as denied"
         );

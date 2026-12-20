@@ -78,41 +78,36 @@ impl Readiness for Lookup {
         let name = self.name.clone();
         let maximum = self.maximum;
         let context = runtime.connections().clone();
-        self.registration = ReactorWork::launch(
-            &runtime,
-            OperationKind::Task,
-            isoplane_contracts::guest::native_io::canonical::SOCKET_IMPORT,
-            async move {
-                let result = context
-                    .lifetime()
-                    .guard(context.network().resolve_name(
-                        &name,
-                        Reach {
-                            allowlist: allowlist.as_deref(),
-                            exceptions: &exceptions,
-                        },
-                    ))
-                    .await
-                    .and_then(std::convert::identity)
-                    .map_err(|error| {
-                        #[cfg(any(test, feature = "test-util"))]
-                        if matches!(error, NetworkError::Denied(_)) {
-                            context.record_denial();
-                        }
-                        Error::from(error)
-                    })
-                    .and_then(|addresses| bounded_answer(addresses, maximum));
-                if let Err(error) = &result {
-                    tracing::warn!(%tenant,%instance,%error,"outbound DNS failed");
-                }
-                let mut state = answer.lock();
-                if !matches!(*state, Answer::Waiting) {
-                    return false;
-                }
-                *state = Answer::Resolved(result);
-                true
-            },
-        )?;
+        self.registration = ReactorWork::launch(&runtime, OperationKind::Socket, async move {
+            let result = context
+                .lifetime()
+                .guard(context.network().resolve_name(
+                    &name,
+                    Reach {
+                        allowlist: allowlist.as_deref(),
+                        exceptions: &exceptions,
+                    },
+                ))
+                .await
+                .and_then(std::convert::identity)
+                .map_err(|error| {
+                    #[cfg(any(test, feature = "test-util"))]
+                    if matches!(error, NetworkError::Denied(_)) {
+                        context.record_denial();
+                    }
+                    Error::from(error)
+                })
+                .and_then(|addresses| bounded_answer(addresses, maximum));
+            if let Err(error) = &result {
+                tracing::warn!(%tenant,%instance,%error,"outbound DNS failed");
+            }
+            let mut state = answer.lock();
+            if !matches!(*state, Answer::Waiting) {
+                return false;
+            }
+            *state = Answer::Resolved(result);
+            true
+        })?;
         Ok(())
     }
 }

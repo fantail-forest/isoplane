@@ -30,7 +30,13 @@ impl PendingOperations {
             dispatch,
             import,
             limit,
-            OperationKind::for_import(import),
+            match import {
+                "req_body_read" => OperationKind::UploadRead,
+                "resp_write" => OperationKind::ResponseWrite,
+                #[cfg(feature = "rust-guests")]
+                "clock_deadline_in" => OperationKind::Deadline,
+                _ => OperationKind::Socket,
+            },
         )
     }
 
@@ -41,13 +47,7 @@ impl PendingOperations {
         import: &'static str,
         limit: u32,
     ) -> Result<u64, OperationLimit> {
-        self.allocate(
-            instance,
-            dispatch,
-            import,
-            limit,
-            OperationKind::RearmablePoll,
-        )
+        self.allocate(instance, dispatch, import, limit, OperationKind::SocketPoll)
     }
 
     fn allocate(
@@ -65,8 +65,10 @@ impl PendingOperations {
             _ => OperationOwner::Dispatch { instance, dispatch },
         };
         account
-            .register(&mut state, owner, limit, import, |id| {
-                OperationKey::Fixture { id, kind }
+            .register(&mut state, owner, limit, |id| OperationKey::Fixture {
+                id,
+                kind,
+                label: import,
             })
             .map(|key| key.id().0)
     }
@@ -184,6 +186,18 @@ impl PendingOperations {
             .is_some_and(|account| account.inner.lock().has_undelivered())
     }
 
+    pub fn pending_for_import(&self, instance: InstanceId, import: &str) -> usize {
+        self.existing(instance).map_or(0, |account| {
+            account
+                .inner
+                .lock()
+                .entries
+                .values()
+                .filter(|op| op.pending() && op.key.label() == import)
+                .count()
+        })
+    }
+
     pub fn pending_of_dispatch(
         &self,
         instance: InstanceId,
@@ -198,7 +212,9 @@ impl PendingOperations {
             .entries
             .iter()
             .filter_map(|(id, op)| {
-                (op.pending() && guest_dispatch(op.receiver) == dispatch && op.import == import)
+                (op.pending()
+                    && guest_dispatch(op.receiver) == dispatch
+                    && op.key.label() == import)
                     .then_some(id.0)
             })
             .collect()

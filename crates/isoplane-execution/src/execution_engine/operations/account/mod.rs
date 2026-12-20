@@ -57,6 +57,7 @@ enum OperationKey {
     Fixture {
         id: OperationId,
         kind: OperationKind,
+        label: &'static str,
     },
 }
 
@@ -67,6 +68,19 @@ impl OperationKey {
             Self::Control { id, .. } => id,
             #[cfg(any(test, feature = "test-util"))]
             Self::Fixture { id, .. } => id,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Guest(ticket) => ticket.kind.import().name(),
+            Self::Control {
+                signal: ControlSignal::Continuation,
+                ..
+            } => "dispatch_ready",
+            Self::Control { .. } => "ctx_cancel",
+            #[cfg(any(test, feature = "test-util"))]
+            Self::Fixture { label, .. } => label,
         }
     }
 
@@ -145,8 +159,6 @@ struct Operation {
     // the task allowed to complete this operation.
     key: OperationKey,
     receiver: OperationOwner,
-    #[cfg(any(test, feature = "test-util", feature = "rust-guests"))]
-    import: &'static str,
     progress: Progress,
     task: Option<AttachedTask>,
 }
@@ -166,8 +178,7 @@ impl Operation {
     }
 
     fn is_guest_work(&self) -> bool {
-        self.kind()
-            .is_some_and(|kind| kind != OperationKind::RearmablePoll)
+        self.kind().is_some_and(|kind| !kind.rearmable())
     }
 
     fn pending(&self) -> bool {
@@ -312,12 +323,12 @@ impl OperationAccount {
     }
 
     #[cfg(feature = "rust-guests")]
-    pub(super) fn pending_for_import(&self, import: &str) -> usize {
+    pub(super) fn pending_deadlines(&self) -> usize {
         self.inner
             .lock()
             .entries
             .values()
-            .filter(|entry| entry.pending() && entry.import == import)
+            .filter(|entry| entry.pending() && entry.kind() == Some(OperationKind::Deadline))
             .count()
     }
 

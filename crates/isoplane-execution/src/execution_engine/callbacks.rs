@@ -77,12 +77,8 @@ impl CompletionPort {
 
 #[async_trait::async_trait]
 impl OperationCompletion for CompletionPort {
-    fn register(
-        &self,
-        kind: OperationKind,
-        import: &'static str,
-    ) -> Result<OperationTicket, OperationError> {
-        self.authority.register(kind, import)
+    fn register(&self, kind: OperationKind) -> Result<OperationTicket, OperationError> {
+        self.authority.register(kind)
     }
     fn attach(&self, ticket: OperationTicket, task: tokio::task::AbortHandle) -> CompletionStatus {
         self.authority.attach(ticket, task)
@@ -130,8 +126,8 @@ impl OperationCompletion for CompletionPort {
         self.authority.pending(ticket)
     }
     #[cfg(feature = "rust-guests")]
-    fn pending_for_import(&self, import: &'static str) -> usize {
-        self.authority.pending_for_import(import)
+    fn pending_deadlines(&self) -> usize {
+        self.authority.pending_deadlines()
     }
 }
 

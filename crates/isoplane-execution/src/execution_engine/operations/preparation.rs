@@ -655,10 +655,7 @@ mod tests {
         let io = preparation(network_policy());
         let completion = io.platform.runtime().unwrap().callbacks();
         let ticket = completion
-            .register(
-                isoplane_sandbox::wasm_sandbox::OperationKind::Task,
-                isoplane_contracts::guest::native_io::canonical::POLL_IMPORT,
-            )
+            .register(isoplane_sandbox::wasm_sandbox::OperationKind::Socket)
             .unwrap();
         completion.ready(
             ticket,

@@ -134,12 +134,6 @@ impl PendingOperations {
         self.has_result(instance, Selection::Background)
     }
 
-    #[cfg(feature = "rust-guests")]
-    pub fn pending_for_import(&self, instance: InstanceId, import: &str) -> usize {
-        self.existing(instance)
-            .map_or(0, |account| account.pending_for_import(import))
-    }
-
     pub fn pending_total(&self, instance: InstanceId) -> usize {
         self.existing(instance)
             .map_or(0, |account| account.pending_total())

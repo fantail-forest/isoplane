@@ -222,7 +222,6 @@ impl OperationAuthority {
     pub(in crate::execution_engine) fn register(
         &self,
         kind: OperationKind,
-        import: &'static str,
     ) -> Result<OperationTicket, OperationError> {
         let mut state = self.account.inner.lock();
         if !self.live(&state) {
@@ -235,9 +234,9 @@ impl OperationAuthority {
             kind,
         };
         self.account
-            .register(&mut state, self.owner, self.limit, import, ticket)
+            .register(&mut state, self.owner, self.limit, ticket)
             .map_err(|error| {
-                tracing::debug!(?error,owner=?self.owner,import,"operation reservation refused");
+                tracing::debug!(?error,owner=?self.owner,import=kind.import().name(),"operation reservation refused");
                 OperationError::Quota
             })
     }
@@ -302,8 +301,8 @@ impl OperationAuthority {
         self.accepts(ticket) && self.account.inner.lock().pending(ticket.into())
     }
     #[cfg(feature = "rust-guests")]
-    pub(in crate::execution_engine) fn pending_for_import(&self, import: &'static str) -> usize {
-        self.account.pending_for_import(import)
+    pub(in crate::execution_engine) fn pending_deadlines(&self) -> usize {
+        self.account.pending_deadlines()
     }
 }
 
@@ -326,7 +325,7 @@ mod tests {
     }
 
     use CompletionStatus::{Accepted, Duplicate, Stale};
-    use OperationKind::{RearmablePoll, Task};
+    use OperationKind::{Socket, SocketPoll, UploadRead};
 
     #[derive(Default)]
     struct Receiver(Mutex<Vec<InstanceId>>);
@@ -379,7 +378,7 @@ mod tests {
         let make = |authority| table.bind(authority, 0, signals.clone()).unwrap();
         let port = make(owner);
         let cancel = port.cancellation_id().unwrap();
-        assert_eq!(port.register(Task, "blocked"), Err(OperationError::Quota));
+        assert_eq!(port.register(Socket), Err(OperationError::Quota));
         let ControlId(yielded) = port.signal(Continuation) else {
             panic!("live continuation")
         };
@@ -427,12 +426,12 @@ mod tests {
                 signals.clone(),
             )
             .unwrap();
-        let ticket = port.register(Task, "req_body_read").unwrap();
+        let ticket = port.register(UploadRead).unwrap();
         assert!(matches!(
             port.reserve_read(ticket, 1).await,
             Err(OperationError::BufferLimit)
         ));
-        assert_eq!(port.register(Task, "other"), Err(OperationError::Quota));
+        assert_eq!(port.register(Socket), Err(OperationError::Quota));
         assert_eq!(
             port.ready(ticket, Err(OperationError::BufferLimit)),
             Accepted
@@ -454,8 +453,8 @@ mod tests {
             dispatch: 9,
         };
         let port = table.bind(scope, 1, signals.clone()).unwrap();
-        let ticket = port.register(Task, "resolve").unwrap();
-        assert_eq!(port.register(Task, "resolve"), Err(OperationError::Quota));
+        let ticket = port.register(Socket).unwrap();
+        assert_eq!(port.register(Socket), Err(OperationError::Quota));
         let other = table
             .bind(OperationOwner::Retained(instance), 1, signals.clone())
             .unwrap();
@@ -465,7 +464,7 @@ mod tests {
         );
         for invalid in [
             OperationTicket {
-                kind: RearmablePoll,
+                kind: SocketPoll,
                 ..ticket
             },
             OperationTicket {
@@ -514,12 +513,9 @@ mod tests {
             dispatch: 2,
         };
         let port = table.bind(scope, 2, signals.clone()).unwrap();
-        let ticket = port.register(Task, "connect").unwrap();
+        let ticket = port.register(Socket).unwrap();
         assert_eq!(table.finish_retaining(instance, 2), 1);
-        assert_eq!(
-            port.register(Task, "second"),
-            Err(OperationError::Cancelled)
-        );
+        assert_eq!(port.register(Socket), Err(OperationError::Cancelled));
         assert_eq!(
             port.ready(ticket, OperationValue::from_record(result())),
             Accepted
@@ -530,17 +526,14 @@ mod tests {
             result()
         );
         let fresh = table.bind(scope, 1, signals.clone()).unwrap();
-        let new = fresh.register(Task, "connect").unwrap();
+        let new = fresh.register(Socket).unwrap();
         assert_ne!(new.generation, ticket.generation);
         assert_eq!(
             port.ready(new, OperationValue::from_record(result())),
             Stale
         );
         table.release_instance(instance);
-        assert_eq!(
-            fresh.register(Task, "connect"),
-            Err(OperationError::Cancelled)
-        );
+        assert_eq!(fresh.register(Socket), Err(OperationError::Cancelled));
         assert_eq!(
             fresh.ready(new, OperationValue::from_record(result())),
             Stale
@@ -563,14 +556,19 @@ mod tests {
                 signals,
             )
             .unwrap();
-        let ticket = port.register(Task, "ctx_cancel").unwrap();
+        // Only a scripted guest can supply an arbitrary label.
+        let mislabeled = table.alloc(instance, 3, "ctx_cancel", 1).unwrap();
         let control = table.alloc_cancellation(instance, 3);
+        assert_ne!(control, mislabeled);
+        assert_eq!(port.register(Socket), Err(OperationError::Quota));
+        assert!(table.cancel_owned(instance, OperationId(mislabeled)));
+        let ticket = port.register(Socket).unwrap();
         assert_ne!(control, ticket.id.0);
         assert_eq!(
             port.ready(ticket, OperationValue::from_record(result())),
             Accepted
         );
-        let next = port.register(Task, "resolve").unwrap();
+        let next = port.register(Socket).unwrap();
         assert_eq!(port.discard(ticket), Accepted);
         assert_eq!(port.discard(next), Accepted);
         assert!(table.take_ready(instance).is_none());
@@ -585,7 +583,7 @@ mod tests {
         let port = table
             .bind(OperationOwner::Initialization(instance), 1, signals.clone())
             .unwrap();
-        let ticket = port.register(Task, "resolve").unwrap();
+        let ticket = port.register(Socket).unwrap();
         let work = tokio::spawn(std::future::pending::<()>());
         assert_eq!(port.attach(ticket, work.abort_handle()), Accepted);
         assert_eq!(
@@ -627,14 +625,14 @@ mod tests {
                 signals.clone(),
             )
             .unwrap();
-        let ticket = port.register(Task, "upload").unwrap();
+        let ticket = port.register(UploadRead).unwrap();
         let first = port.reserve_read(ticket, 4).await.unwrap();
         assert_eq!(first.bytes(), 2);
         assert_eq!(
             first.complete(OperationValue::from_record(ResultRecord::Ok(vec![1, 2]))),
             Accepted
         );
-        let next = port.register(Task, "upload").unwrap();
+        let next = port.register(UploadRead).unwrap();
         let ready = table.take_ready(instance).unwrap();
         let waiting = port.reserve_read(next, 2);
         tokio::pin!(waiting);
@@ -650,7 +648,7 @@ mod tests {
             Stale
         );
         assert_eq!(*signals.0.lock(), [instance]);
-        let retry = port.register(Task, "upload").unwrap();
+        let retry = port.register(UploadRead).unwrap();
         assert_eq!(port.reserve_read(retry, 2).await.unwrap().bytes(), 2);
     }
 
@@ -680,13 +678,13 @@ mod tests {
             let waiting = table
                 .bind(scope, 2, Arc::new(Reply(ScheduleResult::Coalesced)))
                 .unwrap();
-            let first = waiting.register(Task, "first").unwrap();
+            let first = waiting.register(Socket).unwrap();
             assert_eq!(
                 waiting.ready(first, OperationValue::from_record(result())),
                 Accepted
             );
             let refused = table.bind(scope, 2, Arc::new(Reply(decision))).unwrap();
-            let stale = refused.register(Task, "second").unwrap();
+            let stale = refused.register(Socket).unwrap();
             assert_eq!(
                 refused.ready(stale, OperationValue::from_record(result())),
                 Stale

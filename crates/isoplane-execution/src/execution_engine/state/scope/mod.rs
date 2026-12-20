@@ -161,7 +161,7 @@ mod tests {
             SignalResult::Inactive
         );
         assert_eq!(
-            old.callbacks().register(OperationKind::Task, "late"),
+            old.callbacks().register(OperationKind::Socket),
             Err(OperationError::Cancelled)
         );
         assert!(

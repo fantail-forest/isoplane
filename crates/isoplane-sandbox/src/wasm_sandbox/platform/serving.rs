@@ -5,7 +5,7 @@ use isoplane_contracts::guest::imports::{self, HostImport, ImportKind};
 use isoplane_contracts::guest::result::*;
 use isoplane_contracts::guest::status::TrapCode;
 
-use crate::wasm_sandbox::api::{ControlSignal, Operation, SignalResult};
+use crate::wasm_sandbox::api::{ControlSignal, Operation, OperationKind, SignalResult};
 use crate::wasm_sandbox::api::{
     ExecutionControl, InvocationControl, OperationContext, ResourceOwner,
 };
@@ -64,19 +64,31 @@ impl<E: ExecutionControl> ServingPlatform<E> {
     }
 
     /// Launch refusal gives the caller zero and produces no completion.
-    fn launch(&self, owner: &E::Work, import: &'static str) -> Option<Operation> {
-        let context = self.execution.context_for(owner)?;
-        if let Ok(operation) = Operation::begin(context, import) {
-            return Some(operation);
+    fn launch(
+        &self,
+        owner: Option<Arc<E::Work>>,
+        kind: OperationKind,
+        start: impl FnOnce(Operation, &E::Work) -> u64,
+    ) -> u64 {
+        let Some(owner) = owner else {
+            return INVALID_FUTURE;
+        };
+        let Some(context) = self.execution.context_for(&owner) else {
+            return INVALID_FUTURE;
+        };
+        let Ok(operation) = Operation::begin(context, kind) else {
+            self.execution.launch_refused();
+            tracing::warn!(
+                tenant = %self.execution.platform().tenant, instance = %self.execution.platform().instance,
+                dispatch = owner.id(), import = kind.import().name(),
+                "pending-futures cap refused an operation"
+            );
+            return INVALID_FUTURE;
+        };
+        if self.work_cancelled(&owner) {
+            return operation.complete(ResultRecord::Err(FutureError::Cancelled));
         }
-        let dispatch = owner.id();
-        self.execution.launch_refused();
-        tracing::warn!(
-            tenant = %self.execution.platform().tenant, instance = %self.execution.platform().instance,
-            dispatch, import,
-            "pending-futures cap refused an operation"
-        );
-        None
+        start(operation, &owner)
     }
 
     #[cfg(feature = "rust-guests")]
@@ -154,96 +166,94 @@ impl<E: ExecutionControl> PlatformServices for ServingPlatform<E> {
     }
 
     fn call_future(&mut self, call: GuestImport<'_>) -> u64 {
-        let def = call.import.definition();
-        match def.kind {
-            ImportKind::Future => {}
-            ImportKind::Sync => {
-                self.execution.platform().latch_trap(TrapCode::Protocol);
-                return INVALID_FUTURE;
-            }
-        };
-        if call.import == HostImport::DispatchReady {
-            return self.request_turn(call.scalars[0]);
-        }
-        let owner = match call.import {
-            HostImport::ReqBodyRead => self.execution.dispatch(call.scalars[1]),
-            HostImport::RespWrite => self
-                .execution
-                .platform()
-                .responses
-                .lock()
-                .get(call.scalars[0] as u32)
-                .and_then(|response| self.execution.dispatch(response.dispatch)),
-            _ => Some(self.execution.current()),
-        };
-        let Some(owner) = owner else {
-            return INVALID_FUTURE;
-        };
-        let Some(operation) = self.launch(&owner, def.name) else {
-            return INVALID_FUTURE;
-        };
-        if self.work_cancelled(&owner) {
-            return operation.complete(ResultRecord::Err(FutureError::Cancelled));
-        }
-
         match call.import {
-            #[cfg(feature = "rust-guests")]
-            HostImport::ClockDeadlineIn => {
-                let now = match self.execution.platform().resources.timer_start(self) {
-                    Ok(start) => start,
-                    Err(error) => return operation.complete(ResultRecord::Err(error)),
-                };
-                let Some(deadline) =
-                    now.checked_add(std::time::Duration::from_millis(call.scalars[0]))
-                else {
-                    return operation.complete(ResultRecord::Err(FutureError::Denied(
-                        "invalid deadline".into(),
-                    )));
-                };
-                let completion = operation.clone();
-                operation.spawn(async move {
-                    tokio::time::sleep_until(deadline).await;
-                    completion.complete(ResultRecord::Ok(Vec::new()));
-                });
-                operation.id()
-            }
-            #[cfg(feature = "rust-guests")]
-            HostImport::HttpFetch => {
-                let Some(req) =
-                    self.decode::<isoplane_contracts::guest::calls::FetchRequest>(call.payload)
-                else {
-                    return operation.complete(ResultRecord::Err(FutureError::Denied(
-                        "malformed fetch request".into(),
-                    )));
-                };
-                let Some(pending) = self.execution.platform().responses.lock().retain_fetch(req)
-                else {
-                    return operation.complete(ResultRecord::Err(FutureError::BufferLimit));
-                };
-                self.execution
+            HostImport::DispatchReady => self.request_turn(call.scalars[0]),
+            HostImport::ReqBodyRead => self.launch(
+                self.execution.dispatch(call.scalars[1]),
+                OperationKind::UploadRead,
+                |operation, owner| owner.scope().streams.read(operation, call.scalars[0]),
+            ),
+            HostImport::RespWrite => {
+                let handle = call.scalars[0] as u32;
+                let owner = self
+                    .execution
                     .platform()
-                    .resources
-                    .http(self)
-                    .fetch(operation, pending)
+                    .responses
+                    .lock()
+                    .get(handle)
+                    .and_then(|response| self.execution.dispatch(response.dispatch));
+                self.launch(owner, OperationKind::ResponseWrite, |operation, owner| {
+                    owner.scope().streams.write(
+                        &self.execution.platform().responses,
+                        operation,
+                        handle,
+                        call.payload,
+                    )
+                })
             }
             #[cfg(feature = "rust-guests")]
-            HostImport::HttpBodyRead => self.execution.platform().resources.http(self).read(
-                operation,
-                call.scalars[0] as u32,
-                call.scalars[1] as u32,
+            HostImport::ClockDeadlineIn => self.launch(
+                Some(self.execution.current()),
+                OperationKind::Deadline,
+                |operation, _| {
+                    let now = match self.execution.platform().resources.timer_start(self) {
+                        Ok(start) => start,
+                        Err(error) => return operation.complete(ResultRecord::Err(error)),
+                    };
+                    let Some(deadline) =
+                        now.checked_add(std::time::Duration::from_millis(call.scalars[0]))
+                    else {
+                        return operation.complete(ResultRecord::Err(FutureError::Denied(
+                            "invalid deadline".into(),
+                        )));
+                    };
+                    let completion = operation.clone();
+                    operation.spawn(async move {
+                        tokio::time::sleep_until(deadline).await;
+                        completion.complete(ResultRecord::Ok(Vec::new()));
+                    });
+                    operation.id()
+                },
             ),
-            HostImport::ReqBodyRead => owner.scope().streams.read(operation, call.scalars[0]),
-            HostImport::RespWrite => owner.scope().streams.write(
-                &self.execution.platform().responses,
-                operation,
-                call.scalars[0] as u32,
-                call.payload,
+            #[cfg(feature = "rust-guests")]
+            HostImport::HttpFetch => self.launch(
+                Some(self.execution.current()),
+                OperationKind::Fetch,
+                |operation, _| {
+                    let Some(req) =
+                        self.decode::<isoplane_contracts::guest::calls::FetchRequest>(call.payload)
+                    else {
+                        return operation.complete(ResultRecord::Err(FutureError::Denied(
+                            "malformed fetch request".into(),
+                        )));
+                    };
+                    let Some(pending) =
+                        self.execution.platform().responses.lock().retain_fetch(req)
+                    else {
+                        return operation.complete(ResultRecord::Err(FutureError::BufferLimit));
+                    };
+                    self.execution
+                        .platform()
+                        .resources
+                        .http(self)
+                        .fetch(operation, pending)
+                },
             ),
-            other => {
-                tracing::error!(import = other.name(), "future-class import with no route");
-                operation.complete(ResultRecord::Err(FutureError::Denied(format!(
-                    "unrouted import {other}"
-                ))))
+            #[cfg(feature = "rust-guests")]
+            HostImport::HttpBodyRead => self.launch(
+                Some(self.execution.current()),
+                OperationKind::BodyRead,
+                |operation, _| {
+                    self.execution.platform().resources.http(self).read(
+                        operation,
+                        call.scalars[0] as u32,
+                        call.scalars[1] as u32,
+                    )
+                },
+            ),
+            _ => {
+                self.execution.platform().latch_trap(TrapCode::Protocol);
+                INVALID_FUTURE
             }
         }
     }

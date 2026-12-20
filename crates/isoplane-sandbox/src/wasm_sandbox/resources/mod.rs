@@ -13,8 +13,6 @@ pub(super) use access::{HandleAccess, Readiness};
 pub use limits::{GuestResourceLimits, ResourceCount, ResourceLimits};
 pub(super) use timers::reactor_now;
 pub use timers::reactor_now_on;
-#[cfg(feature = "rust-guests")]
-pub use timers::DEADLINE_IMPORT;
 use timers::{arm_timer, quantized, Timer};
 
 use crate::wasm_sandbox::api::ResourceOwner;
@@ -114,7 +112,7 @@ impl GuestResourceTable {
         let timers = timers
             + bindings
                 .runtime()
-                .map_or(0, |runtime| runtime.pending_for_import(DEADLINE_IMPORT));
+                .map_or(0, |runtime| runtime.pending_deadlines());
         timers
     }
 

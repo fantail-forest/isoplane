@@ -1,7 +1,10 @@
 //! The execution owner injects a callback bound to one live scope.
 //! Guest code sees only the operation number. It cannot construct a ticket.
 use isoplane_contracts::{
-    guest::result::{FutureError, ResultRecord},
+    guest::{
+        imports::HostImport,
+        result::{FutureError, ResultRecord},
+    },
     identity::InstanceId,
 };
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -49,24 +52,51 @@ impl OperationOwner {
     }
 }
 
-/// A poll may be abandoned safely when a new dispatch can recreate its wake.
+/// The operation determines how execution can retain, cancel and account for it.
+/// Native readiness waits can be abandoned and rearmed by a later dispatch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OperationKind {
-    Task,
+    /// Name resolution or a connection attempt.
+    Socket,
+    /// Waiting for a socket to become ready.
+    SocketPoll,
+    /// Waking the guest to poll a native timer.
+    TimerPoll,
+    /// Reading a dispatch's request body.
     UploadRead,
+    /// Writing to a dispatch's response.
     ResponseWrite,
-    RearmablePoll,
+    #[cfg(feature = "rust-guests")]
+    /// A guest deadline counted against the instance timer limit.
+    Deadline,
+    #[cfg(feature = "rust-guests")]
+    /// An outbound HTTP request.
+    Fetch,
+    #[cfg(feature = "rust-guests")]
+    /// Reading from an outbound HTTP response.
+    BodyRead,
 }
 
 impl OperationKind {
-    /// Resolve the stream lifetime at the ABI boundary. A handover can
-    /// preserve a producer but cannot move its original request streams.
-    pub fn for_import(import: &str) -> Self {
-        match import {
-            "req_body_read" => Self::UploadRead,
-            "resp_write" => Self::ResponseWrite,
-            _ => Self::Task,
+    /// Attribute reactor work to its guest service in traces.
+    pub fn import(self) -> HostImport {
+        match self {
+            Self::Socket | Self::SocketPoll => HostImport::SocketCall,
+            Self::TimerPoll => HostImport::PollCall,
+            Self::UploadRead => HostImport::ReqBodyRead,
+            Self::ResponseWrite => HostImport::RespWrite,
+            #[cfg(feature = "rust-guests")]
+            Self::Deadline => HostImport::ClockDeadlineIn,
+            #[cfg(feature = "rust-guests")]
+            Self::Fetch => HostImport::HttpFetch,
+            #[cfg(feature = "rust-guests")]
+            Self::BodyRead => HostImport::HttpBodyRead,
         }
+    }
+
+    /// A later poll can recreate this wake without repeating a side effect.
+    pub fn rearmable(self) -> bool {
+        matches!(self, Self::SocketPoll | Self::TimerPoll)
     }
 }
 
@@ -161,11 +191,7 @@ pub enum SignalResult {
 /// None of these calls may enter the guest. Control signals use separate capacity.
 #[async_trait::async_trait]
 pub trait OperationCompletion: Send + Sync + 'static {
-    fn register(
-        &self,
-        kind: OperationKind,
-        import: &'static str,
-    ) -> Result<OperationTicket, OperationError>;
+    fn register(&self, kind: OperationKind) -> Result<OperationTicket, OperationError>;
     fn attach(&self, ticket: OperationTicket, task: AbortHandle) -> CompletionStatus;
     fn ready(&self, ticket: OperationTicket, result: OperationResult) -> CompletionStatus;
     fn signal(&self, signal: ControlSignal) -> SignalResult;
@@ -182,7 +208,7 @@ pub trait OperationCompletion: Send + Sync + 'static {
     fn discard(&self, ticket: OperationTicket) -> CompletionStatus;
     fn pending(&self, ticket: OperationTicket) -> bool;
     #[cfg(feature = "rust-guests")]
-    fn pending_for_import(&self, import: &'static str) -> usize;
+    fn pending_deadlines(&self) -> usize;
 }
 
 /// Commit when execution takes the result. Dropping an uncommitted delivery

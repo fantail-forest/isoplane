@@ -174,8 +174,8 @@ impl OperationContext {
     }
 
     #[cfg(feature = "rust-guests")]
-    pub(in crate::wasm_sandbox) fn pending_for_import(&self, import: &'static str) -> usize {
-        self.operations.pending_for_import(import)
+    pub(in crate::wasm_sandbox) fn pending_deadlines(&self) -> usize {
+        self.operations.pending_deadlines()
     }
 
     pub(in crate::wasm_sandbox) fn connections(&self) -> &ConnectionContext {

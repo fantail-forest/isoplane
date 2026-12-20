@@ -13,7 +13,6 @@ impl OperationAccount {
         state: &mut OperationSet,
         owner: OperationOwner,
         limit: u32,
-        import: &'static str,
         issue: impl FnOnce(OperationId) -> T,
     ) -> Result<T, OperationLimit> {
         let instance_limit = OperationLimit {
@@ -33,18 +32,17 @@ impl OperationAccount {
             });
         }
         let id = self.ids.issue().ok_or(instance_limit)?;
+        let issued = issue(id);
+        let key = issued.into();
         let trace = PendingWait {
             span: tracing::info_span!("host_future_wait",
-                instance = %self.instance(), dispatch_id = super::guest_dispatch(owner), future_id = id.0, import,
+                instance = %self.instance(), dispatch_id = super::guest_dispatch(owner), future_id = id.0, import = key.label(),
                 outcome = tracing::field::Empty),
             outcome: "discarded",
         };
-        let issued = issue(id);
         let entry = Operation {
-            key: issued.into(),
+            key,
             receiver: owner,
-            #[cfg(any(test, feature = "test-util", feature = "rust-guests"))]
-            import,
             progress: Progress::Pending(Some(trace)),
             task: None,
         };
@@ -86,11 +84,6 @@ impl OperationAccount {
             Operation {
                 key,
                 receiver: owner,
-                #[cfg(any(test, feature = "test-util", feature = "rust-guests"))]
-                import: match signal {
-                    ControlSignal::Continuation => "dispatch_ready",
-                    _ => "ctx_cancel",
-                },
                 progress: Progress::Pending(None),
                 task: None,
             },

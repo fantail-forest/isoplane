@@ -44,11 +44,6 @@ impl Timer {
     }
 }
 
-/// The import that makes a timer a host future rather than a native resource;
-/// its timers count toward the same limit.
-#[cfg(feature = "rust-guests")]
-pub const DEADLINE_IMPORT: &str = "clock_deadline_in";
-
 /// `duration` rounded up to the guest clock's quantum.
 ///
 /// SECURITY: side-channel mitigation. No timer is finer than the clock the
@@ -76,13 +71,8 @@ pub(super) fn arm_timer(
     deadline: tokio::time::Instant,
     runtime: &OperationContext,
 ) -> Result<Option<ReactorWork>, Error> {
-    ReactorWork::launch(
-        runtime,
-        OperationKind::RearmablePoll,
-        isoplane_contracts::guest::native_io::canonical::POLL_IMPORT,
-        async move {
-            tokio::time::sleep_until(deadline).await;
-            true
-        },
-    )
+    ReactorWork::launch(runtime, OperationKind::TimerPoll, async move {
+        tokio::time::sleep_until(deadline).await;
+        true
+    })
 }

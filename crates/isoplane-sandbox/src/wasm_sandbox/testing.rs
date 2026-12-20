@@ -4,8 +4,6 @@
 pub use super::image::runtime::PublishedBaseline;
 #[cfg(feature = "test-util")]
 pub use super::network::fixture::{ConnectedPeer, Output};
-#[cfg(feature = "rust-guests")]
-pub use super::resources::DEADLINE_IMPORT;
 #[cfg(all(feature = "local-debug", feature = "test-util"))]
 pub use super::store::DebugProgram;
 pub use super::{

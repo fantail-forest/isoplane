@@ -38,8 +38,7 @@ impl Direction {
         let lifetime = runtime.connections().lifetime().clone();
         self.wake = ReactorWork::launch(
             &runtime,
-            OperationKind::RearmablePoll,
-            isoplane_contracts::guest::native_io::canonical::SOCKET_IMPORT,
+            OperationKind::SocketPoll,
             async move {
                 if let Err(error) = lifetime
                     .guard(stream.ready(interest))
