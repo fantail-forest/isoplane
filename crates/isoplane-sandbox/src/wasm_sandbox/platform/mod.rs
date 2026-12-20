@@ -17,7 +17,7 @@ use crate::wasm_sandbox::{
     api::{BindingError, GuestImport, InitializationBindings, PlatformServices},
     filesystem::GuestFileSystem,
 };
-use isoplane_contracts::{guest::imports::RUNTIME_INIT_CAPABILITIES, lifecycle::CapabilityCount};
+use isoplane_contracts::{guest::imports::HostImport, lifecycle::CapabilityCount};
 use std::collections::BTreeMap;
 
 /// Dropping this object leaves no capabilities on a retained mapping.
@@ -96,20 +96,23 @@ impl PlatformAbstractionLayer {
     /// native operation pass through here exactly once.
     fn authorize(
         &mut self,
-        name: &'static str,
-        init_visible: bool,
+        operation: HostImport,
     ) -> Result<(), crate::wasm_sandbox::abi::AbiFault> {
         let Services::Initialization(initializer) = &self.services else {
             return Ok(());
         };
-        if init_visible {
+        let def = operation.definition();
+        if def.init_visible {
             return Ok(());
         }
-        let permitted = match name {
-            "entropy_fill" => initializer.permits_entropy(),
-            "socket_call" | "poll_call" => initializer.permits_io(),
-            _ => RUNTIME_INIT_CAPABILITIES.contains(&name),
+        let permitted = match operation {
+            HostImport::EntropyFill => initializer.permits_entropy(),
+            HostImport::SocketCall | HostImport::PollCall => initializer.permits_io(),
+            HostImport::ClockNowCoarse => true,
+            // Other serving services require an explicit initialization grant.
+            _ => false,
         };
+        let name = def.name;
         if !permitted {
             self.violation.get_or_insert(name);
             return Err(crate::wasm_sandbox::abi::AbiFault::Capability { import: name });
@@ -181,7 +184,7 @@ impl PlatformAbstractionLayer {
     fn call_future(&mut self, call: GuestImport<'_>) -> Result<u64, BindingError> {
         match &mut self.services {
             Services::Runtime(bindings) => Ok(bindings.call_future(call)),
-            Services::Initialization(_) => Err(BindingError::Unsupported(call.import)),
+            Services::Initialization(_) => Err(BindingError::Unsupported(call.import.name())),
         }
     }
     fn call_sync(&mut self, call: GuestImport<'_>) -> Result<i64, BindingError> {

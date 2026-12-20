@@ -90,14 +90,14 @@ impl isoplane_sandbox::wasm_sandbox::testing::InitializationBindings for NoImpor
         &mut self,
         call: isoplane_sandbox::wasm_sandbox::testing::GuestImport<'_>,
     ) -> Result<i64, isoplane_sandbox::wasm_sandbox::testing::BindingError> {
-        Err(isoplane_sandbox::wasm_sandbox::testing::BindingError::Unsupported(call.import))
+        Err(isoplane_sandbox::wasm_sandbox::testing::BindingError::Unsupported(call.import.name()))
     }
     fn call_fill(
         &mut self,
         call: isoplane_sandbox::wasm_sandbox::testing::GuestImport<'_>,
         _output: &mut [u8],
     ) -> Result<i64, isoplane_sandbox::wasm_sandbox::testing::BindingError> {
-        Err(isoplane_sandbox::wasm_sandbox::testing::BindingError::Unsupported(call.import))
+        Err(isoplane_sandbox::wasm_sandbox::testing::BindingError::Unsupported(call.import.name()))
     }
 }
 

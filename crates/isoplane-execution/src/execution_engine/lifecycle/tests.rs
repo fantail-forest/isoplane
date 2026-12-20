@@ -49,7 +49,7 @@ fn an_instance_keeps_its_versions_settings_after_retirement() {
             crate::execution_engine::state::scope::LivePlatform::new(slot.test_context().clone())
                 .call_fill(
                     GuestImport {
-                        import: "runtime_config_get",
+                        import: isoplane_contracts::guest::imports::HostImport::RuntimeConfigGet,
                         payload: &[],
                         scalars: [0; 3],
                     },

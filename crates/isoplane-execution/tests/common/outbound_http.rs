@@ -1,3 +1,4 @@
+use isoplane_contracts::guest::imports::HostImport;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -181,7 +182,7 @@ impl Rig {
         })
         .expect("the fetch request must encode");
         self.bindings.call_future(GuestImport {
-            import: "http_fetch",
+            import: HostImport::HttpFetch,
             payload: &payload,
             scalars: [0; 3],
         })
@@ -189,7 +190,7 @@ impl Rig {
 
     pub fn read(&mut self, handle: u32, max_len: usize) -> u64 {
         self.bindings.call_future(GuestImport {
-            import: "http_body_read",
+            import: HostImport::HttpBodyRead,
             payload: &[],
             scalars: [u64::from(handle), max_len as u64, 0],
         })

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::wasm_sandbox::{GuestImport, PlatformServices};
-use isoplane_contracts::guest::imports::{self, ImportKind};
+use isoplane_contracts::guest::imports::{self, HostImport, ImportKind};
 use isoplane_contracts::guest::result::*;
 use isoplane_contracts::guest::status::TrapCode;
 
@@ -154,15 +154,7 @@ impl<E: ExecutionControl> PlatformServices for ServingPlatform<E> {
     }
 
     fn call_future(&mut self, call: GuestImport<'_>) -> u64 {
-        let def = match imports::lookup(call.import) {
-            Some(d) => d,
-            None => {
-                self.execution
-                    .platform()
-                    .latch_trap(TrapCode::CapabilityViolation);
-                return INVALID_FUTURE;
-            }
-        };
+        let def = call.import.definition();
         match def.kind {
             ImportKind::Future => {}
             ImportKind::Sync => {
@@ -170,12 +162,12 @@ impl<E: ExecutionControl> PlatformServices for ServingPlatform<E> {
                 return INVALID_FUTURE;
             }
         };
-        if def.name == "dispatch_ready" {
+        if call.import == HostImport::DispatchReady {
             return self.request_turn(call.scalars[0]);
         }
-        let owner = match def.name {
-            "req_body_read" => self.execution.dispatch(call.scalars[1]),
-            "resp_write" => self
+        let owner = match call.import {
+            HostImport::ReqBodyRead => self.execution.dispatch(call.scalars[1]),
+            HostImport::RespWrite => self
                 .execution
                 .platform()
                 .responses
@@ -194,9 +186,9 @@ impl<E: ExecutionControl> PlatformServices for ServingPlatform<E> {
             return operation.complete(ResultRecord::Err(FutureError::Cancelled));
         }
 
-        match def.name {
+        match call.import {
             #[cfg(feature = "rust-guests")]
-            crate::wasm_sandbox::resources::DEADLINE_IMPORT => {
+            HostImport::ClockDeadlineIn => {
                 let now = match self.execution.platform().resources.timer_start(self) {
                     Ok(start) => start,
                     Err(error) => return operation.complete(ResultRecord::Err(error)),
@@ -216,7 +208,7 @@ impl<E: ExecutionControl> PlatformServices for ServingPlatform<E> {
                 operation.id()
             }
             #[cfg(feature = "rust-guests")]
-            "http_fetch" => {
+            HostImport::HttpFetch => {
                 let Some(req) =
                     self.decode::<isoplane_contracts::guest::calls::FetchRequest>(call.payload)
                 else {
@@ -235,20 +227,20 @@ impl<E: ExecutionControl> PlatformServices for ServingPlatform<E> {
                     .fetch(operation, pending)
             }
             #[cfg(feature = "rust-guests")]
-            "http_body_read" => self.execution.platform().resources.http(self).read(
+            HostImport::HttpBodyRead => self.execution.platform().resources.http(self).read(
                 operation,
                 call.scalars[0] as u32,
                 call.scalars[1] as u32,
             ),
-            "req_body_read" => owner.scope().streams.read(operation, call.scalars[0]),
-            "resp_write" => owner.scope().streams.write(
+            HostImport::ReqBodyRead => owner.scope().streams.read(operation, call.scalars[0]),
+            HostImport::RespWrite => owner.scope().streams.write(
                 &self.execution.platform().responses,
                 operation,
                 call.scalars[0] as u32,
                 call.payload,
             ),
             other => {
-                tracing::error!(import = other, "future-class import with no route");
+                tracing::error!(import = other.name(), "future-class import with no route");
                 operation.complete(ResultRecord::Err(FutureError::Denied(format!(
                     "unrouted import {other}"
                 ))))
@@ -257,50 +249,45 @@ impl<E: ExecutionControl> PlatformServices for ServingPlatform<E> {
     }
 
     fn call_sync(&mut self, call: GuestImport<'_>) -> i64 {
-        let Some(def) = imports::lookup(call.import) else {
-            self.execution
-                .platform()
-                .latch_trap(TrapCode::CapabilityViolation);
-            return 0;
-        };
+        let def = call.import.definition();
         if matches!(def.kind, ImportKind::Future) {
             self.execution.platform().latch_trap(TrapCode::Protocol);
             return 0;
         }
         let ctx = self.execution.platform();
 
-        match def.name {
-            "abort" => {
+        match call.import {
+            HostImport::Abort => {
                 let msg = String::from_utf8_lossy(call.payload).to_string();
                 tracing::warn!(tenant = %ctx.tenant, instance = %ctx.instance, %msg, "guest abort");
                 ctx.latch_trap(TrapCode::Panic);
                 0
             }
-            "log_emit" => self.log_emit(call.payload, call.scalars),
+            HostImport::LogEmit => self.log_emit(call.payload, call.scalars),
             #[cfg(feature = "rust-guests")]
-            "trace_span_begin" => self.trace_span_begin(call.payload),
+            HostImport::TraceSpanBegin => self.trace_span_begin(call.payload),
             #[cfg(feature = "rust-guests")]
-            "trace_span_end" => self.trace_span_end(call.scalars),
+            HostImport::TraceSpanEnd => self.trace_span_end(call.scalars),
 
-            "worker_handoff" => i64::from(self.execution.handoff_requested()),
-            "native_io_dispatch" => {
+            HostImport::WorkerHandoff => i64::from(self.execution.handoff_requested()),
+            HostImport::NativeIoDispatch => {
                 self.native_owner = call.scalars[0];
                 0
             }
-            "clock_now_coarse" => ctx.slice_clock_ms() as i64,
+            HostImport::ClockNowCoarse => ctx.slice_clock_ms() as i64,
 
-            "future_cancel" => {
+            HostImport::FutureCancel => {
                 if let Some(ctx) = self.execution.context_for(&self.execution.current()) {
                     ctx.discard_id(call.scalars[0].into());
                 }
                 0
             }
-            "req_body_can_have_body" => self.req_body_can_have_body(call.scalars[0]),
-            "resp_new" => self.resp_new(call.payload, call.scalars[0]),
-            "resp_finish" => self.resp_finish(call.scalars),
+            HostImport::ReqBodyCanHaveBody => self.req_body_can_have_body(call.scalars[0]),
+            HostImport::RespNew => self.resp_new(call.payload, call.scalars[0]),
+            HostImport::RespFinish => self.resp_finish(call.scalars),
 
             other => {
-                tracing::error!(import = other, "sync import with no route");
+                tracing::error!(import = other.name(), "sync import with no route");
                 ctx.latch_trap(TrapCode::CapabilityViolation);
                 0
             }
@@ -316,7 +303,7 @@ impl<E: ExecutionControl> PlatformServices for ServingPlatform<E> {
     ) -> Result<i64, crate::wasm_sandbox::api::BindingError> {
         use crate::wasm_sandbox::api::BindingError;
         match call.import {
-            "entropy_fill" => {
+            HostImport::EntropyFill => {
                 if out.len() > imports::MAX_OUT_BUFFER_BYTES {
                     return Err(BindingError::InvalidRequest(
                         "entropy draw exceeds the output-buffer cap",
@@ -327,11 +314,11 @@ impl<E: ExecutionControl> PlatformServices for ServingPlatform<E> {
 
                 Ok(out.len() as i64)
             }
-            "runtime_config_get" => Ok(self.execution.platform().runtime_config_get(out)),
+            HostImport::RuntimeConfigGet => Ok(self.execution.platform().runtime_config_get(out)),
             other => {
-                tracing::error!(import = other, "fill import with no route");
+                tracing::error!(import = other.name(), "fill import with no route");
                 self.execution.platform().latch_trap(TrapCode::Protocol);
-                Err(BindingError::Unsupported(other))
+                Err(BindingError::Unsupported(other.name()))
             }
         }
     }

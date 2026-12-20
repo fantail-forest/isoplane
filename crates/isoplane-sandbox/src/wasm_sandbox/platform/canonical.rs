@@ -13,7 +13,7 @@ use crate::wasm_sandbox::abi::{AbiFault, ImportContext, Memory};
 /// Decode a bounded packet and enforce the capability declared by its caller.
 pub(super) fn packet(
     ctx: &mut ImportContext<'_>,
-    capability: &'static str,
+    capability: isoplane_contracts::guest::imports::HostImport,
     operation: u32,
     pointer: u32,
     count: u32,
@@ -22,7 +22,7 @@ pub(super) fn packet(
         .iter()
         .find(|definition| definition.id.0 == operation)
         .ok_or(AbiFault::InvalidStatus("unknown native I/O operation"))?;
-    if definition.capability != capability {
+    if definition.service != capability {
         return Err(AbiFault::Capability {
             import: definition.capability,
         }

@@ -85,10 +85,10 @@ fn a_trap_in_the_slice_that_stops_for_a_departed_requester_discards_the_instance
         "departed-requester-trap",
         FakeBehaviour::program([
             Step::Park { imports: vec![] },
-            // Told its requester has gone, the guest answers, and calls
-            // an import the host does not offer on its way.
+            // Requesting a synchronous clock as a future latches a protocol
+            // trap, even though the guest continues and returns a response.
             Step::RespondLeaving {
-                imports: vec![("not_an_import", 0)],
+                imports: vec![("clock_now_coarse", 0)],
             },
         ]),
     );

@@ -1,11 +1,11 @@
 use super::{ResourceKind, SocketBuffer};
-use crate::guest::imports::{Sig, Ty};
+use crate::guest::imports::{HostImport, Sig, Ty};
 
 /// Outbound socket operations, authorized by the host for every connection.
-pub const SOCKET_IMPORT: &str = "socket_call";
+pub const SOCKET_IMPORT: &str = HostImport::SocketCall.name();
 
 /// Readiness and coarse deadline operations; cannot create connections.
-pub const POLL_IMPORT: &str = "poll_call";
+pub const POLL_IMPORT: &str = HostImport::PollCall.name();
 
 /// Canonical adapter operation identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,6 +98,9 @@ pub struct Definition {
     pub symbol: &'static str,
     /// Isoplane capability used for this operation.
     pub capability: &'static str,
+    /// Service used when dispatching this operation on the host.
+    #[cfg(feature = "host")]
+    pub service: HostImport,
     /// Canonical signature of the wasi-libc symbol.
     pub sig: Sig,
     /// Implemented action.
@@ -107,14 +110,16 @@ pub struct Definition {
 const fn definition(
     id: u32,
     symbol: &'static str,
-    capability: &'static str,
+    capability: HostImport,
     sig: Sig,
     action: Action,
 ) -> Definition {
     Definition {
         id: OperationId(id),
         symbol,
-        capability,
+        capability: capability.name(),
+        #[cfg(feature = "host")]
+        service: capability,
         sig,
         action,
     }
@@ -124,7 +129,7 @@ const fn definition(
 pub const MONOTONIC_CLOCK_SUBSCRIBE_DURATION: Definition = definition(
     0,
     "monotonic_clock_subscribe_duration",
-    POLL_IMPORT,
+    HostImport::PollCall,
     Sig {
         params: &[Ty::I64],
         results: &[Ty::I32],
@@ -136,7 +141,7 @@ pub const MONOTONIC_CLOCK_SUBSCRIBE_DURATION: Definition = definition(
 pub const POLL_POLLABLE_DROP: Definition = definition(
     1,
     "poll_pollable_drop",
-    POLL_IMPORT,
+    HostImport::PollCall,
     Sig {
         params: &[Ty::I32],
         results: &[],
@@ -148,7 +153,7 @@ pub const POLL_POLLABLE_DROP: Definition = definition(
 pub const POLL_POLL: Definition = definition(
     2,
     "poll_poll",
-    POLL_IMPORT,
+    HostImport::PollCall,
     Sig {
         params: &[Ty::I32, Ty::I32, Ty::I32],
         results: &[],
@@ -164,7 +169,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         3,
         "udp_udp_socket_drop",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32],
             results: &[],
@@ -174,7 +179,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         4,
         "udp_incoming_datagram_stream_drop",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32],
             results: &[],
@@ -184,7 +189,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         5,
         "udp_outgoing_datagram_stream_drop",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32],
             results: &[],
@@ -194,7 +199,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         6,
         "tcp_tcp_socket_drop",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32],
             results: &[],
@@ -204,7 +209,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         7,
         "streams_method_input_stream_read",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32, Ty::I64, Ty::I32],
             results: &[],
@@ -214,7 +219,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         8,
         "instance_network_instance_network",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[],
             results: &[Ty::I32],
@@ -224,7 +229,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         9,
         "udp_method_udp_socket_start_bind",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[
                 Ty::I32,
@@ -253,7 +258,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         10,
         "udp_method_udp_socket_finish_bind",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32, Ty::I32],
             results: &[],
@@ -266,7 +271,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         11,
         "udp_method_udp_socket_stream",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[
                 Ty::I32,
@@ -295,7 +300,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         12,
         "udp_method_udp_socket_local_address",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32, Ty::I32],
             results: &[],
@@ -308,7 +313,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         13,
         "udp_method_udp_socket_remote_address",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32, Ty::I32],
             results: &[],
@@ -321,7 +326,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         14,
         "udp_method_udp_socket_unicast_hop_limit",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32, Ty::I32],
             results: &[],
@@ -334,7 +339,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         15,
         "udp_method_udp_socket_set_unicast_hop_limit",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32, Ty::I32, Ty::I32],
             results: &[],
@@ -347,7 +352,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         16,
         "udp_method_udp_socket_receive_buffer_size",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32, Ty::I32],
             results: &[],
@@ -360,7 +365,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         17,
         "udp_method_udp_socket_set_receive_buffer_size",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32, Ty::I64, Ty::I32],
             results: &[],
@@ -373,7 +378,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         18,
         "udp_method_udp_socket_send_buffer_size",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32, Ty::I32],
             results: &[],
@@ -386,7 +391,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         19,
         "udp_method_udp_socket_set_send_buffer_size",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32, Ty::I64, Ty::I32],
             results: &[],
@@ -399,7 +404,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         20,
         "udp_method_udp_socket_subscribe",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32],
             results: &[Ty::I32],
@@ -409,7 +414,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         21,
         "udp_method_incoming_datagram_stream_receive",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32, Ty::I64, Ty::I32],
             results: &[],
@@ -422,7 +427,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         22,
         "udp_method_incoming_datagram_stream_subscribe",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32],
             results: &[Ty::I32],
@@ -432,7 +437,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         23,
         "udp_method_outgoing_datagram_stream_check_send",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32, Ty::I32],
             results: &[],
@@ -445,7 +450,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         24,
         "udp_method_outgoing_datagram_stream_send",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32, Ty::I32, Ty::I32, Ty::I32],
             results: &[],
@@ -458,7 +463,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         25,
         "udp_method_outgoing_datagram_stream_subscribe",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32],
             results: &[Ty::I32],
@@ -468,7 +473,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         26,
         "udp_create_socket_create_udp_socket",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32, Ty::I32],
             results: &[],
@@ -481,7 +486,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         27,
         "tcp_method_tcp_socket_start_bind",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[
                 Ty::I32,
@@ -510,7 +515,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         28,
         "tcp_method_tcp_socket_finish_bind",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32, Ty::I32],
             results: &[],
@@ -523,7 +528,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         29,
         "tcp_method_tcp_socket_start_connect",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[
                 Ty::I32,
@@ -549,7 +554,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         30,
         "tcp_method_tcp_socket_finish_connect",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32, Ty::I32],
             results: &[],
@@ -559,7 +564,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         31,
         "tcp_method_tcp_socket_start_listen",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32, Ty::I32],
             results: &[],
@@ -572,7 +577,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         32,
         "tcp_method_tcp_socket_finish_listen",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32, Ty::I32],
             results: &[],
@@ -585,7 +590,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         33,
         "tcp_method_tcp_socket_accept",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32, Ty::I32],
             results: &[],
@@ -598,7 +603,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         34,
         "tcp_method_tcp_socket_local_address",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32, Ty::I32],
             results: &[],
@@ -608,7 +613,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         35,
         "tcp_method_tcp_socket_remote_address",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32, Ty::I32],
             results: &[],
@@ -618,7 +623,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         36,
         "tcp_method_tcp_socket_is_listening",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32],
             results: &[Ty::I32],
@@ -628,7 +633,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         37,
         "tcp_method_tcp_socket_set_listen_backlog_size",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32, Ty::I64, Ty::I32],
             results: &[],
@@ -641,7 +646,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         38,
         "tcp_method_tcp_socket_keep_alive_enabled",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32, Ty::I32],
             results: &[],
@@ -651,7 +656,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         39,
         "tcp_method_tcp_socket_set_keep_alive_enabled",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32, Ty::I32, Ty::I32],
             results: &[],
@@ -661,7 +666,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         40,
         "tcp_method_tcp_socket_keep_alive_idle_time",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32, Ty::I32],
             results: &[],
@@ -671,7 +676,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         41,
         "tcp_method_tcp_socket_set_keep_alive_idle_time",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32, Ty::I64, Ty::I32],
             results: &[],
@@ -681,7 +686,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         42,
         "tcp_method_tcp_socket_keep_alive_interval",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32, Ty::I32],
             results: &[],
@@ -691,7 +696,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         43,
         "tcp_method_tcp_socket_set_keep_alive_interval",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32, Ty::I64, Ty::I32],
             results: &[],
@@ -701,7 +706,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         44,
         "tcp_method_tcp_socket_keep_alive_count",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32, Ty::I32],
             results: &[],
@@ -711,7 +716,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         45,
         "tcp_method_tcp_socket_set_keep_alive_count",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32, Ty::I32, Ty::I32],
             results: &[],
@@ -721,7 +726,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         46,
         "tcp_method_tcp_socket_hop_limit",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32, Ty::I32],
             results: &[],
@@ -734,7 +739,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         47,
         "tcp_method_tcp_socket_set_hop_limit",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32, Ty::I32, Ty::I32],
             results: &[],
@@ -747,7 +752,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         48,
         "tcp_method_tcp_socket_receive_buffer_size",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32, Ty::I32],
             results: &[],
@@ -757,7 +762,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         49,
         "tcp_method_tcp_socket_set_receive_buffer_size",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32, Ty::I64, Ty::I32],
             results: &[],
@@ -767,7 +772,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         50,
         "tcp_method_tcp_socket_send_buffer_size",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32, Ty::I32],
             results: &[],
@@ -777,7 +782,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         51,
         "tcp_method_tcp_socket_set_send_buffer_size",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32, Ty::I64, Ty::I32],
             results: &[],
@@ -787,7 +792,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         52,
         "tcp_method_tcp_socket_subscribe",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32],
             results: &[Ty::I32],
@@ -797,7 +802,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         53,
         "tcp_method_tcp_socket_shutdown",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32, Ty::I32, Ty::I32],
             results: &[],
@@ -807,7 +812,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         54,
         "tcp_create_socket_create_tcp_socket",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32, Ty::I32],
             results: &[],
@@ -817,7 +822,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         57,
         "monotonic_clock_subscribe_instant",
-        POLL_IMPORT,
+        HostImport::PollCall,
         Sig {
             params: &[Ty::I64],
             results: &[Ty::I32],
@@ -827,7 +832,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         58,
         "poll_method_pollable_ready",
-        POLL_IMPORT,
+        HostImport::PollCall,
         Sig {
             params: &[Ty::I32],
             results: &[Ty::I32],
@@ -837,7 +842,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         59,
         "poll_method_pollable_block",
-        POLL_IMPORT,
+        HostImport::PollCall,
         Sig {
             params: &[Ty::I32],
             results: &[],
@@ -847,7 +852,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         60,
         "streams_input_stream_drop",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32],
             results: &[],
@@ -857,7 +862,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         61,
         "streams_output_stream_drop",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32],
             results: &[],
@@ -867,7 +872,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         62,
         "streams_method_input_stream_subscribe",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32],
             results: &[Ty::I32],
@@ -877,7 +882,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         63,
         "streams_method_output_stream_subscribe",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32],
             results: &[Ty::I32],
@@ -887,7 +892,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         64,
         "streams_method_output_stream_check_write",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32, Ty::I32],
             results: &[],
@@ -897,7 +902,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         65,
         "streams_method_output_stream_write",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32, Ty::I32, Ty::I32, Ty::I32],
             results: &[],
@@ -907,7 +912,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         66,
         "streams_method_output_stream_flush",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32, Ty::I32],
             results: &[],
@@ -917,7 +922,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         67,
         "io_error_error_drop",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32],
             results: &[],
@@ -927,7 +932,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         68,
         "io_error_method_error_to_debug_string",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32, Ty::I32],
             results: &[],
@@ -937,7 +942,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         70,
         "ip_name_lookup_resolve_addresses",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32, Ty::I32, Ty::I32, Ty::I32],
             results: &[],
@@ -947,7 +952,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         71,
         "ip_name_lookup_method_resolve_address_stream_resolve_next_address",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32, Ty::I32],
             results: &[],
@@ -957,7 +962,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         72,
         "ip_name_lookup_method_resolve_address_stream_subscribe",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32],
             results: &[Ty::I32],
@@ -967,7 +972,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         73,
         "ip_name_lookup_resolve_address_stream_drop",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32],
             results: &[],
@@ -977,7 +982,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         74,
         "isoplane_socket_no_delay",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32, Ty::I32],
             results: &[Ty::I32],
@@ -987,7 +992,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         75,
         "network_network_error_code",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32, Ty::I32],
             results: &[],
@@ -997,7 +1002,7 @@ pub const DEFINITIONS: &[Definition] = &[
     definition(
         76,
         "isoplane_socket_try_send_with_error_code",
-        SOCKET_IMPORT,
+        HostImport::SocketCall,
         Sig {
             params: &[Ty::I32, Ty::I32, Ty::I32, Ty::I32],
             results: &[Ty::I64],

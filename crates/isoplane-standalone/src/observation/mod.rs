@@ -80,7 +80,7 @@ mod tests {
             tracing::dispatcher::with_default(&dispatch, || {
                 let mut bindings = LivePlatform::new(context.clone());
                 bindings.call_sync(GuestImport {
-                    import: "log_emit",
+                    import: isoplane_contracts::guest::imports::HostImport::LogEmit,
                     payload: payload.as_bytes(),
                     scalars: [3, 0, 0],
                 });

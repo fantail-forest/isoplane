@@ -7,7 +7,7 @@ use crate::wasm_sandbox::{
 };
 use isoplane_contracts::guest::{
     imports::{
-        BufSpec, ImportDef, ImportKind, MAX_ABORT_MESSAGE_BYTES, MAX_IN_BUFFER_BYTES,
+        BufSpec, HostImport, ImportDef, ImportKind, MAX_ABORT_MESSAGE_BYTES, MAX_IN_BUFFER_BYTES,
         MAX_OUT_BUFFER_BYTES,
     },
     invocation::INVALID_FUTURE,
@@ -35,20 +35,20 @@ impl PlatformAbstractionLayer {
     ) -> Result<HostResult> {
         let (def, raw) = match call {
             HostCall::Native(operation, raw) => {
-                ctx.platform()?.authorize(operation.capability, false)?;
+                ctx.platform()?.authorize(operation.service)?;
                 return canonical::call(ctx, operation, raw)
                     .map(HostResult::Immediate)
                     .map_err(wasmtime::Error::from_anyhow);
             }
             HostCall::Service(def, raw) => (def, raw),
         };
-        ctx.platform()?.authorize(def.name, def.init_visible)?;
-        match def.name {
-            "memory_limit_bytes" => return Ok(HostResult::Immediate(ctx.memory_limit())),
-            "socket_call" | "poll_call" => {
+        ctx.platform()?.authorize(def.operation)?;
+        match def.operation {
+            HostImport::MemoryLimitBytes => return Ok(HostResult::Immediate(ctx.memory_limit())),
+            HostImport::SocketCall | HostImport::PollCall => {
                 return canonical::packet(
                     ctx,
-                    def.name,
+                    def.operation,
                     raw[0] as u32,
                     raw[1] as u32,
                     raw[2] as u32,
@@ -56,7 +56,7 @@ impl PlatformAbstractionLayer {
                 .map(HostResult::Immediate)
                 .map_err(wasmtime::Error::from_anyhow)
             }
-            "filesystem_call" => {
+            HostImport::FilesystemCall => {
                 let files = ctx.platform()?.files.clone();
                 let mut request = crate::wasm_sandbox::filesystem::FileRequest::decode(
                     ctx,
@@ -70,13 +70,13 @@ impl PlatformAbstractionLayer {
                     .map_err(wasmtime::Error::from_anyhow)?;
                 return Ok(HostResult::Immediate(0));
             }
-            "clock_now_coarse" => return Ok(HostResult::Immediate(ctx.clock_ms())),
+            HostImport::ClockNowCoarse => return Ok(HostResult::Immediate(ctx.clock_ms())),
             #[cfg(feature = "rust-guests")]
-            "unsafe_to_trap" => {
+            HostImport::UnsafeToTrap => {
                 ctx.defer_grace(raw[0] != 0);
                 return Ok(HostResult::Immediate(0));
             }
-            "abort" => {
+            HostImport::Abort => {
                 // Best effort only. The bounded diagnostic stays private.
                 let bytes = ctx
                     .window(raw[0] as usize, raw[1] as usize)
@@ -91,7 +91,7 @@ impl PlatformAbstractionLayer {
         }
 
         let mut call = GuestImport {
-            import: def.name,
+            import: def.operation,
             payload: &[],
             scalars: layout::scalars_of(def, raw),
         };
@@ -101,7 +101,9 @@ impl PlatformAbstractionLayer {
                 let i = usize::from(i);
                 let (ptr, len) = (raw[i] as usize, raw[i + 1] as usize);
                 // Response writes reserve their own instance byte budget.
-                if !matches!(def.name, "resp_new" | "resp_write") && len > MAX_IN_BUFFER_BYTES {
+                if !matches!(def.operation, HostImport::RespNew | HostImport::RespWrite)
+                    && len > MAX_IN_BUFFER_BYTES
+                {
                     return Err(AbiFault::InvalidMemory("input exceeds the host byte cap").into());
                 }
                 let (platform, input) = ctx.window(ptr, len)?;
@@ -136,7 +138,7 @@ impl PlatformAbstractionLayer {
     /// A short or failed entropy draw cannot partially change guest memory.
     /// Other outputs may report a logical length larger than their window.
     fn fill(&mut self, call: GuestImport<'_>, target: &mut [u8]) -> Result<HostResult> {
-        let exact = call.import == "entropy_fill";
+        let exact = call.import == HostImport::EntropyFill;
         let mut output = std::mem::take(&mut self.scratch);
         output.clear();
         output.resize(target.len(), 0);

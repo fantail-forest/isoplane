@@ -5,6 +5,7 @@ use crate::wasm_sandbox::{
     api::{CaptureError, PreparationId, PreparationOperations},
     image::application::InitializationSettings,
 };
+use isoplane_contracts::guest::imports::HostImport;
 use isoplane_providers::application_secret_source::GuestSettings;
 use parking_lot::Mutex;
 use std::sync::Arc;
@@ -93,7 +94,7 @@ impl InitializationBindings for InitializationPlatform {
     fn call_sync(&mut self, call: GuestImport<'_>) -> Result<i64, BindingError> {
         let mut state = self.state.lock();
         match call.import {
-            "log_emit" => {
+            HostImport::LogEmit => {
                 let length = call.payload.len().min(state.remaining_log_bytes);
                 if length > 0 {
                     state.logs.push(GuestLog {
@@ -104,19 +105,19 @@ impl InitializationBindings for InitializationPlatform {
                 }
                 Ok(0)
             }
-            _ => Err(BindingError::Unsupported(call.import)),
+            _ => Err(BindingError::Unsupported(call.import.name())),
         }
     }
     fn call_fill(&mut self, call: GuestImport<'_>, output: &mut [u8]) -> Result<i64, BindingError> {
         let state = self.state.lock();
         match call.import {
-            "runtime_config_get" => Ok(state.settings.fill(output)),
-            "entropy_fill" if self.permits_entropy => {
+            HostImport::RuntimeConfigGet => Ok(state.settings.fill(output)),
+            HostImport::EntropyFill if self.permits_entropy => {
                 crate::wasm_sandbox::platform::entropy::fill(output)
                     .map_err(|error| BindingError::Entropy(std::io::Error::other(error)))?;
                 Ok(output.len() as i64)
             }
-            _ => Err(BindingError::Unsupported(call.import)),
+            _ => Err(BindingError::Unsupported(call.import.name())),
         }
     }
 }

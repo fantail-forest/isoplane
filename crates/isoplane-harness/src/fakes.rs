@@ -1,3 +1,4 @@
+use isoplane_contracts::guest::imports::HostImport;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -285,7 +286,9 @@ impl FakeInstance {
                 for (name, scalar) in imports {
                     let payload = fake_payload_for(name);
                     let fid = self.bindings.call_future(GuestImport {
-                        import: name,
+                        import: isoplane_contracts::guest::imports::lookup(name)
+                            .expect("declared fixture import")
+                            .operation,
                         payload: &payload,
                         scalars: [scalar, 0, 0],
                     });
@@ -315,7 +318,7 @@ impl FakeInstance {
                 let mut buf = vec![0u8; bytes];
                 let n = self.bindings.call_fill(
                     GuestImport {
-                        import: "entropy_fill",
+                        import: HostImport::EntropyFill,
                         payload: &[],
                         scalars: [0; 3],
                     },
@@ -330,7 +333,7 @@ impl FakeInstance {
                 let line = vec![b'x'; bytes];
                 for _ in 0..times {
                     self.bindings.call_sync(GuestImport {
-                        import: "log_emit",
+                        import: HostImport::LogEmit,
                         payload: &line,
                         scalars: [2, 0, 0],
                     });
@@ -346,7 +349,7 @@ impl FakeInstance {
                 });
                 for _ in 0..times {
                     self.bindings.call_future(GuestImport {
-                        import: "http_fetch",
+                        import: HostImport::HttpFetch,
                         payload: &payload,
                         scalars: [0; 3],
                     });
@@ -357,7 +360,9 @@ impl FakeInstance {
                 for (name, scalar) in imports {
                     let payload = fake_payload_for(name);
                     self.bindings.call_future(GuestImport {
-                        import: name,
+                        import: isoplane_contracts::guest::imports::lookup(name)
+                            .expect("declared fixture import")
+                            .operation,
                         payload: &payload,
                         scalars: [scalar, 0, 0],
                     });
@@ -500,12 +505,12 @@ impl FakeInstance {
     ) -> u32 {
         let payload = enc(&head);
         let h = self.bindings.call_sync(GuestImport {
-            import: "resp_new",
+            import: HostImport::RespNew,
             payload: &payload,
             scalars: [dispatch, 0, 0],
         });
         self.bindings.call_sync(GuestImport {
-            import: "resp_finish",
+            import: HostImport::RespFinish,
             payload: &[],
             scalars: [h as u64, 0, 0],
         });

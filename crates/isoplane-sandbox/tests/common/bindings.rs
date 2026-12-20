@@ -1,3 +1,4 @@
+use isoplane_contracts::guest::imports::HostImport;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -73,26 +74,26 @@ impl PlatformServices for TestBindings {
 
     fn call_future(&mut self, call: GuestImport<'_>) -> u64 {
         self.note(&call);
-        if call.import == "dispatch_ready" && call.scalars[0] == u64::MAX {
+        if call.import == HostImport::DispatchReady && call.scalars[0] == u64::MAX {
             self.rec.ready_slices.lock().push_back((u64::MAX, 0));
             return 0;
         }
         let id = self.next_future;
         self.next_future += 1;
-        if call.import == "dispatch_ready" {
+        if call.import == HostImport::DispatchReady {
             self.rec
                 .ready_slices
                 .lock()
                 .push_back((call.scalars[0], id));
         }
-        if call.import == "req_body_read" {
+        if call.import == HostImport::ReqBodyRead {
             self.rec
                 .upload
                 .lock()
                 .reads
                 .push_back((id, call.scalars[0] as usize));
         }
-        if call.import == "resp_write" {
+        if call.import == HostImport::RespWrite {
             self.rec
                 .responses
                 .lock()
@@ -110,7 +111,7 @@ impl PlatformServices for TestBindings {
 
     fn call_sync(&mut self, call: GuestImport<'_>) -> i64 {
         self.note(&call);
-        if call.import == "resp_new" {
+        if call.import == HostImport::RespNew {
             if self.rec.reject_next_response.swap(false, Ordering::Relaxed) {
                 return 0;
             }
@@ -122,7 +123,7 @@ impl PlatformServices for TestBindings {
             self.next_response += 1;
             return handle;
         }
-        if call.import == "req_body_can_have_body" {
+        if call.import == HostImport::ReqBodyCanHaveBody {
             return i64::from(self.rec.upload.lock().remaining.is_some());
         }
         0
@@ -135,13 +136,16 @@ impl PlatformServices for TestBindings {
     ) -> Result<i64, isoplane_sandbox::wasm_sandbox::testing::BindingError> {
         self.note(&call);
         if !self.allow_fill
-            || (call.import == "entropy_fill" && self.rec.deny_entropy.load(Ordering::Relaxed))
+            || (call.import == HostImport::EntropyFill
+                && self.rec.deny_entropy.load(Ordering::Relaxed))
         {
             return Err(
-                isoplane_sandbox::wasm_sandbox::testing::BindingError::Unsupported(call.import),
+                isoplane_sandbox::wasm_sandbox::testing::BindingError::Unsupported(
+                    call.import.name(),
+                ),
             );
         }
-        if call.import == "runtime_config_get" {
+        if call.import == HostImport::RuntimeConfigGet {
             let settings = self.rec.runtime_configuration.lock();
             let bytes = settings.as_deref().unwrap_or(b"{}");
             let length = bytes.len().min(out.len());
@@ -152,7 +156,7 @@ impl PlatformServices for TestBindings {
         // a per-call draw from a cached one.
         out.fill(self.fill_byte);
         self.fill_byte = self.fill_byte.wrapping_add(1);
-        if call.import == "entropy_fill" {
+        if call.import == HostImport::EntropyFill {
             self.rec.entropy_draws.lock().push(out.to_vec());
         }
         Ok(self.full_length.unwrap_or(out.len() as i64))

@@ -185,7 +185,9 @@ mod tests {
         scalars: [u64; 3],
     ) -> GuestImport<'a> {
         GuestImport {
-            import,
+            import: imports::lookup(import)
+                .expect("declared fixture import")
+                .operation,
             payload,
             scalars,
         }

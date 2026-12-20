@@ -1,9 +1,8 @@
 /// One invocation of a declared import.
 #[derive(Debug)]
 pub struct GuestImport<'a> {
-    /// A name from [`isoplane_contracts::guest::imports::IMPORTS`]; the linker defines nothing
-    /// else.
-    pub import: &'static str,
+    /// The service bound by the linker.
+    pub import: isoplane_contracts::guest::imports::HostImport,
     /// The guest input borrowed for this call. Empty for imports that take only scalars.
     pub payload: &'a [u8],
     /// Non-buffer scalar arguments in declaration order.
@@ -59,7 +58,7 @@ pub trait PlatformServices: Send + 'static {
     /// afterwards, and returns the value's full length or a typed refusal.
     /// The default refuses unsupported fill operations.
     fn call_fill(&mut self, call: GuestImport<'_>, _out: &mut [u8]) -> Result<i64, BindingError> {
-        Err(BindingError::Unsupported(call.import))
+        Err(BindingError::Unsupported(call.import.name()))
     }
 
     /// The coarse clock sampled at slice entry and after future-returning imports.

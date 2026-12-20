@@ -209,7 +209,7 @@ fn a_future_import_traps_before_calling_an_initialization_provider() {
         fn begin_slice(&mut self) {}
         fn call_sync(&mut self, call: GuestImport<'_>) -> Result<i64, BindingError> {
             self.0.fetch_add(1, Ordering::Relaxed);
-            Err(BindingError::Unsupported(call.import))
+            Err(BindingError::Unsupported(call.import.name()))
         }
         fn call_fill(
             &mut self,
@@ -217,7 +217,7 @@ fn a_future_import_traps_before_calling_an_initialization_provider() {
             _out: &mut [u8],
         ) -> Result<i64, BindingError> {
             self.0.fetch_add(1, Ordering::Relaxed);
-            Err(BindingError::Unsupported(call.import))
+            Err(BindingError::Unsupported(call.import.name()))
         }
     }
     let wasm = staged_guest(

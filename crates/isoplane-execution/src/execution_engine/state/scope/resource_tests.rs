@@ -1174,7 +1174,7 @@ mod timer_tests {
         let mut bindings = LivePlatform::new(context.clone());
         let deadline = |bindings: &mut LivePlatform| {
             bindings.call_future(GuestImport {
-                import: DEADLINE_IMPORT,
+                import: isoplane_contracts::guest::imports::HostImport::ClockDeadlineIn,
                 payload: &[],
                 scalars: [1_000, 0, 0],
             })
