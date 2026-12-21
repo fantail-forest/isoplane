@@ -20,7 +20,7 @@ use super::Visit;
 use std::time::Duration;
 
 impl SliceScheduler {
-    pub(super) fn begin_dispatch(self: &Arc<Self>, start: StartLease) {
+    pub(super) fn begin_dispatch(&self, start: StartLease) {
         let deferred = self.instances.claim_start(start, |execution, start| {
             match WasmSandbox::claim(execution.store()) {
                 Ok(permit) => {
@@ -81,7 +81,7 @@ impl SliceScheduler {
     }
 
     fn enter_start(
-        self: &Arc<Self>,
+        &self,
         execution: &ExecutionLease<'_>,
         start: StartLease,
         guard: SlicePermit<'_>,
@@ -135,18 +135,14 @@ impl SliceScheduler {
 
     /// Runs one guest slice, then returns remaining work to the queue.
     pub(super) fn run_reserved_wake(
-        self: &Arc<Self>,
+        &self,
         wake: WakeReservation,
         recovery: &mut Option<TurnRecovery>,
     ) {
         wake.visit(&self.ready, |turn| self.visit_wake(turn, recovery));
     }
 
-    fn visit_wake(
-        self: &Arc<Self>,
-        execution: &ExecutionLease<'_>,
-        recovery: &mut Option<TurnRecovery>,
-    ) {
+    fn visit_wake(&self, execution: &ExecutionLease<'_>, recovery: &mut Option<TurnRecovery>) {
         let lease = self.instances.settlement(execution);
         if self.completion.kill_after_grace(&lease) {
             return;
@@ -167,7 +163,7 @@ impl SliceScheduler {
 
     /// Begins one dispatch that joined while another slice held the instance.
     fn begin_joined(
-        self: &Arc<Self>,
+        &self,
         execution: &ExecutionLease<'_>,
         recovery: &mut Option<TurnRecovery>,
     ) -> bool {
@@ -203,11 +199,7 @@ impl SliceScheduler {
     }
 
     /// Skip stale deliveries but run at most one guest slice per wake.
-    fn run_woken(
-        self: &Arc<Self>,
-        execution: &ExecutionLease<'_>,
-        recovery: &mut Option<TurnRecovery>,
-    ) {
+    fn run_woken(&self, execution: &ExecutionLease<'_>, recovery: &mut Option<TurnRecovery>) {
         let lease = self.instances.settlement(execution);
         if !self.completion.check_parked(&lease) {
             return;

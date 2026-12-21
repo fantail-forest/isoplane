@@ -2,9 +2,13 @@
 //! only the right to signal that owner, even if a dispatch number is reused.
 use super::Occupancy;
 use isoplane_contracts::identity::DispatchId;
-use std::sync::{Arc, Weak};
+use std::{
+    sync::{Arc, Weak},
+    time::Duration,
+};
 
 use crate::execution_engine::{
+    accounting::GraceDeadline,
     completion::InvocationOwner,
     lifecycle::Registration,
     state::{DispatchAddress, ReadyWork, SettlementLease},
@@ -55,7 +59,7 @@ impl SettlementLease<'_> {
                 let mut collateral = Vec::new();
                 for dispatch in active.iter() {
                     let owner = &dispatch.owner;
-                    if owner.grace().is_some_and(|at| at <= now) {
+                    if owner.grace().is_some_and(|at| at.expired(now)) {
                         expired.push(owner.dispatch_id());
                     } else {
                         collateral.push(owner.dispatch_id());
@@ -74,37 +78,29 @@ impl SettlementLease<'_> {
 impl GraceTarget {
     /// The first cancellation on a dispatch holds its instance against
     /// new starts. A second signal cannot extend that deadline.
-    pub(in crate::execution_engine) fn hold(&self, deadline: Instant) -> bool {
-        let Some(occupancy) = self.occupancy.upgrade() else {
-            return false;
-        };
+    pub(in crate::execution_engine) fn hold(&self, interval: Duration) -> Option<GraceDeadline> {
+        let occupancy = self.occupancy.upgrade()?;
         let DispatchAddress {
             instance,
             dispatch_id,
         } = self.address;
-        occupancy
-            .active
-            .with_mut(&instance, |active| {
-                let Some(flight) = active.get(dispatch_id) else {
-                    return false;
-                };
-                if Arc::as_ptr(&flight.owner) != self.owner.as_ptr()
-                    || !flight.owner.arm_grace(deadline)
-                {
-                    return false;
-                }
-                #[cfg(any(test, feature = "test-util"))]
-                if !active.held {
-                    flight
-                        .owner
-                        .registration()
-                        .accounting()
-                        .record_instance_hold();
-                }
-                active.held = true;
-                true
-            })
-            .unwrap_or(false)
+        occupancy.active.with_mut(&instance, |active| {
+            let flight = active.get(dispatch_id)?;
+            if Arc::as_ptr(&flight.owner) != self.owner.as_ptr() {
+                return None;
+            }
+            let deadline = flight.owner.arm_grace(interval)?;
+            #[cfg(any(test, feature = "test-util"))]
+            if !active.held {
+                flight
+                    .owner
+                    .registration()
+                    .accounting()
+                    .record_instance_hold();
+            }
+            active.held = true;
+            Some(deadline)
+        })?
     }
 
     pub(in crate::execution_engine) fn ready(&self) -> Option<ReadyWork> {

@@ -28,7 +28,7 @@ impl InvocationCompletion {
     /// Settle under the same exclusive lease that granted entry. A failed
     /// claim leaves its payload with the queue or operation directory.
     pub(in crate::execution_engine) fn settle(
-        self: &Arc<Self>,
+        &self,
         slot: &SettlementLease<'_>,
         result: Result<(&Arc<InvocationOwner>, SliceReport), EntryError>,
     ) -> BoundaryAction {
@@ -47,7 +47,7 @@ impl InvocationCompletion {
     }
 
     fn settle_request(
-        self: &Arc<Self>,
+        &self,
         owner: &Arc<InvocationOwner>,
         slot: &SettlementLease<'_>,
         out: SliceReport,
@@ -59,7 +59,7 @@ impl InvocationCompletion {
             .dispatch(did)
             .is_some_and(|dispatch| dispatch.cancellation_requested())
         {
-            self.arm_grace(&slot.grace_target(owner));
+            self.cancellation.arm(&slot.grace_target(owner));
         }
         // A latched trap becomes a trap here, before the guest proceeds as
         // though the import had succeeded. An exit is left alone: its
@@ -259,7 +259,7 @@ impl InvocationCompletion {
     /// Instance work has no response stream. A store failure belongs to
     /// this turn. Remaining request owners are collateral discards.
     fn settle_background(
-        self: &Arc<Self>,
+        &self,
         owner: &InvocationOwner,
         slot: &SettlementLease<'_>,
         report: SliceReport,

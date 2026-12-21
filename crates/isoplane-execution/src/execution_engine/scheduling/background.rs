@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use isoplane_sandbox::wasm_sandbox::SliceEntry;
 
 use super::SliceScheduler;
@@ -18,7 +16,7 @@ use crate::execution_engine::{admission::fixtures::RequestRoute, ExecutionConfig
 
 impl SliceScheduler {
     pub(super) fn run_background(
-        self: &Arc<Self>,
+        &self,
         execution: &ExecutionLease<'_>,
         recovery: &mut Option<TurnRecovery>,
     ) -> bool {

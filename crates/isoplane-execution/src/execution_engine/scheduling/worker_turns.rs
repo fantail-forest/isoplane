@@ -169,7 +169,7 @@ impl TurnRequest {
 }
 
 impl Visit {
-    fn refuse(self, scheduler: &Arc<SliceScheduler>, cause: PlacementError) {
+    fn refuse(self, scheduler: &SliceScheduler, cause: PlacementError) {
         match self {
             Self::Dispatch(job) => {
                 InvocationCompletion::finish_unstarted(*job, UnstartedCause::Placement(cause))
@@ -188,11 +188,7 @@ impl Visit {
 }
 
 impl SliceScheduler {
-    pub(super) fn run_turn(
-        self: &Arc<Self>,
-        selected: Selection,
-        recovery: &mut Option<TurnRecovery>,
-    ) {
+    pub(super) fn run_turn(&self, selected: Selection, recovery: &mut Option<TurnRecovery>) {
         if self.tasks.stopped() {
             selected.stop();
             return;
@@ -223,7 +219,7 @@ impl SliceScheduler {
     }
 
     fn run_start(
-        self: &Arc<Self>,
+        &self,
         start: WaitingStart,
         turn: PlacementTurn,
     ) -> Option<(WaitingStart, PlacementWait)> {
@@ -265,7 +261,7 @@ impl SliceScheduler {
 
     /// The first poll runs on the worker. Only a blocked reservation
     /// needs a return ticket and an asynchronous wait.
-    fn reserve_turn(self: &Arc<Self>, work: Waiting) -> Option<(Waiting, Grant)> {
+    fn reserve_turn(&self, work: Waiting) -> Option<(Waiting, Grant)> {
         let mut pending = Box::pin(self.grant(work.request()));
         let first = {
             let _reactor = self.tasks.reactor().enter();
@@ -278,11 +274,7 @@ impl SliceScheduler {
         None
     }
 
-    fn defer(
-        self: &Arc<Self>,
-        work: Waiting,
-        pending: impl Future<Output = Grant> + Send + 'static,
-    ) {
+    fn defer(&self, work: Waiting, pending: impl Future<Output = Grant> + Send + 'static) {
         let ticket = match self.ready.defer(work) {
             Ok(ticket) => ticket,
             Err(visit) => {

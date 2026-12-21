@@ -13,29 +13,29 @@ impl InvocationCompletion {
     /// immediately if the client left during placement. It owns no store,
     /// request slot or scheduler reference.
     pub(in crate::execution_engine) fn before_start(
-        self: &Arc<Self>,
+        &self,
         slot: &SettlementLease<'_>,
         owner: &Arc<InvocationOwner>,
     ) -> Option<BoundaryAction> {
         let did = owner.dispatch_id();
         let dispatch = slot.scopes().dispatch(did)?;
         let stream = dispatch.reply_for(owner.accounting.invocation()?)?;
-        let completion = Arc::downgrade(self);
+        let cancellation = Arc::downgrade(&self.cancellation);
         let target = slot.grace_target(owner);
         let response = Arc::downgrade(&stream);
         let active = Arc::downgrade(&dispatch);
         stream.on_end_requested(Box::new(move || {
-            let (Some(completion), Some(stream), Some(dispatch)) =
-                (completion.upgrade(), response.upgrade(), active.upgrade())
+            let (Some(cancellation), Some(stream), Some(dispatch)) =
+                (cancellation.upgrade(), response.upgrade(), active.upgrade())
             else {
                 return;
             };
             if stream.is_cancelled() || stream.failure().is_some() {
                 dispatch.request_cancellation();
-                completion.arm_grace(&target);
+                cancellation.arm(&target);
             }
             if let Some(work) = target.ready() {
-                completion.wake.wake(work);
+                cancellation.wake.wake(work);
             }
         }));
         drop(dispatch);
@@ -44,10 +44,7 @@ impl InvocationCompletion {
 
     /// Settle any pending disconnects before selecting a delivery. An
     /// instance can lose its last owner while those events are handled.
-    pub(in crate::execution_engine) fn check_parked(
-        self: &Arc<Self>,
-        slot: &SettlementLease<'_>,
-    ) -> bool {
+    pub(in crate::execution_engine) fn check_parked(&self, slot: &SettlementLease<'_>) -> bool {
         let active = slot.active_dispatch_ids();
         if active.is_empty() || self.kill_after_grace(slot) {
             return false;
@@ -63,7 +60,7 @@ impl InvocationCompletion {
     /// Ends the dispatch and, when retaining its instance, hands remaining
     /// futures to the separately budgeted instance work.
     pub(super) fn finish_request(
-        self: &Arc<Self>,
+        &self,
         slot: &SettlementLease<'_>,
         owner: &InvocationOwner,
     ) -> BoundaryAction {
@@ -119,7 +116,7 @@ impl InvocationCompletion {
     /// Transport failure or requester loss asks the guest to stop within grace.
     /// Return the action only if the stream settled the dispatch.
     pub(super) fn end_stream_at_boundary(
-        self: &Arc<Self>,
+        &self,
         slot: &SettlementLease<'_>,
         did: DispatchId,
         completion: Option<Completion>,
@@ -177,7 +174,7 @@ impl InvocationCompletion {
                 Some(self.finish_request(slot, &owner))
             }
             Some(Completion::Parked) | None => {
-                self.arm_grace(&slot.grace_target(&owner));
+                self.cancellation.arm(&slot.grace_target(&owner));
                 None
             }
             Some(Completion::Trapped | Completion::BudgetKill | Completion::BudgetExit) => None,

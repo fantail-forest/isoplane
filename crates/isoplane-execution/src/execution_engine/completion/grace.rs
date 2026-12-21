@@ -1,38 +1,35 @@
 #[cfg(any(test, feature = "test-util"))]
 use crate::execution_engine::accounting::statistics::Count;
 use isoplane_contracts::identity::DispatchId;
-use std::sync::Arc;
 
-use super::{failure::HostFailure, InvocationCompletion};
+use super::{failure::HostFailure, CancellationWakes, InvocationCompletion};
 use crate::execution_engine::{
     instances::{GraceTarget, Reuse},
     state::SettlementLease,
 };
 
-impl InvocationCompletion {
+impl CancellationWakes {
     /// Only the first signal installs a timer. The timer keeps neither
     /// the resident nor the invocation alive.
-    pub(super) fn arm_grace(&self, target: &GraceTarget) {
-        let deadline = tokio::time::Instant::now() + self.grace;
-        if !target.hold(deadline) {
+    pub(super) fn arm(&self, target: &GraceTarget) {
+        let Some(deadline) = target.hold(self.grace) else {
             return;
-        }
+        };
         let target = target.clone();
         let wake = self.wake.clone();
         self.tasks.spawn(async move {
-            tokio::time::sleep_until(deadline).await;
+            deadline.wait().await;
             if let Some(work) = target.ready() {
                 wake.wake(work);
             }
         });
     }
+}
 
+impl InvocationCompletion {
     /// Kills the dispatches whose grace has run out, evicting the instance
     /// and failing every other dispatch on it. Returns true if it did.
-    pub(in crate::execution_engine) fn kill_after_grace(
-        self: &Arc<Self>,
-        slot: &SettlementLease<'_>,
-    ) -> bool {
+    pub(in crate::execution_engine) fn kill_after_grace(&self, slot: &SettlementLease<'_>) -> bool {
         let Some(status) = slot.grace_status() else {
             return false;
         };
@@ -42,7 +39,7 @@ impl InvocationCompletion {
         tracing::warn!(
             tenant = %status.registration.tenant(), instance = %slot.id(),
             dispatches = ?status.expired,
-            grace_ms = self.grace.as_millis() as u64,
+            grace_ms = self.cancellation.grace.as_millis() as u64,
             "dispatch still in progress after the grace for its cancellation: killing its instance"
         );
         for dispatch in status.collateral {

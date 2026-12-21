@@ -20,7 +20,7 @@ struct EndedDispatch {
 
 impl InvocationCompletion {
     /// The scheduler decides whether a parked instance needs another visit.
-    pub(super) fn park_after_slice(self: &Arc<Self>, slot: &SettlementLease<'_>) -> BoundaryAction {
+    pub(super) fn park_after_slice(&self, slot: &SettlementLease<'_>) -> BoundaryAction {
         if slot.park() {
             return BoundaryAction::Park;
         }
@@ -102,7 +102,7 @@ impl InvocationCompletion {
     /// Close one dispatch. If its store is lost, settle the other owners
     /// before releasing the terminal, stream and capacity guards.
     pub(super) fn finish_and_release(
-        self: &Arc<Self>,
+        &self,
         slot: &SettlementLease<'_>,
         entry: &Arc<Registration>,
         did: DispatchId,
@@ -112,7 +112,7 @@ impl InvocationCompletion {
     }
 
     pub(super) fn release(
-        self: &Arc<Self>,
+        &self,
         slot: &SettlementLease<'_>,
         entry: &Arc<Registration>,
         did: DispatchId,

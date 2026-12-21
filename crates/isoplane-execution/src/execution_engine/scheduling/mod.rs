@@ -51,7 +51,7 @@ pub(super) struct SliceScheduler {
     capacity: Arc<dyn ExecutionCapacity>,
     instances: Arc<InstanceManager>,
     operations: Arc<PendingOperations>,
-    completion: Arc<InvocationCompletion>,
+    completion: InvocationCompletion,
     tasks: TaskScope,
     wall_cap: u32,
     worker_count: usize,
@@ -151,7 +151,7 @@ impl SchedulerSetup<'_> {
     pub(super) fn bind(
         self,
         instances: Arc<InstanceManager>,
-        completion: Arc<InvocationCompletion>,
+        completion: InvocationCompletion,
         tasks: TaskScope,
     ) -> Arc<SliceScheduler> {
         Arc::new(SliceScheduler {
@@ -195,7 +195,7 @@ impl SliceScheduler {
     }
 
     #[cfg(any(test, feature = "test-util"))]
-    pub(super) fn completion(&self) -> &Arc<InvocationCompletion> {
+    pub(super) fn completion(&self) -> &InvocationCompletion {
         &self.completion
     }
 }

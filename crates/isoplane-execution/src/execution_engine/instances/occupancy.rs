@@ -477,7 +477,9 @@ impl SettlementLease<'_> {
                         .iter()
                         .position(|candidate| candidate.owner.dispatch_id() == dispatch)
                         .map(|index| active.dispatches.remove(index));
-                    if removed.is_some() && active.iter().all(|other| other.owner.grace().is_none())
+                    if active.held
+                        && removed.is_some()
+                        && active.iter().all(|other| other.owner.grace().is_none())
                     {
                         active.held = false;
                     }

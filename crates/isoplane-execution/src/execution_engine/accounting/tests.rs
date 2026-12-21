@@ -51,15 +51,21 @@ fn missing_or_overflowing_intervals_cannot_donate_or_certify_usage() {
     assert_eq!(app.occupancy_ns(), u64::MAX);
 }
 
-#[test]
-fn cancellation_grace_is_not_extended_by_a_second_signal() {
+#[tokio::test(start_paused = true)]
+async fn cancellation_grace_is_not_extended_by_a_second_signal() {
     let mut record = ExecutionRecord::default();
     let now = tokio::time::Instant::now();
-    assert!(record.arm_grace(now));
-    assert!(!record.arm_grace(now + Duration::from_secs(1)));
-    assert_eq!(record.grace(), Some(now));
+    let first = record.arm_grace(Duration::from_secs(5)).unwrap();
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert!(record.arm_grace(Duration::from_secs(5)).is_none());
+    assert_eq!(record.grace(), Some(first));
+    assert!(!first.expired(tokio::time::Instant::now()));
+    tokio::time::advance(Duration::from_secs(4)).await;
+    first.wait().await;
+    assert_eq!(tokio::time::Instant::now(), now + Duration::from_secs(5));
+    assert!(first.expired(tokio::time::Instant::now()));
     assert!(record
         .freeze(TerminalReason::CancellationGraceExpired, 503)
         .is_some());
-    assert!(!record.arm_grace(now));
+    assert!(record.arm_grace(Duration::ZERO).is_none());
 }

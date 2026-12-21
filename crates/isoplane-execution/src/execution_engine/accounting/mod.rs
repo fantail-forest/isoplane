@@ -96,11 +96,25 @@ enum Phase {
     Closed,
 }
 
+/// One monotonic deadline across all remaining slices and waits.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct GraceDeadline(tokio::time::Instant);
+
+impl GraceDeadline {
+    pub(super) fn expired(self, now: tokio::time::Instant) -> bool {
+        self.0 <= now
+    }
+
+    pub(super) async fn wait(self) {
+        tokio::time::sleep_until(self.0).await;
+    }
+}
+
 #[derive(Default)]
 pub(super) struct ExecutionRecord {
     usage: Usage,
     evidence: Evidence,
-    grace: Option<tokio::time::Instant>,
+    grace: Option<GraceDeadline>,
     phase: Phase,
     polls: usize,
 }
@@ -401,15 +415,15 @@ impl ExecutionRecord {
 
     /// The first observed cancellation fixes this deadline across every
     /// subsequent park, resume and contention on the store.
-    pub(super) fn arm_grace(&mut self, deadline: tokio::time::Instant) -> bool {
+    pub(super) fn arm_grace(&mut self, interval: Duration) -> Option<GraceDeadline> {
         if self.closing() || self.grace.is_some() {
-            return false;
+            return None;
         }
-        self.grace = Some(deadline);
-        true
+        self.grace = Some(GraceDeadline(tokio::time::Instant::now() + interval));
+        self.grace
     }
 
-    pub(super) fn grace(&self) -> Option<tokio::time::Instant> {
+    pub(super) fn grace(&self) -> Option<GraceDeadline> {
         self.grace
     }
 

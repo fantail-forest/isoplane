@@ -43,9 +43,15 @@ pub(super) enum BoundaryAction {
 /// select CPU turns or enter a guest.
 pub(super) struct InvocationCompletion {
     operations: Arc<PendingOperations>,
+    metrics: Arc<ExecutionMetrics>,
+    cancellation: Arc<CancellationWakes>,
+}
+
+/// Streams can request a visit or arm the first cancellation deadline.
+/// Neither action grants access to settlement or the operation registry.
+struct CancellationWakes {
     wake: Arc<dyn ReadySignal>,
     tasks: state::tasks::TaskScope,
-    metrics: Arc<ExecutionMetrics>,
     grace: Duration,
 }
 
@@ -56,14 +62,12 @@ impl InvocationCompletion {
         tasks: state::tasks::TaskScope,
         metrics: Arc<ExecutionMetrics>,
         grace: Duration,
-    ) -> Arc<Self> {
-        Arc::new(Self {
+    ) -> Self {
+        Self {
             operations,
-            wake,
-            tasks,
             metrics,
-            grace,
-        })
+            cancellation: Arc::new(CancellationWakes { wake, tasks, grace }),
+        }
     }
 
     #[cfg(any(test, feature = "test-util"))]
@@ -79,7 +83,7 @@ impl InvocationCompletion {
         result: isoplane_contracts::guest::result::ResultRecord,
     ) {
         self.operations
-            .settle_fixture(self.wake.clone(), id, result);
+            .settle_fixture(self.cancellation.wake.clone(), id, result);
     }
 
     pub(super) fn background_owner(
@@ -275,11 +279,11 @@ impl InvocationOwner {
         self.accounting.acquired(instance);
     }
 
-    pub(super) fn arm_grace(&self, deadline: tokio::time::Instant) -> bool {
-        self.state.lock().record.arm_grace(deadline)
+    pub(super) fn arm_grace(&self, interval: Duration) -> Option<super::accounting::GraceDeadline> {
+        self.state.lock().record.arm_grace(interval)
     }
 
-    pub(super) fn grace(&self) -> Option<tokio::time::Instant> {
+    pub(super) fn grace(&self) -> Option<super::accounting::GraceDeadline> {
         self.state.lock().record.grace()
     }
 

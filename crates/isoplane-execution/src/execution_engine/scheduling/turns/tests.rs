@@ -1047,7 +1047,7 @@ fn a_grace_kill_opens_only_the_responsible_routes_breaker() {
                 .owner(DispatchId::from_number(2))
                 .expect("second request"),
         );
-        assert!(target.hold(tokio::time::Instant::now()));
+        assert!(target.hold(Duration::ZERO).is_some());
         slot.background().request();
     }
     executor.scheduler.queue_wake(slot.clone());
@@ -1158,7 +1158,7 @@ fn a_grace_hold_started_after_reservation_returns_the_unentered_join() {
             .instances
             .settlement(&exclusive)
             .grace_target(&active);
-        assert!(target.hold(tokio::time::Instant::now() + Duration::from_secs(3600)));
+        assert!(target.hold(Duration::from_secs(3600)).is_some());
     }
     engine.scheduler.run_queued_wake(&slot);
     assert_eq!(
