@@ -42,11 +42,11 @@ impl Histogram {
     fn record_us(&self, us: u64) {
         let mut state = self.state.lock();
         let Some(count) = state.count.checked_add(1) else {
-            tracing::warn!("proxy histogram lifetime count exhausted; observation dropped");
+            tracing::warn!("HTTP histogram lifetime count exhausted; observation dropped");
             return;
         };
         if let Err(error) = state.distribution.increment(us) {
-            tracing::error!(%error, us, "proxy histogram rejected an observation");
+            tracing::error!(%error, us, "HTTP histogram rejected an observation");
             return;
         }
         state.count = count;
@@ -135,7 +135,7 @@ pub struct IngressMetrics {
 
     route_generation: AtomicU64,
 
-    /// End to end, as the proxy sees it.
+    /// Time from intake through HTTP body delivery.
     request_latency: Histogram,
     /// Time in the admission queue before a permit was granted.
     admission_wait: Histogram,
@@ -171,7 +171,14 @@ impl IngressMetrics {
         count(&self.requests_total);
     }
 
-    pub(crate) fn saw_generation(&self, generation: u64) {
+    /// A catalog can report the snapshot used by a lookup, including a miss.
+    /// The observer can only advance this listener's generation gauge.
+    pub fn route_observer(self: &std::sync::Arc<Self>) -> impl Fn(u64) + Send + Sync + 'static {
+        let metrics = self.clone();
+        move |generation| metrics.saw_generation(generation)
+    }
+
+    fn saw_generation(&self, generation: u64) {
         self.route_generation.fetch_max(generation, Relaxed);
     }
 

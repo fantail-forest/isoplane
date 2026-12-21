@@ -100,7 +100,6 @@ impl ResponseDelivery {
                 self.failure(LookupError::Unavailable.into()),
             ));
         };
-        self.metrics.saw_generation(router.generation());
         let target = match router.resolve(&selector).await {
             Ok(target) => target,
             Err(error) => return Ok(ClientReply::local(trace, self.failure(error))),

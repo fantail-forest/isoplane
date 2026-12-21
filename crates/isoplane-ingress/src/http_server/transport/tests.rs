@@ -131,7 +131,7 @@ async fn a_delivery_slot_is_released_on_flush_while_the_connection_stays_open() 
     }
     let dispatcher = Arc::new(fake::FakeDispatcher::new());
     let proxy = crate::HTTPServer::new(
-        routes.catalog(),
+        routes.catalog(|_| {}),
         dispatcher.clone(),
         Arc::new(crate::IngressMetrics::new()),
         crate::AdmissionLimits {

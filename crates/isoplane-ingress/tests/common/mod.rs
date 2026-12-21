@@ -45,7 +45,7 @@ pub async fn start_with_dispatcher(
         .expect("route setup");
     let addr = listener.local_addr().expect("route setup");
     let proxy = HTTPServer::new(
-        routes.catalog(),
+        routes.catalog(metrics.route_observer()),
         dispatcher,
         metrics.clone(),
         cfg,

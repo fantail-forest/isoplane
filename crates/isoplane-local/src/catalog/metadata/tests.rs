@@ -18,7 +18,7 @@ async fn only_the_bound_attempt_may_publish_and_identical_replay_is_idempotent()
     ));
     // Exercise the provider itself. The lookup handed to ingress
     // exposes none of these methods.
-    let permissions = LocalApplicationCatalog::installed(Default::default());
+    let permissions = LocalApplicationCatalog::installed(Default::default(), |_| {});
     assert!(matches!(
         permissions.preparation(&revision).await,
         Err(RecordError::Denied)

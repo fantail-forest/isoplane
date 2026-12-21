@@ -1,7 +1,6 @@
 use super::super::publication::{PublicationError, VerifiedChange};
 use super::{HostSet, PublishedRoute, RouteTable, Selections, Writer};
 use crate::catalog::{DeploymentRecords, RecordError};
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 /// An uncommitted set is unreachable by request lookup. Dropping it
 /// retires every selected registration acquired during this attempt.
@@ -158,12 +157,11 @@ impl RouteTable {
         }
         // Keep the operator's per-application generation even though all
         // restored routes become visible in one transaction.
-        let generation = table.live.applications.len() as u64;
+        table.generation = table.live.applications.len() as u64;
         let installation = self.installation()?;
         let restored = RestoredSet { guard, names };
         installation.records.retain_configured(restored)?;
         *self.table.write() = guard.provisional.take().ok_or(PublicationError::Stale)?;
-        self.generation.store(generation, Ordering::Release);
         *writer = Writer::Live;
         Ok(())
     }

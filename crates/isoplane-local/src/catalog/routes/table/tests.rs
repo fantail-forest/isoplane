@@ -192,6 +192,7 @@ fn selection_and_acknowledgement_exclude_writers_without_blocking_lookup() {
             assert_eq!(
                 table
                     .resolve(&key)
+                    .1
                     .unwrap()
                     .identity()
                     .revision()
@@ -207,6 +208,7 @@ fn selection_and_acknowledgement_exclude_writers_without_blocking_lookup() {
             assert_eq!(
                 table
                     .resolve(&key)
+                    .1
                     .unwrap()
                     .identity()
                     .revision()
@@ -264,7 +266,7 @@ async fn an_existing_route_without_a_registration_pin_is_unavailable() {
     publication
         .insert(unavailable, &["app.local".into()])
         .unwrap();
-    let catalog = publication.catalog();
+    let catalog = publication.catalog(|_| {});
     assert!(matches!(
         catalog.resolve(&RouteKey::authority("unknown.local")).await,
         Err(LookupError::Unknown)
@@ -279,7 +281,7 @@ async fn an_existing_route_without_a_registration_pin_is_unavailable() {
 async fn replacement_allows_dispatched_work_and_delivery_to_release_the_old_selection_independently(
 ) {
     let routes = RoutePublication::new();
-    let catalog = routes.catalog();
+    let catalog = routes.catalog(|_| {});
     let key = RouteKey::authority("a.test");
     let hosts = ["a.test".to_string()];
     let lease = Arc::new(());

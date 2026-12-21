@@ -8,7 +8,6 @@ use isoplane_contracts::lifecycle::{ReuseHold, RevisionRegistration, SelectionDe
 use isoplane_providers::application_metadata_source::{LookupError, RouteKey};
 use parking_lot::RwLock;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 #[cfg(unix)]
@@ -129,6 +128,7 @@ impl RouteIndex {
 
 #[derive(Default)]
 struct Selections {
+    generation: u64,
     live: RouteIndex,
     rollback: RouteIndex,
     // A first publication also needs a decision but has no predecessor to hold.
@@ -187,7 +187,6 @@ pub(in crate::catalog) struct RouteTable {
     max_applications: Option<usize>,
     writer: parking_lot::Mutex<Writer>,
     table: RwLock<Selections>,
-    generation: AtomicU64,
     #[cfg(unix)]
     installation: Option<Installation>,
 }
@@ -215,22 +214,17 @@ impl RouteTable {
     pub(in crate::catalog) fn resolve(
         &self,
         key: &RouteKey,
-    ) -> Result<InvocationTarget, LookupError> {
+    ) -> (u64, Result<InvocationTarget, LookupError>) {
         let table = self.table.read();
-        let host = key.host().ok_or(LookupError::Unknown)?;
-        let route = &table
-            .live
-            .hosts
-            .get(host)
-            .ok_or(LookupError::Unknown)?
-            .route;
-        route
-            .target()
-            .pin(route.clone())
-            .ok_or(LookupError::Unavailable)
-    }
-    pub(in crate::catalog) fn generation(&self) -> u64 {
-        self.generation.load(Ordering::Acquire)
+        let selected = key.host().and_then(|host| table.live.hosts.get(host));
+        let result = selected.ok_or(LookupError::Unknown).and_then(|entry| {
+            let route = &entry.route;
+            route
+                .target()
+                .pin(route.clone())
+                .ok_or(LookupError::Unavailable)
+        });
+        (table.generation, result)
     }
 
     /// Serialize checks, publication encoding and the switch as one
@@ -332,7 +326,7 @@ impl RouteTable {
             if let Some(confirmed) = previous.take() {
                 table.live.install(confirmed);
             }
-            self.generation.fetch_add(1, Ordering::Release);
+            table.generation = table.generation.saturating_add(1);
         }
         drop(table);
         if let Some(hold) = hold {
@@ -349,8 +343,10 @@ impl RouteTable {
     fn close(&self) {
         let mut writer = self.writer.lock();
         *writer = Writer::Closed;
-        let previous = std::mem::take(&mut *self.table.write());
-        self.generation.fetch_add(1, Ordering::Release);
+        let mut table = self.table.write();
+        let previous = std::mem::take(&mut *table);
+        table.generation = previous.generation.saturating_add(1);
+        drop(table);
         drop(writer);
         previous.live.retire();
         previous.rollback.retire();
@@ -397,7 +393,7 @@ impl Assignment<'_> {
         let superseded = table.pending.insert(app, hold);
         table.live.install(replacement);
         *self.writer = Writer::Live;
-        self.routes.generation.fetch_add(1, Ordering::Release);
+        table.generation = table.generation.saturating_add(1);
         drop(table);
         // Only an unconfirmed candidate can be superseded here. The
         // confirmed predecessor remains reserved until the decision.

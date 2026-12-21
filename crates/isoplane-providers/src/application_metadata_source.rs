@@ -143,11 +143,6 @@ impl RouteLookup {
     pub async fn resolve(&self, key: &RouteKey) -> Result<InvocationTarget, LookupError> {
         self.0.resolve(key).await
     }
-
-    /// Latest route change observed by this provider, for diagnostics only.
-    pub fn generation(&self) -> u64 {
-        self.0.generation()
-    }
 }
 
 /// Grant startup one read of the configured set, without access to route
@@ -255,11 +250,6 @@ pub trait ApplicationMetadataSource<
     async fn resolve(&self, _key: &RouteKey) -> Result<InvocationTarget, LookupError> {
         Err(LookupError::Denied)
     }
-    /// The latest observed change in routing. This value is for diagnostics only.
-    fn generation(&self) -> u64 {
-        0
-    }
-
     /// Read the configured set atomically. An installation may carry its
     /// local diagnostic with the failure without exposing it to route lookup.
     async fn selected(&self) -> Result<Vec<SelectedRevision<Pin>>, SelectionError> {

@@ -95,7 +95,7 @@ impl HTTPServer {
         limits: AdmissionLimits,
         observer: Arc<dyn ExecutionObserver>,
     ) -> (Self, RoutePublisher) {
-        let (routing, publisher) = Routing::reloadable();
+        let (routing, publisher) = Routing::reloadable(metrics.clone());
         (
             Self::configured(routing, metrics, limits, observer),
             publisher,

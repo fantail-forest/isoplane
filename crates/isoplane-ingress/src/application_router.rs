@@ -26,10 +26,6 @@ impl ApplicationRouter {
         Self { lookup, dispatcher }
     }
 
-    pub(crate) fn generation(&self) -> u64 {
-        self.lookup.generation()
-    }
-
     pub(crate) async fn resolve(&self, key: &RouteKey) -> Result<InvocationTarget, RouteError> {
         self.lookup.resolve(key).await.map_err(Into::into)
     }

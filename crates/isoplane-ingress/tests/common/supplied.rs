@@ -39,7 +39,7 @@ async fn connect(bytes: &[u8]) -> (TcpStream, Connection) {
 fn server(dispatch: Arc<dyn InvocationDispatcher>) -> (HTTPServer, mpsc::Receiver<ExecutionEvent>) {
     let (observer, events) = mpsc::channel(32);
     let server = HTTPServer::new(
-        standard_routes().catalog(),
+        standard_routes().catalog(|_| {}),
         dispatch,
         Arc::default(),
         AdmissionLimits {
@@ -217,6 +217,7 @@ async fn a_queued_request_keeps_its_dispatcher_while_a_project_reloads() {
             looked.try_send(()).unwrap();
             Some(Arc::new(()))
         })),
+        routes.route_observer(),
     );
     let (attempted, mut attempts) = mpsc::channel(2);
     routes.publish(original, Arc::new(Submissions(attempted)));
@@ -244,7 +245,12 @@ async fn a_queued_request_keeps_its_dispatcher_while_a_project_reloads() {
     assert!(attempts.try_recv().is_err());
     let new = Arc::new(FakeDispatcher::new());
     routes.publish(
-        catalog::project(quotes_target("v2", CodeTier::Fast), 2, None),
+        catalog::project(
+            quotes_target("v2", CodeTier::Fast),
+            2,
+            None,
+            routes.route_observer(),
+        ),
         new.clone(),
     );
     drop(first);

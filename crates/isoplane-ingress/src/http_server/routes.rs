@@ -1,6 +1,6 @@
 //! A listener binds lookup and dispatch together. Only a development host
 //! receives a publisher. An application router never changes its generation.
-use crate::application_router::ApplicationRouter;
+use crate::{application_router::ApplicationRouter, IngressMetrics};
 use isoplane_contracts::dispatch::InvocationDispatcher;
 use isoplane_providers::application_metadata_source::RouteLookup;
 use parking_lot::RwLock;
@@ -10,17 +10,29 @@ type Current = Arc<RwLock<Option<Arc<ApplicationRouter>>>>;
 
 /// Only the session that owns a reloadable listener can change this pair.
 /// An in-flight request always uses the dispatcher that issued its target.
-pub struct RoutePublisher(Current);
+pub struct RoutePublisher {
+    current: Current,
+    metrics: Arc<IngressMetrics>,
+}
 
 impl RoutePublisher {
+    /// Bind the local catalog to this listener's generation gauge.
+    pub fn route_observer(&self) -> impl Fn(u64) + Send + Sync + 'static {
+        self.metrics.route_observer()
+    }
+
     /// Replace the lookup and dispatcher atomically for subsequent heads.
     pub fn publish(&mut self, lookup: RouteLookup, dispatcher: Arc<dyn InvocationDispatcher>) {
-        *self.0.write() = Some(Arc::new(ApplicationRouter::new(lookup, dispatcher)));
+        let router = Arc::new(ApplicationRouter::new(lookup, dispatcher));
+        let previous = self.current.write().replace(router);
+        // Release provider ownership outside the selection lock.
+        drop(previous);
     }
 
     /// While a prepared replacement starts, return unavailable for new heads.
     pub fn withdraw(&mut self) {
-        self.0.write().take();
+        let previous = self.current.write().take();
+        drop(previous);
     }
 }
 
@@ -45,11 +57,11 @@ impl Routing {
         ))))
     }
 
-    pub(super) fn reloadable() -> (Self, RoutePublisher) {
+    pub(super) fn reloadable(metrics: Arc<IngressMetrics>) -> (Self, RoutePublisher) {
         let current = Current::default();
         (
             Self(Selection::Reloadable(current.clone())),
-            RoutePublisher(current),
+            RoutePublisher { current, metrics },
         )
     }
 

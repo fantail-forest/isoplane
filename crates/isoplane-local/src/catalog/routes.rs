@@ -67,9 +67,11 @@ impl RoutePublication {
         Self::default()
     }
     /// Resolve the currently published hosts without holding the writer.
-    pub fn catalog(&self) -> RouteLookup {
+    /// Report the generation of each selected snapshot outside the table lock.
+    pub fn catalog(&self, observe: impl Fn(u64) + Send + Sync + 'static) -> RouteLookup {
         RouteLookup::bind(super::LocalApplicationCatalog::installed(
             self.routes.clone(),
+            observe,
         ))
     }
 

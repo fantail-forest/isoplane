@@ -15,6 +15,7 @@ use std::sync::Arc;
 /// The project listener owns its entire address. A shared server requires an exact host.
 struct PublishedRoutes {
     binding: Scope,
+    observe: Box<dyn Fn(u64) + Send + Sync>,
 }
 enum Scope {
     Project(ProjectRoute),
@@ -46,9 +47,10 @@ struct LocalApplicationCatalog<Access = PublishedRoutes>(Access);
 
 impl LocalApplicationCatalog {
     #[cfg(any(unix, test, feature = "test-util"))]
-    fn installed(routes: Arc<RouteTable>) -> Self {
+    fn installed(routes: Arc<RouteTable>, observe: impl Fn(u64) + Send + Sync + 'static) -> Self {
         Self(PublishedRoutes {
             binding: Scope::Installed(routes),
+            observe: Box::new(observe),
         })
     }
 }
@@ -59,8 +61,10 @@ pub fn project(
     target: RegistrationTarget,
     generation: u64,
     acquire: Option<Box<Acquire>>,
+    observe: impl Fn(u64) + Send + Sync + 'static,
 ) -> RouteLookup {
     RouteLookup::bind(LocalApplicationCatalog(PublishedRoutes {
+        observe: Box::new(observe),
         binding: Scope::Project(ProjectRoute {
             target: Arc::new(target),
             generation,
@@ -72,19 +76,15 @@ pub fn project(
 #[async_trait::async_trait]
 impl ApplicationMetadataSource for LocalApplicationCatalog {
     async fn resolve(&self, _key: &RouteKey) -> Result<InvocationTarget, LookupError> {
-        match &self.0.binding {
-            Scope::Project(route) => route.resolve(),
+        // Capture the generation and pin together. Report only after
+        // releasing the table lock, even on a miss.
+        let (generation, result) = match &self.0.binding {
+            Scope::Project(route) => (route.generation, route.resolve()),
             #[cfg(any(unix, test, feature = "test-util"))]
             Scope::Installed(routes) => routes.resolve(_key),
-        }
-    }
-
-    fn generation(&self) -> u64 {
-        match &self.0.binding {
-            Scope::Project(route) => route.generation,
-            #[cfg(any(unix, test, feature = "test-util"))]
-            Scope::Installed(routes) => routes.generation(),
-        }
+        };
+        (self.0.observe)(generation);
+        result
     }
 }
 

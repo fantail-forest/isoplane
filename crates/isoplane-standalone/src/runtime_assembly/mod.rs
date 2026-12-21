@@ -364,7 +364,7 @@ impl RuntimeAssembly {
         let ingress = Arc::new(IngressMetrics::new());
         observer.attach(engine.counters(), ingress.clone(), capacity.start_gauge())?;
         let http = HTTPServer::new(
-            routes.catalog(),
+            routes.catalog(ingress.route_observer()),
             dispatch,
             ingress,
             limits.requests,

@@ -185,14 +185,18 @@ impl ActiveRevision {
 
     pub(super) fn publish(&self, routes: &mut RoutePublisher) {
         let route = match &self.binding {
-            Binding::Application { target, .. } => {
-                catalog::project(target.clone(), self.generation, None)
-            }
+            Binding::Application { target, .. } => catalog::project(
+                target.clone(),
+                self.generation,
+                None,
+                routes.route_observer(),
+            ),
             #[cfg(feature = "local-debug")]
             Binding::Debug(debug) => catalog::project(
                 debug.target(),
                 self.generation,
                 Some(Box::new(debug.admission())),
+                routes.route_observer(),
             ),
         };
         routes.publish(route, self.engine.clone());
