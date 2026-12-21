@@ -2,6 +2,7 @@
 use super::values::{NativeManifest, NativeSetting, NativeText};
 use super::{boundary, error, events, record, values, NativeResult};
 use crate::session::{DevelopmentSession, Options};
+use isoplane_contracts::identity::GuestSettings;
 use std::ffi::c_void;
 use std::path::PathBuf;
 
@@ -48,7 +49,10 @@ impl NativeSessionOptions {
                 compilation_directory: self.compilation_directory.read()?.into(),
                 runtime_cache_directory: self.runtime_cache_directory.read()?.into(),
                 machine_roots: self.machine_roots.optional()?.map(PathBuf::from),
-                configuration: values::settings(self.configuration, self.configuration_length)?,
+                configuration: GuestSettings::from_values(&values::settings(
+                    self.configuration,
+                    self.configuration_length,
+                )?),
                 log_filter: self.log_filter.read()?.into(),
                 port: self.port_set.then_some(self.port),
                 debug_endpoint: self

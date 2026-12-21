@@ -11,7 +11,7 @@ fn build(sequence: u8, debug: bool) -> Build {
             compilation_directory: Default::default(),
             runtime_cache_directory: Default::default(),
             machine_roots: None,
-            configuration: Default::default(),
+            configuration: Ok(Default::default()),
             log_filter: String::new(),
             port: Some(0),
             package: Default::default(),

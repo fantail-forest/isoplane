@@ -8,9 +8,7 @@ use super::{
 };
 use isoplane_contracts::{
     config::AppManifest,
-    identity::{
-        GuestSettings, InvalidSettings, Revision, RuntimeVersion, SettingsError, SettingsSnapshot,
-    },
+    identity::{InvalidSettings, Revision, RuntimeVersion, SettingsError, SettingsSnapshot},
     lifecycle::{ApplicationLifecycle, LifecycleError, PreparationFailure},
 };
 use isoplane_execution::execution_engine::{ExecutionConfig, ExecutionEngine};
@@ -257,8 +255,7 @@ impl Package {
         }
         let runtime = package.runtime.profile();
         let profile = profile(&policy, options.machine_roots)?;
-        let settings = GuestSettings::from_values(&options.configuration)?;
-        let settings = SettingsSnapshot::freeze(&owner, revision, settings, vec![])?;
+        let settings = SettingsSnapshot::freeze(&owner, revision, options.configuration?, vec![])?;
         let cache = developer_cache(&options.runtime_cache_directory, &options.runtime_library)?;
         Ok(Self {
             owner,

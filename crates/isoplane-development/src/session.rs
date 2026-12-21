@@ -14,7 +14,10 @@ pub use events::SessionEvent;
 use project::{Build, PreparedRevision, Project};
 
 use isoplane_contracts::{
-    config::DEFAULT_PROXY_PORT, dispatch::MatchDeadline, observation::ExecutionObserver,
+    config::DEFAULT_PROXY_PORT,
+    dispatch::MatchDeadline,
+    identity::{GuestSettings, InvalidSettings},
+    observation::ExecutionObserver,
 };
 use isoplane_ingress::{
     http_server::{default_body_idle_secs, IncomingConnections, ListenerSettings, RoutePublisher},
@@ -73,7 +76,9 @@ pub struct Options {
     pub(crate) runtime_cache_directory: PathBuf,
     /// The developer machine's trusted roots, exported by the CLI as PEM.
     pub(crate) machine_roots: Option<PathBuf>,
-    pub(crate) configuration: std::collections::BTreeMap<String, String>,
+    // Report configuration errors with preparation, after checking the project
+    // and package. A failed reload must leave the current revision serving.
+    pub(crate) configuration: Result<GuestSettings, InvalidSettings>,
     pub(crate) log_filter: String,
     pub(crate) port: Option<u16>,
     pub(crate) debug_endpoint: Option<SocketAddr>,
