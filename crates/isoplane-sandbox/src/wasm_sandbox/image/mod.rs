@@ -128,12 +128,25 @@ struct VerifiedOrigin {
     sha256: [u8; 32],
 }
 
+/// The verified files stay pinned until the last mapping is gone.
+/// A product decoded directly from memory has no files to warm.
+struct FileBacking {
+    #[cfg(target_os = "linux")]
+    layer: Option<MappedLayer>,
+    working_set: format::WorkingSet,
+}
+
+#[cfg(target_os = "linux")]
+struct MappedLayer {
+    image: wasmtime::CowMemoryImage,
+    /// Overlays map unchanged pages from this exact baseline.
+    source: wasmtime::CowMemorySource,
+}
+
 struct ImageBacking {
     /// Issued only when a prepared manifest has actually been verified.
     origin: Option<VerifiedOrigin>,
-    #[cfg(target_os = "linux")]
-    initialization_layer: Option<wasmtime::CowMemoryImage>,
-    activation_prefetch: Option<Arc<format::WorkingSet>>,
+    files: Option<Arc<FileBacking>>,
     filesystem: crate::wasm_sandbox::filesystem::GuestFileSystem,
     /// The compiled module. Prepared templates with the same native payload
     /// share one, and holding it keeps its engine's index entry alive.
@@ -154,10 +167,6 @@ struct ImageBacking {
     has_initialize: bool,
     /// Set when an instance's call read this template's mapped storage after it failed.
     failed_storage: std::sync::atomic::AtomicBool,
-    /// The mapped baseline file a layer over this template maps its
-    /// unchanged pages from.
-    #[cfg(target_os = "linux")]
-    layer_source: Option<wasmtime::CowMemorySource>,
     // Release storage leases after the mappings that depend on them.
     retained_storage: Vec<Arc<dyn Send + Sync>>,
 }
@@ -173,14 +182,24 @@ impl ImageBacking {
             || self.image.storage_failed()
     }
 
+    #[cfg(target_os = "linux")]
+    fn mapped_layer(&self) -> Option<&MappedLayer> {
+        self.files.as_ref()?.layer.as_ref()
+    }
+
+    fn fail_storage(&self) {
+        self.failed_storage
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
+impl Clone for ImageBacking {
     /// A copy that shares this template's code, memory and mapped storage.
-    fn share(&self) -> Self {
+    fn clone(&self) -> Self {
         Self {
             origin: self.origin,
             retained_storage: self.retained_storage.clone(),
-            #[cfg(target_os = "linux")]
-            initialization_layer: self.initialization_layer.clone(),
-            activation_prefetch: self.activation_prefetch.clone(),
+            files: self.files.clone(),
             filesystem: self.filesystem.clone(),
             native: Arc::clone(&self.native),
             image: Arc::clone(&self.image),
@@ -191,14 +210,7 @@ impl ImageBacking {
             table_nullness: self.table_nullness.clone(),
             has_initialize: self.has_initialize,
             failed_storage: std::sync::atomic::AtomicBool::new(self.storage_failed()),
-            #[cfg(target_os = "linux")]
-            layer_source: self.layer_source.clone(),
         }
-    }
-
-    fn fail_storage(&self) {
-        self.failed_storage
-            .store(true, std::sync::atomic::Ordering::Release);
     }
 }
 
@@ -235,13 +247,7 @@ impl TemplateImage {
 
     /// Keep caller-owned backing storage alive until this template and its instances are released.
     pub fn retain_storage(&mut self, owner: Arc<dyn Send + Sync>) {
-        if Arc::get_mut(&mut self.inner).is_none() {
-            self.inner = Arc::new(self.inner.share());
-        }
-        Arc::get_mut(&mut self.inner)
-            .expect("the inner template is uniquely owned after cloning it in this function")
-            .retained_storage
-            .push(owner);
+        Arc::make_mut(&mut self.inner).retained_storage.push(owner);
     }
 
     /// Bind immutable application files to a template and its snapshot identity.
@@ -263,17 +269,12 @@ impl TemplateImage {
         if !filesystem.has_application() {
             return Ok(self);
         }
-        if Arc::get_mut(&mut self.inner).is_none() {
-            self.inner = Arc::new(self.inner.share());
-        }
-        let inner = Arc::get_mut(&mut self.inner)
-            .ok_or_else(|| anyhow::anyhow!("a new template is already shared"))?;
         let mut hash = blake3::Hasher::new();
         hash.update(b"isoplane.application-template.v1\0");
         hash.update(&self.hash.0);
         hash.update(&postcard::to_allocvec(filesystem.application())?);
         self.hash = ModuleHash(*hash.finalize().as_bytes());
-        inner.filesystem = filesystem;
+        Arc::make_mut(&mut self.inner).filesystem = filesystem;
         Ok(self)
     }
 
@@ -282,8 +283,8 @@ impl TemplateImage {
     /// already resident; call it off the dispatch path, at load and while the
     /// template is in use, since memory pressure can evict it.
     pub fn warm_page_cache(&self) -> Result<()> {
-        if let Some(working_set) = &self.inner.activation_prefetch {
-            working_set.warm()?;
+        if let Some(files) = &self.inner.files {
+            files.working_set.warm()?;
         }
         Ok(())
     }
@@ -305,7 +306,7 @@ impl TemplateImage {
     pub(super) fn supports_reservation(&self) -> bool {
         #[cfg(target_os = "linux")]
         {
-            self.inner.initialization_layer.is_some()
+            self.inner.mapped_layer().is_some()
         }
         #[cfg(not(target_os = "linux"))]
         {

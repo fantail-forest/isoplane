@@ -111,32 +111,29 @@ fn instantiate(template: &TemplateImage, data: StoreState) -> Result<LiveMapping
     #[cfg(target_os = "linux")]
     let mut storage = None;
     #[cfg(target_os = "linux")]
-    if let Some(layer) = &t.initialization_layer {
-        let _restore = tracing::info_span!("activation_layer_restore").entered();
-        let pages = memory.size(&store);
-        if u64::from(t.memory_pages) > pages {
-            memory.grow(&mut store, u64::from(t.memory_pages) - pages)?;
-        }
-        // SAFETY: instantiation owns the idle Store, and the verified immutable image
-        // matches the captured memory size. No guest entry occurs before all globals restore.
-        unsafe { memory.restore_cow_image(&mut store, layer) }?;
-        let start = memory.data_ptr(&store) as usize;
-        storage = Some(super::fault::Watch::new(
-            start..start + memory.data_size(&store),
-            super::fault::Access::ReadWrite,
-        )?);
-        restore_globals(&mut store, &globals, t)?;
-    }
-    // Without a copy-on-write mapping of the layer, activation copies it over
-    // the memory the unchanged module instantiated with.
+    let layer = t.mapped_layer();
     #[cfg(not(target_os = "linux"))]
-    if t.image.is_layer() {
+    let layer = t.image.is_layer().then_some(&t.image);
+
+    if let Some(layer) = layer {
         let _restore = tracing::info_span!("activation_layer_restore").entered();
         let pages = memory.size(&store);
         if u64::from(t.memory_pages) > pages {
             memory.grow(&mut store, u64::from(t.memory_pages) - pages)?;
         }
-        t.image.write_to(memory.data_mut(&mut store));
+        #[cfg(target_os = "linux")]
+        {
+            // SAFETY: instantiation owns the idle Store, and the verified immutable image
+            // matches the captured memory size. No guest entry occurs before all globals restore.
+            unsafe { memory.restore_cow_image(&mut store, &layer.image) }?;
+            let start = memory.data_ptr(&store) as usize;
+            storage = Some(super::fault::Watch::new(
+                start..start + memory.data_size(&store),
+                super::fault::Access::ReadWrite,
+            )?);
+        }
+        #[cfg(not(target_os = "linux"))]
+        layer.write_to(memory.data_mut(&mut store));
         restore_globals(&mut store, &globals, t)?;
     }
     within_memory_limit(memory.data_size(&store) as u64, &store)?;

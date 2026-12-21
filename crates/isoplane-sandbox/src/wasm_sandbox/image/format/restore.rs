@@ -1,6 +1,6 @@
 //! The source of a restore determines which identity it must prove.
 //! The reader has no store pool, linker, watchdog or authority to compile.
-use super::super::{memory::ImageStorage, MemoryLayer};
+use super::super::{memory::ImageStorage, FileBacking, MemoryLayer};
 #[cfg(target_os = "linux")]
 use super::layer;
 use super::{
@@ -256,6 +256,7 @@ impl ImageReader<'_> {
             manifest.sha256()?,
             state,
             image,
+            None,
         )
     }
 
@@ -310,9 +311,15 @@ impl ImageReader<'_> {
         #[cfg(target_os = "linux")]
         let layer = if image.is_layer() {
             let base_source = match base {
-                Some(base) => Some(base.inner.layer_source.as_ref().ok_or(
-                    PreparedError::Invalid("a base template must map its baseline"),
-                )?),
+                Some(base) => Some(
+                    &base
+                        .inner
+                        .mapped_layer()
+                        .ok_or(PreparedError::Invalid(
+                            "a base template must map its baseline",
+                        ))?
+                        .source,
+                ),
                 None => None,
             };
             Some(layer::from_file(layer_file, &image, base_source)?)
@@ -320,15 +327,19 @@ impl ImageReader<'_> {
             None
         };
         working_set.warm()?;
-        let mut restored =
-            TemplateImage::restore(self.platform, native, &manifest, digest, state, image)?;
-        #[cfg(target_os = "linux")]
-        if let Some(layer) = layer {
-            layer::attach(&mut restored.template, layer)?;
-        }
-        let inner = std::sync::Arc::get_mut(&mut restored.template.inner)
-            .ok_or(PreparedError::Invalid("new template is already shared"))?;
-        inner.activation_prefetch = Some(std::sync::Arc::new(working_set));
-        Ok(restored)
+        let files = FileBacking {
+            #[cfg(target_os = "linux")]
+            layer,
+            working_set,
+        };
+        TemplateImage::restore(
+            self.platform,
+            native,
+            &manifest,
+            digest,
+            state,
+            image,
+            Some(files),
+        )
     }
 }

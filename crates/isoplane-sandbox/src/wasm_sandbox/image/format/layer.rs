@@ -218,7 +218,7 @@ pub(super) fn from_file(
     file: std::fs::File,
     image: &MemoryLayer,
     base: Option<&wasmtime::CowMemorySource>,
-) -> Result<(wasmtime::CowMemorySource, wasmtime::CowMemoryImage)> {
+) -> Result<super::super::MappedLayer> {
     // SAFETY: callers provide the same verified immutable descriptor used for admission;
     // the source retains it and its mapping through every image and allocator slot that
     // references it.
@@ -230,18 +230,8 @@ pub(super) fn from_file(
     };
     let mapped = wasmtime::CowMemoryImage::from_sources(&sources, image.len(), extents)
         .map_err(|error| PreparedError::Engine(error.into()))?;
-    Ok((own, mapped))
-}
-
-#[cfg(target_os = "linux")]
-pub(super) fn attach(
-    template: &mut TemplateImage,
-    (source, image): (wasmtime::CowMemorySource, wasmtime::CowMemoryImage),
-) -> Result<()> {
-    let inner = std::sync::Arc::get_mut(&mut template.inner).ok_or(PreparedError::Invalid(
-        "new layered template is already shared",
-    ))?;
-    inner.initialization_layer = Some(image);
-    inner.layer_source = Some(source);
-    Ok(())
+    Ok(super::super::MappedLayer {
+        image: mapped,
+        source: own,
+    })
 }

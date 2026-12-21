@@ -4,7 +4,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use super::{Manifest, PreparedError, Result};
-use crate::wasm_sandbox::image::{ImageBacking, TemplateGlobal, TemplateTable};
+use crate::wasm_sandbox::image::{FileBacking, ImageBacking, TemplateGlobal, TemplateTable};
 use crate::wasm_sandbox::{
     image::{MemoryLayer, TemplateImage},
     GuestFiles, ModuleHash, RestoredImage,
@@ -86,6 +86,7 @@ impl TemplateImage {
         digest: [u8; 32],
         state: State,
         image: MemoryLayer,
+        files: Option<FileBacking>,
     ) -> Result<RestoredImage> {
         let filesystem = state.filesystem(platform)?;
         Ok(RestoredImage {
@@ -99,9 +100,7 @@ impl TemplateImage {
                         sha256: digest,
                     }),
                     retained_storage: Vec::new(),
-                    #[cfg(target_os = "linux")]
-                    initialization_layer: None,
-                    activation_prefetch: None,
+                    files: files.map(Arc::new),
                     filesystem,
                     native,
                     image: Arc::new(image),
@@ -112,8 +111,6 @@ impl TemplateImage {
                     table_nullness: state.table_nullness,
                     has_initialize: state.has_initialize,
                     failed_storage: Default::default(),
-                    #[cfg(target_os = "linux")]
-                    layer_source: None,
                 }),
             },
         })

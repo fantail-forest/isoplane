@@ -80,9 +80,7 @@ impl TemplateImage {
             inner: Arc::new(ImageBacking {
                 origin: None,
                 retained_storage: Vec::new(),
-                #[cfg(target_os = "linux")]
-                initialization_layer: None,
-                activation_prefetch: None,
+                files: None,
                 filesystem: crate::wasm_sandbox::filesystem::GuestFileSystem::platform(
                     runtime.platform_files(),
                 ),
@@ -95,8 +93,6 @@ impl TemplateImage {
                 table_nullness,
                 has_initialize,
                 failed_storage: Default::default(),
-                #[cfg(target_os = "linux")]
-                layer_source: None,
             }),
         })
     }
