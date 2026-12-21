@@ -1,7 +1,9 @@
-use super::super::publication::{PublicationError, VerifiedChange};
+use super::super::publication::{PublicationError, PublicationIntent};
 use super::{HostSet, PublishedRoute, RouteTable, Selections, Writer};
 use crate::catalog::{DeploymentRecords, RecordError};
+use isoplane_contracts::lifecycle::RevisionRegistration;
 use std::sync::Arc;
+
 /// An uncommitted set is unreachable by request lookup. Dropping it
 /// retires every selected registration acquired during this attempt.
 pub struct StartupGuard {
@@ -43,12 +45,6 @@ impl RestoredSet<'_> {
 }
 
 impl StartupGuard {
-    /// Reclaim backing only after selection has completed and the writer
-    /// has been released. Collection is best effort under startup exclusion.
-    pub(in crate::catalog::routes) fn collect(&self) {
-        crate::artifacts::LocalArtifactStore::collect(&self.exclusion);
-    }
-
     /// Daemon ownership follows startup exclusion. It can outlive the
     /// startup guard, which is released at readiness.
     pub fn daemon(&self) -> Result<crate::catalog::DaemonLease, RecordError> {
@@ -78,10 +74,6 @@ impl StartupGuard {
     }
 }
 
-/// A borrow of this table's unpublished startup set. It cannot survive
-/// the guard or be used to change the active selection.
-pub(in crate::catalog::routes) struct Restoring<'a>(&'a mut Selections);
-
 impl RouteTable {
     pub(in crate::catalog::routes) fn begin_startup(
         self: &Arc<Self>,
@@ -99,37 +91,33 @@ impl RouteTable {
         })
     }
 
-    pub(in crate::catalog::routes) fn restoring<'a>(
+    fn restoring<'a>(
         self: &Arc<Self>,
         guard: &'a mut StartupGuard,
-    ) -> Result<Restoring<'a>, PublicationError> {
+    ) -> Result<&'a mut Selections, PublicationError> {
         if !Arc::ptr_eq(self, &guard.table) {
             return Err(PublicationError::Denied);
         }
-        guard
-            .provisional
-            .as_mut()
-            .map(Restoring)
-            .ok_or(PublicationError::Stale)
+        guard.provisional.as_mut().ok_or(PublicationError::Stale)
     }
 
     pub(in crate::catalog::routes) fn restore(
-        &self,
-        Restoring(table): Restoring<'_>,
-        change: VerifiedChange,
+        self: &Arc<Self>,
+        guard: &mut StartupGuard,
+        intent: PublicationIntent,
+        registration: RevisionRegistration,
     ) -> Result<(), PublicationError> {
-        let VerifiedChange {
-            intent,
-            hosts,
-            registration,
-        } = change;
         let app = &intent.receipt.manifest.name;
-        if table.live.applications.contains_key(app) {
-            registration.retire();
-            return Err(PublicationError::Stale);
-        }
-        table
-            .check(&hosts, app, self.max_applications)
+        let (table, hosts) = self
+            .restoring(guard)
+            .and_then(|table| {
+                let hosts = intent.registered_hosts(&self.installation()?.owner, &registration)?;
+                if !registration.selected() || table.live.applications.contains_key(app) {
+                    return Err(PublicationError::Stale);
+                }
+                table.check(hosts, app, self.max_applications)?;
+                Ok((table, hosts.to_vec()))
+            })
             .inspect_err(|_| registration.retire())?;
         let route = PublishedRoute::bound(registration, intent.receipt);
         table.live.install(HostSet::new(hosts, route));
@@ -145,7 +133,7 @@ impl RouteTable {
         if *writer != Writer::Restoring {
             return Err(PublicationError::Unavailable);
         }
-        let Restoring(table) = self.restoring(guard)?;
+        let table = self.restoring(guard)?;
         let names: std::collections::HashSet<_> = configured.iter().copied().collect();
         if names.len() != configured.len()
             || table.live.applications.len() != names.len()
@@ -163,6 +151,10 @@ impl RouteTable {
         installation.records.retain_configured(restored)?;
         *self.table.write() = guard.provisional.take().ok_or(PublicationError::Stale)?;
         *writer = Writer::Live;
+        drop(writer);
+        // Retain deployment exclusion through readiness. Collection is
+        // best effort and runs outside the route writer.
+        crate::artifacts::LocalArtifactStore::collect(&guard.exclusion);
         Ok(())
     }
 }

@@ -227,8 +227,8 @@ impl RouteTable {
         (table.generation, result)
     }
 
-    /// Serialize checks, publication encoding and the switch as one
-    /// assignment. Lookups never wait for the writer to encode a receipt.
+    /// Serialize the collision and capacity checks with the switch.
+    /// Neither the writer nor the lookup lock covers receipt encoding.
     fn assign(
         &self,
         target: &RegistrationTarget,

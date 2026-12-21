@@ -1,6 +1,6 @@
 //! A stage owns its decision independently of the command connection and
 //! the first HTTP request. Withdrawal waits for all outstanding decisions.
-use super::super::publication::{PublicationError, PublicationIntent, RouteStatus, VerifiedChange};
+use super::super::publication::{PublicationError, PublicationIntent, RouteStatus};
 use super::{Binding, Installation, PublishedRoute, RouteTable};
 use crate::artifacts::{DeploymentReceipt, RegistrationPin};
 use crate::catalog::{DeploymentRecords, RecordError};
@@ -65,10 +65,6 @@ impl RouteTable {
         self.installation.as_ref().ok_or(PublicationError::Denied)
     }
 
-    pub(in crate::catalog::routes) fn owner(&self) -> Result<&str, PublicationError> {
-        Ok(&self.installation()?.owner)
-    }
-
     pub(in crate::catalog::routes) async fn shutdown(&self) {
         self.close();
         if let Some(installation) = &self.installation {
@@ -80,9 +76,9 @@ impl RouteTable {
     pub(in crate::catalog::routes) fn repeated(
         &self,
         intent: &PublicationIntent,
-        hosts: &[String],
     ) -> Result<Option<RouteStatus>, PublicationError> {
         let installation = self.installation()?;
+        let hosts = intent.hosts_for(&installation.owner)?;
         let writer = self.writer.lock();
         if !writer.can_assign() {
             return Err(PublicationError::Unavailable);
@@ -145,19 +141,25 @@ impl RouteTable {
 
     pub(in crate::catalog::routes) fn stage(
         self: &Arc<Self>,
-        change: VerifiedChange,
+        intent: PublicationIntent,
+        mut registration: RevisionRegistration,
         pin: &RegistrationPin,
     ) -> Result<RouteStatus, PublicationError> {
-        let VerifiedChange {
-            intent,
-            hosts,
-            mut registration,
-        } = change;
         let installation = self.installation()?;
+        let hosts = intent.registered_hosts(&installation.owner, &registration)?;
+        if !registration.can_decide() {
+            return Err(PublicationError::Stale);
+        }
+        // Check the receipt and encode outside the routing writer. A stale
+        // claim precedes host conflicts, which in turn precede size limits.
+        let pending = installation.records.prepare_selection(&intent, pin);
+        if let Err(error @ RecordError::Identity(_)) = pending {
+            return Err(error.into());
+        }
+        let assignment = self.assign(registration.target(), hosts.to_vec())?;
+        let select = pending?;
         let runtime =
             tokio::runtime::Handle::try_current().map_err(|_| PublicationError::Unavailable)?;
-        let assignment = self.assign(registration.target(), hosts)?;
-        let select = installation.records.prepare_selection(&intent, pin)?;
         let app = intent.receipt.manifest.name.clone();
         let version = intent.receipt.version.clone();
         let token = installation.decisions.token();

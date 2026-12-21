@@ -1,5 +1,5 @@
-//! Verify publication requests before handing the table an exact registration
-//! and the complete, ordered, normalized host set.
+//! The publication capability exposes only control operations. Its intent
+//! checks the owner, ordered host names and registration before a route change.
 use super::{RouteError, RoutePublication, RouteTable, StartupGuard};
 use crate::artifacts::{DeploymentReceipt, RegistrationPin};
 use crate::catalog::{DeploymentRecords, RecordError};
@@ -93,10 +93,32 @@ impl From<RecordError> for PublicationError {
     }
 }
 
-pub(super) struct VerifiedChange {
-    pub(super) intent: PublicationIntent,
-    pub(super) hosts: Vec<String>,
-    pub(super) registration: RevisionRegistration,
+impl PublicationIntent {
+    pub(super) fn hosts_for(&self, owner: &str) -> Result<&[String], PublicationError> {
+        if owner.trim().is_empty() || owner != self.owner {
+            return Err(PublicationError::Denied);
+        }
+        self.hosts.checked().ok_or(PublicationError::InvalidHosts)
+    }
+
+    pub(super) fn registered_hosts(
+        &self,
+        owner: &str,
+        registration: &RevisionRegistration,
+    ) -> Result<&[String], PublicationError> {
+        let hosts = self.hosts_for(owner)?;
+        let target = registration.target();
+        let _active = target.pin(Arc::new(())).ok_or(PublicationError::Missing)?;
+        let template = self.receipt.template();
+        if target.tenant() != self.owner
+            || target.revision() != &template.revision
+            || registration.template() != &template
+            || !registration.matches_policy(&self.receipt.manifest)
+        {
+            return Err(PublicationError::Stale);
+        }
+        Ok(hosts)
+    }
 }
 
 impl RoutePublication {
@@ -111,22 +133,13 @@ impl RoutePublication {
         }
     }
 
-    fn hosts<'a>(&self, intent: &'a PublicationIntent) -> Result<&'a [String], PublicationError> {
-        let owner = self.routes.owner()?;
-        if owner.trim().is_empty() || owner != intent.owner {
-            return Err(PublicationError::Denied);
-        }
-        intent.hosts.checked().ok_or(PublicationError::InvalidHosts)
-    }
-
     /// Check for an exact repeat before registering a candidate. A new route has no
     /// matching status. For a selected route, confirm the durable record before replying.
     pub fn repeated(
         &self,
         intent: &PublicationIntent,
     ) -> Result<Option<RouteStatus>, PublicationError> {
-        let hosts = self.hosts(intent)?;
-        self.routes.repeated(intent, hosts)
+        self.routes.repeated(intent)
     }
 
     /// Transfer a candidate registration to the route table under the matching publication
@@ -138,16 +151,7 @@ impl RoutePublication {
         registration: RevisionRegistration,
         pin: &RegistrationPin,
     ) -> Result<RouteStatus, PublicationError> {
-        let hosts = self.check(&intent, &registration)?;
-        if !registration.can_decide() {
-            return Err(PublicationError::Stale);
-        }
-        let change = VerifiedChange {
-            intent,
-            hosts,
-            registration,
-        };
-        self.routes.stage(change, pin)
+        self.routes.stage(intent, registration, pin)
     }
 
     /// Exclude deployments before taking daemon ownership. The guard
@@ -165,23 +169,7 @@ impl RoutePublication {
         intent: PublicationIntent,
         registration: RevisionRegistration,
     ) -> Result<(), PublicationError> {
-        let (set, hosts) = self
-            .routes
-            .restoring(guard)
-            .and_then(|set| {
-                let hosts = self.check(&intent, &registration)?;
-                if !registration.selected() {
-                    return Err(PublicationError::Stale);
-                }
-                Ok((set, hosts))
-            })
-            .inspect_err(|_| registration.retire())?;
-        let change = VerifiedChange {
-            intent,
-            hosts,
-            registration,
-        };
-        self.routes.restore(set, change)
+        self.routes.restore(guard, intent, registration)
     }
 
     /// No route becomes visible before the complete set has been
@@ -191,28 +179,7 @@ impl RoutePublication {
         guard: &mut StartupGuard,
         configured: &[&str],
     ) -> Result<(), PublicationError> {
-        self.routes.finish_startup(guard, configured)?;
-        guard.collect();
-        Ok(())
-    }
-
-    fn check(
-        &self,
-        intent: &PublicationIntent,
-        registration: &RevisionRegistration,
-    ) -> Result<Vec<String>, PublicationError> {
-        let hosts = self.hosts(intent)?;
-        let target = registration.target();
-        let _active = target.pin(Arc::new(())).ok_or(PublicationError::Missing)?;
-        let template = intent.receipt.template();
-        if target.tenant() != intent.owner
-            || target.revision() != &template.revision
-            || registration.template() != &template
-            || !registration.matches_policy(&intent.receipt.manifest)
-        {
-            return Err(PublicationError::Stale);
-        }
-        Ok(hosts.to_vec())
+        self.routes.finish_startup(guard, configured)
     }
 
     /// Stop issuing pins before joining outstanding durable writes. No task
