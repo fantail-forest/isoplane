@@ -133,7 +133,7 @@ struct ImageBacking {
     origin: Option<VerifiedOrigin>,
     #[cfg(target_os = "linux")]
     initialization_layer: Option<wasmtime::CowMemoryImage>,
-    activation_prefetch: Option<Arc<format::prefetch::WorkingSet>>,
+    activation_prefetch: Option<Arc<format::WorkingSet>>,
     filesystem: crate::wasm_sandbox::filesystem::GuestFileSystem,
     /// The compiled module. Prepared templates with the same native payload
     /// share one, and holding it keeps its engine's index entry alive.

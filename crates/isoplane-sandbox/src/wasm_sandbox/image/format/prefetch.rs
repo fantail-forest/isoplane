@@ -1,67 +1,95 @@
+use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use super::{PreparedError, Result, PAYLOAD_NAMES};
+use super::{Manifest, PreparedError, PreparedPayload, Result, PAYLOAD_NAMES};
 
-/// Only selected ranges and their backing files follow a template into
-/// activation. The verifier can release the remaining files immediately.
-pub(in crate::wasm_sandbox::image) struct WorkingSet(Vec<Pages>);
-
-struct Pages {
-    ranges: Vec<std::ops::Range<u64>>,
-    file: File,
-    path: PathBuf,
+/// A bounded advisory read for one fixed payload; offsets and lengths are bytes.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct ReadAhead {
+    /// Index in the native-code, baseline, state payload order.
+    pub payload: PreparedPayload,
+    /// Byte offset from the beginning of the payload.
+    pub offset_bytes: u64,
+    /// Number of bytes to advise.
+    pub length_bytes: u64,
 }
 
-impl WorkingSet {
-    pub(super) fn select(
-        sources: [Option<&File>; 3],
-        directory: &Path,
-        hints: &[super::ReadAhead],
-    ) -> Result<Self> {
+/// A caller can advise the whole verified image. Learned hints only apply
+/// to files that still back it. Native code already has a private copy.
+pub(super) struct ReadAheadSources<'a> {
+    files: [Option<&'a File>; 3],
+    lengths: [u64; 3],
+}
+
+impl<'a> ReadAheadSources<'a> {
+    pub(super) fn new(baseline: &'a File, state: &'a File, manifest: &Manifest) -> Self {
+        Self {
+            files: [None, Some(baseline), Some(state)],
+            lengths: manifest.files.each_ref().map(|record| record.bytes),
+        }
+    }
+
+    fn ordered<'h>(
+        &self,
+        hints: impl Iterator<Item = &'h ReadAhead>,
+    ) -> Result<[Vec<Range<u64>>; 3]> {
+        let mut ordered: [Vec<_>; 3] = Default::default();
+        for hint in hints {
+            let index = hint.payload.index();
+            let end = hint
+                .offset_bytes
+                .checked_add(hint.length_bytes)
+                .ok_or(PreparedError::Invalid("read-ahead overflow"))?;
+            if hint.length_bytes == 0 || end > self.lengths[index] {
+                return Err(PreparedError::Invalid(
+                    "read-ahead is empty or exceeds payload",
+                ));
+            }
+            ordered[index].push(hint.offset_bytes..end);
+        }
+        for ranges in &mut ordered {
+            ranges.sort_unstable_by_key(|range| range.start);
+            if ranges.windows(2).any(|pair| pair[0].end > pair[1].start) {
+                return Err(PreparedError::Invalid("overlapping read-ahead ranges"));
+            }
+        }
+        Ok(ordered)
+    }
+
+    #[tracing::instrument(name = "template_read_ahead", skip_all, fields(ranges = ranges.len()))]
+    pub(super) fn advise(&self, ranges: &[ReadAhead]) -> Result<()> {
+        // Validate the whole request before issuing the first hint.
+        for (index, ranges) in self.ordered(ranges.iter())?.into_iter().enumerate() {
+            if let Some(file) = self.files[index] {
+                for range in ranges {
+                    advise_file(file, Path::new(PAYLOAD_NAMES[index]), &range)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn select(&self, directory: &Path, hints: &[ReadAhead]) -> Result<WorkingSet> {
+        let backed = hints
+            .iter()
+            .filter(|hint| self.files[hint.payload.index()].is_some());
         let mut pages = Vec::new();
-        for (index, source) in sources.into_iter().enumerate() {
-            let Some(source) = source else { continue };
-            let mut ranges = hints
-                .iter()
-                .filter(|hint| hint.payload.index() == index)
-                .map(|hint| {
-                    let end = hint
-                        .offset_bytes
-                        .checked_add(hint.length_bytes)
-                        .ok_or(PreparedError::Invalid("learned prefetch overflow"))?;
-                    Ok(hint.offset_bytes..end)
-                })
-                .collect::<Result<Vec<_>>>()?;
+        for (index, ranges) in self.ordered(backed)?.into_iter().enumerate() {
+            let Some(source) = self.files[index] else {
+                continue;
+            };
             if ranges.is_empty() {
                 continue;
             }
-            let path = directory.join(PAYLOAD_NAMES[index]);
-            let length = source
-                .metadata()
-                .map_err(|source| PreparedError::Io {
-                    operation: "size prefetch file",
-                    path: path.clone(),
-                    source,
-                })?
-                .len();
-            ranges.sort_unstable_by_key(|range| range.start);
-            if ranges
-                .iter()
-                .any(|range| range.is_empty() || range.end > length)
-            {
-                return Err(PreparedError::Invalid("learned prefetch exceeds payload"));
-            }
-            if ranges.windows(2).any(|pair| pair[0].end > pair[1].start) {
-                return Err(PreparedError::Invalid("overlapping learned prefetch"));
-            }
-            // Check every range even when subsequent activations read
-            // their sparse baseline directly from the verified bytes.
+            // Sparse baseline bytes are already in memory on the copying platforms.
             #[cfg(not(target_os = "linux"))]
-            if index == super::PreparedPayload::Baseline.index() {
+            if index == PreparedPayload::Baseline.index() {
                 continue;
             }
+            let path = directory.join(PAYLOAD_NAMES[index]);
             let file = source.try_clone().map_err(|source| PreparedError::Io {
                 operation: "retain prefetch file",
                 path: path.clone(),
@@ -69,86 +97,92 @@ impl WorkingSet {
             })?;
             pages.push(Pages { ranges, file, path });
         }
-        Ok(Self(pages))
+        Ok(WorkingSet(pages))
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn advise_file(file: &File, path: &Path, range: &Range<u64>) -> Result<()> {
+    use std::os::fd::AsRawFd;
+    let (Ok(offset), Ok(length)) = (
+        libc::off_t::try_from(range.start),
+        libc::off_t::try_from(range.end - range.start),
+    ) else {
+        return Err(PreparedError::Invalid("read-ahead exceeds platform limit"));
+    };
+    // SAFETY: the descriptor is retained and the range was checked against the verified length.
+    let result =
+        unsafe { libc::posix_fadvise(file.as_raw_fd(), offset, length, libc::POSIX_FADV_WILLNEED) };
+    if result != 0 {
+        return Err(PreparedError::Io {
+            operation: "advise payload read-ahead",
+            path: path.to_owned(),
+            source: io::Error::from_raw_os_error(result),
+        });
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn advise_file(_file: &File, _path: &Path, _range: &Range<u64>) -> Result<()> {
+    Err(PreparedError::Invalid(
+        "read-ahead is unsupported on this platform",
+    ))
+}
+
+/// Only selected ranges and their backing files follow a template into
+/// activation. The verifier can release the remaining files immediately.
+pub(in crate::wasm_sandbox::image) struct WorkingSet(Vec<Pages>);
+
+struct Pages {
+    ranges: Vec<Range<u64>>,
+    file: File,
+    path: PathBuf,
+}
+
+impl WorkingSet {
+    fn ranges(&self) -> impl Iterator<Item = (&Pages, &Range<u64>)> {
+        self.0
+            .iter()
+            .flat_map(|pages| pages.ranges.iter().map(move |range| (pages, range)))
     }
 
-    /// Asks the kernel to bring the learned ranges into the page cache. It
-    /// reads ahead asynchronously and skips pages already resident, so warming
-    /// a resident template costs microseconds and copies nothing.
-    #[cfg(target_os = "linux")]
+    /// Linux advises the kernel asynchronously. Other platforms warm the
+    /// same selection with positioned reads through a bounded buffer.
     pub(in crate::wasm_sandbox::image) fn warm(&self) -> Result<()> {
-        use std::os::fd::AsRawFd;
+        #[cfg(target_os = "linux")]
+        let mode = "fadvise_willneed";
+        #[cfg(not(target_os = "linux"))]
+        let mode = "file_range_read";
         let _span = tracing::info_span!(
             "template_warm",
             total_bytes = self.total_bytes(),
-            mode = "fadvise_willneed"
-        )
-        .entered();
-        for payload in &self.0 {
-            for range in &payload.ranges {
-                let (Ok(offset), Ok(length)) = (
-                    libc::off_t::try_from(range.start),
-                    libc::off_t::try_from(range.end - range.start),
-                ) else {
-                    return Err(PreparedError::Invalid(
-                        "learned prefetch exceeds platform limit",
-                    ));
-                };
-                // SAFETY: the descriptor is retained and the range was checked
-                // against the payload's recorded length in `select`.
-                let result = unsafe {
-                    libc::posix_fadvise(
-                        payload.file.as_raw_fd(),
-                        offset,
-                        length,
-                        libc::POSIX_FADV_WILLNEED,
-                    )
-                };
-                if result != 0 {
-                    return Err(PreparedError::Io {
-                        operation: "advise payload read-ahead",
-                        path: payload.path.clone(),
-                        source: io::Error::from_raw_os_error(result),
-                    });
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// Reads the learned ranges through a bounded scratch buffer, which warms
-    /// the file cache on a platform with no read-ahead advice.
-    #[cfg(not(target_os = "linux"))]
-    pub(in crate::wasm_sandbox::image) fn warm(&self) -> Result<()> {
-        let _span = tracing::info_span!(
-            "template_warm",
-            total_bytes = self.total_bytes(),
-            mode = "file_range_read"
+            mode = mode
         )
         .entered();
         if self.0.is_empty() {
             return Ok(());
         }
+        #[cfg(not(target_os = "linux"))]
         let mut scratch = vec![0; 64 * 1024];
-        for payload in &self.0 {
-            for range in &payload.ranges {
-                read_range(&payload.file, range.clone(), &mut scratch).map_err(|source| {
-                    PreparedError::Io {
-                        operation: "prefetch complete payload",
-                        path: payload.path.clone(),
-                        source,
-                    }
-                })?;
-            }
+        for (pages, range) in self.ranges() {
+            #[cfg(target_os = "linux")]
+            advise_file(&pages.file, &pages.path, range)?;
+            #[cfg(not(target_os = "linux"))]
+            read_range(&pages.file, range.clone(), &mut scratch).map_err(|source| {
+                PreparedError::Io {
+                    operation: "prefetch complete payload",
+                    path: pages.path.clone(),
+                    source,
+                }
+            })?;
         }
         Ok(())
     }
 
     fn total_bytes(&self) -> u64 {
-        self.0
-            .iter()
-            .flat_map(|p| &p.ranges)
-            .map(|r| r.end - r.start)
+        self.ranges()
+            .map(|(_, range)| range.end - range.start)
             .sum()
     }
 }
@@ -159,7 +193,7 @@ fn read_payload(file: &File, length_bytes: u64, scratch: &mut [u8]) -> io::Resul
 }
 
 #[cfg(any(test, not(target_os = "linux")))]
-fn read_range(file: &File, range: std::ops::Range<u64>, scratch: &mut [u8]) -> io::Result<()> {
+fn read_range(file: &File, range: Range<u64>, scratch: &mut [u8]) -> io::Result<()> {
     #[cfg(windows)]
     let reader = independent_reader(file)?;
     let mut offset_bytes = range.start;
@@ -273,20 +307,19 @@ mod tests {
         })
     }
 
-    fn select(
-        files: &[tempfile::NamedTempFile; 3],
-        hints: &[super::super::ReadAhead],
-    ) -> Result<WorkingSet> {
-        WorkingSet::select(
-            files.each_ref().map(|file| Some(file.as_file())),
-            Path::new("test-payloads"),
-            hints,
-        )
+    fn select(files: &[tempfile::NamedTempFile; 3], hints: &[ReadAhead]) -> Result<WorkingSet> {
+        ReadAheadSources {
+            files: files.each_ref().map(|file| Some(file.as_file())),
+            lengths: files
+                .each_ref()
+                .map(|file| file.as_file().metadata().unwrap().len()),
+        }
+        .select(Path::new("test-payloads"), hints)
     }
 
-    fn native_range(offset_bytes: u64, length_bytes: u64) -> super::super::ReadAhead {
-        super::super::ReadAhead {
-            payload: super::super::PreparedPayload::Native,
+    fn native_range(offset_bytes: u64, length_bytes: u64) -> ReadAhead {
+        ReadAhead {
+            payload: PreparedPayload::Native,
             offset_bytes,
             length_bytes,
         }
@@ -346,9 +379,17 @@ mod tests {
         let selected =
             select(&files, &[native_range(3, 1), native_range(1, 2)]).expect("adjacent ranges");
         assert_eq!(
+            selected
+                .ranges()
+                .map(|(_, range)| range.clone())
+                .collect::<Vec<_>>(),
+            [1..3, 3..4],
+            "warming must visit exactly the selected ranges in order"
+        );
+        assert_eq!(
             selected.total_bytes(),
             3,
-            "warming must cover only the selected bytes"
+            "account for only the selected bytes"
         );
         files[0]
             .as_file()

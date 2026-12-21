@@ -4,9 +4,8 @@ use super::super::{memory::ImageStorage, MemoryLayer};
 #[cfg(target_os = "linux")]
 use super::layer;
 use super::{
-    files, matching_base, native, prefetch, state, ImageMismatch, ImageTarget, Manifest,
-    NativeLoad, PreparedError, PreparedIdentity, PreparedTemplate, PreparedTemplateData, ReadAhead,
-    Result,
+    files, matching_base, native, state, ImageMismatch, ImageTarget, Manifest, NativeLoad,
+    PreparedError, PreparedIdentity, PreparedTemplate, PreparedTemplateData, ReadAhead, Result,
 };
 #[cfg(any(test, feature = "test-util"))]
 use crate::wasm_sandbox::WasmSandbox;
@@ -281,17 +280,12 @@ impl ImageReader<'_> {
             None if native == NativeLoad::VerifyPublication => None,
             None => self.natives.get(&native_hash),
         };
-        let files = files::open_verified(directory, &manifest, held.is_none())?;
-        files::advise(&files, &manifest, prefetch)?;
-        let state: state::State = postcard::from_bytes(files.state.bytes())?;
-        let activation_prefetch =
-            prefetch::WorkingSet::select(files.each(), directory, &state.prefetch)?;
         let files::Verified {
             native,
             baseline,
-            state: encoded,
-        } = files;
-        drop(encoded);
+            state,
+            working_set,
+        } = files::open_verified(directory, &manifest, held.is_none(), prefetch)?;
         #[cfg(target_os = "linux")]
         // SAFETY: the provider keeps the backing immutable. The image
         // watches it for the lifetime of the mapping.
@@ -325,7 +319,7 @@ impl ImageReader<'_> {
         } else {
             None
         };
-        activation_prefetch.warm()?;
+        working_set.warm()?;
         let mut restored =
             TemplateImage::restore(self.platform, native, &manifest, digest, state, image)?;
         #[cfg(target_os = "linux")]
@@ -334,7 +328,7 @@ impl ImageReader<'_> {
         }
         let inner = std::sync::Arc::get_mut(&mut restored.template.inner)
             .ok_or(PreparedError::Invalid("new template is already shared"))?;
-        inner.activation_prefetch = Some(std::sync::Arc::new(activation_prefetch));
+        inner.activation_prefetch = Some(std::sync::Arc::new(working_set));
         Ok(restored)
     }
 }

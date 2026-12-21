@@ -2,7 +2,8 @@ mod files;
 mod layer;
 pub(super) use layer::LayerKind;
 pub(crate) mod native;
-pub(crate) mod prefetch;
+mod prefetch;
+pub(super) use prefetch::WorkingSet;
 mod residency;
 mod restore;
 pub(in crate::wasm_sandbox) use restore::ImageReader;
@@ -15,7 +16,8 @@ use serde::{Deserialize, Serialize};
 use crate::wasm_sandbox::WasmSandbox;
 use crate::wasm_sandbox::{image::TemplateImage, RestoredImage};
 
-pub use files::{PreparedPayload, ReadAhead};
+pub use files::PreparedPayload;
+pub use prefetch::ReadAhead;
 
 const FORMAT: u32 = 10;
 const MAGIC: [u8; 8] = *b"ISOPPREP";

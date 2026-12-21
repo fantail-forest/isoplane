@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 #[cfg(target_os = "linux")]
 use super::super::memory::ImageStorage;
 use super::native::NativeCopy;
+use super::prefetch::{ReadAhead, ReadAheadSources, WorkingSet};
+use super::state::State;
 use super::{Manifest, PreparedError, PreparedTemplate, Result, MANIFEST, PAYLOAD_NAMES};
 
 /// One payload in the fixed prepared-artifact schema.
@@ -38,17 +40,6 @@ impl PreparedPayload {
             Self::State => 2,
         }
     }
-}
-
-/// A bounded advisory read for one fixed payload; offsets and lengths are bytes.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-pub struct ReadAhead {
-    /// Index in the native-code, baseline, state payload order.
-    pub payload: PreparedPayload,
-    /// Byte offset from the beginning of the payload.
-    pub offset_bytes: u64,
-    /// Number of bytes to advise.
-    pub length_bytes: u64,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -214,14 +205,8 @@ fn read_manifest_bytes(directory: &Path) -> Result<Vec<u8>> {
 pub(super) struct Verified {
     pub(super) native: Option<NativeCopy>,
     pub(super) baseline: Baseline,
-    pub(super) state: Snapshot,
-}
-
-impl Verified {
-    /// Sources for checking and applying read-ahead hints, in manifest order.
-    pub(super) fn each(&self) -> [Option<&File>; 3] {
-        [None, Some(&self.baseline.source), Some(&self.state.source)]
-    }
+    pub(super) state: State,
+    pub(super) working_set: WorkingSet,
 }
 
 /// The verifier streams the same bytes to the hasher and to the decoder's
@@ -236,10 +221,6 @@ impl Snapshot {
         let mut bytes = Vec::new();
         let source = open_verified_payload(directory, manifest, payload.index(), &mut bytes)?;
         Ok(Self { source, bytes })
-    }
-
-    pub(super) fn bytes(&self) -> &[u8] {
-        &self.bytes
     }
 
     #[cfg(not(target_os = "linux"))]
@@ -289,6 +270,7 @@ pub(super) fn open_verified(
     directory: &Path,
     manifest: &Manifest,
     native: bool,
+    prefetch: &[ReadAhead],
 ) -> Result<Verified> {
     // The payloads verify concurrently, each hashed across cores, so a cold
     // load waits on the largest payload's read rather than the sum of the
@@ -313,10 +295,18 @@ pub(super) fn open_verified(
         let state = spawn_under(scope, &parent, || {
             Snapshot::verify(directory, manifest, PreparedPayload::State)
         });
+        let native = native.map(join).transpose()?;
+        let baseline = join(baseline)?;
+        let encoded = join(state)?;
+        let sources = ReadAheadSources::new(&baseline.source, &encoded.source, manifest);
+        sources.advise(prefetch)?;
+        let state: State = postcard::from_bytes(&encoded.bytes)?;
+        let working_set = sources.select(directory, &state.prefetch)?;
         Ok(Verified {
-            native: native.map(join).transpose()?,
-            baseline: join(baseline)?,
-            state: join(state)?,
+            native,
+            baseline,
+            state,
+            working_set,
         })
     })
 }
@@ -406,73 +396,6 @@ fn open_verified_payload(
     Ok(file)
 }
 
-#[tracing::instrument(name = "template_read_ahead", skip_all, fields(ranges = ranges.len()))]
-/// Asks the kernel to read `ranges` ahead. A range in a payload the engine
-/// holds in memory is validated but not read.
-pub(super) fn advise(files: &Verified, manifest: &Manifest, ranges: &[ReadAhead]) -> Result<()> {
-    let mut ordered: Vec<_> = ranges.iter().collect();
-    ordered.sort_by_key(|range| (range.payload, range.offset_bytes));
-    let mut previous = None;
-    for range in &ordered {
-        let record = manifest
-            .files
-            .get(range.payload.index())
-            .ok_or(PreparedError::Invalid("read-ahead payload index"))?;
-        let end = range
-            .offset_bytes
-            .checked_add(range.length_bytes)
-            .ok_or(PreparedError::Invalid("read-ahead overflow"))?;
-        if range.length_bytes == 0
-            || end > record.bytes
-            || previous.is_some_and(|(payload, previous_end)| {
-                payload == range.payload && range.offset_bytes < previous_end
-            })
-        {
-            return Err(PreparedError::Invalid(
-                "read-ahead is empty, overlapping or exceeds payload",
-            ));
-        }
-        previous = Some((range.payload, end));
-    }
-    for range in ordered {
-        if let Some(file) = files.each()[range.payload.index()] {
-            advise_file(file, range)?;
-        }
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
-fn advise_file(file: &File, range: &ReadAhead) -> Result<()> {
-    use std::os::fd::AsRawFd;
-    let offset = range
-        .offset_bytes
-        .try_into()
-        .map_err(|_| PreparedError::Invalid("read-ahead offset exceeds platform limit"))?;
-    let length = range
-        .length_bytes
-        .try_into()
-        .map_err(|_| PreparedError::Invalid("read-ahead length exceeds platform limit"))?;
-    // SAFETY: the descriptor is retained and the range was checked against its recorded length.
-    let result =
-        unsafe { libc::posix_fadvise(file.as_raw_fd(), offset, length, libc::POSIX_FADV_WILLNEED) };
-    if result != 0 {
-        return Err(io(
-            "advise immutable payload",
-            Path::new(PAYLOAD_NAMES[range.payload.index()]),
-            std::io::Error::from_raw_os_error(result),
-        ));
-    }
-    Ok(())
-}
-
-#[cfg(not(target_os = "linux"))]
-fn advise_file(_file: &File, _range: &ReadAhead) -> Result<()> {
-    Err(PreparedError::Invalid(
-        "read-ahead is unsupported on this platform",
-    ))
-}
-
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
@@ -515,7 +438,7 @@ mod tests {
         let (directory, _, engine) = fixture();
         let path = directory.path().join("version");
         let manifest = read_manifest_receipt(&path, None).expect("manifest").0;
-        let files = open_verified(&path, &manifest, true).expect("verify held files");
+        let files = open_verified(&path, &manifest, true, &[]).expect("verify held files");
         std::fs::rename(path.join(super::super::NATIVE), path.join("old-native"))
             .expect("replace path");
         std::fs::write(
@@ -532,7 +455,7 @@ mod tests {
             "the verified native code must survive path replacement"
         );
         assert!(
-            open_verified(&path, &manifest, true).is_err(),
+            open_verified(&path, &manifest, true, &[]).is_err(),
             "a later load must reject the replacement"
         );
     }
@@ -566,7 +489,7 @@ mod tests {
             std::fs::write(&payload, changed).expect("replace payload");
             assert!(
                 matches!(
-                    open_verified(&path, &manifest, true),
+                    open_verified(&path, &manifest, true, &[]),
                     Err(PreparedError::Invalid(_))
                 ),
                 "mapping must reject same-length tampering in {name}"
@@ -580,7 +503,6 @@ mod tests {
         let (directory, _, _) = fixture();
         let path = directory.path().join("version");
         let manifest = read_manifest_receipt(&path, None).expect("manifest").0;
-        let files = open_verified(&path, &manifest, true).expect("files");
         for ranges in [
             vec![ReadAhead {
                 payload: PreparedPayload::Native,
@@ -611,13 +533,17 @@ mod tests {
             ],
         ] {
             assert!(
-                advise(&files, &manifest, &ranges).is_err(),
+                matches!(
+                    open_verified(&path, &manifest, true, &ranges),
+                    Err(PreparedError::Invalid(_))
+                ),
                 "malformed read-ahead must fail before kernel advice"
             );
         }
-        advise(
-            &files,
+        open_verified(
+            &path,
             &manifest,
+            true,
             &[ReadAhead {
                 payload: PreparedPayload::Native,
                 offset_bytes: 0,
