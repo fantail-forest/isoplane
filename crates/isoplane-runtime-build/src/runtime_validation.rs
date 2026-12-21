@@ -51,11 +51,11 @@ pub enum ValidationError {
     MemoryCeiling(#[source] AdmissionFault),
 }
 
-/// The issuing host picks the approved target. The offline signer can
-/// further restrict which runtime and release identity may be built.
-pub(crate) struct RuntimeValidation<'a>(&'a BuildProfile);
+/// Validation is bound to the host's target. A caller supplies bytes,
+/// never a second engine or policy at admission time.
+pub(crate) struct RuntimeValidation(BuildProfile);
 
-impl<'a> RuntimeValidation<'a> {
+impl RuntimeValidation {
     /// Reject a mismatched SDK before opening the ordinary or debug cache.
     /// Debug bytes have their own admission after the ordinary baseline.
     #[cfg(feature = "local-debug")]
@@ -73,21 +73,40 @@ impl<'a> RuntimeValidation<'a> {
         Ok(())
     }
 
-    pub(crate) fn for_profile(profile: &'a BuildProfile) -> Self {
-        Self(profile)
+    /// A local builder owns its profile. An offline request must instead
+    /// match the profile selected independently by the release authority.
+    #[cfg(any(test, feature = "offline-publication"))]
+    pub(crate) fn for_release(
+        approved: BuildProfile,
+        requested: &ModuleProfile,
+    ) -> Result<Self, ValidationError> {
+        if &approved.module != requested || requested.runtime.shared_runtime_sdk_version().is_none()
+        {
+            return Err(ValidationError::UnauthorizedProfile);
+        }
+        Self::baseline(approved)
+    }
+
+    pub(crate) fn baseline(profile: BuildProfile) -> Result<Self, ValidationError> {
+        if profile.module.purpose != ModulePurpose::Baseline {
+            return Err(ValidationError::UnauthorizedProfile);
+        }
+        Ok(Self(profile))
+    }
+
+    #[cfg(feature = "local-debug")]
+    pub(crate) fn debug(profile: BuildProfile) -> Result<Self, ValidationError> {
+        if profile.module.purpose != ModulePurpose::Debug {
+            return Err(ValidationError::UnauthorizedProfile);
+        }
+        Ok(Self(profile))
     }
 
     pub(crate) fn validate(
         &self,
         input: RuntimeInput,
-        profile: &BuildProfile,
     ) -> Result<ValidatedRuntime, ValidationError> {
-        if !Arc::ptr_eq(&self.0.engine, &profile.engine)
-            || self.0.module != profile.module
-            || profile.module.purpose == ModulePurpose::Application
-        {
-            return Err(ValidationError::UnauthorizedProfile);
-        }
+        let profile = &self.0;
         let input = profile
             .engine
             .admit_module(input, &profile.module)

@@ -181,8 +181,8 @@ impl BaselinePreparation {
             engine: Arc::new(engine),
             module: request.source.policy.clone(),
         };
-        let validated = RuntimeValidation::for_profile(&profile)
-            .validate(request.source.module.clone(), &profile)?;
+        let validated =
+            RuntimeValidation::baseline(profile)?.validate(request.source.module.clone())?;
         Ok(self.cache.get_or_compile(&validated)?)
     }
 
@@ -195,9 +195,6 @@ impl BaselinePreparation {
         request: BaselineRequest,
     ) -> Result<RuntimeInitialization, BaselineBuildError> {
         let started = Instant::now();
-        if request.source.policy.purpose != ModulePurpose::Baseline {
-            return Err(ValidationError::UnauthorizedProfile.into());
-        }
         let code = match code {
             Some(lease) => lease,
             None => self.compile(&request)?,

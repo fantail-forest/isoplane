@@ -9,30 +9,31 @@ use crate::test_runtime::{baseline, portable};
 #[test]
 fn validation_respects_the_approved_profile_and_reports_the_first_rejected_stage() {
     let profile = baseline();
-    let check = RuntimeValidation::for_profile(&profile);
+    let check = RuntimeValidation::baseline(profile.clone()).unwrap();
     let invalid = || RuntimeInput::new(b"invalid");
     let mut changed = profile.clone();
     changed.module.guest_memory_bytes = Some(GuestMemoryBytes::new(20 << 20).unwrap());
     assert!(matches!(
-        check.validate(invalid(), &changed),
+        RuntimeValidation::for_release(profile, &changed.module)
+            .and_then(|check| check.validate(invalid())),
         Err(ValidationError::UnauthorizedProfile)
     ));
     assert!(matches!(
-        check.validate(invalid(), &profile),
+        check.validate(invalid()),
         Err(ValidationError::InvalidModule(_))
     ));
-    let restricted = RuntimeValidation::for_profile(&changed);
+    let restricted = RuntimeValidation::baseline(changed).unwrap();
     let simd =
         portable("v128.const i32x4 0 0 0 0 v128.const i32x4 0 0 0 0 i8x16.relaxed_swizzle drop");
     assert!(matches!(
-        restricted.validate(simd, &changed),
+        restricted.validate(simd),
         Err(ValidationError::UnsupportedFeature(_))
     ));
     assert!(matches!(
-        restricted.validate(portable(""), &changed),
+        restricted.validate(portable("")),
         Err(ValidationError::MemoryCeiling(_))
     ));
-    let runtime = check.validate(portable(""), &profile).unwrap();
+    let runtime = check.validate(portable("")).unwrap();
     assert!(runtime.admitted().report().has_initialize());
 }
 
@@ -44,9 +45,9 @@ fn partial_native_entries_complete_only_for_identical_content() {
     let compiler =
         unsafe { NativeStorage::from_trusted_directory(directory.path().join("cache")) }.unwrap();
     let profile = baseline();
-    let check = RuntimeValidation::for_profile(&profile);
-    let runtime = check.validate(portable(""), &profile).unwrap();
-    let other = check.validate(portable("nop"), &profile).unwrap();
+    let check = RuntimeValidation::baseline(profile.clone()).unwrap();
+    let runtime = check.validate(portable("")).unwrap();
+    let other = check.validate(portable("nop")).unwrap();
     let paths = |runtime: &ValidatedRuntime| {
         ArtifactPaths::new(
             compiler.directory(),
@@ -105,8 +106,9 @@ async fn a_leased_runtime_cannot_be_substituted_or_relabelled_for_publication() 
         },
         limits: Default::default(),
     };
-    let authorized = RuntimeValidation::for_profile(&profile)
-        .validate(source, &profile)
+    let authorized = RuntimeValidation::baseline(profile)
+        .unwrap()
+        .validate(source)
         .unwrap();
     let code = CompilationCache::native(&compiler)
         .get_or_compile(&authorized)
@@ -246,8 +248,9 @@ async fn runtime_entry_consumes_a_nonempty_reservation_on_the_issuing_sandbox() 
     let compiler =
         unsafe { NativeStorage::from_trusted_directory(directory.path().join("cache")) }.unwrap();
     let profile = baseline();
-    let admission = RuntimeValidation::for_profile(&profile)
-        .validate(portable("unreachable"), &profile)
+    let admission = RuntimeValidation::baseline(profile.clone())
+        .unwrap()
+        .validate(portable("unreachable"))
         .unwrap();
     let code = CompilationCache::native(&compiler)
         .get_or_compile(&admission)

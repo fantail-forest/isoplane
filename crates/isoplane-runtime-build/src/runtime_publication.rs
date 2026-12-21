@@ -67,18 +67,17 @@ impl RuntimePublication {
         storage: &NativeStorage,
     ) -> Result<CodeLease, PublicationError> {
         let source = &request.source;
-        if source.policy != self.profile.module
-            || source.policy.runtime.shared_runtime_sdk_version().is_none()
-            || source.baseline_profile(&self.profile.engine).as_ref().ok()
-                != Some(self.authority.profile())
+        let validation = RuntimeValidation::for_release(self.profile.clone(), &source.policy)
+            .map_err(|_| PublicationError::Denied)?;
+        if source.baseline_profile(&self.profile.engine).as_ref().ok()
+            != Some(self.authority.profile())
         {
             return Err(PublicationError::Denied);
         }
         let input = source.module.clone();
-        let profile = self.profile.clone();
         let cache = CompilationCache::native(storage);
         tokio::task::spawn_blocking(move || {
-            let validated = RuntimeValidation::for_profile(&profile).validate(input, &profile)?;
+            let validated = validation.validate(input)?;
             Ok(cache.get_or_compile(&validated)?)
         })
         .await
