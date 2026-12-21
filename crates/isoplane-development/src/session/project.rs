@@ -11,7 +11,7 @@ use isoplane_contracts::{
     identity::{
         GuestSettings, InvalidSettings, Revision, RuntimeVersion, SettingsError, SettingsSnapshot,
     },
-    lifecycle::{ApplicationLifecycle, PreparationFailure},
+    lifecycle::{ApplicationLifecycle, LifecycleError, PreparationFailure},
 };
 use isoplane_execution::execution_engine::{ExecutionConfig, ExecutionEngine};
 use isoplane_local::{
@@ -73,6 +73,9 @@ pub(super) enum BuildError {
 
 impl From<PreparationFailure<Option<Arc<CaptureError>>>> for BuildError {
     fn from(mut failure: PreparationFailure<Option<Arc<CaptureError>>>) -> Self {
+        if failure.cause == LifecycleError::Stopped {
+            return Self::Stopped;
+        }
         let diagnostic = failure.diagnostic.take();
         let report = Box::new(failure.into_report());
         match diagnostic {
@@ -345,14 +348,9 @@ impl Package {
             capacity,
             images.artifacts(),
             Arc::new(NetworkAuthority::system),
+            stop,
         );
-        let result = tokio::select! {
-            biased;
-            ()=stop.cancelled()=>None,
-            result=producer.prepare(&revision,&self.runtime)=>Some(result),
-        };
-        producer.close().await;
-        let prepared = result.ok_or(BuildError::Stopped)??;
+        let prepared = producer.prepare(&revision, &self.runtime).await?;
         if stop.is_cancelled() {
             return Err(BuildError::Stopped);
         }

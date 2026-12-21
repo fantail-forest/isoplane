@@ -36,6 +36,7 @@ use isoplane_contracts::{
     lifecycle::{LifecycleError, RevisionRegistration},
 };
 use parking_lot::{Mutex, RwLock};
+use tokio_util::sync::CancellationToken;
 
 use super::{
     accounting::{self, statistics::ExecutionMetrics, ApplicationUsage},
@@ -124,7 +125,7 @@ impl Registration {
 /// The host chooses the role at construction. Only a producer can elect
 /// initializers. Only a serving lifecycle can issue registration pins.
 pub(super) struct DeploymentLifecycle<Scope = Registrations> {
-    shutdown: Arc<AtomicBool>,
+    shutdown: CancellationToken,
     scope: Scope,
 }
 
@@ -139,7 +140,7 @@ impl<S> DeploymentLifecycle<S> {
     }
 
     fn ensure_running(&self) -> Result<(), LifecycleError> {
-        if self.shutdown.load(Ordering::Acquire) {
+        if self.shutdown.is_cancelled() {
             Err(LifecycleError::Stopped)
         } else {
             Ok(())
@@ -198,7 +199,7 @@ impl DeploymentLifecycle {
         instances: Arc<InstanceManager>,
         reports: accounting::ExecutionReports,
         metrics: Arc<ExecutionMetrics>,
-        shutdown: Arc<AtomicBool>,
+        shutdown: CancellationToken,
         source: EngineSource,
     ) -> Arc<Self> {
         let selection = source.reader().and_then(|provider| provider.verifier());

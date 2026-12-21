@@ -279,12 +279,15 @@ pub struct ExecutionEngine {
 impl ExecutionEngine {
     /// Authorize production of private application images. This grants
     /// no dispatch, registration, selection or retirement authority.
+    /// Stopping the producer cancels private work. A write that has
+    /// begun returns its own result even during shutdown.
     pub fn producer(
         capacity: Arc<dyn isoplane_contracts::capacity::ExecutionCapacity>,
         images: Arc<PreparationArtifacts>,
         connections: Arc<isoplane_sandbox::wasm_sandbox::PreparationConnections>,
+        stop: &tokio_util::sync::CancellationToken,
     ) -> PreparationAccess {
-        PreparationAccess::new(capacity, images, connections)
+        PreparationAccess::new(capacity, images, connections, stop)
     }
 
     /// Start the host's scheduling pool against its shared resource authority.
@@ -427,7 +430,7 @@ impl ExecutionEngine {
             instances.clone(),
             reports.clone(),
             metrics.clone(),
-            shutdown.clone(),
+            scheduling.cancellation(),
             source,
         );
         let completion = InvocationCompletion::new(

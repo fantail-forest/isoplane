@@ -24,7 +24,9 @@ use isoplane_local::artifacts::{ArtifactRetirements, InstallationRequest};
 use isoplane_local::catalog::{
     self, AdmittedPackage, RoutePublication, StagedRevision, StartupGuard,
 };
-use isoplane_sandbox::wasm_sandbox::{ConnectionSettings, DestinationPolicy, WasmSandbox};
+use isoplane_sandbox::wasm_sandbox::{
+    CaptureError, ConnectionSettings, DestinationPolicy, WasmSandbox,
+};
 use rustix::process::{getrlimit, setrlimit, Resource, Rlimit};
 use std::{
     future::Future,
@@ -35,9 +37,7 @@ use std::{
 use tokio::{net::TcpListener, sync::OnceCell};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use {
-    isoplane_execution::execution_engine::{
-        ExecutionConfig, ExecutionEngine, PreparationAccess, ShutdownStatus,
-    },
+    isoplane_execution::execution_engine::{ExecutionConfig, ExecutionEngine, ShutdownStatus},
     isoplane_sandbox::wasm_sandbox::OperationServices,
 };
 
@@ -55,6 +55,8 @@ fn local_capacity(verified: &ValidatedConfiguration) -> Arc<LocalExecutionCapaci
     }))
 }
 
+type PreparationService = Box<dyn ApplicationLifecycle<Option<Arc<CaptureError>>>>;
+
 /// Assemble just the resources required for an installation. Use the same
 /// sandbox and capacity policy as serving, without starting listeners, a
 /// scheduler or a serving registry. Only a staged provider can be bound.
@@ -63,10 +65,11 @@ pub(crate) fn deployment(
     app: &ApplicationPolicy,
     policy: &PreparationPolicy,
     package: &AdmittedPackage,
+    stop: CancellationToken,
 ) -> Result<
     (
         InstallationRequest,
-        impl FnOnce(&StagedRevision) -> PreparationAccess,
+        impl FnOnce(&StagedRevision) -> PreparationService,
     ),
     crate::configuration::ConfigurationError,
 > {
@@ -91,13 +94,17 @@ pub(crate) fn deployment(
         release,
     };
     let capacity = local_capacity(verified);
-    Ok((request, move |stage: &StagedRevision| {
-        ExecutionEngine::producer(
-            capacity,
-            stage.artifacts(),
-            Arc::new(isoplane_sandbox::wasm_sandbox::NetworkAuthority::system),
-        )
-    }))
+    Ok((
+        request,
+        move |stage: &StagedRevision| -> PreparationService {
+            Box::new(ExecutionEngine::producer(
+                capacity,
+                stage.artifacts(),
+                Arc::new(isoplane_sandbox::wasm_sandbox::NetworkAuthority::system),
+                &stop,
+            ))
+        },
+    ))
 }
 
 /// Execute a foreground serve command, including its static validation modes.

@@ -1,6 +1,8 @@
 //! Only tests can supply a preselected revision and guest module.
 use super::*;
-use isoplane_contracts::{capacity::ExecutionCapacity, config::AppManifest};
+use isoplane_contracts::{
+    capacity::ExecutionCapacity, config::AppManifest, lifecycle::ApplicationLifecycle,
+};
 use isoplane_execution::execution_engine::ExecutionEngine;
 use isoplane_local::artifacts::InstallationRequest;
 use isoplane_local::catalog::{AdmittedPackage, DeploymentPin};
@@ -43,9 +45,11 @@ impl crate::testing::StandaloneFixture {
             capacity.unwrap_or_else(|| self.capacity()),
             staged.artifacts(),
             Arc::new(isoplane_sandbox::wasm_sandbox::NetworkAuthority::system),
+            &CancellationToken::new(),
         );
-        let report =
-            DeploymentProducer::prepare(lifecycle, &staged, &CancellationToken::new()).await?;
+        let report = lifecycle
+            .prepare(staged.revision(), staged.runtime())
+            .await?;
         let pin = staged
             .into_pin(&producer.lease, &report.template)
             .await

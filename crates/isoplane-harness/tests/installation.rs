@@ -112,6 +112,7 @@ async fn prepare(stage: &StagedRevision) -> PreparationReport {
         Arc::new(Capacity),
         stage.artifacts(),
         Arc::new(isoplane_sandbox::wasm_sandbox::NetworkAuthority::system),
+        &CancellationToken::new(),
     );
     let report = lifecycle.prepare(stage.revision(), stage.runtime()).await;
     lifecycle.close().await;
@@ -361,6 +362,7 @@ async fn a_corrupt_stored_base_refuses_readback_and_never_binds_the_reference() 
         Arc::new(Capacity),
         stage.artifacts(),
         Arc::new(isoplane_sandbox::wasm_sandbox::NetworkAuthority::system),
+        &CancellationToken::new(),
     );
     let failure = lifecycle
         .prepare(stage.revision(), stage.runtime())

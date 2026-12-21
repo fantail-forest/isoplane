@@ -4,12 +4,15 @@ use crate::control_channel::{ActivationReply, ControlError};
 use isoplane_contracts::{
     capacity::CapacityError,
     identity::DeploymentId,
-    lifecycle::{CapabilityCount, PreparationFailure, PreparationReport, PreparationWarning},
+    lifecycle::{
+        CapabilityCount, LifecycleError, PreparationFailure, PreparationReport, PreparationWarning,
+    },
 };
 use isoplane_local::catalog::InstallationError;
 #[cfg(feature = "local-build")]
 use isoplane_local::catalog::InstallationStorage;
 use isoplane_sandbox::wasm_sandbox::{CaptureError, Completion};
+use std::sync::Arc;
 
 #[derive(Debug, thiserror::Error)]
 pub enum DeployError {
@@ -64,6 +67,18 @@ pub enum SelectionFailure {
     Live(#[from] ControlError),
 }
 
+impl From<PreparationFailure<Option<Arc<CaptureError>>>> for DeployError {
+    fn from(failure: PreparationFailure<Option<Arc<CaptureError>>>) -> Self {
+        if failure.cause == LifecycleError::Stopped {
+            return Self::Cancelled;
+        }
+        Self::Preparation {
+            initialization: InitializationFailure::from_capture(failure.diagnostic.as_deref()),
+            failure: Box::new(failure.into_report()),
+        }
+    }
+}
+
 impl DeployError {
     pub(super) fn stage(error: InstallationError) -> Self {
         match error {
@@ -110,7 +125,7 @@ pub enum InitializationFailure {
 }
 
 impl InitializationFailure {
-    pub(super) fn from_capture(cause: Option<&CaptureError>) -> Self {
+    fn from_capture(cause: Option<&CaptureError>) -> Self {
         match cause {
             Some(CaptureError::ForbiddenCapability {
                 import, completion, ..

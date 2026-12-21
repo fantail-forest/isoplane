@@ -19,7 +19,7 @@ use isoplane_sandbox::wasm_sandbox::{
     ModuleInput, SandboxProfile, ServingTemplate, WasmSandbox,
 };
 use std::{
-    sync::atomic::{AtomicBool, AtomicUsize},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     time::Duration,
 };
 use tokio::sync::{Notify, Semaphore};
@@ -256,6 +256,7 @@ impl Fixture {
             capacity.clone(),
             images.clone(),
             Arc::new(isoplane_sandbox::wasm_sandbox::NetworkAuthority::system),
+            &CancellationToken::new(),
         );
         Self {
             access,
@@ -383,6 +384,27 @@ async fn stale_inputs_never_run_and_a_published_winner_is_not_reinitialized() {
         Err(LifecycleError::Denied)
     ));
     f.assert_counts(1, 2, 1);
+}
+
+#[tokio::test]
+async fn closing_the_producer_interrupts_a_pending_lookup_before_its_next_retry() {
+    let f = Fixture::new("i64.const 0");
+    f.capacity.permits.add_permits(2);
+    f.images.writable.notify_one();
+    bounded(f.prepare()).await.unwrap();
+
+    tokio::time::pause();
+    f.images.winner_unavailable.store(true, Ordering::Release);
+    let mut lookup = std::pin::pin!(f.prepare());
+    assert!(futures::poll!(&mut lookup).is_pending());
+    f.access.close().await;
+    assert!(matches!(
+        futures::poll!(&mut lookup),
+        std::task::Poll::Ready(Err(PreparationFailure {
+            cause: LifecycleError::Stopped,
+            ..
+        }))
+    ));
 }
 
 #[tokio::test]

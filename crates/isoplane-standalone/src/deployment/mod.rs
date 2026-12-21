@@ -1,7 +1,6 @@
 //! Coordinates one offline selection or live handoff. There is no
 //! listener, serving registry or execution pool in the deploy command.
-use isoplane_contracts::lifecycle::{ApplicationLifecycle, PreparationReport};
-use isoplane_execution::execution_engine::PreparationAccess;
+use isoplane_contracts::lifecycle::PreparationReport;
 use isoplane_local::catalog::{
     DeploymentInstallation, InstallationLease, OfflineSelection, StagedRevision,
 };
@@ -17,7 +16,9 @@ use crate::{
 };
 
 mod report;
-pub use report::{DeployError, InitializationFailure};
+pub use report::DeployError;
+#[cfg(any(test, feature = "test-util"))]
+pub use report::InitializationFailure;
 use report::{DeployReport, SetupError};
 
 #[cfg(any(test, feature = "test-util"))]
@@ -51,27 +52,6 @@ impl DeploymentProducer {
             installation,
             lease,
         })
-    }
-
-    async fn prepare(
-        lifecycle: PreparationAccess,
-        stage: &StagedRevision,
-        stop: &CancellationToken,
-    ) -> Result<PreparationReport, DeployError> {
-        let result = tokio::select! {
-            biased;
-            () = stop.cancelled() => Err(DeployError::Cancelled),
-            result=lifecycle.prepare(stage.revision(),stage.runtime()) => result.map_err(|failure| {
-                DeployError::Preparation {
-                    initialization: InitializationFailure::from_capture(failure.diagnostic.as_deref()),
-                    failure: Box::new(failure.into_report()),
-                }
-            }),
-        };
-        // Join work that crossed its commit point even if the caller left.
-        // The installation remains exclusively held during that cleanup.
-        lifecycle.close().await;
-        result
     }
 
     /// Validate and stage one package. A verified preparation is required
@@ -122,8 +102,9 @@ impl DeploymentProducer {
             if cancelled.is_cancelled() {
                 return Err(DeployError::Cancelled);
             }
-            let runtime = runtime_assembly::deployment(&verified, &selected, &policy, &package)
-                .map_err(SetupError::from)?;
+            let runtime =
+                runtime_assembly::deployment(&verified, &selected, &policy, &package, cancelled)
+                    .map_err(SetupError::from)?;
             Ok((producer, package, runtime))
         })
         .await
@@ -139,7 +120,9 @@ impl DeploymentProducer {
                 .stage(&producer.lease, package, inputs)
                 .await
                 .map_err(DeployError::stage)?;
-            let report = Self::prepare(lifecycle(&stage), &stage, stop).await?;
+            let report = lifecycle(&stage)
+                .prepare(stage.revision(), stage.runtime())
+                .await?;
             producer
                 .select(stage, report, &cfg.owner, &app.hosts, stop)
                 .await

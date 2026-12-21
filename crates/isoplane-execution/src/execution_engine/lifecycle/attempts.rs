@@ -13,11 +13,7 @@ use isoplane_contracts::{
     },
 };
 use parking_lot::Mutex;
-use std::{
-    collections::HashMap,
-    sync::{atomic::Ordering, Arc},
-    time::Instant,
-};
+use std::{collections::HashMap, sync::Arc, time::Instant};
 use tokio::sync::watch;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
@@ -47,12 +43,6 @@ impl Attempt {
         }
         state.publishing = true;
         true
-    }
-
-    fn stop(&self) {
-        if !self.interest.lock().publishing {
-            self.cancel.cancel();
-        }
     }
 }
 
@@ -122,8 +112,11 @@ impl DeploymentLifecycle<Preparations> {
         revision: &Revision,
         runtime: &RuntimeVersion,
     ) -> PreparationResult {
-        self.ensure_running()?;
-        let candidate = self.scope.templates.lookup(revision, runtime).await;
+        let candidate = self
+            .shutdown
+            .run_until_cancelled(self.scope.templates.lookup(revision, runtime))
+            .await
+            .ok_or(LifecycleError::Stopped)?;
         let (waiter, leader) = {
             let mut active = self.scope.active.lock();
             let key = match self.while_running(candidate)? {
@@ -143,7 +136,7 @@ impl DeploymentLifecycle<Preparations> {
                         waiters: 1,
                         publishing: false,
                     }),
-                    cancel: CancellationToken::new(),
+                    cancel: self.shutdown.child_token(),
                     outcome: watch::channel(None).0,
                 });
                 active.insert(key.clone(), attempt.clone());
@@ -175,10 +168,11 @@ impl PreparationAccess {
         capacity: Arc<dyn ExecutionCapacity>,
         images: Arc<PreparationArtifacts>,
         connections: Arc<isoplane_sandbox::wasm_sandbox::PreparationConnections>,
+        stop: &CancellationToken,
     ) -> Self {
         Self {
             lifecycle: Arc::new(DeploymentLifecycle {
-                shutdown: Default::default(),
+                shutdown: stop.child_token(),
                 scope: Preparations {
                     templates: TemplatePreparation::new(images, capacity, connections),
                     active: Default::default(),
@@ -189,11 +183,10 @@ impl PreparationAccess {
     }
 
     fn stop(&self) {
-        self.lifecycle.shutdown.store(true, Ordering::Release);
-        let active = self.lifecycle.scope.active.lock();
-        for attempt in active.values() {
-            attempt.stop();
-        }
+        self.lifecycle.shutdown.cancel();
+        // Serialize closing the tracker with the last election that
+        // observed a live producer. A publication owns no stop signal.
+        let _active = self.lifecycle.scope.active.lock();
         self.lifecycle.scope.tasks.close();
     }
 
@@ -213,7 +206,11 @@ impl Drop for PreparationAccess {
 #[async_trait::async_trait]
 impl ApplicationLifecycle<CaptureDiagnostic> for PreparationAccess {
     async fn prepare(&self, revision: &Revision, runtime: &RuntimeVersion) -> PreparationResult {
-        self.lifecycle.prepare(revision, runtime).await
+        let result = self.lifecycle.prepare(revision, runtime).await;
+        if self.lifecycle.shutdown.is_cancelled() {
+            self.close().await;
+        }
+        result
     }
 
     async fn register(
