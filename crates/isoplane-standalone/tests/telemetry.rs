@@ -95,7 +95,6 @@ async fn an_actual_http_guest_completion_crosses_the_otlp_boundary() {
         .unwrap();
     node.route(
         &isoplane_contracts::identity::Revision::new("quotes", "v1"),
-        isoplane_contracts::identity::CodeTier::Fast,
         &["quotes.isoplane.dev".into()],
     )
     .unwrap();

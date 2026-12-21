@@ -9,7 +9,6 @@ use std::time::Duration;
 use isoplane_contracts::dispatch::Invocation;
 use isoplane_contracts::dispatch::InvocationDispatcher;
 use isoplane_contracts::guest::invocation::ResponseHead;
-use isoplane_contracts::identity::CodeTier;
 use isoplane_contracts::streams::{Disposition, HttpHead, Reply};
 use isoplane_execution::execution_engine::{ExecutionConfig, ExecutionEngine};
 use isoplane_sandbox::wasm_sandbox::{SandboxProfile, WasmSandbox};
@@ -98,10 +97,9 @@ async fn response_program_with(
         .register_module("owner", activator, execution::manifest("response"))
         .expect("register response guest");
     let target = executor
-        .local_target(
-            &isoplane_contracts::identity::Revision::new("response", "v1"),
-            CodeTier::Fast,
-        )
+        .local_target(&isoplane_contracts::identity::Revision::new(
+            "response", "v1",
+        ))
         .unwrap()
         .pin(Arc::new(()))
         .unwrap();

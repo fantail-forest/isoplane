@@ -1,7 +1,7 @@
 use std::sync::{atomic::Ordering, Arc, Weak};
 
 use isoplane_contracts::{
-    identity::{CodeTier, RegistrationId, RegistrationTarget},
+    identity::{RegistrationId, RegistrationTarget},
     lifecycle::{
         DrainReport, LifecycleError, RegistrationEndpoint, RegistrationRole, ReuseHold,
         RevisionRegistration, SelectionDecision,
@@ -49,12 +49,9 @@ impl Registration {
         WorkSource(Arc::downgrade(self))
     }
 
-    pub(in crate::execution_engine) fn target(
-        self: &Arc<Self>,
-        tier: CodeTier,
-    ) -> RegistrationTarget {
+    pub(super) fn target(self: &Arc<Self>) -> RegistrationTarget {
         let registration = Arc::downgrade(self);
-        self.authority.publish(tier, move || {
+        self.authority.publish(self.generation.tier(), move || {
             let entry = registration.upgrade()?;
             let pin = entry.pins.subscribe();
             if entry.is_closed() {
@@ -70,7 +67,7 @@ impl Registration {
         role: RegistrationRole,
     ) -> RevisionRegistration {
         RevisionRegistration::new(
-            self.target(self.generation.tier()),
+            self.target(),
             self.generation.template().clone(),
             Arc::new(Endpoint {
                 entry: self.clone(),

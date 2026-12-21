@@ -8,7 +8,7 @@ use isoplane_harness::execution::manifest;
 
 #[test]
 fn runtime_configuration_requires_the_registered_module_owner() {
-    use isoplane_contracts::{identity::CodeTier, lifecycle::LifecycleError};
+    use isoplane_contracts::lifecycle::LifecycleError;
     use isoplane_providers::application_secret_source::{SettingsError, SettingsSnapshot};
     let executor = execution::start(isoplane_harness::fakes::execution_config("configuration"));
     let module = Revision::new("app", "v1");
@@ -29,7 +29,7 @@ fn runtime_configuration_requires_the_registered_module_owner() {
         )
     };
     assert!(
-        executor.local_target(&module, CodeTier::Fast).is_err(),
+        executor.local_target(&module).is_err(),
         "configuration alone cannot create a registration"
     );
     let bind_error = |owner, revision| {
@@ -49,18 +49,15 @@ fn runtime_configuration_requires_the_registered_module_owner() {
         "a grant is valid for just the pinned version"
     );
     assert!(
-        executor.local_target(&module, CodeTier::Fast).is_err(),
+        executor.local_target(&module).is_err(),
         "a failed binding cannot be used"
     );
     register("acme", module.clone()).expect("the owner may install the complete configuration");
-    let published = executor.local_target(&module, CodeTier::Fast).unwrap();
+    let published = executor.local_target(&module).unwrap();
     assert_eq!(
         bind_error("another", module.clone()),
         LifecycleError::Denied
     );
-    assert_eq!(
-        executor.local_target(&module, CodeTier::Fast).unwrap().id(),
-        published.id()
-    );
+    assert_eq!(executor.local_target(&module).unwrap().id(), published.id());
     executor.shutdown_blocking();
 }

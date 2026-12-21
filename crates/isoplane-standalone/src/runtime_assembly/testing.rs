@@ -1,7 +1,7 @@
 //! Real server integration fixtures with explicit, test-only inspection.
 use super::*;
 use crate::configuration::CommandInputs;
-use isoplane_contracts::identity::{CodeTier, Revision};
+use isoplane_contracts::identity::Revision;
 use isoplane_contracts::lifecycle::RevisionRegistration;
 use isoplane_local::catalog::testing::DeploymentPin;
 
@@ -136,14 +136,9 @@ impl StandaloneFixture {
     }
 
     /// Publish a fixture revision on the supplied exact hostnames.
-    pub fn route(
-        &self,
-        revision: &Revision,
-        tier: CodeTier,
-        hosts: &[String],
-    ) -> anyhow::Result<()> {
+    pub fn route(&self, revision: &Revision, hosts: &[String]) -> anyhow::Result<()> {
         self.routes()
-            .insert(self.engine().local_target(revision, tier)?, hosts)?;
+            .insert(self.engine().local_target(revision)?, hosts)?;
         Ok(())
     }
 

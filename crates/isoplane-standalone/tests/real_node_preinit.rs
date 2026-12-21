@@ -59,7 +59,6 @@ impl Rig {
 async fn serve(node: Arc<StandaloneFixture>, dir: tempfile::TempDir) -> Rig {
     node.route(
         &isoplane_contracts::identity::Revision::new("quotes", "v1"),
-        isoplane_contracts::identity::CodeTier::Fast,
         &["quotes.isoplane.dev".into()],
     )
     .unwrap();

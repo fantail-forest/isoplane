@@ -381,9 +381,8 @@ async fn managed_request_failures_leave_other_requests_and_instance_state_intact
             if status == 500 {
                 use isoplane_contracts::dispatch::Invocation;
                 use isoplane_contracts::dispatch::InvocationDispatcher;
-                use isoplane_contracts::identity::CodeTier;
                 let target = executor
-                    .local_target(&module, CodeTier::Fast)
+                    .local_target(&module)
                     .unwrap()
                     .pin(Arc::new(()))
                     .unwrap();
@@ -837,12 +836,11 @@ async fn upload(
 ) -> String {
     use isoplane_contracts::dispatch::Invocation;
     use isoplane_contracts::dispatch::InvocationDispatcher;
-    use isoplane_contracts::identity::CodeTier;
     let target = executor
-        .local_target(
-            &isoplane_contracts::identity::Revision::new("managed-upload", "v1"),
-            CodeTier::Fast,
-        )
+        .local_target(&isoplane_contracts::identity::Revision::new(
+            "managed-upload",
+            "v1",
+        ))
         .unwrap()
         .pin(Arc::new(()))
         .unwrap();

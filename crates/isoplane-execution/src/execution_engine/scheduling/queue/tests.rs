@@ -60,11 +60,7 @@ fn job_on(
             .unwrap(),
         ),
     );
-    let target = entry
-        .target(isoplane_contracts::identity::CodeTier::Fast)
-        .pin(Arc::new(()))
-        .unwrap();
-    let receipt = crate::execution_engine::completion::Receipt::fixture(entry, target).unwrap();
+    let receipt = entry.fixture_receipt().unwrap();
     let completion = receipt
         .start(
             &rec,

@@ -161,14 +161,13 @@ fn response_executor(
 async fn an_early_response_releases_the_unread_upload_at_dispatch_settlement() {
     use isoplane_contracts::dispatch::Invocation;
     use isoplane_contracts::dispatch::InvocationDispatcher;
-    use isoplane_contracts::identity::CodeTier;
     let executor = response_executor("", "");
     let (dropped, disposal) = tokio::sync::oneshot::channel();
     let target = executor
-        .local_target(
-            &isoplane_contracts::identity::Revision::new("early-upload", "v1"),
-            CodeTier::Fast,
-        )
+        .local_target(&isoplane_contracts::identity::Revision::new(
+            "early-upload",
+            "v1",
+        ))
         .unwrap()
         .pin(Arc::new(()))
         .unwrap();
@@ -240,7 +239,6 @@ impl isoplane_contracts::streams::BodyReader for UploadChunks {
 async fn a_metadata_only_guest_distinguishes_unknown_length_empty_uploads_from_bodyless_requests() {
     use isoplane_contracts::dispatch::Invocation;
     use isoplane_contracts::dispatch::InvocationDispatcher;
-    use isoplane_contracts::identity::CodeTier;
     for can_have_body in [true, false] {
         let executor = response_executor(
             r#"(import "isoplane" "req_body_can_have_body" (func $has_body (param i64) (result i32)))"#,
@@ -250,10 +248,10 @@ async fn a_metadata_only_guest_distinguishes_unknown_length_empty_uploads_from_b
             ),
         );
         let target = executor
-            .local_target(
-                &isoplane_contracts::identity::Revision::new("early-upload", "v1"),
-                CodeTier::Fast,
-            )
+            .local_target(&isoplane_contracts::identity::Revision::new(
+                "early-upload",
+                "v1",
+            ))
             .unwrap()
             .pin(Arc::new(()))
             .unwrap();

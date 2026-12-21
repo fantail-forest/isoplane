@@ -207,7 +207,6 @@ mod tests {
             .expect("register the real guest for memory reclamation");
         node.route(
             &isoplane_contracts::identity::Revision::new(&app, version.as_str()),
-            isoplane_contracts::identity::CodeTier::Fast,
             std::slice::from_ref(&hostname),
         )
         .expect("publish the fixture route");

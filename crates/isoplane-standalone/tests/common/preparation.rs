@@ -114,7 +114,6 @@ pub fn route(node: &StandaloneFixture, app: &str, version: &str) {
         .hosts;
     node.route(
         &isoplane_contracts::identity::Revision::new(app, version),
-        isoplane_contracts::identity::CodeTier::Optimized,
         hosts.checked().expect("fixture host names"),
     )
     .expect("fixture host routes");

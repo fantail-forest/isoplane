@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use isoplane_contracts::{identity::CodeTier, streams::BodyReader};
+use isoplane_contracts::streams::BodyReader;
 
 use crate::{
     execution_engine::{
@@ -50,7 +50,7 @@ fn work(target: &InvocationTarget, permit: impl Send + Sync + 'static) -> Invoca
 
 fn target(engine: &ExecutionEngine, name: &str) -> InvocationTarget {
     engine
-        .local_target(&Revision::new(name, "v1"), CodeTier::Fast)
+        .local_target(&Revision::new(name, "v1"))
         .unwrap()
         .pin(Arc::new(()))
         .unwrap()
@@ -198,7 +198,7 @@ async fn only_cancellation_after_acceptance_has_a_terminal_result() {
 async fn an_old_dispatch_right_cannot_name_a_new_registration_of_the_same_revision() {
     let engine = engine();
     let revision = Revision::new("first", "v1");
-    let previous = engine.local_target(&revision, CodeTier::Fast).unwrap();
+    let previous = engine.local_target(&revision).unwrap();
     let old = previous.pin(Arc::new(())).unwrap();
     let entry = Arc::downgrade(&engine.lifecycle.current(&revision).unwrap());
     engine.retire_module(&revision);
@@ -991,7 +991,7 @@ async fn a_named_resident_is_never_redirected_after_eviction() {
     let instance = first.finish().await.instance.unwrap();
     let named = |app: &str| {
         engine
-            .local_target(&Revision::new(app, "v1"), CodeTier::Fast)
+            .local_target(&Revision::new(app, "v1"))
             .unwrap()
             .pin_instance(instance, Arc::new(()))
             .unwrap()
@@ -1326,7 +1326,7 @@ async fn a_placement_grant_only_spends_the_original_permit_on_its_authorized_reg
     use isoplane_contracts::identity::{PlacementScope, RoutePin};
     let engine = engine();
     let revision = Revision::new("first", "v1");
-    let runner = engine.local_target(&revision, CodeTier::Fast).unwrap();
+    let runner = engine.local_target(&revision).unwrap();
     let pin = |pool, generation, instance| {
         RoutePin::new(
             "acme".into(),
@@ -1361,9 +1361,7 @@ async fn a_placement_grant_only_spends_the_original_permit_on_its_authorized_reg
         lookup().bind(&pin("west", 4, Some(resident)), &runner),
         Err(TerminalReason::EntryRefused)
     ));
-    let other = engine
-        .local_target(&Revision::new("second", "v1"), CodeTier::Fast)
-        .unwrap();
+    let other = engine.local_target(&Revision::new("second", "v1")).unwrap();
     assert!(matches!(
         lookup().bind(&grant, &other),
         Err(TerminalReason::EntryRefused)

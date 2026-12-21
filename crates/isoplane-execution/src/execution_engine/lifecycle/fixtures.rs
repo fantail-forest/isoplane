@@ -141,7 +141,6 @@ impl ExecutionEngine {
     pub fn local_target(
         &self,
         revision: &Revision,
-        tier: isoplane_contracts::identity::CodeTier,
     ) -> Result<
         isoplane_contracts::identity::RegistrationTarget,
         isoplane_contracts::dispatch::Refusal,
@@ -153,7 +152,7 @@ impl ExecutionEngine {
         if self.lifecycle.ensure_running().is_err() {
             return Err(isoplane_contracts::dispatch::Refusal::Unavailable);
         }
-        Ok(entry.target(tier))
+        Ok(entry.target())
     }
 }
 
@@ -182,6 +181,18 @@ impl Registration {
     }
 }
 
+impl super::Registration {
+    pub(in crate::execution_engine) fn fixture_receipt(
+        self: Arc<Self>,
+    ) -> anyhow::Result<completion::Receipt> {
+        let pin = self
+            .target()
+            .pin(Arc::new(()))
+            .ok_or_else(|| anyhow::anyhow!("the registered test deployment closed"))?;
+        completion::Receipt::fixture(self, pin)
+    }
+}
+
 impl ExecutionEngine {
     pub(in crate::execution_engine) fn completion_owner(
         &self,
@@ -192,11 +203,7 @@ impl ExecutionEngine {
             .lifecycle
             .current(module)
             .ok_or_else(|| anyhow::anyhow!("module `{module}` is not registered"))?;
-        let pin = entry
-            .target(entry.generation.tier())
-            .pin(Arc::new(()))
-            .ok_or_else(|| anyhow::anyhow!("the registered test deployment closed"))?;
-        let receipt = completion::Receipt::fixture(entry, pin)?;
+        let receipt = entry.fixture_receipt()?;
         Ok(self.admission.completion_for(record, receipt)?)
     }
 }
