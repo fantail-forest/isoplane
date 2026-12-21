@@ -40,7 +40,23 @@ impl DispatchScope {
         Self::bind(Exchange::new(dispatch))
     }
 
+    /// Transfer the request to the selected dispatch before it can be scheduled.
     pub fn request(
+        dispatch: DispatchId,
+        invocation: InvocationId,
+        upload: isoplane_contracts::streams::Upload,
+        reply: Arc<ReplyStream>,
+    ) -> Self {
+        Self::bind(Exchange::request(
+            dispatch,
+            invocation,
+            Some(UploadReader::new(upload)),
+            Some(reply),
+        ))
+    }
+
+    #[cfg(feature = "test-util")]
+    pub fn scripted(
         dispatch: DispatchId,
         invocation: InvocationId,
         upload: Option<Arc<UploadReader>>,

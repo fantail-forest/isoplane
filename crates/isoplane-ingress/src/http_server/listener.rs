@@ -88,15 +88,15 @@ impl<'a> RequestListener<'a> {
                 .collect(),
         };
         let cancel = stop.child_token();
-        let upload = Upload {
-            possible: can_have_body,
-            reader: Box::new(UploadBody {
+        let upload = Upload::new(
+            can_have_body,
+            Some(Box::new(UploadBody {
                 cancel: cancel.clone(),
                 body,
                 idle: body_idle,
                 expired,
-            }),
-        };
+            })),
+        );
         let id = InvocationId::issue();
         let listener = Self {
             delivery,

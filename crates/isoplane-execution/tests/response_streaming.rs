@@ -119,10 +119,7 @@ async fn response_program_with(
                 headers: vec![],
             })
             .into(),
-            isoplane_contracts::streams::Upload {
-                possible: false,
-                reader: Box::new(NoUpload),
-            },
+            isoplane_contracts::streams::Upload::new(false, Some(Box::new(NoUpload))),
             permit,
         ),
         Default::default(),
@@ -158,7 +155,7 @@ async fn dispatch_admission_follows_guest_completion_with_an_unread_response() {
         };
         executor.complete_future(timer, isoplane_contracts::guest::result::ResultRecord::Ok(vec![]));
         released.await.expect_err("dispatch completion must drop the admission permit");
-        assert_eq!(response.body.read().await.unwrap(), Some(b"A".to_vec()));
+        assert_eq!(response.read().await.unwrap(), Some(b"A".to_vec()));
         executor.shutdown_blocking();
     }).await.expect("dispatch should complete while the body is unread");
 }
@@ -172,7 +169,6 @@ async fn finishing_a_response_hands_pending_work_to_background() {
         ).await;
         let mut body = vec![];
         while let Some(chunk) = response
-            .body
             .read()
             .await
             .expect("the response must settle independently of the background wake")
@@ -203,7 +199,7 @@ async fn a_trap_after_finish_in_the_same_hot_slice_cannot_publish_successful_eof
     tokio::time::timeout(Duration::from_secs(10), async {
         let (executor, mut response) = response("unreachable").await;
         loop {
-            match response.body.read().await {
+            match response.read().await {
                 Ok(Some(_)) => {}
                 Ok(None) => panic!("resp_finish must not publish successful EOF before the trapping hot slice settles"),
                 Err(_) => break,
@@ -224,7 +220,6 @@ async fn suppressing_a_response_body_keeps_leftover_work_running() {
         )
         .await;
         response
-            .body
             .finish(Disposition::NoBody)
             .await
             .expect("successful body suppression");
@@ -265,7 +260,7 @@ async fn a_nonreturning_background_callback_is_killed_after_its_request_complete
             "(loop $spin (br $spin)) (i64.const 0)",
         ).await;
         let mut body = Vec::new();
-        while let Some(chunk) = response.body.read().await.expect("completed response") {
+        while let Some(chunk) = response.read().await.expect("completed response") {
             body.extend(chunk);
         }
         assert_eq!(body, b"A");

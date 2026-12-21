@@ -39,18 +39,40 @@ impl From<crate::guest::invocation::HttpRequest> for HttpHead {
 /// A possibility of payload is independent of its exact length. The reader
 /// belongs to this invocation and cannot be rewound for a second attempt.
 pub struct Upload {
-    pub possible: bool,
-    pub reader: Box<dyn BodyReader>,
+    possible: bool,
+    reader: Option<Box<dyn BodyReader>>,
 }
 
 impl Upload {
-    /// Preserve the framing signal even when no reader is required.
-    pub fn into_reader(self) -> Option<Box<dyn BodyReader>> {
-        if self.possible && self.reader.remaining_bytes() != Some(0) {
-            Some(self.reader)
-        } else {
-            None
+    /// Keep the framing signal even when the body has no bytes to read.
+    pub fn new(possible: bool, reader: Option<Box<dyn BodyReader>>) -> Self {
+        Self {
+            possible,
+            reader: reader.filter(|body| possible && body.remaining_bytes() != Some(0)),
         }
+    }
+
+    pub fn possible(&self) -> bool {
+        self.possible
+    }
+
+    /// Exact remaining length, when the source knows it.
+    pub fn remaining(&self) -> Option<u64> {
+        self.reader
+            .as_ref()
+            .map_or(Some(0), |body| body.remaining_bytes())
+    }
+
+    /// Pull one frame. Release the source as soon as it ends or fails.
+    pub async fn read(&mut self) -> Result<Option<Vec<u8>>, StreamError> {
+        let Some(reader) = &mut self.reader else {
+            return Ok(None);
+        };
+        let frame = reader.read().await;
+        if !matches!(frame, Ok(Some(_))) {
+            self.reader = None;
+        }
+        frame
     }
 }
 
@@ -110,6 +132,34 @@ pub struct ReplyHead {
 
 /// A one-shot response reader, retained independently of the terminal receiver.
 pub struct Reply {
-    pub head: ReplyHead,
-    pub body: Box<dyn ReplyReader>,
+    head: ReplyHead,
+    body: Box<dyn ReplyReader>,
+}
+
+impl Reply {
+    /// Bind the response metadata and the only reader for this reply.
+    pub fn new(head: ReplyHead, body: impl ReplyReader) -> Self {
+        Self {
+            head,
+            body: Box::new(body),
+        }
+    }
+
+    pub fn head(&self) -> &ReplyHead {
+        &self.head
+    }
+
+    /// Exact unread length, when known to the producer.
+    pub fn remaining(&self) -> Option<u64> {
+        self.body.remaining_bytes()
+    }
+
+    pub async fn read(&mut self) -> Result<Option<Vec<u8>>, StreamError> {
+        self.body.read().await
+    }
+
+    /// Give up the body and wait for the producer to acknowledge suppression.
+    pub async fn finish(self, disposition: Disposition) -> Result<(), StreamError> {
+        self.body.finish(disposition).await
+    }
 }

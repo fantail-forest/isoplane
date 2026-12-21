@@ -12,7 +12,7 @@ use isoplane_contracts::{
     guest::invocation::{DispatchKind, GuestDispatch},
     identity::{DispatchId, LocalTarget},
 };
-use isoplane_sandbox::wasm_sandbox::{DispatchScope, RemainingBudget, ReplyStream, UploadReader};
+use isoplane_sandbox::wasm_sandbox::{DispatchScope, RemainingBudget, ReplyStream};
 use tokio::sync::oneshot;
 use tracing::{instrument::WithSubscriber, Instrument};
 
@@ -154,13 +154,11 @@ impl InvocationAdmission {
             .map_err(|_| Refusal::Unavailable)?;
         let dispatch_id = record.dispatch_id;
         let transport = ReplyStream::new(self.response_bytes);
-        let possible = upload.possible;
-        let upload = UploadReader::new(upload.into_reader(), possible);
         let (responder, reply) =
             Responder::for_http(transport.clone(), dispatch_id, cancel.clone());
         // Bind the guest endpoints once, before this invocation can wait,
         // change lanes or lend its place. A queued scope contains a lazy reader.
-        let scope = DispatchScope::request(dispatch_id, id, Some(upload), Some(transport.clone()));
+        let scope = DispatchScope::request(dispatch_id, id, upload, transport.clone());
         let job = Box::new(UnstartedInvocation::new(
             record, completion, responder, scope,
         ));

@@ -80,7 +80,7 @@ pub use platform::{DispatchScope, InstancePlatform, GUEST_LOG_TARGET};
 pub use resources::{reactor_now_on, GuestResourceLimits, IdleTimers};
 pub use streams::{
     ReplyDelivery, ReplyEnd, ReplyOutput, ReplySettlement, ReplyStream, RequestStreams,
-    ResponseHandle, UploadReader,
+    ResponseHandle,
 };
 
 use api::{GuestImport, PlatformServices};

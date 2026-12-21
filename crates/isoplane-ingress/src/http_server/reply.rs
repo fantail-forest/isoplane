@@ -6,7 +6,7 @@ use http_body_util::{BodyExt, Full, StreamBody};
 use hyper::body::{Body as HttpBodyTrait, Frame, SizeHint};
 use hyper::header::{HeaderName, HeaderValue, CONTENT_LENGTH};
 use hyper::{Method, Response, StatusCode};
-use isoplane_contracts::streams::{Disposition, Reply, ReplyReader};
+use isoplane_contracts::streams::{Disposition, Reply};
 
 use super::headers::strip_connection_headers;
 use super::Body;
@@ -29,8 +29,8 @@ pub(crate) fn full(body: Vec<u8>) -> Body {
         .boxed_unsync()
 }
 
-pub(crate) fn streaming(body: Box<dyn ReplyReader>) -> Body {
-    let remaining_bytes = body.remaining_bytes();
+fn streaming(body: Reply) -> Body {
+    let remaining_bytes = body.remaining();
     let stream = futures::stream::unfold(Some(body), |body| async move {
         let mut body = body?;
         match body.read().await {
@@ -102,14 +102,14 @@ impl<G: Unpin> HttpBodyTrait for GuardedBody<G> {
 }
 
 pub(crate) async fn guest_stream_response(method: &Method, reply: Reply) -> Response<Body> {
-    let response = match guest_head(reply.head.status, &reply.head.headers) {
+    let response = match guest_head(reply.head().status, &reply.head().headers) {
         Ok(response) => response,
         Err(()) => return host_response(StatusCode::BAD_GATEWAY, &[]),
     };
     if permits_body(method, response.status()) {
-        return response.map(|()| streaming(reply.body));
+        return response.map(|()| streaming(reply));
     }
-    match reply.body.finish(Disposition::NoBody).await {
+    match reply.finish(Disposition::NoBody).await {
         Ok(()) => response.map(|()| full(vec![])),
         Err(error) => {
             tracing::warn!(%error, "bodyless guest response did not complete successfully");
@@ -173,6 +173,7 @@ fn guest_head(status: u16, guest_headers: &[(String, String)]) -> Result<Respons
 
 #[cfg(test)]
 mod tests {
+    use isoplane_contracts::streams::ReplyReader;
     async fn guest_response(
         method: &Method,
         status: u16,
@@ -181,13 +182,13 @@ mod tests {
     ) -> Response<Body> {
         guest_stream_response(
             method,
-            Reply {
-                head: isoplane_contracts::streams::ReplyHead {
+            Reply::new(
+                isoplane_contracts::streams::ReplyHead {
                     status,
                     headers: headers.to_vec(),
                 },
-                body: Box::new(CompleteBody(Some(body))),
-            },
+                CompleteBody(Some(body)),
+            ),
         )
         .await
     }
@@ -251,16 +252,16 @@ mod tests {
         }
         let (requested, mut request) = tokio::sync::oneshot::channel();
         let (acknowledge, acknowledged) = tokio::sync::oneshot::channel();
-        let reply = Reply {
-            head: isoplane_contracts::streams::ReplyHead {
+        let reply = Reply::new(
+            isoplane_contracts::streams::ReplyHead {
                 status: 200,
                 headers: vec![],
             },
-            body: Box::new(AwaitEnd {
+            AwaitEnd {
                 requested,
                 acknowledged,
-            }),
-        };
+            },
+        );
         let mut response = Box::pin(guest_stream_response(&Method::CONNECT, reply));
         assert!(
             futures::poll!(&mut response).is_pending(),

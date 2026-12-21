@@ -310,10 +310,7 @@ impl ReplyStream {
             {
                 let state = self.state.lock();
                 if let Some(head) = &state.head {
-                    return Ok(Reply {
-                        head: head.clone(),
-                        body: Box::new(reader),
-                    });
+                    return Ok(Reply::new(head.clone(), reader));
                 }
                 state.check_reader()?;
             }
@@ -570,16 +567,10 @@ mod tests {
             let body = table.copy_stream_payload(b"abcd").unwrap();
             transport.start_buffered(200, vec![], body).unwrap();
             let mut exchange = transport.exchange().await.unwrap();
-            assert_eq!(
-                exchange.body.read().await.unwrap().as_deref(),
-                Some(&b"ab"[..])
-            );
+            assert_eq!(exchange.read().await.unwrap().as_deref(), Some(&b"ab"[..]));
             assert!(table.copy_stream_payload(b"x").is_none());
             if drain {
-                assert_eq!(
-                    exchange.body.read().await.unwrap().as_deref(),
-                    Some(&b"cd"[..])
-                );
+                assert_eq!(exchange.read().await.unwrap().as_deref(), Some(&b"cd"[..]));
                 assert!(table.copy_stream_payload(b"abcd").is_some());
             }
             drop(exchange);
@@ -634,7 +625,7 @@ mod tests {
             futures::poll!(&mut write).is_pending(),
             "the original body must be blocked by queue capacity"
         );
-        let mut finish = Box::pin(response.body.finish(Disposition::NoBody));
+        let mut finish = Box::pin(response.finish(Disposition::NoBody));
         assert!(
             futures::poll!(&mut finish).is_pending(),
             "framing must wait for the host's terminal boundary"
@@ -680,7 +671,7 @@ mod tests {
             observed.fetch_add(1, Ordering::Relaxed);
         }));
         let response = stream.exchange().await.expect("response headers");
-        let mut finish = Box::pin(response.body.finish(Disposition::NoBody));
+        let mut finish = Box::pin(response.finish(Disposition::NoBody));
         assert!(
             futures::poll!(&mut finish).is_pending(),
             "the terminal acknowledgement must still be outstanding"
@@ -702,7 +693,7 @@ mod tests {
     async fn a_trap_before_no_body_acknowledgement_remains_a_failure() {
         let stream = stream(1);
         let response = stream.exchange().await.expect("response headers");
-        let mut finish = Box::pin(response.body.finish(Disposition::NoBody));
+        let mut finish = Box::pin(response.finish(Disposition::NoBody));
         assert!(
             futures::poll!(&mut finish).is_pending(),
             "the guest slice must still be pending"
@@ -736,7 +727,6 @@ mod tests {
         stream.finish();
         drop(stream.clone().settlement());
         response
-            .body
             .finish(Disposition::NoBody)
             .await
             .expect("already settled response");
@@ -765,7 +755,7 @@ mod tests {
         let response = stream.exchange().await.expect("response headers");
         stream.fail("earlier trap".into());
         drop(stream.clone().settlement());
-        let mut finish = Box::pin(response.body.finish(Disposition::NoBody));
+        let mut finish = Box::pin(response.finish(Disposition::NoBody));
         assert!(
             matches!(futures::poll!(&mut finish), std::task::Poll::Ready(Err(_))),
             "framing after a terminal failure must receive that outcome immediately"
@@ -791,7 +781,7 @@ mod tests {
             "queued bytes must obey the configured high-water mark"
         );
         assert_eq!(
-            response.body.read().await.expect("first read"),
+            response.read().await.expect("first read"),
             Some(b"abcd".to_vec()),
             "the requester must receive the first segment before write acknowledgement"
         );
@@ -802,12 +792,12 @@ mod tests {
         );
         stream.finish();
         assert_eq!(
-            response.body.read().await.expect("second read"),
+            response.read().await.expect("second read"),
             Some(b"efgh".to_vec()),
             "finish must retain queued response bytes"
         );
         assert_eq!(
-            response.body.read().await.expect("EOF"),
+            response.read().await.expect("EOF"),
             None,
             "finished responses must end after their last byte"
         );
@@ -854,10 +844,10 @@ mod tests {
             .expect("the body must be accepted");
         stream.finish();
         assert_eq!(
-            response.body.read().await.expect("body chunk"),
+            response.read().await.expect("body chunk"),
             Some(b"body".to_vec())
         );
-        assert_eq!(response.body.read().await.expect("end of body"), None);
+        assert_eq!(response.read().await.expect("end of body"), None);
         drop(response);
         assert!(
             !stream.is_cancelled(),
@@ -888,7 +878,7 @@ mod tests {
             .await
             .expect("the body must be accepted");
         assert_eq!(
-            response.body.read().await.expect("body"),
+            response.read().await.expect("body"),
             Some(b"sized".to_vec())
         );
         drop(response);
@@ -904,10 +894,7 @@ mod tests {
         let mut response = stream.exchange().await.expect("response headers");
         stream.cancel();
         stream.fail("dispatch stopped during cleanup".into());
-        assert!(matches!(
-            response.body.read().await,
-            Err(StreamError::Cancelled)
-        ));
+        assert!(matches!(response.read().await, Err(StreamError::Cancelled)));
     }
 
     #[tokio::test]
@@ -1009,7 +996,7 @@ mod tests {
         );
         stream.finish();
         assert_eq!(
-            response.body.read().await.expect("initial chunk"),
+            response.read().await.expect("initial chunk"),
             Some(b"A".to_vec()),
             "finish must not discard an initial body"
         );
@@ -1019,12 +1006,12 @@ mod tests {
             "the whole initial body must be queued"
         );
         assert_eq!(
-            response.body.read().await.expect("final chunk"),
+            response.read().await.expect("final chunk"),
             Some(b"B".to_vec()),
             "the remaining initial body must arrive"
         );
         assert_eq!(
-            response.body.read().await.expect("EOF"),
+            response.read().await.expect("EOF"),
             None,
             "initial body completion must release EOF"
         );

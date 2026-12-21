@@ -267,8 +267,8 @@ impl InstanceExecution {
     pub fn begin_bodyless_http_slice(&self, now_ms: u64, dispatch: u64) {
         self.begin_slice(now_ms, dispatch);
         self.current()
-            .attach_upload(isoplane_sandbox::wasm_sandbox::UploadReader::new(
-                None, false,
+            .attach_upload(isoplane_sandbox::wasm_sandbox::testing::UploadReader::new(
+                isoplane_contracts::streams::Upload::new(false, None),
             ));
     }
 

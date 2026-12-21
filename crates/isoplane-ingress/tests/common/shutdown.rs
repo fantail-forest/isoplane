@@ -55,16 +55,16 @@ impl InvocationDispatcher for BlockedResponse {
         }
         Ok(super::common::fake::accepted(
             upload.id,
-            Reply {
-                head: isoplane_contracts::streams::ReplyHead {
+            Reply::new(
+                isoplane_contracts::streams::ReplyHead {
                     status: 200,
                     headers: vec![],
                 },
-                body: Box::new(PendingBody {
+                PendingBody {
                     polled: self.polled.clone(),
                     dropped: self.dropped.clone(),
-                }),
-            },
+                },
+            ),
         ))
     }
 }

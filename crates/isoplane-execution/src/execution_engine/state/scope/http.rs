@@ -5,7 +5,7 @@ mod tests {
     #[tokio::test]
     async fn abandoned_reads_preserve_the_source_and_undelivered_bytes() {
         use crate::execution_engine::operations::PendingOperations;
-        use isoplane_sandbox::wasm_sandbox::UploadReader;
+        use isoplane_sandbox::wasm_sandbox::testing::UploadReader;
         use std::collections::VecDeque;
         struct Chunks(VecDeque<Vec<u8>>);
         #[async_trait::async_trait]
@@ -18,10 +18,10 @@ mod tests {
         }
 
         use isoplane_contracts::guest::result::ResultRecord;
-        let scope = UploadReader::new(
-            Some(Box::new(Chunks(VecDeque::from([b"ABCD".to_vec()])))),
+        let scope = UploadReader::new(isoplane_contracts::streams::Upload::new(
             true,
-        );
+            Some(Box::new(Chunks(VecDeque::from([b"ABCD".to_vec()])))),
+        ));
         drop(scope.begin_read().expect("first reader"));
         assert!(scope.can_have_body().unwrap());
         for byte_limit in [1, 8] {
@@ -187,11 +187,11 @@ mod tests {
         let second_stream = isoplane_sandbox::wasm_sandbox::ReplyStream::new(1024);
         first.attach_reply(first_stream.clone());
         second.attach_reply(second_stream.clone());
-        first.attach_upload(isoplane_sandbox::wasm_sandbox::UploadReader::new(
-            None, true,
+        first.attach_upload(isoplane_sandbox::wasm_sandbox::testing::UploadReader::new(
+            isoplane_contracts::streams::Upload::new(true, None),
         ));
-        second.attach_upload(isoplane_sandbox::wasm_sandbox::UploadReader::new(
-            None, false,
+        second.attach_upload(isoplane_sandbox::wasm_sandbox::testing::UploadReader::new(
+            isoplane_contracts::streams::Upload::new(false, None),
         ));
         let mut bindings = context.bindings();
         let head = postcard::to_allocvec(&ResponseHead {
@@ -253,9 +253,11 @@ mod tests {
         let mut bindings = context.bindings();
         for (owner, bytes) in [(11, b"first".as_slice()), (22, b"second".as_slice())] {
             let dispatch = context.start_dispatch(0, owner);
-            dispatch.attach_upload(isoplane_sandbox::wasm_sandbox::UploadReader::new(
-                Some(Box::new(Upload(Some(bytes.to_vec())))),
-                true,
+            dispatch.attach_upload(isoplane_sandbox::wasm_sandbox::testing::UploadReader::new(
+                isoplane_contracts::streams::Upload::new(
+                    true,
+                    Some(Box::new(Upload(Some(bytes.to_vec())))),
+                ),
             ));
         }
         for (owner, bytes) in [(11, b"first".as_slice()), (22, b"second".as_slice())] {

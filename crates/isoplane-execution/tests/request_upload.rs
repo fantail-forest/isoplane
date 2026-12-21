@@ -185,10 +185,10 @@ async fn an_early_response_releases_the_unread_upload_at_dispatch_settlement() {
                 headers: vec![],
             })
             .into(),
-            isoplane_contracts::streams::Upload {
-                possible: true,
-                reader: Box::new(UnreadUpload(Some(dropped))),
-            },
+            isoplane_contracts::streams::Upload::new(
+                true,
+                Some(Box::new(UnreadUpload(Some(dropped)))),
+            ),
             permit,
         ),
         Default::default(),
@@ -201,16 +201,12 @@ async fn an_early_response_releases_the_unread_upload_at_dispatch_settlement() {
     .expect("reply stream")
     .expect("early response headers");
     assert_eq!(
-        response.head.status, 204,
+        response.head().status,
+        204,
         "the guest can respond without consuming the upload"
     );
     assert!(
-        response
-            .body
-            .read()
-            .await
-            .expect("early response EOF")
-            .is_none(),
+        response.read().await.expect("early response EOF").is_none(),
         "the response has no body"
     );
     tokio::time::timeout(Duration::from_secs(10), disposal)
@@ -275,10 +271,10 @@ async fn a_metadata_only_guest_distinguishes_unknown_length_empty_uploads_from_b
                     headers: vec![],
                 })
                 .into(),
-                isoplane_contracts::streams::Upload {
-                    possible: can_have_body,
-                    reader: Box::new(UploadChunks(Default::default())),
-                },
+                isoplane_contracts::streams::Upload::new(
+                    can_have_body,
+                    Some(Box::new(UploadChunks(Default::default()))),
+                ),
                 permit,
             ),
             Default::default(),
@@ -291,12 +287,12 @@ async fn a_metadata_only_guest_distinguishes_unknown_length_empty_uploads_from_b
         .expect("reply stream")
         .expect("a guest that only asks about framing must be answered");
         assert_eq!(
-            response.head.status, 204,
+            response.head().status,
+            204,
             "the guest must distinguish empty unknown-length content from a bodyless request"
         );
         assert!(
             response
-                .body
                 .read()
                 .await
                 .expect("metadata response completes")

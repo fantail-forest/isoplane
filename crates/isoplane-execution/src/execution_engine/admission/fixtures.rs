@@ -15,7 +15,7 @@ pub(in crate::execution_engine) struct ScriptedExchange {
     pub(in crate::execution_engine) stream:
         Option<Arc<isoplane_sandbox::wasm_sandbox::ReplyStream>>,
     pub(in crate::execution_engine) upload:
-        Option<Arc<isoplane_sandbox::wasm_sandbox::UploadReader>>,
+        Option<Arc<isoplane_sandbox::wasm_sandbox::testing::UploadReader>>,
 }
 
 impl UnstartedInvocation {
@@ -30,15 +30,15 @@ impl UnstartedInvocation {
             .expect("scripted invocation has a receipt")
             .invocation();
         let upload = match &record.kind {
-            super::DispatchKind::Http(_) => Some(
-                exchange
-                    .upload
-                    .unwrap_or_else(|| super::UploadReader::new(None, false)),
-            ),
+            super::DispatchKind::Http(_) => Some(exchange.upload.unwrap_or_else(|| {
+                isoplane_sandbox::wasm_sandbox::testing::UploadReader::new(
+                    isoplane_contracts::streams::Upload::new(false, None),
+                )
+            })),
             super::DispatchKind::Background => None,
         };
         let scope =
-            super::DispatchScope::request(record.dispatch_id, invocation, upload, exchange.stream);
+            super::DispatchScope::scripted(record.dispatch_id, invocation, upload, exchange.stream);
         Self::new(record, owner, responder, scope)
     }
 }

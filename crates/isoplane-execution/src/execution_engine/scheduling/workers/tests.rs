@@ -127,7 +127,7 @@ fn a_panicking_dispatch_does_not_take_the_execution_thread_with_it() {
 
 #[test]
 fn a_refused_slot_entry_closes_its_attached_upload_scope() {
-    use isoplane_sandbox::wasm_sandbox::UploadReader;
+    use isoplane_sandbox::wasm_sandbox::testing::UploadReader;
     let events = Events::new("busy-upload");
     let executor = executor(ExecutionConfig {
         exec_threads: 0,
@@ -170,7 +170,7 @@ fn a_refused_slot_entry_closes_its_attached_upload_scope() {
     };
 
     let entered = reserve();
-    let retained = UploadReader::new(None, true);
+    let retained = UploadReader::new(isoplane_contracts::streams::Upload::new(true, None));
     let waiting = run(2, Some(retained.clone()));
     assert!(matches!(
         waiting.try_recv(),
@@ -194,7 +194,7 @@ fn a_refused_slot_entry_closes_its_attached_upload_scope() {
     );
 
     let entered = reserve();
-    let upload = UploadReader::new(None, true);
+    let upload = UploadReader::new(isoplane_contracts::streams::Upload::new(true, None));
     let refused = run(3, Some(upload.clone()));
     assert!(matches!(
         refused.try_recv(),
@@ -388,7 +388,7 @@ async fn a_streaming_dispatch_records_every_hot_slice_once_at_final_completion()
     };
     let mut exchange = stream.exchange().await.expect("stream headers");
     let mut body = vec![];
-    while let Some(chunk) = exchange.body.read().await.expect("stream body") {
+    while let Some(chunk) = exchange.read().await.expect("stream body") {
         body.extend(chunk);
     }
     let result = dispatch

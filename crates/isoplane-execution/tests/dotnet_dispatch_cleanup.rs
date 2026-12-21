@@ -393,10 +393,10 @@ async fn managed_request_failures_leave_other_requests_and_instance_state_intact
                     Invocation::http(
                         isoplane_contracts::identity::InvocationId::issue().unwrap(),
                         request(path).into(),
-                        isoplane_contracts::streams::Upload {
-                            possible: false,
-                            reader: Box::new(EmptyUpload),
-                        },
+                        isoplane_contracts::streams::Upload::new(
+                            false,
+                            Some(Box::new(EmptyUpload)),
+                        ),
                         permit,
                     ),
                     Default::default(),
@@ -408,13 +408,9 @@ async fn managed_request_failures_leave_other_requests_and_instance_state_intact
                 .await
                 .expect("reply stream")
                 .expect("a handler failure must produce an HTTP response");
-                assert_eq!(response.head.status, 500);
+                assert_eq!(response.head().status, 500);
                 assert_eq!(
-                    response
-                        .body
-                        .read()
-                        .await
-                        .expect("a complete error response"),
+                    response.read().await.expect("a complete error response"),
                     None
                 );
                 wait_until_idle(&executor, &module).await;
@@ -863,10 +859,7 @@ async fn upload(
         Invocation::http(
             isoplane_contracts::identity::InvocationId::issue().unwrap(),
             request.into(),
-            isoplane_contracts::streams::Upload {
-                possible: true,
-                reader: body,
-            },
+            isoplane_contracts::streams::Upload::new(true, Some(body)),
             permit,
         ),
         Default::default(),
@@ -878,9 +871,9 @@ async fn upload(
     .await
     .expect("reply stream")
     .expect("the upload dispatch must answer");
-    assert_eq!(response.head.status, 200, "{path} must complete normally");
+    assert_eq!(response.head().status, 200, "{path} must complete normally");
     let mut text = Vec::new();
-    while let Some(chunk) = response.body.read().await.expect("the response body") {
+    while let Some(chunk) = response.read().await.expect("the response body") {
         text.extend(chunk);
     }
     String::from_utf8(text).expect("a text response")

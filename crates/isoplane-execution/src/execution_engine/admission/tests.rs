@@ -48,10 +48,7 @@ fn work(target: &InvocationTarget, permit: impl Send + Sync + 'static) -> Invoca
     Invocation::http(
         isoplane_contracts::identity::InvocationId::issue().unwrap(),
         request.into(),
-        isoplane_contracts::streams::Upload {
-            possible: false,
-            reader: Box::new(Empty),
-        },
+        isoplane_contracts::streams::Upload::new(false, Some(Box::new(Empty))),
         isoplane_contracts::dispatch::WorkPermit::hold(target, Box::new(permit)),
     )
 }
@@ -234,7 +231,10 @@ async fn an_old_dispatch_right_cannot_name_a_new_registration_of_the_same_revisi
         .expect("a pre-drain pin can run once");
         let owner = engine.scheduler.run_queued_dispatch();
         assert_eq!(owner.registration().id(), generation);
-        assert_eq!(accepted.reply().await.unwrap().unwrap().head.status, status);
+        assert_eq!(
+            accepted.reply().await.unwrap().unwrap().head().status,
+            status
+        );
         assert_eq!(accepted.finish().await.reason, TerminalReason::Success);
     }
     assert!(
@@ -404,13 +404,13 @@ async fn a_pending_worker_grant_does_not_block_the_only_thread_or_debit_twice() 
     let completed = tokio::time::timeout(Duration::from_secs(5), second.reply())
         .await
         .expect("independent turn hung");
-    assert_eq!(completed.unwrap().unwrap().head.status, 200);
+    assert_eq!(completed.unwrap().unwrap().head().status, 200);
     assert_eq!(second.finish().await.reason, TerminalReason::Success);
     provider.turns.add_permits(1);
     let resumed = tokio::time::timeout(Duration::from_secs(5), first.reply())
         .await
         .expect("resumed start hung");
-    assert_eq!(resumed.unwrap().unwrap().head.status, 200);
+    assert_eq!(resumed.unwrap().unwrap().head().status, 200);
     assert_eq!(first.finish().await.slices, 1);
     assert_eq!(engine.shutdown().await, ShutdownStatus::Stopped);
     assert_eq!(provider.calls.load(Ordering::Relaxed), 1);
@@ -489,7 +489,7 @@ async fn observations_follow_receipts_and_report_refusals_without_a_terminal() {
     .unwrap();
     let id = accepted.id();
     engine.scheduler.run_queued_dispatch();
-    assert_eq!(accepted.reply().await.unwrap().unwrap().head.status, 200);
+    assert_eq!(accepted.reply().await.unwrap().unwrap().head().status, 200);
     let outcome = accepted.finish().await;
     let mut next = || {
         let ExecutionEvent::Work(event) = events.try_recv().expect("missing report") else {
@@ -563,7 +563,7 @@ async fn panicking_observers_cannot_change_admission_or_settlement() {
     )
     .await
     .unwrap();
-    assert_eq!(accepted.reply().await.unwrap().unwrap().head.status, 200);
+    assert_eq!(accepted.reply().await.unwrap().unwrap().head().status, 200);
     assert_eq!(accepted.finish().await.reason, TerminalReason::Success);
     assert_eq!(engine.shutdown().await, ShutdownStatus::Stopped);
 }
@@ -654,7 +654,7 @@ mod activation {
     }
 
     async fn serving(mut accepted: Accepted) {
-        assert_eq!(accepted.reply().await.unwrap().unwrap().head.status, 200);
+        assert_eq!(accepted.reply().await.unwrap().unwrap().head().status, 200);
         assert_eq!(accepted.finish().await.reason, TerminalReason::Success);
     }
 
@@ -761,7 +761,7 @@ mod activation {
             (outcome.reason, outcome.slices),
             (TerminalReason::Success, 1)
         );
-        assert_eq!(reply.unwrap().unwrap().head.status, 200);
+        assert_eq!(reply.unwrap().unwrap().head().status, 200);
         assert!(matches!(later, Err(Refusal::Overloaded)));
     }
 
@@ -1265,7 +1265,7 @@ async fn a_full_start_backlog_cannot_block_a_wake_for_an_already_parked_request(
         .expect("a waiting start must not occupy wake capacity")
         .unwrap()
         .unwrap();
-    assert_eq!(reply.head.status, 202);
+    assert_eq!(reply.head().status, 202);
     let outcome = parked.finish().await;
     assert_eq!(
         (outcome.reason, outcome.slices),
@@ -1388,7 +1388,7 @@ async fn a_placement_grant_only_spends_the_original_permit_on_its_authorized_reg
     .await
     .unwrap();
     engine.scheduler.run_queued_dispatch();
-    assert_eq!(accepted.reply().await.unwrap().unwrap().head.status, 200);
+    assert_eq!(accepted.reply().await.unwrap().unwrap().head().status, 200);
     let outcome = accepted.finish().await;
     assert_eq!(outcome.invocation, id);
     assert_eq!(outcome.reason, TerminalReason::Success);

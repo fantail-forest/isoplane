@@ -3,11 +3,11 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use crate::wasm_sandbox::api::OperationError;
-use isoplane_contracts::streams::BodyReader;
+use isoplane_contracts::streams::Upload;
 use parking_lot::Mutex;
 
 struct Reader {
-    body: Box<dyn BodyReader>,
+    body: Upload,
     remaining: Vec<u8>,
     offset: usize,
 }
@@ -58,11 +58,11 @@ pub struct UploadReader {
 }
 
 impl UploadReader {
-    pub fn new(body: Option<Box<dyn BodyReader>>, can_have_body: bool) -> Arc<Self> {
+    pub fn new(body: Upload) -> Arc<Self> {
         Arc::new(Self {
-            can_have_body,
+            can_have_body: body.possible(),
             state: Mutex::new(Some(Open {
-                reader: body.map(|body| Reader {
+                reader: Some(Reader {
                     body,
                     remaining: vec![],
                     offset: 0,
@@ -200,6 +200,7 @@ impl Drop for PendingRead {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use isoplane_contracts::streams::BodyReader;
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -215,10 +216,10 @@ mod tests {
 
     #[tokio::test]
     async fn partial_request_reads_preserve_frame_remainders_and_repeated_eof() {
-        let scope = UploadReader::new(
-            Some(Box::new(Chunks(VecDeque::from([vec![], b"ABCD".to_vec()])))),
+        let scope = UploadReader::new(isoplane_contracts::streams::Upload::new(
             true,
-        );
+            Some(Box::new(Chunks(VecDeque::from([vec![], b"ABCD".to_vec()])))),
+        ));
         for expected in [b"AB".to_vec(), b"CD".to_vec(), vec![], vec![]] {
             let actual = scope
                 .begin_read()
@@ -261,13 +262,13 @@ mod tests {
     async fn a_late_upload_read_cannot_restore_transport_into_a_closed_dispatch() {
         let gate = Arc::new(tokio::sync::Notify::new());
         let dropped = Arc::new(AtomicBool::new(false));
-        let scope = UploadReader::new(
+        let scope = UploadReader::new(isoplane_contracts::streams::Upload::new(
+            true,
             Some(Box::new(Gated {
                 gate: gate.clone(),
                 dropped: dropped.clone(),
             })),
-            true,
-        );
+        ));
         let read = scope
             .begin_read()
             .expect("first reader")
@@ -304,13 +305,13 @@ mod tests {
     #[tokio::test]
     async fn closing_a_request_scope_aborts_its_pending_upload_task() {
         let dropped = Arc::new(AtomicBool::new(false));
-        let scope = UploadReader::new(
+        let scope = UploadReader::new(isoplane_contracts::streams::Upload::new(
+            true,
             Some(Box::new(Gated {
                 gate: Arc::new(tokio::sync::Notify::new()),
                 dropped: dropped.clone(),
             })),
-            true,
-        );
+        ));
         let read = scope.begin_read().expect("one reader");
         let task = tokio::spawn(read.read(NonZeroU32::new(1).expect("positive read size")));
         scope.attach_task(task.abort_handle());
@@ -344,7 +345,10 @@ mod tests {
     #[tokio::test]
     async fn a_transport_read_error_closes_upload_ownership_and_is_not_eof() {
         let dropped = Arc::new(AtomicBool::new(false));
-        let source = UploadReader::new(Some(Box::new(BrokenUpload(dropped.clone()))), true);
+        let source = UploadReader::new(isoplane_contracts::streams::Upload::new(
+            true,
+            Some(Box::new(BrokenUpload(dropped.clone()))),
+        ));
         let result = source
             .begin_read()
             .expect("open source")

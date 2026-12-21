@@ -50,7 +50,6 @@ impl InvocationDispatcher for FakeDispatcher {
         } = work.payload;
         let mut uploaded = Vec::new();
         while let Some(chunk) = upload
-            .reader
             .read()
             .await
             .map_err(|_| isoplane_contracts::dispatch::Refusal::Cancelled)?
@@ -89,10 +88,10 @@ impl InvocationDispatcher for FakeDispatcher {
 }
 
 fn complete(status: u16, headers: Vec<(String, String)>, body: Vec<u8>) -> Reply {
-    Reply {
-        head: isoplane_contracts::streams::ReplyHead { status, headers },
-        body: Box::new(CompleteBody(Some(body))),
-    }
+    Reply::new(
+        isoplane_contracts::streams::ReplyHead { status, headers },
+        CompleteBody(Some(body)),
+    )
 }
 
 /// A response body that was complete before the proxy saw its head.
