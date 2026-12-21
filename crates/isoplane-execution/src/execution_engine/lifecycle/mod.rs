@@ -107,9 +107,6 @@ impl Registration {
     pub(super) fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
     }
-    pub(super) fn retain_work(&self) -> tokio::sync::watch::Receiver<()> {
-        self.work.subscribe()
-    }
     pub(super) async fn begin_restore(
         &self,
     ) -> Result<Option<RestorePermit>, super::state::PlacementError> {

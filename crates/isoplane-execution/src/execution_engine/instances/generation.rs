@@ -24,7 +24,7 @@ use super::{
 };
 use crate::execution_engine::{
     completion::InvocationOwner,
-    lifecycle::Registration,
+    lifecycle::{Registration, WorkLease},
     reclamation,
     state::{
         artifacts::{read_executable, require_ready, ServingImage},
@@ -308,7 +308,7 @@ impl InstanceManager {
             Ok(())
         };
         validate()?;
-        let pin = entry.retain_work();
+        let pin = WorkLease::new(entry.clone());
         validate()?;
         let expires = Some(deadline.into());
         let request = CapacityRequest::WorkerTurn {

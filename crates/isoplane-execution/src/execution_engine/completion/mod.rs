@@ -22,7 +22,7 @@ use parking_lot::Mutex;
 
 use super::{
     accounting::statistics::ExecutionMetrics,
-    lifecycle::Registration,
+    lifecycle::{Registration, WorkLease},
     operations::PendingOperations,
     route_breaker::{RouteOutcome, RouteTicket},
     state::{self, InvalidStart, PlacementRequest, ReadySignal},
@@ -149,7 +149,7 @@ impl Receipt {
 }
 
 struct State {
-    ownership: Option<tokio::sync::watch::Receiver<()>>,
+    ownership: Option<WorkLease>,
     reply: ReplyState,
     receipt: Option<Receipt>,
     record: ExecutionRecord,
@@ -206,7 +206,7 @@ impl InvocationOwner {
             .map(|receipt| receipt.placement.invocation());
         let accounting =
             ExecutionAccounting::start(entry.accounting(), record, invocation, budget)?;
-        let ownership = entry.retain_work();
+        let ownership = WorkLease::new(entry.clone());
         Ok(Arc::new(Self {
             accounting,
             entry,

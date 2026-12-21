@@ -21,20 +21,26 @@ struct Endpoint {
 /// source on an idle store does not keep the store's pool alive.
 pub(in crate::execution_engine) struct WorkSource(Weak<Registration>);
 
-/// An active poll can outlive removal from both the pool and the
-/// registration index. Repeated drain calls must still find its charge.
+/// Work can outlive removal from the pool and the current map. A
+/// repeated drain must still find the charge and its exact generation.
+#[must_use = "release the lease only after settling the work"]
 pub(in crate::execution_engine) struct WorkLease {
     _work: tokio::sync::watch::Receiver<()>,
     _owner: Arc<Registration>,
 }
 
+impl WorkLease {
+    pub(in crate::execution_engine) fn new(owner: Arc<Registration>) -> Self {
+        Self {
+            _work: owner.work.subscribe(),
+            _owner: owner,
+        }
+    }
+}
+
 impl WorkSource {
     pub(in crate::execution_engine) fn join(&self) -> Option<WorkLease> {
-        let owner = self.0.upgrade()?;
-        Some(WorkLease {
-            _work: owner.retain_work(),
-            _owner: owner,
-        })
+        self.0.upgrade().map(WorkLease::new)
     }
 }
 
