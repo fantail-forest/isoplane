@@ -22,7 +22,7 @@ impl RuntimeBaselines for ProjectBaselines {
         use BaselineBuildError::{Initialization, Verification};
         let identity = entry.identity();
         let mut current = self.current.lock().await;
-        let lease = entry.lease()?;
+        let (request, lease) = entry.lease()?;
         if let Some(held) = current
             .as_ref()
             .filter(|held| held.directory == lease.directory() && held.image.identity() == identity)
@@ -33,7 +33,6 @@ impl RuntimeBaselines for ProjectBaselines {
             });
         }
         let directory = lease.directory().to_owned();
-        let request = entry.into_request();
         let engine = WasmSandbox::new(request.source.engine.clone())
             .map_err(|error| Initialization(CaptureError::Engine(error)))?;
         // SAFETY: only a compiler bound to the developer's trusted root

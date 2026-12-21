@@ -5,10 +5,11 @@ pub use crate::compilation_cache::{
     CacheInventory, ClearReport, HostLibrary,
 };
 use crate::{
-    baseline::{BaselineBuildError, BaselineEntry, BaselinePreparation},
+    baseline::{BaselineBuildError, BaselinePreparation, RuntimeBaselines},
     compilation_cache::{CacheError, CompilationCache},
 };
-use isoplane_sandbox::wasm_sandbox::BaselineRequest;
+use isoplane_providers::artifact_manager::BaselineLease;
+use isoplane_sandbox::wasm_sandbox::{BaselineRequest, RuntimeImage};
 use std::path::{Component, Path};
 
 #[cfg(feature = "local-debug")]
@@ -94,13 +95,14 @@ impl CacheAdministration {
 }
 
 impl CacheAdministration<HostLibrary> {
-    /// Bind an ordinary development request to one entry. The provider
-    /// can neither clear the cache nor select another compiler key.
-    pub fn baseline(
+    /// Acquire just the ordinary runtime for a session. Use the same
+    /// provider binding and compiler key as explicit cache priming.
+    pub async fn prepare_baseline(
         &self,
         request: BaselineRequest,
-    ) -> Result<BaselineEntry<'_>, BaselineBuildError> {
-        BaselinePreparation::entry(&self.cache, request)
+        baselines: &impl RuntimeBaselines,
+    ) -> Result<BaselineLease<RuntimeImage>, BaselineBuildError> {
+        BaselinePreparation::acquire(&self.cache, request, baselines).await
     }
 
     /// Consume the development cache for one debug attachment. Priming and
@@ -130,7 +132,7 @@ impl CacheAdministration<HostLibrary> {
     #[cfg(feature = "local-debug")]
     pub async fn prepare_runtime(
         &self,
-        pair: crate::baseline::RuntimePair<impl crate::baseline::RuntimeBaselines>,
+        pair: crate::baseline::RuntimePair<impl RuntimeBaselines>,
     ) -> Result<crate::baseline::RuntimePreparation, AdminError> {
         crate::runtime_validation::RuntimeValidation::check_sdk(
             &pair.identity,

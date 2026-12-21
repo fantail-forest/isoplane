@@ -21,7 +21,7 @@ use isoplane_local::{
 };
 use isoplane_runtime_build::{
     administration::{AdminError, CacheAdministration, HostLibrary},
-    baseline::{BaselineBuildError, RuntimeBaselines},
+    baseline::BaselineBuildError,
 };
 use isoplane_sandbox::wasm_sandbox::{
     ApplicationBundle, CaptureError, GuestFiles, ModuleInput, NetworkAuthority, PreparationNetwork,
@@ -325,10 +325,7 @@ impl Package {
         let baseline = tokio::select! {
             biased;
             ()=stop.cancelled()=>return Err(BuildError::Stopped),
-            result=async {
-                let entry = self.cache.baseline(bundle.baseline())?;
-                baselines.acquire(entry).await
-            }=>result?,
+            result=self.cache.prepare_baseline(bundle.baseline(), baselines)=>result?,
         };
         let revision = self.settings.revision().clone();
         // SAFETY: the CLI chooses private compiler storage outside project

@@ -11,6 +11,7 @@ use crate::{
     runtime_validation::{BuildProfile, RuntimeValidation, ValidationError},
 };
 use isoplane_contracts::capacity::InitializationReservation;
+use isoplane_providers::artifact_manager::BaselineLease;
 pub use isoplane_sandbox::wasm_sandbox::BaselineImage;
 use isoplane_sandbox::wasm_sandbox::{
     BaselineRequest, CaptureError, ModulePurpose, PreparedIdentity, RuntimeImage,
@@ -57,10 +58,11 @@ impl BaselinePreparation<HostLibrary> {
 
     /// Bind the requested SDK baseline before the storage provider sees it.
     /// Key derivation stays with the compiler and includes the host library.
-    pub(crate) fn entry(
+    pub(crate) async fn acquire(
         cache: &CompilationCache<HostLibrary>,
         request: BaselineRequest,
-    ) -> Result<BaselineEntry<'_>, BaselineBuildError> {
+        baselines: &impl RuntimeBaselines,
+    ) -> Result<BaselineLease<RuntimeImage>, BaselineBuildError> {
         if request.source.policy.purpose != ModulePurpose::Baseline {
             return Err(ValidationError::UnauthorizedProfile.into());
         }
@@ -68,11 +70,13 @@ impl BaselinePreparation<HostLibrary> {
             .source
             .identity()
             .map_err(|error| BaselineBuildError::Verification(CaptureError::Encoding(error)))?;
-        Ok(BaselineEntry {
-            cache,
-            request,
-            identity,
-        })
+        baselines
+            .acquire(BaselineEntry {
+                cache,
+                request,
+                identity,
+            })
+            .await
     }
 }
 
@@ -90,14 +94,10 @@ impl BaselineEntry<'_> {
         self.identity
     }
 
-    /// Pin the cache entry for this request and build of the host library.
-    pub fn lease(&self) -> Result<Arc<StorageLease>, CacheError> {
-        self.cache.lease(&self.identity.digest())
-    }
-
-    /// Return the bound inputs for the provider to load or prepare.
-    pub fn into_request(self) -> BaselineRequest {
-        self.request
+    /// Open the bound request and its storage together under the provider's lock.
+    pub fn lease(self) -> Result<(BaselineRequest, Arc<StorageLease>), CacheError> {
+        let lease = self.cache.lease(&self.identity.digest())?;
+        Ok((self.request, lease))
     }
 }
 
@@ -260,12 +260,7 @@ pub trait RuntimeBaselines: Send + Sync {
     fn acquire(
         &self,
         entry: BaselineEntry<'_>,
-    ) -> impl std::future::Future<
-        Output = Result<
-            isoplane_providers::artifact_manager::BaselineLease<RuntimeImage>,
-            BaselineBuildError,
-        >,
-    > + Send;
+    ) -> impl std::future::Future<Output = Result<BaselineLease<RuntimeImage>, BaselineBuildError>> + Send;
 }
 
 #[cfg(feature = "local-debug")]

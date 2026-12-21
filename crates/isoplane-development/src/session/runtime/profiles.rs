@@ -3,50 +3,79 @@ use isoplane_contracts::identity::{Revision, RuntimeVersion};
 use isoplane_sandbox::wasm_sandbox::{ModuleInput, ModuleProfile, ModulePurpose};
 use std::sync::Arc;
 
-#[test]
-fn an_active_rebuild_does_not_pin_previous_compilation_entries() {
+pub(super) fn module(marker: &str, runtime: &str) -> Vec<u8> {
+    wat::parse_str(format!(
+        r#"(module {marker}
+        (memory (export "memory") 2 64)
+        (func (export "isoplane_alloc") (param i32 i32) (result i32) i32.const 128)
+        (func (export "isoplane_handle") (param i32 i32) (result i64) i64.const 0)
+        (func (export "isoplane_wake") (param i64 i32 i32) (result i64) i64.const 0)
+        (func (export "isoplane_initialize_runtime") (result i64) {runtime} i64.const 0)
+        (func (export "isoplane_initialize") (result i64) unreachable))"#
+    ))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn an_active_rebuild_does_not_pin_previous_compilation_entries() {
+    use isoplane_local::artifacts::ProjectBaselines;
+    use isoplane_runtime_build::testing::{CacheBytes, Retention};
+    use isoplane_sandbox::wasm_sandbox::ApplicationBundle;
+
     let directory = tempfile::tempdir().unwrap();
     let library = directory.path().join("runtime");
     std::fs::write(&library, b"runtime").unwrap();
     let root = directory.path().join("runtimes");
     let cache = developer_cache(&root, &library).unwrap();
-    let runtime_cache = |version: &str| {
-        use isoplane_sandbox::wasm_sandbox::ApplicationBundle;
-        let request = ApplicationBundle::new(
-            ModuleInput::new(&wat::parse_str("(module)").unwrap()),
-            Default::default(),
-            RuntimeVersion::SharedRuntime {
-                sdk_version: version.to_owned(),
+    let baselines = ProjectBaselines::default();
+    let request = |code| {
+        ApplicationBundle::new(
+            ModuleInput::new(&module("", code)),
+            SandboxProfile {
+                pooling: false,
+                ..Default::default()
             },
-            &serde_json::from_str(r#"{"name":"rebuild"}"#).unwrap(),
+            RuntimeVersion::SharedRuntime {
+                sdk_version: "1.0.0".to_owned(),
+            },
+            &serde_json::from_str(r#"{"name":"rebuild","guest_memory_bytes":4194304}"#).unwrap(),
             Default::default(),
             None,
             Default::default(),
         )
-        .baseline();
-        cache.baseline(request).unwrap().lease().unwrap()
+        .baseline()
     };
-    let previous = runtime_cache("1.0.0");
-    let old = previous.directory().to_path_buf();
-    std::fs::write(old.join("artifact"), b"compiled").unwrap();
-    let current = runtime_cache("1.1.0");
-    std::fs::write(current.directory().join("artifact"), b"compiled").unwrap();
+    let entries = || {
+        std::fs::read_dir(&root)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.is_dir())
+    };
+    let previous = cache
+        .prepare_baseline(request(""), &baselines)
+        .await
+        .unwrap();
+    let old = entries().next().unwrap();
+    let current = cache
+        .prepare_baseline(request("nop"), &baselines)
+        .await
+        .unwrap();
+    let active = entries().find(|path| path != &old).unwrap();
     drop(previous);
-    isoplane_runtime_build::testing::Retention::new(
-        root,
-        isoplane_runtime_build::testing::CacheBytes(0),
-    )
-    .unwrap()
-    .prune()
-    .unwrap();
+    drop(baselines);
+    Retention::new(root, CacheBytes(0))
+        .unwrap()
+        .prune()
+        .unwrap();
     assert!(
         !old.exists(),
         "the active rebuild must not pin an obsolete artifact from the same runtime"
     );
     assert!(
-        current.directory().exists(),
+        active.exists(),
         "retention must preserve the current rebuild's storage"
     );
+    drop(current);
 }
 
 #[test]

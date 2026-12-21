@@ -1,4 +1,4 @@
-use super::developer_cache;
+use super::{developer_cache, profiles::module};
 use isoplane_contracts::identity::{SdkRuntime, RUNTIME_MODULE};
 use isoplane_local::artifacts::ProjectBaselines;
 use isoplane_runtime_build::{
@@ -7,19 +7,6 @@ use isoplane_runtime_build::{
 };
 use isoplane_sandbox::wasm_sandbox::{ApplicationBundle, ModuleInput, SandboxProfile};
 use sha2::Digest;
-
-fn module(marker: &str, runtime: &str) -> Vec<u8> {
-    wat::parse_str(format!(
-        r#"(module {marker}
-        (memory (export "memory") 2 64)
-        (func (export "isoplane_alloc") (param i32 i32) (result i32) i32.const 128)
-        (func (export "isoplane_handle") (param i32 i32) (result i64) i64.const 0)
-        (func (export "isoplane_wake") (param i64 i32 i32) (result i64) i64.const 0)
-        (func (export "isoplane_initialize_runtime") (result i64) {runtime} i64.const 0)
-        (func (export "isoplane_initialize") (result i64) unreachable))"#
-    ))
-    .unwrap()
-}
 
 fn identity(ordinary: &[u8], sdk: &str, host: &str) -> SdkRuntime {
     let json = serde_json::json!({
