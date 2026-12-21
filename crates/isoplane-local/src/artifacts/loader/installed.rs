@@ -10,7 +10,7 @@ use crate::artifacts::{
 use crate::protected;
 use isoplane_contracts::identity::{CodeTier, HostGrant};
 use isoplane_providers::{
-    application_metadata_source::Descriptor,
+    application_metadata_source::{ApplicationMetadataSource, Descriptor},
     artifact_manager::{ArtifactError, TemplateLease},
 };
 use isoplane_sandbox::wasm_sandbox::{
@@ -59,45 +59,83 @@ impl ExecutableLoader<Installation> {
         })
     }
 
-    /// The owning store can request metadata for this exact installation
-    /// only after verifying the caller's backing lease.
-    pub(in crate::artifacts) fn location(
-        &self,
-        pin: &RegistrationPin,
-    ) -> Result<(&str, &Path), ArtifactError> {
-        pin.verify(&self.source.registry).map_err(private)?;
-        Ok((&self.source.owner, self.source.registry.path()))
-    }
-
-    pub(in crate::artifacts) async fn load(
+    /// Open one revision under its file lease. Only the metadata service
+    /// and a loader pinned to this exact receipt leave the storage worker.
+    pub(in crate::artifacts) async fn bind(
         self: &Arc<Self>,
+        pin: Arc<RegistrationPin>,
+    ) -> Result<(impl ApplicationMetadataSource, ExecutableLoader<Pinned>), ArtifactError> {
+        let loader = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let installation = &loader.source;
+            let (metadata, recheck) = installation.pinned(&pin, |receipt| {
+                crate::catalog::installed_revision(
+                    &installation.owner,
+                    installation.registry.path(),
+                    receipt,
+                )
+                .map_err(ArtifactError::from)
+            })?;
+            let settings = loader.clone();
+            let check = pin.clone();
+            let images = loader.clone();
+            let backing = pin.clone();
+            let source = ImageSource {
+                revalidate: Box::new(move || {
+                    settings
+                        .source
+                        .pinned(&check, |_| recheck().map_err(ArtifactError::from))
+                }),
+                reload: Box::new(move || {
+                    images
+                        .source
+                        .pinned(&backing, |receipt| images.source.restore(receipt))
+                }),
+            };
+            Ok((
+                metadata,
+                ExecutableLoader {
+                    source: Pinned {
+                        loader,
+                        pin,
+                        source,
+                    },
+                },
+            ))
+        })
+        .await
+        .map_err(|_| ArtifactError::Unavailable)?
+    }
+}
+
+/// Neither the restore operation nor the grant check can be replaced
+/// between metadata lookup and the first load.
+pub(in crate::artifacts) struct Pinned {
+    loader: Arc<ExecutableLoader<Installation>>,
+    pin: Arc<RegistrationPin>,
+    source: ImageSource,
+}
+
+impl ExecutableLoader<Pinned> {
+    pub(in crate::artifacts) async fn load(
+        self,
         descriptor: Descriptor,
         grant: HostGrant,
-        pin: Arc<RegistrationPin>,
-        revalidate: impl Fn() -> Result<(), ArtifactError> + Send + Sync + 'static,
     ) -> Result<ImageLease, ArtifactError> {
+        let Pinned {
+            loader,
+            pin,
+            source,
+        } = self.source;
         let reference = descriptor.template.ok_or(ArtifactError::Missing)?;
-        if descriptor.owner != self.source.owner
+        if descriptor.owner != loader.source.owner
             || descriptor.condition != pin.receipt().condition()
             || descriptor.policy != pin.receipt().manifest
             || reference != pin.receipt().template()
         {
             return Err(ArtifactError::Corrupt);
         }
-        grant.verify(&self.source.owner, &reference)?;
-        // The initial read and recovery use the same bound loader. A
-        // grant check holds the identical pin without reopening the image.
-        let images = self.clone();
-        let backing = pin.clone();
-        let settings = self.clone();
-        let source = ImageSource {
-            revalidate: Box::new(move || settings.source.pinned(&pin, |_| revalidate())),
-            reload: Box::new(move || {
-                images
-                    .source
-                    .pinned(&backing, |receipt| images.source.restore(receipt))
-            }),
-        };
+        grant.verify(&loader.source.owner, &reference)?;
         let (image, source) =
             tokio::task::spawn_blocking(move || (source.reload)().map(|image| (image, source)))
                 .await
@@ -111,7 +149,7 @@ impl ExecutableLoader<Installation> {
                 tier: CodeTier::Optimized,
                 image,
             },
-            self.source.engine.clone(),
+            loader.source.engine.clone(),
             Some(source),
         )
     }

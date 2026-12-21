@@ -181,17 +181,12 @@ impl LocalArtifactStore {
     ) -> Result<ImageLease, ArtifactError> {
         use isoplane_providers::application_metadata_source::ApplicationMetadataSource;
 
-        let (owner, registry) = loader.location(&pin)?;
-        let (source, recheck) = crate::catalog::installed_revision(owner, registry, pin.receipt())?;
         let revision = pin.receipt().revision();
+        let (source, pinned) = loader.bind(pin).await?;
         let descriptor = source.describe(&revision).await?;
         let reference = descriptor.template.as_ref().ok_or(ArtifactError::Missing)?;
         let grant = source.host_grant(&revision, reference).await?;
-        loader
-            .load(descriptor, grant, pin, move || {
-                recheck().map_err(ArtifactError::from)
-            })
-            .await
+        pinned.load(descriptor, grant).await
     }
 }
 
