@@ -40,8 +40,34 @@ fn retained_non_timer_work_arms_the_idle_stop() {
             .test_platform()
             .test_context(&slot.scopes().test_platform().test_retained())
             .unwrap();
-        slot.background().charge(Duration::from_secs(30));
         slot.idle.begin(slot.background().now());
+
+        // Keep the turn while the expiry worker waits. A retained task
+        // with available credit must already be unable to run.
+        use crate::execution_engine::accounting::{
+            reactor::{Attribution, TaskUsage},
+            ApplicationUsage,
+        };
+        use std::{
+            future::Future,
+            pin::pin,
+            task::{Context, Waker},
+        };
+        let task = TaskUsage::new(
+            Arc::new(ApplicationUsage::new()),
+            Attribution::new(slot.background()),
+        );
+        let mut ran = false;
+        {
+            let mut work = pin!(task.measure(async { ran = true }));
+            assert!(work
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_ready());
+        }
+        assert!(!ran, "retained reactor work ran past the idle deadline");
+
+        slot.background().charge(Duration::from_secs(30));
         assert_eq!(
             retained.callbacks().signal(ControlSignal::Background),
             SignalResult::Inactive,

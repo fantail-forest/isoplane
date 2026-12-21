@@ -430,10 +430,13 @@ impl RequestBackgroundTurn for BackgroundWork {
 impl PollAccount for BackgroundWork {
     fn enter(self: Arc<Self>) -> Result<(), PollBlocked> {
         let mut credit = self.credit.lock();
-        if credit.retired {
+        // A retained task may wake independently of the store. The idle
+        // cutoff applies even while the expiry worker is waiting for a turn.
+        let now = self.now();
+        if credit.retired || self.idle.expired(now) {
             return Err(PollBlocked::Closed);
         }
-        if credit.allowance(self.now()).is_err() {
+        if credit.allowance(now).is_err() {
             drop(credit);
             return Err(PollBlocked::Wait(Box::pin(async move {
                 self.wait_for_credit().await

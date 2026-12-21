@@ -408,7 +408,7 @@ impl ResidentInstance {
     }
 
     pub fn discard(&self) {
-        self.idle.cancel();
+        self.idle.stop_watching();
         self.store.discard()
     }
 }

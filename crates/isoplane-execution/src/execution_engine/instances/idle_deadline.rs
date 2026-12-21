@@ -58,8 +58,12 @@ impl IdleDeadline {
         });
     }
 
-    pub(super) fn cancel(&self) {
-        self.0.lock().take();
+    /// Stop callbacks without reopening an expired poll account during
+    /// teardown. Only admission can clear the deadline.
+    pub(super) fn stop_watching(&self) {
+        if let Some(window) = self.0.lock().as_mut() {
+            window.watch.take();
+        }
     }
 
     #[cfg(test)]
