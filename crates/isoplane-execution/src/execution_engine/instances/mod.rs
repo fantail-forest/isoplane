@@ -1,4 +1,5 @@
 //! Placement, grace holds and exclusive reservations on live instances.
+mod bindings;
 mod directory;
 pub(super) use directory::ResidentLookup;
 use directory::{Resident, Residents};
@@ -21,6 +22,7 @@ mod reservations;
 mod resident;
 #[cfg(any(test, feature = "test-util"))]
 pub(super) mod fixtures {
+    pub use super::bindings::ResidentBindings as InstanceExecution;
     #[cfg(test)]
     pub(in crate::execution_engine) use super::idle::{Allocation, FixturePool};
 

@@ -12,7 +12,7 @@ use super::{
 };
 use crate::execution_engine::{
     background::BackgroundWork,
-    state::{scope::InstanceExecution, ExecutionLease, SettlementLease},
+    state::{ExecutionLease, SettlementLease},
 };
 
 pub(in crate::execution_engine) struct Settling<'a> {
@@ -37,8 +37,8 @@ impl SettlementLease<'_> {
         self.0.slot.id()
     }
 
-    pub(in crate::execution_engine) fn scopes(&self) -> &InstanceExecution {
-        self.0.slot.scopes()
+    pub(in crate::execution_engine) fn scopes(&self) -> super::bindings::SettlementScopes<'_> {
+        self.0.slot.scopes().settlement()
     }
 
     pub(in crate::execution_engine) fn background(&self) -> &Arc<BackgroundWork> {

@@ -189,7 +189,9 @@ impl InstanceManager {
             record,
             owner,
             responder,
-        } = job.enter(slot.scopes(), source.label());
+        } = job.enter(slot.id(), source.label(), |scope, attribution| {
+            slot.scopes().start_request(scope, attribution)
+        });
         self.occupancy.insert_active(
             slot.id(),
             InFlight::request(owner.clone(), request, responder),

@@ -347,7 +347,8 @@ fn a_parked_dispatch_completes_once_as_a_guest_trap_only_when_it_trapped() {
             .slot(executor.resident_ids()[0])
             .expect("parked instance");
         if latched {
-            slot.scopes().latch_trap(TrapCode::CapabilityViolation);
+            slot.test_context()
+                .latch_trap(TrapCode::CapabilityViolation);
         }
         let future = executor.futures().live_guest_future_ids()[0];
         executor.complete_future(

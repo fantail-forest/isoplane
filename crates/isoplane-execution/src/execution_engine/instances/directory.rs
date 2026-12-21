@@ -153,7 +153,7 @@ impl ResidentLookup {
         }
         match work {
             state::ReadyWork::Dispatch { dispatch, .. } => {
-                slot.scopes().dispatch(*dispatch)?;
+                slot.scopes().settlement().dispatch(*dispatch)?;
             }
             state::ReadyWork::Background(_) if slot.idle_expired() => return None,
             _ => {}

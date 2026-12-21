@@ -5,8 +5,9 @@ use std::sync::Arc;
 
 use parking_lot::Mutex;
 
+use super::bindings::ResidentBindings;
 use super::InstanceLease;
-use crate::execution_engine::state::{scope::InstanceExecution, WakeClass};
+use crate::execution_engine::state::WakeClass;
 use isoplane_contracts::identity::{InstanceId, RegistrationId, Revision};
 
 /// Lifecycle state shared with the host interface.
@@ -221,7 +222,7 @@ pub(super) struct ParkBoundary {
 }
 
 pub struct ResidentInstance {
-    scopes: Arc<InstanceExecution>,
+    scopes: Arc<ResidentBindings>,
     store: InstanceStore,
     pub(super) idle: Arc<super::IdleDeadline>,
     execution: Mutex<Execution>,
@@ -237,7 +238,7 @@ pub struct ResidentInstance {
 impl ResidentInstance {
     #[cfg(test)]
     pub(in crate::execution_engine) fn fixture(
-        scopes: Arc<InstanceExecution>,
+        scopes: Arc<ResidentBindings>,
         store: InstanceStore,
     ) -> Self {
         let idle = scopes.background().test_deadline();
@@ -245,7 +246,7 @@ impl ResidentInstance {
     }
 
     pub(super) fn new(
-        scopes: Arc<InstanceExecution>,
+        scopes: Arc<ResidentBindings>,
         store: InstanceStore,
         idle: Arc<super::IdleDeadline>,
     ) -> Self {
@@ -278,7 +279,7 @@ impl ResidentInstance {
         self.scopes.memory_limit()
     }
 
-    pub(in crate::execution_engine) fn scopes(&self) -> &InstanceExecution {
+    pub(super) fn scopes(&self) -> &ResidentBindings {
         &self.scopes
     }
 
@@ -290,7 +291,7 @@ impl ResidentInstance {
 
     /// Integration fixtures may retain a context after the resident leaves.
     #[cfg(any(test, feature = "test-util"))]
-    pub fn test_context(&self) -> &Arc<InstanceExecution> {
+    pub fn test_context(&self) -> &Arc<ResidentBindings> {
         &self.scopes
     }
 
@@ -467,7 +468,7 @@ mod tests {
 
     use isoplane_sandbox::wasm_sandbox::{EntryError, WasmSandbox};
 
-    fn ctx_for(id: InstanceId) -> Arc<InstanceExecution> {
+    fn ctx_for(id: InstanceId) -> Arc<ResidentBindings> {
         Arc::new(crate::fakes::instance_ctx(
             id,
             isoplane_contracts::config::Limits::default(),

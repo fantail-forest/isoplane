@@ -8,12 +8,10 @@ use isoplane_sandbox::wasm_sandbox::{
 };
 
 use crate::execution_engine::instances::{
-    resident::ResidentInstance, IdleDeadline, InstanceManager,
+    bindings::ResidentBindings, resident::ResidentInstance, IdleDeadline, InstanceManager,
 };
 use crate::execution_engine::{
-    background::BackgroundLifetime,
-    lifecycle::Registration,
-    state::{scope::InstanceExecution, PlacementError},
+    background::BackgroundLifetime, lifecycle::Registration, state::PlacementError,
 };
 
 impl InstanceManager {
@@ -53,14 +51,14 @@ impl InstanceManager {
             &entry.generation().executable,
         )?;
         let idle = Arc::new(IdleDeadline::default());
-        let ctx = Arc::new(InstanceExecution::on_platform(
+        let bindings = Arc::new(ResidentBindings::on_platform(
             platform,
             entry.usage(),
             self.runtime.clone(),
             self.occupancy.request_limit(),
             BackgroundLifetime::new(idle.clone(), entry.work_source()),
         ));
-        let mut request = ctx.reserve(backing);
+        let mut request = bindings.reserve(backing);
         let generation = entry.generation();
         let mapping = if consume_prefetch {
             generation.mapping.take()
@@ -82,6 +80,6 @@ impl InstanceManager {
             ActivationError::Capacity => PlacementError::Busy,
             definitive => PlacementError::Activation(definitive),
         })?;
-        Ok(Arc::new(ResidentInstance::new(ctx, store, idle)))
+        Ok(Arc::new(ResidentInstance::new(bindings, store, idle)))
     }
 }

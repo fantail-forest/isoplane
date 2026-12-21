@@ -1,6 +1,5 @@
 #[cfg(test)]
 mod http;
-mod instance;
 #[cfg(test)]
 mod observability;
 #[cfg(test)]
@@ -8,8 +7,7 @@ mod resource_tests;
 #[cfg(all(test, feature = "rust-guests"))]
 mod trace_spans;
 
-pub use instance::InstanceExecution;
-pub(in crate::execution_engine) use instance::ParkedScope;
+pub use crate::execution_engine::instances::fixtures::InstanceExecution;
 
 /// Serving import adapter specialized for execution's invocation scopes.
 #[cfg(any(test, feature = "test-util"))]

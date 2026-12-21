@@ -8,6 +8,7 @@ use std::{collections::VecDeque, num::NonZeroU16, sync::Arc};
 use waiting::WaitingStart;
 
 use super::{
+    bindings::{ParkedScope, SettlementScopes},
     resident::{Exclusive, ResidentInstance},
     InstanceLease,
 };
@@ -16,11 +17,7 @@ use isoplane_contracts::{capacity::CapacityLease, identity::InstanceId};
 use super::InstanceManager;
 use crate::execution_engine::{
     completion::{InvocationOwner, Responder, TurnRecovery},
-    state::{
-        index::ShardedMap,
-        scope::{InstanceExecution, ParkedScope},
-        DispatchAddress, SettlementLease, UnstartedInvocation,
-    },
+    state::{index::ShardedMap, DispatchAddress, SettlementLease, UnstartedInvocation},
 };
 
 /// The request charge stays attached while the guest is parked, including
@@ -135,7 +132,7 @@ pub(in crate::execution_engine) enum WithdrawnStart {
 /// start can outlive a discarded store, in which case there are no scopes.
 pub(in crate::execution_engine) struct StoppedWork<'a> {
     pub(in crate::execution_engine) instance: InstanceId,
-    pub(in crate::execution_engine) scopes: Option<&'a InstanceExecution>,
+    pub(in crate::execution_engine) scopes: Option<SettlementScopes<'a>>,
     pub(in crate::execution_engine) dispatches: Vec<InFlight>,
 }
 
@@ -153,8 +150,8 @@ impl InterruptedTurn<'_> {
         self.instance
     }
 
-    pub(in crate::execution_engine) fn scopes(&self) -> Option<&InstanceExecution> {
-        self.slot.map(|slot| slot.scopes())
+    pub(in crate::execution_engine) fn scopes(&self) -> Option<SettlementScopes<'_>> {
+        self.slot.map(|slot| slot.scopes().settlement())
     }
 
     pub(in crate::execution_engine) fn finish(
@@ -290,7 +287,7 @@ impl Occupancy {
             .unwrap_or_default();
         StoppedWork {
             instance,
-            scopes: Some(slot.scopes()),
+            scopes: Some(slot.scopes().settlement()),
             dispatches,
         }
     }
@@ -408,7 +405,7 @@ impl InstanceManager {
             let slot = self.residents.locate(id);
             running(StoppedWork {
                 instance: id,
-                scopes: slot.as_ref().map(|slot| slot.scopes()),
+                scopes: slot.as_ref().map(|slot| slot.scopes().settlement()),
                 dispatches: group.dispatches,
             });
             if let Some(slot) = slot {

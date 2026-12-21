@@ -1,5 +1,6 @@
 //! Values shared by admission, instance ownership and invocation completion.
 pub(super) mod index;
+#[cfg(any(test, feature = "test-util"))]
 pub(super) mod scope;
 
 use isoplane_sandbox::wasm_sandbox::DispatchScope;
@@ -93,12 +94,16 @@ impl UnstartedInvocation {
 
     pub(super) fn enter(
         self,
-        destination: &scope::InstanceExecution,
+        instance: InstanceId,
         source: &'static str,
+        install: impl FnOnce(
+            DispatchScope,
+            super::accounting::reactor::Attribution,
+        ) -> isoplane_contracts::identity::OperationId,
     ) -> StartedInvocation {
         let mut record = self.record;
-        self.owner.acquired(destination.instance(), source);
-        record.cancel_future = destination.start_request(self.scope, self.owner.attribution());
+        self.owner.acquired(instance, source);
+        record.cancel_future = install(self.scope, self.owner.attribution());
         StartedInvocation {
             record,
             owner: self.owner,

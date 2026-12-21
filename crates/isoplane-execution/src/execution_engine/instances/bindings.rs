@@ -1,3 +1,5 @@
+//! Placement binds a platform and its operation accounts to one resident.
+//! Only a borrowed view of existing dispatches crosses into settlement.
 use std::sync::Arc;
 
 use isoplane_contracts::guest::status::TrapCode;
@@ -19,13 +21,13 @@ use isoplane_sandbox::wasm_sandbox::{IdleTimers, InstancePlatform, RequestStream
 /// Borrow the instance through the exclusive lease until the result has
 /// been taken. A stale ticket drops this value without switching scopes.
 #[must_use]
-pub(in crate::execution_engine) struct ParkedScope<'a> {
+pub(super) struct ParkedScope<'a> {
     platform: &'a InstancePlatform,
     state: Arc<DispatchScope>,
 }
 
 impl ParkedScope<'_> {
-    pub(in crate::execution_engine) fn enter(self) {
+    pub(super) fn enter(self) {
         self.platform.resume(
             crate::execution_engine::accounting::wall_millis(),
             self.state,
@@ -33,32 +35,32 @@ impl ParkedScope<'_> {
     }
 }
 
-/// Execution's active scopes and accounting for one physical instance.
-pub struct InstanceExecution {
+/// The instance manager is the only producer of serving scopes.
+pub struct ResidentBindings {
     background: Arc<crate::execution_engine::background::BackgroundWork>,
     platform: Arc<InstancePlatform>,
     /// Fixtures can exercise placement without starting a reactor.
     operations: Option<ResidentOperations>,
 }
 
-impl InstanceExecution {
-    pub(in crate::execution_engine) fn streams(&self) -> &RequestStreams {
-        self.platform.streams()
+impl ResidentBindings {
+    pub(super) fn settlement(&self) -> SettlementScopes<'_> {
+        SettlementScopes(&self.platform)
     }
 
-    pub(in crate::execution_engine) fn revision(&self) -> &Revision {
+    pub(super) fn revision(&self) -> &Revision {
         self.platform.revision()
     }
 
-    pub(in crate::execution_engine) fn tenant(&self) -> &str {
+    pub(super) fn tenant(&self) -> &str {
         self.platform.tenant()
     }
 
-    pub(in crate::execution_engine) fn memory_limit(&self) -> u64 {
+    pub(super) fn memory_limit(&self) -> u64 {
         self.platform.limits().instance_memory_max
     }
 
-    pub(in crate::execution_engine) fn reserve(
+    pub(super) fn reserve(
         &self,
         backing: impl Send + 'static,
     ) -> isoplane_sandbox::wasm_sandbox::StoreRequest {
@@ -80,8 +82,8 @@ impl InstanceExecution {
     }
 
     #[cfg(any(test, feature = "test-util"))]
-    pub fn bindings(&self) -> super::LivePlatform {
-        super::LivePlatform::new(self.platform.clone())
+    pub fn bindings(&self) -> isoplane_sandbox::wasm_sandbox::testing::ServingPlatform {
+        isoplane_sandbox::wasm_sandbox::testing::ServingPlatform::new(self.platform.clone())
     }
 
     #[cfg(any(test, feature = "test-util"))]
@@ -97,7 +99,7 @@ impl InstanceExecution {
             .host()
     }
 
-    pub(in crate::execution_engine) fn has_runnable_operation(&self) -> bool {
+    pub(super) fn has_runnable_operation(&self) -> bool {
         self.operations
             .as_ref()
             .is_some_and(ResidentOperations::has_runnable)
@@ -115,7 +117,7 @@ impl InstanceExecution {
                 .is_some_and(ResidentOperations::has_retained)
     }
 
-    pub(in crate::execution_engine) fn report_background(&self) {
+    pub(super) fn report_background(&self) {
         let connections = self
             .operations
             .as_ref()
@@ -135,7 +137,7 @@ impl InstanceExecution {
     }
 
     /// Observe retained host operations even if no timer can run.
-    pub(in crate::execution_engine) fn retained_timers(&self) -> Option<IdleTimers> {
+    pub(super) fn retained_timers(&self) -> Option<IdleTimers> {
         let timers = self.platform.idle_timers();
         if timers.is_some() || self.has_background_work() {
             self.report_background();
@@ -161,7 +163,7 @@ impl InstanceExecution {
         )
     }
 
-    pub(in crate::execution_engine) fn on_platform(
+    pub(super) fn on_platform(
         platform: InstancePlatform,
         meters: Arc<ApplicationUsage>,
         runtime: Arc<ServingOperations>,
@@ -249,10 +251,7 @@ impl InstanceExecution {
         }
     }
 
-    pub(in crate::execution_engine) fn parked(
-        &self,
-        target: DispatchAddress,
-    ) -> Option<ParkedScope<'_>> {
+    pub(super) fn parked(&self, target: DispatchAddress) -> Option<ParkedScope<'_>> {
         if self.instance() != target.instance {
             return None;
         }
@@ -281,7 +280,11 @@ impl InstanceExecution {
     /// Starts the state for a new dispatch and makes it current. A dispatch
     /// with the same id that is still in progress is ended first.
     #[cfg(any(test, feature = "test-util"))]
-    pub(super) fn start_dispatch(&self, now_ms: u64, dispatch: u64) -> Arc<DispatchScope> {
+    pub(in crate::execution_engine) fn start_dispatch(
+        &self,
+        now_ms: u64,
+        dispatch: u64,
+    ) -> Arc<DispatchScope> {
         let dispatch = DispatchId::from_number(dispatch);
         self.end_dispatch(dispatch);
         if dispatch == DispatchId::BACKGROUND {
@@ -297,7 +300,7 @@ impl InstanceExecution {
 
     /// All scope data is fixed before guest entry. Only the implicit
     /// cancellation id enters the guest record.
-    pub(in crate::execution_engine) fn start_request(
+    pub(super) fn start_request(
         &self,
         scope: DispatchScope,
         attribution: Attribution,
@@ -317,20 +320,14 @@ impl InstanceExecution {
         cancellation
     }
 
-    pub(in crate::execution_engine) fn start_background(&self) {
+    pub(super) fn start_background(&self) {
         self.platform
             .start_background(crate::execution_engine::accounting::wall_millis());
     }
 
+    #[cfg(any(test, feature = "test-util"))]
     pub(in crate::execution_engine) fn end_dispatch(&self, dispatch: DispatchId) {
         self.platform.end_dispatch(dispatch);
-    }
-
-    pub(in crate::execution_engine) fn dispatch(
-        &self,
-        dispatch: DispatchId,
-    ) -> Option<Arc<DispatchScope>> {
-        self.platform.dispatch(dispatch)
     }
 
     #[cfg(any(test, feature = "test-util"))]
@@ -347,11 +344,39 @@ impl InstanceExecution {
         self.platform.current().id()
     }
 
+    #[cfg(any(test, feature = "test-util"))]
     pub fn take_trap(&self) -> Option<TrapCode> {
-        self.platform.take_trap()
+        self.settlement().take_trap()
     }
+
     #[cfg(any(test, feature = "test-util"))]
     pub fn latch_trap(&self, code: TrapCode) {
         self.platform.latch_trap(code)
+    }
+}
+
+/// Borrowed during settlement or withdrawal. A caller can resolve and
+/// retire an existing dispatch but cannot select or install a scope.
+#[derive(Clone, Copy)]
+pub(in crate::execution_engine) struct SettlementScopes<'a>(&'a InstancePlatform);
+
+impl SettlementScopes<'_> {
+    pub(in crate::execution_engine) fn dispatch(
+        &self,
+        dispatch: DispatchId,
+    ) -> Option<Arc<DispatchScope>> {
+        self.0.dispatch(dispatch)
+    }
+
+    pub(in crate::execution_engine) fn streams(&self) -> &RequestStreams {
+        self.0.streams()
+    }
+
+    pub(in crate::execution_engine) fn take_trap(&self) -> Option<TrapCode> {
+        self.0.take_trap()
+    }
+
+    pub(in crate::execution_engine) fn end_dispatch(&self, dispatch: DispatchId) {
+        self.0.end_dispatch(dispatch);
     }
 }
