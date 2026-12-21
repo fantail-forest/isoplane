@@ -9,7 +9,7 @@ mod output;
 mod reply;
 pub use output::ReplyOutput;
 mod upload;
-pub use reply::{ReplySettlement, ReplyStream};
+pub use reply::{ReplyDelivery, ReplyEnd, ReplySettlement, ReplyStream};
 pub use upload::UploadReader;
 
 use super::api::{Operation, OperationContext, OperationError, OperationResult, OperationValue};

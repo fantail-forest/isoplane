@@ -1,7 +1,7 @@
 use isoplane_contracts::identity::DispatchId;
 use std::sync::Arc;
 
-use isoplane_sandbox::wasm_sandbox::Completion;
+use isoplane_sandbox::wasm_sandbox::{Completion, ReplyEnd};
 
 use super::{
     BoundaryAction, InvocationCompletion, InvocationOwner, InvocationReply, TerminalReason,
@@ -22,15 +22,13 @@ impl InvocationCompletion {
         let stream = dispatch.reply_for(owner.accounting.invocation()?)?;
         let cancellation = Arc::downgrade(&self.cancellation);
         let target = slot.grace_target(owner);
-        let response = Arc::downgrade(&stream);
         let active = Arc::downgrade(&dispatch);
-        stream.on_end_requested(Box::new(move || {
-            let (Some(cancellation), Some(stream), Some(dispatch)) =
-                (cancellation.upgrade(), response.upgrade(), active.upgrade())
+        stream.on_end_requested(Box::new(move |reason| {
+            let (Some(cancellation), Some(dispatch)) = (cancellation.upgrade(), active.upgrade())
             else {
                 return;
             };
-            if stream.is_cancelled() || stream.failure().is_some() {
+            if reason.cancels_dispatch() {
                 dispatch.request_cancellation();
                 cancellation.arm(&target);
             }
@@ -124,43 +122,41 @@ impl InvocationCompletion {
         let owner = slot.owner(did)?;
         let dispatch = slot.scopes().dispatch(did)?;
         let stream = dispatch.reply_for(owner.accounting.invocation()?)?;
-        let failure = stream.failure();
-        let ended_by_client = stream.is_cancelled() || failure.is_some();
-        let head = if ended_by_client {
-            None
-        } else {
-            let head = stream.no_body_head()?;
-            // A trap in the same slice is the dispatch's outcome, not the head.
-            if completion.is_some_and(|completion| {
+        let end = stream.requested_end()?;
+        let cancel = end.cancels_dispatch();
+        // A trap in the same slice takes precedence over a provisional head.
+        if !cancel
+            && completion.is_some_and(|completion| {
                 !matches!(completion, Completion::Done | Completion::Parked)
-            }) {
-                return None;
-            }
-            Some(head)
-        };
+            })
+        {
+            return None;
+        }
         if slot.has_responder(did) {
-            let result = match head {
-                Some(isoplane_contracts::streams::ReplyHead { status, headers }) => {
-                    owner.result(status, headers, vec![], Completion::Done, None)
+            let result = match end {
+                ReplyEnd::Suppressed(head) => {
+                    owner.result(head.status, head.headers, vec![], Completion::Done, None)
                 }
-                None => {
-                    let status = if failure.is_some() { 502 } else { 499 };
-                    let terminal = if failure.is_some() {
-                        TerminalReason::TransportFailure
-                    } else {
-                        TerminalReason::RequestCancelled
-                    };
-                    owner.select(terminal, status);
-                    let reason = failure.unwrap_or_else(|| "request_cancelled".into());
-                    owner.result(status, vec![], vec![], Completion::Trapped, Some(reason))
+                ReplyEnd::Disconnected => {
+                    owner.select(TerminalReason::RequestCancelled, 499);
+                    owner.result(
+                        499,
+                        vec![],
+                        vec![],
+                        Completion::Trapped,
+                        Some("request_cancelled".into()),
+                    )
+                }
+                ReplyEnd::Failed(error) => {
+                    owner.select(TerminalReason::TransportFailure, 502);
+                    owner.result(502, vec![], vec![], Completion::Trapped, Some(error))
                 }
             };
             self.respond(slot, did, result);
-            // The response is final: the front end sends it now, whatever the
-            // guest does next.
-            drop(stream.clone().settlement());
+            // The front end may send the settled reply while guest cleanup continues.
+            drop(stream.settlement());
         }
-        if !ended_by_client {
+        if !cancel {
             return None;
         }
         dispatch.request_cancellation();

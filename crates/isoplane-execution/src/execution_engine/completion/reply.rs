@@ -1,8 +1,9 @@
 //! The per-invocation answer and its handoff to the HTTP stream.
 #[cfg(any(test, feature = "test-util"))]
 use isoplane_contracts::identity::InstanceId;
+use isoplane_contracts::streams::ReplyHead;
 use isoplane_contracts::{dispatch::Cancellation, identity::DispatchId};
-use isoplane_sandbox::wasm_sandbox::{Completion, ReplyStream};
+use isoplane_sandbox::wasm_sandbox::{Completion, ReplyDelivery, ReplyStream};
 use parking_lot::Mutex;
 use std::sync::Arc;
 use tokio::sync::oneshot;
@@ -36,6 +37,24 @@ pub struct InvocationReply {
 }
 
 impl InvocationReply {
+    fn into_delivery(mut self) -> ReplyDelivery {
+        // A completed guest may return any HTTP status. Only host-classified
+        // failures discard the payload and all but the retry instruction.
+        if self.completion != Completion::Done {
+            self.body = bytes::Bytes::new();
+            self.headers
+                .retain(|(name, _)| name.eq_ignore_ascii_case("retry-after"));
+        }
+        ReplyDelivery {
+            head: ReplyHead {
+                status: self.status,
+                headers: self.headers,
+            },
+            body: self.body,
+            stream_error: self.trap,
+        }
+    }
+
     pub(super) fn with_retry_after(mut self) -> Self {
         self.headers.push((
             "retry-after".into(),
@@ -119,7 +138,12 @@ impl Responder {
                     answer.await
                 }
             };
-            deliver(&stream, dispatch_id, result);
+            stream.deliver(
+                dispatch_id,
+                result
+                    .map(InvocationReply::into_delivery)
+                    .map_err(|error| format!("dispatch failed: {error}")),
+            );
         })
     }
 
@@ -163,42 +187,4 @@ impl Responder {
             );
         }
     }
-}
-
-fn deliver(
-    stream: &ReplyStream,
-    dispatch_id: DispatchId,
-    result: Result<InvocationReply, tokio::sync::oneshot::error::RecvError>,
-) {
-    match result {
-        Ok(mut result) => {
-            // Only a completed guest dispatch owns its response body. A guest may
-            // intentionally return any HTTP status, including a 5xx.
-            if result.completion != isoplane_sandbox::wasm_sandbox::Completion::Done {
-                // The invocation owner publishes the classified failure.
-                // Transport diagnostics cannot include guest abort text.
-                result.body = bytes::Bytes::new();
-                result
-                    .headers
-                    .retain(|(name, _)| name.eq_ignore_ascii_case("retry-after"));
-            }
-            if stream.has_started() {
-                // A successful stream ends at the owner's handoff.
-                if let Some(error) = result.trap {
-                    stream.fail(error);
-                }
-            } else {
-                if let Err(error) =
-                    stream.start_buffered(result.status, result.headers, result.body)
-                {
-                    stream.fail(format!("buffered response: {error:?}"));
-                }
-            }
-        }
-        Err(error) => stream.fail(format!("dispatch failed: {error}")),
-    }
-    if !stream.has_owner() {
-        stream.acknowledge_settlement();
-    }
-    stream.record_buffers(dispatch_id);
 }

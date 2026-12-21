@@ -1,6 +1,5 @@
 use isoplane_contracts::identity::DispatchId;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use crate::wasm_sandbox::api::OperationError;
@@ -11,6 +10,21 @@ use parking_lot::Mutex;
 use tokio::sync::Notify;
 
 use isoplane_contracts::streams::{ReplyHead, StreamError};
+
+/// The reason the requester asks the execution owner to settle a reply.
+/// Suppression remains provisional until the boundary acknowledges it.
+#[derive(Clone, Debug)]
+pub enum ReplyEnd {
+    Suppressed(ReplyHead),
+    Disconnected,
+    Failed(String),
+}
+
+impl ReplyEnd {
+    pub fn cancels_dispatch(&self) -> bool {
+        matches!(self, Self::Disconnected | Self::Failed(_))
+    }
+}
 
 #[derive(Default)]
 struct State {
@@ -27,30 +41,59 @@ struct State {
     read_to_end: bool,
     closing: bool,
     write_turn: u64,
-    cancelled: bool,
-    disposition: Option<Disposition>,
+    next_write: u64,
+    end: Option<ReplyEnd>,
     settled: bool,
-    failure: Option<String>,
     initial_write: Option<tokio::task::AbortHandle>,
 }
 
 impl State {
+    fn suppressed(&self) -> bool {
+        matches!(self.end, Some(ReplyEnd::Suppressed(_)))
+    }
+
+    fn interrupted(&self) -> bool {
+        self.end.as_ref().is_some_and(ReplyEnd::cancels_dispatch)
+    }
+
+    fn check_reader(&self) -> Result<(), StreamError> {
+        match &self.end {
+            Some(ReplyEnd::Disconnected) => Err(StreamError::Cancelled),
+            Some(ReplyEnd::Failed(error)) => Err(StreamError::Failed(error.clone())),
+            _ => Ok(()),
+        }
+    }
+
+    fn discard_body(&mut self) {
+        self.buffered_body = bytes::Bytes::new();
+        self.chunks.clear();
+        self.queued_bytes = 0;
+        if let Some(task) = self.initial_write.take() {
+            task.abort();
+        }
+    }
+
     /// Whether the requester has the whole response: it read the end of the
     /// body, every byte of a known-length body, or a settled bodyless response.
     fn delivered(&self) -> bool {
-        self.read_to_end
-            || self.remaining_bytes == Some(0)
-            || (self.disposition.is_some() && self.settled && self.failure.is_none())
+        self.read_to_end || self.remaining_bytes == Some(0) || (self.suppressed() && self.settled)
     }
+}
+
+/// The execution owner's answer. After a head is published only a
+/// committed stream failure can still reach the reader.
+pub struct ReplyDelivery {
+    pub head: ReplyHead,
+    pub body: bytes::Bytes,
+    pub stream_error: Option<String>,
 }
 
 pub struct ReplyStream {
     state: Mutex<State>,
     queue_bytes: usize,
-    next_write: AtomicU64,
     readable: Notify,
     writable: Notify,
-    cancellation: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    on_end: OnceLock<Box<dyn Fn(ReplyEnd) + Send + Sync>>,
 }
 
 impl ReplyStream {
@@ -58,65 +101,60 @@ impl ReplyStream {
         Arc::new(Self {
             state: Mutex::new(State::default()),
             queue_bytes,
-            next_write: AtomicU64::new(0),
             readable: Notify::new(),
             writable: Notify::new(),
-            cancellation: OnceLock::new(),
+            on_end: OnceLock::new(),
         })
     }
 
-    pub fn on_end_requested(&self, callback: Box<dyn Fn() + Send + Sync>) {
-        if self.cancellation.set(callback).is_err() {
+    pub fn on_end_requested(&self, callback: Box<dyn Fn(ReplyEnd) + Send + Sync>) {
+        if self.on_end.set(callback).is_err() {
             tracing::error!("response cancellation owner was assigned twice");
+            return;
         }
-        if self.end_requested() {
-            if let Some(callback) = self.cancellation.get() {
-                callback();
+        self.notify_owner();
+    }
+
+    fn notify_owner(&self) {
+        if let Some(callback) = self.on_end.get() {
+            let reason = {
+                let state = self.state.lock();
+                if state.settled {
+                    return;
+                }
+                state.end.clone()
+            };
+            if let Some(reason) = reason {
+                callback(reason);
             }
         }
     }
 
-    fn end_requested(&self) -> bool {
-        let state = self.state.lock();
-        !state.settled
-            && (state.cancelled || state.failure.is_some() || state.disposition.is_some())
-    }
-
-    pub fn no_body_head(&self) -> Option<ReplyHead> {
-        let state = self.state.lock();
-        state.disposition.and_then(|_| state.head.clone())
-    }
-
-    pub fn has_owner(&self) -> bool {
-        self.cancellation.get().is_some()
+    pub fn requested_end(&self) -> Option<ReplyEnd> {
+        self.state.lock().end.clone()
     }
 
     pub fn settlement(self: Arc<Self>) -> ReplySettlement {
         ReplySettlement(self)
     }
 
-    pub fn acknowledge_settlement(&self) {
+    fn acknowledge_settlement(&self) {
         self.state.lock().settled = true;
         self.readable.notify_waiters();
     }
 
     fn request_disposition(&self, disposition: Disposition) {
         let mut state = self.state.lock();
-        let notify_owner = !state.settled;
-        state.disposition = Some(disposition);
-        state.buffered_body = bytes::Bytes::new();
-        state.chunks.clear();
-        state.queued_bytes = 0;
-        if let Some(task) = state.initial_write.take() {
-            task.abort();
+        match disposition {
+            Disposition::NoBody if state.end.is_none() => {
+                state.end = state.head.clone().map(ReplyEnd::Suppressed);
+            }
+            Disposition::NoBody => {}
         }
+        state.discard_body();
         drop(state);
         self.writable.notify_waiters();
-        if notify_owner {
-            if let Some(callback) = self.cancellation.get() {
-                callback();
-            }
-        }
+        self.notify_owner();
     }
 
     async fn await_settlement(&self) -> Result<(), StreamError> {
@@ -127,24 +165,19 @@ impl ReplyStream {
             {
                 let state = self.state.lock();
                 if state.settled {
-                    if let Some(error) = &state.failure {
-                        return Err(StreamError::Failed(error.clone()));
-                    }
-                    if state.cancelled {
-                        return Err(StreamError::Cancelled);
-                    }
-                    return Ok(());
+                    return state.check_reader();
                 }
             }
             changed.await;
         }
     }
 
+    #[cfg(any(test, feature = "test-util"))]
     pub fn is_cancelled(&self) -> bool {
-        self.state.lock().cancelled
+        matches!(self.requested_end(), Some(ReplyEnd::Disconnected))
     }
 
-    pub fn start(&self, head: &ResponseHead) -> Result<(), OperationError> {
+    pub(super) fn start(&self, head: &ResponseHead) -> Result<(), OperationError> {
         self.publish(
             ReplyHead {
                 status: head.status,
@@ -155,7 +188,7 @@ impl ReplyStream {
         )
     }
 
-    pub fn start_buffered(
+    fn start_buffered(
         &self,
         status: u16,
         headers: Vec<(String, String)>,
@@ -175,7 +208,7 @@ impl ReplyStream {
         body: Option<bytes::Bytes>,
     ) -> Result<(), OperationError> {
         let mut state = self.state.lock();
-        if state.cancelled {
+        if matches!(state.end, Some(ReplyEnd::Disconnected)) {
             return Err(OperationError::Cancelled);
         }
         if state.head.is_some() || state.finished {
@@ -194,9 +227,9 @@ impl ReplyStream {
         Ok(())
     }
 
-    pub fn own_initial_write(&self, task: tokio::task::AbortHandle) {
+    pub(super) fn own_initial_write(&self, task: tokio::task::AbortHandle) {
         let mut state = self.state.lock();
-        if state.cancelled || state.failure.is_some() || state.disposition.is_some() {
+        if state.end.is_some() {
             task.abort();
         } else {
             state.initial_write = Some(task);
@@ -206,7 +239,7 @@ impl ReplyStream {
     pub fn finish(&self) {
         let mut state = self.state.lock();
         state.closing = true;
-        state.finished = state.disposition.is_some() || state.pending_bytes == 0;
+        state.finished = state.end.is_some() || state.pending_bytes == 0;
         drop(state);
         self.readable.notify_waiters();
         self.writable.notify_waiters();
@@ -215,23 +248,22 @@ impl ReplyStream {
     fn fail_locked(state: &mut State, error: String) -> bool {
         // Settlement fixes the response's outcome; a failure after it, such as
         // the guest trapping once a no-body response was final, cannot change it.
-        if state.failure.is_none() && !state.settled {
-            state.failure = Some(error);
+        let first = !state.settled && !state.interrupted();
+        if first {
+            state.end = Some(ReplyEnd::Failed(error));
         }
         state.finished = true;
         if let Some(task) = state.initial_write.take() {
             task.abort();
         }
-        !state.settled
+        first
     }
 
     fn notify_change(&self, notify_owner: bool) {
         self.readable.notify_waiters();
         self.writable.notify_waiters();
         if notify_owner {
-            if let Some(callback) = self.cancellation.get() {
-                callback();
-            }
+            self.notify_owner();
         }
     }
 
@@ -244,25 +276,17 @@ impl ReplyStream {
         let mut state = self.state.lock();
         // Letting go of a response it already has ends nothing: work the
         // dispatch left running after its response carries on.
-        if state.cancelled || state.delivered() {
+        if state.delivered() || matches!(state.end, Some(ReplyEnd::Disconnected)) {
             return;
         }
-        let notify_owner = !state.settled && (!state.finished || state.disposition.is_some());
-        state.cancelled = true;
-        if let Some(task) = state.initial_write.take() {
-            task.abort();
+        let first = !state.interrupted();
+        let notify_owner = first && !state.settled && (!state.finished || state.suppressed());
+        if first {
+            state.end = Some(ReplyEnd::Disconnected);
         }
-        state.buffered_body = bytes::Bytes::new();
-        state.chunks.clear();
-        state.queued_bytes = 0;
+        state.discard_body();
         drop(state);
-        self.readable.notify_waiters();
-        self.writable.notify_waiters();
-        if notify_owner {
-            if let Some(callback) = self.cancellation.get() {
-                callback();
-            }
-        }
+        self.notify_change(notify_owner);
     }
 
     pub async fn exchange(self: &Arc<Self>) -> Result<Reply, StreamError> {
@@ -281,22 +305,38 @@ impl ReplyStream {
                         body: Box::new(reader),
                     });
                 }
-                if let Some(error) = &state.failure {
-                    return Err(StreamError::Failed(error.clone()));
-                }
-                if state.cancelled {
-                    return Err(StreamError::Cancelled);
-                }
+                state.check_reader()?;
             }
             changed.await;
         }
     }
 
-    pub fn prepare(self: &Arc<Self>, bytes: impl Into<bytes::Bytes>) -> PendingWrite {
+    pub(super) fn prepare(self: &Arc<Self>, bytes: impl Into<bytes::Bytes>) -> PendingWrite {
         PendingWrite::new(self.clone(), bytes.into(), &mut self.state.lock())
     }
 
-    pub fn record_buffers(&self, dispatch_id: DispatchId) {
+    /// Complete the response channel. Without a registered execution owner
+    /// (for example, refusal before first entry) no later settlement will arrive.
+    pub fn deliver(&self, dispatch_id: DispatchId, answer: Result<ReplyDelivery, String>) {
+        match answer {
+            Err(error) => self.fail(error),
+            Ok(answer) if self.has_started() => {
+                if let Some(error) = answer.stream_error {
+                    self.fail(error);
+                }
+            }
+            Ok(answer) => {
+                if let Err(error) =
+                    self.start_buffered(answer.head.status, answer.head.headers, answer.body)
+                {
+                    self.fail(format!("buffered response: {error:?}"));
+                }
+            }
+        }
+        if self.on_end.get().is_none() {
+            self.acknowledge_settlement();
+        }
+
         let state = self.state.lock();
         tracing::debug!(
             dispatch_id = dispatch_id.number(),
@@ -311,8 +351,12 @@ impl ReplyStream {
     pub fn has_started(&self) -> bool {
         self.state.lock().head.is_some()
     }
-    pub fn failure(&self) -> Option<String> {
-        self.state.lock().failure.clone()
+    #[cfg(test)]
+    fn failure(&self) -> Option<String> {
+        match self.requested_end() {
+            Some(ReplyEnd::Failed(error)) => Some(error),
+            _ => None,
+        }
     }
 
     async fn write(self: &Arc<Self>, mut pending: PendingWrite) -> Result<usize, OperationError> {
@@ -324,10 +368,10 @@ impl ReplyStream {
             changed.as_mut().enable();
             {
                 let mut state = self.state.lock();
-                if state.cancelled {
+                if matches!(state.end, Some(ReplyEnd::Disconnected)) {
                     return Err(OperationError::Cancelled);
                 }
-                if state.disposition.is_some() {
+                if state.suppressed() {
                     break;
                 }
                 if state.finished {
@@ -364,7 +408,7 @@ impl ReplyStream {
     }
 }
 
-pub struct PendingWrite {
+pub(super) struct PendingWrite {
     transport: Arc<ReplyStream>,
     bytes: bytes::Bytes,
     ticket: u64,
@@ -374,7 +418,8 @@ impl PendingWrite {
     fn new(transport: Arc<ReplyStream>, bytes: bytes::Bytes, state: &mut State) -> Self {
         state.pending_bytes += bytes.len();
         state.pending_peak_bytes = state.pending_peak_bytes.max(state.pending_bytes);
-        let ticket = transport.next_write.fetch_add(1, Ordering::Relaxed);
+        let ticket = state.next_write;
+        state.next_write += 1;
         Self {
             transport,
             bytes,
@@ -383,7 +428,7 @@ impl PendingWrite {
         }
     }
 
-    pub async fn send(self) -> Result<usize, OperationError> {
+    pub(super) async fn send(self) -> Result<usize, OperationError> {
         let transport = self.transport.clone();
         transport.write(self).await
     }
@@ -391,7 +436,7 @@ impl PendingWrite {
     /// Sends the body a response began with. Nothing reads the result: a
     /// write that ends unacknowledged fails the response as it is dropped,
     /// unless the requester left, which is already how the response ended.
-    pub async fn send_initial(self) {
+    pub(super) async fn send_initial(self) {
         let transport = self.transport.clone();
         drop(transport.write(self).await);
     }
@@ -404,7 +449,7 @@ impl Drop for PendingWrite {
             if state.closing && state.pending_bytes == 0 {
                 state.finished = true;
             }
-            if !self.completed && !state.cancelled && state.disposition.is_none() {
+            if !self.completed && state.end.is_none() {
                 ReplyStream::fail_locked(
                     &mut state,
                     "a response write was cancelled before acknowledgement".into(),
@@ -461,12 +506,7 @@ impl BodyReader for StreamingBody {
                     self.transport.writable.notify_waiters();
                     return Ok(Some(bytes));
                 }
-                if let Some(error) = &state.failure {
-                    return Err(StreamError::Failed(error.clone()));
-                }
-                if state.cancelled {
-                    return Err(StreamError::Cancelled);
-                }
+                state.check_reader()?;
                 if state.finished {
                     state.read_to_end = true;
                     return Ok(None);
@@ -496,6 +536,7 @@ impl Drop for StreamingBody {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     fn stream(queue_bytes: usize) -> Arc<ReplyStream> {
         let stream = ReplyStream::new(queue_bytes);
@@ -625,7 +666,7 @@ mod tests {
         let stream = stream(1);
         let signals = Arc::new(AtomicU64::new(0));
         let observed = signals.clone();
-        stream.on_end_requested(Box::new(move || {
+        stream.on_end_requested(Box::new(move |_| {
             observed.fetch_add(1, Ordering::Relaxed);
         }));
         let response = stream.exchange().await.expect("response headers");
@@ -673,7 +714,7 @@ mod tests {
         let stream = stream(1);
         let signals = Arc::new(AtomicU64::new(0));
         let observed = signals.clone();
-        stream.on_end_requested(Box::new(move || {
+        stream.on_end_requested(Box::new(move |_| {
             observed.fetch_add(1, Ordering::Relaxed);
         }));
         let response = stream.exchange().await.expect("response headers");
@@ -792,7 +833,7 @@ mod tests {
         let stream = stream(16);
         let ended = Arc::new(AtomicU64::new(0));
         let signal = ended.clone();
-        stream.on_end_requested(Box::new(move || {
+        stream.on_end_requested(Box::new(move |_| {
             signal.fetch_add(1, Ordering::Relaxed);
         }));
         let mut response = stream.exchange().await.expect("response headers");
@@ -845,6 +886,18 @@ mod tests {
             !stream.is_cancelled(),
             "a requester that read every byte it was told of has the whole response"
         );
+    }
+
+    #[tokio::test]
+    async fn a_late_dispatch_failure_cannot_replace_a_disconnected_reply() {
+        let stream = stream(1);
+        let mut response = stream.exchange().await.expect("response headers");
+        stream.cancel();
+        stream.fail("dispatch stopped during cleanup".into());
+        assert!(matches!(
+            response.body.read().await,
+            Err(StreamError::Cancelled)
+        ));
     }
 
     #[tokio::test]

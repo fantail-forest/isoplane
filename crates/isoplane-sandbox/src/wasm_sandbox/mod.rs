@@ -79,7 +79,8 @@ pub use outbound_http::PlainHttp;
 pub use platform::{DispatchScope, InstancePlatform, GUEST_LOG_TARGET};
 pub use resources::{reactor_now_on, GuestResourceLimits, IdleTimers};
 pub use streams::{
-    ReplyOutput, ReplySettlement, ReplyStream, RequestStreams, ResponseHandle, UploadReader,
+    ReplyDelivery, ReplyEnd, ReplyOutput, ReplySettlement, ReplyStream, RequestStreams,
+    ResponseHandle, UploadReader,
 };
 
 use api::{GuestImport, PlatformServices};
