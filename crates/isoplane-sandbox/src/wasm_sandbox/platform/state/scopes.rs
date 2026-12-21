@@ -208,7 +208,7 @@ impl InstancePlatform {
 
     /// Stop new work first. Unregister the instance and release its streams
     /// without holding the dispatch lock across cancellation or task drops.
-    pub fn revoke(&self) {
+    pub(in crate::wasm_sandbox) fn revoke(&self) {
         let active = {
             let mut dispatches = self.dispatches.lock();
             if dispatches.closed {
@@ -352,6 +352,11 @@ impl InstancePlatform {
             }
         }
         self.streams.end_dispatch(dispatch);
+    }
+
+    #[cfg(feature = "test-util")]
+    pub fn test_revoke(&self) {
+        self.revoke();
     }
 
     #[cfg(feature = "test-util")]

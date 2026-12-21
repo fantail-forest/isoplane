@@ -2,9 +2,10 @@
 //! attempt after a capacity failure, but never sees the backend.
 use super::super::{
     api::{ActivationError, ExecutableLease},
+    platform::ServingPlatform,
     InstancePlatform, WasmSandbox,
 };
-use super::{InstanceStore, Prefetched, PrivateStore, ServingTemplate};
+use super::{Backing, InstanceStore, Prefetched, PrivateStore, ServingTemplate};
 use std::sync::Arc;
 
 use isoplane_contracts::identity::InstanceId;
@@ -13,8 +14,10 @@ use isoplane_contracts::identity::InstanceId;
 /// the physical reservation into the returned store.
 pub struct StoreRequest {
     instance: InstanceId,
-    resources: Arc<dyn StoreResources>,
+    resources: Arc<InstancePlatform>,
     backing: Option<Box<dyn Send>>,
+    #[cfg(test)]
+    bindings: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl StoreRequest {
@@ -23,21 +26,19 @@ impl StoreRequest {
         resources: Arc<InstancePlatform>,
         backing: impl Send + 'static,
     ) -> Self {
-        Self::reserve(instance, resources, backing)
-    }
-
-    fn reserve(
-        instance: InstanceId,
-        resources: Arc<dyn StoreResources>,
-        backing: impl Send + 'static,
-    ) -> Self {
         Self {
             instance,
             resources,
             backing: Some(Box::new(backing)),
+            #[cfg(test)]
+            bindings: Default::default(),
         }
     }
-    fn authorize(&self, lease: &Arc<ExecutableLease>) -> Result<(), ActivationError> {
+
+    fn bind(
+        &self,
+        lease: &Arc<ExecutableLease>,
+    ) -> Result<Box<dyn super::super::PlatformServices>, ActivationError> {
         if self.backing.is_none()
             || self.instance != self.resources.instance()
             || !self.resources.belongs_to(lease)
@@ -46,44 +47,20 @@ impl StoreRequest {
                 "invalid store reservation"
             )));
         }
-        Ok(())
+        ServingTemplate::verify(lease)?;
+        let platform = ServingPlatform::boxed(self.resources.clone());
+        #[cfg(test)]
+        self.bindings
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(platform)
     }
 }
 
 impl Drop for StoreRequest {
     fn drop(&mut self) {
         if self.backing.is_some() {
-            self.resources.release();
+            self.resources.revoke();
         }
-    }
-}
-
-/// Only the sandbox installs the serving platform and revokes its resources.
-pub(in crate::wasm_sandbox) trait StoreResources:
-    Send + Sync + 'static
-{
-    fn instance(&self) -> isoplane_contracts::identity::InstanceId;
-    fn belongs_to(&self, lease: &Arc<ExecutableLease>) -> bool;
-    fn bindings(self: Arc<Self>) -> Box<dyn super::super::PlatformServices>;
-    fn has_trap(&self) -> bool;
-    fn release(&self);
-}
-
-impl StoreResources for InstancePlatform {
-    fn instance(&self) -> isoplane_contracts::identity::InstanceId {
-        self.instance()
-    }
-    fn belongs_to(&self, lease: &Arc<ExecutableLease>) -> bool {
-        self.belongs_to(lease)
-    }
-    fn bindings(self: Arc<Self>) -> Box<dyn super::super::PlatformServices> {
-        super::super::platform::ServingPlatform::boxed(self)
-    }
-    fn has_trap(&self) -> bool {
-        self.has_trap()
-    }
-    fn release(&self) {
-        self.revoke()
     }
 }
 
@@ -162,9 +139,7 @@ impl InstanceStore {
             Box<dyn super::super::PlatformServices>,
         ) -> Result<ResidentGuest, ActivationError>,
     ) -> Result<Self, ActivationError> {
-        request.authorize(lease)?;
-        ServingTemplate::verify(lease)?;
-        let guest = open(request.resources.clone().bindings())?;
+        let guest = open(request.bind(lease)?)?;
         if guest.memory_len() as u64 > lease.policy.memory_max_bytes() {
             return Err(ActivationError::MemoryLimit);
         }
@@ -172,10 +147,12 @@ impl InstanceStore {
             ActivationError::Corrupt(anyhow::anyhow!("store reservation already used"))
         })?;
         Ok(Self::bind(
-            request.instance,
             guest,
             request.resources.clone(),
-            (lease.clone(), charge),
+            Backing::Leased {
+                _image: lease.clone(),
+                _charge: charge,
+            },
         ))
     }
 }
@@ -186,12 +163,7 @@ impl InstanceStore {
         resources: Arc<InstancePlatform>,
         guest: Box<dyn super::StoreBackend + Send>,
     ) -> Self {
-        Self::bind(
-            resources.instance(),
-            ResidentGuest::Fixture(guest),
-            resources,
-            (),
-        )
+        Self::bind(ResidentGuest::Fixture(guest), resources, Backing::Fixture)
     }
 }
 

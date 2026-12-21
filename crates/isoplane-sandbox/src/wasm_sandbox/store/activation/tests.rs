@@ -2,7 +2,7 @@ use super::*;
 use crate::wasm_sandbox::{
     image::format::{PreparedIdentity, PreparedTemplate},
     platform::InstancePlatform,
-    Completion, PlatformServices, RemainingBudget, RestoredImage, SandboxProfile,
+    Completion, RemainingBudget, RestoredImage, SandboxProfile,
 };
 use isoplane_contracts::{
     identity::{CodeTier, DispatchId, InstanceId, Revision, RuntimeVersion},
@@ -17,28 +17,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::wasm_sandbox::store::inspection::Quiet;
 
 struct Resources {
-    platform: InstancePlatform,
-    bindings: AtomicUsize,
-    releases: AtomicUsize,
-}
-
-impl StoreResources for Resources {
-    fn instance(&self) -> InstanceId {
-        self.platform.instance()
-    }
-    fn belongs_to(&self, lease: &Arc<ExecutableLease>) -> bool {
-        self.platform.belongs_to(lease)
-    }
-    fn bindings(self: Arc<Self>) -> Box<dyn PlatformServices> {
-        self.bindings.fetch_add(1, Ordering::Relaxed);
-        Box::new(Quiet)
-    }
-    fn has_trap(&self) -> bool {
-        false
-    }
-    fn release(&self) {
-        self.releases.fetch_add(1, Ordering::Relaxed);
-    }
+    bindings: Arc<AtomicUsize>,
+    releases: Arc<AtomicUsize>,
 }
 
 struct Charge(Arc<AtomicUsize>);
@@ -48,15 +28,25 @@ impl Drop for Charge {
     }
 }
 
-fn request(lease: &Arc<ExecutableLease>) -> (StoreRequest, Arc<Resources>, Arc<AtomicUsize>) {
+fn request(lease: &Arc<ExecutableLease>) -> (StoreRequest, Resources, Arc<AtomicUsize>) {
     let id = InstanceId::issue().unwrap();
-    let resources = Arc::new(Resources {
-        platform: InstancePlatform::for_lease(id, Default::default(), lease).unwrap(),
-        bindings: Default::default(),
-        releases: Default::default(),
-    });
+    let releases = Arc::new(AtomicUsize::new(0));
+    let retire = releases.clone();
+    let platform = InstancePlatform::for_lease(id, Default::default(), lease)
+        .unwrap()
+        .serving(
+            None,
+            || false,
+            move || {
+                retire.fetch_add(1, Ordering::Relaxed);
+            },
+        );
     let charges = Arc::new(AtomicUsize::new(0));
-    let request = StoreRequest::reserve(id, resources.clone(), Charge(charges.clone()));
+    let request = StoreRequest::new(id, Arc::new(platform), Charge(charges.clone()));
+    let resources = Resources {
+        bindings: request.bindings.clone(),
+        releases,
+    };
     (request, resources, charges)
 }
 

@@ -220,7 +220,7 @@ impl InstancePlatform {
     }
     /// The slice executor checks for a terminal fault before releasing
     /// the store guard. A subsequent `take_trap` consumes the fault.
-    pub fn has_trap(&self) -> bool {
+    pub(in crate::wasm_sandbox) fn has_trap(&self) -> bool {
         self.trap_latch.lock().is_some()
     }
     pub fn latch_trap(&self, code: TrapCode) {

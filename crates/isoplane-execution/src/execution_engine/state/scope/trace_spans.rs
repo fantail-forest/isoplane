@@ -27,7 +27,7 @@ mod tests {
                 },
             )
             .expect("retain response");
-        context.test_platform().revoke();
+        context.test_platform().test_revoke();
         assert_eq!(context.test_platform().trace_usage(), (0, 0));
         assert!(context.test_platform().streams().peek(response).is_none());
     }

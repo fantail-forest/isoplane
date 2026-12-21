@@ -21,7 +21,10 @@ pub use inspection::StoreBackend;
 pub use population::{PopulationSnapshot, StorePopulation};
 pub(crate) mod reservation;
 
-use super::api::EntryError;
+use super::{
+    api::{EntryError, ExecutableLease},
+    InstancePlatform,
+};
 use isoplane_contracts::config::LifecycleTier;
 use isoplane_contracts::identity::InstanceId;
 use parking_lot::Mutex;
@@ -51,7 +54,16 @@ fn tier_from_u8(v: u8) -> LifecycleTier {
     }
 }
 
-pub(in crate::wasm_sandbox) use activation::{ResidentGuest, StoreResources};
+pub(in crate::wasm_sandbox) use activation::ResidentGuest;
+
+enum Backing {
+    Leased {
+        _image: Arc<ExecutableLease>,
+        _charge: Box<dyn Send>,
+    },
+    #[cfg(any(test, feature = "test-util"))]
+    Fixture,
+}
 
 /// Borrow the backing together with the guest. Revocation can precede
 /// the return of an outstanding permit, but cannot return memory or its
@@ -59,7 +71,7 @@ pub(in crate::wasm_sandbox) use activation::{ResidentGuest, StoreResources};
 struct Backend {
     guest: ResidentGuest,
     // Field order destroys the guest first.
-    _backing: Box<dyn Send>,
+    _backing: Backing,
 }
 
 enum Residence {
@@ -79,33 +91,40 @@ pub struct InstanceStore<State = Serving> {
 /// reserved it. A private initializer has a distinct state and no such API.
 pub struct Serving {
     residence: Mutex<Residence>,
-    resources: Arc<dyn StoreResources>,
+    resources: Arc<InstancePlatform>,
     released: tokio::sync::Notify,
-    instance: InstanceId,
     state_hint: AtomicU8,
     population: std::sync::OnceLock<Arc<StorePopulation>>,
     bytes: AtomicUsize,
     parks: AtomicU64,
 }
 
+impl Drop for Serving {
+    fn drop(&mut self) {
+        if !matches!(self.residence.get_mut(), Residence::Discarded) {
+            self.resources.revoke();
+        }
+        if let Some(population) = self.population.get() {
+            population.change(
+                tier_from_u8(*self.state_hint.get_mut()),
+                LifecycleTier::Discarded,
+            )
+        }
+    }
+}
+
 impl InstanceStore {
     /// Consume a restored guest and bind its revocation scope once.
-    fn bind(
-        instance: InstanceId,
-        guest: ResidentGuest,
-        resources: Arc<dyn StoreResources>,
-        backing: impl Send + 'static,
-    ) -> Self {
+    fn bind(guest: ResidentGuest, resources: Arc<InstancePlatform>, backing: Backing) -> Self {
         let bytes = AtomicUsize::new(guest.memory_len());
         let guest = Backend {
             guest,
-            _backing: Box::new(backing),
+            _backing: backing,
         };
         Self {
             content: Serving {
                 residence: Mutex::new(Residence::Parked(guest)),
                 resources,
-                instance,
                 released: tokio::sync::Notify::new(),
                 population: Default::default(),
                 state_hint: AtomicU8::new(tier_as_u8(LifecycleTier::Parked)),
@@ -115,6 +134,15 @@ impl InstanceStore {
         }
     }
 
+    /// Begin counting once the activation is admitted to the resident
+    /// population. Probes and private initialization do not count.
+    pub fn observe_residence(&self, population: &Arc<StorePopulation>) {
+        let _exclusive = self.content.residence.lock();
+        self.content.population.get_or_init(|| {
+            population.change(LifecycleTier::Discarded, self.state());
+            population.clone()
+        });
+    }
     // All transitions, including discard and a returned permit, are
     // serialized under the residence lock.
     fn publish(&self, tier: LifecycleTier) {
@@ -167,7 +195,7 @@ impl InstanceStore {
         if !matches!(retired, Residence::Discarded) {
             self.content.released.notify_waiters();
             drop(retired);
-            self.content.resources.release();
+            self.content.resources.revoke();
         }
     }
 }
@@ -182,7 +210,7 @@ pub(super) struct StoreGuard<'store> {
 
 impl StoreGuard<'_> {
     pub(super) fn permits(&self, id: InstanceId) -> bool {
-        self.store.content.instance == id && !self.revoked()
+        self.store.content.resources.instance() == id && !self.revoked()
     }
 
     /// Only discard can change the published tier while we own the

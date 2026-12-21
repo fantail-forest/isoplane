@@ -154,7 +154,7 @@ mod tests {
             old.callbacks().signal(ControlSignal::Background),
             SignalResult::BackgroundRequested
         );
-        execution.test_platform().revoke();
+        execution.test_platform().test_revoke();
         assert_eq!(
             old.callbacks().signal(ControlSignal::Background),
             SignalResult::Inactive
